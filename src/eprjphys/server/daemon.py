@@ -9,7 +9,9 @@ busy/uncertain states.
 
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import os
 import socket
 import subprocess
@@ -20,10 +22,13 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
+import psutil
+
+from eprjphys import __version__
 from eprjphys.server.build_info import get_abi_fingerprint
 
 DAEMON_SERVICE_NAME: str = "eprjphys-daemon"
@@ -81,10 +86,33 @@ class DaemonConfig:
     log_path: Path | None = None
     extra_args: tuple[str, ...] = ()
     python_executable: str = sys.executable
+    mcp_profile: str | None = None
+
+    def boolean_option(self, flag: str) -> bool | None:
+        """Mirror the CLI's bare, separate-value and --flag=value forms."""
+        result = None
+        for index, arg in enumerate(self.extra_args):
+            name, sep, value = arg.partition("=")
+            if name != flag:
+                continue
+            if not sep:
+                following = self.extra_args[index + 1 : index + 2]
+                value = following[0] if following and not following[0].startswith("-") else "true"
+            if value.lower() not in {"true", "false"}:
+                raise ValueError(f"{flag} expects true or false")
+            result = value.lower() == "true"
+        return result
 
     def __post_init__(self) -> None:
-        validate_loopback_endpoint(self.host, self.port)
-        if self.status_timeout_s <= 0 or self.start_timeout_s <= 0 or self.poll_interval_s <= 0:
+        host, _ = validate_loopback_endpoint(self.host, self.port)
+        object.__setattr__(self, "host", host)
+        timeouts = (
+            self.status_timeout_s,
+            self.start_timeout_s,
+            self.poll_interval_s,
+            self.stop_timeout_s,
+        )
+        if any(not math.isfinite(v) or v <= 0 for v in timeouts):
             raise ValueError("Daemon timeouts and poll interval must be positive.")
 
     @property
@@ -161,7 +189,7 @@ def build_status_payload(
     *,
     host: str = DEFAULT_DAEMON_HOST,
     port: int = DEFAULT_DAEMON_PORT,
-    version: str = "0.4.0",
+    version: str = __version__,
     pid: int | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -173,10 +201,11 @@ def build_status_payload(
         "pid": os.getpid() if pid is None else int(pid),
         "host": host,
         "port": int(port),
-        "abi_fingerprint": get_abi_fingerprint(),
     }
     if extra:
         payload.update(extra)
+    if "abi_fingerprint" not in payload:
+        payload["abi_fingerprint"] = get_abi_fingerprint()
     return payload
 
 
@@ -290,9 +319,14 @@ def validate_drain_request(headers: Mapping[str, Any]) -> tuple[int, dict[str, A
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _loopback_opener() -> urllib.request.OpenerDirector:
     # Bypass system HTTP proxies so localhost traffic never routes externally.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def _is_connection_refused(exc: BaseException) -> bool:
@@ -340,7 +374,7 @@ def status(
     try:
         with opener.open(req, timeout=cfg.status_timeout_s) as resp:
             code = int(getattr(resp, "status", 200))
-            raw = resp.read()
+            raw = resp.read(4 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
         return DaemonStatus(
             state="foreign_port",
@@ -353,7 +387,7 @@ def status(
                 "occupied by a non-eprjphys service."
             ),
         )
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         if _is_connection_refused(exc):
             return DaemonStatus(
                 state="offline",
@@ -391,7 +425,7 @@ def status(
 
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
         return DaemonStatus(
             state="foreign_port",
             ok=False,
@@ -417,8 +451,28 @@ def status(
             payload=payload if isinstance(payload, dict) else None,
         )
 
+    expected_host = "127.0.0.1" if cfg.host == "localhost" else cfg.host
     pid_raw = payload.get("pid")
     pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
+    if (
+        payload.get("ok") is not True
+        or not pid
+        or pid < 1
+        or payload.get("host") not in (cfg.host, expected_host)
+        or type(payload.get("port")) is not int
+        or payload["port"] != cfg.port
+        or not isinstance(payload.get("abi_fingerprint"), str)
+        or not payload["abi_fingerprint"].strip()
+    ):
+        return DaemonStatus(
+            state="foreign_port",
+            ok=False,
+            host=cfg.host,
+            port=cfg.port,
+            http_status=code,
+            service=DAEMON_SERVICE_NAME,
+            error=f"Invalid /status identity (ok, pid, host, port or ABI) at {cfg.base_url}.",
+        )
     version_raw = payload.get("version")
     version = str(version_raw) if version_raw is not None else None
 
@@ -435,6 +489,97 @@ def status(
     )
 
 
+def verify_listener(st: DaemonStatus) -> None:
+    """Verify the process advertising /status actually owns this user's loopback socket."""
+    expected_host = "127.0.0.1" if st.host == "localhost" else st.host
+    try:
+        if st.pid and st.pid > 0:
+            proc = psutil.Process(st.pid)
+            if (
+                proc.username() == psutil.Process().username()
+                and any(
+                    conn.status == psutil.CONN_LISTEN
+                    and conn.laddr.ip == expected_host
+                    and conn.laddr.port == st.port
+                    for conn in proc.net_connections(kind="tcp")
+                )
+                and proc.is_running()
+            ):
+                return
+    except (psutil.Error, OSError) as exc:
+        raise DaemonError(
+            f"Cannot verify daemon PID {st.pid} on {st.host}:{st.port}: {exc}",
+            code="DAEMON_IDENTITY_UNVERIFIED",
+        ) from exc
+    raise DaemonError(
+        f"Daemon PID {st.pid} does not own a same-user listener on {st.host}:{st.port}.",
+        code="DAEMON_IDENTITY_UNVERIFIED",
+    )
+
+
+def require_compatible(
+    st: DaemonStatus,
+    cfg: DaemonConfig,
+    *,
+    expected_abi: str | None = None,
+    check_mcp: bool = True,
+) -> None:
+    """Reject a missing, replaced, draining or incompatible daemon before handing it work."""
+    data = st.payload or {}
+    if st.state != "running" or not st.ok:
+        raise DaemonError(
+            st.error or f"Daemon unavailable at {cfg.base_url}.",
+            code="PORT_OCCUPIED" if st.state == "foreign_port" else "DAEMON_OFFLINE",
+        )
+    if (
+        st.service != DAEMON_SERVICE_NAME
+        or data.get("service") != DAEMON_SERVICE_NAME
+        or (st.host, st.port) != (cfg.host, cfg.port)
+        or data.get("pid") != st.pid
+        or data.get("port") != cfg.port
+        or data.get("protocol_version") != 1
+        or not isinstance(data.get("instance_id"), str)
+        or not data["instance_id"].strip()
+    ):
+        raise DaemonError(
+            f"Invalid daemon instance identity or lifecycle protocol at {cfg.base_url}.",
+            code="DAEMON_IDENTITY_UNVERIFIED",
+        )
+    verify_listener(st)
+    if not _abi_matches(st, expected_abi):
+        raise DaemonError(
+            f"Daemon ABI mismatch at {cfg.base_url}. Expected {expected_abi!r}, "
+            f"received {data.get('abi_fingerprint')!r}. "
+            "Use an unused --port or restart your own daemon when idle.",
+            code="DAEMON_ABI_MISMATCH",
+        )
+    if data.get("draining") or data.get("lifecycle_state") != "READY":
+        raise DaemonError(
+            f"Daemon at {cfg.base_url} is draining or not ready. Retry after restart.",
+            code="DAEMON_DRAINING",
+        )
+    if check_mcp:
+        dynamic = cfg.boolean_option("--dynamic-toolsets") is not False
+        expected = {"mcp_enabled": True}
+        if cfg.mcp_profile == "pcb-probes":
+            expected["pcb_probes_available"] = True
+        else:
+            expected["enable_unsafe"] = cfg.boolean_option("--enable-unsafe") is True
+            key = "dynamic_toolsets_available" if dynamic else "static_toolsets_available"
+            # Tunnels can use a fixed endpoint. On older daemons /mcp must match.
+            if cfg.mcp_profile != "standard" or data.get(key) is not True:
+                expected["dynamic_toolsets"] = dynamic
+        for name, value in expected.items():
+            if data.get(name) is not value:
+                raise DaemonError(
+                    f"Daemon configuration mismatch at {cfg.base_url}: {name} expected "
+                    f"{value}, received {data.get(name)!r}. Use an unused --port or "
+                    "run eprjphys mcp standalone for offline tools. Only restart a daemon "
+                    "you own when idle with matching --enable-unsafe and --dynamic-toolsets.",
+                    code="DAEMON_CONFIG_MISMATCH",
+                )
+
+
 def build_daemon_command(config: DaemonConfig) -> list[str]:
     """Build the canonical ``python -m eprjphys daemon run ...`` command line."""
     return [
@@ -442,7 +587,7 @@ def build_daemon_command(config: DaemonConfig) -> list[str]:
         *(
             []
             if getattr(sys, "frozen", False) or "__compiled__" in globals()
-            else ["-m", "eprjphys"]
+            else ["-P", "-X", "utf8", "-m", "eprjphys"]
         ),
         "daemon",
         "run",
@@ -469,9 +614,8 @@ def _spawn_detached_process(
         kwargs["env"] = dict(env)
 
     if os.name == "nt":
-        flags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
         )
         kwargs["creationflags"] = flags
     else:
@@ -529,7 +673,9 @@ def _start_locked(
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
 
     initial = status(cfg)
-    if initial.state == "running" and _abi_matches(initial, expected_abi):
+    if initial.state == "running":
+        if cfg.extra_args or "mcp_enabled" in (initial.payload or {}) or expected_abi is not None:
+            require_compatible(initial, cfg, expected_abi=expected_abi)
         return initial
     if initial.state == "foreign_port":
         raise DaemonPortOccupiedError(
@@ -543,14 +689,21 @@ def _start_locked(
     log_path = cfg.resolved_log_path()
     if spawner is not None:
         spawner(cmd, log_path, env)
+        child = None
     else:
-        _spawn_detached_process(cmd, log_path=log_path, env=env)
+        child = _spawn_detached_process(cmd, log_path=log_path, env=env)
 
     deadline = time.monotonic() + cfg.start_timeout_s
     last_status = initial
     while True:
         last_status = status(cfg)
-        if last_status.state == "running" and _abi_matches(last_status, expected_abi):
+        if last_status.state == "running":
+            if (
+                expected_abi is not None
+                or cfg.extra_args
+                or "mcp_enabled" in (last_status.payload or {})
+            ):
+                require_compatible(last_status, cfg, expected_abi=expected_abi)
             return last_status
         if last_status.state == "foreign_port" and (
             last_status.http_status is not None or last_status.service is not None
@@ -561,18 +714,18 @@ def _start_locked(
                 http_status=last_status.http_status,
                 details=last_status.to_dict(),
             )
+        if child is not None and child.poll() is not None:
+            raise DaemonError(
+                f"Daemon exited with code {child.returncode} before becoming ready "
+                f"at {cfg.base_url} (log: {log_path}).",
+                code="DAEMON_START_FAILED",
+            )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            found_abi = (last_status.payload or {}).get("abi_fingerprint")
-            mismatch_hint = (
-                f" (expected ABI {expected_abi!r}, got {found_abi!r})"
-                if expected_abi is not None and last_status.state == "running"
-                else ""
-            )
             raise DaemonStartTimeoutError(
                 (
                     f"Timed out after {cfg.start_timeout_s:.1f}s waiting for "
-                    f"{DAEMON_SERVICE_NAME} on {cfg.host}:{cfg.port}{mismatch_hint} "
+                    f"{DAEMON_SERVICE_NAME} on {cfg.host}:{cfg.port} "
                     f"(log: {log_path})."
                 ),
                 code="DAEMON_START_TIMEOUT",
@@ -585,12 +738,41 @@ def _start_locked(
         time.sleep(min(cfg.poll_interval_s, remaining))
 
 
+def _control_ack(body: bytes, action: str, field: str) -> dict[str, Any]:
+    try:
+        ack = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        ack = None
+    if (
+        not isinstance(ack, dict)
+        or ack.get("ok") is not True
+        or ack.get(field) is not True
+        or ack.get("service") != DAEMON_SERVICE_NAME
+    ):
+        raise DaemonError(
+            f"Invalid daemon acknowledgement for /control/{action}.", code="DAEMON_INVALID_ACK"
+        )
+    return ack
+
+
+def _require_instance(st: DaemonStatus, expected: str | None) -> None:
+    """Never issue a control operation to an instance that replaced the target."""
+    if expected is None or st.state == "offline":
+        return
+    if st.state != "running" or (st.payload or {}).get("instance_id") != expected:
+        raise DaemonError(
+            f"Daemon instance changed on {st.host}:{st.port}. Recheck status before retrying.",
+            code="DAEMON_INSTANCE_CHANGED",
+        )
+
+
 def stop(
     config: DaemonConfig | None = None,
     *,
     host: str = DEFAULT_DAEMON_HOST,
     port: int = DEFAULT_DAEMON_PORT,
     wait_offline: bool = True,
+    expected_instance: str | None = None,
 ) -> dict[str, Any]:
     """Send CSRF-protected ``POST /control/stop`` to a running daemon."""
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
@@ -612,6 +794,8 @@ def stop(
             details=current.to_dict(),
         )
 
+    _require_instance(current, expected_instance)
+    verify_listener(current)
     url = f"{cfg.base_url}/control/stop"
     req = urllib.request.Request(
         url,
@@ -619,6 +803,11 @@ def stop(
         method="POST",
         headers={
             "Content-Type": "application/json",
+            **(
+                {"X-EprjPhys-Instance-Id": current.payload["instance_id"]}
+                if current.payload and current.payload.get("instance_id")
+                else {}
+            ),
             CONTROL_STOP_HEADER: CONTROL_STOP_VALUE,
         },
     )
@@ -632,7 +821,9 @@ def stop(
         err_body = exc.read()
         try:
             err_json = json.loads(err_body.decode("utf-8")) if err_body else {}
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
+            err_json = {}
+        if not isinstance(err_json, dict):
             err_json = {}
         fallback_code = (
             "CSRF_FORBIDDEN"
@@ -649,7 +840,7 @@ def stop(
             http_status=int(exc.code),
             details=err_json if isinstance(err_json, dict) else {},
         ) from exc
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         if _is_connection_refused(exc):
             return {
                 "ok": True,
@@ -663,21 +854,37 @@ def stop(
             code="STOP_TRANSPORT_ERROR",
         ) from exc
 
-    try:
-        ack = json.loads(body.decode("utf-8")) if body else {"ok": True}
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        ack = {"ok": True}
+    ack = _control_ack(body, "stop", "stopping")
 
     offline_confirmed = False
     if wait_offline:
         deadline = time.monotonic() + cfg.stop_timeout_s
         while time.monotonic() < deadline:
-            probe = status(cfg)
+            probe = status(
+                replace(
+                    cfg,
+                    status_timeout_s=min(
+                        cfg.status_timeout_s, max(0.01, deadline - time.monotonic())
+                    ),
+                )
+            )
+            _require_instance(probe, (current.payload or {}).get("instance_id"))
             if probe.state == "offline":
                 offline_confirmed = True
                 break
             time.sleep(min(cfg.poll_interval_s, max(0.01, deadline - time.monotonic())))
 
+    if wait_offline and not offline_confirmed:
+        return {
+            "ok": False,
+            "stopped": False,
+            "offline_confirmed": False,
+            "error_code": "DAEMON_STOP_TIMEOUT",
+            "error": f"Daemon at {cfg.base_url} still online after {cfg.stop_timeout_s:g}s.",
+            "host": cfg.host,
+            "port": cfg.port,
+            "response": ack,
+        }
     return {
         "ok": True,
         "stopped": True,
@@ -699,9 +906,17 @@ def drain(
     *,
     host: str = DEFAULT_DAEMON_HOST,
     port: int = DEFAULT_DAEMON_PORT,
+    expected_instance: str | None = None,
 ) -> dict[str, Any]:
     """Send CSRF-protected ``POST /control/drain`` to prepare a running daemon for rollover."""
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
+    current = status(cfg)
+    if current.state == "offline":
+        return {"ok": True, "draining": False, "already_offline": True}
+    if current.state != "running":
+        raise DaemonPortOccupiedError(current.error or "Foreign daemon port.", code="PORT_OCCUPIED")
+    _require_instance(current, expected_instance)
+    verify_listener(current)
     url = f"{cfg.base_url}/control/drain"
     req = urllib.request.Request(
         url,
@@ -709,6 +924,11 @@ def drain(
         method="POST",
         headers={
             "Content-Type": "application/json",
+            **(
+                {"X-EprjPhys-Instance-Id": current.payload["instance_id"]}
+                if current.payload and current.payload.get("instance_id")
+                else {}
+            ),
             CONTROL_STOP_HEADER: CONTROL_DRAIN_VALUE,
         },
     )
@@ -720,12 +940,14 @@ def drain(
             body = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            # Older pre-v2 daemon without /control/drain; caller can proceed to poll & stop.
-            return {"ok": True, "draining": False, "unsupported": True, "http_status": 404}
+            # No drain support. Do not claim a successful drain.
+            return {"ok": False, "draining": False, "unsupported": True, "http_status": 404}
         err_body = exc.read()
         try:
             err_json = json.loads(err_body.decode("utf-8")) if err_body else {}
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
+            err_json = {}
+        if not isinstance(err_json, dict):
             err_json = {}
         default_code = "CSRF_FORBIDDEN" if exc.code == 403 else "DRAIN_FAILED"
         err_code = str(err_json.get("error_code") or default_code)
@@ -736,7 +958,7 @@ def drain(
             http_status=int(exc.code),
             details=err_json if isinstance(err_json, dict) else {},
         ) from exc
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         if _is_connection_refused(exc):
             return {"ok": True, "draining": False, "already_offline": True}
         raise DaemonError(
@@ -744,10 +966,8 @@ def drain(
             code="DRAIN_TRANSPORT_ERROR",
         ) from exc
 
-    try:
-        ack = json.loads(body.decode("utf-8")) if body else {"ok": True, "draining": True}
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        ack = {"ok": True, "draining": True}
+    ack = _control_ack(body, "drain", "draining")
+
     return {"ok": True, "draining": True, "http_status": code, "response": ack}
 
 
@@ -766,6 +986,7 @@ def _drain_and_rollover_locked(
     cfg: DaemonConfig,
     *,
     expected_abi: str,
+    expected_instance: str,
     drain_timeout_s: float,
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -774,6 +995,7 @@ def _drain_and_rollover_locked(
     """Gracefully drain an older-ABI daemon, wait for port release, and spawn updated ABI."""
     current = status(cfg)
     if current.state == "running" and _abi_matches(current, expected_abi):
+        require_compatible(current, cfg, expected_abi=expected_abi)
         return current
     if current.state == "foreign_port":
         raise DaemonPortOccupiedError(
@@ -784,10 +1006,17 @@ def _drain_and_rollover_locked(
         )
 
     if current.state == "running":
-        drain(cfg)
+        _require_instance(current, expected_instance)
+        require_compatible(current, cfg)
+        result = drain(cfg, expected_instance=expected_instance)
+        if not result["ok"]:
+            raise DaemonError(
+                "Daemon did not accept drain. Stop it manually when idle.", code="DRAIN_FAILED"
+            )
         drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
         while True:
             probe = status(cfg)
+            _require_instance(probe, expected_instance)
             if _is_daemon_quiescent(probe):
                 break
             remaining = drain_deadline - time.monotonic()
@@ -799,10 +1028,12 @@ def _drain_and_rollover_locked(
         stop_retry_deadline = max(drain_deadline, time.monotonic() + 1.0)
         while True:
             try:
-                stop(cfg, wait_offline=True)
+                stopped = stop(cfg, wait_offline=True, expected_instance=expected_instance)
+                if not stopped["ok"]:
+                    raise DaemonStopRefusedError(stopped["error"], code=stopped["error_code"])
                 break
             except DaemonStopRefusedError as exc:
-                if exc.http_status == 409 and time.monotonic() < stop_retry_deadline:
+                if exc.code == "DAEMON_BUSY" and time.monotonic() < stop_retry_deadline:
                     time.sleep(min(cfg.poll_interval_s, 0.1))
                     continue
                 raise
@@ -844,9 +1075,7 @@ def ensure_daemon(
 
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
     target_abi = (
-        expected_abi
-        if expected_abi is not None
-        else (get_abi_fingerprint() if check_abi else None)
+        expected_abi if expected_abi is not None else (get_abi_fingerprint() if check_abi else None)
     )
     key = (cfg.host, cfg.port)
 
@@ -856,13 +1085,24 @@ def ensure_daemon(
     with endpoint_lock:
         current = status(cfg)
         if current.state == "running":
-            if _abi_matches(current, target_abi):
+            # Tunnel clients verify ABI and configuration without taking lifecycle ownership.
+            if cfg.mcp_profile is not None or _abi_matches(current, target_abi):
+                if (
+                    target_abi is not None
+                    or cfg.extra_args
+                    or "mcp_enabled" in (current.payload or {})
+                ):
+                    require_compatible(current, cfg, expected_abi=target_abi)
                 return current
             assert target_abi is not None
+            # ABI drift permits a rollover only of this verified, compatible instance.
+            require_compatible(current, cfg)
+            assert current.payload is not None
             with startup_lock(cfg.port):
                 return _drain_and_rollover_locked(
                     cfg,
                     expected_abi=target_abi,
+                    expected_instance=current.payload["instance_id"],
                     drain_timeout_s=drain_timeout_s,
                     command=command,
                     env=env,
@@ -897,6 +1137,8 @@ __all__ = [
     "can_bind_loopback",
     "drain",
     "ensure_daemon",
+    "require_compatible",
+    "verify_listener",
     "start",
     "status",
     "stop",

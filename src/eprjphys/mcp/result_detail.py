@@ -8,8 +8,8 @@ _DIGESTS = {
     "head_source_sha256",
     "head_canonical_sha256",
 }
-_WORKSPACE = {"eprjphys_workbench_mirror", "eprjphys_workbench_directory"}
-_SESSION = {"eprjphys_workbench_current", "eprjphys_workbench_native"}
+_WORKSPACE = {"eprjphys_workbench_sync", "eprjphys_workbench_workspace"}
+_SESSION = {"eprjphys_workbench_current", "eprjphys_workbench_drc"}
 _PEER_INTERNAL = {
     "connected_at",
     "last_seen_at",
@@ -58,22 +58,22 @@ def result_view(tool: str, payload: dict[str, Any], detail: str) -> dict[str, An
         skip = {"geometry_hash"}
         if compact and payload.get("board_ref"):
             skip.update(("board_token", "project_uuid", "document_uuid"))
-            if tool == "eprjphys_workbench_mirror":
+            if tool == "eprjphys_workbench_sync":
                 skip.update(("repo_root", "board_path"))
         view = {k: v for k, v in payload.items() if k not in skip}
         if isinstance(payload.get("status"), dict):
             view["status"] = _revision(payload["status"], nested=True, compact=compact)
         return view
-    if tool == "eprjphys_chronicle_overview":
+    if tool == "eprjphys_vcs_status":
         view = _revision(payload, nested=False, compact=compact)
         if isinstance(view.get("head_commit"), dict):
             view["head_commit"] = _commit(view["head_commit"], compact)
         return view
-    if tool == "eprjphys_chronicle_snapshot":
+    if tool == "eprjphys_vcs_commit":
         return _commit(payload, compact)
-    if tool == "eprjphys_chronicle_timeline":
+    if tool == "eprjphys_vcs_log":
         return {**payload, "commits": [_commit(row, compact) for row in payload["commits"]]}
-    if tool == "eprjphys_gate_verdict" and compact:
+    if tool == "eprjphys_ci_run" and compact:
         skip = {"duration_ms", "schema_version"}
         if payload.get("source_integrity_verified") is True:
             skip.add("source_sha256")
@@ -91,6 +91,6 @@ def result_view(tool: str, payload: dict[str, Any], detail: str) -> dict[str, An
         return view
     if tool in _SESSION and compact:
         return {k: v for k, v in payload.items() if k not in {"id", "board_token"}}
-    if tool == "eprjphys_workbench_activity" and compact:
+    if tool == "eprjphys_workbench_history" and compact:
         return {k: v for k, v in payload.items() if k not in {"geometry_hash", "board_token"}}
     return payload

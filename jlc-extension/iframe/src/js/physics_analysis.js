@@ -393,6 +393,7 @@
   }
 
   async function handleAnalyze(opts) {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.analysisRun) return;
     const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);
     if (!state.boardToken) {
@@ -442,7 +443,7 @@
       triggerSource: (opts && opts.triggerSource) || 'manual',
       onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
     });
-    if (!guard.allowed || state.txRunning || state.analysisRun ||
+    if (!guard.allowed || state.boardDirty || state.txRunning || state.analysisRun ||
         board !== state.boardToken ||
         selection !== state.railSelectionVersion || generation !== state.requestGen ||
         $('railSelect').value !== net) return;
@@ -541,24 +542,31 @@
         // Transparently auto-recover once if bridge restarted and lost board_token
         const isMissingToken = firstErr && (
           firstErr.error_code === 'BOARD_TOKEN_NOT_FOUND' ||
-          firstErr.error_type === 'BoardTokenNotFoundError' ||
-          firstErr.httpStatus === 404
+          firstErr.error_type === 'BoardTokenNotFoundError'
         );
-        if (isMissingToken && state.lastUpload && state.lastUpload.sealed) {
+        if (isMissingToken && state.lastUpload?.sealed && !state.requireManualBoardRead && !state.boardDirty) {
+          const origin = getValidatedBridgeBase();
+          if (state.lastUpload.origin !== origin) throw firstErr;
           const recovered = await VaultSecurity.openUpload();
-          if (!recovered || run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
+          const current = () => !run.controller.signal.aborted && reqGen === state.requestGen &&
+            getValidatedBridgeBase() === origin && !state.requireManualBoardRead && !state.boardDirty;
+          if (!recovered || recovered.origin !== origin || !current()) throw firstErr;
           showBanner('检测到求解器引擎已重启，正在自动重新同步当前 PCB 工程...', 'info');
-          await inspectBoardBase64(recovered.filename, recovered.base64, {
-            silent: true,
-            keepAnalysis: true,
-            replayingUpload: true,
-            keepGen: true,
-            sample: recovered.sample,
-            identity: recovered.identity,
-            signal: run.controller.signal,
-          });
-          recovered.base64 = null;
-          if (run.controller.signal.aborted || reqGen !== state.requestGen) throw firstErr;
+          try {
+            const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+              silent: true,
+              keepAnalysis: true,
+              replayingUpload: true,
+              origin,
+              keepGen: true,
+              sample: recovered.sample,
+              identity: recovered.identity,
+              signal: run.controller.signal,
+            });
+            if (!restored?.board_token || restored.board_token !== state.boardToken || !current()) throw firstErr;
+          } finally {
+            recovered.base64 = null;
+          }
           return bridgeRequest(path, method, { ...body, board_token: state.boardToken }, reqOpts);
         }
         throw firstErr;
@@ -600,7 +608,6 @@
           applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled, {
             preserveInspectState: true, keepApplied: !!run.partial, keepDrc: !!run.partial,
           });
-          otaController.confirmTask();
         },
       });
     } catch (err) {

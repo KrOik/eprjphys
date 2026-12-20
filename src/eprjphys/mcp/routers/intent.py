@@ -31,19 +31,18 @@ router = DomainRouter(domain="intent", default_toolset="intent")
 @router.tool(
     "draft",
     title="Draft Power Intent YAML",
-    description="Draft an unconfirmed `power-intent.yaml` from a PCB project or netlist JSON.",
     request_model=IntentDraftRequest,
     response_model=IntentDraftResponse,
     lane="write",
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_intent_draft(
     req: IntentDraftRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     return run_intent_draft(
-        input_path=req.input_path,
+        input_path=req.netlist_path,
         output_yaml=req.output_yaml,
         board_path=req.board_path,
         board_ref=req.board_ref,
@@ -53,14 +52,13 @@ def handle_intent_draft(
 
 
 @router.tool(
-    "hydrate",
+    "import",
     title="Hydrate Power Intent Models",
-    description="Import power trees and passive part models into a power-intent specification.",
     request_model=IntentHydrateRequest,
     response_model=IntentHydrateResponse,
     lane="write",
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_intent_hydrate(req: IntentHydrateRequest) -> dict[str, Any]:
     return run_intent_hydrate(
@@ -72,12 +70,8 @@ def handle_intent_hydrate(req: IntentHydrateRequest) -> dict[str, Any]:
 
 
 @router.tool(
-    "glance",
+    "read",
     title="Inspect Power Intent & Rail Roles",
-    description=(
-        "Read `power-intent.yaml` or auto-drafted rail source/sink roles, per-load "
-        "currents/weights, and device thermal dissipation powers for a board."
-    ),
     request_model=IntentGlanceRequest,
     response_model=IntentGlanceResponse,
     lane="normal",
@@ -98,24 +92,20 @@ def handle_intent_glance(
 
 
 @router.tool(
-    "amend",
+    "update",
     title="Amend & Save Power Intent YAML",
-    description=(
-        "Validate and write `power-intent.yaml` (rails, source/sink overrides, per-load "
-        "sink_currents/sink_weights, and device thermal dissipation in W)."
-    ),
     request_model=IntentAmendRequest,
     response_model=IntentAmendResponse,
     lane="write",
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_intent_amend(
     req: IntentAmendRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     return run_intent_amend(
-        req.intent,
+        req.intent.model_dump(mode="json", by_alias=True, exclude_none=True),
         req.output_yaml,
         board_path=req.board_path,
         board_ref=req.board_ref,

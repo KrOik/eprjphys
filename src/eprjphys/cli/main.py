@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -14,15 +15,19 @@ import yaml
 
 from eprjphys import __version__, naming
 from eprjphys.cli.live_commands import add_live_command_parsers, run_live_cli_command
-from eprjphys.cli.shared_engine import run_shared
+from eprjphys.cli.outcome import exception_exit_code, result_exit_code
+from eprjphys.cli.shared_engine import add_engine_args, run_shared, validate_distinct_outputs
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import pick_default_rail
-from eprjphys.core.payload import dumps_canonical, error_envelope
+from eprjphys.core.payload import dumps_canonical
 from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
 from eprjphys.core.watermark import EPWM_SEAL_PREFIX, SURFACE_CODES
+from eprjphys.mcp.arguments import UNSAFE_HELP, add_boolean_flag, add_stdio_options, resolve_dynamic
+from eprjphys.mcp.asgi_host import DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_STATIC_MCP_PATH
 from eprjphys.mcp.compact_views import model_view
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.server import create_mcp_server, run_standalone_stdio
+from eprjphys.mcp.session_binding import SESSION_HEADER
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
@@ -105,31 +110,51 @@ def _skill_directory() -> Path:
 
 def _probe_client_config(
     transport: str,
-    profile: str = naming.PCB_PROFILE,
+    profile: str | None = None,
     *,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool | None = None,
+    host: str = daemon_mod.DEFAULT_DAEMON_HOST,
+    port: int = daemon_mod.DEFAULT_DAEMON_PORT,
 ) -> dict[str, Any]:
     """Print a portable MCP v2 client entry (`stdio`, `standalone`, or `http`)."""
     from eprjphys.server.launcher import is_frozen_build
 
+    host, port = daemon_mod.validate_loopback_endpoint(host, port)
+    profile = profile or naming.STANDARD_PROFILE
+    explicit_static = dynamic_toolsets is False and profile == naming.STANDARD_PROFILE
+    dynamic_toolsets = resolve_dynamic(profile, dynamic_toolsets)
     if transport == "http":
-        if profile == naming.PCB_PROFILE:
-            path = naming.PCB_MCP_PATH
-        elif dynamic_toolsets:
-            path = "/mcp/dynamic"
-        else:
-            path = "/mcp"
-        url = f"http://{daemon_mod.DEFAULT_DAEMON_HOST}:{daemon_mod.DEFAULT_DAEMON_PORT}{path}"
-        return {"mcpServers": {"eprjphys": {"type": "streamable-http", "url": url}}}
+        path = naming.PCB_MCP_PATH if profile == naming.PCB_PROFILE else DEFAULT_STATIC_MCP_PATH
+        if dynamic_toolsets:
+            path = DEFAULT_DYNAMIC_MCP_PATH
+        url = daemon_mod.DaemonConfig(host=host, port=port).base_url + path
+        http_entry: dict[str, Any] = {"type": "streamable-http", "url": url}
+        if dynamic_toolsets:
+            http_entry["headers"] = {SESSION_HEADER: secrets.token_hex(32)}
+            print(
+                "Generate a separate HTTP configuration for each independent client. "
+                "Keep the session header private. Prefer stdio for automatic session isolation.",
+                file=sys.stderr,
+            )
+        return {"mcpServers": {"eprjphys": http_entry}}
 
     frozen = is_frozen_build()
     command = str(Path(sys.executable).absolute())
     args = [] if frozen else ["-P", "-X", "utf8", "-m", "eprjphys"]
     args.extend(["mcp", transport])
+    if transport == "stdio":
+        if host != daemon_mod.DEFAULT_DAEMON_HOST:
+            args.extend(["--host", host])
+        if port != daemon_mod.DEFAULT_DAEMON_PORT:
+            args.extend(["--port", str(port)])
+    elif host != daemon_mod.DEFAULT_DAEMON_HOST or port != daemon_mod.DEFAULT_DAEMON_PORT:
+        raise ValueError("standalone runs in-process and does not use --host or --port.")
     if profile == naming.PCB_PROFILE:
         args.extend(["--profile", profile])
     if dynamic_toolsets:
         args.append("--dynamic-toolsets")
+    elif explicit_static:
+        args.extend(["--dynamic-toolsets", "false"])
     entry: dict[str, Any] = {"command": command, "args": args}
     source = Path(__file__).resolve().parents[2]
     if not frozen and source.name == "src" and (source.parent / "pyproject.toml").is_file():
@@ -139,24 +164,27 @@ def _probe_client_config(
 
 def _probe_codex_config(
     transport: str,
-    profile: str = naming.PCB_PROFILE,
+    profile: str | None = None,
     *,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool | None = None,
+    host: str = daemon_mod.DEFAULT_DAEMON_HOST,
+    port: int = daemon_mod.DEFAULT_DAEMON_PORT,
 ) -> str:
     """Render an MCP v2 launch snippet as Codex TOML."""
-    config = _probe_client_config(transport, profile, dynamic_toolsets=dynamic_toolsets)
+    config = _probe_client_config(
+        transport, profile, dynamic_toolsets=dynamic_toolsets, host=host, port=port
+    )
     entry = config["mcpServers"]["eprjphys"]
 
     def literal(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
 
     if transport == "http":
-        return "\n".join(
-            [
-                "[mcp_servers.eprjphys]",
-                f"url = {literal(entry['url'])}",
-            ]
-        )
+        lines = ["[mcp_servers.eprjphys]", f"url = {literal(entry['url'])}"]
+        if headers := entry.get("headers"):
+            lines.extend(("", "[mcp_servers.eprjphys.http_headers]"))
+            lines.extend(f"{literal(k)} = {literal(v)}" for k, v in headers.items())
+        return "\n".join(lines)
 
     lines = [
         "[mcp_servers.eprjphys]",
@@ -194,7 +222,7 @@ def _cmd_serve(
     quiet: bool = False,
     ota_root: Path | None = None,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool = True,
 ) -> int:
     from eprjphys.server.http_bridge import run_bridge_server
 
@@ -225,7 +253,7 @@ def _load_plan_file(plan_file: Path) -> Any:
 
 def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str, Any]:
     plan_data = _load_plan_file(plan_file)
-    app = create_mcp_server()
+    app = create_mcp_server(dynamic_toolsets=False)
     return macro_service.run_macro_launch(
         plan_data,
         log_path=log_path,
@@ -235,12 +263,28 @@ def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str,
 
 
 def _cmd_plan_resume(log_file: Path) -> dict[str, Any]:
-    app = create_mcp_server()
+    app = create_mcp_server(dynamic_toolsets=False)
     return macro_service.run_macro_recover(
         log_file,
         runtime=app.runtime,
         catalog=app.catalog,
     )
+
+
+def _daemon_config(
+    host: str,
+    port: int,
+    enable_unsafe: bool,
+    dynamic_toolsets: bool,
+) -> daemon_mod.DaemonConfig:
+    extra: list[str] = []
+    if enable_unsafe:
+        extra.append("--enable-unsafe")
+    if dynamic_toolsets:
+        extra.append("--dynamic-toolsets")
+    else:
+        extra.extend(["--dynamic-toolsets", "false"])
+    return daemon_mod.DaemonConfig(host=host, port=port, extra_args=tuple(extra))
 
 
 def _cmd_daemon(
@@ -249,14 +293,9 @@ def _cmd_daemon(
     host: str,
     port: int,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool = True,
 ) -> dict[str, Any]:
-    extra: list[str] = []
-    if enable_unsafe:
-        extra.append("--enable-unsafe")
-    if dynamic_toolsets:
-        extra.append("--dynamic-toolsets")
-    cfg = daemon_mod.DaemonConfig(host=host, port=port, extra_args=tuple(extra))
+    cfg = _daemon_config(host, port, enable_unsafe, dynamic_toolsets)
     if action == "start":
         return daemon_mod.ensure_daemon(cfg, check_abi=True).to_dict()
     if action == "status":
@@ -273,14 +312,16 @@ def _cmd_mcp_stdio(
     host: str,
     port: int,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool | None = None,
     auto_start: bool = True,
     profile: str = "standard",
 ) -> int:
-    extra: list[str] = []
-    if enable_unsafe:
-        extra.append("--enable-unsafe")
-    cfg = daemon_mod.DaemonConfig(host=host, port=port, extra_args=tuple(extra))
+    dynamic_toolsets = resolve_dynamic(profile, dynamic_toolsets)
+    cfg = (
+        daemon_mod.DaemonConfig(host=host, port=port)
+        if profile == naming.PCB_PROFILE
+        else _daemon_config(host, port, enable_unsafe, dynamic_toolsets)
+    )
     return run_stdio_tunnel(
         host=host,
         port=port,
@@ -294,14 +335,14 @@ def _cmd_mcp_stdio(
 def _cmd_mcp_standalone(
     *,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool | None = None,
     profile: str = "standard",
 ) -> int:
     """Launch the standalone in-process MCP v2 stdio server."""
     return run_standalone_stdio(
         profile=profile,
         enable_unsafe=enable_unsafe,
-        dynamic_toolsets=dynamic_toolsets,
+        dynamic_toolsets=resolve_dynamic(profile, dynamic_toolsets),
     )
 
 
@@ -436,7 +477,7 @@ def _add_json_arg(parser: argparse.ArgumentParser) -> None:
 
 def _add_repo_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--repo",
+        "--repo-root",
         type=Path,
         default=Path("."),
         help="Hardware VCS repository root directory (default: current directory).",
@@ -491,6 +532,8 @@ def _format_vcs_human(action: str, payload: dict[str, Any]) -> str:
             )
         return "\n".join(lines)
     if action == "branch":
+        if payload.get("deleted"):
+            return f"Deleted branch {payload['name']}"
         if "branches" in payload:
             lines = []
             for br in payload["branches"]:
@@ -616,13 +659,15 @@ def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
 
 def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.vcs_action)
-    repo = HardwareRepo(args.repo)
+    repo = HardwareRepo(args.repo_root)
     as_json = bool(getattr(args, "as_json", False)) or pretty
 
     if action == "init":
-        payload: dict[str, Any] = repo.init(default_branch=args.branch)
+        from eprjphys.vcs.lifecycle import initialize
+
+        payload: dict[str, Any] = initialize(repo, args.branch)
     elif action == "status":
-        payload = vcs_service.run_vcs_status(repo_root=args.repo, board_path=args.board)
+        payload = vcs_service.run_vcs_status(repo_root=args.repo_root, board_path=args.board)
     elif action == "commit":
         payload = repo.commit(
             args.board,
@@ -634,12 +679,16 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         )
     elif action == "log":
         payload = vcs_service.run_vcs_log(
-            repo_root=args.repo,
+            repo_root=args.repo_root,
             ref=args.ref,
             limit=args.limit,
         )
     elif action == "branch":
-        if args.name is None:
+        if args.delete:
+            if not args.name or args.switch or args.start_ref:
+                raise ValueError("Branch deletion requires just a name and --delete")
+            payload = repo.delete_branch(args.name)
+        elif args.name is None:
             payload = {"branches": repo.list_branches()}
         elif args.switch:
             existing_names = {b["name"] for b in repo.list_branches()}
@@ -667,6 +716,14 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
                 waiver=waiver,
             )
     elif action == "checkout":
+        tracked = (repo.root_dir / repo.get_commit(args.ref)["board_relpath"]).resolve()
+        if (
+            Path(args.out).resolve() == tracked
+            or repo.config_file.parent in Path(args.out).resolve().parents
+        ):
+            raise ValueError(
+                "Use vcs revert to restore the working PCB. Choose a new checkout path."
+            )
         _refuse_overwrite(args.out, force=bool(getattr(args, "force", False)), flag="--out")
         payload = repo.checkout(args.ref, args.out)
     elif action == "lock":
@@ -698,8 +755,8 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         payload = vcs_service.run_vcs_diff(
             args.base,
             args.head,
-            repo_root=args.repo,
-            top_k=args.top_k,
+            repo_root=args.repo_root,
+            top_k=args.limit,
             include_physics=bool(args.with_physics),
             dx_mm=args.dx_mm,
             coupled=bool(args.coupled),
@@ -722,7 +779,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         print(dumps_canonical(payload, pretty=pretty))
     else:
         print(_format_vcs_human(action, payload))
-    return 0
+    return result_exit_code(payload)
 
 
 def _cmd_ci_init(args: argparse.Namespace, *, pretty: bool) -> int:
@@ -792,14 +849,16 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
         manifest_path=manifest_path,
         target=args.target,
         base_board=args.base,
-        repo_root=args.repo,
+        repo_root=args.repo_root,
         base_ref=args.base_ref,
         out_dir=args.out_dir,
         write_visual_diff=bool(args.visual_diff),
         commit_id=args.commit_id,
         require_full_signoff=bool(getattr(args, "require_full_signoff", False)),
-        host_drc=args.host_drc, intent_override=args.intent_override,
-        layout_limit_overrides=args.layout_limits, rule_overrides=args.rule_overrides,
+        host_drc=args.host_drc,
+        intent_override=args.intent_override,
+        layout_limit_overrides=args.layout_limits,
+        rule_overrides=args.rule_overrides,
     )
 
     artifacts = dict(result.get("artifacts") or {})
@@ -862,7 +921,7 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
     )
     from eprjphys.core.gate_findings import exit_code as gate_exit_code
 
-    action = str(args.cli_action)
+    action = "padcheck" if args.cli_action == "pads" else args.cli_action
     board_path: Path = args.board
     strict = bool(getattr(args, "strict", False))
 
@@ -879,8 +938,12 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
 
             min_score = getattr(args, "min_score", None)
             result = gate_service.run_pcb_gate(
-                action, board_path, pcb_index=args.pcb_index, strict=strict,
-                design=_load_json_mapping(getattr(args, "design", None)), min_score=min_score,
+                action,
+                board_path,
+                pcb_index=args.pcb_index,
+                strict=strict,
+                design=_load_json_mapping(getattr(args, "design", None)),
+                min_score=min_score,
             )
             code = gate_exit_code(result, min_score=min_score)
             if args.summary:
@@ -1050,10 +1113,10 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
     return EXIT_NOT_RUNNABLE
 
 
-def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
+def _cmd_watermark(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
-    if action == "weave":
-        result = vcs_service.run_hallmark_weave(
+    if action == "embed":
+        result = vcs_service.run_watermark_embed(
             src_path=args.src,
             dst_path=args.out,
             text=args.text,
@@ -1064,7 +1127,7 @@ def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
             key=args.key,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if action == "extract":
         if args.text is not None and args.target is not None:
             raise ValueError("Provide either <target> or --text, not both.")
@@ -1083,7 +1146,7 @@ def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
                 raise FileNotFoundError(f"Watermark target file not found: {raw_target}")
         else:
             raise ValueError("Provide a file <target> or --text <text> to extract a watermark.")
-        result = vcs_service.run_hallmark_extract(
+        result = vcs_service.run_watermark_extract(
             path=path,
             text=text,
             require_valid_mac=not bool(args.allow_invalid_mac),
@@ -1091,8 +1154,8 @@ def _cmd_hallmark(args: argparse.Namespace, *, pretty: bool) -> int:
         )
         print(dumps_canonical(result, pretty=pretty))
         if bool(args.strict) and not bool(result.get("verified")):
-            return 1
-        return 0
+            return result_exit_code(result, failure="Watermark verification failed.")
+        return result_exit_code(result)
     return 1
 
 
@@ -1101,7 +1164,7 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
     if action == "summary":
         result = kit_service.run_telemetry_summary()
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if action == "privacy":
         result = kit_service.run_telemetry_privacy(
             enabled=args.enabled,
@@ -1112,7 +1175,7 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
             batch_size=args.batch_size,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if action == "flush":
         result = get_telemetry_tracker().flush(
             timeout_s=float(args.timeout),
@@ -1120,8 +1183,8 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
             force=bool(args.force),
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0 if result.get("ok") else 1
-    if action == "dossier":
+        return result_exit_code(result)
+    if action == "export":
         dossier = get_telemetry_tracker().export_dossier(
             out_path=args.out,
             include_recent_events=int(args.recent),
@@ -1138,12 +1201,17 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
         else:
             out_payload = {"ok": True, **dossier}
         print(dumps_canonical(out_payload, pretty=pretty))
-        return 0
+        return result_exit_code(out_payload)
     return 1
 
 
 def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("board", type=Path, help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.")
+    parser.add_argument(
+        "board",
+        metavar="BOARD_PATH",
+        type=Path,
+        help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.",
+    )
     parser.add_argument("--net", type=str, default=None, help="Target power net to solve.")
     parser.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
     parser.add_argument(
@@ -1188,15 +1256,20 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
     )
 
     parser.add_argument(
-        "--roi-bc-mode", choices=("flux_matched", "dirichlet", "schur"), default="flux_matched",
+        "--roi-bc-mode",
+        choices=("flux_matched", "dirichlet", "schur"),
+        default="flux_matched",
         help="Schur enables joint load-adjoint refinement; one-way modes require --roi-zoom.",
     )
     parser.add_argument(
-        "--calibrate-vias", action="store_true",
+        "--calibrate-vias",
+        action="store_true",
         help="Use passive log self-response calibration on intact via contacts.",
     )
     parser.add_argument(
-        "--port-radius-mm", type=float, default=None,
+        "--port-radius-mm",
+        type=float,
+        default=None,
         help="Physical circular electrode radius for DC port calibration (mm).",
     )
     parser.add_argument(
@@ -1231,41 +1304,20 @@ def _add_endpoint_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-_LEGACY_ACTION_ATTR: dict[str, str] = {
-    "plan": "plan_action",
-    "vcs": "vcs_action",
-    "ci": "ci_action",
-}
-
-_CLI_INTERNAL_DISPATCH: dict[tuple[str, str], tuple[str, ...]] = {
-    ("kit", "about"): ("version",),
-    ("kit", "preflight"): ("doctor",),
-    ("kit", "calibrate"): ("bench",),
-    ("kit", "durations"): ("timing-diff",),
-    ("board", "sanity"): ("validate",),
-    ("board", "contrast"): ("diff",),
-    ("intent", "draft"): ("draft-intent",),
-    ("power", "solve"): ("analyze",),
-    ("power", "triage"): ("scan-rails",),
-    ("power", "heatmap"): ("report",),
-    ("signal", "impedance"): ("impedance",),
-    ("remedy", "propose"): ("patch",),
-    ("macro", "launch"): ("plan", "run"),
-    ("macro", "recover"): ("plan", "resume"),
-    ("chronicle", "genesis"): ("vcs", "init"),
-    ("chronicle", "overview"): ("vcs", "status"),
-    ("chronicle", "snapshot"): ("vcs", "commit"),
-    ("chronicle", "timeline"): ("vcs", "log"),
-    ("chronicle", "lineage"): ("vcs", "branch"),
-    ("chronicle", "milestone"): ("vcs", "tag"),
-    ("chronicle", "retrieve"): ("vcs", "checkout"),
-    ("chronicle", "claim"): ("vcs", "lock"),
-    ("chronicle", "vacate"): ("vcs", "unlock"),
-    ("chronicle", "holders"): ("vcs", "locks"),
-    ("chronicle", "divergence"): ("vcs", "diff"),
-    ("chronicle", "journal"): ("vcs", "ledger"),
-    ("gate", "bootstrap"): ("ci", "init"),
-    ("gate", "verdict"): ("ci", "run"),
+_CLI_OPERATIONS = {
+    ("kit", "info"): "version",
+    ("kit", "benchmark"): "bench",
+    ("kit", "timing"): "timing-diff",
+    ("intent", "draft"): "draft-intent",
+    ("intent", "import"): "hydrate",
+    ("power", "solve"): "analyze",
+    ("power", "scan"): "scan-rails",
+    ("power", "heatmap"): "report",
+    ("power", "via-study"): "viastudy",
+    ("power", "pdn-impedance"): "zprofile",
+    ("signal", "ground-noise"): "gndnoise",
+    ("signal", "return-study"): "loopstudy",
+    ("patch", "propose"): "patch",
 }
 
 
@@ -1291,18 +1343,32 @@ def _add_domain_parsers(sub: Any) -> dict[str, Any]:
 
 
 def _bind_internal_command(args: argparse.Namespace) -> None:
-    """Translate ``<domain> <action>`` into internal dispatcher fields."""
-    mapped = _CLI_INTERNAL_DISPATCH.get((args.domain, args.cli_action), (args.cli_action,))
-    args.command = mapped[0]
-    attr = _LEGACY_ACTION_ATTR.get(mapped[0])
-    if attr is not None:
-        setattr(args, attr, mapped[1] if len(mapped) > 1 else None)
+    """Dispatch on the complete domain/action path; different domains may reuse a verb."""
+    if args.domain in {"vcs", "plan", "ci"}:
+        args.command = args.domain
+        setattr(args, args.domain + "_action", args.cli_action)
+    else:
+        args.command = _CLI_OPERATIONS.get((args.domain, args.cli_action), args.cli_action)
+
+
+def _report_limit(value: str) -> int:
+    limit = int(value)
+    if not 1 <= limit <= 200:
+        raise argparse.ArgumentTypeError("expected 1 to 200")
+    return limit
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, allow_abbrev=False, **kwargs)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="eprjphys",
         description="Deterministic board-level electro-thermal and return-path pre-check CLI.",
+        epilog="Exit codes are 0 for success, 1 for failed execution or checks, and 2 for "
+        "invalid arguments or configuration.",
     )
     parser.add_argument(
         "--pretty",
@@ -1314,21 +1380,29 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
     dom = _add_domain_parsers(sub)
     add_live_command_parsers(dom)
-    about = dom["kit"].add_parser("about", help="Print version, demo, skill path or MCP config.")
+    about = dom["kit"].add_parser("info", help="Print version, demo, skill path or MCP config.")
+    _add_endpoint_args(about)
     about.add_argument(
         "--profile",
         choices=("standard", naming.PCB_PROFILE),
-        default=naming.PCB_PROFILE,
-        help="standard includes workspace, CI and VCS tools.",
+        default=None,
+        help="Defaults to standard. Use pcb-probes for the three read-only probes.",
     )
-    about.add_argument(
+    add_boolean_flag(
+        about,
         "--dynamic-toolsets",
-        action="store_true",
-        help="Include --dynamic-toolsets in generated stdio/standalone MCP configs.",
+        "Use the standard profile with per-session toolsets. Generate a separate dynamic HTTP "
+        "configuration per client or prefer stdio.",
+        default=None,
     )
     about_output = about.add_mutually_exclusive_group()
     about_output.add_argument(
         "--skill-dir", action="store_true", help="Print the directory containing SKILL.md."
+    )
+    about_output.add_argument(
+        "--agent-setup",
+        action="store_true",
+        help="Print the bundled agent setup guide for the engine, Skill, MCP and extension.",
     )
     about_output.add_argument(
         "--demo-board", action="store_true", help="Print the path to the bundled example PCB."
@@ -1349,12 +1423,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     doctor_p = dom["kit"].add_parser(
-        "preflight", help="Inspect solver stack and lceda-pro CLI availability."
+        "doctor", help="Inspect solver stack and lceda-pro CLI availability."
     )
     _add_pretty_arg(doctor_p)
 
     bench_p = dom["kit"].add_parser(
-        "calibrate",
+        "benchmark",
         help=(
             "Run built-in analytical vs FVM, JLC impedance, 2R junction, "
             "and optional external reference calibration."
@@ -1380,7 +1454,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(draft)
 
     validate_p = dom["board"].add_parser(
-        "sanity",
+        "validate",
         help=(
             "Parse and validate a JLC .eprj3/.epro2/.epcb2 board structure "
             "(or list JLC stackup presets)."
@@ -1388,6 +1462,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate_p.add_argument(
         "board",
+        metavar="BOARD_PATH",
         nargs="?",
         type=Path,
         default=None,
@@ -1420,7 +1495,7 @@ def build_parser() -> argparse.ArgumentParser:
     from eprjphys.core.topology_index import TOPOLOGY_VIEWS
 
     topology = dom["board"].add_parser("topology", help="Extract board topology and paths.")
-    topology.add_argument("board", type=Path)
+    topology.add_argument("board", metavar="BOARD_PATH", type=Path)
     topology.add_argument("--pcb-index", type=int, help="Limit topology to one PCB document.")
     topology.add_argument(
         "--domain", dest="topo_domain", choices=("all", "power", "data", "clock"), default="all"
@@ -1448,6 +1523,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pinout_p.add_argument(
         "board",
+        metavar="BOARD_PATH",
         type=Path,
         help="Input .epro2, .eprj3, .esch2, EDA netlist .json, or PCB file.",
     )
@@ -1483,7 +1559,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--page", action="append", help="One sheet title, including any commas. Repeat as needed."
     )
     pinout_p.add_argument(
-        "--no-pcb-parity", action="store_false", dest="include_pcb_parity",
+        "--no-pcb-parity",
+        action="store_false",
+        dest="include_pcb_parity",
         help="Skip the PCB cross-check for sheet-only reads.",
     )
     pinout_p.add_argument("--search", help="Search names within the selected scope.")
@@ -1507,15 +1585,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run 2.5D DC IR-Drop, via check, optional electro-thermal, and return-path analysis.",
     )
     _add_analysis_args(analyze_p)
-    analyze_p.add_argument("--top-n", type=int, default=10, help="Top-N hotspots to report.")
+    analyze_p.add_argument(
+        "--limit", type=_report_limit, default=10, help="Maximum hotspots to report."
+    )
     analyze_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
+    add_engine_args(analyze_p)
     _add_pretty_arg(analyze_p)
 
     scan_p = dom["power"].add_parser(
-        "triage",
+        "scan",
         help="Scan all analyzable power rails on a board and rank by severity.",
     )
-    scan_p.add_argument("board", type=Path, help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.")
+    scan_p.add_argument(
+        "board",
+        metavar="BOARD_PATH",
+        type=Path,
+        help="Input .eprj3 directory, .epro2 ZIP, or .epcb2.",
+    )
     scan_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
     scan_p.add_argument("--dx-mm", type=float, default=0.5, help="FVM grid spacing in mm.")
     scan_p.add_argument(
@@ -1543,10 +1629,10 @@ def build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--max-density-a-mm2", type=float, help="Current density cap (A/mm²).")
     _add_pretty_arg(scan_p)
 
-    for domain, action in (("signal", "coverage"), ("remedy", "stitch")):
+    for domain, action in (("signal", "coverage"), ("patch", "stitch")):
         cmd = next(c for c in naming.COMMANDS if c.cli_path == (domain, action))
         sp = dom[domain].add_parser(action, help=cmd.summary, description=cmd.summary)
-        sp.add_argument("board", type=Path)
+        sp.add_argument("board", metavar="BOARD_PATH", type=Path)
         sp.add_argument("--ground-nets", help="Comma-separated reference nets")
         sp.add_argument("--nets", help="Comma-separated target nets")
         sp.add_argument(
@@ -1582,6 +1668,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     imp_p.add_argument(
         "board",
+        metavar="BOARD_PATH",
         nargs="?",
         type=Path,
         default=None,
@@ -1686,22 +1773,30 @@ def build_parser() -> argparse.ArgumentParser:
             "Optional explicit topology for standalone JLC calculator (microstrip|stripline|cpwg)."
         ),
     )
-    imp_p.add_argument("--top-n", type=int, default=20, help="Top-N worst checks to report.")
+    imp_p.add_argument(
+        "--limit",
+        type=_report_limit,
+        default=20,
+        help="Maximum number of worst-case checks to report.",
+    )
     imp_p.add_argument("--out-json", type=Path, default=None, help="Optional JSON output path.")
     imp_p.add_argument("--solver", choices=["formula", "auto", "field_2d"], default="formula")
     imp_p.add_argument("--include-fab-band", action="store_true")
+    add_engine_args(imp_p)
     _add_pretty_arg(imp_p)
 
     for domain, action, summary in (
-        ("power", "viastudy", "Preview DC drop and loss after copper or via edits."),
+        ("power", "via-study", "Preview DC drop and loss after copper or via edits."),
         (
             "signal",
-            "loopstudy",
+            "return-study",
             "Preview ground copper, via and decoupling edits at one frequency or over a sweep.",
         ),
     ):
         study = dom[domain].add_parser(action, help=summary, description=summary)
-        study.add_argument("board", type=Path, help="Input JLC or KiCad board (read-only).")
+        study.add_argument(
+            "board", metavar="BOARD_PATH", type=Path, help="Input JLC or KiCad board (read-only)."
+        )
         study.add_argument("--intent", type=Path, help="Power intent YAML for the trial.")
         study.add_argument(
             "--config",
@@ -1721,7 +1816,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_studies(dom)
     register_probes(dom)
     gnd_p = dom["signal"].add_parser(
-        "gndnoise",
+        "ground-noise",
         help=(
             "Run 2.5D copper GND return-current, plane-resonance (R+jwL+jwC), and "
             "noise coupling scan (DC~300 MHz)."
@@ -1729,6 +1824,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gnd_p.add_argument(
         "board",
+        metavar="BOARD_PATH",
         type=Path,
         help="Input .eprj3 directory, .epro2 ZIP, .epcb2, or KiCad .kicad_pcb.",
     )
@@ -1816,7 +1912,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(gnd_p)
 
     diff_p = dom["board"].add_parser(
-        "contrast",
+        "diff",
         help="Compare two PCB revisions across rails, return paths, and impedance for CI gating.",
     )
     diff_p.add_argument(
@@ -1870,7 +1966,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
         help="Peak temperature regression tolerance in C (default: 1.0).",
     )
-    diff_p.add_argument("--top-n", type=int, default=20, help="Top-N rail diffs to report.")
+    diff_p.add_argument(
+        "--limit", type=_report_limit, default=20, help="Maximum rail diffs to report."
+    )
     diff_p.add_argument(
         "--out-md",
         type=Path,
@@ -1881,7 +1979,7 @@ def build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument(
         "--fail-on-regression",
         action="store_true",
-        help="Exit with code 2 when any physical regression is detected.",
+        help="Exit with code 1 when any physical regression is detected.",
     )
     _add_pretty_arg(diff_p)
 
@@ -1891,19 +1989,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_analysis_args(report_p)
     report_p.add_argument("-o", "--output", type=Path, required=True, help="Output HTML path.")
-    report_p.add_argument("--top-n", type=int, default=10, help="Top-N hotspots to include.")
+    report_p.add_argument(
+        "--limit", type=_report_limit, default=10, help="Maximum hotspots to include."
+    )
     _add_pretty_arg(report_p)
 
-    patch_p = dom["remedy"].add_parser(
+    patch_p = dom["patch"].add_parser(
         "propose",
         help="Generate and optionally apply Shapely-verified DRC-gated layout patches.",
     )
     _add_analysis_args(patch_p)
     patch_p.add_argument(
-        "--top-n",
-        type=int,
+        "--limit",
+        type=_report_limit,
         default=10,
-        help="Top-N patches and downgrade recommendations to include.",
+        help="Maximum patches and downgrade recommendations to include.",
     )
     patch_mode = patch_p.add_mutually_exclusive_group()
     patch_mode.add_argument(
@@ -1941,64 +2041,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the thin MCP v2 stdio tunnel to the local Streamable HTTP daemon.",
     )
     _add_endpoint_args(mcp_stdio_p)
-    mcp_stdio_p.add_argument(
-        "--profile",
-        choices=("standard", naming.PCB_PROFILE),
-        default="standard",
-        help="Tool exposure profile ('standard' or 'pcb-probes').",
-    )
-    mcp_stdio_p.add_argument(
-        "--dynamic-toolsets",
-        action="store_true",
-        help="Start with discovery tools and unlock domain toolsets per session.",
-    )
-    mcp_stdio_p.add_argument(
-        "--enable-unsafe",
-        action="store_true",
-        help="Unlock gated raw live-EDA invocation tools when spawning the daemon.",
-    )
+    add_stdio_options(mcp_stdio_p)
     mcp_stdio_p.add_argument(
         "--no-auto-start",
         action="store_true",
-        help="Do not auto-start or rollover the local daemon before connecting.",
+        help="Do not auto-start the local daemon before connecting.",
     )
 
     mcp_standalone_p = dom["mcp"].add_parser(
         "standalone",
         help="Run the in-process standalone MCP v2 stdio server (without daemon).",
     )
-    mcp_standalone_p.add_argument(
-        "--profile",
-        choices=("standard", naming.PCB_PROFILE),
-        default="standard",
-        help="Tool exposure profile ('standard' or 'pcb-probes').",
-    )
-    mcp_standalone_p.add_argument(
-        "--dynamic-toolsets",
-        action="store_true",
-        help="Start with discovery tools and unlock domain toolsets per session.",
-    )
-    mcp_standalone_p.add_argument(
-        "--enable-unsafe",
-        action="store_true",
-        help="Unlock gated raw live-EDA invocation tools.",
-    )
+    add_stdio_options(mcp_standalone_p)
 
     mcp_http_p = dom["mcp"].add_parser(
         "serve-http",
-        help="Serve MCP v2 Streamable HTTP (/mcp, /mcp/pcb-probes) and JLC bridge in foreground.",
+        help="Serve MCP and JLC bridge in foreground "
+        "(/mcp, /mcp/dynamic, /mcp/static, /mcp/pcb-probes).",
     )
     _add_endpoint_args(mcp_http_p)
-    mcp_http_p.add_argument(
+    add_boolean_flag(
+        mcp_http_p,
         "--dynamic-toolsets",
-        action="store_true",
-        help="Enable dynamic per-session toolsets on /mcp.",
+        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
+        default=True,
     )
-    mcp_http_p.add_argument(
-        "--enable-unsafe",
-        action="store_true",
-        help="Unlock gated raw live-EDA invocation tools.",
-    )
+    add_boolean_flag(mcp_http_p, "--enable-unsafe", UNSAFE_HELP)
     mcp_http_p.add_argument(
         "--ota-root",
         type=Path,
@@ -2025,16 +2093,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional local OTA bundle store directory.",
     )
-    daemon_run_p.add_argument(
+    add_boolean_flag(
+        daemon_run_p,
         "--dynamic-toolsets",
-        action="store_true",
-        help="Enable dynamic per-session toolsets on /mcp.",
+        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
+        default=True,
     )
-    daemon_run_p.add_argument(
-        "--enable-unsafe",
-        action="store_true",
-        help="Unlock gated raw live-EDA invocation tools.",
-    )
+    add_boolean_flag(daemon_run_p, "--enable-unsafe", UNSAFE_HELP)
     daemon_run_p.add_argument(
         "--quiet",
         action="store_true",
@@ -2046,15 +2111,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Start (or ABI-rollover) the detached local EprjPhys daemon.",
     )
     _add_endpoint_args(daemon_start_p)
-    daemon_start_p.add_argument(
+    add_boolean_flag(
+        daemon_start_p,
         "--dynamic-toolsets",
-        action="store_true",
-        help="Enable dynamic per-session toolsets when spawning the daemon.",
+        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
+        default=True,
     )
-    daemon_start_p.add_argument(
+    add_boolean_flag(
+        daemon_start_p,
         "--enable-unsafe",
-        action="store_true",
-        help="Unlock gated raw live-EDA invocation tools when spawning the daemon.",
+        UNSAFE_HELP,
     )
     _add_pretty_arg(daemon_start_p)
 
@@ -2068,7 +2134,7 @@ def build_parser() -> argparse.ArgumentParser:
         _add_pretty_arg(act_p)
 
     timing_p = dom["kit"].add_parser(
-        "durations",
+        "timing",
         help="Aggregate schema_version=1 timing JSONL files or compare baseline vs current runs.",
     )
     timing_p.add_argument(
@@ -2098,8 +2164,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output path to write rendered report.",
     )
 
-    plan_run_p = dom["macro"].add_parser(
-        "launch",
+    plan_run_p = dom["plan"].add_parser(
+        "run",
         help="Execute a JSON/YAML DAG design plan with write-ahead JSONL journaling.",
     )
     plan_run_p.add_argument("plan_file", type=Path, help="Input plan JSON or YAML file.")
@@ -2111,38 +2177,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(plan_run_p)
 
-    plan_resume_p = dom["macro"].add_parser(
-        "recover",
+    plan_resume_p = dom["plan"].add_parser(
+        "resume",
         help="Safely resume an incomplete DAG plan run from its JSONL journal.",
     )
     plan_resume_p.add_argument("log_file", type=Path, help="Path to existing JSONL run journal.")
     _add_pretty_arg(plan_resume_p)
 
     # ------------------------------------------------------------------
-    # Hardware revision store (`eprjphys chronicle ...`)
+    # Hardware revision store (`eprjphys vcs ...`)
     # ------------------------------------------------------------------
 
-    vcs_init_p = dom["chronicle"].add_parser(
-        "genesis", help="Initialize a local .eprjphys Hardware VCS repo."
+    vcs_init_p = dom["vcs"].add_parser(
+        "init", help="Initialize a local .eprjphys Hardware VCS repo."
     )
     _add_repo_arg(vcs_init_p)
     vcs_init_p.add_argument("--branch", type=str, default="main", help="Default branch name.")
     _add_json_arg(vcs_init_p)
 
-    vcs_status_p = dom["chronicle"].add_parser(
-        "overview",
+    vcs_status_p = dom["vcs"].add_parser(
+        "status",
         help="Show active branch, HEAD commit, SVN locks, and optional board dirty state.",
     )
     vcs_status_p.add_argument(
-        "board", nargs="?", type=Path, default=None, help="Optional working board path."
+        "board",
+        metavar="BOARD_PATH",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Optional working board path.",
     )
     _add_repo_arg(vcs_status_p)
     _add_json_arg(vcs_status_p)
 
-    vcs_commit_p = dom["chronicle"].add_parser(
-        "snapshot", help="Snapshot and commit a board revision into the content-addressed store."
+    vcs_commit_p = dom["vcs"].add_parser(
+        "commit", help="Snapshot and commit a board revision into the content-addressed store."
     )
-    vcs_commit_p.add_argument("board", type=Path, help="Board file or directory to commit.")
+    vcs_commit_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Board file or directory to commit."
+    )
     vcs_commit_p.add_argument("-m", "--message", type=str, required=True, help="Commit message.")
     _add_repo_arg(vcs_commit_p)
     vcs_commit_p.add_argument("--author", type=str, default="engineer", help="Commit author.")
@@ -2155,15 +2228,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_commit_p)
 
-    vcs_log_p = dom["chronicle"].add_parser(
-        "timeline", help="Show commit timeline with tags and CI badges."
-    )
+    vcs_log_p = dom["vcs"].add_parser("log", help="Show commit timeline with tags and CI badges.")
     _add_repo_arg(vcs_log_p)
     vcs_log_p.add_argument("--ref", type=str, default=None, help="Starting ref (default: HEAD).")
-    vcs_log_p.add_argument("--limit", type=int, default=20, help="Maximum commits to display.")
+    vcs_log_p.add_argument(
+        "--limit", type=_report_limit, default=20, help="Maximum commits to display."
+    )
     _add_json_arg(vcs_log_p)
 
-    vcs_branch_p = dom["chronicle"].add_parser("lineage", help="List, create, or switch branches.")
+    vcs_branch_p = dom["vcs"].add_parser("branch", help="List, create, or switch branches.")
     vcs_branch_p.add_argument(
         "name", nargs="?", type=str, default=None, help="Optional branch name to create/switch."
     )
@@ -2176,10 +2249,13 @@ def build_parser() -> argparse.ArgumentParser:
     vcs_branch_p.add_argument(
         "--start-ref", type=str, default=None, help="Base ref for a newly created branch."
     )
+    vcs_branch_p.add_argument(
+        "--delete", action="store_true", help="Delete an inactive unprotected branch."
+    )
     _add_json_arg(vcs_branch_p)
 
-    vcs_tag_p = dom["chronicle"].add_parser(
-        "milestone", help="List or create release tags with optional CI check gate and waiver."
+    vcs_tag_p = dom["vcs"].add_parser(
+        "tag", help="List or create release tags with optional CI check gate and waiver."
     )
     vcs_tag_p.add_argument(
         "name", nargs="?", type=str, default=None, help="Optional tag name to create."
@@ -2211,8 +2287,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_tag_p)
 
-    vcs_checkout_p = dom["chronicle"].add_parser(
-        "retrieve", help="Restore exact byte-verified board artifact for a VCS ref."
+    vcs_checkout_p = dom["vcs"].add_parser(
+        "checkout", help="Restore exact byte-verified board artifact for a VCS ref."
     )
     vcs_checkout_p.add_argument("ref", type=str, help="Commit ID, branch, tag, or HEAD~N.")
     vcs_checkout_p.add_argument("--out", type=Path, required=True, help="Destination output path.")
@@ -2222,8 +2298,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_checkout_p)
     _add_json_arg(vcs_checkout_p)
 
-    vcs_lock_p = dom["chronicle"].add_parser(
-        "claim", help="Acquire an SVN-style exclusive binary lock lease on a board target."
+    vcs_lock_p = dom["vcs"].add_parser(
+        "lock", help="Acquire an SVN-style exclusive binary lock lease on a board target."
     )
     vcs_lock_p.add_argument("target", type=str, help="Board target path to lock.")
     vcs_lock_p.add_argument("--owner", type=str, required=True, help="Lock owner identity.")
@@ -2237,9 +2313,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_lock_p)
     _add_json_arg(vcs_lock_p)
 
-    vcs_unlock_p = dom["chronicle"].add_parser(
-        "vacate", help="Release an SVN-style binary lock lease."
-    )
+    vcs_unlock_p = dom["vcs"].add_parser("unlock", help="Release an SVN-style binary lock lease.")
     vcs_unlock_p.add_argument("target", type=str, help="Locked board target path.")
     vcs_unlock_p.add_argument("--owner", type=str, default=None, help="Lock owner identity.")
     vcs_unlock_p.add_argument("--lock-id", type=str, default=None, help="Specific lock_id.")
@@ -2249,8 +2323,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(vcs_unlock_p)
     _add_json_arg(vcs_unlock_p)
 
-    vcs_locks_p = dom["chronicle"].add_parser(
-        "holders", help="List active (or expired) binary board locks."
+    vcs_locks_p = dom["vcs"].add_parser(
+        "locks", help="List active (or expired) binary board locks."
     )
     _add_repo_arg(vcs_locks_p)
     vcs_locks_p.add_argument(
@@ -2258,8 +2332,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(vcs_locks_p)
 
-    vcs_diff_p = dom["chronicle"].add_parser(
-        "divergence",
+    vcs_diff_p = dom["vcs"].add_parser(
+        "diff",
         help="Semantic PCB diff (BOM, placement, netlist, copper, optional physics & 2D HTML).",
     )
     vcs_diff_p.add_argument("base", type=str, help="Base VCS ref or board path.")
@@ -2275,7 +2349,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--coupled", action="store_true", help="Enable coupled electro-thermal physics diff."
     )
     vcs_diff_p.add_argument("--intent", type=Path, default=None, help="Optional power-intent.yaml.")
-    vcs_diff_p.add_argument("--top-k", type=int, default=20, help="Top-K ECN items in summary.")
+    vcs_diff_p.add_argument(
+        "--limit", type=_report_limit, default=20, help="Maximum ECN items in summary."
+    )
     vcs_diff_p.add_argument(
         "--out-html", type=Path, default=None, help="Write 100%% offline 2D visual diff HTML."
     )
@@ -2285,24 +2361,30 @@ def build_parser() -> argparse.ArgumentParser:
     vcs_diff_p.add_argument("--out-csv", type=Path, default=None, help="Write ECN CSV table.")
     _add_json_arg(vcs_diff_p)
 
-    vcs_ledger_p = dom["chronicle"].add_parser(
-        "journal", help="Inspect append-only QoR & CI metric ledger history."
+    vcs_ledger_p = dom["vcs"].add_parser(
+        "ledger", help="Inspect append-only QoR & CI metric ledger history."
     )
     _add_repo_arg(vcs_ledger_p)
     vcs_ledger_p.add_argument("--branch", type=str, default=None, help="Filter by branch name.")
     vcs_ledger_p.add_argument("--commit-id", type=str, default=None, help="Filter by commit ID.")
-    vcs_ledger_p.add_argument("--limit", type=int, default=50, help="Maximum entries to return.")
+    vcs_ledger_p.add_argument(
+        "--limit", type=_report_limit, default=50, help="Maximum entries to return."
+    )
     _add_json_arg(vcs_ledger_p)
 
     # ------------------------------------------------------------------
-    # Hardware CI signoff (`eprjphys gate ...`)
+    # Hardware CI signoff (`eprjphys ci ...`)
     # ------------------------------------------------------------------
 
-    ci_init_p = dom["gate"].add_parser(
-        "bootstrap", help="Scaffold eprjphys.yaml and CI provider workflow YAML files."
+    ci_init_p = dom["ci"].add_parser(
+        "init", help="Scaffold eprjphys.yaml and CI provider workflow YAML files."
     )
     ci_init_p.add_argument(
-        "--board", type=str, default="board.epro2", help="Board path recorded in eprjphys.yaml."
+        "--board-path",
+        dest="board",
+        type=str,
+        default="board.epro2",
+        help="Board path recorded in eprjphys.yaml.",
     )
     ci_init_p.add_argument(
         "--name", type=str, default="hardware-project", help="Hardware project name."
@@ -2330,12 +2412,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(ci_init_p)
 
-    ci_run_p = dom["gate"].add_parser(
-        "verdict",
+    ci_run_p = dom["ci"].add_parser(
+        "run",
         help="Execute multi-stage hardware CI signoff (exits 0=pass/warn, 1=gate fail, 2=error).",
     )
     ci_run_p.add_argument(
         "board",
+        metavar="BOARD_PATH",
         nargs="?",
         type=Path,
         default=None,
@@ -2352,10 +2435,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ci_run_p.add_argument("--base", type=Path, default=None, help="Baseline board path for diffs.")
     ci_run_p.add_argument(
-        "--repo", type=Path, default=None, help="Optional Hardware VCS repository root."
+        "--repo-root", type=Path, default=None, help="Optional Hardware VCS repository root."
     )
     ci_run_p.add_argument(
-        "--base-ref", type=str, default=None, help="Baseline VCS ref (requires --repo)."
+        "--base-ref", type=str, default=None, help="Baseline VCS ref (requires --repo-root)."
     )
     ci_run_p.add_argument(
         "--commit-id",
@@ -2398,24 +2481,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json_arg(ci_run_p)
 
-    padcheck_p = dom["gate"].add_parser(
-        "padcheck",
+    padcheck_p = dom["ci"].add_parser(
+        "pads",
         help="Run true-polygon pad, solder-mask dam, internal cutout, and body clearance checks.",
     )
-    padcheck_p.add_argument("board", type=Path, help="Input board path (.eprj3/.epro2/.epcb2).")
+    padcheck_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Input board path (.eprj3/.epro2/.epcb2)."
+    )
     padcheck_p.add_argument(
         "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
     )
     _add_pretty_arg(padcheck_p)
 
-    dfm_p = dom["gate"].add_parser(
+    dfm_p = dom["ci"].add_parser(
         "dfm",
         help=(
             "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) "
             "with pour-coverage verification."
         ),
     )
-    dfm_p.add_argument("board", type=Path, help="Input board path (.eprj3/.epro2/.epcb2).")
+    dfm_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Input board path (.eprj3/.epro2/.epcb2)."
+    )
     dfm_p.add_argument(
         "--design", type=Path, default=None, help="Optional design.json path (pcb.rules)."
     )
@@ -2434,15 +2521,18 @@ def build_parser() -> argparse.ArgumentParser:
             "--pcb-index", type=int, help="1-based selection from board neighborhood --view boards."
         )
         check.add_argument(
-            "--summary", action="store_true",
+            "--summary",
+            action="store_true",
             help="Show the verdict, counts, skipped checks and examples, keeping the exit status.",
         )
 
-    collision_p = dom["gate"].add_parser(
+    collision_p = dom["ci"].add_parser(
         "collision",
         help="Run local 3D component-body OBJ mesh collision and float/sink height checks.",
     )
-    collision_p.add_argument("board", type=Path, help="Input board/project path.")
+    collision_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Input board/project path."
+    )
     collision_p.add_argument(
         "--obj", type=Path, default=None, help="Optional pre-exported .obj or .zip 3D mesh path."
     )
@@ -2458,14 +2548,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(collision_p)
 
-    assertions_p = dom["gate"].add_parser(
+    assertions_p = dom["ci"].add_parser(
         "assertions",
         help=(
             "Verify declarative placement/routing intents (pcb.review) "
             "and electrical design intents."
         ),
     )
-    assertions_p.add_argument("board", type=Path, help="Input board/project path.")
+    assertions_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Input board/project path."
+    )
     assertions_p.add_argument(
         "--design", type=Path, default=None, help="Optional design.json path (pcb.review/expect)."
     )
@@ -2477,14 +2569,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(assertions_p)
 
-    electrical_p = dom["gate"].add_parser(
+    electrical_p = dom["ci"].add_parser(
         "electrical",
         help=(
             "Run schematic ERC, schematic-to-PCB pin parity netcheck, "
             "layout lint, and netlist audit bundle."
         ),
     )
-    electrical_p.add_argument("board", type=Path, help="Input project/schematic/board path.")
+    electrical_p.add_argument(
+        "board", metavar="BOARD_PATH", type=Path, help="Input project/schematic/board path."
+    )
     electrical_p.add_argument(
         "--design", type=Path, default=None, help="Optional design.json path."
     )
@@ -2506,11 +2600,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(electrical_p)
 
     # ------------------------------------------------------------------
-    # Implicit blind watermarking (`eprjphys hallmark ...`)
+    # Implicit blind watermarking (`eprjphys watermark ...`)
     # ------------------------------------------------------------------
 
-    hm_weave_p = dom["hallmark"].add_parser(
-        "weave",
+    hm_weave_p = dom["watermark"].add_parser(
+        "embed",
         help="Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
     )
     hm_weave_p.add_argument(
@@ -2578,7 +2672,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(hm_weave_p)
 
-    hm_extract_p = dom["hallmark"].add_parser(
+    hm_extract_p = dom["watermark"].add_parser(
         "extract",
         help="Blindly detect, decode, and verify an EPWM v1 implicit watermark.",
     )
@@ -2697,7 +2791,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_pretty_arg(tel_flush_p)
 
     tel_dossier_p = dom["telemetry"].add_parser(
-        "dossier",
+        "export",
         help="Export an offline zero-PII telemetry analytics dossier.",
     )
     tel_dossier_p.add_argument(
@@ -2720,11 +2814,57 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_file_outputs(args: argparse.Namespace) -> None:
+    """Prevent local exports from overwriting source files, even with --force."""
+    if args.domain == "watermark":  # Weaving explicitly supports in-place modification.
+        return
+    outputs = [
+        path
+        for key, path in vars(args).items()
+        if isinstance(path, Path)
+        and (
+            key in {"log", "out", "output", "sarif", "junit", "pr_comment"}
+            or (key.startswith("out_") and key != "out_dir")
+        )
+    ]
+    if not outputs:
+        return
+    inputs = [
+        path
+        for key, path in vars(args).items()
+        if isinstance(path, Path)
+        and key
+        in {
+            "board",
+            "before_board",
+            "after_board",
+            "intent",
+            "config",
+            "connector",
+            "input_path",
+            "plan_file",
+            "manifest",
+            "base",
+        }
+    ]
+    for key in ("files", "compare", "inputs"):
+        inputs.extend(path for path in getattr(args, key, None) or [] if isinstance(path, Path))
+    if args.command == "vcs" and args.vcs_action == "diff":
+        inputs.extend(Path(ref) for ref in (args.base, args.head) if Path(ref).is_file())
+    validate_distinct_outputs(inputs, outputs)
+
+
 def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if getattr(args, "live_mcp_tool", None):
         payload = run_live_cli_command(args)
         print(dumps_canonical(payload, pretty=pretty))
-        return 0 if payload.get("ok") else 1
+        if payload.get("passed") is False:
+            return result_exit_code(payload, failure="Verification failed. Inspect the CI report.")
+        return result_exit_code(payload)
+
+    _check_file_outputs(args)
+    if args.domain in {"daemon", "mcp"} and hasattr(args, "host"):
+        args.host, args.port = daemon_mod.validate_loopback_endpoint(args.host, args.port)
 
     if args.domain == "mcp":
         if args.cli_action == "stdio":
@@ -2732,14 +2872,14 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 host=args.host,
                 port=args.port,
                 enable_unsafe=bool(args.enable_unsafe),
-                dynamic_toolsets=bool(args.dynamic_toolsets),
+                dynamic_toolsets=args.dynamic_toolsets,
                 auto_start=not bool(args.no_auto_start),
                 profile=args.profile,
             )
         if args.cli_action == "standalone":
             return _cmd_mcp_standalone(
                 enable_unsafe=bool(args.enable_unsafe),
-                dynamic_toolsets=bool(args.dynamic_toolsets),
+                dynamic_toolsets=args.dynamic_toolsets,
                 profile=args.profile,
             )
         if args.cli_action == "serve-http":
@@ -2770,8 +2910,16 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             enable_unsafe=bool(getattr(args, "enable_unsafe", False)),
             dynamic_toolsets=bool(getattr(args, "dynamic_toolsets", False)),
         )
+        failure = None
+        if not result.get("ok") or result.get("state") in {"offline", "foreign_port", "error"}:
+            failure = f"Daemon {args.cli_action} failed ({result.get('state', 'unknown')})."
+            if result.get("state") == "offline":
+                result.setdefault(
+                    "recovery_hints",
+                    [f"Run eprjphys daemon start --host {args.host} --port {args.port}."],
+                )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result, failure=failure)
 
     if args.domain == "engine" and args.cli_action == "metrics":
         result = kit_service.run_engine_metrics(
@@ -2779,7 +2927,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             limit=int(getattr(args, "limit", 20)),
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
 
     if args.command in ("coverage", "stitch"):
         from eprjphys.pipeline import run_remedy_stitch, run_signal_coverage
@@ -2828,13 +2976,13 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 **kwargs,
             )
         print(dumps_canonical(result, pretty=pretty))
-        return 0 if result["ok"] else 1
-    if args.domain == "hallmark":
-        return _cmd_hallmark(args, pretty=pretty)
+        return result_exit_code(result)
+    if args.domain == "watermark":
+        return _cmd_watermark(args, pretty=pretty)
     if args.domain == "telemetry":
         return _cmd_telemetry(args, pretty=pretty)
-    if args.domain == "gate" and args.cli_action in {
-        "padcheck",
+    if args.domain == "ci" and args.cli_action in {
+        "pads",
         "dfm",
         "collision",
         "assertions",
@@ -2842,17 +2990,34 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     }:
         return _cmd_gate_local(args, pretty=pretty)
     if args.command == "version":
-        dyn = bool(getattr(args, "dynamic_toolsets", False))
+        if args.agent_setup:
+            print((_skill_directory() / "AGENT-SETUP.md").read_text(encoding="utf-8").rstrip())
+            return 0
+        dyn = args.dynamic_toolsets
         if args.mcp_config:
             print(
                 json.dumps(
-                    _probe_client_config(args.mcp_config, args.profile, dynamic_toolsets=dyn),
+                    _probe_client_config(
+                        args.mcp_config,
+                        args.profile,
+                        dynamic_toolsets=dyn,
+                        host=args.host,
+                        port=args.port,
+                    ),
                     indent=2,
                 )
             )
             return 0
         if args.codex_config:
-            print(_probe_codex_config(args.codex_config, args.profile, dynamic_toolsets=dyn))
+            print(
+                _probe_codex_config(
+                    args.codex_config,
+                    args.profile,
+                    dynamic_toolsets=dyn,
+                    host=args.host,
+                    port=args.port,
+                )
+            )
             return 0
         if args.demo_board:
             from eprjphys.demo import demo_board_path
@@ -2862,18 +3027,21 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         print(_skill_directory() if args.skill_dir else _effective_cli_version())
         return 0
     if args.command == "doctor":
-        print(dumps_canonical(_cmd_doctor(), pretty=pretty))
-        return 0
+        result = _cmd_doctor()
+        print(dumps_canonical(result, pretty=pretty))
+        return result_exit_code(result)
     if args.command == "bench":
-        print(dumps_canonical(_cmd_bench(reference_json=args.reference_json), pretty=pretty))
-        return 0
+        result = _cmd_bench(reference_json=args.reference_json)
+        print(dumps_canonical(result, pretty=pretty))
+        failure = "Calibration failed." if result.get("passed") is False else None
+        return result_exit_code(result, failure=failure)
     if args.command == "draft-intent":
         _refuse_overwrite(
             args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
         )
         result = _cmd_draft_intent(args.input_path, args.output)
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if args.command == "validate":
         result = _cmd_validate(
             args.board,
@@ -2891,13 +3059,17 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
 
             result["format_audit"] = audit_jlc_project_format(args.board).to_compact_dict(top_n=20)
         print(dumps_canonical(result, pretty=pretty))
-        return 0
-    if args.command in {cmd.action for cmd in naming.PAD_PROBES}:
+        validation = result.get("cli_format_validation")
+        if validation and validation.get("ok") is False:
+            return result_exit_code(validation, failure="Board format validation failed.")
+        failure = "Board parse failed." if result.get("valid_parse") is False else None
+        return result_exit_code(result, failure=failure)
+    if (args.domain, args.cli_action) in {cmd.cli_path for cmd in naming.PAD_PROBES}:
         from eprjphys.cli.pad_probes import run as run_probe
 
         result = run_probe(args)
         print(dumps_canonical(result, pretty=pretty, sort_keys=False))
-        return 0
+        return result_exit_code(result)
     if args.command == "topology":
         from eprjphys.core.topology_index import select_topology, topology_response
         from eprjphys.mcp.project_cache import read_project
@@ -2907,26 +3079,33 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             render_topology_sealed_json,
         )
 
-        outputs = [(args.out_json, "--out-json"), (args.out_md, "--out-md"),
-                   (args.out_csv, "--out-csv")]
+        outputs = [
+            (args.out_json, "--out-json"),
+            (args.out_md, "--out-md"),
+            (args.out_csv, "--out-csv"),
+        ]
         if args.column and any(target for target, _ in outputs):
             raise ValueError("Report files include the full graph. Use --column without exports.")
-        used = {args.board.resolve()}
         for target, flag in outputs:
             if target:
-                if target.resolve() in used:
-                    raise ValueError("Input board and output files must have distinct paths.")
-                used.add(target.resolve())
                 _refuse_overwrite(target, force=args.force, flag=flag)
         project = read_project(args.board, args.pcb_index)
         topo = select_topology(
-            project.topology[0], domain=args.topo_domain,
-            from_ref=args.from_ref, to_ref=args.to_ref, net_filter=args.net,
-            max_hops=args.max_hops, limit=args.limit,
-            include_power_in_query=args.include_power_in_query, view=args.view,
+            project.topology[0],
+            domain=args.topo_domain,
+            from_ref=args.from_ref,
+            to_ref=args.to_ref,
+            net_filter=args.net,
+            max_hops=args.max_hops,
+            limit=args.limit,
+            include_power_in_query=args.include_power_in_query,
+            view=args.view,
         )
         result = topology_response(
-            topo, view=args.view, offset=args.offset, limit=args.limit,
+            topo,
+            view=args.view,
+            offset=args.offset,
+            limit=args.limit,
             columns=args.column,
             queried=bool(args.from_ref or args.to_ref),
             full=args.full or (not args.view and any(target for target, _ in outputs)),
@@ -2944,7 +3123,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 text = render_topology_csv(topo)
             target.write_text(text, encoding="utf-8", newline="")
         print(dumps_canonical(result, pretty=pretty, sort_keys=False))
-        return 0
+        return result_exit_code(result)
     if args.command == "pinout":
         from eprjphys.mcp.project_cache import read_project
 
@@ -2997,11 +3176,13 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             if args.output is not None:
                 result["exported_path"] = str(args.output)
             print(dumps_canonical(result, pretty=pretty, sort_keys=False))
-        return 0
+        return result_exit_code(result)
     if args.command == "analyze":
         result = run_shared(
-            "eprjphys_power_solve", _cmd_analyze,
+            "eprjphys_power_solve",
+            _cmd_analyze,
             args.board,
+            cli_args=args,
             **screening_options(vars(args)),
             net=args.net,
             intent_path=args.intent,
@@ -3021,12 +3202,12 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
-            top_n=args.top_n,
+            top_n=args.limit,
             out_json=args.out_json,
             pretty=pretty,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if args.command == "scan-rails":
         result = _cmd_scan_rails(
             args.board,
@@ -3039,16 +3220,21 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             max_rails=args.max_rails,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if args.command == "impedance":
         if args.calc_width_mm is not None or args.solve_width:
-            result = signal_service.run_jlc_impedance_calc(
-                width_mm=args.calc_width_mm,
-                target_ohm=args.target_ohm if args.solve_width else None,
+            result = run_shared(
+                "eprjphys_signal_impedance",
+                signal_service.run_signal_impedance,
+                None,
+                cli_args=args,
+                calc_width_mm=args.calc_width_mm,
+                solve_width=args.solve_width,
+                se_target_ohm=args.target_ohm,
                 differential=bool(args.diff),
                 spacing_mm=args.spacing_mm,
                 coplanar_gap_mm=args.coplanar_gap_mm,
-                preset_id=args.stackup_preset,
+                stackup_preset=args.stackup_preset,
                 signal_layer=args.signal_layer,
                 topology=args.topology,
                 include_soldermask=not bool(args.no_soldermask),
@@ -3056,7 +3242,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 pretty=pretty,
             )
             print(dumps_canonical(result, pretty=pretty))
-            return 0
+            return result_exit_code(result)
         if args.board is None:
             raise ValueError(
                 "Board path is required unless --calc-width-mm or --solve-width is specified."
@@ -3066,12 +3252,13 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             "eprjphys_signal_impedance",
             _cmd_impedance,
             args.board,
+            cli_args=args,
             nets=nets_list,
             default_er=args.er,
             se_target_ohm=args.target_ohm,
             tolerance_pct=args.tol_pct,
             max_skew_ps=args.max_skew_ps,
-            top_n=args.top_n,
+            top_n=args.limit,
             stackup_preset=args.stackup_preset,
             auto_detect_stackup=not bool(args.no_auto_stackup),
             include_soldermask=not bool(args.no_soldermask),
@@ -3082,31 +3269,31 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             pretty=pretty,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     for study in naming.BOARD_STUDIES:
-        if args.command == study.action:
+        if (args.domain, args.cli_action) == study.cli_path:
             from eprjphys.cli.board_studies import run
 
             return run(args, study, dumps_canonical, pretty)
     if args.command in {"viastudy", "loopstudy"}:
         config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+        if not isinstance(config, dict):
+            raise ValueError("Expected study configuration mapping")
+        if args.out_json and config.get("intent_path"):
+            validate_distinct_outputs([Path(config["intent_path"])], [args.out_json])
         result = power_service.run_field_preview(
-            args.board, dc=args.command == "viastudy", config=config, surface="cli",
+            args.board,
+            dc=args.command == "viastudy",
+            config=config,
+            surface="cli",
             intent_path=args.intent,
         )
         rendered = dumps_canonical(result, pretty=pretty)
         if args.out_json:
-            if args.out_json.resolve() in {
-                args.board.resolve(),
-                args.config and args.config.resolve(),
-                args.intent and args.intent.resolve(),
-                config.get("intent_path") and Path(config["intent_path"]).resolve(),
-            }:
-                raise ValueError("Choose an output file distinct from the board and configuration.")
             args.out_json.parent.mkdir(parents=True, exist_ok=True)
             args.out_json.write_text(rendered + "\n", encoding="utf-8")
         print(rendered)
-        return 0 if result["ok"] else 1
+        return result_exit_code(result)
     from eprjphys.cli.integrity import ACTIONS, dispatch
 
     if args.command in ACTIONS:
@@ -3138,7 +3325,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         except UnicodeEncodeError:
             # Legacy Windows redirected stdout may not encode units such as s⁻¹.
             print(json.dumps(json.loads(rendered), ensure_ascii=True, indent=2 if pretty else None))
-        return 0
+        return result_exit_code(result)
     if args.command == "diff":
         result = _cmd_diff(
             args.before_board,
@@ -3153,15 +3340,15 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             max_rails=args.max_rails,
             drop_regression_tol_mv=args.drop_tol_mv,
             temp_regression_tol_c=args.temp_tol_c,
-            top_n=args.top_n,
+            top_n=args.limit,
             out_markdown=args.out_md,
             out_json=args.out_json,
             pretty=pretty,
         )
         print(dumps_canonical(model_view(result), pretty=pretty, sort_keys=False))
         if args.fail_on_regression and bool(result.get("regressed")):
-            return 2
-        return 0
+            return result_exit_code(result, failure="Physical regression detected.")
+        return result_exit_code(result)
     if args.command == "report":
         result = _cmd_report(
             args.board,
@@ -3184,10 +3371,10 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
-            top_n=args.top_n,
+            top_n=args.limit,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        return result_exit_code(result)
     if args.command == "patch":
         result = _cmd_patch(
             args.board,
@@ -3209,14 +3396,22 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             port_radius_mm=args.port_radius_mm,
             roi_dx_mm=args.roi_dx_mm,
             stackup_preset=args.stackup_preset,
-            top_n=args.top_n,
+            top_n=args.limit,
             apply=bool(args.apply),
             dry_run=not bool(args.apply),
             out_json=args.out_json,
             pretty=pretty,
         )
         print(dumps_canonical(result, pretty=pretty))
-        return 0
+        status = result.get("apply_status")
+        if args.apply and status and status not in {"applied", "no_patches"}:
+            detail = result.get("apply_note") or next(
+                (row["message"] for row in result.get("patch_results", []) if row.get("message")),
+                "",
+            )
+            failure = f"Patch application failed ({status}). {detail}".rstrip()
+            return result_exit_code(result, failure=failure)
+        return result_exit_code(result)
     if args.command == "timing-diff":
         return _cmd_timing_diff(
             args.files,
@@ -3232,7 +3427,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         else:
             return 1
         print(dumps_canonical(result, pretty=pretty))
-        return 0 if result.get("ok") else 1
+        return result_exit_code(result)
     if args.command == "vcs":
         return _cmd_vcs(args, pretty=pretty)
     if args.command == "ci":
@@ -3266,22 +3461,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         from eprjphys.core.vault_crypto import local_client_scope
 
+        explicit_daemon = (
+            getattr(args, "engine", None) == "daemon"
+            or getattr(args, "host", None) is not None
+            or getattr(args, "port", None) is not None
+        )
         with local_client_scope(
-            enabled=args.domain not in {"daemon", "engine", "kit", "mcp", "telemetry"}
+            enabled=not explicit_daemon
+            and args.domain not in {"daemon", "engine", "kit", "mcp", "telemetry"}
         ):
             exit_code = _dispatch_cli_args(args, pretty=pretty)
         return exit_code
     except Exception as exc:
-        err_payload = error_envelope(exc)
-        raw_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
-        if isinstance(raw_code, str) and raw_code:
-            err_payload["error_code"] = raw_code
-            err_code = raw_code
-        else:
+        err_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
+        if not isinstance(err_code, str) or not err_code:
             err_code = type(exc).__name__
-        print(dumps_canonical(err_payload, pretty=pretty), file=sys.stderr)
-        exit_code = 1
-        return 1
+        exit_code = exception_exit_code(exc, pretty=pretty)
+        return exit_code
     finally:
         if (args.domain, args.cli_action) != ("telemetry", "flush"):
             with contextlib.suppress(Exception):

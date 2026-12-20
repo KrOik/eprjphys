@@ -1178,7 +1178,7 @@ def test_one_route_preview_selects_one_writer(tmp_path, monkeypatch):
     client = McpSyncTestClient()
 
     def plan(**opts):
-        return client.call_dict("eprjphys_remedy_anchors", {**payload, **opts})
+        return client.call_dict("eprjphys_patch_plan_route", {**payload, **opts})
 
     gateway = plan(writer="gateway")
     assert gateway.get("status") == "planned", gateway

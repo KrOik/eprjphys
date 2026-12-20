@@ -21,8 +21,8 @@
 | **扩展界面（入口 2）** | `物理预检（Alt+1）→ 顶部参数栏 → 开关串扰` | 直接打开 PI 弹窗并激活 **「开关串扰」** 页签 |
 | **扩展界面（入口 3）** | `硬件签核（Alt+3）→ 顶部操作栏 → 电压容差预算` | 直接打开 PI 弹窗并激活 **「电压容差」** 页签 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 先在物理预检同步 PCB，再点击参数栏 PI 快捷按钮 |
-| **CLI 命令** | `eprjphys intent hydrate <板文件>` | 命令行导入功率树与无源器件模型 |
-| **MCP 工具** | `eprjphys_intent_hydrate` | 供 AI Agent 自动执行功率树与器件模型 Hydrate |
+| **CLI 命令** | `eprjphys intent import tree.pdn.json models --out imported.yaml` | 命令行导入功率树与无源器件模型 |
+| **MCP 工具** | `eprjphys_intent_import` | 供 AI Agent 自动执行功率树与器件模型 Hydrate |
 
 ## 操作步骤
 

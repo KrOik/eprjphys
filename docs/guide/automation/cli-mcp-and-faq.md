@@ -4,13 +4,9 @@
 
 ## 功能简介
 
-EprjPhys 在 `src/eprjphys/naming.py` 中统一定义命名，覆盖 **14 个命令域、66 个交互命令与 50+ 本地 HTTP Bridge 路由**。CLI、MCP 与 HTTP 端使用相同的命令语义和结构化 JSON 输出。
+从脚本处理板文件时，运行 `eprjphys <域> <动作>`。需要在 AI 客户端中查询板卡或连接嘉立创 EDA 面板时，先生成 MCP 配置。多步流程可用 `plan run` 记录执行日志。
 
-- **CLI 命令行**：统一格式 `eprjphys <域> <动作>`，默认输出单行紧凑 JSON，加 `--pretty` 缩进格式化；
-- **MCP 协议**：工具名固定为 `eprjphys_<域>_<动作>`，支持 `engine standalone`（进程内 stdio）与 `engine tunnel`（共享守护进程代理）两种接入方式，并内置 `xref` 短句柄与超大结果切片原语；
-- **DAG 宏编排（`macro`）**：将多步分析、缝合与签核编排为 JSON/YAML 计划，拓扑分波执行并支持基于预写 JSONL 日志的断点安全续跑；
-- **本地 HTTP Bridge**：默认仅监听本机回环 `http://127.0.0.1:49620`，同时服务嘉立创 EDA 扩展与本地脚本；
-- **分类折叠排障 FAQ**：按引擎连接、工程同步、物理与缝合、审查/签核/版本锁/趋势及 MCP 自动化分类整理高频问题。
+完整命令清单见 Skill 目录下的 `tool-contract.md`。运行 `eprjphys kit info --skill-dir` 可找到该目录。本文使用本机回环地址 `http://127.0.0.1:49620`。
 
 ![本地引擎状态、HTTP Bridge 端口检测与自动化接口概览](../assets/automation/cli-mcp-and-faq.png)
 
@@ -21,77 +17,73 @@ EprjPhys 在 `src/eprjphys/naming.py` 中统一定义命名，覆盖 **14 个命
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
 | **扩展界面（引擎端口检测）** | `底部状态栏 → 设置 → 求解器引擎端口 → 检测服务` | 默认 `http://127.0.0.1:49620` |
-| **CLI（守护进程运维）** | `eprjphys engine vitals` · `ignite` · `foreground` · `park` | 检测、后台拉起、前台运行或安全停止引擎 |
-| **CLI（MCP 通道）** | `eprjphys engine standalone` · `engine tunnel --host 127.0.0.1 --port 49620` | 独立 stdio 或共享守护进程非阻塞代理 |
-| **CLI（DAG 宏编排）** | `eprjphys macro launch <plan.yaml> --log run.jsonl` · `macro recover run.jsonl` | 拓扑分波执行与日志安全续跑 |
-| **MCP 工具** | `eprjphys_macro_launch` · `macro_recover` · `xref_decode` · `xref_slice` | AI Agent 编排与上下文窗口优化核心原语 |
+| **守护进程** | `eprjphys daemon status` | 查询监听状态、版本和实例信息 |
+| **生成 MCP 配置** | `eprjphys kit info --mcp-config stdio` | 输出 JSON 配置，连接共享守护进程 |
+| **命令帮助** | `eprjphys power solve --help` | 核对输入文件、网格和报告选项 |
+| **计划执行** | `eprjphys plan run plan.yaml --log run.jsonl` | 分步执行并保留日志 |
 
 ## 操作步骤
 
 ### 第一步：安装、启动与检测本地求解器引擎
 
+先按[安装指南](../getting-started/install-and-menu.md)安装当前版本。若只需处理本地文件，可直接执行最后一条。
+
 ```powershell
-# 首次部署（若尚未安装 uv，先运行：winget install --id=astral-sh.uv -e 并重开终端）
-uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl
-
-# 探测本地引擎运行状态、端口与版本
-eprjphys engine vitals
-
-# 后台拉起单实例守护进程（监听 127.0.0.1:49620）
-eprjphys engine ignite --host 127.0.0.1 --port 49620
-
-# 以「立创·DAPLINK仿真下载器」为例运行全板电源初筛
-eprjphys power triage daplink.epro2 --pretty
+eprjphys daemon start --host 127.0.0.1 --port 49620
+eprjphys daemon status
+eprjphys power scan daplink.epro2 --pretty
 ```
 
 ![连接工程与求解器引擎设置抽屉特写：HTTP Bridge 地址、检测服务与主题水印配置](../assets/automation/cli-mcp-and-faq-step-controls.png)
 
 > 图中特写标出：`①` 求解器引擎端口（`http://127.0.0.1:49620`）与 **「检测服务」** 按钮、`②` 界面主题下拉框、`③` 隐式水印开关与 5 项编码字段、`④` 清理本地缓存与初始化工程仓库。
 
-### 第二步：为 AI Agent 配置 MCP 服务与上下文优化原语
+### 第二步：为 AI 客户端配置 MCP
 
-1. **独立进程内 stdio 模式（最简配置）**：
-
-```json
-{
-  "mcpServers": {
-    "eprjphys": {
-      "command": "eprjphys",
-      "args": ["engine", "standalone"]
-    }
-  }
-}
-```
-
-2. **共享守护进程代理模式（与嘉立创 EDA 扩展共享缓存与短句柄）**：
+可以让 AI 助手按[接入说明](../getting-started/install-and-menu.md)安装，也可手动完成。先用 `eprjphys kit info --skill-dir` 找到并安装整个 Skill 目录。下列两条配置命令选一条执行。只合并 `eprjphys` 条目，保留已有其他服务，重载客户端。
 
 ```powershell
-eprjphys engine tunnel --host 127.0.0.1 --port 49620
+# 通用 JSON
+eprjphys kit info --mcp-config stdio
+# Codex TOML
+eprjphys kit info --codex-config stdio
 ```
 
-3. **使用 `xref` 短句柄与结果切片**：
-   - `eprjphys_board_sanity`、`eprjphys_power_solve`、`eprjphys_remedy_propose` 会签发短句柄 `board_ref`（`c_*`）与 `patch_ref`（`p_*`），后续调用直接传句柄即可跳过重复解析并自动检测几何指纹冲突；调用 `eprjphys_xref_decode` 可查看句柄状态；
-   - 超大结果自动落入进程内 `ResponseStore` 并返回 `result_ref`（`res_*`），调用 `eprjphys_xref_slice` 按路径切片、分页或关键词检索，避免撑爆大模型上下文窗口。
+默认连接方式是 `stdio`，客户端通过它共享本机服务。配置生成命令的标准输出只含配置。若修改端口，在启动、状态查询和配置生成时都加 `--port 49621`，并在设置里同步地址。
+
+| 使用场景 | 参数或端点 |
+| --- | --- |
+| 标准会话，默认按需加载 | `stdio` 或 `http`，动态连接使用 `/mcp/dynamic` |
+| 不支持刷新工具清单 | 加 `--dynamic-toolsets false`，使用 `/mcp/static` |
+| 固定三项离线只读探针 | 加 `--profile pcb-probes`，使用 `/mcp/pcb-probes` |
+| 只读入本地文件、独立运行 | 把 `stdio` 换成 `standalone`，不要传主机和端口 |
+
+本机服务的 `http://127.0.0.1:49620/mcp` 跟随启动设置。直接使用 HTTP 时，每个客户端单独生成配置并保留私有 `X-EprjPhys-Mcp-Session` 头。不要把该值贴进共享文档。动态和静态客户端可以共用一个端口，`--enable-unsafe` 仍由服务端独立控制。遇到 `DAEMON_CONFIG_MISMATCH` 时先查 `daemon status`。离线任务可用 `standalone`，需要不同服务权限时选择另一空闲端口，保留原实例。
+
+首次看到六个基础工具时，调用 `eprjphys_kit_tools` 并传 `{"action":"list","query":"压降"}`。再传 `{"action":"enable","toolsets":["power"]}`，刷新 `tools/list` 后即可调用 `eprjphys_power_solve`。对只看到三个探针的旧配置，移除显式 `--profile pcb-probes` 或重新生成标准配置。
+
+读取板文件时，CLI 把路径作为位置参数，例如 `eprjphys board validate daplink.epro2`。MCP 工具 `eprjphys_board_validate` 使用 `{"board_path":"daplink.epro2"}`。后续支持句柄的调用可复用返回的 `board_ref`。
 
 ![本地计算引擎状态弹窗特写：就绪状态、面板/MCP/CLI 活跃计数与日志路径](../assets/automation/cli-mcp-and-faq-step-action.png)
 
-> 图中特写展示 **「本地计算引擎」** 弹窗：`①` `求解器引擎就绪` 与面板/MCP/CLI 并发计数、`②` **「重新连接」** 按钮、`③` 部署与修复/计算任务折叠区、`④` 技术详情（`127.0.0.1:49620`、`PID` 与日志目录）。
+> 图中特写展示 **「本地计算引擎」** 弹窗：`①` `求解器引擎就绪` 与面板/MCP/CLI 并发计数、`②` **「重新连接」** 按钮、`③` 部署与修复/计算任务折叠区、`④` 技术详情（`http://127.0.0.1:49620`、`PID` 与日志目录）。
 
 ### 第三步：运行声明式 DAG 宏计划与断点续跑
 
 ```powershell
 # 编译并按拓扑分波执行多步计划（校验 → 电源初筛 → 阻抗 → 补孔规划 → 签核），写入预写 JSONL 日志
-eprjphys macro launch plan.yaml --log run.jsonl
+eprjphys plan run plan.yaml --log run.jsonl
 
 # 中断后从 JSONL 日志安全续跑未完成步骤（绝不自动重放不确定写板操作）
-eprjphys macro recover run.jsonl
+eprjphys plan resume run.jsonl
 ```
 
 ### 第四步：调用本地 HTTP Bridge 接口
 
 ```powershell
-# 健康检查与诊断接口
+# 健康检查和实例状态的 service 字段均应为 eprjphys-daemon
 Invoke-RestMethod http://127.0.0.1:49620/health
+Invoke-RestMethod http://127.0.0.1:49620/status
 Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 ```
 
@@ -103,59 +95,57 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 
 模型组织假设并解释取舍，EprjPhys 检查几何和复算物理量，工程师在 EDA 中决定改动、核对原理图与采购信息并执行原生 DRC。推荐任务保持 `dry_run=true`。操作示例见[联合预算与虚拟试算](../physics/joint-budget-and-whatif.md)。
 
-1. 用 `eprjphys_board_sanity` 读板，`eprjphys_intent_glance` 核对工况，`eprjphys_power_solve` 找同网同层的候选对象。电流、端口、叠层、温度或模型来源不同的结果需分开报告。
-2. 用 `eprjphys_remedy_propose` 生成提案，向 `eprjphys_remedy_whatif` 提交选中的 `patch_refs` 或新参数。组合搜索使用 `config.joint_synthesis`。几何和 BOM 共同决定句柄版本。遇到 `HANDLE_CONFLICT` 时，按原文件路径重新读板、求解、获取新编号和提案。不要在新版本重用旧坐标或句柄。
-3. 大结果超过默认 16 KiB 时，先看动作、目标是否达成、改善和退步项、`evidence_summary` 与 `slice_paths`。要看峰值附近的曲线，调用 `eprjphys_xref_slice`，传入 `result_ref`、`path="after.pdn.z_ohm"`、`offset` 和 `limit`。同样读取频率数组，对齐下标。也可在原工具外层传 `response_detail="full"`。
-4. 保存原板和推荐的 `result_ref` 或带单位的预测差值。收到工程师保存的新板后用 `eprjphys_remedy_outcome` 比较单轨预测与文件重算值，再用 `eprjphys_board_contrast` 查其他轨。两个文件的快照一致时会提示 `unchanged_board_snapshot`。同模型重建通过仅支持该离散模型内的一致性判断，硬件测量需要另行提供。
+1. 用 `eprjphys_board_validate` 读板，`eprjphys_intent_read` 核对工况，`eprjphys_power_solve` 找同网同层的候选对象。电流、端口、叠层、温度或模型来源不同的结果需分开报告。
+2. 用 `eprjphys_patch_propose` 生成提案，向 `eprjphys_patch_preview` 提交选中的 `patch_refs` 或新参数。组合搜索使用 `config.joint_synthesis`。几何和 BOM 共同决定句柄版本。遇到 `HANDLE_CONFLICT` 时，按原文件路径重新读板、求解、获取新编号和提案。不要在新版本重用旧坐标或句柄。
+3. 结果超过 24,000 个字符时，先检查摘要。需要局部数据时向 `resource_uri` 追加 `/slice/findings/0` 等 JSON Pointer 路径。仅支持工具的标准客户端可给 `eprjphys_kit_artifact` 传 `artifact_id` 和 `pointer`（如 `/findings/0`），直接取所需字段。若字段过长，保持 `pointer` 不变，把上次返回的 `next_offset` 传给 `offset`。整份结果也可从 `first_chunk_uri` 或 `/chunk/0/4096` 开始，按需跟随 `next_uri`。每段最多 8,192 个 Unicode 字符。客户端如需整份 JSON，拼接各段 `text` 后再解析。
+
+4. 保存原板、提案和带单位的预测差值。收到工程师保存的新板后用 `eprjphys_patch_compare` 比较单轨预测与文件重算值，再用 `eprjphys_board_diff` 查其他轨。调用 `eprjphys_board_diff` 时按版本分别传 `before_board_path` 与 `after_board_path`，使用句柄则对应 `before_board_ref` 与 `after_board_ref`。若基准板来自已同步的工作区，也可用 `before_board_token` 指定基准板。两个文件的快照一致时会提示 `unchanged_board_snapshot`。同模型重建通过仅支持该离散模型内的一致性判断，硬件测量需要另行提供。
+
+### 在 0.4 中执行已授权的改板
+
+`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定只读。旧的写入参数会被拒绝。获准写本地单板后，启用 `patch_write`，用 `eprjphys_patch_apply_proposal` 配合 `dry_run=false` 或 `eprjphys_patch_apply_stitch` 配合 `apply=true`。执行会重算候选，先核对工况、`limit` 和步骤，完成后重新读板。多板工程须先确定目标单板。导出图页、报告和布线文件时请使用新的文件名。
+
+在线布线、等长操作使用规划时的 `board_token`、`board_ref` 和有序的 `patch_refs`。通过 `eprjphys_workbench_sync` 的 `response_detail=standard` 读取令牌。切板、手动编辑或重新同步后先重新规划。操作结果不明时，先回读和核实，避免重复执行。
 
 ## 参数与界面说明
 
-### 1. 14 个命令域核心速查表
-
-| 域（Domain） | 核心动作 | 用途 |
-| --- | --- | --- |
-| `board` | `sanity` · `readiness` · `pinout` · `topology` · `contrast` | 解析校验、准备度审计、引脚表、板级拓扑、跨版本对比 |
-| `intent` | `draft` · `glance` · `amend` · `hydrate` | 电源意图生成、只读查看、编辑更新与器件模型导入 |
-| `power` | `solve` · `triage` · `heatmap` · `viastudy` · `pdntarget` · `zprofile` · `margins` · `crosstalk` | 2.5D 电热求解、全板初筛、过孔分流试算与 PI 分析 |
-| `signal` | `impedance` · `fabband` · `waveform` · `xtalk` · `netlist` · `gndnoise` · `loopstudy` · `coverage` | SI 阻抗/公差/眼图/串扰、地回流扫描与覆盖审计 |
-| `remedy` | `propose` · `whatif` · `outcome` · `stitch` | 补丁规划、无损 What-If、复检对比与四步缝合 |
-| `chronicle` | `genesis` · `overview` · `snapshot` · `timeline` · `lineage` · `milestone` · `retrieve` · `claim` · `vacate` · `holders` · `divergence` · `journal` | 硬件版本库、二进制锁、2D 可视化 Diff 与趋势台账 |
-| `gate` | `bootstrap` · `verdict` | CI 配置模板生成与 S0–S5 多阶段只读签核 |
-| `macro` | `launch` · `recover` | 声明式 DAG 多步宏执行与断点续跑 |
-| `engine` | `foreground` · `ignite` · `vitals` · `park` · `standalone` · `tunnel` · `metrics` | 本地引擎启停、健康探测、MCP 代理与缓存统计 |
-| `xref` / `unsafe` | `slice` · `decode` · `kernel` · `edaapi` | 短句柄/结果切片；`unsafe` 默认隐藏，需 `--expose-raw` |
-| `hallmark` / `telemetry` / `kit` | `weave` · `extract` · `summary` · `privacy` · `dossier` · `preflight` · `calibrate` · `durations` | 隐式盲水印、零 PII 遥测、环境预检与基准标定 |
-
-### 2. 本地 HTTP Bridge 核心路由分组
+### 本地 HTTP Bridge 常用路由
 
 | 分组 | 代表路由 |
 | --- | --- |
-| **运维与租约** | `GET /health` · `GET /api/v1/diagnostics` · `POST /control/stop` · `POST /api/v1/cache/clear` |
+| **运维与租约** | `GET /health` · `GET /status` · `GET /api/v1/diagnostics` · `POST /control/drain` · `POST /control/stop` · `POST /api/v1/cache/clear` |
 | **物理、PI/SI 与地回流** | `POST /api/v1/inspect` · `POST /api/v1/analyze` · `POST /api/v1/scan-rails` · `POST /api/v1/what-if` · `POST /api/v1/impedance` · `POST /api/v1/integrity` · `POST /api/v1/gnd-return/scan` |
 | **拓扑、引脚表与缝合** | `POST /api/v1/topology/extract` · `POST /api/v1/pinout/extract` · `POST /api/v1/stitch/coverage` · `POST /api/v1/stitch/plan` |
 | **硬件版本控制、CI 与 MCP** | 本地版本管理端点 · `POST /api/v1/ci/run` · `GET /api/v1/ci/progress` · `POST /api/v1/ci/templates` · `POST /mcp` |
 
 ## 结果解读与导出联动
 
-- **CI 确定性退出码**：`board contrast --fail-on-regression` 检测到物理回归返回退出码 `2`；`gate verdict` 存在阻断违例返回非零退出码。
-- 项目仓库的 `docs/feature-catalog.md` 列出了全部 66 个交互命令与 50+ HTTP 路由的对应关系。
+在脚本中用退出码区分执行结果。`0` 表示成功，`1` 表示执行或检查失败，`2` 表示参数、配置或检查所需的输入有误。`daemon status` 在服务离线时返回 `1`。`board diff` 只在指定 `--fail-on-regression` 时才因物理回归返回 `1`。
+
+```powershell
+eprjphys board diff old.epro2 new.epro2 --fail-on-regression --limit 10 --out-md diff.md
+$code = $LASTEXITCODE
+if ($code -ne 0) { exit $code }
+```
+
+要把签核结果关联到硬件版本库，请参阅[签核报告与 CI 模板](../signoff/reports-and-ci-templates.md)。
 
 ## 注意事项与常见问题
 
 > [!WARNING]
-> 受控原始通道 `eprjphys_unsafe_kernel` 与 `eprjphys_unsafe_edaapi` 默认隐藏，仅在显式传 `--expose-raw` 且通过 `ApiInvokePolicy` 策略校验时才开放。
+> 受控原始通道 `eprjphys_unsafe_run_solver` 与 `eprjphys_unsafe_check_eda_api` 默认隐藏，仅在显式传 `--enable-unsafe` 且通过 `ApiInvokePolicy` 策略校验时才开放。
 
 > [!TIP]
-> 扩展前端默认强制仅连接本机回环地址（`127.0.0.1` / `localhost`），确保 PCB 设计资产绝不外传。
+> 扩展默认使用本机回环地址。主动切换到远程引擎会改变 PCB 数据发送目标，须先确认地址。远程模式暂停本机工作台联动。
 
 ### 引擎连接与工程同步 FAQ
 
 <details>
 <summary><strong>Q：底部状态栏提示「引擎未检测」或「本地后端未连接」怎么办？</strong></summary>
 
-1. 在终端运行 `eprjphys engine vitals` 确认监听状态；
-2. 若离线，运行 `eprjphys engine ignite --host 127.0.0.1 --port 49620` 启动本地守护进程（首次使用请先按 [安装指南](../getting-started/install-and-menu.md) 通过 `uv tool install` 安装 Wheel）；
-3. 回到扩展界面点击状态栏 **「设置」→「检测服务」** 刷新连接状态。
+1. 在终端运行 `eprjphys daemon status` 确认监听状态；
+2. 若离线，运行 `eprjphys daemon start --host 127.0.0.1 --port 49620` 启动本地守护进程（首次使用请先按 [安装指南](../getting-started/install-and-menu.md) 通过 `uv tool install` 安装 Wheel）；
+3. 回到扩展界面点击状态栏 **「设置」→「求解器引擎端口」**，确认地址为 `http://127.0.0.1:49620`（或对应自定义端口）并点击 **「检测服务」** 刷新连接状态。
 </details>
 
 <details>
@@ -165,9 +155,9 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 </details>
 
 <details>
-<summary><strong>Q：修改引擎地址时提示「仅允许连接本机地址」？</strong></summary>
+<summary><strong>为什么 MCP 只看到后台会话，或要求指定目标？</strong></summary>
 
-为防止设计文件被发往外部服务器，前端安全校验仅放行 `127.0.0.1` 或 `localhost`。请将 **「求解器引擎端口」** 改回 `http://127.0.0.1:49620` 后重试。
+后台会话支持文档识别、按需镜像和原生 DRC。要聚焦、缩放、读取面板规则、应用等长或布线，请在目标 PCB 上打开预检面板。`eprjphys_workbench_peers` 中 `stale=true` 的旧标签不适合作为目标。多个有效目标仍有歧义时，核对文档后传 `target_client_id` 和 `target_document_uuid`。使用远程引擎时不会向本机另行注册后台面板。
 </details>
 
 ### 物理预检、审查、版本锁与签核 FAQ
@@ -201,13 +191,13 @@ Invoke-RestMethod http://127.0.0.1:49620/api/v1/diagnostics
 <details>
 <summary><strong>Q：使用 MCP 时遇到 `HANDLE_CONFLICT` 报错怎么解决？</strong></summary>
 
-说明目标板卡的几何或叠层预设已更新，与旧短句柄 `board_ref` 记录的指纹不一致。请重新调用 `eprjphys_board_sanity` 签发新句柄后再继续。
+板文件变化、服务重启或缓存过期后，需要用原路径重新调用 `eprjphys_board_validate`，或用 `eprjphys_workbench_sync` 重新同步。`p_*` 补丁也要按新快照重新规划。
 </details>
 
 <details>
 <summary><strong>Q：如何优雅停止后台守护进程？</strong></summary>
 
-在终端运行 `eprjphys engine park`，系统会通过带 CSRF 保护的 `POST /control/stop` 接口安全释放缓存并退出。
+在终端运行 `eprjphys daemon stop`。如需先停止接收新任务，可先运行 `eprjphys daemon drain`，等在途任务结束后再停止服务。停止命令通过带 CSRF 保护的 `POST /control/stop` 接口安全释放缓存并退出。
 </details>
 
 ---

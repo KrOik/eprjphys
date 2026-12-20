@@ -6,6 +6,8 @@ var eprjphysTaskModule = (() => {
 
   let activeTasks = 0;
   let ownershipGuard = null;
+  let executionGuard = null;
+  let writing = false;
   let executionDeadline = null;
 
   function isIdle() {
@@ -17,6 +19,35 @@ var eprjphysTaskModule = (() => {
       throw new TypeError('ownershipGuard must be a function or null');
     }
     ownershipGuard = typeof fn === 'function' ? fn : null;
+  }
+
+  // The host's active document can change at every await, including during DRC.
+  function setExecutionGuard(fn) {
+    if (fn != null && typeof fn !== 'function') {
+      throw new TypeError('executionGuard must be a function or null');
+    }
+    if (writing) throw new Error('TASK_MODULE_BUSY');
+    executionGuard = fn || null;
+  }
+
+  async function assertWriteAllowed() {
+    assertCanExecute();
+    if (executionGuard && await executionGuard() !== true) {
+      const err = new Error('BRIDGE_OWNERSHIP_LOST');
+      err.code = 'BRIDGE_OWNERSHIP_LOST';
+      throw err;
+    }
+    assertCanExecute();
+  }
+
+  async function runWrite(taskFn) {
+    if (writing) throw new Error('TASK_MODULE_BUSY');
+    writing = true;
+    try {
+      return await runGuarded(taskFn);
+    } finally {
+      writing = false;
+    }
   }
 
   function setExecutionDeadline(ts) {
@@ -177,13 +208,15 @@ var eprjphysTaskModule = (() => {
       item.title,
       item.name,
     );
-    const layer = firstDefined(item.layer, item.layerName, item.layerId);
+    const layer = firstDefined(item.layer, item.layerName, item.layerId,
+      Array.isArray(item.layerIds) ? item.layerIds.map(String).sort().join(',') : '');
+    const net = firstDefined(item.net, item.netName);
     const x = roundDrcCoord(firstDefined(item.x, item.centerX, pos ? pos.x : undefined));
     const y = roundDrcCoord(firstDefined(item.y, item.centerY, pos ? pos.y : undefined));
     if (rule === '' && msg === '' && layer === '' && x === '' && y === '') {
       return canonicalFallbackKey(item);
     }
-    return [String(rule), String(msg), String(layer), x, y].join('|');
+    return JSON.stringify([String(rule), String(msg), String(layer), String(net), x, y]);
   }
 
   function fingerprintMultiset(list) {
@@ -200,7 +233,7 @@ var eprjphysTaskModule = (() => {
       return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
     }
     if (typeof drcResult === 'number') {
-      if (!Number.isFinite(drcResult) || drcResult < 0) {
+      if (!Number.isSafeInteger(drcResult) || drcResult < 0) {
         return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
       }
       return { count: drcResult, incomplete: false, hasCount: true, fingerprints: null, items: null };
@@ -233,7 +266,7 @@ var eprjphysTaskModule = (() => {
       for (let i = 0; i < countKeys.length; i += 1) {
         const rawVal = drcResult[countKeys[i]];
         if (rawVal !== undefined && rawVal !== null) {
-          if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
+          if (typeof rawVal !== 'number' || !Number.isSafeInteger(rawVal) || rawVal < 0) {
             incomplete = true;
           } else if (explicitCount === null || rawVal > explicitCount) {
             explicitCount = rawVal;
@@ -255,6 +288,16 @@ var eprjphysTaskModule = (() => {
           items: list,
         };
       }
+      // Some hosts put summary counts on the envelope and details under result.
+      if (drcResult.result !== undefined) {
+        const inner = extractDrcInfo(drcResult.result);
+        return {
+          ...inner,
+          incomplete: incomplete || inner.incomplete ||
+            (drcResult.state === 'failed' && inner.count === 0) ||
+            (explicitCount !== null && explicitCount !== inner.count),
+        };
+      }
       if (explicitCount !== null) {
         if (drcResult.state === 'failed' && explicitCount === 0) {
           incomplete = true;
@@ -265,16 +308,6 @@ var eprjphysTaskModule = (() => {
           hasCount: true,
           fingerprints: null,
           items: null,
-        };
-      }
-      if (drcResult.result !== undefined) {
-        const inner = extractDrcInfo(drcResult.result);
-        return {
-          count: inner.count,
-          incomplete: incomplete || inner.incomplete,
-          hasCount: inner.hasCount,
-          fingerprints: inner.fingerprints,
-          items: inner.items,
         };
       }
     }
@@ -831,6 +864,7 @@ var eprjphysTaskModule = (() => {
     // Via creation errors propagate so the whole command group is rolled back
     // (identical to the v0.1 contract).
     const viaType = kind === 'add_stitching_via' ? 2 : 0;
+    await assertWriteAllowed();
     const via = await eda.pcb_PrimitiveVia.create(p.net, x, y, hole, dia, viaType, null, null, false);
     if (via === false || via === null ||
         (!via && (kind === ADD_PAD_VIA_KIND || kind === 'add_stitching_via'))) {
@@ -858,6 +892,7 @@ var eprjphysTaskModule = (() => {
       if (!Math.max(dx,dy) || Math.min(dx,dy,Math.abs(dx-dy)) > 0.01) {
         throw new Error('INVALID_STUB_ANGLE');
       }
+      await assertWriteAllowed();
       const line = await eda.pcb_PrimitiveLine.create(
         p.net, layer, a.x, a.y, b.x, b.y, width, false);
       if (!line) throw new Error('STUB_CREATION_FAILED');
@@ -878,8 +913,7 @@ var eprjphysTaskModule = (() => {
     const base = new Map(before.fingerprints || []);
     const bad = new Set();
     let count = 0;
-    const list = Array.isArray(after) ? after : (after.violations || after.errors || []);
-    for (const item of list) {
+    for (const item of after) {
       const fp = buildDrcFingerprint(item);
       if (base.get(fp)) { base.set(fp, base.get(fp)-1); continue; }
       const pt = item && readPoint(item.position || item);
@@ -954,6 +988,7 @@ var eprjphysTaskModule = (() => {
         currentWidthMil: match.width,
       };
     }
+    await assertWriteAllowed();
     try {
       await eda.pcb_PrimitiveLine.modify(match.id, { lineWidth: targetW });
     } catch (err) {
@@ -1035,6 +1070,7 @@ var eprjphysTaskModule = (() => {
         const piece = route.pieces[j];
         if (piece.width > maxWidthMil) maxWidthMil = piece.width;
         if (j === mainIdx) continue;
+        await assertWriteAllowed();
         const created = await eda.pcb_PrimitiveLine.create(
           p.net,
           layerId,
@@ -1052,6 +1088,7 @@ var eprjphysTaskModule = (() => {
         if (cid !== undefined && cid !== null && cid !== '') createdIds.push(cid);
       }
       const mainPiece = route.pieces[mainIdx];
+      await assertWriteAllowed();
       const modRes = await eda.pcb_PrimitiveLine.modify(match.id, {
         startX: mainPiece.sx,
         startY: mainPiece.sy,
@@ -1127,6 +1164,7 @@ var eprjphysTaskModule = (() => {
     for (let i = 0; i < pieces.length; i += 1) {
       const piece = pieces[i];
       if (piece.width > maxWidthMil) maxWidthMil = piece.width;
+      await assertWriteAllowed();
       const created = await eda.pcb_PrimitiveLine.create(
         p.net,
         layerId,
@@ -1340,6 +1378,7 @@ var eprjphysTaskModule = (() => {
     for (let i = 0; i < matchedPlan.length; i += 1) {
       const { edit, match } = matchedPlan[i];
       touchedNets.add(edit.net);
+      await assertWriteAllowed();
       const delRes = await eda.pcb_PrimitiveLine.delete(match.id);
       if (delRes === false) {
         throw new Error('MEANDER_DELETE_FAILED');
@@ -1348,6 +1387,7 @@ var eprjphysTaskModule = (() => {
 
       for (let j = 0; j < edit.lines.length; j += 1) {
         const seg = edit.lines[j];
+        await assertWriteAllowed();
         const created = await eda.pcb_PrimitiveLine.create(
           edit.net,
           edit.layerId,
@@ -1367,6 +1407,7 @@ var eprjphysTaskModule = (() => {
 
       for (let j = 0; j < edit.arcs.length; j += 1) {
         const arc = edit.arcs[j];
+        await assertWriteAllowed();
         const createdArc = await eda.pcb_PrimitiveArc.create(
           edit.net,
           edit.layerId,
@@ -1506,6 +1547,7 @@ var eprjphysTaskModule = (() => {
       if (typeof eda.pcb_PrimitiveVia.delete !== 'function') {
         return { status: 'skipped', kind, reason: 'PRIMITIVE_VIA_DELETE_UNAVAILABLE' };
       }
+      await assertWriteAllowed();
       const delRes = await eda.pcb_PrimitiveVia.delete(match.id);
       if (delRes === false) {
         throw new Error('VIA_DELETE_FAILED');
@@ -1523,6 +1565,7 @@ var eprjphysTaskModule = (() => {
     }
 
     if (typeof eda.pcb_PrimitiveVia.modify === 'function') {
+      await assertWriteAllowed();
       try {
         const modRes = await eda.pcb_PrimitiveVia.modify(match.id, { x: toPt.x, y: toPt.y });
         if (modRes !== false && modRes !== null) {
@@ -1562,10 +1605,12 @@ var eprjphysTaskModule = (() => {
         : (isFiniteNum(match.diameter) ? match.diameter : Math.max(24, holeMil * 1.8));
     }
     const viaType = isFiniteNum(match.viaType) ? match.viaType : 2;
+    await assertWriteAllowed();
     const delRes = await eda.pcb_PrimitiveVia.delete(match.id);
     if (delRes === false) {
       throw new Error('VIA_DELETE_FAILED');
     }
+    await assertWriteAllowed();
     const created = await eda.pcb_PrimitiveVia.create(
       net,
       toPt.x,
@@ -1735,6 +1780,7 @@ var eprjphysTaskModule = (() => {
         }
       }
       for (const vid of toDeleteIds) {
+        await assertWriteAllowed();
         const delRes = await eda.pcb_PrimitiveVia.delete(vid);
         if (delRes === false) {
           throw new Error('KEEPOUT_VIA_DELETE_FAILED');
@@ -1756,10 +1802,12 @@ var eprjphysTaskModule = (() => {
         const lid = layerIds[i];
         let created = null;
         if (eda.pcb_PrimitiveRegion && typeof eda.pcb_PrimitiveRegion.create === 'function') {
+          await assertWriteAllowed();
           try {
             created = await eda.pcb_PrimitiveRegion.create(lid, polyArg, prohibitTypes, false);
             if (created) backend = 'pcb_PrimitiveRegion';
           } catch (e1) {
+            await assertWriteAllowed();
             try {
               created = await eda.pcb_PrimitiveRegion.create({
                 layer: lid,
@@ -1782,6 +1830,7 @@ var eprjphysTaskModule = (() => {
                 ? eda.pcb_PrimitivePour.createNoSolidRegion.bind(eda.pcb_PrimitivePour)
                 : null;
           if (cutoutFn) {
+            await assertWriteAllowed();
             try {
               created = await cutoutFn(lid, polyArg);
               if (created) backend = 'pcb_PrimitivePour';
@@ -1797,6 +1846,7 @@ var eprjphysTaskModule = (() => {
           eda.pcb_PrimitivePolyline &&
           typeof eda.pcb_PrimitivePolyline.create === 'function'
         ) {
+          await assertWriteAllowed();
           try {
             created = await eda.pcb_PrimitivePolyline.create('', lid, closedPairs, 4, false);
             if (created) {
@@ -1973,6 +2023,7 @@ var eprjphysTaskModule = (() => {
       return { status: 'skipped', kind, reason: 'ESD_BYPASS_TRACE_NOT_FOUND' };
     }
     for (let i = 0; i < matchedIds.length; i += 1) {
+      await assertWriteAllowed();
       const delRes = await eda.pcb_PrimitiveLine.delete(matchedIds[i]);
       if (delRes === false) {
         throw new Error('ESD_BYPASS_DELETE_FAILED');
@@ -2027,10 +2078,12 @@ var eprjphysTaskModule = (() => {
       const coordPairs = polyPts.map((pt) => [pt.x, pt.y]);
       let createdFill = null;
       if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.create === 'function') {
+        await assertWriteAllowed();
         try {
           createdFill = await eda.pcb_PrimitiveFill.create(layerId, polyArg, net);
           if (createdFill) backend = 'pcb_PrimitiveFill';
         } catch (_eFill1) {
+          await assertWriteAllowed();
           try {
             createdFill = await eda.pcb_PrimitiveFill.create({
               net,
@@ -2044,10 +2097,12 @@ var eprjphysTaskModule = (() => {
         }
       }
       if (!createdFill && eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.create === 'function') {
+        await assertWriteAllowed();
         try {
           createdFill = await eda.pcb_PrimitivePour.create(net, layerId, polyArg, undefined, true);
           if (createdFill) backend = 'pcb_PrimitivePour';
         } catch (_ePour1) {
+          await assertWriteAllowed();
           try {
             createdFill = await eda.pcb_PrimitivePour.create({
               net,
@@ -2069,6 +2124,7 @@ var eprjphysTaskModule = (() => {
     if (fanLines.length > 0 && hasTraceCreateApi()) {
       for (let i = 0; i < fanLines.length; i += 1) {
         const seg = fanLines[i];
+        await assertWriteAllowed();
         const created = await eda.pcb_PrimitiveLine.create(
           net,
           layerId,
@@ -2471,6 +2527,7 @@ var eprjphysTaskModule = (() => {
         }
       }
       for (let i = 0; i < toDeleteIds.length; i += 1) {
+        await assertWriteAllowed();
         const delRes = await eda.pcb_PrimitiveLine.delete(toDeleteIds[i]);
         if (delRes === false) {
           throw new Error('ANCHOR_SPAN_DELETE_FAILED');
@@ -2489,6 +2546,7 @@ var eprjphysTaskModule = (() => {
       touchedNets.add(tr.net);
       for (let j = 0; j < tr.lines.length; j += 1) {
         const seg = tr.lines[j];
+        await assertWriteAllowed();
         const created = await eda.pcb_PrimitiveLine.create(
           tr.net,
           tr.layerId,
@@ -2507,6 +2565,7 @@ var eprjphysTaskModule = (() => {
       }
       for (let j = 0; j < tr.arcs.length; j += 1) {
         const arc = tr.arcs[j];
+        await assertWriteAllowed();
         const createdArc = await eda.pcb_PrimitiveArc.create(
           tr.net,
           tr.layerId,
@@ -2530,6 +2589,7 @@ var eprjphysTaskModule = (() => {
     for (let i = 0; i < vias.length; i += 1) {
       const v = vias[i];
       touchedNets.add(v.net);
+      await assertWriteAllowed();
       const createdVia = await eda.pcb_PrimitiveVia.create(
         v.net,
         v.x,
@@ -2572,6 +2632,11 @@ var eprjphysTaskModule = (() => {
   }
 
   async function syncDiffRules(diffPairs, equalGroups) {
+    return runWrite(() => syncBoundRules(diffPairs, equalGroups));
+  }
+
+  async function syncBoundRules(diffPairs, equalGroups) {
+    await assertWriteAllowed();
     const out = {
       ok: true,
       diffPairsCreated: [],
@@ -2631,8 +2696,9 @@ var eprjphysTaskModule = (() => {
           out.errors.push('createDifferentialPair unavailable');
           continue;
         }
+        await assertWriteAllowed();
         try {
-          await eda.pcb_Drc.createDifferentialPair(name, pos, neg);
+          if (await eda.pcb_Drc.createDifferentialPair(name, pos, neg) === false) throw new Error('RULE_WRITE_REJECTED');
           existingNames.add(name);
           existingNetKeys.add(netKey);
           out.diffPairsCreated.push(name);
@@ -2687,8 +2753,9 @@ var eprjphysTaskModule = (() => {
             out.errors.push('createEqualLengthNetGroup unavailable');
             continue;
           }
+          await assertWriteAllowed();
           try {
-            await eda.pcb_Drc.createEqualLengthNetGroup(name);
+            if (await eda.pcb_Drc.createEqualLengthNetGroup(name) === false) throw new Error('RULE_WRITE_REJECTED');
             memberSet = new Set();
             existingGroups.set(name, memberSet);
             out.equalGroupsCreated.push(name);
@@ -2701,8 +2768,9 @@ var eprjphysTaskModule = (() => {
           for (let j = 0; j < nets.length; j += 1) {
             const netName = nets[j];
             if (memberSet.has(netName)) continue;
+            await assertWriteAllowed();
             try {
-              await eda.pcb_Drc.addNetToEqualLengthNetGroup(name, netName);
+              if (await eda.pcb_Drc.addNetToEqualLengthNetGroup(name, netName) === false) throw new Error('RULE_WRITE_REJECTED');
               memberSet.add(netName);
               out.equalGroupNetsAdded.push({ group: name, net: netName });
             } catch (err) {
@@ -2929,7 +2997,7 @@ var eprjphysTaskModule = (() => {
     },
 
     '/bridge/eprjphys/apply-patches': async function handleApplyPatches(params) {
-      return await runGuarded(async () => {
+      return await runWrite(async () => {
         const req = params && typeof params === 'object' ? params : {};
         const patches = Array.isArray(req.patches) ? req.patches : [];
         if (patches.length === 0) {
@@ -2969,8 +3037,17 @@ var eprjphysTaskModule = (() => {
         }
 
         let groupId = null;
+        async function rollbackGroup() {
+          // A failed host reply does not establish that a second undo is safe.
+          const id = groupId;
+          groupId = null;
+          if (await eda.pcb_Document.rollbackCommandGroup(id) === false) {
+            throw new Error('ROLLBACK_FAILED');
+          }
+        }
         const results = [];
         try {
+          await assertWriteAllowed();
           const beforeDrc = await eda.pcb_Drc.checkDetailed();
           const beforeInfo = extractDrcInfo(beforeDrc);
           const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
@@ -2990,7 +3067,8 @@ var eprjphysTaskModule = (() => {
               ((raw.state === 'failed' && !info.count) ||
                 Number(raw.errorCount || 0) > info.count ||
                 Number(raw.totalCount || 0) > info.count)) ||
-            (stitch && (!info.fingerprints && !(raw.state === 'passed' && !info.count)));
+            // A count alone cannot distinguish a resolved violation from a new one.
+            (!info.fingerprints && (info.count > 0 || (stitch && raw.state !== 'passed')));
           if (incomplete(beforeDrc, beforeInfo)) {
             return packEnvelope(
               'eprjphysPatchJson',
@@ -3000,7 +3078,7 @@ var eprjphysTaskModule = (() => {
           }
           for (let round = 0; ; round++) {
             results.length = 0;
-            assertCanExecute();
+            await assertWriteAllowed();
             const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
             groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
             if (groupId == null || groupId === false || groupId === '') {
@@ -3053,18 +3131,14 @@ var eprjphysTaskModule = (() => {
             }
 
             if ([...missingStubs].some(i => !excluded.has(i))) {
-              if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
-                throw new Error('ROLLBACK_FAILED');
-              }
-              groupId = null;
+              await rollbackGroup();
               missingStubs.forEach(i => excluded.add(i));
               continue;
             }
             const appliedCount = results.filter((r) => r.status === 'applied').length;
             const skippedCount = results.length - appliedCount;
             if (appliedCount === 0) {
-              await eda.pcb_Document.rollbackCommandGroup(groupId);
-              groupId = null;
+              await rollbackGroup();
               return packEnvelope(
                 'eprjphysPatchJson',
                 {
@@ -3080,11 +3154,11 @@ var eprjphysTaskModule = (() => {
               );
             }
 
-            assertCanExecute();
+            await assertWriteAllowed();
             if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
               throw new Error('REPOUR_FAILED');
             }
-            assertCanExecute();
+            await assertWriteAllowed();
             const afterDrc = await eda.pcb_Drc.checkDetailed();
             const afterInfo = extractDrcInfo(afterDrc);
             const diff = diffDrcInfo(beforeInfo, afterInfo, {
@@ -3094,12 +3168,9 @@ var eprjphysTaskModule = (() => {
 
             const invalid = incomplete(afterDrc, afterInfo);
             if (invalid || diff.newErrors > 0) {
-              if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
-                throw new Error('ROLLBACK_FAILED');
-              }
-              groupId = null;
+              await rollbackGroup();
               if (!invalid && prune && round < 3 && diff.mode === 'fingerprint') {
-                const bad = attributeNewErrors(beforeInfo, afterDrc, patches, results, diff.newErrors);
+                const bad = attributeNewErrors(beforeInfo, afterInfo.items, patches, results, diff.newErrors);
                 if (bad && bad.size && bad.size < appliedCount) {
                   bad.forEach(i => excluded.add(i));
                   continue;
@@ -3127,7 +3198,7 @@ var eprjphysTaskModule = (() => {
               );
             }
 
-            assertCanExecute();
+            await assertWriteAllowed();
             if (await eda.pcb_Document.commitCommandGroup(groupId) === false) {
               throw new Error('COMMIT_FAILED');
             }
@@ -3205,7 +3276,8 @@ var eprjphysTaskModule = (() => {
           let rolledBack = false;
           if (groupId != null) {
             try {
-              rolledBack = await eda.pcb_Document.rollbackCommandGroup(groupId) !== false;
+              await rollbackGroup();
+              rolledBack = true;
             } catch (_rbErr) {
               rolledBack = false;
             }
@@ -3685,6 +3757,7 @@ var eprjphysTaskModule = (() => {
     abi: ABI_VERSION,
     isIdle,
     setOwnershipGuard,
+    setExecutionGuard,
     setExecutionDeadline,
     packEnvelope,
     unpackEnvelope,

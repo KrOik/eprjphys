@@ -1,0 +1,68 @@
+  // The iframe embeds the same manager and complete task ABI as the extension.
+  const bundledTaskModule = eprjphysTaskModule;
+  const validateLoopbackOtaOrigin = eprjphysHotUpdate.validateLoopbackOtaOrigin;
+  const isConfirmedPatchResult = eprjphysHotUpdate.isConfirmedPatchResult;
+  const rejectedTaskRevisions = new Map();
+  let otaController = null;
+
+  async function fetchTaskBundle(url, options) {
+    if (hasEda() && typeof eda.sys_ClientUrl?.request === 'function') {
+      return eda.sys_ClientUrl.request(url, 'GET', undefined, {
+        headers: { 'Cache-Control': 'no-store' }, redirect: 'error',
+      });
+    }
+    return window.fetch(url, options);
+  }
+
+  function resetTaskOta() {
+    if (otaController?.isPinned() || state.txRunning) return false;
+    otaController = null;
+    eprjphysTaskModule = bundledTaskModule;
+    return true;
+  }
+
+  async function syncTaskOta(health) {
+    const origin = getValidatedBridgeBase();
+    if (otaController && otaController.getOrigin() !== origin && !resetTaskOta()) return;
+    if (!health || health.ota_enabled === false || !(health.ota_enabled || health.ota_revision)) {
+      if (otaController && resetTaskOta()) renderBuildTrustUi();
+      return;
+    }
+    try {
+      validateLoopbackOtaOrigin(origin);
+    } catch (_) {
+      // A remote solver never supplies executable updates.
+      return;
+    }
+    if (!otaController) {
+      if (state.txRunning || !bundledTaskModule.isIdle()) return;
+      if (!rejectedTaskRevisions.has(origin)) rejectedTaskRevisions.set(origin, new Set());
+      const manager = eprjphysHotUpdate.createOtaManager({
+        rejectedRevisions: rejectedTaskRevisions.get(origin),
+        origin, bundledModule: bundledTaskModule, bundledVersion: EXT_EFFECTIVE_VERSION,
+        busy: () => manager !== otaController || !state.connected ||
+          origin !== getValidatedBridgeBase() || state.activeBusyTasks > 0 || state.txRunning,
+        fetch: fetchTaskBundle,
+        onConfirmed: renderBuildTrustUi,
+      });
+      otaController = manager;
+      eprjphysTaskModule = manager.taskModule;
+    }
+    const manager = otaController;
+    const status = manager.getStatus();
+    if (!status.supported || status.checking ||
+        (status.lastCheckedAt && Date.now() - status.lastCheckedAt < eprjphysHotUpdate.DEFAULT_POLL_INTERVAL_MS &&
+         (!health.ota_revision || health.ota_revision === status.revision))) return;
+    await manager.check();
+    if (manager === otaController) renderBuildTrustUi();
+  }
+
+  function rollbackTaskOta() {
+    if (!otaController) return;
+    try {
+      otaController.rollback();
+      renderBuildTrustUi();
+    } catch (error) {
+      showErrorBanner(error, '任务模块未能回退');
+    }
+  }

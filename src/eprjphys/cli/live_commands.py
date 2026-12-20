@@ -5,22 +5,28 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import anyio
-import httpx2
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
 
 from eprjphys import naming
 from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
+from eprjphys.mcp.router_base import RegisteredTool
 from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
 from eprjphys.mcp.toolsets import ToolsetCatalog
-from eprjphys.server import daemon as daemon_mod
+
+from .shared_engine import (
+    add_engine_args,
+    engine_target,
+    run_daemon,
+    tool_payload,
+    validate_distinct_outputs,
+)
 
 
 def _unwrap_nullable_schema(prop_schema: Mapping[str, Any]) -> dict[str, Any]:
-    """Extract the primary non-null JSON Schema branch from a Pydantic v2 `anyOf` field."""
+    """Read nullable types in both JSON Schema and Pydantic union forms."""
     any_of = prop_schema.get("anyOf")
     if isinstance(any_of, list):
         non_null = [
@@ -33,8 +39,15 @@ def _unwrap_nullable_schema(prop_schema: Mapping[str, Any]) -> dict[str, Any]:
             for key in ("description", "default"):
                 if key in prop_schema and key not in merged:
                     merged[key] = prop_schema[key]
-            return merged
-    return dict(prop_schema)
+            return _unwrap_nullable_schema(merged)
+    schema = dict(prop_schema)
+    if isinstance(schema.get("type"), list):
+        kinds = [kind for kind in schema["type"] if kind != "null"]
+        if len(kinds) == 1:
+            schema["type"] = kinds[0]
+    if isinstance(schema.get("enum"), list):
+        schema["enum"] = [value for value in schema["enum"] if value is not None]
+    return schema
 
 
 def _resolve_ref(schema: Mapping[str, Any], defs: Mapping[str, Any]) -> dict[str, Any]:
@@ -42,7 +55,7 @@ def _resolve_ref(schema: Mapping[str, Any], defs: Mapping[str, Any]) -> dict[str
     if isinstance(ref, str) and ref.startswith("#/$defs/"):
         target = defs.get(ref.removeprefix("#/$defs/"))
         if isinstance(target, Mapping):
-            return dict(target)
+            return _unwrap_nullable_schema(target)
     return dict(schema)
 
 
@@ -98,8 +111,7 @@ def add_live_command_parsers(groups: Mapping[str, Any]) -> None:
             continue
         parser = groups[cmd.domain].add_parser(cmd.action, help=cmd.summary)
         arg_keys: list[str] = []
-        if cmd.action != "regression":
-            parser.add_argument("--port", type=int, help="Local shared daemon port")
+        add_engine_args(parser, live=True)
 
         root_schema = reg.input_schema
         defs = root_schema.get("$defs") if isinstance(root_schema.get("$defs"), Mapping) else {}
@@ -148,84 +160,84 @@ def add_live_command_parsers(groups: Mapping[str, Any]) -> None:
 
         parser.set_defaults(
             live_mcp_tool=cmd.mcp,
-            live_mcp_action=cmd.action,
+            live_registration=reg,
             live_mcp_fields=tuple(arg_keys),
         )
 
 
-async def _call_via_daemon_http(
-    tool_name: str,
-    arguments: dict[str, Any],
-    *,
-    port: int,
-) -> dict[str, Any]:
-    url = f"http://{daemon_mod.DEFAULT_DAEMON_HOST}:{int(port)}/mcp"
-    timeout = httpx2.Timeout(10.0, read=180.0)
-    async with (
-        httpx2.AsyncClient(timeout=timeout, trust_env=False) as http_client,
-        streamable_http_client(url, http_client=http_client, terminate_on_close=True) as (
-            read_stream,
-            write_stream,
-        ),
-        ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
-    ):
-        await session.initialize()
-        res = await session.call_tool(tool_name, arguments)
-        data = res.structured_content
-        if isinstance(data, Mapping) and data.get("truncated") is True and data.get("resource_uri"):
-            full = await session.read_resource(str(data["resource_uri"]))
-            return dict(json.loads(getattr(full.contents[0], "text", "{}")))
-        if isinstance(data, Mapping):
-            return dict(data)
-        return {"ok": not res.is_error}
-
-
-async def _call_inproc_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    catalog = _live_catalog()
-    reg = catalog.get(tool_name)
-    if reg is None:
-        raise ValueError(f"Unknown live command tool: {tool_name}")
+async def _call_inproc_tool(reg: RegisteredTool, arguments: dict[str, Any]) -> dict[str, Any]:
     runtime = McpRuntimeContext(profile=STANDARD_PROFILE)
     res = await reg.invoke(runtime, None, arguments)
-    if isinstance(res.structured_content, Mapping):
-        data = dict(res.structured_content)
-        if data.get("truncated") is True and isinstance(data.get("artifact_id"), str):
-            return dict(runtime.artifacts.get_payload(data["artifact_id"]))
-        return data
-    return {"ok": not res.is_error}
+    data = tool_payload(res)
+    if data.get("ok") is not False and data.get("truncated") is True:
+        artifact = data.get("artifact_id")
+        if not isinstance(artifact, str):
+            raise RuntimeError("Truncated local MCP result has no artifact ID.")
+        return dict(runtime.artifacts.get_payload(artifact))
+    return data
+
+
+def _requires_daemon(reg: RegisteredTool, fields: Mapping[str, Any]) -> bool:
+    # Even without a connected EDA, cached workspaces and handles belong to the daemon.
+    if reg.domain == "workbench" and reg.action == "transaction" and fields.get("action") == "sync":
+        return True
+    if reg.meta.needs_live_eda(fields):
+        return True
+    if reg.domain == "workbench" and reg.action in {"peers", "sync", "workspace", "history"}:
+        return True
+    return any(
+        fields.get(key)
+        for key in (
+            "board_ref",
+            "board_token",
+            "job_id",
+            "target_client_id",
+            "target_document_uuid",
+            "patch_refs",
+        )
+    )
 
 
 def run_live_cli_command(args: argparse.Namespace) -> dict[str, Any]:
-    """Execute a parsed `LIVE_COMMANDS` CLI invocation locally or against the running daemon."""
+    """Send absolute filesystem arguments so daemon cwd cannot select another workspace."""
     tool_name = str(args.live_mcp_tool)
-    action = str(args.live_mcp_action)
-    field_names: tuple[str, ...] = getattr(args, "live_mcp_fields", ())
     fields = {
         key: getattr(args, key)
-        for key in field_names
+        for key in args.live_mcp_fields
         if getattr(args, key, None) is not None
     }
-    explicit_port = getattr(args, "port", None)
-    needs_live_daemon = (
-        explicit_port is not None
-        and (not fields.get("repo_root") or action == "savepoint")
-    ) or (
-        tool_name.startswith("eprjphys_workbench_")
-        and not fields.get("repo_root")
-        and action != "savepoint"
+    for key in (
+        "repo_root",
+        "base_repo_root",
+        "board_path",
+        "gateway_export",
+        "dsn_input_path",
+        "dsn_output_path",
+        "ses_input_path",
+    ):
+        if key in fields:
+            path = fields[key].strip()
+            if not path:
+                raise ValueError(f"--{key.replace('_', '-')} requires a non-empty path.")
+            if key == "dsn_output_path" and ".." in Path(path).parts:
+                raise ValueError("--dsn-output-path cannot contain '..'.")
+            fields[key] = str(Path(path).resolve())
+    if fields.get("dsn_output_path"):
+        if not fields.get("dsn_input_path"):
+            raise ValueError("--dsn-output-path requires --dsn-input-path.")
+        validate_distinct_outputs(
+            [
+                Path(fields[k])
+                for k in ("board_path", "dsn_input_path", "ses_input_path")
+                if k in fields
+            ],
+            [Path(fields["dsn_output_path"])],
+        )
+    cfg, _ = engine_target(
+        args,
+        prefer_local=True,
+        live_required=_requires_daemon(args.live_registration, fields),
     )
-
-    if needs_live_daemon:
-        target_port = int(explicit_port or daemon_mod.DEFAULT_DAEMON_PORT)
-        try:
-            return anyio.run(
-                lambda: _call_via_daemon_http(tool_name, fields, port=target_port)
-            )
-        except Exception as exc:
-            return {
-                "ok": False,
-                "error_code": "BRIDGE_OFFLINE",
-                "error": f"Failed to reach local EprjPhys daemon on 127.0.0.1:{target_port}: {exc}",
-            }
-
-    return anyio.run(lambda: _call_inproc_tool(tool_name, fields))
+    if cfg is not None:
+        return run_daemon(cfg, tool_name, fields)
+    return anyio.run(_call_inproc_tool, args.live_registration, fields)

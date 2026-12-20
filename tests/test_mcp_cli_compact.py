@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from conftest import McpSyncTestClient, parse_call_tool_dict
+from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.base import DrcIssue, DrcReport
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
 from eprjphys.adapters.lceda_cli import (
@@ -115,8 +115,8 @@ def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
     client = McpSyncTestClient()
     tools1 = client.list_tools()
     tools2 = client.list_tools()
-    assert len(tools1) == 74
-    assert len(tools2) == 74
+    assert {t.name for t in tools1} == STANDARD_TOOL_NAMES
+    assert len(tools2) == len(STANDARD_TOOL_NAMES)
 
     # Canonical serialization is single-line, compact, sorted, and byte-identical across calls.
     raw1 = dumps_canonical(
@@ -128,16 +128,16 @@ def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
     assert raw1 == raw2
     assert "\n" not in raw1
     parsed = json.loads(raw1)
-    assert len(parsed) == 74
+    assert len(parsed) == len(STANDARD_TOOL_NAMES)
 
     # Mutating a serialized copy never alters the registered catalog schemas.
     parsed[0]["name"] = "mutated_copy"
     assert client.list_tools()[0].name != "mutated_copy"
 
     by_name = {entry["name"]: entry for entry in parsed}
-    for tool_name in ("eprjphys_power_solve", "eprjphys_remedy_propose", "eprjphys_power_heatmap"):
+    for tool_name in ("eprjphys_power_solve", "eprjphys_patch_propose", "eprjphys_power_heatmap"):
         props = by_name[tool_name]["inputSchema"]["properties"]
-        assert "top_n" in props
+        assert "limit" in props
         assert "skip_return_path" in props
         assert list(props.keys()) == sorted(props.keys())
         assert "outputSchema" in by_name[tool_name]
@@ -181,24 +181,24 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     fixture = _write_connected_eprj3(tmp_path / "connected.eprj3")
 
     # Compact default (single-line JSON, sorted keys, R1 == R2 byte-identical).
-    assert cli_main(["kit", "calibrate"]) == 0
+    assert cli_main(["kit", "benchmark"]) == 0
     b1 = capsys.readouterr().out
-    assert cli_main(["kit", "calibrate"]) == 0
+    assert cli_main(["kit", "benchmark"]) == 0
     b2 = capsys.readouterr().out
     assert b1 == b2
     assert len(b1.strip().splitlines()) == 1
     assert list(json.loads(b1).keys()) == sorted(json.loads(b1).keys())
 
     # --pretty works both before and after subcommand.
-    assert cli_main(["--pretty", "kit", "calibrate"]) == 0
+    assert cli_main(["--pretty", "kit", "benchmark"]) == 0
     p1 = capsys.readouterr().out
-    assert cli_main(["kit", "calibrate", "--pretty"]) == 0
+    assert cli_main(["kit", "benchmark", "--pretty"]) == 0
     p2 = capsys.readouterr().out
     assert p1 == p2
     assert len(p1.strip().splitlines()) > 1
 
     # validate omits cli_format_validation when --with-cli is off.
-    assert cli_main(["board", "sanity", str(fixture)]) == 0
+    assert cli_main(["board", "validate", str(fixture)]) == 0
     val_raw = capsys.readouterr().out
     assert len(val_raw.strip().splitlines()) == 1
     val_obj = json.loads(val_raw)
@@ -220,7 +220,7 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
         "--dx-mm",
         "0.5",
         "--coupled",
-        "--top-n",
+        "--limit",
         "3",
     ]
     assert cli_main(ana_args) == 0
@@ -275,9 +275,9 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert rep["max_ir_drop_mv"] > 0
     assert Path(rep["output_html"]).is_file()
 
-    # patch --top-n bounds patches and emits patches_omitted when truncated.
+    # patch --limit bounds patches and emits patches_omitted when truncated.
     patch_args = [
-        "remedy", "propose",
+        "patch", "propose",
         str(fixture),
         "--net",
         "+3V3",
@@ -289,7 +289,7 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
         "2.0",
         "--dx-mm",
         "0.5",
-        "--top-n",
+        "--limit",
         "1",
     ]
     assert cli_main(patch_args) == 0
@@ -311,7 +311,7 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     ]
 
     # CLI error envelope is compact single-line JSON and sanitizes temp prefix.
-    rc = cli_main(["board", "sanity", str(tmp_path / "missing_board.eprj3")])
+    rc = cli_main(["board", "validate", str(tmp_path / "missing_board.eprj3")])
     assert rc == 1
     err_raw = capsys.readouterr().err
     assert len(err_raw.strip().splitlines()) == 1
@@ -354,8 +354,8 @@ def test_validate_with_cli_uses_fmt_ok_and_bounds_problems(
         )
 
     monkeypatch.setattr(LcedaCliClient, "validate_format", fake_validate_format)
-    rc = cli_main(["board", "sanity", str(fixture), "--with-cli"])
-    assert rc == 0
+    rc = cli_main(["board", "validate", str(fixture), "--with-cli"])
+    assert rc == 1
     assert captured_max_problems == [10]
     out = json.loads(capsys.readouterr().out)
     cli_val = out["cli_format_validation"]
@@ -489,14 +489,14 @@ def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
     # Concise, high-signal agent skill reference (< 3000 approx tokens).
     assert len(text) / 4.0 < 3000.0
     for token in (
-        "kit about",
-        "kit preflight",
-        "kit calibrate",
-        "board sanity",
+        "kit info",
+        "kit doctor",
+        "kit benchmark",
+        "board validate",
         "intent draft",
-        "power triage",
+        "power scan",
         "power solve",
-        "remedy propose",
+        "patch propose",
         "--dry-run",
         "--apply",
         "power heatmap",
@@ -505,15 +505,15 @@ def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
         "eprjphys mcp stdio",
         "eprjphys mcp standalone",
         "eprjphys mcp serve-http",
-        "macro launch",
-        "kit durations",
-        "eprjphys_power_triage",
+        "plan run",
+        "kit timing",
+        "eprjphys_power_scan",
         "eprjphys_power_solve",
-        "eprjphys_remedy_whatif",
-        "eprjphys_remedy_propose",
-        "eprjphys_remedy_outcome",
-        "eprjphys_intent_glance",
-        "eprjphys_intent_amend",
+        "eprjphys_patch_preview",
+        "eprjphys_patch_propose",
+        "eprjphys_patch_compare",
+        "eprjphys_intent_read",
+        "eprjphys_intent_update",
         "eprjphys://artifacts/{artifact_id}",
         "resources/read",
         "power-intent.yaml",
@@ -523,7 +523,7 @@ def test_skill_md_is_concise_and_covers_all_surfaces() -> None:
         "dissipation_w",
         "include_loop_gnd",
         "roi_zoom",
-        "--top-n",
+        "--limit",
         "--pretty",
         "PatchGate",
     ):

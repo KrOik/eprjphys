@@ -70,8 +70,12 @@ class Runtime:
                 life.draining = True
                 self.drain_started = now
         if life.draining:
+            if not self.drain_started:
+                # HTTP drain belongs to the caller, not the managed updater.
+                return
             if not request.exists() or now - self.drain_started > 120:
                 life.draining = False
+                self.drain_started = 0
                 request.unlink(missing_ok=True)
             elif (
                 not busy

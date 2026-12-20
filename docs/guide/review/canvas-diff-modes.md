@@ -21,8 +21,8 @@
 | **扩展界面** | `左侧导航栏 → 审查` | 快捷键：`Alt+2` |
 | **跨空间跳转** | `版本（Alt+4）→ 提交详情 → 与所选对比` / `趋势（Alt+5）→ 前往审查 2D 对比` | 自动填充基线 A 与目标 B 并运行对比 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开主面板后切至 **「审查」** |
-| **CLI 命令** | `eprjphys chronicle divergence <refA> <refB> [--with-physics]` | 计算两修订版本间几何与语义差异 |
-| **MCP 工具** | `eprjphys_chronicle_divergence` | 供 AI Agent 读取结构化 Diff 数据 |
+| **CLI 命令** | `eprjphys vcs diff <refA> <refB> [--with-physics]` | 计算两修订版本间几何与语义差异 |
+| **MCP 工具** | `eprjphys_vcs_diff` | 供 AI Agent 读取结构化 Diff 数据 |
 
 ## 操作步骤
 

@@ -3,7 +3,6 @@ and `ToolsetCatalog`.
 """
 
 import contextlib
-import importlib
 import json
 import secrets
 import threading
@@ -32,32 +31,15 @@ from eprjphys.mcp.middleware import (
     get_correlation_id,
     map_exception_to_error_result,
 )
-from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
-from eprjphys.mcp.toolsets import ToolsetCatalog
+from eprjphys.mcp.router_base import RegisteredTool
+from eprjphys.mcp.toolsets import KIT_TOOLS_NAME, ToolsetCatalog
 from eprjphys.services.intent_service import validate_output_file_path
-
-_KNOWN_ROUTER_DOMAINS: tuple[str, ...] = (
-    "board",
-    "chronicle",
-    "engine",
-    "gate",
-    "hallmark",
-    "intent",
-    "kit",
-    "macro",
-    "power",
-    "remedy",
-    "signal",
-    "telemetry",
-    "unsafe",
-    "workbench",
-)
 
 _DENIED_RECURSIVE_MACRO_TOOLS: frozenset[str] = frozenset(
     {
         *DENIED_TOOLS,
-        "eprjphys_macro_launch",
-        "eprjphys_macro_recover",
+        "eprjphys_plan_run",
+        "eprjphys_plan_resume",
     }
 )
 
@@ -99,25 +81,22 @@ def resolve_toolset_catalog(
     runtime: McpRuntimeContext | None = None,
     catalog: ToolsetCatalog | None = None,
 ) -> ToolsetCatalog:
-    """Resolve an active `ToolsetCatalog` from explicit arg, `runtime`, or installed routers."""
-    if isinstance(catalog, ToolsetCatalog):
-        return catalog
+    """Use the caller's catalog, including deliberately restricted server profiles."""
+    if runtime is not None and runtime.catalog is not None:
+        if catalog is not None and catalog is not runtime.catalog:
+            raise DesignPlanError(
+                "Plan catalog differs from the active MCP runtime catalog.",
+                error_code="PLAN_CATALOG_MISMATCH",
+            )
+        return runtime.catalog
+    if catalog is None:
+        raise DesignPlanError(
+            "Supply a tool catalog or use the runtime created by the MCP app builder.",
+            error_code="PLAN_CATALOG_REQUIRED",
+        )
     if runtime is not None:
-        attached = getattr(runtime, "catalog", None)
-        if isinstance(attached, ToolsetCatalog):
-            return attached
-
-    built = ToolsetCatalog()
-    for domain in _KNOWN_ROUTER_DOMAINS:
-        mod_name = f"eprjphys.mcp.routers.{domain}"
-        with contextlib.suppress(ImportError):
-            mod = importlib.import_module(mod_name)
-            router = getattr(mod, "router", None)
-            if isinstance(router, DomainRouter):
-                for tool in router.tools:
-                    if built.get(tool.name) is None:
-                        built.register(tool)
-    return built
+        runtime.catalog = catalog
+    return catalog
 
 
 def collect_catalog_read_only_tools(catalog: ToolsetCatalog) -> frozenset[str]:
@@ -126,6 +105,15 @@ def collect_catalog_read_only_tools(catalog: ToolsetCatalog) -> frozenset[str]:
         reg.name
         for reg in catalog.all_tools
         if bool(getattr(reg.meta.annotations, "read_only_hint", False))
+    )
+
+
+def _document_tools(catalog: ToolsetCatalog) -> frozenset[str]:
+    """Only tools exposing the routing field may receive an implicit plan target."""
+    return frozenset(
+        reg.name
+        for reg in catalog.all_tools
+        if "target_document_uuid" in reg.input_schema.get("properties", {})
     )
 
 
@@ -214,10 +202,7 @@ def _build_step_executor(
 ):
     def _executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
         clean_tool = (step_tool or "").strip()
-        if (
-            clean_tool in _DENIED_RECURSIVE_MACRO_TOOLS
-            or clean_tool.startswith("eprjphys_macro_")
-        ):
+        if clean_tool in _DENIED_RECURSIVE_MACRO_TOOLS or clean_tool.startswith("eprjphys_plan_"):
             raise DesignPlanError(
                 f"Recursive plan tool '{clean_tool}' is forbidden inside a plan.",
                 error_code="PLAN_TOOL_DENIED",
@@ -233,6 +218,12 @@ def _build_step_executor(
                 "retry_safe": False,
             }
 
+        if reg_tool.name == KIT_TOOLS_NAME and step_args.get("action", "list") != "list":
+            raise DesignPlanError(
+                "Manage session toolsets directly before executing a plan.",
+                error_code="PLAN_TOOL_DENIED",
+            )
+
         if reg_tool.meta.unsafe:
             raise DesignPlanError(
                 f"Unsafe escape-hatch tool '{clean_tool}' is forbidden inside declarative plans.",
@@ -246,6 +237,16 @@ def _build_step_executor(
                 "message": (
                     f"Tool {clean_tool!r} is not permitted under profile {runtime.profile!r}."
                 ),
+                "executed": False,
+                "retry_safe": False,
+            }
+
+        request_ctx = outer_call_ctx.request_context if outer_call_ctx is not None else None
+        if not catalog.is_visible_in_session(reg_tool, runtime, request_ctx):
+            return {
+                "ok": False,
+                "error_code": "TOOLSET_NOT_ENABLED",
+                "message": f"Enable toolset {reg_tool.meta.toolset!r} before running this step.",
                 "executed": False,
                 "retry_safe": False,
             }
@@ -300,22 +301,18 @@ def run_macro_launch(
             )
         )
 
-    plan_input: Mapping[str, Any] | Sequence[PlanStepSpec | Mapping[str, Any]] = plan
-    if target_document_uuid is not None and isinstance(plan, Mapping):
-        merged_plan = dict(plan)
-        merged_plan.setdefault("target_document_uuid", target_document_uuid)
-        plan_input = merged_plan
-
     executor = _build_step_executor(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
     )
     state = runner.run(
-        plan_input,
+        plan,
         executor,
         log_path=validated_log,
         read_only_tools=ro_tools,
+        target_document_tools=_document_tools(eff_catalog),
+        target_document_uuid=target_document_uuid,
         run_id=run_id,
     )
     return plan_run_state_to_dict(state)
@@ -324,6 +321,7 @@ def run_macro_launch(
 def run_macro_recover(
     log_path: str | Path,
     *,
+    target_document_uuid: str | None = None,
     runtime: McpRuntimeContext | None = None,
     catalog: ToolsetCatalog | None = None,
     call_ctx: ToolCallContext | None = None,
@@ -348,6 +346,8 @@ def run_macro_recover(
         Path(str(log_path).strip()),
         executor,
         read_only_tools=ro_tools,
+        target_document_tools=_document_tools(eff_catalog),
+        target_document_uuid=target_document_uuid,
     )
     return plan_run_state_to_dict(state)
 

@@ -264,7 +264,7 @@ def test_concurrent_reader_reorders_two_excitations_without_solving_again(tmp_pa
         ]
 
     # Warm only the directory. No port readings should exist at this point.
-    _call_probe(client, "board_neighborhood", board_path=str(path), view="pads")
+    _call_probe(client, "board_inspect", board_path=str(path), view="pads")
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(run, range(16)))
     assert list(counts.values()) == [1, 1, 2]

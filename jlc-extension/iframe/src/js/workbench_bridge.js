@@ -13,7 +13,7 @@
     }
 
     function currentToken(ctx) {
-      return state.loadedDocumentUuid === ctx.documentUuid &&
+      return !state.boardDirty && state.loadedDocumentUuid === ctx.documentUuid &&
         state.loadedBoardIdentity?.projectUuid === ctx.projectUuid ? state.boardToken : null;
     }
 
@@ -33,12 +33,66 @@
             if (state.txRunning || state.analysisRun || state.activeBusyTasks) {
               throw new Error('当前 PCB 有未完成的操作。');
             }
+            let before;
+            try { before = await eda.sys_FileManager.getDocumentSource?.(); } catch (_) {}
             const data = await handleReadCurrentPcb({
               silent: true, autoAnalyze: false, binding: command,
             });
             if (!data?.board_token || data.board_token !== currentToken(ctx) || data.workspace_error) {
               throw new Error('同步 PCB 到私有工作区失败。');
             }
+            if (before && typeof before === 'string') {
+              const after = await eda.sys_FileManager.getDocumentSource();
+              if (before !== after) {
+                markCanvasDirty();
+                throw new Error('同步期间 PCB 已修改，请重试。');
+              }
+              result.document_source = after;
+            }
+            break;
+          }
+          case 'restore': {
+            const fm = eda.sys_FileManager;
+            if (state.txRunning || state.analysisRun || state.activeBusyTasks ||
+                !command.board_token || currentToken(ctx) !== command.board_token ||
+                !command.restore_source || !command.expected_source ||
+                typeof fm?.getDocumentSource !== 'function' || typeof fm?.setDocumentSource !== 'function' ||
+                typeof eda.pcb_Document?.save !== 'function') {
+              throw new Error('无法安全恢复当前 PCB，请检查前台文档与宿主接口。');
+            }
+            state.txRunning = true;
+            let attempted = false;
+            try {
+              await verifyCanvasBeforeWrite();
+              const live = await fm.getDocumentSource();
+              assertBinding(command, await readEdaProjectContext());
+              if (currentToken(ctx) !== command.board_token ||
+                  (live !== command.expected_source && live !== command.restore_source)) {
+                throw new Error('画布有未提交修改，已中止恢复。');
+              }
+              attempted = true;
+              if (live !== command.restore_source && await fm.setDocumentSource(command.restore_source) !== true) {
+                throw new Error('宿主拒绝恢复 PCB 源码。');
+              }
+              assertBinding(command, await readEdaProjectContext());
+              if (await fm.getDocumentSource() !== command.restore_source) {
+                throw new Error('恢复后源码回读不一致。');
+              }
+              assertBinding(command, await readEdaProjectContext());
+              if (await eda.pcb_Document.save() !== true ||
+                  await fm.getDocumentSource() !== command.restore_source) {
+                throw new Error('PCB 保存或回读失败，工作区仍受保护。');
+              }
+              assertBinding(command, await readEdaProjectContext());
+            } finally {
+              state.txRunning = false;
+              if (attempted) markCanvasDirty();
+            }
+            const data = await handleReadCurrentPcb({ silent: true, autoAnalyze: false, binding: command });
+            if (!data?.board_token || data.workspace_error || data.board_token !== currentToken(ctx)) {
+              throw new Error('恢复后重新导出未通过校验，请核对目标版本。');
+            }
+            result.source_verified = true;
             break;
           }
           case 'thresholds':
@@ -81,67 +135,88 @@
             if (state.txRunning || state.analysisRun || state.activeBusyTasks) {
               throw new Error('当前 PCB 有未完成的操作。');
             }
-            const patches = Array.isArray(command.patches) ? command.patches : [];
-            const syncRules = command.sync_rules !== false;
-            const diffPairs = Array.isArray(command.diff_pairs) ? command.diff_pairs : [];
-            const equalGroups = Array.isArray(command.equal_groups) ? command.equal_groups : [];
-            if (syncRules && (diffPairs.length > 0 || equalGroups.length > 0)) {
-              if (typeof eprjphysTaskModule !== 'undefined' && eprjphysTaskModule &&
-                  typeof eprjphysTaskModule.syncDiffRules === 'function') {
-                result.rule_sync = await eprjphysTaskModule.syncDiffRules(diffPairs, equalGroups);
-              }
+            const token = currentToken(ctx);
+            if (!token || command.board_token !== token) {
+              throw new Error('PCB 内容已变化，请先重新同步。');
             }
-            if (patches.length > 0) {
-              if (typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule ||
-                  !eprjphysTaskModule.handlers ||
-                  typeof eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'] !== 'function') {
-                throw new Error(
-                  command.action === 'orchestrate'
-                    ? '任务模块未就绪，无法执行锚点布线与等长编排。'
-                    : '任务模块未就绪，无法应用等长补丁。',
-                );
+            if (command.waive_esd_unrouted !== undefined &&
+                typeof command.waive_esd_unrouted !== 'boolean') {
+              throw new Error('ESD 豁免选项必须为布尔值。');
+            }
+            let write, changed = false;
+            state.txRunning = true;
+            try {
+              write = await beginCanvasWrite(() => currentToken(ctx) === token);
+              const { task } = write;
+              const patches = Array.isArray(command.patches) ? command.patches : [];
+              const syncRules = command.sync_rules !== false;
+              const diffPairs = Array.isArray(command.diff_pairs) ? command.diff_pairs : [];
+              const equalGroups = Array.isArray(command.equal_groups) ? command.equal_groups : [];
+              if (syncRules && (diffPairs.length > 0 || equalGroups.length > 0)) {
+                await write.assertCurrent();
+                result.rule_sync = await task.syncDiffRules(diffPairs, equalGroups);
+                await write.assertCurrent();
+                if (!result.rule_sync?.ok) throw new Error('宿主规则同步失败，请核对画布。');
+                changed = ['diffPairsCreated','equalGroupsCreated','equalGroupNetsAdded']
+                  .some(key => result.rule_sync[key]?.length);
               }
-              const waiveEsdUnrouted = command.waive_esd_unrouted !== undefined
-                ? Boolean(command.waive_esd_unrouted)
-                : (command.waiveEsdUnrouted !== false);
-              const txPayload = {
-                patches,
-                waiveEsdUnrouted,
-              };
-              if (Array.isArray(command.esd_pin_pairs_mil)) {
-                txPayload.esd_pin_pairs_mil = command.esd_pin_pairs_mil;
+              if (patches.length > 0) {
+                if (typeof task === 'undefined' || !task ||
+                    !task.handlers ||
+                    typeof task.handlers['/bridge/eprjphys/apply-patches'] !== 'function') {
+                  throw new Error(
+                    command.action === 'orchestrate'
+                      ? '任务模块未就绪，无法执行锚点布线与等长编排。'
+                      : '任务模块未就绪，无法应用等长补丁。',
+                  );
+                }
+                const txPayload = {
+                  patches,
+                  waiveEsdUnrouted: command.waive_esd_unrouted !== false,
+                };
+                if (Array.isArray(command.esd_pin_pairs_mil)) {
+                  txPayload.esd_pin_pairs_mil = command.esd_pin_pairs_mil;
+                }
+                if (Array.isArray(command.esd_pin_pairs_mm)) {
+                  txPayload.esd_pin_pairs_mm = command.esd_pin_pairs_mm;
+                }
+                await write.assertCurrent();
+                const txRaw = await task.handlers['/bridge/eprjphys/apply-patches'](txPayload);
+                const tx = write.readResult(txRaw);
+                result.committed = isConfirmedPatchResult(tx);
+                changed ||= result.committed || !tx?.rolledBack;
+                await write.assertCurrent();
+                result.rolledBack = Boolean(tx && tx.rolledBack);
+                result.appliedCount = tx && tx.appliedCount != null ? tx.appliedCount : 0;
+                result.skippedCount = tx && tx.skippedCount != null ? tx.skippedCount : 0;
+                result.beforeErrors = tx ? tx.beforeErrors : undefined;
+                result.afterErrors = tx ? tx.afterErrors : undefined;
+                result.newErrors = tx ? tx.newErrors : undefined;
+                result.waivedEsdErrors = tx && tx.waivedEsdErrors != null ? tx.waivedEsdErrors : 0;
+                result.newErrorSamples = tx && Array.isArray(tx.newErrorSamples) ? tx.newErrorSamples : [];
+                result.drcIncomplete = Boolean(tx && tx.drcIncomplete);
+                result.measuredLengthsMm = (tx && tx.measuredLengthsMm) || {};
+                result.results = (tx && tx.results) || [];
+                if (tx && tx.error) result.tx_error = tx.error;
+                if (!result.committed && (!result.rolledBack || tx?.committed)) {
+                  throw new Error('未确认改板结果，请核对画布并重新同步。');
+                }
+              } else {
+                result.committed = false;
+                result.rolledBack = false;
+                result.appliedCount = 0;
+                result.skippedCount = 0;
+                result.measuredLengthsMm = {};
+                result.results = [];
               }
-              if (Array.isArray(command.esd_pin_pairs_mm)) {
-                txPayload.esd_pin_pairs_mm = command.esd_pin_pairs_mm;
+            } catch (error) {
+              changed = true;
+              throw error;
+            } finally {
+              try { write?.release(); } finally {
+                state.txRunning = false;
+                if (changed && token === state.boardToken) markCanvasDirty();
               }
-              const txRaw = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'](txPayload);
-              const tx = eprjphysTaskModule.unpackEnvelope
-                ? eprjphysTaskModule.unpackEnvelope(txRaw, 'eprjphysPatchJson')
-                : txRaw;
-              result.committed = Boolean(tx && tx.committed);
-              result.rolledBack = Boolean(tx && tx.rolledBack);
-              result.appliedCount = tx && tx.appliedCount != null ? tx.appliedCount : 0;
-              result.skippedCount = tx && tx.skippedCount != null ? tx.skippedCount : 0;
-              result.beforeErrors = tx ? tx.beforeErrors : undefined;
-              result.afterErrors = tx ? tx.afterErrors : undefined;
-              result.newErrors = tx ? tx.newErrors : undefined;
-              result.waivedEsdErrors = tx && tx.waivedEsdErrors != null ? tx.waivedEsdErrors : 0;
-              result.newErrorSamples = tx && Array.isArray(tx.newErrorSamples) ? tx.newErrorSamples : [];
-              result.drcIncomplete = Boolean(tx && tx.drcIncomplete);
-              result.measuredLengthsMm = (tx && tx.measuredLengthsMm) || {};
-              result.results = (tx && tx.results) || [];
-              if (tx && tx.error) result.tx_error = tx.error;
-              if (result.committed) {
-                state.boardDirty = true;
-                if (typeof updateDirtyUi === 'function') updateDirtyUi();
-              }
-            } else {
-              result.committed = false;
-              result.rolledBack = false;
-              result.appliedCount = 0;
-              result.skippedCount = 0;
-              result.measuredLengthsMm = {};
-              result.results = [];
             }
             break;
           }
@@ -161,18 +236,31 @@
       try { eda.sys_MessageBus?.publish('eprjphys.panel.presence', message); } catch (_) {}
     }
 
+    function beforeSwitch(nextUrl) {
+      // The first remote connection can fail before onEngineReady starts polling.
+      if (!running && !isLoopbackEndpointUrl(nextUrl)) start();
+      if (!running) return;
+      presence((isLoopbackEndpointUrl(nextUrl) ? 'local:' : 'remote:') + CLIENT_ID);
+      // Disconnect while the transport is still bound to the old local origin.
+      if (registeredAt && registeredAt === getValidatedBridgeBase()) {
+        bridgeRequest('/api/v1/sessions/disconnect', 'POST', {client_id: CLIENT_ID}).catch(() => {});
+      }
+      registeredAt = '';
+      reply = null;
+    }
+
     async function poll() {
       if (stopped) return;
       let delay = 1800;
       try {
-        if (!hasEda() || !state.connected || !isLoopbackEndpointUrl(getValidatedBridgeBase())) {
-          registeredAt = '';
-          reply = null;
+        const url = getValidatedBridgeBase();
+        if (!hasEda() || !state.connected || !isLoopbackEndpointUrl(url)) {
+          beforeSwitch(url);
           return;
         }
-        const url = getValidatedBridgeBase();
+        const generation = state.bridgeGeneration;
         const ctx = await readEdaProjectContext();
-        if (url !== getValidatedBridgeBase() || stopped) return;
+        if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
         const payload = {
           client_id: CLIENT_ID, document_uuid: ctx.documentUuid || '',
           document_type: 'pcb', project_uuid: ctx.projectUuid,
@@ -191,18 +279,21 @@
         }
         if (registeredAt !== url) {
           reply = null;
-          await bridgeRequest('/api/v1/sessions/register', 'POST', payload);
           registeredAt = url;
+          await bridgeRequest('/api/v1/sessions/register', 'POST', payload);
         }
-        if (url !== getValidatedBridgeBase() || stopped) return;
+        if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
         const response = await bridgeRequest('/api/v1/sessions/heartbeat', 'POST', {
           ...payload, board_token: currentToken(ctx), workbench_protocol: 1,
           workbench_result: reply,
         });
+        if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
         presence(payload.is_ready ? 'online' : 'offline');
         reply = null;
         if (response.workbench_command && url === getValidatedBridgeBase() && !stopped) {
-          reply = await execute(response.workbench_command);
+          const result = await execute(response.workbench_command);
+          if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
+          reply = result;
           delay = 0;
         }
       } catch (_err) {
@@ -220,11 +311,9 @@
       window.addEventListener('pagehide', () => {
         stopped = true;
         presence('offline');
-        if (registeredAt && registeredAt === getValidatedBridgeBase()) {
-          bridgeRequest('/api/v1/sessions/disconnect', 'POST', {client_id: CLIENT_ID}).catch(() => {});
-        }
+        beforeSwitch(DEFAULT_BRIDGE_URL);
       }, {once: true});
       setTimeout(poll, 0);
     }
-    return { start, assertBinding, execute };
+    return { start, assertBinding, execute, beforeSwitch };
   })();

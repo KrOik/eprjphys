@@ -43,18 +43,18 @@ GEOMETRY_MUTATION_KEYS: frozenset[str] = frozenset(
 )
 
 DEFAULT_PROTECTED_API_MAP: dict[str, tuple[str, str]] = {
-    "eda.pcb_primitivevia.create": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitivevia.delete": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitiveline.create": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitiveline.delete": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitivepolygon.create": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitivepolygon.delete": ("PROTECTED_COPPER_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitivecomponent.create": ("PROTECTED_PLACEMENT_API", "eprjphys_remedy_propose"),
-    "eda.pcb_primitivecomponent.delete": ("PROTECTED_PLACEMENT_API", "eprjphys_remedy_propose"),
-    "eda.sch_primitivecomponent.create": ("PROTECTED_PLACEMENT_API", "eprjphys_remedy_propose"),
-    "eda.pcb_drc.setrules": ("PROTECTED_PCB_RULE_API", "eprjphys_board_sanity"),
-    "eda.pcb_layer.modify": ("PROTECTED_PCB_LAYER_API", "eprjphys_board_sanity"),
-    "eda.pcb_layer.delete": ("PROTECTED_PCB_LAYER_API", "eprjphys_board_sanity"),
+    "eda.pcb_primitivevia.create": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitivevia.delete": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitiveline.create": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitiveline.delete": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitivepolygon.create": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitivepolygon.delete": ("PROTECTED_COPPER_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitivecomponent.create": ("PROTECTED_PLACEMENT_API", "eprjphys_patch_propose"),
+    "eda.pcb_primitivecomponent.delete": ("PROTECTED_PLACEMENT_API", "eprjphys_patch_propose"),
+    "eda.sch_primitivecomponent.create": ("PROTECTED_PLACEMENT_API", "eprjphys_patch_propose"),
+    "eda.pcb_drc.setrules": ("PROTECTED_PCB_RULE_API", "eprjphys_board_validate"),
+    "eda.pcb_layer.modify": ("PROTECTED_PCB_LAYER_API", "eprjphys_board_validate"),
+    "eda.pcb_layer.delete": ("PROTECTED_PCB_LAYER_API", "eprjphys_board_validate"),
 }
 
 
@@ -105,7 +105,7 @@ class ApiInvokePolicy:
         *,
         protected_apis: Mapping[str, tuple[str, str]] | None = None,
         geometry_keys: frozenset[str] = GEOMETRY_MUTATION_KEYS,
-        default_geometry_tool: str = "eprjphys_remedy_propose",
+        default_geometry_tool: str = "eprjphys_patch_propose",
     ) -> None:
         base = dict(DEFAULT_PROTECTED_API_MAP)
         if protected_apis:

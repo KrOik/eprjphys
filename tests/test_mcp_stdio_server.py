@@ -123,7 +123,7 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "eprjphys.mcp.server"],
+        args=["-m", "eprjphys.mcp.server", "--dynamic-toolsets", "false"],
         env=_subprocess_env({"EPRJPHYS_MCP_OUTPUT_ROOT": str(tmp_path)}),
     )
     async with (
@@ -142,34 +142,34 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         listed = await session.list_tools()
         tool_names = {t.name for t in listed.tools}
         expected_semantic = {
-            "eprjphys_kit_preflight",
-            "eprjphys_kit_calibrate",
-            "eprjphys_board_sanity",
+            "eprjphys_kit_doctor",
+            "eprjphys_kit_benchmark",
+            "eprjphys_board_validate",
             "eprjphys_intent_draft",
             "eprjphys_power_solve",
-            "eprjphys_remedy_propose",
+            "eprjphys_patch_propose",
             "eprjphys_power_heatmap",
-            "eprjphys_power_triage",
-            "eprjphys_remedy_whatif",
-            "eprjphys_remedy_outcome",
-            "eprjphys_intent_glance",
-            "eprjphys_intent_amend",
-            "eprjphys_macro_launch",
-            "eprjphys_macro_recover",
+            "eprjphys_power_scan",
+            "eprjphys_patch_preview",
+            "eprjphys_patch_compare",
+            "eprjphys_intent_read",
+            "eprjphys_intent_update",
+            "eprjphys_plan_run",
+            "eprjphys_plan_resume",
             "eprjphys_engine_metrics",
         }
         assert expected_semantic.issubset(tool_names)
-        assert "eprjphys_unsafe_edaapi" not in tool_names
-        assert "eprjphys_unsafe_kernel" not in tool_names
+        assert "eprjphys_unsafe_check_eda_api" not in tool_names
+        assert "eprjphys_unsafe_run_solver" not in tool_names
 
-        # eprjphys_kit_preflight
-        doc_res = await session.call_tool("eprjphys_kit_preflight", {})
+        # eprjphys_kit_doctor
+        doc_res = await session.call_tool("eprjphys_kit_doctor", {})
         assert doc_res.is_error is False
         assert parse_call_tool_dict(doc_res)["ok"] is True
 
-        # eprjphys_power_triage on connected two-rail board
+        # eprjphys_power_scan on connected two-rail board
         scan_res = await session.call_tool(
-            "eprjphys_power_triage",
+            "eprjphys_power_scan",
             {"board_path": str(board_dir), "dx_mm": 0.5},
         )
         assert scan_res.is_error is False
@@ -181,9 +181,9 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         board_ref = scan_sc["board_ref"]
         assert isinstance(board_ref, str) and board_ref.startswith("c_")
 
-        # eprjphys_remedy_propose using board_ref handle
+        # eprjphys_patch_propose using board_ref handle
         patch_res = await session.call_tool(
-            "eprjphys_remedy_propose",
+            "eprjphys_patch_propose",
             {
                 "board_ref": board_ref,
                 "net": "+3V3",
@@ -196,9 +196,20 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         assert patch_sc["ok"] is True
         assert patch_sc["dry_run"] is True
 
-        # eprjphys_remedy_whatif injecting a parallel via near load U1 reduces drop
+        for tool, obsolete, replacement in (
+            ("eprjphys_patch_preview", {"patches": []}, "candidate_patches"),
+            ("eprjphys_patch_compare", {"board_ref": board_ref}, "before_board_ref"),
+        ):
+            rejected = await session.call_tool(tool, obsolete)
+            assert rejected.is_error
+            failure = parse_call_tool_dict(rejected)
+            assert failure["error_code"] == "INVALID_ARGUMENT"
+            assert replacement in failure["message"]
+            assert any(replacement in hint for hint in failure["recovery_hints"])
+
+        # eprjphys_patch_preview injecting a parallel via near load U1 reduces drop
         wi_res = await session.call_tool(
-            "eprjphys_remedy_whatif",
+            "eprjphys_patch_preview",
             {
                 "board_ref": board_ref,
                 "net": "+3V3",
@@ -213,8 +224,8 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         assert wi_sc["after"]["max_drop_mv"] < wi_sc["before"]["max_drop_mv"]
         assert wi_sc["delta"]["max_drop_mv"] < 0.0
 
-        # eprjphys_intent_glance -> eprjphys_intent_amend -> write YAML
-        ig_res = await session.call_tool("eprjphys_intent_glance", {"board_ref": board_ref})
+        # eprjphys_intent_read -> eprjphys_intent_update -> write YAML
+        ig_res = await session.call_tool("eprjphys_intent_read", {"board_ref": board_ref})
         assert ig_res.is_error is False
         ig_sc = parse_call_tool_dict(ig_res)
         assert ig_sc["ok"] is True
@@ -224,7 +235,7 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         intent_payload = dict(ig_sc["intent"])
         intent_payload["devices"] = [{"refdes": "U1", "dissipation_w": 1.25, "confirmed": True}]
         is_res = await session.call_tool(
-            "eprjphys_intent_amend",
+            "eprjphys_intent_update",
             {"output_yaml": str(out_intent), "intent": intent_payload},
         )
         assert is_res.is_error is False
@@ -233,9 +244,9 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         assert out_intent.is_file()
         assert is_sc["devices_count"] == 1
 
-        # eprjphys_remedy_outcome + offline HTML comparison report
+        # eprjphys_patch_compare + offline HTML comparison report
         cmp_res = await session.call_tool(
-            "eprjphys_remedy_outcome",
+            "eprjphys_patch_compare",
             {
                 "before_board_path": str(board_dir),
                 "after_board_path": str(board_dir),
@@ -257,7 +268,7 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         assert sys_doc["ok"] is True
 
         # Disabled unsafe tool call returns structured CallToolResult(isError=True)
-        err_unsafe = await session.call_tool("eprjphys_unsafe_edaapi", {"api_path": "eda.x"})
+        err_unsafe = await session.call_tool("eprjphys_unsafe_check_eda_api", {"api_path": "eda.x"})
         assert err_unsafe.is_error is True
         assert parse_call_tool_dict(err_unsafe)["error_code"] == "UNSAFE_TOOLSET_DISABLED"
 
@@ -266,7 +277,7 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
 async def test_subprocess_cli_mcp_standalone_enable_unsafe_and_dynamic_toolsets() -> None:
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "eprjphys", "mcp", "standalone", "--enable-unsafe", "--dynamic-toolsets"],
+        args=["-m", "eprjphys", "mcp", "standalone", "--enable-unsafe"],
         env=_subprocess_env(),
     )
     async with (
@@ -275,15 +286,16 @@ async def test_subprocess_cli_mcp_standalone_enable_unsafe_and_dynamic_toolsets(
     ):
         await session.initialize()
         initial_names = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_toolsets_list" in initial_names
-        assert "eprjphys_toolsets_enable" in initial_names
-        assert "eprjphys_unsafe_edaapi" not in initial_names
+        assert "eprjphys_kit_tools" in initial_names
+        assert "eprjphys_unsafe_check_eda_api" not in initial_names
 
-        unlock = await session.call_tool("eprjphys_toolsets_enable", {"toolsets": ["unsafe"]})
+        unlock = await session.call_tool(
+            "eprjphys_kit_tools", {"action": "enable", "toolsets": ["unsafe"]}
+        )
         assert unlock.is_error is False
         after_names = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_unsafe_edaapi" in after_names
-        assert "eprjphys_unsafe_kernel" in after_names
+        assert "eprjphys_unsafe_check_eda_api" in after_names
+        assert "eprjphys_unsafe_run_solver" in after_names
 
 
 def test_mcp_services_delegate_to_eprjphys_pipeline(
@@ -360,10 +372,10 @@ def test_mcp_services_delegate_to_eprjphys_pipeline(
     intent_yaml.write_text("ground_nets:\n  - GND\n", encoding="utf-8")
 
     client = McpSyncTestClient()
-    assert client.call_dict("eprjphys_kit_preflight", {})["from"] == "pipeline"
-    assert client.call_dict("eprjphys_kit_calibrate", {})["from"] == "pipeline"
+    assert client.call_dict("eprjphys_kit_doctor", {})["from"] == "pipeline"
+    assert client.call_dict("eprjphys_kit_benchmark", {})["from"] == "pipeline"
     assert (
-        client.call_dict("eprjphys_board_sanity", {"board_path": str(board_dir)})["valid_parse"]
+        client.call_dict("eprjphys_board_validate", {"board_path": str(board_dir)})["valid_parse"]
         is True
     )
     assert (
@@ -395,17 +407,17 @@ def test_mcp_services_delegate_to_eprjphys_pipeline(
     )
     assert (
         client.call_dict(
-            "eprjphys_remedy_propose",
+            "eprjphys_patch_apply_proposal",
             {"board_path": str(board_dir), "dry_run": False},
         )["target_net"]
         == "+3V3"
     )
     assert (
-        client.call_dict("eprjphys_power_triage", {"board_path": str(board_dir)})["scanned_count"]
+        client.call_dict("eprjphys_power_scan", {"board_path": str(board_dir)})["scanned_count"]
         == 1
     )
     wi_out = client.call_dict(
-        "eprjphys_remedy_whatif",
+        "eprjphys_patch_preview",
         {
             "board_path": str(board_dir),
             "candidate_vias": [{"x_mm": 1.0, "y_mm": 2.0}],
@@ -413,19 +425,19 @@ def test_mcp_services_delegate_to_eprjphys_pipeline(
     )
     assert wi_out["injected_vias_count"] == 1
     assert (
-        client.call_dict("eprjphys_intent_glance", {"intent_path": str(intent_yaml)})["source"]
+        client.call_dict("eprjphys_intent_read", {"intent_path": str(intent_yaml)})["source"]
         == "file"
     )
     assert (
         client.call_dict(
-            "eprjphys_intent_amend",
+            "eprjphys_intent_update",
             {"intent": {"ground_nets": ["GND"]}, "output_yaml": str(tmp_path / "saved.yaml")},
         )["rails_count"]
         == 0
     )
     assert (
         client.call_dict(
-            "eprjphys_remedy_outcome",
+            "eprjphys_patch_compare",
             {"before_board_path": str(board_dir), "after_board_path": str(after_dir)},
         )["target_net"]
         == "+3V3"

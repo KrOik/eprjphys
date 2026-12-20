@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面** | `地回流（Alt+6）→ 右侧主区视图栏 → 四组联动 (2×2)` | 扫描完成后默认激活 |
 | **从单图返回** | `任意放大曲线卡片右上角 → 还原` | 一键切回 2×2 四组联动视图 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>` | 输出四组完整曲线数据集 |
-| **MCP 工具** | `eprjphys_signal_gndnoise` | 返回结构化频响与空间剖面曲线 |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>` | 输出四组完整曲线数据集 |
+| **MCP 工具** | `eprjphys_signal_ground_noise` | 返回结构化频响与空间剖面曲线 |
 
 ## 操作步骤
 

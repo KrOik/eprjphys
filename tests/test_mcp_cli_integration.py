@@ -17,13 +17,14 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from conftest import McpSyncTestClient, parse_call_tool_dict
+from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
 from eprjphys.cli.main import _pick_default_rail
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.intent import pick_default_rail
 from eprjphys.core.observability import TimingCollector
 from eprjphys.mcp.design_plan import compile_plan
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
+from eprjphys.naming import MCP_COMMANDS
 from eprjphys.server.http_bridge import create_bridge_server
 from test_mcp_hot_reload_and_progressive import _drive_interactive_ndjson
 
@@ -117,22 +118,22 @@ def test_mcp_has_no_cli_imports_and_pick_default_rail_reused() -> None:
                 mod = node.module or ""
                 assert not mod.startswith("eprjphys.cli")
     assert _pick_default_rail is pick_default_rail
-    assert len(McpSyncTestClient().list_tools()) == 74
+    assert {tool.name for tool in McpSyncTestClient().list_tools()} == STANDARD_TOOL_NAMES
 
 
 def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
     safe_client = McpSyncTestClient(enable_unsafe=False)
     names_default = {t.name for t in safe_client.list_tools()}
-    assert len(names_default) == 74
-    assert "eprjphys_macro_launch" in names_default
-    assert "eprjphys_macro_recover" in names_default
+    assert names_default == STANDARD_TOOL_NAMES
+    assert "eprjphys_plan_run" in names_default
+    assert "eprjphys_plan_resume" in names_default
     assert "eprjphys_engine_metrics" in names_default
-    assert "eprjphys_unsafe_edaapi" not in names_default
-    assert "eprjphys_unsafe_kernel" not in names_default
+    assert "eprjphys_unsafe_check_eda_api" not in names_default
+    assert "eprjphys_unsafe_run_solver" not in names_default
 
     # Hidden unsafe tool is rejected before execution with UNSAFE_TOOLSET_DISABLED.
     blocked_raw = safe_client.call_tool(
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_unsafe_check_eda_api",
         {"api_path": "eda.pcb_document.getInfo"},
     )
     assert blocked_raw.is_error is True
@@ -143,13 +144,13 @@ def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
     # With enable_unsafe=True, unsafe tools appear and ApiInvokePolicy enforces invariants.
     unsafe_client = McpSyncTestClient(enable_unsafe=True)
     names_raw = {t.name for t in unsafe_client.list_tools()}
-    assert len(names_raw) == 76
-    assert "eprjphys_unsafe_edaapi" in names_raw
-    assert "eprjphys_unsafe_kernel" in names_raw
+    assert names_raw == set(MCP_COMMANDS)
+    assert "eprjphys_unsafe_check_eda_api" in names_raw
+    assert "eprjphys_unsafe_run_solver" in names_raw
 
     # Policy blocks direct copper creation.
     denied_call = unsafe_client.call_tool(
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_unsafe_check_eda_api",
         {"api_path": "eda.pcb_primitivevia.create", "kwargs": {"x": 10}},
     )
     assert denied_call.is_error is True
@@ -157,11 +158,11 @@ def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
     assert sc["ok"] is False
     assert sc["error_code"] == "PROTECTED_COPPER_API"
     assert sc["retry_safe"] is False
-    assert sc["details"]["recommended_tool"] == "eprjphys_remedy_propose"
+    assert sc["details"]["recommended_tool"] == "eprjphys_patch_propose"
 
     # Policy blocks geometry key mutation on raw modify, allows metadata-only modify.
     denied_geom_res = unsafe_client.call_tool(
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_unsafe_check_eda_api",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"x": 20.0}},
     )
     assert denied_geom_res.is_error is True
@@ -170,7 +171,7 @@ def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
     assert denied_geom["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
 
     allowed_meta = unsafe_client.call_dict(
-        "eprjphys_unsafe_edaapi",
+        "eprjphys_unsafe_check_eda_api",
         {"api_path": "eda.pcb_primitivecomponent.modify", "kwargs": {"designator": "R1"}},
     )
     assert allowed_meta["ok"] is True
@@ -178,7 +179,7 @@ def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
 
     # Raw solver plugin invoke works when enable_unsafe=True.
     solver_raw = unsafe_client.call_dict(
-        "eprjphys_unsafe_kernel",
+        "eprjphys_unsafe_run_solver",
         {
             "plugin_id": "return_path",
             "action": "scan_board",
@@ -251,7 +252,7 @@ def test_artifact_spill_short_handles_and_engine_metrics(tmp_path: Path) -> None
 
     # 4. Propose patch via board_ref mints short p_<10hex> patch_ref handles in runtime.handles.
     patched = client.call_dict(
-        "eprjphys_remedy_propose",
+        "eprjphys_patch_propose",
         {
             "board_ref": board_ref,
             "source_refs": ["J1"],
@@ -270,7 +271,7 @@ def test_artifact_spill_short_handles_and_engine_metrics(tmp_path: Path) -> None
 
     # 5. Conflicting net on patch_ref or conflicting board_path with board_ref -> HANDLE_CONFLICT.
     conflict_raw = client.call_tool(
-        "eprjphys_remedy_whatif",
+        "eprjphys_patch_preview",
         {"patch_refs": [patched["patch_ref"]], "net": "GND"},
     )
     assert conflict_raw.is_error is True
@@ -302,7 +303,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
         "steps": [
             {
                 "id": "val",
-                "tool": "eprjphys_board_sanity",
+                "tool": "eprjphys_board_validate",
                 "arguments": {"board_path": str(fixture)},
             },
             {
@@ -322,7 +323,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
 
     log_mcp = tmp_path / "mcp_plan.jsonl"
     mcp_res = client.call_dict(
-        "eprjphys_macro_launch",
+        "eprjphys_plan_run",
         {"plan": plan_spec, "log_path": str(log_mcp)},
     )
     assert mcp_res["ok"] is True
@@ -330,12 +331,12 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
     assert mcp_res["order"] == ["val", "ana"]
     assert log_mcp.is_file()
 
-    # CLI `eprjphys macro launch` and `eprjphys macro recover`
+    # CLI `eprjphys plan run` and `eprjphys plan resume`
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(plan_spec), encoding="utf-8")
     log_cli = tmp_path / "cli_plan.jsonl"
     capsys.readouterr()
-    assert cli_main(["macro", "launch", str(plan_file), "--log", str(log_cli)]) == 0
+    assert cli_main(["plan", "run", str(plan_file), "--log", str(log_cli)]) == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["status"] == "completed"
     assert log_cli.is_file()
@@ -344,10 +345,10 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
     non_retryable_plan = {
         "plan_id": "non_retryable_demo",
         "steps": [
-            {"id": "doc", "tool": "eprjphys_kit_preflight", "arguments": {}},
+            {"id": "doc", "tool": "eprjphys_kit_doctor", "arguments": {}},
             {
                 "id": "val",
-                "tool": "eprjphys_board_sanity",
+                "tool": "eprjphys_board_validate",
                 "arguments": {"board_path": str(fixture), "invalid_extra_arg": True},
                 "depends_on": ["doc"],
             },
@@ -356,14 +357,14 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
     nr_file = tmp_path / "non_retryable.json"
     nr_file.write_text(json.dumps(non_retryable_plan), encoding="utf-8")
     nr_log = tmp_path / "non_retryable.jsonl"
-    assert cli_main(["macro", "launch", str(nr_file), "--log", str(nr_log)]) == 1
+    assert cli_main(["plan", "run", str(nr_file), "--log", str(nr_log)]) == 1
     first_run = json.loads(capsys.readouterr().out)
     assert first_run["status"] == "failed"
     assert first_run["steps"]["doc"]["status"] == "succeeded"
     assert first_run["steps"]["val"]["status"] == "failed"
     assert first_run["steps"]["val"]["retry_safe"] is False
 
-    refused_raw = client.call_tool("eprjphys_macro_recover", {"log_path": str(nr_log)})
+    refused_raw = client.call_tool("eprjphys_plan_resume", {"log_path": str(nr_log)})
     assert refused_raw.is_error is True
     refused = parse_call_tool_dict(refused_raw)
     assert refused["ok"] is False
@@ -376,13 +377,13 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
         "steps": [
             {
                 "id": "doc",
-                "tool": "eprjphys_kit_preflight",
+                "tool": "eprjphys_kit_doctor",
                 "arguments": {},
                 "read_only": True,
             },
             {
                 "id": "val",
-                "tool": "eprjphys_board_sanity",
+                "tool": "eprjphys_board_validate",
                 "arguments": {"board_path": str(fixture)},
                 "depends_on": ["doc"],
                 "read_only": True,
@@ -433,7 +434,7 @@ def test_mcp_and_cli_dag_plan_run_and_resume(
         encoding="utf-8",
     )
     capsys.readouterr()
-    assert cli_main(["macro", "recover", str(retry_log)]) == 0
+    assert cli_main(["plan", "resume", str(retry_log)]) == 0
     resumed = json.loads(capsys.readouterr().out)
     assert resumed["status"] == "completed"
     assert resumed["steps"]["doc"]["result"] == {"ok": True, "cached": True}
@@ -449,12 +450,12 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
 
     # 1. `eprjphys daemon status` against an unbound loopback port reports offline.
     free_port = _free_loopback_port()
-    assert cli_main(["daemon", "status", "--host", "127.0.0.1", "--port", str(free_port)]) == 0
+    assert cli_main(["daemon", "status", "--host", "127.0.0.1", "--port", str(free_port)]) == 1
     st = json.loads(capsys.readouterr().out)
     assert st["state"] == "offline"
     assert st["port"] == free_port
 
-    # 2. `eprjphys kit durations` aggregate + `--compare --table`.
+    # 2. `eprjphys kit timing` aggregate + `--compare --table`.
     base_file = tmp_path / "base.jsonl"
     curr_file = tmp_path / "curr.jsonl"
     c1 = TimingCollector(request_id="req-1", path="mcp/eprjphys_power_solve")
@@ -467,11 +468,11 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
         pass
     curr_file.write_text(c2.to_jsonl() + "\n", encoding="utf-8")
 
-    assert cli_main(["kit", "durations", str(base_file)]) == 0
+    assert cli_main(["kit", "timing", str(base_file)]) == 0
     agg = json.loads(capsys.readouterr().out)
     assert agg["total_requests"] == 1
 
-    compare_argv = ["kit", "durations", "--compare", str(base_file), str(curr_file), "--table"]
+    compare_argv = ["kit", "timing", "--compare", str(base_file), str(curr_file), "--table"]
     assert cli_main(compare_argv) == 0
     table_out = capsys.readouterr().out
     assert "| Bucket |" in table_out
@@ -499,13 +500,13 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
                 "jsonrpc": "2.0",
                 "id": 11,
                 "method": "tools/call",
-                "params": {"name": "eprjphys_kit_preflight", "arguments": {}},
+                "params": {"name": "eprjphys_kit_doctor", "arguments": {}},
             },
             {
                 "jsonrpc": "2.0",
                 "id": 12,
                 "method": "tools/call",
-                "params": {"name": "eprjphys_unsafe_edaapi", "arguments": {"api_path": "x"}},
+                "params": {"name": "eprjphys_unsafe_check_eda_api", "arguments": {"api_path": "x"}},
             },
         ]
         frames = anyio.run(
@@ -526,8 +527,7 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
         assert responses[11]["result"]["structuredContent"]["ok"] is True
         assert responses[12]["result"]["isError"] is True
         assert (
-            responses[12]["result"]["structuredContent"]["error_code"]
-            == "UNSAFE_TOOLSET_DISABLED"
+            responses[12]["result"]["structuredContent"]["error_code"] == "UNSAFE_TOOLSET_DISABLED"
         )
     finally:
         srv.shutdown()
@@ -542,12 +542,14 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
         host: str,
         port: int,
         profile: str,
+        dynamic_toolsets: bool,
         daemon_config: Any,
         ensure_running: bool,
     ) -> int:
         called["host"] = host
         called["port"] = port
         called["profile"] = profile
+        called["dynamic_toolsets"] = dynamic_toolsets
         called["ensure_running"] = ensure_running
         called["extra_args"] = daemon_config.extra_args
         return 0
@@ -573,6 +575,7 @@ def test_cli_daemon_stdio_tunnel_timing_diff_and_serve_http(
         "host": "127.0.0.1",
         "port": port,
         "profile": "standard",
+        "dynamic_toolsets": True,
         "ensure_running": False,
         "extra_args": ("--enable-unsafe", "--dynamic-toolsets"),
     }
@@ -638,6 +641,7 @@ def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
     t_safe.start()
     t_unsafe.start()
     try:
+
         async def _check() -> None:
             # 1. Default BridgeServer (enable_unsafe=False) hides & blocks unsafe tools.
             safe_url = f"http://127.0.0.1:{srv_safe.server_port}/mcp"
@@ -647,10 +651,10 @@ def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
             ):
                 await sess_safe.initialize()
                 safe_names = {t.name for t in (await sess_safe.list_tools()).tools}
-                assert "eprjphys_unsafe_edaapi" not in safe_names
-                assert "eprjphys_unsafe_kernel" not in safe_names
+                assert "eprjphys_unsafe_check_eda_api" not in safe_names
+                assert "eprjphys_unsafe_run_solver" not in safe_names
 
-                for raw_name in ("eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"):
+                for raw_name in ("eprjphys_unsafe_check_eda_api", "eprjphys_unsafe_run_solver"):
                     blocked = await sess_safe.call_tool(raw_name, {})
                     assert blocked.is_error is True
                     err_sc = parse_call_tool_dict(blocked)
@@ -663,12 +667,16 @@ def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
                 ClientSession(ru, wu, validate_tool_results=True) as sess_unsafe,
             ):
                 await sess_unsafe.initialize()
+                enabled = await sess_unsafe.call_tool(
+                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["unsafe"]}
+                )
+                assert not enabled.is_error
                 raw_names = {t.name for t in (await sess_unsafe.list_tools()).tools}
-                assert "eprjphys_unsafe_edaapi" in raw_names
-                assert "eprjphys_unsafe_kernel" in raw_names
+                assert "eprjphys_unsafe_check_eda_api" in raw_names
+                assert "eprjphys_unsafe_run_solver" in raw_names
 
                 geom_denied = await sess_unsafe.call_tool(
-                    "eprjphys_unsafe_edaapi",
+                    "eprjphys_unsafe_check_eda_api",
                     {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"x": 12.5, "rotation": 90},
@@ -678,10 +686,10 @@ def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
                 sc_denied = parse_call_tool_dict(geom_denied)
                 assert sc_denied["ok"] is False
                 assert sc_denied["error_code"] == "PROTECTED_GEOMETRY_MUTATION"
-                assert sc_denied["details"]["recommended_tool"] == "eprjphys_remedy_propose"
+                assert sc_denied["details"]["recommended_tool"] == "eprjphys_patch_propose"
 
                 meta_ok = await sess_unsafe.call_tool(
-                    "eprjphys_unsafe_edaapi",
+                    "eprjphys_unsafe_check_eda_api",
                     {
                         "api_path": "eda.pcb_primitivecomponent.modify",
                         "kwargs": {"designator": "U1", "comment": "LDO"},
@@ -786,9 +794,9 @@ def test_two_ic_rail_board_ref_reuse_in_mcp_and_http_bridge(tmp_path: Path) -> N
     assert reused_analyze["source_refs"] == ["U1"]
     assert reused_analyze["sink_refs"] == ["U2"]
 
-    # 3. Reusing that board_ref in eprjphys_remedy_propose must also succeed.
+    # 3. Reusing that board_ref in eprjphys_patch_propose must also succeed.
     reused_patch = client.call_dict(
-        "eprjphys_remedy_propose",
+        "eprjphys_patch_propose",
         {"board_ref": board_ref, "dx_mm": 0.5},
     )
     assert reused_patch["ok"] is True

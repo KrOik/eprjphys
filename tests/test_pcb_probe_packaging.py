@@ -14,7 +14,7 @@ def test_demo_path_is_usable_from_outside_the_repo(tmp_path, monkeypatch, capsys
     from eprjphys.demo import demo_board_bytes
 
     monkeypatch.chdir(tmp_path)
-    assert main(["kit", "about", "--demo-board"]) == 0
+    assert main(["kit", "info", "--demo-board"]) == 0
     path = Path(capsys.readouterr().out.strip())
     assert path.is_absolute() and path.read_bytes() == demo_board_bytes()
     assert path.with_name("power-intent.yaml").is_file()

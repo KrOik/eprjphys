@@ -9,15 +9,16 @@ from typing import Any
 import anyio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.client.subscriptions import listen
+from mcp.server.subscriptions import ToolsListChanged
 from mcp.shared.memory import create_client_server_memory_streams
 
-from conftest import parse_call_tool_dict
+from conftest import STANDARD_TOOL_NAMES, parse_call_tool_dict
 from eprjphys.mcp import server as mcp_server
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
 from eprjphys.mcp.toolsets import (
     DYNAMIC_DISCOVERY_TOOL_NAMES,
-    TOOLSETS_ENABLE_TOOL_NAME,
-    TOOLSETS_LIST_TOOL_NAME,
+    KIT_TOOLS_NAME,
 )
 from eprjphys.server.http_bridge import BridgeServer
 
@@ -106,18 +107,11 @@ def test_initialize_declares_list_changed_and_updated_instructions() -> None:
                         assert init.capabilities.resources is not None
                         assert init.capabilities.resources.list_changed is True
                         instr = init.instructions or ""
-                        for token in (
-                            "eprjphys_workbench_peers",
-                            "eprjphys://peers/online",
-                            "eprjphys_signal_exposure",
-                            "eprjphys_signal_xtalk",
-                            "eprjphys_remedy_anchors",
-                            "eprjphys_workbench_orchestrate",
-                            "eprjphys_remedy_meander",
-                            "eprjphys_workbench_equalize",
-                            "eprjphys://artifacts/",
-                        ):
-                            assert token in instr
+                        assert "eprjphys://artifacts/" in instr
+                        assert "read-only" in instr and "authorized writer" in instr
+                        assert "BEFORE DC" not in instr
+                        assert "eprjphys_workbench_peers" not in instr
+                        assert len(instr) < 500
                 finally:
                     await c_write.aclose()
                     await s_write.aclose()
@@ -144,21 +138,21 @@ def test_dynamic_toolsets_enable_session_isolation_and_stdio_list_changed() -> N
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "eprjphys_remedy_anchors", "arguments": {}},
+            "params": {"name": "eprjphys_patch_plan_route", "arguments": {}},
         },
         {
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": {"name": TOOLSETS_LIST_TOOL_NAME, "arguments": {}},
+            "params": {"name": KIT_TOOLS_NAME, "arguments": {}},
         },
         {
             "jsonrpc": "2.0",
             "id": 5,
             "method": "tools/call",
             "params": {
-                "name": TOOLSETS_ENABLE_TOOL_NAME,
-                "arguments": {"toolsets": ["remedy"]},
+                "name": KIT_TOOLS_NAME,
+                "arguments": {"action": "enable", "toolsets": ["patch"]},
             },
         },
         {"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {}},
@@ -182,12 +176,12 @@ def test_dynamic_toolsets_enable_session_isolation_and_stdio_list_changed() -> N
         )
     )
     notifications = [f for f in frames if f.get("method") == "notifications/tools/list_changed"]
-    assert len(notifications) >= 2  # once on enable, once on reset
+    assert len(notifications) == 2  # once on enable, once on reset
 
     by_id = {f["id"]: f for f in frames if "id" in f}
     initial_names = {t["name"] for t in by_id[2]["result"]["tools"]}
     assert initial_names == set(DYNAMIC_DISCOVERY_TOOL_NAMES)
-    assert "eprjphys_remedy_anchors" not in initial_names
+    assert "eprjphys_patch_plan_route" not in initial_names
 
     # Calling a non-enabled toolset tool fails cleanly with TOOLSET_NOT_ENABLED
     blocked_res = by_id[3]["result"]
@@ -197,25 +191,25 @@ def test_dynamic_toolsets_enable_session_isolation_and_stdio_list_changed() -> N
     listed_ts = by_id[4]["result"]["structuredContent"]
     assert listed_ts["ok"] is True
     assert listed_ts["dynamic_toolsets"] is True
-    remedy_entry = next(item for item in listed_ts["toolsets"] if item["toolset"] == "remedy")
-    assert remedy_entry["enabled"] is False
+    patch_entry = next(item for item in listed_ts["toolsets"] if item["toolset"] == "patch")
+    assert patch_entry["enabled"] is False
 
     enable_sc = by_id[5]["result"]["structuredContent"]
     assert enable_sc["ok"] is True
-    assert enable_sc["newly_enabled"] == ["remedy"]
-    assert "remedy" in enable_sc["enabled_toolsets"]
+    assert enable_sc["newly_enabled"] == ["patch"]
+    assert "patch" in enable_sc["enabled_toolsets"]
     assert enable_sc["list_changed_notified"] is True
 
     expanded_names = {t["name"] for t in by_id[6]["result"]["tools"]}
-    assert "eprjphys_remedy_anchors" in expanded_names
-    assert "eprjphys_remedy_meander" in expanded_names
+    assert "eprjphys_patch_plan_route" in expanded_names
+    assert "eprjphys_patch_plan_length_match" in expanded_names
     assert len(expanded_names) > len(initial_names)
 
     after_reset_names = {t["name"] for t in by_id[8]["result"]["tools"]}
     assert after_reset_names == initial_names
 
     # 2. Verify per-connection session isolation across two concurrent sessions on one server.
-    async def _check_isolation() -> None:
+    async def _check_isolation(modern: bool) -> None:
         app = mcp_server.create_mcp_server(dynamic_toolsets=True)
         init_opts = app.create_initialization_options()
         async with (
@@ -230,24 +224,35 @@ def test_dynamic_toolsets_enable_session_isolation_and_stdio_list_changed() -> N
                     ClientSession(c1[0], c1[1]) as sess1,
                     ClientSession(c2[0], c2[1]) as sess2,
                 ):
-                    await sess1.initialize()
-                    await sess2.initialize()
+                    if modern:
+                        await sess1.discover()
+                        await sess2.discover()
+                    else:
+                        await sess1.initialize()
+                        await sess2.initialize()
                     en = await sess1.call_tool(
-                        TOOLSETS_ENABLE_TOOL_NAME,
-                        {"toolsets": ["power"]},
+                        KIT_TOOLS_NAME,
+                        {"action": "enable", "toolsets": ["power"]},
                     )
                     assert not en.is_error
                     t1 = {t.name for t in (await sess1.list_tools()).tools}
                     t2 = {t.name for t in (await sess2.list_tools()).tools}
                     assert "eprjphys_power_solve" in t1
                     assert "eprjphys_power_solve" not in t2
+                    if modern:
+                        with anyio.fail_after(5):
+                            async with listen(sess1, tools_list_changed=True) as subscription:
+                                reset = await sess1.call_tool(KIT_TOOLS_NAME, {"action": "reset"})
+                                assert not reset.is_error
+                                assert isinstance(await anext(subscription), ToolsListChanged)
             finally:
                 await c1[1].aclose()
                 await s1[1].aclose()
                 await c2[1].aclose()
                 await s2[1].aclose()
 
-    anyio.run(_check_isolation)
+    anyio.run(_check_isolation, False)
+    anyio.run(_check_isolation, True)
 
 
 def test_stdio_tunnel_relays_requests_and_list_changed_to_bridge() -> None:
@@ -273,8 +278,8 @@ def test_stdio_tunnel_relays_requests_and_list_changed_to_bridge() -> None:
                 "id": 2,
                 "method": "tools/call",
                 "params": {
-                    "name": TOOLSETS_ENABLE_TOOL_NAME,
-                    "arguments": {"toolsets": ["signal"]},
+                    "name": KIT_TOOLS_NAME,
+                    "arguments": {"action": "enable", "toolsets": ["signal"]},
                 },
             },
             {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
@@ -286,6 +291,7 @@ def test_stdio_tunnel_relays_requests_and_list_changed_to_bridge() -> None:
                     host="127.0.0.1",
                     port=port,
                     ensure_running=False,
+                    dynamic_toolsets=True,
                     heartbeat_interval_s=0.0,
                     stdin=sin,  # type: ignore[arg-type]
                     stdout=sout,  # type: ignore[arg-type]
@@ -310,15 +316,15 @@ def test_http_bridge_streamable_http_profiles_resources_and_peers_empty_hint() -
     thread.start()
     try:
         async def _exercise_http() -> None:
-            # 1. Standard /mcp Streamable HTTP profile (74 tools + system/peers resources)
-            std_url = f"http://127.0.0.1:{port}/mcp"
+            # 1. Standard static Streamable HTTP profile and system/peers resources
+            std_url = f"http://127.0.0.1:{port}/mcp/static"
             async with (
                 streamable_http_client(std_url) as (r_std, w_std),
                 ClientSession(r_std, w_std, validate_tool_results=True) as sess_std,
             ):
                 await sess_std.initialize()
                 std_tools = (await sess_std.list_tools()).tools
-                assert len(std_tools) == 74
+                assert {t.name for t in std_tools} == STANDARD_TOOL_NAMES
 
                 peers_res = await sess_std.call_tool("eprjphys_workbench_peers", {})
                 assert peers_res.is_error is False
@@ -342,7 +348,7 @@ def test_http_bridge_streamable_http_profiles_resources_and_peers_empty_hint() -
                 await sess_prb.initialize()
                 prb_names = {t.name for t in (await sess_prb.list_tools()).tools}
                 assert prb_names == {
-                    "eprjphys_board_neighborhood",
+                    "eprjphys_board_inspect",
                     "eprjphys_board_pinout",
                     "eprjphys_power_resistance",
                 }

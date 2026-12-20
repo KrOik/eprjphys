@@ -28,7 +28,7 @@
 
 ![第一步：在嘉立创 EDA 最近设计打开立创·DAPLINK仿真下载器工程](../assets/getting-started/quickstart-step1-home.png)
 
-2. 点击 **`顶部菜单 → EprjPhys → 检测求解器引擎服务`** 确认在线，随后点击 **`顶部菜单 → EprjPhys → 打开电热与回流预检面板`** 唤起主工作台。
+2. 点击 **EprjPhys → 打开电热与回流预检面板**。查看底栏引擎状态，需要检查端口时在 **设置 → 检测服务** 原地查看结果。
 
 ![第二步：通过顶栏 EprjPhys 菜单打开电热与回流预检面板](../assets/getting-started/quickstart-step2-menu.png)
 
@@ -77,10 +77,10 @@
 - **CLI 离线快速体验**：通过 Wheel 安装后，可在任意终端直接执行（源码开发环境在命令前加 `uv run`）：
   ```powershell
   # 1. 校验板卡叠层与结构
-  eprjphys board sanity daplink.epro2 --pretty
+  eprjphys board validate daplink.epro2 --pretty
 
   # 2. 全板电源轨批量初筛（按最差风险优先排序）
-  eprjphys power triage daplink.epro2 --coupled --pretty
+  eprjphys power scan daplink.epro2 --coupled --pretty
 
   # 3. 求解指定网络并导出零外链离线 HTML 热力图
   eprjphys power heatmap daplink.epro2 --net 3V3 --voltage 3.3 --current 0.5 --coupled -o report.html

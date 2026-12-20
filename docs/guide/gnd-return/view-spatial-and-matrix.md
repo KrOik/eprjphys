@@ -19,8 +19,8 @@
 | --- | --- | --- |
 | **空间剖面视图** | `地回流（Alt+6）→ 右侧视图栏 → 4. 空间剖面`（或 2×2 组 4 点 `放大`） | 沿 `源→敏感端` 路径查看电位与电流密度剖面 |
 | **耦合矩阵与建议** | `地回流（Alt+6）→ 右侧视图栏 → 耦合矩阵与建议` | 查看 2 张核心子表与全部自动诊断建议 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>` | JSON/表格输出完整耦合矩阵、局部回流试算与发现列表 |
-| **MCP 工具** | `eprjphys_signal_gndnoise` | 返回结构化 `coupling_matrix`、`local_returns` 与 `findings` |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>` | JSON/表格输出完整耦合矩阵、局部回流试算与发现列表 |
+| **MCP 工具** | `eprjphys_signal_ground_noise` | 返回结构化 `coupling_matrix`、`local_returns` 与 `findings` |
 
 ## 操作步骤
 

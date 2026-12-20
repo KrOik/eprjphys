@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import eprjphys.server as server_pkg
+from conftest import STANDARD_TOOL_NAMES
 from eprjphys.core.envelope import pack_envelope, unpack_envelope
 from eprjphys.server.broker_lease import BrokerLeaseManager
 from eprjphys.server.coordinator import RequestCoordinator
@@ -338,7 +339,7 @@ def test_health_status_and_csrf_protected_stop_lifecycle() -> None:
         assert st == 200
         health = json.loads(body.decode("utf-8"))
         assert health["ok"] is True
-        assert health["service"] == "eprjphys"
+        assert health["service"] == "eprjphys-daemon"
         assert "solver_stack" in health
         assert health["cached_boards"] == 0
         assert isinstance(health["build_stamp"], str) and health["build_stamp"]
@@ -451,7 +452,7 @@ def test_mcp_endpoint_streamable_http_and_origin_guard() -> None:
 
         async def _verify_sessions() -> tuple[int, set[str]]:
             async with (
-                streamable_http_client(f"{base_url}/mcp") as (r1, w1),
+                streamable_http_client(f"{base_url}/mcp/static") as (r1, w1),
                 ClientSession(r1, w1) as s1,
             ):
                 await s1.initialize()
@@ -465,9 +466,9 @@ def test_mcp_endpoint_streamable_http_and_origin_guard() -> None:
             return std_count, probe_names
 
         std_count, probe_names = anyio.run(_verify_sessions)
-        assert std_count == 74
+        assert std_count == len(STANDARD_TOOL_NAMES)
         assert probe_names == {
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             "eprjphys_board_pinout",
             "eprjphys_power_resistance",
         }

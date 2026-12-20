@@ -17,13 +17,13 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 物理 → 底部结果区 → 改板建议 → 联合预算寻优 ▾ / 预览压降 / 先试算` | 快捷键：`Alt+1`；完成「同步并检查」后可用 |
 | **问题总览直达** | `问题总览 → 行内「先试算」` / `「先试算全部建议」` | 离线/示例板模式下点击问题行内按钮自动勾选并触发试算 |
-| **CLI 命令** | `eprjphys power what-if <板文件> --net <网络>` | 命令行执行候选修改的离线 What-If 试算 |
-| **MCP 指定方案预演** | `eprjphys_remedy_whatif` | 传入提案的 `patch_refs` 或自主指定 `candidate_patches` |
-| **MCP 联合试算** | `eprjphys_power_viastudy`、`eprjphys_signal_loopstudy` | 通过 `config.joint_synthesis` 给定预算、候选和目标 |
+| **CLI 命令** | `eprjphys power via-study <板文件> --config trial.json` | 在 trial.json 中指定过孔方案或联合搜索预算，离线计算 |
+| **MCP 指定方案预演** | `eprjphys_patch_preview` | 传入提案的 `patch_refs` 或自主指定 `candidate_patches` |
+| **MCP 联合试算** | `eprjphys_power_via_study`、`eprjphys_signal_return_study` | 通过 `config.joint_synthesis` 给定预算、候选和目标 |
 
 ### 用 MCP 试算一个指定方案
 
-在同一版本、同一工况下运行 `eprjphys_power_solve` 和 `eprjphys_remedy_propose`，提案保持 `dry_run=true`。选中的 `patch_refs` 可以直接交给 `eprjphys_remedy_whatif`。要尝试不同参数，可传 `candidate_patches`，给出走线编号和目标宽度、铜颈位置和宽度、过孔尺寸和坐标，或同封装电容的位号和 MPN。内核生成路径，电容换料会给出 `pdn_preview`。旧版 `candidate_vias` 仍可用，不能据此推断已检查所有净距。
+在同一版本、同一工况下运行 `eprjphys_power_solve` 和 `eprjphys_patch_propose`，提案保持 `dry_run=true`。选中的 `patch_refs` 可以直接交给 `eprjphys_patch_preview`。要尝试不同参数，可传 `candidate_patches`，给出走线编号和目标宽度、铜颈位置和宽度、过孔尺寸和坐标，或同封装电容的位号和 MPN。内核生成路径，电容换料会给出 `pdn_preview`。旧版 `candidate_vias` 仍可用，不能据此推断已检查所有净距。
 
 显式传入 `intent_path` 可固定电源工况。改动预算搜索时保留未确认工况、单项排名和模型限制。若 `whatif_status` 为 `partial_applied`，收益只对应应用成功的子集。若为 `none_applied`，请先看跳过原因。以上步骤都不会保存 PCB。由工程师自行决定是否在 EDA 中修改并执行原生 DRC。
 

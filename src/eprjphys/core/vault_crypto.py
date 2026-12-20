@@ -19,7 +19,6 @@ MAGIC_EPV1 = b"EPV1"
 NONCE_LEN = 24
 TAG_LEN = 32
 _PROCESS_KEY = secrets.token_bytes(32)
-_scope = ContextVar("vault_key", default=_PROCESS_KEY)
 _LOCAL_KEY_LOCK = threading.Lock()
 
 
@@ -115,8 +114,29 @@ def process_vault_key() -> bytes:
     return _PROCESS_KEY
 
 
+class HostVaultBinding:
+    """Embedded bridge default which can be retired by a different serving thread.
+
+    Request scopes still use context-local tokens. A long-lived default cannot
+    reset such a token from a shutdown thread or a generator finalizer.
+    """
+
+    def __init__(self, key: bytes):
+        if len(key) != 32 or current_vault_key() is not _PROCESS_KEY:
+            raise ValueError("Expected an unbound host and a 256-bit local vault key.")
+        self.key = key
+        _scope.set(self)
+
+    def close(self) -> None:
+        self.key = _PROCESS_KEY
+
+
+_scope: ContextVar[bytes | HostVaultBinding] = ContextVar("vault_key", default=_PROCESS_KEY)
+
+
 def current_vault_key() -> bytes:
-    return _scope.get()
+    value = _scope.get()
+    return value.key if isinstance(value, HostVaultBinding) else value
 
 
 @contextmanager

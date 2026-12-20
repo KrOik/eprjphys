@@ -74,7 +74,7 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    rc = cli_main(["kit", "calibrate"])
+    rc = cli_main(["kit", "benchmark"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["passed"] is True
@@ -87,7 +87,7 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
         actual_ir_mv=51.0,
         actual_z0_ohm=49.2,
     )
-    rc = cli_main(["kit", "calibrate", "--reference-json", str(pass_json)])
+    rc = cli_main(["kit", "benchmark", "--reference-json", str(pass_json)])
     assert rc == 0
     out_pass = json.loads(capsys.readouterr().out)
     assert out_pass["passed"] is True
@@ -101,9 +101,11 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
         actual_ir_mv=60.0,
         actual_z0_ohm=49.5,
     )
-    rc = cli_main(["kit", "calibrate", "--reference-json", str(fail_json)])
-    assert rc == 0
-    out_fail = json.loads(capsys.readouterr().out)
+    rc = cli_main(["kit", "benchmark", "--reference-json", str(fail_json)])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.err)["ok"] is False
+    out_fail = json.loads(captured.out)
     assert out_fail["passed"] is False
     assert out_fail["reference_calibration"]["passed"] is False
     assert out_fail["reference_calibration"]["passed_cases"] == 1
@@ -111,7 +113,7 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
 
 def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
     client = McpSyncTestClient()
-    res = client.call_dict("eprjphys_kit_calibrate", {})
+    res = client.call_dict("eprjphys_kit_benchmark", {})
     assert res["ok"] is True
     assert res["passed"] is True
     assert res["jlc_impedance_calibration"]["passed"] is True
@@ -122,7 +124,7 @@ def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
         actual_ir_mv=50.5,
         actual_z0_ohm=50.2,
     )
-    res_pass = client.call_dict("eprjphys_kit_calibrate", {"reference_json": str(pass_json)})
+    res_pass = client.call_dict("eprjphys_kit_benchmark", {"reference_json": str(pass_json)})
     assert res_pass["ok"] is True
     assert res_pass["passed"] is True
     assert res_pass["reference_calibration"]["passed"] is True
@@ -132,7 +134,7 @@ def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
         actual_ir_mv=50.5,
         actual_z0_ohm=62.0,
     )
-    res_fail = client.call_dict("eprjphys_kit_calibrate", {"reference_json": str(fail_json)})
+    res_fail = client.call_dict("eprjphys_kit_benchmark", {"reference_json": str(fail_json)})
     assert res_fail["ok"] is True
     assert res_fail["passed"] is False
     assert res_fail["reference_calibration"]["passed"] is False

@@ -8,7 +8,6 @@ Pure Python, zero external dependencies beyond `eprjphys.core`.
 
 from __future__ import annotations
 
-import importlib.metadata
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -28,18 +27,7 @@ from eprjphys.core.watermark import (
     build_payload,
     weave_text_watermark,
 )
-
-_DEFAULT_BUILD_STAMP: str = "0.1.0"
-
-
-def _resolve_build_stamp() -> str:
-    try:
-        ver = importlib.metadata.version("eprjphys").strip()
-        if ver:
-            return ver
-    except Exception:
-        pass
-    return _DEFAULT_BUILD_STAMP
+from eprjphys.version import __version__
 
 
 def _build_diff_watermark_payload() -> WatermarkPayload:
@@ -51,7 +39,7 @@ def _build_diff_watermark_payload() -> WatermarkPayload:
         surface="cli",
         carrier="unicode_zw",
         install_fp=install_fp,
-        build_stamp=_resolve_build_stamp(),
+        build_stamp=__version__,
     )
 
 __all__ = [

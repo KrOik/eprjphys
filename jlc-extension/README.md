@@ -66,15 +66,21 @@ EprjPhys 在 PCB 上显示压降、电流密度和温度。双击热点即可定
 
 左下角显示 **就绪** 时，直接跳到第 3 步。未连接时，点击左下角的引擎状态，展开 **部署与修复**。
 
-在 Windows x64 上，用 PowerShell 逐条执行从面板复制的命令。
+在 Windows x64 上，用 PowerShell 逐条执行从面板复制的命令。测试构建请先进入配套的 `.whl` 所在文件夹，核对插件和后端的版本一致。
 
 1. 如果还没装 `uv`，点 **复制安装 uv**，执行后重开 PowerShell。
-2. 点 **复制引擎安装命令** 并执行。安装完成后，点 **复制启动命令** 并执行。
-3. 回到面板，点 **重新连接**，确认左下角显示 **就绪**。
+2. 点 **复制引擎安装命令** 并执行。安装完成后，点 **复制启动命令** 并执行（默认命令为 `eprjphys daemon start --host 127.0.0.1 --port 49620`，默认监听 `http://127.0.0.1:49620`；可用 `eprjphys daemon status` 或 `eprjphys kit doctor` 查看状态）。
+3. 回到面板，点 **重新连接**，确认左下角显示 **就绪**。如需在设置中自定义地址，推荐使用带 `http://` 的完整形式（如 `http://127.0.0.1:49620`）。
 
 ![部署与修复中的复制命令按钮、重新连接按钮，以及连接成功后的绿色就绪状态](images/preview-engine.png)
 
 下载提示 404 时，请到[版本下载页](https://github.com/KrOik/eprjphys/releases)查找同一版本的插件和引擎。
+
+### 可选　让 AI 助手完成接入
+
+点击底栏引擎状态，打开 **接入 AI 助手 · Skill 与 MCP**。点 **复制给 AI 的安装说明**，把文字和同版本安装包交给能操作本机的助手。它会按 `AGENT-SETUP.md` 检查后端、完整 Skill、MCP 和扩展。安装引擎后，也可运行 `eprjphys kit info --agent-setup` 查看步骤。
+
+手动配置时，按客户端选择 JSON（`eprjphys kit info --mcp-config stdio`）或 Codex TOML（`eprjphys kit info --codex-config stdio`）的 **复制生成命令**，在终端执行，再合并输出中的 `eprjphys` 项；仅支持 Streamable HTTP 的客户端可将 `stdio` 改为 `http`（端点 `http://127.0.0.1:49620/mcp`，或运行 `eprjphys mcp serve-http --host 127.0.0.1 --port 49620`）。默认只列基础工具，使用 `eprjphys_kit_tools` 按需展开。设置中的“检测服务”会原地显示结果，后台重试不会自动打开引擎抽屉。
 
 ### 第 3 步　跑一次检查
 

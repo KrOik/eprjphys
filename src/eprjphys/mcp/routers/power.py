@@ -11,17 +11,17 @@ from eprjphys.mcp.context import PCB_PROBES_PROFILE, STANDARD_PROFILE, McpRuntim
 from eprjphys.mcp.middleware import McpToolError, ToolCallContext
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.routers.board import (
-    enforce_pcb_probes_profile_guards,
     mint_and_cache_board_ref,
     resolve_after_board_project,
     resolve_request_board_source,
 )
 from eprjphys.mcp.schemas.power import (
+    PowerCrosstalkRequest,
     PowerFieldStudyResponse,
     PowerHeatmapRequest,
     PowerHeatmapResponse,
-    PowerIntegrityRequest,
     PowerIntegrityResponse,
+    PowerMarginsRequest,
     PowerPdntargetRequest,
     PowerResistanceRequest,
     PowerResistanceResponse,
@@ -30,6 +30,7 @@ from eprjphys.mcp.schemas.power import (
     PowerTriageRequest,
     PowerTriageResponse,
     PowerViastudyRequest,
+    PowerZprofileRequest,
 )
 from eprjphys.services.power_service import (
     run_power_crosstalk,
@@ -63,10 +64,6 @@ def _extract_screening_limits(req: Any) -> dict[str, float]:
 
 @router.tool(
     "solve",
-    description=(
-        "Solve 2.5D DC IR drop, via current sharing, coupled electro-thermal heating, and "
-        "return-path risks on a power rail."
-    ),
     request_model=PowerSolveRequest,
     response_model=PowerSolveResponse,
     lane="normal",
@@ -83,7 +80,6 @@ def handle_power_solve(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
         invalidate_fresh_path=(req.board_ref is None),
     )
     call_ctx.report_progress_sync(0.3, 1.0, "Solving DC IR-drop and via utilization")
@@ -111,7 +107,7 @@ def handle_power_solve(
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
         stackup_preset=req.stackup_preset,
-        top_n=req.top_n,
+        top_n=req.limit,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -130,14 +126,11 @@ def handle_power_solve(
 
 @router.tool(
     "heatmap",
-    description=(
-        "Render an offline interactive HTML IR-drop & thermal heatmap report and return KPIs."
-    ),
     request_model=PowerHeatmapRequest,
     response_model=PowerHeatmapResponse,
-    lane="normal",
+    lane="write",
     read_only=False,
-    destructive=False,
+    destructive=True,
     idempotent=True,
 )
 def handle_power_heatmap(
@@ -151,7 +144,6 @@ def handle_power_heatmap(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_power_heatmap(
         source.board_path,
@@ -177,7 +169,7 @@ def handle_power_heatmap(
         port_radius_mm=req.port_radius_mm,
         roi_dx_mm=req.roi_dx_mm,
         stackup_preset=req.stackup_preset,
-        top_n=req.top_n,
+        top_n=req.limit,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -190,10 +182,7 @@ def handle_power_heatmap(
 
 
 @router.tool(
-    "pdntarget",
-    description=(
-        "Compare each load's frequency-domain PDN impedance against its target impedance mask."
-    ),
+    "pdn_target",
     request_model=PowerPdntargetRequest,
     response_model=PowerIntegrityResponse,
     lane="normal",
@@ -208,13 +197,13 @@ def handle_power_pdntarget(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_power_pdntarget(
         source.board_path,
         intent_path=req.intent_path,
-        nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -226,15 +215,14 @@ def handle_power_pdntarget(
 
 
 @router.tool(
-    "zprofile",
-    description="Sweep differential PDN impedance Z(f) and transient load-step voltage droop.",
-    request_model=PowerIntegrityRequest,
+    "pdn_impedance",
+    request_model=PowerZprofileRequest,
     response_model=PowerIntegrityResponse,
     lane="normal",
     read_only=True,
 )
 def handle_power_zprofile(
-    req: PowerIntegrityRequest,
+    req: PowerZprofileRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -242,12 +230,13 @@ def handle_power_zprofile(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_power_zprofile(
         source.board_path,
         intent_path=req.intent_path,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
     )
     board_ref = mint_and_cache_board_ref(
         runtime,
@@ -259,14 +248,13 @@ def handle_power_zprofile(
 
 @router.tool(
     "margins",
-    description="Check two-sided DC + AC ripple voltage tolerance budgets across power rails.",
-    request_model=PowerIntegrityRequest,
+    request_model=PowerMarginsRequest,
     response_model=PowerIntegrityResponse,
     lane="normal",
     read_only=True,
 )
 def handle_power_margins(
-    req: PowerIntegrityRequest,
+    req: PowerMarginsRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -274,12 +262,13 @@ def handle_power_margins(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_power_margins(
         source.board_path,
         intent_path=req.intent_path,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
     )
     board_ref = mint_and_cache_board_ref(
         runtime,
@@ -291,14 +280,13 @@ def handle_power_margins(
 
 @router.tool(
     "crosstalk",
-    description="Analyze switching power-converter noise coupling into sensitive signal receivers.",
-    request_model=PowerIntegrityRequest,
+    request_model=PowerCrosstalkRequest,
     response_model=PowerIntegrityResponse,
     lane="normal",
     read_only=True,
 )
 def handle_power_crosstalk(
-    req: PowerIntegrityRequest,
+    req: PowerCrosstalkRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -306,12 +294,13 @@ def handle_power_crosstalk(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_power_crosstalk(
         source.board_path,
         intent_path=req.intent_path,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
     )
     board_ref = mint_and_cache_board_ref(
         runtime,
@@ -322,11 +311,7 @@ def handle_power_crosstalk(
 
 
 @router.tool(
-    "triage",
-    description=(
-        "Scan all candidate power rails on a board and rank them worst-first by IR-drop "
-        "violation, temperature rise, and via utilization."
-    ),
+    "scan",
     request_model=PowerTriageRequest,
     response_model=PowerTriageResponse,
     lane="normal",
@@ -343,7 +328,6 @@ def handle_power_triage(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     call_ctx.report_progress_sync(0.3, 1.0, "Scanning and ranking power rails")
     out = run_power_triage(
@@ -367,11 +351,7 @@ def handle_power_triage(
 
 
 @router.tool(
-    "viastudy",
-    description=(
-        "Compare DC drop, Joule loss, and via current sharing after virtual via, trace-width, or "
-        "copper-cell edits, or rank joint synthesis trials."
-    ),
+    "via_study",
     request_model=PowerViastudyRequest,
     response_model=PowerFieldStudyResponse,
     lane="normal",
@@ -386,12 +366,11 @@ def handle_power_viastudy(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
         invalidate_fresh_path=(req.board_ref is None),
     )
     out = run_power_viastudy(
         source.board_path,
-        config=req.config or {},
+        config=req.config.model_dump(mode="json", exclude_none=True) if req.config else {},
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -405,10 +384,6 @@ def handle_power_viastudy(
 
 @router.tool(
     "resistance",
-    description=(
-        "Solve fixed-pad DC copper resistance and voltage drop on saved PCB copper for explicit "
-        "REF.PIN pairs or simultaneous sources and sinks."
-    ),
     request_model=PowerResistanceRequest,
     response_model=PowerResistanceResponse,
     lane="normal",
@@ -419,11 +394,6 @@ def handle_power_resistance(
     req: PowerResistanceRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    enforce_pcb_probes_profile_guards(
-        runtime,
-        target_client_id=req.target_client_id,
-        target_document_uuid=req.target_document_uuid,
-    )
     if req.response_detail == "changes" and not (req.after_board_ref or req.after_board_path):
         raise McpToolError(
             "A single saved board has no resistance delta; omit `response_detail` for absolute "

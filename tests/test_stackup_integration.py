@@ -309,12 +309,12 @@ def test_pipeline_impedance_scan_and_jlc_calculator(tmp_path: Path) -> None:
 
 
 def test_cli_stackup_and_jlc_calculator(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli_main(["board", "sanity", "--list-stackup-presets", "--layer-count", "4"])
+    rc = cli_main(["board", "validate", "--list-stackup-presets", "--layer-count", "4"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["count"] >= 4
 
-    rc = cli_main(["board", "sanity", str(DEMO_BOARD), "--stackup-preset", "JLC021610"])
+    rc = cli_main(["board", "validate", str(DEMO_BOARD), "--stackup-preset", "JLC021610"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["stackup_preset"] == "JLC021610"
@@ -374,7 +374,7 @@ def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
     mcp_board.write_bytes(DEMO_BOARD.read_bytes())
 
     res_list = client.call_dict(
-        "eprjphys_board_sanity",
+        "eprjphys_board_validate",
         {"list_stackup_presets": True, "layer_count": 6},
     )
     assert res_list["ok"] is True
@@ -382,7 +382,7 @@ def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
     assert all(p["layer_count"] == 6 for p in res_list["presets"])
 
     res_val = client.call_dict(
-        "eprjphys_board_sanity",
+        "eprjphys_board_validate",
         {"board_path": str(mcp_board), "stackup_preset": "JLC021210"},
     )
     assert res_val["ok"] is True, res_val

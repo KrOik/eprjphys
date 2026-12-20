@@ -15,6 +15,7 @@
     </div>
     <p id="engineHint" role="status"></p>
   </section>
+  <p id="engineSetupNotice" hidden>当前地址使用远程引擎或 HTTPS 代理。请在服务端检查连接。本机安装和 MCP 联动仅适用于 HTTP 回环地址（如 <code>http://127.0.0.1:49620</code>）。</p>
   <details id="engineSetup" open>
     <summary>部署与修复</summary>
     <p id="enginePackage">Windows x64 · 当前用户目录 · 无需管理员权限</p>
@@ -22,16 +23,16 @@
     <div id="engineWheelGuide" hidden>
       <ol class="engineCmdList">
         <li>
-          <span>若尚未安装 <code>uv</code>（Windows 自带 <code>winget</code>，装完重开终端）：</span>
-          <code class="engineCmdCode">winget install --id=astral-sh.uv -e</code>
+          <span>若尚未安装 <code>uv</code>，在 PowerShell 中执行，完成后重开终端。</span>
+          <code class="engineCmdCode" id="engineUvText"></code>
         </li>
         <li>
-          <span>一条命令安装独立隔离环境与后端引擎（自动拉取 Python 3.12 及依赖）：</span>
-          <code class="engineCmdCode">uv tool install --python 3.12 --default-index https://pypi.tuna.tsinghua.edu.cn/simple https://github.com/KrOik/eprjphys/releases/download/v0.4.0/eprjphys-0.4.0-cp312-cp312-win_amd64.whl</code>
+          <span id="engineWheelStep">安装与扩展版本一致的后端引擎。</span>
+          <code class="engineCmdCode" id="engineWheelText"></code>
         </li>
         <li>
-          <span>启动本机求解器守护进程（监听 <code>127.0.0.1:49620</code>）：</span>
-          <code class="engineCmdCode">eprjphys engine ignite --host 127.0.0.1 --port 49620</code>
+          <span>启动本机守护进程（默认监听 <code>http://127.0.0.1:49620</code>，同时服务面板与 MCP），完成后点击“重新连接”。</span>
+          <code class="engineCmdCode" id="engineCommandText"></code>
         </li>
       </ol>
     </div>
@@ -44,6 +45,24 @@
       <button class="btn" id="engineRepair" hidden>修复引擎</button>
       <button type="button" class="btn" id="engineLater">稍后配置</button>
     </div>
+  </details>
+  <details id="engineAgentSetup">
+    <summary>接入 AI 助手 · Skill 与 MCP</summary>
+    <p>把安装说明发给能操作本机的 AI 助手，并提供配套安装包。说明中不包含工程路径和会话凭据。</p>
+    <button type="button" class="btn btn-primary" id="engineCopyAgent">复制给 AI 的安装说明</button>
+    <p>手动配置时，在终端运行以下命令之一。将输出合并到客户端配置，重载后检查工具列表。</p>
+    <div class="engineConfigRow">
+      <span>MCP 客户端 · JSON</span>
+      <button type="button" class="btn btn-xs" id="engineCopyConfig">复制生成命令</button>
+    </div>
+    <code class="engineCmdCode" id="engineConfigText"></code>
+    <div class="engineConfigRow">
+      <span>Codex · TOML</span>
+      <button type="button" class="btn btn-xs" id="engineCopyCodex">复制生成命令</button>
+    </div>
+    <code class="engineCmdCode" id="engineCodexText"></code>
+    <p>默认 <code>stdio</code> 模式会自动复用或拉起本机引擎；仅支持 HTTP 的客户端可将 <code>stdio</code> 改为 <code>http</code>（端点 <code>http://127.0.0.1:49620/mcp</code>，或运行 <code>eprjphys mcp serve-http --host 127.0.0.1 --port 49620</code>）。使用 <code>eprjphys kit info --skill-dir</code> 定位完整 Skill，用 <code>eprjphys kit doctor</code> 自检环境；首次连接只显示基础工具，使用 <code>eprjphys_kit_tools</code> 按需加载。</p>
+    <p id="engineAgentHint" role="status"></p>
   </details>
   <details id="engineJobsDetails">
     <summary>计算任务</summary>

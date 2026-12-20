@@ -14,14 +14,19 @@ from eprjphys.mcp.routers.board import mint_and_cache_board_ref, resolve_request
 from eprjphys.mcp.schemas.signal import (
     SignalCoverageRequest,
     SignalCoverageResponse,
+    SignalExposureRequest,
+    SignalFabbandRequest,
     SignalFieldStudyResponse,
     SignalGndnoiseRequest,
     SignalGndnoiseResponse,
     SignalImpedanceRequest,
     SignalImpedanceResponse,
     SignalLoopstudyRequest,
-    SignalStudyRequest,
+    SignalNetlistRequest,
     SignalStudyResponse,
+    SignalTradeoffRequest,
+    SignalWaveformRequest,
+    SignalXtalkRequest,
 )
 from eprjphys.services.signal_service import (
     run_signal_coverage,
@@ -41,7 +46,6 @@ router = DomainRouter(domain="signal", default_toolset="signal")
 
 @router.tool(
     "coverage",
-    description="Compute geodesic return-path and ground-pour stitching coverage across a PCB.",
     request_model=SignalCoverageRequest,
     response_model=SignalCoverageResponse,
     lane="normal",
@@ -56,7 +60,6 @@ def handle_signal_coverage(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_coverage(
         source.board_path,
@@ -81,15 +84,14 @@ def handle_signal_coverage(
 
 
 @router.tool(
-    "fabband",
-    description="Compare PCB fabrication impedance tolerances and cross-section 2D fields.",
-    request_model=SignalStudyRequest,
+    "impedance_tolerance",
+    request_model=SignalFabbandRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_fabband(
-    req: SignalStudyRequest,
+    req: SignalFabbandRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -97,13 +99,14 @@ def handle_signal_fabband(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_fabband(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -116,16 +119,13 @@ def handle_signal_fabband(
 
 @router.tool(
     "waveform",
-    description=(
-        "Analyze routed high-speed channels, synthetic TDR impedance profiles, and PRBS7 eyes."
-    ),
-    request_model=SignalStudyRequest,
+    request_model=SignalWaveformRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_waveform(
-    req: SignalStudyRequest,
+    req: SignalWaveformRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -133,13 +133,14 @@ def handle_signal_waveform(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_waveform(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -151,15 +152,14 @@ def handle_signal_waveform(
 
 
 @router.tool(
-    "xtalk",
-    description="Scan edge-coupled and broadside NEXT/FEXT crosstalk across routed PCB nets.",
-    request_model=SignalStudyRequest,
+    "crosstalk",
+    request_model=SignalXtalkRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_xtalk(
-    req: SignalStudyRequest,
+    req: SignalXtalkRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -167,13 +167,14 @@ def handle_signal_xtalk(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_xtalk(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -186,16 +187,13 @@ def handle_signal_xtalk(
 
 @router.tool(
     "exposure",
-    description=(
-        "Rank EMI and switching-noise interference exposure around clock and aggressor nets."
-    ),
-    request_model=SignalStudyRequest,
+    request_model=SignalExposureRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_exposure(
-    req: SignalStudyRequest,
+    req: SignalExposureRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -203,13 +201,14 @@ def handle_signal_exposure(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_exposure(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -222,16 +221,13 @@ def handle_signal_exposure(
 
 @router.tool(
     "tradeoff",
-    description=(
-        "Batch-compare candidate differential trace width/gap cross-sections (read-only preview)."
-    ),
-    request_model=SignalStudyRequest,
+    request_model=SignalTradeoffRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_tradeoff(
-    req: SignalStudyRequest,
+    req: SignalTradeoffRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -239,13 +235,14 @@ def handle_signal_tradeoff(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_tradeoff(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -258,14 +255,13 @@ def handle_signal_tradeoff(
 
 @router.tool(
     "netlist",
-    description="Export Touchstone S-parameters and passive SPICE netlists as a ZIP archive.",
-    request_model=SignalStudyRequest,
+    request_model=SignalNetlistRequest,
     response_model=SignalStudyResponse,
     lane="normal",
     read_only=True,
 )
 def handle_signal_netlist(
-    req: SignalStudyRequest,
+    req: SignalNetlistRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     source = resolve_request_board_source(
@@ -273,13 +269,14 @@ def handle_signal_netlist(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_signal_netlist(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -292,10 +289,6 @@ def handle_signal_netlist(
 
 @router.tool(
     "impedance",
-    description=(
-        "Run quasi-static single-ended (Z0), impedance-step, and differential-pair (Zdiff / skew) "
-        "screening across a PCB, or run the standalone JLCPCB impedance calculator."
-    ),
     request_model=SignalImpedanceRequest,
     response_model=SignalImpedanceResponse,
     lane="normal",
@@ -330,7 +323,6 @@ def handle_signal_impedance(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     call_ctx.report_progress_sync(0.4, 1.0, "Scanning Z0, Zdiff, and differential skew")
     out = run_signal_impedance(
@@ -340,7 +332,7 @@ def handle_signal_impedance(
         se_target_ohm=req.se_target_ohm,
         tolerance_pct=req.tolerance_pct,
         max_skew_ps=req.max_skew_ps,
-        top_n=req.top_n,
+        top_n=req.limit,
         stackup_preset=req.stackup_preset,
         auto_detect_stackup=req.auto_detect_stackup,
         include_soldermask=req.include_soldermask,
@@ -358,11 +350,7 @@ def handle_signal_impedance(
 
 
 @router.tool(
-    "loopstudy",
-    description=(
-        "Compare ground return-loop and transfer impedance after virtual via/copper edits or run "
-        "joint DC/AC/PDN synthesis trials."
-    ),
+    "return_study",
     request_model=SignalLoopstudyRequest,
     response_model=SignalFieldStudyResponse,
     lane="normal",
@@ -377,12 +365,11 @@ def handle_signal_loopstudy(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
         invalidate_fresh_path=(req.board_ref is None),
     )
     out = run_signal_loopstudy(
         source.board_path,
-        config=req.config or {},
+        config=req.config.model_dump(mode="json", exclude_none=True) if req.config else {},
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
@@ -395,11 +382,7 @@ def handle_signal_loopstudy(
 
 
 @router.tool(
-    "gndnoise",
-    description=(
-        "Run 2.5D copper GND return-current, plane-resonance (DC~300 MHz), automatic "
-        "aggressor/victim identification, and multi-curve noise coupling scan."
-    ),
+    "ground_noise",
     request_model=SignalGndnoiseRequest,
     response_model=SignalGndnoiseResponse,
     lane="normal",
@@ -416,7 +399,6 @@ def handle_signal_gndnoise(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     scan_cfg: dict[str, Any] = {
         "f_min_hz": req.f_min_hz,
@@ -439,9 +421,13 @@ def handle_signal_gndnoise(
     if req.max_refinement_points is not None:
         scan_cfg["max_refinement_points"] = req.max_refinement_points
     if req.aggressors is not None:
-        scan_cfg["aggressors"] = req.aggressors
+        scan_cfg["aggressors"] = [
+            port.model_dump(mode="json", exclude_none=True) for port in req.aggressors
+        ]
     if req.victims is not None:
-        scan_cfg["victims"] = req.victims
+        scan_cfg["victims"] = [
+            port.model_dump(mode="json", exclude_none=True) for port in req.victims
+        ]
 
     call_ctx.report_progress_sync(
         0.3,

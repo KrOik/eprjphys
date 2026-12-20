@@ -10,7 +10,6 @@ Guarantees:
 from __future__ import annotations
 
 import html
-import importlib.metadata
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -39,8 +38,8 @@ from eprjphys.core.watermark import (
     strip_text_watermark,
 )
 from eprjphys.patching.generator import DowngradedRecommendation
+from eprjphys.version import __version__
 
-_DEFAULT_BUILD_STAMP: str = "0.1.0"
 _INLINE_WM_SCRIPT_RE = re.compile(
     r'\n?<script\s+data-ep-wm="1">(.*?)</script>\n?',
     re.IGNORECASE | re.DOTALL,
@@ -49,16 +48,6 @@ _WM_SPEC_PREFIX: str = "(function(){var S="
 _WM_SPEC_SEP: str = ";window.__epWatermarkSpec=S;"
 _WM_SPEC_MARKER: str = "<!-- __EP_WM_SPEC__ -->"
 _WM_BOOTSTRAP_MARKER: str = "/* __EP_WM_BOOTSTRAP__ */"
-
-
-def _resolve_build_stamp() -> str:
-    try:
-        ver = importlib.metadata.version("eprjphys").strip()
-        if ver:
-            return ver
-    except Exception:
-        pass
-    return _DEFAULT_BUILD_STAMP
 
 
 def _build_html_watermark_payload() -> WatermarkPayload:
@@ -70,7 +59,7 @@ def _build_html_watermark_payload() -> WatermarkPayload:
         surface="html_report",
         carrier="screen_tile",
         install_fp=install_fp,
-        build_stamp=_resolve_build_stamp(),
+        build_stamp=__version__,
     )
 
 DEFAULT_MODELING_DISCLAIMER: str = (

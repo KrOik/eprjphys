@@ -5,124 +5,55 @@ so runtime type annotations on Pydantic discovery models stay concrete classes a
 Cython `.pyd` compilation.
 """
 
-import contextlib
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
-from types import MappingProxyType
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, Self
 
 import mcp.types as types
 from mcp.server import InitializationOptions, NotificationOptions, Server, ServerRequestContext
-from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ToolsListChanged
-from pydantic import Field
 
 from eprjphys import __version__
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
-    STANDARD_PROFILE,
     McpRuntimeContext,
+    McpSessionState,
 )
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext, get_correlation_id
+from eprjphys.mcp.middleware import get_correlation_id
 from eprjphys.mcp.resources import (
     list_resource_templates,
     list_static_and_cached_resources,
     read_eprjphys_resource,
 )
 from eprjphys.mcp.router_base import PCB_PROBES_TOOL_NAMES, DomainRouter, RegisteredTool
-from eprjphys.mcp.schemas.common import EmptyToolRequest, McpOutputModel, McpRequestModel
 
-TOOLSETS_LIST_TOOL_NAME: str = "eprjphys_toolsets_list"
-TOOLSETS_ENABLE_TOOL_NAME: str = "eprjphys_toolsets_enable"
-
-CANONICAL_TOOLSETS: Mapping[str, str] = MappingProxyType(
-    {
-        "core": "Core discovery, environment preflight, and dynamic toolset activation tools.",
-        "workbench": "Live JLC EDA Pro panels, mirror sync, canvas zoom, and workspace state.",
-        "board": "PCB stackup sanity, readiness, copper hazards, pinout, and neighborhood probes.",
-        "power": "DC IR-drop, coupled electro-thermal, PDN impedance, voltage margins, and vias.",
-        "signal": "Impedance fabband, return-path coverage, crosstalk, exposure, and waveforms.",
-        "gate": "Hardware CI signoff, padcheck, DFM, 3D collision, assertions, and regressions.",
-        "remedy": "Additive copper/via proposals, length-matching meanders, anchors, and what-if.",
-        "intent": "power-intent.yaml drafting, BOM hydration, glance summaries, and edits.",
-        "chronicle": "Content-addressed hardware VCS snapshots, timeline, diffs, and locks.",
-        "hallmark": "Implicit blind watermark weaving and verification.",
-        "kit": "Solver stack preflight and analytical-vs-FVM self-calibration.",
-        "macro": "Declarative multi-step DAG design plans with crash-safe resume.",
-        "engine": "Local daemon health and runtime metrics.",
-        "telemetry": "Zero-PII local usage telemetry summaries and privacy controls.",
-        "unsafe": "Gated raw live-EDA escape hatches (requires --enable-unsafe).",
-    }
-)
+KIT_TOOLS_NAME = "eprjphys_kit_tools"
+KIT_ARTIFACT_NAME = "eprjphys_kit_artifact"
 
 DYNAMIC_DISCOVERY_TOOL_NAMES: frozenset[str] = frozenset(
     {
-        TOOLSETS_LIST_TOOL_NAME,
-        TOOLSETS_ENABLE_TOOL_NAME,
-        "eprjphys_kit_preflight",
-        "eprjphys_kit_tools",
+        "eprjphys_kit_doctor",
+        KIT_ARTIFACT_NAME,
+        KIT_TOOLS_NAME,
         "eprjphys_workbench_peers",
         "eprjphys_workbench_current",
-        "eprjphys_board_sanity",
+        "eprjphys_board_validate",
     }
 )
 
 DEFAULT_MCP_INSTRUCTIONS: str = (
-    "Use canonical `eprjphys_<domain>_<action>` tools and read oversized outputs or cached "
-    "board digests via `resources/read` on `eprjphys://...` URIs (`eprjphys://system/status`, "
-    "`eprjphys://peers/online`, `eprjphys://boards/{board_ref}/summary`, "
-    "`eprjphys://artifacts/{artifact_id}`, `eprjphys://artifacts/{artifact_id}/slice/{pointer}`). "
-    "When `--dynamic-toolsets` is active, inspect domain groups with `eprjphys_toolsets_list` "
-    "and unlock needed toolsets per session with `eprjphys_toolsets_enable`."
+    "Keep recommendations read-only. Use one authorized writer per edit. "
+    "Check uncertain writes before retrying. Refresh refs after edits. "
+    "Use inline argument docs. For hidden tools read eprjphys://schemas/{tool}/input. "
+    "Check summaries first. Read only needed eprjphys://artifacts/ slices or chunks."
 )
 
-
-class ToolsetsEnableRequest(McpRequestModel):
-    """Input schema for `eprjphys_toolsets_enable`."""
-
-    toolsets: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Domain toolset names to unlock for the current MCP session (e.g. ['power', 'signal'])."
-        ),
-    )
-    enable_all: bool = Field(
-        default=False,
-        description=(
-            "When true, unlock all toolsets permitted by the server profile and safety flags."
-        ),
-    )
-
-
-class ToolsetSummaryItem(McpOutputModel):
-    """Per-toolset status entry returned by `eprjphys_toolsets_list`."""
-
-    toolset: str
-    description: str
-    enabled: bool
-    tool_count: int
-    tools: list[str]
-
-
-class ToolsetsListResponse(McpOutputModel):
-    """Structured output for `eprjphys_toolsets_list`."""
-
-    ok: bool = True
-    profile: str
-    dynamic_toolsets: bool
-    enable_unsafe: bool
-    enabled_toolsets: list[str]
-    toolsets: list[ToolsetSummaryItem]
-
-
-class ToolsetsEnableResponse(McpOutputModel):
-    """Structured output for `eprjphys_toolsets_enable`."""
-
-    ok: bool = True
-    newly_enabled: list[str]
-    enabled_toolsets: list[str]
-    visible_tool_count: int
-    list_changed_notified: bool
+DYNAMIC_INSTRUCTIONS = (
+    " Search eprjphys_kit_tools(query=task), then action=enable with toolsets "
+    "and refresh tools/list. Use eprjphys_kit_artifact if resources are unavailable."
+)
 
 
 class ToolsetCatalog:
@@ -172,22 +103,36 @@ class ToolsetCatalog:
         """Check whether `tool` is currently visible to `request_ctx`."""
         if not self.is_permitted_by_runtime(tool, runtime):
             return False
-        if not runtime.dynamic_toolsets:
-            return True
-        if tool.meta.toolset == "core" or tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES:
-            return True
-        session_state = runtime.get_session_state(request_ctx)
-        return session_state.is_toolset_enabled(tool.meta.toolset)
+        enabled = (
+            runtime.get_session_state(request_ctx).enabled_toolsets
+            if runtime.dynamic_toolsets
+            else None
+        )
+        return self.is_active(tool, enabled)
+
+    @staticmethod
+    def is_active(tool: RegisteredTool, enabled: frozenset[str] | None) -> bool:
+        """Apply a session snapshot to a runtime-permitted tool (None means static mode)."""
+        return (
+            enabled is None
+            or tool.meta.toolset in enabled
+            or tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES
+        )
 
     def visible_tools(
         self,
         runtime: McpRuntimeContext,
         request_ctx: Any = None,
     ) -> list[RegisteredTool]:
+        enabled = (
+            runtime.get_session_state(request_ctx).enabled_toolsets
+            if runtime.dynamic_toolsets
+            else None
+        )
         return [
             tool
             for tool in self._tools.values()
-            if self.is_visible_in_session(tool, runtime, request_ctx)
+            if self.is_permitted_by_runtime(tool, runtime) and self.is_active(tool, enabled)
         ]
 
     def permitted_toolsets(self, runtime: McpRuntimeContext) -> dict[str, list[RegisteredTool]]:
@@ -207,14 +152,9 @@ class ToolsetCatalog:
         permitted = self.permitted_toolsets(runtime)
         if not runtime.dynamic_toolsets:
             return sorted(permitted.keys())
-        session_state = runtime.get_session_state(request_ctx)
-        enabled = set(session_state.enabled_toolsets)
-        for tool in self._tools.values():
-            if self.is_permitted_by_runtime(tool, runtime) and (
-                tool.meta.toolset == "core" or tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES
-            ):
-                enabled.add("core")
-        return sorted(ts for ts in enabled if ts in permitted or ts == "core")
+        return sorted(
+            runtime.get_session_state(request_ctx).enabled_toolsets.intersection(permitted)
+        )
 
     def tool_catalog_hash(self) -> str:
         """Compute deterministic SHA-256 over all registered tool schemas and annotations."""
@@ -227,8 +167,11 @@ class ToolsetCatalog:
             entry = {
                 "name": reg.name,
                 "toolset": reg.meta.toolset,
+                "description": reg.description,
                 "lane": reg.meta.lane,
                 "unsafe": reg.meta.unsafe,
+                "requires_live_eda": reg.meta.requires_live_eda,
+                "offline_if_present": list(reg.meta.offline_if_present),
                 "profiles": list(reg.meta.profiles),
                 "input_schema": reg.input_schema,
                 "output_schema": reg.output_schema,
@@ -242,7 +185,7 @@ class ToolsetCatalog:
         return self._cached_hash
 
 
-class EprjPhysMcpServer(Server[McpRuntimeContext]):
+class EprjPhysMcpServer(Server[McpSessionState | None]):
     """Official `mcp.server.Server` subclass exposing runtime context and catalog metadata."""
 
     def __init__(
@@ -250,13 +193,34 @@ class EprjPhysMcpServer(Server[McpRuntimeContext]):
         *,
         runtime: McpRuntimeContext,
         catalog: ToolsetCatalog,
-        subscription_bus: InMemorySubscriptionBus,
         **kwargs: Any,
     ) -> None:
-        super().__init__(**kwargs)
+        # Server.run owns a physical stream. HTTP managers own a shared lifespan
+        # instead, and must never inherit a stream session from another client.
+        self._stream: ContextVar[McpSessionState | None] = ContextVar("mcp_stream", default=None)
+
+        @asynccontextmanager
+        async def lifespan(_server: Any) -> AsyncIterator[McpSessionState | None]:
+            yield self._stream.get()
+
+        super().__init__(lifespan=lifespan, **kwargs)
         self.runtime: McpRuntimeContext = runtime
         self.catalog: ToolsetCatalog = catalog
-        self.subscription_bus: InMemorySubscriptionBus = subscription_bus
+
+    async def run(
+        self,
+        read_stream: Any,
+        write_stream: Any,
+        initialization_options: InitializationOptions,
+        raise_exceptions: bool = False,
+    ) -> None:
+        """Bind modern envelope requests to one physical stdio stream, never the server."""
+        state = McpSessionState(initial_toolsets=self.runtime.initial_dynamic_toolsets)
+        token = self._stream.set(state)
+        try:
+            await super().run(read_stream, write_stream, initialization_options, raise_exceptions)
+        finally:
+            self._stream.reset(token)
 
     def create_initialization_options(
         self,
@@ -273,154 +237,6 @@ class EprjPhysMcpServer(Server[McpRuntimeContext]):
             experimental_capabilities=experimental_capabilities,
             extensions=extensions,
         )
-
-
-def _build_dynamic_toolsets_router(
-    catalog: ToolsetCatalog,
-    subscription_bus: InMemorySubscriptionBus,
-) -> DomainRouter:
-    """Create the built-in `toolsets` discovery & activation router for `--dynamic-toolsets`."""
-    router = DomainRouter(domain="toolsets", default_toolset="core")
-
-    @router.tool(
-        "list",
-        description=(
-            "List available EprjPhys domain toolsets, tool counts, and which toolsets are "
-            "currently enabled in this MCP session."
-        ),
-        request_model=EmptyToolRequest,
-        response_model=ToolsetsListResponse,
-        toolset="core",
-        lane="normal",
-        read_only=True,
-        idempotent=True,
-        profiles=(STANDARD_PROFILE, PCB_PROBES_PROFILE),
-    )
-    def handle_toolsets_list(
-        _req: EmptyToolRequest,
-        runtime: McpRuntimeContext,
-        call_ctx: ToolCallContext,
-    ) -> dict[str, Any]:
-        grouped = catalog.permitted_toolsets(runtime)
-        session_state = runtime.get_session_state(call_ctx.request_context)
-        enabled_set = set(session_state.enabled_toolsets) | {"core"}
-
-        items: list[dict[str, Any]] = []
-        for ts_name in sorted(grouped.keys()):
-            ts_tools = grouped[ts_name]
-            is_enabled = (not runtime.dynamic_toolsets) or (ts_name in enabled_set)
-            items.append(
-                {
-                    "toolset": ts_name,
-                    "description": CANONICAL_TOOLSETS.get(
-                        ts_name,
-                        f"Tools in the '{ts_name}' domain toolset.",
-                    ),
-                    "enabled": is_enabled,
-                    "tool_count": len(ts_tools),
-                    "tools": [t.name for t in ts_tools],
-                }
-            )
-
-        return {
-            "ok": True,
-            "profile": runtime.profile,
-            "dynamic_toolsets": runtime.dynamic_toolsets,
-            "enable_unsafe": runtime.enable_unsafe,
-            "enabled_toolsets": sorted(ts for ts in enabled_set if ts in grouped or ts == "core"),
-            "toolsets": items,
-        }
-
-    @router.tool(
-        "enable",
-        description=(
-            "Unlock one or more EprjPhys domain toolsets for the current MCP session and emit "
-            "notifications/tools/list_changed."
-        ),
-        request_model=ToolsetsEnableRequest,
-        response_model=ToolsetsEnableResponse,
-        toolset="core",
-        lane="normal",
-        read_only=False,
-        destructive=False,
-        idempotent=True,
-        profiles=(STANDARD_PROFILE, PCB_PROBES_PROFILE),
-    )
-    async def handle_toolsets_enable(
-        req: ToolsetsEnableRequest,
-        runtime: McpRuntimeContext,
-        call_ctx: ToolCallContext,
-    ) -> dict[str, Any]:
-        grouped = catalog.permitted_toolsets(runtime)
-        requested = [str(t).strip().lower() for t in req.toolsets if str(t).strip()]
-
-        if req.enable_all:
-            targets = sorted(grouped.keys())
-        else:
-            if not requested:
-                raise McpToolError(
-                    "Specify at least one toolset name in `toolsets` or set `enable_all=true`.",
-                    error_code="INVALID_ARGUMENT",
-                    recovery_hints=[
-                        "Call `eprjphys_toolsets_list` to inspect available toolset names.",
-                    ],
-                )
-            if "unsafe" in requested and not runtime.enable_unsafe:
-                raise McpToolError(
-                    "Toolset 'unsafe' cannot be enabled unless the server was started with "
-                    "`--enable-unsafe`.",
-                    error_code="UNSAFE_TOOLSET_DISABLED",
-                    recovery_hints=[
-                        "Restart the MCP server with `--enable-unsafe` if raw live-EDA access is "
-                        "explicitly authorized.",
-                    ],
-                )
-            unknown = [ts for ts in requested if ts not in grouped]
-            if unknown:
-                raise McpToolError(
-                    f"Unknown or unavailable toolset(s): {', '.join(unknown)}.",
-                    error_code="UNKNOWN_TOOLSET",
-                    recovery_hints=[
-                        f"Available toolsets for profile '{runtime.profile}': "
-                        f"{', '.join(sorted(grouped.keys()))}.",
-                    ],
-                    details={
-                        "unknown_toolsets": unknown,
-                        "available_toolsets": sorted(grouped.keys()),
-                    },
-                )
-            targets = requested
-
-        session_state = runtime.get_session_state(call_ctx.request_context)
-        newly_enabled = session_state.enable_toolsets(targets)
-
-        notified = False
-        if newly_enabled:
-            req_ctx = call_ctx.request_context
-            session = getattr(req_ctx, "session", None)
-            if session is not None and hasattr(session, "send_tool_list_changed"):
-                with contextlib.suppress(Exception):
-                    await session.send_tool_list_changed()
-                    notified = True
-            with contextlib.suppress(Exception):
-                await subscription_bus.publish(ToolsListChanged())
-                notified = True
-
-        visible_now = catalog.visible_tools(runtime, call_ctx.request_context)
-        enabled_now = sorted(
-            ts
-            for ts in (set(session_state.enabled_toolsets) | {"core"})
-            if ts in grouped or ts == "core"
-        )
-        return {
-            "ok": True,
-            "newly_enabled": newly_enabled,
-            "enabled_toolsets": enabled_now,
-            "visible_tool_count": len(visible_now),
-            "list_changed_notified": notified,
-        }
-
-    return router
 
 
 def _make_unavailable_tool_error(
@@ -479,26 +295,38 @@ class McpAppBuilder:
 
     def build(self, runtime: McpRuntimeContext) -> EprjPhysMcpServer:
         """Assemble a configured official `mcp.server.Server` (`EprjPhysMcpServer`) instance."""
-        subscription_bus = InMemorySubscriptionBus()
         catalog = ToolsetCatalog()
         for router in self._routers:
             catalog.register_router(router)
 
         if runtime.dynamic_toolsets:
-            dyn_router = _build_dynamic_toolsets_router(catalog, subscription_bus)
-            catalog.register_router(dyn_router)
+            # A selected-router server also needs discovery and a bounded spill reader.
+            from eprjphys.mcp.routers.kit import router as kit_router
+
+            for tool in kit_router.tools:
+                if tool.name in {KIT_TOOLS_NAME, KIT_ARTIFACT_NAME} and not catalog.get(tool.name):
+                    catalog.register(tool)
+        runtime.catalog = catalog
 
         catalog_hash = catalog.tool_catalog_hash()
 
+        async def _on_listen(
+            ctx: ServerRequestContext[McpSessionState | None],
+            params: types.SubscriptionsListenRequestParams,
+        ) -> types.SubscriptionsListenResult:
+            return await runtime.get_session_state(ctx).listen(ctx, params)
+
         async def _on_list_tools(
-            ctx: ServerRequestContext[McpRuntimeContext],
+            ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListToolsResult:
             visible = catalog.visible_tools(runtime, ctx)
-            return types.ListToolsResult(tools=[reg.to_mcp_tool() for reg in visible])
+            return types.ListToolsResult(
+                tools=[reg.to_mcp_tool(runtime.profile, documented=True) for reg in visible]
+            )
 
         async def _on_call_tool(
-            ctx: ServerRequestContext[McpRuntimeContext],
+            ctx: ServerRequestContext[McpSessionState | None],
             params: types.CallToolRequestParams,
         ) -> types.CallToolResult:
             tool = catalog.get(params.name)
@@ -522,8 +350,8 @@ class McpAppBuilder:
                         "disabled."
                     ),
                     recovery_hints=[
-                        "Start the server with `--enable-unsafe` only when raw live-EDA calls are "
-                        "explicitly authorized.",
+                        "Use `--enable-unsafe` only for authorized low-level solver or "
+                        "policy checks.",
                     ],
                 )
 
@@ -550,27 +378,39 @@ class McpAppBuilder:
                         f"is not yet enabled in this session."
                     ),
                     recovery_hints=[
-                        f"Call `{TOOLSETS_ENABLE_TOOL_NAME}` with "
+                        f"Call `{KIT_TOOLS_NAME}` with action=enable and "
                         f"`toolsets=['{tool.meta.toolset}']` first.",
                     ],
                 )
 
+            if runtime.profile == PCB_PROBES_PROFILE:
+                blocked = sorted(
+                    set(params.arguments or {})
+                    & {"out_path", "target_client_id", "target_document_uuid"}
+                )
+                if blocked:
+                    return _make_unavailable_tool_error(
+                        params.name,
+                        error_code="PROFILE_RESTRICTED",
+                        message=f"Disabled in read-only pcb-probes: {', '.join(blocked)}.",
+                        recovery_hints=["Omit export and live-target parameters."],
+                    )
             return await tool.invoke(runtime, ctx, params.arguments)
 
         async def _on_list_resources(
-            _ctx: ServerRequestContext[McpRuntimeContext],
+            _ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListResourcesResult:
             return types.ListResourcesResult(resources=list_static_and_cached_resources(runtime))
 
         async def _on_list_resource_templates(
-            _ctx: ServerRequestContext[McpRuntimeContext],
+            _ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListResourceTemplatesResult:
             return types.ListResourceTemplatesResult(resource_templates=list_resource_templates())
 
         async def _on_read_resource(
-            ctx: ServerRequestContext[McpRuntimeContext],
+            ctx: ServerRequestContext[McpSessionState | None],
             params: types.ReadResourceRequestParams,
         ) -> types.ReadResourceResult:
             return read_eprjphys_resource(
@@ -584,33 +424,28 @@ class McpAppBuilder:
         return EprjPhysMcpServer(
             runtime=runtime,
             catalog=catalog,
-            subscription_bus=subscription_bus,
             name=self.name,
             version=self.version,
             title=self.title,
             description=self.description,
-            instructions=self.instructions,
+            instructions=self.instructions
+            + (DYNAMIC_INSTRUCTIONS if runtime.dynamic_toolsets else ""),
+            on_subscriptions_listen=_on_listen,
             get_tool_input_schema=catalog.get_input_schema,
             on_list_tools=_on_list_tools,
             on_call_tool=_on_call_tool,
             on_list_resources=_on_list_resources,
             on_list_resource_templates=_on_list_resource_templates,
             on_read_resource=_on_read_resource,
-            on_subscriptions_listen=ListenHandler(subscription_bus),
         )
 
 
 __all__ = [
-    "CANONICAL_TOOLSETS",
     "DEFAULT_MCP_INSTRUCTIONS",
     "DYNAMIC_DISCOVERY_TOOL_NAMES",
     "EprjPhysMcpServer",
     "McpAppBuilder",
-    "TOOLSETS_ENABLE_TOOL_NAME",
-    "TOOLSETS_LIST_TOOL_NAME",
+    "KIT_ARTIFACT_NAME",
+    "KIT_TOOLS_NAME",
     "ToolsetCatalog",
-    "ToolsetSummaryItem",
-    "ToolsetsEnableRequest",
-    "ToolsetsEnableResponse",
-    "ToolsetsListResponse",
 ]

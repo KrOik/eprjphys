@@ -9,7 +9,7 @@ import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import mcp.types as types
 
@@ -107,7 +107,9 @@ def enforce_pcb_probes_profile_guards(
         )
 
 
-def resolve_board_handle_record(runtime: McpRuntimeContext, board_ref: str) -> HandleRecord:
+def resolve_board_handle_record(
+    runtime: McpRuntimeContext, board_ref: str, *, field_prefix: str = ""
+) -> HandleRecord:
     """Resolve a `c_*` board handle on `runtime` into its `HandleRecord`."""
     clean_ref = (board_ref or "").strip()
     resolver = getattr(runtime, "resolve_board_ref", None)
@@ -120,20 +122,23 @@ def resolve_board_handle_record(runtime: McpRuntimeContext, board_ref: str) -> H
             exc.message,
             error_code=exc.code,
             recovery_hints=[
-                "Pass `board_path` or run `eprjphys_board_sanity` to obtain a fresh `board_ref`.",
+                f"Pass `{field_prefix}board_path` or use `eprjphys_board_validate` to get "
+                f"a fresh handle for `{field_prefix}board_ref`.",
             ],
             details={"handle": exc.handle, **exc.details},
         ) from exc
 
 
-def _resolve_board_token_path(runtime: McpRuntimeContext, board_token: str) -> Path:
+def _resolve_board_token_path(
+    runtime: McpRuntimeContext, board_token: str, *, field_prefix: str = ""
+) -> Path:
     bridge = runtime.bridge_server
     if bridge is None:
         raise McpToolError(
-            "`board_token` resolution requires an attached BridgeServer daemon.",
+            f"`{field_prefix}board_token` resolution requires an attached BridgeServer daemon.",
             error_code="BRIDGE_OFFLINE",
             recovery_hints=[
-                "Pass `board_path` in standalone mode, or connect via `eprjphys mcp stdio`.",
+                f"Pass `{field_prefix}board_path` in standalone mode, or use `eprjphys mcp stdio`.",
             ],
         )
     board_cache = getattr(bridge, "board_cache", None)
@@ -150,10 +155,10 @@ def _resolve_board_token_path(runtime: McpRuntimeContext, board_token: str) -> P
             entry = raw_map.get(board_token)
     if entry is None:
         raise McpToolError(
-            f"No synchronized PCB found for board_token {board_token!r}.",
+            f"No synchronized PCB found for {field_prefix}board_token {board_token!r}.",
             error_code="BOARD_NOT_FOUND",
             recovery_hints=[
-                "Call `eprjphys_workbench_mirror` to synchronize the active PCB first.",
+                "Call `eprjphys_workbench_sync` to synchronize the active PCB first.",
             ],
         )
     managed_path = getattr(entry, "managed_board_path", None)
@@ -165,7 +170,7 @@ def _resolve_board_token_path(runtime: McpRuntimeContext, board_token: str) -> P
         f"Synchronized board {board_token!r} has no managed workspace file on disk.",
         error_code="BOARD_NOT_FOUND",
         recovery_hints=[
-            "Re-synchronize the board with `eprjphys_workbench_mirror`.",
+            "Re-synchronize the board with `eprjphys_workbench_sync`.",
         ],
     )
 
@@ -202,7 +207,7 @@ def _resolve_live_bound_board_path(
         "Selected JLC EDA panel has not been synchronized yet.",
         error_code="BOARD_NOT_SYNCHRONIZED",
         recovery_hints=[
-            "Synchronize the selected PCB with `eprjphys_workbench_mirror` first.",
+            "Synchronize the selected PCB with `eprjphys_workbench_sync` first.",
         ],
     )
 
@@ -220,6 +225,7 @@ def resolve_request_board_source(
     supports_pcb_index: bool = False,
     allow_live_bound: bool = False,
     invalidate_fresh_path: bool = False,
+    field_prefix: Literal["", "before_", "after_"] = "",
 ) -> ResolvedBoardSource:
     """Resolve `(board_path, pcb_index, project)` from handle, path, or vault token."""
     clean_path = board_path.strip() if isinstance(board_path, str) and board_path.strip() else None
@@ -228,8 +234,10 @@ def resolve_request_board_source(
         board_token.strip() if isinstance(board_token, str) and board_token.strip() else None
     )
 
+    path_field = f"`{field_prefix}board_path`"
+    ref_field = f"`{field_prefix}board_ref`"
     if clean_ref is not None:
-        record = resolve_board_handle_record(runtime, clean_ref)
+        record = resolve_board_handle_record(runtime, clean_ref, field_prefix=field_prefix)
         raw_rec_path = record.payload.get("board_path")
         if not isinstance(raw_rec_path, str) or not raw_rec_path.strip():
             raise McpToolError(
@@ -246,10 +254,10 @@ def resolve_request_board_source(
                 and given_resolved.parent == rec_path
             ):
                 raise McpToolError(
-                    f"Explicit `board_path` disagrees with `board_ref` {clean_ref!r}.",
+                    f"Explicit {path_field} disagrees with {ref_field} {clean_ref!r}.",
                     error_code="HANDLE_CONFLICT",
                     recovery_hints=[
-                        "Pass `board_ref` alone, or pass `board_path` alone to load a new board.",
+                        f"Pass {ref_field} alone or use {path_field} to load a new board.",
                     ],
                     details={"handle": clean_ref},
                 )
@@ -257,7 +265,7 @@ def resolve_request_board_source(
         rec_pcb_index = record.payload.get("pcb_index")
         if pcb_index is not None and rec_pcb_index is not None and pcb_index != rec_pcb_index:
             raise McpToolError(
-                f"Explicit `pcb_index={pcb_index}` conflicts with `board_ref` {clean_ref!r} "
+                f"Explicit `pcb_index={pcb_index}` conflicts with {ref_field} {clean_ref!r} "
                 f"(bound to pcb_index={rec_pcb_index}).",
                 error_code="HANDLE_CONFLICT",
                 details={"handle": clean_ref},
@@ -302,19 +310,18 @@ def resolve_request_board_source(
                     )
             except (OSError, ValueError, zipfile.BadZipFile) as exc:
                 raise McpToolError(
-                    "Board snapshot bound to `board_ref` can no longer be loaded from disk.",
+                    f"Board snapshot bound to {ref_field} can no longer be loaded from disk.",
                     error_code="HANDLE_CONFLICT",
-                    recovery_hints=["Re-run with `board_path` pointing to the saved board."],
+                    recovery_hints=[f"Re-run with {path_field} pointing to the saved board."],
                     details={"handle": clean_ref, "reason": "stale_board_snapshot"},
                 ) from exc
 
             if expected_fp is not None and expected_fp not in (current_fp, alt_fp):
                 raise McpToolError(
-                    "Board geometry or BOM changed on disk since `board_ref` was issued.",
+                    f"Board geometry or BOM changed on disk since {ref_field} was issued.",
                     error_code="HANDLE_CONFLICT",
                     recovery_hints=[
-                        "Re-read the updated board by passing `board_path` instead of the stale "
-                        "`board_ref`.",
+                        f"Re-read the updated board using {path_field} instead of {ref_field}.",
                     ],
                     details={"handle": clean_ref, "reason": "stale_board_snapshot"},
                 )
@@ -339,7 +346,7 @@ def resolve_request_board_source(
         )
 
     if clean_tok is not None:
-        tok_path = _resolve_board_token_path(runtime, clean_tok)
+        tok_path = _resolve_board_token_path(runtime, clean_tok, field_prefix=field_prefix)
         loaded_proj = read_project(tok_path, pcb_index) if indexed else None
         eff_pcb = loaded_proj.pcb_index if loaded_proj is not None else pcb_index
         return ResolvedBoardSource(
@@ -363,12 +370,15 @@ def resolve_request_board_source(
                 project=loaded_proj,
             )
 
+    choices = [path_field, ref_field]
+    if field_prefix != "after_":
+        choices.append(f"`{field_prefix}board_token`")
     raise McpToolError(
-        "Missing board input: provide one of `board_path`, `board_ref`, or `board_token`.",
+        "Missing board input: provide one of " + ", ".join(choices) + ".",
         error_code="INVALID_ARGUMENT",
         recovery_hints=[
-            "Pass `board_path` to a saved `.epro2`, `.eprj3`, directory, or `.kicad_pcb`.",
-            "Or pass `board_ref` (`c_*`) returned by a prior tool call.",
+            f"Pass {path_field} to a saved .epro2, .eprj3, directory, or .kicad_pcb.",
+            f"Or pass {ref_field} with a c_* handle from a prior tool call.",
         ],
     )
 
@@ -539,7 +549,7 @@ def _resolve_expected_prediction(
                 f"Expected preview artifact {raw_ref!r} was not found or has expired.",
                 error_code="ARTIFACT_NOT_FOUND",
                 recovery_hints=[
-                    "Re-run `eprjphys_remedy_whatif` or pass `expected_delta` directly.",
+                    "Re-run `eprjphys_patch_preview` or pass `expected_delta` directly.",
                 ],
             ) from exc
         if not isinstance(stored, Mapping) or stored.get("mode") not in {
@@ -561,12 +571,7 @@ router = DomainRouter(domain="board", default_toolset="board")
 
 
 @router.tool(
-    "sanity",
-    description=(
-        "Validate JLC .eprj3/.epro2/.epcb2 or KiCad PCB geometry and stackup, or list built-in "
-        "JLCPCB stackup presets. Returns a labeled PCB image and mm positions by default. "
-        "Set include_image=false for numeric checks only."
-    ),
+    "validate",
     request_model=BoardSanityRequest,
     response_model=BoardSanityResponse,
     lane="normal",
@@ -589,7 +594,6 @@ def handle_board_sanity(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
         target_client_id=req.target_client_id,
         target_document_uuid=req.target_document_uuid,
         allow_live_bound=True,
@@ -623,7 +627,6 @@ def handle_board_sanity(
 
 @router.tool(
     "readiness",
-    description="Audit missing stackup, high-speed interface, and power-intent inputs on a PCB.",
     request_model=BoardReadinessRequest,
     response_model=BoardStudyResponse,
     lane="normal",
@@ -638,13 +641,13 @@ def handle_board_readiness(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_board_readiness(
         source.board_path,
         intent_path=req.intent_path,
-        nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -657,10 +660,6 @@ def handle_board_readiness(
 
 @router.tool(
     "hazards",
-    description=(
-        "Inspect copper pour necks, thin remnants, isolated islands, and same-net component "
-        "bridges."
-    ),
     request_model=BoardHazardsRequest,
     response_model=BoardStudyResponse,
     lane="normal",
@@ -675,13 +674,13 @@ def handle_board_hazards(
         board_path=req.board_path,
         board_ref=req.board_ref,
         board_token=req.board_token,
-        pcb_index=req.pcb_index,
     )
     out = run_board_hazards(
         source.board_path,
         intent_path=req.intent_path,
-        nets=req.nets,
-        config=req.config,
+        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else None,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
@@ -693,15 +692,12 @@ def handle_board_hazards(
 
 
 @router.tool(
-    "contrast",
-    description=(
-        "Recompute and compare two saved PCB revisions across power rails, return paths, and "
-        "impedance."
-    ),
+    "diff",
     request_model=BoardContrastRequest,
     response_model=BoardContrastResponse,
-    lane="normal",
-    read_only=True,
+    lane="write",
+    read_only=False,
+    destructive=False,
 )
 def handle_board_contrast(
     req: BoardContrastRequest,
@@ -712,13 +708,15 @@ def handle_board_contrast(
     before_src = resolve_request_board_source(
         runtime,
         board_path=req.before_board_path,
-        board_ref=req.board_ref,
-        board_token=req.board_token,
+        board_ref=req.before_board_ref,
+        board_token=req.before_board_token,
+        field_prefix="before_",
     )
     after_src = resolve_request_board_source(
         runtime,
         board_path=req.after_board_path,
         board_ref=req.after_board_ref,
+        field_prefix="after_",
     )
     validated_md = (
         validate_output_path(
@@ -745,7 +743,7 @@ def handle_board_contrast(
         max_rails=req.max_rails,
         drop_regression_tol_mv=req.drop_regression_tol_mv,
         temp_regression_tol_c=req.temp_regression_tol_c,
-        top_n=req.top_n,
+        top_n=req.limit,
         out_markdown=validated_md,
     )
     call_ctx.report_progress_sync(1.0, 1.0, "Board revision contrast complete")
@@ -754,10 +752,6 @@ def handle_board_contrast(
 
 @router.tool(
     "topology",
-    description=(
-        "Inspect power trees, clock trees, and data-flow pathways across devices, rails, clocks, "
-        "edges, or multi-hop paths."
-    ),
     request_model=BoardTopologyRequest,
     response_model=BoardTopologyResponse,
     lane="normal",
@@ -808,26 +802,18 @@ def handle_board_topology(
 
 @router.tool(
     "pinout",
-    description=(
-        "Query schematic/PCB page, part, net, or pin directories with PCB parity checking and "
-        "cursor/offset pagination."
-    ),
     request_model=BoardPinoutRequest,
     response_model=BoardPinoutResponse,
-    lane="normal",
-    read_only=True,
+    lane="write",
+    read_only=False,
+    destructive=False,
     profiles=(STANDARD_PROFILE, PCB_PROBES_PROFILE),
 )
 def handle_board_pinout(
     req: BoardPinoutRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    enforce_pcb_probes_profile_guards(
-        runtime,
-        target_client_id=req.target_client_id,
-        target_document_uuid=req.target_document_uuid,
-        out_path=req.out_path,
-    )
+    enforce_pcb_probes_profile_guards(runtime, out_path=req.out_path)
     scope = f"board.pinout:{req.view or 'pins'}:{req.format}"
     offset = resolve_cursor_offset(req.cursor, req.offset, scope=scope)
     source = resolve_request_board_source(
@@ -875,12 +861,7 @@ def handle_board_pinout(
 
 
 @router.tool(
-    "neighborhood",
-    description=(
-        "Inspect saved PCB part catalogs, physical pads, spatial features, pad-pair distances, "
-        "and virtual move/pose trials on frozen copper. Use view=layout for a labeled PCB PNG "
-        "and mm coordinates, optionally with refs, bbox_mm, layer or nets."
-    ),
+    "inspect",
     request_model=BoardNeighborhoodRequest,
     response_model=BoardNeighborhoodResponse,
     lane="normal",
@@ -891,11 +872,6 @@ def handle_board_neighborhood(
     req: BoardNeighborhoodRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any] | types.CallToolResult:
-    enforce_pcb_probes_profile_guards(
-        runtime,
-        target_client_id=req.target_client_id,
-        target_document_uuid=req.target_document_uuid,
-    )
     if req.response_detail == "changes" and not (
         req.after_board_ref or req.after_board_path or req.moves
     ):
@@ -922,9 +898,16 @@ def handle_board_neighborhood(
         from eprjphys.mcp.board_image import illustrated_result
 
         allowed = {
-            "view", "board_path", "board_ref", "board_token", "pcb_index", "refs",
-            "layer", "nets", "bbox_mm", "response_detail", "target_client_id",
-            "target_document_uuid",
+            "view",
+            "board_path",
+            "board_ref",
+            "board_token",
+            "pcb_index",
+            "refs",
+            "layer",
+            "nets",
+            "bbox_mm",
+            "response_detail",
         }
         extra = set(req.model_dump(exclude_none=True)) - allowed
         if extra:
@@ -936,12 +919,20 @@ def handle_board_neighborhood(
         project.require_single()
         board = project.board
         ref = mint_and_cache_board_ref(
-            runtime, source.board_path, pcb_index=project.pcb_index,
-            board_name=board.name, board=board, fingerprint=project.handle_revision,
+            runtime,
+            source.board_path,
+            pcb_index=project.pcb_index,
+            board_name=board.name,
+            board=board,
+            fingerprint=project.handle_revision,
         )
         return illustrated_result(
-            {"ok": True, "board_ref": ref, "board_name": board.name}, board,
-            refs=req.refs, bbox_mm=req.bbox_mm, layer=req.layer, nets=req.nets,
+            {"ok": True, "board_ref": ref, "board_name": board.name},
+            board,
+            refs=req.refs,
+            bbox_mm=req.bbox_mm,
+            layer=req.layer,
+            nets=req.nets,
         )
 
     after_project = resolve_after_board_project(
@@ -981,8 +972,6 @@ def handle_board_neighborhood(
         options["include_feature_counts"] = req.include_feature_counts
     if req.cursor is not None or req.offset is not None:
         options["offset"] = resolve_cursor_offset(req.cursor, req.offset, scope=scope)
-    if req.page_size is not None:
-        options["page_size"] = req.page_size
     if req.refs is not None:
         options["refs"] = list(req.refs)
     if req.moves is not None:

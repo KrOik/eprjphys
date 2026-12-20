@@ -607,6 +607,89 @@ def test_visual_diff_eds_tokens_layout_and_trend_polarity() -> None:
     assert "HEAD" in svg_html
     assert "v1.0.0" in svg_html
     assert "9f2ea7f5" in svg_html
-    # Two polylines per chart because conditions_hash changed before the 3rd point
-    assert svg_html.count("<polyline ") >= 8
+    # Physics metrics split on conditions_hash (3 * 2 = 6 polylines),
+    # while structural count 'components' stays continuous (1 polyline) -> total 7.
+    assert svg_html.count("<polyline ") == 7
+    cards_by_metric = {
+        m.group(1): m.group(0)
+        for m in re.finditer(
+            r'<div class="spark-card" data-metric="([^"]+)"[\s\S]*?</svg>',
+            svg_html,
+        )
+    }
+    assert cards_by_metric["worst_ir_drop_mv"].count("<polyline ") == 2
+    assert "工况变更" in cards_by_metric["worst_ir_drop_mv"]
+    assert cards_by_metric["components"].count("<polyline ") == 1
+    assert "工况变更" not in cards_by_metric["components"]
+
+
+def test_visual_diff_condition_breaks_suppression_and_integer_ticks() -> None:
+    # 8 commits with distinct conditions_hash on every point -> 7 consecutive breaks
+    # spaced ~42px apart (< 52px min label gap) to exercise label collision suppression,
+    # plus constant-0, constant-2, and 0..1 integer metrics to exercise Y-axis tick dedup.
+    ledger = [
+        {
+            "commit_id": f"c000000{i}",
+            "conditions_hash": f"condhash{i:08d}",
+            "metrics": {
+                "worst_ir_drop_mv": 10.0 + i * 1.5,
+                "copper_layers": 2,
+                "diff_geometry_errors": 0,
+                "diff_geometry_warnings": i % 2,
+            },
+        }
+        for i in range(8)
+    ]
+
+    svg_html = render_qor_sparklines_svg(ledger)
+    cards = {
+        m.group(1): m.group(0)
+        for m in re.finditer(
+            r'<div class="spark-card" data-metric="([^"]+)"[\s\S]*?</svg>',
+            svg_html,
+        )
+    }
+
+    # 1. Condition-sensitive metric keeps all 7 dashed break lines & 8 polylines,
+    #    but suppresses colliding "工况变更" text labels so none overlap.
+    ir_card = cards["worst_ir_drop_mv"]
+    assert ir_card.count("<polyline ") == 8
+    assert ir_card.count('stroke-dasharray="3 3"') == 7
+    break_xs = [
+        float(x)
+        for x in re.findall(
+            r'<text x="([0-9.]+)"[^>]*>工况变更</text>',
+            ir_card,
+        )
+    ]
+    assert 1 <= len(break_xs) < 7
+    for a, b in zip(break_xs, break_xs[1:], strict=False):
+        assert (b - a) >= 52.0
+
+    # 2. Non-condition-sensitive metrics emit NO breaks or "工况变更" labels.
+    for non_cond_key in ("copper_layers", "diff_geometry_errors", "diff_geometry_warnings"):
+        card = cards[non_cond_key]
+        assert card.count("<polyline ") == 1
+        assert 'stroke-dasharray="3 3"' not in card
+        assert "工况变更" not in card
+
+    # 3. Integer Y-axis ticks have no duplicate rounded labels or fractional artifacts.
+    def _extract_y_ticks(card_svg: str) -> list[str]:
+        return re.findall(
+            r'<text x="42\.0" y="[0-9.]+" text-anchor="end" '
+            r'font-size="11" fill="var\(--text-muted\)">([^<]+)</text>',
+            card_svg,
+        )
+
+    for int_key in ("copper_layers", "diff_geometry_errors", "diff_geometry_warnings"):
+        ticks = _extract_y_ticks(cards[int_key])
+        assert len(ticks) == 3
+        assert len(set(ticks)) == len(ticks), f"Duplicate Y ticks for {int_key}: {ticks}"
+        assert all("." not in t for t in ticks), f"Fractional Y tick for {int_key}: {ticks}"
+
+    assert _extract_y_ticks(cards["diff_geometry_errors"]) == ["2", "1", "0"]
+    assert _extract_y_ticks(cards["copper_layers"]) == ["3", "2", "1"]
+    assert _extract_y_ticks(cards["diff_geometry_warnings"]) == ["2", "1", "0"]
+    assert "差分几何错误" in cards["diff_geometry_errors"]
+    assert "差分几何警告" in cards["diff_geometry_warnings"]
 

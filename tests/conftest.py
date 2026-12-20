@@ -18,7 +18,10 @@ from eprjphys.mcp import project_cache
 from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
 from eprjphys.mcp.server import create_mcp_server
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
+from eprjphys.naming import MCP_COMMANDS
 from eprjphys.services.unsafe_service import ApiInvokePolicy
+
+STANDARD_TOOL_NAMES = frozenset(n for n in MCP_COMMANDS if not n.startswith("eprjphys_unsafe_"))
 
 
 def parse_call_tool_dict(result: CallToolResult) -> dict[str, Any]:

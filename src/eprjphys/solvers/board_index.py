@@ -226,7 +226,7 @@ class BoardIndex:
         if layer is not None and (not isinstance(layer, str) or not layer.strip()):
             raise ValueError("layer must be a non-empty string.")
         if type(page_size) is not int or not 1 <= page_size <= 200:
-            raise ValueError("page_size must be an integer from 1 to 200.")
+            raise ValueError("limit must be an integer from 1 to 200.")
         bounds = _window(bbox_mm)
         needle = search_text(search)
         paging = dict(offset=offset, limit=page_size, full=full, projection=columns)

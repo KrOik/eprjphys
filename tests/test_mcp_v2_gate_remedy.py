@@ -1,6 +1,6 @@
 """In-memory `mcp.ClientSession` tests for Wave 2B (`gate`, `remedy`, `intent`, `macro`).
 
-Verifies all 21 canonical tools register with valid JSON Schemas & `ToolAnnotations`, and tests
+Verifies canonical tools register with valid JSON Schemas & `ToolAnnotations`, and tests
 `intent`, `gate`, `remedy` (`propose -> patch_refs -> whatif -> outcome`), and `macro` (`launch`
 & `recover` + recursive macro denial) end-to-end on `eprjphys_demo.epro2`.
 """
@@ -33,39 +33,41 @@ DEMO_BOARD = DEMO_DIR / "eprjphys_demo.epro2"
 DEMO_INTENT = DEMO_DIR / "power-intent.yaml"
 
 EXPECTED_GATE_TOOLS = {
-    "eprjphys_gate_verdict": False,
-    "eprjphys_gate_padcheck": True,
-    "eprjphys_gate_dfm": True,
-    "eprjphys_gate_collision": True,
-    "eprjphys_gate_assertions": True,
-    "eprjphys_gate_electrical": True,
-    "eprjphys_gate_scorecard": True,
-    "eprjphys_gate_findings": True,
-    "eprjphys_gate_regression": True,
+    "eprjphys_ci_run": False,
+    "eprjphys_ci_pads": True,
+    "eprjphys_ci_dfm": True,
+    "eprjphys_ci_collision": True,
+    "eprjphys_ci_assertions": True,
+    "eprjphys_ci_electrical": True,
+    "eprjphys_ci_status": True,
+    "eprjphys_ci_findings": True,
+    "eprjphys_ci_diff": True,
 }
 
 EXPECTED_REMEDY_TOOLS = {
-    "eprjphys_remedy_propose": False,
-    "eprjphys_remedy_stitch": False,
-    "eprjphys_remedy_whatif": True,
-    "eprjphys_remedy_outcome": True,
-    "eprjphys_remedy_meander": True,
-    "eprjphys_remedy_anchors": True,
+    "eprjphys_patch_propose": True,
+    "eprjphys_patch_stitch": True,
+    "eprjphys_patch_apply_proposal": False,
+    "eprjphys_patch_apply_stitch": False,
+    "eprjphys_patch_preview": True,
+    "eprjphys_patch_compare": False,
+    "eprjphys_patch_plan_length_match": True,
+    "eprjphys_patch_plan_route": False,
 }
 
 EXPECTED_INTENT_TOOLS = {
     "eprjphys_intent_draft": False,
-    "eprjphys_intent_hydrate": False,
-    "eprjphys_intent_glance": True,
-    "eprjphys_intent_amend": False,
+    "eprjphys_intent_import": False,
+    "eprjphys_intent_read": True,
+    "eprjphys_intent_update": False,
 }
 
 EXPECTED_MACRO_TOOLS = {
-    "eprjphys_macro_launch": False,
-    "eprjphys_macro_recover": False,
+    "eprjphys_plan_run": False,
+    "eprjphys_plan_resume": False,
 }
 
-ALL_21_EXPECTED_READ_ONLY = {
+EXPECTED_READ_ONLY = {
     **EXPECTED_GATE_TOOLS,
     **EXPECTED_REMEDY_TOOLS,
     **EXPECTED_INTENT_TOOLS,
@@ -135,18 +137,17 @@ def test_cython_no_future_annotations_in_wave2b_modules() -> None:
 
 
 @pytest.mark.anyio
-async def test_all_21_tools_register_with_valid_schemas_and_annotations(
+async def test_all_tools_register_with_valid_schemas_and_annotations(
     tmp_path: pathlib.Path,
 ) -> None:
-    assert len(ALL_21_EXPECTED_READ_ONLY) == 21
     server, _runtime = _build_wave2b_server(tmp_path)
 
     async with open_wave2b_session(server) as session:
         listed = await session.list_tools()
         by_name = {t.name: t for t in listed.tools}
-        assert set(by_name.keys()) == set(ALL_21_EXPECTED_READ_ONLY.keys())
+        assert set(by_name.keys()) == set(EXPECTED_READ_ONLY.keys())
 
-        for tool_name, expected_ro in ALL_21_EXPECTED_READ_ONLY.items():
+        for tool_name, expected_ro in EXPECTED_READ_ONLY.items():
             tool = by_name[tool_name]
             assert tool.description and len(tool.description) >= 12
             assert isinstance(tool.input_schema, dict)
@@ -155,7 +156,8 @@ async def test_all_21_tools_register_with_valid_schemas_and_annotations(
             assert tool.output_schema.get("type") == "object"
             assert tool.annotations is not None
             assert tool.annotations.read_only_hint is expected_ro
-            assert tool.annotations.destructive_hint is False
+            export_only = tool_name in {"eprjphys_patch_compare", "eprjphys_patch_plan_route"}
+            assert tool.annotations.destructive_hint is (not expected_ro and not export_only)
 
 
 @pytest.mark.anyio
@@ -166,7 +168,7 @@ async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) 
 
     async with open_wave2b_session(server) as session:
         glance_res = await session.call_tool(
-            "eprjphys_intent_glance",
+            "eprjphys_intent_read",
             {"board_path": str(DEMO_BOARD)},
         )
         assert glance_res.is_error is False
@@ -179,7 +181,7 @@ async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) 
 
         draft_res = await session.call_tool(
             "eprjphys_intent_draft",
-            {"input_path": str(DEMO_BOARD), "output_yaml": str(drafted_yaml)},
+            {"board_path": str(DEMO_BOARD), "output_yaml": str(drafted_yaml)},
         )
         assert draft_res.is_error is False
         draft_sc = draft_res.structured_content
@@ -197,7 +199,7 @@ async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) 
         base_intent["rails"] = [first_rail, *rails[1:]]
 
         amend_res = await session.call_tool(
-            "eprjphys_intent_amend",
+            "eprjphys_intent_update",
             {
                 "board_ref": board_ref,
                 "output_yaml": str(amended_yaml),
@@ -212,7 +214,7 @@ async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) 
         assert amend_sc["rails_count"] >= 1
 
         reread_res = await session.call_tool(
-            "eprjphys_intent_glance",
+            "eprjphys_intent_read",
             {"board_ref": board_ref, "intent_path": str(amended_yaml)},
         )
         assert reread_res.is_error is False
@@ -229,7 +231,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
 
     async with open_wave2b_session(server) as session:
         pad_res = await session.call_tool(
-            "eprjphys_gate_padcheck",
+            "eprjphys_ci_pads",
             {"board_path": str(DEMO_BOARD)},
         )
         assert pad_res.is_error is False
@@ -248,7 +250,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
 
         # Reuse board_ref for gate_dfm and gate_assertions.
         dfm_res = await session.call_tool(
-            "eprjphys_gate_dfm",
+            "eprjphys_ci_dfm",
             {"board_ref": board_ref},
         )
         assert dfm_res.is_error is False
@@ -262,10 +264,10 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
             assert "summary" in dfm_sc
 
         assert_res = await session.call_tool(
-            "eprjphys_gate_assertions",
+            "eprjphys_ci_assertions",
             {
                 "board_ref": board_ref,
-                "placement_review": {"rules": []},
+                "placement_review": {"rows": []},
                 "strict": False,
             },
         )
@@ -274,7 +276,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
         assert assert_res.structured_content["passed"] is True  # type: ignore[index]
 
         elec_res = await session.call_tool(
-            "eprjphys_gate_electrical",
+            "eprjphys_ci_electrical",
             {"board_ref": board_ref, "include_audit_bundle": False},
         )
         assert elec_res.is_error is False
@@ -291,7 +293,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
         c2 = hw_repo.commit(DEMO_BOARD, "second demo commit", author="qa")
 
         v1 = await session.call_tool(
-            "eprjphys_gate_verdict",
+            "eprjphys_ci_run",
             {
                 "board_ref": board_ref,
                 "repo_root": str(repo_dir),
@@ -313,7 +315,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
             assert "pr_comment_md" in v1_sc
 
         v2 = await session.call_tool(
-            "eprjphys_gate_verdict",
+            "eprjphys_ci_run",
             {
                 "board_ref": board_ref,
                 "repo_root": str(repo_dir),
@@ -325,14 +327,14 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
         assert v2.is_error is False
 
         sc_res = await session.call_tool(
-            "eprjphys_gate_scorecard",
+            "eprjphys_ci_status",
             {"repo_root": str(repo_dir), "commit_id": c2["commit_id"]},
         )
         assert sc_res.is_error is False
         assert sc_res.structured_content["commit_id"] == c2["commit_id"]  # type: ignore[index]
 
         findings_res = await session.call_tool(
-            "eprjphys_gate_findings",
+            "eprjphys_ci_findings",
             {"repo_root": str(repo_dir), "commit_id": c2["commit_id"], "limit": 2},
         )
         assert findings_res.is_error is False
@@ -341,7 +343,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
         assert isinstance(f_sc["items"], list)
         if f_sc.get("nextCursor"):
             findings_p2 = await session.call_tool(
-                "eprjphys_gate_findings",
+                "eprjphys_ci_findings",
                 {
                     "repo_root": str(repo_dir),
                     "commit_id": c2["commit_id"],
@@ -353,7 +355,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
             assert findings_p2.structured_content["offset"] == 2  # type: ignore[index]
 
         reg_res = await session.call_tool(
-            "eprjphys_gate_regression",
+            "eprjphys_ci_diff",
             {
                 "repo_root": str(repo_dir),
                 "commit_id": c2["commit_id"],
@@ -372,7 +374,7 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
 
     async with open_wave2b_session(server) as session:
         propose_res = await session.call_tool(
-            "eprjphys_remedy_propose",
+            "eprjphys_patch_propose",
             {
                 "board_path": str(DEMO_BOARD),
                 "intent_path": str(DEMO_INTENT),
@@ -409,7 +411,7 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
                 "candidate_vias": [{"x_mm": 10.0, "y_mm": 10.0, "net": target_net}],
             }
 
-        whatif_res = await session.call_tool("eprjphys_remedy_whatif", whatif_args)
+        whatif_res = await session.call_tool("eprjphys_patch_preview", whatif_args)
         assert whatif_res.is_error is False
         wi_sc = whatif_res.structured_content
         assert isinstance(wi_sc, dict)
@@ -427,9 +429,9 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
 
         # Verify remedy_outcome resolves expected_whatif_ref from runtime.artifacts!
         outcome_res = await session.call_tool(
-            "eprjphys_remedy_outcome",
+            "eprjphys_patch_compare",
             {
-                "board_ref": board_ref,
+                "before_board_ref": board_ref,
                 "after_board_path": str(DEMO_BOARD),
                 "expected_whatif_ref": artifact_id,
                 "intent_path": str(DEMO_INTENT),
@@ -446,7 +448,7 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
 
         # Also test passing full resource_uri as expected_whatif_ref.
         outcome_uri_res = await session.call_tool(
-            "eprjphys_remedy_outcome",
+            "eprjphys_patch_compare",
             {
                 "before_board_path": str(DEMO_BOARD),
                 "after_board_path": str(DEMO_BOARD),
@@ -461,14 +463,14 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
 
         # Test remedy_stitch, remedy_meander, and remedy_anchors using minted board_ref.
         stitch_res = await session.call_tool(
-            "eprjphys_remedy_stitch",
+            "eprjphys_patch_stitch",
             {"board_ref": board_ref, "steps": ["ground"], "pixel_mm": 0.5, "apply": False},
         )
         assert stitch_res.is_error is False
         assert stitch_res.structured_content["ok"] is True  # type: ignore[index]
 
         meander_res = await session.call_tool(
-            "eprjphys_remedy_meander",
+            "eprjphys_patch_plan_length_match",
             {"board_ref": board_ref},
         )
         assert meander_res.is_error is False
@@ -476,7 +478,7 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
         assert str(meander_res.structured_content["board_ref"]).startswith("c_")  # type: ignore[index]
 
         anchors_res = await session.call_tool(
-            "eprjphys_remedy_anchors",
+            "eprjphys_patch_plan_route",
             {"board_ref": board_ref},
         )
         assert anchors_res.is_error is False
@@ -493,7 +495,7 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
 
     async with open_wave2b_session(server) as session:
         launch_res = await session.call_tool(
-            "eprjphys_macro_launch",
+            "eprjphys_plan_run",
             {
                 "log_path": str(journal_path),
                 "plan": {
@@ -501,12 +503,12 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
                     "steps": [
                         {
                             "id": "glance",
-                            "tool": "eprjphys_intent_glance",
+                            "tool": "eprjphys_intent_read",
                             "arguments": {"board_path": str(DEMO_BOARD)},
                         },
                         {
                             "id": "propose",
-                            "tool": "eprjphys_remedy_propose",
+                            "tool": "eprjphys_patch_propose",
                             "arguments": {
                                 "board_ref": "${steps.glance.board_ref}",
                                 "intent_path": str(DEMO_INTENT),
@@ -516,10 +518,10 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
                         },
                         {
                             "id": "assertions",
-                            "tool": "eprjphys_gate_assertions",
+                            "tool": "eprjphys_ci_assertions",
                             "arguments": {
                                 "board_ref": "${steps.glance.board_ref}",
-                                "placement_review": {"rules": []},
+                                "placement_review": {"rows": []},
                             },
                         },
                     ],
@@ -554,7 +556,7 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
         # Build a 2-step read-only journal interrupted mid-flight on step 2.
         ro_journal = tmp_path / "ro_interrupted.jsonl"
         ro_launch = await session.call_tool(
-            "eprjphys_macro_launch",
+            "eprjphys_plan_run",
             {
                 "log_path": str(ro_journal),
                 "plan": {
@@ -562,16 +564,16 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
                     "steps": [
                         {
                             "id": "s1",
-                            "tool": "eprjphys_intent_glance",
+                            "tool": "eprjphys_intent_read",
                             "arguments": {"board_path": str(DEMO_BOARD)},
                         },
                         {
                             "id": "s2",
-                            "tool": "eprjphys_gate_assertions",
+                            "tool": "eprjphys_ci_assertions",
                             "depends_on": ["s1"],
                             "arguments": {
                                 "board_path": str(DEMO_BOARD),
-                                "placement_review": {"rules": []},
+                                "placement_review": {"rows": []},
                             },
                         },
                     ],
@@ -591,7 +593,7 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
         interrupted_journal.write_text("\n".join(crashed_lines) + "\n", encoding="utf-8")
 
         recovered_res = await session.call_tool(
-            "eprjphys_macro_recover",
+            "eprjphys_plan_resume",
             {"log_path": str(interrupted_journal)},
         )
         assert recovered_res.is_error is False
@@ -601,7 +603,7 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
 
         # Re-recovering a completed run fails cleanly with PLAN_ALREADY_COMPLETED.
         completed_recover = await session.call_tool(
-            "eprjphys_macro_recover",
+            "eprjphys_plan_resume",
             {"log_path": str(journal_path)},
         )
         assert completed_recover.is_error is True
@@ -611,14 +613,14 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
 
         # Recursive macro call inside a plan is denied at compile/execution time.
         rec_res = await session.call_tool(
-            "eprjphys_macro_launch",
+            "eprjphys_plan_run",
             {
                 "plan": {
                     "plan_id": "recursive-macro",
                     "steps": [
                         {
                             "id": "bad",
-                            "tool": "eprjphys_macro_launch",
+                            "tool": "eprjphys_plan_run",
                             "arguments": {"plan": {"steps": []}},
                         }
                     ],

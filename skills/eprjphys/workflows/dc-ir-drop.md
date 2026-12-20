@@ -15,10 +15,10 @@
 
 ### 标准调用链与工具对照
 
-1. **结构校验与电源树梳理**：调用 `eprjphys_board_sanity`（CLI `eprjphys board sanity`）验证叠层与板框解析并取得会话句柄 `board_ref`；结合 `eprjphys_board_topology`（CLI `eprjphys board topology`）核实电源树源端、级联转换器、负载器件及各铜层分布。
-2. **供电与热工况建立**：首次分析可用 `eprjphys_intent_draft`（CLI `eprjphys intent draft`）生成初始未确认的 `power-intent.yaml` 草案；在 MCP 会话中用 `eprjphys_intent_glance` 审阅各轨参数、用 `eprjphys_intent_amend` 修订工况（或全程显式传入同一 `intent_path`）。
-3. **全板分诊与目标轨精算**：未知薄弱网络时先运行 `eprjphys_power_triage`（CLI `eprjphys power triage`）锁定高风险轨；随后调用 `eprjphys_power_solve`（CLI `eprjphys power solve`）执行单轨深度求解（需要离线交互式场分布热力图时调用 `eprjphys_power_heatmap` / CLI `eprjphys power heatmap`）。
-4. **只读补丁提案与内存预演**：将一致的轨工况传入 `eprjphys_remedy_propose`（MCP 固定 `dry_run=true`，CLI 对应 `eprjphys remedy propose --dry-run`）获取经同层净距校验的候选补丁及 `patch_ref`；选取单项或无冲突组合传入 `eprjphys_remedy_whatif` 的 `patch_refs`（或显式构造 `candidate_patches`，详见 [局部走线加宽、偏心推挤与铜颈搭桥补强](copper-neck-strap.md)），并**同步显式传入相同工况参数**（句柄仅绑定几何与网络，不固化电流与温度工况）。专项评估并联过孔阵分流时调用 `eprjphys_power_viastudy`（CLI `eprjphys power viastudy`）；需同时在有限过孔、线宽与电容预算下寻优时转入 [多物理场联合预算寻优](joint-budget.md)。
+1. **结构校验与电源树梳理**：调用 `eprjphys_board_validate`（CLI `eprjphys board validate`）验证叠层与板框解析并取得会话句柄 `board_ref`；结合 `eprjphys_board_topology`（CLI `eprjphys board topology`）核实电源树源端、级联转换器、负载器件及各铜层分布。
+2. **供电与热工况建立**：首次分析可用 `eprjphys_intent_draft`（CLI `eprjphys intent draft`）生成初始未确认的 `power-intent.yaml` 草案；在 MCP 会话中用 `eprjphys_intent_read` 审阅各轨参数、用 `eprjphys_intent_update` 修订工况（或全程显式传入同一 `intent_path`）。
+3. **全板分诊与目标轨精算**：未知薄弱网络时先运行 `eprjphys_power_scan`（CLI `eprjphys power scan`）锁定高风险轨；随后调用 `eprjphys_power_solve`（CLI `eprjphys power solve`）执行单轨深度求解（需要离线交互式场分布热力图时调用 `eprjphys_power_heatmap` / CLI `eprjphys power heatmap`）。
+4. **只读补丁提案与内存预演**：将一致的轨工况传入 `eprjphys_patch_propose`（MCP 固定 `dry_run=true`，CLI 对应 `eprjphys patch propose --dry-run`）获取经同层净距校验的候选补丁及 `patch_ref`；选取单项或无冲突组合传入 `eprjphys_patch_preview` 的 `patch_refs`（或显式构造 `candidate_patches`，详见 [局部走线加宽、偏心推挤与铜颈搭桥补强](copper-neck-strap.md)），并**同步显式传入相同工况参数**（句柄仅绑定几何与网络，不固化电流与温度工况）。专项评估并联过孔阵分流时调用 `eprjphys_power_via_study`（CLI `eprjphys power via-study`）；需同时在有限过孔、线宽与电容预算下寻优时转入 [多物理场联合预算寻优](joint-budget.md)。
 
 ### `power-intent.yaml` 结构化层级字段
 
@@ -41,7 +41,7 @@
 | **板卡与工况输入域** | `board_ref`, `board_path`, `intent_path`, `net`, `voltage_v`, `current_a`, `source_refs`, `sink_refs`, `sink_currents`, `sink_weights`, `device_powers_w`, `ambient_temp_c`, `stackup_preset` | 绑定目标板卡快照与待分析电源轨；显式传入的电流、源荷角色与器件功耗会覆盖工况文件对应项，跨步骤提案与 `whatif` 试算必须保持同一组工况输入。 |
 | **回路与电热耦合域** | `include_loop_gnd`, `gnd_net`, `coupled`, `skip_return_path` | `include_loop_gnd=true` 联合求解电源铜与 `gnd_net` 返回地铜的完整闭合直流回路；`coupled=true` 启用焦耳自热与器件热耗散双向耦合的 2.5D 稳态电热场；`skip_return_path=true` 仅用于纯电源铜快速初筛时跳过跨分割几何扫描（启用跳过时，零跨分割计数绝不能作为回流连续合格的证据）。 |
 | **网格离散与局部加密域** | `dx_mm`, `roi_zoom`, `roi_dx_mm`, `roi_bc_mode`, `calibrate_vias`, `port_radius_mm` | `dx_mm` 控制全局 2.5D 网格步长；开启 `roi_zoom=true`（配合 `roi_dx_mm` 与边界模式 `roi_bc_mode`）可在高梯度压降咽喉区执行局部子网格自适应加密，或使用 `schur` 模式激活负载伴随联合细化。 |
-| **分诊门限与响应控制域** | `max_ir_drop_mv`, `drop_pct`, `max_trace_rise_c`, `max_via_rise_c`, `max_density_a_mm2`, `max_rails`, `top_n`, `response_detail` | 用于 `eprjphys_power_triage` 判定健康等级与扫描轨数上限，或控制单轨返回的热点与可编辑目标条数 `top_n`；超出内联预算的大体积完整报告自动转存制品库，通过标准 MCP `resources/read` 读取返回的 `eprjphys://artifacts/{artifact_id}` 或 `.../slice/{json_pointer}`。 |
+| **分诊门限与响应控制域** | `max_ir_drop_mv`, `drop_pct`, `max_trace_rise_c`, `max_via_rise_c`, `max_density_a_mm2`, `max_rails`, `limit`, `response_detail` | 用于 `eprjphys_power_scan` 判定健康等级与扫描轨数上限，或控制单轨返回的热点与可编辑目标条数 `limit`；超出内联预算的大体积完整报告自动转存制品库，通过标准 MCP `resources/read` 读取返回的 `eprjphys://artifacts/{artifact_id}` 或 `.../slice/{json_pointer}`。 |
 
 ## 指标参数与可信边界解读
 
@@ -73,7 +73,7 @@
    - **消除密集过孔阵的“蜂窝割裂”**：检查 BGA、多排连接器或密集信号换层区下方的电源层，是否因过孔间距过密导致反焊盘（antipad）彼此咬合、将整块电源平面切割成极细的蜂窝状铜丝；应重排过孔阵列留出十字形或顺流向的连续宽铜导流通道；
    - **小焊盘渐变泪滴铺铜过渡**：在细间距芯片电源引脚或片式元件小焊盘与宽走线/大铺铜交界处，采用渐变泪滴铺铜（teardrop pour）平缓扩展导电截面，消除焊盘颈部电流密度奇点与热应力集中。
 3. **过孔过载热点（`overloaded_vias_count` 非零或垂直互连压降占比大）**：
-   - **层间瓶颈严禁只加宽平面走线**：当电流密度与压降阶跃集中在换层过孔处时，单纯拓宽上下层铜线收效甚微，必须在换层交界区增设并联载流过孔阵（`add_current_via`，可用 `eprjphys_power_viastudy` 预演孔位分流）；
+   - **层间瓶颈严禁只加宽平面走线**：当电流密度与压降阶跃集中在换层过孔处时，单纯拓宽上下层铜线收效甚微，必须在换层交界区增设并联载流过孔阵（`add_current_via`，可用 `eprjphys_power_via_study` 预演孔位分流）；
    - **沿电流波前横向均布过孔阵**：切忌顺着电流流动方向将多颗过孔排成单列纵队（迎流第一颗过孔会分走绝大部分电流而继续过载），应垂直于电流主方向横向并排展开过孔阵，使每颗过孔以相等路径阻抗承接来流波前。
 4. **地回路瓶颈（开启 `include_loop_gnd` 后总压降显著飙升）**：
    - **修补参考地跨分割与补强地过孔**：总回路压降激增表明正向电源铜虽宽，但返回地平面被长槽线割裂迫使地电流大幅绕远，或源/荷接地端缺少低阻接地过孔；应优先打通地平面跨分割缺口，并在稳压源地脚与大电流负载地脚紧邻处对称补打接地过孔（交直流回流协同优化见 [地回流连续性与平面噪声](ground-return.md)）。

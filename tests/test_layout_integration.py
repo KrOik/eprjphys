@@ -163,7 +163,7 @@ def test_audit_and_probes_share_exact_physical_endpoints_in_both_directions():
 
     def routes(ports):
         reading = client.call_dict(
-            "eprjphys_board_neighborhood",
+            "eprjphys_board_inspect",
             dict(board_path=str(DEMO), pairs=ports, include_routes=True, response_detail="full"),
         )
         rows = reading["baseline"]["pairs"]
@@ -276,7 +276,7 @@ def test_layout_gate_respects_waivers_and_incomplete_inputs(monkeypatch, tmp_pat
     manifest.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
     small_client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=512))
     compact = small_client.call_dict(
-        "eprjphys_gate_verdict",
+        "eprjphys_ci_run",
         {"board_path": str(DEMO), "manifest_path": str(manifest)},
         resolve_spill=False,
     )

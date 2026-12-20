@@ -25,7 +25,7 @@ def test_mirror_both_channels_and_artifact():
             "active_locks": [],
         },
     }
-    tool = "eprjphys_workbench_mirror"
+    tool = "eprjphys_workbench_sync"
     result, artifact = apply_payload_budget_guardrail(runtime, tool, raw)
     assert artifact is None
     assert json.loads(result.content[0].text) == result.structured_content
@@ -41,7 +41,7 @@ def test_mirror_both_channels_and_artifact():
 def test_commit_pages_keep_navigation_and_failed_checks():
     row = dict(commit_id="abc", checks={"drc": "fail"}, tags=[], source_sha256="a" * 64)
     page = dict(ok=True, nextCursor="next", commits=[row])
-    tool = "eprjphys_chronicle_timeline"
+    tool = "eprjphys_vcs_log"
     compact = result_view(tool, page, "compact")
     assert compact["nextCursor"] == "next"
     assert compact["commits"] == [dict(commit_id="abc", checks={"drc": "fail"})]
@@ -58,7 +58,7 @@ def test_gate_integrity_failure_retains_evidence():
         recording_error="record failed",
         duration_ms=34,
     )
-    tool = "eprjphys_gate_verdict"
+    tool = "eprjphys_ci_run"
     brief = result_view(tool, raw, "compact")
     assert brief == {k: v for k, v in raw.items() if k != "duration_ms"}
     raw["source_integrity_verified"] = True

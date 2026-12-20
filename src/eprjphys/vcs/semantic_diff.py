@@ -17,7 +17,6 @@ Never imports `server`, `mcp`, or `cli`. Zero third-party dependencies beyond ex
 from __future__ import annotations
 
 import csv
-import importlib.metadata
 import io
 import math
 import re
@@ -38,18 +37,7 @@ from eprjphys.core.watermark import (
     strip_text_watermark,
     weave_text_watermark,
 )
-
-_DEFAULT_BUILD_STAMP: str = "0.4.0"
-
-
-def _resolve_build_stamp() -> str:
-    try:
-        ver = importlib.metadata.version("eprjphys").strip()
-        if ver:
-            return ver
-    except Exception:
-        pass
-    return _DEFAULT_BUILD_STAMP
+from eprjphys.version import __version__
 
 
 def _build_ecn_watermark_payload(*, surface: str) -> WatermarkPayload:
@@ -61,7 +49,7 @@ def _build_ecn_watermark_payload(*, surface: str) -> WatermarkPayload:
         surface=surface,
         carrier="unicode_zw",
         install_fp=install_fp,
-        build_stamp=_resolve_build_stamp(),
+        build_stamp=__version__,
     )
 
 __all__ = [

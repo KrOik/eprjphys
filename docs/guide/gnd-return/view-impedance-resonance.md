@@ -16,8 +16,8 @@
 | --- | --- | --- |
 | **扩展界面（页签）** | `地回流（Alt+6）→ 右侧视图栏 → 2. 阻抗与谐振` | 独占全宽大图展示组 2 |
 | **扩展界面（卡片放大）** | `四组联动 (2×2) → 组 2 卡片右上角 → 放大` | 与顶部页签等价，点击 `还原` 返回 2×2 |
-| **CLI 命令** | `eprjphys signal gndnoise <板文件>`<br>`eprjphys signal loopstudy <板文件>` | 分别输出基准阻抗谱与试算前后对比阻抗谱 |
-| **MCP 工具** | `eprjphys_signal_gndnoise`<br>`eprjphys_signal_loopstudy` | 支持获取全频点自/转移阻抗与试算对比数据 |
+| **CLI 命令** | `eprjphys signal ground-noise <板文件>`<br>`eprjphys signal return-study <板文件>` | 分别输出基准阻抗谱与试算前后对比阻抗谱 |
+| **MCP 工具** | `eprjphys_signal_ground_noise`<br>`eprjphys_signal_return_study` | 支持获取全频点自/转移阻抗与试算对比数据 |
 
 ## 操作步骤
 

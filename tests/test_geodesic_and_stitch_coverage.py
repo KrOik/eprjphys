@@ -160,7 +160,7 @@ def test_public_commands_and_report(tmp_path, monkeypatch):
     output = tmp_path / "map.html"
     client = McpSyncTestClient()
     names = [t.name for t in client.list_tools()]
-    assert {"eprjphys_signal_coverage", "eprjphys_remedy_stitch"} <= set(names)
+    assert {"eprjphys_signal_coverage", "eprjphys_patch_stitch"} <= set(names)
     assert build_parser().parse_args(["signal", "coverage", str(board)]).cli_action == "coverage"
     audit = run_signal_coverage(board, out_html=output)
     assert not audit["warnings"]
@@ -175,7 +175,7 @@ def test_public_commands_and_report(tmp_path, monkeypatch):
     assert len(data["unserved_indices"]) == data["unserved_count"]
     assert all(not data["targets"][i]["served"] for i in data["unserved_indices"])
     plan = client.call_dict(
-        "eprjphys_remedy_stitch",
+        "eprjphys_patch_stitch",
         {"board_ref": data["board_ref"], "steps": ["return"], "response_detail": "full"},
     )
     assert plan["dry_run"] and set(plan["steps"]) == {"return"}

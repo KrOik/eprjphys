@@ -172,7 +172,8 @@
 
     async function sealUpload({ filename, base64, sample, identity }, valid = () => true) {
       const version = ++generation;
-      const meta = { filename, sample, identity, sealed: true };
+      const origin = getValidatedBridgeBase();
+      const meta = { filename, sample, identity, sealed: true, origin };
       const bytes = decodeUpload(base64);
       let next;
       if (crypto.subtle) {
@@ -194,7 +195,7 @@
         for (let i = 0; i < bytes.length; i++) bytes[i] ^= pad[i];
         next = { meta, pad, data: bytes.buffer };
       }
-      if (version !== generation || !valid()) return false;
+      if (version !== generation || origin !== getValidatedBridgeBase() || !valid()) return false;
       if (upload && upload.pad) upload.pad.fill(0);
       upload = next;
       state.lastUpload = meta;
@@ -203,12 +204,12 @@
 
     async function openUpload() {
       const record = upload;
-      if (!record) return null;
+      if (!record || record.meta.origin !== getValidatedBridgeBase()) return null;
       const buffer = record.pad ? record.data.slice(0) :
         await crypto.subtle.decrypt({ name: 'AES-GCM', iv: record.iv }, record.key, record.data);
       const bytes = new Uint8Array(buffer);
       try {
-        if (record !== upload) return null;
+        if (record !== upload || record.meta.origin !== getValidatedBridgeBase()) return null;
         if (record.pad) for (let i = 0; i < bytes.length; i++) bytes[i] ^= record.pad[i];
         return { ...record.meta, base64: arrayBufferToBase64(buffer) };
       } finally {

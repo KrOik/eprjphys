@@ -6,14 +6,17 @@ relying on module-level mutable singletons.
 
 import copy
 import json
+import re
 import secrets
 import threading
 import time
 import urllib.parse
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from eprjphys.core.vault_crypto import vault_key_fingerprint
 
 DEFAULT_MAX_ARTIFACTS: int = 256
 DEFAULT_MAX_TOTAL_BYTES: int = 64 * 1024 * 1024
@@ -21,6 +24,9 @@ DEFAULT_TTL_SECONDS: float = 1800.0
 DEFAULT_MAX_BOARDS: int = 64
 MAX_POINTER_LENGTH: int = 1024
 MAX_POINTER_DEPTH: int = 32
+ARTIFACT_ID_PATTERN = r"^a_[A-Za-z0-9_-]{1,62}$"
+DEFAULT_CHUNK_CHARS = 4096
+MAX_CHUNK_CHARS = 8192
 
 FORBIDDEN_POINTER_TOKENS: frozenset[str] = frozenset(
     {
@@ -69,6 +75,8 @@ class ArtifactRecord:
     tool_name: str = ""
     board_ref: str | None = None
     summary: dict[str, Any] = field(default_factory=dict)
+
+    serialized_text: str = field(default="", repr=False)
 
     @property
     def resource_uri(self) -> str:
@@ -156,6 +164,11 @@ def parse_json_pointer(pointer: str) -> list[str]:
 
 def resolve_json_pointer(document: Any, pointer: str) -> Any:
     """Resolve an RFC 6901 JSON Pointer against a JSON-compatible object."""
+    return copy.deepcopy(_pointer_value(document, pointer))
+
+
+def _pointer_value(document: Any, pointer: str) -> Any:
+    """Borrow a subtree for immediate serialization. Never expose the mutable reference."""
     tokens = parse_json_pointer(pointer)
     current = document
     traversed: list[str] = []
@@ -189,7 +202,7 @@ def resolve_json_pointer(document: Any, pointer: str) -> Any:
                 error_code="SLICE_NOT_FOUND",
             )
 
-    return copy.deepcopy(current)
+    return current
 
 
 class ArtifactResourceStore:
@@ -220,29 +233,29 @@ class ArtifactResourceStore:
         self._clock = clock
 
         self._lock = threading.RLock()
-        self._entries: OrderedDict[str, ArtifactRecord] = OrderedDict()
-        self._boards: OrderedDict[str, BoardSnapshotRecord] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str], ArtifactRecord] = OrderedDict()
+        self._boards: OrderedDict[tuple[str, str], BoardSnapshotRecord] = OrderedDict()
         self._total_bytes: int = 0
-        self._hits: int = 0
-        self._misses: int = 0
-        self._evictions: int = 0
+        # Keep a single memory/entry budget even when clients rotate vaults.
+        self._metrics: OrderedDict[str, Counter[str]] = OrderedDict()
+
+    def _metrics_locked(self, owner: str) -> Counter[str]:
+        counters = self._metrics.setdefault(owner, Counter())
+        self._metrics.move_to_end(owner)
+        if len(self._metrics) > self._max_entries:
+            self._metrics.popitem(last=False)
+        return counters
 
     def _evict_expired_locked(self, now: float) -> None:
         expired_ids = [aid for aid, rec in self._entries.items() if now >= rec.expires_at]
         for aid in expired_ids:
             rec = self._entries.pop(aid)
             self._total_bytes = max(0, self._total_bytes - rec.size_bytes)
-            self._evictions += 1
+            self._metrics_locked(aid[0])["evictions"] += 1
 
         expired_boards = [bref for bref, rec in self._boards.items() if now >= rec.expires_at]
         for bref in expired_boards:
             self._boards.pop(bref, None)
-
-    def _estimate_size_bytes(self, payload: Any, serialized_text: str | None) -> int:
-        if serialized_text is not None:
-            return len(serialized_text.encode("utf-8"))
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-        return len(encoded.encode("utf-8"))
 
     def put(
         self,
@@ -256,7 +269,11 @@ class ArtifactResourceStore:
     ) -> ArtifactRecord:
         """Persist a deep-copied payload under an `artifact_id` with LRU + byte-budget eviction."""
         stored_payload = copy.deepcopy(payload)
-        size_bytes = self._estimate_size_bytes(stored_payload, serialized_text)
+        if serialized_text is None:
+            serialized_text = json.dumps(
+                stored_payload, ensure_ascii=False, separators=(",", ":"), default=str
+            )
+        size_bytes = len(serialized_text.encode("utf-8"))
         if size_bytes > self._max_total_bytes:
             raise ValueError(
                 f"Artifact payload ({size_bytes} bytes) exceeds store capacity "
@@ -270,21 +287,23 @@ class ArtifactResourceStore:
             self._evict_expired_locked(now)
 
             aid = (artifact_id or "").strip() or f"a_{secrets.token_hex(8)}"
-            if aid in self._entries:
-                old = self._entries.pop(aid)
+            key = (vault_key_fingerprint(), aid)
+            if key in self._entries:
+                old = self._entries.pop(key)
                 self._total_bytes = max(0, self._total_bytes - old.size_bytes)
 
             while self._entries and (
                 len(self._entries) >= self._max_entries
                 or (self._total_bytes + size_bytes) > self._max_total_bytes
             ):
-                _, evicted = self._entries.popitem(last=False)
+                (owner, _), evicted = self._entries.popitem(last=False)
                 self._total_bytes = max(0, self._total_bytes - evicted.size_bytes)
-                self._evictions += 1
+                self._metrics_locked(owner)["evictions"] += 1
 
             record = ArtifactRecord(
                 artifact_id=aid,
                 payload=stored_payload,
+                serialized_text=serialized_text,
                 size_bytes=size_bytes,
                 created_at=now,
                 expires_at=now + self._ttl_seconds,
@@ -292,11 +311,11 @@ class ArtifactResourceStore:
                 board_ref=board_ref,
                 summary=stored_summary,
             )
-            self._entries[aid] = record
+            self._entries[key] = record
             self._total_bytes += size_bytes
             return copy.deepcopy(record)
 
-    def get(self, artifact_id: str) -> ArtifactRecord | None:
+    def _lookup(self, artifact_id: str) -> ArtifactRecord | None:
         """Look up an `ArtifactRecord` by ID, refreshing LRU recency if found and unexpired."""
         clean_id = (artifact_id or "").strip()
         if not clean_id:
@@ -305,14 +324,18 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            rec = self._entries.get(clean_id)
+            key = (vault_key_fingerprint(), clean_id)
+            rec = self._entries.get(key)
             if rec is None:
-                self._misses += 1
+                self._metrics_locked(key[0])["misses"] += 1
                 return None
-            self._entries.move_to_end(clean_id)
+            self._entries.move_to_end(key)
             rec.expires_at = now + self._ttl_seconds
-            self._hits += 1
-            return copy.deepcopy(rec)
+            self._metrics_locked(key[0])["hits"] += 1
+            return rec
+
+    def get(self, artifact_id: str) -> ArtifactRecord | None:
+        return copy.deepcopy(self._lookup(artifact_id))
 
     def get_payload(self, artifact_id: str) -> Any:
         """Return a deep copy of the stored payload or raise `ArtifactNotFoundError`."""
@@ -327,29 +350,76 @@ class ArtifactResourceStore:
 
     def get_slice(self, artifact_id: str, pointer: str) -> Any:
         """Extract an RFC 6901 JSON Pointer slice from a stored artifact."""
-        clean_id = (artifact_id or "").strip()
-        if not clean_id:
-            raise ArtifactNotFoundError(
-                "Artifact ID must not be empty.",
-                error_code="ARTIFACT_NOT_FOUND",
-            )
-        # Validate pointer syntax first so malformed pointers report INVALID_JSON_POINTER cleanly.
         parse_json_pointer(pointer)
+        rec = self._lookup(artifact_id)
+        if rec is None:
+            raise ArtifactNotFoundError(f"Artifact {artifact_id!r} was not found or has expired.")
+        return resolve_json_pointer(rec.payload, pointer)
 
-        with self._lock:
-            now = self._clock()
-            self._evict_expired_locked(now)
-            rec = self._entries.get(clean_id)
-            if rec is None:
-                self._misses += 1
-                raise ArtifactNotFoundError(
-                    f"Artifact {clean_id!r} was not found or has expired.",
-                    error_code="ARTIFACT_NOT_FOUND",
+    def get_chunk(
+        self, artifact_id: str, offset: int, limit: int, *, budget: int, pointer: str = ""
+    ) -> dict[str, Any]:
+        """Page immutable JSON by Unicode code point without copying the stored tree."""
+        if (
+            not re.fullmatch(ARTIFACT_ID_PATTERN, artifact_id)
+            or type(offset) is not int
+            or offset < 0
+            or type(limit) is not int
+            or not 1 <= limit <= MAX_CHUNK_CHARS
+        ):
+            raise ArtifactStoreError(
+                f"Expected an a_* ID, offset >= 0 and limit 1..{MAX_CHUNK_CHARS}.",
+                error_code="INVALID_ARTIFACT_CHUNK",
+            )
+        rec = self._lookup(artifact_id)
+        if rec is None:
+            raise ArtifactNotFoundError(
+                "Artifact not found or expired. Obtain a fresh artifact_id from the source tool."
+            )
+        # A tools-only client can retrieve just one finding, pin or metric. Offsets
+        # are relative to that subtree. Do not create a second artifact for it.
+        selected = bool(pointer and pointer != "/")
+        text = (
+            json.dumps(
+                _pointer_value(rec.payload, pointer),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+            if selected
+            else rec.serialized_text
+        )
+        total = len(text)
+        if offset > total:
+            raise ArtifactStoreError(
+                f"Offset exceeds full_char_count ({total}).", error_code="INVALID_ARTIFACT_CHUNK"
+            )
+        end = min(offset + limit, total)
+        # Even a slice smaller than the inline limit may grow when JSON escapes its text.
+        while True:
+            page = {
+                "ok": True,
+                "artifact_id": artifact_id,
+                "offset": offset,
+                "limit": limit,
+                "full_char_count": total,
+                "text": text[offset:end],
+                "next_offset": end if end < total else None,
+                # The ordinary resource URI indexes the whole artifact, never a subtree.
+                "next_uri": (
+                    f"{rec.resource_uri}/chunk/{end}/{limit}"
+                    if end < total and not selected
+                    else None
+                ),
+            }
+            if len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= budget:
+                return page
+            if end - offset <= 1:
+                raise ArtifactStoreError(
+                    "Inline budget too small for one character.",
+                    error_code="INVALID_ARTIFACT_CHUNK",
                 )
-            self._entries.move_to_end(clean_id)
-            rec.expires_at = now + self._ttl_seconds
-            self._hits += 1
-            return resolve_json_pointer(rec.payload, pointer)
+            end = (offset + end) // 2
 
     def put_board_snapshot(
         self,
@@ -372,7 +442,8 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            existing = self._boards.pop(clean_ref, None)
+            key = (vault_key_fingerprint(), clean_ref)
+            existing = self._boards.pop(key, None)
             if existing is not None and merge_nets:
                 merged_nets = dict(existing.nets)
                 merged_nets.update(nets_copy)
@@ -388,7 +459,7 @@ class ArtifactResourceStore:
                 created_at=now,
                 expires_at=now + self._ttl_seconds,
             )
-            self._boards[clean_ref] = rec
+            self._boards[key] = rec
             return copy.deepcopy(rec)
 
     def put_board_net(self, board_ref: str, net_name: str, net_payload: Mapping[str, Any]) -> None:
@@ -402,7 +473,8 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            rec = self._boards.get(clean_ref)
+            key = (vault_key_fingerprint(), clean_ref)
+            rec = self._boards.get(key)
             if rec is None:
                 while len(self._boards) >= self._max_boards:
                     self._boards.popitem(last=False)
@@ -413,11 +485,11 @@ class ArtifactResourceStore:
                     created_at=now,
                     expires_at=now + self._ttl_seconds,
                 )
-                self._boards[clean_ref] = rec
+                self._boards[key] = rec
             else:
                 rec.nets[clean_net] = payload_copy
                 rec.expires_at = now + self._ttl_seconds
-                self._boards.move_to_end(clean_ref)
+                self._boards.move_to_end(key)
 
     def get_board_summary(self, board_ref: str) -> dict[str, Any] | None:
         """Return cached board metadata summary for `eprjphys://boards/{board_ref}/summary`."""
@@ -427,10 +499,11 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            rec = self._boards.get(clean_ref)
+            key = (vault_key_fingerprint(), clean_ref)
+            rec = self._boards.get(key)
             if rec is None:
                 return None
-            self._boards.move_to_end(clean_ref)
+            self._boards.move_to_end(key)
             rec.expires_at = now + self._ttl_seconds
             out = copy.deepcopy(rec.summary)
             out.setdefault("board_ref", clean_ref)
@@ -447,13 +520,14 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            rec = self._boards.get(clean_ref)
+            key = (vault_key_fingerprint(), clean_ref)
+            rec = self._boards.get(key)
             if rec is None:
                 return None
             net_data = rec.nets.get(clean_net)
             if net_data is None:
                 return None
-            self._boards.move_to_end(clean_ref)
+            self._boards.move_to_end(key)
             rec.expires_at = now + self._ttl_seconds
             out = copy.deepcopy(net_data)
             out.setdefault("board_ref", clean_ref)
@@ -465,31 +539,40 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            return [rec.to_meta_dict() for rec in reversed(self._entries.values())]
+            owner = vault_key_fingerprint()
+            return [
+                rec.to_meta_dict()
+                for (vault, _), rec in reversed(self._entries.items())
+                if vault == owner
+            ]
 
     def list_board_refs(self) -> list[str]:
         """Return unexpired cached board references (most recent first)."""
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            return list(reversed(self._boards.keys()))
+            owner = vault_key_fingerprint()
+            return [ref for vault, ref in reversed(self._boards) if vault == owner]
 
     def stats(self) -> dict[str, Any]:
         """Return current capacity and hit/miss metrics."""
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
+            owner = vault_key_fingerprint()
+            sizes = [rec.size_bytes for (vault, _), rec in self._entries.items() if vault == owner]
+            metrics = self._metrics.get(owner, Counter())
             return {
-                "artifact_count": len(self._entries),
+                "artifact_count": len(sizes),
                 "max_entries": self._max_entries,
-                "total_bytes": self._total_bytes,
+                "total_bytes": sum(sizes),
                 "max_total_bytes": self._max_total_bytes,
                 "ttl_seconds": self._ttl_seconds,
-                "board_count": len(self._boards),
+                "board_count": sum(vault == owner for vault, _ in self._boards),
                 "max_boards": self._max_boards,
-                "hits": self._hits,
-                "misses": self._misses,
-                "evictions": self._evictions,
+                "hits": metrics["hits"],
+                "misses": metrics["misses"],
+                "evictions": metrics["evictions"],
             }
 
 

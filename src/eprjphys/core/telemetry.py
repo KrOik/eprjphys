@@ -3789,7 +3789,7 @@ class TelemetryTracker:
         """Build (and optionally write atomically) an offline zero-PII telemetry dossier."""
         dossier: dict[str, Any] = {
             "schema_version": TELEMETRY_SCHEMA_VERSION,
-            "kind": "eprjphys_telemetry_dossier",
+            "kind": "eprjphys_telemetry_export",
             "exported_at": _utc_now_iso(),
             "summary": self.summary(),
             "recent_events": self._spool.read_recent_events(limit=include_recent_events),

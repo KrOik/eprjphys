@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 物理 → 顶部参数条 → 高级 ▾` | 快捷键：`Alt+1`；再次点击按钮可收起抽屉 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开后默认进入物理预检工作空间 |
-| **CLI 命令** | `eprjphys power solve <板文件> [--net N] [--dx 0.5] [--coupled] [--include-loop-gnd]` | 支持命令行显式指定全部求解参数 |
+| **CLI 命令** | `eprjphys power solve <板文件> [--net N] [--dx-mm 0.5] [--coupled] [--include-loop-gnd]` | 支持命令行显式指定全部求解参数 |
 | **MCP 工具** | `eprjphys_power_solve` | 支持通过参数字典控制精度与物理开关 |
 
 ## 操作步骤

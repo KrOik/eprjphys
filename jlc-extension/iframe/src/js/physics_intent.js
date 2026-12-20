@@ -245,6 +245,17 @@
     return base;
   }
 
+  let intentRequestVersion = 0;
+  function captureIntentRequest(net) {
+    const version = ++intentRequestVersion;
+    const token = state.boardToken;
+    const selection = state.railSelectionVersion;
+    const read = state.boardReadVersion;
+    return () => version === intentRequestVersion && token === state.boardToken &&
+      selection === state.railSelectionVersion && read === state.boardReadVersion &&
+      !state.boardDirty && net === ($('railSelect')?.value || '');
+  }
+
   async function loadIntentFromBridge(opts) {
     const o = opts || {};
     if (!state.boardToken) {
@@ -253,12 +264,14 @@
     }
     const net = $('railSelect') ? $('railSelect').value : '';
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+    const current = captureIntentRequest(net);
     const params = new URLSearchParams();
     params.set('board_token', state.boardToken);
     if (net) params.set('net', net);
     if (pathInput) params.set('intent_path', pathInput);
     try {
       const resp = await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
+      if (!current()) return;
       applyIntentResponseToState(resp, net);
       if (!o.silent) {
         const srcText = resp.source === 'file' ? ('文件 ' + (resp.intent_path || 'power-intent.yaml')) : '当前工程自动识别';
@@ -278,6 +291,7 @@
     }
     const net = $('railSelect') ? $('railSelect').value : '';
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+    const current = captureIntentRequest(net);
     const intentPayload = buildIntentPayloadForSave();
     $('btnSaveIntent').disabled = true;
     try {
@@ -288,6 +302,7 @@
       };
       if (pathInput) body.intent_path = pathInput;
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
+      if (!current()) return;
       state.intentDirty = false;
       state.intentSource = resp.saved_path ? 'file' : 'memory';
       if (resp.saved_path) {

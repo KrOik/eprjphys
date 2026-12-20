@@ -8,6 +8,7 @@ without any module-level global stores.
 
 import copy
 import inspect
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from eprjphys.services.intent_service import (
     resolve_runtime_board_ref,
     validate_output_file_path,
 )
+from eprjphys.services.output_paths import require_new_output
 
 _MULTI_NET_SI_PATCH_KINDS: frozenset[str] = frozenset(
     {
@@ -150,6 +152,14 @@ def run_remedy_propose(
     if call_ctx is not None:
         call_ctx.report_progress_sync(1.0, 1.0, "Patch proposal complete")
 
+    if not dry_run:
+        # Candidate handles belong to a preview snapshot, never to the post-write board.
+        return {
+            **out,
+            "ok": out.get("apply_status") in {"applied", "no_patches"},
+            "retry_safe": False,
+        }
+
     patches_list: list[dict[str, Any]] = [
         dict(p) for p in (out.get("patches") or []) if isinstance(p, Mapping)
     ]
@@ -235,6 +245,8 @@ def run_remedy_stitch(
             options[key] = val
 
     out = pipeline.run_remedy_stitch(resolved_board, surface="mcp", **options)
+    if apply:
+        return {**out, "retry_safe": False}
     minted_board_ref = mint_runtime_board_ref(
         runtime,
         resolved_board,
@@ -476,7 +488,7 @@ def run_remedy_whatif(
     if runtime is not None:
         record = runtime.artifacts.put(
             sealed,
-            tool_name="eprjphys_remedy_whatif",
+            tool_name="eprjphys_patch_preview",
             board_ref=minted_board_ref,
             summary={
                 "mode": "virtual_preview",
@@ -605,6 +617,7 @@ def run_remedy_outcome(
             )
         )
 
+    require_new_output(validated_html)
     prediction = resolve_expected_prediction(
         runtime,
         expected_whatif_ref=expected_whatif_ref,
@@ -713,13 +726,15 @@ def run_remedy_outcome(
             if hasattr(before_bundle, "precheck") and isinstance(before_bundle.precheck, Mapping)
             else (ambient_temp_c if ambient_temp_c is not None else 25.0)
         )
-        pipeline.render_comparison_html(
+        html = pipeline.render_comparison_html(
             before_bundle,
             after_bundle,
             patch_entries=patch_entries,
             ambient_temp_c=float(copper_temp),
-            out_path=validated_html,
         )
+        validated_html.parent.mkdir(parents=True, exist_ok=True)
+        with validated_html.open("x", encoding="utf-8", newline="\n") as target:
+            target.write(html)
         out["output_html"] = normalize_path_str(validated_html)
 
     return {"ok": True, **out, "mode": "board_comparison"}
@@ -1067,11 +1082,44 @@ def _collect_locked_copper_from_patches(
     return locked_tracks, locked_vias, sorted(routed_nets)
 
 
+def _routing_output_paths(
+    dsn_in: str | None,
+    dsn_out: str | None,
+    ses_path: str | None,
+    run_freerouting: bool,
+) -> tuple[Path | None, Path | None]:
+    """Check both destinations before writing the DSN or starting Freerouting."""
+    if (dsn_out or run_freerouting) and not dsn_in:
+        raise ValueError("Provide dsn_input_path to compile or run Freerouting.")
+    if not dsn_in:
+        return None, None
+
+    source = Path(dsn_in)
+    compiled = (
+        validate_output_file_path(str(dsn_out), allowed_suffixes=(".dsn",)) if dsn_out else None
+    )
+    session = None
+    if run_freerouting:
+        destination = ses_path or (compiled or source).with_suffix(".ses")
+        session = validate_output_file_path(str(destination), allowed_suffixes=(".ses",))
+    for path in (compiled, session):
+        if path is None:
+            continue
+        if path == source.resolve() or (
+            path.exists() and source.exists() and path.samefile(source)
+        ):
+            raise ValueError("Routing output would overwrite the DSN source.")
+        if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
+            raise ValueError("Routing output must be a regular file without hard links.")
+    return compiled, session
+
+
 def _plan_anchor_routes_with_optional_dsn(
     board: Any,
     args: Mapping[str, Any],
     *,
     extra_keepouts_mm: Sequence[tuple[float, float, float]] = (),
+    new_outputs_only: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     from eprjphys.patching import anchor_router as ar
 
@@ -1090,6 +1138,10 @@ def _plan_anchor_routes_with_optional_dsn(
     ses_in = args.get("ses_input_path")
     run_fr = bool(args.get("run_freerouting", False))
 
+    out_path, target_ses = _routing_output_paths(dsn_in, dsn_out, ses_in, run_fr)
+    if new_outputs_only:
+        require_new_output(out_path)
+        require_new_output(target_ses)
     if dsn_in or ses_in or run_fr:
         from eprjphys.patching import dsn_orchestrator as dsn_mod
 
@@ -1134,13 +1186,10 @@ def _plan_anchor_routes_with_optional_dsn(
             split_net_map = getattr(compiled, "split_net_map", None)
             virtual_pad_ids = tuple(getattr(compiled, "virtual_pad_ids", ()) or ())
             compiled_text = getattr(compiled, "dsn_text", None) or getattr(compiled, "text", "")
-            if dsn_out:
-                out_path = validate_output_file_path(
-                    str(dsn_out),
-                    allowed_suffixes=(".dsn",),
-                )
+            if out_path is not None:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(compiled_text, encoding="utf-8")
+                with out_path.open("x" if new_outputs_only else "w", encoding="utf-8") as target:
+                    target.write(compiled_text)
                 compiled_dsn_path = out_path
             dsn_summary["compiled"] = True
             dsn_summary["excluded_nets"] = exclude_nets
@@ -1149,16 +1198,27 @@ def _plan_anchor_routes_with_optional_dsn(
             if compiled_dsn_path is not None:
                 dsn_summary["dsn_output_path"] = str(compiled_dsn_path)
 
-        effective_ses_path = Path(str(ses_in)) if ses_in else None
+        effective_ses_path = Path(str(ses_in)) if ses_in and not run_fr else None
         if run_fr:
             target_dsn = compiled_dsn_path or (Path(str(dsn_in)) if dsn_in else None)
             if target_dsn is None or not target_dsn.is_file():
                 raise McpToolError(
-                    "`run_freerouting` requires `dsn_input_path` (or `dsn_output_path`).",
+                    "`run_freerouting` requires a readable DSN.",
                     error_code="INVALID_ARGUMENT",
                 )
-            target_ses = effective_ses_path or target_dsn.with_suffix(".ses")
-            fr_res = dsn_mod.run_freerouting_cli(target_dsn, target_ses)
+            assert target_ses is not None
+            if new_outputs_only:
+                # External programs cannot guarantee exclusive creation at the requested path.
+                with tempfile.TemporaryDirectory(prefix="eprjphys_route_") as temp:
+                    staged = Path(temp) / target_ses.name
+                    fr_res = dsn_mod.run_freerouting_cli(target_dsn, staged)
+                    if fr_res.ok:
+                        data = staged.read_bytes()
+                        target_ses.parent.mkdir(parents=True, exist_ok=True)
+                        with target_ses.open("xb") as target:
+                            target.write(data)
+            else:
+                fr_res = dsn_mod.run_freerouting_cli(target_dsn, target_ses)
             dsn_summary["freerouting"] = (
                 fr_res.to_compact_dict()
                 if hasattr(fr_res, "to_compact_dict")
@@ -1168,6 +1228,9 @@ def _plan_anchor_routes_with_optional_dsn(
                     "error": getattr(fr_res, "error", None),
                 }
             )
+            if new_outputs_only:
+                dsn_summary["freerouting"]["ses_path"] = str(target_ses)
+                dsn_summary["freerouting"].pop("command", None)
             if getattr(fr_res, "ok", False) and Path(target_ses).is_file():
                 effective_ses_path = Path(target_ses)
 
@@ -1237,7 +1300,7 @@ def run_remedy_anchors(
     except ValueError as exc:
         out = {"status": "blocked", "blocked_reason": str(exc), "rule_check_passed": False}
     else:
-        _, out = _plan_anchor_routes_with_optional_dsn(board, config_args)
+        _, out = _plan_anchor_routes_with_optional_dsn(board, config_args, new_outputs_only=True)
         if digest and snapshot_digest(resolved_board) != digest:
             out.update(status="blocked", blocked_reason="Board changed during planning.")
     waive_esd = bool(args.get("waive_esd_unrouted", True))

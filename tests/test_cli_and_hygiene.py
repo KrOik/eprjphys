@@ -6,7 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from conftest import McpSyncTestClient, parse_call_tool_dict
+from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.jlc_eprj3 import parse_version_tuple
 from eprjphys.cli.main import main as cli_main
 from eprjphys.report.summary import HotspotSummary, render_offline_html_summary
@@ -22,7 +22,7 @@ def _load_hygiene_module() -> object:
 
 
 def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
-    assert cli_main(["kit", "calibrate"]) == 0
+    assert cli_main(["kit", "benchmark"]) == 0
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     bench_data = json.loads(captured.out)
     assert bench_data["relative_error_pct"] < 1e-4
@@ -48,8 +48,8 @@ def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
 def test_mcp_dispatcher_and_html_report(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     tools = client.list_tools()
-    assert len(tools) == 74
-    res = client.call_dict("eprjphys_kit_calibrate")
+    assert {tool.name for tool in tools} == STANDARD_TOOL_NAMES
+    res = client.call_dict("eprjphys_kit_benchmark")
     assert res["ok"] is True
     assert res["electro_thermal_converged"] is True
     assert parse_version_tuple("lceda-pro 4.1.126") == (4, 1, 126)
@@ -173,7 +173,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert pub_fixture.is_dir()
 
     # 1. CLI validate on public 4-layer fixture
-    assert cli_main(["board", "sanity", str(pub_fixture)]) == 0
+    assert cli_main(["board", "validate", str(pub_fixture)]) == 0
     val_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert val_out["valid_parse"] is True
     assert val_out["copper_layers"] == 4
@@ -223,7 +223,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "remedy", "propose",
+                "patch", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -278,8 +278,8 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 
     # 6. MCP v2 tool dispatch + security/error envelopes
     client = McpSyncTestClient()
-    assert len(client.list_tools()) == 74
-    mcp_val = client.call_dict("eprjphys_board_sanity", {"board_path": str(pub_fixture)})
+    assert {tool.name for tool in client.list_tools()} == STANDARD_TOOL_NAMES
+    mcp_val = client.call_dict("eprjphys_board_validate", {"board_path": str(pub_fixture)})
     assert mcp_val["ok"] is True
     assert mcp_val["copper_layers"] == 4
     mcp_ana = client.call_dict(
@@ -296,7 +296,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert mcp_ana["ok"] is True
     assert mcp_ana["active_cell_count"] > 0
     mcp_patch = client.call_dict(
-        "eprjphys_remedy_propose",
+        "eprjphys_patch_propose",
         {
             "board_path": str(fixture),
             "net": "+3V3",
@@ -351,7 +351,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 
     # CLI clean error envelope (non-zero exit, structured stderr JSON, no raw traceback)
     capsys.readouterr()  # type: ignore[attr-defined]
-    rc = cli_main(["board", "sanity", str(tmp_path / "does_not_exist.eprj3")])
+    rc = cli_main(["board", "validate", str(tmp_path / "does_not_exist.eprj3")])
     assert rc == 1
     err_json = json.loads(capsys.readouterr().err)  # type: ignore[attr-defined]
     assert err_json["ok"] is False
@@ -370,7 +370,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     fixture = _write_connected_eprj3(tmp_path / "cli_phase1.eprj3")
 
     # 1. `eprjphys scan-rails` returns ranked rail health summary.
-    assert cli_main(["power", "triage", str(fixture), "--dx-mm", "0.5"]) == 0
+    assert cli_main(["power", "scan", str(fixture), "--dx-mm", "0.5"]) == 0
     scan_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert scan_out["scanned_count"] >= 1
     assert scan_out["rails"][0]["rank"] == 1
@@ -380,7 +380,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert (
         cli_main(
             [
-                "remedy", "propose",
+                "patch", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -399,11 +399,17 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert dry_out["dry_run"] is True
     assert dry_out["apply_status"] == "dry_run_only"
 
-    # 3. `eprjphys patch --apply` never returns `not_applied_preview_only`.
+    # A missing editor must fail explicitly without contacting any installed editor.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "eprjphys.pipeline.inspect_lceda_cli",
+        lambda: SimpleNamespace(available=False, meets_minimum=False, note="editor offline"),
+    )
     assert (
         cli_main(
             [
-                "remedy", "propose",
+                "patch", "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -416,11 +422,11 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
                 "--apply",
             ]
         )
-        == 0
+        == 1
     )
     apply_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert apply_out["dry_run"] is False
-    assert apply_out["apply_status"] != "not_applied_preview_only"
+    assert apply_out["apply_status"] == "blocked_cli_unavailable"
 
     # 4. `eprjphys mcp standalone` dispatches to run_standalone_stdio with canonical v2 flags.
     called: list[dict[str, object]] = []
@@ -497,6 +503,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
                 return None
 
         return await mcp_server_mod.run_standalone_stdio_async(
+            dynamic_toolsets=False,
             stdin=_AsyncStdin(),  # type: ignore[arg-type]
             stdout=_AsyncStdout(),  # type: ignore[arg-type]
         )
@@ -507,4 +514,4 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     by_id = {obj["id"]: obj for obj in (json.loads(ln) for ln in lines)}
     assert "serverInfo" in by_id[1]["result"]
     assert by_id[2]["result"] == {}
-    assert len(by_id[3]["result"]["tools"]) == 74
+    assert {tool["name"] for tool in by_id[3]["result"]["tools"]} == STANDARD_TOOL_NAMES

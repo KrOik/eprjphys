@@ -9,6 +9,7 @@ import numpy as np
 import yaml
 
 from eprjphys import naming
+from eprjphys.cli.outcome import result_exit_code
 from eprjphys.core.result_archive import open_result, save_result
 from eprjphys.core.touchstone import write_one_port
 from eprjphys.core.watermark import build_payload, encode_payload_seal, weave_csv_watermark
@@ -19,17 +20,24 @@ ACTIONS = {"zprofile", "crosstalk", "margins", "hydrate"}
 
 def register(dom):
     for cmd in naming.iter_cli_commands():
-        if cmd.action not in ACTIONS:
+        if cmd.cli_path not in {
+            ("power", "pdn-impedance"),
+            ("power", "crosstalk"),
+            ("power", "margins"),
+            ("intent", "import"),
+        }:
             continue
         p = dom[cmd.domain].add_parser(cmd.action, help=cmd.summary)
         p.add_argument("--pretty", action="store_true", default=False)
         p.add_argument("--intent", type=Path)
-        if cmd.action == "hydrate":
+        if cmd.action == "import":
             p.add_argument("inputs", type=Path, nargs="+")
             p.add_argument("--out", type=Path, required=True)
             p.add_argument("--trust-imported", action="store_true")
             continue
-        p.add_argument("board", type=Path, help="Board or saved .eprjphys-result.zip")
+        p.add_argument(
+            "board", metavar="BOARD_PATH", type=Path, help="Board or saved .eprjphys-result.zip"
+        )
         p.add_argument("--config", type=Path, help="JSON/YAML study settings")
         for key in ("net", "source-ref", "load-ref", "ground-net", "switch-net"):
             p.add_argument("--" + key)
@@ -43,6 +51,10 @@ def register(dom):
         ):
             p.add_argument("--" + key, type=float)
         p.add_argument("--scope-20mhz", action="store_true", default=None)
+        if cmd.action in {"margins", "crosstalk"}:
+            p.add_argument(
+                "--limit", type=int, help="Number of automatically selected victim nets."
+            )
         p.add_argument("--mesh-backend", choices=("fvm_cartesian", "tri_p1"))
         p.add_argument("--solver", choices=("auto", "pyamg", "pardiso", "spsolve"))
         for key in ("json", "csv", "html", "snapshot"):
@@ -87,17 +99,11 @@ def _csv(result):
 
 def dispatch(args):
     if args.command == "hydrate":
-        if args.out.resolve() in {p.resolve() for p in args.inputs}:
-            raise ValueError("Use --intent for an existing base, not an input to overwrite")
         result = run_hydrate(
             args.inputs, args.out, intent_path=args.intent, trust_imported=args.trust_imported
         )
     else:
         outputs = {k: v for k, v in vars(args).items() if k.startswith("out_") and v}
-        inputs = {p.resolve() for p in (args.intent, args.config, args.board) if p}
-        paths = {p.resolve() for p in outputs.values()}
-        if len(paths) != len(outputs) or inputs & paths:
-            raise ValueError("Outputs must be distinct from inputs and each other")
         if args.board.name.endswith(".eprjphys-result.zip"):
             result = open_result(args.board)
             if args.command != result["action"]:
@@ -106,6 +112,8 @@ def dispatch(args):
             config = (
                 yaml.safe_load(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
             )
+            if not isinstance(config, dict):
+                raise ValueError("Expected study configuration mapping")
             for key in (
                 "net",
                 "source_ref",
@@ -124,6 +132,16 @@ def dispatch(args):
             ):
                 if getattr(args, key) is not None:
                     config[key] = getattr(args, key)
+            if args.command in {"margins", "crosstalk"}:
+                if "top_k" in config:
+                    raise ValueError("Use limit in the study configuration.")
+                limit = config.pop("limit", None)
+                if args.limit is not None:
+                    limit = args.limit
+                if limit is not None:
+                    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                        raise ValueError("limit must be a positive integer")
+                    config["top_k"] = limit
             result = run_integrity(args.board, args.command, config=config, intent_path=args.intent)
         for key, path in outputs.items():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,4 +174,4 @@ def dispatch(args):
                 z = np.array(p["resistance_ohm"]) + 1j * np.array(p["reactance_ohm"])
                 write_one_port(path, p["frequency_hz"], z)
     print(json.dumps(result, allow_nan=False, indent=2 if args.pretty else None))
-    return 0
+    return result_exit_code(result)

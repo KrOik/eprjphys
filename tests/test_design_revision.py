@@ -185,7 +185,7 @@ def test_savepoint_with_real_board(tmp_path, monkeypatch):
 
     def commit(head, **kwargs):
         return client.call_dict(
-            "eprjphys_workbench_savepoint",
+            "eprjphys_workbench_transaction",
             dict(
                 board_path=str(board),
                 repo_root=str(tmp_path),
@@ -196,7 +196,7 @@ def test_savepoint_with_real_board(tmp_path, monkeypatch):
         )
 
     invalid = commit("unborn", review={"source_tones": {"DRIVER": {"frequency_hz": -1}}})
-    assert invalid["error_code"] == "INVALID_VALUE" and "frequency_hz" in invalid["message"]
+    assert invalid["error_code"] == "INVALID_ARGUMENT" and "frequency_hz" in invalid["message"]
     assert not repo.list_locks() and not repo.log()
     first = commit("unborn")
     assert first["ok"] and first["report_id"] and first["created"], first

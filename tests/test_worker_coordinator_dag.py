@@ -755,7 +755,7 @@ def test_dag_compile_rejects_cycles_unknown_refs_and_forbidden_segments() -> Non
     assert mal_exc.value.error_code == "STEP_REFERENCE_INVALID"
 
     # Denied tool & unsafe on_failure='continue' on write.
-    for denied in ("eprjphys_macro_launch", "eprjphys_macro_recover"):
+    for denied in ("eprjphys_plan_run", "eprjphys_plan_resume"):
         with pytest.raises(DesignPlanError) as deny_exc:
             compile_plan([{"id": "s1", "tool": denied}])
         assert deny_exc.value.error_code == "STEP_TOOL_DENIED"

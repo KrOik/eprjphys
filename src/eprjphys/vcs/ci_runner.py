@@ -16,7 +16,6 @@ import contextlib
 import copy
 import fnmatch
 import hashlib
-import importlib.metadata
 import json
 import math
 import re
@@ -67,6 +66,7 @@ from eprjphys.vcs.manifest import (
     validate_manifest,
 )
 from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
+from eprjphys.version import __version__
 
 CI_REPORT_SCHEMA_VERSION: str = "eprjphys/ci-report/v1"
 PR_COMMENT_MARKER: str = "<!-- eprjphys-ci-report -->"
@@ -3736,19 +3736,6 @@ def _run_ci_pipeline(
 # ---------------------------------------------------------------------------
 # 3. Four Stdlib DevOps Emitters (JSON, SARIF 2.1.0, JUnit XML, Sticky GFM)
 # ---------------------------------------------------------------------------
-_DEFAULT_BUILD_STAMP: str = "0.4.0"
-
-
-def _resolve_build_stamp() -> str:
-    try:
-        ver = importlib.metadata.version("eprjphys").strip()
-        if ver:
-            return ver
-    except Exception:
-        pass
-    return _DEFAULT_BUILD_STAMP
-
-
 def _build_ci_watermark_payload(*, carrier: str) -> WatermarkPayload:
     try:
         install_fp = get_install_fingerprint()
@@ -3758,7 +3745,7 @@ def _build_ci_watermark_payload(*, carrier: str) -> WatermarkPayload:
         surface="ci",
         carrier=carrier,
         install_fp=install_fp,
-        build_stamp=_resolve_build_stamp(),
+        build_stamp=__version__,
     )
 
 
@@ -3851,7 +3838,7 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                 "tool": {
                     "driver": {
                         "name": "EprjPhys",
-                        "version": "0.4.0",
+                        "version": __version__,
                         "informationUri": "https://github.com/eprjphys/eprjphys",
                         "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
                     }

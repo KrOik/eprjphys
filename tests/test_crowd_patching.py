@@ -366,7 +366,7 @@ def test_official_demo_remedy_propose_round_trip_and_epwm(tmp_path, capsys):
     assert (
         main(
             [
-                "remedy",
+                "patch",
                 "propose",
                 str(demo),
                 "--net",
@@ -375,7 +375,7 @@ def test_official_demo_remedy_propose_round_trip_and_epwm(tmp_path, capsys):
                 "0.5",
                 "--skip-return-path",
                 "--dry-run",
-                "--top-n",
+                "--limit",
                 "20",
                 "--out-json",
                 str(file),

@@ -118,7 +118,7 @@ def test_cli_and_mcp(tmp_path, capsys):
 
     board = Path("src/eprjphys/demo/eprjphys_demo.epro2")
     config = tmp_path / "settings.yaml"
-    config.write_text(yaml.safe_dump(dict(harmonics=12, top_k=1)))
+    config.write_text(yaml.safe_dump(dict(harmonics=12, limit=1)))
     html = tmp_path / "noise.html"
     assert (
         main(["power", "crosstalk", str(board), "--config", str(config), "--out-html", str(html)])

@@ -23,8 +23,8 @@
 | **扩展界面** | `左侧导航栏 → 签核` | 快捷键：`Alt+3` |
 | **PI 电压容差入口** | `签核（Alt+3）→ 左上角「电压容差预算」` | 一键唤起 PI 弹窗并切至「电压容差」页签 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开主面板后切至 **「签核」** |
-| **CLI 命令** | `eprjphys gate verdict [板文件] --manifest eprjphys.yaml --target tapeout-signoff` | 支持 `pr-fast` / `physics-full` / `tapeout-signoff` |
-| **MCP 工具** | `eprjphys_gate_verdict` | 供 AI Agent 自动执行 S0–S5 签核并解读阻断项 |
+| **CLI 命令** | `eprjphys ci run [板文件] --manifest eprjphys.yaml --target tapeout-signoff` | 支持 `pr-fast` / `physics-full` / `tapeout-signoff` |
+| **MCP 工具** | `eprjphys_ci_run` | 供 AI Agent 自动执行 S0–S5 签核并解读阻断项 |
 
 ## 操作步骤
 

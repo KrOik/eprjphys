@@ -6,7 +6,7 @@
 
 在实际 PCB 迭代与工程变更（ECO）中，单维度局部修补经常遭遇两类物理失效：一是**串联双瓶颈锁死**，例如供电通路上游存在平面细线、下游换层处又仅有单颗过孔，此时单独加宽走线或单独并联过孔的单项试算收益都微乎其微，唯有两者同步实施才能打通导流卡口；二是**跨物理场顾此失彼**，例如单换一颗超低 ESR 电容虽压低了目标频点阻抗，却在邻频激起严峻的反谐振尖峰，或加宽电源铜皮时侵占了返回地通道反而推高了包含地回路的总压降与高频转移阻抗。
 
-本工作流通过 `eprjphys_power_viastudy` 或 `eprjphys_signal_loopstudy` 下的 `config.joint_synthesis` 统一调度交直流多物理场求解器，在给定变更名额内完成候选生成、几何净距预检、精确子集枚举或邻域交换寻优，产出经过协同增益量化校验的虚拟补丁组合，并清晰界定“局部微调即可达标”与“预算耗尽仍存缺口、必须升级为结构性改板”的工程决策边界。
+本工作流通过 `eprjphys_power_via_study` 或 `eprjphys_signal_return_study` 下的 `config.joint_synthesis` 统一调度交直流多物理场求解器，在给定变更名额内完成候选生成、几何净距预检、精确子集枚举或邻域交换寻优，产出经过协同增益量化校验的虚拟补丁组合，并清晰界定“局部微调即可达标”与“预算耗尽仍存缺口、必须升级为结构性改板”的工程决策边界。
 
 ## 调用方式与结构化字段
 
@@ -14,8 +14,8 @@
 
 | 入口工具（MCP / CLI） | 主导评估场景 | 典型关联工作流 |
 | :--- | :--- | :--- |
-| `eprjphys_power_viastudy` / `eprjphys power viastudy` | 以电源轨直流压降、层间导流过孔分流及负载端 PDN 去耦优化为主导 | [整轨直流压降与电热分析](dc-ir-drop.md)、[局部走线加宽与铜带搭桥](copper-neck-strap.md)、[同封装去耦电容换料](decoupling-mlcc.md) |
-| `eprjphys_signal_loopstudy` / `eprjphys signal loopstudy` | 以参考地回流缝合地孔、平面转移阻抗抑制及交直流回流+去耦协同为主导 | [地回流与缝合地孔分析](ground-return.md)、[改板后实板对账与回归复核](post-edit-review.md) |
+| `eprjphys_power_via_study` / `eprjphys power via-study` | 以电源轨直流压降、层间导流过孔分流及负载端 PDN 去耦优化为主导 | [整轨直流压降与电热分析](dc-ir-drop.md)、[局部走线加宽与铜带搭桥](copper-neck-strap.md)、[同封装去耦电容换料](decoupling-mlcc.md) |
+| `eprjphys_signal_return_study` / `eprjphys signal return-study` | 以参考地回流缝合地孔、平面转移阻抗抑制及交直流回流+去耦协同为主导 | [地回流与缝合地孔分析](ground-return.md)、[改板后实板对账与回归复核](post-edit-review.md) |
 
 `config` 及嵌套的 `config.joint_synthesis` 由以下六大结构化字段域组成：
 

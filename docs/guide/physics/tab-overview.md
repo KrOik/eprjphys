@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 物理 → 底部结果区 → 问题总览` | 快捷键：`Alt+1`；同步并检查后默认展示此页签 |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开后默认停留在「问题总览」 |
-| **CLI 命令** | `eprjphys power triage <板文件> --pretty` | 命令行输出全板分诊与支路安全承载力账单 |
+| **CLI 命令** | `eprjphys power scan <板文件> --pretty` | 命令行输出全板分诊与支路安全承载力账单 |
 | **MCP 工具** | `eprjphys_power_solve` | 返回 `findings` 列表与 `safe_current_envelope` 账单 |
 
 ## 操作步骤

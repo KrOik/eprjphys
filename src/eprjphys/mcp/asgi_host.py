@@ -1,41 +1,49 @@
 """ASGI Streamable HTTP host and `BaseHTTPRequestHandler` streaming bridge for MCP v2.
 
 Hosts official `mcp==2.4.0` `StreamableHTTPSessionManager` instances for `/mcp`
-(`standard` profile) and `/mcp/pcb-probes` (`pcb-probes` profile) inside a dedicated
+and the fixed `/mcp/dynamic`, `/mcp/static`, and `/mcp/pcb-probes` routes inside a dedicated
 background `asyncio` event-loop thread owned by `BridgeServer`, enforcing strict
 loopback `Origin` validation and clean HTTP/SSE framing.
 """
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import queue
+import re
 import select
 import socket
 import threading
 import urllib.parse
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
 from mcp.server.streamable_http_manager import (
     StreamableHTTPASGIApp,
     StreamableHTTPSessionManager,
 )
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import CLIENT_INFO_META_KEY
 from mcp_types.version import SUPPORTED_PROTOCOL_VERSIONS
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.mcp.context import PCB_PROBES_PROFILE
+from eprjphys.mcp.session_binding import SESSION_HEADER, current_session_binding
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
 from eprjphys.server.build_info import get_abi_fingerprint
 
 DEFAULT_MCP_PATH: str = "/mcp"
 DEFAULT_DYNAMIC_MCP_PATH: str = "/mcp/dynamic"
+DEFAULT_STATIC_MCP_PATH: str = "/mcp/static"
 DEFAULT_PCB_PROBES_PATH: str = "/mcp/pcb-probes"
 
 ALLOWED_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -54,6 +62,28 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 )
 
 
+def validate_client_info(method: str, params: Any) -> tuple[str, str] | None:
+    """Check initialize identity and optional per-request MCP client metadata."""
+    params = params if isinstance(params, Mapping) else {}
+    meta = params.get("_meta")
+    if method == "initialize":
+        info = params.get("clientInfo")
+    elif isinstance(meta, Mapping) and CLIENT_INFO_META_KEY in meta:
+        info = meta[CLIENT_INFO_META_KEY]
+    else:
+        return None
+    if isinstance(info, Mapping):
+        name, version = info.get("name"), info.get("version")
+        if all(
+            isinstance(v, str) and v.strip() and v.isprintable() and len(v) <= 256
+            for v in (name, version)
+        ):
+            return name, version
+    raise ValueError(
+        "MCP clientInfo requires a nonempty printable name and version (max 256 characters)."
+    )
+
+
 def is_mcp_origin_allowed(origin: str | None) -> bool:
     """Validate `Origin` header for `/mcp` endpoints to block DNS rebinding & browser CSRF.
 
@@ -70,7 +100,8 @@ def is_mcp_origin_allowed(origin: str | None) -> bool:
 
     try:
         parsed = urllib.parse.urlsplit(stripped)
-        _ = parsed.port
+        if parsed.port == 0 or parsed.netloc.endswith(":"):
+            return False
     except ValueError:
         return False
 
@@ -108,6 +139,44 @@ class LoopbackOriginGuardMiddleware:
             await self.app(scope, receive, send)
             return
 
+        peer = scope.get("client")
+        headers = scope.get("headers", ())
+        client_ids = [v for k, v in headers if k.lower() == b"x-eprjphys-client-id"]
+        session_key = SESSION_HEADER.lower().encode("ascii")
+        secrets = [v for k, v in headers if k.lower() == session_key]
+        invalid_source = (
+            len(secrets) > 1
+            or any(not re.fullmatch(rb"[0-9a-fA-F]{64}", v) for v in secrets)
+            or not peer
+            or peer[0] not in ALLOWED_LOOPBACK_HOSTNAMES
+            or any(
+                k.lower() in (b"forwarded", b"x-forwarded-for", b"x-forwarded-host")
+                for k, _ in headers
+            )
+            or any(
+                sum(k.lower() == key for k, _ in headers) > 1
+                for key in (b"host", b"mcp-session-id", b"x-eprjphys-client-id")
+            )
+            or any(
+                not v.strip() or len(v) > 128 or not v.decode("latin1").isprintable()
+                for v in client_ids
+            )
+        )
+        if invalid_source:
+            body = (
+                b'{"ok":false,"error_code":"MCP_SOURCE_FORBIDDEN",'
+                b'"error":"Direct loopback MCP client required."}'
+            )
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 403,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+
         origin_values: list[str] = []
         for raw_k, raw_v in scope.get("headers", ()):
             if raw_k.lower() == b"origin":
@@ -132,7 +201,30 @@ class LoopbackOriginGuardMiddleware:
             await send({"type": "http.response.body", "body": body, "more_body": False})
             return
 
-        await self.app(scope, receive, send)
+        # Use the SDK's session-owner check to prevent a session migrating across
+        # vaults, browser origins, client IDs or local peers. This is a binding,
+        # not a bearer credential, and must not replace an upstream identity.
+        source = [
+            "eprjphys/mcp/session/v1",
+            scope["path"],
+            peer[0],
+            origin_values,
+            [v.hex() for v in client_ids],
+            vault_key_fingerprint(),
+        ]
+        binding = hashlib.sha256(
+            json.dumps(source).encode() + (secrets[0] if secrets else b"")
+        ).hexdigest()
+        if scope.get("user") is None:
+            scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=binding, scopes=[]))
+        if secrets:
+            # Never forward the session credential to business handlers or SDK logs.
+            scope["headers"] = [(k, v) for k, v in headers if k.lower() != session_key]
+        token = current_session_binding.set(binding if secrets else None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_session_binding.reset(token)
 
 
 def default_loopback_transport_security() -> TransportSecuritySettings:
@@ -161,46 +253,36 @@ def create_mcp_asgi_app(
     server: EprjPhysMcpServer,
     *,
     dynamic_server: EprjPhysMcpServer | None = None,
+    static_server: EprjPhysMcpServer | None = None,
     probes_server: EprjPhysMcpServer | None = None,
     mcp_path: str = DEFAULT_MCP_PATH,
     dynamic_path: str = DEFAULT_DYNAMIC_MCP_PATH,
+    static_path: str = DEFAULT_STATIC_MCP_PATH,
     probes_path: str = DEFAULT_PCB_PROBES_PATH,
     json_response: bool = False,
     stateless_http: bool = False,
 ) -> tuple[ASGIApp, list[StreamableHTTPSessionManager]]:
-    """Create a Starlette ASGI app hosting `/mcp`, `/mcp/dynamic`, and `/mcp/pcb-probes`."""
+    """Create a Starlette ASGI app hosting the default and fixed MCP routes."""
     security = default_loopback_transport_security()
     managers: list[StreamableHTTPSessionManager] = []
     routes: list[Route] = []
 
-    primary_manager = StreamableHTTPSessionManager(
-        app=server,
-        json_response=json_response,
-        stateless=stateless_http,
-        security_settings=security,
-    )
-    managers.append(primary_manager)
-    routes.append(Route(mcp_path, endpoint=StreamableHTTPASGIApp(primary_manager)))
-
-    if dynamic_server is not None:
-        dynamic_manager = StreamableHTTPSessionManager(
-            app=dynamic_server,
+    for path, app in (
+        (mcp_path, server),
+        (dynamic_path, dynamic_server),
+        (static_path, static_server),
+        (probes_path, probes_server),
+    ):
+        if app is None:
+            continue
+        manager = StreamableHTTPSessionManager(
+            app=app,
             json_response=json_response,
             stateless=stateless_http,
             security_settings=security,
         )
-        managers.append(dynamic_manager)
-        routes.append(Route(dynamic_path, endpoint=StreamableHTTPASGIApp(dynamic_manager)))
-
-    if probes_server is not None:
-        probes_manager = StreamableHTTPSessionManager(
-            app=probes_server,
-            json_response=json_response,
-            stateless=stateless_http,
-            security_settings=security,
-        )
-        managers.append(probes_manager)
-        routes.append(Route(probes_path, endpoint=StreamableHTTPASGIApp(probes_manager)))
+        managers.append(manager)
+        routes.append(Route(path, endpoint=StreamableHTTPASGIApp(manager)))
 
     @asynccontextmanager
     async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -240,9 +322,11 @@ class McpAsgiHost:
         server: EprjPhysMcpServer,
         *,
         dynamic_server: EprjPhysMcpServer | None = None,
+        static_server: EprjPhysMcpServer | None = None,
         probes_server: EprjPhysMcpServer | None = None,
         mcp_path: str = DEFAULT_MCP_PATH,
         dynamic_path: str = DEFAULT_DYNAMIC_MCP_PATH,
+        static_path: str = DEFAULT_STATIC_MCP_PATH,
         probes_path: str = DEFAULT_PCB_PROBES_PATH,
         json_response: bool = False,
         stateless_http: bool = False,
@@ -250,9 +334,11 @@ class McpAsgiHost:
     ) -> None:
         self.server: EprjPhysMcpServer = server
         self.dynamic_server: EprjPhysMcpServer | None = dynamic_server
+        self.static_server: EprjPhysMcpServer | None = static_server
         self.probes_server: EprjPhysMcpServer | None = probes_server
         self.mcp_path: str = mcp_path
         self.dynamic_path: str = dynamic_path
+        self.static_path: str = static_path
         self.probes_path: str = probes_path
         self._json_response = bool(json_response)
         self._stateless_http = bool(stateless_http)
@@ -305,9 +391,11 @@ class McpAsgiHost:
             self._asgi_app, self._managers = create_mcp_asgi_app(
                 self.server,
                 dynamic_server=self.dynamic_server,
+                static_server=self.static_server,
                 probes_server=self.probes_server,
                 mcp_path=self.mcp_path,
                 dynamic_path=self.dynamic_path,
+                static_path=self.static_path,
                 probes_path=self.probes_path,
                 json_response=self._json_response,
                 stateless_http=self._stateless_http,
@@ -458,6 +546,21 @@ class McpAsgiHost:
             request_body = self._read_request_body(handler)
             if request_body is None:
                 return "failed", {"ok": False, "http_status": 413}, "PAYLOAD_TOO_LARGE"
+
+        if method == "POST" and request_body:
+            try:
+                rpc = json.loads(request_body)
+            except (ValueError, RecursionError):
+                rpc = None  # SDK returns the appropriate JSON-RPC parse error.
+            if isinstance(rpc, dict):
+                try:
+                    validate_client_info(rpc.get("method"), rpc.get("params"))
+                except ValueError as exc:
+                    return self._write_static_json(
+                        handler,
+                        400,
+                        {"ok": False, "error_code": "INVALID_MCP_CLIENT", "error": str(exc)},
+                    )
 
         parsed_url = urllib.parse.urlsplit(handler.path)
         effective_path = (
@@ -743,6 +846,7 @@ class McpAsgiHost:
 __all__ = [
     "ALLOWED_LOOPBACK_HOSTNAMES",
     "DEFAULT_DYNAMIC_MCP_PATH",
+    "DEFAULT_STATIC_MCP_PATH",
     "DEFAULT_MCP_PATH",
     "DEFAULT_PCB_PROBES_PATH",
     "LoopbackOriginGuardMiddleware",

@@ -1119,7 +1119,7 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "        continue-on-error: true\n"
         "        run: |\n"
         "          set +e\n"
-        f"          eprjphys gate verdict --manifest {manifest_path} --target {target} \\\n"
+        f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n"
         "          code=$?\n"
         '          echo "exit_code=$code" >> "$GITHUB_OUTPUT"\n'
@@ -1182,7 +1182,7 @@ def _woodpecker_workflow_template(manifest_path: str, target: str) -> str:
         "    image: python:3.11-slim\n"
         "    commands:\n"
         "      - pip install -e .\n"
-        f"      - eprjphys gate verdict --manifest {manifest_path} --target {target} "
+        f"      - eprjphys ci run --manifest {manifest_path} --target {target} "
         "--out-dir ci-artifacts --visual-diff\n"
     )
 
@@ -1209,7 +1209,7 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "        run: pip install -e .\n\n"
         "      - name: Run EprjPhys Hardware Signoff\n"
         "        run: |\n"
-        f"          eprjphys gate verdict --manifest {manifest_path} --target {target} \\\n"
+        f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n\n"
         "      - name: Upload Hardware CI Artifacts\n"
         "        if: always()\n"

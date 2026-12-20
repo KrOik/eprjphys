@@ -6,13 +6,13 @@ so runtime type annotations remain concrete classes after Cython `.pyd` compilat
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
-from eprjphys.mcp.schemas.common import McpOutputModel, TargetRoutingMixin
+from eprjphys.mcp.schemas.common import McpOutputModel, ResultDetailMixin
 
 
-class UnsafeKernelRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_unsafe_kernel`."""
+class UnsafeKernelRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_unsafe_run_solver`."""
 
     plugin_id: str = Field(
         min_length=1,
@@ -22,9 +22,9 @@ class UnsafeKernelRequest(TargetRoutingMixin):
         min_length=1,
         description="Solver plugin action name.",
     )
-    payload: dict[str, Any] = Field(
+    payload: dict[str, JsonValue] = Field(
         default_factory=dict,
-        description="Action payload dictionary passed to the solver plugin.",
+        description="JSON fields defined by the selected plugin action.",
     )
     isolated: bool = Field(
         default=False,
@@ -43,7 +43,7 @@ class UnsafeKernelRequest(TargetRoutingMixin):
 
 
 class UnsafeKernelResponse(McpOutputModel):
-    """Structured output for `eprjphys_unsafe_kernel`."""
+    """Structured output for `eprjphys_unsafe_run_solver`."""
 
     ok: bool = True
     plugin_id: str
@@ -52,25 +52,25 @@ class UnsafeKernelResponse(McpOutputModel):
     result: Any = None
 
 
-class UnsafeEdaApiRequest(TargetRoutingMixin):
-    """Input schema for `eprjphys_unsafe_edaapi`."""
+class UnsafeEdaApiRequest(ResultDetailMixin):
+    """Input schema for `eprjphys_unsafe_check_eda_api`."""
 
     api_path: str = Field(
         min_length=1,
         description="Dotted JLC EDA Pro extension API path (subject to `ApiInvokePolicy`).",
     )
-    args: list[Any] = Field(
+    args: list[JsonValue] = Field(
         default_factory=list,
-        description="Positional arguments forwarded to the raw EDA API call.",
+        description="JSON arguments to check without invoking EDA.",
     )
-    kwargs: dict[str, Any] = Field(
+    kwargs: dict[str, JsonValue] = Field(
         default_factory=dict,
         description="Keyword/options mapping evaluated against `ApiInvokePolicy`.",
     )
 
 
 class UnsafeEdaApiResponse(McpOutputModel):
-    """Structured output for `eprjphys_unsafe_edaapi`."""
+    """Structured output for `eprjphys_unsafe_check_eda_api`."""
 
     ok: bool = True
     policy_allowed: bool = True

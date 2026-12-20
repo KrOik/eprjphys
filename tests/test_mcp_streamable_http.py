@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import secrets
 import sys
 import threading
 import urllib.error
@@ -13,6 +14,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import anyio
+import httpx2
 import mcp.types as types
 import pytest
 from mcp import ClientSession
@@ -21,6 +23,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.message import SessionMessage
 from pydantic import Field
 
+from conftest import STANDARD_TOOL_NAMES
 from eprjphys.mcp.asgi_host import McpAsgiHost, is_mcp_origin_allowed
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
@@ -32,9 +35,11 @@ from eprjphys.mcp.middleware import ToolCallContext
 from eprjphys.mcp.resources import SYSTEM_STATUS_URI
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas import TargetRoutingMixin
+from eprjphys.mcp.session_binding import SESSION_HEADER
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
 from eprjphys.mcp.toolsets import (
-    TOOLSETS_ENABLE_TOOL_NAME,
+    DYNAMIC_DISCOVERY_TOOL_NAMES,
+    KIT_TOOLS_NAME,
     McpAppBuilder,
 )
 from eprjphys.server.daemon import (
@@ -55,7 +60,7 @@ def _make_test_routers() -> list[DomainRouter]:
     power_router = DomainRouter(domain="power", default_toolset="power")
 
     @board_router.tool(
-        "sanity",
+        "validate",
         description="Check board stackup over Streamable HTTP.",
         request_model=EchoProbeRequest,
         lane="normal",
@@ -71,7 +76,7 @@ def _make_test_routers() -> list[DomainRouter]:
         return {"ok": True, "label": req.label, "steps": req.steps}
 
     @board_router.tool(
-        "neighborhood",
+        "inspect",
         description="Pad neighborhood probe.",
         request_model=EchoProbeRequest,
         lane="normal",
@@ -256,7 +261,7 @@ async def test_streamable_http_post_get_sse_notifications_and_delete(
 
             # Progress notifications ride the Streamable HTTP response stream.
             sanity_res = await session.call_tool(
-                "eprjphys_board_sanity",
+                "eprjphys_board_validate",
                 {"label": "VDD_1V8", "steps": 3},
                 progress_callback=_on_progress,
             )
@@ -267,15 +272,14 @@ async def test_streamable_http_post_get_sse_notifications_and_delete(
             # Enabling 'power' triggers notifications/tools/list_changed over GET /mcp SSE stream!
             await anyio.sleep(0.05)  # allow background GET SSE stream setup
             enable_res = await session.call_tool(
-                TOOLSETS_ENABLE_TOOL_NAME,
-                {"toolsets": ["power"]},
+                KIT_TOOLS_NAME,
+                {"action": "enable", "toolsets": ["power"]},
             )
             assert enable_res.is_error is False
 
             with anyio.move_on_after(2.0):
                 while not any(
-                    n.method == "notifications/tools/list_changed"
-                    for n in received_notifications
+                    n.method == "notifications/tools/list_changed" for n in received_notifications
                 ):
                     await anyio.sleep(0.03)
             assert any(
@@ -298,7 +302,7 @@ async def test_streamable_http_post_get_sse_notifications_and_delete(
             await probe_session.initialize()
             probe_tools = {t.name for t in (await probe_session.list_tools()).tools}
             assert probe_tools == {
-                "eprjphys_board_neighborhood",
+                "eprjphys_board_inspect",
                 "eprjphys_board_pinout",
                 "eprjphys_power_resistance",
             }
@@ -484,7 +488,7 @@ async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
                 assert snap_during["clients"].get("mcp", 0) >= 1
 
                 res = await session.call_tool(
-                    "eprjphys_board_sanity",
+                    "eprjphys_board_validate",
                     {"label": "TUNNEL_RAIL", "steps": 2},
                 )
                 assert res.is_error is False
@@ -492,8 +496,8 @@ async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
 
                 await anyio.sleep(0.05)
                 en = await session.call_tool(
-                    TOOLSETS_ENABLE_TOOL_NAME,
-                    {"toolsets": ["power"]},
+                    KIT_TOOLS_NAME,
+                    {"action": "enable", "toolsets": ["power"]},
                 )
                 assert en.is_error is False
 
@@ -511,8 +515,10 @@ async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("modern", [False, True])
 async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_abi(
     tmp_path: pathlib.Path,
+    modern: bool,
 ) -> None:
     """`eprjphys mcp stdio --dynamic-toolsets` must work against an already-running standard daemon,
     and `GET /status` must report the exact same `abi_fingerprint` as `eprjphys://system/status`."""
@@ -537,22 +543,31 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
         daemon_abi = http_status_json["abi_fingerprint"]
         assert isinstance(daemon_abi, str) and daemon_abi.startswith("abi1-")
 
-        # 1. Standard /mcp client on the running default daemon still sees all 74 standard tools
+        assert http_status_json["dynamic_toolsets"] is True
+        async with (
+            streamable_http_client(f"http://127.0.0.1:{bridge.port}/mcp") as (read, write),
+            ClientSession(read, write) as default_session,
+        ):
+            await default_session.initialize()
+            names = {t.name for t in (await default_session.list_tools()).tools}
+            assert names == DYNAMIC_DISCOVERY_TOOL_NAMES
+
+        # 1. The fixed static endpoint exposes the full standard catalog
         #    and identical abi_fingerprint on eprjphys://system/status.
         async with (
-            streamable_http_client(f"http://127.0.0.1:{bridge.port}/mcp") as (h_read, h_write),
-            ClientSession(h_read, h_write, validate_tool_results=True) as http_session,
+            streamable_http_client(f"http://127.0.0.1:{bridge.port}/mcp/static") as (r, w),
+            ClientSession(r, w, validate_tool_results=True) as http_session,
         ):
             await http_session.initialize()
             std_tools = (await http_session.list_tools()).tools
-            assert len(std_tools) == 74
+            assert {t.name for t in std_tools} == STANDARD_TOOL_NAMES
             res_status = await http_session.read_resource(SYSTEM_STATUS_URI)
             mcp_status_json = json.loads(res_status.contents[0].text)
             assert mcp_status_json["abi_fingerprint"] == daemon_abi
 
-        # 2. Subprocess `eprjphys mcp stdio --port <port> --no-auto-start --dynamic-toolsets`
-        #    against the SAME running default daemon exposes only 7 initial discovery tools,
-        #    unlocks `power` (+9 tools = 16 tools), and reports the same abi_fingerprint!
+        # 2. Subprocess `eprjphys mcp stdio --port <port> --no-auto-start`
+        #    against the SAME running default daemon exposes only the discovery tools,
+        #    unlocks `power`, and reports the same abi_fingerprint!
         repo_src = str(pathlib.Path(__file__).resolve().parents[1] / "src")
         env = dict(os.environ)
         existing_pp = env.get("PYTHONPATH", "")
@@ -571,7 +586,6 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
                 "--port",
                 str(bridge.port),
                 "--no-auto-start",
-                "--dynamic-toolsets",
             ],
             env=env,
         )
@@ -579,19 +593,24 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
             stdio_client(params) as (s_read, s_write),
             ClientSession(s_read, s_write, validate_tool_results=True) as dyn_session,
         ):
-            await dyn_session.initialize()
+            with anyio.fail_after(20):
+                if modern:
+                    await dyn_session.discover()
+                else:
+                    await dyn_session.initialize()
             initial_tools = {t.name for t in (await dyn_session.list_tools()).tools}
-            assert len(initial_tools) == 7
-            assert "eprjphys_toolsets_list" in initial_tools
-            assert TOOLSETS_ENABLE_TOOL_NAME in initial_tools
+            assert initial_tools == DYNAMIC_DISCOVERY_TOOL_NAMES
+            assert KIT_TOOLS_NAME in initial_tools
 
             unlock = await dyn_session.call_tool(
-                TOOLSETS_ENABLE_TOOL_NAME,
-                {"toolsets": ["power"]},
+                KIT_TOOLS_NAME,
+                {"action": "enable", "toolsets": ["power"]},
             )
             assert unlock.is_error is False
             after_tools = {t.name for t in (await dyn_session.list_tools()).tools}
-            assert len(after_tools) == 16
+            assert after_tools == initial_tools | {
+                t.name for t in std_tools if t.name.startswith("eprjphys_power_")
+            }
             assert "eprjphys_power_solve" in after_tools
 
             dyn_status = await dyn_session.read_resource(SYSTEM_STATUS_URI)
@@ -602,3 +621,41 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
         bridge.shutdown()
         bridge.server_close()
         thread.join(timeout=5.0)
+
+
+@pytest.mark.anyio
+async def test_modern_http_dynamic_sessions_require_isolated_bindings(
+    tmp_path: pathlib.Path,
+) -> None:
+    with running_bridge_with_mcp(tmp_path, dynamic_toolsets=True) as bridge:
+        url = f"http://127.0.0.1:{bridge.port}/mcp"
+        first = secrets.token_hex(32)
+        second = secrets.token_hex(32)
+        for index, key in enumerate((None, first, second, first)):
+            headers = {SESSION_HEADER: key} if key else {}
+            async with (
+                httpx2.AsyncClient(headers=headers, trust_env=False) as http,
+                streamable_http_client(url, http_client=http) as streams,
+                ClientSession(*streams) as session,
+            ):
+                await session.discover()
+                names = {t.name for t in (await session.list_tools()).tools}
+                assert ("eprjphys_power_solve" in names) == (index == 3)
+                if key == second:
+                    assert "eprjphys_power_solve" not in names
+                    continue
+                changed = await session.call_tool(
+                    KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["power"]}
+                )
+                assert changed.structured_content is not None
+                if key is None:
+                    assert changed.is_error
+                    assert changed.structured_content["error_code"] == "TOOLSET_SESSION_REQUIRED"
+                else:
+                    assert not changed.is_error
+                    assert "eprjphys_power_solve" in {
+                        t.name for t in (await session.list_tools()).tools
+                    }
+                    assert changed.structured_content["list_changed"] == (
+                        "eprjphys_power_solve" not in names
+                    )

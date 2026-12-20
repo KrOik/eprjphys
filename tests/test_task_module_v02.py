@@ -147,14 +147,19 @@ const BASE_ERR = [
     out.stableFingerprint = true;
   }
 
-  // 4) Count-only fallback when detailed items are absent.
+  // 4) Count-only reports may diagnose increases but cannot prove existing errors unchanged.
   {
-    const { eda } = makeEda({ drcSeq: [{ errorCount: 2 }, { errorCount: 3 }] });
+    const { eda } = makeEda({ drcSeq: [{ errorCount: 0 }, { errorCount: 3 }] });
     const mod = loadModule(eda);
     const r = await apply(mod, [VIA]);
     assert.equal(r.ok, false);
     assert.equal(r.rolledBack, true);
     assert.equal(r.drcDiffMode, 'count');
+    assert.equal(r.drcIncomplete, true);
+    const baseline = makeEda({ drcSeq: [{ errorCount: 2 }, { errorCount: 3 }] });
+    const denied = await apply(loadModule(baseline.eda), [VIA]);
+    assert.equal(denied.error, 'BASELINE_DRC_INCOMPLETE');
+    assert.deepEqual(baseline.log, ['drc']);
     out.countFallback = true;
   }
 
@@ -172,6 +177,83 @@ const BASE_ERR = [
     assert.equal(r.newErrors, 1);
     assert.ok(log.includes('rollback:g1'));
     out.unknownSchemaRollback = true;
+  }
+
+  // The same count cannot hide a new short, even under a nested result.
+  for (const after of [
+    { errorCount: 1 },
+    { totalCount: 1, result: { violations: [{ rule: 'short', net: 'b' }] } },
+  ]) {
+    const before = { totalCount: 1, result: { violations: [{ rule: 'width', net: 'a' }] } };
+    const { eda, log } = makeEda({ drcSeq: [before, after] });
+    const mod = loadModule(eda);
+    const r = await apply(mod, [VIA]);
+    assert.equal(r.committed, false);
+    assert.equal(r.rolledBack, true);
+    if (after.result) {
+      assert.equal(r.newErrors, 1);
+      assert.equal(r.drcDiffMode, 'fingerprint');
+    } else {
+      assert.equal(r.drcIncomplete, true);
+    }
+    assert.equal(log.includes('commit:g1'), false);
+    assert.equal(mod.extractDrcInfo({ totalCount: 1, result: { errors: [] } }).incomplete, true);
+  }
+
+  // Simulate an edit before dispatch, a tab change during baseline/final DRC,
+  // and one between two primitive writes. The second PCB must never be edited.
+  for (const when of ['dirty', 'baseline', 'primitive', 'final']) {
+    const { eda, log } = makeEda({ drcSeq: [] });
+    const mod = loadModule(eda);
+    let current = 'A', checks = 0, writes = 0;
+    mod.setExecutionGuard(async () => current === 'A' && when !== 'dirty');
+    eda.pcb_Drc.checkDetailed = async () => {
+      if (when === (++checks === 1 ? 'baseline' : 'final')) current = 'B';
+      return [];
+    };
+    eda.pcb_PrimitiveVia.create = async () => {
+      assert.equal(current, 'A');
+      ++writes;
+      if (when === 'primitive') current = 'B';
+      return { primitiveId: 'via' };
+    };
+    const r = await apply(mod, [VIA, VIA]);
+    assert.equal(r.error, 'BRIDGE_OWNERSHIP_LOST');
+    assert.equal(r.committed, false);
+    assert.equal(writes, {dirty:0, baseline:0, primitive:1, final:2}[when]);
+    assert.equal(log.includes('commit:g1'), false);
+    assert.equal(log.includes('rollback:g1'), writes > 0);
+    assert.equal(mod.isIdle(), true);
+    mod.setExecutionGuard(null);
+  }
+
+  {
+    const { eda } = makeEda({ drcSeq: [] });
+    const mod = loadModule(eda);
+    let current = 'A', created = 0;
+    mod.setExecutionGuard(async () => current === 'A');
+    eda.pcb_Drc.getAllDifferentialPairs = async () => { current = 'B'; return []; };
+    eda.pcb_Drc.createDifferentialPair = async () => { ++created; };
+    await assert.rejects(mod.syncDiffRules([{p: 'D+', n: 'D-'}], []), /BRIDGE_OWNERSHIP_LOST/);
+    assert.equal(created, 0);
+    assert.equal(mod.isIdle(), true);
+    mod.setExecutionGuard(null);
+  }
+
+  {
+    const { eda } = makeEda({ drcSeq: [[], BASE_ERR] });
+    let attempts = 0;
+    eda.pcb_Document.rollbackCommandGroup = async () => ++attempts > 1;
+    const mod = loadModule(eda);
+    const r = await apply(mod, [VIA]);
+    assert.equal(attempts, 1);
+    assert.equal(r.error, 'ROLLBACK_FAILED');
+    assert.equal(r.rolledBack, false);
+    assert.equal(r.committed, false);
+    eda.pcb_Drc.createDifferentialPair = async () => false;
+    const rules = await mod.syncDiffRules([{p: 'D+', n: 'D-'}], []);
+    assert.equal(rules.ok, false);
+    assert.equal(rules.diffPairsCreated.length, 0);
   }
 
   process.stdout.write(JSON.stringify(out) + '\n');

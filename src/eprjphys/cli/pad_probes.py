@@ -1,4 +1,4 @@
-"""Command-line spelling for board neighborhood and fixed-pad DC measurements."""
+"""Command-line spelling for board inspect and fixed-pad DC measurements."""
 
 import argparse
 import json
@@ -19,9 +19,9 @@ class _PoseArgument(argparse.Action):
 def register_probes(dom):
     for cmd in PAD_PROBES:
         p = dom[cmd.domain].add_parser(cmd.action, help=cmd.summary, description=cmd.summary)
-        p.add_argument("board", type=Path)
+        p.add_argument("board", metavar="BOARD_PATH", type=Path)
         p.add_argument(
-            "--pcb-index", type=int, help="1-based selection from board neighborhood --view boards."
+            "--pcb-index", type=int, help="1-based selection from board inspect --view boards."
         )
         p.add_argument("--config", type=Path, help="JSON options using the same keys as MCP.")
         p.add_argument("--pretty", action="store_true")
@@ -49,7 +49,7 @@ def register_probes(dom):
         )
         p.add_argument("--after-board", help="Compare identical probes on a second saved PCB.")
         p.add_argument("--after-pcb-index", type=int, help="Select the second board document.")
-        if cmd.action == "neighborhood":
+        if cmd.action == "inspect":
             from eprjphys.solvers.board_index import FEATURE_KINDS, VIEWS
 
             p.add_argument("--ref", action="append", help="Part reference. Omit all for catalog.")
@@ -89,7 +89,6 @@ def register_probes(dom):
                 help="Count saved objects in the closed --bbox-mm window alongside --view space.",
             )
             p.add_argument("--offset", type=int, help="Resume at page.next_offset.")
-            p.add_argument("--page-size", type=int, help="Directory rows per page (default 16).")
             p.add_argument(
                 "--move",
                 nargs=4,
@@ -112,7 +111,10 @@ def register_probes(dom):
             p.add_argument("--radius-mm", type=float, help="Neighborhood radius (default 2 mm).")
             p.add_argument("--clearance-mm", type=float, help="Copper gap screening threshold.")
             p.add_argument(
-                "--limit", type=int, help="Local rows per part/category, or directory page size."
+                "--limit",
+                type=int,
+                help="Rows per directory page (default 16) or per local part/category "
+                "(default 8), from 1 to 200.",
             )
             p.add_argument(
                 "--include-routes",
@@ -167,7 +169,7 @@ def run(args: argparse.Namespace) -> dict:
     )
     if args.pair:
         flags["pairs"] = [dict(from_pad=a, to_pad=b) for a, b in args.pair]
-    if args.command == "neighborhood":
+    if args.command == "inspect":
         flags.update(refs=args.ref, pad_names=args.pad, nets=args.net)
         if args.move:
             flags["moves"] = [
@@ -186,7 +188,6 @@ def run(args: argparse.Namespace) -> dict:
             "include_feature_counts",
             "tile_mm",
             "offset",
-            "page_size",
             "radius_mm",
             "clearance_mm",
             "limit",
@@ -204,7 +205,8 @@ def run(args: argparse.Namespace) -> dict:
                 raise ValueError(f"Specify {key} in either --config or CLI flags, not both.")
             cfg[key] = value
     detail = cfg.pop("response_detail", "compact")
-    result, _ = run_probe(args.command, args.board, cfg, detail=detail)
+    action = "neighborhood" if args.command == "inspect" else args.command
+    result, _ = run_probe(action, args.board, cfg, detail=detail)
     if detail != "full" and "baseline" in result:
         from eprjphys.mcp.compact_views import compact_probe
 

@@ -1,4 +1,4 @@
-"""Transport-agnostic Hardware VCS (`chronicle`) and implicit watermark (`hallmark`) services.
+"""Transport-agnostic Hardware VCS and implicit watermark services.
 
 Zero module-level mutable singletons: all `board_ref` handle operations flow through
 the caller's lifespan-scoped `McpRuntimeContext`.
@@ -7,7 +7,6 @@ the caller's lifespan-scoped `McpRuntimeContext`.
 import contextlib
 import hashlib
 import json
-import os
 import tempfile
 import zipfile
 from collections.abc import Mapping
@@ -42,6 +41,7 @@ from eprjphys.mcp.schemas.common import (
     encode_offset_cursor,
 )
 from eprjphys.services.kit_service import resolve_runtime_handles
+from eprjphys.services.output_paths import check_output_root, require_new_output
 from eprjphys.vcs import (
     HardwareRepo,
     VcsError,
@@ -54,7 +54,7 @@ from eprjphys.vcs import (
     to_ai_summary,
 )
 
-HALLMARK_OUTPUT_SUFFIXES: tuple[str, ...] = (
+WATERMARK_OUTPUT_SUFFIXES: tuple[str, ...] = (
     ".png",
     ".html",
     ".htm",
@@ -149,8 +149,8 @@ def resolve_runtime_board_record(
             exc.message,
             error_code=exc.code,
             recovery_hints=[
-                "Re-read or synchronize the board via `eprjphys_workbench_mirror` or "
-                "`eprjphys_board_sanity` to obtain a fresh `board_ref`.",
+                "Re-read or synchronize the board via `eprjphys_workbench_sync` or "
+                "`eprjphys_board_validate` to obtain a fresh `board_ref`.",
             ],
             retry_safe=False,
             details={"handle": exc.handle, **exc.details},
@@ -239,7 +239,7 @@ def resolve_board_path_from_selectors(
             error_code="INVALID_ARGUMENT",
             recovery_hints=[
                 "Pass `board_path` to a local PCB project or `board_ref` (`c_*`) from a prior "
-                "query or `eprjphys_workbench_mirror`.",
+                "query or `eprjphys_workbench_sync`.",
             ],
         )
     return None
@@ -263,11 +263,12 @@ def resolve_effective_repo_root(
             if is_epv1:
                 if clean_explicit is not None and Path(clean_explicit).resolve() != managed.parent:
                     raise McpToolError(
-                        "Managed PCB and repository disagree.",
+                        "The encrypted PCB belongs to a different workspace vault than the "
+                        "specified repository. Use the PCB’s original workspace as repo_root.",
                         error_code="WORKSPACE_MISMATCH",
                         recovery_hints=[
                             "Omit `repo_root` or set it to the managed workspace returned by "
-                            "`eprjphys_workbench_mirror` / `eprjphys_workbench_directory`.",
+                            "`eprjphys_workbench_sync` / `eprjphys_workbench_workspace`.",
                         ],
                         retry_safe=False,
                     )
@@ -294,21 +295,10 @@ def validate_output_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if ".git" in resolved.parts:
+    if any(part.casefold() == ".git" for part in resolved.parts):
         raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
 
-    if allowed_roots is None:
-        env_root = os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
-        if env_root:
-            roots = (Path(env_root).resolve(),)
-        else:
-            roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    else:
-        roots = tuple(r.resolve() for r in allowed_roots)
-
-    if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError("MCP output path is outside allowed output roots.")
-    return resolved
+    return check_output_root(resolved, allowed_roots)
 
 
 def _compact_commit_record(
@@ -373,11 +363,21 @@ def _resolve_vcs_diff_endpoint(
 
 
 def _wrap_vcs_error(exc: VcsError) -> McpToolError:
+    if exc.error_code == "VCS_VAULT_LOCKED":
+        return McpToolError(
+            "The repository vault could not authenticate the encrypted board.",
+            error_code=exc.error_code,
+            recovery_hints=[
+                "Check that repo_root points to the original workspace and that the "
+                "active local vault key matches the key used to save this board."
+            ],
+            retry_safe=False,
+        )
     return McpToolError(
         sanitize_error_text(str(exc)),
         error_code=exc.error_code,
         recovery_hints=[
-            "Inspect `eprjphys_chronicle_overview` or `eprjphys_chronicle_holders` to resolve "
+            "Inspect `eprjphys_vcs_status` or `eprjphys_vcs_locks` to resolve "
             "repository initialization, ref names, or active lock leases.",
         ],
         retry_safe=False,
@@ -404,6 +404,14 @@ def run_vcs_status(
                 "active_locks": [],
             }
 
+        from eprjphys.vcs.lifecycle import read_fence
+
+        pending = read_fence(repo)
+        editor = (
+            {"editor_sync": "pending", "pending_transaction_id": pending["transaction_id"]}
+            if pending
+            else {}
+        )
         locks = repo.list_locks(include_expired=include_expired_locks)
         branches = repo.list_branches()
         tags = repo.list_tags()
@@ -412,6 +420,7 @@ def run_vcs_status(
             st = repo.status(board_path)
             return {
                 **st,
+                **editor,
                 "repo_root": normalize_path_str(repo.root_dir),
                 "all_locks": locks,
                 "branches_count": len(branches),
@@ -421,6 +430,7 @@ def run_vcs_status(
         head_commits = repo.log(limit=1)
         head_commit = _compact_commit_record(head_commits[0]) if head_commits else None
         return {
+            **editor,
             "initialized": True,
             "repo_root": normalize_path_str(repo.root_dir),
             "branch": repo.current_branch(),
@@ -485,7 +495,7 @@ def run_vcs_log(
             if cid:
                 tags_by_commit.setdefault(cid, []).append(str(tag.get("name") or ""))
 
-        offset = decode_offset_cursor(cursor, expected_scope="chronicle_timeline")
+        offset = decode_offset_cursor(cursor, expected_scope="vcs_log")
         commits_raw = repo.log(ref=ref, limit=offset + limit + 1)
         head_id = str(commits_raw[0].get("commit_id") or "") if commits_raw else None
         page_raw = commits_raw[offset : offset + limit]
@@ -494,7 +504,7 @@ def run_vcs_log(
             _compact_commit_record(c, tags_by_commit=tags_by_commit) for c in page_raw
         ]
         next_cursor = (
-            encode_offset_cursor(offset + len(commits), scope="chronicle_timeline")
+            encode_offset_cursor(offset + len(commits), scope="vcs_log")
             if has_more
             else None
         )
@@ -551,8 +561,19 @@ def run_vcs_diff(
     out_md: Path | None = None,
     out_csv: Path | None = None,
     title: str | None = None,
+    overwrite: bool = True,
 ) -> dict[str, Any]:
     """Compute semantic PCB diff (with optional physics attribution & offline 2D HTML export)."""
+    if not overwrite:
+        for destination in (out_html, out_md, out_csv):
+            require_new_output(destination)
+
+    def export(path: Path, content: str) -> str:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w" if overwrite else "x", encoding="utf-8", newline="\n") as target:
+            target.write(content)
+        return normalize_path_str(path)
+
     try:
         repo = HardwareRepo(repo_root) if repo_root is not None else HardwareRepo(".")
         active_repo = repo if repo.is_initialized() else None
@@ -602,21 +623,13 @@ def run_vcs_diff(
                     head_label=head_label,
                     history_ledger=ledger_rows,
                 )
-                out_html.parent.mkdir(parents=True, exist_ok=True)
-                out_html.write_text(html_str, encoding="utf-8", newline="\n")
-                artifacts["visual_diff_html"] = normalize_path_str(out_html)
+                artifacts["visual_diff_html"] = export(out_html, html_str)
 
             if out_md is not None:
-                md_str = render_ecn_markdown(diff_result)
-                out_md.parent.mkdir(parents=True, exist_ok=True)
-                out_md.write_text(md_str, encoding="utf-8", newline="\n")
-                artifacts["ecn_markdown"] = normalize_path_str(out_md)
+                artifacts["ecn_markdown"] = export(out_md, render_ecn_markdown(diff_result))
 
             if out_csv is not None:
-                csv_str = render_ecn_csv(diff_result)
-                out_csv.parent.mkdir(parents=True, exist_ok=True)
-                out_csv.write_text(csv_str, encoding="utf-8", newline="\n")
-                artifacts["ecn_csv"] = normalize_path_str(out_csv)
+                artifacts["ecn_csv"] = export(out_csv, render_ecn_csv(diff_result))
 
         ai_summary = to_ai_summary(diff_result, top_k=top_k)
         out: dict[str, Any] = {
@@ -699,7 +712,7 @@ def run_vcs_lock(
                     "Provide `target` or `lock_id` to release a board lock.",
                     error_code="INVALID_ARGUMENT",
                     recovery_hints=[
-                        "Call `eprjphys_chronicle_holders` to inspect active lock targets and IDs.",
+                        "Call `eprjphys_vcs_locks` to inspect active lock targets and IDs.",
                     ],
                 )
             if not effective_target and clean_lock_id is not None:
@@ -731,7 +744,7 @@ def run_vcs_lock(
         raise _wrap_vcs_error(exc) from exc
 
 
-def run_chronicle_overview(
+def run_mcp_vcs_status(
     runtime: McpRuntimeContext | None = None,
     *,
     repo_root: str | None = None,
@@ -739,7 +752,7 @@ def run_chronicle_overview(
     board_ref: str | None = None,
     include_expired_locks: bool = False,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_overview`."""
+    """Execute `eprjphys_vcs_status`."""
     resolved_board = resolve_board_path_from_selectors(
         runtime,
         board_path=board_path,
@@ -761,7 +774,7 @@ def run_chronicle_overview(
     return {"ok": True, **out}
 
 
-def run_chronicle_snapshot(
+def run_mcp_vcs_commit(
     runtime: McpRuntimeContext | None = None,
     *,
     message: str,
@@ -775,7 +788,7 @@ def run_chronicle_snapshot(
     auto_init: bool = False,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_snapshot`."""
+    """Execute `eprjphys_vcs_commit`."""
     resolved_board = resolve_board_path_from_selectors(
         runtime,
         board_path=board_path,
@@ -804,7 +817,7 @@ def run_chronicle_snapshot(
     return {"ok": True, **out, "board_ref": minted_ref}
 
 
-def run_chronicle_timeline(
+def run_mcp_vcs_log(
     *,
     repo_root: str = ".",
     ref: str | None = None,
@@ -813,7 +826,7 @@ def run_chronicle_timeline(
     include_ledger: bool = False,
     ledger_limit: int = 20,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_timeline`."""
+    """Execute `eprjphys_vcs_log`."""
     out = run_vcs_log(
         repo_root=repo_root,
         ref=ref,
@@ -825,7 +838,7 @@ def run_chronicle_timeline(
     return {"ok": True, **out}
 
 
-def run_chronicle_divergence(
+def run_mcp_vcs_diff(
     *,
     base: str,
     head: str,
@@ -842,7 +855,7 @@ def run_chronicle_divergence(
     title: str | None = None,
     allowed_output_roots: tuple[Path, ...] | None = None,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_divergence`."""
+    """Execute `eprjphys_vcs_diff`."""
     validated_html = (
         validate_output_path(
             out_html,
@@ -884,11 +897,12 @@ def run_chronicle_divergence(
         out_md=validated_md,
         out_csv=validated_csv,
         title=title,
+        overwrite=False,
     )
     return {"ok": True, **out}
 
 
-def run_chronicle_claim(
+def run_mcp_vcs_lock(
     *,
     target: str,
     owner: str,
@@ -899,7 +913,7 @@ def run_chronicle_claim(
     base_sha256: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_claim`."""
+    """Execute `eprjphys_vcs_lock`."""
     out = run_vcs_lock(
         "acquire",
         repo_root=repo_root,
@@ -914,7 +928,7 @@ def run_chronicle_claim(
     return {"ok": True, **out}
 
 
-def run_chronicle_vacate(
+def run_mcp_vcs_unlock(
     *,
     repo_root: str = ".",
     target: str | None = None,
@@ -922,7 +936,7 @@ def run_chronicle_vacate(
     lock_id: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_vacate`."""
+    """Execute `eprjphys_vcs_unlock`."""
     out = run_vcs_lock(
         "release",
         repo_root=repo_root,
@@ -934,12 +948,12 @@ def run_chronicle_vacate(
     return {"ok": True, **out}
 
 
-def run_chronicle_holders(
+def run_mcp_vcs_locks(
     *,
     repo_root: str = ".",
     include_expired: bool = False,
 ) -> dict[str, Any]:
-    """Execute `eprjphys_chronicle_holders`."""
+    """Execute `eprjphys_vcs_locks`."""
     out = run_vcs_lock(
         "list",
         repo_root=repo_root,
@@ -948,7 +962,7 @@ def run_chronicle_holders(
     return {"ok": True, **out}
 
 
-def run_hallmark_weave(
+def run_watermark_embed(
     *,
     src_path: Path | str | None = None,
     dst_path: Path | str | None = None,
@@ -1001,7 +1015,7 @@ def run_hallmark_weave(
             dst_candidate = str(dst_path) if dst_path is not None else str(src_path)
             eff_dst = validate_output_path(
                 dst_candidate,
-                allowed_suffixes=HALLMARK_OUTPUT_SUFFIXES,
+                allowed_suffixes=WATERMARK_OUTPUT_SUFFIXES,
                 allowed_roots=allowed_output_roots,
             )
         return weave_file_watermark(
@@ -1055,7 +1069,7 @@ def run_hallmark_weave(
     }
 
 
-def run_hallmark_extract(
+def run_watermark_extract(
     *,
     path: Path | str | None = None,
     text: str | None = None,
@@ -1114,25 +1128,25 @@ def run_hallmark_extract(
 
 
 __all__ = [
-    "HALLMARK_OUTPUT_SUFFIXES",
+    "WATERMARK_OUTPUT_SUFFIXES",
     "compute_board_snapshot_fingerprint",
     "mint_runtime_board_ref",
     "resolve_board_path_from_selectors",
     "resolve_effective_repo_root",
     "resolve_runtime_board_record",
-    "run_chronicle_claim",
-    "run_chronicle_divergence",
-    "run_chronicle_holders",
-    "run_chronicle_overview",
-    "run_chronicle_snapshot",
-    "run_chronicle_timeline",
-    "run_chronicle_vacate",
-    "run_hallmark_extract",
-    "run_hallmark_weave",
+    "run_mcp_vcs_commit",
+    "run_mcp_vcs_diff",
+    "run_mcp_vcs_lock",
+    "run_mcp_vcs_locks",
+    "run_mcp_vcs_log",
+    "run_mcp_vcs_status",
+    "run_mcp_vcs_unlock",
     "run_vcs_commit",
     "run_vcs_diff",
     "run_vcs_lock",
     "run_vcs_log",
     "run_vcs_status",
+    "run_watermark_embed",
+    "run_watermark_extract",
     "validate_output_path",
 ]

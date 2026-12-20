@@ -225,6 +225,76 @@ def test_metric_catalog_json_and_conditions_hash() -> None:
     assert h1 != h3
 
 
+def test_metric_catalog_condition_sensitive_and_diff_geometry_specs() -> None:
+    payload = catalog_as_dict()
+    metrics = payload["metrics"]
+
+    # Every metric exposes condition_sensitive as a bool in to_dict() / catalog payload
+    for key, spec in CATALOG.items():
+        d = spec.to_dict()
+        assert "condition_sensitive" in d
+        assert isinstance(d["condition_sensitive"], bool)
+        assert metrics[key]["condition_sensitive"] is spec.condition_sensitive
+
+    # Physics / electrical / thermal / SI / PDN / impedance / return-path metrics -> True
+    for phys_key in (
+        "worst_ir_drop_mv",
+        "max_drop_mv",
+        "worst_temp_rise_c",
+        "peak_temp_c",
+        "pdn_worst_z_margin_db",
+        "impedance_violations",
+        "return_path_crossings",
+        "return_path_delta",
+        "worst_lane_insertion_loss_db",
+        "error_rails",
+    ):
+        spec = get_spec(phys_key)
+        assert spec is not None
+        assert spec.condition_sensitive is True, f"{phys_key} should be condition_sensitive"
+
+    # Structural / count / ECN / audit / diff-geometry metrics -> False
+    for struct_key in (
+        "components",
+        "component_count",
+        "copper_layers",
+        "critical_ecn",
+        "native_drc_errors",
+        "floating_nets_count",
+        "diff_geometry_blocking",
+        "diff_geometry_errors",
+        "diff_geometry_warnings",
+    ):
+        spec = get_spec(struct_key)
+        assert spec is not None
+        assert spec.condition_sensitive is False, f"{struct_key} should not be condition_sensitive"
+
+    # diff_geometry_* definitions
+    expected_diff_geom = {
+        "diff_geometry_blocking": "差分几何阻断",
+        "diff_geometry_errors": "差分几何错误",
+        "diff_geometry_warnings": "差分几何警告",
+    }
+    for key, label_zh in expected_diff_geom.items():
+        spec = get_spec(key)
+        assert spec is not None
+        assert spec.label_zh == label_zh
+        assert spec.polarity == "lower_better"
+        assert spec.condition_sensitive is False
+        assert spec.digits == 0
+        assert metrics[key]["label_zh"] == label_zh
+        assert metrics[key]["polarity"] == "lower_better"
+        assert metrics[key]["condition_sensitive"] is False
+
+    # return_path_delta keeps clear delta + lower_better semantics
+    rp_delta = get_spec("return_path_delta")
+    assert rp_delta is not None
+    assert rp_delta.label_zh == "回流跨分割变化"
+    assert rp_delta.polarity == "lower_better"
+    assert rp_delta.kind == "delta"
+    assert rp_delta.condition_sensitive is True
+
+
 # ---------------------------------------------------------------------------
 # 2. CI runner graded sign-off, stage requiredness, finding blocking, CLI flag
 # ---------------------------------------------------------------------------
@@ -275,17 +345,17 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
 
     # CLI wiring: --require-full-signoff off by default, exits 1 when enabled
     parser = build_parser()
-    parsed_default = parser.parse_args(["gate", "verdict", str(MINI_2LAYER)])
+    parsed_default = parser.parse_args(["ci", "run", str(MINI_2LAYER)])
     assert parsed_default.require_full_signoff is False
     parsed_strict = parser.parse_args(
-        ["gate", "verdict", str(MINI_2LAYER), "--require-full-signoff"]
+        ["ci", "run", str(MINI_2LAYER), "--require-full-signoff"]
     )
     assert parsed_strict.require_full_signoff is True
 
     rc_default = cli_main(
         [
-            "gate",
-            "verdict",
+            "ci",
+            "run",
             str(MINI_2LAYER),
             "--target",
             "tapeout-signoff",
@@ -295,8 +365,8 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
     )
     rc_strict = cli_main(
         [
-            "gate",
-            "verdict",
+            "ci",
+            "run",
             str(MINI_2LAYER),
             "--target",
             "tapeout-signoff",
@@ -489,7 +559,10 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
         assert cat["schema_version"] == CATALOG_SCHEMA_VERSION
         assert cat["metrics"]["worst_temp_rise_c"]["unit"] == "K"
         assert cat["metrics"]["worst_temp_rise_c"]["kind"] == "delta"
+        assert cat["metrics"]["worst_temp_rise_c"]["condition_sensitive"] is True
         assert cat["metrics"]["component_count"]["polarity"] == "neutral"
+        assert cat["metrics"]["component_count"]["condition_sensitive"] is False
+        assert cat["metrics"]["diff_geometry_errors"]["label_zh"] == "差分几何错误"
 
         # Inspect board
         st_i, insp = _http_json(

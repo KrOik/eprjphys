@@ -60,8 +60,9 @@ def post(server, path, payload):
         return unpack_envelope(json.load(stream))
 
 
-def rpc(server, tool, **args):
-    url = f"http://127.0.0.1:{server.server_port}/mcp"
+def rpc(server, tool, *, dynamic=False, **args):
+    endpoint = "/mcp/dynamic" if dynamic else "/mcp/static"
+    url = f"http://127.0.0.1:{server.server_port}{endpoint}"
 
     async def _call():
         async with (
@@ -69,6 +70,11 @@ def rpc(server, tool, **args):
             ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
         ):
             await session.initialize()
+            if dynamic:
+                enabled = await session.call_tool(
+                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["workbench"]}
+                )
+                assert not enabled.is_error, enabled
             res = await session.call_tool("eprjphys_" + tool, args)
             payload = parse_call_tool_dict(res)
             spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
@@ -91,7 +97,7 @@ def rpc(server, tool, **args):
 
 def saved(server):
     data = rpc(
-        server, "workbench_mirror", gateway_export=str(BOARD), response_detail="full", **IDENTITY
+        server, "workbench_sync", gateway_export=str(BOARD), response_detail="full", **IDENTITY
     )
     assert data["ok"], data
     return data
@@ -100,14 +106,14 @@ def saved(server):
 def test_encrypted_savepoint_and_review_probes(bridge):
     data = saved(bridge)
     selector = dict(board_ref=data["board_ref"], repo_root=data["repo_root"])
-    first = rpc(bridge, "workbench_savepoint", **selector, expected_head="unborn",
+    first = rpc(bridge, "workbench_transaction", **selector, expected_head="unborn",
                 message="round 1", review={"rise_ps": 480})
     assert first["ok"] and first["created"] and first["report_id"], first
-    second = rpc(bridge, "workbench_savepoint", **selector, expected_head=first["commit_id"],
+    second = rpc(bridge, "workbench_transaction", **selector, expected_head=first["commit_id"],
                  message="repeat", review={"rise_ps": 480})
     assert second["reused"] and second["commit_id"] == first["commit_id"]
     for action in ("signal_exposure", "board_hazards"):
-        report = rpc(bridge, action, board_ref=data["board_ref"], config={"top_n": 2})
+        report = rpc(bridge, action, board_ref=data["board_ref"], config={"limit": 2})
         assert report["ok"], report
 
 
@@ -115,7 +121,7 @@ def test_managed_revision_and_evidence(bridge, capsys):
     # A stale export must never overwrite another board.
     bad = rpc(
         bridge,
-        "workbench_mirror",
+        "workbench_sync",
         gateway_export=str(BOARD),
         project_uuid="project1",
         document_uuid="wrong",
@@ -126,27 +132,27 @@ def test_managed_revision_and_evidence(bridge, capsys):
     root = data["repo_root"]
     path = Path(data["board_path"])
     assert path.read_bytes().startswith(b"EPV1")
-    assert rpc(bridge, "board_sanity", board_ref=data["board_ref"])["valid_parse"]
-    assert rpc(bridge, "board_neighborhood", board_path=str(path), view="boards")["ok"]
+    assert rpc(bridge, "board_validate", board_ref=data["board_ref"])["valid_parse"]
+    assert rpc(bridge, "board_inspect", board_path=str(path), view="boards")["ok"]
     assert main(["workbench", "peers", "--port", str(bridge.server_port)]) == 0
     peers = json.loads(capsys.readouterr().out)
     assert peers["peers"] == []
     assert peers["cached_boards"][0]["board_token"] == data["board_token"]
     mismatch = rpc(
-        bridge, "workbench_directory", project_uuid="bad", board_token=data["board_token"]
+        bridge, "workbench_workspace", project_uuid="bad", board_token=data["board_token"]
     )
     assert not mismatch["ok"]
-    assert rpc(bridge, "workbench_directory", **IDENTITY)["ok"]
+    assert rpc(bridge, "workbench_workspace", **IDENTITY)["ok"]
     with vault_key_scope(b"z" * 32), pytest.raises(ValueError):
         load_board_cached(path)
     with vault_key_scope(b"z" * 32), pytest.raises(ValueError):
         _ = read_project(path).board
-    commit = rpc(bridge, "chronicle_snapshot", board_ref=data["board_ref"], message="managed board")
+    commit = rpc(bridge, "vcs_commit", board_ref=data["board_ref"], message="managed board")
     assert commit["ok"], commit
-    assert main(["chronicle", "overview", "--repo", root]) == 0
+    assert main(["vcs", "status", "--repo-root", root]) == 0
     assert commit["commit_id"] in capsys.readouterr().out
     selection = {"repo_root": root, "commit_id": commit["commit_id"]}
-    check = rpc(bridge, "gate_verdict", board_path=str(path), response_detail="full", **selection)
+    check = rpc(bridge, "ci_run", board_path=str(path), response_detail="full", **selection)
     assert check["ok"] and check.get("report_id"), check
     assert not check.get("recording_error")
     digest = check["report_id"]
@@ -155,13 +161,13 @@ def test_managed_revision_and_evidence(bridge, capsys):
         .read_bytes()
         .startswith(b"EPV1")
     )
-    report = rpc(bridge, "gate_scorecard", response_detail="full", **selection)
+    report = rpc(bridge, "ci_status", response_detail="full", **selection)
     assert report["report_id"] == digest
-    findings = rpc(bridge, "gate_findings", limit=1, **selection)
+    findings = rpc(bridge, "ci_findings", limit=1, **selection)
     assert findings["total"] == check["finding_count"]
-    compared = rpc(bridge, "gate_regression", base_report_id=digest, **selection)
+    compared = rpc(bridge, "ci_diff", base_report_id=digest, **selection)
     assert compared["total"] == 0
-    assert main(["gate", "findings", "--repo-root", root, "--report-id", digest]) == 0
+    assert main(["ci", "findings", "--repo-root", root, "--report-id", digest]) == 0
     assert json.loads(capsys.readouterr().out)["total"] == findings["total"]
 
 
@@ -181,9 +187,9 @@ def test_routed_panel(bridge):
     target = {"target_client_id": "panel1", "target_document_uuid": "pcb_mini2"}
     peers = rpc(bridge, "workbench_peers")
     assert peers["peers"][0]["project_uuid"] == IDENTITY["project_uuid"]
-    assert rpc(bridge, "board_sanity", **target)["valid_parse"]
+    assert rpc(bridge, "board_validate", **target)["valid_parse"]
     with ThreadPoolExecutor(1) as pool:
-        for name, action in [("workbench_current", "current"), ("workbench_mirror", "mirror")]:
+        for name, action in [("workbench_current", "current"), ("workbench_sync", "mirror")]:
             future = pool.submit(rpc, bridge, name, response_detail="full", **target)
             for _ in range(40):
                 command = post(bridge, beat, session)["workbench_command"]
@@ -216,21 +222,21 @@ def test_preflight_precedes_all_writes(monkeypatch):
     monkeypatch.setattr(vcs_service, "run_vcs_commit", lambda *a, **k: calls.append("commit"))
     monkeypatch.setattr(gate_service, "run_ci_pipeline", lambda *a, **k: calls.append("ci"))
     client = McpSyncTestClient()
-    for tool, extra in [("chronicle_snapshot", {"message": "x"}), ("gate_verdict", {})]:
+    for tool, extra in [("vcs_commit", {"message": "x"}), ("ci_run", {})]:
         result = client.call_dict("eprjphys_" + tool, {"board_path": str(BOARD), **extra})
         assert not result["ok"]
     assert calls == []
 
 
 def test_new_profile_and_legacy_ledger(tmp_path, capsys):
-    assert main(["kit", "about", "--mcp-config", "stdio", "--profile", "standard"]) == 0
+    assert main(["kit", "info", "--mcp-config", "stdio", "--profile", "standard"]) == 0
     args = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]["args"]
-    assert args[-2:] == ["mcp", "stdio"]
+    assert args[-3:] == ["mcp", "stdio", "--dynamic-toolsets"]
     repo = HardwareRepo(tmp_path)
     repo.init()
     repo.append_ledger({"target": "physics-full", "exit_code": 0, "status": "pass"})
     client = McpSyncTestClient()
-    reply = client.call_dict("eprjphys_gate_findings", {"repo_root": str(tmp_path)})
+    reply = client.call_dict("eprjphys_ci_findings", {"repo_root": str(tmp_path)})
     assert reply["error_code"] == "REPORT_NOT_ARCHIVED"
 
 
@@ -319,7 +325,7 @@ def test_compare_separate_repositories_and_filters(tmp_path):
     right, b = archive("right", [blocked, finding], 4)
     client = McpSyncTestClient()
     compare = client.call_dict(
-        "eprjphys_gate_regression",
+        "eprjphys_ci_diff",
         {
             "base_repo_root": left,
             "repo_root": right,
@@ -333,7 +339,7 @@ def test_compare_separate_repositories_and_filters(tmp_path):
     assert compare["next_offset"] == 1
     for condition, item in [(True, blocked), (False, finding)]:
         page = client.call_dict(
-            "eprjphys_gate_findings",
+            "eprjphys_ci_findings",
             {"repo_root": right, "blocking": condition, "stage": "S3:physics"},
         )
         assert page["items"] == [item]
@@ -351,9 +357,9 @@ def test_live_job_visibility(bridge):
         bridge.ci_jobs["one"] = job
         bridge.ci_jobs["two"] = {**job, "vault": "unrelated"}
     try:
-        assert rpc(bridge, "gate_scorecard", job_id="one")["complete"] is False
-        assert rpc(bridge, "gate_findings", job_id="one", blocking=True)["total"] == 1
-        assert not rpc(bridge, "gate_findings", job_id="two")["ok"]
+        assert rpc(bridge, "ci_status", job_id="one")["complete"] is False
+        assert rpc(bridge, "ci_findings", job_id="one", blocking=True)["total"] == 1
+        assert not rpc(bridge, "ci_findings", job_id="two")["ok"]
     finally:
         with bridge._ci_jobs_lock:
             bridge.ci_jobs.clear()
@@ -411,9 +417,9 @@ def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
 
 def test_anchor_span_patch_to_native_mil_conversion_and_lock_defaults():
     catalog = create_mcp_server().catalog
-    anchors_tool = catalog.get("eprjphys_remedy_anchors")
-    orch_tool = catalog.get("eprjphys_workbench_orchestrate")
-    assert anchors_tool is not None and anchors_tool.meta.annotations.read_only_hint is True
+    anchors_tool = catalog.get("eprjphys_patch_plan_route")
+    orch_tool = catalog.get("eprjphys_workbench_apply_route")
+    assert anchors_tool is not None and anchors_tool.meta.annotations.read_only_hint is False
     assert orch_tool is not None and orch_tool.meta.annotations.read_only_hint is False
 
     patch = {
@@ -553,7 +559,7 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     data = saved(bridge)
     planned = rpc(
         bridge,
-        "remedy_anchors",
+        "patch_plan_route",
         board_ref=data["board_ref"],
         pair="USB",
         anchors=[
@@ -589,12 +595,23 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     target = {"target_client_id": "panel_orch", "target_document_uuid": "pcb_mini2"}
 
     received_commands = []
+    stale = rpc(
+        bridge,
+        "workbench_apply_route",
+        board_token="expired",
+        board_ref=data["board_ref"],
+        patch_refs=planned["patch_refs"],
+        **target,
+    )
+    assert not stale["ok"]
+    assert post(bridge, beat, session)["workbench_command"] is None
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(
             rpc,
             bridge,
-            "workbench_orchestrate",
+            "workbench_apply_route",
             board_ref=data["board_ref"],
+            waive_esd_unrouted=False,
             patch_refs=planned["patch_refs"],
             pair="USB",
             max_retries=1,
@@ -608,6 +625,9 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
                     break
                 time.sleep(0.025)
             assert command and command["action"] == "orchestrate"
+            assert command["board_token"] == data["board_token"]
+            assert command["waive_esd_unrouted"] is False
+            assert command["esd_pin_pairs_mm"] == command["esd_pin_pairs_mil"] == []
             received_commands.append(command)
             if attempt_idx == 0:
                 reply_payload = {
@@ -646,7 +666,7 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     ]
     replay = rpc(
         bridge,
-        "workbench_orchestrate",
+        "workbench_apply_route",
         board_ref=data["board_ref"],
         patch_refs=planned["patch_refs"],
         **target,
@@ -826,9 +846,12 @@ process.stdin.once('data',async () => {
                           project_uuid="project1")
             identity = rpc(bridge, "workbench_current", **target)
             assert identity["ok"] and identity["document_uuid"] == "pcb_mini2", identity
-            data = rpc(bridge, "workbench_mirror", **target)
+            blocked = rpc(bridge, "workbench_rules", dynamic=True, **target)
+            assert blocked["error_code"] == "PANEL_REQUIRED", blocked
+            data = rpc(bridge, "workbench_sync", dynamic=True, **target)
             assert data["ok"] and data["board_ref"] and "board_token" not in data, data
-            assert rpc(bridge, "board_sanity", board_ref=data["board_ref"])["valid_parse"]
+            validation = rpc(bridge, "board_validate", dynamic=True, board_ref=data["board_ref"])
+            assert validation["valid_parse"], validation
         finally:
             out, err = child.communicate(input=b"stop\n", timeout=15)
             assert child.returncode == 0, err
@@ -926,32 +949,32 @@ const host = new Function('eda','setTimeout','clearTimeout',source+
 
 
 def test_compact_mirror_preserves_followup_and_audit_access(bridge):
-    data = rpc(bridge, "workbench_mirror", gateway_export=str(BOARD), **IDENTITY)
+    data = rpc(bridge, "workbench_sync", gateway_export=str(BOARD), **IDENTITY)
     assert set(data) == {"ok", "filename", "status", "board_ref"}, data
     assert data["status"]["head_commit_id"] is None
     assert data["status"]["state"] == "untracked"
     ref = data["board_ref"]
-    assert rpc(bridge, "board_sanity", board_ref=ref)["valid_parse"]
-    assert rpc(bridge, "workbench_activity", board_ref=ref)["ok"]
-    compact = rpc(bridge, "workbench_directory", board_ref=ref)
+    assert rpc(bridge, "board_validate", board_ref=ref)["valid_parse"]
+    assert rpc(bridge, "workbench_history", board_ref=ref)["ok"]
+    compact = rpc(bridge, "workbench_workspace", board_ref=ref)
     assert compact["board_path"] and compact["repo_root"] and "board_token" not in compact
-    full = rpc(bridge, "workbench_directory", board_ref=ref, response_detail="full")
+    full = rpc(bridge, "workbench_workspace", board_ref=ref, response_detail="full")
     assert full["board_ref"] == ref and full["board_token"] and full["geometry_hash"]
     assert full["status"]["source_sha256"] and full["status"]["canonical_sha256"]
-    assert not rpc(bridge, "workbench_directory", board_ref=ref, board_token="wrong")["ok"]
-    assert not rpc(bridge, "workbench_directory", board_ref=ref, project_uuid="wrong")["ok"]
+    assert not rpc(bridge, "workbench_workspace", board_ref=ref, board_token="wrong")["ok"]
+    assert not rpc(bridge, "workbench_workspace", board_ref=ref, project_uuid="wrong")["ok"]
     saved_result = rpc(
-        bridge, "workbench_savepoint", board_ref=ref, expected_head="unborn", message="first"
+        bridge, "workbench_transaction", board_ref=ref, expected_head="unborn", message="first"
     )
     assert saved_result["ok"] and saved_result["created"], saved_result
-    again = rpc(bridge, "workbench_directory", board_ref=ref)
+    again = rpc(bridge, "workbench_workspace", board_ref=ref)
     assert again["status"]["head_commit_id"] == saved_result["commit_id"]
 
 
 def test_revision_detail_does_not_hide_risks_or_change_domain_record():
     from eprjphys.mcp.result_detail import result_view
 
-    tool = "eprjphys_workbench_mirror"
+    tool = "eprjphys_workbench_sync"
     locks = [{"owner": "another editor", "target": "PCB1.epro2"}]
     status = dict(state="metadata_only_change", head_commit_id="abc", branch="main",
                   active_locks=locks, all_locks=locks, initialized=True, canonical_changed=False,

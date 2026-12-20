@@ -11,8 +11,8 @@
 
 ### 标准调用路径
 
-1. **自动提案句柄精确预演（推荐首选）**：在 `eprjphys_power_solve` 锁定同层热点与 `editable_targets` 后，调用 `eprjphys_remedy_propose`（MCP 固定 `dry_run=true`，CLI 对应 `eprjphys remedy propose --dry-run`）自动生成通过净距检验的加宽、推挤或铜带方案；随后提取目标项的 `patch_ref` 传入 `eprjphys_remedy_whatif` 的 `patch_refs`，并附带与基线完全一致的电流、温度及回路参数完成内存预演，避免手工重录多段折线坐标。
-2. **显式候选几何请求试算**：针对当前快照已核实的走线或铺铜咽喉位置，直接向 `eprjphys_remedy_whatif` 的 `candidate_patches` 提交结构化几何请求（若需与新增过孔、同封装去耦电容在严格变更数量上限下组合寻优，转入 [多物理场联合预算寻优](joint-budget.md) 的 `config.joint_synthesis.candidates`）。
+1. **自动提案句柄精确预演（推荐首选）**：在 `eprjphys_power_solve` 锁定同层热点与 `editable_targets` 后，调用 `eprjphys_patch_propose`（MCP 固定 `dry_run=true`，CLI 对应 `eprjphys patch propose --dry-run`）自动生成通过净距检验的加宽、推挤或铜带方案；随后提取目标项的 `patch_ref` 传入 `eprjphys_patch_preview` 的 `patch_refs`，并附带与基线完全一致的电流、温度及回路参数完成内存预演，避免手工重录多段折线坐标。
+2. **显式候选几何请求试算**：针对当前快照已核实的走线或铺铜咽喉位置，直接向 `eprjphys_patch_preview` 的 `candidate_patches` 提交结构化几何请求（若需与新增过孔、同封装去耦电容在严格变更数量上限下组合寻优，转入 [多物理场联合预算寻优](joint-budget.md) 的 `config.joint_synthesis.candidates`）。
 
 ### 输入结构化字段域
 
@@ -20,7 +20,7 @@
 | :--- | :--- | :--- |
 | **走线加宽与偏心推挤**（`kind: "widen_trace"` 或 `"shove_trace"`） | `target_width_mm`, `trace_index`, `layer`, `start_mm`, `end_mm`, `x_mm`, `y_mm`, `net`, `patch_id` | `target_width_mm` 为必填目标线宽（mm）。目标走线通过三种锚点之一指定：① 当前快照 `editable_targets` 给出的非负整数 `trace_index`；② `layer` 加线段起止二元坐标 `start_mm`、`end_mm`；③ `layer` 加线段上拾取点 `x_mm`、`y_mm`。请求 `widen_trace` 时，内核优先验证同轴中心加宽，单侧受阻而对侧净距充裕时会自动搜索偏心让位肩段路线。 |
 | **铺铜咽喉同层铜带搭桥**（`kind: "add_copper_strap"`） | `layer`, `x_mm`, `y_mm`, `target_width_mm`, `net`, `patch_id` | 必填所在铜层 `layer`、铺铜细颈咽喉附近的毫米坐标 `x_mm` 与 `y_mm` 以及期望桥接铜带宽度 `target_width_mm`（`net` 可选，默认继承当前分析电源轨）。几何规划器在咽喉两侧连续同网厚铜区之间自动搜索满足异网安全净距的短跨接铜带。 |
-| **批次隔离与电热一致性工况域** | `board_ref`, `patch_refs`, `coupled`, `ambient_temp_c`, `device_powers_w`, `intent_path`, `current_a`, `dx_mm`, `include_loop_gnd` | 不同板卡版本或不同电源轨的候选必须拆分为独立调用提交（混传跨板或跨轨句柄会返回 `HANDLE_CONFLICT` 且不执行）；需评估局部温升改善时，改前基线与 `eprjphys_remedy_whatif` 必须同步开启 `coupled=true` 并保持环境温度、器件热耗散功率与激励电流严格一致。 |
+| **批次隔离与电热一致性工况域** | `board_ref`, `patch_refs`, `coupled`, `ambient_temp_c`, `device_powers_w`, `intent_path`, `current_a`, `dx_mm`, `include_loop_gnd` | 不同板卡版本或不同电源轨的候选必须拆分为独立调用提交（混传跨板或跨轨句柄会返回 `HANDLE_CONFLICT` 且不执行）；需评估局部温升改善时，改前基线与 `eprjphys_patch_preview` 必须同步开启 `coupled=true` 并保持环境温度、器件热耗散功率与激励电流严格一致。 |
 
 ### 工程交付与改后衔接字段
 
@@ -38,7 +38,7 @@
 - **`no_clear_strap`（局部无净距合规搭桥走廊）**：表明在指定细颈坐标处无法找到既达到 `target_width_mm`、又与周边异网铜皮/钻孔保持法定安全净距、且两端均可靠落入连续同网厚铜区的桥接路线。常见于两侧异网过孔或焊盘间距已锁死在工艺极限，或拾取坐标并未处于真实同网铺铜咽喉上。遇到该阻断码严禁擅自放宽安全净距规则或虚构跨断路铜带，应改用移孔重铺铜或跨层过孔分流策略。
 - **`not_wider`（或 `insufficient_widen_delta` / `below_min_width`）**：请求的目标宽度未比原走线宽出最小有效拓宽增量，或低于板级设计规则允许的最小线宽，不具备实际减阻工程价值。
 - **`stale_trace_geometry`（或 `unknown_trace`）**：所引用的走线序号或端点几何锚点与当前板卡快照失配（例如板卡在宿主 EDA 中微调重存后仍沿用了上一轮的旧序号）。必须用最新板卡路径刷新 `board_ref` 并重跑 `eprjphys_power_solve` 获取当前快照的 `editable_targets`。
-- **同批候选空间冲突**：当同一请求内提交的多条邻近推挤走线或同一咽喉多档宽度铜带争抢同一侧净距走廊时，会产生互斥冲突；应将冲突候选拆开单独调用 `eprjphys_remedy_whatif` 逐一比选。
+- **同批候选空间冲突**：当同一请求内提交的多条邻近推挤走线或同一咽喉多档宽度铜带争抢同一侧净距走廊时，会产生互斥冲突；应将冲突候选拆开单独调用 `eprjphys_patch_preview` 逐一比选。
 
 ### 前后电热指标收益判读
 

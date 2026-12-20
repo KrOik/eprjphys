@@ -17,19 +17,19 @@
 
 | 评估阶段 | MCP 工具名 | CLI 命令路径 | 适用场景与核心产出 |
 | :--- | :--- | :--- | :--- |
-| 1. 负载目标阻抗核查 | `eprjphys_power_pdntarget` | `eprjphys power pdntarget` | 按允许纹波与瞬态阶跃电流核算各负载引脚处的阻抗比 `worst_ic_pdn_ratio` 与超标频段 |
-| 2. 宽带 PDN 剖面扫频 | `eprjphys_power_zprofile` | `eprjphys power zprofile` | 提取负载端完整频域阻抗曲线 $|Z(f)|$、谐振峰位置与动态负载阶跃响应 |
-| 3. 单一位号换料预演 | `eprjphys_remedy_whatif` | —（MCP 内存虚拟预演） | 在 `candidate_patches` 中传入单个 `fit_mlcc` 并开启 `include_pdn_preview=true`，快速审阅 `pdn_preview` |
-| 4. 多位号批量排名寻优 | `eprjphys_power_viastudy` / `eprjphys_signal_loopstudy` | `eprjphys power viastudy` / `eprjphys signal loopstudy` | 通过 `config.joint_synthesis` 批量提取各位号 `mounting_esl_nh`，输出单项排名 `singleton_summaries` 或多颗组合解 |
+| 1. 负载目标阻抗核查 | `eprjphys_power_pdn_target` | `eprjphys power pdn-target` | 按允许纹波与瞬态阶跃电流核算各负载引脚处的阻抗比 `worst_ic_pdn_ratio` 与超标频段 |
+| 2. 宽带 PDN 剖面扫频 | `eprjphys_power_pdn_impedance` | `eprjphys power pdn-impedance` | 提取负载端完整频域阻抗曲线 $|Z(f)|$、谐振峰位置与动态负载阶跃响应 |
+| 3. 单一位号换料预演 | `eprjphys_patch_preview` | —（MCP 内存虚拟预演） | 在 `candidate_patches` 中传入单个 `fit_mlcc` 并开启 `include_pdn_preview=true`，快速审阅 `pdn_preview` |
+| 4. 多位号批量排名寻优 | `eprjphys_power_via_study` / `eprjphys_signal_return_study` | `eprjphys power via-study` / `eprjphys signal return-study` | 通过 `config.joint_synthesis` 批量提取各位号 `mounting_esl_nh`，输出单项排名 `singleton_summaries` 或多颗组合解 |
 
 调用前须先确认目标供电轨、参考地网、负载端器件、上游稳压源等效阻抗、实际工作电压、环境温度与目标阻抗掩模（电源轨工况意图管理详见[整轨直流压降与电热分析](dc-ir-drop.md)）；结构化输入分为以下四个字段域：
 
 - **板卡、意图与工作点基线域**：顶层传入 `board_ref`（或 `board_path`）与可选 `intent_path`；`config`（或 `whatif` 顶层）指定目标供电网络 `net`、参考地网络 `gnd_net`、直流网格步长 `dx_mm`、工作电压 `voltage_v`、环境或局部工作温度 `ambient_temp_c` / `temp_c` 以及负载电流分配 `sink_currents` / `sink_weights`。
 - **PDN 频带、源模型与目标掩模域**：
-  - `eprjphys_power_pdntarget` 的 `config`：允许电压纹波百分比 `ripple_pct`、瞬态阶跃电流 `step_a`、扫频范围 `f_min_hz` / `f_max_hz` 与点数 `points`、显式阻抗掩模 `mask`，以及稳压源等效输出电阻 `source_r_ohm` 与输出电感 `source_l_nh`。
+  - `eprjphys_power_pdn_target` 的 `config`：允许电压纹波百分比 `ripple_pct`、瞬态阶跃电流 `step_a`、扫频范围 `f_min_hz` / `f_max_hz` 与点数 `points`、显式阻抗掩模 `mask`，以及稳压源等效输出电阻 `source_r_ohm` 与输出电感 `source_l_nh`。
   - `joint_synthesis.pdn` 与 `targets.pdn_mask`：`pdn.band_hz` 指定重点优化的起止频率二元列表，`pdn.points` 指定频域采样点数，`pdn.source_r_ohm` 与 `pdn.source_l_nh` 定义上游电源低频边界；`targets.pdn_mask` 传入按频率严格升序排列的正数频率（Hz）与目标阻抗上限（Ω）点对序列。
 - **同封装电容位号候选域**：
-  - 单项预演（`eprjphys_remedy_whatif`）：在 `candidate_patches` 中传入 `kind="fit_mlcc"`、目标位号 `refdes` 与目标真实料号 `mpn`，同时可附带 `pdn`、`catalog` 与 `include_pdn_preview=true`。
+  - 单项预演（`eprjphys_patch_preview`）：在 `candidate_patches` 中传入 `kind="fit_mlcc"`、目标位号 `refdes` 与目标真实料号 `mpn`，同时可附带 `pdn`、`catalog` 与 `include_pdn_preview=true`。
   - 批量与组合寻优（`config.joint_synthesis`）：在 `budget.M` 中设定允许换料或补装的颗数上限，在 `candidates.mlcc` 中列出候选 `{refdes, mpn}` 数组，并保持 `include_singleton_summary=true`（及 `singleton_top_n`）以输出每个位号独立换装时的完整物理指标对比。**严守同封装已布通前提**：候选位号仅限板上已与目标供电网及参考地网完成真实铜皮布线的两焊盘同封装位置（包含已接通铜皮的 DNP 预留位）；同一 `refdes` 下若提供多款备选 `mpn`，求解器自动将其视为互斥选项。
 - **真实物料与二类介质降额目录域（`catalog`）**：
   - 当引入内置库以外的新商业料号或特定厂商实测模型时，在 `catalog`（支持最多 128 款以 `mpn` 为键的物料条目）中显式声明：封装代码 `package`、制造商 `manufacturer`、零偏压标称容值法拉 `nominal_f`、额定直流电压 `rated_v`、等效串联电阻 `esr_ohm`、封装固有等效串联电感亨利 `esl_h` 以及介质类型 `dielectric`。
@@ -42,7 +42,7 @@
 - **安装电感 `mounting_esl_nh` 的两类证据等级（`coupled_copper` 对比 `mounting_package_only` 下界警示）**：高频去耦效率的核心判据是提取出的位号安装电感 `mounting_esl_nh` 及其提取方法标志：
   - **`coupled_copper`（真实铜皮耦合提取）**：表明求解器在局部高频场窗口内成功追踪并闭合了该电容供电焊盘与接地焊盘经扇出走线、过孔至参考平面的完整耦合回路，算得的纳亨级 `mounting_esl_nh` 真实反映了该位号的版图扇出质量，可直接用于跨位号横向比选。
   - **`mounting_package_only`（扇出超范围零安装电感下界警示）**：当某位号的供电扇出线或地回流路径过长、超出局部耦合提取窗口或局部铜回路受限未能闭合时，其 `evidence_flags` 会标记 `mounting_package_only`，并将 `mounting_esl_nh` 暂按零计入（仅计器件本体封装 ESL），同时置位 `review_required` 与 `requires_engineering_review`。**该零值绝不代表此位号拥有零寄生电感的理想物理扇出，恰恰相反，它提示该位号扇出路径过远、真实安装电感未知且偏大**。即便此类位号因“按零计入安装电感”在自动数值榜单中排在首位，也必须保留原始输出排名、如实披露该下界乐观偏差，并重点列出具备完整 `coupled_copper` 提取值的近端位号作为可靠工程对照。
-- **跨求解器 DC 基线不可混算与既有电容模型溯源**：`eprjphys_remedy_whatif` 的直接预演与 `viastudy` / `loopstudy` 的联合试算采用不同的直流有限体积离散模型，馈入 PDN 网络的等效铜阻基线亦不尽相同；**一切阻抗与压降收益只能在各自同一次调用的同一套模型基线内计算，严禁将不同工具输出的绝对值跨基线相减**。此外，切换确认前后的工况意图文件或既有板上电容的模型参数来源差异，均可能导致候选位号换榜；对缺失封装尺寸、焊盘未连通或缺少额定电压依据的位号仅报告阻断原因，严禁强行捏造寄生参数，最终方案须经工程师核对实体焊盘、原理图 BOM、采购可获得性及实板测量确认。
+- **跨求解器 DC 基线不可混算与既有电容模型溯源**：`eprjphys_patch_preview` 的直接预演与 `viastudy` / `loopstudy` 的联合试算采用不同的直流有限体积离散模型，馈入 PDN 网络的等效铜阻基线亦不尽相同；**一切阻抗与压降收益只能在各自同一次调用的同一套模型基线内计算，严禁将不同工具输出的绝对值跨基线相减**。此外，切换确认前后的工况意图文件或既有板上电容的模型参数来源差异，均可能导致候选位号换榜；对缺失封装尺寸、焊盘未连通或缺少额定电压依据的位号仅报告阻断原因，严禁强行捏造寄生参数，最终方案须经工程师核对实体焊盘、原理图 BOM、采购可获得性及实板测量确认。
 
 ## Layout 与仿真优化方向
 

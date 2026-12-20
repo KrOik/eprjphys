@@ -473,7 +473,9 @@ async function main() {{
   const pingRes = await mgr.getHandlers()['/bridge/eprjphys/ping']();
   assert.equal(pingRes.tag, 'v2');
 
-  mgr.confirmTask();
+  assert.equal(mgr.getStatus().state, 'probation');
+  assert.equal(mgr.confirmTask, undefined);
+  await mgr.taskModule.handlers['/bridge/eprjphys/v2check']();
   assert.equal(mgr.getStatus().state, 'confirmed');
   assert.equal(mgr.getStatus().confirmedTasks, 1);
 

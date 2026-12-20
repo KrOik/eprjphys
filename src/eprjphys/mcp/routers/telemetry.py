@@ -21,7 +21,6 @@ router = DomainRouter(domain="telemetry", default_toolset="telemetry")
 
 @router.tool(
     "summary",
-    description="Inspect local zero-PII telemetry rollup and spool status.",
     request_model=TelemetrySummaryRequest,
     response_model=TelemetrySummaryResponse,
     lane="normal",
@@ -36,7 +35,6 @@ def handle_telemetry_summary(
 
 @router.tool(
     "privacy",
-    description="Inspect or update telemetry consent and remote exporter configuration.",
     request_model=TelemetryPrivacyRequest,
     response_model=TelemetryPrivacyResponse,
     lane="write",

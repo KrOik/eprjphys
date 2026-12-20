@@ -1,51 +1,48 @@
-"""Single source of truth for every canonical command name (CLI, MCP, extension).
-
-Naming rules:
-* R1 prefix -- CLI ``eprjphys <domain> <action>``; MCP ``eprjphys_<domain>_<action>``;
-               JLC extension menu ids / registerFn ``eprjphys<Domain><Action>`` (camelCase).
-* R2 blocklist -- no domain/action token equals a common library or platform command
-                  (see :data:`BLOCKLIST`).
-* R3 first letter -- domain initials are unique; action initials are unique per domain.
-* R4 distinct -- across *all* tokens: no duplicates, no shared 3-letter prefix,
-                 Levenshtein distance >= 3, and no token is a substring of another.
-* R5 mapping -- tokens are lowercase ASCII letters only, so the MCP name maps to the CLI
-                path by replacing ``_`` with a space.
-* R6 single source -- every surface imports names from this module.
-"""
+"""Canonical CLI/MCP vocabulary and intent search. See skills/eprjphys/tool-contract.md."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
 PREFIX: str = "eprjphys"
+STANDARD_PROFILE = "standard"
+PCB_PROFILE = "pcb-probes"
+PCB_MCP_PATH = f"/mcp/{PCB_PROFILE}"
 
 Surface = Literal["cli", "mcp"]
 
 DOMAINS: Mapping[str, str] = MappingProxyType(
     {
-        "workbench": "Connected EDA panels and private hardware workspaces",
+        "workbench": "Live EDA panels, PCB sync, DRC, routing and workspace commits",
         "board": "Board structure, local geometry and two-revision physics contrast",
-        "chronicle": "Hardware revision store (content-addressed VCS)",
+        "vcs": "Hardware revision store (content-addressed VCS)",
         "engine": "Local engine runtime metrics",
-        "gate": "Hardware CI signoff",
-        "hallmark": "Implicit blind watermark weaving and verification",
+        "ci": "Hardware CI signoff",
+        "watermark": "Implicit blind watermark weaving and verification",
         "intent": "power-intent.yaml drafting and editing",
         "kit": "Tool self-information and self-checks",
-        "macro": "Declarative DAG design plans",
+        "plan": "Declarative DAG design plans",
         "power": "Power integrity / electro-thermal analysis",
-        "remedy": "Patch proposal and what-if preview",
-        "signal": "Signal integrity",
+        "patch": "PCB patches, route planning, length matching and what-if comparisons",
+        "signal": "Signal integrity, impedance, crosstalk, waveforms and ground return",
         "telemetry": "Zero-PII usage telemetry, privacy settings, and export",
         "unsafe": "Opt-in raw escape hatches (hidden by default)",
     }
 )
 
-# Dedicated top-level CLI transport & daemon lifecycle subcommands (`eprjphys mcp ...`,
-# `eprjphys daemon ...`). Kept separate from `DOMAINS` because MCP/CLI transport terms
-# (`mcp`, `stdio`, `daemon`, `start`, `stop`, `status`, `run`) are intentionally in BLOCKLIST.
+CANONICAL_TOOLSETS: Mapping[str, str] = MappingProxyType(
+    {
+        "core": "Tool discovery, session management and bounded result reads.",
+        "patch_write": "Apply authorized copper or stitching changes to a saved PCB.",
+        **DOMAINS,
+    }
+)
+
 CLI_TRANSPORT_COMMANDS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "mcp": ("stdio", "standalone", "serve-http"),
@@ -63,6 +60,8 @@ class CommandName:
     action: str
     surfaces: frozenset[Surface]
     summary: str
+    keywords: tuple[str, ...] = ()
+    study: str | None = None
 
     @property
     def cli_path(self) -> tuple[str, str]:
@@ -91,565 +90,699 @@ _BOTH = frozenset({"cli", "mcp"})
 
 
 def mcp_name(domain: str, action: str) -> str:
-    return f"{PREFIX}_{domain}_{action}"
+    return f"{PREFIX}_{domain}_{action.replace('-', '_')}"
 
 
 def extension_id(domain: str, action: str) -> str:
-    return f"{PREFIX}{domain.capitalize()}{action.capitalize()}"
+    return PREFIX + domain.capitalize() + "".join(w.capitalize() for w in action.split("-"))
 
 
 BOARD_STUDIES = (
-    CommandName("board", "readiness", _BOTH, "Audit missing stackup, interface and power inputs."),
     CommandName(
-        "signal", "fabband", _BOTH, "Compare impedance tolerances and cross-section fields."
+        "board",
+        "readiness",
+        _BOTH,
+        "Audit missing stackup, interface and power inputs.",
+        ("缺失输入", "就绪"),
+        study="readiness",
+    ),
+    CommandName(
+        "signal",
+        "impedance-tolerance",
+        _BOTH,
+        "Check impedance tolerance and 2D cross-section fields across fabrication variations.",
+        ("阻抗公差", "截面"),
+        study="fabband",
     ),
     CommandName(
         "signal",
         "waveform",
         _BOTH,
-        "Analyze routed channels, TDR and PRBS7 eyes.",
+        "Analyze routed channels, TDR impedance profiles and PRBS7 eye diagrams.",
+        ("眼图", "波形", "反射"),
+        study="waveform",
     ),
     CommandName(
         "signal",
-        "xtalk",
+        "crosstalk",
         _BOTH,
-        "Scan edge and broadside NEXT/FEXT coupling. "
-        "Config: profile, rise_ps, refine, threshold_pct, top_n.",
+        "Scan edge and broadside NEXT/FEXT crosstalk between traces.",
+        ("串扰", "近端", "远端"),
+        study="xtalk",
     ),
     CommandName(
         "signal",
         "exposure",
         _BOTH,
-        "Rank interference around clock, switching and explicit source nets. "
-        "Config: sources, radius_mm, profile, rise_ps, source_edges_ps, "
-        "source_swings_mv, source_tones, refine, top_n.",
+        "Rank EMI and switching interference near clocks and aggressor nets.",
+        ("辐射", "干扰", "晶振"),
+        study="exposure",
     ),
     CommandName(
         "signal",
         "tradeoff",
         _BOTH,
-        "Batch compare differential sections. Config: pair [P,N], candidates "
-        "[{width_mm,gap_mm}], target_ohm, max_span_mm, solver, top_n. Preview only.",
+        "Compare candidate differential trace widths and gaps.",
+        ("线宽", "间距", "权衡"),
+        study="tradeoff",
     ),
     CommandName(
         "board",
         "hazards",
         _BOTH,
-        "Inspect pour necks, thin remnants, islands and same-net component bridges. "
-        "Config: width_mm, internal_links [{ref,pins,evidence}], top_n.",
+        "Find copper necks, thin remnants, isolated pours and same-net bridges.",
+        ("孤岛", "铜皮", "咽喉"),
+        study="hazards",
     ),
     CommandName(
-        "signal", "netlist", _BOTH, "Export Touchstone and passive SPICE as a ZIP archive."
+        "signal",
+        "netlist",
+        _BOTH,
+        "Export a ZIP of Touchstone S-parameters and passive SPICE netlists.",
+        ("网表导出", "散射参数"),
+        study="netlist",
     ),
-    CommandName("power", "pdntarget", _BOTH, "Compare each load impedance against a target mask."),
+    CommandName(
+        "power",
+        "pdn-target",
+        _BOTH,
+        "Check PDN impedance against each load's frequency mask.",
+        ("目标阻抗", "掩模"),
+        study="pdntarget",
+    ),
 )
-
-STANDARD_PROFILE = "standard"
-PCB_PROFILE = "pcb-probes"
-PCB_MCP_PATH = f"/mcp/{PCB_PROFILE}"
 
 PAD_PROBES = (
     CommandName(
         "board",
-        "neighborhood",
+        "inspect",
         _BOTH,
-        "Inspect parts, pad pairs and local obstacles. Preview or verify moves and target poses.",
+        "Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for "
+        "local refs, pad distances (pairs) or virtual component moves.",
+        ("图片", "图像", "截图", "看板", "测距", "焊盘", "尺寸", "预移"),
     ),
     CommandName(
         "power",
         "resistance",
         _BOTH,
-        "Solve DC copper resistance and drop at explicit pads on saved boards.",
+        "Measure DC resistance and voltage drop between explicit pads on saved copper.",
+        ("电阻", "焊盘压降", "固定端点"),
     ),
 )
 
 LIVE_COMMANDS = (
     CommandName(
-        "workbench",
-        "savepoint",
+        "vcs",
+        "revert",
         _BOTH,
-        "Commit a synchronized revision and CI settings, run gates, compare parent. "
-        "Use after each saved layout change. expected_head is a commit ID or unborn.",
+        "Restore a clean PCB to a revision, append a reverse commit and revalidate.",
+        ("回滚", "恢复历史版本", "反向提交"),
     ),
     CommandName(
         "workbench",
-        "native",
+        "transaction",
         _BOTH,
-        "Run host DRC on the selected PCB and return host_drc for gate verdict.",
+        "Commit with CI rollback, revert a revision, verify HEAD or resume editor sync.",
+        ("自动化事务", "commit and signoff", "工作区提交", "提交并签核", "保存并提交"),
+    ),
+    CommandName(
+        "workbench",
+        "drc",
+        _BOTH,
+        "Run native DRC on the live PCB. Returns host_drc for CI.",
+        ("native", "宿主", "原生", "实时", "在线", "检查设计规则", "设计规则检查"),
     ),
     CommandName(
         "workbench",
         "peers",
         _BOTH,
-        "List connected PCB panels and separately identify cached boards in this vault.",
+        "List connected EDA panels, readiness and cached boards.",
+        ("连接", "面板", "在线列表", "客户端"),
     ),
     CommandName(
         "workbench",
         "current",
         _BOTH,
-        "Read active project and PCB identity without implicitly exporting or committing.",
+        "Identify the active EDA project and PCB without exporting.",
+        ("当前", "选中", "活动板"),
     ),
     CommandName(
         "workbench",
-        "mirror",
+        "sync",
         _BOTH,
-        "Synchronize the selected live PCB to its private workspace without committing.",
+        "Sync the live PCB or a gateway_export file to its workspace and return board_ref "
+        "without committing.",
+        ("同步", "保存板", "快照", "刷新"),
     ),
     CommandName(
         "workbench",
-        "directory",
+        "workspace",
         _BOTH,
-        "Resolve a synchronized board, its private workspace, revision and lock state.",
+        "Locate a synced board, workspace, revision and lock state.",
+        ("工作区", "目录"),
     ),
     CommandName(
         "workbench",
         "zoom",
         _BOTH,
-        "Focus the selected PCB canvas at x_mm, y_mm without editing geometry.",
+        "Zoom the live canvas to x_mm, y_mm without editing copper.",
+        ("定位", "缩放", "画布"),
     ),
     CommandName(
         "workbench",
         "focus",
         _BOTH,
-        "Reveal a workspace in the connected EprjPhys panel.",
+        "Open a workspace view in the live EDA panel.",
+        ("打开面板", "切换视图"),
     ),
     CommandName(
         "workbench",
-        "thresholds",
+        "rules",
         _BOTH,
-        "Read saved CI rules or current live panel overrides and limits.",
+        "Read saved CI rules from repo_root or the live panel's limits.",
+        ("规则", "阈值"),
     ),
     CommandName(
         "workbench",
-        "activity",
+        "history",
         _BOTH,
-        "Page through recent physics analysis summaries for the synchronized board.",
+        "List recent physics analyses for a synced board.",
+        ("分析历史", "历史记录"),
     ),
     CommandName(
-        "remedy",
-        "meander",
+        "patch",
+        "plan-length-match",
         _BOTH,
-        "Plan uniform-width differential or single-net length-matching meanders.",
-    ),
-    CommandName(
-        "workbench",
-        "equalize",
-        _BOTH,
-        "Apply length-matching meander patches and sync diff/equal-length rules in live EDA.",
-    ),
-    CommandName(
-        "remedy",
-        "anchors",
-        _BOTH,
-        "Plan constrained anchor-to-anchor trunk/branch routes, interval meanders, "
-        "and optional DSN isolation.",
+        "Plan length matching on existing traces. Returns meander patches for review.",
+        ("length matching", "规划", "预览", "等长", "蛇形", "长度匹配"),
     ),
     CommandName(
         "workbench",
-        "orchestrate",
+        "apply-length-match",
         _BOTH,
-        "Atomically apply locked anchor-span routes and interval meanders in live EDA.",
+        "Apply approved length-matching meanders and synchronize differential pair rules in the "
+        "live editor.",
+        ("length matching", "应用", "写入", "执行", "等长", "蛇形", "长度匹配"),
     ),
     CommandName(
-        "gate",
-        "scorecard",
+        "patch",
+        "plan-route",
         _BOTH,
-        "Read CI status by commit, target and optional report ID.",
+        "Plan differential or constrained routes between anchors. Select one writer. Use "
+        "ordered patch_refs for panel or execution.actions for gateway. Optional DSN and "
+        "Freerouting SES exports require new files.",
+        ("routing", "规划", "布线", "锚点", "差分走线"),
     ),
     CommandName(
-        "gate",
+        "workbench",
+        "apply-route",
+        _BOTH,
+        "Apply a ready_for_panel route using its board_ref and all ordered patch_refs.",
+        ("routing", "应用", "写入", "执行", "布线", "走线"),
+    ),
+    CommandName(
+        "ci",
+        "status",
+        _BOTH,
+        "Read signoff status by commit, target, report_id or active job_id.",
+        ("签核状态", "任务状态", "门禁状态"),
+    ),
+    CommandName(
+        "ci",
         "findings",
         _BOTH,
-        "Page through archived CI findings including coordinates, stage and severity.",
+        "Read archived or active CI findings including DRC violations, severity and coordinates.",
+        (
+            "stored",
+            "archived",
+            "saved drc",
+            "存储",
+            "保存的",
+            "已保存",
+            "归档",
+            "历史",
+            "上次",
+            "上一版",
+            "违规",
+            "问题清单",
+        ),
     ),
     CommandName(
-        "gate",
-        "regression",
+        "ci",
+        "diff",
         _BOTH,
-        "Compare two CI reports, finding changes and metric differences.",
+        "Compare two CI reports for changes to findings and metrics.",
+        ("报告对比", "签核对比"),
     ),
 )
 
-COMMANDS: tuple[CommandName, ...] = (
+COMMANDS = (
     *LIVE_COMMANDS,
     *BOARD_STUDIES,
     *PAD_PROBES,
-    CommandName("power", "zprofile", _BOTH, "Sweep differential PDN impedance and load steps."),
-    CommandName("power", "margins", _BOTH, "Check two-sided voltage tolerance budgets."),
+    CommandName(
+        "power",
+        "pdn-impedance",
+        _BOTH,
+        "Sweep PDN impedance Z(f) and transient load-step droop.",
+        ("电源阻抗", "负载阶跃", "瞬态"),
+    ),
+    CommandName(
+        "power",
+        "margins",
+        _BOTH,
+        "Check DC voltage and AC ripple against rail tolerance budgets.",
+        ("电压裕量", "纹波"),
+    ),
     CommandName(
         "power",
         "crosstalk",
         _BOTH,
-        "Analyze converter noise at signal receivers.",
+        "Analyze converter noise coupled to signal receivers.",
+        ("开关噪声", "电源串扰"),
     ),
-    CommandName("intent", "hydrate", _BOTH, "Import power trees and passive part models."),
-    # kit
-    CommandName("kit", "about", _CLI, "Print package version."),
     CommandName(
-        "kit",
-        "preflight",
+        "intent",
+        "import",
         _BOTH,
-        "Inspect solver stack and lceda-pro CLI availability.",
+        "Import power trees and passive part models into a power intent.",
+        ("导入", "供电树"),
     ),
     CommandName(
         "kit",
-        "calibrate",
-        _BOTH,
-        "Run built-in analytical vs FVM self-check benchmark.",
-    ),
-    CommandName(
-        "kit",
-        "durations",
+        "info",
         _CLI,
-        "Aggregate or compare timing JSONL telemetry.",
+        "Print version, demo and skill paths or MCP client configuration.",
+        ("版本", "配置"),
+    ),
+    CommandName(
+        "kit",
+        "doctor",
+        _BOTH,
+        "Diagnose solver dependencies and lceda-pro availability.",
+        ("环境", "自检", "诊断"),
+    ),
+    CommandName(
+        "kit",
+        "benchmark",
+        _BOTH,
+        "Benchmark the solvers against analytical and reference results.",
+        ("基准", "校准"),
+    ),
+    CommandName(
+        "kit",
+        "timing",
+        _CLI,
+        "Aggregate or compare timing JSONL files.",
+        ("耗时",),
+    ),
+    CommandName(
+        "kit",
+        "artifact",
+        _MCP,
+        "Read only the needed JSON by artifact_id and optional pointer. Resume with next_offset "
+        "and the same pointer. Join text chunks before parsing.",
+        ("续读", "分段读取", "大结果"),
     ),
     CommandName(
         "kit",
         "tools",
         _MCP,
-        "Inspect, enable, disable, or reset active MCP session toolsets.",
-    ),
-    # board
-    CommandName(
-        "board",
-        "sanity",
-        _BOTH,
-        "Parse and validate board structure and stackup.",
+        "Find tools by task with action=list and optional query. Enable, disable or reset "
+        "toolsets in a dynamic session.",
+        ("工具", "解锁工具", "启用", "禁用", "重置"),
     ),
     CommandName(
         "board",
-        "contrast",
+        "validate",
         _BOTH,
-        "Compare two board revisions for physics regressions.",
+        "Validate PCB geometry and stackup. Includes a labeled board image unless "
+        "include_image=false.",
+        ("检查板", "板图", "全板图片", "层叠", "解析"),
+    ),
+    CommandName(
+        "board",
+        "diff",
+        _BOTH,
+        "Compare two saved boards for power, return-path and impedance regressions. "
+        "MCP out_markdown exports require a new file.",
+        ("compare boards", "物理回归", "板卡对比", "两块板"),
     ),
     CommandName(
         "board",
         "pinout",
         _BOTH,
-        "Extract universal project schematic pinout and netlist.",
+        "Query schematic pages, parts, nets and pins or check parity with the PCB. "
+        "MCP out_path exports require a new file.",
+        ("原理图", "引脚", "管脚", "网络表"),
     ),
     CommandName(
         "board",
         "topology",
         _BOTH,
-        "Extract power tree, clock tree, data-flow cascades, and pathway component counts.",
+        "Trace power, clock and data-flow paths across components.",
+        ("拓扑", "电源树", "时钟树"),
     ),
-    # intent
     CommandName(
         "intent",
         "draft",
         _BOTH,
-        "Draft an unconfirmed power-intent.yaml.",
+        "Draft a power-intent YAML file from a board or netlist.",
+        ("草拟", "生成工况"),
     ),
     CommandName(
         "intent",
-        "glance",
+        "read",
         _MCP,
-        "Read power-intent rails.",
+        "Read saved power rails and operating conditions.",
+        ("查看工况", "读取意图"),
     ),
     CommandName(
         "intent",
-        "amend",
+        "update",
         _MCP,
-        "Update power-intent rails.",
+        "Update power rail definitions and operating conditions.",
+        ("更新工况", "修改意图"),
     ),
-    # power
     CommandName(
         "power",
         "solve",
         _BOTH,
-        "2.5D DC IR-drop, via, electro-thermal, and return-path analysis.",
+        "Solve DC IR drop, current density, via loading, return path and coupled temperature "
+        "for one rail.",
+        ("ir drop", "压降", "直流压降", "温升", "电热", "电流密度"),
     ),
     CommandName(
         "power",
-        "triage",
+        "scan",
         _BOTH,
-        "Scan all power rails and rank worst-first.",
+        "Scan all power rails and rank worst voltage drops and thermal risks.",
+        ("全板压降", "全部电源轨", "扫描"),
     ),
     CommandName(
         "power",
         "heatmap",
         _BOTH,
-        "Render the offline HTML heatmap report.",
+        "Write an offline HTML heatmap report.",
+        ("热力图", "热图"),
     ),
-    CommandName("power", "viastudy", _BOTH, "Preview via current sharing and DC voltage drop."),
-    CommandName("signal", "loopstudy", _BOTH, "Preview ground vias and decoupling changes."),
+    CommandName(
+        "power",
+        "via-study",
+        _BOTH,
+        "Preview via current sharing and DC voltage drop after virtual edits.",
+        ("过孔分流", "过孔研究"),
+    ),
+    CommandName(
+        "signal",
+        "return-study",
+        _BOTH,
+        "Preview return-loop impedance after ground via or decoupling changes.",
+        ("回流阻抗", "去耦预演"),
+    ),
     CommandName(
         "signal",
         "coverage",
         _BOTH,
-        "Geodesic return and pour stitching coverage.",
+        "Measure return-path and ground-pour stitching coverage.",
+        ("回流覆盖率", "缝合覆盖"),
     ),
-    CommandName("remedy", "stitch", _BOTH, "Plan four-step fanout and DRC-gated stitching."),
-    # signal
+    CommandName(
+        "patch",
+        "stitch",
+        _BOTH,
+        "Preview fanout and stitching vias. For authorized MCP edits use patch_apply_stitch.",
+        ("缝合", "接地过孔", "扇出"),
+    ),
+    CommandName(
+        "patch",
+        "apply-stitch",
+        _MCP,
+        "Regenerate and apply stitching vias with apply=true. Preview with patch_stitch first.",
+        ("写入缝合过孔",),
+    ),
     CommandName(
         "signal",
         "impedance",
         _BOTH,
-        "Quasi-static Z0 / diff-pair impedance and skew scan.",
+        "Calculate single-ended and differential impedance, discontinuities and skew on a PCB "
+        "or cross-section.",
+        ("阻抗", "差分阻抗", "偏斜"),
     ),
     CommandName(
         "signal",
-        "gndnoise",
+        "ground-noise",
         _BOTH,
-        "2.5D copper GND return current, plane resonance, and noise coupling scan.",
+        "Analyze ground return current, plane resonance and coupled noise.",
+        ("地噪声", "地弹", "回流电流", "谐振"),
     ),
-    # remedy
     CommandName(
-        "remedy",
+        "patch",
         "propose",
         _BOTH,
-        "Propose (and optionally apply) DRC-gated patches.",
+        "Preview copper or via edits and return patch_refs. For authorized MCP edits use "
+        "patch_apply_proposal.",
+        ("补丁建议", "补强", "加宽", "补孔"),
     ),
     CommandName(
-        "remedy",
-        "whatif",
+        "patch",
+        "apply-proposal",
         _MCP,
-        "Virtual patch preview on an in-memory board copy.",
+        "Regenerate and apply up to limit rail patches with dry_run=false. Review with "
+        "patch_propose first. This does not replay individual patch_refs.",
+        ("写入补强",),
     ),
     CommandName(
-        "remedy",
-        "outcome",
+        "patch",
+        "preview",
         _MCP,
-        "Before/after comparison of a patched board.",
-    ),
-    # macro
-    CommandName(
-        "macro",
-        "launch",
-        _BOTH,
-        "Execute a declarative DAG plan.",
+        "Simulate patch_refs, candidate_patches or candidate_vias on a copy. Return a prediction.",
+        ("预演", "补丁预览", "虚拟修改"),
     ),
     CommandName(
-        "macro",
-        "recover",
-        _BOTH,
-        "Resume a DAG plan from its JSONL journal.",
+        "patch",
+        "compare",
+        _MCP,
+        "Compare before_board_ref and after_board_ref with a predicted change. "
+        "Optional output_html requires a new file.",
+        ("改后复核", "预测对比", "改善对比"),
     ),
-    # engine
+    CommandName(
+        "plan",
+        "run",
+        _BOTH,
+        "Run a multi-step design plan and record a JSONL journal.",
+        ("运行计划", "批量"),
+    ),
+    CommandName(
+        "plan",
+        "resume",
+        _BOTH,
+        "Resume a journaled design plan without replaying uncertain writes.",
+        ("恢复计划", "续跑"),
+    ),
     CommandName(
         "engine",
         "metrics",
         _BOTH,
-        "Execution history, timing, and runtime store statistics.",
-    ),
-    # chronicle
-    CommandName(
-        "chronicle",
-        "genesis",
-        _CLI,
-        "Initialize a local hardware revision store.",
+        "Read execution history, latency metrics, caches and engine build information.",
+        ("引擎指标", "运行统计"),
     ),
     CommandName(
-        "chronicle",
-        "overview",
+        "vcs",
+        "init",
         _BOTH,
-        "Show branch, HEAD, locks, and dirty state.",
+        "Initialize a hardware revision repository.",
+        ("初始化",),
     ),
     CommandName(
-        "chronicle",
-        "snapshot",
+        "vcs",
+        "status",
         _BOTH,
-        "Snapshot and record a board revision.",
+        "Show branch, HEAD, active locks and uncommitted board changes.",
+        ("status", "仓库状态", "版本状态", "板子状态", "未提交"),
     ),
     CommandName(
-        "chronicle",
-        "timeline",
+        "vcs",
+        "commit",
         _BOTH,
-        "Show the revision timeline.",
+        "Commit a saved board revision to the local repository.",
+        ("commit", "提交", "保存版本", "快照"),
     ),
     CommandName(
-        "chronicle",
-        "lineage",
-        _CLI,
-        "List, create, or switch branches.",
+        "vcs",
+        "log",
+        _BOTH,
+        "List commit history, tags and CI checks.",
+        ("日志", "提交历史", "版本历史"),
     ),
     CommandName(
-        "chronicle",
-        "milestone",
-        _CLI,
+        "vcs",
+        "branch",
+        _BOTH,
+        "List, create, switch or delete a branch. Switching moves HEAD only.",
+        ("分支",),
+    ),
+    CommandName(
+        "vcs",
+        "tag",
+        _BOTH,
         "List or create release tags.",
+        ("标签",),
     ),
     CommandName(
-        "chronicle",
-        "retrieve",
+        "vcs",
+        "checkout",
+        _BOTH,
+        "Extract a verified historical PCB file without changing HEAD.",
+        ("检出", "提取历史版本", "导出历史文件"),
+    ),
+    CommandName(
+        "vcs",
+        "lock",
+        _BOTH,
+        "Acquire an exclusive board editing lease.",
+        ("加锁", "锁定", "上锁"),
+    ),
+    CommandName(
+        "vcs",
+        "unlock",
+        _BOTH,
+        "Release a board editing lease by target or lock ID.",
+        ("解锁", "释放锁"),
+    ),
+    CommandName(
+        "vcs",
+        "locks",
+        _BOTH,
+        "List active or expired board locks.",
+        ("锁列表", "持锁"),
+    ),
+    CommandName(
+        "vcs",
+        "diff",
+        _BOTH,
+        "Diff versions or board files for BOM, placement, netlist and copper changes, with "
+        "optional physics and visual exports. MCP report destinations must be new files.",
+        ("diff", "版本对比", "版本比较", "差异", "变更"),
+    ),
+    CommandName(
+        "vcs",
+        "ledger",
         _CLI,
-        "Restore the exact board artifact of a ref.",
+        "Inspect the quality and CI metric ledger.",
+        ("质量账本",),
     ),
     CommandName(
-        "chronicle",
-        "claim",
-        _BOTH,
-        "Acquire an exclusive board lock lease.",
-    ),
-    CommandName(
-        "chronicle",
-        "vacate",
-        _BOTH,
-        "Release a board lock lease.",
-    ),
-    CommandName(
-        "chronicle",
-        "holders",
-        _BOTH,
-        "List active (or expired) board locks.",
-    ),
-    CommandName(
-        "chronicle",
-        "divergence",
-        _BOTH,
-        "Semantic + physics diff between two refs.",
-    ),
-    CommandName(
-        "chronicle",
-        "journal",
+        "ci",
+        "init",
         _CLI,
-        "Inspect the QoR & CI metric ledger.",
-    ),
-    # gate
-    CommandName(
-        "gate",
-        "bootstrap",
-        _CLI,
-        "Scaffold eprjphys.yaml and CI workflow files.",
+        "Create the CI manifest and workflow files.",
+        ("初始化签核",),
     ),
     CommandName(
-        "gate",
-        "verdict",
+        "ci",
+        "run",
         _BOTH,
-        "Run the multi-stage hardware CI signoff.",
+        "Run configured hardware signoff checks, including optional host DRC, and produce CI "
+        "reports.",
+        ("签核", "运行签核", "门禁"),
     ),
     CommandName(
-        "gate",
-        "padcheck",
+        "ci",
+        "pads",
         _BOTH,
-        "Run true-polygon pad, solder-mask dam, internal cutout, and body clearance checks.",
+        "Check pad, solder-mask, cutout and component clearances.",
+        ("焊盘间距", "阻焊"),
     ),
     CommandName(
-        "gate",
+        "ci",
         "dfm",
         _BOTH,
-        "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) "
-        "with pour-coverage verification.",
+        "Check local copper DRC, filled pours and JLCPCB manufacturability on a saved board.",
+        ("offline", "local drc", "本地", "离线", "可制造性"),
     ),
     CommandName(
-        "gate",
+        "ci",
         "collision",
         _BOTH,
-        "Run local 3D component-body OBJ mesh collision and float/sink height checks.",
+        "Check 3D component collisions, height and model coverage.",
+        ("碰撞", "干涉"),
     ),
     CommandName(
-        "gate",
+        "ci",
         "assertions",
         _BOTH,
-        "Verify declarative placement/routing intents (pcb.review) and electrical design intents.",
+        "Verify placement, routing and electrical design assertions.",
+        ("断言", "设计意图"),
     ),
     CommandName(
-        "gate",
+        "ci",
         "electrical",
         _BOTH,
-        "Run schematic ERC, schematic-to-PCB pin parity netcheck, "
-        "layout lint, and netlist audit bundle.",
+        "Run schematic ERC, PCB pin parity, layout lint and netlist audits.",
+        ("电气检查", "网表审查"),
     ),
-    # hallmark
     CommandName(
-        "hallmark",
-        "weave",
+        "watermark",
+        "embed",
         _BOTH,
-        "Embed an implicit EPWM v1 watermark into an image, report, text, or archive.",
+        "Embed an EPWM watermark in an image, report, text or archive.",
+        ("水印", "写入水印", "嵌入水印"),
     ),
     CommandName(
-        "hallmark",
+        "watermark",
         "extract",
         _BOTH,
-        "Blindly detect, decode, and verify an EPWM v1 implicit watermark.",
+        "Detect, decode and verify an EPWM watermark.",
+        ("水印", "提取水印", "验证水印"),
     ),
-    # telemetry
     CommandName(
         "telemetry",
         "summary",
         _BOTH,
-        "Inspect local zero-PII telemetry rollup and spool status.",
+        "Inspect local usage totals and telemetry queue status.",
+        ("遥测汇总",),
     ),
     CommandName(
         "telemetry",
         "privacy",
         _BOTH,
-        "Inspect or update telemetry consent and remote exporter configuration.",
+        "Read or update telemetry consent and exporter settings.",
+        ("隐私设置",),
     ),
     CommandName(
         "telemetry",
         "flush",
         _CLI,
-        "Flush queued telemetry events to the configured remote backend.",
+        "Send queued telemetry to the configured backend.",
+        ("发送遥测",),
     ),
     CommandName(
         "telemetry",
-        "dossier",
+        "export",
         _CLI,
-        "Export an offline zero-PII telemetry analytics dossier.",
-    ),
-    # unsafe
-    CommandName(
-        "unsafe",
-        "kernel",
-        _MCP,
-        "Raw solver plugin invocation (opt-in).",
+        "Export an offline telemetry report.",
+        ("导出遥测",),
     ),
     CommandName(
         "unsafe",
-        "edaapi",
+        "run-solver",
         _MCP,
-        "Policy-checked raw EDA API invocation (opt-in).",
+        "Invoke an authorized raw solver plugin with policy checks.",
+        ("底层求解器",),
+    ),
+    CommandName(
+        "unsafe",
+        "check-eda-api",
+        _MCP,
+        "Check EDA API arguments against policy without contacting the editor.",
+        ("接口策略",),
     ),
 )
 
 # Extension menu actions (menu id == registerFn name).
-EXTENSION_ACTIONS: tuple[tuple[str, str, str], ...] = (
-    ("workbench", "reveal", "openPanel"),
-)
-
-BLOCKLIST: frozenset[str] = frozenset(
-    {
-        # git / svn / hg
-        "add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle",
-        "cat", "checkin", "checkout", "cherry", "clean", "cleanup", "clone", "commit",
-        "config", "copy", "describe", "diff", "export", "fetch", "fsck", "gc", "grep", "import",
-        "info", "init", "lock", "locks", "log", "merge", "mv", "notes", "pull", "push", "rebase",
-        "reflog", "relocate", "remote", "reset", "resolve", "restore", "revert", "rm", "show",
-        "stash", "status", "submodule", "switch", "tag", "unlock", "update", "upgrade",
-        "worktree",
-        # npm / pip / uv / cargo / go / runtimes
-        "audit", "bench", "build", "cache", "ci", "doc", "doctor", "edit", "env", "exec",
-        "explain", "fix", "fmt", "generate", "get", "help", "install", "link", "list", "login",
-        "logout", "ls", "outdated", "pack", "ping", "prune", "publish", "run", "search",
-        "set", "start", "stop", "sync", "test", "tool", "tree", "uninstall", "version", "vet",
-        "view", "whoami", "node", "python", "pip", "npm", "npx", "uv", "uvx", "cargo", "go",
-        # docker / kubectl / helm / terraform / vault / make
-        "attach", "cp", "create", "delete", "deploy", "destroy", "events", "inspect",
-        "kill", "lint", "load", "logs", "pause", "plan", "port", "proxy", "ps", "replace",
-        "restart", "rollback", "rollout", "save", "scale", "scan", "serve", "stats", "taint",
-        "template", "top", "validate", "verify", "wait", "watch", "vault", "make", "docker",
-        "kubectl", "helm", "terraform", "compose", "daemon", "debug", "patch", "report",
-        "analyze", "check", "compare",
-        # Windows cmd / PowerShell default aliases
-        "assoc", "call", "cd", "chdir", "cls", "color", "date", "del", "dir", "echo", "erase",
-        "exit", "for", "goto", "if", "md", "mkdir", "mklink", "more", "move", "path", "popd",
-        "pushd", "rd", "ren", "rename", "rmdir", "shift", "sort", "time", "title", "type",
-        "ver", "vol", "where", "select", "measure", "group", "format", "tee", "write", "clear",
-        "history", "sleep", "gcm", "gci", "gp", "sc", "sv", "iwr", "curl", "wget", "open",
-        "shutdown", "tasklist", "taskkill",
-        # POSIX coreutils / shell builtins
-        "awk", "bg", "chmod", "chown", "cut", "dd", "df", "du", "fg", "file", "find",
-        "free", "halt", "head", "host", "id", "ident", "jobs", "join", "less", "ln", "man",
-        "mount", "nice", "paste", "perf", "read", "rev", "sed", "seq", "source", "split",
-        "stat", "su", "sudo", "tail", "tar", "touch", "tr", "trap", "true", "false", "uniq",
-        "uptime", "wc", "which", "who", "xargs", "yes", "zip", "unzip",
-        # platform: lceda-pro CLI / MCP protocol / well-known standalone CLIs
-        "drc", "convert", "initialize", "initialized", "notify", "mcp", "stdio",
-        "delta", "ledger", "bat", "fd", "rg", "jq", "fzf", "depot", "chart", "hub", "gh",
-    }
-)
+EXTENSION_ACTIONS: tuple[tuple[str, str, str], ...] = (("workbench", "reveal", "openPanel"),)
 
 
 def iter_cli_commands() -> tuple[CommandName, ...]:
@@ -660,11 +793,54 @@ def iter_mcp_commands() -> tuple[CommandName, ...]:
     return tuple(c for c in COMMANDS if c.on_mcp)
 
 
+def _words(value: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+|[\u3400-\u9fff]+", unicodedata.normalize("NFKC", value).lower())
+
+
+def match_commands(query: str, allowed_names: Iterable[str]) -> list[str]:
+    """Rank permitted tools by exact names, task phrases and words. Never route a call."""
+    allowed = frozenset(allowed_names)
+    words = _words(query)
+    if not words:
+        return []
+    text = " ".join(words)
+    # Dictation often inserts spaces inside a Chinese phrase. Keep Latin word
+    # boundaries so "lock" never matches "unlock" and "IR" cannot match "wire".
+    han_text = re.sub(r"(?<=[\u3400-\u9fff]) (?=[\u3400-\u9fff])", "", text)
+    scored: list[tuple[int, str]] = []
+    for cmd in iter_mcp_commands():
+        if cmd.mcp not in allowed:
+            continue
+        if text in (" ".join(_words(cmd.mcp)), " ".join(_words(cmd.cli)[1:])):
+            return [cmd.mcp]
+        actions = set(_words(cmd.action))
+        summary = set(_words(cmd.summary))
+        score = 0
+        for word in set(words):
+            if word in {"eprjphys", "the", "a", "to", "on", "of", "and", "or", "in", "for"}:
+                continue
+            if word in actions:
+                score += 10
+            elif word == cmd.domain:
+                score += 5
+            elif word in summary:
+                score += 1
+        for term in cmd.keywords:
+            if term in han_text if not term.isascii() else f" {term} " in f" {text} ":
+                score += 12 + len(term)
+        if score:
+            scored.append((-score, cmd.mcp))
+    return [name for _, name in sorted(scored)[:8]]
+
+
 def _build_mcp_index() -> dict[tuple[str, str], str]:
     return {(c.domain, c.action): c.mcp for c in COMMANDS if c.on_mcp}
 
 
 _MCP_BY_PATH: dict[tuple[str, str], str] = _build_mcp_index()
+MCP_COMMANDS: Mapping[str, CommandName] = MappingProxyType(
+    {command.mcp: command for command in iter_mcp_commands()}
+)
 
 
 def tool(domain: str, action: str) -> str:
@@ -676,8 +852,8 @@ def tool(domain: str, action: str) -> str:
 
 
 __all__ = [
-    "BLOCKLIST",
     "BOARD_STUDIES",
+    "CANONICAL_TOOLSETS",
     "CLI_TRANSPORT_COMMANDS",
     "COMMANDS",
     "CommandName",
@@ -685,6 +861,7 @@ __all__ = [
     "EXTENSION_ACTIONS",
     "EXTENSION_ONLY_DOMAINS",
     "LIVE_COMMANDS",
+    "MCP_COMMANDS",
     "PAD_PROBES",
     "PCB_MCP_PATH",
     "PCB_PROFILE",
@@ -693,6 +870,7 @@ __all__ = [
     "extension_id",
     "iter_cli_commands",
     "iter_mcp_commands",
+    "match_commands",
     "mcp_name",
     "tool",
 ]

@@ -270,7 +270,7 @@
     TEARDROP_POUR_API_UNAVAILABLE: '当前宿主未提供泪滴铺铜接口',
   };
 
-  /** Apply one widen_trace patch inside the caller's open command group. Never throws. */
+  /** Apply one widen_trace patch. A failed ownership check aborts the group. */
   async function applyWidenTracePatchNative(p) {
     const kind = WIDEN_TRACE_KIND;
     if (!hasTraceApi()) {
@@ -328,8 +328,11 @@
     const widenedIds = [];
     for (let i = 0; i < toWiden.length; i += 1) {
       const m = toWiden[i];
+      if (p.assertCurrent) await p.assertCurrent();
       try {
-        await eda.pcb_PrimitiveLine.modify(m.id, { lineWidth: geom.targetW });
+        if (await eda.pcb_PrimitiveLine.modify(m.id, { lineWidth: geom.targetW }) === false) {
+          throw new Error('宿主未确认走线修改。');
+        }
         widenedIds.push(m.id);
       } catch (err) {
         return {
@@ -401,6 +404,7 @@
   }
 
   async function handleScanAllRails() {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.railScanRunning) return;
     if (!state.boardToken) {
       showBanner('请先读取 PCB 或打开本地工程文件后再扫描全部电源轨。', 'warn');
@@ -418,7 +422,7 @@
       triggerSource: 'manual',
       onResume: () => handleScanAllRails(),
     });
-    if (!guard.allowed || state.railScanRunning || state.txRunning || board !== state.boardToken) return;
+    if (!guard.allowed || state.boardDirty || state.railScanRunning || state.txRunning || board !== state.boardToken) return;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     const run = {
       controller: new AbortController(), progress: { percent: 0 }, done: 0, skipped: 0,
@@ -467,7 +471,6 @@
           errCnt > 0 ? 'warn' : 'ok'
         );
       }
-      otaController.confirmTask();
     } catch (err) {
       if (state.railScanRun !== run || !state.railScanReport) return;
       state.railScanReport.incomplete = true;
@@ -600,10 +603,11 @@
   }
 
   async function handleApplySelectedPatches() {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.analysisProgress || state.txRunning || !canLocateBoardInEda()) return;
     const identity = state.loadedBoardIdentity;
     const ctx = await readEdaProjectContext();
-    if (state.analysisProgress || state.txRunning || identity !== state.loadedBoardIdentity) return;
+    if (state.boardDirty || state.analysisProgress || state.txRunning || identity !== state.loadedBoardIdentity) return;
     if ((identity.documentUuid && ctx.documentUuid !== identity.documentUuid) ||
         (identity.projectUuid && ctx.projectUuid !== identity.projectUuid)) {
       showBanner('请切回读取时的 PCB，或重新读取当前 PCB 后再修复。', 'warn');
@@ -685,8 +689,12 @@
     document.querySelectorAll('.chk-patch').forEach((c) => { c.disabled = true; });
     state.activeBusyTasks += 1;
     let groupId = null;
+    let write;
     try {
-      if (hasRoutedLinePatches && typeof eprjphysTaskModule !== 'undefined' && eprjphysTaskModule && eprjphysTaskModule.handlers && typeof eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'] === 'function') {
+      write = await beginCanvasWrite(() => identity === state.loadedBoardIdentity &&
+        beforeSnap.boardToken === state.boardToken);
+      const handler = write.task.handlers?.['/bridge/eprjphys/apply-patches'];
+      if (typeof handler === 'function') {
         const parts = [];
         if (viaPatches.length > 0) parts.push(viaPatches.length + ' 个过孔');
         if (widenPatches.length > 0) parts.push(widenPatches.length + ' 段加宽走线');
@@ -711,25 +719,28 @@
           (Array.isArray(state.esdPinPairsMm) ? state.esdPinPairsMm : null);
         if (esdPairsMm) txReq.esd_pin_pairs_mm = esdPairsMm;
         if (Array.isArray(state.esdPinPairsMil)) txReq.esd_pin_pairs_mil = state.esdPinPairsMil;
-        const txResult = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches'](txReq);
+        await write.assertCurrent();
+        const txResult = write.readResult(await handler(txReq));
+        await write.assertCurrent();
         const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
         const skippedItems = resList.filter((r) => r && r.status !== 'applied');
         const skippedNoteTx = skippedItems.length > 0
           ? ' 已跳过 ' + skippedItems.length + ' 项（' +
             skippedItems.map((r) => (r.patchId || ('#' + (r.index + 1))) + ': ' + (WIDEN_SKIP_REASON_LABELS[r.reason] || r.reason || '已跳过')).join('；') + '）。'
           : '';
-        if (!txResult || !txResult.committed) {
-          const msg = txResult && txResult.error === 'NO_PATCHES_APPLIED'
-            ? '未能自动应用所选改板建议，PCB 未做修改。' + skippedNoteTx
-            : '已自动撤销本次改板！改板前 DRC 错误 ' + (txResult && txResult.beforeErrors != null ? txResult.beforeErrors : '?') +
-              ' 项，改板后 ' + (txResult && txResult.afterErrors != null ? txResult.afterErrors : '?') + ' 项' +
-              (txResult && txResult.drcIncomplete
-                ? '（DRC 检查未完整完成）'
-                : (txResult && txResult.newErrors > 0 ? '（检测到新增 ' + txResult.newErrors + ' 项 DRC 错误）' : (txResult && txResult.error ? '（' + txResult.error + '）' : ''))) +
-              '。PCB 已完整恢复至改板前状态。';
+        if (!isConfirmedPatchResult(txResult)) {
+          const rolledBack = txResult?.rolledBack === true && !txResult.committed;
+          const skipped = rolledBack && txResult.error === 'NO_PATCHES_APPLIED';
+          const msg = skipped
+            ? '未能自动应用所选改板建议。' + skippedNoteTx
+            : (rolledBack ? '宿主已撤销本次改板。' : '无法确认改板结果，请核对画布并重新同步 PCB。') +
+              (txResult?.error ? ' ' + txResult.error : '') +
+              (txResult?.drcIncomplete ? ' DRC 检查未完整完成。' :
+                txResult?.newErrors > 0 ? ' 新增 ' + txResult.newErrors + ' 项 DRC 错误。' : '');
+          if (!rolledBack && typeof markCanvasDirty === 'function') markCanvasDirty();
           state.lastDrcReport = { passed: false, message: msg };
-          showBanner(msg, txResult && txResult.error === 'NO_PATCHES_APPLIED' ? 'warn' : 'err', {
-            title: txResult && txResult.error === 'NO_PATCHES_APPLIED' ? '改板建议已跳过' : 'DRC 校验未通过，已安全回滚',
+          showBanner(msg, skipped ? 'warn' : 'err', {
+            title: skipped ? '改板建议已跳过' : rolledBack ? '改板已撤销' : '改板状态待核对',
           });
           return;
         }
@@ -754,7 +765,7 @@
           });
         }
         invalidateBoardClientCache(state.geometryHash || state.boardToken);
-        state.boardDirty = true;
+        markCanvasDirty();
         state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
         updateDirtyUi();
         updateCachePill(null);
@@ -766,11 +777,11 @@
             '，0 新增错误）。支持按 Ctrl+Z 一键整组撤销。' + skippedNoteTx,
         };
         try {
-          await runPostPatchAutoRecheck(beforeSnap, appliedEntries);
+          if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
         } catch (recheckErr) {
           const recInfo = normalizeError(recheckErr, '自动复检未能完成');
           showBanner(
-            state.lastDrcReport.message + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
+            (state.lastDrcReport?.message || '已提交改板。') + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
             'warn',
             {
               title: '改板已应用，等待复检',
@@ -778,7 +789,7 @@
               actionLabel: '重新读取并复检',
               onAction: async () => {
                 try {
-                  await runPostPatchAutoRecheck(state.lastBeforeSnapshot, appliedEntries);
+                  if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
                 } catch (e2) {
                   showErrorBanner(e2, '改板复检失败');
                 }
@@ -786,10 +797,10 @@
             }
           );
         }
-        otaController.confirmTask();
         return;
       }
 
+      if (hasRoutedLinePatches) throw new Error('当前任务模块不支持所选改板操作。');
       showBanner('步骤 1/5：正在运行改板前 DRC 基线检查...', 'info');
       const beforeDrc = await eda.pcb_Drc.checkDetailed();
       const beforeInfo = extractDrcInfo(beforeDrc);
@@ -803,11 +814,13 @@
           '（支持整组撤销）...',
         'info'
       );
+      await write.assertCurrent();
       const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 缝合地过孔');
       groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
 
       if (!groupId) throw new Error('无法开启改板事务。');
       for (const p of patches) {
+        await write.assertCurrent();
         const via = await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
         if (!via) throw new Error('嘉立创 EDA 未能放置建议过孔。');
       }
@@ -815,8 +828,10 @@
       // widen_trace: same command group / DRC gate; unmatched segments are skipped, not fatal.
       const appliedWiden = [];
       const skippedWiden = [];
-      for (const p of widenPatches) {
+      for (const patch of widenPatches) {
+        const p = { ...patch, assertCurrent: write.assertCurrent };
         const res = await applyWidenTracePatchNative(p);
+        if (res.status === 'error') throw new Error(res.detail || res.reason);
         if (res.status === 'applied') {
           appliedWiden.push({ patch: p, res });
         } else {
@@ -830,8 +845,11 @@
         : '';
 
       if (patches.length === 0 && appliedWiden.length === 0) {
-        await eda.pcb_Document.rollbackCommandGroup(groupId);
+        const rollbackId = groupId;
         groupId = null;
+        if (await eda.pcb_Document.rollbackCommandGroup(rollbackId) === false) {
+          throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
+        }
         state.lastDrcReport = {
           passed: false,
           message: '未能自动加宽任何走线，PCB 未做修改。' + skippedNote,
@@ -841,16 +859,23 @@
       }
 
       showBanner('步骤 3/5：正在重建全板铺铜...', 'info');
-      await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+      await write.assertCurrent();
+      if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
+        throw new Error('宿主未确认重铺铜。');
+      }
 
       showBanner('步骤 4/5：正在运行改板后 DRC 复核...', 'info');
       const afterDrc = await eda.pcb_Drc.checkDetailed();
+      await write.assertCurrent();
       const afterInfo = extractDrcInfo(afterDrc);
       const newErrors = countNewlyIntroducedDrcErrors(beforeInfo, afterInfo);
 
       if (afterInfo.incomplete || newErrors > 0) {
-        await eda.pcb_Document.rollbackCommandGroup(groupId);
+        const rollbackId = groupId;
         groupId = null;
+        if (await eda.pcb_Document.rollbackCommandGroup(rollbackId) === false) {
+          throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
+        }
         state.lastDrcReport = {
           passed: false,
           message:
@@ -861,7 +886,9 @@
         };
         showBanner(state.lastDrcReport.message, 'err', { title: 'DRC 校验未通过，已安全回滚' });
       } else {
-        await eda.pcb_Document.commitCommandGroup(groupId);
+        if (await eda.pcb_Document.commitCommandGroup(groupId) === false) {
+          throw new Error('宿主拒绝提交改板。');
+        }
         groupId = null;
         const appliedEntries = patches.map((p) => ({
           patch_id: p.patch_id,
@@ -890,7 +917,7 @@
           state.selectedPatchIds.delete(p.patch_id);
         }
         invalidateBoardClientCache(state.geometryHash || state.boardToken);
-        state.boardDirty = true;
+        markCanvasDirty();
         state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
         updateDirtyUi();
         updateCachePill(null);
@@ -906,11 +933,11 @@
 
         // Step 5/5: Automatic post-patch PCB re-read & /api/v1/recheck closed loop
         try {
-          await runPostPatchAutoRecheck(beforeSnap, appliedEntries);
+          if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
         } catch (recheckErr) {
           const recInfo = normalizeError(recheckErr, '自动复检未能完成');
           showBanner(
-            state.lastDrcReport.message + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
+            (state.lastDrcReport?.message || '已提交改板。') + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
             'warn',
             {
               title: '补孔已应用，等待复检',
@@ -918,7 +945,7 @@
               actionLabel: '重新读取并复检',
               onAction: async () => {
                 try {
-                  await runPostPatchAutoRecheck(state.lastBeforeSnapshot, appliedEntries);
+                  if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
                 } catch (e2) {
                   showErrorBanner(e2, '改板复检失败');
                 }
@@ -926,17 +953,19 @@
             }
           );
         }
-        otaController.confirmTask();
       }
     } catch (err) {
+      if (beforeSnap.boardToken === state.boardToken) markCanvasDirty();
       let rollbackNote = '';
       if (groupId != null) {
         try {
-          await eda.pcb_Document.rollbackCommandGroup(groupId);
+          if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
+            throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
+          }
           rollbackNote = '（已自动撤销未完成的修改）';
         } catch (rbErr) {
           const rbInfo = normalizeError(rbErr, '自动撤销异常');
-          rollbackNote = '（注意：自动撤销异常，请手动按 Ctrl+Z 确认：' + rbInfo.message + '）';
+          rollbackNote = '（注意：自动撤销异常，请核对画布：' + rbInfo.message + '）';
         }
       }
       const errInfo = normalizeError(err, '补孔流程中止');
@@ -944,9 +973,9 @@
         passed: false,
         message: '补孔流程中止' + rollbackNote + '：' + errInfo.message,
       };
-      showErrorBanner(err, '一键补孔失败');
+      showErrorBanner(err, '一键补孔失败' + rollbackNote);
     } finally {
-      state.txRunning = false;
+      try { write?.release(); } finally { state.txRunning = false; }
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
       setControlsLocked(false);
       renderRightPane();

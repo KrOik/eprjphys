@@ -20,10 +20,10 @@ PCB 设计文件属于二进制归档，直接用传统文本 Git 协作极易�
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 版本` | 快捷键：`Alt+4` |
 | **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开主面板后切至 **「版本」** |
-| **CLI（初始化与状态）** | `eprjphys chronicle genesis` · `chronicle overview` | 初始化仓库或查看分支/HEAD/脏状态 |
-| **CLI（快照与时间线）** | `eprjphys chronicle snapshot <板文件> -m "说明" [--require-lock]` · `chronicle timeline` | 记录不可变快照或查看提交历史 |
-| **CLI（分支与检出恢复）** | `eprjphys chronicle lineage` · `chronicle retrieve <ref> --out <目标文件>` | 分支管理与逐字节无损还原历史板文件 |
-| **MCP 工具** | `eprjphys_chronicle_overview` · `eprjphys_chronicle_snapshot` · `eprjphys_chronicle_timeline` | 供 AI Agent 读取历史并自动提交快照 |
+| **CLI（初始化与状态）** | `eprjphys vcs init --repo-root .` · `eprjphys vcs status --repo-root .` | 初始化仓库或查看分支/HEAD/脏状态 |
+| **CLI（快照与时间线）** | `eprjphys vcs commit <板文件> -m "说明" [--require-lock --owner engineer --lock-token <锁ID>]` · `vcs log` | 记录不可变快照或查看提交历史 |
+| **CLI（分支与检出恢复）** | `eprjphys vcs branch` · `vcs checkout <ref> --out <目标文件>` | 分支管理与逐字节无损还原历史板文件 |
+| **MCP 工具** | `eprjphys_vcs_status` · `eprjphys_vcs_commit` · `eprjphys_vcs_log` | 供 AI Agent 读取历史并自动提交快照 |
 
 ## 操作步骤
 
@@ -92,10 +92,10 @@ PCB 设计文件属于二进制归档，直接用传统文本 Git 协作极易�
 
 ```powershell
 # 查看最近 10 条提交时间线
-eprjphys chronicle timeline --limit 10
+eprjphys vcs log --limit 10
 
 # 按提交号或标签逐字节还原历史板文件
-eprjphys chronicle retrieve HEAD~1 --out restored_daplink.epro2
+eprjphys vcs checkout HEAD~1 --out restored_daplink.epro2
 ```
 
 ## 注意事项与常见问题

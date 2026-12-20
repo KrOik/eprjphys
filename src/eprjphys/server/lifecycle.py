@@ -16,7 +16,31 @@ import psutil
 @contextlib.contextmanager
 def startup_lock(port):
     if os.name != "nt":
-        yield
+        import fcntl
+
+        # A per-user advisory lock serializes the probe/drain/start sequence across
+        # processes. Never unlink it: another starter can be waiting on the inode.
+        directory = Path.home() / ".cache" / "eprjphys" / "locks"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(directory / f"startup-{int(port)}.lock", flags, 0o600)
+        try:
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Engine startup lock timed out") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                # A forked child may still own a duplicate of this open description.
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
         return
     from ctypes import wintypes
 

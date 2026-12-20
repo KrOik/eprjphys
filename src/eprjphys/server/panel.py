@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import uuid
 from contextlib import contextmanager
@@ -11,6 +12,65 @@ from dataclasses import dataclass, field
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 
 _bridge = ContextVar("workbench_bridge", default=None)
+_ROUTING = ("equalize", "orchestrate")
+_WRITE = (*_ROUTING, "restore")
+_ROUTE_FIELDS = (
+    "patches",
+    "sync_rules",
+    "diff_pairs",
+    "equal_groups",
+    "board_token",
+    "waive_esd_unrouted",
+    "esd_pin_pairs_mil",
+    "esd_pin_pairs_mm",
+)
+_FIELDS = {
+    "current": (),
+    "mirror": (),
+    "native": (),
+    "thresholds": (),
+    "focus": ("workspace",),
+    "zoom": ("x_mm", "y_mm"),
+    "restore": ("expected_source", "restore_source", "board_token"),
+    "equalize": _ROUTE_FIELDS,
+    "orchestrate": _ROUTE_FIELDS,
+}
+
+
+def _command_fields(action, args):
+    if action not in _FIELDS:
+        raise ValueError("Unsupported workbench action.")
+    fields = {k: args[k] for k in _FIELDS[action] if k in args}
+    if action in _ROUTING:
+        for name in ("waive_esd_unrouted", "sync_rules"):
+            if name in fields and not isinstance(fields[name], bool):
+                raise ValueError(f"{name} must be a boolean.")
+        for unit in ("mm", "mil"):
+            key = f"esd_pin_pairs_{unit}"
+            if key not in fields:
+                continue
+            pairs = fields[key]
+            if not isinstance(pairs, list):
+                raise ValueError(f"{key} must be a list.")
+            labels = ("refdes", "net", "pin_a", "pin_b")
+            sizes = {f"pad_a_{unit}": 2, f"pad_b_{unit}": 2, f"bbox_{unit}": 4}
+            for pair in pairs:
+                if (
+                    not isinstance(pair, dict)
+                    or pair.keys() != {*labels, *sizes}
+                    or any(not isinstance(pair[k], str) for k in labels)
+                    or not pair["net"].strip()
+                ):
+                    raise ValueError(f"Invalid ESD pin pair in {key}.")
+                for name, size in sizes.items():
+                    coords = pair[name]
+                    if (
+                        not isinstance(coords, list)
+                        or len(coords) != size
+                        or any(type(v) not in (float, int) or not math.isfinite(v) for v in coords)
+                    ):
+                        raise ValueError(f"Invalid coordinates in {name}.")
+    return fields
 
 
 @contextmanager
@@ -42,7 +102,7 @@ class PanelMailbox:
 
     def peers(self, manager):
         manager.evict_expired()
-        rows = manager.status()["peers"]
+        rows = manager.panel_rows()
         live = {row["client_id"] for row in rows}
         owner = vault_key_fingerprint()
         with self._lock:
@@ -64,11 +124,12 @@ class PanelMailbox:
                 "board_token": data.get("board_token"),
                 **(
                     {"background": True, "actions": ["current", "mirror", "native"]}
-                    if peer.metadata.get("background") else {}
+                    if peer.metadata.get("background")
+                    else {}
                 ),
             }
             request = self._pending.get(key)
-            if not request:
+            if not request or request.result is not None:
                 return None
             reply = data.get("workbench_result")
             if (
@@ -80,11 +141,38 @@ class PanelMailbox:
                 request.event.set()
             if request.sent:
                 return None
+            payload = request.payload
+            if payload["action"] in _WRITE and (
+                payload["board_token"] != data.get("board_token")
+                or payload["document_uuid"] != peer.document_uuid
+                or payload["project_uuid"] != data.get("project_uuid")
+                or peer.metadata.get("background")
+            ):
+                request.result = {"ok": False, "error": "PCB changed. Synchronize and replan."}
+                request.event.set()
+                return None
             request.sent = True
             return request.payload
 
+    def write_token(self, peer, expected=None):
+        """Pin the live snapshot before planning, including all rollback retries."""
+        key = vault_key_fingerprint(), peer.client_id
+        with self._lock:
+            panel = self._panels.get(key)
+            if not panel or panel.get("background"):
+                raise ValueError("Open the foreground EprjPhys panel to edit the PCB.")
+            token = panel["board_token"]
+            if (
+                not isinstance(token, str)
+                or not token.strip()
+                or (expected is not None and token != expected)
+            ):
+                raise ValueError("PCB token missing or changed. Synchronize and replan.")
+            return token
+
     def ask(self, peer, action, args, *, timeout=85):
         key = vault_key_fingerprint(), peer.client_id
+        fields = _command_fields(action, args)
         with self._lock:
             panel = self._panels.get(key)
             if not panel or not peer.document_uuid or not panel["project_uuid"]:
@@ -94,6 +182,14 @@ class PanelMailbox:
                 or args.get("project_uuid", panel["project_uuid"]) != panel["project_uuid"]
             ):
                 raise ValueError("The selected project or document changed. Refresh peers.")
+            if panel.get("background") and action not in panel["actions"]:
+                raise ValueError("Open the foreground EprjPhys panel for this action.")
+            if action in _WRITE and (
+                not isinstance(fields.get("board_token"), str)
+                or not fields["board_token"].strip()
+                or fields["board_token"] != panel["board_token"]
+            ):
+                raise ValueError("PCB token missing or changed. Synchronize and replan.")
             if key in self._pending:
                 raise ValueError("Panel is busy. Await the outstanding command.")
             request = _Request(
@@ -102,19 +198,7 @@ class PanelMailbox:
                     "action": action,
                     "document_uuid": peer.document_uuid,
                     "project_uuid": panel["project_uuid"],
-                    **{
-                        k: args[k]
-                        for k in (
-                            "x_mm",
-                            "y_mm",
-                            "workspace",
-                            "patches",
-                            "sync_rules",
-                            "diff_pairs",
-                            "equal_groups",
-                        )
-                        if k in args
-                    },
+                    **fields,
                 }
             )
             self._pending[key] = request

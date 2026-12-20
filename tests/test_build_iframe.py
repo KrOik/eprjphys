@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -302,8 +303,7 @@ global.openSettingsConfirmModal = async (opts) => {{
     proc = subprocess.run([node, str(script_path)], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
-    # 5. dist/index.js preserves an explicitly remembered remote endpoint while keeping
-    #    host heartbeat loopback-only.
+    # 5. A remembered remote endpoint suspends the background host.
     dist_preserve_test = f"""
 const assert = require('assert');
 const store = new Map([
@@ -331,7 +331,7 @@ global.eda = {{
 {dist_js}
 (async () => {{
   await edaEsbuildExportName.sendBridgeHeartbeat();
-  assert.strictEqual(requestedUrl, 'http://127.0.0.1:49620/health');
+  assert.strictEqual(requestedUrl, null);
   assert.strictEqual(store.get('eprjphys_bridge_url'), 'https://solver.corp.example:49620');
   assert.strictEqual(store.get('eprjphys_bridge_url_remember_remote'), 'https://solver.corp.example:49620');
 }})().catch((err) => {{ console.error(err); process.exit(1); }});
@@ -464,10 +464,12 @@ global.eda = {{
         finally:
             sys.path.remove(str(EXT_DIR))
         out_eext = tmp_path / "signed_exact.eext"
+        version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
+        stamp = f"{version}+test+202612151200"
         build_eext.build_eext(
             EXT_DIR,
             out_eext,
-            build_stamp="0.4.0+test+202612151200",
+            build_stamp=stamp,
             private_key_path=local_key,
         )
         with zipfile.ZipFile(out_eext, "r") as zf:
@@ -481,8 +483,8 @@ global.eda = {{
                 att,
                 expected_artifact_kind="jlc_extension",
                 expected_artifacts=expected_map,
-                base_version="0.4.0",
-                build_stamp="0.4.0+test+202612151200",
+                base_version=version,
+                build_stamp=stamp,
             )
             assert trust.verified is True, trust
 
@@ -513,7 +515,7 @@ def test_ui_ux_bugfix_regressions() -> None:
     # BUG-05: Silkscreen custom image vector SVG + PNG export
     assert "function buildCustomCanvasVectorSvg(" in html_text
 
-    # BUG-12: Top revision breadcrumb prioritizes active Chronicle VCS branch
+    # BUG-12: Top revision breadcrumb prioritizes active VCS branch
     assert "const vcsBr = (state.vcs && state.vcs.initialized" in html_text
 
     # BUG-14: GND 500 MHz subtitle sync, dynamic I_pk, and virtual via drill unit/placeholder
@@ -583,3 +585,10 @@ assert.strictEqual(m2.totalNets, 2);
 """
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_development_iframe_derives_version_from_manifest() -> None:
+    page = _load_builder().assemble()
+    version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
+    assert "__EPRJPHYS_VERSION__" not in page
+    assert f"const EXTENSION_BASE_VERSION = '{version}'" in page

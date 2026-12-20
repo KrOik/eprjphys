@@ -354,7 +354,9 @@ def build_eext(
         run_task_module_precheck(ext_dir)
 
     repo_root = ext_dir.parent
-    version = str(manifest.get("version") or "0.4.0")
+    version = str(manifest.get("version") or "").strip()
+    if not version or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:[-+][0-9A-Za-z.-]+)?", version):
+        raise ValueError("extension.json must declare a valid version")
     stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
     channel = resolve_watermark_channel(watermark_channel)
 
@@ -415,7 +417,7 @@ def build_eext(
     # so we can deterministically hash all extension payloads for Ed25519 attestation.
     pre_rendered: dict[str, str] = {}
     for arcname, src_path in stamped_files.items():
-        text = src_path.read_text(encoding="utf-8")
+        text = src_path.read_text(encoding="utf-8").replace("__EPRJPHYS_VERSION__", version)
         pre_rendered[arcname] = text.replace(BUILD_STAMP_PLACEHOLDER, stamp).replace(
             DIST_SEAL_PLACEHOLDER, dist_seal
         )

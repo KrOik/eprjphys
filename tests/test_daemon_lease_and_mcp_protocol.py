@@ -354,7 +354,11 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
 
     daemon_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockDaemonHandler)
     daemon_port = int(daemon_srv.server_address[1])
-    t_daemon = threading.Thread(target=daemon_srv.serve_forever, daemon=True)
+    def _serve_until_shutdown() -> None:
+        with daemon_srv:
+            daemon_srv.serve_forever(poll_interval=0.05)
+
+    t_daemon = threading.Thread(target=_serve_until_shutdown, daemon=True)
     t_daemon.start()
     try:
         st_ok = status(host="127.0.0.1", port=daemon_port)
@@ -537,7 +541,7 @@ def test_daemon_real_start_stop_and_streamable_http_session_lifecycle(tmp_path: 
 
         async def _verify_mcp_over_daemon() -> set[str]:
             async with (
-                streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (read_s, write_s),
+                streamable_http_client(f"http://127.0.0.1:{port}/mcp/static") as (read_s, write_s),
                 ClientSession(read_s, write_s) as session,
             ):
                 await session.initialize()
@@ -546,8 +550,8 @@ def test_daemon_real_start_stop_and_streamable_http_session_lifecycle(tmp_path: 
 
         tool_names = anyio.run(_verify_mcp_over_daemon)
         assert "eprjphys_power_solve" in tool_names
-        assert "eprjphys_unsafe_edaapi" not in tool_names
-        assert "eprjphys_unsafe_kernel" not in tool_names
+        assert "eprjphys_unsafe_check_eda_api" not in tool_names
+        assert "eprjphys_unsafe_run_solver" not in tool_names
 
         # Closing the MCP client session MUST NOT stop the shared background daemon!
         assert status(cfg).state == "running"
@@ -597,8 +601,8 @@ def test_artifact_resource_store_json_pointer_slice_lru_and_ttl() -> None:
         assert exc_forb.value.error_code == "FORBIDDEN_JSON_POINTER"
 
     # Capacity LRU eviction (max_entries=2: adding 2 more evicts rec)
-    rec2 = store.put({"second": True}, tool_name="eprjphys_board_sanity")
-    rec3 = store.put({"third": True}, tool_name="eprjphys_board_sanity")
+    rec2 = store.put({"second": True}, tool_name="eprjphys_board_validate")
+    rec3 = store.put({"third": True}, tool_name="eprjphys_board_validate")
     assert store.get(rec.artifact_id) is None
     assert store.get_payload(rec2.artifact_id) == {"second": True}
     assert store.get_payload(rec3.artifact_id) == {"third": True}
@@ -682,22 +686,23 @@ def test_toolset_catalog_unsafe_gating_and_pydantic_validation() -> None:
     std_client = McpSyncTestClient(enable_unsafe=False)
     std_tools = {t.name: t for t in std_client.list_tools()}
     assert "eprjphys_power_solve" in std_tools
-    assert "eprjphys_unsafe_edaapi" not in std_tools
-    assert "eprjphys_unsafe_kernel" not in std_tools
+    assert "eprjphys_unsafe_check_eda_api" not in std_tools
+    assert "eprjphys_unsafe_run_solver" not in std_tools
 
-    # Common routing/detail properties come from TargetRoutingMixin
+    # Only live panel calls expose EDA target selectors.
     solve_props = std_tools["eprjphys_power_solve"].input_schema["properties"]
     assert "response_detail" in solve_props
-    assert "target_client_id" in solve_props
-    assert "target_document_uuid" in solve_props
+    routing = {"target_client_id", "target_document_uuid"}
+    assert routing.isdisjoint(solve_props)
+    assert routing <= std_tools["eprjphys_workbench_current"].input_schema["properties"].keys()
 
     # Disabled unsafe tool is rejected with isError=True
-    denied_res = std_client.call_tool("eprjphys_unsafe_edaapi", {"api_path": "eda.ping"})
+    denied_res = std_client.call_tool("eprjphys_unsafe_check_eda_api", {"api_path": "eda.ping"})
     assert denied_res.is_error is True
-    denied_payload = std_client.call_dict("eprjphys_unsafe_edaapi", {"api_path": "eda.ping"})
+    denied_payload = std_client.call_dict("eprjphys_unsafe_check_eda_api", {"api_path": "eda.ping"})
     assert denied_payload["error_code"] == "UNSAFE_TOOLSET_DISABLED"
 
-    # Invalid enum or whitespace target_client_id rejected by Pydantic validation
+    # Invalid enum and unknown fields are rejected by Pydantic validation
     bad_detail_res = std_client.call_tool(
         "eprjphys_power_solve", {"board_path": "a.epro2", "response_detail": "verbose"}
     )
@@ -723,7 +728,7 @@ def test_toolset_catalog_unsafe_gating_and_pydantic_validation() -> None:
     unsafe_names = {
         t.name for t in unsafe_app.catalog.all_tools if t.meta.toolset == "unsafe"
     }
-    assert {"eprjphys_unsafe_edaapi", "eprjphys_unsafe_kernel"} <= unsafe_names
+    assert {"eprjphys_unsafe_check_eda_api", "eprjphys_unsafe_run_solver"} <= unsafe_names
 
 
 def test_api_invoke_policy_blocks_geometry_allows_metadata() -> None:
@@ -733,7 +738,7 @@ def test_api_invoke_policy_blocks_geometry_allows_metadata() -> None:
     with pytest.raises(PolicyViolationError) as exc_via:
         policy.enforce("eda.pcb_primitiveVia.create", args=["VCC", 10, 20])
     assert exc_via.value.code == "PROTECTED_COPPER_API"
-    assert exc_via.value.recommended_tool == "eprjphys_remedy_propose"
+    assert exc_via.value.recommended_tool == "eprjphys_patch_propose"
     assert exc_via.value.executed is False
 
     # Raw modify mutating geometry/copper fields blocked

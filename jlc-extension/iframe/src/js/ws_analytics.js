@@ -67,6 +67,9 @@
       assertions_errors: 'signoff',
       collision_3d_errors: 'signoff',
       collision_3d_warnings: 'signoff',
+      diff_geometry_blocking: 'signoff',
+      diff_geometry_errors: 'signoff',
+      diff_geometry_warnings: 'signoff',
       components: 'counts',
       nets: 'counts',
       copper_layers: 'counts',
@@ -108,6 +111,116 @@
       'constraint_violations',
       'components',
     ]);
+
+    // Fallback set for physics/electrical/thermal/SI/PDN metrics when backend catalog
+    // has not yet supplied `condition_sensitive`.
+    const CONDITION_SENSITIVE_METRICS = new Set([
+      'worst_ir_drop_mv',
+      'worst_max_drop_mv',
+      'max_ir_drop_mv',
+      'max_drop_mv',
+      'min_voltage_v',
+      'peak_j_a_per_mm2',
+      'worst_temp_rise_c',
+      'peak_temp_rise_c',
+      'max_delta_t_c',
+      'worst_peak_temp_c',
+      'peak_temp_c',
+      'max_temp_c',
+      'total_overloaded_vias',
+      'overloaded_vias_count',
+      'return_path_crossings',
+      'return_path_delta',
+      'split_crossings_count',
+      'impedance_violations',
+      'pdn_target_violations',
+      'pdn_worst_z_margin_db',
+      'pdn_transient_undershoot_mv',
+      'switcher_victim_margin_pct',
+      'tolerance_stack_worst_margin_mv',
+      'worst_lane_insertion_loss_db',
+      'min_lane_eye_height_mv',
+      'max_lane_scd21_db',
+      'max_lane_sdc21_db',
+      'min_lane_sdd21_db',
+      'max_lane_sdd11_db',
+      'min_lane_pda_height_mv',
+      'min_lane_pda_width_ui',
+      'max_next_pct',
+      'max_fext_pct',
+      'fab_band_violations_count',
+      'worst_ic_pdn_ratio',
+      'peak_gnd_transfer_z_mohm',
+      'peak_victim_gnd_noise_mv',
+      'gnd_rl_crossover_mhz',
+      'gnd_peak_resonance_mhz',
+      'error_rails',
+      'warn_rails',
+    ]);
+
+    // Metrics that already represent a per-commit first-order delta against base
+    const STEP_DELTA_METRICS = new Set(['return_path_delta']);
+
+    // Temperature rise metrics whose kind === 'delta' specifically means ΔT
+    const TEMP_DELTA_METRICS = new Set(['worst_temp_rise_c', 'peak_temp_rise_c', 'max_delta_t_c']);
+
+    const FALLBACK_POLARITY = {
+      worst_ir_drop_mv: 'lower_better',
+      max_drop_mv: 'lower_better',
+      min_voltage_v: 'higher_better',
+      peak_j_a_per_mm2: 'lower_better',
+      worst_temp_rise_c: 'lower_better',
+      peak_temp_rise_c: 'lower_better',
+      worst_peak_temp_c: 'lower_better',
+      peak_temp_c: 'lower_better',
+      total_overloaded_vias: 'lower_better',
+      overloaded_vias_count: 'lower_better',
+      constraint_violations: 'lower_better',
+      return_path_delta: 'lower_better',
+      return_path_crossings: 'lower_better',
+      impedance_violations: 'lower_better',
+      critical_ecn: 'lower_better',
+      high_ecn: 'lower_better',
+      floating_nets_count: 'lower_better',
+      native_drc_errors: 'lower_better',
+      drc_warnings: 'lower_better',
+      format_audit_errors: 'lower_better',
+      format_audit_warnings: 'lower_better',
+      padcheck_errors: 'lower_better',
+      padcheck_warnings: 'lower_better',
+      dfm_errors: 'lower_better',
+      dfm_warnings: 'lower_better',
+      dfm_score: 'higher_better',
+      assertions_errors: 'lower_better',
+      collision_3d_errors: 'lower_better',
+      collision_3d_warnings: 'lower_better',
+      diff_geometry_blocking: 'lower_better',
+      diff_geometry_errors: 'lower_better',
+      diff_geometry_warnings: 'lower_better',
+    };
+
+    function isConditionSensitive(metricKey) {
+      const spec = AppStore.getMetricSpec(metricKey);
+      if (spec && typeof spec.condition_sensitive === 'boolean') {
+        return spec.condition_sensitive;
+      }
+      return CONDITION_SENSITIVE_METRICS.has(metricKey);
+    }
+
+    function isStepDeltaMetric(metricKey) {
+      const spec = AppStore.getMetricSpec(metricKey);
+      if (spec && typeof spec.step_delta === 'boolean') {
+        return spec.step_delta;
+      }
+      return STEP_DELTA_METRICS.has(metricKey);
+    }
+
+    function getMetricSemanticsLabel(metricKey, meta) {
+      if (TEMP_DELTA_METRICS.has(metricKey)) return '相对温升差值 (ΔT)';
+      if (isStepDeltaMetric(metricKey)) return '相对基线变化量';
+      if (meta && meta.kind === 'delta') return '相对差值';
+      return '绝对物理量 / 计数';
+    }
 
     let activeCategory = 'core'; // 'core' | 'all' | 'physics' | 'signoff' | 'counts'
     let mergeByRevision = true;
@@ -187,14 +300,14 @@
         return { value: knownGates[gateName], label: '检查阈值' };
       }
       if (DEFAULT_ZERO_GATES.has(metricKey)) {
-        return { value: 0, label: '检查上限' };
+        return { value: 0, label: '检查阈值' };
       }
       return null;
     }
 
     function getPolarityInfo(metricKey) {
       const spec = AppStore.getMetricSpec(metricKey);
-      const pol = spec && spec.polarity ? spec.polarity : 'neutral';
+      const pol = (spec && spec.polarity) || FALLBACK_POLARITY[metricKey] || 'neutral';
       if (pol === 'lower_better') return { polarity: pol, label: '越低越好', isNeutral: false };
       if (pol === 'higher_better') return { polarity: pol, label: '越高越好', isNeutral: false };
       return { polarity: 'neutral', label: '中性计数', isNeutral: true };
@@ -202,6 +315,7 @@
 
     function getMetricDisplayMeta(metricKey) {
       const spec = AppStore.getMetricSpec(metricKey);
+      const condSensitive = isConditionSensitive(metricKey);
       // Keep Tmax (°C, absolute) and ΔT (K, delta) strictly separated
       if (metricKey === 'worst_temp_rise_c' || metricKey === 'peak_temp_rise_c') {
         return {
@@ -211,6 +325,7 @@
           digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 1,
           kind: 'delta',
           polarity: 'lower_better',
+          condition_sensitive: condSensitive,
         };
       }
       if (metricKey === 'worst_peak_temp_c' || metricKey === 'peak_temp_c') {
@@ -221,14 +336,15 @@
           digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 1,
           kind: 'absolute',
           polarity: 'lower_better',
+          condition_sensitive: condSensitive,
         };
       }
       const fallbackLabels = {
-        floating_nets_count: '浮空网络',
+        floating_nets_count: '悬空网络',
         low_ecn: '低风险变更',
         medium_ecn: '中风险变更',
         high_ecn: '高风险变更',
-        critical_ecn: '高风险变更',
+        critical_ecn: '严重风险变更',
         return_path_delta: '回流跨分割变化',
         total_changes: '变更总数',
         layout_checks_count: '版图检查项数',
@@ -247,6 +363,9 @@
         assertions_skipped: '跳过设计断言',
         collision_3d_errors: '3D 干涉错误',
         collision_3d_warnings: '3D 干涉警告',
+        diff_geometry_blocking: '差分几何阻断',
+        diff_geometry_errors: '差分几何错误',
+        diff_geometry_warnings: '差分几何警告',
         native_drc_errors: '原生 DRC 错误',
         drc_warnings: '原生 DRC 警告',
       };
@@ -255,8 +374,9 @@
         label: (spec && spec.label_zh) || fallbackLabels[metricKey] || metricKey.replace(/_/g, ' '),
         unit: spec && spec.unit != null ? spec.unit : '',
         digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 0,
-        kind: (spec && spec.kind) || 'absolute',
-        polarity: (spec && spec.polarity) || 'neutral',
+        kind: (spec && spec.kind) || (isStepDeltaMetric(metricKey) ? 'delta' : 'absolute'),
+        polarity: (spec && spec.polarity) || FALLBACK_POLARITY[metricKey] || 'neutral',
+        condition_sensitive: condSensitive,
       };
     }
 
@@ -270,6 +390,7 @@
         : '';
 
       const entries = [];
+      const idxByCommit = Object.create(null);
       for (let i = 0; i < raw.length; i += 1) {
         const row = raw[i];
         if (!row || typeof row !== 'object') continue;
@@ -303,14 +424,12 @@
           isHead: Boolean(headSha && cid === headSha),
           metrics,
         };
-        if (mergeByRevision && entries.length > 0) {
-          const prev = entries[entries.length - 1];
-          const sameCommit = prev.commitId === entry.commitId;
-          const compatibleCond = !prev.conditionsHash || !entry.conditionsHash || prev.conditionsHash === entry.conditionsHash;
-          if (sameCommit && compatibleCond) {
-            entries[entries.length - 1] = entry;
+        if (mergeByRevision) {
+          if (idxByCommit[entry.commitId] != null) {
+            entries[idxByCommit[entry.commitId]] = entry;
             continue;
           }
+          idxByCommit[entry.commitId] = entries.length;
         }
         entries.push(entry);
       }
@@ -430,7 +549,9 @@
 
       const sameCond = !entryA.conditionsHash || !entryB.conditionsHash || entryA.conditionsHash === entryB.conditionsHash;
       const sameScope = entryA.scope === entryB.scope;
-      const comparable = sameCond && sameScope;
+      const hasCondSensitiveMismatch = !sameCond && keys.some((k) =>
+        isConditionSensitive(k) && entryA.metrics[k] != null && entryB.metrics[k] != null
+      );
 
       const baseOptLabel = (e) => {
         const prefix = e.tag ? (e.tag + ' (' + e.shortId + ')') : e.shortId;
@@ -480,16 +601,28 @@
         const isSel = sel && sel.ws === 'analytics' && sel.kind === 'metric' && sel.id === k;
 
         let deltaCell = '<span class="eds-quality dir-neutral">—</span>';
+        const metricComparable = sameScope && (!meta.condition_sensitive || sameCond);
+        const stepDelta = isStepDeltaMetric(k);
         if (va != null && vb != null) {
-          const diff = Number(vb) - Number(va);
-          if (!comparable) {
-            const arrow = diff > 0 ? '▲' : (diff < 0 ? '▼' : '·');
-            const sign = diff > 0 ? '+' : '';
-            deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
-              arrow + ' ' + escapeHtml(sign + diff.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) +
-              '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
+          if (stepDelta) {
+            if (!metricComparable) {
+              deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
+                escapeHtml(formatValueWithUnit(vb, meta)) +
+                '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
+            } else {
+              deltaCell = EDS.QualityDelta(k, Number(vb), meta.unit, meta.digits);
+            }
           } else {
-            deltaCell = EDS.QualityDelta(k, diff, meta.unit, meta.digits);
+            const diff = Number(vb) - Number(va);
+            if (!metricComparable) {
+              const arrow = diff > 0 ? '▲' : (diff < 0 ? '▼' : '·');
+              const sign = diff > 0 ? '+' : '';
+              deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
+                arrow + ' ' + escapeHtml(sign + diff.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) +
+                '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
+            } else {
+              deltaCell = EDS.QualityDelta(k, diff, meta.unit, meta.digits);
+            }
           }
         }
 
@@ -519,9 +652,11 @@
             '</div>' +
             '<button type="button" class="btn btn-xs" id="btnWsaOpenReview" title="在审查工作空间打开这两个版本的 2D Diff">前往审查 2D 对比</button>' +
           '</div>' +
-          (!comparable
-            ? '<div class="wsa-cmp-warn" role="status">⚠ 所选版本工况或范围不一致，数值不可直接比较</div>'
-            : '') +
+          (!sameScope
+            ? '<div class="wsa-cmp-warn" role="status">⚠ 所选版本计算范围不一致，数值不可直接比较</div>'
+            : (hasCondSensitiveMismatch
+                ? '<div class="wsa-cmp-warn" role="status">⚠ 所选版本工况不一致，工况敏感指标不可直接比较</div>'
+                : '')) +
           '<div class="wsa-table-wrap">' +
             '<table class="wsa-table">' +
               '<thead><tr>' +
@@ -556,7 +691,9 @@
 
       const latest = pts[pts.length - 1];
       const prev = pts.length >= 2 ? pts[pts.length - 2] : null;
-      const sameCond = !prev || !latest.conditions_hash || !prev.conditions_hash || latest.conditions_hash === prev.conditions_hash;
+      const condSensitive = meta.condition_sensitive;
+      const stepDelta = isStepDeltaMetric(metricKey);
+      const sameCond = !condSensitive || !prev || !latest.conditions_hash || !prev.conditions_hash || latest.conditions_hash === prev.conditions_hash;
 
       const atomHtml = EDS.MetricAtom({
         metricKey,
@@ -565,8 +702,8 @@
         unit: meta.unit,
         digits: meta.digits,
         kind: meta.kind,
-        baseline: prev && sameCond ? prev.value : null,
-        incomparable: prev ? !sameCond : false,
+        baseline: !stepDelta && prev && sameCond ? prev.value : null,
+        incomparable: condSensitive && prev ? !sameCond : false,
         provenance: {
           scope: latest.scope || 'board',
           revision: { kind: 'commit', sha: latest.sha, tag: latest.tag },
@@ -578,7 +715,7 @@
       const metaKv =
         '<dl class="eds-ins-kv">' +
           '<dt>质量极性</dt><dd><span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span></dd>' +
-          '<dt>数值语义</dt><dd>' + (meta.kind === 'delta' ? '相对温升差值 (ΔT)' : '绝对物理量 / 计数') + '</dd>' +
+          '<dt>数值语义</dt><dd>' + escapeHtml(getMetricSemanticsLabel(metricKey, meta)) + '</dd>' +
           '<dt>检查阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + th.value.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
           '<dt>历史样本</dt><dd class="num">' + pts.length + ' 个版本</dd>' +
         '</dl>';
@@ -587,12 +724,19 @@
       for (let i = pts.length - 1; i >= 0; i -= 1) {
         const p = pts[i];
         const prevP = i > 0 ? pts[i - 1] : null;
-        const condChanged = prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash;
-        const deltaHtml = prevP
-          ? (condChanged
-              ? '<span class="eds-ma-chip chip-incomparable">工况变更</span>'
-              : EDS.QualityDelta(metricKey, Number(p.value) - Number(prevP.value), meta.unit, meta.digits))
-          : '<span class="eds-quality dir-neutral">基线</span>';
+        const condChanged = condSensitive && prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash;
+        let deltaHtml;
+        if (stepDelta) {
+          deltaHtml = condChanged
+            ? '<span class="eds-ma-chip chip-incomparable">工况变更</span>'
+            : EDS.QualityDelta(metricKey, Number(p.value), meta.unit, meta.digits);
+        } else {
+          deltaHtml = prevP
+            ? (condChanged
+                ? '<span class="eds-ma-chip chip-incomparable">工况变更</span>'
+                : EDS.QualityDelta(metricKey, Number(p.value) - Number(prevP.value), meta.unit, meta.digits))
+            : '<span class="eds-quality dir-neutral">基线</span>';
+        }
 
         historyParts.push(
           '<div class="wsa-ins-rev-row' + (p.isHead ? ' is-head' : '') + '">' +
@@ -760,8 +904,10 @@
                 digits: meta.digits,
                 series: pts,
                 threshold: th ? th.value : null,
-                thresholdLabel: th ? th.label : '阈值',
+                thresholdLabel: th ? th.label : '检查阈值',
                 headSha,
+                showConditionBreaks: meta.condition_sensitive,
+                isStepDelta: isStepDeltaMetric(k),
                 width: 380,
                 height: 122,
               }), 380);
@@ -789,7 +935,7 @@
                 ).join('') +
               '</div>' +
               '<div class="wsa-bar-right">' +
-                '<label class="check-wrap" title="相同提交与相同工况的重复运行只保留最新一条"><input type="checkbox" id="chkWsaMergeRev"' + (mergeByRevision ? ' checked' : '') + ' /><span>按版本合并</span></label>' +
+                '<label class="check-wrap" title="按提交版本去重，每个版本只保留最新一条运行记录"><input type="checkbox" id="chkWsaMergeRev"' + (mergeByRevision ? ' checked' : '') + ' /><span>按版本合并</span></label>' +
                 '<span class="num">' + entries.length + ' 点 / ' + rawCount + ' 条记录</span>' +
               '</div>' +
             '</div>' +

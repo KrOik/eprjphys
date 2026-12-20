@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import itertools
 import json
 import re
 from pathlib import Path
@@ -16,103 +15,71 @@ from eprjphys.cli.main import build_parser, main
 from eprjphys.mcp import server
 
 ROOT = Path(__file__).resolve().parents[1]
-TOKEN_RE = re.compile(r"^[a-z]+$")
+DOMAIN = re.compile(r"^[a-z][a-z0-9]*$")
+ACTION = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 
 
-def _levenshtein(a: str, b: str) -> int:
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def _all_tokens() -> list[str]:
-    tokens = list(naming.DOMAINS)
-    tokens += list(naming.EXTENSION_ONLY_DOMAINS)
-    tokens += [c.action for c in naming.COMMANDS]
-    tokens += [a for d, a, _ in naming.EXTENSION_ACTIONS if (d, a) not in _cmd_paths()]
-    return tokens
-
-
-def _cmd_paths() -> set[tuple[str, str]]:
-    return {(c.domain, c.action) for c in naming.COMMANDS}
-
-
-# --------------------------------------------------------------------------- R1/R5
-
-
-def test_tokens_are_lowercase_ascii_words() -> None:
-    for tok in _all_tokens():
-        assert TOKEN_RE.match(tok), tok
-
-
-def test_every_command_uses_known_domain_and_prefix() -> None:
+def test_one_name_per_domain_action_pair() -> None:
+    paths = {cmd.cli_path for cmd in naming.COMMANDS}
+    assert len(paths) == len(naming.COMMANDS)
+    assert len(naming.MCP_COMMANDS) == len(naming.iter_mcp_commands())
     for cmd in naming.COMMANDS:
-        assert cmd.domain in naming.DOMAINS, cmd
-        assert cmd.mcp == f"eprjphys_{cmd.domain}_{cmd.action}"
-        assert cmd.mcp.replace("_", " ") == cmd.cli
-        assert cmd.surfaces, cmd
-
-
-# --------------------------------------------------------------------------- R2
-
-
-def test_no_token_is_blocklisted() -> None:
-    hits = sorted(t for t in _all_tokens() if t in naming.BLOCKLIST)
-    assert not hits, f"blocklisted tokens: {hits}"
-
-
-# --------------------------------------------------------------------------- R3
-
-
-def test_domain_initials_unique() -> None:
-    domains = list(naming.DOMAINS) + list(naming.EXTENSION_ONLY_DOMAINS)
-    initials = [d[0] for d in domains]
-    assert len(initials) == len(set(initials)), domains
-
-
-def test_action_initials_unique_per_domain() -> None:
-    by_domain: dict[str, list[str]] = {}
-    for cmd in naming.COMMANDS:
-        by_domain.setdefault(cmd.domain, []).append(cmd.action)
-    for d, a, _ in naming.EXTENSION_ACTIONS:
-        if (d, a) not in _cmd_paths():
-            by_domain.setdefault(d, []).append(a)
-    for domain, actions in by_domain.items():
-        initials = [a[0] for a in actions]
-        assert len(initials) == len(set(initials)), (domain, actions)
-
-
-# --------------------------------------------------------------------------- R4
-
-
-def test_tokens_globally_unique() -> None:
-    tokens = _all_tokens()
-    dupes = sorted({t for t in tokens if tokens.count(t) > 1})
-    assert not dupes, dupes
+        assert cmd.domain in naming.DOMAINS and DOMAIN.fullmatch(cmd.domain), cmd
+        assert ACTION.fullmatch(cmd.action), cmd
+        assert cmd.surfaces and cmd.summary.strip(), cmd
+        assert cmd.cli == f"eprjphys {cmd.domain} {cmd.action}"
+        if cmd.on_mcp:
+            assert cmd.mcp == f"eprjphys_{cmd.domain}_{cmd.action.replace('-', '_')}"
+            assert len(cmd.mcp) <= 64
+            assert naming.tool(cmd.domain, cmd.action) == cmd.mcp
+            assert naming.match_commands(cmd.cli, naming.MCP_COMMANDS) == [cmd.mcp]
+            assert naming.match_commands(cmd.mcp, naming.MCP_COMMANDS) == [cmd.mcp]
 
 
 @pytest.mark.parametrize(
-    "check",
-    ["prefix3", "levenshtein", "substring"],
+    ("phrase", "expected"),
+    [
+        ("存储的 DRC", "ci_findings"),
+        ("查一下上次的DRC结果", "ci_findings"),
+        ("保存的 DRC", "ci_findings"),
+        ("Saved DRC", "ci_findings"),
+        ("检查门禁状态", "ci_status"),
+        ("等 长 应 用", "workbench_apply_length_match"),
+        ("PCB routing apply", "workbench_apply_route"),
+        ("commit and signoff", "workbench_transaction"),
+        ("compare boards", "board_diff"),
+        ("查询版本差异", "vcs_diff"),
+        ("宿主DRC", "workbench_drc"),
+        ("等长应用", "workbench_apply_length_match"),
+        ("规划等长", "patch_plan_length_match"),
+        ("布线应用", "workbench_apply_route"),
+        ("IR drop", "power_solve"),
+        ("ＰＣＢ image", "board_inspect"),
+        ("vcs log", "vcs_log"),
+        ("提取历史版本", "vcs_checkout"),
+        ("恢复历史版本", "vcs_revert"),
+        ("反向提交", "vcs_revert"),
+        ("自动化事务", "workbench_transaction"),
+        ("分支", "vcs_branch"),
+        ("标签", "vcs_tag"),
+        ("文件解锁", "vcs_unlock"),
+        ("lock", "vcs_lock"),
+        ("vcs status", "vcs_status"),
+        ("ci status", "ci_status"),
+        ("vcs commit", "vcs_commit"),
+        ("workbench transaction", "workbench_transaction"),
+        ("diff", "vcs_diff"),
+    ],
 )
-def test_tokens_not_similar(check: str) -> None:
-    bad: list[tuple[str, str]] = []
-    for a, b in itertools.combinations(sorted(set(_all_tokens())), 2):
-        similar = {
-            "prefix3": a[:3] == b[:3],
-            "levenshtein": _levenshtein(a, b) < 3,
-            "substring": a in b or b in a,
-        }[check]
-        if similar:
-            bad.append((a, b))
-    assert not bad, f"{check}: {bad}"
+def test_search_prefers_requested_task(phrase: str, expected: str) -> None:
+    matches = naming.match_commands(phrase, naming.MCP_COMMANDS)
+    assert matches[0] == f"eprjphys_{expected}"
 
 
-# --------------------------------------------------------------------------- surfaces
+def test_search_cannot_reveal_forbidden_tools() -> None:
+    allowed = {"eprjphys_board_inspect"}
+    for query in ("eprjphys_unsafe_run_solver", "board", "?", "底层求解器"):
+        assert set(naming.match_commands(query, allowed)) <= allowed
 
 
 def _subparser_choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
@@ -154,6 +121,7 @@ def test_mcp_registry_matches_naming_table() -> None:
 
 def test_mcp_clean_slate_has_no_legacy_alias_tables() -> None:
     for removed in (
+        "BLOCKLIST",
         "LEGACY_MCP_ALIASES",
         "LEGACY_CLI_ALIASES",
         "LEGACY_LOCK_TOOL",
@@ -190,7 +158,7 @@ def test_extension_menu_ids_match_register_fns() -> None:
 
 
 def test_canonical_cli_runs_without_warning(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["kit", "about"]) == 0
+    assert main(["kit", "info"]) == 0
     assert "deprecated" not in capsys.readouterr().err
 
 
@@ -202,7 +170,16 @@ def test_removed_legacy_cli_commands_rejected() -> None:
 
 def test_removed_legacy_mcp_tool_names_rejected() -> None:
     client = McpSyncTestClient(enable_unsafe=True)
-    for legacy_tool in ("eprjphys_doctor", "eprjphys_vcs_lock", "eprjphys_xref_slice"):
+    for legacy_tool in (
+        "eprjphys_doctor",
+        "eprjphys_xref_slice",
+        "eprjphys_chronicle_snapshot",
+        "eprjphys_workbench_equalize",
+        "eprjphys_workbench_native",
+        "eprjphys_remedy_anchors",
+        "eprjphys_toolsets_list",
+        "eprjphys_toolsets_enable",
+    ):
         res = client.call_tool(legacy_tool, {})
         assert res.is_error is True
         payload = client.call_dict(legacy_tool, {})

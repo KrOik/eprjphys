@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -72,6 +73,37 @@ def routing_args(args: Mapping[str, Any]) -> dict[str, Any]:
     return data
 
 
+def layer_name_to_id(layer: Any) -> int | None:
+    if layer is None:
+        return None
+    if isinstance(layer, (int, float)) and not isinstance(layer, bool):
+        return int(layer)
+    low = re.sub(r"\s+", "", str(layer).lower())
+    if not low:
+        return None
+    if low.isdigit():
+        return int(low)
+    if low in {"top", "toplayer", "top_layer", "f.cu"}:
+        return 1
+    if low in {"bottom", "bottomlayer", "bottom_layer", "b.cu"}:
+        return 2
+    if low in {"top_silk", "top_silkscreen", "topsilk", "topsilkscreen", "f.silks", "f.silkscreen"}:
+        return 3
+    if low in {
+        "bottom_silk",
+        "bottom_silkscreen",
+        "bottomsilk",
+        "bottomsilkscreen",
+        "b.silks",
+        "b.silkscreen",
+    }:
+        return 4
+    match = re.search(r"inner(?:_?layer)?_?(\d+)", low)
+    if match:
+        return 14 + int(match.group(1))
+    return None
+
+
 def _mil(value: float) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
         raise ValueError("Missing or invalid route dimension.")
@@ -80,8 +112,6 @@ def _mil(value: float) -> float:
 
 def gateway_actions(patches: list[dict], document: str | None = None) -> list[dict]:
     """Compile the complete additive subset. Never approximate, split out, or drop edits."""
-    from eprjphys.services.workbench_service import _layer_name_to_id
-
     tracks: list[dict] = []
     vias: list[dict] = []
     for patch in patches:
@@ -106,7 +136,7 @@ def gateway_actions(patches: list[dict], document: str | None = None) -> list[di
             raise ValueError("Missing route geometry.")
         nets = set()
         for track in params["tracks_mm"]:
-            layer = _layer_name_to_id(track.get("layer"))
+            layer = layer_name_to_id(track.get("layer"))
             net = track.get("net")
             width = _mil(track.get("width_mm"))
             if layer not in (1, 2) or not net or width <= 0:
@@ -135,7 +165,7 @@ def gateway_actions(patches: list[dict], document: str | None = None) -> list[di
         if pair and nets != {pair.get("pos_net"), pair.get("neg_net")}:
             raise ValueError("Incomplete differential pair.")
         for via in params.get("vias_mm", ()):
-            layers = {_layer_name_to_id(via.get(k)) for k in ("start_layer", "end_layer")}
+            layers = {layer_name_to_id(via.get(k)) for k in ("start_layer", "end_layer")}
             diameter, hole = _mil(via.get("pad_mm")), _mil(via.get("drill_mm"))
             if layers != {1, 2} or via.get("net") not in nets or not 0 < hole < diameter:
                 raise ValueError("Gateway supports only through vias on the planned nets.")
@@ -202,7 +232,7 @@ def prepare_execution(
             on_uncertain_write="stop_and_read_back",
         )
         return []
-    execution.update(state="ready_for_panel", tool="eprjphys_workbench_orchestrate")
+    execution.update(state="ready_for_panel", tool="eprjphys_workbench_apply_route")
     for index, patch in enumerate(patches):
         patch["_route_batch"] = {
             "id": execution["batch_id"],

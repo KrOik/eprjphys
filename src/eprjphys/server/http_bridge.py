@@ -160,6 +160,7 @@ from eprjphys.core.topology import BoardTopology, extract_board_topology, topolo
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import (
     EphemeralSecretBox,
+    HostVaultBinding,
     VaultDecryptionError,
     blind_cache_id,
     current_vault_key,
@@ -258,6 +259,7 @@ from eprjphys.server.broker_lease import (
 from eprjphys.server.build_info import detect_git_revision, get_abi_fingerprint, get_build_info
 from eprjphys.server.coordinator import CoordinatorError, RequestCoordinator
 from eprjphys.server.daemon import (
+    DAEMON_SERVICE_NAME,
     build_status_payload,
     validate_drain_request,
     validate_stop_request,
@@ -336,6 +338,7 @@ from eprjphys.vcs.ci_runner import (
     emit_sarif_210,
     run_ci_pipeline,
 )
+from eprjphys.vcs.lifecycle import fence_path, guard_upload, workspace_lock
 from eprjphys.vcs.manifest import (
     default_manifest,
     generate_ci_workflow_templates,
@@ -418,12 +421,19 @@ def is_origin_allowed(origin: str | None) -> bool:
         return True
     if lowered in _extra_allowed_origins():
         return True
-    parsed = urlparse(lowered)
+    try:
+        parsed = urlparse(lowered)
+        _ = parsed.port
+    except ValueError:
+        return False
     if parsed.scheme not in {"http", "https"}:
         # Non-web origins (desktop-app custom protocols, file-backed views) cannot be forged
         # by an ordinary web page, so they are not a drive-by risk.
         return bool(parsed.scheme)
-    if not parsed.hostname:
+    if (
+        not parsed.hostname or parsed.username is not None or parsed.password is not None
+        or parsed.path or parsed.params or parsed.query or parsed.fragment
+    ):
         return False
     host = parsed.hostname
     if host in _LOOPBACK_ORIGIN_HOSTS:
@@ -614,8 +624,15 @@ class _KeyLock:
 _BOARD_BOX = EphemeralSecretBox()
 
 
+VAULT_ACCESS_HINT = (
+    "Vault access denied. Use the same X-EprjPhys-Vault-Key as the original request "
+    "(omit it for the local vault), or inspect the board again in the current vault."
+)
+
+
 class VaultAccessDeniedError(PermissionError):
-    pass
+    def __init__(self) -> None:
+        super().__init__(VAULT_ACCESS_HINT)
 
 
 @dataclass(slots=True)
@@ -2314,7 +2331,7 @@ def _export_demo_board_copy(raw_bytes: bytes) -> str | None:
     return str(target)
 
 
-_MANAGED_WORKSPACE_LOCK = threading.Lock()
+_MANAGED_WORKSPACE_LOCK = workspace_lock
 _WORKSPACE_NAME = re.compile(r"[\w-]+-[0-9a-f]{10}-[0-9a-f]{12}")
 
 
@@ -2360,6 +2377,7 @@ def _prune_expired_managed_workspaces(ttl_seconds: float, active: set[str] | Non
             with contextlib.suppress(OSError):
                 if (
                     str(path) not in (active or ())
+                    and not (path / '.eprjphys' / 'editor-restore.json').exists()
                     and time.time() - path.stat().st_mtime >= ttl_seconds
                 ):
                     _remove_managed_workspace(path)
@@ -2420,7 +2438,10 @@ def _sync_managed_workspace(
             board_file = ws_dir / safe_name
             if board_file.is_symlink():
                 raise ValueError("Invalid managed board path")
-            if not board_file.is_file() or read_board_bytes(board_file) != raw_bytes:
+            restored = guard_upload(repo, board_file, raw_bytes, _canonical_upload_digest)
+            if not restored and (
+                not board_file.is_file() or read_board_bytes(board_file) != raw_bytes
+            ):
                 _write_managed_file(board_file, raw_bytes)
             os.utime(ws_dir, None)
 
@@ -2448,6 +2469,8 @@ def _sync_managed_workspace(
             else:
                 with contextlib.suppress(OSError):
                     marker_file.unlink(missing_ok=True)
+            if restored:
+                fence_path(repo).unlink()
             return {
                 "repo_root": str(ws_dir),
                 "board_path": str(board_file),
@@ -2459,7 +2482,11 @@ def _sync_managed_workspace(
             }
         except (OSError, VcsError, ValueError, KeyError) as exc:
             return {
-                "workspace_error": "自动准备版本库失败，请检查托管目录的写入权限。",
+                "workspace_error": (
+                    "历史版本已恢复，编辑器仍是其他版本。请重新同步目标版本。"
+                    if "EDITOR_SYNC_PENDING" in str(exc)
+                    else "自动准备版本库失败，请检查托管目录的写入权限。"
+                ),
                 "workspace_error_detail": str(exc),
             }
 
@@ -7161,6 +7188,9 @@ def _augment_peer_dict(peer_dict: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_MCP_PATHS = frozenset(("/mcp", "/mcp/dynamic", "/mcp/static", PCB_MCP_PATH))
+
+
 class BridgeServer(ThreadingHTTPServer):
     """Multi-threaded HTTP bridge integrating caches, daemon, lease, OTA, MCP, and observability."""
 
@@ -7192,7 +7222,7 @@ class BridgeServer(ThreadingHTTPServer):
         telemetry_tracker: TelemetryTracker | None = None,
         mcp_host: Any = None,
         enable_unsafe: bool = False,
-        dynamic_toolsets: bool = False,
+        dynamic_toolsets: bool = True,
     ) -> None:
         if isinstance(host, tuple):
             server_address = (str(host[0]), int(host[1]))
@@ -7201,6 +7231,8 @@ class BridgeServer(ThreadingHTTPServer):
 
         # Pick the policy from the actual bind address, never the request Host.
         # Resolve once: a name must not resolve to loopback here and bind remotely later.
+        if server_address[0] == "::1":
+            self.address_family = socket.AF_INET6
         if server_address[0] and self.address_family == socket.AF_INET:
             server_address = (socket.gethostbyname(server_address[0]), server_address[1])
         self.is_loopback_bound = is_loopback_host(server_address[0])
@@ -7238,7 +7270,6 @@ class BridgeServer(ThreadingHTTPServer):
         from eprjphys.server.panel import PanelMailbox
 
         self.panel_mailbox = PanelMailbox()
-        self.draining: bool = False
         self._enable_unsafe_mcp: bool = bool(enable_unsafe)
         self._dynamic_toolsets_mcp: bool = bool(dynamic_toolsets)
         self.build_info: dict[str, str] = get_build_info()
@@ -7360,20 +7391,14 @@ class BridgeServer(ThreadingHTTPServer):
         # Embedded hosts also use BoardCache and HardwareRepo directly while the
         # bridge is open. Bind the same local default in the creating context
         # only. Never replace a caller's explicit key or the random process key.
-        self._host_thread = threading.get_ident()
-        self._host_scope = contextlib.ExitStack()
+        self._host_scope: HostVaultBinding | None = None
         if self.is_loopback_bound and current_vault_key() is process_vault_key():
-            self._host_scope.enter_context(vault_key_scope(self.ephemeral_vault_key))
+            self._host_scope = HostVaultBinding(self.ephemeral_vault_key)
 
     def _release_host_scope(self) -> None:
-        # An embedded bridge often closes the socket on the serving thread,
-        # while the creating thread calls shutdown(). Only the creating context
-        # can reset its vault token. Either lifecycle hook may run first.
-        if (
-            getattr(self, "_host_thread", None) == threading.get_ident()
-            and current_vault_key() is self.ephemeral_vault_key
-        ):
-            self._host_scope.close()
+        scope = getattr(self, "_host_scope", None)
+        if scope is not None:
+            scope.close()
 
     def _stop_telemetry_worker(self) -> None:
         tracker = getattr(self, "telemetry_tracker", None)
@@ -7528,6 +7553,10 @@ class BridgeServer(ThreadingHTTPServer):
             self._active_plans = max(0, int(value))
 
     @property
+    def draining(self) -> bool:
+        return self.life.draining or self.life.stopping
+
+    @property
     def active_requests(self) -> int:
         with self._state_lock:
             return self._active_requests
@@ -7537,7 +7566,14 @@ class BridgeServer(ThreadingHTTPServer):
             active_http = self._active_requests
         with self._ci_jobs_lock:
             async_ci = sum(j.get("status") == "running" for j in self.ci_jobs.values())
-        return active_http + async_ci + self.lease_manager.pending_count()
+        jobs = self.scheduler.snapshot()
+        return (
+            max(
+                active_http, jobs["running"] + jobs["queued"],
+                getattr(self.solver_runner, "active_workers", 0), self.coordinator.pending_count,
+            )
+            + async_ci + self.lease_manager.pending_count()
+        )
 
     def has_uncertain_state(self) -> bool:
         return self.lease_manager.has_uncertain_peers()
@@ -8527,8 +8563,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _reject_disallowed_origin(self) -> bool:
         """Send 403 and return True when the request's browser ``Origin`` is not allowed."""
+        values = self.headers.get_all("Origin") or []
         origin = self.headers.get("Origin")
-        if is_origin_allowed(origin):
+        if len(values) <= 1 and is_origin_allowed(origin):
             return False
         payload = {
             "ok": False,
@@ -8581,10 +8618,26 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         if not values:
             return self.server.ephemeral_vault_key
         if len(values) != 1 or not re.fullmatch("[0-9a-fA-F]{64}", values[0]):
-            raise BridgeValidationError("Invalid vault key", error_code="INVALID_VAULT_KEY")
+            raise BridgeValidationError(
+                "Supply one X-EprjPhys-Vault-Key with exactly 64 hexadecimal characters "
+                "or omit it to use the local vault.",
+                error_code="INVALID_VAULT_KEY",
+            )
         return hkdf_sha256(bytes.fromhex(values[0]), salt=b"eprjphys/v1", info=b"bridge-vault")[:32]
 
     def _with_vault(self, handler) -> None:
+        instances = self.headers.get_all("X-EprjPhys-Instance-Id")
+        if instances and instances != [self.server.life.instance]:
+            self.close_connection = True
+            self._send_json(
+                409,
+                {
+                    "ok": False,
+                    "error_code": "DAEMON_INSTANCE_CHANGED",
+                    "error": "Daemon instance changed. Reconnect to the local engine.",
+                },
+            )
+            return
         try:
             key = self._resolve_request_vault_key()
         except BridgeValidationError as exc:
@@ -8811,8 +8864,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     obs_result = {"ok": True}
                 return
 
-            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
-                if not self.headers.get("Mcp-Session-Id") and self._reject_if_mcp_draining():
+            if path in _MCP_PATHS and self.server.mcp_host is not None:
+                if not self.headers.get("Mcp-Session-Id") and self._reject_draining():
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"
                     return
@@ -8829,7 +8882,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         except (VaultAccessDeniedError, VaultDecryptionError) as exc:
             obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
             self._send_json(
-                403, {"ok": False, "error_code": obs_error_code, "message": "Vault access denied"}
+                403,
+                {
+                    "ok": False,
+                    "error_code": obs_error_code,
+                    "message": VAULT_ACCESS_HINT,
+                    "error": VAULT_ACCESS_HINT,
+                },
             )
         except BoardTokenNotFoundError as exc:
             obs_status = "failed"
@@ -8863,15 +8922,22 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/")
         life = self.server.life
         control = (
-            path.startswith(("/api/v1/lifecycle/", "/api/v1/jobs/", "/api/v1/sessions/"))
+            path.startswith("/api/v1/jobs/")
+            or path in (
+                "/api/v1/sessions/heartbeat", "/api/v1/sessions/disconnect",
+                "/api/v1/sessions/complete",
+            )
+            or path in ("/api/v1/lifecycle/heartbeat", "/api/v1/lifecycle/release")
+            or path in _MCP_PATHS
             or path in ("/control/stop", "/control/drain")
         )
         with life.lock:
-            if life.stopping or (life.draining and not control):
-                self.close_connection = True
-                self._send_json(503, {"ok": False, "error_code": "DRAINING"})
-                return
-            life.active += 1
+            admitted = not life.stopping and (not life.draining or control)
+            if admitted:
+                life.active += 1
+        if not admitted:
+            self._reject_draining()
+            return
         try:
             self._with_vault(self._serve_post)
         finally:
@@ -8923,11 +8989,29 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     obs_error_code = f"HTTP_{ota_status}"
                 return
 
+            if path in ("/control/drain", "/control/stop") and (
+                not is_loopback_host(self.client_address[0])
+                or len(self.headers.get_all("X-EprjPhys-Control") or []) != 1
+            ):
+                self.close_connection = True
+                self._send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error_code": "CSRF_FORBIDDEN",
+                        "error": "Expected a local peer and one X-EprjPhys-Control header.",
+                    },
+                )
+                return
+
             if path == "/control/drain":
                 self._read_body()
                 status_code, payload = validate_drain_request(self.headers)
                 if status_code == int(HTTPStatus.OK):
-                    self.server.draining = True
+                    with self.server.life.lock:
+                        self.server.life.draining = True
+                    if self.server.mcp_host is not None:
+                        self.server.mcp_host.begin_drain()
                     payload = {
                         **payload,
                         "active_requests": self.server.active_requests,
@@ -8942,20 +9026,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/control/stop":
                 self._read_body()
-                status_code, payload = validate_stop_request(
-                    self.headers,
-                    active_plans=self.server.active_plans,
-                    pending_requests=self.server.pending_requests_count()
-                    + max(0, self.server.life.active - 1),
-                    has_uncertain=self.server.has_uncertain_state(),
-                )
+                life = self.server.life
+                with life.lock:
+                    status_code, payload = validate_stop_request(
+                        self.headers,
+                        active_plans=self.server.active_plans,
+                        pending_requests=self.server.pending_requests_count()
+                        + max(0, life.active - 1),
+                        has_uncertain=self.server.has_uncertain_state(),
+                    )
+                    if status_code == int(HTTPStatus.OK):
+                        life.stopping = True
+                        self.server.schedule_shutdown(delay_s=0.1)
                 obs_result = payload
                 if status_code >= 400:
                     obs_status = "failed"
                     obs_error_code = str(payload.get("error_code") or f"HTTP_{status_code}")
-                self._send_json(status_code, payload)
-                if status_code == int(HTTPStatus.OK):
-                    self.server.schedule_shutdown(delay_s=0.1)
+                self._send_json(status_code, payload, allow_envelope=False)
                 return
 
             body = self._read_body()
@@ -9025,7 +9112,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_telemetry_config_post(body)
                 return
 
-            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH):
+            if path in _MCP_PATHS:
                 if self._should_reject_mcp_post_while_draining(body):
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"
@@ -9140,7 +9227,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = {"ok": True}
                 return
 
-            studies = {f"/api/v1/{cmd.domain}/{cmd.action}": cmd.action for cmd in BOARD_STUDIES}
+            studies = {f"/api/v1/{cmd.domain}/{cmd.study}": cmd.study for cmd in BOARD_STUDIES}
             studies["/api/v1/signal/channel"] = "channel"
             if path in studies:
                 action = studies[path]
@@ -9376,8 +9463,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     )
                 return
 
-            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
-                if not self.headers.get("Mcp-Session-Id") and self._reject_if_mcp_draining():
+            if path in _MCP_PATHS and self.server.mcp_host is not None:
+                if not self.headers.get("Mcp-Session-Id") and self._reject_draining():
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"
                     return
@@ -9419,7 +9506,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         except (VaultAccessDeniedError, VaultDecryptionError) as exc:
             obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
             self._send_json(
-                403, {"ok": False, "error_code": obs_error_code, "message": "Vault access denied"}
+                403,
+                {
+                    "ok": False,
+                    "error_code": obs_error_code,
+                    "message": VAULT_ACCESS_HINT,
+                    "error": VAULT_ACCESS_HINT,
+                },
             )
         except BoardTokenNotFoundError as exc:
             obs_status = "failed"
@@ -9671,6 +9764,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _runtime_snapshot(self):
         snap = {
             **self.server.life.snapshot(),
+            "draining": self.server.draining,
+            "vault_mode": "header" if self.headers.get("X-EprjPhys-Vault-Key") else "local",
             "jobs": self.server.scheduler.snapshot(self._request_session_id()),
             "update_state": self.server.runtime.state(),
             "cached_boards": len(self.server.board_cache),
@@ -9699,7 +9794,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         trust = self.server.build_trust
         return {
             "ok": True,
-            "service": "eprjphys",
+            "service": DAEMON_SERVICE_NAME,
             **self._runtime_snapshot(),
             "version": trust.effective_version,
             "base_version": trust.base_version,
@@ -9721,7 +9816,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def _should_reject_mcp_post_while_draining(self, body: bytes) -> bool:
         """Reject new /mcp work during drain while letting active sessions finish validation."""
-        if not (self.server.draining or self.server.life.draining):
+        if not self.server.draining:
             return False
         if self.headers.get("Mcp-Session-Id"):
             with contextlib.suppress(Exception):
@@ -9730,11 +9825,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     method = str(rpc.get("method") or "")
                     if method == "tools/list" or method.startswith("notifications/"):
                         return False
-        return self._reject_if_mcp_draining()
+        return self._reject_draining()
 
-    def _reject_if_mcp_draining(self) -> bool:
+    def _reject_draining(self) -> bool:
         """Return True and send 503 Retry-After: 1 when the daemon is draining for rollover."""
-        if not (self.server.draining or self.server.life.draining):
+        if not self.server.draining:
             return False
         self.close_connection = True
         self._send_json(
@@ -9776,11 +9871,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         obs_error_code: str | None = None
         self._last_http_status = None
         try:
-            if path in ("/mcp", "/mcp/dynamic", PCB_MCP_PATH) and self.server.mcp_host is not None:
-                if (self.server.draining or self.server.life.draining) and not self.headers.get(
+            if path in _MCP_PATHS and self.server.mcp_host is not None:
+                if self.server.draining and not self.headers.get(
                     "Mcp-Session-Id"
                 ):
-                    self._reject_if_mcp_draining()
+                    self._reject_draining()
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"
                     return
@@ -9836,7 +9931,6 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "abi_fingerprint": self.server.abi_fingerprint,
                 "tool_catalog_sha256": catalog_sha,
                 "mcp_protocol_versions": proto_versions,
-                "draining": bool(self.server.draining or self.server.life.draining),
                 "active_requests": self.server.active_requests,
                 "is_dev": trust.is_dev,
                 "build_channel": trust.channel,
@@ -9852,6 +9946,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "ota_catalog_enabled": True,
                 "ota_catalog_revision": get_active_ota_snapshot().manifest.revision,
                 "mcp_enabled": mcp_host is not None,
+                "enable_unsafe": self.server._enable_unsafe_mcp,
+                "dynamic_toolsets": self.server._dynamic_toolsets_mcp,
+                "dynamic_toolsets_available": getattr(mcp_host, "dynamic_server", None) is not None,
+                "static_toolsets_available": getattr(mcp_host, "static_server", None) is not None,
+                "pcb_probes_available": getattr(mcp_host, "probes_server", None) is not None,
             },
         )
 
@@ -9877,7 +9976,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         trust = self.server.build_trust
         return {
             "ok": True,
-            "service": "eprjphys",
+            "service": DAEMON_SERVICE_NAME,
             **self._runtime_snapshot(),
             "version": trust.effective_version,
             "base_version": trust.base_version,
@@ -12926,7 +13025,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return "failed", None, exc, "integrity_error"
         except VaultAccessDeniedError as exc:
-            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message="Vault access denied")
+            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message=VAULT_ACCESS_HINT)
             return "failed", None, exc, "VAULT_ACCESS_DENIED"
         except VaultDecryptionError as exc:
             self._send_vcs_error(403, code="VCS_VAULT_LOCKED", message="Vault locked")
@@ -14915,7 +15014,7 @@ def create_bridge_server(
     quiet: bool = False,
     mcp_host: Any = None,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool = True,
     ota_root: Path | str | None = None,
     ota_catalog_store: OtaCatalogStore | None = None,
     ota_sync_client: OtaRemoteSyncClient | None = None,
@@ -14964,7 +15063,7 @@ def run_bridge_server(
     max_cached_boards: int = 8,
     mcp_host: Any = None,
     enable_unsafe: bool = False,
-    dynamic_toolsets: bool = False,
+    dynamic_toolsets: bool = True,
     ota_root: Path | str | None = None,
     ota_catalog_store: OtaCatalogStore | None = None,
     ota_sync_client: OtaRemoteSyncClient | None = None,
@@ -15001,11 +15100,13 @@ def run_bridge_server(
         telemetry_tracker=telemetry_tracker,
     )
     bound_host, bound_port = server.server_address[:2]
+    if ":" in bound_host:
+        bound_host = f"[{bound_host}]"
     print(
         dumps_canonical(
             {
                 "ok": True,
-                "service": "eprjphys",
+                "service": DAEMON_SERVICE_NAME,
                 "version": server.build_trust.effective_version,
                 "base_version": server.build_trust.base_version,
                 "build_stamp": server.build_trust.effective_build_stamp,

@@ -19,6 +19,11 @@ from typing import Any, Literal
 PeerRole = Literal["active", "standby"]
 
 DEFAULT_CLIENT_TTL_SECONDS: float = 120.0
+# The UI polls every 1.8 s. A suspended tab can retain its lease for late
+# completions without being treated as an available workbench.
+PANEL_FRESH_SECONDS = 15.0
+BACKGROUND_ACTIONS = frozenset(("current", "mirror", "native"))
+_READ_ACTIONS = BACKGROUND_ACTIONS | {"thresholds", "focus", "zoom"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,6 +441,79 @@ class BrokerLeaseManager:
             self._on_role_change(broadcast)
         return broadcast
 
+    def _panel_target_locked(
+        self,
+        rows: list[dict[str, Any]],
+        action: str,
+        client: str | None,
+        document: str | None,
+    ) -> tuple[str | None, str | None]:
+        """Narrow a vault-scoped mailbox snapshot without changing generic lease routing."""
+        panels = {
+            row["client_id"]: row for row in rows
+            if row["client_id"] in self._peers
+        }
+        if client and client not in panels:
+            raise LeaseRoutingError(
+                "TARGET_CLIENT_NOT_FOUND",
+                "Selected client has no workbench in this vault. Refresh workbench peers.",
+            )
+        if not panels:
+            raise LeaseRoutingError(
+                "BRIDGE_OFFLINE",
+                "Open EprjPhys on the target PCB and connect to the local engine.",
+            )
+        now = self._clock()
+        ready = [
+            self._peers[cid] for cid, row in panels.items()
+            if (not client or cid == client)
+            and row.get("project_uuid") and row.get("document_uuid")
+            and row["document_uuid"] == self._peers[cid].document_uuid
+            and self._peers[cid].is_ready
+            and now - self._peers[cid].last_activity_at() <= PANEL_FRESH_SECONDS
+        ]
+        if not ready:
+            raise LeaseRoutingError(
+                "TARGET_NOT_READY",
+                "No recent panel heartbeat. Reactivate the PCB tab and refresh workbench peers.",
+            )
+        if document:
+            ready = [peer for peer in ready if peer.document_uuid == document]
+            if not ready:
+                raise LeaseRoutingError(
+                    "TARGET_DOCUMENT_MISMATCH",
+                    "No ready panel matches the requested document. Refresh workbench peers.",
+                )
+        foreground = [p for p in ready if not p.metadata.get("background")]
+        if not foreground and action not in BACKGROUND_ACTIONS:
+            raise LeaseRoutingError(
+                "PANEL_REQUIRED",
+                f"'{action}' requires the visible EprjPhys workbench. Open it on the target "
+                "PCB and connect to the local engine. Background hosts only support "
+                "current, sync and DRC.",
+                details={"action": action, "supported_actions": sorted(BACKGROUND_ACTIONS)},
+            )
+        if client:
+            return client, document
+        # A host and its UI can overlap briefly. Prefer the UI only on the same
+        # board. Never infer a write target by dropping stale/suspended tabs.
+        candidates = foreground or ready
+        boards = {
+            (panels[p.client_id]["project_uuid"], p.document_uuid) for p in ready
+        }
+        if (
+            len(candidates) == 1 and len(boards) == 1
+            and (action in _READ_ACTIONS or len(panels) == len(ready))
+        ):
+            peer = candidates[0]
+            return peer.client_id, peer.document_uuid
+        raise LeaseRoutingError(
+            "TARGET_CLIENT_REQUIRED",
+            "Multiple PCB sessions may match. Refresh workbench peers and specify both "
+            "target_client_id and target_document_uuid.",
+            details={"online_clients": sorted(panels)},
+        )
+
     def resolve_target(
         self,
         *,
@@ -443,12 +521,13 @@ class BrokerLeaseManager:
         target_document_uuid: str | None = None,
         require_ready: bool = True,
         promote_if_standby: bool = True,
+        panel_rows: list[dict[str, Any]] | None = None,
+        panel_action: str = "current",
     ) -> tuple[PeerRecord, int, bool]:
         """Resolve a target peer under strict multi-page routing rules.
 
-        When more than one page is online, explicit ``target_client_id`` AND
-        ``target_document_uuid`` are strictly required so calls never silently
-        guess an EDA window.
+        Generic multi-page calls require both IDs. Workbench calls can first
+        identify a unique panel from the calling vault's heartbeat snapshot.
         """
         ctx = _CURRENT_ROUTING_TARGET.get()
         eff_client_id = _normalize_optional_str(target_client_id)
@@ -468,6 +547,11 @@ class BrokerLeaseManager:
                     "BRIDGE_OFFLINE",
                     "No EDA page is currently connected to the broker.",
                     status=self._status_locked(),
+                )
+
+            if panel_rows is not None:
+                eff_client_id, eff_doc_uuid = self._panel_target_locked(
+                    panel_rows, panel_action, eff_client_id, eff_doc_uuid
                 )
 
             if peer_count > 1:
@@ -767,6 +851,17 @@ class BrokerLeaseManager:
                 p.uncertain_request_id is not None or p.background_job is not None
                 for p in self._peers.values()
             )
+
+    def panel_rows(self) -> list[dict[str, Any]]:
+        """Expose suspended tabs for diagnostics without advertising them as ready."""
+        with self._lock:
+            now = self._clock()
+            rows = self._status_locked()["peers"]
+            for row in rows:
+                peer = self._peers[row["client_id"]]
+                if now - peer.last_activity_at() > PANEL_FRESH_SECONDS:
+                    row.update(is_ready=False, stale=True)
+            return rows
 
     def status(self) -> dict[str, Any]:
         with self._lock:

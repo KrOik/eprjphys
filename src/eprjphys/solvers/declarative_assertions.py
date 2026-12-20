@@ -54,7 +54,7 @@ SCOPE_NOTE: str = (
     "this is not a placement engine and does not prove routability. Routing: declared pair and "
     "length intents are reviewed against routed copper; equal length is not a differential-pair, "
     "impedance, coupling or return-path qualification. Run 'eprjphys signal impedance' and "
-    "'eprjphys signal gndnoise' for electromagnetic review. Intent: netlist-level expectations "
+    "'eprjphys signal ground-noise' for electromagnetic review. Intent: netlist-level expectations "
     "only (polarity, decoupling presence, pair balance, value range, divider ratio, pinout "
     "source, role binding)."
 )

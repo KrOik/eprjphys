@@ -1,4 +1,4 @@
-"""Declarative MCP v2 `DomainRouter` for `gate` (9 canonical `eprjphys_gate_*` tools).
+"""Declarative MCP v2 `DomainRouter` for `gate` (9 canonical `eprjphys_ci_*` tools).
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
@@ -6,7 +6,10 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 
 from typing import Any
 
+from pydantic import BaseModel
+
 from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.gate_intent import resolve_gate_intent
 from eprjphys.mcp.middleware import ToolCallContext
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.gate import (
@@ -41,23 +44,24 @@ from eprjphys.services.gate_service import (
     run_gate_verdict,
 )
 
-router = DomainRouter(domain="gate", default_toolset="gate")
+router = DomainRouter(domain="ci", default_toolset="ci")
+
+
+def _options(value: BaseModel | None) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    return value.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
 @router.tool(
-    "verdict",
+    "run",
     title="Hardware CI Signoff Verdict",
-    description=(
-        "Run declarative multi-stage Hardware CI/CD signoff (integrity, BOM/netlist, semantic "
-        "ECN diff, physics QoR gates, assertions, optional native DRC) and emit SARIF 2.1.0, "
-        "JUnit XML, PR comment, and offline 2D visual diff."
-    ),
     request_model=GateVerdictRequest,
     response_model=GateVerdictResponse,
     lane="write",
     timeout_s=300.0,
     read_only=False,
-    destructive=False,
+    destructive=True,
 )
 def handle_gate_verdict(
     req: GateVerdictRequest,
@@ -79,24 +83,20 @@ def handle_gate_verdict(
         write_sarif=req.write_sarif,
         write_junit=req.write_junit,
         write_pr_comment=req.write_pr_comment,
-        host_drc=req.host_drc,
-        intent=req.intent,
-        rule_overrides=req.rule_overrides,
-        layout_limits=req.layout_limits,
+        host_drc=_options(req.host_drc),
+        intent=resolve_gate_intent(req.intent, req.intent_path),
+        rule_overrides=_options(req.rule_overrides),
+        layout_limits=_options(req.layout_limits),
         require_full_signoff=req.require_full_signoff,
-        top_n=req.top_n,
+        top_n=req.limit,
         runtime=runtime,
         call_ctx=call_ctx,
     )
 
 
 @router.tool(
-    "padcheck",
+    "pads",
     title="True-Polygon Pad & Solder-Mask Check",
-    description=(
-        "Run true-polygon pad, solder-mask dam, internal cutout, and Layer 48 body clearance "
-        "checks."
-    ),
     request_model=GatePadcheckRequest,
     response_model=GatePadcheckResponse,
     lane="normal",
@@ -112,7 +112,7 @@ def handle_gate_padcheck(
         board_token=req.board_token,
         pcb_index=req.pcb_index,
         strict=req.strict,
-        rules=req.rules,
+        rules=_options(req.rules),
         runtime=runtime,
     )
 
@@ -120,10 +120,6 @@ def handle_gate_padcheck(
 @router.tool(
     "dfm",
     title="Copper DRC & JLCPCB DFM Precheck",
-    description=(
-        "Run local copper DRC and JLCPCB DFM prechecks (D001-D014) with filled-pour connectivity "
-        "verification."
-    ),
     request_model=GateDfmRequest,
     response_model=GateDfmResponse,
     lane="normal",
@@ -139,8 +135,7 @@ def handle_gate_dfm(
         board_token=req.board_token,
         pcb_index=req.pcb_index,
         design_path=req.design_path,
-        design=req.design,
-        rules=req.rules,
+        rules=_options(req.rules),
         strict=req.strict,
         min_score=req.min_score,
         runtime=runtime,
@@ -150,10 +145,6 @@ def handle_gate_dfm(
 @router.tool(
     "collision",
     title="3D Component Mesh Collision Check",
-    description=(
-        "Run local 3D component-body OBJ mesh collision, float/sink height, and 3D model coverage "
-        "checks."
-    ),
     request_model=GateCollisionRequest,
     response_model=GateCollisionResponse,
     lane="normal",
@@ -178,10 +169,6 @@ def handle_gate_collision(
 @router.tool(
     "assertions",
     title="Declarative Layout & Electrical Assertions",
-    description=(
-        "Verify declarative placement/routing assertions (pcb.review R001-R104) and electrical "
-        "design intents (I001-I008)."
-    ),
     request_model=GateAssertionsRequest,
     response_model=GateAssertionsResponse,
     lane="normal",
@@ -196,9 +183,8 @@ def handle_gate_assertions(
         board_ref=req.board_ref,
         board_token=req.board_token,
         design_path=req.design_path,
-        design=req.design,
-        placement_review=req.placement_review,
-        design_intent=req.design_intent,
+        placement_review=_options(req.placement_review),
+        design_intent=_options(req.design_intent),
         strict=req.strict,
         runtime=runtime,
     )
@@ -207,10 +193,6 @@ def handle_gate_assertions(
 @router.tool(
     "electrical",
     title="Schematic ERC, Pin Parity & Layout Lint",
-    description=(
-        "Run schematic ERC (E001-E008, W001-W003), schematic-to-PCB pin parity netcheck, layout "
-        "lint (L001-L010), and netlist audit bundle."
-    ),
     request_model=GateElectricalRequest,
     response_model=GateElectricalResponse,
     lane="normal",
@@ -225,7 +207,7 @@ def handle_gate_electrical(
         board_ref=req.board_ref,
         board_token=req.board_token,
         design_path=req.design_path,
-        design=req.design,
+        design=_options(req.design),
         strict=req.strict,
         min_score=req.min_score,
         include_audit_bundle=req.include_audit_bundle,
@@ -234,9 +216,8 @@ def handle_gate_electrical(
 
 
 @router.tool(
-    "scorecard",
+    "status",
     title="CI Signoff Scorecard",
-    description="Read CI signoff status by commit, target, report_id, or active job_id.",
     request_model=GateScorecardRequest,
     response_model=GateScorecardResponse,
     lane="normal",
@@ -259,9 +240,6 @@ def handle_gate_scorecard(
 @router.tool(
     "findings",
     title="Paged CI Signoff Findings",
-    description=(
-        "Page through archived or active CI findings with stage, severity, and blocking filters."
-    ),
     request_model=GateFindingsRequest,
     response_model=GateFindingsResponse,
     lane="normal",
@@ -289,9 +267,8 @@ def handle_gate_findings(
 
 
 @router.tool(
-    "regression",
+    "diff",
     title="CI Report Regression Diff",
-    description="Compare two archived CI reports, finding changes, and quality metric differences.",
     request_model=GateRegressionRequest,
     response_model=GateRegressionResponse,
     lane="normal",

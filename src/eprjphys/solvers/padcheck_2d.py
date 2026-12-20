@@ -1,6 +1,6 @@
 """True-polygon 2D pad, via, drill, solder-mask, body, and cutout checker.
 
-Implements the deterministic ``eprjphys gate padcheck`` rule set using Shapely
+Implements the deterministic ``eprjphys ci pads`` rule set using Shapely
 polygons and ``STRtree`` spatial indexing:
 
 - ``SAME_NET_OVERLAP`` (error): different components with overlapping same-net pads

@@ -24,11 +24,7 @@ router = DomainRouter(domain="unsafe", default_toolset="unsafe")
 
 
 @router.tool(
-    "kernel",
-    description=(
-        "Opt-in raw escape hatch: invoke a registered solver plugin action directly "
-        "(hidden unless `--enable-unsafe`; guarded by `ApiInvokePolicy`)."
-    ),
+    "run_solver",
     request_model=UnsafeKernelRequest,
     response_model=UnsafeKernelResponse,
     lane="write",
@@ -53,17 +49,13 @@ def handle_unsafe_kernel(
 
 
 @router.tool(
-    "edaapi",
-    description=(
-        "Opt-in raw escape hatch: evaluate and invoke a policy-checked raw EDA API call "
-        "(blocks protected copper/placement/rule/layer mutations; hidden unless `--enable-unsafe`)."
-    ),
+    "check_eda_api",
     request_model=UnsafeEdaApiRequest,
     response_model=UnsafeEdaApiResponse,
-    lane="write",
+    lane="normal",
     unsafe=True,
-    read_only=False,
-    destructive=True,
+    read_only=True,
+    destructive=False,
 )
 def handle_unsafe_edaapi(
     req: UnsafeEdaApiRequest,

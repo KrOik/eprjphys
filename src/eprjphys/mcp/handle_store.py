@@ -19,12 +19,34 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from eprjphys.core.vault_crypto import vault_key_fingerprint
+
 DEFAULT_HANDLE_MAX_ENTRIES: int = 512
 DEFAULT_HANDLE_TTL_SECONDS: float = 1800.0
 DEFAULT_EXPIRED_HISTORY_LIMIT: int = 1024
 
 _PREFIX_RE = re.compile(r"^[a-z][a-z0-9]{0,7}$")
 _HANDLE_RE = re.compile(r"^[a-z][a-z0-9]{0,7}_[0-9a-f]{10}$")
+
+
+def handle_recovery_hint(handle: str | None, reason: str | None = None) -> str:
+    """Recovery only. Never guess a replacement board or replay an edit."""
+    if reason == "route_dispatched":
+        return "Do not replay this routing batch. Read back and verify the target PCB."
+    if handle and handle.startswith("c_"):
+        return (
+            "Use eprjphys_board_validate with the original board_path or "
+            "eprjphys_workbench_sync with the original target_client_id and target_document_uuid. "
+            "Verify the board and use the returned board_ref."
+        )
+    if handle and handle.startswith("p_"):
+        return (
+            "Verify the original board and current copper before regenerating patch_refs with "
+            "the original preview tool (eprjphys_patch_propose with dry_run=true, "
+            "eprjphys_patch_plan_route or eprjphys_patch_plan_length_match). "
+            "Review the new patches. Do not replay writes."
+        )
+    return ""
 
 
 class HandleStoreError(ValueError):
@@ -77,7 +99,7 @@ class HandleRecord:
 class _HandleEntry:
     handle: str
     prefix: str
-    canonical_key: str
+    canonical_key: tuple[str, str]
     raw_key: Any
     payload: dict[str, Any]
     fingerprint: str | None
@@ -117,8 +139,8 @@ class HandleStore:
 
         self._lock = threading.RLock()
         self._by_handle: OrderedDict[str, _HandleEntry] = OrderedDict()
-        self._by_canonical: dict[str, str] = {}
-        self._expired_handles: OrderedDict[str, str] = OrderedDict()
+        self._by_canonical: dict[tuple[str, str], str] = {}
+        self._expired_handles: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
     def register(
         self,
@@ -136,10 +158,9 @@ class HandleStore:
         which case ``HANDLE_CONFLICT`` is raised).
         """
         if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
-            raise ValueError(
-                f"Handle prefix must match {_PREFIX_RE.pattern!r}, got {prefix!r}."
-            )
-        canonical = _canonicalize_key(prefix, key)
+            raise ValueError(f"Handle prefix must match {_PREFIX_RE.pattern!r}, got {prefix!r}.")
+        # Share the capacity bound across vaults, never the deduplication identity.
+        canonical = (vault_key_fingerprint(), _canonicalize_key(prefix, key))
         payload_dict = copy.deepcopy(dict(payload)) if payload is not None else {}
         meta_dict = copy.deepcopy(dict(metadata)) if metadata is not None else {}
 
@@ -178,9 +199,9 @@ class HandleStore:
                 return existing_handle
 
             while len(self._by_handle) >= self._max_entries:
-                evicted_handle, evicted_entry = self._by_handle.popitem(last=False)
+                _, evicted_entry = self._by_handle.popitem(last=False)
                 self._by_canonical.pop(evicted_entry.canonical_key, None)
-                self._record_expired_locked(evicted_handle, reason="evicted")
+                self._record_expired_locked(evicted_entry, reason="evicted")
 
             handle = self._generate_handle_locked(prefix)
             entry = _HandleEntry(
@@ -222,15 +243,17 @@ class HandleStore:
             now = float(self._clock())
             self._purge_expired_locked(now)
 
+            owner = vault_key_fingerprint()
             entry = self._by_handle.get(handle)
-            if entry is None:
-                if handle in self._expired_handles:
-                    reason = self._expired_handles[handle]
+            if entry is None or entry.canonical_key[0] != owner:
+                expired = self._expired_handles.get(handle)
+                if expired is not None and expired[0] == owner:
+                    reason = expired[1]
                     raise HandleStoreError(
                         "HANDLE_EXPIRED",
                         (
                             f"Handle '{handle}' has expired ({reason}). "
-                            "Re-run the listing/propose tool to obtain a fresh handle."
+                            + (handle_recovery_hint(handle, reason) or "Re-run the listing tool.")
                         ),
                         handle=handle,
                         details={"reason": reason},
@@ -239,7 +262,10 @@ class HandleStore:
                     "HANDLE_NOT_FOUND",
                     (
                         f"Handle '{handle}' was never registered. "
-                        "Use a handle returned by a prior tool call."
+                        + (
+                            handle_recovery_hint(handle)
+                            or "Use a handle returned by a prior tool call."
+                        )
                     ),
                     handle=handle,
                 )
@@ -330,9 +356,7 @@ class HandleStore:
             if fingerprint_field is not None and out.get(fingerprint_field) is not None
             else None
         )
-        explicit_fields = {
-            k: v for k, v in out.items() if k != handle_field and v is not None
-        }
+        explicit_fields = {k: v for k, v in out.items() if k != handle_field and v is not None}
         record = self.resolve(
             raw_handle,
             expected_prefix=expected_prefix,
@@ -347,33 +371,43 @@ class HandleStore:
     def invalidate(self, handle: str, *, reason: str = "invalidated") -> bool:
         """Invalidate an active handle and mark it as expired."""
         with self._lock:
-            entry = self._by_handle.pop(handle, None)
-            if entry is None:
+            entry = self._by_handle.get(handle)
+            if entry is None or entry.canonical_key[0] != vault_key_fingerprint():
                 return False
+            del self._by_handle[handle]
             self._by_canonical.pop(entry.canonical_key, None)
-            self._record_expired_locked(handle, reason=reason)
+            self._record_expired_locked(entry, reason=reason)
             return True
 
     def clear(self) -> None:
         with self._lock:
-            self._by_handle.clear()
-            self._by_canonical.clear()
-            self._expired_handles.clear()
+            owner = vault_key_fingerprint()
+            for key, handle in list(self._by_canonical.items()):
+                if key[0] == owner:
+                    del self._by_handle[handle]
+                    del self._by_canonical[key]
+            for handle, (vault, _) in list(self._expired_handles.items()):
+                if vault == owner:
+                    del self._expired_handles[handle]
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
             self._purge_expired_locked(float(self._clock()))
+            owner = vault_key_fingerprint()
             return {
-                "entries": len(self._by_handle),
+                "entries": sum(vault == owner for vault, _ in self._by_canonical),
                 "max_entries": self._max_entries,
                 "ttl_seconds": self._ttl_seconds,
-                "expired_tracked": len(self._expired_handles),
+                "expired_tracked": sum(
+                    vault == owner for vault, _ in self._expired_handles.values()
+                ),
             }
 
     def __len__(self) -> int:
         with self._lock:
             self._purge_expired_locked(float(self._clock()))
-            return len(self._by_handle)
+            owner = vault_key_fingerprint()
+            return sum(vault == owner for vault, _ in self._by_canonical)
 
     def _generate_handle_locked(self, prefix: str) -> str:
         while True:
@@ -381,8 +415,9 @@ class HandleStore:
             if candidate not in self._by_handle and candidate not in self._expired_handles:
                 return candidate
 
-    def _record_expired_locked(self, handle: str, *, reason: str) -> None:
-        self._expired_handles[handle] = reason
+    def _record_expired_locked(self, entry: _HandleEntry, *, reason: str) -> None:
+        handle = entry.handle
+        self._expired_handles[handle] = (entry.canonical_key[0], reason)
         self._expired_handles.move_to_end(handle)
         while len(self._expired_handles) > self._expired_history_limit:
             self._expired_handles.popitem(last=False)
@@ -392,7 +427,7 @@ class HandleStore:
         for handle in expired:
             entry = self._by_handle.pop(handle)
             self._by_canonical.pop(entry.canonical_key, None)
-            self._record_expired_locked(handle, reason="ttl")
+            self._record_expired_locked(entry, reason="ttl")
 
 
 __all__ = [

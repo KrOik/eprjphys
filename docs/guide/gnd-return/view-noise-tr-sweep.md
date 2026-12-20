@@ -17,7 +17,7 @@
 | **扩展界面（页签）** | `地回流（Alt+6）→ 右侧视图栏 → 3. 噪声注入 & t_r扫描` | 独占全宽大图展示组 3 |
 | **扩展界面（卡片放大）** | `四组联动 (2×2) → 组 3 卡片右上角 → 放大` | 与顶部页签等价，点击 `还原` 返回 2×2 |
 | **时域波形 CSV 导出** | `3. 噪声注入 & t_r扫描（放大）→ 时域波形 → 顶栏「导出曲线 CSV」` | 导出 `eprjphys_ground_bounce.csv` |
-| **CLI / MCP** | `eprjphys signal gndnoise <板文件>` / `eprjphys_signal_gndnoise` | 输出时域地弹波形、感应频谱与 `t_r` 扫描曲线 |
+| **CLI / MCP** | `eprjphys signal ground-noise <板文件>` / `eprjphys_signal_ground_noise` | 输出时域地弹波形、感应频谱与 `t_r` 扫描曲线 |
 
 ## 操作步骤
 

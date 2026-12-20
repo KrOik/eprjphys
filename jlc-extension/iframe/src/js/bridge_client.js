@@ -5,6 +5,73 @@
   const confirmedRemoteOrigins = new Set();
   const warnedRemoteAutoUploadOrigins = new Set();
 
+  const pendingBridgeCancels = new Set();
+
+  function switchBridgeOrigin(origin) {
+    if (origin === activeBridgeOrigin) return;
+    if (state.txRunning || (typeof resetTaskOta === 'function' && !resetTaskOta())) {
+      throw new Error('正在执行画布任务，请等待任务完成再切换引擎。');
+    }
+    if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(origin);
+    activeBridgeOrigin = origin;
+    ++state.bridgeGeneration;
+    state.requireManualBoardRead = true;
+    state.connected = false;
+    state.engineVersion = '';
+    state.engineBuildStamp = '';
+    state.engineBuildTrust = null;
+    for (const cancel of pendingBridgeCancels) cancel();
+    clearEngineBoardState();
+    if (typeof resetBoardAnalysisState === 'function') {
+      setConnStatus(false, '正在切换引擎');
+      showBanner('引擎地址已切换，请重新读取 PCB。旧引擎的工程数据不会自动上传。', 'info');
+    }
+  }
+
+  function clearEngineBoardState() {
+    ++state.boardReadVersion;
+    ++state.requestGen;
+    ++state.canvasRevision;
+    if (typeof VaultSecurity !== 'undefined') VaultSecurity.clearUpload();
+    state.analysisCache.clear();
+    Object.assign(state, {
+      boardToken: null, loadedBoardIdentity: null, loadedDocumentUuid: null,
+      lastUpload: null, canvasSignature: null, geometryHash: null,
+      filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
+      pcbScene: null, pcbSceneToken: null, inspectParseWarnings: [],
+      intentData: null, intentPath: '', railRolesByNet: {}, gitRevision: null,
+      workspaceError: '', workspaceErrorDetail: '',
+    });
+    state.highlightedNets.clear();
+    Object.assign(state.vcs, {
+      branch: null, boardStatus: null, locks: [], branches: [], tags: [],
+      activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
+      diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
+      workspaceManaged: false, conflictAlert: null,
+    });
+    if (typeof invalidateSignoff === 'function') invalidateSignoff();
+    if (typeof clearAutoWorkspaceBinding === 'function') clearAutoWorkspaceBinding();
+    if (typeof SESSION_POINTER_KEY !== 'undefined') {
+      try { window.sessionStorage.removeItem(SESSION_POINTER_KEY); } catch (_) {}
+    }
+    if (typeof resetBoardAnalysisState === 'function') {
+      resetBoardAnalysisState();
+      if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('请重新同步 PCB。');
+      if ($('railSelect')) $('railSelect').innerHTML = '';
+      if ($('railHint')) $('railHint').textContent = '';
+      if ($('boardInfo')) {
+        $('boardInfo').textContent = '请重新读取 PCB';
+        $('boardInfo').title = '';
+      }
+      for (const id of ['railSelect', 'btnAnalyze', 'btnScanRails', 'btnApplyTransaction']) {
+        if ($(id)) $(id).disabled = true;
+      }
+      AppStore.clearSelection('physics');
+      TopologyWorkbench.invalidate();
+      AppStore.refresh();
+    }
+  }
+
   function getRememberedRemoteOrigin() {
     try {
       const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
@@ -25,7 +92,13 @@
     return getRememberedRemoteOrigin() === origin;
   }
 
+  function syncDaemonLogHint(url) {
+    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(url);
+    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(url);
+  }
+
   function syncBridgeUrlInputDisplay() {
+    syncDaemonLogHint(activeBridgeOrigin);
     if ($('bridgeUrl')) $('bridgeUrl').value = activeBridgeOrigin;
     if ($('cfgTechSummary')) {
       const info = classifyEngineEndpoint(activeBridgeOrigin);
@@ -39,12 +112,26 @@
   }
 
   function makeInvalidBridgeUrlError(raw) {
-    const err = new Error('求解器引擎端口格式无效，请使用 http:// 或 https:// 的主机与端口地址');
+    const err = new Error('求解器引擎端口格式无效，请填写如 ' + DEFAULT_BRIDGE_URL + '、127.0.0.1:49620 或端口号');
     err.user_title = '求解器引擎端口格式错误';
-    err.user_message = '请输入合法的求解器引擎地址与端口（如 ' + DEFAULT_BRIDGE_URL + ' 或 http(s)://host:port），不支持非 HTTP(S) 协议或内嵌账号密码。';
+    err.user_message = '请输入合法的求解器引擎地址与端口（推荐使用 ' + DEFAULT_BRIDGE_URL + '，也支持省略 http:// 或直接输入端口号），不支持非 HTTP(S) 协议或内嵌账号密码。';
     err.hints = ['请在「连接工程与求解器引擎」设置中检查求解器引擎端口后重试。'];
     err.technical_detail = 'Invalid solver engine URL: ' + raw;
     return err;
+  }
+
+  function adoptLoopbackOrigin(origin) {
+    const valid = parseEngineEndpointUrl(origin);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    activeBridgeOrigin = valid;
+    try {
+      window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, valid);
+      window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
+    } catch (_e) {
+      // Ignore storage access errors
+    }
+    syncBridgeUrlInputDisplay();
+    return valid;
   }
 
   function initBridgeUrl() {
@@ -59,6 +146,7 @@
         if (valid && remembered && valid === remembered) {
           activeBridgeOrigin = valid;
           confirmedRemoteOrigins.add(valid);
+          if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(valid);
         } else if (saved) {
           // Never silently restore non-loopback endpoints without explicit opt-in.
           window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
@@ -110,7 +198,7 @@
     }
     const prev = activeBridgeOrigin;
     if (info.isLoopback) {
-      activeBridgeOrigin = info.origin;
+      switchBridgeOrigin(info.origin);
       try {
         window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, info.origin);
         window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
@@ -144,7 +232,7 @@
       rememberRemote = Boolean(modalRes && typeof modalRes === 'object' && modalRes.checked);
       confirmedRemoteOrigins.add(info.origin);
     }
-    activeBridgeOrigin = info.origin;
+    switchBridgeOrigin(info.origin);
     if (rememberRemote) {
       try {
         window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, info.origin);
@@ -209,7 +297,10 @@
         ta.value = outStr;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
-        document.body.appendChild(ta);
+        // Content behind a modal dialog is inert in Chromium, including hidden
+        // textareas used when a WebView denies navigator.clipboard access.
+        const container = document.activeElement?.closest?.('dialog[open]') || document.body;
+        container.appendChild(ta);
         ta.select();
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setInternalCopyGuard === 'function') {
           EpWatermark.setInternalCopyGuard(true);
@@ -220,7 +311,7 @@
           if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setInternalCopyGuard === 'function') {
             EpWatermark.setInternalCopyGuard(false);
           }
-          document.body.removeChild(ta);
+          container.removeChild(ta);
         }
       } catch (_e2) {
         copied = false;
@@ -349,7 +440,7 @@
         if (typeof err.name === 'string' && err.name && err.name !== 'Error') name = err.name.slice(0, 80);
         if (typeof err.error_type === 'string' && err.error_type) errType = err.error_type.slice(0, 80);
         if (typeof err.message === 'string' && err.message) rawMsg = err.message;
-        else rawMsg = err.user_message || err.error_code || '';
+        else rawMsg = err.user_message || err.technical_detail || err.error_code || err.code || '';
         rawMsg = String(rawMsg);
       } else if (err != null) {
         rawMsg = String(err);
@@ -362,7 +453,9 @@
     const origLen = rawMsg.length;
     const scanText = origLen > MAX_ERROR_SCAN_CHARS ? rawMsg.slice(0, MAX_ERROR_SCAN_CHARS) : rawMsg;
     const prefix = name && scanText.indexOf(name) !== 0 ? (name + ': ') : '';
-    const fullDetail = truncateErrorText(prefix + rawMsg, MAX_ERROR_DETAIL_CHARS);
+    const detail = err?.technical_detail;
+    const fullDetail = truncateErrorText(prefix + rawMsg +
+      (detail && detail !== rawMsg ? ' · ' + detail : ''), MAX_ERROR_DETAIL_CHARS);
     return {
       name,
       errType,
@@ -382,7 +475,6 @@
     if (LONG_CLASS_CHAIN_RE.test(scanText)) return true;
     if (LONG_IDENT_TOKEN_RE.test(scanText)) return true;
     const hasChinese = /[\u4e00-\u9fff]/.test(scanText);
-    if (!hasChinese && scanText.trim().length > 0) return true;
     if (origLen && origLen > 320 && !hasChinese) return true;
     return false;
   }
@@ -422,7 +514,7 @@
         btnCopy.className = 'btn btn-xs';
         btnCopy.textContent = '复制启动命令';
         btnCopy.addEventListener('click', async () => {
-          const ok = await copyTextToClipboard(o.copyCommand);
+          const ok = await copyTextToClipboard(o.copyCommand, { skipWatermark: true, source: 'setup' });
           btnCopy.textContent = ok ? '已复制' : '请手动复制';
           setTimeout(() => { btnCopy.textContent = '复制启动命令'; }, 1800);
         });
@@ -496,7 +588,7 @@
 
   function normalizeError(err, context) {
     const rawInfo = extractRawErrorInfo(err);
-    if (rawInfo.missingMessage && !err?.name && !err?.code && !err?.user_title && !err?.hints) {
+    if (rawInfo.missingMessage && !err?.cancelled && !err?.canceled && !err?.timedOut && !err?.name && !err?.code && !err?.user_title && !err?.hints) {
       return {
         title: truncateErrorText(context || '操作未能完成', MAX_ERROR_TITLE_CHARS),
         message: '未收到有效的错误信息，请重试。',
@@ -505,6 +597,29 @@
     }
     const low = rawInfo.scanText.toLowerCase();
 
+    const code = err?.error_code || err?.code;
+    const timeout = err?.name === 'TimeoutError' || err?.timedOut === true || code === 'TIMEOUT' || code === 'ETIMEDOUT';
+    if (!timeout && (err?.cancelled || err?.canceled || err?.name === 'AbortError' ||
+        ['ABORT_ERR', 'ERR_CANCELED', 'CANCELLED', 'CANCELED'].includes(code) ||
+        /^(?:已取消|用户取消|用户已取消|操作已取消|已停止计算|(?:(?:user|operation|request) )?cancell?ed\b|(?:operation|request) was cancell?ed\b)/i.test(low))) {
+      return {
+        title: '操作已取消', message: '本次操作已停止等待。', hints: [],
+        detail: rawInfo.fullDetail, code: 'CANCELLED', level: 'info',
+      };
+    }
+    if (timeout || (!err?.user_message && !err?.httpStatus && /\b(?:timeout|timed out)\b|超时/.test(low))) {
+      return {
+        title: '求解器引擎响应超时',
+        message: '计算耗时超出预期，已自动取消本次等待。',
+        hints: [
+          '可在「高级选项」中将检查精度切换为「标准 (0.5 mm)」或「快速 (1.0 mm)」，或先取消「同时评估温升」。',
+          '确认求解器引擎仍在运行且网络连通。',
+        ],
+        detail: rawInfo.fullDetail,
+        code: 'TIMEOUT',
+        level: 'warn',
+      };
+    }
     if (err && err.error_code === 'ORIGIN_FORBIDDEN') {
       return {
         title: '当前页面未获引擎连接权限',
@@ -546,7 +661,8 @@
       const candidateMsg = err.user_message || err.message || '请稍后重试。';
       const candidateScan = String(candidateMsg).slice(0, MAX_ERROR_SCAN_CHARS);
       const isHttp4xx = typeof err.httpStatus === 'number' && err.httpStatus >= 400 && err.httpStatus < 500;
-      const isTechMsg = !isHttp4xx && isTechnicalClassError(candidateScan, rawInfo.name, rawInfo.errType, String(candidateMsg).length);
+      const isTechMsg = !isHttp4xx && isTechnicalClassError(candidateScan,
+        err.user_message ? '' : rawInfo.name, err.user_message ? '' : rawInfo.errType, String(candidateMsg).length);
       const detailTxt = err.technical_detail ? String(err.technical_detail).trim() : '';
       let finalMsg = isTechMsg
         ? '当前操作未能完成，请确认已在嘉立创 EDA 中打开工程与 PCB 页面后重试。'
@@ -554,7 +670,7 @@
       if (err.httpStatus === 400 && detailTxt && !finalMsg.includes(detailTxt)) {
         finalMsg = truncateErrorText(finalMsg + '（' + detailTxt + '）', MAX_ERROR_MESSAGE_CHARS);
       }
-      const rawDet = detailTxt || (isTechMsg ? rawInfo.fullDetail : (err.message && err.message !== err.user_message ? err.message : ''));
+      const rawDet = isTechMsg || detailTxt || (err.message && err.message !== err.user_message) ? rawInfo.fullDetail : '';
       return {
         title: truncateErrorText(err.user_title || context || '操作未能完成', MAX_ERROR_TITLE_CHARS),
         message: finalMsg,
@@ -587,19 +703,6 @@
         level: 'warn',
       };
     }
-    if (err && err.name === 'AbortError' || low.includes('timeout') || low.includes('超时')) {
-      return {
-        title: '求解器引擎响应超时',
-        message: '计算耗时超出预期，已自动取消本次等待。',
-        hints: [
-          '可在「高级选项」中将检查精度切换为「标准 (0.5 mm)」或「快速 (1.0 mm)」，或先取消「同时评估温升」。',
-          '确认求解器引擎仍在运行且网络连通。',
-        ],
-        detail: rawInfo.fullDetail,
-        code: 'TIMEOUT',
-        level: 'warn',
-      };
-    }
     if (
       low.includes('failed to fetch') ||
       low.includes('load failed') ||
@@ -608,24 +711,18 @@
       low.includes('err_connection') ||
       low.includes('空响应')
     ) {
-      const hints = hasEda()
-        ? [
-            SERVE_START_CMD,
-            '步骤 2：若服务已启动或配置了远程求解器引擎端口仍无法连接，请在 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
-          ]
-        : [
-            SERVE_START_CMD,
-            '等待面板自动连接，或在设置中检查求解器引擎端口。',
-          ];
+      const start = engineSetupCommands(getValidatedBridgeBase())?.start;
+      const hints = [
+        start || '请在服务端核对地址、端口和网络连接。',
+        hasEda() ? EDA_PERMISSION_HINT : '在设置中检查求解器引擎地址。',
+      ];
       return {
         title: '求解器引擎未连接',
-        message: hasEda()
-          ? '需启动求解器引擎（或在设置中配置远程端口），并确认 EDA 已授予插件「外部交互权限」。'
-          : '需启动求解器引擎或在设置中配置正确的求解器引擎端口。',
+        message: start ? '请确认本机服务已启动，并核对设置中的端口。' : '当前引擎或代理未响应，请检查服务端连接。',
         hints,
         detail: rawInfo.fullDetail,
         code: 'CONNECTION_FAILED',
-        copyCommand: SERVE_START_CMD,
+        copyCommand: start,
         level: 'warn',
       };
     }
@@ -634,7 +731,7 @@
         title: '缺少 EDA 外部交互权限',
         message: '插件需要外部交互权限才能读取当前 PCB 并连接求解器引擎。',
         hints: [
-          '请在 EDA「设置 → 扩展管理器 → EprjPhys」中开启「外部交互权限」。',
+          EDA_PERMISSION_HINT,
           '也可点击「打开本地文件...」手动选择导出的 .epro2/.epcb2 文件。',
         ],
         detail: rawInfo.fullDetail,
@@ -713,8 +810,8 @@
       title: truncateErrorText(context || '操作失败', MAX_ERROR_TITLE_CHARS),
       message: shortMsg,
       hints: [],
-      detail: rawInfo.origLen > MAX_ERROR_MESSAGE_CHARS ? rawInfo.fullDetail : '',
-      code: '',
+      detail: rawInfo.origLen > MAX_ERROR_MESSAGE_CHARS || err?.technical_detail ? rawInfo.fullDetail : '',
+      code: code || '',
       level: (err && err.level) || 'err',
     };
   }
@@ -741,25 +838,6 @@
       baseOpts.onAction = () => EngineController.open();
     }
     showBanner(info.message, level, Object.assign(baseOpts, eo));
-  }
-
-  function validateLoopbackOtaOrigin(rawUrl) {
-    const trimmed = String(rawUrl || '').trim();
-    const m = OTA_LOOPBACK_RE.exec(trimmed);
-    if (!m) {
-      const err = new Error('OTA 仅允许本地回环源 (http://127.0.0.1:49620 或 http://localhost:49620)');
-      err.code = 'OTA_ORIGIN_NOT_LOOPBACK';
-      throw err;
-    }
-    if (m[1] !== undefined) {
-      const port = Number(m[1]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        const err = new Error('OTA 端口无效: ' + m[1]);
-        err.code = 'OTA_ORIGIN_NOT_LOOPBACK';
-        throw err;
-      }
-    }
-    return trimmed.replace(/\/+$/, '');
   }
 
   function packJsonEnvelope(key, payload) {
@@ -902,203 +980,6 @@
     return state.documentUuid;
   }
 
-  function createBundledTaskModule() {
-    return {
-      abi: 1,
-      isIdle: () => state.activeBusyTasks === 0,
-      setOwnershipGuard: () => {},
-      setExecutionDeadline: () => {},
-      handlers: {
-        '/bridge/eprjphys/ping': async () => ({ ok: true, abi: 1, buildStamp: BUILD_STAMP }),
-      },
-    };
-  }
-
-  function createInlineOtaController() {
-    const hasFunction = typeof Function === 'function';
-    const hasSubtle = Boolean(
-      typeof crypto !== 'undefined' &&
-      crypto &&
-      crypto.subtle &&
-      typeof crypto.subtle.digest === 'function'
-    );
-    const supported = hasFunction && hasSubtle;
-
-    let current = createBundledTaskModule();
-    let previous = null;
-    let otaState = supported ? 'bundled' : 'unsupported';
-    let stableState = otaState;
-    let revision = null;
-    let checking = false;
-    let lastError = supported ? null : 'EDA 4.x 受限沙箱未提供 Function 或 crypto.subtle.digest，已降级为内置模式';
-    const rejected = new Set();
-
-    function getStatus() {
-      return {
-        state: otaState,
-        supported,
-        revision,
-        canRollback: Boolean(previous),
-        checking,
-        lastError,
-        rejectedCount: rejected.size,
-      };
-    }
-
-    function confirmTask() {
-      if (otaState === 'probation') {
-        otaState = 'confirmed';
-        stableState = 'confirmed';
-      }
-    }
-
-    async function fetchTextBudget(url, deadlineMs) {
-      const remaining = deadlineMs - Date.now();
-      if (remaining <= 0) {
-        const e = new Error('OTA_TIMEOUT');
-        e.code = 'OTA_TIMEOUT';
-        throw e;
-      }
-      const reqPromise = (async () => {
-        if (hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function') {
-          const resp = await eda.sys_ClientUrl.request(url, 'GET', undefined, {
-            headers: { 'Cache-Control': 'no-store' },
-          });
-          if (resp && typeof resp.ok === 'boolean' && !resp.ok) {
-            throw new Error('HTTP ' + (resp.status || 'ERR'));
-          }
-          if (typeof resp === 'string') return resp;
-          if (resp && typeof resp.text === 'function') return await resp.text();
-          if (resp && typeof resp.data === 'string') return resp.data;
-          if (resp && typeof resp === 'object') return JSON.stringify(resp);
-          throw new Error('OTA_INVALID_RESPONSE');
-        }
-        const resp = await window.fetch(url, { method: 'GET', cache: 'no-store' });
-        if (!resp.ok) {
-          throw new Error('HTTP ' + resp.status);
-        }
-        return await resp.text();
-      })();
-      return await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const e = new Error('OTA_TIMEOUT');
-          e.code = 'OTA_TIMEOUT';
-          reject(e);
-        }, Math.max(1, remaining));
-        reqPromise.then(
-          (val) => { clearTimeout(timer); resolve(val); },
-          (err) => { clearTimeout(timer); reject(err); }
-        );
-      });
-    }
-
-    async function check() {
-      if (!supported) {
-        return { ok: false, state: 'unsupported', error: lastError };
-      }
-      if (checking) {
-        return { ok: false, state: otaState, error: 'OTA_CHECK_IN_PROGRESS' };
-      }
-      checking = true;
-      const deadlineMs = Date.now() + OTA_BUDGET_MS;
-      try {
-        const origin = validateLoopbackOtaOrigin(getValidatedBridgeBase());
-        const manifestText = await fetchTextBudget(origin + '/ota/manifest', deadlineMs);
-        const manifest = JSON.parse(manifestText);
-        if (
-          !manifest ||
-          manifest.abi !== 1 ||
-          typeof manifest.sha256 !== 'string' ||
-          !OTA_SHA256_RE.test(manifest.sha256) ||
-          !Number.isInteger(manifest.bytes) ||
-          manifest.bytes < 1 ||
-          manifest.bytes > OTA_MAX_BYTES
-        ) {
-          throw new Error('OTA_MANIFEST_INVALID');
-        }
-        if (rejected.has(manifest.sha256)) {
-          return { ok: true, skipped: true, reason: 'REVISION_REJECTED' };
-        }
-        if (revision === manifest.sha256) {
-          if (otaState === 'failed') {
-            otaState = stableState;
-            lastError = null;
-          }
-          return { ok: true, unchanged: true };
-        }
-        const code = await fetchTextBudget(origin + '/ota/bundles/' + manifest.sha256 + '.js', deadlineMs);
-        const rawBytes = new TextEncoder().encode(code);
-        if (rawBytes.byteLength !== manifest.bytes) {
-          throw new Error('OTA_SIZE_MISMATCH');
-        }
-        const digestBuf = await crypto.subtle.digest('SHA-256', rawBytes);
-        const digestArr = new Uint8Array(digestBuf);
-        let hex = '';
-        for (let i = 0; i < digestArr.length; i += 1) {
-          hex += digestArr[i].toString(16).padStart(2, '0');
-        }
-        if (hex !== manifest.sha256) {
-          throw new Error('OTA_HASH_MISMATCH');
-        }
-        if (state.activeBusyTasks > 0 || !current.isIdle()) {
-          return { ok: false, deferred: true, error: 'TASK_MODULE_BUSY' };
-        }
-        const factory = new Function(
-          'eda',
-          code + '\nreturn typeof eprjphysTaskModule !== "undefined" ? eprjphysTaskModule : null;'
-        );
-        const candidate = factory(hasEda() ? eda : undefined);
-        if (
-          !candidate ||
-          candidate.abi !== 1 ||
-          typeof candidate.isIdle !== 'function' ||
-          typeof candidate.setOwnershipGuard !== 'function' ||
-          typeof candidate.setExecutionDeadline !== 'function' ||
-          !candidate.handlers ||
-          candidate.isIdle() !== true
-        ) {
-          throw new Error('TASK_MODULE_ABI_MISMATCH');
-        }
-        for (const reqKey of Object.keys(current.handlers || {})) {
-          if (typeof candidate.handlers[reqKey] !== 'function') {
-            throw new Error('TASK_MODULE_HANDLER_SUPERSET_VIOLATION');
-          }
-        }
-        previous = { module: current, revision };
-        current = candidate;
-        revision = manifest.sha256;
-        otaState = 'probation';
-        stableState = 'probation';
-        lastError = null;
-        return { ok: true, swapped: true, revision };
-      } catch (err) {
-        otaState = 'failed';
-        lastError = err && err.message ? err.message : String(err);
-        return { ok: false, error: lastError };
-      } finally {
-        checking = false;
-      }
-    }
-
-    function rollback() {
-      if (checking) throw new Error('OTA_CHECK_IN_PROGRESS');
-      if (state.activeBusyTasks > 0 || !current.isIdle()) throw new Error('TASK_MODULE_BUSY');
-      if (!previous) throw new Error('NO_PREVIOUS_MODULE');
-      if (revision) rejected.add(revision);
-      current = previous.module;
-      revision = previous.revision;
-      previous = null;
-      otaState = 'rolled-back';
-      stableState = 'rolled-back';
-      lastError = null;
-      return getStatus();
-    }
-
-    return { getStatus, check, confirmTask, rollback };
-  }
-
-  const otaController = createInlineOtaController();
-
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
     const chunkSize = 0x8000;
@@ -1167,6 +1048,16 @@
     if (resp.data && typeof resp.data === 'object') {
       return resp.data;
     }
+    if (typeof resp.body === 'string') {
+      if (!resp.body.trim()) {
+        return null;
+      }
+      try {
+        return JSON.parse(resp.body);
+      } catch (_e) {
+        throw new Error('求解器引擎返回非 JSON 内容: ' + resp.body.slice(0, 140));
+      }
+    }
     if (typeof resp === 'object') {
       return resp;
     }
@@ -1222,23 +1113,28 @@
 
   async function sendBridgeRequest(path, method, bodyObj, options) {
     const opts = options || {};
-    const baseUrl = getValidatedBridgeBase();
+    const baseUrl = (opts.baseUrl && parseEngineEndpointUrl(opts.baseUrl)) || getValidatedBridgeBase();
+    const requestGeneration = state.bridgeGeneration;
     const url = baseUrl + path;
-    const control = /^\/(health|status|api\/v1\/(jobs|lifecycle)\/)/.test(path);
+    const control = path === '/api/v1/sessions/disconnect' ||
+      /^\/(health|status|api\/v1\/(jobs|lifecycle)\/)/.test(path);
     if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
       const err = new Error('求解器引擎未连接，请先启动服务或检查求解器引擎端口。');
       err.code = 'CONNECTION_FAILED';
       err.user_title = '求解器引擎未连接';
       err.user_message = '求解器引擎未连接，请先启动服务或在设置中检查求解器引擎端口。';
       err.level = 'warn';
-      if (typeof SERVE_START_CMD === 'string' && SERVE_START_CMD) {
-        err.copyCommand = SERVE_START_CMD;
-      }
+      err.copyCommand = engineSetupCommands(baseUrl)?.start;
       throw err;
     }
     const docUuid = control ? null : await refreshDocumentUuid();
     const signal = opts.signal;
-    if (signal && signal.aborted) throw new DOMException('已取消', 'AbortError');
+    function cancellationError() {
+      if (signal?.reason?.name === 'TimeoutError') return signal.reason;
+      const reason = signal?.reason?.message || (typeof signal?.reason === 'string' ? signal.reason : '');
+      return Object.assign(new Error(reason || '已取消'), { name: 'AbortError', cancelled: true });
+    }
+    if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
     const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) ? opts : {});
     const headers = Object.assign(
       {
@@ -1269,30 +1165,37 @@
       payload = JSON.stringify(bodyObj);
     }
 
-    let resp;
+    if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
     const controller = new AbortController();
-    const onCancel = () => controller.abort();
-    if (signal) signal.addEventListener('abort', onCancel, { once: true });
-    const timerId = setTimeout(() => controller.abort(), timeoutMs);
+    let timerId;
+    let onCancel;
+    let resp;
+    let rawData;
     try {
-      if (hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function') {
-        const aborted = new Promise((_resolve, reject) => {
-          controller.signal.addEventListener('abort', () => {
-            reject(new DOMException('请求超时或已取消', 'AbortError'));
-          }, { once: true });
-        });
-        resp = await Promise.race([
-          eda.sys_ClientUrl.request(url, method, payload, { headers }),
-          aborted,
-        ]);
-      } else {
-        resp = await window.fetch(url, { method, headers, cache: 'no-store', redirect: 'error', body: payload, signal: controller.signal });
-      }
+      const interrupted = new Promise((_resolve, reject) => {
+        function stop(timeout) {
+          const error = timeout
+            ? Object.assign(new Error('请求超时 (' + timeoutMs + ' ms)'), { name: 'TimeoutError', code: 'TIMEOUT' })
+            : cancellationError();
+          reject(error);
+          controller.abort();
+        }
+        onCancel = () => stop(false);
+        pendingBridgeCancels.add(onCancel);
+        if (signal) signal.addEventListener('abort', onCancel, { once: true });
+        timerId = setTimeout(() => stop(true), timeoutMs);
+      });
+      const request = hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function'
+        ? eda.sys_ClientUrl.request(url, method, payload, { headers })
+        : window.fetch(url, { method, headers, cache: 'no-store', redirect: 'error', body: payload, signal: controller.signal });
+      resp = await Promise.race([request, interrupted]);
+      rawData = await Promise.race([parseHttpResponse(resp), interrupted]);
     } finally {
       clearTimeout(timerId);
+      pendingBridgeCancels.delete(onCancel);
       if (signal) signal.removeEventListener('abort', onCancel);
     }
-    const rawData = await parseHttpResponse(resp);
+    if (requestGeneration !== state.bridgeGeneration) throw cancellationError();
     const data = unpackJsonEnvelope(
       rawData,
       'eprjphysResultJson',
@@ -1345,9 +1248,12 @@
   function setConnStatus(ok, text, healthData, latencyMs) {
     const wasConnected = Boolean(state.connected);
     state.connected = Boolean(ok);
+    if (!ok && typeof renderBuildTrustUi === 'function') renderBuildTrustUi();
     const pill = $('connPill');
-    pill.className = 'pill ' + (ok ? 'ok' : 'err');
-    pill.textContent = text;
+    const mismatch = ok && typeof engineVersionMismatch === 'function' &&
+      engineVersionMismatch(healthData?.version || state.engineVersion);
+    pill.className = 'pill ' + (mismatch ? 'warn' : ok ? 'ok' : 'err');
+    pill.textContent = mismatch ? '版本不匹配' : text;
     const infoEl = $('serverCacheInfo');
     if (infoEl) {
       if (ok && healthData) {

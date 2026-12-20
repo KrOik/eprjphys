@@ -7,6 +7,7 @@ so runtime type annotations remain concrete classes after Cython `.pyd` compilat
 from typing import Any
 
 from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.gate_intent import resolve_gate_intent
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.workbench import (
     WorkbenchActivityRequest,
@@ -47,11 +48,9 @@ router = DomainRouter(domain="workbench", default_toolset="workbench")
 
 
 @router.tool(
-    "savepoint",
-    description=(
-        "Commit a synchronized revision and CI settings, run gates, and compare parent. "
-        "Use after each saved layout change (`expected_head` is a commit ID or 'unborn')."
-    ),
+    "transaction",
+    destructive=True,
+    timeout_s=600,
     request_model=WorkbenchSavepointRequest,
     response_model=WorkbenchSavepointResponse,
     lane="write",
@@ -61,9 +60,12 @@ def handle_workbench_savepoint(
     req: WorkbenchSavepointRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
+    payload = req.model_dump(mode="json", exclude_none=True, by_alias=True)
     return run_workbench_savepoint(
         runtime,
-        message=req.message,
+        message=req.message or "restore",
+        action=req.action,
+        ref=req.ref,
         expected_head=req.expected_head,
         board_path=req.board_path,
         board_ref=req.board_ref,
@@ -72,19 +74,19 @@ def handle_workbench_savepoint(
         target=req.target,
         author=req.author,
         refresh=req.refresh,
-        intent=req.intent,
-        rule_overrides=req.rule_overrides,
-        layout_limits=req.layout_limits,
-        host_drc=req.host_drc,
-        review=req.review,
+        intent=resolve_gate_intent(req.intent, req.intent_path),
+        rule_overrides=payload.get("rule_overrides"),
+        layout_limits=payload.get("layout_limits"),
+        host_drc=payload.get("host_drc"),
+        review=payload.get("review"),
     )
 
 
 @router.tool(
-    "native",
-    description="Run native host DRC on the selected PCB and return `host_drc` for gate verdict.",
+    "drc",
     request_model=WorkbenchLivePanelRequest,
     response_model=WorkbenchPanelActionResponse,
+    requires_live_eda=True,
     lane="normal",
     read_only=True,
 )
@@ -102,10 +104,6 @@ def handle_workbench_native(
 
 @router.tool(
     "peers",
-    description=(
-        "List auto-connected PCB review sessions, visible panels and cached boards. "
-        "Check is_ready and background actions."
-    ),
     request_model=WorkbenchPeersRequest,
     response_model=WorkbenchPeersResponse,
     lane="normal",
@@ -120,9 +118,9 @@ def handle_workbench_peers(
 
 @router.tool(
     "current",
-    description="Read active project and PCB identity without implicitly exporting or committing.",
     request_model=WorkbenchLivePanelRequest,
     response_model=WorkbenchPanelActionResponse,
+    requires_live_eda=True,
     lane="normal",
     read_only=True,
 )
@@ -139,17 +137,14 @@ def handle_workbench_current(
 
 
 @router.tool(
-    "mirror",
-    description=(
-        "Synchronize the selected live PCB (or local `.epro2` gateway export) to its private "
-        "workspace without committing, minting a `board_ref` (`c_*`) handle. "
-        "Use board_ref for follow-up calls. For paths and tokens use response_detail=standard, "
-        "or full for audit hashes."
-    ),
+    "sync",
     request_model=WorkbenchMirrorRequest,
     response_model=WorkbenchDirectoryResponse,
+    requires_live_eda=True,
+    offline_if_present="gateway_export",
     lane="write",
     read_only=False,
+    destructive=True,
 )
 def handle_workbench_mirror(
     req: WorkbenchMirrorRequest,
@@ -166,8 +161,7 @@ def handle_workbench_mirror(
 
 
 @router.tool(
-    "directory",
-    description="Resolve a synchronized board, its private workspace, revision, and lock state.",
+    "workspace",
     request_model=WorkbenchSavedBoardRequest,
     response_model=WorkbenchDirectoryResponse,
     lane="normal",
@@ -188,9 +182,9 @@ def handle_workbench_directory(
 
 @router.tool(
     "zoom",
-    description="Focus the selected PCB canvas at `(x_mm, y_mm)` without editing geometry.",
     request_model=WorkbenchZoomRequest,
     response_model=WorkbenchPanelActionResponse,
+    requires_live_eda=True,
     lane="normal",
     read_only=False,
 )
@@ -210,9 +204,9 @@ def handle_workbench_zoom(
 
 @router.tool(
     "focus",
-    description="Reveal a workspace view in the connected EprjPhys JLC EDA panel.",
     request_model=WorkbenchFocusRequest,
     response_model=WorkbenchPanelActionResponse,
+    requires_live_eda=True,
     lane="normal",
     read_only=False,
 )
@@ -230,12 +224,13 @@ def handle_workbench_focus(
 
 
 @router.tool(
-    "thresholds",
-    description="Read saved CI rules or current live panel overrides and limits.",
+    "rules",
     request_model=WorkbenchThresholdsRequest,
     response_model=WorkbenchThresholdsResponse,
-    lane="write",
-    read_only=False,
+    requires_live_eda=True,
+    offline_if_present="repo_root",
+    lane="normal",
+    read_only=True,
 )
 def handle_workbench_thresholds(
     req: WorkbenchThresholdsRequest,
@@ -251,8 +246,7 @@ def handle_workbench_thresholds(
 
 
 @router.tool(
-    "activity",
-    description="Page through recent physics analysis summaries for the synchronized board.",
+    "history",
     request_model=WorkbenchActivityRequest,
     response_model=WorkbenchActivityResponse,
     lane="normal",
@@ -275,14 +269,13 @@ def handle_workbench_activity(
 
 
 @router.tool(
-    "equalize",
-    description=(
-        "Apply length-matching meander patches and sync diff/equal-length rules in live JLC EDA."
-    ),
+    "apply_length_match",
     request_model=WorkbenchEqualizeRequest,
     response_model=WorkbenchApplyPatchesResponse,
+    requires_live_eda=True,
     lane="write",
     read_only=False,
+    destructive=True,
 )
 def handle_workbench_equalize(
     req: WorkbenchEqualizeRequest,
@@ -290,20 +283,18 @@ def handle_workbench_equalize(
 ) -> dict[str, Any]:
     return run_workbench_equalize(
         runtime,
-        req.model_dump(exclude_none=True),
+        req.model_dump(mode="json", exclude_none=True),
     )
 
 
 @router.tool(
-    "orchestrate",
-    description=(
-        "Panel writer for one ready_for_panel plan. Supply its board_ref and full ordered "
-        "patch_refs from eprjphys_remedy_anchors. Never pass a Gateway batch here."
-    ),
+    "apply_route",
     request_model=WorkbenchOrchestrateRequest,
     response_model=WorkbenchApplyPatchesResponse,
+    requires_live_eda=True,
     lane="write",
     read_only=False,
+    destructive=True,
 )
 def handle_workbench_orchestrate(
     req: WorkbenchOrchestrateRequest,
@@ -311,7 +302,7 @@ def handle_workbench_orchestrate(
 ) -> dict[str, Any]:
     return run_workbench_orchestrate(
         runtime,
-        req.model_dump(exclude_none=True),
+        req.model_dump(mode="json", exclude_none=True),
     )
 
 

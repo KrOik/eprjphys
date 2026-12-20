@@ -19,8 +19,8 @@
 | --- | --- | --- |
 | **扩展界面（导出）** | `电源完整性弹窗 → 参数工具栏 → 导出结果` | 仅在当前参数组合成功完成 **「计算」** 后启用 |
 | **扩展界面（回写）** | `电源完整性弹窗 → 参数工具栏 → 保存配置到意图` | 随时可将当前表单与高级 JSON 合并写入工程 `power-intent.yaml` |
-| **CLI 命令** | `eprjphys intent draft <板文件>` / `eprjphys power zprofile <板文件>` | 命令行生成意图草稿或输出结构化 PI 结果 |
-| **MCP 工具** | `eprjphys_intent_amend` / `eprjphys_intent_glance` | 供 AI Agent 读取或更新工程 `power-intent.yaml` |
+| **CLI 命令** | `eprjphys intent draft <板文件> -o power-intent.yaml` / `eprjphys power pdn-impedance <板文件>` | 命令行生成意图草稿或输出结构化 PI 结果 |
+| **MCP 工具** | `eprjphys_intent_update` / `eprjphys_intent_read` | 供 AI Agent 读取或更新工程 `power-intent.yaml` |
 
 ## 操作步骤
 

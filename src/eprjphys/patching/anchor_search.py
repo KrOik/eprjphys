@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from shapely import STRtree
 from shapely.geometry import LineString, Point
@@ -15,18 +16,16 @@ from eprjphys.core.ir import BoardGeometry
 from eprjphys.solvers.impedance import _resolve_layer_transmission_geometry
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
-from .anchor_router import (
-    AnchorRouteConfig,
-    AnchorRoutePlan,
-    SpanReport,
-    SpanSpec,
+from .anchor_geometry import (
     _compute_diff_impedance,
     _is_repourable_gnd_polygon,
-    _plan_once,
     _solve_diff_width,
 )
 from .corridor import Scene
 from .virtual_apply import apply_patches_to_geometry
+
+if TYPE_CHECKING:
+    from .anchor_router import AnchorRouteConfig, AnchorRoutePlan, SpanReport, SpanSpec
 
 Circle = tuple[float, float, float]
 
@@ -484,7 +483,14 @@ def _advice(plan: AnchorRoutePlan, issues: list[dict[str, Any]]) -> list[dict[st
     return advice[:8]
 
 
-def search_routes(board: BoardGeometry, config: AnchorRouteConfig) -> AnchorRoutePlan:
+def search_routes(
+    board: BoardGeometry,
+    config: AnchorRouteConfig,
+    plan_once: Callable[
+        [BoardGeometry, AnchorRouteConfig, frozenset[str], dict[str, tuple[Circle, ...]]],
+        AnchorRoutePlan,
+    ],
+) -> AnchorRoutePlan:
     pending = [_Candidate(config.spans)]
     seen: set[_Candidate] = set()
     history = []
@@ -502,7 +508,7 @@ def search_routes(board: BoardGeometry, config: AnchorRouteConfig) -> AnchorRout
         seen.add(candidate)
         check_solver_cancelled()
         cfg = replace(config, spans=candidate.spans)
-        plan = _plan_once(board, cfg, candidate.alternate, dict(candidate.avoid))
+        plan = plan_once(board, cfg, candidate.alternate, dict(candidate.avoid))
         if not any(s.differential for s in plan.spans) and not (
             cfg.pair or any(s.pair for s in cfg.spans)
         ):

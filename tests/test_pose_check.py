@@ -114,10 +114,10 @@ def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_pat
             dict(refdes="J1", dx_mm=0, dy_mm=1, rotate_deg=45),
         ],
     )
-    raw, _ = _call(client, "board_neighborhood", **args, response_detail="full")
+    raw, _ = _call(client, "board_inspect", **args, response_detail="full")
     spilled, _ = _call(
         client,
-        "board_neighborhood",
+        "board_inspect",
         resolve_spill=False,
         **args,
         response_detail="full",
@@ -131,7 +131,7 @@ def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_pat
     assert rows == [[row[k] for k in columns] for row in raw["preview"]["components"]]
     assert [r[0] for r in rows] == ["U1", "J1"]
     assert rows[0][-1] == [900, 300, 270]
-    cli = ["board", "neighborhood", str(board), "--pcb-index", "1"]
+    cli = ["board", "inspect", str(board), "--pcb-index", "1"]
     assert (
         main(
             [
@@ -223,8 +223,8 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
         b'"x":1000,"y":300,"angle":0', b'"x":900,"y":300,"angle":270'
     )
     path.write_bytes(snapshot)
-    first = _call(client, "board_neighborhood", board_path=str(board), pcb_index=1)[0]
-    second = _call(client, "board_neighborhood", board_path=str(board), pcb_index=2)[0]
+    first = _call(client, "board_inspect", board_path=str(board), pcb_index=1)[0]
+    second = _call(client, "board_inspect", board_path=str(board), pcb_index=2)[0]
     common = dict(
         board_ref=first["board_ref"],
         after_board_ref=second["board_ref"],
@@ -233,7 +233,7 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
     )
     planned = dict(refdes="U1", dx_mm=-2.54, rotate_deg=-90)
     args = dict(**common, moves=[planned])
-    result, text = _call(client, "board_neighborhood", **args, response_detail=detail)
+    result, text = _call(client, "board_inspect", **args, response_detail=detail)
     assert result["board_name"] == "First" and result["after_board_name"] == "Second"
     assert result["board_changed"] and not result["board_modified_on_disk"]
     assert "preview" not in result and result["pose_check"]["basis"] == "after_minus_requested"
@@ -244,7 +244,7 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
     for mode, pose in [("pose_mil", [900, 300, 270]), ("pose_mm", [22.86, 7.62, -90])]:
         check, _ = _call(
             client,
-            "board_neighborhood",
+            "board_inspect",
             **common,
             moves=[{"refdes": "U1", mode: pose}],
             response_detail=detail,
@@ -259,11 +259,11 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
             part_row[k] for k in ("refdes", "expected_xy_mm", "after_xy_mm", "dxy_mm")
         ] == ["U1", [22.86, 7.62], [22.86, 7.62], [0, 0]]
 
-    expected = _call(client, "board_neighborhood", **common, refs=["U1"], response_detail="full")[0]
+    expected = _call(client, "board_inspect", **common, refs=["U1"], response_detail="full")[0]
     assert "pose_check" not in expected and "pose_check" not in expected["summary"]
     changed, _ = _call(
         client,
-        "board_neighborhood",
+        "board_inspect",
         **common,
         moves=[dict(planned, dx_mm=-2.29, rotate_deg=180)],
         response_detail="full",
@@ -281,7 +281,7 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
         main(
             [
                 "board",
-                "neighborhood",
+                "inspect",
                 str(board),
                 "--pcb-index",
                 "1",
@@ -314,7 +314,7 @@ def test_edited_trace_only_is_not_evidence_of_requested_motion(tmp_path):
     project = _multiboard(tmp_path, "directory")
     report, _ = _call(
         client,
-        "board_neighborhood",
+        "board_inspect",
         board_path=str(project),
         pcb_index=1,
         after_board_path=str(project),

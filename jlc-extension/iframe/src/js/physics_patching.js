@@ -1,66 +1,11 @@
-  // ===== DRC Fingerprint Diffing + Transactional Via Patching =====
-  function buildDrcFingerprint(item) {
-    if (item == null) return '';
-    if (typeof item !== 'object') return String(item);
-    const rule = item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || '';
-    const net = item.net || item.netName || '';
-    const layer = item.layer || item.layerName || item.layerId || (item.layerIds || []).join(',');
-    const obj = item.objectId || item.primitiveId || item.id || item.uuid || item.obj1 || '';
-    const other = item.obj2 || '';
-    const position = item.position || item;
-    const x = position.x != null && Number.isFinite(Number(position.x)) ? Number(position.x).toFixed(1) : '';
-    const y = position.y != null && Number.isFinite(Number(position.y)) ? Number(position.y).toFixed(1) : '';
-    const msg = item.message || item.description || item.title || '';
-    return [rule, net, layer, obj, other, x, y, msg].join('|');
-  }
-
-  function extractDrcInfo(drcResult) {
-    if (drcResult == null) return { count: 0, incomplete: true, fingerprints: null };
-    if (typeof drcResult === 'number') return { count: drcResult, incomplete: false, fingerprints: null };
-    if (Array.isArray(drcResult)) {
-      const fpMap = new Map();
-      for (const it of drcResult) {
-        const fp = buildDrcFingerprint(it);
-        fpMap.set(fp, (fpMap.get(fp) || 0) + 1);
-      }
-      return { count: drcResult.length, incomplete: false, fingerprints: fpMap };
-    }
-    if (typeof drcResult === 'object') {
-      const incomplete = drcResult.state === 'incomplete' || Number(drcResult.failedItems || 0) > 0;
-      const list = Array.isArray(drcResult.violations) ? drcResult.violations
-        : Array.isArray(drcResult.errors) ? drcResult.errors
-        : Array.isArray(drcResult.items) ? drcResult.items
-        : Array.isArray(drcResult.list) ? drcResult.list
-        : null;
-      if (list) {
-        const fpMap = new Map();
-        for (const it of list) {
-          const fp = buildDrcFingerprint(it);
-          fpMap.set(fp, (fpMap.get(fp) || 0) + 1);
-        }
-        return { count: list.length, incomplete, fingerprints: fpMap };
-      }
-      if (typeof drcResult.totalCount === 'number') return { count: drcResult.totalCount, incomplete, fingerprints: null };
-      if (typeof drcResult.errorCount === 'number') return { count: drcResult.errorCount, incomplete, fingerprints: null };
-      if (typeof drcResult.count === 'number') return { count: drcResult.count, incomplete, fingerprints: null };
-      if (typeof drcResult.total === 'number') return { count: drcResult.total, incomplete, fingerprints: null };
-      if (drcResult.result) return extractDrcInfo(drcResult.result);
-    }
-    return { count: 0, incomplete: true, fingerprints: null };
+  // The bundled task module is also the host's DRC implementation. Resolve
+  // at call time so both paths use the active module after a task update.
+  function extractDrcInfo(raw) {
+    return eprjphysTaskModule.extractDrcInfo(raw);
   }
 
   function countNewlyIntroducedDrcErrors(beforeInfo, afterInfo) {
-    if (beforeInfo.fingerprints && afterInfo.fingerprints) {
-      let added = 0;
-      for (const [fp, afterCnt] of afterInfo.fingerprints.entries()) {
-        const beforeCnt = beforeInfo.fingerprints.get(fp) || 0;
-        if (afterCnt > beforeCnt) {
-          added += (afterCnt - beforeCnt);
-        }
-      }
-      return added;
-    }
-    return Math.max(0, afterInfo.count - beforeInfo.count);
+    return eprjphysTaskModule.diffDrcInfo(beforeInfo, afterInfo).newErrors;
   }
 
   function getSelectedCandidatePatches(opts) {
@@ -356,7 +301,6 @@
       );
       renderRightPane();
       scheduleHeatmapRender();
-      otaController.confirmTask();
     } catch (err) {
       showErrorBanner(err, '试算失败');
     } finally {
@@ -614,7 +558,6 @@
       }
       renderRightPane();
       scheduleHeatmapRender();
-      otaController.confirmTask();
     } catch (err) {
       showErrorBanner(err, '联合预算寻优失败');
     } finally {
@@ -701,10 +644,12 @@
       }
     }
     try {
+      const current = captureIntentRequest($('railSelect')?.value || '');
       const body = { board_token: state.boardToken, intent: nextIntent, save_to_disk: true };
       const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
       if (pathInput) body.intent_path = pathInput;
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
+      if (!current() || js !== state.jointSynthesisResult) return;
       if (resp && resp.intent) state.intentData = resp.intent;
       if (resp && resp.saved_path) state.intentPath = resp.saved_path;
       state.intentDirty = false;
@@ -728,9 +673,14 @@
       return false;
     }
     showBanner('步骤 5/5：正在自动重读改板后 PCB 并复检对比...', 'info');
+    const revision = state.canvasRevision;
+    const read = ++state.boardReadVersion;
+    const requestGen = state.requestGen;
+    const current = () => read === state.boardReadVersion && revision === state.canvasRevision &&
+      requestGen === state.requestGen && beforeSnap.boardToken === state.boardToken;
     const edaCtx = await readEdaProjectContext();
     const identity = beforeSnap.identity || state.loadedBoardIdentity;
-    if (identity.documentUuid && edaCtx.documentUuid !== identity.documentUuid) {
+    if (!current() || !sameCanvas(identity, edaCtx)) {
       throw new Error('请切回刚刚修复的 PCB 页面再复检。');
     }
     const exportBase = sanitizeExportBaseName(edaCtx.boardName || state.filename);
@@ -739,14 +689,17 @@
       throw new Error('未能重新导出改板后的 PCB 文档，请点击「重新读取」手动复检。');
     }
     const fname = (docFile && docFile.name) ? docFile.name : (exportBase + '.epro2');
-    const b64 = await fileOrBlobToBase64(docFile);
+    const buffer = typeof docFile.arrayBuffer === 'function' ? await docFile.arrayBuffer() : docFile;
+    const signature = await canvasSignature(buffer);
+    const b64 = await fileOrBlobToBase64(buffer);
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '改板后自动复检（' + (beforeSnap.net || 'PCB') + '）',
       dxMm: beforeSnap.dxMm,
       triggerSource: 'manual',
       onResume: () => runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts),
     });
-    if (!guard.allowed) return false;
+    if (!guard.allowed || !current() || !sameCanvas(identity, await readEdaProjectContext()) ||
+        !current()) return false;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     const reqBody = PerformanceGuard.applyPayload(Object.assign(
       {
@@ -771,17 +724,20 @@
       },
       beforeSnap.overrides || {}
     ), guard);
-    const requestGen = state.requestGen;
     let rec;
     try {
       rec = await bridgeRequest('/api/v1/recheck', 'POST', reqBody, PerformanceGuard.mergeRequestOptions({}, guard));
     } finally {
       endPerfTask();
     }
-    if (requestGen !== state.requestGen || !await VaultSecurity.sealUpload(
-      { filename: fname, base64: b64, identity }, () => requestGen === state.requestGen
-    )) return false;
-    if (rec.board_token) state.boardToken = rec.board_token;
+    if (!rec?.board_token || !rec.analysis || typeof rec.analysis !== 'object' || rec.ok === false || !current() ||
+        !sameCanvas(identity, await readEdaProjectContext()) || signature !== await readCanvasSignature(identity) ||
+        !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, identity }, current) ||
+        !current()) return false;
+    invalidateSignoff();
+    state.canvasSignature = signature;
+    state.boardToken = rec.board_token;
+    savePanelSessionPointer();
     if (rec.geometry_hash) state.geometryHash = rec.geometry_hash;
     state.filename = fname;
     state.boardDirty = false;
@@ -803,17 +759,11 @@
     state.whatIfResult = null;
     state.whatIfStale = false;
 
-    if (rec.analysis && typeof rec.analysis === 'object') {
-      applyAnalysisResult(rec.analysis, 'computed', beforeSnap.net, beforeSnap.coupled, {
-        keepDrc: true,
-        keepApplied: false,
-        silentBanner: true,
-      });
-    } else {
-      renderKpis();
-      renderHeatmap();
-      renderRightPane();
-    }
+    applyAnalysisResult(rec.analysis, 'computed', beforeSnap.net, beforeSnap.coupled, {
+      keepDrc: true,
+      keepApplied: false,
+      silentBanner: true,
+    });
 
     const bDrop = state.comparisonResult.before.max_drop_mv;
     const aDrop = state.comparisonResult.after.max_drop_mv;
@@ -1174,30 +1124,40 @@
     $('stitchDrawer').querySelectorAll('input,button,select').forEach(b=>b.disabled=true);
     const status = $('stitchStatus');
     let committed = false;
+    let write;
     try {
-      const ctx = await readEdaProjectContext();
-      if (!current() || !identity.documentUuid || ctx.documentUuid!==identity.documentUuid ||
-          (identity.projectUuid && ctx.projectUuid!==identity.projectUuid)) {
-        throw new Error('请切回预览时的 PCB 并重新同步。');
-      }
+      write = await beginCanvasWrite(current);
+      await write.assertCurrent();
       status.textContent = '正在重铺铜并检查新增违例…';
-      eprjphysTaskModule.setOwnershipGuard(current);
-      const result = await eprjphysTaskModule.handlers['/bridge/eprjphys/apply-patches']({
-        patches:plan.patches.map(nativeStitchPatch),pruneOnDrcError:true});
-      if (!result.committed) throw new Error(result.error || '新增违例未消除，已撤销本批修改。');
+      const result = write.readResult(await write.task.handlers['/bridge/eprjphys/apply-patches']({
+        patches:plan.patches.map(nativeStitchPatch),pruneOnDrcError:true}));
+      await write.assertCurrent();
+      if (!isConfirmedPatchResult(result)) {
+        if (!result?.rolledBack || result.committed) {
+          markCanvasDirty();
+          throw new Error('未确认撤销，请检查画布并重新同步。');
+        }
+        throw new Error(result.error || (result.rolledBack ? '已撤销本批修改。' : '写入失败。'));
+      }
       committed = true;
       state.stitchPlan = null;
-      state.boardDirty = true;
-      updateDirtyUi();
-      const applied = result.results.filter(r=>r.status==='applied').map(r=>plan.patches[r.index]);
+      markCanvasDirty();
+      const applied = (result.results || []).filter(r=>r.status==='applied').map(r=>plan.patches[r.index]);
       status.textContent = '已写入，正在重读 PCB…';
       if (net && snap.summary) {
         if (!await runPostPatchAutoRecheck(snap,applied)) throw new Error('请重新同步 PCB。');
       } else {
+        const revision = state.canvasRevision;
+        const readVersion = ++state.boardReadVersion;
         const file = await eda.sys_FileManager.getDocumentFile('stitch',undefined,'epro2');
         if (!file) throw new Error('未读取到修改后的 PCB。');
-        await inspectBoardBase64(file.name || 'stitch.epro2',await fileOrBlobToBase64(file),
-          {identity,forceRefresh:true,silent:true});
+        const signature = await canvasSignature(file);
+        const base64 = await fileOrBlobToBase64(file);
+        if (revision !== state.canvasRevision || readVersion !== state.boardReadVersion ||
+            !await inspectBoardBase64(file.name || 'stitch.epro2',base64,
+              {identity,signature,readVersion,forceRefresh:true,silent:true})) {
+          throw new Error('PCB 已变化，请重新同步。');
+        }
       }
       invalidateStitchPreview('已写入 PCB。');
       const comparison = state.comparisonResult;
@@ -1210,10 +1170,10 @@
         (beforeDrop==null || afterDrop==null ? '' :
           ' · '+net+' 压降 '+fmtNum(beforeDrop,3)+' → '+fmtNum(afterDrop,3)+' mV');
     } catch(err) {
-      status.textContent = (committed?'已写入，复检未完成。':'未提交。')+err.message;
+      if (state.boardToken === token && !committed) markCanvasDirty();
+      status.textContent = (committed?'已写入，复检未完成。':'未确认提交。')+err.message;
     } finally {
-      eprjphysTaskModule.setOwnershipGuard(null);
-      state.txRunning=false;
+      try { write?.release(); } finally { state.txRunning=false; }
       setControlsLocked(false);
       $('stitchDrawer').querySelectorAll('input,button,select').forEach(b=>b.disabled=false);
       syncStitchActions();

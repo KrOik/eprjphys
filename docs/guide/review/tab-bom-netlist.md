@@ -21,8 +21,8 @@
 | **扩展界面（BOM 与网表）** | `左侧导航栏 → 审查（Alt+2）→ 底部抽屉「BOM 与网表」` | 页签括号内显示 BOM 与布局变更条数 |
 | **扩展界面（离线 HTML 导出）** | `审查（Alt+2）→ 顶部工具条「导出离线报告」` | 生成 100% 离线单文件 2D Diff HTML |
 | **扩展界面（版本刷新/重跑）** | `审查（Alt+2）→ 顶部工具条「刷新版本」/「重新对比」` | 无结果时显示「刷新版本」，有结果时显示「重新对比」 |
-| **CLI 命令** | `eprjphys chronicle divergence <refA> <refB> --with-physics --out-html visual_diff.html` | 命令行批量生成离线 2D HTML Diff 报告 |
-| **MCP 工具** | `eprjphys_chronicle_divergence` | 获取结构化 `bom_diff`、`placement_diff` 与 `netlist_diff` |
+| **CLI 命令** | `eprjphys vcs diff <refA> <refB> --with-physics --out-html visual_diff.html` | 命令行批量生成离线 2D HTML Diff 报告 |
+| **MCP 工具** | `eprjphys_vcs_diff` | 获取结构化 `bom_diff`、`placement_diff` 与 `netlist_diff` |
 
 ## 操作步骤
 
