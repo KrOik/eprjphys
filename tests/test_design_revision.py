@@ -201,11 +201,45 @@ def test_savepoint_with_real_board(tmp_path, monkeypatch):
     first = commit("unborn")
     assert first["ok"] and first["report_id"] and first["created"], first
     assert "metrics" in first["review"]
+    assert not first["release_review"]["ready"]
+    assert "not_release_target" in first["release_review"]["gaps"]
     assert commit("unborn")["error_code"] == "STALE_HEAD"
     same = commit(first["commit_id"])
     assert same["reused"] and same["report_id"] == first["report_id"]
+    assert same["release_review"] == first["release_review"]
     next_rev = commit(first["commit_id"], review={"rise_ps": 333})
     assert next_rev["ok"] and not next_rev["comparison"]["comparable"]
+    assert not next_rev["release_review"]["comparison_supported"]
     data = json.loads(repo.get_blob(repo.get_commit("HEAD")["settings_blob"]))
     assert data["review"]["rise_ps"] == 333
     assert not repo.list_locks() and len(repo.log()) == 2
+
+
+def test_release_evidence_distinguishes_ci_success_from_incomplete_review():
+    from eprjphys.vcs.ci_runner import _evaluate_impedance_gates, _release_review
+    from eprjphys.vcs.manifest import GatesConfig
+
+    report = dict(
+        exit_code=0,
+        target="tapeout-signoff",
+        source_integrity_verified=True,
+        signoff={"level": "full"},
+        stages=[dict(name="native_drc", executed=True)],
+        design_review={"incomplete": False},
+        metrics=dict(impedance_violations=0, electrical_errors=0),
+    )
+    assert _release_review(report)["ready"]
+    summary = dict(violations_count=4)
+    findings, metrics = _evaluate_impedance_gates(summary, GatesConfig(), "physics")
+    assert findings[0]["severity"] == "warning"
+    report.update(metrics=metrics, findings=findings, design_review={"incomplete": True})
+    status = _release_review(report)
+    assert not status["ready"] and status["warning_count"] == 1
+    assert set(status["gaps"]) == {
+        "schematic_erc_or_netcheck_missing", "impedance_violations", "physical_review_incomplete"
+    }
+    for budget, severity in ((0, "error"), (4, None)):
+        rows, _ = _evaluate_impedance_gates(
+            summary, GatesConfig(max_impedance_violations=budget), "physics"
+        )
+        assert (rows[0]["severity"] if rows else None) == severity

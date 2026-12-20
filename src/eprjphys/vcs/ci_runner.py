@@ -1626,6 +1626,43 @@ def _build_signoff(
     return out
 
 
+def _release_review(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Separate automated release evidence from success under a selected CI policy."""
+    metrics = report.get("metrics") or {}
+    signoff = report.get("signoff") or {}
+    review = report.get("design_review") or {}
+    gaps = []
+    if report.get("target") != "tapeout-signoff":
+        gaps.append("not_release_target")
+    if not report.get("source_integrity_verified"):
+        gaps.append("source_unverified")
+    if not any(
+        s.get("name") == "native_drc" and s.get("executed")
+        for s in report.get("stages", ())
+    ):
+        gaps.append("native_drc_missing")
+    if metrics.get("electrical_errors") is None:
+        gaps.append("schematic_erc_or_netcheck_missing")
+    elif metrics["electrical_errors"]:
+        gaps.append("electrical_errors")
+    if metrics.get("impedance_violations") is None:
+        gaps.append("impedance_scan_missing")
+    elif metrics["impedance_violations"]:
+        gaps.append("impedance_violations")
+    if not review or review.get("incomplete", True):
+        gaps.append("physical_review_incomplete")
+    if signoff.get("level") != "full" or report.get("exit_code") != 0:
+        gaps.append("signoff_not_full")
+    return {
+        "scope": "automated_checks",
+        "ready": not gaps,
+        "gaps": gaps,
+        "warning_count": sum(f.get("severity") == "warning" for f in report.get("findings", ())),
+        "impedance_violations": metrics.get("impedance_violations"),
+        "electrical_errors": metrics.get("electrical_errors"),
+    }
+
+
 def _ci_conditions(target_cfg: TargetConfig) -> dict[str, Any]:
     """Operating conditions of a CI target (feeds ledger `conditions_hash`)."""
     return {
@@ -1861,6 +1898,20 @@ def _evaluate_impedance_gates(
                         ),
                         measured=imp_violations,
                         limit=int(gates.max_impedance_violations),
+                    )
+                )
+
+            elif imp_violations > 0 and gates.max_impedance_violations is None:
+                findings.append(
+                    _make_finding(
+                        rule_id="IMPEDANCE_REVIEW_REQUIRED",
+                        severity="warning",
+                        stage=stage_id,
+                        message=(
+                            f"Impedance scan reported {imp_violations} violation(s). "
+                            "No blocking budget is configured. Review before release."
+                        ),
+                        measured=imp_violations,
                     )
                 )
 
@@ -2756,6 +2807,7 @@ def _run_ci_pipeline(
                     )
                     stage_findings.extend(imp_findings)
                     stage_metrics.update(imp_metrics)
+                    metrics.update(imp_metrics)
                     if target_cfg.include_impedance:
                         from eprjphys.solvers.diff_geometry_rules import (
                             evaluate_diff_geometry_rules,
@@ -3572,6 +3624,8 @@ def _run_ci_pipeline(
             "artifacts": artifacts,
             "duration_ms": _q((time.perf_counter() - started_at) * 1000.0, 2) or 0.0,
         }
+
+        result["release_review"] = _release_review(result)
 
         # Emit artifacts when out_dir is supplied
         if out_dir is not None:

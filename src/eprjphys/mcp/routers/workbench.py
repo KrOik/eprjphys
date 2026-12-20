@@ -289,7 +289,10 @@ def handle_workbench_equalize(
 
 @router.tool(
     "orchestrate",
-    description="Atomically apply locked anchor-span routes and interval meanders in live JLC EDA.",
+    description=(
+        "Panel writer for one ready_for_panel plan. Supply its board_ref and full ordered "
+        "patch_refs from eprjphys_remedy_anchors. Never pass a Gateway batch here."
+    ),
     request_model=WorkbenchOrchestrateRequest,
     response_model=WorkbenchApplyPatchesResponse,
     lane="write",

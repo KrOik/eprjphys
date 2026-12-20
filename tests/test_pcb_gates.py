@@ -335,3 +335,15 @@ def test_ci_preserves_real_copper_and_locations_even_with_missing_pads(monkeypat
         assert 5 < row["x_mm"] < 6
         assert 4 < row["y_mm"] < 6
     assert result["source_integrity_verified"]
+
+
+def test_controlled_route_source_selects_one_document_and_never_merges_boards(tmp_path):
+    from eprjphys.services.route_dispatch import route_source
+
+    archive = _multiboard(tmp_path, "archive")
+    with pytest.raises(ValueError, match="Multiple PCB"):
+        route_source(archive)
+    first, first_uuid = route_source(archive, 1)
+    second, second_uuid = route_source(archive, 2)
+    assert (first_uuid, second_uuid) == ("pcb_int", "pcb_two")
+    assert first.traces != second.traces

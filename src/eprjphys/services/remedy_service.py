@@ -1079,6 +1079,10 @@ def _plan_anchor_routes_with_optional_dsn(
     plan = ar.plan_anchor_routes(board, cfg)
     out = plan.to_compact_dict() if hasattr(plan, "to_compact_dict") else dict(plan)
     out.pop("gateway_ops", None)
+    if out.get("status") != "planned" or not out.get("rule_check_passed"):
+        # Never pass rejected candidates into DSN/SES import or a live transaction.
+        out["patches"] = []
+        return plan, out
 
     patches = [dict(p) for p in (out.get("patches") or []) if isinstance(p, Mapping)]
     dsn_in = args.get("dsn_input_path")
@@ -1214,15 +1218,30 @@ def run_remedy_anchors(
     )
     assert resolved_board is not None
 
-    board = pipeline.load_board_cached(resolved_board)
-    _, out = _plan_anchor_routes_with_optional_dsn(board, args)
+    from eprjphys.services.route_dispatch import (
+        prepare_execution,
+        route_source,
+        routing_args,
+        snapshot_digest,
+    )
+
+    digest = snapshot_digest(resolved_board)
+    board, document = route_source(resolved_board, eff_pcb_index)
+    args = dict(args, pcb_index=eff_pcb_index)
+    if document and not args.get("target_document_uuid"):
+        args["target_document_uuid"] = document
+    try:
+        if document and args.get("target_document_uuid") != document:
+            raise ValueError("The target document differs from the selected PCB.")
+        config_args = routing_args(args)
+    except ValueError as exc:
+        out = {"status": "blocked", "blocked_reason": str(exc), "rule_check_passed": False}
+    else:
+        _, out = _plan_anchor_routes_with_optional_dsn(board, config_args)
+        if digest and snapshot_digest(resolved_board) != digest:
+            out.update(status="blocked", blocked_reason="Board changed during planning.")
     waive_esd = bool(args.get("waive_esd_unrouted", True))
     esd_mm, _ = _extract_esd_pin_pairs_payload(board)
-
-    patches_list: list[dict[str, Any]] = [
-        dict(p) for p in (out.get("patches") or []) if isinstance(p, Mapping)
-    ]
-    out["patches"] = patches_list
 
     minted_board_ref = mint_runtime_board_ref(
         runtime,
@@ -1231,6 +1250,7 @@ def run_remedy_anchors(
         board_name=board.name or resolved_board.name,
         board=board,
     )
+    patches_list = prepare_execution(out, args, minted_board_ref, digest)
     target_net_str = str(out["target_net"]) if out.get("target_net") else None
     patch_refs = mint_runtime_patch_refs(
         runtime,
@@ -1239,6 +1259,10 @@ def run_remedy_anchors(
         board_path=resolved_board,
         analysis_net=target_net_str,
     )
+    for patch in patches_list:
+        patch.pop("_route_batch", None)
+    if args.get("writer", "panel") == "panel":
+        out["patches"] = patches_list
     res: dict[str, Any] = {
         "ok": True,
         "board_ref": minted_board_ref,

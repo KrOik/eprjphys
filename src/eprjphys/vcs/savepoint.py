@@ -41,7 +41,7 @@ def _settings(root, board, args):
     from eprjphys.core.ota_registry import get_active_ota_snapshot
 
     settings = dict(
-        schema=1,
+        schema=2,
         target=target,
         manifest=manifest.to_dict(),
         review=review,
@@ -146,6 +146,7 @@ def savepoint(args):
                     "status",
                     "exit_code",
                     "signoff",
+                    "release_review",
                     "recording_error",
                     "conditions_hash",
                 )
@@ -178,6 +179,16 @@ def savepoint(args):
                 result["comparison"] = diff
             except ValueError as exc:
                 result["comparison"] = {"available": False, "reason": str(exc)}
+        if result.get("release_review"):
+            evidence = dict(result["release_review"])
+            if not result["ok"]:
+                evidence["ready"] = False
+                evidence["gaps"] = [*evidence["gaps"], "evidence_not_archived"]
+            if parent:
+                evidence["comparison_supported"] = bool(
+                    (result.get("comparison") or {}).get("comparable")
+                )
+            result["release_review"] = evidence
         return result
     except Exception as exc:
         if "commit_id" not in result:

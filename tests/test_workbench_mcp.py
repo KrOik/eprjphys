@@ -507,6 +507,7 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
         def to_compact_dict(self):
             shift = 0.5 if self._extra_keepouts else 0.0
             return {
+                "rule_check_passed": True,
                 "status": "planned",
                 "patches": [
                     {
@@ -539,6 +540,8 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
 
     def _fake_plan_anchor_routes(board, cfg):
         keepouts = list(cfg.get("extra_keepouts_mm") or ())
+        assert cfg["spans"][0]["end_endpoint"] == "J1.1"
+        assert cfg["anchors"][0]["node_id"] == "a1"
         calls.append(keepouts)
         return _FakePlan(keepouts)
 
@@ -639,4 +642,130 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     assert second_patch["tracks_mil"][0]["lines_mil"] == [
         [0.0, pytest.approx(19.685, abs=1e-2), 100.0, pytest.approx(19.685, abs=1e-2)]
     ]
+    replay = rpc(
+        bridge,
+        "workbench_orchestrate",
+        board_ref=data["board_ref"],
+        patch_refs=planned["patch_refs"],
+        **target,
+    )
+    assert replay["error_code"] == "HANDLE_EXPIRED", replay
+    assert "already dispatched" in replay["message"]
+    assert not post(bridge, beat, session)["workbench_command"]
     post(bridge, "/api/v1/sessions/disconnect", session)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required to exercise real panel parser")
+def test_panel_reads_jlc_spaced_layer_names_from_mm_and_native_patches():
+    patch = {
+        "kind": "route_anchor_span",
+        "params": {
+            "tracks_mm": [
+                {"net": "USB_P", "layer": layer, "width_mm": 0.2, "lines_mm": [[0, 0, 1, 0]]}
+                for layer in ("Top Layer", "Bottom Layer", "Inner Layer 1")
+            ]
+        },
+    }
+    native = _anchor_span_patch_to_native_mil(patch)
+    assert [t["layerId"] for t in native["tracks_mil"]] == [1, 2, 15]
+    # Expose the parser in a disposable Node context, without an EDA or panel connection.
+    script = r"""
+    const fs=require('fs'),vm=require('vm');
+    const code=fs.readFileSync('jlc-extension/task_module.js','utf8')
+      .replace(/syncDiffRules,\s*handlers,\s*};\s*}\)\(\);/,
+               'syncDiffRules, parseAnchorSpanTracksMil, handlers, };})();');
+    const mod=vm.runInNewContext(code+';eprjphysTaskModule');
+    for (const patch of JSON.parse(fs.readFileSync(0,'utf8'))) {
+      const parsed=mod.parseAnchorSpanTracksMil(patch,patch.params || {});
+      console.log(JSON.stringify(parsed.map(t=>t.layerId)));
+    }
+    """
+    out = subprocess.run(
+        ["node", "-e", script],
+        cwd=ROOT,
+        input=json.dumps([patch, native]),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert [json.loads(line) for line in out.stdout.splitlines()] == [[1, 2, 15]] * 2
+
+
+def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
+    from unittest.mock import Mock
+
+    from eprjphys.services import remedy_service, workbench_service
+
+    board = load_board_cached(BOARD)
+    layer = board.copper_layers()[0].name
+    args = dict(
+        pair="USB",
+        nets=["USB_P", "USB_N"],
+        board_path=str(BOARD),
+        spans=[
+            dict(
+                span_id="up",
+                start_endpoint="missing",
+                end_endpoint="B",
+                constraints={"tune_allowed": False},
+            )
+        ],
+        anchors=[dict(node_id="B", layer=layer, x_mm=5, y_mm=5)],
+    )
+    monkeypatch.setattr(remedy_service, "resolve_board_selector", lambda *a, **kw: (BOARD, None))
+    monkeypatch.setattr(remedy_service, "mint_runtime_board_ref", lambda *a, **kw: "c_test")
+
+    def mint(runtime, ref, patches, **kw):
+        assert not patches
+        return []
+
+    monkeypatch.setattr(remedy_service, "mint_runtime_patch_refs", mint)
+    preview = remedy_service.run_remedy_anchors(args)
+    assert preview["status"] == "blocked" and preview["patch_refs"] == []
+    bridge = Mock()
+    bridge.lease_manager.resolve_target.return_value = ("test", None, None)
+    monkeypatch.setattr(workbench_service, "_require_bridge", lambda *a, **kw: bridge)
+    monkeypatch.setattr(
+        workbench_service, "resolve_board_path_from_selectors", lambda *a, **kw: BOARD
+    )
+    reply = workbench_service.run_workbench_orchestrate(None, args)
+    assert not reply["ok"] and reply["status"] == "blocked"
+    bridge.panel_mailbox.ask.assert_not_called()
+
+
+def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
+    from unittest.mock import Mock
+
+    from eprjphys.services import workbench_service as wb
+
+    bridge = Mock()
+    bridge.lease_manager.resolve_target.return_value = ("test", None, None)
+    bridge.panel_mailbox.ask.return_value = {"ok": True, "committed": True}
+    monkeypatch.setattr(wb, "_require_bridge", lambda *a, **kw: bridge)
+    monkeypatch.setattr(wb, "resolve_board_path_from_selectors", lambda *a, **kw: None)
+    patches = []
+    for name in ("USB1", "USB2"):
+        pos, neg = name + "_P", name + "_N"
+        patches.append(
+            {
+                "kind": "route_anchor_span",
+                "params": {
+                    "diff_pair": {"pair": name, "pos_net": pos, "neg_net": neg},
+                    "tracks_mm": [
+                        {
+                            "net": n,
+                            "width_mm": 0.2,
+                            "layer": "Top Layer",
+                            "lines_mm": [[0, y, 1, y]],
+                        }
+                        for n, y in ((neg, 0), (pos, 1))
+                    ],
+                },
+            }
+        )
+    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (patches, None))
+    reply = wb.run_workbench_orchestrate(None, {"patch_refs": ["p_a", "p_b"]})
+    assert reply["ok"]
+    sent = bridge.panel_mailbox.ask.call_args.args[2]
+    assert [p["pos_net"] for p in sent["diff_pairs"]] == ["USB1_P", "USB2_P"]
+    assert [g["nets"] for g in sent["equal_groups"]] == [["USB1_P", "USB1_N"], ["USB2_P", "USB2_N"]]

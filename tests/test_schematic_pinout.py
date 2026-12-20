@@ -793,3 +793,28 @@ def test_http_bridge_scene_pinout_and_async_ci(tmp_path: Path) -> None:
         st_404, err_404 = _http_json(f"{base_url}/api/v1/ci/progress?job_id=ci_nonexistent")
         assert st_404 == 404
         assert err_404["ok"] is False
+
+
+def test_exported_page_attributes_before_rotated_component_and_pin_nc() -> None:
+    with zipfile.ZipFile(io.BytesIO(_build_synthetic_epro2_bytes())) as zf:
+        symbol = zf.read("symbol/mcu.esym2")
+    records = [
+        ("DOCHEAD", "page", {"docType": "SCH_PAGE", "uuid": "page"}),
+        ("ATTR", "des", {"parentId": "chip-1", "key": "Designator", "value": "U3"}),
+        ("ATTR", "nc", {"parentId": "chip-1-p4", "key": "NO_CONNECT", "value": "yes"}),
+        ("ATTR", "clear", {"parentId": "chip-1.p5", "key": "NO_CONNECT", "value": "no"}),
+        ("ATTR", "net", {"parentId": "wire", "key": "NET", "value": "DP"}),
+        ("COMPONENT", "chip-1", {"partId": "MCU_PART.1", "x": 100, "y": 100, "rotation": 90}),
+        ("WIRE", "wire", {"dots": [100, 80, 100, 50]}),
+    ]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("symbol/mcu.esym2", symbol)
+        zf.writestr("sheet/page.esch2", "\n".join(
+            _jlc_line({"type": kind, "id": rid}, body) for kind, rid, body in records
+        ))
+    nl = extract_project_pinout(archive.getvalue(), filename="early.epro2")
+    dp = next(n for n in nl.nets if n.net == "DP")
+    assert {ep.token() for ep in dp.pins} == {"U3.10"}
+    nc = {p.pin_number for p in nl.unconnected_pins if p.reason == "nc_mark"}
+    assert "11" in nc and "12" not in nc

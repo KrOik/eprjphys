@@ -90,6 +90,9 @@ class GateVerdictRequest(BoardSourceMixin):
 class GateVerdictResponse(McpOutputModel):
     """Structured output for `eprjphys_gate_verdict`."""
 
+    release_review: dict[str, Any] | None = Field(
+        default=None, description="Check automated release evidence gaps separately from CI passed."
+    )
     ok: bool = True
     passed: bool = True
     exit_code: int = 0
@@ -290,6 +293,9 @@ class GateScorecardRequest(TargetRoutingMixin):
 class GateScorecardResponse(McpOutputModel):
     """Structured output for `eprjphys_gate_scorecard`."""
 
+    release_review: dict[str, Any] | None = Field(
+        default=None, description="Check automated release evidence gaps separately from CI passed."
+    )
     ok: bool = True
     report_id: str | None = None
     commit_id: str | None = None

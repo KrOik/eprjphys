@@ -510,7 +510,10 @@ def test_usb3_and_pcie_multi_pair_with_via_pair_and_crossover_detection() -> Non
         ),
     )
     plan = plan_anchor_routes(board, cfg)
-    assert plan.status == "planned"
+    # A crossover remains visible for diagnosis but cannot be applied.
+    assert plan.status == "blocked"
+    assert not plan.patches and not plan.rule_check_passed
+    assert plan.search and plan.search["stop_reason"] == "polarity_conflict"
     usb3_rep = next(s for s in plan.spans if s.span_id == "usb3_tx")
     pcie_rep = next(s for s in plan.spans if s.span_id == "pcie_rx")
     assert usb3_rep.target_impedance_ohm == 90.0
@@ -781,3 +784,439 @@ def test_pinched_corridor_emits_bottleneck_gradient() -> None:
     compact = plan.to_compact_dict()
     assert len(compact["bottleneck_gradients"]) == 1
     assert compact["bottleneck_gradients"][0]["span_id"] == "pinched_trunk"
+
+
+def _usb_config(**kwargs):
+    return AnchorRouteConfig(
+        pair="USB_D",
+        nets=("USB_DP", "USB_DM"),
+        spans=(
+            SpanSpec(
+                "trunk",
+                start_endpoint=(10.0, 20.0),
+                end_endpoint=(18.0, 20.0),
+                constraints=SpanConstraint(tune_allowed=False),
+            ),
+        ),
+        **kwargs,
+    )
+
+
+def _slot_board(opening):
+    return _make_4layer_board(
+        keepouts=[
+            KeepoutRegion(
+                layer="TopLayer",
+                exterior_mm=((12, y), (16, y), (16, z), (12, z), (12, y)),
+                reason="slot",
+            )
+            for y, z in [(20 + opening / 2, 40), (20 - opening / 2, 0)]
+        ]
+    )
+
+
+def test_internal_section_search_recovers_narrow_corridor_deterministically():
+    board = _slot_board(0.60)
+    first = plan_anchor_routes(board, _usb_config(search_budget=1))
+    assert first.status == "blocked" and not first.patches
+    assert first.search["stop_reason"] == "budget_exhausted"
+    assert first.search["recommendations"][0]["obstacles"][0] == "keepout:slot"
+    assert first.search["recommendations"][0]["additional_width_mm"] > 0
+    assert abs(first.spans[0].computed_impedance_ohm - 90) < 0.05
+    cfg = _usb_config()
+    result = plan_anchor_routes(board, cfg)
+    assert result.status == "planned" and result.rule_check_passed
+    assert result.search["attempts"] == 2
+    assert result.search["rejections"] == {"CORRIDOR": 1}
+    span = result.spans[0]
+    assert 2 * span.width_mm + span.gap_mm <= 0.60
+    assert abs(span.computed_impedance_ohm - 90) <= 9
+    assert plan_anchor_routes(board, cfg).to_compact_dict() == result.to_compact_dict()
+    assert not board.traces and cfg.spans[0].constraints.width_mm is None
+
+
+def test_explicit_width_gap_and_impedance_are_not_relaxed():
+    from dataclasses import replace
+
+    cfg = _usb_config()
+    for width, rule in ((0.19, "PAIR_IMPEDANCE"), (0.10, "PAIR_FAB_LIMIT")):
+        spec = replace(
+            cfg.spans[0],
+            constraints=SpanConstraint(
+                width_mm=width, gap_mm=0.16, target_impedance_ohm=90, tune_allowed=False
+            ),
+        )
+        plan = plan_anchor_routes(_make_4layer_board(), replace(cfg, spans=(spec,)))
+        assert plan.status == "blocked" and not plan.patches
+        assert plan.search["attempts"] == 1
+        assert rule in plan.search["rejections"]
+        assert plan.spans[0].width_mm == width
+        assert plan.search["next_action"] == "change_inputs_before_retry"
+
+
+def test_type_c_pin_selection_resolves_by_net_and_diagnoses_invalid_pin():
+    from dataclasses import replace
+
+    board = _make_4layer_board(
+        pads=[
+            Pad(ref, pin, net, "TopLayer", x, y, 0.28, 0.28)
+            for ref, x, pins, base in [
+                ("U1", 10.0, ("1", "2"), 20.0),
+                ("USBC1", 20.0, ("B6", "B7"), 20.0),
+                ("USBC1", 20.0, ("A6", "A7"), 23.0),
+            ]
+            for pin, net, y in [(pins[0], "USB_DP", base + 0.4), (pins[1], "USB_DM", base - 0.4)]
+        ]
+    )
+    cfg = _usb_config()
+    spec = replace(cfg.spans[0], start_endpoint="U1", end_endpoint="USBC1.B7,USBC1.B6")
+    plan = plan_anchor_routes(board, replace(cfg, spans=(spec,)))
+    assert plan.status == "planned", plan.to_compact_dict()
+    pos = plan.patches[0].params["tracks_mm"][0]
+    assert pos["net"] == "USB_DP" and pos["lines_mm"][-1][2:] == [20.0, 20.4]
+    assert plan.patches[0].params["diff_pair"]["neg_net"] == "USB_DM"
+    for bad in ("USBC1.B6,USBC1.B9", "USBC1.B6,USBC1.A6", "USBC1.B6,U1.2"):
+        plan = plan_anchor_routes(board, replace(cfg, spans=(replace(spec, end_endpoint=bad),)))
+        assert plan.status == "blocked" and not plan.patches
+        assert plan.search["stop_reason"] == "invalid_endpoint_or_anchor"
+        assert plan.search["attempts"] == 1 and "USBC1.B7" in plan.blocked_reason
+
+
+def test_final_preview_rejects_fanout_short_outside_centerline():
+    from dataclasses import replace
+
+    board = _make_4layer_board(
+        pads=[
+            Pad("U1", "1", "USB_DP", "TopLayer", 10.0, 20.4, 0.3, 0.3),
+            Pad("U1", "2", "USB_DM", "TopLayer", 10.0, 19.6, 0.3, 0.3),
+            Pad("D1", "3", "GND", "TopLayer", 10.32, 20.4, 0.2, 0.2),
+        ]
+    )
+    cfg = _usb_config(search_budget=2)
+    plan = plan_anchor_routes(
+        board, replace(cfg, spans=(replace(cfg.spans[0], start_endpoint="U1"),))
+    )
+    assert plan.status == "blocked" and not plan.patches
+    assert "PAIR_CLEARANCE" in plan.search["rejections"]
+    assert any("GND" in f["nets"] for f in plan.rule_check_findings)
+    assert not board.traces
+
+
+def test_stagnation_stops_rule_failure_without_publishing_patches(monkeypatch):
+    from types import SimpleNamespace
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.solvers.diff_geometry_rules import DiffGeometryFinding
+
+    f = DiffGeometryFinding(
+        rule_id="SI_TRACE_RIGHT_OR_ACUTE_ANGLE",
+        severity="error",
+        blocking=True,
+        message="persistent",
+        net="USB_DP",
+    )
+    monkeypatch.setattr(
+        anchor_router,
+        "evaluate_diff_geometry_rules",
+        lambda *a, **kw: SimpleNamespace(findings=[f]),
+    )
+    result = plan_anchor_routes(_make_4layer_board(), _usb_config(search_budget=24))
+    assert result.search["stop_reason"] == "no_improvement"
+    assert result.search["attempts"] == 5
+    assert result.status == "blocked" and not result.rule_check_passed
+    assert "patches" not in result.to_compact_dict()
+
+
+def test_two_ports_are_not_length_matched_to_each_other():
+    cfg = AnchorRouteConfig(
+        spans=tuple(
+            SpanSpec(
+                name,
+                pair=name,
+                nets=(name + "_P", name + "_N"),
+                start_endpoint=(5.0, y),
+                end_endpoint=(x, y),
+            )
+            for name, y, x in [("USB1", 10.0, 12.0), ("USB2", 25.0, 37.0)]
+        )
+    )
+    result = plan_anchor_routes(_make_4layer_board(), cfg)
+    assert result.status == "planned", result.to_compact_dict()
+    assert len(result.patches) == 2
+    assert len(result.meander_plan["pairs"]) == 2
+    assert all(p["status"] == "already_matched" for p in result.meander_plan["pairs"])
+
+
+def test_anchors_and_orchestrate_share_search_contract():
+    import pytest
+    from pydantic import ValidationError
+
+    from eprjphys.mcp.schemas.remedy import RemedyAnchorsRequest
+    from eprjphys.mcp.schemas.workbench import WorkbenchOrchestrateRequest
+
+    payload = dict(
+        search_budget=3,
+        impedance_tolerance_pct=5,
+        spans=[
+            dict(
+                span_id="usb",
+                start_endpoint="U",
+                end_endpoint="USBC1.B6,USBC1.B7",
+                constraints=dict(coplanar_gap_mm=0.45),
+            )
+        ],
+    )
+    for model in (RemedyAnchorsRequest, WorkbenchOrchestrateRequest):
+        parsed = anchor_route_config_from_dict(model(**payload).model_dump(exclude_none=True))
+        assert parsed.search_budget == 3 and parsed.impedance_tolerance_pct == 5
+        assert parsed.spans[0].constraints.coplanar_gap_mm == 0.45
+        for field, value in (
+            ("search_budget", 25),
+            ("search_budget", 0),
+            ("impedance_tolerance_pct", 100),
+        ):
+            with pytest.raises(ValidationError):
+                model(**{**payload, field: value})
+
+
+def test_rule_feedback_routes_around_reported_location(monkeypatch):
+    from types import SimpleNamespace
+
+    from shapely.geometry import LineString, Point
+
+    from eprjphys.patching import anchor_router
+    from eprjphys.solvers.diff_geometry_rules import DiffGeometryFinding
+
+    obstacle = Point(14.0, 20.0)
+
+    def check(board, nets):
+        nearby = any(
+            LineString([t.start_mm, t.end_mm]).distance(obstacle) < 0.45 for t in board.traces
+        )
+        f = DiffGeometryFinding(
+            rule_id="SI_HS_PATH_XTALK",
+            severity="error",
+            blocking=True,
+            net="USB_DP",
+            message="near",
+            limit=0.5,
+            measured=0.1,
+            unit="mm",
+            at_mm=(14.0, 20.0),
+        )
+        return SimpleNamespace(findings=[f] if nearby else [])
+
+    monkeypatch.setattr(anchor_router, "evaluate_diff_geometry_rules", check)
+    result = plan_anchor_routes(_make_4layer_board(), _usb_config())
+    assert result.status == "planned" and 2 <= result.search["attempts"] <= 3, result.search
+    assert result.search["history"][1]["avoid"]
+    assert result.search["rejections"]["SI_HS_PATH_XTALK"] == 1
+
+
+def test_partial_and_invalid_layer_previews_cannot_emit_patches():
+    from dataclasses import replace
+
+    cfg = _usb_config()
+    partial = replace(
+        cfg, spans=(*cfg.spans, replace(cfg.spans[0], span_id="branch", end_endpoint="MISSING"))
+    )
+    p = plan_anchor_routes(_make_4layer_board(), partial)
+    assert p.status == "blocked" and not p.patches
+    assert p.search["attempts"] == 1
+    invalid = replace(
+        cfg,
+        anchors=(AnchorNode("S", 10.0, 20.0, "no_such_layer"),),
+        spans=(replace(cfg.spans[0], start_endpoint="S"),),
+    )
+    p = plan_anchor_routes(_make_4layer_board(), invalid)
+    assert p.status == "blocked" and not p.patches
+    assert "PAIR_PATCH_SKIPPED" in p.search["rejections"]
+
+
+def test_cpwg_target_and_cancellation():
+    import threading
+    from dataclasses import replace
+
+    import pytest
+
+    from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel
+
+    cfg = _usb_config()
+    spec = replace(
+        cfg.spans[0], constraints=SpanConstraint(coplanar_gap_mm=0.45, tune_allowed=False)
+    )
+    p = plan_anchor_routes(_make_4layer_board(), replace(cfg, spans=(spec,)))
+    assert p.status == "planned"
+    assert abs(p.spans[0].computed_impedance_ohm - 90) < 0.05
+    signal = threading.Event()
+    signal.set()
+    token = current_cancel.set(signal)
+    try:
+        with pytest.raises(SolverWorkerError, match="Cancelled"):
+            plan_anchor_routes(_make_4layer_board(), cfg)
+    finally:
+        current_cancel.reset(token)
+
+
+def test_two_layer_usb_rejects_thin_route_and_solves_unfixed_geometry():
+    from dataclasses import replace
+
+    board = _make_4layer_board()
+    board.stackup = [
+        replace(board.stackup[0], name="Top Layer"),
+        replace(board.stackup[1], thickness_m=0.00153),
+        replace(board.stackup[-1], name="Bottom Layer"),
+    ]
+    cfg = _usb_config()
+    for width, gap in ((0.19, 0.16), (None, None)):
+        c = SpanConstraint(
+            width_mm=width,
+            gap_mm=gap,
+            target_impedance_ohm=90,
+            coplanar_gap_mm=0.45,
+            tune_allowed=False,
+        )
+        request = replace(cfg, spans=(replace(cfg.spans[0], constraints=c),))
+        plan = plan_anchor_routes(board, request)
+        assert plan.search["attempts"] == 1
+        if width:
+            assert plan.status == "blocked" and not plan.patches
+            assert plan.spans[0].computed_impedance_ohm > 99
+        else:
+            assert plan.status == "planned" and plan.rule_check_passed
+            assert abs(plan.spans[0].computed_impedance_ohm - 90) < 0.05
+
+
+def test_locked_width_solves_free_spacing_for_tight_tolerance():
+    from dataclasses import replace
+
+    cfg = _usb_config(impedance_tolerance_pct=0.1)
+    spec = replace(cfg.spans[0], constraints=SpanConstraint(width_mm=0.28, tune_allowed=False))
+    plan = plan_anchor_routes(_make_4layer_board(), replace(cfg, spans=(spec,)))
+    assert plan.status == "planned" and plan.search["attempts"] == 2
+    assert plan.spans[0].width_mm == 0.28
+    assert abs(plan.spans[0].computed_impedance_ohm - 90) < 0.09
+
+
+def test_layer_mismatch_requires_explicit_transition():
+    cfg = AnchorRouteConfig(
+        pair="USB",
+        nets=("USB_P", "USB_N"),
+        anchors=(
+            AnchorNode("s", 10.0, 20.0, "TopLayer"),
+            AnchorNode("e", 22.0, 20.0, "BottomLayer"),
+        ),
+    )
+    plan = plan_anchor_routes(_make_4layer_board(), cfg)
+    assert plan.status == "blocked" and "via_pair" in plan.blocked_reason
+    assert plan.search["attempts"] == 1 and not plan.patches
+
+
+def test_pair_tracks_land_at_actual_via_centers_on_both_layers():
+    from dataclasses import replace
+
+    cfg = _usb_config()
+    via = AnchorNode("V", 14.0, 20.0, "TopLayer", kind="via_pair", via_to_layer="BottomLayer")
+    span = replace(cfg.spans[0], via_anchors=("V",))
+    cfg = replace(cfg, spans=(span,), anchors=(via,))
+    plan = plan_anchor_routes(_make_4layer_board(), cfg)
+    assert plan.status == "planned", plan.to_compact_dict()
+    patch = plan.patches[0].params
+    assert len(patch["vias_mm"]) == 2
+    for item in patch["vias_mm"]:
+        center = [item["x_mm"], item["y_mm"]]
+        top, bottom = [t for t in patch["tracks_mm"] if t["net"] == item["net"]]
+        assert top["lines_mm"][-1][2:] == center
+        assert bottom["lines_mm"][0][:2] == center
+        length = sum(
+            math.dist(segment[:2], segment[2:])
+            for track in (top, bottom)
+            for segment in track["lines_mm"]
+        )
+        assert abs(plan.spans[0].length_mm_by_net[item["net"]] - length) < 0.0002
+    short = replace(cfg, anchors=(replace(via, x_mm=10.05),), search_budget=1)
+    blocked = plan_anchor_routes(_make_4layer_board(), short)
+    assert blocked.status == "blocked" and not blocked.patches
+
+
+def test_reject_even_a_tiny_connector_backtrack():
+    from eprjphys.patching.anchor_search import _validate_copper
+
+    board = _make_4layer_board()
+    cfg = _usb_config()
+    plan = plan_anchor_routes(board, cfg)
+    assert plan.status == "planned"
+    track = plan.patches[0].params["tracks_mm"][0]
+    x, y, x2, y2 = track["lines_mm"][-1]
+    assert x2 > x and y == y2
+    track["lines_mm"].append([x2, y2, x2 + 0.01, y2])
+    assert not _validate_copper(board, cfg, plan)
+    track["lines_mm"][-1][-2] = x2 - 0.01
+    findings = _validate_copper(board, cfg, plan)
+    assert any(f["rule_id"] == "PAIR_BACKTRACK" and f["at_mm"] == [x2, y2] for f in findings)
+
+
+def test_one_route_preview_selects_one_writer(tmp_path, monkeypatch):
+    from conftest import McpSyncTestClient
+    from eprjphys.services import route_dispatch
+
+    board = _make_4layer_board()
+    path = tmp_path / "test.epro2"
+    path.write_bytes(b"test snapshot")
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a, **kw: (board, "pcb-A"))
+    payload = dict(
+        board_path=str(path),
+        target_document_uuid="pcb-A",
+        pair="USB_D",
+        nets=["USB_DP", "USB_DM"],
+        anchors=[
+            dict(node_id=node, x_mm=x, y_mm=20, layer="TopLayer")
+            for node, x in [("A", 10), ("B", 18)]
+        ],
+        spans=[dict(span_id="trunk", start_endpoint="A", end_endpoint="B")],
+    )
+    client = McpSyncTestClient()
+
+    def plan(**opts):
+        return client.call_dict("eprjphys_remedy_anchors", {**payload, **opts})
+
+    gateway = plan(writer="gateway")
+    assert gateway.get("status") == "planned", gateway
+    execution = gateway["execution"]
+    assert execution["state"] == "ready_for_gateway"
+    assert execution["reserved_nets"] == ["USB_DM", "USB_DP"]
+    assert not gateway["patch_refs"] and not gateway.get("patches")
+    assert not execution["committed"] and not execution["automatic_fallback"]
+    action, = execution["actions"]
+    assert action["action"] == "route_tracks" and action["pcbUuid"] == "pcb-A"
+    assert {t["net"] for t in action["tracks"]} == {"USB_DP", "USB_DM"}
+    implicit = plan(writer="gateway", spans=[])
+    assert implicit["execution"]["actions"] == execution["actions"]
+    panel = plan()
+    assert panel["execution"]["state"] == "ready_for_panel"
+    assert "actions" not in panel["execution"] and panel["patch_refs"]
+    assert "_route_batch" not in panel["patches"][0]
+    assert panel["spans"][0]["lock"] and not gateway["spans"][0]["lock"]
+    assert gateway["spans"][0]["width_mm"] == panel["spans"][0]["width_mm"]
+    for opts in (
+        dict(spans=[{**payload["spans"][0], "constraints": {"lock": True}}]),
+        dict(spans=[{**payload["spans"][0], "start_endpoint": "missing"}]),
+        dict(run_freerouting=True),
+        dict(target_document_uuid="pcb-B"),
+    ):
+        result = plan(writer="gateway", **opts)
+        assert result["status"] == "blocked"
+        assert result["execution"]["state"] == "blocked"
+        assert not result["patch_refs"] and not result.get("patches")
+        assert "actions" not in result["execution"]
+
+
+def test_existing_route_blocks_second_additive_writer():
+    board = _make_4layer_board()
+    cfg = _usb_config()
+    plan = plan_anchor_routes(board, cfg)
+    applied, _ = apply_patches_to_geometry(board, plan.patches)
+    duplicate = plan_anchor_routes(applied, cfg)
+    assert duplicate.status == "blocked" and not duplicate.patches
+    assert duplicate.search["attempts"] == 1
+    assert duplicate.search["stop_reason"] == "existing_route_conflict"

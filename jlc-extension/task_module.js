@@ -580,7 +580,7 @@ var eprjphysTaskModule = (() => {
     if (!p || typeof p !== 'object') return undefined;
     const direct = toFiniteNum(p.layer_id !== undefined ? p.layer_id : p.layerId);
     if (isFiniteNum(direct)) return direct;
-    const low = typeof p.layer === 'string' ? p.layer.trim().toLowerCase() : '';
+    const low = typeof p.layer === 'string' ? p.layer.replace(/\s+/g, '').toLowerCase() : '';
     if (!low) return undefined;
     if (/^\d+$/.test(low)) return Number(low);
     if (low === 'top' || low === 'toplayer' || low === 'top_layer' || low === 'f.cu') return 1;
@@ -607,7 +607,7 @@ var eprjphysTaskModule = (() => {
     ) {
       return 4;
     }
-    const m = /inner\s*_?(\d+)/.exec(low);
+    const m = /inner(?:_?layer)?_?(\d+)/.exec(low);
     if (m) return 14 + Number(m[1]);
     return undefined;
   }
@@ -2620,7 +2620,7 @@ var eprjphysTaskModule = (() => {
         if (!pair || typeof pair !== 'object') continue;
         const pos = String(firstDefined(pair.positive_net, pair.positiveNet, pair.positive, pair.pos_net, pair.p)).trim();
         const neg = String(firstDefined(pair.negative_net, pair.negativeNet, pair.negative, pair.neg_net, pair.n)).trim();
-        const name = String(firstDefined(pair.name, pos && neg ? pos + '_' + neg : '')).trim();
+        const name = String(firstDefined(pair.name, pair.pair, pos && neg ? pos + '_' + neg : '')).trim();
         if (!name || !pos || !neg) continue;
         const netKey = [pos, neg].sort().join('\0');
         if (existingNames.has(name) || existingNetKeys.has(netKey)) {
