@@ -2,7 +2,11 @@
 
 > 详解 Windows x64 编译保护 Wheel 一键部署、嘉立创 EDA 专业版（含 V4.1+ 最新菜单位置）`.eext` 扩展导入与「允许外部交互」权限授权，以及首次连接引擎并完成 PCB 同步的完整实拍流程。
 
-## 让 AI 助手完成安装
+## 功能简介
+
+本页指导你完成 EprjPhys `0.4.0` 的端到端安装与连通验证：在本地部署求解器守护进程（支持 Windows x64 Python 3.12 编译保护 Wheel 与 `uv tool install`）、在嘉立创 EDA 专业版中导入 `eprjphys.eext` 并授权外部交互，以及可选的 AI 助手（Skill 与动态 MCP）接入。适用于首次安装、版本升级及排查扩展无法连接本地引擎的场景。
+
+### 快捷方式：让 AI 助手完成安装
 
 将同版本的 `eprjphys.eext`、后端 Wheel 和 `AGENT-SETUP.md` 交给能操作本机的助手。测试包在项目的 `.local/runs/`。也可在扩展底栏点击引擎状态，展开 **接入 AI 助手 · Skill 与 MCP**，点击 **复制给 AI 的安装说明**。
 
@@ -110,13 +114,15 @@ uv run eprjphys daemon start --host 127.0.0.1 --port 49620
 | `eprjphys kit benchmark` | 运行内置 1 oz 铜条解析解与 2.5D FVM 数值解对照误差标定 |
 | `eprjphys daemon start --host 127.0.0.1 --port 49620` | 后台启动单实例求解器守护进程（监听 `http://127.0.0.1:49620`） |
 | `eprjphys daemon run --host 127.0.0.1 --port 49620` | 前台启动守护进程，便于查看实时日志调试 |
-| `eprjphys daemon status` | 查看服务实例、PID 和版本。离线时返回退出码 `1` |
+| `eprjphys daemon status` | 查看服务实例、PID、版本与 ABI 指纹。离线时返回退出码 `1` |
+| `eprjphys daemon drain` | 将守护进程切入排空模式，等待在途任务完成后再升级或停机 |
 | `eprjphys daemon stop` | 向本地守护进程发送安全停机信号并优雅退出 |
+| `eprjphys engine metrics` | 查看本地引擎运行期 RED 遥测指标、缓存仓库与构建元数据 |
 
 ## 结果解读与导出联动
 
-- **标定验收**：运行 `eprjphys kit benchmark` 后，检查 JSON 中的 `relative_error_pct`、`electro_thermal_converged` 和 `passed`。如需查看与商业求解器 Ansys 2026 R1 的同板实测对照，请参阅 [精度实测：EprjPhys vs Ansys 2026 R1](accuracy-and-ansys-benchmark.md)。
-- **多端共享守护**：嘉立创 EDA 面板和 `mcp stdio` 复用本机守护进程。需要指定求解实例时，在支持引擎选择的命令中传 `--engine daemon --host 127.0.0.1 --port 49620`。详见[CLI 与 MCP 指南](../automation/cli-mcp-and-faq.md)。
+- **标定验收与工程信任边界**：运行 `eprjphys kit benchmark` 后，检查 JSON 中的 `relative_error_pct`、`electro_thermal_converged` 和 `passed`。当 `passed` 为 `true` 且相对误差满足标定门限时，说明本机数值求解栈（含稀疏矩阵求解与电热迭代）工作正常，可将后续压降与温升读数直接用于改板决策；若 `kit doctor` 提示缺少可选有限元依赖，基础 2.5D DC/电热与回流分析仍可正常运行，仅在需要高精度 2D 截面场求解时再补装对应扩展包。如需查看与商业求解器 Ansys 2026 R1 的同板实测对照，请参阅 [精度实测：EprjPhys vs Ansys 2026 R1](accuracy-and-ansys-benchmark.md)。
+- **多端共享守护与版本一致性**：嘉立创 EDA 面板和 `mcp stdio` 复用同一个本机守护进程。当升级扩展 `.eext` 后发现引擎状态栏提示版本不一致，请同步更新后端 Wheel 并执行 `eprjphys daemon start`（支持零偏差 ABI 自动滚动切换），避免前后端字段不匹配。需要指定求解实例时，在支持引擎选择的命令中传 `--engine daemon --host 127.0.0.1 --port 49620`。详见[CLI 与 MCP 指南](../automation/cli-mcp-and-faq.md)。
 
 ## 注意事项与常见问题
 
