@@ -232,6 +232,7 @@ assert.equal(maximized, false);
         [node, "-"],
         input=setup
         + (js / "topology_styles.js").read_text(encoding="utf-8")
+        + (js / "manifest_rules_editor.js").read_text(encoding="utf-8")
         + (js / "rules_config.js").read_text(encoding="utf-8")
         + checks,
         encoding="utf-8",
@@ -364,6 +365,55 @@ const SURFACES = [
   await browser.close();
 })().catch((e) => { console.error(e); process.exit(2); });
 """
+
+
+def test_copper_tree_only_previews_presets() -> None:
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(channel=os.getenv("EPRJPHYS_PLAYWRIGHT_CHANNEL", "chrome"))
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc) or "not found" in str(exc):
+                pytest.skip("Chrome unavailable")
+            raise
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(IFRAME_HTML.as_uri())
+        page.evaluate("document.getElementById('btnRailRules').click()")
+        page.click('[data-ruletab="power"]')
+        preset = page.locator("#rulesPresetSelect")
+        width = page.locator('[data-rdim="maxTraceWidthMm"]')
+        width.fill("4.2")
+        width.blur()
+        for node, expected in [("dc_ir_2oz", "5.000"), ("dc_ir_1oz", "3.000")]:
+            page.click(f'[data-rule-node="{node}"]')
+            assert preset.input_value() == "custom"
+            assert page.locator("#rulesEditorPane :is(input,select,button)").count() == 0
+            row = page.locator("#rulesEditorPane tr").filter(has_text="最大线宽")
+            assert row.locator("td").all_text_contents() == ["最大线宽", "4.200", expected, "mm"]
+        page.click("#btnRulesApply")
+        saved = page.evaluate("JSON.parse(localStorage.getItem('eprjphys_design_rules_v1'))")
+        assert saved["preset"] == "custom" and saved["maxTraceWidthMm"] == 4.2
+        assert saved["dropWarnPct"] == 3
+        preset.select_option("high_current_2oz")
+        assert width.input_value() == "5.000"
+        page.click('[data-rule-node="dc_ir_1oz"]')
+        page.click('[data-ruletab="power"]')
+        assert preset.input_value() == "high_current_2oz"
+        assert width.input_value() == "5.000"
+        page.click("#btnRulesCancel")
+        page.evaluate("document.getElementById('btnRailRules').click()")
+        assert width.input_value() == "4.200"
+        page.click('[data-ruletab="signal"]')
+        page.locator("#wbRuleSearch").evaluate(
+            "el => { el.value = '2 oz'; el.dispatchEvent(new Event('input')); }"
+        )
+        page.click('[data-rule-node="dc_ir_2oz"]')
+        assert preset.input_value() == "custom"
+        assert "只读预览" in page.inner_text("#rulesEditorPane")
+        preset.select_option("high_speed_strict")
+        assert page.input_value("#rulesProfileName") == "highSpeedStrict"
+        browser.close()
 
 
 def _find_playwright_module(node_bin: str) -> str | None:

@@ -9,6 +9,7 @@ Inspired by FuseSoC, CadQuery/build123d constraints-as-code, and Woodpecker/GitH
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from collections.abc import Mapping
@@ -30,11 +31,12 @@ VALID_STAGES: tuple[str, ...] = (
     "physics",
     "constraints",
     "native_drc",
+    "netcheck",
 )
 
 DEFAULT_TARGET_STAGES: dict[str, list[str]] = {
-    "pr-fast": ["integrity", "bom_netlist", "semantic_diff", "constraints"],
-    "physics-full": ["integrity", "bom_netlist", "semantic_diff", "physics", "constraints"],
+    "pr-fast": ["netcheck", "native_drc"],
+    "physics-full": ["semantic_diff", "constraints"],
     "tapeout-signoff": [
         "integrity",
         "bom_netlist",
@@ -46,9 +48,9 @@ DEFAULT_TARGET_STAGES: dict[str, list[str]] = {
 }
 
 DEFAULT_TARGET_DESCRIPTIONS: dict[str, str] = {
-    "pr-fast": "Fast PR hygiene, semantic ECN diff, and declarative constraint-as-code checks.",
-    "physics-full": "Full PDN IR-drop, SI impedance, return-path regression, and constraint gates.",
-    "tapeout-signoff": "Complete release signoff including optional headless native DRC.",
+    "pr-fast": "日常检查 PCB 网络连接是否符合原理图，运行原生 DRC。",
+    "physics-full": "对比基线版本的设计变更，检查项目规则。无需物理求解。",
+    "tapeout-signoff": "投板前运行全套检查，包含电热耦合、回流扫描、阻抗扫描、原生 DRC。",
 }
 
 
@@ -267,7 +269,10 @@ def _build_default_targets() -> dict[str, TargetConfig]:
             name=name,
             stages=list(stages),
             description=DEFAULT_TARGET_DESCRIPTIONS.get(name, ""),
-            write_visual_diff=(name != "pr-fast"),
+            coupled=name == "tapeout-signoff",
+            include_return_path=name == "tapeout-signoff",
+            include_impedance=name == "tapeout-signoff",
+            write_visual_diff=name == "tapeout-signoff",
         )
         for name, stages in DEFAULT_TARGET_STAGES.items()
     }
@@ -334,7 +339,7 @@ def _as_str_list(value: Any, default: list[str], field_name: str) -> list[str]:
 def normalize_stage_ref(ref: str) -> str | None:
     """Map a stage reference (``native_drc``, ``S5:native_drc`` or ``S5``) to its name.
 
-    Stage ordinals follow `VALID_STAGES` order (S0 integrity ... S5 native_drc).
+    Stage ordinals follow `VALID_STAGES` order (S0 integrity ... S6 netcheck).
     Returns ``None`` for unknown references.
     """
     text = str(ref).strip()
@@ -352,14 +357,14 @@ def normalize_stage_ref(ref: str) -> str | None:
 
 def default_manifest(
     board_path: str | Path = "board.epro2",
-    project_name: str = "hardware-project",
+    project_name: str = "",
 ) -> ProjectManifest:
     """Create a sane default `ProjectManifest` with built-in signoff targets."""
     board_str = str(board_path).replace("\\", "/")
     return ProjectManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
         project=ProjectConfig(
-            name=str(project_name),
+            name=project_name.strip() or Path(board_str).stem,
             board=board_str,
             backend="auto",
             intent=None,
@@ -433,20 +438,24 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                         t_val.get("description", DEFAULT_TARGET_DESCRIPTIONS.get(key, ""))
                     ),
                     dx_mm=0.5 if dx_val is None else dx_val,
-                    coupled=_as_bool(t_val.get("coupled"), False, f"targets.{key}.coupled"),
+                    coupled=_as_bool(
+                        t_val.get("coupled"),
+                        stages_raw is None and key == "tapeout-signoff",
+                        f"targets.{key}.coupled",
+                    ),
                     include_return_path=_as_bool(
                         t_val.get("include_return_path"),
-                        True,
+                        stages_raw is not None or "physics" in stages,
                         f"targets.{key}.include_return_path",
                     ),
                     include_impedance=_as_bool(
                         t_val.get("include_impedance"),
-                        True,
+                        stages_raw is not None or "physics" in stages,
                         f"targets.{key}.include_impedance",
                     ),
                     write_visual_diff=_as_bool(
                         t_val.get("write_visual_diff"),
-                        key != "pr-fast",
+                        key != "pr-fast" and (stages_raw is not None or "physics" in stages),
                         f"targets.{key}.write_visual_diff",
                     ),
                 )
@@ -1008,17 +1017,24 @@ def save_manifest(
 
 def generate_starter_manifest(
     board_path: str = "board.epro2",
-    project_name: str = "hardware-project",
+    project_name: str = "",
 ) -> str:
     """Render a clean, commented starter `eprjphys.yaml` document."""
     safe_board = board_path.replace("\\", "/")
-    safe_name = project_name.strip() or "hardware-project"
+    target_yaml = ""
+    for name, cfg in _build_default_targets().items():
+        target_yaml += f"  {name}:\n    description: {cfg.description}\n    stages:\n"
+        target_yaml += "".join(f"      - {stage}\n" for stage in cfg.stages)
+        target_yaml += f"    dx_mm: {cfg.dx_mm}\n"
+        for key in ("coupled", "include_return_path", "include_impedance", "write_visual_diff"):
+            target_yaml += f"    {key}: {str(getattr(cfg, key)).lower()}\n"
+    safe_name = project_name.strip() or Path(safe_board).stem
     return (
         f"# EprjPhys Declarative Hardware CI/CD Manifest\n"
         f"schema_version: {MANIFEST_SCHEMA_VERSION}\n\n"
         f"project:\n"
-        f"  name: {safe_name}\n"
-        f"  board: {safe_board}\n"
+        f"  name: {json.dumps(safe_name, ensure_ascii=False)}\n"
+        f"  board: {json.dumps(safe_board, ensure_ascii=False)}\n"
         f"  backend: auto  # auto | jlc | kicad\n"
         f"  intent: null   # optional path to power_intent.yaml\n"
         f"  default_branch: main\n"
@@ -1026,39 +1042,7 @@ def generate_starter_manifest(
         f"    - main\n"
         f"    - \"release/*\"\n\n"
         f"targets:\n"
-        f"  pr-fast:\n"
-        f"    description: Fast PR hygiene, semantic ECN diff, and constraint-as-code checks.\n"
-        f"    stages:\n"
-        f"      - integrity\n"
-        f"      - bom_netlist\n"
-        f"      - semantic_diff\n"
-        f"      - constraints\n"
-        f"    write_visual_diff: false\n"
-        f"  physics-full:\n"
-        f"    description: Full PDN IR-drop, SI impedance, return-path regression, and gates.\n"
-        f"    stages:\n"
-        f"      - integrity\n"
-        f"      - bom_netlist\n"
-        f"      - semantic_diff\n"
-        f"      - physics\n"
-        f"      - constraints\n"
-        f"    dx_mm: 0.5\n"
-        f"    coupled: false\n"
-        f"    include_return_path: true\n"
-        f"    include_impedance: true\n"
-        f"    write_visual_diff: true\n"
-        f"  tapeout-signoff:\n"
-        f"    description: Complete release signoff including optional native lceda-pro DRC.\n"
-        f"    stages:\n"
-        f"      - integrity\n"
-        f"      - bom_netlist\n"
-        f"      - semantic_diff\n"
-        f"      - physics\n"
-        f"      - constraints\n"
-        f"      - native_drc\n"
-        f"    dx_mm: 0.5\n"
-        f"    coupled: false\n"
-        f"    write_visual_diff: true\n\n"
+        f"{target_yaml}\n"
         f"gates:\n"
         f"  max_critical_ecn: 0\n"
         f"  max_high_ecn: null\n"

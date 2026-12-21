@@ -20,7 +20,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import nearest_points, unary_union
 
 from eprjphys.core.performance_mode import current_performance_budget
@@ -28,6 +28,7 @@ from eprjphys.core.performance_mode import current_performance_budget
 from .copper_inputs import CopperInputs
 from .frequency_stage import frequency_stage
 from .mesh_25d import ViaClearances, _to_polygon_geom
+from .peec_25d import mirror_z
 from .progressive_hooks import check_solver_cancelled
 
 _SEARCH_MM = 6.0
@@ -198,8 +199,9 @@ def _land(pad):
 class MountingIndex:
     """Lazy, per-board copper/landing index; never share across board revisions."""
 
-    def __init__(self, board, z_mm):
+    def __init__(self, board, z_mm, *, plane_images=True):
         self.z = z_mm
+        self.plane_images = plane_images
         self.inputs = CopperInputs.current(board)
         self.traces = defaultdict(list)
         self.pours = defaultdict(list)
@@ -439,6 +441,39 @@ class MountingIndex:
         keep = [p for p in result if p.length <= result[0].length + 2.5]
         return keep[:_MAX_PER_SIDE], "limited" if len(keep) > _MAX_PER_SIDE else "ok"
 
+    def reference_plane(self, power, ground, p, g):
+        """Require one continuous ground landing under the entire local loop."""
+        if not self.plane_images or any(
+            path.method == "missing_routing_estimate" for path in p + g
+        ):
+            return None
+        layer = g[0].contact[0]
+        if any(path.landing != "pour" or path.contact[0] != layer for path in g):
+            return None
+        plane = self._layer(ground.net, layer)[0]
+        height = abs(self.z[layer] - self.z[ground.layer])
+        if not height or plane.is_empty:
+            return None
+        hull = MultiPoint([pt for path in p + g for pt in path.points]).convex_hull
+        footprint = hull.buffer(
+            max(height, max((w for path in p + g for w in path.widths), default=0) / 2)
+        )
+        if plane.covers(footprint):
+            return layer
+        # A through barrel necessarily pierces the reference. Exempt only
+        # the local via clearances, never a slot or a missing return island.
+        for pad, paths in ((power, p), (ground, g)):
+            contacts = self._contacts(pad.net, pad.layer)
+            for path in paths:
+                xy = path.contact[1:]
+                via = contacts[xy][2]
+                if abs(self.z[layer] - self.z[pad.layer]) <= path.depth:
+                    r = via.pad_mm / 2 + self.clearance if pad is power else via.drill_mm / 2
+                    footprint = footprint.difference(Point(xy).buffer(r + 1e-7, quad_segs=8))
+        if not footprint.is_empty and plane.covers(footprint):
+            return layer
+        return None
+
     def coplanar_contact(self, pad, *, allow_traces: bool = False):
         """Resolve a same-layer connected pour (or ground trace) contact without jumping gaps."""
         if pad.layer not in self.z:
@@ -474,11 +509,16 @@ class MountingIndex:
         return (pad.layer, float(near.x), float(near.y))
 
 
-def _samples(path, sign, z):
+def _samples(path, sign, z, plane_z_mm=None):
     """Oriented filament quadrature. Shared trunk samples stay fully correlated."""
     pts = np.array([(*xy, z) for xy in path.points] + [(*path.contact[1:], z + sign * path.depth)])
     # Geometric mean distances for a strip and a thin cylindrical shell.
     radii = [max(0.01, 0.2235 * w) for w in path.widths] + [path.drill / 2]
+    if plane_z_mm is not None and 0 < sign * (plane_z_mm - z) < path.depth - 1e-12:
+        # Split before quadrature. Classifying whole panels by their centres
+        # would jump as the plane moves through a long barrel.
+        pts = np.insert(pts, -1, (*path.contact[1:], plane_z_mm), axis=0)
+        radii.append(radii[-1])
     result = []
     for start, dl, radius in zip(pts[:-1], np.diff(pts, axis=0), radii, strict=True):
         length = np.linalg.norm(dl)
@@ -499,7 +539,7 @@ def _samples(path, sign, z):
     return np.vstack(result)
 
 
-def partial_matrix_nh(paths, z, layer):
+def partial_matrix_nh(paths, z, layer, *, plane_z_mm=None):
     """Regularized Neumann integral, same orientation pad -> plane on both rails.
 
     The varying-radius kernel uses (a_i²+a_j²)/2. Its Gaussian mixture
@@ -507,18 +547,32 @@ def partial_matrix_nh(paths, z, layer):
     identical tensor quadrature for self and mutual terms. mm -> nH gives 0.1.
     """
     samples = [
-        _samples(path, math.copysign(1, z[path.contact[0]] - z[layer]), z[layer]) for path in paths
+        _samples(path, math.copysign(1, z[path.contact[0]] - z[layer]), z[layer], plane_z_mm)
+        for path in paths
     ]
+    images = None
+    if plane_z_mm is not None:
+        if not math.isfinite(plane_z_mm) or plane_z_mm == z[layer]:
+            raise ValueError("Reference plane must be separated from the mounting layer")
+        images = [mirror_z(b[:, :3], plane_z_mm) for b in samples]
     matrix = np.empty((len(paths), len(paths)))
     for i, a in enumerate(samples):
         for j, b in enumerate(samples[: i + 1]):
             value = 0.0
             for start in range(0, len(a), 128):
                 x = a[start : start + 128]
-                dist2 = cdist(x[:, :3], b[:, :3], "sqeuclidean")
-                dist2 += (x[:, 6, None] ** 2 + b[None, :, 6] ** 2) / 2
+                regularizer = (x[:, 6, None] ** 2 + b[None, :, 6] ** 2) / 2
+                dist2 = cdist(x[:, :3], b[:, :3], "sqeuclidean") + regularizer
                 dot = np.einsum("ij,kj->ik", x[:, 3:6], b[:, 3:6])
-                value += (dot / np.sqrt(dist2)).sum()
+                kernel = dot / np.sqrt(dist2)
+                if images is not None:
+                    # The infinite PEC separates two half-spaces. Opposite
+                    # tangential images, same-sign normal (barrel) images.
+                    image2 = cdist(x[:, :3], images[j], "sqeuclidean") + regularizer
+                    image_dot = 2 * x[:, 5, None] * b[None, :, 5] - dot
+                    kernel += image_dot / np.sqrt(image2)
+                    kernel[(x[:, 2, None] < plane_z_mm) != (b[None, :, 2] < plane_z_mm)] = 0
+                value += kernel.sum()
             matrix[i, j] = matrix[j, i] = 0.1 * value
     return matrix
 
@@ -583,13 +637,18 @@ def extract_mounting(index, power, ground):
                 g[0].contact if g else None
             )
         return 0.0, 0.0, None, None, details
-    matrix = partial_matrix_nh(p + g, index.z, power.layer)
+    ref = index.reference_plane(power, ground, p, g)
+    matrix = partial_matrix_nh(
+        p + g, index.z, power.layer, plane_z_mm=index.z[ref] if ref is not None else None
+    )
     value, weights = split_currents(matrix, len(p))
     wp, wg = weights[: len(p)], weights[len(p) :]
     area = sum(wp[i] * wg[j] * _area(a, b) for i, a in enumerate(p) for j, b in enumerate(g))
     estimated = any(x.method == "missing_routing_estimate" for x in p + g)
     details.update(
         method="estimated_fanout" if estimated else "coupled_copper",
+        magnetic_model="pec_images" if ref is not None else "free_space",
+        reference_layer=ref,
         partial_inductance_nh=matrix.tolist(),
         power=[path.summary(w) for path, w in zip(p, wp, strict=True)],
         ground=[path.summary(w) for path, w in zip(g, wg, strict=True)],

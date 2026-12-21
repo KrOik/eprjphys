@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -233,6 +233,8 @@ class PatchGenerationResult:
                     "layer": c.layer,
                     "ref_layer": c.ref_layer,
                     "kind": c.kind.value,
+                    "merged_count": c.merged_count,
+                    "antipad_vias": [asdict(v) for v in c.antipad_vias],
                     "local_return": field or None,
                     "length_mm": quantize_float(c.length_mm, PREC_MM),
                     "suggested_stitching_via_mm": pos,

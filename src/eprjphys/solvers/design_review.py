@@ -38,6 +38,11 @@ _EDGE = (
     "source_tones",
     "max_spacing_mm",
     "min_overlap_mm",
+    "lossy",
+    "loss_tangent",
+    "roughness",
+    "roughness_model",
+    "rq_um",
 )
 
 

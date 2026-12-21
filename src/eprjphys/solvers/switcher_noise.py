@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.spatial.distance import cdist
-from shapely.geometry import LineString, Point
+from shapely import prepare, union_all
+from shapely.geometry import LineString, MultiPoint
 
 from eprjphys.core.intent import is_ground_net_name, is_power_net_name
 
@@ -15,12 +16,58 @@ from .peec_25d import (
     EPS,
     MU,
     cross_section,
+    mirror_z,
     mutual_h,
     rectangular_mutual_h,
     rectangular_self_h,
     shielding,
 )
 from .power_tree import terminals
+
+
+@dataclass(frozen=True)
+class _Plane:
+    layer: str
+    z_mm: float
+    thickness_m: float
+    copper: object
+
+    def surface_m(self, from_z_m):
+        z = self.z_mm * 1e-3
+        return z + np.copysign(self.thickness_m / 2, from_z_m - z)
+
+
+def _ground_planes(board, z):
+    # Never bridge a slot by merging different nets or a projected layer stack.
+    groups = {}
+    thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    for p in board.polygons:
+        if p.layer in z and (
+            is_ground_net_name(p.net) or (p.net in board.nets and board.nets[p.net].is_ground)
+        ):
+            groups.setdefault((p.layer, p.net), []).append(_to_polygon_geom(p))
+    planes = []
+    for (layer, _), pieces in groups.items():
+        copper = union_all(pieces)
+        prepare(copper)
+        planes.append(_Plane(layer, z[layer], thickness[layer], copper))
+    return planes
+
+
+def _loop_reference(planes, a, b, widths):
+    """Only mirror a loop fully on one side of a continuous ground pour."""
+    if not planes:
+        return None
+    points = np.vstack((a, b)) * 1e3
+    low, high = points[:, 2].min(), points[:, 2].max()
+    footprint = MultiPoint(points[:, :2]).convex_hull.buffer(500 * max(widths))
+    for p in sorted(planes, key=lambda p: abs(p.z_mm - 0.5 * (low + high))):
+        # A routed return on this plane already contributes its own field.
+        if low - p.thickness_m * 500 <= p.z_mm <= high + p.thickness_m * 500:
+            continue
+        if p.copper.covers(footprint):
+            return p
+    return None
 
 
 @dataclass
@@ -50,6 +97,7 @@ class Switcher:
     hot_loops: list = field(default_factory=list)
     ripple_net: str = ""
     ripple_ref: str = ""
+    plane_images: bool = True
 
 
 def spectrum(src, harmonics):
@@ -198,7 +246,70 @@ def _strip_edges(board, legs):
     return (np.asarray(start), np.asarray(end), np.asarray(current)), widths, resistance
 
 
-def hot_loop(board, grid, src):
+def _parallel_bars(board, legs, plane):
+    """Integrate uniform, unbranched traces exactly, independent of grid pitch.
+
+    Keep the distributed solve for R, shared ground voltage and local fields.
+    Any alternative current path, bend or width change needs the mesh for L too.
+    """
+    z = _board_layer_z_positions_mm(board)
+    thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    bars = []
+    seen = set()
+    for leg in legs:
+        net = leg["net"]
+        traces = board.traces_on_net(net)
+        if not traces or net in seen or any(v.net == net for v in board.vias):
+            return None
+        seen.add(net)
+        layer, width = traces[0].layer, traces[0].width_mm
+        if any(t.layer != layer or t.width_mm != width for t in traces) or any(
+            p.net == net and p.layer == layer for p in board.polygons
+        ):
+            return None
+        pads = [p for p in board.pads if p.net == net and p.layer == layer]
+        if len(pads) != 2 or any(p.drill_mm > 0 for p in pads):
+            return None
+        if pads[0].refdes != leg["start"]:
+            pads.reverse()
+        if pads[0].refdes != leg["start"] or pads[1].refdes != leg["end"]:
+            return None
+        a, b = (np.array([pad.x_mm, pad.y_mm]) for pad in pads)
+        length = np.linalg.norm(b - a)
+        if length <= 0 or width <= 0:
+            return None
+        if not bars:
+            axis = (b - a) / length
+        direction = (b - a) @ axis
+        if not np.isclose(abs(direction), length, rtol=1e-10, atol=1e-10):
+            return None
+        # Check the actual copper union, including coincident ends and gaps.
+        path = union_all([LineString([t.start_mm, t.end_mm]) for t in traces])
+        if not path.equals(LineString([a, b])):
+            return None
+        start = a if direction > 0 else b
+        dims = (length * 1e-3, width * 1e-3, thickness[layer])
+        amps = np.sign(direction) * leg.get("weight", 1.0)
+        bars.append((start * 1e-3, z[layer] * 1e-3, dims, amps))
+
+    free = correction = 0.0
+    for i, (a, za, dims, current) in enumerate(bars):
+        free += current**2 * rectangular_self_h(*dims)
+        if plane is not None:
+            depth = 2 * abs(za - plane.surface_m(za))
+            correction -= current**2 * rectangular_mutual_h(*dims, *dims, 0, 0, depth)
+        for b, zb, other, other_current in bars[:i]:
+            offset = (b - a) @ axis
+            side = np.linalg.norm(b - a - offset * axis)
+            weight = 2 * current * other_current
+            free += weight * rectangular_mutual_h(*dims, *other, offset, side, abs(za - zb))
+            if plane is not None:
+                depth = abs(za + zb - 2 * plane.surface_m(za))
+                correction -= weight * rectangular_mutual_h(*dims, *other, offset, side, depth)
+    return free, correction
+
+
+def hot_loop(board, grid, src, *, planes=None, diagnostics=None):
     # Explicit historical {net,start,end,weight} legs keep their distributed mesh flow.
     paths = []
     widths = []
@@ -247,12 +358,36 @@ def hot_loop(board, grid, src):
     if not paths:
         return None, None
     a, b, amps = (np.concatenate(v) for v in zip(*paths, strict=True))
+    if len(a) > 6000:
+        raise ValueError("Hot loop too large. Increase dx_mm")
+    if planes is None:
+        planes = _ground_planes(board, _board_layer_z_positions_mm(board))
+    plane = _loop_reference(planes, a, b, widths) if src.plane_images else None
+    plane_z = plane.surface_m(a[0, 2]) if plane is not None else None
+    bars = _parallel_bars(board, src.hot_loops, plane)
+    partial, correction = bars or _mesh_inductance(a, b, amps, widths, plane_z)
+    if diagnostics is not None:
+        diagnostics.update(
+            loop_model="rectangular_bars" if bars else "distributed_mesh",
+            loop_free_space_nh=float(partial * 1e9),
+            loop_image_nh=float(correction * 1e9),
+            loop_reference_layer=plane.layer if plane is not None else None,
+            loop_reference_z_mm=float(plane_z * 1e3) if plane_z is not None else None,
+        )
+    src.loop_nh = max(0.001, float(partial + correction) * 1e9)
+    src.loop_ohm = float(resistance)
+    return (a, b, amps), shared
+
+
+def _mesh_inductance(a, b, amps, widths, plane_z):
+    """Blocked Neumann quadrature, with finite strip self terms."""
     mid = (a + b) * 0.5
     vectors = (b - a) * amps[:, None]
     length = np.linalg.norm(b - a, axis=1)
-    # Blocked Neumann quadrature; approximate each mesh face by a strip, not a point self.
-    if len(a) > 6000:
-        raise ValueError("Hot loop too large. Increase dx_mm")
+    correction = 0.0
+    if plane_z is not None:
+        image = mirror_z(mid, plane_z)
+        image_vectors = vectors * [-1, -1, 1]
     self_l = np.array(
         [rectangular_self_h(round(d, 10), w, 35e-6) for d, w in zip(length, widths, strict=True)]
     )
@@ -262,9 +397,17 @@ def hot_loop(board, grid, src):
         dist = cdist(mid[sub], mid)
         kernel = np.divide(1e-7, dist, out=np.zeros_like(dist), where=dist > 0)
         partial += np.sum((vectors[sub] @ vectors.T) * kernel)
-    src.loop_nh = max(0.001, float(partial) * 1e9)
-    src.loop_ohm = float(resistance)
-    return (a, b, amps), shared
+        if plane_z is not None:
+            correction += 1e-7 * np.sum((vectors[sub] @ image_vectors.T) / cdist(mid[sub], image))
+    if plane_z is not None:
+        # Replace the midpoint self-image by a finite strip integral. In
+        # particular, a coarse cell above a thin dielectric must not yield L < 0.
+        for j in np.flatnonzero(a[:, 2] == b[:, 2]):
+            depth = 2 * abs(mid[j, 2] - plane_z)
+            dims = round(length[j], 10), widths[j], 35e-6
+            exact = rectangular_mutual_h(*dims, *dims, 0, 0, depth)
+            correction += (1e-7 * length[j] ** 2 / depth - exact) * amps[j] ** 2
+    return partial, correction
 
 
 def _xyz(t, z):
@@ -296,7 +439,7 @@ def _scan(board, src, lines, radius, z, supplies=()):
     return sorted(ranking, key=ranking.get, reverse=True), ranking
 
 
-def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
+def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt, planes):
     a, b = _xyz(t, z)
     length = np.linalg.norm(b - a)
     middle = (a + b) / 2
@@ -306,11 +449,10 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
     )
     d = np.hypot(geom.distance(victim), z[t.layer] - level)
     gap = max(0.01, d - (width + t.width_mm) / 2)
-    planes = [p for p in board.polygons if is_ground_net_name(p.net) and p.layer != t.layer]
-    point = Point(*(middle[:2] * 1000))
-    nearby = [p for p in planes if _to_polygon_geom(p).covers(point)]
-    ref = min(nearby or planes, key=lambda p: abs(z[p.layer] - z[t.layer]), default=None)
-    h = abs(z[t.layer] - z[ref.layer]) if ref else opt.get("height_mm", 0.2)
+    candidates = [p for p in planes if p.layer != t.layer]
+    nearby = [p for p in candidates if p.copper.covers(victim)]
+    ref = min(nearby or candidates, key=lambda p: abs(p.z_mm - z[t.layer]), default=None)
+    h = abs(z[t.layer] - ref.z_mm) if ref else opt.get("height_mm", 0.2)
     er = np.mean(
         [entry.permittivity or 4.2 for entry in board.stackup if entry.kind == "dielectric"]
         or [4.2]
@@ -329,14 +471,28 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
     )
     thick = next(entry.thickness_m for entry in board.copper_layers() if entry.name == t.layer)
     freq = s.imag / (2 * np.pi)
-    gamma, transmission = shielding(freq, 35e-6, h * 0.001)
-    between = any(min(level, z[t.layer]) < z[p.layer] < max(level, z[t.layer]) for p in nearby)
+    gamma, transmission = shielding(freq, ref.thickness_m if ref else 35e-6, h * 0.001)
+    between = any(
+        min(level, z[t.layer]) < p.z_mm < max(level, z[t.layer])
+        and p.copper.covers(geom.union(victim).convex_hull)
+        for p in nearby
+    )
     cm = cs["cm_f_per_m"] * length * (0 if between else 1)
     if flow is None:
         thicknesses = {layer.name: layer.thickness_m for layer in board.copper_layers()}
         segments = [(*_xyz(tr, z), 1.0, tr) for tr in board.traces_on_net(src.net)]
+        footprint = geom.union(victim).convex_hull
     else:
         segments = ((c, e, w, None) for c, e, w in zip(*flow, strict=True))
+        footprint = MultiPoint(np.vstack((*flow[:2], a, b))[:, :2] * 1e3).convex_hull
+    use_image = src.plane_images and nearby and not between and ref.copper.covers(footprint)
+    if use_image:
+        plane_z = ref.surface_m(a[2])
+        if flow is not None:
+            use_image = all(
+                np.all((points[:, 2] - ref.z_mm * 1e-3) * (a[2] - plane_z) > 0)
+                for points in flow[:2]
+            )
     mutual = 0
     image = 0
     for c, e, weight, trace in segments:
@@ -363,12 +519,9 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
             )
         else:
             mutual += weight * mutual_h(a, b, c, e, t.width_mm * 0.00025)
-        if nearby and not between:
-            mirror = np.array([0, 0, 2 * z[ref.layer] * 0.001])
-            flip = np.array([1, 1, -1])
-            image += weight * mutual_h(
-                a, b, c * flip + mirror, e * flip + mirror, t.width_mm * 0.00025
-            )
+        if use_image and (c[2] - plane_z) * (a[2] - plane_z) > 0:
+            ci, ei = mirror_z([c, e], plane_z)
+            image += weight * mutual_h(a, b, ci, ei, t.width_mm * 0.00025)
     magnetic = mutual * transmission if between else mutual - image * gamma
     dipole = 0
     if src.coil_mm:
@@ -399,10 +552,7 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
     detour = 0
     if ref:
         # A split near either end of a long trace is missed by a midpoint test.
-        from shapely import union_all
-
-        reference = union_all([_to_polygon_geom(p) for p in planes if p.layer == ref.layer])
-        gap_segments = victim.difference(reference)
+        gap_segments = victim.difference(ref.copper)
         detour = (
             opt.get("split_nh", 1.0)
             * 1e-9
@@ -415,7 +565,7 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt):
     return yc / np.tanh(gamma_l), yc / np.sinh(gamma_l), cm, magnetic, dipole, common, length
 
 
-def _near_field(board, src, voltage, current, z, flow, height):
+def _near_field(board, src, voltage, current, z, flow, height, plane_z_mm=None):
     traces = board.traces_on_net(src.net)
     segments = [(*_xyz(t, z), 1) for t in traces] if flow is None else list(zip(*flow, strict=True))
     if height <= 0:
@@ -435,6 +585,12 @@ def _near_field(board, src, voltage, current, z, flow, height):
     obs = np.stack([xx, yy, np.full_like(xx, -height * 0.001)], axis=2)
     magnetic = np.zeros_like(obs)
     electric = np.zeros_like(obs)
+    if plane_z_mm is not None:
+        plane_z = plane_z_mm * 1e-3
+        if (obs[0, 0, 2] - plane_z) * (segments[0][0][2] - plane_z) > 0:
+            segments += [(*mirror_z([a, b], plane_z), -w) for a, b, w in segments]
+        else:
+            segments = []
     for a, b, w in segments:
         r = obs - (a + b) / 2
         magnetic += (
@@ -537,7 +693,21 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
     if high is None:
         raise ValueError(f"Unsupported receiver family {family}")
     vdd = opt.get("vdd_v", 3.3)
-    result = dict(connected=rx in seen)
+    high = opt.get("high_ohm", opt.get("driver_ohm", high))
+    low = opt.get("low_ohm", opt.get("driver_ohm", low))
+    termination = opt.get("termination_ohm", opt.get("receiver_ohm", termination))
+    input_pf = opt.get("input_pf", opt.get("receiver_pf", 3))
+    if not all(np.isfinite(r) and r > 0 for r in (high, low, termination)) or not (
+        np.isfinite(input_pf) and input_pf >= 0
+    ):
+        raise ValueError("Receiver resistances must be positive and capacitance nonnegative")
+    result = dict(
+        connected=rx in seen,
+        termination_ohm=termination,
+        input_pf=input_pf,
+        high_ohm=high,
+        low_ohm=low,
+    )
     n = 2 ** int(np.ceil(np.log2(4 * len(s) + 1)))
     for state, drive, margin in (
         ("high", high, opt.get("voh_v", 0.9 * vdd) - opt.get("vih_v", 0.7 * vdd)),
@@ -559,10 +729,8 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
                 matrix[j, j] += y[k]
                 matrix[i, j] -= y[k]
                 matrix[j, i] -= y[k]
-            matrix[driver, driver] += 1 / opt.get(state + "_ohm", drive)
-            matrix[rx, rx] += (
-                1 / opt.get("termination_ohm", termination) + s[k] * opt.get("input_pf", 3) * 1e-12
-            )
+            matrix[driver, driver] += 1 / drive
+            matrix[rx, rx] += 1 / termination + s[k] * input_pf * 1e-12
             adj = np.linalg.solve(matrix.T, np.eye(count)[rx])
             for m, ((i, j), (_, transfer, cm, magnetic, dipole, common, line_len)) in enumerate(
                 zip(edges, params, strict=True)
@@ -607,6 +775,7 @@ def solve_crosstalk(board, config):
         opts = [dict(net=net)]
     output = []
     z = _board_layer_z_positions_mm(board)
+    planes = _ground_planes(board, z)
     for data in opts:
         src = Switcher(**data)
         traces = board.traces_on_net(src.net)
@@ -622,11 +791,13 @@ def solve_crosstalk(board, config):
             board, src, lines, config.get("scan_radius_mm", 25), z, config.get("supply_nets", ())
         )
         grid = BoardDiscretization(board, config.get("dx_mm", 0.5)) if src.hot_loops else None
-        flow, shared = hot_loop(board, grid, src)
+        diagnostics = {}
+        flow, shared = hot_loop(board, grid, src, planes=planes, diagnostics=diagnostics)
         harmonics = int(config.get("harmonics", 128))
         if not 1 <= harmonics <= 2048:
             raise ValueError("Harmonic count outside 1..2048")
         f, voltage, hot, coil, info = spectrum(src, harmonics)
+        info.update(diagnostics)
         s = 2j * np.pi * f
         victims = []
         for net in config.get("victims") or ranking[: config.get("top_k", 3)]:
@@ -635,7 +806,8 @@ def solve_crosstalk(board, config):
             if not segments:
                 raise ValueError(f"No traces on {net}")
             params = [
-                _line_params(board, t, lines, z, src, s, flow, shared, grid, opt) for t in segments
+                _line_params(board, t, lines, z, src, s, flow, shared, grid, opt, planes)
+                for t in segments
             ]
             vias = [via for via in board.vias if via.net == net]
             states = _receiver(
@@ -652,7 +824,14 @@ def solve_crosstalk(board, config):
             )
         idx = int(np.argmax(abs(voltage)))
         field_map = _near_field(
-            board, src, voltage[idx], hot[idx], z, flow, config.get("field_height_mm", 1)
+            board,
+            src,
+            voltage[idx],
+            hot[idx],
+            z,
+            flow,
+            config.get("field_height_mm", 1),
+            diagnostics.get("loop_reference_z_mm"),
         )
         output.append(
             dict(

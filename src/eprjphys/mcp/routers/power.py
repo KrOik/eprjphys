@@ -443,6 +443,8 @@ def handle_power_resistance(
         options["grid_origin_mm"] = list(req.grid_origin_mm)
     if req.check_dx_mm is not None:
         options["check_dx_mm"] = req.check_dx_mm
+    if req.port_radius_mm is not None:
+        options["port_radius_mm"] = req.port_radius_mm
 
     out, project = run_power_resistance(
         source.board_path,

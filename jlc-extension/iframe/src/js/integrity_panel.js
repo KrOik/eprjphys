@@ -1,10 +1,23 @@
 (() => {
-    const titles={zprofile:'阻抗与阶跃',crosstalk:'开关串扰',margins:'电压容差'};
+    const titles={zprofile:'阻抗与阶跃',crosstalk:'开关电源噪声耦合',margins:'供电电压裕量分析'};
+    // The form and its mirrored table use the same units. JSON and bridge keep Ω and Hz.
+    const displayFactors = new Map([
+      ['resistance_ohm', 1000], ['load_line_ohm', 1000],
+      ['frequency_hz', 1e-3], ['loop_bandwidth_hz', 1e-3], ['f_max_hz', 1e-6],
+    ]);
+    function formValue(key, value) {
+      if (value == null || value === '') return '';
+      return displayFactors.has(key) ? Number((Number(value) * displayFactors.get(key)).toPrecision(15)) : value;
+    }
+    function nativeValue(key, value) {
+      return displayFactors.has(key) ? Number((Number(value) / displayFactors.get(key)).toPrecision(15)) : Number(value);
+    }
+
     const sourceFields = new Set(['topology','vin_v','vout_v','current_a','frequency_hz','rise_ns','fall_ns','phases','qrr_nc','dead_ns','loop_nh']);
     const tabFields = {
-      zprofile: new Set(['net','load_ref','step_a','slew_a_per_us','loop_bandwidth_hz','f_min_hz','f_max_hz','n_points','dx_mm','mesh_backend']),
+      zprofile: new Set(['net','source_ref','load_ref','step_a','slew_a_per_us','loop_bandwidth_hz','f_min_hz','f_max_hz','n_points','dx_mm','mesh_backend']),
       crosstalk: new Set([...sourceFields,'switch_net','scan_radius_mm','field_height_mm','victim_net','family','high_margin_mv','low_margin_mv']),
-      margins: new Set(['net','load_ref','total_tolerance','dc_tolerance','ac_tolerance','dc_accuracy_pct_or_v','ripple_mv','load_line_ohm','ambient_temp_c','h_conv_w_m2k','emissivity','dx_mm','mesh_backend']),
+      margins: new Set(['net','source_ref','load_ref','total_tolerance','dc_tolerance','ac_tolerance','dc_accuracy_pct_or_v','ripple_mv','load_line_ohm','ambient_temp_c','h_conv_w_m2k','emissivity','dx_mm','mesh_backend']),
     };
     let dialog, token, serial=0, last, active;
     let draftIntent = { regulators: [], loads: [], series_links: [], models: {} };
@@ -31,6 +44,419 @@
     let draftSwitchers = [];
     let draftVictims = [];
 
+    // Build one board index for the analysis fields and all six device tables.
+    let topology, choices, lookupId = 0, boardRead, projectIntent, projectData;
+    const seriesStage = s => s.feeder_kind === 'filter_switch' && s.parent_rail_net;
+    const isGround = net => topology?.net_directory?.[net]?.net_class === 'ground' ||
+      projectData.ground_nets?.includes(net) || /^(?:[ADPS]?GND|VSS)\d*$/i.test(net);
+    const deviceKinds = {source:'输入源',ldo:'低压差线性稳压器 (LDO)',switcher:'开关稳压器',isolated:'隔离电源'};
+    const receiverFields = ['family','high_margin_mv','low_margin_mv'];
+    function boardChoices() {
+      const nets = new Set(), refs = new Set(), power = new Set(), sources = new Set();
+      const caps = new Set(), series = new Set(), switches = new Set(), victims = new Set();
+      const feeds = new Map(), loads = new Map(), pins = new Map(), stages = topology?.power_tree || [];
+      const add = (set, value) => { if (value) set.add(value); };
+      const link = (map, key, value) => {
+        if (!key || !value) return;
+        if (!map.has(key)) map.set(key, new Set());
+        map.get(key).add(value);
+      };
+      const load = (net, ref) => {
+        add(power, net);
+        link(loads, net, ref);
+        add(refs, ref);
+      };
+      const intent = projectData, analysis = intent.analysis || {};
+      const parts = new Map(), rails = new Map();
+      const indexPart = part => {
+        const ref = part.refdes || part.ref;
+        if (!ref) return;
+        const data = parts.get(ref) || {};
+        const nominal = readCapacitance(part);
+        for (const [key,value] of Object.entries(part)) {
+          if (value != null && value !== '') data[key] = value;
+        }
+        if (nominal) data.nominal_f = nominal;
+        parts.set(ref,data);
+        refs.add(ref);
+      };
+      for (const part of intent.devices || []) indexPart(part);
+      for (const part of state.pcbScene?.components || []) indexPart(part);
+      for (const edge of topology?.edges || []) {
+        for (const part of edge.series_components || []) indexPart(part);
+        for (const part of edge.shunt_components || []) indexPart(part);
+      }
+      for (const node of topology?.nodes || []) indexPart(node);
+      const probe = analysis.inference?.primary_probe;
+      if (Array.isArray(probe)) load(...probe);
+      for (const row of draftIntent.loads) load(row.net, row.refdes);
+      for (const [net, currents] of Object.entries(analysis.inference?.load_flow_a || {})) {
+        for (const ref of Object.keys(currents || {})) load(net, ref);
+      }
+      for (const rail of [...(intent.rails || []), ...(state.rails || [])]) {
+        if (!rails.has(rail.net)) rails.set(rail.net, rail);
+        add(power, rail.net);
+        for (const ref of rail.source_refs || []) { add(sources, ref); link(feeds, rail.net, ref); }
+        for (const ref of [...(rail.load_refs || []), ...(rail.sink_refs || [])]) load(rail.net,ref);
+        for (const ref of [...Object.keys(rail.sink_currents || {}), ...Object.keys(rail.sink_weights || {})]) load(rail.net,ref.split('.')[0]);
+        for (const ref of rail.decoupling_cap_refs || []) add(caps, ref);
+      }
+      for (const [net, roles] of Object.entries(state.railRolesByNet || {})) {
+        for (const r of roles) {
+          add(refs, r.refdes);
+          if (r.role === 'sink') load(net, r.refdes);
+          if (r.role === 'source') { add(sources, r.refdes); link(feeds, net, r.refdes); }
+        }
+      }
+      for (const s of stages) {
+        for (const [ref,values] of Object.entries(s.decoupling_cap_values || {})) {
+          indexPart({ref, capValues:values});
+        }
+        add(power, s.rail_net);
+        for (const ref of s.load_refs || []) load(s.rail_net, ref);
+        for (const ref of s.decoupling_cap_refs || []) add(caps, ref);
+        for (const ref of s.inductor_or_bead_refs || []) add(series, ref);
+        if (seriesStage(s)) add(series, s.feeder_ref);
+        else { add(sources, s.feeder_ref); link(feeds, s.rail_net, s.feeder_ref); }
+      }
+      for (const r of draftIntent.regulators) {
+        add(sources, r.refdes);
+        link(feeds, r.output_net, r.refdes);
+        add(power, r.input_net);
+        add(power, r.output_net);
+      }
+      for (const r of draftIntent.series_links) {
+        add(series, r.refdes);
+        link(feeds,r.output_net,r.refdes);
+        add(power, r.input_net);
+        add(power, r.output_net);
+      }
+      for (const r of draftSwitchers) add(switches, r.net);
+      for (const r of draftVictims) add(victims, r.net);
+      for (const r of analysis.switchers || []) add(switches, r.net);
+      add(switches,analysis.switch_net);
+      for (const n of analysis.victims || []) add(victims, n);
+      for (const n of Object.keys(analysis.receivers || {})) add(victims,n);
+      for (const [net, info] of Object.entries(topology?.net_directory || {})) {
+        nets.add(net);
+        if (info.net_class === 'power') power.add(net);
+        if (/(^|[_./-])(SW|LX|PHASE)\d*($|[_./-])/i.test(net)) switches.add(net);
+        else if (!power.has(net) && !isGround(net)) victims.add(net);
+        for (const pin of info.pins || []) {
+          const ref = pin.split('.')[0];
+          add(refs, ref);
+          link(pins, ref, net);
+          if (/^C\d/i.test(ref)) caps.add(ref);
+          if (/^(FB|L)\d/i.test(ref)) series.add(ref);
+        }
+      }
+      for (const group of [power, switches, victims]) for (const n of group) nets.add(n);
+      for (const group of [sources, caps, series]) for (const r of group) refs.add(r);
+      const sort = new Intl.Collator('zh', {numeric:true}).compare;
+      return {nets:[...nets].sort(sort), refs:[...refs].sort(sort), power, sources, caps, series, switches, victims, pins, loads, feeds, stages, parts, rails};
+    }
+
+    function options(all, preferred, current, empty, exclude = new Set()) {
+      const first = new Set(preferred);
+      const option = v => {
+        const hint=all===choices.refs ? describeDevice(v,'',true) : '';
+        return '<option value="' + escapeHtml(v) + '"' + (hint ? ' title="'+escapeHtml(hint)+'"' : '') +
+          (v === current ? ' selected' : '') + '>' + escapeHtml(v) + '</option>';
+      };
+      const group = (title, items) => {
+        const html = items.filter(v => v && (!exclude.has(v) || current === v)).map(option).join('');
+        return html ? '<optgroup label="' + title + '">' + html + '</optgroup>' : '';
+      };
+      return (empty ? '<option value="">' + empty + '</option>' : '') +
+        group('智能识别', [...first]) +
+        group('其他', [...new Set([...all, current])].filter(v => !first.has(v)));
+    }
+    function connected(ref) {
+      return [...(choices.pins.get(ref) || [])].filter(n => !isGround(n));
+    }
+    function updateFields(form) {
+      const f = form.elements, c = choices;
+      const net = f.net.value;
+      const auto = el => el.dataset.auto === 'true';
+      const rail = $('railSelect')?.value;
+      const fallback = projectData.analysis?.inference?.primary_probe?.[0] || (c.power.has(rail) && rail) ||
+        draftIntent.loads[0]?.net || [...c.loads.keys()][0] || [...c.power][0];
+      f.net.innerHTML = options(c.nets, c.power, auto(f.net) ? '' : net || fallback, '自动选择');
+      const feeds = c.feeds.get(f.net.value) || new Set();
+      const source = draftIntent.regulators.find(r=>r.output_net===f.net.value)?.refdes ||
+        draftIntent.series_links.find(r=>r.output_net===f.net.value)?.refdes || (feeds.size===1 && [...feeds][0]);
+      f.source_ref.innerHTML = options(c.refs, feeds, auto(f.source_ref) ? '' : f.source_ref.value || source || '', '自动选择');
+      const loads = [...(c.loads.get(f.net.value) || [])];
+      const ref=draftIntent.loads.find(r=>r.net===f.net.value)?.refdes;
+      f.load_ref.innerHTML = options(c.refs, loads, auto(f.load_ref) ? '' : f.load_ref.value || ref || loads[0], '自动选择');
+      f.switch_net.innerHTML = options(c.nets, c.switches, auto(f.switch_net) ? '' : f.switch_net.value || draftSwitchers[0]?.net, '自动选择');
+      f.victim_net.innerHTML = options(c.nets, c.victims, auto(f.victim_net) ? '' : f.victim_net.value || draftVictims[0]?.net, '自动扫描');
+    }
+    function setSelection(el, value) {
+      if (el.tagName === 'SELECT' && value && !Array.from(el.options).some(o => o.value === value)) el.add(new Option(value, value));
+      el.value = value;
+    }
+    function pickDevice(type, row) {
+      const s = choices.stages.find(s => s.feeder_ref === row.refdes);
+      const nets = connected(row.refdes);
+      if (type === 'load') {
+        const rails = [...choices.loads].filter(([,refs]) => refs.has(row.refdes)).map(([net]) => net);
+        const valid = rails.length ? rails : nets;
+        if (!valid.includes(row.net)) row.net = valid.find(n => choices.power.has(n)) || valid[0] || '';
+        return;
+      }
+      row.output_net = s?.rail_net || nets[1] || nets[0] || '';
+      row.input_net = s?.parent_rail_net || nets.find(n => n !== row.output_net) || '';
+      if (type === 'reg' && s) {
+        row.kind = ({connector:'source', ldo:'ldo', buck_boost:'switcher'})[s.feeder_kind] || row.kind;
+        if (row.kind === 'source') row.input_net = '';
+        if (s.nominal_voltage_v != null) row.voltage_v = s.nominal_voltage_v;
+      }
+    }
+
+    // Rebuild only untouched suggestions on a topology refresh. Keep these flags out of the intent.
+    const generated = new WeakSet(), estimates = new WeakSet(), unresolved = new WeakSet(), omitted = new Set();
+    const identity = (type,row) => JSON.stringify([type,row.refdes,row.net || row.output_net]);
+    const finite = v => v != null && v !== '' && !Array.isArray(v) && Number.isFinite(Number(v)) ? Number(v) : undefined;
+    const valueOf = el => finite($(el)?.value);
+    // Keep small currents nonzero and avoid exposing binary arithmetic tails.
+    function roundedAmps(value, digits=6) {
+      if (!Number.isFinite(value) || value<0) return undefined;
+      return finite(value.toPrecision(digits)) ?? value;
+    }
+    function distributeCurrent(rows, total, weight, equalFallback=false) {
+      if (!rows.length || !Number.isFinite(total) || total<0) return;
+      const weights=rows.map(r=>Math.max(0,finite(weight(r)) ?? 0));
+      const peak=weights.reduce((a,b)=>Math.max(a,b),0);
+      if (!peak && !equalFallback) {
+        for (const row of rows) row.current_a=0;
+        return;
+      }
+      const ratios=weights.map(w=>peak ? w/peak : 1);
+      let sum=ratios.reduce((a,b)=>a+b,0);
+      // Assign the rounding residual to the largest load, never a tiny one.
+      const balance=ratios.lastIndexOf(1);
+      let left=total;
+      rows.forEach((row,i)=>{
+        if (i===balance) return;
+        row.current_a=Math.min(left,roundedAmps(left*(ratios[i]/sum)));
+        left=roundedAmps(left-row.current_a,15);
+        sum-=ratios[i];
+      });
+      rows[balance].current_a=roundedAmps(left,15);
+    }
+    const currentRail = net => net && net===$('railSelect')?.value;
+    function railVoltage(net) {
+      if (!net) return;
+      const volts = draftIntent.regulators.find(r=>r.output_net===net)?.voltage_v ||
+        choices.rails.get(net)?.nominal_voltage_v || choices.stages.find(s=>s.rail_net===net)?.nominal_voltage_v;
+      if (volts) return Number(volts);
+      const m = net.match(/^([+-]?\d+(?:\.\d+)?)V(\d*)$/i);
+      if (m) return Number(m[1]+(m[2] ? '.'+m[2] : ''));
+      if (currentRail(net)) return valueOf('inputVoltage');
+    }
+    function knownCurrent(net,ref) {
+      const role = state.railRolesByNet?.[net]?.find(r=>r.refdes===ref && r.role==='sink');
+      return finite(role?.current_a) ?? finite(choices.rails.get(net)?.sink_currents?.[ref]) ??
+        roundedAmps(finite(projectData.analysis?.inference?.load_flow_a?.[net]?.[ref]));
+    }
+    function readCapacitance(part) {
+      if (!part) return;
+      for (const value of [part.nominal_f,part.capacitance_f,part.capacitance_nf*1e-9,part.c_nf*1e-9,part.c_uf*1e-6]) {
+        if (Number.isFinite(Number(value)) && value>0) return Number(value);
+      }
+      const attrs=part.attributes || {};
+      const scales={p:1e-12,n:1e-9,u:1e-6,m:1e-3};
+      for (const raw of [part.value,part.value_text,attrs.Capacitance,attrs.容值,attrs.Value,
+                         ...(part.capValues || []),part.description,part.model]) {
+        if (!raw) continue;
+        const text=String(raw).toLowerCase().replace(/[µμ]/g,'u');
+        const m=text.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*([pnum])(\d+)?f?(?![a-z0-9])/);
+        if (!m) continue;
+        const value=Number(m[1]+(m[3] ? '.'+m[3] : ''))*scales[m[2]];
+        if (Number.isFinite(value) && value>0) return Number(value.toPrecision(12));
+      }
+    }
+    function importDevices(form) {
+      const d = draftIntent, f = form.elements;
+      for (const rows of [d.regulators,d.loads,d.series_links,draftSwitchers,draftVictims]) {
+        for (let i=rows.length-1;i>=0;i--) if (generated.has(rows[i])) rows.splice(i,1);
+      }
+      const models = d.models.capacitors ||= {};
+      for (const [ref,model] of Object.entries(models)) if (generated.has(model)) delete models[ref];
+      choices = boardChoices();
+      const c = choices, analysis = projectData.analysis || {};
+      const ground = net => c.rails.get(net)?.return_gnd_net || projectData.ground_nets?.[0] || 'GND';
+      const driven = new Set([...d.regulators,...d.series_links].map(r=>r.output_net));
+      const add = (rows,type,row) => {
+        if (omitted.has(identity(type,row))) return;
+        generated.add(row);
+        rows.push(row);
+      };
+      const converters = new Set();
+      const inductorOutputs = new Set();
+      for (const s of c.stages) {
+        const ref = s.feeder_ref, net = s.rail_net, parent = s.parent_rail_net;
+        if (!ref || !net) continue;
+        if (parent) converters.add(parent+'\n'+ref);
+        if (s.feeder_kind==='buck_boost') {
+          for (const coil of s.inductor_or_bead_refs || []) inductorOutputs.add(coil);
+        }
+        if (driven.has(net) || c.switches.has(net)) continue;
+        if (seriesStage(s)) {
+          if (c.switches.has(parent)) continue;
+          const row = {refdes:ref,input_net:parent,output_net:net,confirmed:false};
+          const resistance = finite(c.parts.get(ref)?.resistance_ohm);
+          if (resistance!=null) row.resistance_ohm=resistance;
+          add(d.series_links,'sl',row);
+          driven.add(net);
+          continue;
+        }
+        const voltage = railVoltage(net);
+        const kind = {connector:'source',ldo:'ldo',buck_boost:'switcher',filter_switch:'source'}[s.feeder_kind];
+        if (!kind) continue;
+        const row = {refdes:ref,kind,output_net:net,voltage_v:voltage,output_ground_net:ground(net),confirmed:false};
+        if (!voltage || (kind!=='source' && !parent)) unresolved.add(row);
+        if (kind!=='source') {
+          row.input_net=parent;
+          row.input_ground_net=ground(parent);
+          if (row.input_ground_net!==row.output_ground_net) row.kind='isolated';
+        }
+        if (kind==='switcher') {
+          const terminal = s.inductor_or_bead_refs?.find(r=>c.pins.get(r)?.has(net));
+          if (terminal && !c.pins.get(ref)?.has(net)) row.phases=[{refdes:terminal}];
+        }
+        add(d.regulators,'reg',row);
+        driven.add(net);
+      }
+      // A rail role alone identifies a source only when there is a unique driver.
+      for (const [net,refs] of c.feeds) {
+        if (driven.has(net) || c.switches.has(net) || refs.size!==1) continue;
+        const ref = [...refs][0];
+        if (c.series.has(ref) || c.stages.some(s=>s.rail_net===net && s.feeder_ref)) continue;
+        const row={refdes:ref,kind:'source',output_net:net,voltage_v:railVoltage(net),
+          output_ground_net:ground(net),confirmed:false};
+        if (!row.voltage_v) unresolved.add(row);
+        add(d.regulators,'reg',row);
+        driven.add(net);
+      }
+      for (const ref of c.series) {
+        if (inductorOutputs.has(ref) || d.series_links.some(r=>r.refdes===ref)) continue;
+        const nets = connected(ref);
+        if (nets.length!==2 || !nets.every(n=>c.power.has(n) && !c.switches.has(n))) continue;
+        const input_net=nets.find(n=>driven.has(n)), output_net=nets.find(n=>!driven.has(n));
+        if (!input_net || !output_net) continue;
+        add(d.series_links,'sl',{refdes:ref,input_net,output_net,confirmed:false});
+        driven.add(output_net);
+      }
+      for (const r of [...d.regulators,...d.series_links]) if (r.input_net) converters.add(r.input_net+'\n'+r.refdes);
+      for (const [net,refs] of c.loads) {
+        const rail=c.rails.get(net);
+        const pinsByRef=new Map();
+        for (const [key,amps] of Object.entries(rail?.sink_currents || {})) {
+          const [ref,pin]=key.split('.');
+          if (!pin || finite(amps)==null) continue;
+          if (!pinsByRef.has(ref)) pinsByRef.set(ref,[]);
+          pinsByRef.get(ref).push({pins:[pin],current_a:Number(amps)});
+        }
+        const unknown=[];
+        let assigned=0;
+        for (const refdes of refs) {
+          const existing=d.loads.find(l=>l.net===net && l.refdes===refdes);
+          if (existing) { assigned+=Number(existing.current_a || 0); continue; }
+          const groups=pinsByRef.get(refdes);
+          const amps=groups ? roundedAmps(groups.reduce((a,g)=>a+g.current_a,0),15) : knownCurrent(net,refdes);
+          if (converters.has(net+'\n'+refdes) || c.feeds.get(net)?.has(refdes) || c.caps.has(refdes) ||
+              c.series.has(refdes) || isGround(net) || c.switches.has(net)) continue;
+          if (amps==null && (rail?.optional_load_refs?.includes(refdes) ||
+              c.parts.get(refdes)?.kind==='connector' || /^(?:R|TP|D|F|J|P)\d/i.test(refdes)) &&
+              !rail?.confirmed && !rail?.load_refs?.includes(refdes)) continue;
+          const row={refdes,net,ground_net:ground(net),confirmed:false};
+          if (groups) row.pin_groups=groups;
+          if (omitted.has(identity('load',row))) continue;
+          if (amps!=null) { row.current_a=amps; assigned+=amps; }
+          else unknown.push(row);
+          add(d.loads,'load',row);
+        }
+        // A board-level current is a total. Do not assign the full amount to each sink.
+        const budget=(currentRail(net) ? valueOf('inputCurrent') : undefined) ?? finite(rail?.max_current_a);
+        const weight = row => finite(rail?.sink_weights?.[row.refdes]) ?? 1;
+        const share=budget!=null ? Math.max(0,budget-assigned) : profiles.general.current;
+        distributeCurrent(unknown,share,weight);
+        for (const row of unknown) {
+          if (budget==null || unknown.length>1) estimates.add(row);
+        }
+      }
+      const decaps = new Set([...c.rails.values(),...c.stages].flatMap(r=>r.decoupling_cap_refs || []));
+      for (const ref of c.caps) {
+        const nets=[...(c.pins.get(ref) || [])];
+        if (!decaps.has(ref) && !(nets.some(isGround) && nets.some(n=>c.power.has(n)))) continue;
+        if (omitted.has('cap:'+ref)) continue;
+        const part=c.parts.get(ref), nominal=readCapacitance(part);
+        if (Object.hasOwn(models,ref)) {
+          const existing=models[ref];
+          if (existing && typeof existing==='object' && !readCapacitance(existing) && nominal) {
+            existing.nominal_f=nominal;
+            unresolved.delete(existing);
+          }
+          continue;
+        }
+        // Keep unresolved parts visible, without overriding the engine's board model.
+        const model=nominal ? {nominal_f:nominal} : {};
+        if (!nominal) unresolved.add(model);
+        for (const key of ['esr_ohm','esl_h','rated_v','dielectric']) if (part?.[key]!=null) model[key]=part[key];
+        generated.add(model);
+        models[ref]=model;
+      }
+      const routed=state.pcbScene?.traces && new Set([...state.pcbScene.traces,...(state.pcbScene.pours || [])].map(t=>t.net));
+      if (f.switch_net.dataset.auto!=='true') for (const net of c.switches) {
+        const existing=draftSwitchers.find(r=>r.net===net);
+        if (!existing && routed && !routed.has(net)) continue;
+        const stage=c.stages.find(s=>s.feeder_kind==='buck_boost' &&
+          (c.pins.get(s.feeder_ref)?.has(net) || s.inductor_or_bead_refs?.some(r=>c.pins.get(r)?.has(net))));
+        const vin=railVoltage(stage?.parent_rail_net), vout=railVoltage(stage?.rail_net);
+        const row=existing || {net};
+        if (net===analysis.switch_net) {
+          for (const key of sourceFields) if (analysis[key]!=null) row[key] ??= analysis[key];
+        }
+        if (vin>0) row.vin_v ??= vin;
+        if (vout>0) row.vout_v ??= vout;
+        if (vin && vout) row.topology ??= vin<vout ? 'boost' : 'buck';
+        if (stage) {
+          const amps=d.loads.filter(r=>r.net===stage.rail_net).reduce((n,r)=>n+r.current_a,0);
+          if (amps>0) row.current_a ??= amps;
+        }
+        if (!existing) add(draftSwitchers,'sw',row);
+      }
+      if (f.victim_net.dataset.auto!=='true' && !analysis.victims?.length) {
+        for (const [net,rcv] of Object.entries(analysis.receivers || {})) {
+          if (!draftVictims.some(r=>r.net===net)) add(draftVictims,'vic',{...rcv,net});
+        }
+      }
+      for (const [input,rows] of [[f.switch_net,draftSwitchers],[f.victim_net,draftVictims]]) {
+        const i=rows.findIndex(r=>r.net===input.value);
+        if (input.dataset.edited && i>0) rows.unshift(...rows.splice(i,1));
+      }
+      choices=boardChoices();
+    }
+
+    function tableIntent(form) {
+      const models={...draftIntent.models};
+      if (models.capacitors) {
+        models.capacitors=Object.fromEntries(Object.entries(models.capacitors).filter(([,m])=>!unresolved.has(m)));
+      }
+      const regulators=draftIntent.regulators.filter(r=>!unresolved.has(r));
+      // Margins also need the transient. Keep it on the selected load so a preset
+      // cannot impose one load's step on every rail in the power tree.
+      const f=form.elements, step_a=Number(f.step_a.value), slew_a_per_us=Number(f.slew_a_per_us.value);
+      const loads=draftIntent.loads.map(r=>{
+        if (r.net!==f.net.value || r.refdes!==f.load_ref.value || !step_a || !(slew_a_per_us>0)) return r;
+        if (r.load_step && !previousCurrent.has(r) && !f.step_a.dataset.edited && !f.slew_a_per_us.dataset.edited) return r;
+        return {...r,load_step:{step_a,slew_a_per_us}};
+      });
+      return {...draftIntent,regulators,loads,models,series_links:normalizeSeriesLinks(draftIntent.series_links)};
+    }
+
     function parseAdvancedJson(form) {
       const raw = (form.elements.advanced && form.elements.advanced.value) || '{}';
       const parsed = JSON.parse(raw);
@@ -40,50 +466,104 @@
       return parsed;
     }
 
-    function syncFormFromConfig(form, analysisObj) {
-      const a = analysisObj && typeof analysisObj === 'object' ? analysisObj : {};
-      const scalarKeys = [
-        'net','load_ref','step_a','slew_a_per_us','loop_bandwidth_hz',
-        'f_min_hz','f_max_hz','n_points','ambient_temp_c','h_conv_w_m2k','emissivity',
-        'total_tolerance','dc_tolerance','ac_tolerance','dc_accuracy_pct_or_v',
-        'load_line_ohm','dx_mm','mesh_backend','scan_radius_mm','field_height_mm',
-      ];
-      for (const k of scalarKeys) {
-        if (form.elements[k] && a[k] != null && a[k] !== '') {
-          form.elements[k].value = String(a[k]);
+    function syncFormFromConfig(form, a = {}) {
+      for (const key of ['f_min_hz','f_max_hz','n_points','dx_mm','mesh_backend','scan_radius_mm','field_height_mm']) {
+        if (a[key]!=null && !form.elements[key].dataset.edited) {
+          setSelection(form.elements[key],String(formValue(key,a[key])));
         }
       }
-      if (form.elements.ripple_mv && a.ripple_mv != null) {
-        form.elements.ripple_mv.value = Array.isArray(a.ripple_mv) ? a.ripple_mv.join(', ') : String(a.ripple_mv);
-      }
-      const sw0 = Array.isArray(a.switchers) && a.switchers[0] && typeof a.switchers[0] === 'object' ? a.switchers[0] : null;
       draftSwitchers = Array.isArray(a.switchers) ? JSON.parse(JSON.stringify(a.switchers)) : [];
-      draftVictims = Array.isArray(a.victims)
-        ? a.victims.map((vn) => {
-            const rcv = (a.receivers && a.receivers[vn]) || {};
-            return { net: String(vn), family: rcv.family || '', high_margin_mv: rcv.high_margin_mv ?? '', low_margin_mv: rcv.low_margin_mv ?? '' };
-          })
-        : [];
-      if (sw0) {
-        if (form.elements.switch_net && sw0.net) form.elements.switch_net.value = String(sw0.net);
-        for (const k of sourceFields) {
-          if (form.elements[k] && sw0[k] != null && sw0[k] !== '') {
-            form.elements[k].value = String(sw0[k]);
+      draftVictims = (a.victims || []).map(net=>({...a.receivers?.[net],net}));
+    }
+
+    function writeDraft(form) {
+      let cfg;
+      try { cfg=parseAdvancedJson(form); } catch (_) { return; }
+      cfg.intent={...cfg.intent,...tableIntent(form)};
+      cfg.switchers=draftSwitchers;
+      if (!draftVictims.length) delete cfg.victims;
+      else {
+        cfg.victims=draftVictims.map(v=>v.net).filter(Boolean);
+        cfg.receivers ||= {};
+        for (const v of draftVictims) {
+          if (!v.net) continue;
+          const rec={...cfg.receivers[v.net]};
+          for (const key of receiverFields) {
+            if (v[key]==null || v[key]==='') delete rec[key];
+            else rec[key]=v[key];
           }
+          cfg.receivers[v.net]=rec;
         }
       }
-      const firstVictim = Array.isArray(a.victims) && a.victims[0] ? String(a.victims[0]) : '';
-      if (firstVictim && form.elements.victim_net) {
-        form.elements.victim_net.value = firstVictim;
-        const rcv = a.receivers && a.receivers[firstVictim];
-        if (rcv && typeof rcv === 'object') {
-          for (const k of ['family','high_margin_mv','low_margin_mv']) {
-            if (form.elements[k] && rcv[k] != null && rcv[k] !== '') {
-              form.elements[k].value = String(rcv[k]);
-            }
-          }
-        }
-      }
+      form.elements.advanced.value=JSON.stringify(cfg,null,2);
+    }
+
+    function describeDevice(ref,role,brief=false) {
+      if (!ref) return '';
+      const part=choices.parts.get(ref) || {};
+      const category=part.category_zh || part.role_label_zh || ({
+        connector:'连接器',power_converter:'电源转换器',power_switch:'电源开关',mcu_soc:'微控制器 / SoC',
+        transceiver_ic:'收发器',capacitor:'电容',inductor_bead:'电感 / 磁珠',fuse:'保险丝'
+      })[part.kind || part.part_kind] || (/^LED\d/i.test(ref) ? '发光二极管' : '');
+      const model=part.model || part.part_name || part.value || part.symbol ||
+        draftIntent.models.capacitors?.[ref]?.part || part.supplier_part;
+      const fields=brief ? [ref,model || category || role] : [
+        ref,category,role,model,part.value,part.manufacturer,part.package || part.footprint_name ||
+        part.footprint || part.package_family,part.supplier_part,part.description
+      ];
+      return [...new Set(fields.filter(v=>typeof v==='string' && v.trim()))].join(' · ');
+    }
+    function networkDevices(net) {
+      const pins=topology?.net_directory?.[net]?.pins || [];
+      const refs=[...new Set(pins.map(p=>p.split('.')[0]))];
+      return [net,...refs.slice(0,4).map(r=>describeDevice(r,'',true)),refs.length>4?'…':''].filter(Boolean).join('　');
+    }
+    function showSharedInfo(form) {
+      const f=form.elements, ref=f.source_ref.value, load=f.load_ref.value;
+      const reg=draftIntent.regulators.find(r=>r.refdes===ref && r.output_net===f.net.value);
+      const role=deviceKinds[reg?.kind] || (choices.series.has(ref)?'串联器件':'供电端');
+      f.source_ref.title=describeDevice(ref,role);
+      f.load_ref.title=describeDevice(load,'负载');
+      f.switch_net.title=networkDevices(f.switch_net.value);
+      f.victim_net.title=networkDevices(f.victim_net.value);
+      f.topology.title=f.switch_net.title;
+      f.family.title=f.victim_net.title;
+      const volts=railVoltage(f.net.value);
+      const info=[
+        ['电源', [f.net.value,volts && volts+' V'].filter(Boolean).join(' · '),f.net.value],
+        ['供电端',describeDevice(ref,role,true),f.source_ref.title],
+        ['负载',describeDevice(load,'负载',true),f.load_ref.title],
+        ['环境',f.ambient_temp_c.value && f.ambient_temp_c.value+' °C']
+      ];
+      const bar=form.querySelector('[data-pi-shared]');
+      bar.querySelector('[data-pi-overview]').innerHTML=info.filter(([,v])=>v).map(([key,v,detail])=>
+        '<span title="'+escapeHtml(detail || v)+'">'+key+' <b>'+escapeHtml(v)+'</b></span>').join('') ||
+        '<span>等待识别电源网络与器件</span>';
+      const note=form.querySelector('[data-profile-note]');
+      const row=active==='crosstalk' ? draftSwitchers[0] : draftIntent.loads.find(r=>r.refdes===load && r.net===f.net.value);
+      const amps=row?.current_a ?? knownCurrent(f.net.value,load);
+      const trial=estimates.has(row) || previousCurrent.has(row);
+      const pending=Object.values(draftIntent.models.capacitors || {}).filter(m=>unresolved.has(m)).length;
+      const sources=draftIntent.regulators.filter(r=>unresolved.has(r)).length;
+      note.textContent=[
+        active==='crosstalk' ? f.switch_net.value : load,
+        amps!=null ? (trial?'试算 ':'')+Number(Number(amps).toPrecision(8))+' A' : '',
+        pending ? pending+' 个电容待核对容值' : '',
+        sources ? sources+' 个电源待补参数，暂不提交' : '',
+        (active!=='crosstalk' && !volts ? '容差按 3.3 V 试算。' : '')+'缺失参数按示例试算，请核对后保存。'
+      ].filter(Boolean).join(' · ');
+    }
+    function bindDeviceInfo(form) {
+      const bar=form.querySelector('[data-pi-shared]'), detail=bar.querySelector('[data-pi-detail]');
+      const show = el => {
+        const target=el?.closest?.('select[title],[data-pi-overview] span[title]');
+        detail.textContent=target?.title || '';
+        detail.hidden=!detail.textContent;
+      };
+      form.addEventListener('pointerover',e=>show(e.target));
+      form.addEventListener('pointerleave',()=>show(null));
+      form.addEventListener('focusin',e=>show(e.target));
+      form.addEventListener('focusout',()=>show(null));
     }
 
     function renderStructuredIntentTables(form, onDirty) {
@@ -96,29 +576,52 @@
         ? Object.entries(draftIntent.models.capacitors)
         : [];
 
+      const c = choices, rail = form.elements.net.value;
+      const usedCaps = new Set(capModels.map(([ref]) => ref));
+      // Keep collapsed device tables small even on boards with thousands of pins.
+      const expand = [];
+      const cell = (type, i, key, row) => {
+        const isRef = key === 'refdes' || key === 'ref';
+        let preferred;
+        if (isRef) {
+          preferred = {reg:c.sources, load:c.loads.get(row.net || rail), sl:c.series, cap:c.caps}[type] || [];
+        } else if (type === 'sw' || type === 'vic') {
+          preferred = type === 'sw' ? c.switches : c.victims;
+        } else {
+          const nets = connected(row.refdes);
+          preferred = nets.length ? nets : c.power;
+        }
+        const all = isRef ? c.refs : c.nets;
+        const build = () => options(all, preferred, row[key], type === 'cap' ? '' : '请选择', type === 'cap' ? usedCaps : undefined);
+        const lazy = all.length > 200 || all.length * (regs.length+loads.length+seriesLinks.length+capModels.length)>2500;
+        if (lazy) expand.push(build);
+        const html = lazy ? options([], [], row[key], type === 'cap' ? '' : '请选择') : build();
+        return '<td><select class="pi-tbl-in" '+(lazy?'data-pi-lazy ':'')+'data-' + type + '-i="' + i + '" data-' + type + '-k="' + key + '">' + html + '</select></td>';
+      };
       const regRows = regs.map((r, i) => {
         let rk = String(r.kind || 'switcher').toLowerCase();
         if (rk === 'buck' || rk === 'boost' || !['source','ldo','switcher','isolated'].includes(rk)) rk = 'switcher';
         return '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-reg-i="' + i + '" data-reg-k="refdes" value="' + escapeHtml(r.refdes || '') + '" placeholder="U1"></td>' +
+          cell('reg', i, 'refdes', r) +
           '<td><select class="pi-tbl-in" data-reg-i="' + i + '" data-reg-k="kind">' +
             [['source','输入源'],['ldo','LDO'],['switcher','开关稳压'],['isolated','隔离电源']].map(([k, lbl]) =>
               '<option value="' + k + '"' + (rk === k ? ' selected' : '') + '>' + lbl + '</option>'
             ).join('') +
           '</select></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-reg-i="' + i + '" data-reg-k="input_net" value="' + escapeHtml(r.input_net || '') + '" placeholder="+5V"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-reg-i="' + i + '" data-reg-k="output_net" value="' + escapeHtml(r.output_net || '') + '" placeholder="+3V3"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-reg-i="' + i + '" data-reg-k="voltage_v" value="' + escapeHtml(r.voltage_v != null ? r.voltage_v : '') + '" placeholder="3.3"></td>' +
-          '<td><input type="number" step="any" min="0" max="100" class="pi-tbl-in pi-tbl-num" data-reg-i="' + i + '" data-reg-k="efficiency_pct" value="' + escapeHtml(r.efficiency_pct != null ? r.efficiency_pct : '') + '" placeholder="90"></td>' +
+          cell('reg', i, 'input_net', r) +
+          cell('reg', i, 'output_net', r) +
+          '<td><input type="number" step="any" class="pi-tbl-in pi-tbl-num" data-reg-i="' + i + '" data-reg-k="voltage_v" value="' + escapeHtml(r.voltage_v ?? '') + '" placeholder="待核对"></td>' +
+          '<td><input type="number" step="any" min="0" max="100" class="pi-tbl-in pi-tbl-num" data-reg-i="' + i + '" data-reg-k="efficiency_pct" value="' + escapeHtml(r.efficiency_pct ?? '') + '" placeholder="默认"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-reg-del="' + i + '" title="删除稳压器">×</button></td>' +
         '</tr>';
       }).join('');
 
       const loadRows = loads.map((l, i) => (
         '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-load-i="' + i + '" data-load-k="refdes" value="' + escapeHtml(l.refdes || '') + '" placeholder="U2"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-load-i="' + i + '" data-load-k="net" value="' + escapeHtml(l.net || '') + '" placeholder="+3V3"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-load-i="' + i + '" data-load-k="current_a" value="' + escapeHtml(l.current_a != null ? l.current_a : '') + '" placeholder="0.25"></td>' +
+          cell('load', i, 'refdes', l) +
+          cell('load', i, 'net', l) +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-load-i="' + i + '" data-load-k="current_a" value="' + escapeHtml(l.current_a != null ? l.current_a : '') + '" placeholder="待核对">'+
+            (estimates.has(l)||previousCurrent.has(l)?'<small class="pi-estimate">试算</small>':'')+'</td>' +
           '<td><button type="button" class="pi-tbl-del" data-load-del="' + i + '" title="删除负载">×</button></td>' +
         '</tr>'
       )).join('');
@@ -126,10 +629,10 @@
       const slRows = seriesLinks.map((sl, i) => {
         const resVal = sl.resistance_ohm != null ? sl.resistance_ohm : (sl.dcr_ohm != null ? sl.dcr_ohm : '');
         return '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="refdes" value="' + escapeHtml(sl.refdes || '') + '" placeholder="FB1"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="input_net" value="' + escapeHtml(sl.input_net || sl.net_a || '') + '" placeholder="+3V3"></td>' +
-          '<td><input type="text" class="pi-tbl-in" data-sl-i="' + i + '" data-sl-k="output_net" value="' + escapeHtml(sl.output_net || sl.net_b || '') + '" placeholder="AVDD"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sl-i="' + i + '" data-sl-k="resistance_ohm" value="' + escapeHtml(resVal) + '" placeholder="0.05"></td>' +
+          cell('sl', i, 'refdes', sl) +
+          cell('sl', i, 'input_net', sl) +
+          cell('sl', i, 'output_net', sl) +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sl-i="' + i + '" data-sl-k="resistance_ohm" value="' + escapeHtml(formValue('resistance_ohm', resVal)) + '" placeholder="待核对"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-sl-del="' + i + '" title="删除串联器件">×</button></td>' +
         '</tr>';
       }).join('');
@@ -140,28 +643,28 @@
         const esrMohmVal = obj.esr_ohm != null ? Number((Number(obj.esr_ohm) * 1e3).toPrecision(6)) : (obj.esr_mohm != null ? obj.esr_mohm : '');
         const eslNhVal = obj.esl_h != null ? Number((Number(obj.esl_h) * 1e9).toPrecision(6)) : (obj.esl_nh != null ? obj.esl_nh : '');
         return '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-cap-i="' + i + '" data-cap-k="ref" value="' + escapeHtml(ref) + '" placeholder="C1"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="c_nf" value="' + escapeHtml(cNfVal) + '" placeholder="100"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esr_mohm" value="' + escapeHtml(esrMohmVal) + '" placeholder="15"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esl_nh" value="' + escapeHtml(eslNhVal) + '" placeholder="0.4"></td>' +
+          cell('cap', i, 'ref', {ref}) +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="c_nf" value="' + escapeHtml(cNfVal) + '" placeholder="待核对"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esr_mohm" value="' + escapeHtml(esrMohmVal) + '" placeholder="默认"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-cap-i="' + i + '" data-cap-k="esl_nh" value="' + escapeHtml(eslNhVal) + '" placeholder="默认"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-cap-del="' + escapeHtml(ref) + '" title="删除电容模型">×</button></td>' +
         '</tr>';
       }).join('');
 
       const swRows = draftSwitchers.map((sw, i) => (
         '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-sw-i="' + i + '" data-sw-k="net" value="' + escapeHtml(sw.net || '') + '" placeholder="SW1"></td>' +
+          cell('sw', i, 'net', sw) +
           '<td><select class="pi-tbl-in" data-sw-i="' + i + '" data-sw-k="topology"><option value="buck"' + (sw.topology !== 'boost' ? ' selected' : '') + '>Buck</option><option value="boost"' + (sw.topology === 'boost' ? ' selected' : '') + '>Boost</option></select></td>' +
           '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sw-i="' + i + '" data-sw-k="vin_v" value="' + escapeHtml(sw.vin_v ?? '') + '" placeholder="12"></td>' +
           '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sw-i="' + i + '" data-sw-k="vout_v" value="' + escapeHtml(sw.vout_v ?? '') + '" placeholder="3.3"></td>' +
-          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sw-i="' + i + '" data-sw-k="frequency_hz" value="' + escapeHtml(sw.frequency_hz ?? '') + '" placeholder="500000"></td>' +
+          '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-sw-i="' + i + '" data-sw-k="frequency_hz" value="' + escapeHtml(formValue('frequency_hz', sw.frequency_hz)) + '" placeholder="500"></td>' +
           '<td><button type="button" class="pi-tbl-del" data-sw-del="' + i + '" title="删除开关源">×</button></td>' +
         '</tr>'
       )).join('');
 
       const vicRows = draftVictims.map((v, i) => (
         '<tr>' +
-          '<td><input type="text" class="pi-tbl-in" data-vic-i="' + i + '" data-vic-k="net" value="' + escapeHtml(v.net || '') + '" placeholder="ADC_IN"></td>' +
+          cell('vic', i, 'net', v) +
           '<td><select class="pi-tbl-in" data-vic-i="' + i + '" data-vic-k="family">' +
             [['','默认'],['cmos','CMOS'],['open_drain','开漏'],['series','串联端接'],['parallel','并联端接'],['lvds','LVDS'],['analog','模拟高阻'],['undriven','无驱动']].map(([k, lbl]) =>
               '<option value="' + k + '"' + (String(v.family || '') === k ? ' selected' : '') + '>' + lbl + '</option>'
@@ -169,7 +672,7 @@
           '</select></td>' +
           '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-vic-i="' + i + '" data-vic-k="high_margin_mv" value="' + escapeHtml(v.high_margin_mv ?? '') + '" placeholder="mV"></td>' +
           '<td><input type="number" step="any" min="0" class="pi-tbl-in pi-tbl-num" data-vic-i="' + i + '" data-vic-k="low_margin_mv" value="' + escapeHtml(v.low_margin_mv ?? '') + '" placeholder="mV"></td>' +
-          '<td><button type="button" class="pi-tbl-del" data-vic-del="' + i + '" title="删除受害线">×</button></td>' +
+          '<td><button type="button" class="pi-tbl-del" data-vic-del="' + i + '" title="删除接收线">×</button></td>' +
         '</tr>'
       )).join('');
 
@@ -187,7 +690,7 @@
           '</div>' +
           '<div class="pi-intent-card">' +
             '<div class="pi-intent-card-hd"><span>串联器件 / 磁珠 (' + seriesLinks.length + ')</span><button type="button" data-add-sl>+ 添加串联件</button></div>' +
-            '<div class="pi-intent-tbl-wrap"><table><thead><tr><th>位号</th><th>网络 A</th><th>网络 B</th><th>DCR Ω</th><th></th></tr></thead>' +
+            '<div class="pi-intent-tbl-wrap"><table><thead><tr><th>位号</th><th>网络 A</th><th>网络 B</th><th>DCR mΩ</th><th></th></tr></thead>' +
             '<tbody>' + (slRows || '<tr><td colspan="5" class="pi-hint">暂无串联器件</td></tr>') + '</tbody></table></div>' +
           '</div>' +
           '<div class="pi-intent-card">' +
@@ -197,44 +700,93 @@
           '</div>' +
           '<div class="pi-intent-card">' +
             '<div class="pi-intent-card-hd"><span>多开关干扰源 (' + draftSwitchers.length + ')</span><button type="button" data-add-sw>+ 添加开关源</button></div>' +
-            '<div class="pi-intent-tbl-wrap"><table><thead><tr><th>开关网络</th><th>拓扑</th><th>Vin V</th><th>Vout V</th><th>频率 Hz</th><th></th></tr></thead>' +
+            '<div class="pi-intent-tbl-wrap"><table><thead><tr><th>开关网络</th><th>拓扑</th><th>Vin V</th><th>Vout V</th><th>频率 kHz</th><th></th></tr></thead>' +
             '<tbody>' + (swRows || '<tr><td colspan="6" class="pi-hint">沿用上方主开关源或自动识别</td></tr>') + '</tbody></table></div>' +
           '</div>' +
           '<div class="pi-intent-card">' +
-            '<div class="pi-intent-card-hd"><span>多受害接收线 (' + draftVictims.length + ')</span><button type="button" data-add-vic>+ 添加受害线</button></div>' +
+          '<div class="pi-intent-card-hd"><span>受扰信号线 (' + draftVictims.length + ')</span><button type="button" data-add-vic>+ 添加接收线</button></div>' +
             '<div class="pi-intent-tbl-wrap"><table><thead><tr><th>接收网络</th><th>接收端类型</th><th>高态容限 mV</th><th>低态容限 mV</th><th></th></tr></thead>' +
-            '<tbody>' + (vicRows || '<tr><td colspan="5" class="pi-hint">沿用上方主接收线或自动识别</td></tr>') + '</tbody></table></div>' +
+            '<tbody>' + (vicRows || '<tr><td colspan="5" class="pi-hint">计算噪声耦合时自动扫描并填入受扰信号线</td></tr>') + '</tbody></table></div>' +
           '</div>' +
         '</div>';
 
+      host.querySelectorAll('[data-pi-lazy]').forEach((el,i)=>{
+        el.onfocus = el.onpointerdown = () => {
+          el.innerHTML = expand[i]();
+          el.onfocus = el.onpointerdown = null;
+        };
+      });
+      const titleFor = el => {
+        const k=el.dataset;
+        if (k.regI!=null) {
+          const r=regs[k.regI];
+          return describeDevice(r.refdes,deviceKinds[r.kind] || '稳压器');
+        }
+        if (k.loadI!=null) return describeDevice(loads[k.loadI].refdes,'负载');
+        if (k.slI!=null) return describeDevice(seriesLinks[k.slI].refdes,'串联器件');
+        if (k.capI!=null) return describeDevice(capModels[k.capI][0],'去耦电容');
+        return networkDevices((k.swI!=null ? draftSwitchers[k.swI] : draftVictims[k.vicI])?.net);
+      };
+      host.querySelectorAll('select').forEach(el=>{ el.title=titleFor(el); });
+      host.onchange=e=>{
+        if (e.target.matches('select')) e.target.closest('tr').querySelectorAll('select').forEach(el=>{ el.title=titleFor(el); });
+      };
+      const syncPrimary = type => {
+        const sw = type === 'sw';
+        const row = (sw ? draftSwitchers : draftVictims)[0];
+        setSelection(form.elements[sw ? 'switch_net' : 'victim_net'], row?.net || '');
+        for (const key of sw ? sourceFields : ['family','high_margin_mv','low_margin_mv']) {
+          form.elements[key].value = formValue(key, row?.[key]);
+        }
+      };
       const syncJson = () => {
-        try {
-          const cur = parseAdvancedJson(form);
-          cur.intent = {
-            ...(cur.intent && typeof cur.intent === 'object' ? cur.intent : {}),
-            regulators: draftIntent.regulators,
-            loads: draftIntent.loads,
-            series_links: normalizeSeriesLinks(draftIntent.series_links),
-            models: draftIntent.models,
-          };
-          if (draftSwitchers.length) cur.switchers = draftSwitchers;
-          if (draftVictims.length) {
-            cur.victims = draftVictims.map((v) => v.net).filter(Boolean);
-            cur.receivers = cur.receivers || {};
-            for (const v of draftVictims) {
-              if (!v.net) continue;
-              const rec = Object.assign({}, cur.receivers[v.net] || {});
-              if (v.family) rec.family = v.family;
-              if (v.high_margin_mv !== '' && v.high_margin_mv != null) rec.high_margin_mv = Number(v.high_margin_mv);
-              if (v.low_margin_mv !== '' && v.low_margin_mv != null) rec.low_margin_mv = Number(v.low_margin_mv);
-              cur.receivers[v.net] = rec;
-            }
-          }
-          form.elements.advanced.value = JSON.stringify(cur, null, 2);
-        } catch (_e) { /* keep user JSON if invalid */ }
+        writeDraft(form);
+        showSharedInfo(form);
         if (onDirty) onDirty();
       };
+      // A reclassified or deleted row must not reappear when recognition finishes.
+      const tables = {reg:regs,load:loads,sl:seriesLinks,sw:draftSwitchers,vic:draftVictims};
+      const markEdited = e => {
+        const el=e.target;
+        for (const [type,rows] of Object.entries(tables)) {
+          const index=el.dataset[type+'I'] ?? el.dataset[type+'Del'];
+          const row=rows[index];
+          if (!row) continue;
+          const key=el.dataset[type+'K'];
+          generated.delete(row);
+          if (!key || ['net','refdes','output_net'].includes(key)) omitted.add(identity(type,row));
+          if (key==='current_a') {
+            estimates.delete(row);
+            manualCurrent.add(row);
+            previousCurrent.delete(row);
+          }
+          return;
+        }
+        const ref=el.dataset.capDel ?? capModels[el.dataset.capI]?.[0];
+        if (ref) {
+          generated.delete(draftIntent.models.capacitors[ref]);
+          if (el.dataset.capK==='ref' || el.dataset.capDel!=null) omitted.add('cap:'+ref);
+        }
+      };
+      // Capture before the row handler changes its identity or redraws the table.
+      for (const el of host.querySelectorAll('.pi-tbl-in,.pi-tbl-del')) {
+        el.addEventListener(el.matches('button')?'click':el.hasAttribute('data-cap-i')?'change':'input',markEdited,true);
+      }
 
+      for (const [field, rows, type] of [['switch_net', draftSwitchers, 'sw'], ['victim_net', draftVictims, 'vic']]) {
+        form.elements[field].onchange = () => {
+          const net = form.elements[field].value;
+          form.elements[field].dataset.auto = String(!net);
+          const index = rows.findIndex(r => r.net === net);
+          if (!net) rows.length = 0;
+          else if (index > 0) rows.unshift(...rows.splice(index, 1));
+          else if (index < 0) rows.unshift({net});
+          if (rows.length || !net) syncPrimary(type);
+          if (type==='sw') fillConditions(form);
+          syncJson();
+          renderStructuredIntentTables(form, onDirty);
+        };
+      }
       host.querySelectorAll('[data-reg-i]').forEach(el => {
         el.oninput = el.onchange = () => {
           const idx = Number(el.dataset.regI);
@@ -244,9 +796,19 @@
             const v = el.value.trim();
             if (v === '') delete draftIntent.regulators[idx][key];
             else draftIntent.regulators[idx][key] = Number(v);
+            if (key==='voltage_v') fillConditions(form);
           } else {
             draftIntent.regulators[idx][key] = el.value.trim();
+            if (key === 'refdes') pickDevice('reg', draftIntent.regulators[idx]);
+            if (key === 'refdes' || key.endsWith('net')) {
+              choices = boardChoices();
+              updateFields(form);
+              renderStructuredIntentTables(form, onDirty);
+            }
           }
+          const reg=draftIntent.regulators[idx];
+          if (reg.voltage_v && (reg.kind==='source' || reg.input_net)) unresolved.delete(reg);
+          else unresolved.add(reg);
           syncJson();
         };
       });
@@ -258,9 +820,24 @@
           if (el.type === 'number') {
             const v = el.value.trim();
             if (v === '') delete draftIntent.loads[idx][key];
-            else draftIntent.loads[idx][key] = Number(v);
+            else setCurrent(draftIntent.loads[idx],Number(v));
+            el.nextElementSibling?.remove();
+            fillConditions(form);
           } else {
             draftIntent.loads[idx][key] = el.value.trim();
+            const row = draftIntent.loads[idx];
+            if (key === 'refdes') pickDevice('load', row);
+            if (key === 'net') {
+              const valid = c.loads.get(row.net);
+              if (!valid?.has(row.refdes) && !connected(row.refdes).includes(row.net)) {
+                row.refdes = valid?.values().next().value || '';
+              }
+            }
+            if (key === 'refdes' || key.endsWith('net')) {
+              choices = boardChoices();
+              updateFields(form);
+              renderStructuredIntentTables(form, onDirty);
+            }
           }
           syncJson();
         };
@@ -281,13 +858,19 @@
       });
       const addReg = host.querySelector('[data-add-reg]');
       if (addReg) addReg.onclick = () => {
-        draftIntent.regulators.push({ refdes: '', kind: 'ldo', input_net: '', output_net: '', voltage_v: 3.3 });
+        const row = { refdes: '', kind: 'ldo', input_net: '', output_net: '', voltage_v: 3.3 };
+        row.refdes = [...(c.sources)].find(ref => !draftIntent.regulators.some(r => r.refdes === ref)) || '';
+        if (row.refdes) pickDevice('reg', row);
+        draftIntent.regulators.push(row);
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
       const addLoad = host.querySelector('[data-add-load]');
       if (addLoad) addLoad.onclick = () => {
-        draftIntent.loads.push({ refdes: '', net: form.elements.net?.value?.trim() || '', current_a: 0.1 });
+        const row = { refdes: '', net: form.elements.net?.value?.trim() || '', current_a: 0.1 };
+        row.refdes = [...(c.loads.get(rail) || [])].find(ref => !draftIntent.loads.some(r => r.refdes === ref && r.net === rail)) || '';
+        if (row.refdes) pickDevice('load', row);
+        draftIntent.loads.push(row);
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -299,9 +882,15 @@
           if (el.type === 'number') {
             const v = el.value.trim();
             if (v === '') delete draftIntent.series_links[idx][key];
-            else draftIntent.series_links[idx][key] = Number(v);
+            else draftIntent.series_links[idx][key] = nativeValue(key, v);
           } else {
             draftIntent.series_links[idx][key] = el.value.trim();
+            if (key === 'refdes') pickDevice('sl', draftIntent.series_links[idx]);
+            if (key === 'refdes' || key.endsWith('net')) {
+              choices = boardChoices();
+              updateFields(form);
+              renderStructuredIntentTables(form, onDirty);
+            }
           }
           syncJson();
         };
@@ -316,7 +905,10 @@
       const addSl = host.querySelector('[data-add-sl]');
       if (addSl) addSl.onclick = () => {
         if (!Array.isArray(draftIntent.series_links)) draftIntent.series_links = [];
-        draftIntent.series_links.push({ refdes: '', input_net: '', output_net: '', resistance_ohm: 0.05 });
+        const row = { refdes: '', input_net: '', output_net: '', resistance_ohm: 0.05 };
+        row.refdes = [...(c.series)].find(ref => !draftIntent.series_links.some(r => r.refdes === ref)) || '';
+        if (row.refdes) pickDevice('sl', row);
+        draftIntent.series_links.push(row);
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -347,6 +939,10 @@
               delete entry[key];
               if (v === '') delete entry[canonKey];
               else entry[canonKey] = Number(v) * scale;
+              if (key==='c_nf') {
+                if (entry.nominal_f>0) unresolved.delete(entry);
+                else unresolved.add(entry);
+              }
             } else {
               if (v === '') delete entry[key];
               else entry[key] = Number(v);
@@ -364,13 +960,13 @@
         };
       });
       const addCap = host.querySelector('[data-add-cap]');
+      if (addCap) addCap.disabled = !c.refs.some(ref => !usedCaps.has(ref));
       if (addCap) addCap.onclick = () => {
         if (!draftIntent.models || typeof draftIntent.models !== 'object') draftIntent.models = {};
         if (!draftIntent.models.capacitors || typeof draftIntent.models.capacitors !== 'object') draftIntent.models.capacitors = {};
-        let k = 'C_NEW';
-        let n = 1;
-        while (draftIntent.models.capacitors[k]) { n += 1; k = 'C_NEW_' + n; }
-        draftIntent.models.capacitors[k] = { nominal_f: 100e-9, esr_ohm: 0.015, esl_h: 0.4e-9 };
+        const k = [...c.caps, ...c.refs].find(ref => !usedCaps.has(ref));
+        if (!k) return;
+        draftIntent.models.capacitors[k] = { nominal_f: readCapacitance(c.parts.get(k)) ?? 100e-9, esr_ohm: 0.015, esl_h: 0.4e-9 };
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -382,23 +978,27 @@
           if (el.type === 'number') {
             const v = el.value.trim();
             if (v === '') delete draftSwitchers[idx][key];
-            else draftSwitchers[idx][key] = Number(v);
+            else draftSwitchers[idx][key] = nativeValue(key, v);
           } else {
+            if (key === 'net' && draftSwitchers[idx].net !== el.value) delete draftSwitchers[idx].hot_loops;
             draftSwitchers[idx][key] = el.value.trim();
           }
+          if (idx === 0) syncPrimary('sw');
           syncJson();
         };
       });
       host.querySelectorAll('[data-sw-del]').forEach((btn) => {
         btn.onclick = () => {
           draftSwitchers.splice(Number(btn.dataset.swDel), 1);
+          syncPrimary('sw');
           syncJson();
           renderStructuredIntentTables(form, onDirty);
         };
       });
       const addSw = host.querySelector('[data-add-sw]');
       if (addSw) addSw.onclick = () => {
-        draftSwitchers.push({ net: '', topology: 'buck', vin_v: 12, vout_v: 3.3, frequency_hz: 500000 });
+        draftSwitchers.push({ net: [...c.switches].find(n => !draftSwitchers.some(r => r.net === n)) || '', topology: 'buck', vin_v: 12, vout_v: 3.3, frequency_hz: 500000 });
+        if (draftSwitchers.length === 1) syncPrimary('sw');
         syncJson();
         renderStructuredIntentTables(form, onDirty);
       };
@@ -408,21 +1008,127 @@
           const key = el.dataset.vicK;
           if (!draftVictims[idx]) return;
           draftVictims[idx][key] = el.type === 'number' && el.value.trim() !== '' ? Number(el.value) : el.value.trim();
+          if (idx === 0) syncPrimary('vic');
           syncJson();
         };
       });
       host.querySelectorAll('[data-vic-del]').forEach((btn) => {
         btn.onclick = () => {
           draftVictims.splice(Number(btn.dataset.vicDel), 1);
+          syncPrimary('vic');
           syncJson();
           renderStructuredIntentTables(form, onDirty);
         };
       });
       const addVic = host.querySelector('[data-add-vic]');
       if (addVic) addVic.onclick = () => {
-        draftVictims.push({ net: '', family: 'cmos', high_margin_mv: '', low_margin_mv: '' });
+        draftVictims.push({ net: [...c.victims].find(n => !draftVictims.some(r => r.net === n)) || '', family: 'cmos', high_margin_mv: '', low_margin_mv: '' });
+        if (draftVictims.length === 1) syncPrimary('vic');
         syncJson();
         renderStructuredIntentTables(form, onDirty);
+      };
+    }
+
+    // Trial values in A and A/µs. Explicit presets change the selected operating point,
+    // while the same device, voltage and environment lookup is used for all modes.
+    const profiles = {
+      general:{label:'通用',current:0.5,step:0.25,slew:2.5},
+      load:{label:'负载',current:2,step:1,slew:5},
+      high:{label:'高功率',current:6,step:3,slew:15},
+    };
+    const manualCurrent=new WeakSet(), previousCurrent=new WeakMap();
+    let profile='auto';
+    function setCurrent(row,amps) {
+      distributeCurrent(row.pin_groups || [],amps,g=>g.current_a,true);
+      row.current_a=amps;
+      row.confirmed=false;
+    }
+    function fillConditions(form) {
+      const f=form.elements, net=f.net.value, ref=f.load_ref.value;
+      const row=draftIntent.loads.find(r=>r.net===net && r.refdes===ref);
+      const reg=draftIntent.regulators.find(r=>r.output_net===net);
+      const a=projectData.analysis || {}, preset=profiles[profile];
+      const put=(key,value)=>{
+        if (f[key].dataset.edited) return;
+        f[key].value=formValue(key,value);
+      };
+      for (const r of [...draftIntent.loads,...draftSwitchers]) {
+        if (previousCurrent.has(r)) {
+          Object.assign(r,previousCurrent.get(r));
+          previousCurrent.delete(r);
+        }
+      }
+      const sw=draftSwitchers[0];
+      for (const r of draftSwitchers) {
+        if (r.current_a==null) { r.current_a=profiles.general.current; estimates.add(r); }
+        r.frequency_hz ??= 500000;
+        r.rise_ns ??= 4;
+        r.fall_ns ??= 6;
+        r.phases ??= 1;
+        r.topology ||= (r.vin_v && r.vout_v && r.vin_v<r.vout_v) ? 'boost' : 'buck';
+      }
+      if (preset) for (const r of [row,sw]) {
+        if (!r || r.confirmed || manualCurrent.has(r)) continue;
+        previousCurrent.set(r,{current_a:r.current_a, ...(r.pin_groups ? {pin_groups:r.pin_groups} : {})});
+        if (r===row) {
+          if (r.pin_groups) r.pin_groups=r.pin_groups.map(g=>({...g}));
+          setCurrent(r,preset.current);
+        } else r.current_a=preset.current;
+      }
+      const amps=row?.current_a ?? knownCurrent(net,ref) ?? a.current_a;
+      const p=preset || (amps>5 ? profiles.high : amps>=2 ? profiles.load : profiles.general);
+      const step=amps>0 ? Math.min(p.step,amps/2) : p.step;
+      const useTrial=preset && !row?.confirmed;
+      put('step_a',useTrial ? step : a.step_a ?? row?.load_step?.step_a ?? step);
+      put('slew_a_per_us',useTrial ? p.slew : a.slew_a_per_us ?? row?.load_step?.slew_a_per_us ?? p.slew);
+      put('loop_bandwidth_hz',a.loop_bandwidth_hz ?? reg?.loop_bandwidth_hz);
+      put('load_line_ohm',a.load_line_ohm ?? reg?.load_line_ohm);
+      const rules=typeof getActiveDesignRules==='function' ? getActiveDesignRules() : {};
+      put('ambient_temp_c',a.ambient_temp_c ?? valueOf('phyAdvAmbientTempC') ?? projectData.ambient_temp_c ?? rules?.ambientTempC ?? 25);
+      const thermal=a.thermal || {};
+      const h=thermal.h_conv_top_w_per_m2k;
+      put('h_conv_w_m2k',a.h_conv_w_m2k ?? (h===thermal.h_conv_bottom_w_per_m2k ? h : undefined));
+      put('emissivity',a.emissivity ?? thermal.emissivity);
+      const volts=Math.abs(railVoltage(net) || 3.3);
+      const mv=ratio=>Number((volts*1000*ratio).toFixed(3));
+      for (const [key,ratio] of [['total_tolerance',0.05],['dc_tolerance',0.03],['ac_tolerance',0.02]]) {
+        const value=a[key] ?? row?.[key] ?? mv(ratio);
+        // The scalar form cannot represent asymmetric or percentage limits.
+        put(key,finite(value));
+      }
+      put('dc_accuracy_pct_or_v',a.dc_accuracy_pct_or_v ?? reg?.dc_accuracy_pct_or_v ?? '1%');
+      const ripple=a.ripple_mv;
+      put('ripple_mv',Array.isArray(ripple) ? ripple.join(', ') : ripple==null ? mv(0.005) : finite(ripple));
+      for (const key of sourceFields) f[key].value=formValue(key,sw?.[key]);
+      for (const key of receiverFields) f[key].value=formValue(key,draftVictims[0]?.[key]);
+    }
+
+    function bindProfiles(form, invalidate) {
+      const select=form.querySelector('[data-pi-profile]'), note=form.querySelector('[data-profile-note]');
+      for (const [key,p] of Object.entries(profiles)) select.add(new Option(p.label,key));
+      const risk=document.createElement('dialog');
+      risk.className='pi-study pi-risk';
+      risk.innerHTML='<form method="dialog"><strong>高功率试算风险确认</strong>'+
+        '<p>不推荐在此工况或设计参数下使用本软件仿真。简化模型可能低估局部温升、瞬态电流和故障能量。依据结果直接上电，可能导致器件损坏、导线过热、起火或人身伤害。</p>'+
+        '<p>结果仅供初步探索。请由专业人员独立核算并验证保护措施，切勿将结果作为上电或安全验收依据。</p>'+
+        '<p data-risk-target></p><button value="cancel" autofocus>取消</button> <button value="accept">已知悉风险，仍应用试算参数</button></form>';
+      document.body.appendChild(risk);
+      select.onchange=()=>{
+        const value=select.value, id=serial;
+        select.value=profile;
+        const commit=()=>{
+          if (!dialog.open || token!==state.boardToken || id!==serial || boardRead!==state.boardReadVersion) return;
+          try { parseAdvancedJson(form); }
+          catch (_) { note.textContent='请先修正高级 JSON 或恢复工程默认配置。'; return; }
+          profile=select.value=value;
+          dialog._fill();
+          invalidate();
+        };
+        if (value!=='high') { commit(); return; }
+        risk.querySelector('[data-risk-target]').textContent='试算电流 '+profiles.high.current+' A，已确认及手动填写的电流保持不变。';
+        risk.returnValue='';
+        risk.onclose=()=>{ if (risk.returnValue==='accept') commit(); };
+        risk.showModal();
       };
     }
 
@@ -436,15 +1142,20 @@
           '<button type="button" data-close>关闭</button></header>'+
           '<form class="pi-bar pi-controls">'+
           '<div class="pi-auto-banner" data-auto-banner hidden></div>'+
-          [['net','电源网络'],['load_ref','负载位号'],['step_a','阶跃 A'],['slew_a_per_us','斜率 A/µs'],['loop_bandwidth_hz','环路带宽 Hz'],
-           ['f_min_hz','起始频率 Hz'],['f_max_hz','终止频率 Hz'],['n_points','频点数'],
+          '<div class="pi-shared" data-pi-shared aria-label="共享器件信息"><div data-pi-overview></div><div data-pi-detail hidden></div></div>'+
+          '<div class="pi-profile"><label>工况预设<select data-pi-profile><option value="auto" selected>智能识别</option></select></label>'+
+          '<span data-profile-note aria-live="polite"></span></div>'+
+          [['net','电源网络'],['source_ref','电源位号'],['load_ref','负载位号'],['step_a','阶跃 A'],['slew_a_per_us','斜率 A/µs'],['loop_bandwidth_hz','环路带宽 kHz'],
+           ['f_min_hz','起始频率 Hz'],['f_max_hz','终止频率 MHz'],['n_points','频点数'],
            ['total_tolerance','总容差 mV'],['dc_tolerance','直流容差 mV'],['ac_tolerance','交流容差 mV'],
-           ['dc_accuracy_pct_or_v','稳压精度 V 或 %'],['ripple_mv','纹波峰值 mV'],['load_line_ohm','负载线 Ω'],
+           ['dc_accuracy_pct_or_v','稳压精度 V 或 %'],['ripple_mv','纹波峰值 mV'],['load_line_ohm','负载线 mΩ'],
            ['ambient_temp_c','环境温度 °C'],['h_conv_w_m2k','对流系数 W/m²K'],['emissivity','热辐射率'],['dx_mm','网格 mm'],
-           ['switch_net','开关网络'],['vin_v','输入电压 V'],['vout_v','输出电压 V'],['current_a','输出电流 A'],['frequency_hz','开关频率 Hz'],['phases','相数'],
+           ['switch_net','开关网络'],['vin_v','输入电压 V'],['vout_v','输出电压 V'],['current_a','输出电流 A'],['frequency_hz','开关频率 kHz'],['phases','相数'],
            ['rise_ns','上升沿 ns'],['fall_ns','下降沿 ns'],['qrr_nc','恢复电荷 nC'],['dead_ns','死区 ns'],['loop_nh','回路电感 nH'],
            ['scan_radius_mm','搜索半径 mm'],['field_height_mm','切片高度 mm'],['victim_net','接收网络'],['high_margin_mv','高态容限 mV'],['low_margin_mv','低态容限 mV']].map(([k,t])=>
-             '<label data-pi-field="'+k+'">'+t+'<input placeholder="使用配置" name="'+k+'" '+(/net|ref|accuracy|ripple/.test(k)?'':'type="number" min="0" step="any"')+'></label>').join('')+
+             '<label data-pi-field="'+k+'">'+t+(/net|ref/.test(k)
+               ? '<select name="'+k+'"></select>'
+               : '<input placeholder="使用配置" name="'+k+'" '+(/accuracy|ripple/.test(k)?'':'type="number" min="'+(k==='ambient_temp_c'?'-273.15':'0')+'" step="any"')+'>')+'</label>').join('')+
           '<label data-pi-field="topology">开关拓扑<select name="topology"><option value="">使用配置</option><option value="buck">Buck</option><option value="boost">Boost</option></select></label>'+
           '<label data-pi-field="family">接收端<select name="family"><option value="">使用配置</option><option value="cmos">CMOS</option><option value="open_drain">开漏</option><option value="series">串联端接</option><option value="parallel">并联端接</option><option value="lvds">LVDS</option><option value="analog">模拟高阻</option><option value="undriven">无驱动</option></select></label>'+
           '<label data-pi-field="mesh_backend">直流网格<select name="mesh_backend"><option value="">使用配置</option><option value="fvm_cartesian">笛卡尔</option><option value="tri_p1">三角形</option></select></label>'+
@@ -453,7 +1164,7 @@
             '<button type="button" data-import>导入功率树与模型</button><input type="file" multiple hidden data-model-files>'+
             '<button type="button" data-export disabled>导出结果</button>'+
           '</div>'+
-          '<details class="pi-subdrawer" data-intent-drawer><summary>电源树器件表（稳压器 / 负载，可直接表格编辑）</summary><div data-intent-tables></div></details>'+
+          '<details class="pi-subdrawer" data-intent-drawer open><summary>电源树器件表</summary><div data-intent-tables></div></details>'+
           '<details class="pi-subdrawer"><summary>高级 JSON（仅排查 / 批量导入用，常规参数请直接在上方表单填写）</summary><p class="pi-hint">功率树和器件模型放在 intent 内。多个纹波峰值用英文逗号分隔，留空沿用当前工程。</p><textarea aria-label="分析参数 JSON" name="advanced" rows="8" spellcheck="false"></textarea></details>'+
           '</form><div class="pi-main pi-stack"></div>';
         document.body.appendChild(dialog);
@@ -462,12 +1173,15 @@
         const config=(opts)=>{
           const forSave = Boolean(opts && opts.forSave);
           const cfg=parseAdvancedJson(form);
+          for (const key of ['net','load_ref','source_ref','switch_net']) {
+            if (!form.elements[key].value) delete cfg[key];
+          }
           const allowed = forSave ? null : (tabFields[active] || null);
           const src={}, receiver={};
           for(const input of form.elements) if(input.name && input.name!=='advanced' && input.value.trim()) {
             const key=input.name;
             if (allowed && !allowed.has(key)) continue;
-            const value=input.type==='number'?Number(input.value):input.value.trim();
+            const value=input.type==='number'?nativeValue(key, input.value):input.value.trim();
             if (sourceFields.has(key)) src[key]=value;
             else if (['family','high_margin_mv','low_margin_mv'].includes(key)) receiver[key]=value;
             else if (key==='ripple_mv') {
@@ -478,6 +1192,8 @@
           }
           const includeNoise = forSave || active === 'crosstalk';
           if (includeNoise) {
+            if (!form.elements.switch_net.value) cfg.switchers=[];
+            if (!form.elements.victim_net.value) delete cfg.victims;
             if(Object.keys(src).length || (cfg.switch_net && cfg.switchers?.length)) {
               cfg.switchers=cfg.switchers||[];
               const first=cfg.switchers[0]||{};
@@ -487,7 +1203,7 @@
             }
             const victim=form.elements.victim_net.value.trim();
             if(victim) {
-              cfg.victims=[victim];
+              cfg.victims=[...new Set([victim,...(cfg.victims || []).slice(1)])];
               cfg.receivers=cfg.receivers||{};
               cfg.receivers[victim]={...cfg.receivers[victim],...receiver};
             } else if(Object.keys(receiver).length) throw Error('请指定接收网络。');
@@ -497,13 +1213,18 @@
             delete cfg.victims;
             delete cfg.receivers;
           }
-          cfg.intent = {
-            ...(cfg.intent && typeof cfg.intent === 'object' ? cfg.intent : {}),
-            regulators: draftIntent.regulators,
-            loads: draftIntent.loads,
-            series_links: normalizeSeriesLinks(draftIntent.series_links),
-            models: draftIntent.models,
-          };
+          cfg.intent = {...cfg.intent,...tableIntent(form)};
+          if (cfg.ambient_temp_c!=null) cfg.intent.ambient_temp_c=cfg.ambient_temp_c;
+          if (cfg.emissivity!=null || cfg.h_conv_w_m2k!=null) {
+            cfg.thermal={...cfg.thermal};
+            if (cfg.emissivity!=null) cfg.thermal.emissivity=cfg.emissivity;
+            if (cfg.h_conv_w_m2k!=null) {
+              cfg.thermal.h_conv_top_w_per_m2k=cfg.h_conv_w_m2k;
+              cfg.thermal.h_conv_bottom_w_per_m2k=cfg.h_conv_w_m2k;
+            }
+          }
+          const probe=draftIntent.loads.find(row=>row.net===cfg.net && row.refdes===cfg.load_ref);
+          if (probe && cfg.current_a!=null) cfg.current_a=probe.current_a;
           return cfg;
         };
         const invalidate=()=>{
@@ -514,8 +1235,50 @@
           }
         };
         form.oninput=(e)=>{
-          if (e && e.target && e.target.closest && e.target.closest('[data-intent-tables]')) return;
+          if (e.target.closest('[data-intent-tables],[data-pi-profile]')) return;
+          const key=e.target.name;
+          const type=sourceFields.has(key) ? 'sw' : receiverFields.includes(key) ? 'vic' : '';
+          if (key && key!=='advanced') e.target.dataset.edited='true';
+          if (key==='step_a' || key==='slew_a_per_us') writeDraft(form);
+          if (type) {
+            const row=(type==='sw' ? draftSwitchers : draftVictims)[0];
+            if (row) {
+              generated.delete(row);
+              if (key==='current_a') {
+                estimates.delete(row);
+                manualCurrent.add(row);
+                previousCurrent.delete(row);
+              }
+              if (!e.target.value) delete row[key];
+              else row[key]=e.target.type==='number'?nativeValue(key,e.target.value):e.target.value;
+              writeDraft(form);
+            }
+            const peer=form.querySelector('[data-'+type+'-i="0"][data-'+type+'-k="'+key+'"]');
+            if (peer) peer.value=e.target.value;
+          }
+          showSharedInfo(form);
           invalidate();
+        };
+        bindProfiles(form,invalidate);
+        bindDeviceInfo(form);
+        dialog._fill=()=>{
+          fillConditions(form);
+          writeDraft(form);
+          renderStructuredIntentTables(form,invalidate);
+          showSharedInfo(form);
+        };
+        const recognize=()=>{
+          importDevices(form);
+          const f=form.elements, a=projectData.analysis || {};
+          for (const key of ['net','load_ref','source_ref','switch_net','victim_net']) {
+            if (f[key].dataset.edited) continue;
+            const saved=key==='switch_net' ? draftSwitchers[0]?.net : key==='victim_net' ? draftVictims[0]?.net :
+              f.net.dataset.edited && a.net!==f.net.value ? '' : a[key];
+            setSelection(f[key],saved || '');
+          }
+          updateFields(form);
+          dialog._fill();
+          renderAutoBanner();
         };
         const picker=form.querySelector('[data-model-files]');
         form.querySelector('[data-import]').onclick=()=>picker.click();
@@ -537,122 +1300,93 @@
               series_links: normalizeSeriesLinks(Array.isArray(intent.series_links) ? JSON.parse(JSON.stringify(intent.series_links)) : []),
               models: intent.models && typeof intent.models === 'object' ? JSON.parse(JSON.stringify(intent.models)) : {},
             };
-            form.elements.advanced.value=JSON.stringify({...analysis,...cfg,intent},null,2);
-            syncFormFromConfig(form, analysis);
-            renderStructuredIntentTables(form, invalidate);
+            projectData={...intent,analysis:{...projectData.analysis,...analysis}};
+            form.elements.advanced.value=JSON.stringify({...cfg,...analysis,intent},null,2);
+            syncFormFromConfig(form, projectData.analysis);
+            recognize();
             const tblDrawer = form.querySelector('[data-intent-drawer]');
             if (tblDrawer) tblDrawer.open = true;
-            renderAutoBanner();
+            invalidate();
             main.textContent='已导入 '+files.length+' 个文件。可在上方「电源树器件表」直接核对修改，保存后写入工程。';
             EpTelemetry.trackPrimaryAction('physics','integrity_import');
           } catch(err) { if(id===serial) main.textContent=err.message; }
           finally { picker.value=''; }
         };
-        const collectAutoData=()=>{
-          const intentData=state.intentData||{};
-          const inference=intentData.analysis?.inference||null;
-          const loads=Array.isArray(intentData.loads)?intentData.loads:[];
-          const switchers=Array.isArray(intentData.analysis?.switchers)?intentData.analysis.switchers:[];
-          const seen=new Set();
-          const probes=[];
-          const pushProbe=(net,refdes,tag)=>{
-            if(!net||!refdes) return;
-            const k=net+'\u0000'+refdes;
-            if(seen.has(k)) return;
-            seen.add(k);
-            probes.push({net,refdes,tag:tag||''});
-          };
-          const pp=Array.isArray(inference?.primary_probe)&&inference.primary_probe.length>=2?inference.primary_probe:null;
-          if(pp) pushProbe(String(pp[0]),String(pp[1]),'默认');
-          for(const l of loads) {
-            if(l&&l.net&&l.refdes) {
-              const cur=Number.isFinite(Number(l.current_a))?Number(l.current_a).toFixed(3)+' A':'';
-              pushProbe(String(l.net),String(l.refdes),cur);
-            }
-          }
-          const loadFlow=inference?.load_flow_a&&typeof inference.load_flow_a==='object'?inference.load_flow_a:null;
-          if(loadFlow) {
-            for(const [net,refMap] of Object.entries(loadFlow)) {
-              if(!refMap||typeof refMap!=='object') continue;
-              for(const [refdes,amps] of Object.entries(refMap)) {
-                const cur=Number.isFinite(Number(amps))?'上游折算 '+Number(amps).toFixed(3)+' A':'上游折算';
-                pushProbe(String(net),String(refdes),cur);
-              }
-            }
-          }
-          return {inference,pp,probes,switchers};
-        };
         const renderAutoBanner=()=>{
           const banner=form.querySelector('[data-auto-banner]');
-          if(!banner) return;
-          const {inference,pp,probes,switchers}=collectAutoData();
-          if(active==='crosstalk') {
-            const swNets=switchers.filter(s=>s&&s.net);
-            if(swNets.length) {
-              if(!form.elements.switch_net.value.trim()) {
-                form.elements.switch_net.value=String(swNets[0].net);
-              }
-              const curSw=form.elements.switch_net.value.trim();
-              const opts=swNets.map(s=>{
-                const net=String(s.net);
-                const topo=s.topology?' ('+String(s.topology).toUpperCase()+')':'';
-                const loops=Array.isArray(s.hot_loops)&&s.hot_loops.length?' · '+s.hot_loops.length+' 段热回路':'';
-                return '<option value="'+escapeHtml(net)+'"'+(curSw===net?' selected':'')+'>'+escapeHtml(net+topo+loops)+'</option>';
-              }).join('');
-              banner.hidden=false;
-              banner.innerHTML='<span class="pi-auto-banner-msg">已从自动电源树识别 '+swNets.length+' 路开关节点，可直接点击「计算」或切换开关网络：</span>'+
-                '<select class="pi-auto-pick" data-switch-pick aria-label="快捷选择自动识别的开关网络">'+opts+'</select>';
-              const sel=banner.querySelector('[data-switch-pick]');
-              if(sel) sel.onchange=()=>{
-                form.elements.switch_net.value=sel.value;
-                invalidate();
-              };
-              return;
-            }
-            if(inference) {
-              banner.hidden=false;
-              banner.innerHTML='<span class="pi-auto-banner-msg">自动电源树未发现可追踪的开关节点，可手动填写开关网络进行预览。</span>';
-              return;
-            }
-            banner.hidden=true;
-            banner.innerHTML='';
-            return;
-          }
-          if(!inference && !probes.length) {
-            banner.hidden=true;
-            banner.innerHTML='';
-            return;
-          }
-          const msg=pp
-            ? '已从工程自动重建电源树（默认探针：'+escapeHtml(pp[0])+' · '+escapeHtml(pp[1])+'），可直接点击「计算」'
-            : '已从工程自动识别 '+probes.length+' 个供电探针，可快捷选择或直接点击「计算」';
-          const curKey=form.elements.net.value.trim()+'\u0000'+form.elements.load_ref.value.trim();
-          const opts=['<option value="">— 快捷切换推断探针 —</option>'].concat(
-            probes.map(p=>{
-              const val=p.net+'\u0000'+p.refdes;
-              const txt=p.net+' · '+p.refdes+(p.tag?' ('+p.tag+')':'');
-              return '<option value="'+escapeHtml(val)+'"'+(curKey===val?' selected':'')+'>'+escapeHtml(txt)+'</option>';
-            })
-          ).join('');
           banner.hidden=false;
-          banner.innerHTML='<span class="pi-auto-banner-msg">'+msg+'</span>'+
-            (probes.length?'<select class="pi-auto-pick" data-probe-pick aria-label="快捷切换自动推断探针">'+opts+'</select>':'');
-          const sel=banner.querySelector('[data-probe-pick]');
-          if(sel) sel.onchange=()=>{
-            if(!sel.value) return;
-            const [net,refdes]=sel.value.split('\u0000');
-            form.elements.net.value=net||'';
-            form.elements.load_ref.value=refdes||'';
-            invalidate();
-          };
+          banner.innerHTML='<span class="pi-auto-banner-msg"></span><button type="button">恢复工程默认配置</button>';
+          banner.firstChild.textContent = topology
+            ? '已识别 '+choices.nets.length+' 个网络、'+choices.refs.length+' 个位号。器件表已自动填入，悬停位号或类型查看详情。'
+            : '当前使用工程电源树。'+(topology === null ? '拓扑暂不可用，可点击「更新识别」重试。' : '正在读取板级拓扑…');
+          const refresh=document.createElement('button');
+          refresh.type='button';
+          refresh.textContent='更新识别';
+          refresh.dataset.piRefresh='';
+          refresh.onclick=()=>dialog._lookup(true);
+          banner.appendChild(refresh);
+          banner.querySelector('button').onclick=()=>{dialog._defaults(); invalidate();};
+        };
+        form.elements.net.onchange=()=>{
+          form.elements.net.dataset.auto=String(!form.elements.net.value);
+          for (const el of [form.elements.load_ref,form.elements.source_ref]) {
+            delete el.dataset.auto;
+            delete el.dataset.edited;
+            el.value='';
+          }
+          updateFields(form);
+          dialog._fill();
+          invalidate();
+        };
+        for (const el of [form.elements.load_ref,form.elements.source_ref]) el.onchange=()=>{
+          el.dataset.auto=String(!el.value);
+          dialog._fill();
+        };
+        dialog._defaults=()=>{
+          projectIntent=state.intentData;
+          projectData=projectIntent || {};
+          omitted.clear();
+          profile='auto';
+          const {regulators=[],loads=[],series_links=[],models={},analysis={}}=state.intentData||{};
+          draftIntent=JSON.parse(JSON.stringify({regulators:regulators || [],loads:loads || [],series_links:normalizeSeriesLinks(series_links),models:models || {}}));
+          form.reset();
+          form.querySelector('[data-intent-drawer]').open=true;
+          for (const el of form.querySelectorAll('[data-auto],[data-edited]')) {
+            delete el.dataset.auto;
+            delete el.dataset.edited;
+          }
+          form.elements.advanced.value=JSON.stringify({...analysis,intent:draftIntent},null,2);
+          syncFormFromConfig(form,analysis);
+          recognize();
+        };
+        dialog._lookup=async(refresh=false)=>{
+          const id=++lookupId, board=token, read=state.boardReadVersion, intent=state.intentData;
+          const button=form.querySelector('[data-pi-refresh]');
+          if (button) { button.disabled=true; button.textContent='识别中…'; }
+          let result;
+          try { result=await TopologyWorkbench.forIntegrity(board, refresh); }
+          catch (_) { result=null; }
+          if (id!==lookupId || board!==state.boardToken || board!==token) return;
+          if (read!==state.boardReadVersion || intent!==state.intentData) {
+            renderAutoBanner();
+            return;
+          }
+          if (result && result===topology && !refresh) { renderAutoBanner(); return; }
+          if (!result && topology && refresh) {
+            renderAutoBanner();
+            form.querySelector('.pi-auto-banner-msg').textContent='识别更新失败，已保留上次结果，请重试。';
+            return;
+          }
+          topology=result;
+          recognize();
+          if (last || refresh || form.querySelector('.pi-run').disabled) invalidate();
         };
         dialog._renderAutoBanner=renderAutoBanner;
-        dialog._renderTables=()=>renderStructuredIntentTables(form, invalidate);
         dialog.querySelector('[data-close]').onclick=()=>dialog.close();
         dialog.onclose=()=>{serial++;form.querySelector('.pi-run').disabled=false;};
         dialog.querySelectorAll('[data-analysis]').forEach(el=>el.onclick=()=>open(el.dataset.analysis));
         dialog.querySelector('[data-save]').onclick=async()=>{
-          if(token!==state.boardToken) return;
+          if(token!==state.boardToken || boardRead!==state.boardReadVersion) return;
           const saveBtn = dialog.querySelector('[data-save]');
           try {
             const {intent={},...analysis}=config({ forSave: true });
@@ -682,7 +1416,7 @@
         };
         form.onsubmit=async e=>{
           e.preventDefault();
-          if (token!==state.boardToken) {dialog.close();return;}
+          if (token!==state.boardToken || boardRead!==state.boardReadVersion) {dialog.close();return;}
           let cfg;
           try {
             cfg=config({ forSave: false });
@@ -719,6 +1453,22 @@
               PerformanceGuard.mergeRequestOptions({timeoutMs:180000}, guard)
             );
             if(id!==serial || token!==state.boardToken || response.board_token!==token) return;
+            if (active==='crosstalk' && !cfg.victims?.length && !draftVictims.length) {
+              // A signal in the directory alone is not evidence of noise coupling.
+              const scanned=new Set((response.noise?.sources || []).flatMap(s=>(s.victims || []).map(v=>v.net)));
+              for (const net of scanned) {
+                if (!net || omitted.has(identity('vic',{net}))) continue;
+                const row={...cfg.receivers?.[net],net};
+                generated.add(row);
+                draftVictims.push(row);
+              }
+              if (draftVictims.length) {
+                delete form.elements.victim_net.dataset.auto;
+                choices=boardChoices();
+                updateFields(form);
+                dialog._fill();
+              }
+            }
             last=response;download.disabled=false;
             IntegrityView.mount(main,response,item=>{dialog.close();locateTarget(item);});
           } catch(err) { if(id===serial) main.textContent=err.message; }
@@ -728,28 +1478,11 @@
           }
         };
       }
-      if (token!==state.boardToken) {
+      if (token!==state.boardToken || boardRead!==state.boardReadVersion || (!dialog.open && projectIntent!==state.intentData)) {
         token=state.boardToken;
-        const form=dialog.querySelector('form');
-        form.reset();
-        const {regulators,loads,series_links,models,analysis}=state.intentData||{};
-        draftIntent = {
-          regulators: Array.isArray(regulators) ? JSON.parse(JSON.stringify(regulators)) : [],
-          loads: Array.isArray(loads) ? JSON.parse(JSON.stringify(loads)) : [],
-          series_links: normalizeSeriesLinks(Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : []),
-          models: models && typeof models === 'object' ? JSON.parse(JSON.stringify(models)) : {},
-        };
-        form.elements.advanced.value=JSON.stringify({...analysis,intent:draftIntent},null,2);
-        syncFormFromConfig(form, analysis);
-        const pp=Array.isArray(analysis?.inference?.primary_probe)&&analysis.inference.primary_probe.length>=2
-          ? analysis.inference.primary_probe : null;
-        if (pp) {
-          if (!form.elements.net.value.trim()) form.elements.net.value=String(pp[0]);
-          if (!form.elements.load_ref.value.trim()) form.elements.load_ref.value=String(pp[1]);
-        } else if (!form.elements.net.value.trim()) {
-          form.elements.net.value=$('railSelect')?.value||'';
-        }
-        if (dialog._renderTables) dialog._renderTables();
+        boardRead=state.boardReadVersion;
+        topology=undefined;
+        dialog._defaults();
       }
       active=action;serial++;last=null;
       dialog.querySelector('[data-export]').disabled=true;
@@ -761,8 +1494,9 @@
         label.style.display=visibleFields.has(name)?'':'none';
       });
       if (dialog._renderAutoBanner) dialog._renderAutoBanner();
-      dialog.querySelector('.pi-main').textContent='核对上方表单参数后点击「计算」。稳压器与负载可在下方器件表中直接编辑，无需手动修改 JSON。';
-      if(!dialog.open) dialog.showModal();
+      showSharedInfo(dialog.querySelector('form'));
+      dialog.querySelector('.pi-main').textContent='核对上方参数后点击「计算」。稳压器与负载可在下方器件表中直接编辑。';
+      if(!dialog.open) { dialog.showModal(); dialog._lookup(); }
       EpTelemetry.trackPrimaryAction('physics','integrity_'+action);
     }
     document.addEventListener('click',e=>{
@@ -774,25 +1508,18 @@
         domains: ['power_intent', 'design_rules'],
         isActive: () => Boolean(dialog && dialog.open),
         onInvalidate: () => {
+          ++lookupId;
+          topology=undefined;
           serial++;
           last = null;
         },
-        onReload: () => {
+        onReload: async () => {
           if (!dialog || !dialog.open || token !== state.boardToken) return;
           const form = dialog.querySelector('form');
-          const { regulators, loads, series_links, models, analysis } = state.intentData || {};
-          draftIntent = {
-            regulators: Array.isArray(regulators) ? JSON.parse(JSON.stringify(regulators)) : [],
-            loads: Array.isArray(loads) ? JSON.parse(JSON.stringify(loads)) : [],
-            series_links: normalizeSeriesLinks(Array.isArray(series_links) ? JSON.parse(JSON.stringify(series_links)) : []),
-            models: models && typeof models === 'object' ? JSON.parse(JSON.stringify(models)) : {},
-          };
           if (form) {
-            form.elements.advanced.value = JSON.stringify({ ...analysis, intent: draftIntent }, null, 2);
-            syncFormFromConfig(form, analysis);
-            if (dialog._renderTables) dialog._renderTables();
-            if (dialog._renderAutoBanner) dialog._renderAutoBanner();
-            if (active) {
+            dialog._defaults();
+            await dialog._lookup();
+            if (active && dialog.open && token===state.boardToken) {
               form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
             }
           }

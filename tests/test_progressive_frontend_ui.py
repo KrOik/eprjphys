@@ -35,10 +35,20 @@ const escapeHtml = s => String(s)
 const fmtNum = (x,d) => Number(x ?? 0).toFixed(d);
 const normalizeSeverity = s => s;
 const showErrorBanner = (err) => { throw err; };
-const messages = [], showBanner = message => messages.push(message);
+let bannerOptions;
+const messages = [], showBanner = (message, level, opts) => {
+  bannerOptions = opts;
+  messages.push(message);
+};
+const hideBanner = () => { bannerOptions = undefined; };
 const AppStore = {refresh() {}, get: () => ({revision: {}, freshness: {}, conditions: {}})};
 const otaController = {confirmTask() {}};
 const EDS = {
+  ...(() => {
+    /* EDS components */
+    const { reading, currentScale, currents, frequency, scaleSeries } = EDS;
+    return { reading, currentScale, currents, frequency, scaleSeries };
+  })(),
   MetricAtom: o => JSON.stringify(o), EmptyState: o => o.description || o.title,
   TermText: (_key, label) => label,
 };
@@ -63,7 +73,9 @@ def _node(test: str, *names: str) -> None:
         [NODE, "--input-type=commonjs", "-"],
         cwd=ROOT,
         input=(
-            _PRELUDE
+            _PRELUDE.replace(
+                "/* EDS components */", (SRC / "js/components.js").read_text(encoding="utf-8")
+            )
             + source
             + "\n(async () => {\n"
             + test
@@ -388,6 +400,64 @@ def test_rail_batches_render_immediately_rank_and_do_not_steal_tab() -> None:
         "physics_analysis",
         "physics_widen",
         "physics_inspector",
+    )
+
+
+def test_gnd_via_button_recovers_cached_field_without_trial_sites() -> None:
+    _node(
+        r"""
+    mount('gndScaleError','btnGndPlaceVia','gndMeshInfo','gndProgressiveBar','gndFieldCanvas',
+      'btnGndFit','btnGndCompareSweep','btnGndNoise','btnGndExpand','gndFrequencyList','btnGndSweep',
+      'gndPhaseAngle','gndLog','gndLinear','gndAuto','btnGndScaleApply','gndMax','gndMin',
+      'btnGndScaleReset','btnGndMotion','gndCompare','gndFrequency','gndTrialBar','gndTrialHint');
+    global.getPcbCanvasEngine = () => ({});
+    global.bindPcbViewport = () => {};
+    global.Bus = {on() {}};
+    $('gndFieldCanvas').classList = $('gndTrialBar').classList = {toggle() {}};
+    const btn = $('btnGndPlaceVia');
+    btn.disabled = false;
+    let click;
+    btn.addEventListener = (event,fn) => { if (event === 'click') click = fn; };
+    GndWorkbench.bind();
+    await click();
+    assert.match(messages.at(-1),/运行频域与噪声扫描/);
+    const calls = [];
+    let sites = [[0,800,800,800]];
+    global.bridgeRequest = async (path,method,payload) => {
+      if (path.endsWith('identify')) return {primary_gnd_net:'GND'};
+      assert.equal(btn.disabled,false);
+      await click();
+      assert.match(messages.at(-1),/正在准备地回流数据/);
+      calls.push(payload.force_refresh);
+      const fields = {grid:{nx:1,dx_mm:1,dy_mm:1,origin_mm:[0,0],cells:{GND:[0]}}};
+      if (payload.force_refresh) fields.trial_vias = {rules:{},sites};
+      return {ok:true,status:'done',cache_hit:!payload.force_refresh,layer_names:['GND'],
+        frequencies_hz:[0],curves:{},field_snapshots:fields};
+    };
+    await GndWorkbench.runScan();
+    assert.equal(btn.disabled,false);
+    assert.match(btn.title,/重新扫描/);
+    await click();
+    assert.match(messages.at(-1),/缺少候选孔位数据/);
+    assert.deepEqual(calls,[false]);
+    assert.equal(bannerOptions.actionLabel,'重新扫描');
+    await bannerOptions.onAction();
+    assert.deepEqual(calls,[false,true]);
+    assert.equal($('gndTrialBar').hidden,false);
+    assert.match($('gndTrialHint').textContent,/绿色网格/);
+    await click();
+    assert.equal($('gndTrialBar').hidden,true);
+    await click();
+    assert.deepEqual(calls,[false,true]);
+    await click();
+    sites = [];
+    await GndWorkbench.runScan({forceRefresh:true});
+    assert.equal(btn.disabled,false);
+    await click();
+    assert.match(messages.at(-1),/没有符合当前规则的候选孔位/);
+    assert.equal($('gndTrialBar').hidden,true);
+    """,
+        "gnd_workbench",
     )
 
 

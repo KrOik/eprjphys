@@ -1,16 +1,44 @@
   // ===== JLC EDA Pro Style Design Rules Configuration (设计规则) =====
   const DESIGN_RULES_STORAGE_KEY = 'eprjphys_design_rules_v1';
 
+  const DEFAULT_CANVAS_CONTROLS = {
+    leftClick: 'select',
+    leftDblClick: 'locate_eda',
+    leftDrag: 'pan',
+    middleDrag: 'pan',
+    middleClick: 'fit_view',
+    rightDrag: 'pan',
+    rightClick: 'clear_selection',
+    sideBackClick: 'view_back',
+    sideForwardClick: 'view_forward',
+    fitKey: 'k',
+    clearKey: 'Escape',
+  };
+
+  function normalizeCanvasControls(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const out = Object.assign({}, DEFAULT_CANVAS_CONTROLS);
+    for (const k of Object.keys(DEFAULT_CANVAS_CONTROLS)) {
+      if (typeof src[k] === 'string' && src[k].trim()) {
+        out[k] = src[k].trim();
+      }
+    }
+    return out;
+  }
+
   const DEFAULT_DESIGN_RULES = {
     preset: 'standard_1oz',
     unit: 'mm',
+    rulerUnit: 'mm',
     activeProfileName: 'copperThickness1oz',
     topologyStyle: TopologyStyles.normalize(),
+    canvasControls: normalizeCanvasControls(),
     // 1. 物理阈值：压降与电流密度
     dropWarnPct: 3.0,
     dropErrorPct: 5.0,
     jWarnAMm2: 65.0,
     jErrorAMm2: 120.0,
+    hotspotMergeRadiusMm: 6.0,
     // 2. 过孔载流与电热
     viaTargetTempRiseC: 10.0,
     viaWarnUtilPct: 80.0,
@@ -25,12 +53,13 @@
     gndNoiseAnalogErrorMv: 25.0,
     gndNoiseDigitalWarnMv: 30.0,
     gndNoiseDigitalErrorMv: 60.0,
-    // 3. 高速与回流
+    // 3. 信号完整性
     seTargetZ0Ohm: 50.0,
     dpTargetZdiffOhm: 90.0,
     impedanceTolPct: 10.0,
     maxSkewPs: 15.0,
     returnPathErrorScore: 5.0,
+    returnPathMergeRadiusMm: 3.0,
     defaultEr: 4.5,
     minCoupledRatio: 0.5,
     detectCpwg: true,
@@ -105,6 +134,8 @@
     tolerance_pct: 'impedanceTolPct',
     max_skew_ps: 'maxSkewPs',
     return_path_error_score: 'returnPathErrorScore',
+    return_path_merge_radius_mm: 'returnPathMergeRadiusMm',
+    hotspot_merge_radius_mm: 'hotspotMergeRadiusMm',
     default_er: 'defaultEr',
     min_coupled_ratio: 'minCoupledRatio',
     detect_cpwg: 'detectCpwg',
@@ -164,12 +195,24 @@
 
   function copyDesignRules(source) {
     const src = source && typeof source === 'object' ? source : {};
-    return { ...getEffectiveDefaultDesignRules(), ...src, topologyStyle: TopologyStyles.normalize(src.topologyStyle) };
+    return {
+      ...getEffectiveDefaultDesignRules(),
+      ...src,
+      rulerUnit: src.rulerUnit === 'mil' ? 'mil' : 'mm',
+      topologyStyle: TopologyStyles.normalize(src.topologyStyle),
+      canvasControls: normalizeCanvasControls(src.canvasControls),
+    };
   }
 
   // Copper presets and display profiles share storage, but are independent choices.
   function changePhysicalPreset(preset) {
-    draftDesignRules = { ...preset,unit:draftDesignRules.unit,topologyStyle:draftDesignRules.topologyStyle };
+    draftDesignRules = {
+      ...preset,
+      unit: draftDesignRules.unit,
+      rulerUnit: draftDesignRules.rulerUnit,
+      topologyStyle: draftDesignRules.topologyStyle,
+      canvasControls: normalizeCanvasControls(draftDesignRules.canvasControls),
+    };
     $('rulesPresetSelect').value = preset.preset;
   }
 
@@ -204,6 +247,10 @@
     return activeDesignRules;
   }
 
+  function getCanvasControls() {
+    return normalizeCanvasControls(activeDesignRules && activeDesignRules.canvasControls);
+  }
+
   function buildRuleOverridesPayload() {
     const r = activeDesignRules;
     const out = {
@@ -229,6 +276,8 @@
       tolerance_pct: Number(r.impedanceTolPct),
       max_skew_ps: Number(r.maxSkewPs),
       return_path_error_score: Number(r.returnPathErrorScore),
+      return_path_merge_radius_mm: Math.max(0, Number(r.returnPathMergeRadiusMm ?? 3.0)),
+      hotspot_merge_radius_mm: Math.max(0, Number(r.hotspotMergeRadiusMm ?? 6.0)),
       default_er: Number(r.defaultEr),
       min_coupled_ratio: Number(r.minCoupledRatio),
       detect_cpwg: Boolean(r.detectCpwg),
@@ -259,12 +308,17 @@
     return out;
   }
 
+  const copperPreviews = new Map([
+    ['dc_ir_1oz', { label: '1 oz 铜厚标准', rules: DESIGN_RULE_PRESETS.standard_1oz }],
+    ['dc_ir_2oz', { label: '2 oz 大电流铜厚', rules: DESIGN_RULE_PRESETS.high_current_2oz }],
+  ]);
+
   const RULES_TREE_GROUPS = [
     {
       id: 'grp_topology', label: '板级拓扑',
-      subs: [{ id:'sub_display',label:'显示颜色与线型',items:[
-        { id:'topo_cards',label:'器件与角标',tab:'topology' },
-        { id:'topo_lines',label:'通路与线束',tab:'topology' },
+      subs: [{ id:'sub_display',label:'显示样式',items:[
+        { id:'topo_cards',label:'器件卡片',tab:'topology' },
+        { id:'topo_lines',label:'连接线',tab:'topology' },
       ] }],
     },
     {
@@ -273,53 +327,65 @@
       subs: [
         {
           id: 'sub_dc',
-          label: '导线与压降',
+          label: '走线宽度与铜厚预设',
           items: [
-            { id: 'dc_ir', label: '1 oz 铜厚标准', isDefault: true, tab: 'power' },
-            { id: 'dc_ir_2oz', label: '2 oz 大电流铜厚', isDefault: false, tab: 'power', presetKey: 'high_current_2oz' },
+            { id: 'dc_ir', label: '当前走线宽度', tab: 'power' },
+            ...Array.from(copperPreviews, ([id, { label }]) => ({ id, label, tab: 'power' })),
           ],
         },
         {
           id: 'sub_thermal',
-          label: '过孔载流与温升',
+          label: '电源完整性',
           items: [
-            { id: 'via_thermal', label: '过孔载流与温升', isDefault: true, tab: 'power' },
-            { id: 'temp_gnd', label: '板温与地弹噪声', isDefault: false, tab: 'power' },
+            { id: 'drop', label: '直流压降', tab: 'power' },
+            { id: 'density', label: '铜皮电流密度', tab: 'power' },
+            { id: 'via_thermal', label: '过孔载流', tab: 'power' },
+            { id: 'thermal_setup', label: '散热条件', tab: 'power' },
+            { id: 'temp_gnd', label: '板温限制', tab: 'power' },
+            { id: 'bounce', label: '地弹噪声', tab: 'power' },
           ],
         },
       ],
     },
     {
       id: 'grp_si',
-      label: '高速与回流',
+      label: '信号完整性',
       subs: [
         {
           id: 'sub_imp',
-          label: '阻抗与差分对',
+          label: '信号规则',
           items: [
-            { id: 'impedance', label: '单端与差分阻抗', isDefault: true, tab: 'signal' },
-            { id: 'return_path_si', label: '回流与阻抗求解参数', isDefault: false, tab: 'signal' },
+            { id: 'impedance', label: '单端阻抗', tab: 'signal' },
+            { id: 'diff_z', label: '差分阻抗', tab: 'signal' },
+            { id: 'return_path_si', label: '回流跨分割', tab: 'signal' },
+            { id: 'z_solver', label: '阻抗求解', tab: 'signal' },
+            { id: 'reference_net', label: '低速参考网络', tab: 'signal' },
           ],
         },
       ],
     },
     {
       id: 'grp_clearance',
-      label: '间距与缝合孔',
+      label: '布线规则',
       subs: [
         {
           id: 'sub_via_size',
           label: '过孔尺寸',
           items: [
-            { id: 'via_size', label: '缝合与载流过孔尺寸', isDefault: true, tab: 'via' },
+            { id: 'via_size', label: '缝合过孔', tab: 'via' },
+            { id: 'parallel_via', label: '载流过孔', tab: 'via' },
           ],
         },
         {
           id: 'sub_clear',
-          label: '安全间距与补丁',
+          label: '布线约束',
           items: [
-            { id: 'clearance', label: '安全间距与反焊盘', isDefault: true, tab: 'via' },
-            { id: 'patch_limits', label: '补丁与加宽约束', isDefault: false, tab: 'via' },
+            { id: 'patch_limits', label: '走线加宽', tab: 'via' },
+            { id: 'patch_count', label: '补丁数量', tab: 'via' },
+            { id: 'clearance', label: '铜皮间距', tab: 'via' },
+            { id: 'hole_gap', label: '钻孔净空', tab: 'via' },
+            { id: 'antipad', label: '反焊盘净空', tab: 'via' },
+            { id: 'edge_gap', label: '板边净空', tab: 'via' },
           ],
         },
       ],
@@ -332,7 +398,7 @@
           id: 'sub_layout_limits',
           label: '工程审查触发器',
           items: [
-            { id: 'mf_layout_limits', label: '17 项版图审查阈值', isDefault: true, tab: 'layout' },
+            { id: 'mf_layout_limits', label: '版图审查项', isDefault: true, tab: 'layout' },
           ],
         },
       ],
@@ -343,18 +409,31 @@
       subs: [
         {
           id: 'sub_mf_core',
-          label: '工程与目标',
+          label: '版本检查',
           items: [
-            { id: 'mf_project', label: '工程与分支保护', isDefault: true, tab: 'signoff' },
-            { id: 'mf_targets', label: '签核目标方案', isDefault: false, tab: 'signoff' },
+            { id: 'mf_targets', label: '检查方案', tab: 'signoff' },
+            { id: 'mf_project', label: '工程信息', tab: 'signoff' },
+            { id: 'mf_branch', label: '分支保护', tab: 'signoff' },
+            { id: 'mf_source', label: '电源文件', tab: 'signoff' },
           ],
         },
         {
           id: 'sub_mf_rules',
-          label: '规则、判定线与豁免',
+          label: '项目规则',
           items: [
-            { id: 'mf_constraints', label: 'S4 几何与 BOM 规则', isDefault: false, tab: 'signoff' },
-            { id: 'mf_gates', label: '28 项签核判定线', isDefault: false, tab: 'signoff' },
+            { id: 'mf_constraints', label: '板框限制', tab: 'signoff' },
+            { id: 'mf_trace', label: '最小线宽', tab: 'signoff' },
+            { id: 'mf_vias', label: '过孔数量', tab: 'signoff' },
+            { id: 'mf_keepout', label: '禁布区', tab: 'signoff' },
+            { id: 'mf_bom', label: 'BOM 必填字段', tab: 'signoff' },
+            { id: 'mf_dnp', label: '必须贴装的网络', tab: 'signoff' },
+          ],
+        },
+        {
+          id: 'sub_mf_limits',
+          label: '签核条件',
+          items: [
+            ...(ManifestRulesEditor.gateNodes || []),
             { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
             { id: 'mf_yaml', label: '文本配置编辑', isDefault: false, tab: 'signoff' },
           ],
@@ -367,9 +446,31 @@
       subs: [
         {
           id: 'sub_pi_full',
-          label: '电源意图配置',
+          label: '供电参数',
           items: [
-            { id: 'pi_intent_full', label: '电源意图全量编辑', isDefault: true, tab: 'intent' },
+            { id: 'pi_intent_full', label: '电源轨', tab: 'intent' },
+            { id: 'pi_ground', label: '回流地网', tab: 'intent' },
+            { id: 'pi_stackup', label: '板层结构', tab: 'intent' },
+            { id: 'pi_ambient', label: '环境温度', tab: 'intent' },
+            { id: 'pi_devices', label: '器件热阻', tab: 'intent' },
+            { id: 'pi_regulators', label: '稳压器', tab: 'intent' },
+            { id: 'pi_loads', label: '负载电流', tab: 'intent' },
+            { id: 'pi_series', label: '串联器件', tab: 'intent' },
+            { id: 'pi_caps', label: '电容偏压特性', tab: 'intent' },
+            { id: 'pi_dismissed', label: '已忽略提示', tab: 'intent' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'grp_canvas',
+      label: '画布与快捷键',
+      subs: [
+        {
+          id: 'sub_canvas_mouse',
+          label: '交互绑定',
+          items: [
+            { id: 'canvas_mouse', label: '鼠标与快捷键', isDefault: true, tab: 'canvas' },
           ],
         },
       ],
@@ -382,9 +483,9 @@
     return unit === 'mil' ? (v * MIL_PER_MM).toFixed(2) : v.toFixed(3);
   }
 
-  function fromDisplayDim(rawVal, unit) {
+  function fromDisplayDim(rawVal, unit, allowZero) {
     const v = parseFloat(rawVal);
-    if (!Number.isFinite(v) || v <= 0) return null;
+    if (!Number.isFinite(v) || (allowZero ? v < 0 : v <= 0)) return null;
     return unit === 'mil' ? (v / MIL_PER_MM) : v;
   }
 
@@ -404,8 +505,7 @@
         const itemsHtml = filteredItems.map((it) => {
           const act = rulesModalSelectedNode === it.id ? ' active' : '';
           const defTag = it.isDefault ? '<span class="jlc-tree-default-tag">[默认]</span>' : '';
-          return '<button type="button" class="jlc-tree-item' + act + '" data-rule-node="' + it.id + '"' +
-            (it.presetKey ? (' data-rule-preset="' + it.presetKey + '"') : '') + '>' +
+          return '<button type="button" class="jlc-tree-item' + act + '" data-rule-node="' + it.id + '">' +
             '<span>' + escapeHtml(it.label) + '</span>' + defTag + '</button>';
         }).join('');
         return '<div class="jlc-tree-sub' + (subCollapsed ? ' collapsed' : '') + '">' +
@@ -453,7 +553,6 @@
     tree.querySelectorAll('.jlc-tree-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nodeId = btn.getAttribute('data-rule-node');
-        const presetKey = btn.getAttribute('data-rule-preset');
         rulesModalSelectedNode = nodeId;
         if (query) {
           $('wbRuleSearch').value = '';
@@ -462,9 +561,6 @@
           rulesModalTopTab = findTabForRuleNode(nodeId);
           $('rulesTopTabs').querySelectorAll('[data-ruletab]').forEach(b=>
             b.classList.toggle('active',b.dataset.ruletab === rulesModalTopTab));
-        }
-        if (presetKey && DESIGN_RULE_PRESETS[presetKey]) {
-          changePhysicalPreset(DESIGN_RULE_PRESETS[presetKey]);
         }
         renderRulesTree();
         renderRulesEditor();
@@ -476,6 +572,30 @@
     } else {
       tree.scrollTop = prevScrollTop;
     }
+  }
+
+  function renderCopperPreview(pane, preview, draft) {
+    const unit = draft.unit === 'mil' ? 'mil' : 'mm';
+    const rows = [
+      ['最小线宽', 'minTraceWidthMm', unit],
+      ['默认线宽', 'defaultTraceWidthMm', unit],
+      ['最大线宽', 'maxTraceWidthMm', unit],
+      ['压降警告阈值', 'dropWarnPct', '%'],
+      ['压降严重阈值', 'dropErrorPct', '%'],
+      ['电流密度警告阈值', 'jWarnAMm2', 'A/mm²'],
+      ['电流密度严重阈值', 'jErrorAMm2', 'A/mm²'],
+      ['载流过孔孔径', 'currentViaDrillMm', unit],
+      ['载流过孔焊盘直径', 'currentViaPadMm', unit],
+      ['安全间距', 'clearanceMm', unit],
+    ];
+    pane.innerHTML = '<div class="jlc-rules-sec-title">' + preview.label + ' · 只读预览</div>' +
+      '<div class="jlc-rules-note">预览不会修改草稿。请在左下角下拉框切换方案，或打开「当前走线宽度」编辑线宽。应用和确认只保存草稿。</div>' +
+      '<table class="jlc-rules-table"><thead><tr><th>规则</th><th>当前草稿</th><th>预设值</th><th>单位</th></tr></thead><tbody>' +
+      rows.map(([label, key, suffix]) => {
+        const format = value => suffix === unit ? toDisplayDim(value, unit) : Number(value);
+        return '<tr><td>' + label + '</td><td>' + format(draft[key]) + '</td><td>' +
+          format(preview.rules[key]) + '</td><td>' + suffix + '</td></tr>';
+      }).join('') + '</tbody></table>';
   }
 
   let lastRenderedRuleNode = null;
@@ -493,6 +613,12 @@
     $('rulesPhysicalNote').hidden = styling;
     $('rulesPresetSelect').hidden = styling || isManifest;
     $('btnRulesResetDefault').textContent = styling ? '恢复默认样式' : '恢复默认';
+    const preview = copperPreviews.get(rulesModalSelectedNode);
+    if (preview) {
+      renderCopperPreview(pane, preview, d);
+      pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
+      return;
+    }
     TopologyStyles.preview(d.topologyStyle);
     if (styling) {
       renderTopologyEditor(pane, d.topologyStyle, rulesModalSelectedNode === 'topo_lines');
@@ -507,12 +633,12 @@
     const u = d.unit || 'mm';
     const dimUnit = u === 'mil' ? 'mil' : 'mm';
 
-    let secTitle = '直流压降与电流密度判定线';
+    let secTitle = '';
     let tableHtml = '';
     let noteText = '';
 
-    if (rulesModalSelectedNode === 'dc_ir' || rulesModalSelectedNode === 'dc_ir_2oz') {
-      secTitle = '线宽范围与直流压降 / 电流密度';
+    if (rulesModalSelectedNode === 'dc_ir') {
+      secTitle = '走线宽度';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>线宽规则 (所有铜层)</th><th>最小</th><th>默认</th><th>最大</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>导线宽度</td>' +
@@ -520,42 +646,55 @@
           '<td><input type="number" step="0.02" min="0.10" class="jlc-rules-cell-input" data-rdim="defaultTraceWidthMm" value="' + toDisplayDim(d.defaultTraceWidthMm, u) + '" /></td>' +
           '<td><input type="number" step="0.1" min="0.2" class="jlc-rules-cell-input" data-rdim="maxTraceWidthMm" value="' + toDisplayDim(d.maxTraceWidthMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
-        '</tbody></table>' +
-        '<div class="jlc-rules-sec-title">直流压降与电流密度判定线</div>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'drop') {
+      secTitle = '直流压降';
+      tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>电源压降占比 (ΔV / Vdd)</td>' +
           '<td><input type="number" step="0.5" min="0.5" class="jlc-rules-cell-input" data-rkey="dropWarnPct" value="' + Number(d.dropWarnPct).toFixed(1) + '" /></td>' +
           '<td><input type="number" step="0.5" min="1.0" class="jlc-rules-cell-input" data-rkey="dropErrorPct" value="' + Number(d.dropErrorPct).toFixed(1) + '" /></td>' +
           '<td class="mono">%</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'density') {
+      secTitle = '铜皮电流密度';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>铜皮电流密度 (|J|)</td>' +
           '<td><input type="number" step="5" min="10" class="jlc-rules-cell-input" data-rkey="jWarnAMm2" value="' + Number(d.jWarnAMm2).toFixed(0) + '" /></td>' +
           '<td><input type="number" step="5" min="20" class="jlc-rules-cell-input" data-rkey="jErrorAMm2" value="' + Number(d.jErrorAMm2).toFixed(0) + '" /></td>' +
           '<td class="mono">A/mm²</td></tr>' +
+        '<tr><td>邻近热点合并距离</td>' +
+          '<td colspan="2"><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-rdim="hotspotMergeRadiusMm" data-allow-zero="1" value="' + toDisplayDim(d.hotspotMergeRadiusMm ?? 6.0, u) + '" /></td>' +
+          '<td class="mono">' + dimUnit + '（0 = 不合并）</td></tr>' +
         '</tbody></table>';
-      noteText = '加宽走线建议会严格限制在 [最小, 最大] 线宽及 DRC 安全间距、板边净空范围内；参考 IPC-2152 1 oz 铜厚：65 A/mm² 约对应 10–15 °C 温升。';
     } else if (rulesModalSelectedNode === 'via_thermal') {
-      secTitle = '过孔载流与电热耦合';
+      secTitle = '过孔载流';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>过孔允许温升预算 (ΔT)</td>' +
           '<td><input type="number" step="1" min="5" class="jlc-rules-cell-input" data-rkey="viaTargetTempRiseC" value="' + Number(d.viaTargetTempRiseC).toFixed(1) + '" /></td>' +
-          '<td class="mono">°C</td></tr>' +
+          '<td class="mono">K</td></tr>' +
         '<tr><td>过孔负载率警告线</td>' +
           '<td><input type="number" step="5" min="30" class="jlc-rules-cell-input" data-rkey="viaWarnUtilPct" value="' + Number(d.viaWarnUtilPct).toFixed(0) + '" /></td>' +
           '<td class="mono">%</td></tr>' +
         '<tr><td>过孔负载率严重线</td>' +
           '<td><input type="number" step="5" min="50" class="jlc-rules-cell-input" data-rkey="viaErrorUtilPct" value="' + Number(d.viaErrorUtilPct).toFixed(0) + '" /></td>' +
           '<td class="mono">%</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'thermal_setup') {
+      secTitle = '散热条件';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>环境温度 (Ambient)</td>' +
           '<td><input type="number" step="5" min="0" class="jlc-rules-cell-input" data-rkey="ambientTempC" value="' + Number(d.ambientTempC).toFixed(0) + '" /></td>' +
           '<td class="mono">°C</td></tr>' +
         '<tr><td>触发散热过孔建议的最小温升</td>' +
           '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="minThermalViaRiseC" value="' + Number(d.minThermalViaRiseC).toFixed(1) + '" /></td>' +
-          '<td class="mono">°C</td></tr>' +
+          '<td class="mono">K</td></tr>' +
         '</tbody></table>';
-      noteText = '当板卡估算温升低于「最小温升」时，不自动推荐无意义的散热过孔。';
     } else if (rulesModalSelectedNode === 'temp_gnd') {
-      secTitle = '板温与地弹噪声判定线';
+      secTitle = '板温限制';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>绝对板温 (Tmax)</td>' +
@@ -566,6 +705,11 @@
           '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="tempRiseWarnC" value="' + Number(d.tempRiseWarnC).toFixed(1) + '" /></td>' +
           '<td><input type="number" step="2" min="10" class="jlc-rules-cell-input" data-rkey="tempRiseErrorC" value="' + Number(d.tempRiseErrorC).toFixed(1) + '" /></td>' +
           '<td class="mono">K</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'bounce') {
+      secTitle = '地弹噪声';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>模拟地弹噪声</td>' +
           '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogWarnMv" value="' + Number(d.gndNoiseAnalogWarnMv).toFixed(1) + '" /></td>' +
           '<td><input type="number" step="1" min="2" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogErrorMv" value="' + Number(d.gndNoiseAnalogErrorMv).toFixed(1) + '" /></td>' +
@@ -575,15 +719,19 @@
           '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="gndNoiseDigitalErrorMv" value="' + Number(d.gndNoiseDigitalErrorMv).toFixed(1) + '" /></td>' +
           '<td class="mono">mV</td></tr>' +
         '</tbody></table>';
-      noteText = '用于电热耦合与地回流噪声分级评估，修改后立即重新评级所有热点与地噪声结果。';
     } else if (rulesModalSelectedNode === 'impedance') {
-      secTitle = '单端与差分阻抗规则';
+      secTitle = '单端阻抗';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('z0', '单端特征阻抗 (Z0)') + '</td>' +
           '<td><input type="number" step="1" min="20" class="jlc-rules-cell-input" data-rkey="seTargetZ0Ohm" value="' + Number(d.seTargetZ0Ohm).toFixed(1) + '" /></td>' +
           '<td><input type="number" step="1" min="2" class="jlc-rules-cell-input" data-rkey="impedanceTolPct" value="' + Number(d.impedanceTolPct).toFixed(1) + '" /> %</td>' +
           '<td class="mono">Ω</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'diff_z') {
+      secTitle = '差分阻抗';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('zdiff', '差分阻抗 (Zdiff)') + '</td>' +
           '<td><input type="number" step="5" min="50" class="jlc-rules-cell-input" data-rkey="dpTargetZdiffOhm" value="' + Number(d.dpTargetZdiffOhm).toFixed(1) + '" /></td>' +
           '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="maxSkewPs" value="' + Number(d.maxSkewPs).toFixed(1) + '" /> ps</td>' +
@@ -591,12 +739,21 @@
         '</tbody></table>';
       noteText = 'USB 差分对目标通常为 90 Ω，以太网/PCIe/HDMI 为 100 Ω；低速控制/调试线仅作参考。';
     } else if (rulesModalSelectedNode === 'return_path_si') {
-      secTitle = '回流跨分割与阻抗求解参数';
+      secTitle = '回流跨分割';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>跨分割严重度判定线</td>' +
           '<td><input type="number" step="0.5" min="0.5" class="jlc-rules-cell-input" data-rkey="returnPathErrorScore" value="' + Number(d.returnPathErrorScore).toFixed(1) + '" /></td>' +
           '<td class="mono">分</td></tr>' +
+        '<tr><td>同线邻近触发合并距离</td>' +
+          '<td><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-rdim="returnPathMergeRadiusMm" data-allow-zero="1" value="' + toDisplayDim(d.returnPathMergeRadiusMm ?? 3.0, u) + '" /></td>' +
+          '<td class="mono">' + dimUnit + '（0 = 不合并）</td></tr>' +
+        '</tbody></table>';
+      noteText = '同一条信号线在合并距离内多次触发过孔挖空或跨分割时，自动合并为一条记录并汇总跨距，避免重复告警堆叠。';
+    } else if (rulesModalSelectedNode === 'z_solver') {
+      secTitle = '阻抗求解';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>默认介电常数 (εr)</td>' +
           '<td><input type="number" step="0.1" min="1.0" max="20" class="jlc-rules-cell-input" data-rkey="defaultEr" value="' + Number(d.defaultEr).toFixed(2) + '" /></td>' +
           '<td class="mono">FR-4 常用 4.2–4.6</td></tr>' +
@@ -609,54 +766,128 @@
         '<tr><td>阻抗计入阻焊层影响</td>' +
           '<td><label class="jlc-mf-chk"><input type="checkbox" data-rbool="includeSoldermask"' + (d.includeSoldermask !== false ? ' checked' : '') + ' /><span>启用</span></label></td>' +
           '<td class="mono">开关</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'reference_net') {
+      secTitle = '低速参考网络';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>低速参考网络匹配正则</td>' +
           '<td colspan="2"><input type="text" class="jlc-mf-input-wide mono" data-rstr="lowSpeedNetPattern" placeholder="留空使用内置低速过滤规则，如 ^(LED|BTN|I2C)" value="' + escapeHtml(d.lowSpeedNetPattern || '') + '" /></td></tr>' +
         '</tbody></table>';
-      noteText = '修改介电常数、阻焊层或耦合比例后，阻抗扫描与信号完整性评估将自动采用新参数。';
     } else if (rulesModalSelectedNode === 'via_size') {
-      secTitle = '缝合与并联过孔尺寸';
+      secTitle = '缝合过孔';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>过孔类型</th><th>钻孔直径</th><th>焊盘外径</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>地回流缝合过孔</td>' +
           '<td><input type="number" step="0.05" min="0.15" class="jlc-rules-cell-input" data-rdim="stitchViaDrillMm" value="' + toDisplayDim(d.stitchViaDrillMm, u) + '" /></td>' +
           '<td><input type="number" step="0.05" min="0.30" class="jlc-rules-cell-input" data-rdim="stitchViaPadMm" value="' + toDisplayDim(d.stitchViaPadMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'parallel_via') {
+      secTitle = '载流过孔';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>过孔类型</th><th>钻孔直径</th><th>焊盘外径</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>电源并联载流过孔</td>' +
           '<td><input type="number" step="0.05" min="0.15" class="jlc-rules-cell-input" data-rdim="currentViaDrillMm" value="' + toDisplayDim(d.currentViaDrillMm, u) + '" /></td>' +
           '<td><input type="number" step="0.05" min="0.30" class="jlc-rules-cell-input" data-rdim="currentViaPadMm" value="' + toDisplayDim(d.currentViaPadMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
-      noteText = '自动生成的缝合过孔与并联过孔均会严格遵循此尺寸并在放置前进行 DRC 净空校验。';
     } else if (rulesModalSelectedNode === 'patch_limits') {
-      secTitle = '自动补丁与加宽约束';
+      secTitle = '走线加宽';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>走线加宽目标倍率</td>' +
           '<td><input type="number" step="0.1" min="1.05" max="5.0" class="jlc-rules-cell-input" data-rkey="widenFactor" value="' + Number(d.widenFactor).toFixed(2) + '" /></td>' +
           '<td class="mono">x</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'patch_count') {
+      secTitle = '补丁数量';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>单类补丁最大推荐数量</td>' +
           '<td><input type="number" step="1" min="1" max="50" class="jlc-rules-cell-input" data-rkey="maxPatchesPerKind" value="' + Number(d.maxPatchesPerKind).toFixed(0) + '" /></td>' +
           '<td class="mono">条</td></tr>' +
         '</tbody></table>';
-      noteText = '控制自动生成的加宽走线倍率与每类补丁建议的数量上限。';
-    } else {
-      secTitle = '安全间距与反焊盘净空';
+    } else if (rulesModalSelectedNode === 'clearance') {
+      secTitle = '铜皮间距';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>外层铜皮 / 走线安全间距</td>' +
           '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="clearanceMm" value="' + toDisplayDim(d.clearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'hole_gap') {
+      secTitle = '钻孔净空';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>钻孔到铜皮安全间距 (Hole Clearance)</td>' +
           '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="holeClearanceMm" value="' + toDisplayDim(d.holeClearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'antipad') {
+      secTitle = '反焊盘净空';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('antipad', '内层反焊盘净空 (Antipad)') + '</td>' +
           '<td><input type="number" step="0.02" min="0.10" class="jlc-rules-cell-input" data-rdim="antipadClearanceMm" value="' + toDisplayDim(d.antipadClearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
+        '</tbody></table>';
+    } else if (rulesModalSelectedNode === 'edge_gap') {
+      secTitle = '板边净空';
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>板边安全间距 (Board Edge)</td>' +
           '<td><input type="number" step="0.05" min="0.10" class="jlc-rules-cell-input" data-rdim="boardEdgeClearanceMm" value="' + toDisplayDim(d.boardEdgeClearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
-      noteText = '缝合孔选址算法会在满足此安全间距前提下，优先选择双层铜皮直连且回流电感最低的位置。';
+    } else if (rulesModalSelectedNode === 'canvas_mouse') {
+      secTitle = '画布鼠标交互与快捷键（默认与嘉立创 EDA 一致）';
+      const cc = normalizeCanvasControls(d.canvasControls);
+      const optHtml = (choices, current) => choices.map(([val, label]) =>
+        '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
+      ).join('');
+      const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
+      const leftClickChoices = [
+        ['select', '选中 / 查看对象'],
+        ['locate_eda', '在 EDA 中定位'],
+        ['fit_view', '居中适应画布'],
+        ['clear_selection', '取消选中 / 清除高亮'],
+        ['none', '无操作'],
+      ];
+      const dblClickChoices = [
+        ['locate_eda', '在 EDA 中定位'],
+        ['fit_view', '居中适应画布'],
+        ['select', '选中 / 查看对象'],
+        ['none', '无操作'],
+      ];
+      const auxClickChoices = [
+        ['fit_view', '居中适应画布'],
+        ['clear_selection', '取消选中 / 清除高亮'],
+        ['view_back', '视图后退'],
+        ['view_forward', '视图前进'],
+        ['prev_layer', '切换到上一铜层'],
+        ['next_layer', '切换到下一铜层'],
+        ['prev_finding', '定位上一条问题'],
+        ['next_finding', '定位下一条问题'],
+        ['zoom_in', '放大画布'],
+        ['zoom_out', '缩小画布'],
+        ['none', '无操作'],
+      ];
+      tableHtml =
+        '<table class="jlc-rules-table"><thead><tr><th>交互方式</th><th>绑定功能</th><th>说明</th></tr></thead><tbody>' +
+        '<tr><td>鼠标中键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="middleDrag">' + optHtml(dragChoices, cc.middleDrag) + '</select></td><td class="mono">EDA 默认平移画布</td></tr>' +
+        '<tr><td>鼠标右键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="rightDrag">' + optHtml(dragChoices, cc.rightDrag) + '</select></td><td class="mono">EDA 默认平移画布</td></tr>' +
+        '<tr><td>鼠标左键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="leftDrag">' + optHtml(dragChoices, cc.leftDrag) + '</select></td><td class="mono">默认平移画布</td></tr>' +
+        '<tr><td>鼠标左键单击</td><td><select class="jlc-rules-unit-select" data-ckey="leftClick">' + optHtml(leftClickChoices, cc.leftClick) + '</select></td><td class="mono">点选标记或查看对象</td></tr>' +
+        '<tr><td>鼠标左键双击</td><td><select class="jlc-rules-unit-select" data-ckey="leftDblClick">' + optHtml(dblClickChoices, cc.leftDblClick) + '</select></td><td class="mono">同步缩放定位到 EDA</td></tr>' +
+        '<tr><td>鼠标右键单击</td><td><select class="jlc-rules-unit-select" data-ckey="rightClick">' + optHtml(auxClickChoices, cc.rightClick) + '</select></td><td class="mono">取消选中并屏蔽浏览器右键菜单</td></tr>' +
+        '<tr><td>鼠标中键单击</td><td><select class="jlc-rules-unit-select" data-ckey="middleClick">' + optHtml(auxClickChoices, cc.middleClick) + '</select></td><td class="mono">短按滚轮中键（未拖动）</td></tr>' +
+        '<tr><td>鼠标侧键后 (Back / X1)</td><td><select class="jlc-rules-unit-select" data-ckey="sideBackClick">' + optHtml(auxClickChoices, cc.sideBackClick) + '</select></td><td class="mono">侧边后退键</td></tr>' +
+        '<tr><td>鼠标侧键前 (Forward / X2)</td><td><select class="jlc-rules-unit-select" data-ckey="sideForwardClick">' + optHtml(auxClickChoices, cc.sideForwardClick) + '</select></td><td class="mono">侧边前进键</td></tr>' +
+        '<tr><td>适应画布快捷键</td><td><input type="text" class="jlc-rules-cell-input mono" data-ckey="fitKey" value="' + escapeHtml(cc.fitKey) + '" placeholder="k" /></td><td class="mono">EDA 默认 K</td></tr>' +
+        '<tr><td>取消选中快捷键</td><td><input type="text" class="jlc-rules-cell-input mono" data-ckey="clearKey" value="' + escapeHtml(cc.clearKey) + '" placeholder="Escape" /></td><td class="mono">EDA 默认 Escape</td></tr>' +
+        '</tbody></table>';
+      noteText = '修改画布交互与快捷键后点击「应用」或「确认」立即生效。';
     }
 
     pane.innerHTML =
@@ -665,7 +896,7 @@
         '<input id="rulesProfileName" type="text" class="jlc-rules-name-input" value="' + escapeHtml(d.activeProfileName || 'copperThickness1oz') + '" />' +
         '<button id="btnRulesMarkDefault" type="button" class="jlc-rules-btn jlc-rules-btn-secondary">默认</button>' +
         (hasEda() && eda.pcb_Drc && typeof eda.pcb_Drc.getCurrentRuleConfiguration === 'function'
-          ? '<button id="btnRulesSyncFromEda" type="button" class="jlc-rules-btn jlc-rules-btn-secondary" title="从嘉立创 EDA 当前 DRC 规则读取线宽与间距">从 EDA 同步</button>'
+          ? '<button id="btnRulesSyncFromEda" type="button" class="jlc-rules-btn jlc-rules-btn-secondary" title="从嘉立创 EDA 当前 DRC 规则读取布线">从 EDA 同步</button>'
           : '') +
       '</div>' +
       '<div class="jlc-rules-form-row">' +
@@ -674,10 +905,15 @@
           '<option value="mm"' + (u === 'mm' ? ' selected' : '') + '>mm</option>' +
           '<option value="mil"' + (u === 'mil' ? ' selected' : '') + '>mil</option>' +
         '</select>' +
+        '<label for="rulesRulerUnitSelect">画布刻度单位</label>' +
+        '<select id="rulesRulerUnitSelect" class="jlc-rules-unit-select">' +
+          '<option value="mm">mm</option>' +
+          '<option value="mil"' + (d.rulerUnit === 'mil' ? ' selected' : '') + '>mil</option>' +
+        '</select>' +
       '</div>' +
       '<div class="jlc-rules-sec-title">' + escapeHtml(secTitle) + '</div>' +
       tableHtml +
-      '<div class="jlc-rules-note">' + escapeHtml(noteText) + '</div>';
+      (noteText ? '<div class="jlc-rules-note">' + escapeHtml(noteText) + '</div>' : '');
 
     const nameInp = $('rulesProfileName');
     if (nameInp) {
@@ -692,6 +928,10 @@
         renderRulesEditor();
       });
     }
+    const rulerUnitSel = $('rulesRulerUnitSelect');
+    rulerUnitSel.addEventListener('change', () => {
+      draftDesignRules.rulerUnit = rulerUnitSel.value === 'mil' ? 'mil' : 'mm';
+    });
     const btnDef = $('btnRulesMarkDefault');
     if (btnDef) {
       btnDef.addEventListener('click', () => {
@@ -733,7 +973,7 @@
           draftDesignRules.preset = 'custom';
           if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'custom';
           renderRulesEditor();
-          showBanner('已从嘉立创 EDA 同步当前 DRC 线宽与间距规则。', 'ok');
+          showBanner('已从嘉立创 EDA 同步当前 DRC 布线规则。', 'ok');
         } catch (err) {
           showErrorBanner(err, '同步 EDA 规则失败');
         }
@@ -754,12 +994,23 @@
     pane.querySelectorAll('[data-rdim]').forEach((inp) => {
       inp.addEventListener('change', () => {
         const k = inp.getAttribute('data-rdim');
-        const mm = fromDisplayDim(inp.value, draftDesignRules.unit || 'mm');
+        const allowZero = inp.getAttribute('data-allow-zero') === '1';
+        const mm = fromDisplayDim(inp.value, draftDesignRules.unit || 'mm', allowZero);
         if (k && mm != null) {
           draftDesignRules[k] = Number(mm.toFixed(4));
           draftDesignRules.preset = 'custom';
           if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'custom';
         }
+      });
+    });
+    pane.querySelectorAll('[data-ckey]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const k = el.getAttribute('data-ckey');
+        if (!k) return;
+        const cc = normalizeCanvasControls(draftDesignRules.canvasControls);
+        const val = String(el.value || '').trim();
+        if (val) cc[k] = val;
+        draftDesignRules.canvasControls = cc;
       });
     });
     pane.querySelectorAll('[data-rbool]').forEach((cb) => {
@@ -786,11 +1037,16 @@
   }
 
   async function applyDraftDesignRules(closeAfter) {
+    const rulerChanged = activeDesignRules.rulerUnit !== draftDesignRules.rulerUnit;
+    const canvasControlsChanged = JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
+      !== JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls));
     const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
-      k !== 'topologyStyle' && activeDesignRules[k] !== draftDesignRules[k]
+      k !== 'topologyStyle' && k !== 'rulerUnit' && k !== 'canvasControls' && activeDesignRules[k] !== draftDesignRules[k]
     );
     activeDesignRules = copyDesignRules(draftDesignRules);
     saveStoredDesignRules(activeDesignRules);
+    if (rulerChanged) Bus.emit('pcb-ruler-unit', activeDesignRules.rulerUnit);
+    if (canvasControlsChanged) Bus.emit('canvas-controls-changed', activeDesignRules.canvasControls);
 
     const changedDomains = [];
     if (physicalChanged) changedDomains.push('design_rules');
@@ -814,6 +1070,14 @@
 
     if (closeAfter) closeDesignRulesModal();
     if (changedDomains.length === 0) {
+      if (canvasControlsChanged) {
+        showBanner('已应用画布交互与快捷键设置。', 'ok');
+        return;
+      }
+      if (rulerChanged) {
+        showBanner('已应用设计规则，画布刻度单位为 ' + activeDesignRules.rulerUnit + '。', 'ok');
+        return;
+      }
       showBanner('已应用设计规则，拓扑样式为「' + TopologyStyles.selected(activeDesignRules.topologyStyle).name + '」。', 'ok');
       return;
     }
@@ -929,6 +1193,13 @@
     });
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));
+    function showUpdatedDraft() {
+      if (copperPreviews.has(rulesModalSelectedNode)) {
+        rulesModalSelectedNode = 'dc_ir';
+        renderRulesTree();
+      }
+      renderRulesEditor();
+    }
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
         if (!$('rulesStyleProfile').hidden) draftDesignRules.topologyStyle.active = 0;
@@ -936,7 +1207,7 @@
           draftDesignRules = { ...DEFAULT_DESIGN_RULES,topologyStyle:draftDesignRules.topologyStyle };
           if (presetSel) presetSel.value = 'standard_1oz';
         }
-        renderRulesEditor();
+        showUpdatedDraft();
       });
     }
     if (presetSel) {
@@ -944,8 +1215,10 @@
         const key = presetSel.value;
         if (DESIGN_RULE_PRESETS[key]) {
           changePhysicalPreset(DESIGN_RULE_PRESETS[key]);
-          renderRulesEditor();
+        } else if (key === 'custom') {
+          draftDesignRules.preset = 'custom';
         }
+        showUpdatedDraft();
       });
     }
     if (importBtn && importInput) {
@@ -961,7 +1234,7 @@
           draftDesignRules = copyDesignRules({ ...parsed,preset:'custom',
             topologyStyle:parsed.topologyStyle ?? draftDesignRules.topologyStyle });
           if (presetSel) presetSel.value = 'custom';
-          renderRulesEditor();
+          showUpdatedDraft();
           showBanner('已载入设计规则配置：' + file.name, 'ok');
         } catch (err) {
           showErrorBanner(err, '导入设计规则失败');
@@ -995,9 +1268,10 @@
           else if (rulesModalTopTab === 'signal') rulesModalSelectedNode = 'impedance';
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
           else if (rulesModalTopTab === 'layout') rulesModalSelectedNode = 'mf_layout_limits';
-          else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_project';
+          else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_targets';
           else if (rulesModalTopTab === 'intent') rulesModalSelectedNode = 'pi_intent_full';
           else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
+          else if (rulesModalTopTab === 'canvas') rulesModalSelectedNode = 'canvas_mouse';
           renderRulesTree({ resetScroll: true });
           renderRulesEditor();
         });

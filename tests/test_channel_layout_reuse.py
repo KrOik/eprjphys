@@ -100,6 +100,13 @@ def test_cache_keys_and_detached_results(monkeypatch):
     with c.scope(coupon()):
         run()
     assert len(scans) == 3
+    with c.scope(b):
+        for law, rq in (("groisse", 0.5), ("hammerstad", 0.5), ("hammerstad", 1.0)):
+            options = dict(roughness_model=law, rq_um=rq)
+            result = run(**options)
+            assert result["copper_model"] == dict(roughness="measured", **options)
+            assert run(**options) == result
+        assert len(scans) == 6
 
 
 def test_layout_measurements_replay_only_pure_limits(monkeypatch):

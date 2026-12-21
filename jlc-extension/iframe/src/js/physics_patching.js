@@ -296,7 +296,7 @@
         : '';
       if (paired) hideBanner();
       else showBanner(
-        '试算完成，预计压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + '，未修改 PCB。',
+        '试算完成，预计压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + '。',
         'ok'
       );
       renderRightPane();
@@ -375,7 +375,7 @@
         showBanner(
           '压降预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
             fmtNum(data.baseline_drop_mv, 2) + ' → ' + fmtNum(data.updated_drop_mv, 2) +
-            ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV），未修改 PCB。',
+            ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
           'ok'
         );
       }
@@ -552,7 +552,7 @@
         const used = data.used || {};
         showBanner(
           '联合预算寻优完成（已用 K=' + (used.K || 0) + ' / W=' + (used.W || 0) + ' / M=' + (used.M || 0) + '）：压降 ' +
-          fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV），未修改 PCB。',
+          fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
           'ok'
         );
       }
@@ -689,7 +689,7 @@
       throw new Error('未能重新导出改板后的 PCB 文档，请点击「重新读取」手动复检。');
     }
     const fname = (docFile && docFile.name) ? docFile.name : (exportBase + '.epro2');
-    const buffer = typeof docFile.arrayBuffer === 'function' ? await docFile.arrayBuffer() : docFile;
+    const buffer = await exportedFileBytes(docFile);
     const signature = await canvasSignature(buffer);
     const b64 = await fileOrBlobToBase64(buffer);
     const guard = await PerformanceGuard.confirmBeforeSolve({
@@ -1072,7 +1072,7 @@
         count:'已用 '+Math.floor((p.elapsed_ms || 0)/1000)+' 秒', indeterminate:queued});
     };
     try {
-      $('stitchStatus').textContent = labels[action]+' · 只读计算中，取消不会写入 PCB。';
+      $('stitchStatus').textContent = labels[action]+' · 计算中…';
       progress({state:'queued'});
       if (action !== 'evaluate') EpTelemetry.track('extension.stitch_'+action,{steps_count:steps.length});
       const data = await ProgressiveRunner.run({endpoint:'/api/v1/stitch/'+action,
@@ -1151,8 +1151,9 @@
         const readVersion = ++state.boardReadVersion;
         const file = await eda.sys_FileManager.getDocumentFile('stitch',undefined,'epro2');
         if (!file) throw new Error('未读取到修改后的 PCB。');
-        const signature = await canvasSignature(file);
-        const base64 = await fileOrBlobToBase64(file);
+        const bytes = await exportedFileBytes(file);
+        const signature = await canvasSignature(bytes);
+        const base64 = await fileOrBlobToBase64(bytes);
         if (revision !== state.canvasRevision || readVersion !== state.boardReadVersion ||
             !await inspectBoardBase64(file.name || 'stitch.epro2',base64,
               {identity,signature,readVersion,forceRefresh:true,silent:true})) {

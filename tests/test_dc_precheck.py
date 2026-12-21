@@ -231,6 +231,25 @@ def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
     assert q["current_state"] == "trial" and q["operating_current_a"] == 0.25
 
 
+def test_supply_budget_changes_final_verdict_without_clamping_load(bridge):
+    token = raw_demo(bridge)["board_token"]
+    payload = bridge(f"intent?board_token={token}&net=3V3")["intent"]
+    rail = next(r for r in payload["rails"] if r["net"] == "3V3")
+    params = dict(board_token=token, net="3V3", skip_return_path=True, current_a=0.6)
+    for budget in (0.5, 0.8):
+        rail.update(supply_limit_a=budget, load_limits_a={"U1": 0.9})
+        bridge("intent", dict(board_token=token, intent=payload, net="3V3", save_to_disk=False))
+        for worker in (False, True):
+            summary = bridge("analyze", dict(params, use_worker=worker))["summary"]
+            assert summary["precheck"]["operating_current_a"] == 0.6
+            env = summary["safe_current_envelope"]
+            assert env["supply_limit_a"] == budget
+            assert env["decision"] == ("exceeds" if budget < 0.6 else "within")
+            if budget < 0.6:
+                assert summary["health_level"] == "error"
+                assert "超过供电预算" in summary["overall_summary"]
+
+
 def test_fixed_load_shares_and_worker(bridge):
     params = dict(
         board_token=raw_demo(bridge)["board_token"],

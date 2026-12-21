@@ -57,14 +57,20 @@ def _box_primitive(x, y, z):
 
 
 @lru_cache(maxsize=1024)
-def rectangular_self_h(length_m, width_m, thickness_m):
-    """Uniform-current rectangular bar, including its internal inductance."""
+def rectangular_self_h(length_m, width_m, thickness_m, *, plane_distance_m=None):
+    """Uniform bar including internal L. Optional distance is centre to PEC surface."""
     if min(length_m, width_m, thickness_m) <= 0:
         raise ValueError("Positive conductor dimensions required")
     # Self overlap is triangular in each coordinate and symmetric in all octants.
-    return float(
+    value = float(
         8e-7 * _box_primitive(length_m, width_m, thickness_m) / (width_m * thickness_m) ** 2
     )
+    if plane_distance_m is not None:
+        if not np.isfinite(plane_distance_m) or plane_distance_m <= thickness_m / 2:
+            raise ValueError("Reference plane must lie outside the bar")
+        dims = length_m, width_m, thickness_m
+        value -= rectangular_mutual_h(*dims, *dims, 0.0, 0.0, 2 * plane_distance_m)
+    return value
 
 
 @lru_cache(maxsize=2048)
@@ -78,11 +84,23 @@ def rectangular_mutual_h(
     offset_m,
     side_m,
     depth_m,
+    *,
+    image_depth_m=None,
 ):
-    """Parallel rectangular bars. Offset is start-to-start, side/depth centre-to-centre."""
+    """Parallel bars. Offset is start-to-start, side/depth centre-to-centre.
+
+    For two bars parallel to a common PEC, image_depth_m is the *sum* of
+    their centre heights above it. The direct depth is their difference.
+    """
     dims = (length_m, width_m, thickness_m, other_length_m, other_width_m, other_thickness_m)
     if min(dims) <= 0:
         raise ValueError("Positive conductor dimensions required")
+    if image_depth_m is not None:
+        if not np.isfinite(image_depth_m) or image_depth_m <= abs(depth_m):
+            raise ValueError("Both bars must lie on the same side of the reference plane")
+        direct = rectangular_mutual_h(*dims, offset_m, side_m, depth_m)
+        image = rectangular_mutual_h(*dims, offset_m, side_m, image_depth_m)
+        return direct - image
     transverse = np.hypot(side_m, depth_m)
     # Avoid subtracting nearly equal fifth powers when the widths are negligible.
     axial_gap = max(0, offset_m - length_m, -offset_m - other_length_m)
@@ -103,7 +121,23 @@ def rectangular_mutual_h(
     return float(1e-7 * total / (width_m * thickness_m * other_width_m * other_thickness_m))
 
 
-def mutual_h(a, b, c, d, radius_m=0):
+def mirror_z(points, plane_z):
+    """Reflect positions across a horizontal plane, retaining the caller's units."""
+    result = np.array(points, dtype=float, copy=True)
+    result[..., 2] = 2 * plane_z - result[..., 2]
+    return result
+
+
+def mutual_h(a, b, c, d, radius_m=0, *, plane_z_m=None):
+    """Oriented filament coupling in one half-space, optionally above a PEC."""
+    if plane_z_m is not None:
+        z = np.array([a[2], b[2], c[2], d[2]]) - plane_z_m
+        if not np.isfinite(z).all() or z.min() < 0 < z.max():
+            raise ValueError("Split filaments into half-spaces at the reference plane")
+        # Negating the reflected current reverses tangential components and
+        # preserves its normal component, including for oblique segments.
+        ci, di = mirror_z([c, d], plane_z_m)
+        return mutual_h(a, b, c, d, radius_m) - mutual_h(a, b, ci, di, radius_m)
     u, v = b - a, d - c
     dot = u @ v
     if abs(dot) < 1e-27:

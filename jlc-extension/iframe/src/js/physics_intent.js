@@ -166,7 +166,9 @@
         railsByNet.set(r.net, {
           net: r.net,
           nominal_voltage_v: r.nominal_voltage_v || 3.3,
-          max_current_a: r.max_current_a || 1.0,
+          ...(r.max_current_a > 0 ? {max_current_a: r.max_current_a} : {}),
+          ...(r.supply_limit_a > 0 ? {supply_limit_a: r.supply_limit_a} : {}),
+          ...(r.load_limits_a ? {load_limits_a: r.load_limits_a} : {}),
           source_refs: Array.isArray(r.source_refs) ? r.source_refs.slice() : [],
           load_refs: Array.isArray(r.load_refs) ? r.load_refs.slice() : [],
           sink_refs: Array.isArray(r.sink_refs) ? r.sink_refs.slice() : (Array.isArray(r.load_refs) ? r.load_refs.slice() : []),
@@ -191,6 +193,18 @@
           if (Number.isFinite(wt) && wt > 0) sinkWeights[c.refdes] = wt;
         }
       }
+      const limits = Object.assign({}, entry.load_limits_a);
+      for (const c of comps) {
+        if (c.limitEdit === undefined) continue;
+        if (c.limitEdit === '') delete limits[c.refdes];
+        else limits[c.refdes] = Number(c.limitEdit);
+      }
+      if (Object.keys(limits).length) entry.load_limits_a = limits;
+      else delete entry.load_limits_a;
+      if (comps.supplyEdit !== undefined) {
+        if (comps.supplyEdit === '') delete entry.supply_limit_a;
+        else entry.supply_limit_a = Number(comps.supplyEdit);
+      }
       entry.source_refs = srcRefs;
       entry.load_refs = snkRefs;
       entry.sink_refs = snkRefs;
@@ -203,6 +217,7 @@
         const iVal = parseFloat($('inputCurrent').value);
         if (Number.isFinite(vVal) && vVal > 0) entry.nominal_voltage_v = vVal;
         if (Number.isFinite(iVal) && iVal > 0) entry.max_current_a = iVal;
+        else if (!$('inputCurrent').value.trim()) delete entry.max_current_a;
       }
       entry.confirmed = true;
       railsByNet.set(net, entry);
@@ -370,11 +385,16 @@
       '源(' + srcs.length + '): ' + (srcs.slice(0, 3).join(',') || '未指定'),
       '载(' + snks.length + '): ' + (snks.slice(0, 4).map((x) => x.refdes).join(',') || '未指定'),
     ];
-    if (hasExplicit) sumParts.push('已设电流合计 ' + explicitSum.toFixed(2) + ' A');
+    if (hasExplicit) sumParts.push('已设电流合计 ' + EDS.currents([explicitSum]));
     sumEl.textContent = sumParts.join('  |  ');
     sumEl.title = sumEl.textContent;
     if (badgeEl) badgeEl.textContent = net + ' · ' + comps.length + ' 器件';
 
+    const rail = state.intentData?.rails?.find(r => r.net === net) || state.rails.find(r => r.net === net);
+    const supply = comps.supplyEdit ?? rail?.supply_limit_a ?? '';
+    const budgetHtml = '<label class="role-row">全轨供电预算 (A)' +
+      '<input type="number" step="any" min="0" class="mini-num role-limit" value="' +
+      escapeHtml(String(supply)) + '" placeholder="未知" />保存后复算</label>';
     const renderRoleRow = (c, idx) => {
       const isSrc = c.role === 'source';
       const isSnk = c.role === 'sink';
@@ -383,6 +403,9 @@
       const sinkInputs = isSnk
         ? '<input type="number" step="0.1" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(c.current_a) + '" placeholder="A" title="该负载器件独立电流 (A)，留空按总电流分配" />' +
           '<span class="unit-label">A</span>' +
+          '<input type="number" step="any" min="0" class="mini-num role-limit" data-idx="' + idx +
+          '" value="' + escapeHtml(String(c.limitEdit ?? rail?.load_limits_a?.[c.refdes] ?? '')) +
+          '" placeholder="限值" title="本轨该支路输入电流限值 (A)，保存后复算" />' +
           '<input type="number" step="0.1" min="0" class="mini-num role-wt" data-idx="' + idx + '" value="' + escapeHtml(c.weight) + '" placeholder="权重" title="相对电流权重（可选）" />'
         : '<span class="unit-label" style="margin-left:4px;">' + (isSrc ? '供电端' : '不计入负载') + '</span>';
       return '<div class="role-row">' +
@@ -406,7 +429,20 @@
       ? '<details class="role-ignored-group"><summary class="field-label" style="cursor:pointer;padding:4px 0;">已自动忽略的滤波电容/辅助器件 (' + ignoredRows.length + ' 个，点击展开调整)</summary>' +
         ignoredRows.join('') + '</details>'
       : '';
-    bodyEl.innerHTML = activeRows.join('') + ignoredGroupHtml;
+    bodyEl.innerHTML = budgetHtml + activeRows.join('') + ignoredGroupHtml;
+    bodyEl.querySelectorAll('.role-limit').forEach(inp => {
+      inp.addEventListener('change', () => {
+        if (inp.validity.badInput || (inp.value && !(Number(inp.value) > 0))) {
+          showBanner('电流限值应大于零，未知时留空。', 'warn');
+          renderRoleEditor();
+          return;
+        }
+        if (inp.hasAttribute('data-idx')) comps[Number(inp.dataset.idx)].limitEdit = inp.value;
+        else comps.supplyEdit = inp.value;
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+      });
+    });
 
     bodyEl.querySelectorAll('.role-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -448,9 +484,27 @@
       bodyEl.innerHTML = '<div class="field-label" style="padding:4px 0;white-space:normal;line-height:1.5;">暂无发热器件功耗配置。点「+ 添加器件」填写 MCU / DCDC / MOSFET 发热功耗 (W)，勾选「同时评估温升」即可参与热分析。</div>';
       return;
     }
+    const devPresetGroups = (typeof EpIntentPresets !== 'undefined' && EpIntentPresets && typeof EpIntentPresets.groupPresets === 'function')
+      ? EpIntentPresets.groupPresets(EpIntentPresets.getPresetsSync('devices'))
+      : [];
+    const devPresetOptionsHtml = devPresetGroups.length > 0
+      ? ('<option value="">快速套用 JEDEC 封装热阻预设…</option>' +
+        devPresetGroups.map((g) =>
+          '<optgroup label="' + escapeHtml(g.group) + '">' +
+            g.items.map((p) => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name || p.label || p.id) + '</option>').join('') +
+          '</optgroup>'
+        ).join(''))
+      : '';
+
     bodyEl.innerHTML = devs.map((d, idx) => {
       const fpStr = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
         ? (d.footprint_size_mm[0] + 'x' + d.footprint_size_mm[1])
+        : '';
+      const presetBarHtml = devPresetOptionsHtml
+        ? '<div class="dev-preset-bar">' +
+            '<span class="unit-label">封装预设</span>' +
+            '<select class="dev-preset-select dev-2r-preset" data-idx="' + idx + '" aria-label="2R 封装预设">' + devPresetOptionsHtml + '</select>' +
+          '</div>'
         : '';
       return '<div class="dev-row-wrap" style="margin-bottom:4px;">' +
         '<div class="dev-row">' +
@@ -465,6 +519,7 @@
         '<details style="margin:2px 0 0 8px;font-size:var(--fs-meta);">' +
           '<summary style="cursor:pointer;color:var(--text-secondary);">2R 热模型与封装参数（θJB / θJC / 散热片 / Tj_max / 封装）</summary>' +
           '<div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:4px 0;">' +
+            presetBarHtml +
             '<label class="field-group"><span>θJB</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jb_c_per_w" value="' + escapeHtml(d.theta_jb_c_per_w != null ? String(d.theta_jb_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
             '<label class="field-group"><span>θJC</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="theta_jc_c_per_w" value="' + escapeHtml(d.theta_jc_c_per_w != null ? String(d.theta_jc_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
             '<label class="field-group"><span>散热片Rth</span><input type="number" step="0.5" min="0" class="mini-num dev-2r-num" data-idx="' + idx + '" data-k="heatsink_rth_c_per_w" value="' + escapeHtml(d.heatsink_rth_c_per_w != null ? String(d.heatsink_rth_c_per_w) : '') + '" placeholder="°C/W" /></label>' +
@@ -476,6 +531,29 @@
         '</details>' +
       '</div>';
     }).join('');
+
+    bodyEl.querySelectorAll('.dev-2r-preset').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.getAttribute('data-idx'));
+        const pid = sel.value;
+        if (!pid || !state.devicePowers[idx] || typeof EpIntentPresets === 'undefined' || !EpIntentPresets) return;
+        const preset = EpIntentPresets.findPresetById('devices', pid);
+        if (!preset || !preset.params) return;
+        const p = preset.params;
+        const dev = state.devicePowers[idx];
+        if (p.theta_ja_c_per_w != null) dev.theta_ja_c_per_w = Number(p.theta_ja_c_per_w);
+        if (p.theta_jb_c_per_w != null) dev.theta_jb_c_per_w = Number(p.theta_jb_c_per_w);
+        if (p.theta_jc_c_per_w != null) dev.theta_jc_c_per_w = Number(p.theta_jc_c_per_w);
+        if (p.tj_max_c != null) dev.tj_max_c = Number(p.tj_max_c);
+        if (p.package_family) dev.package_family = String(p.package_family);
+        if (Array.isArray(p.footprint_size_mm) && p.footprint_size_mm.length >= 2) {
+          dev.footprint_size_mm = [Number(p.footprint_size_mm[0]), Number(p.footprint_size_mm[1])];
+        }
+        state.intentDirty = true;
+        updateIntentToggleLabel();
+        renderDevicePowerEditor();
+      });
+    });
 
     bodyEl.querySelectorAll('.dev-ref').forEach((inp) => {
       inp.addEventListener('change', () => {
@@ -561,10 +639,7 @@
   }
 
   function fmtAutoCurrent(amps) {
-    const v = Number(amps);
-    if (!Number.isFinite(v)) return '—';
-    if (v > 0 && v < 0.01) return (v * 1000).toFixed(2) + ' mA';
-    return v.toFixed(3) + ' A';
+    return EDS.currents([amps]);
   }
 
   function parseProvenanceEntry(entry) {

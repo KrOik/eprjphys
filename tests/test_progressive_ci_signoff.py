@@ -129,6 +129,7 @@ def test_progress_is_observational_even_if_callback_mutates_and_raises(monkeypat
     manifest.waivers = [
         WaiverEntry("OLD_RULE", reason="Old", approved_by="test", expires_on="2020-01-01")
     ]
+    manifest.targets["pr-fast"].stages = ["integrity", "bom_netlist", "semantic_diff", "constraints"]
     expected = ci_runner.run_ci_pipeline(BOARD, manifest=manifest, now_date="2026-06-01")
     snapshots = []
 
@@ -248,7 +249,7 @@ def test_http_progress_available_while_physics_is_still_running(monkeypatch, tmp
     thread.start()
     try:
         initial = request(
-            "run", {"board_path": str(board), "target": "physics-full", "async_job": True}
+            "run", {"board_path": str(board), "target": "tapeout-signoff", "async_job": True}
         )
         path = "progress?job_id=" + initial["job_id"]
         assert entered.wait(10)
@@ -306,6 +307,7 @@ const frame = {
 };
 const state = {vcs: {boardPath:'sample.epro2'}};
 const env = {
+  selectedCheckStages: () => ["native_drc"],
   state, window: {}, hasEda: () => false, showBanner() {},
   showErrorBanner(e) { errors.push(e.message); }, checkTargetLabel: () => '运行',
   PerformanceGuard: {
@@ -433,6 +435,7 @@ function render() {
   inspect();  // AppStore's next animation frame refreshes the inspector independently.
 }
 vm.runInNewContext(fs.readFileSync('ws_signoff.js','utf8'), {
+  selectedCheckStages: () => ['netcheck', 'native_drc'],
   state:{vcs}, AppStore:store, checkTargetLabel:() => '终审',
   Bus:{on(k,fn) { bus[k]=fn; }}, escapeHtml:String, edsNum:v=>v??null,
   Router:{register(id,w) {ws=w;}, refreshActive:render, current:()=>'signoff'},

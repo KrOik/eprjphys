@@ -514,9 +514,9 @@
         : (Math.abs(Number(bVal)) > 1e-9 ? (d / Number(bVal)) * 100.0 : 0.0);
       const cls = d < -1e-6 ? 'good' : (d > 1e-6 ? 'bad' : 'muted');
       const sign = d > 0 ? '+' : '';
-      const pctStr = unit === '个' ? '' : (' (' + sign + pct.toFixed(1) + '%)');
+      const pctStr = unit === '个' || unit === 'K' || !Number(bVal) ? '' : (' (' + sign + fmtNum(pct, 1) + '%)');
       const digits = unit === '个' ? 0 : 1;
-      return { text: sign + d.toFixed(digits) + ' ' + unit + pctStr, cls };
+      return { text: sign + fmtNum(d, digits) + ' ' + unit + pctStr, cls };
     };
 
     const cards = [];
@@ -541,7 +541,7 @@
     }
 
     if (before.peak_temp_c != null && after.peak_temp_c != null) {
-      const tD = fmtDelta(before.peak_temp_c, after.peak_temp_c, '°C', delta.peak_temp_c, null);
+      const tD = fmtDelta(before.peak_temp_c, after.peak_temp_c, 'K', delta.peak_temp_c, null);
       cards.push(
         '<div class="compare-metric">' +
           '<div class="compare-metric-label">峰值温度</div>' +
@@ -556,7 +556,7 @@
       cards.push(
         '<div class="compare-metric">' +
           '<div class="compare-metric-label">峰值电流密度</div>' +
-          '<div class="compare-metric-val">' + fmtNum(before.peak_j_a_per_mm2, 1) + ' → ' + fmtNum(after.peak_j_a_per_mm2, 1) + '</div>' +
+          '<div class="compare-metric-val">' + fmtNum(before.peak_j_a_per_mm2, 1) + ' → ' + fmtNum(after.peak_j_a_per_mm2, 1) + ' A/mm²</div>' +
           '<div class="compare-delta ' + jD.cls + '">' + escapeHtml(jD.text) + '</div>' +
         '</div>'
       );
@@ -774,7 +774,7 @@
           message:
             'DRC 校验通过！已成功应用 ' + appliedEntries.length + ' 项改板建议（' + parts.join('、') +
             '）并重铺铜（改板前/后 DRC 错误：' + (txResult.beforeErrors ?? 0) + ' → ' + (txResult.afterErrors ?? 0) +
-            '，0 新增错误）。支持按 Ctrl+Z 一键整组撤销。' + skippedNoteTx,
+            '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNoteTx,
         };
         try {
           if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
@@ -805,13 +805,13 @@
       const beforeDrc = await eda.pcb_Drc.checkDetailed();
       const beforeInfo = extractDrcInfo(beforeDrc);
       if (beforeInfo.incomplete) {
-        throw new Error('改板前 DRC 检查未完整完成，出于安全考虑已取消修改。');
+        throw new Error('改板前 DRC 检查未完整完成，已取消修改。');
       }
 
       showBanner(
         '步骤 2/5：正在放置 ' + patches.length + ' 个推荐过孔' +
           (widenPatches.length > 0 ? '、加宽 ' + widenPatches.length + ' 段走线' : '') +
-          '（支持整组撤销）...',
+          '...',
         'info'
       );
       await write.assertCurrent();
@@ -928,7 +928,7 @@
             'DRC 校验通过！已成功添加 ' + patches.length + ' 个过孔' +
             (appliedWiden.length > 0 ? '、加宽 ' + appliedWiden.length + ' 段走线' : '') +
             '并重铺铜（改板前/后 DRC 错误：' +
-            beforeInfo.count + ' → ' + afterInfo.count + '，0 新增错误）。支持按 Ctrl+Z 一键整组撤销。' + skippedNote,
+            beforeInfo.count + ' → ' + afterInfo.count + '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNote,
         };
 
         // Step 5/5: Automatic post-patch PCB re-read & /api/v1/recheck closed loop

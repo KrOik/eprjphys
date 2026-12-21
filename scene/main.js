@@ -24,13 +24,66 @@ for (const slide of slides) {
   img.addEventListener('load', () => img.classList.remove('developing'), { once: true })
 }
 
+let pillFrame, pillBounds
 function placeIndicator(animate = false) {
+  cancelAnimationFrame(pillFrame)
   const item = choices[active]
-  nav.classList.toggle('moving', animate)
-  nav.style.setProperty('--pill-x', item.offsetLeft + 'px')
-  nav.style.setProperty('--pill-w', item.offsetWidth + 'px')
-  nav.style.setProperty('--pill-h', item.offsetHeight + 'px')
+  const x = item.offsetLeft
+  const width = item.offsetWidth
+  const h = item.offsetHeight
+  const corner = parseFloat(getComputedStyle(item).borderTopLeftRadius)
+  const start = pillBounds
+  nav.style.setProperty('--pill-h', h + 'px')
   nav.style.setProperty('--top', item.offsetTop + 'px')
+
+  function draw(left, right, stretch) {
+    pillBounds = { left, right, stretch }
+    const w = right - left
+    nav.style.setProperty('--pill-x', left + 'px')
+    nav.style.setProperty('--pill-w', w + 'px')
+    nav.style.setProperty('--density', 1 - .15 * stretch)
+    const r = Math.min(corner, h / 2, w / 2)
+    const sag = Math.min(h * .105, (w / 2 - r) * .5) * stretch
+    const cap = `A${r} ${r} 0 0 1`
+    // Keep the same clip layer and cap radius even when the bridge is flat.
+    if (sag < .001) {
+      nav.style.setProperty('--neck', `path("M0 ${r} ${cap} ${r} 0 H${w-r} ${cap} ${w} ${r} V${h-r} ${cap} ${w-r} ${h} H${r} ${cap} 0 ${h-r} Z")`)
+      return
+    }
+    // The connecting circle is externally tangent to both end caps.
+    // Their centre distance D satisfies D² = span² + (D - sag)².
+    const span = w / 2 - r
+    const distance = (span * span + sag * sag) / (2 * sag)
+    const radius = distance - r
+    const x = r + r * span / distance
+    const y = r * sag / distance
+    const bridge = `A${radius} ${radius} 0 0 0`
+    nav.style.setProperty('--neck', `path("M0 ${r} ${cap} ${x} ${y} ${bridge} ${w-x} ${y} ${cap} ${w} ${r} V${h-r} ${cap} ${w-x} ${h-y} ${bridge} ${x} ${h-y} ${cap} 0 ${h-r} Z")`)
+  }
+  if (!animate || !start || reduced.matches) return draw(x, x + width, 0)
+
+  const began = performance.now()
+  // The leading edge moves first. Both edges ease to rest without overshooting.
+  const rightward = x + width / 2 > (start.left + start.right) / 2
+  const travel = Math.abs(x + width / 2 - (start.left + start.right) / 2)
+  // A bounded offset keeps both edges moving for the entire duration.
+  // With bias < 1, neither progress curve can reverse or finish early.
+  const bias = Math.min(.88, 176 / Math.max(1, travel))
+  function tick(now) {
+    const t = Math.max(0, (now - began) / 360)
+    if (t >= 1) return draw(x, x + width, 0)
+    const progress = t * t * (3 - 2 * t)
+    const offset = bias * progress * (1 - progress)
+    const lead = progress + offset
+    const tail = progress - offset
+    const left = start.left + (x - start.left) * (rightward ? tail : lead)
+    const right = start.right + (x + width - start.right) * (rightward ? lead : tail)
+    const peak = Math.min(1, travel / 135)
+    const stretch = start.stretch * (1 - progress) ** 2 + peak * 4 * progress * (1 - progress) * (1 - start.stretch / 2)
+    draw(left, right, stretch)
+    pillFrame = requestAnimationFrame(tick)
+  }
+  pillFrame = requestAnimationFrame(tick)
 }
 new ResizeObserver(() => placeIndicator()).observe(nav)
 placeIndicator()

@@ -362,6 +362,11 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
         max_length=2,
         description="Optional shared grid vertex [x_mm, y_mm] (defaults to [0, 0]).",
     )
+    port_radius_mm: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Circular centre contact radius in mm. Requires continuous sheet copper.",
+    )
     check_dx_mm: float | None = Field(
         default=None,
         ge=0.001,

@@ -66,6 +66,7 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.core.net_classification import (
+    board_high_speed_nets,
     is_ground_like_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
@@ -76,7 +77,6 @@ from eprjphys.solvers.impedance import (
     detect_differential_pairs,
     detect_topology_diff_pairs,
 )
-from eprjphys.solvers.return_path import is_high_speed_net
 from eprjphys.solvers.si_crosstalk import scan_crosstalk
 
 SI_DIFF_WIDTH_UNIFORMITY: str = "SI_DIFF_WIDTH_UNIFORMITY"
@@ -372,6 +372,11 @@ def _detect_all_diff_pairs(board: BoardGeometry) -> list[tuple[str, str, str]]:
     return pairs
 
 
+def _fast_and_paired_nets(board, pairs):
+    candidates = {p.net for p in board.pads} | {t.net for t in board.traces}
+    return board_high_speed_nets(board, candidates) | {n for _, p, q in pairs for n in (p, q)}
+
+
 def _is_xtal_component(comp: Component) -> bool:
     if comp.dnp:
         return False
@@ -397,7 +402,7 @@ def _is_xtal_net(net: str) -> bool:
 def _is_sensitive_or_hs_net(
     net: str,
     board: BoardGeometry,
-    diff_nets: set[str],
+    fast_nets: set[str],
 ) -> bool:
     if (
         not net
@@ -406,20 +411,13 @@ def _is_sensitive_or_hs_net(
         or is_power_or_supply_net(net)
     ):
         return False
-    if net in diff_nets:
-        return True
-    if is_high_speed_net(net, board):
-        return True
-    cls = board.net_class(net)
-    if match_interface_profile(net, getattr(cls, "name", "") if cls else "") is not None:
-        return True
-    return bool(_ANALOG_SENSITIVE_NET_RE.search(net))
+    return _is_hs_data_net(net, board, fast_nets) or bool(_ANALOG_SENSITIVE_NET_RE.search(net))
 
 
 def _is_hs_data_net(
     net: str,
     board: BoardGeometry,
-    diff_nets: set[str],
+    fast_nets: set[str],
 ) -> bool:
     if (
         not net
@@ -428,12 +426,13 @@ def _is_hs_data_net(
         or is_power_or_supply_net(net)
     ):
         return False
-    if net in diff_nets:
-        return True
-    if is_high_speed_net(net, board):
+    if net in fast_nets:
         return True
     cls = board.net_class(net)
-    return match_interface_profile(net, getattr(cls, "name", "") if cls else "") is not None
+    # A USB family profile supplies electrical defaults for an identified
+    # lane. Do not turn a rejected control back into a lane by its prefix.
+    label = "" if "USB" in net.upper() else net
+    return match_interface_profile(label, cls.name if cls else "") is not None
 
 
 def _weighted_median(items: Sequence[tuple[float, float]]) -> float:
@@ -1187,7 +1186,7 @@ def _check_meander_geometry(
     net_filter: set[str] | None,
 ) -> list[DiffGeometryFinding]:
     findings: list[DiffGeometryFinding] = []
-    diff_nets = {n for _, p, q in pairs for n in (p, q)}
+    fast_nets = _fast_and_paired_nets(board, pairs)
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
 
     pads_by_net: dict[str, list[Pad]] = defaultdict(list)
@@ -1205,7 +1204,7 @@ def _check_meander_geometry(
             continue
         if net_filter is not None and t.net not in net_filter:
             continue
-        if t.net in diff_nets or is_high_speed_net(t.net, board):
+        if t.net in fast_nets:
             traces_by_net_layer[(t.net, t.layer)].append(t)
 
     for (net_name, layer), segs in sorted(traces_by_net_layer.items()):
@@ -1467,7 +1466,7 @@ def _collect_xtal_sources(
 
 def _check_xtal_proximity(
     board: BoardGeometry,
-    diff_nets: set[str],
+    fast_nets: set[str],
     *,
     xtal_clearance_mm: float,
     net_filter: set[str] | None,
@@ -1568,7 +1567,7 @@ def _check_xtal_proximity(
             continue
         if net_filter is not None and t.net not in net_filter:
             continue
-        if not _is_sensitive_or_hs_net(t.net, board, diff_nets):
+        if not _is_sensitive_or_hs_net(t.net, board, fast_nets):
             continue
         v_geom = LineString([t.start_mm, t.end_mm]).buffer(
             0.5 * max(t.width_mm, 0.05), cap_style="round"
@@ -1584,7 +1583,7 @@ def _check_xtal_proximity(
             continue
         if net_filter is not None and p.net not in net_filter:
             continue
-        if not _is_sensitive_or_hs_net(p.net, board, diff_nets):
+        if not _is_sensitive_or_hs_net(p.net, board, fast_nets):
             continue
         v_geom = Point(p.x_mm, p.y_mm).buffer(_pad_radius(p))
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
@@ -1628,14 +1627,14 @@ def _check_hs_path_xtalk(
     xtalk_threshold_pct: float,
     net_filter: set[str] | None,
 ) -> list[DiffGeometryFinding]:
-    diff_nets = {n for _, p, q in pairs for n in (p, q)}
+    fast_nets = _fast_and_paired_nets(board, pairs)
     mates = {a: b for _, p, q in pairs for a, b in ((p, q), (q, p))}
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
 
     hs_traces = [
         t
         for t in board.traces
-        if t.net and _seg_len(t) > 1e-6 and _is_hs_data_net(t.net, board, diff_nets)
+        if t.net and _seg_len(t) > 1e-6 and _is_hs_data_net(t.net, board, fast_nets)
     ]
     hs_nets = {t.net for t in hs_traces}
     if not hs_nets:
@@ -1831,7 +1830,7 @@ def _check_hs_path_xtalk(
     hs_pads = [
         p
         for p in board.pads
-        if p.net and not p.is_placeholder and _is_hs_data_net(p.net, board, diff_nets)
+        if p.net and not p.is_placeholder and _is_hs_data_net(p.net, board, fast_nets)
     ]
     if hs_pads:
         pads_by_layer: dict[str, list[Pad]] = defaultdict(list)
@@ -1919,7 +1918,7 @@ def extract_si_keepout_zones(
     """
     excluded = set(exclude_nets)
     pairs = _detect_all_diff_pairs(board)
-    diff_nets = {n for _, p, q in pairs for n in (p, q)}
+    fast_nets = _fast_and_paired_nets(board, pairs)
     zones: list[SIKeepoutZone] = []
 
     # 1. Crystal / oscillator keepouts
@@ -1971,7 +1970,7 @@ def extract_si_keepout_zones(
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
-        if t.net and _seg_len(t) > 1e-6 and _is_hs_data_net(t.net, board, diff_nets):
+        if t.net and _seg_len(t) > 1e-6 and _is_hs_data_net(t.net, board, fast_nets):
             traces_by_net_layer[(t.net, t.layer)].append(t)
 
     pair_s_diff: dict[tuple[str, str], float] = {}
@@ -3433,7 +3432,7 @@ def _check_trace_right_or_acute_angle(
 # ---------------------------------------------------------------------------
 def _check_same_net_redundant_loop(
     board: BoardGeometry,
-    diff_nets: set[str],
+    fast_nets: set[str],
     *,
     max_local_loop_perimeter_mm: float = 25.0,
     min_stub_length_mm: float = 0.30,
@@ -3482,7 +3481,7 @@ def _check_same_net_redundant_loop(
         if len(segs) < 2:
             continue
 
-        is_hs = net_name in diff_nets or _is_hs_data_net(net_name, board, diff_nets)
+        is_hs = net_name in fast_nets or _is_hs_data_net(net_name, board, fast_nets)
         sev = "error" if is_hs else "warning"
         blk = is_hs
 
@@ -3897,7 +3896,7 @@ def _check_return_ground_crowding(
     net_filter: set[str] | None,
 ) -> list[DiffGeometryFinding]:
     """Flag high-speed/meander traces hugging foreign component pads (< max(2*W, 0.45 mm))."""
-    diff_nets = {n for _, p, q in pairs for n in (p, q)}
+    fast_nets = _fast_and_paired_nets(board, pairs)
     mates = {a: b for _, p, q in pairs for a, b in ((p, q), (q, p))}
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
 
@@ -3907,7 +3906,7 @@ def _check_return_ground_crowding(
         if t.net
         and _seg_len(t) > 0.08
         and (net_filter is None or t.net in net_filter)
-        and _is_hs_data_net(t.net, board, diff_nets)
+        and _is_hs_data_net(t.net, board, fast_nets)
     ]
     if not hs_traces:
         return []
@@ -4021,7 +4020,7 @@ def evaluate_diff_geometry_rules(
     active_rules = set(rules) if rules is not None else set(DIFF_GEOMETRY_RULE_IDS)
     net_filter = set(nets) if nets is not None else None
     pairs = _detect_all_diff_pairs(board)
-    diff_nets = {n for _, p, q in pairs for n in (p, q)}
+    fast_nets = _fast_and_paired_nets(board, pairs)
     layer_geom: dict[str, LayerTransmissionGeometry] = {}
 
     all_findings: list[DiffGeometryFinding] = []
@@ -4085,7 +4084,7 @@ def evaluate_diff_geometry_rules(
     if SI_XTAL_PROXIMITY in active_rules:
         xtal_f, xtal_comps, xtal_nets = _check_xtal_proximity(
             board,
-            diff_nets,
+            fast_nets,
             xtal_clearance_mm=xtal_clearance_mm,
             net_filter=net_filter,
         )
@@ -4135,7 +4134,7 @@ def evaluate_diff_geometry_rules(
         all_findings.extend(
             _check_same_net_redundant_loop(
                 board,
-                diff_nets,
+                fast_nets,
                 net_filter=net_filter,
             )
         )

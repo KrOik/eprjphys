@@ -17,10 +17,11 @@
     return pcbEngineInstance;
   }
 
-  function bindPcbViewport(canvas, redraw, onDblClick) {
-    pcbEngineInstance.bindInteractions(canvas, { onCameraChange: redraw, onDblClick });
+  function bindPcbViewport(canvas, redraw, onDblClick, onAction) {
+    pcbEngineInstance.bindInteractions(canvas, { onCameraChange: redraw, onDblClick, onAction });
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(redraw).observe(canvas.parentElement);
     Bus.on('pcb-scene-ready', redraw);
+    Bus.on('pcb-ruler-unit', redraw);
   }
 
   async function syncEdaLayerColors() {

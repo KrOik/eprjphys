@@ -59,6 +59,19 @@ class CouplingOptions(RankedStudy):
         None, description="Crosstalk warning threshold in percent."
     )
     refine: bool | None = Field(None, description="Refine coupling estimates.")
+    lossy: bool | None = Field(None, description="Include forward propagation loss, default true.")
+    loss_tangent: NonNegativeFloat | None = Field(
+        None, le=0.12, description="Override the stack dielectric loss tangent."
+    )
+    roughness: Literal["smooth", "hvlp", "standard_ed"] | None = Field(
+        None, description="Foil preset used for forward attenuation."
+    )
+    roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
+        None, description="Copper surface loss law."
+    )
+    rq_um: NonNegativeFloat | None = Field(
+        None, description="RMS roughness in µm for Groisse or Hammerstad."
+    )
     source_edges_ps: dict[str, PositiveFloat] | None = Field(
         None, description="Rise time in ps by source net."
     )
@@ -202,7 +215,13 @@ class ChannelOptions(ImpedanceOptions):
         None, description="Fallback series resistance in ohms."
     )
     roughness: Literal["smooth", "hvlp", "standard_ed"] | None = Field(
-        None, description="Copper roughness model."
+        None, description="Copper foil preset."
+    )
+    roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
+        None, description="Surface loss law, default Huray."
+    )
+    rq_um: NonNegativeFloat | None = Field(
+        None, description="Override the preset RMS roughness in µm for Groisse or Hammerstad."
     )
     backdrill_to_layer: str | None = Field(None, description="Layer at which backdrilling stops.")
     points: int | None = Field(None, ge=33, le=32769, description="Frequency samples.")

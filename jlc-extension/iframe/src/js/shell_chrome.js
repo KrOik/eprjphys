@@ -10,91 +10,15 @@
 
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
-  const PANEL_COLLAPSE_MIN_PX = 80;
   let inspectorUserCollapsed = null; // null = auto by width; true/false = explicit user choice
   let panelFoldedState = false;
   let wasPanelCollapsed = false;
 
-  function findHostCanvasFocusTarget(hostDoc, excludeRoot) {
-    if (!hostDoc || typeof hostDoc.querySelectorAll !== 'function') return null;
-    let canvases;
-    try {
-      canvases = hostDoc.querySelectorAll('canvas');
-    } catch (_e) {
-      return null;
-    }
-    let bestCanvas = null;
-    let bestArea = 0;
-    for (let i = 0; i < canvases.length; i += 1) {
-      const c = canvases[i];
-      if (!c || (excludeRoot && typeof excludeRoot.contains === 'function' && excludeRoot.contains(c))) {
-        continue;
-      }
-      let rect;
-      try {
-        rect = c.getBoundingClientRect();
-      } catch (_eRect) {
-        continue;
-      }
-      if (!rect || rect.width < 120 || rect.height < 120) continue;
-      const area = rect.width * rect.height;
-      if (area > bestArea) {
-        bestArea = area;
-        bestCanvas = c;
-      }
-    }
-    if (!bestCanvas) return null;
-    if (
-      (typeof bestCanvas.hasAttribute === 'function' && bestCanvas.hasAttribute('tabindex')) ||
-      bestCanvas.tabIndex >= 0
-    ) {
-      return bestCanvas;
-    }
-    if (typeof bestCanvas.closest === 'function') {
-      const focusableAncestor = bestCanvas.closest('[tabindex]');
-      if (
-        focusableAncestor &&
-        focusableAncestor !== hostDoc.body &&
-        focusableAncestor !== hostDoc.documentElement &&
-        (!excludeRoot || typeof excludeRoot.contains !== 'function' || !excludeRoot.contains(focusableAncestor))
-      ) {
-        return focusableAncestor;
-      }
-    }
-    return bestCanvas;
-  }
+  let observedHiddenFrame = false;
+  let foldInFlight = null;
+  let revealGeneration = 0;
 
-  function isFrameContainerCollapsed() {
-    try {
-      const parentWin = window.parent && window.parent !== window ? window.parent : null;
-      const frameEl = window.frameElement;
-      if (!parentWin || !frameEl) return false;
-      let cur = frameEl;
-      for (let depth = 0; cur && depth < 5; depth += 1) {
-        if (cur.tagName === 'BODY' || cur.tagName === 'HTML') break;
-        if (typeof parentWin.getComputedStyle === 'function') {
-          const cs = parentWin.getComputedStyle(cur);
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) {
-            return true;
-          }
-        }
-        if (typeof cur.getBoundingClientRect === 'function') {
-          const rect = cur.getBoundingClientRect();
-          if (rect && (rect.width < PANEL_COLLAPSE_MIN_PX || rect.height < PANEL_COLLAPSE_MIN_PX)) {
-            return true;
-          }
-        }
-        cur = cur.parentElement;
-      }
-    } catch (_eCrossOrigin) {
-      // Cross-origin parent frame; fall back to local viewport/visibility checks
-    }
-    return false;
-  }
-
-  function isPanelCollapsed() {
-    if (panelFoldedState) return true;
-    if (typeof document !== 'undefined' && document.hidden) return true;
+  function isPanelVisuallyCollapsed() {
     if (
       typeof window !== 'undefined' &&
       ((Number.isFinite(window.innerHeight) && window.innerHeight < PANEL_COLLAPSE_MIN_PX) ||
@@ -102,10 +26,20 @@
     ) {
       return true;
     }
-    return isFrameContainerCollapsed();
+    try {
+      return isElementVisuallyCollapsed(window.parent, window.frameElement);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isPanelCollapsed() {
+    return panelFoldedState || isPanelVisuallyCollapsed();
   }
 
   function markPanelExpanded() {
+    revealGeneration++;
+    observedHiddenFrame = false;
     panelFoldedState = false;
     wasPanelCollapsed = false;
     try {
@@ -142,160 +76,78 @@
   }
 
   function releaseFocusToHostCanvas(opts) {
-    const options = opts || {};
+    const parentWin = window.parent;
+    if (!parentWin || parentWin === window) return false;
     try {
-      if (document.activeElement && typeof document.activeElement.blur === 'function') {
-        document.activeElement.blur();
-      }
-    } catch (_eBlurSelf) {
-      // Ignore
-    }
-    try {
-      if (typeof window.blur === 'function') {
-        window.blur();
-      }
-    } catch (_eWinBlur) {
-      // Ignore
-    }
-    const parentWin = window.parent && window.parent !== window ? window.parent : null;
-    if (!parentWin) return false;
-
-    let parentDoc = null;
-    let canvasTarget = null;
-    try {
-      parentDoc = parentWin.document;
-      const frameEl = window.frameElement || null;
-      const excludeRoot =
-        frameEl && typeof frameEl.closest === 'function'
-          ? (frameEl.closest('[role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
-            frameEl.parentElement)
-          : frameEl;
-      if (parentDoc) {
-        const ae = parentDoc.activeElement;
-        const focusInPlugin =
-          Boolean(ae && frameEl && ae === frameEl) ||
-          Boolean(ae && excludeRoot && typeof excludeRoot.contains === 'function' && excludeRoot.contains(ae));
-        if (
-          ae &&
-          ae !== parentDoc.body &&
-          ae !== parentDoc.documentElement &&
-          (focusInPlugin || options.forceBlurHost) &&
-          typeof ae.blur === 'function'
-        ) {
-          ae.blur();
-        }
-        canvasTarget = findHostCanvasFocusTarget(parentDoc, excludeRoot);
-        if (canvasTarget && typeof canvasTarget.focus === 'function') {
-          canvasTarget.focus({ preventScroll: true });
-        }
-      }
-    } catch (_eParentDom) {
-      // Cross-origin parent frame; still attempt parentWin.focus() below
-    }
-
-    try {
-      if (typeof parentWin.focus === 'function') {
-        parentWin.focus();
-      }
-    } catch (_eParentFocus) {
-      // Ignore
-    }
-
-    if (options.forwardEscape) {
-      try {
-        dispatchEscapeToHost(parentWin, parentDoc, canvasTarget);
-      } catch (_eForwardEsc) {
-        // Ignore cross-origin dispatch failure
-      }
-    }
-    return true;
-  }
-
-  function scheduleReleaseFocusToHostCanvas(opts) {
-    releaseFocusToHostCanvas(opts);
-    if (typeof setTimeout === 'function') {
-      setTimeout(() => {
-        if (isPanelCollapsed()) releaseFocusToHostCanvas({ forceBlurHost: true });
-      }, 0);
-      setTimeout(() => {
-        if (isPanelCollapsed()) releaseFocusToHostCanvas({ forceBlurHost: true });
-      }, 60);
+      const frame = window.frameElement;
+      const root = frame?.closest?.('[id$="eprjphys_main_panel_dialog_box"], [role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
+        frame?.parentElement;
+      return returnPanelFocus(parentWin, frame, root, document, opts?.forwardEscape ? dispatchEscapeToHost : null);
+    } catch (_) {
+      // A cross-origin frame can only give up its own focus.
+      document.activeElement?.blur?.();
+      try { parentWin.focus(); } catch (_) {}
+      return false;
     }
   }
 
-  function syncPanelCollapsedFocusState() {
-    const collapsed = isPanelCollapsed();
-    if (collapsed && !wasPanelCollapsed) {
+  function syncPanelCollapsedFocusState(event) {
+    // Backgrounding EDA is unrelated to minimizing the panel.
+    if (document.hidden) return;
+    const hidden = isPanelVisuallyCollapsed();
+    if (hidden) {
+      observedHiddenFrame = true;
+      if (!wasPanelCollapsed || event?.type === 'focus') releaseFocusToHostCanvas();
       wasPanelCollapsed = true;
-      scheduleReleaseFocusToHostCanvas({ forceBlurHost: true });
-    } else if (!collapsed) {
-      wasPanelCollapsed = false;
-      if (panelFoldedState) {
-        markPanelExpanded();
-      }
+      return;
     }
+    // In worker mode showIFrame cannot call markPanelExpanded directly. A real
+    // focus/click or a hidden -> visible transition confirms the panel is back.
+    if (panelFoldedState && (observedHiddenFrame || event?.type === 'focus' || event?.type === 'pointerdown')) {
+      markPanelExpanded();
+    }
+    observedHiddenFrame = false;
+    if (!panelFoldedState) wasPanelCollapsed = false;
   }
 
-  async function foldWorkbenchToPcb(toastMessage) {
+  function foldWorkbenchToPcb(toastMessage) {
+    if (!foldInFlight) {
+      foldInFlight = hideWorkbench(toastMessage).finally(() => { foldInFlight = null; });
+    }
+    return foldInFlight;
+  }
+
+  async function hideWorkbench(toastMessage) {
     const PANEL_ID = 'eprjphys_main_panel';
     if (!hasEda() || !eda.sys_IFrame) {
       if (toastMessage) showBanner(toastMessage, 'info');
       return false;
     }
-    try {
-      if (document.activeElement && typeof document.activeElement.blur === 'function') {
-        document.activeElement.blur();
-      }
-    } catch (_ePreBlur) {
-      // Ignore
-    }
-    let folded = false;
-    let hiddenViaHide = false;
-    if (typeof eda.sys_IFrame.hideIFrame === 'function') {
+    const generation = revealGeneration;
+    // Omitting the ID would hide/close *all* frames belonging to the extension.
+    let hidden = false;
+    try { hidden = Boolean(await eda.sys_IFrame.hideIFrame?.(PANEL_ID)); } catch (_) {}
+    if (generation !== revealGeneration) return false;
+    if (!hidden) {
       try {
-        folded = Boolean(await eda.sys_IFrame.hideIFrame(PANEL_ID));
-        if (!folded) {
-          folded = Boolean(await eda.sys_IFrame.hideIFrame());
-        }
-        hiddenViaHide = folded;
-      } catch (_eHide) {
-        folded = false;
-        hiddenViaHide = false;
+        if (!await eda.sys_IFrame.closeIFrame?.(PANEL_ID)) return false;
+      } catch (_) {
+        return false;
       }
+      if (generation !== revealGeneration) return false;
     }
-    panelFoldedState = hiddenViaHide;
+    panelFoldedState = hidden;
+    observedHiddenFrame = isPanelVisuallyCollapsed();
     try {
-      if (hiddenViaHide) localStorage.setItem('eprjphys_panel_folded', '1');
+      if (hidden) localStorage.setItem('eprjphys_panel_folded', '1');
       else localStorage.removeItem('eprjphys_panel_folded');
-    } catch (_eStorage) {
-      // Ignore storage errors
+    } catch (_) {}
+    wasPanelCollapsed = true;
+    releaseFocusToHostCanvas();
+    if (toastMessage) {
+      try { eda.sys_Message?.showToastMessage?.(String(toastMessage), 'info', 4); } catch (_) {}
     }
-    if (!folded && typeof eda.sys_IFrame.closeIFrame === 'function') {
-      try {
-        folded = Boolean(await eda.sys_IFrame.closeIFrame(PANEL_ID));
-        if (!folded) {
-          folded = Boolean(await eda.sys_IFrame.closeIFrame());
-        }
-      } catch (_eClose) {
-        folded = false;
-      }
-    }
-    if (folded) {
-      wasPanelCollapsed = true;
-      scheduleReleaseFocusToHostCanvas({ forceBlurHost: true });
-    }
-    if (
-      toastMessage &&
-      eda.sys_Message &&
-      typeof eda.sys_Message.showToastMessage === 'function'
-    ) {
-      try {
-        eda.sys_Message.showToastMessage(String(toastMessage), 'info', 4);
-      } catch (_eToast) {
-        // Ignore host toast failure
-      }
-    }
-    return folded;
+    return true;
   }
 
   window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
@@ -881,8 +733,6 @@
     let startX = 0;
     let startY = 0;
     let suppressNextClick = false;
-    let dropTarget = null;
-    let dropBefore = true;
     const indicator = document.createElement('div');
     indicator.className = 'eds-rail-drop-indicator';
     indicator.setAttribute('aria-hidden', 'true');
@@ -907,8 +757,6 @@
           break;
         }
       }
-      dropTarget = target;
-      dropBefore = before;
       if (before) {
         railNav.insertBefore(indicator, target);
       } else {
@@ -916,17 +764,22 @@
       }
     }
 
-    function finishDrag(commit) {
+    function finishDrag(event) {
+      if (pointerId == null || (event.pointerId != null && event.pointerId !== pointerId)) return;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', finishDrag, true);
+      window.removeEventListener('pointercancel', finishDrag, true);
+      window.removeEventListener('blur', finishDrag);
+      railNav.removeEventListener('lostpointercapture', finishDrag, true);
       clearHoldTimer();
+      const id = pointerId;
+      pointerId = null;
       if (!draggingEl) return;
       const el = draggingEl;
       draggingEl = null;
       el.classList.remove('is-dragging');
-      if (pointerId != null && typeof el.releasePointerCapture === 'function') {
-        try { el.releasePointerCapture(pointerId); } catch (_eRel) { /* ignore */ }
-      }
-      pointerId = null;
-      if (commit && indicator.parentNode === railNav) {
+      if (el.hasPointerCapture?.(id)) el.releasePointerCapture(id);
+      if (event.type === 'pointerup' && indicator.parentNode === railNav) {
         railNav.insertBefore(el, indicator);
         const order = getItems().map(itemKey).filter(Boolean);
         try {
@@ -936,12 +789,10 @@
         }
       }
       if (indicator.parentNode) indicator.parentNode.removeChild(indicator);
-      dropTarget = null;
-      setTimeout(() => { suppressNextClick = false; }, 0);
     }
 
     railNav.addEventListener('click', (ev) => {
-      if (suppressNextClick) {
+      if (suppressNextClick && ev.detail !== 0) {
         ev.preventDefault();
         ev.stopPropagation();
         suppressNextClick = false;
@@ -949,27 +800,35 @@
     }, true);
 
     railNav.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || ev.isPrimary === false || pointerId != null) return;
+      suppressNextClick = false;
       const btn = ev.target && ev.target.closest ? ev.target.closest('.eds-rail-item') : null;
       if (!btn || btn.parentNode !== railNav) return;
       clearHoldTimer();
       startX = ev.clientX;
       startY = ev.clientY;
-      const capturedPid = ev.pointerId;
+      // A press may leave the rail before the long-press timer fires.
+      pointerId = ev.pointerId;
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', finishDrag, true);
+      window.addEventListener('pointercancel', finishDrag, true);
+      window.addEventListener('blur', finishDrag);
+      railNav.addEventListener('lostpointercapture', finishDrag, true);
       holdTimer = setTimeout(() => {
         holdTimer = null;
         draggingEl = btn;
-        pointerId = capturedPid;
         suppressNextClick = true;
         btn.classList.add('is-dragging');
         if (typeof btn.setPointerCapture === 'function') {
-          try { btn.setPointerCapture(capturedPid); } catch (_eCap) { /* ignore */ }
+          try { btn.setPointerCapture(pointerId); } catch (_) { finishDrag(ev); return; }
         }
         updateDropPosition(startY);
       }, HOLD_MS);
     });
 
-    railNav.addEventListener('pointermove', (ev) => {
+    function onMove(ev) {
+      if (ev.pointerId !== pointerId) return;
+      if (!(ev.buttons & 1)) return finishDrag(ev);
       if (draggingEl) {
         ev.preventDefault();
         updateDropPosition(ev.clientY);
@@ -977,20 +836,10 @@
       }
       if (holdTimer != null) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > MOVE_CANCEL_PX) {
-          clearHoldTimer();
+          finishDrag(ev);
         }
       }
-    });
-
-    railNav.addEventListener('pointerup', () => {
-      if (draggingEl) finishDrag(true);
-      else clearHoldTimer();
-    });
-
-    railNav.addEventListener('pointercancel', () => {
-      if (draggingEl) finishDrag(false);
-      else clearHoldTimer();
-    });
+    }
   }
 
   function bindShellChrome() {
@@ -1023,21 +872,18 @@
       if (ev.key === 'Escape' && isPanelCollapsed()) {
         ev.preventDefault();
         ev.stopPropagation();
-        releaseFocusToHostCanvas({ forceBlurHost: true, forwardEscape: true });
+        releaseFocusToHostCanvas({ forwardEscape: true });
       }
     }, true);
 
     document.addEventListener('visibilitychange', syncPanelCollapsedFocusState);
     window.addEventListener('pagehide', () => {
-      releaseFocusToHostCanvas({ forceBlurHost: true });
+      releaseFocusToHostCanvas();
     });
-    window.addEventListener('focus', () => {
-      if (isPanelCollapsed()) {
-        releaseFocusToHostCanvas({ forceBlurHost: true });
-      } else if (panelFoldedState) {
-        markPanelExpanded();
-      }
-    });
+    window.addEventListener('focus', syncPanelCollapsedFocusState);
+    document.addEventListener('pointerdown', (event) => {
+      if (panelFoldedState) syncPanelCollapsedFocusState(event);
+    }, true);
 
     // Esc closes the connect drawer even while focus is inside one of its inputs;
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
@@ -1057,6 +903,8 @@
         return;
       }
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (ev.isComposing || ev.defaultPrevented || ev.target?.isContentEditable ||
+          ev.target?.closest?.('input, textarea, select, [role="textbox"]')) return;
       const m = /^Digit([1-9])$/.exec(ev.code || '');
       if (!m) return;
       const idx = Number(m[1]) - 1;
@@ -1089,10 +937,16 @@
 
     // Inspector collapse / expand
     if ($('btnInspectorCollapse')) {
-      $('btnInspectorCollapse').addEventListener('click', () => setInspectorCollapsed(true));
+      $('btnInspectorCollapse').addEventListener('click', () => {
+        setInspectorCollapsed(true);
+        $('btnInspectorExpand')?.focus({ preventScroll: true });
+      });
     }
     if ($('btnInspectorExpand')) {
-      $('btnInspectorExpand').addEventListener('click', () => setInspectorCollapsed(false));
+      $('btnInspectorExpand').addEventListener('click', () => {
+        setInspectorCollapsed(false);
+        $('btnInspectorCollapse')?.focus({ preventScroll: true });
+      });
     }
 
     $('edsMainCol').addEventListener('click', (event) => {

@@ -345,6 +345,8 @@ def build_lane(
     nets,
     *,
     roughness="hvlp",
+    roughness_model="huray",
+    rq_um=None,
     backdrill_to_layer=None,
     edges=None,
     references=None,
@@ -400,6 +402,8 @@ def build_lane(
                 roughness,
                 g.h_mm,
                 g.topology == "microstrip",
+                roughness_model=roughness_model,
+                rq_um=rq_um,
             )
             if refs_map is None:
                 return [Span(a[2:], b[2:], g, line, False)]

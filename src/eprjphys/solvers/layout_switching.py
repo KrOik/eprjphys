@@ -9,7 +9,7 @@ from itertools import pairwise
 import shapely as sh
 
 from eprjphys.core.layout_limits import LAYOUT_LIMITS
-from eprjphys.core.net_classification import classify_high_speed_net_name, is_unassigned_net_name
+from eprjphys.core.net_classification import board_high_speed_nets, is_unassigned_net_name
 from eprjphys.core.power_components import nets, other, resistor
 
 from .layout_copper import xy
@@ -392,12 +392,7 @@ def _aggressors(ctx):
     for cls in ctx.board.net_classes:
         if cls.interface_profile or cls.target_z0_ohm or cls.target_zdiff_ohm:
             fast.update(cls.nets)
-    for n in ctx.copper.nets - ctx.grounds - ctx.rails:
-        info = ctx.board.nets.get(n)
-        if (info and info.is_high_speed) or classify_high_speed_net_name(
-            n, board_net_names=ctx.copper.nets
-        ):
-            fast.add(n)
+    fast.update(board_high_speed_nets(ctx.board, ctx.copper.nets - ctx.grounds - ctx.rails))
     for ref, part in ctx.parts.items():
         if part.kind not in ICS:
             continue

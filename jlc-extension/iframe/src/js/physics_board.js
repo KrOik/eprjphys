@@ -206,7 +206,7 @@
       const opt = document.createElement('option');
       opt.value = r.net;
       const tag = r.analyzable === false ? ' [' + (r.unanalysable_reason || '元件不足，无法形成回路') + ']' : '';
-      opt.textContent = r.net + (Number.isFinite(railMagnitude(r)) ? ' ' + r.nominal_voltage_v + 'V' : '') + tag;
+      opt.textContent = r.net + (Number.isFinite(railMagnitude(r)) ? ' ' + r.nominal_voltage_v + ' V' : '') + tag;
       opt.selected = r.net === selected;
       sel.appendChild(opt);
     }
@@ -346,11 +346,7 @@
   }
 
   async function canvasSignature(file) {
-    let bytes;
-    if (file instanceof ArrayBuffer) bytes = new Uint8Array(file);
-    else if (ArrayBuffer.isView(file)) bytes = new Uint8Array(file.buffer, file.byteOffset, file.byteLength);
-    else if (typeof file?.arrayBuffer === 'function') bytes = new Uint8Array(await file.arrayBuffer());
-    else if (typeof file === 'string') bytes = new TextEncoder().encode(file);
+    const bytes = await exportedFileBytes(file);
     if (!bytes?.length) throw new Error('未读取到当前 PCB 内容。');
     const data = zipMemberIndex(bytes) || bytes;
     if (globalThis.crypto?.subtle) {
@@ -447,13 +443,20 @@
   }
 
   let canvasTimer;
-  function scheduleCanvasCheck() {
+  let pendingContentCheck = false;
+  function scheduleCanvasCheck(verifyContent = false) {
+    // A focus/visibility event must never downgrade a pending edit check.
+    pendingContentCheck ||= verifyContent;
     clearTimeout(canvasTimer);
     canvasTimer = setTimeout(() => {
       canvasTimer = null;
       if (state.txRunning || state.autoLoadInFlight) return scheduleCanvasCheck();
+      const verify = pendingContentCheck;
+      pendingContentCheck = false;
+      if (!verify && document.hidden) return;
       autoLoadOpenPcbIfReady({
-        onlyOnChange: true, silent: true, autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+        onlyOnChange: true, verifyContent: verify, silent: true,
+        autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
       }).catch(() => {});
     }, 250);
   }
@@ -467,7 +470,7 @@
       ++state.canvasRevision;
       if (state.txRunning) {
         // Own edits must not invalidate the transaction's ownership guard.
-        scheduleCanvasCheck();
+        scheduleCanvasCheck(true);
       } else if (state.loadedDocumentUuid) {
         markCanvasDirty();
       }
@@ -871,7 +874,7 @@
       : '3.3';
     $('inputCurrent').value = (r.max_current_a && Number(r.max_current_a) > 0)
       ? String(r.max_current_a)
-      : '1.0';
+      : '';
 
     const parts = [];
     const srcs = Array.isArray(r.source_refs) ? r.source_refs : [];
@@ -1003,7 +1006,7 @@
       const fname = (docFile && docFile.name && docFile.name !== 'eprjphys_current.epro2')
         ? docFile.name
         : (exportBase + '.epro2');
-      const buffer = typeof docFile.arrayBuffer === 'function' ? await docFile.arrayBuffer() : docFile;
+      const buffer = await exportedFileBytes(docFile);
       const signature = await canvasSignature(buffer);
       const b64 = await fileOrBlobToBase64(buffer);
       if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
@@ -1047,10 +1050,17 @@
     try {
       const edaCtx = await readEdaProjectContext();
       if (!current()) return null;
+      if (o.onlyOnChange && (!edaCtx.hasOpenPcb || !edaCtx.documentUuid)) return null;
       if (o.onlyOnChange && token) {
-        if (!edaCtx.hasOpenPcb || !state.loadedDocumentUuid) return null;
-        if (sameCanvas(edaCtx, state.loadedBoardIdentity)) {
-          if (state.boardDirty) return null;
+        if (!state.loadedDocumentUuid) return null;
+        // Native screenshots and alt-tab both refocus the iframe. Exporting a
+        // document here opens the host's modal progress UI even in silent mode.
+        // Primitive/net listeners track edits; writes always verify the file.
+        const loaded = state.loadedBoardIdentity;
+        const sameDocument = edaCtx.documentUuid === state.loadedDocumentUuid;
+        if (sameDocument && (!edaCtx.projectUuid || !loaded?.projectUuid) && !o.verifyContent) return null;
+        if (sameCanvas(edaCtx, loaded)) {
+          if (!o.verifyContent || state.boardDirty) return null;
           try {
             const signature = await readCanvasSignature(edaCtx);
             if (current() && signature !== state.canvasSignature) markCanvasDirty();

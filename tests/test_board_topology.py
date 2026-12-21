@@ -16,9 +16,12 @@ import pytest
 
 from conftest import McpSyncTestClient
 from eprjphys.adapters.jlc_schematic import extract_pinout_from_eda_netlist, extract_project_pinout
+from eprjphys.adapters.pcb_documents import pcb_documents
 from eprjphys.adapters.topology import load_project_topology, topology_sources
 from eprjphys.cli.main import main
 from eprjphys.core.intent import PowerIntent, PowerRailIntent
+from eprjphys.core.ir import BoardGeometry, NetInfo, Pad
+from eprjphys.core.pinout import PinRecord, build_project_pin_netlist
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
 from eprjphys.core.topology import extract_board_topology, query_topology_paths, topology_view
 from eprjphys.core.topology_parts import bus_group, signal_bus, signal_groups
@@ -173,6 +176,189 @@ def test_signal_filters_use_both_sides_of_series_part(a, b, pin, expected):
     assert ("D+/D-" in signal_groups(label, (a, b), {})) == (expected == "USB")
 
 
+def _circuit(components):
+    return build_project_pin_netlist(
+        [
+            PinRecord(ref, str(i), name, net=net)
+            for ref, pins in components.items()
+            for i, (name, net) in enumerate(pins, 1)
+        ],
+        project_name="indicators",
+        source_kind="jlc_epro2_schematic",
+    )
+
+
+@pytest.mark.parametrize("high_side", [True, False])
+def test_power_led_is_a_load_with_either_resistor_placement(high_side):
+    rail, junction = "+3V3", "$2N2252"
+    pins = _circuit(
+        {
+            "J1": [("1", rail), ("2", "GND")],
+            "LED3": [
+                ("A", junction if high_side else rail),
+                ("K", "GND" if high_side else junction),
+            ],
+            "R1": [("1", junction), ("2", rail if high_side else "GND")],
+            "U1": [("VCC", rail), ("PA9/USART1_TX", "UART1_TX"), ("GND", "GND")],
+            "LED4": [("A", "$1N42"), ("K", "GND")],
+            "R2": [("1", "$1N42"), ("2", "UART1_TX")],
+        }
+    )
+    t = extract_board_topology(pins)
+    check_graph(t)
+    nodes = {n.refdes: n for n in t.nodes}
+    lamp = nodes["LED3"]
+    assert lamp.category_zh == "电源指示灯"
+    assert {p.direction for p in lamp.power_ports} == {"power_in", "ground"}
+    assert not (lamp.input_ports or lamp.output_ports or lamp.bidir_ports)
+    assert t.net_directory[junction]["net_class"] == "auto_net"
+    assert "LED3" in t.power_tree[0].load_refs
+    (feed,) = [e for e in t.edges if "LED3" in {e.source_ref, e.target_ref}]
+    assert (feed.domain, feed.source_ref, feed.label) == ("power", "J1", rail)
+    assert feed.pin_pairs[0]["target_net"] == (junction if high_side else rail)
+    assert [r.refdes for r in feed.series_components] == (["R1"] if high_side else [])
+    assert not query_topology_paths(t, "U1", "LED3", domain="data")
+    (serial,) = [e for e in t.edges if "UART" in e.signal_groups]
+    assert (serial.source_ref, serial.target_ref, serial.label) == ("U1", "LED4", "UART1")
+    assert serial.direction == "forward" and nodes["LED4"].category_zh == "指示灯"
+
+
+def test_mux_control_lines_and_pmic_pullups_do_not_join_buses():
+    pins = _circuit(
+        {
+            "U1": [
+                ("PL7/S-JTAG-DI", "STATUS-LED"),
+                ("PA8USART1_CKTIM1_CH1MCO", "FLA_CS"),
+                ("PF4/SDC0-D3/UART0-RX", "SDC0-D3"),
+                ("GPIO2", "PG_3V3"),
+                ("GPIO3", "PCIE_CLKREQN"),
+                ("GPIO4", "MIPI_CSI_PWREN_H"),
+            ],
+            "U2": [("ALDO3", "ALDO3"), ("ALDOIN", "VIN"), ("GND", "GND")],
+            "LED1": [("A", "$1N42"), ("K", "GND")],
+            "R1": [("1", "STATUS-LED"), ("2", "$1N42")],
+            "R2": [("1", "FLA_CS"), ("2", "ALDO3")],
+            "R3": [("1", "SDC0-D3"), ("2", "ALDO3")],
+            "U3": [("CS#", "FLA_CS"), ("VCC", "ALDO3"), ("GND", "GND")],
+            "J1": [
+                ("1", "SDC0-D3"),
+                ("2", "PG_3V3"),
+                ("3", "PCIE_CLKREQN"),
+                ("4", "MIPI_CSI_PWREN_H"),
+            ],
+        }
+    )
+    board = BoardGeometry("control", nets={"PG_3V3": NetInfo("PG_3V3", is_power=True)})
+    topo = extract_board_topology(pins, board)
+    data = {e.label: e for e in topo.edges if e.domain == "data"}
+    assert set(data) == {
+        "STATUS-LED",
+        "FLA_CS",
+        "SDMMC0",
+        "PG_3V3",
+        "PCIE_CLKREQN",
+        "MIPI_CSI_PWREN_H",
+    }
+    assert data["STATUS-LED"].target_ref == "LED1"
+    assert {x.refdes for x in data["FLA_CS"].shunt_components} == {"R2"}
+    assert all("ALDO3" not in e.nets for e in data.values())
+    assert next(s for s in topo.power_tree if s.rail_net == "ALDO3").feeder_ref == "U2"
+    assert not topo.clock_tree
+    intent = PowerIntent(rails=[PowerRailIntent(net="PG_3V3", confirmed=True)])
+    assert (
+        extract_board_topology(pins, board, intent).net_directory["PG_3V3"]["net_class"] == "power"
+    )
+
+
+def test_renumbered_controller_requires_unique_pin_correspondence():
+    pins = _circuit({"U1": [(s, s) for s in ("GPIO1", "GPIO2", "GPIO3", "GPIO4", "GND")]})
+    pads = [Pad("U2", p.pin_number, p.net, "Top", 0, 0, 1, 1) for p in pins.iter_pins()]
+    board = BoardGeometry("renumbered", pads=pads)
+    t = extract_board_topology(pins, board)
+    assert [n.refdes for n in t.nodes] == ["U2"] and not t.edges
+    board.pads.extend(Pad("U3", p.pin, p.net, "Top", 0, 0, 1, 1) for p in pads[:])
+    assert {n.refdes for n in extract_board_topology(pins, board).nodes} == {"U1", "U2", "U3"}
+
+
+def test_explicit_board_never_inherits_another_revisions_pin_names():
+    path = export("S02")
+    linked, standalone = pcb_documents(path)
+    assert linked.document_uuid and standalone.document_uuid
+    pins, board = topology_sources(path, document_uuid=standalone.document_uuid)
+    assert pins.source_kind == "pcb_pad_fallback"
+    assert board.name == standalone.title
+    assert not any(p.pin_name for p in pins.iter_pins())
+    with pytest.raises(ValueError, match="不匹配"):
+        topology_sources(path, document_uuid="unknown")
+
+
+def test_shared_led_pull_down_still_has_a_signal_driver():
+    pins = _circuit(
+        {
+            "LED3": [("A", "+3V3"), ("K", "STATUS_LED")],
+            "R1": [("1", "STATUS_LED"), ("2", "GND")],
+            "U1": [("PA9/USART1_TX", "STATUS_LED"), ("GND", "GND")],
+        }
+    )
+    t = extract_board_topology(pins)
+    lamp = next(n for n in t.nodes if n.refdes == "LED3")
+    assert lamp.category_zh == "指示灯" and lamp.input_ports[0].net == "STATUS_LED"
+    edge, = t.edges
+    assert (edge.source_ref, edge.target_ref, edge.label) == ("U1", "LED3", "STATUS_LED")
+    assert edge.shunt_components[0].refdes == "R1"
+
+
+@pytest.mark.parametrize("case", [f"{tier}{i:02}" for tier in "SBCA" for i in range(1, 6)])
+def test_topology_corpus(case):
+    t = load_project_topology(export(case))
+    check_graph(t)
+    nodes = {n.refdes: n for n in t.nodes}
+    assert nodes and t.edges
+    for e in t.edges:
+        for ref, side in ((e.source_ref, "source"), (e.target_ref, "target")):
+            n = nodes[ref]
+            ports = n.input_ports + n.output_ports + n.bidir_ports + n.power_ports
+            actual = {(p.pin_number, p.net) for p in ports}
+            assert all((p[side + "_pin"], p[side + "_net"]) in actual for p in e.pin_pairs)
+            if n.category_zh == "电源指示灯":
+                assert e.domain == "power" and side == "target"
+            if n.category_zh == "指示灯" and e.domain == "data":
+                assert side == "target" and e.direction == "forward"
+    if case == "S01":
+        assert nodes["U1"].category_zh == "微控制器"
+        assert nodes["LED1"].category_zh == "电源指示灯"
+        assert nodes["LED3"].category_zh == "指示灯"
+    if case == "B02":
+        assert nodes["U1"].category_zh == "闪存"
+    if case == "B04":
+        assert nodes["U9"].category_zh == "CAN 收发器"
+        assert nodes["LED1"].category_zh == "可寻址 RGB LED"
+    if case == "C01":
+        assert len([n for n in t.nodes if n.kind == "mcu_soc"]) == 1
+        assert all("FLA_CS" not in e.nets for e in t.edges if "UART" in e.signal_groups)
+    if case == "C02":
+        assert nodes["U10"].category_zh == "闪存"
+        assert len(nodes["U10"].power_ports) < 8
+    if case == "C04":
+        assert not any({"USB", "SPI"}.intersection(e.signal_groups) for e in t.edges)
+        assert any("ETH" in e.signal_groups for e in t.edges)
+    if case == "A03":
+        assert t.net_directory["ALDO3"]["net_class"] == "power"
+        assert {e.label for e in t.edges if e.target_ref in {"LEDPWR1", "LEDSTATUS1"}} == {
+            "PWR-LED",
+            "STATUS-LED",
+        }
+        assert all(
+            "UART" not in e.signal_groups
+            for e in t.edges
+            if "CARD1" in (e.source_ref, e.target_ref)
+        )
+        assert not any("USB" in e.signal_groups and "SDQM0" in e.nets for e in t.edges)
+    if case == "A04":
+        assert nodes["U15"].kind == "mcu_soc"
+        assert t.net_directory["PG_1V8"]["net_class"] == "signal"
+
+
 def test_gd32_tree_clocks_and_header_queries():
     t = load_project_topology(export("S02"))
     check_graph(t)
@@ -181,6 +367,8 @@ def test_gd32_tree_clocks_and_header_queries():
     assert nodes["U1"].model == "GD32E230C8T6" and nodes["U1"].category_zh == "微控制器"
     assert nodes["U2"].category_zh == "USB 转串口"
     assert nodes["U2"].model == "CH340N" and nodes["U2"].supplier_part == "C2977777"
+    assert t.power_tree[0].decoupling_cap_values["C1"][0] == "1uF"
+    assert t.power_tree[1].decoupling_cap_values["C3"][0] == "100nF"
     usb = next(e for e in t.edges if "D+/D-" in e.signal_groups)
     assert set(usb.signal_groups) == {"USB", "D+/D-", "差分对"}
     assert all(not e.signal_groups for e in t.edges if e.domain != "data")
@@ -459,9 +647,13 @@ def test_topology_styles_are_isolated_from_solver_rules_and_presets():
 const assert = require('node:assert/strict');
 const store = new Map();
 const window = {localStorage:{getItem:k => store.get(k), setItem:(k,v) => store.set(k,v)}};
-const Bus = {emit(){}}, state = {}, $ = () => ({classList:{remove(){}}}), showBanner = () => {};
+const events = [];
+const Bus = {emit(...args){events.push(args)}}, state = {};
+const $ = () => ({classList:{remove(){}}}), showBanner = () => {};
+const ManifestRulesEditor = {gateLabel:'Gates',saveManifestIfDirty(){},saveIntentIfDirty(){}};
 """
     checks = """
+(async () => {
 const s = TopologyStyles;
 const initial = JSON.stringify(s.presets), overrides = buildRuleOverridesPayload();
 const draft = draftDesignRules.topologyStyle;
@@ -490,7 +682,13 @@ assert.ok(s.copy(draft,'夜间'));
 assert.ok(!s.copy(draft,'夜间') && !s.copy(draft,'默认样式'));
 s.editable(draft).cards.io.shape = 'square';
 assert.equal(edit.cards.io.shape,'dot');
-applyDraftDesignRules(false);
+await applyDraftDesignRules(false);
+assert.equal(getActiveDesignRules().rulerUnit,'mm');
+draftDesignRules.rulerUnit = 'mil';
+await applyDraftDesignRules(false);
+assert.ok(events.some(([name,unit]) => name === 'pcb-ruler-unit' && unit === 'mil'));
+assert.equal(loadStoredDesignRules().rulerUnit,'mil');
+assert.equal(getActiveDesignRules().unit,'mm');
 assert.ok(!state.rulesDirty);
 assert.deepEqual(buildRuleOverridesPayload(), overrides);
 assert.deepEqual(loadStoredDesignRules().topologyStyle,draft);
@@ -498,6 +696,7 @@ s.editable(draft).cards.io.shape = 'none';
 closeDesignRulesModal();
 assert.equal(s.current.cards.io.shape,'square');
 changePhysicalPreset(DESIGN_RULE_PRESETS.high_current_2oz);
+assert.equal(draftDesignRules.rulerUnit,'mil');
 assert.equal(draftDesignRules.topologyStyle,draft);
 assert.equal(JSON.stringify(s.presets),initial);
 store.set(DESIGN_RULES_STORAGE_KEY,JSON.stringify({dropWarnPct:7}));
@@ -508,6 +707,7 @@ const bad = s.normalize({active:2,profiles:[null,{name:'X',
   lines:{clock:{color:'var(--unknown)',width:1000,pattern:'__proto__'}}}]});
 assert.deepEqual(s.selected(bad).cards.io,s.standard.cards.io);
 assert.deepEqual(s.selected(bad).lines.clock,s.standard.lines.clock);
+})().catch(err => { console.error(err); process.exitCode = 1; });
 """
     subprocess.run(
         [node, "-"],
@@ -583,6 +783,53 @@ for (const group of [true,false]) {
         + checks,
         encoding="utf-8",
         check=True,
+    )
+
+
+def test_canvas_selected_label_follows_pin_pairs_not_layout_side():
+    if not (node := shutil.which("node")):
+        pytest.skip("Node is required for card labels")
+    source = ROOT / "jlc-extension/iframe/src/js/topology_graph.js"
+    checks = """
+const assert = require('node:assert/strict');
+const n = {refdes:'LED3',category_zh:'电源指示灯',input_ports:[],output_ports:[],bidir_ports:[],
+  power_ports:[{pin_number:'1',net:'+3V3',direction:'power_in'},
+    {pin_number:'2',net:'$2N2252',direction:'ground'}]};
+const edge = {edge_id:'tx',label:'UART',source_ref:'U1',target_ref:'J1',
+  pin_pairs:[{source_pin:'3',target_pin:'1'}]};
+const box = {n,incoming:[{edges:[edge]}],outgoing:[]};
+assert.deepEqual(topologyPortColumns(box,new Set(['tx'])),[
+  {title:'受电 1',name:'+3V3'}, {title:'回流 1',name:'$2N2252'}]);
+box.n = {...n,refdes:'U1',category_zh:'微控制器',output_ports:[{pin_number:'3',net:'TX'}]};
+assert.deepEqual(topologyPortColumns(box,new Set(['tx'])),[
+  {title:'入 1',name:'+3V3'}, {title:'出/双 1',name:'UART'}]);
+const directory = {
+  '$2N2252':{pins:['LED3.2','R1.1'],net_class:'auto_net',shunt_refs:['R1']},
+  GND:{pins:['R1.2','U1.7'],net_class:'ground',shunt_refs:[]}
+};
+const ground = topologyPinTraces({nodes:[n],edges:[],net_directory:directory});
+const ret = topologyPortColumns({n},new Set(),ground)[1];
+assert.equal(ret.name,'$2N2252');
+assert.equal(ret.tooltip,'LED3.2 · $2N2252\\n↳ R1.1 — R1.2 · GND');
+const chip = {...box.n,kind:'mcu_soc',power_ports:[],
+  output_ports:[{pin_number:'3',pin_name:'PA4',net:'CTRL'}]};
+for (const net of ['CTRL','$2N2252']) {
+  const lamp = {...n,category_zh:'指示灯',power_ports:[n.power_ports[0]],
+    input_ports:[{pin_number:'2',pin_name:'K',net}]};
+  const control = {...edge,target_ref:'LED3',label:'GPIO',
+    pin_pairs:[{source_pin:'3',source_net:'CTRL',target_pin:'2',target_net:net}],
+    series_components:net==='CTRL'?[]:[{refdes:'R1',nets:[net,'CTRL']}]};
+  const traces = topologyPinTraces({nodes:[lamp,chip],edges:[control]});
+  const b = {n:lamp,incoming:[{edges:[control]}],outgoing:[]};
+  const col = topologyPortColumns(b,new Set(['tx']),traces)[1];
+  assert.equal(col.name,net==='CTRL'?'U1.3':net);
+  assert.ok(col.tooltip.includes('U1.3 · PA4 · CTRL'));
+  assert.equal(col.tooltip.includes('R1'),net!=='CTRL');
+  assert.ok(traces.lines.get('tx')[0].includes('LED3.2 · K'));
+}
+"""
+    subprocess.run(
+        [node, "-"], input=source.read_text(encoding="utf-8") + checks, encoding="utf-8", check=True
     )
 
 

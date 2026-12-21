@@ -270,6 +270,19 @@ def test_expiry_in_both_tiers_does_not_touch_other_vault(tmp_path, monkeypatch):
         assert cache.get(key)[1] == "memory"
 
 
+@pytest.mark.parametrize("suffix", ["", ":perf"])
+def test_pre_merge_return_path_cache_is_ignored_after_upgrade(tmp_path, monkeypatch, suffix):
+    key = "a" * 64 + suffix
+    with monkeypatch.context() as old:
+        old.setattr(bridge, "CACHE_SCHEMA_VERSION", f"{bridge.__version__}:bridge_v9")
+        cache = bridge._ReturnPathCache(cache_dir=tmp_path)
+        report = BoardReturnPathReport("board", ["USB_N"], [], [], [], {})
+        cache.put(key, report)
+        assert cache.flush()
+        assert bridge._ReturnPathCache(cache_dir=tmp_path).get(key) == report
+    assert bridge._ReturnPathCache(cache_dir=tmp_path).get(key) is None
+
+
 def test_audit_codec_and_clear_include_performance_suffixed_key(tmp_path):
     points = (1.0, 2.0), (4.0, 5.0)
     split = SplitCrossing(*points, 4.2, points[0])

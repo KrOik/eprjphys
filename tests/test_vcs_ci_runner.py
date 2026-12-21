@@ -198,12 +198,10 @@ def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
     assert loaded.project.name == "demo-pcb"
     assert loaded.project.board == "boards/main.epro2"
     assert loaded.project.backend == "auto"
-    assert loaded.targets["pr-fast"].stages == [
-        "integrity",
-        "bom_netlist",
-        "semantic_diff",
-        "constraints",
-    ]
+    assert loaded.targets["pr-fast"].stages == ["netcheck", "native_drc"]
+    assert loaded.targets["physics-full"].stages == ["semantic_diff", "constraints"]
+    assert loaded.targets["tapeout-signoff"].coupled
+    assert loaded.targets == dm.targets
     assert loaded.targets["tapeout-signoff"].stages[-1] == "native_drc"
     assert validate_manifest(loaded) == []
 
@@ -403,10 +401,10 @@ def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None
     assert hashlib.sha256(MINI_2LAYER.read_bytes()).hexdigest() == before_sha
 
     stages_by_name = {s["name"]: s for s in result["stages"]}
-    assert stages_by_name["integrity"]["status"] in ("pass", "warn")
-    assert stages_by_name["bom_netlist"]["status"] == "pass"
-    assert stages_by_name["semantic_diff"]["status"] == "skipped"
-    assert stages_by_name["constraints"]["status"] == "pass"
+    assert list(stages_by_name) == ["netcheck", "native_drc"]
+    assert stages_by_name["netcheck"]["status"] == "skipped"
+    assert result["signoff"]["required_skipped"] == ["S6:netcheck"]
+    assert result["physics_diff"] is None
 
     # Verify all 4 emitted artifact files exist and parse validly
     assert (out_dir / "ci-report.json").is_file()
@@ -435,15 +433,15 @@ def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None
     testsuite = root.find("testsuite")
     assert testsuite is not None
     testcases = testsuite.findall("testcase")
-    assert len(testcases) >= 4
+    assert len(testcases) == 2
     skipped_nodes = testsuite.findall(".//skipped")
-    assert len(skipped_nodes) == 1
+    assert len(skipped_nodes) == 2
 
     # Validate Sticky PR Comment Markdown
     pr_md = emit_pr_comment_markdown(result)
     assert pr_md.startswith(PR_COMMENT_MARKER)
     assert "EprjPhys Hardware CI Signoff" in pr_md
-    assert "S0:integrity" in pr_md
+    assert "S6:netcheck" in pr_md
     assert "ci-report.sarif.json" in pr_md
 
 
@@ -493,13 +491,13 @@ def _make_kicad_pcb_text(trace_width_mm: float = 2.0, *, remove_u2: bool = False
 """
 
 
-def test_ci_pipeline_physics_full_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None:
-    # 1) Real JLC .eprj3 directory fixture runs physics-full cleanly and verifies directory SHA-256
+def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None:
+    # 1) Real JLC .eprj3 directory fixture runs tapeout-signoff cleanly and verifies directory SHA-256
     manifest_dir = default_manifest(board_path="mini_4layer.eprj3", project_name="mini4")
     res_dir = run_ci_pipeline(
         MINI_4LAYER,
         manifest=manifest_dir,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_4LAYER,
     )
     assert res_dir["exit_code"] == 0
@@ -517,7 +515,7 @@ def test_ci_pipeline_physics_full_on_mini_4layer_dir_and_real_kicad_gates(tmp_pa
     res_ok = run_ci_pipeline(
         base_pcb,
         manifest=manifest_ok,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=base_pcb,
     )
     assert res_ok["exit_code"] == 0
@@ -530,7 +528,7 @@ def test_ci_pipeline_physics_full_on_mini_4layer_dir_and_real_kicad_gates(tmp_pa
     res_fail = run_ci_pipeline(
         base_pcb,
         manifest=manifest_tight,
-        target="physics-full",
+        target="tapeout-signoff",
     )
     assert res_fail["status"] == "fail"
     assert res_fail["exit_code"] == 1
@@ -542,7 +540,7 @@ def test_ci_pipeline_physics_full_on_mini_4layer_dir_and_real_kicad_gates(tmp_pa
     res_reg = run_ci_pipeline(
         head_pcb,
         manifest=manifest_reg,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=base_pcb,
     )
     assert res_reg["exit_code"] == 1
@@ -576,7 +574,7 @@ def test_ci_pipeline_semantic_diff_critical_ecn_gate(tmp_path: Path) -> None:
     res = run_ci_pipeline(
         head_pcb,
         manifest=manifest,
-        target="pr-fast",
+        target="physics-full",
         base_board=base_pcb,
     )
     assert res["exit_code"] == 1
@@ -638,7 +636,7 @@ def test_ci_pipeline_regression_gates_and_waivers(
     res_fail = run_ci_pipeline(
         MINI_2LAYER,
         manifest=manifest,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         now_date="2026-06-01",
     )
@@ -671,7 +669,7 @@ def test_ci_pipeline_regression_gates_and_waivers(
     res_waived = run_ci_pipeline(
         MINI_2LAYER,
         manifest=manifest,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         now_date="2026-06-01",
     )
@@ -683,7 +681,7 @@ def test_ci_pipeline_regression_gates_and_waivers(
     res_expired = run_ci_pipeline(
         MINI_2LAYER,
         manifest=manifest,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         now_date="2027-01-15",
     )
@@ -757,7 +755,7 @@ def test_ci_pipeline_bom_netlist_duplicate_refdes_and_required_fields(
     )
     manifest = default_manifest(board_path="dup.kicad_pcb")
     manifest.constraints.required_bom_fields = ["value", "footprint"]
-    res = run_ci_pipeline(dup_pcb, manifest=manifest, target="pr-fast")
+    res = run_ci_pipeline(dup_pcb, manifest=manifest, target="tapeout-signoff")
     assert res["exit_code"] == 1
     rules = {f["rule_id"] for f in res["findings"]}
     assert "BOM_DUPLICATE_REFDES" in rules
@@ -837,7 +835,7 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
     out_dir = tmp_path / "artifacts"
     res = run_ci_pipeline(
         MINI_2LAYER,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         repo_root=tmp_path,
         commit_id="abc1234",
@@ -850,7 +848,7 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
     assert res["artifacts"]["visual_diff_html"] == "visual-diff.html"
     assert len(recorded_checks) == 1
     assert recorded_checks[0][0] == "abc1234"
-    assert recorded_checks[0][1] == "ci/physics-full"
+    assert recorded_checks[0][1] == "ci/tapeout-signoff"
     assert len(recorded_ledger) == 1
     assert recorded_ledger[0]["commit_id"] == "abc1234"
 
@@ -931,3 +929,27 @@ def test_ci_pipeline_host_drc_labels_and_epro2_fast_skip(
     stages_skip = {s["name"]: s for s in res_skip["stages"]}
     assert stages_skip["native_drc"]["status"] == "skipped"
     assert ".epro2" in stages_skip["native_drc"]["note"]
+
+
+def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
+    from types import SimpleNamespace
+
+    from eprjphys.adapters import jlc_schematic
+    from eprjphys.core.gate_findings import GateFinding
+    from eprjphys.solvers import electrical_audit
+
+    monkeypatch.setattr(
+        jlc_schematic, "extract_schematic_layout_snapshot", lambda _: SimpleNamespace(pins=[1])
+    )
+    issue = GateFinding("PAD_NET", "error", "U1.1 mismatch", refdes=("U1",), nets=("VDD",))
+    monkeypatch.setattr(
+        electrical_audit, "run_netcheck",
+        lambda *_: electrical_audit.ElectricalCheck("netcheck", [issue]),
+    )
+    monkeypatch.setattr(electrical_audit, "run_schematic_erc", lambda *_: pytest.fail("ERC ran"))
+    report = run_ci_pipeline(MINI_2LAYER, host_drc={"errors": 0, "violations": []})
+    assert report["target"] == "pr-fast"
+    assert report["exit_code"] == 1
+    assert report["metrics"]["electrical_errors"] == 1
+    mismatch = next(f for f in report["findings"] if f["rule_id"] == "PAD_NET")
+    assert (mismatch["refdes"], mismatch["net"]) == ("U1", "VDD")

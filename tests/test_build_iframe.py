@@ -518,8 +518,8 @@ def test_ui_ux_bugfix_regressions() -> None:
     # BUG-12: Top revision breadcrumb prioritizes active VCS branch
     assert "const vcsBr = (state.vcs && state.vcs.initialized" in html_text
 
-    # BUG-14: GND 500 MHz subtitle sync, dynamic I_pk, and virtual via drill unit/placeholder
-    assert "2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz'" in html_text
+    # BUG-14: GND frequency subtitle sync, and virtual via drill unit/placeholder
+    assert "2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(fmaxMhz * 1e6)" in html_text
     assert "孔径(mm)" in html_text
 
     # BUG-03 & BUG-15: SI study preserves activeStudy on net change, shows technical_detail,

@@ -15,7 +15,7 @@ from shapely import LineString, Point, Polygon, box
 
 from eprjphys.core.ir import BoardGeometry, Via
 from eprjphys.core.net_classification import (
-    classify_high_speed_net_name,
+    board_high_speed_nets,
     is_ground_like_net,
     is_unassigned_net_name,
 )
@@ -370,6 +370,10 @@ def measure_board_return_vias(
             check_solver_cancelled()
             if key[0] in scene.grounds:
                 fields[key] = scene.distances(key)
+    fast = (
+        board_high_speed_nets(board, {v.net for v in scene.connected})
+        if scope == "high_speed_only" else None
+    )
     for i, (v, connected) in enumerate(scene.connected.items()):
         if i % 32 == 0:
             advance("vias", f"检查过孔 {i + 1}/{len(scene.connected)}", i, len(scene.connected))
@@ -378,14 +382,7 @@ def measure_board_return_vias(
             continue
         if nets is not None and v.net not in nets:
             continue
-        info = board.nets.get(v.net)
-        if scope == "high_speed_only" and (
-            info
-            and info.is_power
-            or not classify_high_speed_net_name(
-                v.net, board_net_names=board.nets.keys(), marked=bool(info and info.is_high_speed)
-            )
-        ):
+        if fast is not None and v.net not in fast:
             continue
         if (
             assume_unconnected_span

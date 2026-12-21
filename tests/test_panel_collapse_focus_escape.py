@@ -141,8 +141,8 @@ const api = ctx.edaEsbuildExportName;
   assert.equal(typeof capturedOpenOpts.buttonCallbackFn, 'function');
   assert.equal(
     capturedOpenOpts.minimizeStyle,
-    'collapsed',
-    'Minimize should collapse in-place as a title bar rather than constricting into a tiny float',
+    'constricted',
+    'EDA keeps the full original width in collapsed mode',
   );
 
   // 1. If panel is still expanded (e.g. restore click), minimize callback must NOT steal focus.
@@ -165,10 +165,27 @@ const api = ctx.edaEsbuildExportName;
 
   // 3. Close callback clears folded flag and restores focus to canvas.
   storage.set('eprjphys_panel_folded', '1');
+  hostDoc.activeElement = minBtn;
   const prevCanvasFocus = canvasFocused;
+  const pending = [];
+  ctx.setTimeout = (fn) => pending.push(fn);
   capturedOpenOpts.buttonCallbackFn('close');
   assert.equal(storage.has('eprjphys_panel_folded'), false);
-  assert.ok(canvasFocused > prevCanvasFocus);
+  assert.equal(canvasFocused, prevCanvasFocus + 1);
+  let stolen = 0;
+  const input = {{ tagName: 'INPUT', blur: () => stolen++ }};
+  hostDoc.activeElement = input;
+  for (const fn of pending.splice(0)) fn();
+  assert.equal(stolen, 0, 'Close timers must leave the next host interaction alone');
+  assert.equal(hostDoc.activeElement, input);
+
+  await api.eprjphysWorkbenchReveal();
+  storage.set('eprjphys_panel_folded', '1');
+  let expanded = 0;
+  panelIframe.contentWindow.EprjPhysShell = {{ markPanelExpanded: () => expanded++ }};
+  eda.sys_IFrame.showIFrame = async () => true;
+  await api.eprjphysWorkbenchReveal();
+  assert.equal(expanded, 1, 'A reused iframe must leave folded mode');
 }})().catch((err) => {{
   console.error(err);
   process.exit(1);
@@ -177,13 +194,43 @@ const api = ctx.edaEsbuildExportName;
     _run_node(script)
 
 
+def test_worker_reuses_hidden_frame_without_window_or_local_storage() -> None:
+    _run_node(f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const calls = [];
+let button;
+const eda = {{ sys_IFrame: {{
+  openIFrame: async (path, w, h, id, opts) => {{
+    calls.push('open');
+    button = opts.buttonCallbackFn;
+    return true;
+  }},
+  showIFrame: async id => {{ calls.push('show'); return true; }},
+}} }};
+const ctx = vm.createContext({{ eda, console, URL, setTimeout, clearTimeout }});
+vm.runInContext(fs.readFileSync({str(DIST_INDEX_JS)!r}, 'utf8'), ctx);
+(async () => {{
+  const reveal = ctx.edaEsbuildExportName.eprjphysWorkbenchReveal;
+  await reveal();
+  await reveal();
+  button('close');
+  await reveal();
+  assert.deepEqual(calls, ['open', 'show', 'open']);
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+""")
+
+
 def test_iframe_shell_releases_focus_on_fold_and_forwards_escape_when_collapsed() -> None:
     script = f"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const shellCode = fs.readFileSync({str(SHELL_CHROME_JS)!r}, 'utf8');
+const entry = fs.readFileSync({str(DIST_INDEX_JS)!r}, 'utf8');
+const shared = entry.split('// BEGIN shared panel focus')[1].split('// END shared panel focus')[0];
+const shellCode = shared + fs.readFileSync({str(SHELL_CHROME_JS)!r}, 'utf8');
 
 const storage = new Map();
 const docListeners = [];
@@ -394,9 +441,16 @@ function fireDocKeydown(key) {{
   assert.equal(dispatchedHostEvents[1].key, 'Escape');
   assert.equal(parentDoc.activeElement, pcbCanvas);
 
-  // 4. Re-expanding clears collapsed state, then native resize collapse releases focus again.
-  shell.markPanelExpanded();
+  // 4. A worker can show the iframe without access to its JS or storage.
+  // The first click in the visible workbench must keep the caret in the panel.
+  parentDoc.activeElement = frameEl;
+  iframeDoc.activeElement = selfBtn;
+  const beforeShow = canvasFocused;
+  for (const l of winListeners.filter((x) => x.type === 'focus')) l.fn({{ type: 'focus' }});
+  assert.equal(canvasFocused, beforeShow, 'Revealing the panel must not steal its first click');
+  assert.equal(storage.has('eprjphys_panel_folded'), false);
   assert.equal(shell.isPanelCollapsed(), false);
+  // Native resize collapse releases focus again.
   const prevFocus = canvasFocused;
   iframeWin.innerHeight = 0;
   frameRect = {{ width: 220, height: 0 }};
@@ -405,6 +459,42 @@ function fireDocKeydown(key) {{
   assert.equal(shell.isPanelCollapsed(), true);
   assert.ok(canvasFocused > prevFocus);
   assert.equal(parentDoc.activeElement, pcbCanvas);
+
+  let stolen = 0;
+  const input = {{ tagName: 'INPUT', blur: () => stolen++ }};
+  parentDoc.activeElement = input;
+  for (const l of winListeners.filter((x) => x.type === 'pagehide')) l.fn();
+  assert.equal(stolen, 0);
+  assert.equal(parentDoc.activeElement, input);
+  assert.equal(dispatchedHostEvents.length, 2, 'No automatic Escape on teardown');
+
+  iframeWin.innerHeight = 720;
+  frameRect = {{ width: 1080, height: 720 }};
+  shell.markPanelExpanded();
+  parentDoc.activeElement = frameEl;
+  iframeDoc.activeElement = selfBtn;
+  iframeDoc.hidden = true;
+  const beforeBackground = canvasFocused;
+  for (const l of docListeners.filter((x) => x.type === 'visibilitychange')) l.fn();
+  assert.equal(canvasFocused, beforeBackground, 'Switching apps must preserve panel focus');
+  iframeDoc.hidden = false;
+  const calls = [];
+  for (const name of ['hideIFrame', 'closeIFrame']) {{
+    ctx.eda.sys_IFrame[name] = async (id) => {{ calls.push([name, id]); return false; }};
+  }}
+  const beforeFailure = selfBtnBlurred;
+  assert.equal(await shell.foldWorkbenchToPcb(), false);
+  assert.deepEqual(calls, [['hideIFrame', 'eprjphys_main_panel'], ['closeIFrame', 'eprjphys_main_panel']]);
+  assert.equal(selfBtnBlurred, beforeFailure, 'Failed hide must leave the focused input alone');
+  let resolveHide;
+  ctx.eda.sys_IFrame.hideIFrame = () => new Promise(resolve => {{ resolveHide = resolve; }});
+  const pending = shell.foldWorkbenchToPcb();
+  assert.equal(shell.foldWorkbenchToPcb(), pending);
+  shell.markPanelExpanded();
+  resolveHide(true);
+  assert.equal(await pending, false);
+  assert.equal(shell.isPanelCollapsed(), false, 'A late hide result must not override a newer reveal');
+  assert.equal(parentDoc.activeElement, frameEl);
 }})().catch((err) => {{
   console.error(err);
   process.exit(1);
@@ -433,7 +523,7 @@ const minClampedW = api.computeCollapsedBarWidth({{ titleWidth: 20, controlsWidt
 assert.equal(minClampedW, 144);
 
 const maxClampedW = api.computeCollapsedBarWidth({{ titleWidth: 320, controlsWidth: 100 }});
-assert.equal(maxClampedW, 184);
+assert.equal(maxClampedW, 256);
 
 const fallbackW = api.computeCollapsedBarWidth({{}});
 assert.equal(fallbackW, 160);
@@ -812,7 +902,93 @@ async function verifyLayout(page, layoutKind) {
       </body></html>`;
 
   await page.setContent(html);
-  await page.evaluate((src) => {
+  if (layoutKind === 'scaled-container') {
+    await page.evaluate(() => {
+      const parent = document.createElement('div');
+      parent.style.cssText = 'position:absolute;top:20px;left:10px;border:5px solid;' +
+        'width:1600px;height:960px;transform:scale(.85);transform-origin:0 0;overflow:auto;pointer-events:none';
+      document.body.appendChild(parent);
+      const dialog = document.getElementById('dlg');
+      dialog.style.cssText = 'position:absolute;pointer-events:auto';
+      parent.appendChild(dialog);
+      const spacer = document.createElement('div');
+      spacer.style.cssText = 'width:1900px;height:1100px';
+      parent.appendChild(spacer);
+      parent.scrollTo(25, 10);
+    });
+  }
+  const native = layoutKind.startsWith('eda-native');
+  if (native) {
+    await page.evaluate(() => {
+      const dialog = document.getElementById('dlg');
+      const header = dialog.firstElementChild;
+      const body = header.nextElementSibling;
+      const box = document.createElement('div');
+      box.id = 'eprjphys_main_panel_dialog_box';
+      box.style.cssText = 'position:fixed;left:100px;top:80px';
+      dialog.replaceWith(box);
+      box.appendChild(dialog);
+      dialog.id = 'inner';
+      dialog.style.cssText = 'position:relative;left:0;top:0;width:1080px;height:720px;box-sizing:border-box';
+      header.dataset.dialogTagitem = 'lc_modal_dialog__header';
+      header.style.justifyContent = 'space-between';
+      body.dataset.dialogTagitem = 'lc_modal_dialog__body';
+      header.innerHTML = '<div><span id="title" class="dialog-title">EprjPhys</span></div>' +
+        '<div style="display:flex"><i id="btnMin" data-test="fold-up"></i>' +
+        '<i id="btnMax"></i><div id="btnClose" data-test="close"></div></div>';
+      for (const b of header.lastElementChild.children) b.style.cssText = 'width:34px;height:26px';
+      document.querySelector('iframe').id = '';
+    });
+    if (layoutKind === 'eda-native-centered') {
+      // Before the first native drag, layout (not inline left/top) centers the box.
+      await page.evaluate(() => {
+        const box = document.getElementById('eprjphys_main_panel_dialog_box');
+        const center = document.createElement('div');
+        center.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;pointer-events:none';
+        box.replaceWith(center);
+        center.appendChild(box);
+        box.style.cssText = 'position:static;pointer-events:auto';
+      });
+    }
+    if (layoutKind === 'eda-native-anchor') {
+      // The positioning box can be just an anchor, with its visible child
+      // outside the box. A clip on the box makes every control unreachable.
+      await page.addStyleTag({content: `
+        #eprjphys_main_panel_dialog_box:has([data-test="fold-down"]) {height:1px;width:180px}
+        #eprjphys_main_panel_dialog_box.zero:has([data-test="fold-down"]) {height:0}
+        #inner:has([data-test="fold-down"]) {position:absolute !important}
+      `});
+    }
+    if (layoutKind === 'eda-native-shadow') {
+      await page.evaluate(() => {
+        const inner = document.getElementById('inner');
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'min-width:275px;border-radius:6px;box-shadow:0 0 14px black';
+        inner.parentElement.style.width = '1080px';
+        inner.replaceWith(wrap);
+        wrap.append(inner);
+        inner.style.maxWidth = '195px';
+        const header = inner.firstElementChild;
+        const close = document.getElementById('btnClose');
+        header.append(close); // Some headers keep close separate from fold/max.
+        close.style.cssText = 'position:absolute;left:224px;width:40px;height:26px;display:none';
+        close.textContent = '×';
+        close.onclick = () => window.closeClicks = (window.closeClicks || 0) + 1;
+      });
+    }
+  }
+  if (layoutKind === 'iframe-only' || native) {
+    const path = require('node:path');
+    const built = fs.readFileSync(path.resolve(process.argv[2], '../../iframe/index.html'), 'utf8');
+    const fallback = built.slice(built.indexOf('// Same-origin fallback'), built.indexOf('// End same-origin fallback'));
+    await page.addStyleTag({ content: '.eda-dialog-header button { width: 41px; } #title { font-size: 16px; }' });
+    await page.evaluate((src) => {
+      const frame = document.querySelector('iframe');
+      frame.setAttribute('data-eprjphys-panel-id', 'eprjphys_main_panel');
+      frame.contentWindow.eval(src);
+      window.__capturedCb = () => {};
+    }, fallback);
+  } else await page.evaluate((src) => {
     window.__capturedCb = null;
     window.eda = {
       sys_IFrame: {
@@ -826,34 +1002,125 @@ async function verifyLayout(page, layoutKind) {
     return window.edaEsbuildExportName.eprjphysWorkbenchReveal();
   }, distCode);
 
-  // Measure minimize button center BEFORE collapse.
+  // Mount/reload can transiently hide the iframe while the host is measuring it.
+  // Never let the compact width become the host's initial expanded width.
+  await page.evaluate(async () => {
+    const frame = document.querySelector('iframe');
+    const body = frame.parentElement;
+    const dialog = document.getElementById('inner') || document.getElementById('dlg');
+    const width = dialog.getBoundingClientRect().width;
+    body.style.display = 'none';
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (document.querySelector('[data-eprjphys-collapsed]') || dialog.getBoundingClientRect().width !== width)
+      throw Error('mount applied compact geometry before any fold action');
+    body.style.display = '';
+  });
+  // Deliberately click off center to distinguish the pointer from the button center.
   const preBtn = await page.evaluate(() => {
     const r = document.getElementById('btnMin').getBoundingClientRect();
-    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    return { cx: r.left + 6, cy: r.top + 9 };
   });
 
   // Wire host minimize button click to toggle collapsed class + invoke extension callback.
   await page.evaluate(() => {
     document.getElementById('btnMin').addEventListener('click', () => {
-      document.getElementById('dlg').classList.toggle('host-collapsed');
+      const box = document.getElementById('eprjphys_main_panel_dialog_box');
+      if (box) {
+        const inner = document.getElementById('inner');
+        const body = inner.lastElementChild;
+        const fold = body.style.display !== 'none';
+        if (!fold) {
+          // Synchronous host layout code must see the normal window constraints.
+          if (getComputedStyle(box).maxWidth !== 'none' || box.style.width === '189px')
+            throw Error('compact constraints leaked into native restore handler');
+        }
+        document.getElementById('btnMin').dataset.test = fold ? 'fold-down' : 'fold-up';
+        body.style.display = fold ? 'none' : 'block';
+        inner.style.height = fold ? 'auto' : '720px';
+        const width = fold ? document.getElementById('title').offsetWidth + 82 : 1080;
+        box.style.left = (parseFloat(box.style.left) + parseFloat(inner.style.width) - width) + 'px';
+        inner.style.width = width + 'px';
+      } else document.getElementById('dlg').classList.toggle('host-collapsed');
       window.__capturedCb('minimize');
     });
   });
 
-  await page.click('#btnMin');
+  await page.evaluate(() => {
+    const hidden = document.createElement('canvas');
+    hidden.tabIndex = 0;
+    hidden.style.cssText = 'position:fixed;width:1400px;height:890px;opacity:0;pointer-events:none';
+    const pcb = document.createElement('canvas');
+    pcb.id = 'pcb';
+    pcb.style.cssText = 'position:fixed;left:0;bottom:0;width:600px;height:300px';
+    document.body.prepend(hidden, pcb);
+    const frame = document.querySelector('iframe');
+    const input = frame.contentDocument.createElement('input');
+    frame.contentDocument.body.appendChild(input);
+    input.focus();
+  });
+  await page.mouse.click(preBtn.cx, preBtn.cy);
   await page.waitForTimeout(100);
+  if (native) {
+    assert.ok(await page.evaluate(() => {
+      const style = document.getElementById('eprjphys_main_panel_dialog_box').style;
+      return (!style.width || style.width === '1080px') && !style.maxWidth && !style.minWidth;
+    }), 'compact layout overwrote persistent host dimensions');
+  }
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'pcb', layoutKind + ' fold focus');
+  const checkHits = async () => {
+    const missed = await page.evaluate(() => ['title', 'btnMin', 'btnMax', 'btnClose'].filter(id => {
+      const node = document.getElementById(id);
+      const r = node.getBoundingClientRect();
+      return !node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }));
+    assert.deepEqual(missed, [], layoutKind + ' unreachable elements: ' + missed);
+  };
+  await checkHits();
   await page.hover('#btnMin');
+  if (layoutKind === 'eda-native-shadow') {
+    const box = await page.locator('#eprjphys_main_panel_dialog_box').boundingBox();
+    const pixels = await page.screenshot({ clip: { x: Math.ceil(box.x + box.width) + 1,
+      y: Math.floor(box.y) - 10, width: 100, height: 60 } });
+    const clean = await page.evaluate(async png => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + png;
+      await img.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, img.width, img.height).data.every(v => v === 255);
+    }, pixels.toString('base64'));
+    assert.ok(clean, 'native window painted beyond the right edge of the collapsed bar');
+    const originalWidth = box.width;
+    await page.evaluate(() => {
+      window.lateClose = document.getElementById('btnClose');
+      window.lateClose.remove();
+    });
+    await page.evaluate(() => document.querySelector('[data-eprjphys-collapse-header]').append(window.lateClose));
+    assert.equal((await page.locator('#eprjphys_main_panel_dialog_box').boundingBox()).width, originalWidth);
+    await page.click('#btnClose', { timeout: 2000 });
+    assert.equal(await page.evaluate(() => window.closeClicks), 1);
+    await page.hover('#btnMin');
+  }
 
   const collapsedMetrics = await page.evaluate(() => {
-    const dlg = document.getElementById('dlg');
+    const dlg = document.getElementById('dlg') || document.getElementById('eprjphys_main_panel_dialog_box');
     const title = document.getElementById('title');
     const btnMin = document.getElementById('btnMin');
-    const dlgRect = dlg.getBoundingClientRect();
+    const dlgRect = (document.getElementById('inner') || dlg).getBoundingClientRect();
     const range = document.createRange();
     range.selectNodeContents(title);
     const textRect = range.getBoundingClientRect();
     const btnRect = btnMin.getBoundingClientRect();
     const btnHovered = btnMin.matches(':hover');
+    if (title.textContent !== 'EprjPhys' || textRect.left < dlgRect.left || title.scrollWidth > title.clientWidth)
+      throw Error('Clipped EprjPhys title');
+    let right = textRect.right;
+    for (const id of ['btnMin', 'btnMax', 'btnClose']) {
+      const box = document.getElementById(id).getBoundingClientRect();
+      if (!box.width || box.left < right || box.right > dlgRect.right)
+        throw Error('Misplaced control ' + id);
+      right = box.right;
+    }
     return {
       dlgRect: { left: dlgRect.left, top: dlgRect.top, width: dlgRect.width, height: dlgRect.height },
       textRect: { left: textRect.left, right: textRect.right, width: textRect.width },
@@ -862,12 +1129,128 @@ async function verifyLayout(page, layoutKind) {
     };
   });
 
+  const checkCenter = async (x, y) => {
+    const box = await page.locator('#dlg, #inner').boundingBox();
+    if (Math.abs(box.x + box.width / 2 - x) > 2 || Math.abs(box.y + box.height / 2 - y) > 2)
+      throw Error(JSON.stringify({ box, x, y }));
+  };
+  if (layoutKind === 'eda-native-centered') {
+    // No viewport resize, expanded drag or second fold to prime positioning.
+    await checkCenter(preBtn.cx, preBtn.cy);
+    const title = await page.locator('#title').boundingBox();
+    await page.mouse.move(title.x + 8, title.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(title.x - 82, title.y + 48, { steps: 3 });
+    await page.mouse.up();
+    await checkCenter(preBtn.cx - 90, preBtn.cy + 40);
+    await page.click('#btnMin');
+    await page.waitForSelector('[data-eprjphys-collapsed]', { state: 'detached' });
+    assert.equal(await page.locator('[data-eprjphys-floating]').count(), 0);
+    await page.mouse.click(preBtn.cx, preBtn.cy);
+    await page.waitForSelector('[data-eprjphys-collapsed]');
+  }
+  await page.setViewportSize({ width: 740, height: 600 });
+  await page.waitForFunction(() => document.querySelector('#dlg, #eprjphys_main_panel_dialog_box').getBoundingClientRect().right <= 740);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => {
+    const target = document.querySelector('#dlg, #eprjphys_main_panel_dialog_box');
+    target.style.left = '0px';
+    target.style.width = '1080px';
+  });
+  await checkCenter(preBtn.cx, preBtn.cy);
+  await page.evaluate(() => {
+    const pcb = document.getElementById('pcb');
+    window.nativeDrags = window.boardClicks = 0;
+    window.titleClicks = 0;
+    pcb.onclick = () => window.boardClicks++;
+    const header = document.querySelector('[data-eprjphys-collapse-header]');
+    header.tabIndex = 0;
+    header.addEventListener('click', e => {
+      if (e.target === header || e.target.closest('#title')) window.titleClicks++;
+    });
+    for (const type of ['pointerdown', 'mousedown']) {
+      header.addEventListener(type, e => {
+        if (e.target.closest('#title')) window.nativeDrags++;
+      });
+    }
+  });
+  // Slight hand movement on a click must not move the bar or swallow the click.
+  const title = await page.locator('#title').boundingBox();
+  await page.mouse.move(title.x + 5, title.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(title.x + 7, title.y + 11);
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => window.titleClicks), 1);
+  await checkCenter(preBtn.cx, preBtn.cy);
+  for (const interrupt of ['blur', 'pointercancel', 'lostpointercapture', null]) {
+    if (interrupt !== 'blur') {
+      await page.click('#btnMin');
+      await page.waitForSelector('[data-eprjphys-collapsed]', { state: 'detached' });
+      if (layoutKind === 'eda-native-anchor') {
+        await page.evaluate(() => document.getElementById('eprjphys_main_panel_dialog_box').classList.add('zero'));
+      }
+      await page.mouse.click(preBtn.cx, preBtn.cy);
+      await page.waitForSelector('[data-eprjphys-collapsed] [data-eprjphys-collapse-header]');
+    }
+    await page.focus('[data-eprjphys-collapse-header]');
+    const titleBox = await page.locator('#title').boundingBox();
+    await page.mouse.move(titleBox.x + 10, titleBox.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(titleBox.x - 110, titleBox.y + 70, { steps: 4 });
+    if (interrupt) {
+      await page.evaluate(type => {
+        const header = document.querySelector('[data-eprjphys-collapse-header]');
+        if (!header.hasPointerCapture(1)) throw Error('missing mouse capture');
+        if (type === 'blur') window.dispatchEvent(new Event(type));
+        else if (type === 'lostpointercapture') header.releasePointerCapture(1);
+        else header.dispatchEvent(new PointerEvent(type, { pointerId: 1, bubbles: true }));
+      }, interrupt);
+      await page.mouse.move(300, 700);
+    }
+    await page.mouse.up();
+    await checkCenter(preBtn.cx - 120, preBtn.cy + 60);
+    await checkHits();
+    if (!interrupt && !await page.evaluate(() => document.activeElement.id === 'pcb'))
+      throw Error('drag retained focus');
+    await page.mouse.click(300, 700);
+    await checkCenter(preBtn.cx - 120, preBtn.cy + 60);
+  }
+  if (!await page.evaluate(() => window.nativeDrags === 0 && window.boardClicks === 4))
+    throw Error('native drag conflict or PCB clicks blocked');
+  assert.equal(await page.evaluate(() => window.titleClicks), 1, 'drag generated a title click');
+  // Host frameworks may replace controls in-place when switching icons.
+  await page.evaluate(() => {
+    const btn = document.getElementById('btnMax');
+    const next = btn.cloneNode(true);
+    next.onclick = () => window.maxClicks = (window.maxClicks || 0) + 1;
+    btn.replaceWith(next);
+  });
+  await page.click('#btnMax');
+  assert.equal(await page.evaluate(() => window.maxClicks), 1, 'rebuilt control started a drag');
+  if (layoutKind === 'eda-native') {
+    // The host may remount the title bar while retaining the button nodes.
+    await page.evaluate(() => {
+      const header = document.querySelector('[data-eprjphys-collapse-header]');
+      const replacement = header.cloneNode(false);
+      replacement.append(...header.children);
+      header.replaceWith(replacement);
+    });
+    const title = await page.locator('#title').boundingBox();
+    await page.mouse.move(title.x + 10, title.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(title.x - 20, title.y + 40);
+    await page.mouse.up();
+    await checkCenter(preBtn.cx - 150, preBtn.cy + 90);
+  }
+
   // Expand back by clicking the expand button.
-  await page.click('#btnMin');
+  if (layoutKind === 'scaled-container') {
+    await page.evaluate(() => window.edaEsbuildExportName.eprjphysWorkbenchReveal());
+  } else await page.click('#btnMin');
   await page.waitForTimeout(100);
 
   const expandedMetrics = await page.evaluate(() => {
-    const dlg = document.getElementById('dlg');
+    const dlg = document.getElementById('dlg') || document.getElementById('eprjphys_main_panel_dialog_box');
     const r = dlg.getBoundingClientRect();
     return {
       left: r.left,
@@ -878,17 +1261,146 @@ async function verifyLayout(page, layoutKind) {
     };
   });
 
+  if (layoutKind === 'eda-native-shadow') {
+    assert.ok(await page.evaluate(() => {
+      const inner = document.getElementById('inner');
+      return getComputedStyle(inner.parentElement).boxShadow !== 'none' &&
+        getComputedStyle(inner).maxWidth === '195px' &&
+        getComputedStyle(document.getElementById('btnClose')).display === 'none';
+    }), 'expanded host styles not restored');
+  }
+  if (layoutKind === 'eda-native') {
+    await page.click('#btnMin');
+    await page.waitForSelector('[data-eprjphys-collapsed]');
+    await page.evaluate(() => {
+      const box = document.getElementById('eprjphys_main_panel_dialog_box');
+      const inner = box.firstElementChild;
+      inner.dataset.maximized = 'true';
+      inner.lastElementChild.style.display = 'block';
+      inner.style.cssText = 'position:relative;left:0;top:0;width:100vw;height:100vh';
+      box.style.left = '0px';
+      box.style.top = '0px';
+    });
+    await page.waitForSelector('[data-eprjphys-collapsed]', { state: 'detached' });
+    const box = await page.locator('#eprjphys_main_panel_dialog_box').boundingBox();
+    assert.ok(box.width >= 1440 && box.x === 0 && box.y === 0, 'maximized window retained compact layout');
+  }
+
   return { layoutKind, preBtn, collapsedMetrics, expandedMetrics };
+}
+
+async function verifyWorkbench(page) {
+  const file = require('node:path').resolve(process.argv[2], '../../iframe/index.html');
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== 'workbench.test') return route.abort();
+    if (url.pathname === '/frame') return route.fulfill({ path: file, contentType: 'text/html' });
+    return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <canvas tabindex="0" width="1400" height="850" id="pcb"></canvas>
+      <input id="hostField" style="position:fixed;right:0;top:0">
+      <div id="dlg" class="eda-dialog" style="position:absolute;left:90px;top:50px;width:1080px">
+        <header style="display:flex;height:36px"><span id="title" style="flex:1">EprjPhys</span>
+          <button id="fold" class="btn-min" onclick="panel.hidden=!panel.hidden">fold</button>
+          <button>max</button><button>close</button></header>
+        <div id="panel"><iframe src="/frame" width="1080" height="720"></iframe></div>
+      </div>` });
+  });
+  page.setDefaultTimeout(5000);
+  await page.goto('http://workbench.test/');
+  const frame = page.frame({ url: 'http://workbench.test/frame' });
+  await frame.waitForFunction(() => !!window.__EPRJPHYS_EDS__);
+  await frame.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'testField';
+    field.style.cssText = 'position:fixed;top:80px;left:100px;z-index:999999';
+    document.body.appendChild(field);
+    window.eda = { sys_IFrame: { hideIFrame: async () => {
+      parent.document.querySelector('#dlg').hidden = true;
+      return true;
+    } } };
+  });
+  await frame.click('#testField');
+  await frame.evaluate(() => window.EprjPhysShell.foldWorkbenchToPcb());
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'pcb');
+  await page.evaluate(() => document.querySelector('#dlg').hidden = false);
+  await frame.click('#testField');
+  await page.keyboard.type('abc');
+  await page.keyboard.press('Alt+2');
+  assert.equal(await frame.locator('.eds-rail-item[data-ws="physics"]').getAttribute('aria-selected'), 'true');
+  assert.equal(await frame.inputValue('#testField'), 'abc');
+  assert.equal(await frame.evaluate(() => window.EprjPhysShell.isPanelCollapsed()), false);
+  assert.equal(await page.locator('#dlg').getAttribute('data-eprjphys-collapsed'), null);
+  for (let i = 0; i < 3; i++) {
+    await page.click('#fold');
+    await page.waitForSelector('[data-eprjphys-collapsed]');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'pcb');
+    await page.click('#hostField');
+    await page.keyboard.type('x');
+    await page.click('#fold');
+    await frame.click('#testField');
+    await page.keyboard.type('y');
+  }
+  assert.equal(await page.inputValue('#hostField'), 'xxx');
+  assert.equal(await frame.inputValue('#testField'), 'abcyyy');
+  // Splitter movement uses viewport coordinates even when the UI is scaled.
+  await frame.click('#btnInspectorExpand');
+  assert.equal(await frame.evaluate(() => document.activeElement.id), 'btnInspectorCollapse');
+  await frame.click('#btnUiZoomOut');
+  await frame.click('#btnUiZoomOut');
+  const handle = frame.locator('#edsInspectorSplitter');
+  await handle.hover();
+  const box = await handle.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 45, box.y + box.height / 2, { steps: 3 });
+  const resized = await handle.boundingBox();
+  assert.ok(Math.abs(resized.x - box.x + 45) < 2, JSON.stringify({ box, resized }));
+  await frame.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up();
+  assert.equal(await frame.locator('body.eds-resizing-h').count(), 0);
+  await frame.click('#btnInspectorCollapse');
+  await frame.locator('#btnInspectorExpand').waitFor({ state: 'visible' });
+  assert.equal(await frame.evaluate(() => document.activeElement.id), 'btnInspectorExpand');
+  const nav = frame.locator('.eds-rail-item[data-ws="review"]');
+  await nav.hover();
+  await page.mouse.down();
+  await frame.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.waitForTimeout(320);
+  assert.equal(await frame.locator('.eds-rail-item.is-dragging').count(), 0);
+  await page.mouse.move(1300, 820);
+  await page.mouse.up();
+  await nav.click();
+  assert.equal(await nav.getAttribute('aria-selected'), 'true');
+  // A completed long press reorders without navigating on the synthetic click.
+  const signoff = frame.locator('.eds-rail-item[data-ws="signoff"]');
+  const first = await frame.locator('.eds-rail-item[data-ws="physics"]').boundingBox();
+  await signoff.hover();
+  await page.mouse.down();
+  await frame.locator('.eds-rail-item.is-dragging').waitFor();
+  await page.mouse.move(first.x + 8, first.y + 5);
+  await page.mouse.up();
+  assert.equal(await frame.locator('.eds-rail-nav .eds-rail-item').first().getAttribute('data-ws'), 'signoff');
+  assert.equal(await nav.getAttribute('aria-selected'), 'true');
+  await signoff.click();
+  assert.equal(await signoff.getAttribute('aria-selected'), 'true');
 }
 
 (async () => {
   const channel = process.env.PW_CHANNEL;
   const browser = await chromium.launch(channel ? { channel } : {});
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const results = [];
-  for (const kind of ['abs-controls', 'direct-buttons']) {
+  for (const kind of ['abs-controls', 'direct-buttons', 'iframe-only', 'eda-native', 'scaled-container', 'eda-native-shadow', 'eda-native-anchor', 'eda-native-centered']) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
     results.push(await verifyLayout(page, kind));
+    assert.deepEqual(errors, [], kind + ' browser errors: ' + errors.join(', '));
+    await page.close();
   }
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await verifyWorkbench(page);
+  assert.deepEqual(errors, []);
   console.log(JSON.stringify(results));
   await browser.close();
 })().catch((e) => { console.error(e); process.exit(2); });
@@ -940,8 +1452,8 @@ def test_collapsed_bar_hover_no_overlap_in_real_browser(tmp_path: Path) -> None:
         col = item["collapsedMetrics"]
         exp = item["expandedMetrics"]
         # 1. Compact bar width (tightly fits name + 3 buttons, far shorter than 1080px).
-        assert 144 <= col["dlgRect"]["width"] <= 184, (kind, col)
-        # 2. Centered on the collapse button's center (within 2px rounding).
+        assert 144 <= col["dlgRect"]["width"] <= (256 if kind.startswith("eda-native") or kind == "iframe-only" else 184), (kind, col)
+        # 2. Centered on the actual click (within 2px rounding).
         col_cx = col["dlgRect"]["left"] + col["dlgRect"]["width"] / 2
         col_cy = col["dlgRect"]["top"] + col["dlgRect"]["height"] / 2
         assert abs(col_cx - pre["cx"]) <= 2.0, (kind, col_cx, pre["cx"])
@@ -954,6 +1466,15 @@ def test_collapsed_bar_hover_no_overlap_in_real_browser(tmp_path: Path) -> None:
         )
         # 4. Expanding back restores original expanded width & position cleanly.
         assert exp["collapsedAttr"] is None, (kind, exp)
+        if kind == "eda-native-centered":
+            assert abs(exp["width"] - 1080) <= 2 and abs(exp["left"] - 180) <= 2, exp
+            assert abs(exp["top"] - 90) <= 2, exp
+            continue
+        if kind == "scaled-container":
+            assert abs(exp["width"] - 1082 * 0.85) <= 2.0, (kind, exp)
+            assert abs(exp["left"] - (10 + (5 + 100 - 25) * 0.85)) <= 2.0, (kind, exp)
+            assert abs(exp["top"] - (20 + (5 + 80 - 10) * 0.85)) <= 2.0, (kind, exp)
+            continue
         assert abs(exp["width"] - 1080) <= 2.0, (kind, exp)
         assert abs(exp["left"] - 100) <= 2.0, (kind, exp)
         assert abs(exp["top"] - 80) <= 2.0, (kind, exp)

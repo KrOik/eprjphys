@@ -35,29 +35,43 @@
   max-width: 100%;
 }
 
+/* The review controls already identify both revisions. */
+#edsApp:has(#wsPanelReview.active) :is(#ctxRevisionChip, #ctxBaselineChip),
+#edsApp:has(#wsPanelReview.active) :is(#ctxRevisionChip, #ctxBaselineChip) + .eds-ctx-sep { display:none; }
+.rev-comparison { width:min(100%, 440px); min-width:0; }
+.rev-presets, .rev-pair, .ws-rev-select, .rev-list button {
+  display:flex; align-items:center; gap:var(--sp-2);
+}
+.rev-presets { margin-bottom:var(--sp-1); gap:2px; flex-wrap:wrap; }
+.rev-presets button, .ws-rev-select, .rev-list button {
+  font:inherit; font-size:var(--fs-meta); color:var(--text-primary); cursor:pointer;
+  background:transparent; border:0; border-radius:var(--radius); text-align:left;
+  padding:var(--sp-1) var(--sp-2);
+}
+.rev-presets button:disabled, .ws-rev-select:disabled { opacity:.5; cursor:default; }
+.rev-presets button[aria-pressed=true] { background:var(--accent); color:var(--accent-on); }
+.rev-picker { min-width:0; flex:1; }
 .ws-rev-select {
-  height: var(--row-h-compact);
-  min-width: 96px;
-  max-width: 148px;
-  padding: 0 var(--sp-1);
-  border-radius: var(--radius);
-  border: 1px solid var(--border-control);
-  background: var(--bg-recessed);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
+  width:100%; border:1px solid var(--border-control); background:var(--bg-recessed);
 }
-.ws-rev-select:focus {
-  outline: none;
-  border-color: var(--int-focus);
-  box-shadow: var(--int-focus-ring);
+.rev-caption { display:grid; min-width:0; flex:1; gap:2px; }
+.rev-caption > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.rev-caption small { color:var(--text-secondary); font-size:var(--fs-meta); }
+.rev-caption strong { font-size:var(--fs-body, 13px); }
+.rev-list {
+  position:fixed; inset:auto; margin:0; box-sizing:border-box;
+  width:min(320px, 96vw); max-height:min(380px, 65vh); overflow:auto;
+  padding:var(--sp-1); color:var(--text-primary); background:var(--bg-dialog);
+  border:1px solid var(--border-control); border-radius:var(--radius);
+  box-shadow:0 5px 18px #0004;
 }
-
-.ws-rev-arrow {
-  color: var(--text-muted);
-  font-weight: var(--fw-strong);
-  font-size: var(--fs-meta);
-}
+.rev-list button { width:100%; padding-block:var(--sp-2); }
+.rev-list button > span:first-child { width:14px; color:var(--accent); }
+.rev-section { padding:var(--sp-1) var(--sp-2); color:var(--text-secondary); font-size:var(--fs-meta); background:var(--bg-toolbar); }
+.rev-status { color:var(--accent); }
+.rev-list button[aria-pressed=true], .rev-list button:hover, .ws-rev-select:hover,
+.rev-presets button[aria-pressed=false]:enabled:hover { background:var(--int-hover-bg); }
+.rev-comparison button:focus-visible { outline:2px solid var(--int-focus); outline-offset:-2px; }
 
 .ws-rev-seg {
   display: inline-flex;

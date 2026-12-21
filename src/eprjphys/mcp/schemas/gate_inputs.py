@@ -69,6 +69,18 @@ LayoutCode = Literal[
     "BATTERY_B_MINUS_DIRECT_GND_SHORT",
     "EXTERNAL_PORT_MISSING_ESD_PROTECTION",
     "EXTERNAL_HEADER_UNPROTECTED_POWER",
+    "LAY_ACUTE_ANGLE",
+    "LAY_VIA_IN_PAD",
+    "LAY_COPPER_EDGE_CLEARANCE",
+    "LAY_TOMBSTONE_ASYMMETRY",
+    "LAY_MOUNTING_HOLE_KEEPOUT",
+    "LAY_COMPONENT_EDGE_CLEARANCE",
+    "LAY_3W_CROSSTALK_SPACING",
+    "LAY_20H_PLANE_PULLBACK",
+    "LAY_HS_PLANE_SPLIT_CROSSING",
+    "LAY_RETURN_VIA_DISTANCE",
+    "LAY_HS_STUB_LENGTH",
+    "LAY_DIFF_INTRA_SKEW",
 ]
 
 
@@ -104,7 +116,13 @@ class HostDrc(McpRequestModel):
 class Rail(McpRequestModel):
     net: str = Field(min_length=1, description="Rail net.")
     nominal_voltage_v: float | None = Field(None, description="Nominal voltage in volts.")
-    max_current_a: NonNegativeFloat | None = Field(None, description="Maximum current in amperes.")
+    max_current_a: NonNegativeFloat | None = Field(None, description="Operating load in amperes.")
+    supply_limit_a: PositiveFloat | None = Field(
+        None, description="Total available rail supply in A."
+    )
+    load_limits_a: dict[str, PositiveFloat] | None = Field(
+        None, description="Input current limits in A by load reference."
+    )
     source_refs: list[str] | None = Field(None, description="Source designators.")
     load_refs: list[str] | None = Field(None, description="Load designators.")
     max_ir_drop_mv: NonNegativeFloat | None = Field(None, description="Drop budget in mV.")

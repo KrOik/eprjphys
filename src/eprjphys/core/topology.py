@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -27,8 +27,10 @@ from .topology_parts import (
     SWITCHING,
     bus_group,
     clock_signal,
+    control_net,
     device_category,
     fuse_parts,
+    is_indicator,
     ordered,
     signal_bus,
     signal_direction,
@@ -37,6 +39,7 @@ from .topology_parts import (
 
 if TYPE_CHECKING:
     from .intent import PowerIntent
+    from .topology_parts import Part
 
 SCHEMA_VERSION = "eprjphys/topology/v1"
 DOMAINS = ("all", "data", "power", "clock")
@@ -131,6 +134,7 @@ class PowerTreeStage:
     load_refs: tuple[str, ...]
     depth: int
     component_counts: dict[str, int]
+    decoupling_cap_values: dict[str, tuple[str, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,12 +460,28 @@ def _classify(parts, board, intent):
     names = {p.net for c in parts.values() for p in c.pins if p.net}
     gnd = {n for n in names if is_ground_like_net(n)}
     power = {n for n in names if is_power_or_supply_net(n)}
-    if intent:
-        gnd.update(intent.ground_nets)
-        power.update(r.net for r in intent.rails)
     if board:
         gnd.update(n for n, v in board.nets.items() if v.is_ground)
         power.update(n for n, v in board.nets.items() if v.is_power)
+    # Voltage suffixes on enables, power-good and sense lines specify a
+    # logic level. The parser and auto-drafted intent share this name heuristic.
+    controls = {
+        n
+        for n in names
+        if control_net(n)
+        and not re.search(
+            r"(?:^|[_/-])[ADP]?V(?:CC|DD)|^[+-]?\d+(?:[._]\d+)?V\d*[_/-](?:LED|ADC)", n, re.I
+        )
+    }
+    power.update(n for n in names if re.fullmatch(r"[AD]\d+V\d+|[ABCDNP]?LDO\d+", n, re.I))
+    power.difference_update(controls)
+    if intent:
+        gnd.update(intent.ground_nets)
+        power.update(
+            r.net
+            for r in intent.rails
+            if r.net not in controls or r.confirmed or not r.note.startswith("Auto-drafted")
+        )
     links = defaultdict(set)
     for c in parts.values():
         if c.kind in ("inductor_bead", "fuse"):
@@ -478,6 +498,11 @@ def _classify(parts, board, intent):
                 gnd.add(pin.net)
             elif (
                 re.fullmatch(r"(?:A|D|P|IO)?V(?:CC|DD|BUS|BAT|IN)[AQS]?\d*", name)
+                or (
+                    c.kind != "connector"
+                    and re.fullmatch(r"(?:A|D|P|IO)?V(?:CC|DD)\d*[-_]\w+", name)
+                )
+                or re.fullmatch(r"[ABCDNP]?LDO(?:IN|OUT|\d+)", name)
                 or pin.electrical_type in {"power", "power_in", "power_out"}
                 or (c.converter and (SUPPLY_INPUT.fullmatch(name) or SUPPLY_OUTPUT.fullmatch(name)))
             ):
@@ -495,6 +520,8 @@ def _classify(parts, board, intent):
             if n in gnd
             else "power"
             if n in power
+            else "signal"
+            if n in controls
             else classify_universal_net(n, is_diff_pair=n in mates)
         )
         for n in ordered(names)
@@ -552,11 +579,38 @@ def _channels(parts, classes):
     return signals, supply, shunts
 
 
-def _power_tree(parts, classes, supply, shunts, intent):
+def _indicator_legs(parts, classes, shunts):
+    """Resolve a private LED-to-resistor junction without relabeling its copper net."""
+    counts = Counter(p.net for c in parts.values() for p in c.pins if p.net)
+    legs = {}
+    for c in parts.values():
+        if not is_indicator(c) or len(c.pins) != 2:
+            continue
+        for p in c.pins:
+            if counts[p.net] != 2 or classes.get(p.net) in {"power", "ground"}:
+                continue
+            for link in shunts.get(p.net, {}).values():
+                resistor = parts[link.refdes]
+                if link.part_kind != "resistor" or len(resistor.pins) != 2:
+                    continue
+                if resistor.placement and resistor.placement.dnp:
+                    continue
+                rail = next((n for n in link.nets if n != p.net), "")
+                if classes.get(rail) in {"power", "ground"}:
+                    legs[c.ref, p.pin_number] = (rail, replace(link, role="series"))
+    return legs
+
+
+def _power_tree(parts, classes, supply, shunts, intent, indicator_legs=None):
     rails = [n for n in classes if classes[n] == "power"]
     specified = {r.net: r for r in intent.rails} if intent else {}
     volts = {n: guess_voltage_from_net_name(n) for n in rails}
     members = defaultdict(dict)
+    load_links = {}
+    for (ref, pin), (rail, link) in (indicator_legs or {}).items():
+        if classes[rail] == "power":
+            members[rail][ref] = pin
+            load_links[rail, ref] = link
     # Keep switching nodes in the pin directory, but collapse LX -> L -> rail into one stage.
     roots = {}
     switches = set()
@@ -688,18 +742,20 @@ def _power_tree(parts, classes, supply, shunts, intent):
         loads = ordered(set(members[net]) - {feeder})
         if feeder:
             for load in loads:
+                link = load_links.get((net, load))
+                target = next(n for n in link.nets if n != net) if link else net
                 paths.append(
                     (
                         feeder,
                         load,
                         net,
-                        ordered([source_net, *chain]),
-                        series,
+                        ordered([source_net, *chain, target]),
+                        (*series, link) if link else series,
                         dict(
                             source_pin=members[source_net].get(feeder, ""),
                             target_pin=members[net][load],
                             source_net=source_net,
-                            target_net=net,
+                            target_net=target,
                         ),
                     )
                 )
@@ -727,8 +783,22 @@ def _power_tree(parts, classes, supply, shunts, intent):
                     set(loads) | set(attached) | coils | protection | ({ref} if ref else set())
                 ),
             ),
+            decoupling_cap_values={r: _cap_value_candidates(parts[r]) for r in caps},
         )
     return tuple(stages.values()), paths
+
+
+def _cap_value_candidates(part: Part) -> tuple[str, ...]:
+    # A rail without a load path has no edge carrying its shunt values.
+    attrs = part.placement.attributes if part.placement else {}
+    values = [
+        part.value,
+        *(v for k, v in attrs.items() if k.lower() in {"value", "capacitance", "容值", "电容量"}),
+        part.device.get("value"),
+        part.device.get("description"),
+        part.model,
+    ]
+    return tuple(dict.fromkeys(v for v in values if v))
 
 
 def refine_draft_boundaries(
@@ -781,7 +851,7 @@ def refine_draft_boundaries(
     return parts
 
 
-def _nodes(parts, classes, mates, shunts, power):
+def _nodes(parts, classes, mates, shunts, power, indicator_legs):
     drivers = {(s.feeder_ref, s.rail_net) for s in power}
     nodes = []
     terminals = defaultdict(list)
@@ -789,6 +859,13 @@ def _nodes(parts, classes, mates, shunts, power):
         if c.kind not in ROLES:
             continue
         location = c.placement
+        category_info = device_category(c)
+        ethernet = c.kind == "connector" and (
+            re.match(r"RJ\d", c.ref, re.I) or category_info[0] == "网口"
+        )
+        spi_display = category_info[0] == "显示屏接口" and {"CS", "DC"} <= {
+            p.pin_name.upper() for p in c.pins
+        }
         ports = defaultdict(list)
         local = set()
         for p in c.pins:
@@ -796,7 +873,10 @@ def _nodes(parts, classes, mates, shunts, power):
                 continue
             category = classes[p.net]
             group = ""
-            if category == "ground":
+            leg = indicator_legs.get((c.ref, p.pin_number))
+            if leg:
+                direction = "ground" if classes[leg[0]] == "ground" else "power_in"
+            elif category == "ground":
                 direction = "ground"
             elif category == "power":
                 driver = (c.ref, p.net) in drivers or (
@@ -819,12 +899,22 @@ def _nodes(parts, classes, mates, shunts, power):
             else:
                 direction = signal_direction(c, p)
                 group = bus_group(p.net, p.pin_name, mates)
+                if ethernet and re.fullmatch(r"D[PN]_\d+", p.net, re.I):
+                    group = "ETH"
+                if spi_display and group == "I2C" and p.pin_name.upper() in {"SDA", "SCL"}:
+                    group = "SPI"
             port = TopologyPort(p.pin_number, p.pin_name, p.net, category, direction, group)
-            if category in {"ground", "power"}:
+            if leg or category in {"ground", "power"}:
                 ports["power"].append(port)
             else:
                 ports[direction if direction in {"input", "output"} else "bidir"].append(port)
                 terminals[p.net].append((c.ref, port))
+        if (
+            is_indicator(c)
+            and len(c.pins) == 2
+            and {p.direction for p in ports["power"]} == {"ground", "power_in"}
+        ):
+            category_info = ("电源指示灯", "pinout")
         nodes.append(
             TopologyNode(
                 c.ref,
@@ -841,7 +931,7 @@ def _nodes(parts, classes, mates, shunts, power):
                 tuple(ports["bidir"]),
                 tuple(ports["power"]),
                 ordered(local),
-                *device_category(c),
+                *category_info,
                 c.model,
                 c.device.get("manufacturer", ""),
                 c.device.get("supplier_part", ""),
@@ -868,6 +958,7 @@ def _channels_from(net, signals):
 
 def _signal_edges(parts, signals, terminals):
     groups = defaultdict(list)
+    indicators = {c.ref for c in parts.values() if is_indicator(c)}
     oscillator_nets = {
         net
         for net, pins in terminals.items()
@@ -908,6 +999,9 @@ def _signal_edges(parts, signals, terminals):
                     delta = sign.get(p.direction, 0) - sign.get(q.direction, 0)
                     if source or target:
                         delta = int(source) - int(target)
+                    elif (left in indicators) != (right in indicators):
+                        lamp = p if left in indicators else q
+                        delta = (1 if lamp is p else -1) * sign.get(lamp.direction, 0)
                     if left > right:
                         left_pair, right_pair = (right, q), (left, p)
                         delta = -delta
@@ -1017,8 +1111,9 @@ def extract_board_topology(
     parts = fuse_parts(pinout, board)
     classes, mates = _classify(parts, board, intent)
     signals, supply, shunts = _channels(parts, classes)
-    power, feeds = _power_tree(parts, classes, supply, shunts, intent)
-    nodes, terminals = _nodes(parts, classes, mates, shunts, power)
+    indicator_legs = _indicator_legs(parts, classes, shunts)
+    power, feeds = _power_tree(parts, classes, supply, shunts, intent, indicator_legs)
+    nodes, terminals = _nodes(parts, classes, mates, shunts, power, indicator_legs)
     edges = []
 
     def connect(domain, a, b, bidir, label, nets, pairs, series):

@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -11,6 +12,21 @@ C0 = 299792458.0
 MU0 = 4e-7 * math.pi
 RHO = 1.724e-8
 ROUGHNESS = {"smooth": (0, 0), "hvlp": (0.35e-6, 0.6), "standard_ed": (1.5e-6, 1.5)}
+ROUGHNESS_MODELS = ("huray", "groisse", "hammerstad")
+
+
+def roughness_parameters(roughness="hvlp", roughness_model="huray", rq_um=None):
+    """Resolve foil presets separately from RMS measurements (in micrometres)."""
+    if roughness not in ROUGHNESS or roughness_model not in ROUGHNESS_MODELS:
+        raise ValueError("Unknown copper foil or roughness model")
+    if rq_um is not None:
+        if roughness_model == "huray":
+            raise ValueError("rq_um requires groisse or hammerstad, Huray uses radius and area")
+        if not math.isfinite(rq_um) or rq_um < 0:
+            raise ValueError("rq_um must be finite and nonnegative")
+        return rq_um * 1e-6, None
+    radius, area = ROUGHNESS[roughness]
+    return radius, area if roughness_model == "huray" else None
 
 
 @dataclass(frozen=True)
@@ -25,17 +41,15 @@ class LineSpec:
     roughness: str = "hvlp"
     h_mm: float = 0.12
     microstrip: bool = True
+    roughness_model: str = "huray"
+    rq_um: float | None = None
 
     def __post_init__(self):
+        roughness_parameters(self.roughness, self.roughness_model, self.rq_um)
         if (
             min(self.width_mm, self.t_mm, self.h_mm, self.z0_ohm) <= 0
             or self.length_mm < 0
-            or not (
-                self.eps_eff >= 1
-                and self.er >= 1
-                and 0 <= self.tan_delta <= 0.12
-                and self.roughness in ROUGHNESS
-            )
+            or not (self.eps_eff >= 1 and self.er >= 1 and 0 <= self.tan_delta <= 0.12)
         ):
             raise ValueError("Invalid RLGC parameters")
 
@@ -53,19 +67,54 @@ def djordjevic_sarkar(f_hz, er, tan_delta, low=1e4, high=1e13):
     return er + scale * (log_term(np.asarray(f_hz)) - at_ref.real)
 
 
+@lru_cache(maxsize=1)
+def _dispersion_nodes():
+    x, w = np.polynomial.legendre.leggauss(32)
+    return (x + 1) / 2, w / 2
+
+
+def _rms_correction(x, model):
+    """Excess surface impedance normalized to the smooth skin resistance.
+
+    x = Rq / skin depth. The measured law specifies excess *resistance*
+    k(x) only. For +jwt, the subtracted dispersion integral for reactance,
+    after pairing frequencies f*t² and f/t², is
+    4/pi integral_0^1 (k(x/t) - t²*k(x*t))/(1-t^4) dt.
+    This avoids applying a noncausal real gain to the complex skin impedance.
+    """
+
+    def excess(ratio):
+        if model == "groisse":
+            return np.exp(-((0.5 / np.maximum(ratio, 1e-100)) ** 1.6))
+        return 2 / np.pi * np.arctan(1.4 * ratio**2)
+
+    u, w = _dispersion_nodes()
+    # Cluster nodes near t ~ x at low frequencies, including the DC limit.
+    r = np.asarray(x)[..., None]
+    scale = np.clip(r, 1e-12, 1)
+    den = 1 - u + scale * u
+    t = scale * u / den
+    integrand = (excess(r / t) - t**2 * excess(r * t)) / (1 - t**4)
+    return excess(x) + (4j / np.pi) * np.sum(w * integrand * scale / den**2, axis=-1)
+
+
 def series_shunt(f_hz, line):
     f = np.asarray(f_hz, float)
-    if np.any(f < 0):
-        raise ValueError("Frequency must be nonnegative")
+    if not np.isfinite(f).all() or np.any(f < 0):
+        raise ValueError("Frequency must be finite and nonnegative")
     s = 2j * np.pi * f
     v = C0 / math.sqrt(line.eps_eff)
     dc = RHO * 1e6 / (line.width_mm * line.t_mm)
     # Surface current path includes a distributed return. Join DC and skin asymptotes.
     skin = np.sqrt(s * MU0 * RHO) * 1e3 / (line.width_mm + line.t_mm)
     metal = np.sqrt(dc**2 + skin**2)
-    radius, area = ROUGHNESS[line.roughness]
-    u = radius * np.sqrt(s * MU0 / RHO)
-    metal += skin * 1.5 * area * u / (1 + u)
+    radius, area = roughness_parameters(line.roughness, line.roughness_model, line.rq_um)
+    if line.roughness_model == "huray":
+        u = radius * np.sqrt(s * MU0 / RHO)
+        metal += skin * 1.5 * area * u / (1 + u)
+    elif radius:
+        ratio = radius * np.sqrt(np.pi * f * MU0 / RHO)
+        metal += skin.real * _rms_correction(ratio, line.roughness_model)
     z = metal + s * line.z0_ohm / v
     bulk = djordjevic_sarkar(f, line.er, line.tan_delta)
     fill = min(1, (line.eps_eff - 1) / max(line.er - 1, 1e-9))

@@ -11,6 +11,7 @@ from shapely.errors import GEOSException
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.layout_limits import (
+    LAYOUT_LIMITS,
     LayoutLimit,
     resolve_layout_limits,
     use_layout_limits,
@@ -21,6 +22,20 @@ from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 
 from .layout_copper import InvalidCopperError
+from .layout_huawei import (
+    check_20h_plane_pullback,
+    check_3w_crosstalk_spacing,
+    check_acute_angle,
+    check_component_edge_clearance,
+    check_copper_edge_clearance,
+    check_diff_intra_skew,
+    check_hs_plane_split_crossing,
+    check_hs_stub_length,
+    check_mounting_hole_keepout,
+    check_return_via_distance,
+    check_tombstone_asymmetry,
+    check_via_in_pad,
+)
 from .layout_model import LayoutAudit, LayoutContext, description
 from .layout_necks import check_necks, check_spokes
 from .layout_returns import check_decoupling, check_protection, prepare_decoupling
@@ -276,6 +291,18 @@ _CHECK_RULE_CODES: dict[Any, tuple[str, ...]] = {
     check_battery_b_minus_gnd_short: ("BATTERY_B_MINUS_DIRECT_GND_SHORT",),
     check_external_port_esd: ("EXTERNAL_PORT_MISSING_ESD_PROTECTION",),
     check_external_header_power: ("EXTERNAL_HEADER_UNPROTECTED_POWER",),
+    check_acute_angle: ("LAY_ACUTE_ANGLE",),
+    check_via_in_pad: ("LAY_VIA_IN_PAD",),
+    check_copper_edge_clearance: ("LAY_COPPER_EDGE_CLEARANCE",),
+    check_tombstone_asymmetry: ("LAY_TOMBSTONE_ASYMMETRY",),
+    check_mounting_hole_keepout: ("LAY_MOUNTING_HOLE_KEEPOUT",),
+    check_component_edge_clearance: ("LAY_COMPONENT_EDGE_CLEARANCE",),
+    check_3w_crosstalk_spacing: ("LAY_3W_CROSSTALK_SPACING",),
+    check_20h_plane_pullback: ("LAY_20H_PLANE_PULLBACK",),
+    check_hs_plane_split_crossing: ("LAY_HS_PLANE_SPLIT_CROSSING",),
+    check_return_via_distance: ("LAY_RETURN_VIA_DISTANCE",),
+    check_hs_stub_length: ("LAY_HS_STUB_LENGTH",),
+    check_diff_intra_skew: ("LAY_DIFF_INTRA_SKEW",),
 }
 
 
@@ -367,7 +394,10 @@ def audit_layout(
                 checks = [
                     (fn, codes)
                     for fn, codes in _CHECK_RULE_CODES.items()
-                    if effective_limits is None or any(active_limits[c].enabled for c in codes)
+                    if any(
+                        (active_limits[c] if effective_limits is not None else LAYOUT_LIMITS[c]).enabled
+                        for c in codes
+                    )
                 ]
                 _run_checks(ctx, checks)
                 check_solver_cancelled()

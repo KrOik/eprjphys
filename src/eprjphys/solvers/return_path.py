@@ -57,6 +57,7 @@ def scan_board_return_paths(
     max_field_crossings: int | None = 12,
     field_dx_mm: float = 0.5,
     field_probe: tuple[str, float, float] | None = None,
+    merge_radius_mm: float = 3.0,
 ) -> BoardReturnPathReport:
     """Scan all high-speed traces and signal vias on `board` for return-path discontinuities.
 
@@ -80,6 +81,7 @@ def scan_board_return_paths(
         transition_metric=transition_metric,
         include_all_non_ground_vias=include_all_non_ground_vias,
         parallel_traces=budget is not None and budget.cpu_threads > 1,
+        merge_radius_mm=merge_radius_mm,
     )
     if field_frequency_hz is None or not report.crossings:
         return report

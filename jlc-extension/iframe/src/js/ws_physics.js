@@ -72,7 +72,7 @@
               : edsNum(rr.coarse_max_ir_drop_mv);
             const dxTag = edsNum(rr.dx_fine_mm) != null ? (' · 细网格 ' + Number(rr.dx_fine_mm).toFixed(2) + ' mm') : '';
             const subParts = [];
-            if (coarseVal != null) subParts.push('粗网格 ' + coarseVal.toFixed(2) + ' mV');
+            if (coarseVal != null) subParts.push('粗网格 ' + EDS.reading(coarseVal, 2) + ' mV');
             if (dxTag) subParts.push(dxTag.slice(3));
             msAtoms.push(EDS.MetricAtom({
               metricKey: 'max_drop_mv',
@@ -126,10 +126,10 @@
             techRows.push({ label: 'Schur 界面未知量', value: String(rr.interface_size) });
           }
           if (edsNum(rr.interface_residual_a) != null) {
-            techRows.push({ label: '界面电流残差 (A)', value: Number(rr.interface_residual_a).toExponential(2) + ' A' });
+            techRows.push({ label: '界面电流残差', value: Number(rr.interface_residual_a).toExponential(2) + ' A' });
           }
           if (edsNum(rr.max_via_delta_a) != null) {
-            techRows.push({ label: '过孔分流最大修正', value: Number(rr.max_via_delta_a).toFixed(4) + ' A' });
+            techRows.push({ label: '过孔分流最大修正', value: EDS.currents([rr.max_via_delta_a]) });
           }
         }
         if (cc) {
@@ -169,7 +169,7 @@
       const headHtml =
         '<div style="display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;">' +
           EDS.VerdictBadge(verdictLvl, { label: sev === 'error' ? '严重' : (sev === 'warn' ? '警告' : '通过') }) +
-          '<strong style="font-size:var(--fs-section);">' + escapeHtml(item.headline || sel.label || item.title || item.rule || '选中对象') + '</strong>' +
+          '<strong style="font-size:var(--fs-section);">' + escapeHtml(sel.label || item.headline || item.title || item.rule || '选中对象') + '</strong>' +
         '</div>' +
         '<dl class="eds-ins-kv">' +
           '<dt>网络</dt><dd class="mono">' + escapeHtml(net || '—') + '</dd>' +
@@ -185,12 +185,13 @@
         metrics.push(EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '电流密度', unit: 'A/mm²', digits: 1, value: item.current_density_a_mm2, provenance: prov }));
       }
       if (edsNum(item.current_a) != null) {
+        const currentUnit = EDS.currentScale([item.current_a, item.max_current_a]);
         metrics.push(EDS.MetricAtom({
           label: '过孔电流',
-          unit: 'A',
+          unit: currentUnit.unit,
           digits: 2,
-          value: item.current_a,
-          subtext: edsNum(item.max_current_a) != null ? ('额定上限 ' + Number(item.max_current_a).toFixed(2) + ' A') : '',
+          value: item.current_a * currentUnit.factor,
+          subtext: edsNum(item.max_current_a) != null ? ('额定上限 ' + EDS.reading(item.max_current_a * currentUnit.factor) + ' ' + currentUnit.unit) : '',
           provenance: prov,
         }));
       }
@@ -224,8 +225,8 @@
         item.recommended_additional_vias > 0 ? ('建议并联 +' + item.recommended_additional_vias + ' 个同规格过孔') : ''
       );
 
-      const explainHtml = item.headline
-        ? EDS.InspectorSection('检查结论与改法', findingGuidanceHtml(item))
+      const explainHtml = sel.kind === 'finding' || item.headline
+        ? EDS.InspectorSection('问题说明', findingGuidanceHtml(item))
         : (explanation || fix)
         ? EDS.InspectorSection('物理说明与改板建议',
             (explanation ? '<div style="color:var(--text-primary);">' + escapeHtml(explanation) + '</div>' : '') +
@@ -233,7 +234,7 @@
           )
         : '';
 
-      const actionsHtml = item.headline
+      const actionsHtml = sel.kind === 'finding' || item.headline
         ? EDS.InspectorSection('对象操作', findingActionsHtml(item))
         : EDS.InspectorSection('对象操作',
         '<div class="eds-ins-actions">' +
@@ -389,7 +390,7 @@
           const preview = body.querySelector('[data-std-preview]');
           if (preview) preview.onclick = () => openSelectedRepairs(findingPatches(sel.item, true), true);
         }
-        if (sel && sel.item && sel.item.headline) bindFindingActions(body, sel.item, sel.id);
+        if (sel && sel.item && (sel.kind === 'finding' || sel.item.headline)) bindFindingActions(body, sel.item, sel.id);
         const btnLoc = body.querySelector('#btnInsPhyLocate');
         if (btnLoc && sel && sel.item) {
           btnLoc.addEventListener('click', () => {

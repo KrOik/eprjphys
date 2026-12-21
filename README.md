@@ -1,9 +1,139 @@
+<div align="center">
+
+<img src="docs/assets/readme/logo.png" width="80" alt="EprjPhys">
+
 # EprjPhys
 
-Deterministic 2.5D board-level IR-drop, electro-thermal, PDN, GND return-path, impedance, board topology, layout pitfall, compliance silkscreen, and port ESD/filter pre-check toolkit for JLC EDA Pro 4.1+ (local or remote solver engine).
+### 打样之前，看清板上的物理隐患。
 
-面向嘉立创 EDA 专业版（4.1+）的确定性 2.5D 板级直流压降、电热耦合、电源完整性、GND 地回流、阻抗与跨分割、板级拓扑、布局隐患、合规丝印与端口 ESD 滤波预检工具套件（支持本机与远程求解器引擎）。
+`#嘉立创EDA AI生态热身赛`
 
-License: `Apache-2.0` (see [`LICENSE`](LICENSE)).
+面向嘉立创 EDA 专业版，提供 PCB 物理预检引擎与改版对比服务。<br>
+在投板前检查供电热点、地回流与地弹噪声、高速信号完整性，直观对比每一次改版差异；<br>
+提供专业服务器部署、企业私有化部署与个人本地部署全套方案。
 
-我们欢迎嘉立创 EDA 官方团队与我们合作，基于真实 PCB 案例验证电热、阻抗与回流预检结果，探索将这些检查接入专业版的 PCB 编辑流程和 AI 助手。欢迎通过 GitHub Issues 提出集成需求或交流合作方案。
+**[立即下载](https://github.com/KrOik/eprjphys/releases)** | **[使用教程](https://eprjphys.netlify.app)**
+
+</div>
+
+---
+
+## 检查板上热点
+
+通过物理求解引擎计算供电网络的压降、电流密度与局部温升。从全板热力分布直接定位到压降偏大的细窄铜颈、高负载过孔与发热集中区域；双击热点即可回到 PCB 对应位置高亮查看，并结合各支路安全承载上限核对供电裕量。
+
+<table>
+<tr>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/hotspots-1-board.png" alt="板级等温线与发热峰值示意"><br>
+<b>全板温升与压降分布</b><br>
+<sub>直观呈现供电通路上的电压跌落梯度与芯片周边温升集中区。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/hotspots-2-screen.png" alt="热点摘要与支路安全承载上限"><br>
+<b>热点读数与支路承载力</b><br>
+<sub>清晰汇总最大压降、峰值电流密度、最高温度及受限支路的瓶颈坐标。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/hotspots-3-detail.png" alt="底层走线压降与热点局部放大"><br>
+<b>局部瓶颈走线定位</b><br>
+<sub>在同一片区域切换压降、电流密度与温度，看清具体器件焊盘与铜颈压降。</sub>
+</td>
+</tr>
+</table>
+
+---
+
+## 检查地回流与地弹噪声
+
+沿铜层追踪高频与开关电流的真实回流路径，找出跨分割绕行和容易受干扰的时钟、接口等敏感引脚，直接读出峰值地弹噪声。修改版图前可先在画面上放置虚拟地孔或调整去耦容值，并排对比加孔前后的电流分流与噪声下降幅度。
+
+<table>
+<tr>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/return-1-board.png" alt="双层电路板地回流回路示意"><br>
+<b>跨层地回流追踪</b><br>
+<sub>识别高速线与开关电源在参考地平面上的回流闭合路径与谐振频点。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/return-2-screen.png" alt="铜层回流场与敏感端峰值地弹读数"><br>
+<b>回流场图与峰值地弹</b><br>
+<sub>扫描谐振频点下的铜层电流密度分布，直接标出最差敏感引脚的峰值地弹电压。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/return-3-detail.png" alt="虚拟加孔前后的回流箭头对比"><br>
+<b>虚拟加孔前后对照</b><br>
+<sub>不改动原板即可预演补孔效果，在同一色标下对比回流方向与入孔分流电流。</sub>
+</td>
+</tr>
+</table>
+
+---
+
+## 检查信号完整性
+
+对照目标阻抗筛查单端走线与高速差分对的阻抗偏差、对内等长偏斜及制板公差影响，自动给出线宽与线距调整建议。结合时域反射曲线排查路径上的阻抗突变点，并通过统计眼图与突发负载跌落波形评估高速接口传输质量。
+
+<table>
+<tr>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/signal-1-board.png" alt="高速信号统计眼图示意"><br>
+<b>高速信道质量预检</b><br>
+<sub>在布线阶段快速评估高速接口的阻抗匹配程度与信号张开裕量。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/signal-2-screen.png" alt="单端与差分走线阻抗筛查及调宽建议重点放大"><br>
+<b>单端与差分阻抗筛查</b><br>
+<sub>聚焦呈现每组高速网络的实测估算阻抗、超标比例、对内偏斜与线宽调整建议。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/signal-3-detail.png" alt="差分阻抗超标判定与统计眼图读数"><br>
+<b>偏差判定与统计眼图</b><br>
+<sub>直接读取差分阻抗偏差百分比，核对均衡后的统计眼高与眼宽指标。</sub>
+</td>
+</tr>
+</table>
+
+---
+
+## 版本对版本对比
+
+提供面向硬件迭代的版本对比服务，支持通过叠加、卷帘与闪烁视图直观比对两版 PCB 的走线、铺铜、器件位置及物料网表差异。系统自动将版图上的几何改动与压降、回流跨分割及阻抗等物理指标变化关联起来，一眼确认改板是否真正改善了电气表现。
+
+<table>
+<tr>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/diff-1-board.png" alt="两版电路板走线差异对照示意"><br>
+<b>跨版本版图差异对照</b><br>
+<sub>清晰标示基线版本与当前版本之间的新增、移除与修改走线和铺铜。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/diff-2-screen.png" alt="卷帘对比视口与右侧物理指标归因重点放大"><br>
+<b>卷帘对比与物理归因</b><br>
+<sub>对照版图几何改动，同步查看该处修改带来的最大压降与违例数量变化。</sub>
+</td>
+<td width="33.3%" valign="top">
+<img src="docs/assets/readme/diff-3-detail.png" alt="单段走线改前与改后线宽对比"><br>
+<b>局部变更前后读数</b><br>
+<sub>点选单处变更线段即可并排核对基线版本与当前版本的实际线宽和层别。</sub>
+</td>
+</tr>
+</table>
+
+扩展工作台同时内置板级拓扑引脚寻路、自定义图案转丝印、常用滤波器参数计算与外部接口防护选型等实用工具；完整的安装与面板操作指南请访问上方的使用教程。
+
+---
+
+## 部署方案与工程集成
+
+我们为不同规模的硬件研发场景提供覆盖专业服务器、企业研发内网与个人工作站的全套部署与自动化集成方案：
+
+- **全场景部署与后端引擎架构**：了解专业高算力服务器部署、企业团队私有化集群与版本签核流水线、个人轻量化本地部署方案以及后端物理引擎架构与专业建模说明，请参阅 [部署方案与后端引擎架构](docs/enterprise-architecture.md)。
+- **AI Agent 与自动化协同**：通过配套的 MCP Bridge 与 Skills 套件，让主流 AI Agent 框架基于真实物理计算数据完成读板、试算与改板核验，接入说明请参阅 [Agent 与 MCP 接入指南](skills/eprjphys/AGENT-SETUP.md)；全量接口索引见 [功能名录](docs/feature-catalog.md)。
+
+---
+
+## 交流与开源合作
+
+- **欢迎交流与共创**：我们非常欢迎广大硬件工程师、研发团队与嘉立创 EDA 生态伙伴基于真实板卡案例体验交流，共同打磨更贴合日常设计习惯的物理预检与 AI 辅助体验。如有问题反馈、功能建议或合作想法，欢迎提交 [GitHub Issues](https://github.com/KrOik/eprjphys/issues)，也欢迎直接在 **嘉立创 EDA 扩展广场评论区留言**。
+- **开源许可**：项目代码采用 [Apache-2.0](LICENSE) 协议开源。

@@ -49,11 +49,16 @@ ROLES = {
     "passive_hub": "连接节点",
 }
 SUPPLY_INPUT = re.compile(r"(?:P?VIN|IN|VLDOIN|VCCIN|VINPUT|VI)\d*$", re.I)
-SUPPLY_OUTPUT = re.compile(r"(?:V?OUT|VOUTPUT|\+?VO|REFOUT|SW|LX|PHASE)\d*$", re.I)
+SUPPLY_OUTPUT = re.compile(r"(?:V?OUT|VOUTPUT|\+?VO|REFOUT|SW|LX|PHASE|[ABCDNP]?LDO)\d*$", re.I)
 SWITCHING = re.compile(r"(?:SW|LX|PHASE)\d*$", re.I)
+_LED = re.compile(
+    r"(?<![A-Z])LED[-_]?(?:SMD|TH|0[2468]0[1235]|1206)|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
+    re.I,
+)
+_LED_PREFIXES = {"LED", "LEDPWR", "LEDSTATUS"}
 _CLOCK = re.compile(
     r"(?:OSC(?:\d+)?(?:_?(?:IN|OUT)|\d*)|XTAL|XIN|XOUT|HSE|LSE|"
-    r"(?:^|[_/])(?:REF|SYS|M|B|LR|PIX|EXT)?CLK|CLOCK)",
+    r"(?:^|[_/-])(?:REF|SYS|M|B|LR|PIX|EXT)?CLK(?!REQ)|CLOCK)",
     re.I,
 )
 _BUS = re.compile(
@@ -64,6 +69,16 @@ _BUS = re.compile(
 _USB_LANE = re.compile(r"(?:^|[_./-])(?:HS|U)?D_?(?:[+\-PMN]|PLUS|MINUS)\d*(?:$|[_./-])", re.I)
 _DISPLAYPORT = re.compile(r"(?:^|[_./-])(?:E?DP)\d*_(?:AUX|TX|RX|HPD|LANE)", re.I)
 _SUPER_SPEED = re.compile(r"(?:^|[_./-])(?:SS[TR]X|SBU)\d*", re.I)
+_CONTROL_NET = re.compile(
+    r"(?:^|[_./-])(?:EN(?:ABLE)?|PWREN|PWR_EN|CTRL|CTL|PG(?:OOD)?|N?RSTN?|RESETN?|"
+    r"CLKREQN?|DRVVBUS|VBUS(?:DET|_DET|_SENSE)|IRQ|INT|FAULT|ON|OFF|PWM)\d*#?(?=$|[_./-])"
+    r"|(?:^|[_./-])(?:SAR)?ADC\d*(?:[_./-]|$)|(?:^|[_./-]|P\d+)LED(?:\d+|[_./-]|$)",
+    re.I,
+)
+_GPIO_MUX = re.compile(r"^(?:P[A-Z]\d+|P\d+[.]\d+|GPIO\d+|IO\d+)\D", re.I)
+_UART_LANE = re.compile(r"(?:^[TR]XD?\d*|(?:^|[_./-])U[TR]XD?\d*)$", re.I)
+_I2C_LANE = re.compile(r"(?:^|[_./-])(?:IIC|TWI)(\d*)[_-](?:SDA|SCL|SCK)$", re.I)
+_SD_LANE = re.compile(r"(?:^|[_./-])SDC?(\d*)[_-](?:CLK|CMD|D(?:AT)?[0-7])$", re.I)
 
 
 def ordered(values: Iterable[str]) -> tuple[str, ...]:
@@ -179,9 +194,7 @@ def is_mechanical_part(ref: str, description: str) -> bool:
     return bool(_MECHANICAL_RE.search(description))
 
 
-def _passive_or_discrete_from_features(
-    pins: tuple[PinRecord, ...], description: str
-) -> str | None:
+def _passive_or_discrete_from_features(pins: tuple[PinRecord, ...], description: str) -> str | None:
     """Identify passives/discretes by footprint or part features before IC fallbacks."""
     if re.search(r"\bNFM\d{2}[A-Z]{2}|三端滤波电容|穿心电容|FEEDTHROUGH CAP", description):
         return "capacitor"
@@ -201,10 +214,7 @@ def _passive_or_discrete_from_features(
     if n <= 2 and re.search(r"\bR0[2468]0[1235]\b|\bR1206\b", description):
         return "resistor"
     if n <= 8:
-        if re.search(
-            r"LED-?SMD|LED0[468]0[235]|LED-0[468]0[235]|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
-            description,
-        ):
+        if _LED.search(description):
             return "active_discrete"
         if re.search(
             r"SW-?(?:SMD|TH)|KEY-?(?:SMD|TH)|MIC-?(?:SMD|TH)|BUZ-?(?:SMD|TH)", description
@@ -238,6 +248,8 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
         return "diode_esd"
     if prefix == "E" and re.search(r"ESD|TVS|D0[246]0[123]", description):
         return "diode_esd"
+    if prefix == "D" and len(pins) <= 8 and _LED.search(description):
+        return "active_discrete"
     if prefix in passives:
         return passives[prefix]
     if prefix in conn_prefixes or _CONNECTOR_RE.search(description):
@@ -253,6 +265,10 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
     names = {p.pin_name.upper() for p in pins}
     if _POWER_SWITCH_RE.search(description):
         return "power_switch"
+    if any(re.fullmatch(r"[ABCDNP]?LDO\d+", n) for n in names) and any(
+        re.fullmatch(r"[ABCDNP]?LDOIN|VIN[A-Z0-9_]*|P?VCC\d*|BUCK\d+_SW", n) for n in names
+    ):
+        return "power_converter"
     if (
         prefix in {"LDO", "VR", "REG", "PMIC"}
         or (
@@ -273,11 +289,56 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
         )
     ):
         return "power_switch" if {"ST", "OC", "FAULT", "FLAG"} & names else "power_converter"
-    if len(pins) >= 32 or re.search(r"MCU|STM32|GD32|AT32|FPGA|ESP32|SOC\b", description):
+    if re.search(r"MCU|STM32|GD32|AT32|FPGA|ESP32|SOC\b", description):
+        return "mcu_soc"
+    if len(pins) >= 32:
+        # A large package alone is weak evidence for a controller.
+        if re.search(
+            r"LPDDR|SDRAM|EMMC|MT4[01][A-Z]|K4E[68]E|RTL82\d|AP62\d\d|FE[12]\.1|FT2232", description
+        ):
+            return "transceiver_ic"
         return "mcu_soc"
     if prefix in {"U", "IC", "OP", "A"} or len(pins) >= 4:
         return "transceiver_ic"
     return "passive_hub"
+
+
+def _match_renumbered_parts(components, pads):
+    """Reconcile orphaned references only on a unique full pin map in both directions."""
+
+    def signature(ref, pins):
+        if designator_prefix(ref) not in {"U", "IC"} or len(pins) < 4:
+            return None
+        names = {
+            net
+            for net in pins.values()
+            if net
+            and not is_auto_named_net(net)
+            and not is_ground_like_net(net)
+            and not is_power_or_supply_net(net)
+        }
+        if len(names) < 4:
+            return None
+        return (
+            designator_prefix(ref),
+            tuple(sorted((n, None if is_auto_named_net(v) else v) for n, v in pins.items())),
+        )
+
+    schematic, physical = defaultdict(list), defaultdict(list)
+    for ref in components.keys() - pads.keys():
+        pins = {p.pin_number: p.net for p in components[ref].pins}
+        if key := signature(ref, pins):
+            schematic[key].append(ref)
+    for ref in pads.keys() - components.keys():
+        if key := signature(ref, pads[ref]):
+            physical[key].append(ref)
+    for key, refs in schematic.items():
+        if len(refs) == len(physical[key]) == 1:
+            new = physical[key][0]
+            old = components.pop(refs[0])
+            components[new] = replace(
+                old, designator=new, pins=tuple(replace(p, designator=new) for p in old.pins)
+            )
 
 
 def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[str, Part]:
@@ -288,6 +349,8 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
         for pad in board.pads:
             if pad.refdes and pad.pin and (pad.net or pad.pin not in pads[pad.refdes]):
                 pads[pad.refdes][pad.pin] = pad.net
+        if pinout.source_kind == "jlc_epro2_schematic":
+            _match_renumbered_parts(components, pads)
     parts = {}
     for ref in ordered(components.keys() | pads.keys()):
         sch = components.get(ref)
@@ -371,12 +434,32 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
     return parts
 
 
+def control_net(net: str) -> bool:
+    """Detect function names even when the logic voltage is appended."""
+    return not is_auto_named_net(net) and bool(_CONTROL_NET.search(net))
+
+
+def is_indicator(part: Part) -> bool:
+    return part.kind == "active_discrete" and (
+        designator_prefix(part.ref) in _LED_PREFIXES
+        or bool(_LED.search(" ".join((part.model, part.footprint, part.symbol, part.value))))
+    )
+
+
 def named_bus(*names: str) -> str:
     """Prefer an explicit protocol on either end over generic TX/RX pin names."""
     for name in names:
         text = name.upper()
+        if is_auto_named_net(text) or control_net(text):
+            continue
         if _DISPLAYPORT.search(text):
             return "DisplayPort"
+        if match := _I2C_LANE.search(text):
+            return "I2C" + match[1]
+        if match := _SD_LANE.search(text):
+            return "SDMMC" + match[1]
+        if re.fullmatch(r"P\d+MDI[A-D][PN]", text):
+            return "ETH"
         if match := _BUS.search(text):
             prefix, channel = match.groups()
             return {"USART": "UART", "TMDS": "HDMI", "SWCLK": "SWD"}.get(prefix, prefix) + channel
@@ -384,16 +467,38 @@ def named_bus(*names: str) -> str:
 
 
 def bus_group(net: str, name: str, mates: dict[str, str]) -> str:
-    if group := named_bus(net, name):
-        return group
-    for text in (net.upper(), name.upper()):
-        if _USB_LANE.search(text):
+    if control_net(net):
+        return ""
+    # A pin library lists *possible* functions. A GPIO alias or another
+    # function after a slash is not evidence that the peripheral is in use.
+    if re.fullmatch(r"S?D(?:Q[MS]?|QS[PN])\d+", net, re.I):
+        return "DDR"
+    if re.search(r"(?:^|[_./-])(?:DC|RES|CSN?)\d*#?(?=$|[_./-])", net, re.I):
+        return named_bus(net)
+    if _GPIO_MUX.match(name) or "/" in name:
+        # A named TX/RX lane corroborates one mux function, not every
+        # occurrence of TX/RX in a list of alternate peripherals.
+        lane = re.search(r"(?:^|[_./-])([TR]X)D?\d*$", net, re.I)
+        if lane and not named_bus(net) and re.search(r"US?ART\d*[_-]?" + lane[1], name, re.I):
+            return "UART"
+        candidates = (net,)
+    else:
+        candidates = (net, name)
+    for candidate in candidates:
+        if is_auto_named_net(candidate):
+            continue
+        text = candidate.upper()
+        if group := named_bus(text):
+            return group
+        if _USB_LANE.search(text) and (
+            candidate == net or is_auto_named_net(net) or re.search("USB|OTG", text)
+        ):
             return "USB"
-        if re.search(r"\b(?:MOSI|MISO|SCK)\b|_(?:MOSI|MISO|SCK)$", text):
+        if re.search(r"\b(?:MOSI|MISO)\b|_(?:MOSI|MISO|SCK)$", text):
             return "SPI"
-        if re.fullmatch(r"S[DC][AL]\d*", text):
+        if re.search(r"(?:^|[_./-])(?:SDA|SCL)\d*$", text):
             return "I2C"
-        if re.fullmatch(r"[TR]XD?\d*", text):
+        if _UART_LANE.search(text):
             return "UART"
     if net in mates:
         return "DIFF:" + re.sub(r"(_(?:D?[PNM]|POS|NEG|H|L)|[+-]|D[PM]|[PN])$", "", net, flags=re.I)
@@ -421,32 +526,54 @@ def signal_groups(label: str, nets: tuple[str, ...], mates: dict[str, str]) -> t
 
 def signal_bus(a: str, b: str, left: str, right: str) -> str:
     """Keep USB 2 lanes separate from Type-C sidebands and SuperSpeed lanes."""
+    if is_auto_named_net(a):
+        a = ""
+    if is_auto_named_net(b):
+        b = ""
     explicit = named_bus(a, b)
+    if not explicit and (control_net(a) or control_net(b)):
+        return ""
     if (not explicit or explicit.startswith("USB")) and (
         _SUPER_SPEED.search(a) or _SUPER_SPEED.search(b)
     ):
         return "USB-C SBU" if "SBU" in (a + b).upper() else "USB SS"
     if explicit:
         return explicit
+    # DP_n/DN_n between Ethernet magnetics and a jack are not USB lanes.
+    if left == right == "ETH":
+        return "ETH"
     if _USB_LANE.search(a) or _USB_LANE.search(b):
         return "USB"
     return left or right
 
 
 def clock_signal(net: str, name: str) -> bool:
+    if control_net(net):
+        return False
     return bool(
-        _CLOCK.search(net)
+        (not is_auto_named_net(net) and _CLOCK.search(net))
         or re.fullmatch(r"(?:REF|SYS|M)?CLK_?(?:IN|OUT)\d*", name, re.I)
-        or (is_auto_named_net(net) and _CLOCK.search(name))
+        or (
+            is_auto_named_net(net)
+            and "/" not in name
+            and not _GPIO_MUX.match(name)
+            and _CLOCK.search(name)
+        )
     )
 
 
 def signal_direction(part: Part, pin: PinRecord) -> str:
     name = pin.pin_name.upper()
+    if is_indicator(part):
+        return "output" if name in {"DO", "DOUT", "SDO"} else "input"
+    if name in {"TXD", "RXD"} and {"CANH", "CANL"} <= {p.pin_name.upper() for p in part.pins}:
+        return "input" if name == "TXD" else "output"
     if part.kind == "clock_source":
         return "output"
     if part.kind == "connector":
         return "bidirectional"
+    if "/" in name or _GPIO_MUX.match(name):
+        name = next((s for s in name.split("/") if s and s in pin.net.upper().split("/")), "")
     if re.search(r"(?:OUT(?:PUT)?|TXD?|OPO[PN]|VO|MOSI|SCLK|SCK)\d*$", name):
         return "output"
     if re.search(r"(?:IN(?:PUT)?|RXD?|OPI[PN]|CAT|MISO)\d*$", name):
@@ -506,7 +633,7 @@ _FUNCTIONS = (
     (r"应用处理器|微处理器|\bSOC\b|RK35\d\d|ALLWINNER", "SoC 处理器"),
     (r"以太网|ETHERNET|RTL82\d|RTL837\d", "以太网接口"),
     (r"AP62\d\d|VG6328|ESP-?12", "无线通信模块"),
-    (r"CAN.{0,4}(?:收发|TRANSCEIVER)", "CAN 收发器"),
+    (r"CAN.{0,4}(?:收发|TRANSCEIVER)|TJA10[45]\d|SN65HVD23\d", "CAN 收发器"),
     (r"RS.?485|MAX485", "RS-485 收发器"),
     (r"音频编解码|AUDIO CODEC|ES838[89]|WM8978|WM8960|TLV320", "音频编解码"),
     (r"音频功放|HT6872|NS4150|PAM8403|TPA311\d|MAX98357|CS8508", "音频功放"),
@@ -593,10 +720,9 @@ def device_category(part: Part) -> tuple[str, str]:
         active = any(p.pin_name.upper() in {"VDD", "VCC", "OUTPUT"} for p in part.pins)
         return ("有源晶振" if active else "晶振"), "pinout"
     if part.kind == "active_discrete":
-        if prefix in {"LED", "LEDPWR", "LEDSTATUS"} or re.search(
-            r"LED-?SMD|LED0[468]0[235]|LED-0[468]0[235]|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
-            identity,
-        ):
+        if "WS2812" in identity:
+            return "可寻址 RGB LED", "model"
+        if is_indicator(part) or _LED.search(identity):
             return "指示灯", "pinout"
         if prefix in {"SW", "KEY", "K"} or re.search(
             r"SW-?(?:SMD|TH)|KEY-?(?:SMD|TH)|EC11", identity
@@ -614,8 +740,8 @@ def device_category(part: Part) -> tuple[str, str]:
         ota_funcs = get_ota_compiled("topology_parts").get("functions") or ()
         for key, text in [
             ("catalog", info.get("category", "")),
-            ("attributes", info.get("part_name", "")),
             ("model", part.model),
+            ("attributes", info.get("part_name", "")),
             ("attributes", info.get("description", "")),
             ("attributes", part.footprint),
         ]:

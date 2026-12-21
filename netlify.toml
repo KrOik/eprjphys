@@ -38,6 +38,16 @@
     X-Content-Type-Options = "nosniff"
 
 [[redirects]]
+  from = "/SUMMARY"
+  to = "/guide/"
+  status = 301
+
+[[redirects]]
+  from = "/SUMMARY.html"
+  to = "/guide/"
+  status = 301
+
+[[redirects]]
   from = "/*"
   to = "/404.html"
   status = 404

@@ -569,11 +569,13 @@ def _parse_jlc_schematic_documents(
     *,
     layout_out: SchematicLayoutSnapshot | None = None,
     unique_labels: bool = False,
+    schematic_board: str | None = None,
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
     library: dict[str, dict[str, str]] = {}
     pages_data: list[dict[str, Any]] = []
+    schematic_owners: dict[str, str] = {}
     warnings: list[str] = []
 
     for member_name, lines in streams:
@@ -613,6 +615,9 @@ def _parse_jlc_schematic_documents(
                     pages_data.append(cur_page)
                 continue
 
+            if doc_type == "SCH" and rtype == "META":
+                schematic_owners[doc_uuid] = str(body.get("board") or "")
+                continue
             if doc_type == "DEVICE" and rtype == "META":
                 attrs = body.get("attributes")
                 info = _device_attributes(attrs) if isinstance(attrs, Mapping) else {}
@@ -709,6 +714,7 @@ def _parse_jlc_schematic_documents(
 
             if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None:
                 if rtype == "META":
+                    cur_page["schematic"] = str(body.get("schematic") or "")
                     if body.get("title"):
                         cur_page["title"] = str(body["title"])
                 elif rtype == "COMPONENT":
@@ -799,6 +805,14 @@ def _parse_jlc_schematic_documents(
                 elif rtype == "ATTR":
                     # Some exports place every ATTR before its parent COMPONENT.
                     cur_page.setdefault("pending_attrs", []).append(body)
+
+    # Resolve ownership after the stream: SCH metadata can follow SCH_PAGE.
+    # Unlinked boards must not inherit arbitrary pins from reused designators.
+    if schematic_board is not None:
+        pages_data = [
+            page for page in pages_data
+            if schematic_board and schematic_owners.get(page.get("schematic")) == schematic_board
+        ]
 
     # Resolve connectivity per page using spatial snapping + Union-Find
     all_pins: list[PinRecord] = []
@@ -1264,6 +1278,7 @@ def extract_project_pinout(
     board: BoardGeometry | None = None,
     board_loader: Callable[[], BoardGeometry | None] | None = None,
     page_pins: list[PinRecord] | None = None,
+    schematic_board: str | None = None,
 ) -> ProjectPinNetlist:
     """Extract universal pinout & netlist from ``.epro2``/``.eprj3``/``.esch2`` or EDA netlist."""
     src_obj: Path | bytes = Path(source) if isinstance(source, str) else source
@@ -1302,7 +1317,7 @@ def extract_project_pinout(
     streams = _iter_archive_record_streams(src_obj, filename=filename)
     devices: dict[str, dict[str, str]] = {}
     sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
-        streams, devices, unique_labels=page_pins is not None
+        streams, devices, unique_labels=page_pins is not None, schematic_board=schematic_board
     )
     if page_pins is not None and len(page_titles) > 1:
         # A directory may need more rows than a canonical electrical netlist.
@@ -1338,7 +1353,9 @@ def extract_project_pinout(
     pcb_pins = fallback()
     if pcb_pins:
         warnings.append(
-            "Archive contains no schematic sheets; extracted pad-level pinout from PCB layout."
+            "No linked schematic sheets; using only the selected PCB pads."
+            if schematic_board is not None
+            else "Archive contains no schematic sheets; extracted pad-level pinout from PCB layout."
         )
         return build_project_pin_netlist(
             pcb_pins,

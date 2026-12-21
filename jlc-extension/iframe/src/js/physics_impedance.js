@@ -155,7 +155,7 @@
   function fmtSignedPct(v) {
     const n = firstFinite(v);
     if (n == null) return '--';
-    return (n > 0 ? '+' : '') + n.toFixed(1) + '%';
+    return (n > 0 ? '+' : '') + fmtNum(n, 1) + '%';
   }
 
   function formatTopologyLabel(topo) {
@@ -330,7 +330,7 @@
             '<div class="cell-sub">' + (skewOk
               ? (fmtNum(skewPs, 1) + ' ps')
               : ('<span class="badge err">' + fmtNum(skewPs, 1) + ' ps</span>')) +
-            (maxSkew != null ? ' ≤ ' + fmtNum(maxSkew, 1) + ' ps' : '') + '</div></td>' +
+            (maxSkew != null ? ' · 限值 ±' + fmtNum(Math.abs(maxSkew), 1) + ' ps' : '') + '</div></td>' +
             '<td>' + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
             '<td><button class="btn btn-xs loc-imp" data-kind="dp" data-idx="' + i + '" type="button">定位</button></td>' +
@@ -394,7 +394,7 @@
   function formatSignedVal(v, digits, unit) {
     const n = firstFinite(v);
     if (n == null) return '';
-    return (n >= 0 ? '+' : '') + n.toFixed(digits) + (unit ? ' ' + unit : '');
+    return (n >= 0 ? '+' : '') + EDS.reading(n, digits) + (unit ? ' ' + unit : '');
   }
 
   function laneVerdictBadge(verdict) {
@@ -749,7 +749,7 @@
         '<label class="si-eq-field">目标误码率 <select data-eq="eye_ber"><option value="1e-12" selected>1e-12</option><option value="1e-9">1e-9</option><option value="1e-6">1e-6</option></select></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-eq-run="1">重算眼图</button>'+
         '<details style="width:100%;margin-top:4px;font-size:var(--fs-meta);">'+
-          '<summary style="cursor:pointer;color:var(--text-secondary);">高级规范覆写与粗糙度</summary>'+
+          '<summary style="cursor:pointer;color:var(--text-secondary);">高级规范覆写</summary>'+
           '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">'+
             '<label class="field-group"><span>速率(Gbps)</span><input type="number" class="num-input" style="width:60px;" data-po="rate_gbps" step="0.1" min="0.01" placeholder="默认"/></label>'+
             '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:60px;" data-po="rise_ps" step="1" min="1" placeholder="默认"/></label>'+
@@ -767,9 +767,13 @@
             '<label class="field-group"><span>Sdc21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_sdc21_db" step="1" placeholder="默认"/></label>'+
             '<label class="field-group"><span>频点数</span><input type="number" class="num-input" style="width:62px;" data-ch="n_freqs" step="1" min="33" max="4097" placeholder="自动"/></label>'+
             '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-ch="default_series_resistance_ohm" step="1" min="0" placeholder="22"/></label>'+
-            '<label class="field-group"><span>铜箔粗糙度</span><select data-ch="roughness" class="dx-select"><option value="hvlp" selected>HVLP</option><option value="rtf">RTF</option><option value="std">标准 ED</option><option value="smooth">理想光滑</option></select></label>'+
           '</div>'+
         '</details>'+
+      '</div>'+
+      '<div class="si-study-bar" data-foil-options style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
+        '<label class="field-group"><span>铜箔</span><select data-ch="roughness" class="dx-select"><option value="hvlp">HVLP</option><option value="standard_ed">标准 ED</option><option value="smooth">理想光滑</option><option value="rtf">RTF / 实测</option></select></label>'+
+        '<label class="field-group"><span>粗糙度模型</span><select data-ch="roughness_model" class="dx-select"><option value="huray">Huray</option><option value="groisse">Groisse</option><option value="hammerstad">Hammerstad</option></select></label>'+
+        '<label class="field-group" title="Groisse 和 Hammerstad 使用均方根粗糙度，填写后覆盖预设"><span>Rq (µm)</span><input type="number" class="num-input" data-ch="rq_um" min="0" step="any" style="width:68px;"/></label>'+
       '</div>'+
       // Study 4: xtalk parameter bar
       '<div class="si-study-bar" data-study-bar="xtalk" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
@@ -778,6 +782,8 @@
         '<label class="field-group"><span>最大间距(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="max_spacing_mm" step="0.1" min="0.05" placeholder="自动"/></label>'+
         '<label class="field-group"><span>最小并行长(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="min_overlap_mm" step="0.5" min="0.1" placeholder="自动"/></label>'+
         '<label class="field-group"><span>干扰摆幅(V)</span><input type="number" class="num-input" style="width:58px;" data-xt="v_aggressor_v" step="0.1" min="0.1" placeholder="3.3"/></label>'+
+        '<label class="check-wrap"><input type="checkbox" data-xt="lossy" checked/><span>计入远端损耗</span></label>'+
+        '<label class="field-group"><span>tan δ</span><input type="number" class="num-input" style="width:60px;" data-xt="loss_tangent" step="0.001" min="0" max="0.12" placeholder="叠层"/></label>'+
         '<label class="field-group"><span>求解器</span><select data-xt="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="fem">FEM</option><option value="fvm">FVM</option></select></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="xtalk">重算串扰</button>'+
       '</div>'+
@@ -811,6 +817,21 @@
     const labelPicker = () => { picker.title = picker.selectedOptions?.[0]?.textContent || ''; };
     labelPicker();
     const eqBar = panel.querySelector('.si-eq-bar');
+    const foilBar = panel.querySelector('[data-foil-options]');
+    const foilSel = foilBar.querySelector('[data-ch="roughness"]');
+    const lawSel = foilBar.querySelector('[data-ch="roughness_model"]');
+    const rqInput = foilBar.querySelector('[data-ch="rq_um"]');
+    const syncFoil = () => {
+      const measured = foilSel.value === 'rtf';
+      if (measured && lawSel.value === 'huray') lawSel.value = 'groisse';
+      lawSel.querySelector('[value="huray"]').disabled = measured;
+      rqInput.required = measured;
+      rqInput.disabled = lawSel.value === 'huray' || foilSel.value === 'smooth';
+      rqInput.placeholder = rqInput.disabled ? '—' : measured ? '必填' : foilSel.value === 'hvlp' ? '0.35' : '1.5';
+    };
+    foilSel.onchange = () => { rqInput.value = ''; syncFoil(); };
+    lawSel.onchange = syncFoil;
+    syncFoil();
     const eqModeSel = eqBar.querySelector('[data-eq="equalization"]');
     const ctleInput = eqBar.querySelector('[data-eq="ctle_max_db"]');
     const dfeInput = eqBar.querySelector('[data-eq="dfe_taps"]');
@@ -835,8 +856,6 @@
       if (nFreqs != null && nFreqs >= 33) cfg.points = Math.round(nFreqs);
       const defRes = firstFinite(eqBar.querySelector('[data-ch="default_series_resistance_ohm"]')?.value);
       if (defRes != null && defRes >= 0) cfg.default_series_resistance_ohm = defRes;
-      const roughSel = eqBar.querySelector('[data-ch="roughness"]');
-      if (roughSel && roughSel.value) cfg.roughness = roughSel.value;
       const po = {};
       eqBar.querySelectorAll('[data-po]').forEach((inp) => {
         if (!inp || !inp.dataset || !inp.dataset.po) return;
@@ -896,6 +915,9 @@
         const va = firstFinite(bar.querySelector('[data-xt="v_aggressor_v"]')?.value);
         if (va != null && va > 0) out.v_aggressor_v = va;
         const slv = bar.querySelector('[data-xt="solver"]')?.value;
+        out.lossy = bar.querySelector('[data-xt="lossy"]').checked;
+        const tan = firstFinite(bar.querySelector('[data-xt="loss_tangent"]').value);
+        if (out.lossy && tan != null) out.loss_tangent = tan;
         if (slv && slv !== 'auto') out.solver = slv;
       } else if (action === 'pdntarget') {
         const rp = firstFinite(bar.querySelector('[data-pdn="ripple_pct"]')?.value);
@@ -1083,7 +1105,18 @@
       activeStudy = action;
       setActiveStudyBtn(action);
       eqBar.classList.toggle('show', action === 'channel');
+      const usesFoil = action === 'channel' || action === 'netlist' || (action === 'xtalk' && panel.querySelector('[data-xt="lossy"]').checked);
+      foilBar.style.display = usesFoil ? 'flex' : 'none';
       const config = Object.assign({spectrum:false}, readStudyBarConfig(action));
+      if (usesFoil) {
+        if (!rqInput.reportValidity()) {
+          statusEl.textContent = '请填写有效的铜箔均方根粗糙度 Rq (µm)。';
+          return;
+        }
+        if (foilSel.value !== 'rtf') config.roughness = foilSel.value;
+        config.roughness_model = lawSel.value;
+        if (!rqInput.disabled && rqInput.value !== '') config.rq_um = rqInput.valueAsNumber;
+      }
       if (picker.value !== '' && !['readiness','pdntarget','hazards'].includes(action)) {
         config.nets = groups[Number(picker.value)];
       }
@@ -1254,7 +1287,7 @@
           main.innerHTML = '<p>耦合段 '+esc(r.count)+' · 告警 '+esc(r.warning_count||0)+' · 未列出 '+esc(r.omitted||0)+'</p>'+
             (r.count ? grid(['受扰线','干扰线','近端 %','远端 %','并行 mm','间距 mm','边沿 ps','近端 mV'],
             r.segments.map(t=>[t.victim,t.aggressor,num(t.next_pct),num(t.fext_pct),num(t.length_mm),t.gap_mm==null?'—':num(t.gap_mm),
-              (t.rise_ps||'—')+(t.edge_source==='fallback'?' 默认':''),t.next_mv==null?'—':num(t.next_mv)])) : '未找到符合平行耦合模型的走线段。')+
+              (t.rise_ps??'—')+(t.edge_source==='fallback'?' 默认':''),t.next_mv==null?'—':num(t.next_mv)])) : '未找到符合平行耦合模型的走线段。')+
             (action==='exposure'?'<h4>时钟与开关节点附近</h4><p>'+esc((r.devices||[]).map(d=>d.ref+' '+d.nets.join('/')).join(' · '))+'</p>'+
               (near.length?grid(['源网络','相邻网络','源层','邻层','投影净距 mm'],near.map(t=>[t.source,t.neighbor,t.layer,t.other_layer,num(t.projected_gap_mm)])):'未找到邻近走线。')+
               '<p>'+esc(r.scope_note)+' 另有 '+esc(r.proximity_omitted)+' 项未显示。</p>':'');
@@ -1270,8 +1303,8 @@
           });
         } else if (action==='pdntarget') {
           GndCharts.mount(main, render => r.ics.map(ic=>'<h4>'+esc(ic.net+' / '+ic.refdes)+' · 峰值比 '+num(ic.worst_ratio)+'</h4>'+
-            plotWith(render)(ic.frequency_hz,[['负载端',ic.z_ohm],['目标',ic.target_ohm]],'Ω','Hz')+
-            grid(['去耦','有效 nF','回路 nH'],ic.capacitors.map(c=>[c.refdes,num(c.capacitance_nf),num(c.total_loop_nh)]))).join('') ||
+            plotWith(render)(ic.frequency_hz,[['负载端',EDS.scaleSeries(ic.z_ohm,1000)],['目标',EDS.scaleSeries(ic.target_ohm,1000)]],'mΩ','Hz')+
+            grid(['去耦','有效 nF','回路电感'],ic.capacitors.map(c=>[c.refdes,num(c.capacitance_nf),EDS.inductance(c.total_loop_nh)]))).join('') ||
             '请先补充电源电压、负载位号与阶跃电流。');
         } else {
           const bytes=Uint8Array.from(atob(r.zip_base64),c=>c.charCodeAt(0));

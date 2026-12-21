@@ -12,7 +12,8 @@
       lastDiffHead: null,
       lastHandledOpts: null,
       pendingSelect: null,
-      autoRanOnce: false,
+      preset: null,
+      project: null,
       dragging: false,
       dragMoved: false,
       swipeDragging: false,
@@ -109,7 +110,8 @@
 
     function shortRef(ref) {
       if (!ref) return '未选择';
-      if (ref === '__WORKDIR__') return EDS.formatRevisionChip(null);
+      if (ref === '__WORKDIR__') return '当前设计';
+      if (ref === 'HEAD') return '最近保存的快照';
       return String(ref).length > 12 ? String(ref).slice(0, 8) : String(ref);
     }
 
@@ -166,8 +168,8 @@
         showBanner('尚未生成对比结果，请先运行对比。', 'warn');
         return;
       }
-      const bLbl = shortRef(state.vcs.diffBaseRef).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const hLbl = shortRef(state.vcs.diffHeadRef).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const bLbl = String(state.vcs.diffBaseRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const hLbl = String(state.vcs.diffHeadRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
       downloadTextBlob(buildEcnCsv(state.vcs.diffData), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
@@ -755,6 +757,10 @@
     }
 
     async function runReviewDiff(opts) {
+      if (!state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
+        Router.navigate('versions');
+        return;
+      }
       const data = await vcsRunDiff(opts);
       if (data) {
         revUi.lastDiffBase = state.vcs.diffBaseRef;
@@ -777,32 +783,143 @@
       return data;
     }
 
-    // ===== Ref Options Builder =====
-    function buildRefOptionsHtml(selectedVal, includeWorkdir) {
-      const opts = [];
-      const seen = new Set();
-      const pushOpt = (val, label) => {
-        if (seen.has(val)) return;
-        seen.add(val);
-        const sel = val === selectedVal ? ' selected' : '';
-        opts.push('<option value="' + escapeHtml(val) + '"' + sel + '>' + escapeHtml(label) + '</option>');
-      };
-      const workRevLabel = EDS.formatRevisionChip(null);
-      if (includeWorkdir) pushOpt('__WORKDIR__', workRevLabel);
-      for (const t of (state.vcs.tags || [])) {
-        if (t && t.name) pushOpt(t.name, '标签 ' + t.name);
+    const WORK = '__WORKDIR__';
+    const presets = { live: '当前修改', recent: '最近两次快照', custom: '自定义对比' };
+
+    function reviewChoices() {
+      const v = state.vcs;
+      const status = v.boardStatus || {};
+      const dirty = state.boardDirty || status.dirty || ['modified', 'metadata_only_change', 'untracked'].includes(status.state);
+      const clean = !dirty && status.state === 'clean';
+      const head = v.headCommit?.commit_id;
+      const history = new Map((v.commits || []).filter(c => c?.commit_id).map(c => [c.commit_id, c]));
+      if (head) history.set(head, { ...v.headCommit, ...history.get(head) });
+      const parent = history.get(head)?.parent_ids?.[0];
+      const items = [{
+        ref: WORK, group: '当前工作', name: '当前设计', badge: '当前',
+        detail: dirty ? '有未提交修改' : clean ? '与最近快照一致' : '运行时读取 PCB',
+      }];
+      const time = c => Date.parse(c.timestamp_utc) || 0;
+      for (const c of [...history.values()].sort((a, b) => time(b) - time(a))) {
+        const first = c.parent_ids?.length === 0;
+        const latest = c.commit_id === head;
+        const name = String(c.message || '').replace(/^自动基线[：:]\s*/, '').trim() || '未命名快照';
+        items.push({
+          ref: c.commit_id, group: '已保存的快照', name,
+          badge: [latest && '最新', first && '初始'].filter(Boolean).join(' · '),
+          detail: [vcsFormatShortTime(c.timestamp_utc), c.commit_id.slice(0, 8)].filter(Boolean).join(' · '),
+          hint: [c.branch || v.branch, name, c.commit_id].filter(Boolean).join(' · '),
+        });
       }
-      for (const c of (state.vcs.commits || [])) {
-        if (!c || !c.commit_id) continue;
-        const shortId = String(c.commit_id).slice(0, 8);
-        const msg = String(c.message || '').slice(0, 22);
-        pushOpt(c.commit_id, shortId + (msg ? (' · ' + msg) : ''));
+      for (const tag of v.tags || []) {
+        if (tag?.name) items.push({ ref: tag.name, group: '版本标签', name: tag.name, badge: '标签', detail: String(tag.commit_id || '').slice(0, 8) });
       }
-      if (!includeWorkdir) pushOpt('__WORKDIR__', workRevLabel);
-      if (selectedVal && !seen.has(selectedVal)) {
-        pushOpt(selectedVal, shortRef(selectedVal));
+      const resolve = ref => ref === 'HEAD' && head ? head : ref;
+      for (const ref of [v.diffBaseRef, v.diffHeadRef, parent]) {
+        if (ref && !items.some(i => i.ref === resolve(ref))) {
+          items.push({ ref, group: '其他版本', name: ref === 'HEAD' ? '尚无快照' : shortRef(ref), detail: '', badge: '' });
+        }
       }
-      return opts.join('');
+      return { items, resolve, head, parent, clean };
+    }
+
+    function setPair(a, b) {
+      const v = state.vcs;
+      if (a === v.diffBaseRef && b === v.diffHeadRef) return;
+      v.diffBaseRef = a;
+      v.diffHeadRef = b;
+      v.diffData = null;
+      v.diffFocusBox = null;
+      revUi.selectedEcnId = null;
+      if (AppStore.selection?.ws === 'review') AppStore.selection = null;
+    }
+
+    function renderPair(choices) {
+      const v = state.vcs;
+      const { items, resolve, head, parent } = choices;
+      const disabled = v.diffBusy ? ' disabled' : '';
+      const active = revUi.preset === 'custom' ? 'custom' : (v.diffBaseRef === 'HEAD' && v.diffHeadRef === WORK ? 'live' :
+        parent && v.diffBaseRef === parent && resolve(v.diffHeadRef) === head ? 'recent' : 'custom');
+      const modes = Object.entries(presets).map(([key, label]) =>
+        '<button type="button" data-preset="' + key + '" aria-pressed="' + (active === key) + '"' +
+        (key === 'recent' && !parent ? ' disabled title="需要至少两次快照"' : disabled) + '>' + label + '</button>').join('');
+      function picker(id, role, label, ref) {
+        const selected = items.find(i => i.ref === resolve(ref));
+        const rows = items.map((item, index) => {
+          if (item.ref === 'HEAD') return '';
+          const section = items[index - 1]?.group === item.group ? '' : '<div class="rev-section">' + item.group + '</div>';
+          return section + '<button type="button" data-choice="' + index + '" aria-pressed="' + (item === selected) +
+            '" title="' + escapeHtml(item.hint || item.detail) + '"><span>' + (item === selected ? '✓' : '') +
+            '</span><span class="rev-caption"><strong>' + escapeHtml(item.name) + '</strong><small>' +
+            escapeHtml(item.detail) + '</small></span><span class="rev-status">' + item.badge + '</span></button>';
+        }).join('');
+        const name = ref === 'HEAD' && head ? '最近保存的快照' : selected?.name || '选择版本';
+        const detail = ref === 'HEAD' && head ? selected.name : selected?.detail;
+        return '<div class="rev-picker"><button type="button" class="ws-rev-select" id="' + id +
+          '" popovertarget="' + id + 'List" title="' + escapeHtml(selected?.hint || detail || name) + '"' + disabled + '>' +
+          EDS.RoleBadge(role) + '<span class="rev-caption"><small>' + label + '</small><strong>' + escapeHtml(name) +
+          '</strong><small>' + escapeHtml(detail || '—') + '</small></span>▾</button>' +
+          '<div popover="auto" class="rev-list" id="' + id + 'List" aria-label="' + label + '">' + rows + '</div></div>';
+      }
+      return '<div class="rev-comparison"><div class="rev-presets">' + modes + '</div><div class="rev-pair">' +
+        picker('wsRevBaseSel', 'A', '基准版本', v.diffBaseRef) +
+        '<button type="button" class="btn" id="wsRevSwap" title="交换对比方向" aria-label="交换对比方向"' + disabled + '>⇄</button>' +
+        picker('wsRevHeadSel', 'B', '对比版本', v.diffHeadRef) + '</div></div>';
+    }
+
+    function bindPair(panel, choices) {
+      const v = state.vcs;
+      function choose(mode, a, b, focus) {
+        revUi.preset = mode;
+        setPair(a, b);
+        AppStore.refresh();
+        Router.refreshActive();
+        panel.querySelector(focus)?.focus();
+      }
+      panel.querySelectorAll('[data-preset]').forEach(btn => btn.onclick = () => {
+        const mode = btn.dataset.preset;
+        const pair = mode === 'live' ? ['HEAD', WORK] : mode === 'recent' ?
+          [choices.parent, choices.head] : [v.diffBaseRef, v.diffHeadRef];
+        choose(mode, ...pair, '[data-preset="' + mode + '"]');
+      });
+      panel.querySelector('#wsRevSwap').onclick = () => choose('custom', v.diffHeadRef, v.diffBaseRef, '#wsRevSwap');
+      for (const id of ['wsRevBaseSel', 'wsRevHeadSel']) {
+        const trigger = panel.querySelector('#' + id);
+        const list = panel.querySelector('#' + id + 'List');
+        let positionFrame;
+        list.onbeforetoggle = e => {
+          cancelAnimationFrame(positionFrame);
+          if (e.newState !== 'open') return;
+          // The native toggle event can arrive after the first paint.
+          list.style.visibility = 'hidden';
+          positionFrame = requestAnimationFrame(positionList);
+        };
+        function positionList() {
+          if (!list.matches(':popover-open')) return;
+          const rect = trigger.getBoundingClientRect();
+          const { width, height } = list.getBoundingClientRect();
+          list.style.left = Math.max(4, Math.min(rect.left, innerWidth - width - 4)) + 'px';
+          list.style.top = Math.max(4, Math.min(rect.bottom + 4, innerHeight - height - 4)) + 'px';
+          list.style.visibility = '';
+          const target = list.querySelector('[aria-pressed=true]') || list.querySelector('button');
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'nearest' });
+        }
+        list.onkeydown = e => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+          e.preventDefault();
+          const buttons = [...list.querySelectorAll('button')];
+          const next = buttons.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+          buttons[e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 :
+            (next + buttons.length) % buttons.length].focus();
+        };
+        list.onclick = e => {
+          const btn = e.target.closest('[data-choice]');
+          if (!btn) return;
+          const ref = choices.items[btn.dataset.choice].ref;
+          choose('custom', id === 'wsRevBaseSel' ? ref : v.diffBaseRef, id === 'wsRevHeadSel' ? ref : v.diffHeadRef, '#' + id);
+        };
+      }
     }
 
     // ===== Drawer Content Renderers =====
@@ -964,7 +1081,7 @@
         clearStaleNonEcnHeader();
         return EDS.EmptyState({
           title: '未运行设计对比',
-          description: '选择 A / B 对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
+          description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
       }
       const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
@@ -1065,10 +1182,17 @@
       revUi.panel = panel;
       revUi.tokens = readReviewTokens();
 
+      const v = state.vcs;
+      if (revUi.project !== v.repoRoot) {
+        revUi.project = v.repoRoot;
+        revUi.autoPair = false;
+        revUi.preset = null;
+      }
       // Handle incoming deep-link options once per navigation (from Sign-off or Versions)
       let needDiffForDeepLink = false;
       if (opts && typeof opts === 'object' && opts !== revUi.lastHandledOpts) {
         revUi.lastHandledOpts = opts;
+        if (opts.baseRef || opts.headRef) revUi.preset = 'custom';
         if (opts.baseRef && opts.baseRef !== state.vcs.diffBaseRef) {
           state.vcs.diffBaseRef = opts.baseRef;
           needDiffForDeepLink = true;
@@ -1090,6 +1214,26 @@
         }
       }
 
+      // Only replace the initial project-wide suggestion, never an explicit comparison.
+      const initial = v.initialDiffPair;
+      v.reviewOwnsPair = true;
+      v.initialDiffPair = null;
+      if (!revUi.preset && !v.diffData && !v.diffBusy && !opts?.select &&
+          initial && initial[0] === v.diffBaseRef && initial[1] === v.diffHeadRef) {
+        setPair('HEAD', WORK);
+      }
+      const choices = reviewChoices();
+      if (needDiffForDeepLink && (opts.baseRef || opts.headRef)) v.diffData = null;
+      if (!v.diffBusy && !opts?.select && revUi.preset !== 'custom') {
+        const auto = !revUi.preset && !v.diffData && (revUi.autoPair ||
+          (v.diffBaseRef === 'HEAD' && v.diffHeadRef === WORK));
+        if (auto || revUi.preset === 'recent') {
+          const recent = choices.parent && (choices.clean || revUi.preset === 'recent');
+          setPair(recent ? choices.parent : 'HEAD', recent ? choices.head : WORK);
+          revUi.autoPair = auto;
+          if (!recent && revUi.preset === 'recent') revUi.preset = null;
+        }
+      }
       if (needDiffForDeepLink && ctx.project.connected && !state.vcs.diffBusy) {
         setTimeout(() => runReviewDiff(), 0);
       }
@@ -1120,17 +1264,20 @@
         drawerBodyHtml = renderBomDrawerHtml(diff);
       }
 
+      const needsSnapshot = ctx.project.connected && !choices.head && !v.commits?.length && !v.statusBusy;
+      const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
         ? '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
-            title: state.vcs.diffBusy ? '正在计算 2D 几何与物理归因对比…' : '尚未运行设计对比',
-            description: ctx.project.connected
-              ? (state.vcs.workspaceManaged && state.vcs.commits.length === 1
-                ? '已保存首个快照。完成一次修复并复检后，将生成第二个快照供对比。'
-                : '在上方选择 A（基线）与 B（当前）版本，点击「运行对比」查看铜皮、过孔、元件与物理归因变化。')
-              : '打开 PCB，面板读取后会自动保存首个版本。',
+            title: v.diffBusy ? '正在计算设计差异…' : needsSnapshot ? '尚未建立快照' :
+              unchanged ? '暂无设计变更' : '尚未运行设计对比',
+            description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+              needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
+              unchanged ? '当前设计与最近保存的快照一致。修改 PCB 后可重新检查。' :
+              v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
+              '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
             actionHtml: ctx.project.connected
-              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn"' + (state.vcs.diffBusy ? ' disabled' : '') + '>' +
-                (state.vcs.diffBusy ? '对比计算中…' : '运行对比') + '</button>'
+              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn"' + (v.diffBusy ? ' disabled' : '') + '>' +
+                (v.diffBusy ? '对比计算中…' : needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
               : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
           }) + '</div>'
         : '';
@@ -1138,17 +1285,7 @@
       panel.innerHTML =
         '<div class="ws-rev-root">' +
           '<div class="ws-rev-bar">' +
-            '<div class="ws-rev-group">' +
-              EDS.RoleBadge('A') +
-              '<select id="wsRevBaseSel" class="ws-rev-select" aria-label="对比基线版本 A">' +
-                buildRefOptionsHtml(state.vcs.diffBaseRef, false) +
-              '</select>' +
-              '<span class="ws-rev-arrow">→</span>' +
-              EDS.RoleBadge('B') +
-              '<select id="wsRevHeadSel" class="ws-rev-select" aria-label="对比目标版本 B">' +
-                buildRefOptionsHtml(state.vcs.diffHeadRef, true) +
-              '</select>' +
-            '</div>' +
+            renderPair(choices) +
             '<div class="ws-rev-group">' +
               '<div class="ws-rev-seg" role="tablist" aria-label="对比视图模式">' +
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
@@ -1222,7 +1359,7 @@
           '</section>' +
         '</div>';
 
-      bindReviewEvents(panel, ctx);
+      bindReviewEvents(panel, ctx, choices);
       if (diff) {
         setTimeout(() => {
           if (!state.vcs.diffFocusBox) fitBbox(state.vcs.diffBoardBbox, false);
@@ -1232,23 +1369,8 @@
       startBlinkLoop();
     }
 
-    function bindReviewEvents(panel, ctx) {
-      const baseSel = panel.querySelector('#wsRevBaseSel');
-      const headSel = panel.querySelector('#wsRevHeadSel');
-      if (baseSel) {
-        baseSel.addEventListener('change', () => {
-          state.vcs.diffBaseRef = baseSel.value;
-          AppStore.refresh();
-          Router.updateToolbar();
-        });
-      }
-      if (headSel) {
-        headSel.addEventListener('change', () => {
-          state.vcs.diffHeadRef = headSel.value;
-          AppStore.refresh();
-          Router.updateToolbar();
-        });
-      }
+    function bindReviewEvents(panel, ctx, choices) {
+      bindPair(panel, choices);
 
       const emptyRun = panel.querySelector('#wsRevEmptyRunBtn');
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
@@ -1419,10 +1541,64 @@
         revUi.stageObserver.observe(stage);
       }
 
+      const reviewControls = () => (
+        typeof getCanvasControls === 'function'
+          ? getCanvasControls()
+          : { leftDrag: 'pan', middleDrag: 'pan', middleClick: 'fit_view', rightDrag: 'pan', rightClick: 'clear_selection', sideBackClick: 'view_back', sideForwardClick: 'view_forward' }
+      );
+      const revHistory = [];
+      let revHistIdx = -1;
+      const pushRevHist = () => {
+        const c = state.vcs && state.vcs.diffCam;
+        if (!c || !Number.isFinite(c.scale)) return;
+        const snap = { ox: c.ox, oy: c.oy, scale: c.scale };
+        const cur = revHistory[revHistIdx];
+        if (cur && Math.abs(cur.ox - snap.ox) < 0.5 && Math.abs(cur.oy - snap.oy) < 0.5 && Math.abs(cur.scale - snap.scale) / Math.max(cur.scale, 1e-6) < 0.01) return;
+        if (revHistIdx < revHistory.length - 1) revHistory.splice(revHistIdx + 1);
+        revHistory.push(snap);
+        if (revHistory.length > 32) revHistory.shift();
+        revHistIdx = revHistory.length - 1;
+      };
+      const navRevHist = (delta) => {
+        const next = revHistIdx + (delta < 0 ? -1 : 1);
+        if (next < 0 || next >= revHistory.length) return;
+        revHistIdx = next;
+        const snap = revHistory[next];
+        state.vcs.diffTargetCam = null;
+        state.vcs.diffCam.ox = snap.ox;
+        state.vcs.diffCam.oy = snap.oy;
+        state.vcs.diffCam.scale = snap.scale;
+        scheduleDraw();
+      };
+      const runRevAuxAction = (action) => {
+        if (!action || action === 'none') return;
+        if (action === 'fit_view' && typeof fitDiffView === 'function') {
+          pushRevHist();
+          fitDiffView();
+          pushRevHist();
+        } else if (action === 'view_back') {
+          navRevHist(-1);
+        } else if (action === 'view_forward') {
+          navRevHist(1);
+        } else if (action === 'clear_selection') {
+          if (typeof AppStore !== 'undefined' && AppStore.clearSelection) AppStore.clearSelection('review');
+          scheduleDraw();
+        }
+      };
+
+      let revActiveBtn = -1;
       cv.addEventListener('mousedown', (ev) => {
-        if ((ev.button !== 0 && ev.button !== 1) || !state.vcs.diffData) return;
-        revUi.dragging = true;
+        if (!state.vcs.diffData) return;
+        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+        const ctrl = reviewControls();
+        revActiveBtn = ev.button;
         revUi.dragMoved = false;
+        const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
+          || (ev.button === 1 && ctrl.middleDrag === 'pan')
+          || (ev.button === 2 && ctrl.rightDrag === 'pan');
+        if (!isPanBtn) return;
+        pushRevHist();
+        revUi.dragging = true;
         state.vcs.diffTargetCam = null;
         stage.classList.add('dragging');
         revUi.dragStart = {
@@ -1431,6 +1607,30 @@
           ox: state.vcs.diffCam.ox,
           oy: state.vcs.diffCam.oy,
         };
+      });
+      cv.addEventListener('mouseup', (ev) => {
+        if (ev.button === 3 || ev.button === 4) ev.preventDefault();
+        const btn = revActiveBtn;
+        revActiveBtn = -1;
+        if (revUi.dragMoved) {
+          pushRevHist();
+          return;
+        }
+        if (btn >= 1 && ev.button === btn) {
+          const ctrl = reviewControls();
+          const act = btn === 1 ? ctrl.middleClick
+            : btn === 2 ? ctrl.rightClick
+            : btn === 3 ? ctrl.sideBackClick
+            : btn === 4 ? ctrl.sideForwardClick : 'none';
+          runRevAuxAction(act);
+        }
+      });
+      cv.addEventListener('auxclick', (ev) => {
+        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+      });
+      cv.addEventListener('contextmenu', (ev) => {
+        const ctrl = reviewControls();
+        if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
       });
 
       cv.addEventListener('mousemove', (ev) => {
@@ -1556,7 +1756,7 @@
           return 'A ' + shortRef(state.vcs.diffBaseRef) + ' → B ' + shortRef(state.vcs.diffHeadRef) +
             ' · ' + (sum.total_changes || 0) + ' 项变更';
         }
-        return '选择 A / B 版本后运行对比';
+        return '查看 PCB 设计变更';
       },
       getPrimaryAction(ctx) {
         if (!ctx.project.connected) {
@@ -1568,6 +1768,9 @@
         }
         if (state.vcs.diffBusy) {
           return { label: '运行对比中…', busy: true };
+        }
+        if (!state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
+          return { label: '前往版本管理', onClick: () => Router.navigate('versions') };
         }
         if (!state.vcs.diffBaseRef || !state.vcs.diffHeadRef) {
           return {

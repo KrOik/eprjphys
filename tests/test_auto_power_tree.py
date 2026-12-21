@@ -547,3 +547,18 @@ def test_small_mlcc_absolute_tolerance_and_body_dimensions():
     assert cap.tolerance_pct == pytest.approx(100 * 0.1 / 12)
     assert cap.rated == 50
     assert resistance("10mR") == resistance("R010") == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("amps", [5, 9, 5e-10, 1.23456789])
+def test_current_split_preserves_total(amps):
+    from math import fsum
+
+    from eprjphys.core.power_draft import _split_current
+
+    shares = [_split_current(amps, 9, i) for i in range(9)]
+    assert fsum(shares) == pytest.approx(amps, rel=1e-14, abs=0)
+    assert min(shares) > 0
+    if amps == 5:
+        assert shares == [0.555556] * 5 + [0.555555] * 4
+    if amps == 9:
+        assert shares == [1] * 9

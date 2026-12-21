@@ -406,7 +406,7 @@ def test_s3_signoff_and_s2_diff_reflect_edited_intent(tmp_path: Path) -> None:
             {
                 "repo_root": str(repo_dir),
                 "board_path": str(board_path),
-                "target": "physics-full",
+                "target": "tapeout-signoff",
                 "intent": low_intent,
             },
         )
@@ -418,7 +418,7 @@ def test_s3_signoff_and_s2_diff_reflect_edited_intent(tmp_path: Path) -> None:
             {
                 "repo_root": str(repo_dir),
                 "board_path": str(board_path),
-                "target": "physics-full",
+                "target": "tapeout-signoff",
                 "intent": high_intent,
             },
         )

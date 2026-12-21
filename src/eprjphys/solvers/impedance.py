@@ -34,6 +34,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
 from eprjphys.core.net_classification import (
+    board_high_speed_nets,
     is_gpio_pin_segment,
     is_ground_like_net,
     is_non_high_speed_net,
@@ -52,7 +53,6 @@ from eprjphys.core.payload import (
 )
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, study_progress
-from eprjphys.solvers.return_path import is_high_speed_net
 
 SPEED_OF_LIGHT_M_S: float = 299_792_458.0
 VACUUM_PERMITTIVITY_F_M: float = 8.854_187_812_8e-12
@@ -449,7 +449,7 @@ def cpwg_z0_ohm(
         b_val = b_mm if b_mm is not None else 2.0 * h_mm + t_mm
         z_base, eps_base = stripline_z0_ohm(w_nominal, b_val, t_mm, er, h1_mm)
         z_air_base = z_base * math.sqrt(eps_base)
-        h_eff = h1_mm if h1_mm is not None else 0.5 * (b_val - t_mm)
+        h_eff = min(h1_mm, b_val - t_mm - h1_mm) if h1_mm is not None else 0.5 * (b_val - t_mm)
     else:
         z_bare, eps_bare = microstrip_z0_ohm(w_nominal, h_mm, t_mm, er)
         z_air_base = z_bare * math.sqrt(eps_bare)
@@ -471,28 +471,24 @@ def cpwg_z0_ohm(
     c_base_air = 1.0 / (SPEED_OF_LIGHT_M_S * z_air_base)
     c_base_diel = eps_base * c_base_air
 
-    if t_mm > 1.0e-9:
-        delta = min(
-            (1.25 * t_mm / math.pi) * (1.0 + math.log(max(4.0 * math.pi * w_nominal / t_mm, 1.0))),
-            0.5 * g_mm,
-        )
-        w_e = w_nominal + delta
-        g_e = max(g_mm - delta, _MIN_WIDTH_MM)
-    else:
-        w_e, g_e = w_nominal, g_mm
-
-    k1_inf = math.tanh(math.pi * w_e / (4.0 * h_eff))
-    k1 = k1_inf / math.tanh(math.pi * (w_e + 2.0 * g_e) / (4.0 * h_eff))
+    # The isolated line already includes the thickness-dependent effective width.
+    # Use physical edges here. Narrowing the slot a second time exaggerates both
+    # the incremental fringing field and the facing-wall capacitance.
+    k1_inf = math.tanh(math.pi * w_nominal / (4.0 * h_eff))
+    k1 = k1_inf / math.tanh(math.pi * (w_nominal + 2.0 * g_mm) / (4.0 * h_eff))
     dr = max(_agm_elliptic_k_ratio(k1) - _agm_elliptic_k_ratio(k1_inf), 0.0)
 
-    c_side_air = 2.0 * VACUUM_PERMITTIVITY_F_M * (t_mm / g_e) if t_mm > 1.0e-9 else 0.0
+    # First image of a line charge above the backing plane. The lateral field
+    # scales as 1/g - g/(g² + 4h²), approaching the parallel-wall limit for g << h.
+    screen = 1.0 / (1.0 + (g_mm / (2.0 * h_eff)) ** 2)
+    c_side_air = 2.0 * VACUUM_PERMITTIVITY_F_M * (t_mm / g_mm) * screen
     dc_air = 4.0 * VACUUM_PERMITTIVITY_F_M * dr + c_side_air
 
     if embedded:
         dc_diel = er * dc_air
     else:
         if include_soldermask and (c1_mm > 1.0e-9 or t_mm > 1.0e-9):
-            f_slot = 1.0 - math.exp(-1.5 * (c1_mm + t_mm) / max(g_e, _MIN_WIDTH_MM))
+            f_slot = 1.0 - math.exp(-1.5 * (c1_mm + t_mm) / max(g_mm, _MIN_WIDTH_MM))
             eps_slot = 1.0 + (soldermask_er - 1.0) * f_slot
         else:
             eps_slot = 1.0
@@ -627,8 +623,14 @@ def cpwg_diff_impedance(
     )
     if embedded:
         b_val = b_mm if b_mm is not None else 2.0 * h_mm + t_mm
+        z_base, _ = stripline_z0_ohm(w_mm, b_val, t_mm, er, h1_mm, etch_factor=etch_factor)
         k_base = 0.347 * math.exp(-2.9 * s_mm / b_val)
     else:
+        z_base, _ = microstrip_z0_ohm(
+            w_mm, h_mm, t_mm, er, include_soldermask=include_soldermask,
+            soldermask_er=soldermask_er, soldermask_c1_mm=c1_mm,
+            soldermask_c2_mm=c2_mm, etch_factor=etch_factor,
+        )
         k_base = _microstrip_coupling_factor(
             s_mm,
             h_mm,
@@ -636,10 +638,10 @@ def cpwg_diff_impedance(
             soldermask_er=soldermask_er,
             c3_mm=c3_mm,
         )
-    # Lateral coplanar grounds weakly shield inter-trace fields when g << s.
-    shield = g_mm / (g_mm + 0.25 * s_mm) if s_mm > 0.0 else 1.0
-    k_c = min(k_base * shield, 0.95)
-    z_odd = z0 * (1.0 - k_c)
+    # Add the same coplanar shunt loading to the isolated and odd-mode lines.
+    # Independent gap corrections can otherwise overshoot the unbounded pair.
+    extra_admittance = 1.0 / z0 - 1.0 / z_base
+    z_odd = 1.0 / (1.0 / (z_base * (1.0 - k_base)) + extra_admittance)
     z_even = z0 * z0 / z_odd
     return z_even, z_odd, 2.0 * z_odd, eps_eff
 
@@ -2699,7 +2701,7 @@ def scan_board_impedance(
             n for _, p, q in unrouted_mate_pairs for n in (p, q)
         }
         candidates = sorted(
-            n for n in routed if n in all_pair_members or is_high_speed_net(n, working_board)
+            board_high_speed_nets(working_board, routed) | all_pair_members.intersection(routed)
         )
 
     ctx = _ScanContext(

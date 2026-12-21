@@ -57,8 +57,31 @@ _DEBUG_LOW_SPEED = re.compile(
     re.I,
 )
 _GPIO_PIN_SEG = re.compile(r"^(?:P[A-Z]\d{1,2}|P\d+[_.]\d+|GPIO\d+|IO\d+)$", re.I)
+# USB is also a prefix for power, strap, indicator and port-control signals.
+# Require a lane/bus function, including compact labels like USB1DM and USB_N.
+_USB_LANE = re.compile(
+    r"(?:^|[_./ -])USB(?:C|FS|HS|SS|OTG|\d)*(?:[_./ -](?:OTG|FS|HS|SS|PHY|DEV|HOST|ULPI))*"
+    r"[_./ -]?(?:D_?(?:[PMN+\-]|PLUS|MINUS|ATA\d+|\d+)|[PN+\-]|(?:SS)?[RT]X\d*[_-]?[PN+\-]?)"
+    r"\d*(?:$|[_./ -])",
+    re.I,
+)
+_USB_PIN_DATA = re.compile(
+    r"^(?:USB(?:C|FS|HS|OTG|\d)*[_-]?(?:(?:OTG|FS|HS)[_-]?)*)?U?D_?(?:[PMN+\-]|PLUS|MINUS)\d*$",
+    re.I,
+)
+_USB_AUX = re.compile(
+    r"(?:^|[_./ -])(?:PULL_?UP|PULL_?DOWN|PU|PD|DISCONNECT|CONNECT|RE?[_-]?ENUM|"
+    r"SUSPEND|WAKE(?:UP)?|VBUS|ENABLE|OVERCURRENT|SENSE)(?:N|#)?(?:$|[_./ -])",
+    re.I,
+)
+_USB_PIN_CONTROL = re.compile(
+    r"^(?:USB\d*[_-]?)?(?:(?:RE?[_-]?)?ENUM(?:ERATE)?|DISCONNECT|CONNECT|PULLUP|"
+    r"VBUS(?:[_-]?(?:DET|SENSE|EN))?|ID|CC[12]|SBU[12]|ENABLE|EN|RESET|RST|"
+    r"SUSPEND|WAKE(?:UP)?|OVERCURRENT|OC|DET)(?:[_-]?N|#)?$",
+    re.I,
+)
 _FAST = re.compile(
-    r"CLK|CLOCK|DQS|DQ\d|MIPI|PCIE|HDMI|USB|ETH|RGMII|SGMII|GMAC|SDIO|SDMMC|EMMC|"
+    r"CLK|CLOCK|DQS|DQ\d|MIPI|PCIE|HDMI|ETH|RGMII|SGMII|GMAC|SDIO|SDMMC|EMMC|"
     r"SPI|MDIO|SERDES|LVDS|EDP|DDR|RMII|(?:^|[_/.-])(?:CSI|DSI|UD[PMN+-]|D[PMN]|TX[PN]|RX[PN])"
     r"(?:$|[_/.\d-])|_P$|[+-]$",
     re.I,
@@ -214,7 +237,8 @@ def _is_non_high_speed_core(name: str, *, has_complementary_mate: bool = False) 
         if any(_CONTROL.search(cand) or _match_any(ota_ctrl, cand) for cand in candidates):
             return True
         if leaf.upper().endswith("_N") and not any(
-            _FAST.search(cand) or _match_any(ota_fast, cand) for cand in candidates
+            _FAST.search(cand) or "USB" in cand.upper() or _match_any(ota_fast, cand)
+            for cand in candidates
         ):
             return True
     return False
@@ -265,13 +289,81 @@ def classify_high_speed_net_name(
     leaf = _leaf(name)
     segs = split_compound_net_segments(name)
     ota_fast = _ota_net_patterns("fast")
+    if not marked and not mate and "USB" in leaf.upper() and _USB_AUX.search(leaf):
+        return False
     return (
         marked
         or mate
+        or bool(_USB_LANE.search(leaf))
         or bool(_FAST.search(leaf))
         or _match_any(ota_fast, leaf)
         or any(bool(_FAST.search(s)) or _match_any(ota_fast, s) for s in segs)
     )
+
+
+def signal_pin_roles(board: BoardGeometry) -> dict[str, str]:
+    """Index unambiguous USB functions by physical pad, once per board scan."""
+    parts = {c.refdes: c.pin_functions for c in board.components if c.pin_functions}
+    if not parts:
+        return {}
+    data, controls = set(), set()
+    for pad in board.pads:
+        if pad.refdes not in parts or not pad.net or (pad.drill_mm and not pad.plated):
+            continue
+        label = parts[pad.refdes].get(pad.pin, "").strip()
+        if not label:
+            continue
+        # A GPIO with a USB alternate function alone cannot establish the
+        # selected mux mode. Keep it as corroboration for USB-labelled nets.
+        aliases = split_compound_net_segments(label)
+        usb = "USB" in pad.net.upper()
+        if len(aliases) > 1 and not usb:
+            continue
+        if any(
+            _USB_PIN_DATA.fullmatch(a) or (_USB_LANE.search(a) and not _USB_AUX.search(a))
+            for a in aliases
+        ):
+            data.add(pad.net)
+        elif usb and any(_USB_PIN_CONTROL.fullmatch(a) or _USB_AUX.search(a) for a in aliases):
+            controls.add(pad.net)
+    # Never suppress a lane when the available pin evidence conflicts.
+    return {**dict.fromkeys(controls, "usb_control"), **dict.fromkeys(data, "usb_data")}
+
+
+def is_high_speed_net(
+    net_name: str,
+    board: BoardGeometry | None = None,
+    *,
+    pin_roles: dict[str, str] | None = None,
+    board_net_names: Collection[str] | None = None,
+) -> bool:
+    """Board-aware signal selection shared by geometry and electrical checks."""
+    if board is None:
+        return classify_high_speed_net_name(net_name)
+    info = board.nets.get(net_name)
+    if info and (info.is_ground or info.is_power):
+        return False
+    explicit = bool(info and info.is_high_speed and not info.high_speed_inferred)
+    roles = signal_pin_roles(board) if pin_roles is None else pin_roles
+    role = roles.get(net_name)
+    if role == "usb_control" and not explicit:
+        return False
+    return classify_high_speed_net_name(
+        net_name,
+        board_net_names=board.nets.keys() if board_net_names is None else board_net_names,
+        marked=explicit or role == "usb_data",
+    )
+
+
+def board_high_speed_nets(board: BoardGeometry, names: Collection[str]) -> set[str]:
+    roles = signal_pin_roles(board)
+    candidates = set(names)
+    known = candidates | board.nets.keys()
+    return {
+        n
+        for n in candidates
+        if is_high_speed_net(n, board, pin_roles=roles, board_net_names=known)
+    }
 
 
 @dataclass(frozen=True, slots=True)

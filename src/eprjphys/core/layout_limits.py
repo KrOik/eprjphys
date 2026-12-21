@@ -62,29 +62,55 @@ DEFAULT_LAYOUT_LIMITS: dict[str, LayoutLimit] = {
     "BATTERY_B_MINUS_DIRECT_GND_SHORT": LayoutLimit(0, "处"),
     "EXTERNAL_PORT_MISSING_ESD_PROTECTION": LayoutLimit(0, "条"),
     "EXTERNAL_HEADER_UNPROTECTED_POWER": LayoutLimit(0, "路"),
+    # Huawei PCB Design & Process Guidelines (default ON — universal DFM/assembly defects)
+    "LAY_ACUTE_ANGLE": LayoutLimit(90.0, "deg", minimum=True, enabled=True),
+    "LAY_VIA_IN_PAD": LayoutLimit(0.20, "mm", minimum=True, enabled=True),
+    "LAY_COPPER_EDGE_CLEARANCE": LayoutLimit(0.50, "mm", minimum=True, enabled=True),
+    "LAY_TOMBSTONE_ASYMMETRY": LayoutLimit(2.5, "倍", minimum=False, enabled=True),
+    "LAY_MOUNTING_HOLE_KEEPOUT": LayoutLimit(1.50, "mm", minimum=True, enabled=True),
+    # Huawei PCB Design & Process Guidelines (default OFF — strict/high-speed/multi-layer)
+    "LAY_COMPONENT_EDGE_CLEARANCE": LayoutLimit(3.00, "mm", minimum=True, enabled=False),
+    "LAY_3W_CROSSTALK_SPACING": LayoutLimit(2.0, "倍线宽", minimum=True, enabled=False),
+    "LAY_20H_PLANE_PULLBACK": LayoutLimit(20.0, "H", minimum=True, enabled=False),
+    "LAY_HS_PLANE_SPLIT_CROSSING": LayoutLimit(0.50, "mm", minimum=False, enabled=False),
+    "LAY_RETURN_VIA_DISTANCE": LayoutLimit(2.54, "mm", minimum=False, enabled=False),
+    "LAY_HS_STUB_LENGTH": LayoutLimit(2.00, "mm", minimum=False, enabled=False),
+    "LAY_DIFF_INTRA_SKEW": LayoutLimit(0.13, "mm", minimum=False, enabled=False),
 }
 
 _LAYOUT_LIMIT_META: dict[str, tuple[str, str]] = {
-    "LAY_PROTECTION_STUB": ("接口保护支线长度", "接口与防护"),
-    "LAY_PROTECTION_ORDER": ("接口保护顺序多出长度", "接口与防护"),
-    "LAY_PROTECTION_RETURN": ("接口保护接地绕远距离", "接口与防护"),
-    "LAY_DECOUPLING_MISSING": ("电源脚去耦电容数量", "退耦与供电"),
-    "LAY_DECOUPLING_OPEN": ("退耦电容闭合供电回路", "退耦与供电"),
-    "LAY_DECOUPLING_LENGTH": ("退耦电容供电回路长度", "退耦与供电"),
-    "LAY_DECOUPLING_AREA": ("退耦电容供电回路面积", "退耦与供电"),
-    "LAY_FEEDBACK_LENGTH": ("稳压反馈电阻引线长度", "开关与模拟敏感"),
-    "LAY_FEEDBACK_CLEARANCE": ("稳压反馈线与开关区净距", "开关与模拟敏感"),
-    "LAY_SHUNT_SHARED": ("电流采样线共用铜路长度", "开关与模拟敏感"),
-    "LAY_THERMAL_VIAS": ("芯片底部焊盘散热过孔数", "散热与铺铜"),
-    "LAY_POUR_NECK": ("覆铜细颈最窄连接宽度", "散热与铺铜"),
-    "LAY_PAD_SPOKES": ("功率焊盘连接线总宽", "散热与铺铜"),
-    "LAY_SENSITIVE_CLEARANCE": ("快速信号与敏感器件净距", "开关与模拟敏感"),
-    "LAY_CRYSTAL_VIA": ("晶振内部过孔数量", "开关与模拟敏感"),
-    "LAY_CRYSTAL_NEXT_LAYER_VOID": ("晶振下一层未挖空覆铜面积", "开关与模拟敏感"),
-    "LAY_CRYSTAL_THIN_POUR": ("晶振内部细铺铜最窄宽度", "开关与模拟敏感"),
-    "BATTERY_B_MINUS_DIRECT_GND_SHORT": ("电池负极直连系统地处数", "接口与防护"),
-    "EXTERNAL_PORT_MISSING_ESD_PROTECTION": ("外部端口未防护信号线数", "接口与防护"),
-    "EXTERNAL_HEADER_UNPROTECTED_POWER": ("外部排针未保护电源轨数", "接口与防护"),
+    "LAY_PROTECTION_STUB": ("接口保护支线长度", "接口防护"),
+    "LAY_PROTECTION_ORDER": ("接口保护顺序多出长度", "接口防护"),
+    "LAY_PROTECTION_RETURN": ("接口保护接地绕远距离", "接口防护"),
+    "LAY_DECOUPLING_MISSING": ("电源脚去耦电容数量", "电源去耦"),
+    "LAY_DECOUPLING_OPEN": ("退耦电容闭合供电回路", "电源去耦"),
+    "LAY_DECOUPLING_LENGTH": ("退耦电容供电回路长度", "电源去耦"),
+    "LAY_DECOUPLING_AREA": ("退耦电容供电回路面积", "电源去耦"),
+    "LAY_FEEDBACK_LENGTH": ("稳压反馈电阻引线长度", "敏感电路"),
+    "LAY_FEEDBACK_CLEARANCE": ("稳压反馈线距开关区净距", "敏感电路"),
+    "LAY_SHUNT_SHARED": ("电流采样线共用铜路长度", "敏感电路"),
+    "LAY_THERMAL_VIAS": ("芯片底部焊盘散热过孔数", "散热设计"),
+    "LAY_POUR_NECK": ("覆铜细颈最窄连接宽度", "散热设计"),
+    "LAY_PAD_SPOKES": ("功率焊盘连接线总宽", "散热设计"),
+    "LAY_SENSITIVE_CLEARANCE": ("快速信号距敏感器件净距", "敏感电路"),
+    "LAY_CRYSTAL_VIA": ("晶振内部过孔数量", "敏感电路"),
+    "LAY_CRYSTAL_NEXT_LAYER_VOID": ("晶振下一层未挖空覆铜面积", "敏感电路"),
+    "LAY_CRYSTAL_THIN_POUR": ("晶振内部细铺铜最窄宽度", "敏感电路"),
+    "BATTERY_B_MINUS_DIRECT_GND_SHORT": ("电池负极直连系统地处数", "接口防护"),
+    "EXTERNAL_PORT_MISSING_ESD_PROTECTION": ("外部端口未防护信号线数", "接口防护"),
+    "EXTERNAL_HEADER_UNPROTECTED_POWER": ("外部排针未保护电源轨数", "接口防护"),
+    "LAY_ACUTE_ANGLE": ("锐角走线（酸蚀陷阱）", "走线工艺"),
+    "LAY_VIA_IN_PAD": ("未塞孔盘中孔/吸锡净距", "焊盘工艺"),
+    "LAY_COPPER_EDGE_CLEARANCE": ("铜皮/走线距板边净距", "走线工艺"),
+    "LAY_TOMBSTONE_ASYMMETRY": ("小封装阻容热不对称（立碑风险）", "焊盘工艺"),
+    "LAY_MOUNTING_HOLE_KEEPOUT": ("安装孔周边器件禁布距", "装配工艺"),
+    "LAY_COMPONENT_EDGE_CLEARANCE": ("贴片器件距板边工艺距", "装配工艺"),
+    "LAY_3W_CROSSTALK_SPACING": ("高速/时钟线 3W 串扰间距", "信号完整性"),
+    "LAY_20H_PLANE_PULLBACK": ("电源层相对地层 20H 内缩", "信号完整性"),
+    "LAY_HS_PLANE_SPLIT_CROSSING": ("高速信号跨参考平面分割", "信号完整性"),
+    "LAY_RETURN_VIA_DISTANCE": ("高速换层伴随回流地过孔距", "信号完整性"),
+    "LAY_HS_STUB_LENGTH": ("高速信号分支残桩（Stub）长", "信号完整性"),
+    "LAY_DIFF_INTRA_SKEW": ("差分对内等长偏差", "信号完整性"),
 }
 
 _ACTIVE_LAYOUT_LIMITS: ContextVar[Mapping[str, LayoutLimit] | None] = ContextVar(
@@ -177,8 +203,12 @@ def _apply_override_map(resolved: dict[str, LayoutLimit], overrides: Mapping[str
                 enabled=bool(spec.enabled),
             )
         elif isinstance(spec, Mapping):
-            enabled = bool(spec.get("enabled", True))
+            raw_en = spec.get("enabled")
             raw_val = spec.get("value")
+            if raw_en is None:
+                enabled = True if raw_val is not None else base.enabled
+            else:
+                enabled = bool(raw_en)
             val = base.value if raw_val is None else _validate_limit_value(code, raw_val)
             resolved[code] = LayoutLimit(
                 value=val,
@@ -206,7 +236,7 @@ def _apply_override_map(resolved: dict[str, LayoutLimit], overrides: Mapping[str
 def resolve_layout_limits(
     overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, LayoutLimit]:
-    """Return all 17 layout limits with OTA and optional value/enabled overrides applied."""
+    """Return all layout limits with OTA and optional value/enabled overrides applied."""
     resolved: dict[str, LayoutLimit] = dict(DEFAULT_LAYOUT_LIMITS)
     ota_ll = get_ota_domain("numeric_rules").get("layout_limits")
     if ota_ll:
@@ -234,7 +264,7 @@ def use_layout_limits(limits: Mapping[str, LayoutLimit] | None) -> Iterator[dict
 def serialize_layout_limits_catalog(
     overrides: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return UI-ready metadata for all 17 layout review triggers."""
+    """Return UI-ready metadata for all layout review triggers."""
     effective = resolve_layout_limits(overrides)
     rows: list[dict[str, Any]] = []
     for code, base in DEFAULT_LAYOUT_LIMITS.items():
@@ -244,6 +274,7 @@ def serialize_layout_limits_catalog(
             {
                 "id": code,
                 "default_value": base.value,
+                "default_enabled": base.enabled,
                 "value": cur.value,
                 "enabled": cur.enabled,
                 "unit": base.unit,

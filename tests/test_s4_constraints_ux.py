@@ -124,8 +124,14 @@ def test_jlc_copper_only_keepout_ignores_traces_vias_pads_and_flags_poured_polyg
     assert f["limit_op"] == "zero"
     assert f["is_default_rule"] is True
     assert f["subject_zh"] == "GND 顶层铺铜"
-    assert f["target_zh"] == "顶层禁止铺铜区"
-    assert f["headline"] == "进入禁止区域：GND 顶层铺铜 侵入 顶层禁止铺铜区"
+    assert f["target_zh"] == "顶层禁止铺铜区（L1 附近 · (15.0, 15.0) mm）"
+    assert f["headline"] == "进入禁止区域：GND 顶层铺铜 侵入 顶层禁止铺铜区（L1 附近 · (15.0, 15.0) mm）"
+    assert f["object_kind"] == "pour"
+    assert f["object_kind_zh"] == "铺铜"
+    assert f["nearby_refdes"] == ["L1"]
+    assert f["keepout_bbox_mm"] == [10.0, 10.0, 20.0, 20.0]
+    assert f["overlap_bbox_mm"] == [12.0, 12.0, 14.0, 15.0]
+    assert f["blocking_text"] == "严重"
     assert f["measured"] == 6.0
     assert f["measured_text"] == "重叠面积 6.00 mm²，要求 0 mm²（禁止重叠）"
     assert f["rule_source_zh"] == "S4 默认基础规则：禁止受限图元侵入对应禁布区"
@@ -192,14 +198,16 @@ def test_kicad_plural_keepout_types_flag_each_respective_primitive() -> None:
     subjects = {f["subject_zh"] for f in findings}
     assert subjects == {
         "RF_OUT 顶层走线（宽 0.2 mm）",
-        "GND 过孔",
+        "GND 过孔（Ø0.3/0.6 mm）",
         "GND 顶层铺铜",
     }
     for f in findings:
-        assert f["target_zh"] == "顶层禁布区（禁铺铜/禁布线/禁过孔）"
+        assert f["target_zh"] == "顶层禁布区（禁铺铜/禁布线/禁过孔 · rf_zone · C1 附近 · (15.0, 15.0) mm）"
         assert f["unit"] == "mm²"
         assert f["limit_op"] == "zero"
         assert f["is_default_rule"] is True
+        assert f["keepout_bbox_mm"] == [10.0, 10.0, 20.0, 20.0]
+        assert len(f["overlap_bbox_mm"]) == 4
 
     # Footprints-only keepout catches pads only.
     fp_ko = KeepoutRegion(
@@ -213,7 +221,11 @@ def test_kicad_plural_keepout_types_flag_each_respective_primitive() -> None:
     fp_findings = evaluate_constraints(board, ConstraintsConfig(forbidden_keepout_overlap=True))
     assert len(fp_findings) == 1
     assert fp_findings[0]["subject_zh"] == "焊盘 C1.1（RF_OUT）"
-    assert fp_findings[0]["headline"] == "进入禁止区域：焊盘 C1.1（RF_OUT） 侵入 全层禁止器件区"
+    assert (
+        fp_findings[0]["headline"]
+        == "进入禁止区域：焊盘 C1.1（RF_OUT） 侵入 全层禁止器件区（height · C1 附近 · (15.0, 15.0) mm）"
+    )
+    assert fp_findings[0]["object_kind"] == "pad"
 
 
 def test_edge_clearance_exempts_board_edge_connectors_and_checks_copper_polygons() -> None:
@@ -452,7 +464,7 @@ def test_polarity_units_small_overlap_and_rule_sources_across_all_s4_rules() -> 
     fko = by_rule["CONSTRAINT_KEEPOUT_OVERLAP"][0]
     assert fko["unit"] == "mm²"
     assert fko["limit_op"] == "zero"
-    assert fko["target_zh"] == "顶层禁布区（禁铺铜/禁布线）"
+    assert fko["target_zh"] == "顶层禁布区（禁铺铜/禁布线 · (22.5, 22.5) mm）"
     assert fko["measured_text"] == "重叠面积 < 0.01 mm²（实测 0.0025 mm²，要求 0 mm² 无重叠）"
     assert "prohibit:" not in fko["headline"]
 
@@ -505,7 +517,7 @@ def test_ci_pipeline_s4_stage_metrics_and_padcheck_default_rule_tags(monkeypatch
     )
     manifest = default_manifest(board_path=MINI_2LAYER.name)
     manifest.gates.enable_padcheck = True
-    report = run_ci_pipeline(MINI_2LAYER, manifest=manifest, target="pr-fast")
+    report = run_ci_pipeline(MINI_2LAYER, manifest=manifest, target="physics-full")
     stages = {s["name"]: s for s in report["stages"]}
     assert stages["constraints"]["metrics"]["default_base_rules_active"] is True
 
@@ -514,5 +526,5 @@ def test_ci_pipeline_s4_stage_metrics_and_padcheck_default_rule_tags(monkeypatch
     assert pc_findings[0]["is_default_rule"] is True
     assert (
         pc_findings[0]["rule_source_zh"]
-        == "S4 默认基础规则：焊盘与阻焊真多边形检查（可在 28 项签核判定线中开关）"
+        == "S4 默认基础规则：焊盘与阻焊真多边形检查（可在 签核判定线中开关）"
     )

@@ -165,7 +165,7 @@ def test_missing_budget_is_a_gate_finding():
     board = Path("src/eprjphys/demo/eprjphys_demo.epro2")
     manifest = default_manifest(board_path=str(board), project_name="incomplete")
     manifest.gates.min_tolerance_stack_worst_margin_mv = 0
-    result = run_ci_pipeline(board, manifest=manifest, target="physics-full")
+    result = run_ci_pipeline(board, manifest=manifest, target="tapeout-signoff")
     assert result["exit_code"] == 1
     sarif = json.loads(emit_sarif_210(result))
     assert sarif["version"] == "2.1.0"

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import yaml
 
+from eprjphys.core.layout_limits import DEFAULT_LAYOUT_LIMITS
 from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
 from eprjphys.core.watermark import (
     WatermarkPayload,
@@ -311,7 +312,7 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
     board_path.write_text(KICAD_SAMPLE, encoding="utf-8")
 
     with _running_bridge(tmp_path) as base_url:
-        # 1. Read before eprjphys.yaml exists -> starter + 17 layout_limits_catalog entries
+        # 1. Read before eprjphys.yaml exists -> starter and the complete layout catalog
         st, data = _post_json(
             base_url,
             "/api/v1/ci/manifest/read",
@@ -320,7 +321,14 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
         assert st == 200
         assert data["ok"] is True
         assert data["exists"] is False
-        assert len(data["layout_limits_catalog"]) == 20
+        assert len(data["layout_limits_catalog"]) == len(DEFAULT_LAYOUT_LIMITS)
+        assert data["manifest"]["project"]["name"] == board_path.stem
+        assert data["manifest"]["targets"]["pr-fast"]["stages"] == ["netcheck", "native_drc"]
+        _, named = _post_json(
+            base_url, "/api/v1/ci/manifest/read",
+            {"board_path": str(board_path), "project_name": "DV: Board #3"},
+        )
+        assert yaml.safe_load(named["yaml_text"])["project"]["name"] == "DV: Board #3"
         assert data["validation_errors"] == []
 
         # 2. Save structured manifest with all sections

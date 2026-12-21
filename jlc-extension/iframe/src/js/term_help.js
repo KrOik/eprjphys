@@ -27,7 +27,7 @@
     decap: { title: '去耦电容回路', explanation: '电容、焊盘、过孔和连接铜箔共同构成局部高频供电回路。回路电感会限制高频去耦效果。' },
     z_mag: { title: '阻抗幅值 |Z|', explanation: '同一频率下电压与电流相量之比的模，单位为 Ω。幅值不包含相位信息。' },
     z11: { title: '端口自阻抗 |Z11(f)|', explanation: '在端口 1 注入交流电流，测量该端口每安培产生的电压幅值。尖峰表示该频段更易产生电压波动。' },
-    z21: { title: '转移阻抗 |Z21|', explanation: '端口 1 每注入 1 A 电流，在端口 2 引起的电压幅值。例如 5 mΩ 对应 5 mV/A。' },
+    z21: { title: '转移阻抗 |Z21|', explanation: '端口 1 每注入 1 A 电流，在端口 2 引起的电压幅值。例如转移阻抗为 5 mΩ，注入 200 mA 时感应电压为 1 mV。' },
     z_dc: { title: '直流阻抗 Z_DC', explanation: '频率为零时的电压与电流之比，主要取决于铜层和过孔的电阻。' },
     z0: { title: '单端特征阻抗 Z0', explanation: '单根传输线上行波的电压与电流之比。线宽、介质厚度与参考平面都会影响它。' },
     zdiff: { title: '差分阻抗 Zdiff', explanation: '差分对以等幅反相信号驱动时，线间电压与单线电流之比。对称差分对的差分阻抗为奇模阻抗的两倍。' },
@@ -39,7 +39,7 @@
     f_anti: { title: '主谐振峰 f_anti', explanation: '扫频范围内主要反谐振阻抗峰对应的频率。该频段的电流扰动可能引起更大的电压波动。' },
     plane_cap: { title: '层间分布电容 jωC', explanation: '相邻铜层隔着介质形成分布电容。其导纳随频率增加，使交流电流可通过位移电流跨层耦合。' },
     j_mag: { title: '电流密度 |J|', explanation: '单位截面积上的电流幅值。局部高值可能出现在走线收窄处或过孔附近，提示需检查温升。' },
-    v_bounce: { title: '地弹 |V|', explanation: '回流经过有限阻抗时，局部地相对参考地的电压波动幅值。' },
+    v_bounce: { title: '地弹 |V|', explanation: '回流经过有限阻抗时，局部地相对参考地的电压波动幅值。场图和剖面按 1 A 注入计算，判断是否超预算请看敏感端峰值。' },
     delta_j: { title: '电流密度变化 Δ|J|', explanation: '同一位置改后与改前电流密度幅值之差。负值表示局部电流密度降低。' },
     delta_v: { title: '地弹变化 Δ|V|', explanation: '同一位置改后与改前地弹幅值之差。负值表示地弹减小。' },
     ir_drop: { title: '直流压降 ΔV / Vdd', explanation: '电流流过铜层与过孔电阻产生的电压损失为 ΔV。用 ΔV 除以供电电压 Vdd，可与压降百分比预算比较。' },
@@ -109,7 +109,11 @@
       try { if (!tip.matches(':popover-open')) tip.showPopover(); } catch (_) {}
       const rect = trigger.getBoundingClientRect();
       const x = (rect.left + rect.right - tip.offsetWidth) / 2;
-      const y = rect.bottom + tip.offsetHeight + 16 <= innerHeight ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8;
+      const above = rect.top - tip.offsetHeight - 8;
+      const results = trigger.matches('[data-study]') && trigger.closest('.si-study')?.querySelector('.si-results');
+      const below = (results ? results.getBoundingClientRect().top : rect.bottom) + 8;
+      const preferAbove = results || trigger.matches('.tab, [role="tab"]');
+      const y = above >= 8 && (preferAbove || below + tip.offsetHeight + 8 > innerHeight) ? above : below;
       tip.style.left = Math.max(8, Math.min(x, innerWidth - tip.offsetWidth - 8)) + 'px';
       tip.style.top = Math.max(8, Math.min(y, innerHeight - tip.offsetHeight - 8)) + 'px';
     }

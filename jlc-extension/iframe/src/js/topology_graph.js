@@ -1,8 +1,107 @@
+  // Index the full board once. Filtering and grouping can hide an endpoint.
+  function topologyPinTraces({nodes,edges,net_directory:directory = {}}) {
+    const ports = new Map(), lines = new Map(), rails = new Map();
+    for (const n of nodes) {
+      for (const p of [...n.input_ports,...n.output_ports,...n.bidir_ports,...n.power_ports]) {
+        if (!p.pin_number) continue;
+        const id = n.refdes+'.'+p.pin_number;
+        const text = [id,p.pin_name!==p.pin_number && p.pin_name,p.net].filter(Boolean).join(' · ');
+        ports.set(id,{n,p,text,paths:new Set(),direct:new Set(),indirect:false});
+      }
+    }
+    // Ground is not a signal edge. Only resolve the resistor on a private LED leg.
+    for (const [net,d] of Object.entries(directory)) {
+      if (!['ground','power'].includes(d.net_class)) continue;
+      for (const id of d.pins) {
+        const ref = id.slice(0,id.lastIndexOf('.'));
+        if (!rails.has(ref)) rails.set(ref,[]);
+        rails.get(ref).push({id,net,kind:d.net_class});
+      }
+    }
+    for (const [id,t] of ports) {
+      const d = directory[t.p.net];
+      if (!d || d.pins.length!==2 || !d.pins.includes(id) || !['ground','power_in'].includes(t.p.direction)) continue;
+      if (['ground','power'].includes(d.net_class)) continue;
+      const other = d.pins.find(x => x!==id);
+      if (!other) continue;
+      const ref = other.slice(0,other.lastIndexOf('.')), ends = rails.get(ref);
+      if (!d.shunt_refs.includes(ref) || ends?.length!==1 || ends[0].kind!==(t.p.direction==='ground'?'ground':'power')) continue;
+      t.paths.add(other+' — '+ends[0].id+' · '+ends[0].net);
+      t.indirect = true;
+    }
+    for (const e of edges) {
+      const rows = [];
+      for (const pair of e.pin_pairs) {
+        const a = e.source_ref+'.'+pair.source_pin, b = e.target_ref+'.'+pair.target_pin;
+        const x = ports.get(a), y = ports.get(b);
+        if (!x || !y || x.p.net!==pair.source_net || y.p.net!==pair.target_net) {
+          rows.push('');
+          continue;
+        }
+        const indirect = x.p.net!==y.p.net;
+        // A bundled edge can have different series parts for each pin pair.
+        const links = indirect ? (e.series_components || []).filter(c =>
+          c.nets.includes(x.p.net) && c.nets.includes(y.p.net)) : [];
+        const via = links.length===1 ? links[0].refdes+' — ' : '';
+        rows.push(x.text+' — '+via+y.text);
+        for (const [local,peer,ref] of [[x,y,b],[y,x,a]]) {
+          local.paths.add(via+peer.text);
+          local.indirect ||= indirect;
+          if (!indirect && e.domain!=='power' && ['mcu_soc','transceiver_ic','power_converter','power_switch'].includes(peer.n.kind)) {
+            local.direct.add(ref);
+          }
+        }
+      }
+      lines.set(e.edge_id,rows);
+    }
+    return {ports,lines};
+  }
+
+  // Incoming/outgoing are layout sides. A selected edge can run backwards
+  // across a card or share a bundle with a completely different port.
+  function topologyPortColumns(box, chosen, traces) {
+    const n = box.n;
+    const indicator = n.category_zh === '电源指示灯';
+    const control = n.category_zh==='指示灯' && n.input_ports.length===1 &&
+      n.power_ports.length===1 && !n.output_ports.length && !n.bidir_ports.length;
+    const lowSide = control && n.power_ports[0].direction==='power_in';
+    const columns = control ? (lowSide ? [n.power_ports,n.input_ports] : [n.input_ports,n.power_ports]) : [
+      [...n.input_ports,...n.power_ports.filter(p => p.direction === 'power_in')],
+      [...n.output_ports,...n.bidir_ports,...n.power_ports.filter(p => p.direction === (indicator ? 'ground' : 'power_out'))],
+    ];
+    const labels = new Map();
+    if (chosen.size) {
+      for (const wire of [...box.incoming,...box.outgoing]) {
+        for (const e of wire.edges) {
+          if (!chosen.has(e.edge_id)) continue;
+          const side = e.source_ref === n.refdes ? 'source' : 'target';
+          if (e[side+'_ref'] !== n.refdes) continue;
+          for (const pair of e.pin_pairs) labels.set(pair[side+'_pin'],e.label);
+        }
+      }
+    }
+    return columns.map((pins,i) => {
+      const title = indicator || control ? (i ? '回流' : lowSide || indicator ? '受电' : '输入') : (i ? '出/双' : '入');
+      const pin = pins.find(p => labels.has(p.pin_number)) || pins.find(p => p.bus_group) || pins[0];
+      const result = {title:title+' '+pins.length,name:pin && (labels.get(pin.pin_number) || pin.bus_group || pin.net)};
+      const t = pin && traces?.ports.get(n.refdes+'.'+pin.pin_number);
+      if (t && t.p.net===pin.net) {
+        if (t.indirect || indicator || control) result.name = pin.net;
+        if (!t.indirect && t.direct.size===1 && n.category_zh==='指示灯') result.name = [...t.direct][0];
+        result.tooltip = [t.text,...Array.from(t.paths,s=>'↳ '+s)].join('\n');
+      }
+      return result;
+    });
+  }
+
   function TopologyGraph(canvas, onSelect, onExpand) {
     const ctx = canvas.getContext('2d'), map = $('topoMap'), mini = map.getContext('2d');
     const interaction = kind => EpTelemetry.recordCanvasInteraction('topology',kind);
     const expanded = new Set();
-    let roles, drawOrder = [];
+    const tip = $('topoHover');
+    let clickReady = false, firstTarget, hoverPoint;
+    let roles, traces, drawOrder = [];
+    function setTopology(data) { traces = data && topologyPinTraces(data); }
     function setRoles(next) { roles = next; }
     let scene, selected = new Set(), chosen = new Set(), hits = [];
     let zoom = 1, dx = 0, dy = 0, drag, frame, mapView, mapDrag, fitted = true;
@@ -29,6 +128,7 @@
       requestDraw();
     }
     function layout(nodes,edges,route,wire,auto = false) {
+      firstTarget = null;
       const options = {
         route,vertical:$('topoVertical').checked,group:$('topoGroup').checked,expanded,
         aspect:Math.max(.5,(canvas.clientWidth-36)/Math.max(1,canvas.clientHeight-68)),
@@ -67,7 +167,10 @@
         const same = wire.edges.every(e => e.label===edge.label);
         const name = wire.label || (same ? clockNet || edge.label : family)+suffix;
         const title = wire.label || [...new Set([name,...wire.edges.flatMap(e => [e.label,...e.nets])])].slice(0,8).join(' · ');
-        const hit = { wire,edge,title:title+(wire.harness ? '\n单击查看各支路' : wire.bus && !scene.bus ? '\n双击展开连接' : '') };
+        const rows = wire.edges.flatMap(e => traces?.lines.get(e.edge_id) || []);
+        const details = scene.bus ? rows.slice(wire.pairIndex,wire.pairIndex+1) : rows.slice(0,8);
+        if (!scene.bus && rows.length>8) details.push('另有 '+(rows.length-8)+' 对引脚');
+        const hit = { wire,edge,title:[title,...details].join('\n')+(wire.harness ? '\n单击查看各支路' : wire.bus && !scene.bus ? '\n双击展开连接' : '') };
         wire.thick = bundled;
         (selectedEdge ? front : back).push({wire,edge,active:!!selectedEdge,hit,name});
       }
@@ -124,7 +227,7 @@
       EpWatermark.stampCanvasTile(mini);
     }
     function draw() {
-      if (!scene || !canvas.clientWidth || !canvas.clientHeight) return;
+      if (!scene || !canvas.clientWidth || !canvas.clientHeight) return clearHover();
       const [w,h] = prepare(ctx);
       const css = getComputedStyle(canvas);
       const style = TopologyStyles.current;
@@ -172,7 +275,6 @@
       hits = [];
       const bounds = scene.boxes.map(b => [dx+b.x*zoom,dy+b.y*zoom,b.w*zoom,b.h*zoom]);
       const occupied = bounds.slice(), annotations = [];
-      const activeWire = wire => wire.edges.some(e => chosen.has(e.edge_id));
       const screen = ([x,y]) => [dx+x*zoom,dy+y*zoom];
       for (const {wire,edge,active,hit,name} of drawOrder) {
         const points = wire.points.map(screen);
@@ -330,17 +432,11 @@
             label(pin,x+(index ? inset : bw-inset),y+(64+i*26)*zoom,bw-2*inset,muted,index ? 'left':'right');
           });
         } else if ($('topoPorts').checked) {
-          const columns = [
-            [...n.input_ports,...n.power_ports.filter(p => p.direction === 'power_in')],
-            [...n.output_ports,...n.bidir_ports,...n.power_ports.filter(p => p.direction === 'power_out')],
-          ];
-          columns.forEach((pins,i) => {
+          topologyPortColumns(b,chosen,traces).forEach(({title,name,tooltip},i) => {
             const px = i ? x+bw-inset-corner*(card.shape==='triangle' ? .5 : 1) : x+inset, align = i ? 'right' : 'left';
-            const wire = b[i ? 'outgoing' : 'incoming'].find(activeWire);
-            const e = wire?.edges.find(e => chosen.has(e.edge_id));
-            const group = e?.label || pins.find(p => p.bus_group)?.bus_group;
-            label((i ? '出/双 ' : '入 ')+pins.length,px,y+bh*(zoom>=.82 ? .65 : .80),bw/2-inset,muted,align);
-            if (zoom>=.82 && $('topoNames').checked) label(group || pins[0]?.net,px,y+bh*.85,bw/2-inset,ink,align);
+            label(title,px,y+bh*(zoom>=.82 ? .65 : .80),bw/2-inset,muted,align);
+            if (zoom>=.82 && $('topoNames').checked) label(name,px,y+bh*.85,bw/2-inset,ink,align);
+            if (tooltip) hits.push({x:x+i*bw/2,y:y+bh*.55,w:bw/2,h:bh*.45,box:b,title:tooltip,port:true});
           });
         }
       });
@@ -352,14 +448,36 @@
       $('topoZoom').textContent = Math.round(zoom*100)+'%';
       EpWatermark.stampCanvasTile(ctx);
       paintMap(color,w,h);
+      if (hoverPoint) hover(hoverPoint);
     }
-    function hit(ev) {
+    function hit({offsetX:x,offsetY:y}) {
       for (let i=hits.length-1; i>=0; i--) {
         const b = hits[i];
-        if (ev.offsetX>=b.x && ev.offsetX<=b.x+b.w && ev.offsetY>=b.y && ev.offsetY<=b.y+b.h) return b;
+        if (x>=b.x && x<=b.x+b.w && y>=b.y && y<=b.y+b.h) return b;
       }
     }
+    function clearHover() {
+      hoverPoint = null;
+      if (!tip.hidden) tip.hidden = true;
+      if (!drag) canvas.style.cursor = '';
+    }
+    function hover({offsetX:x,offsetY:y}) {
+      hoverPoint = {offsetX:x,offsetY:y};
+      const item = canvas.dataset.tool==='Select' && hit(hoverPoint);
+      if (!item) return clearHover();
+      if (!tip.hidden && tip.textContent===item.title) return;
+      const left = x < canvas.clientWidth/2, below = y < canvas.clientHeight/2;
+      tip.style.left = (x+(left ? 12 : -12))+'px';
+      tip.style.top = (y+(below ? 12 : -12))+'px';
+      tip.style.transform = 'translate('+(left ? 0 : '-100%')+','+(below ? 0 : '-100%')+')';
+      tip.textContent = item.title;
+      tip.hidden = false;
+      canvas.style.cursor = 'pointer';
+    }
+    canvas.addEventListener('pointerleave',clearHover);
     function tool(name) {
+      clearHover();
+      firstTarget = null;
       canvas.dataset.tool = name;
       for (const t of ['Select','Pan','Box']) $('btnTopo'+t).setAttribute('aria-pressed',String(name===t));
     }
@@ -367,41 +485,78 @@
       ev.preventDefault();
       scale(zoom*Math.exp(-ev.deltaY*.0015),ev.offsetX,ev.offsetY);
     },{ passive:false });
+    const topoControls = () => (
+      typeof getCanvasControls === 'function'
+        ? getCanvasControls()
+        : { leftDrag: 'pan', middleDrag: 'pan', middleClick: 'fit_view', rightDrag: 'pan', rightClick: 'clear_selection', sideBackClick: 'view_back', sideForwardClick: 'view_forward' }
+    );
     canvas.addEventListener('pointerdown',ev => {
-      if (ev.button>1) return;
-      canvas.setPointerCapture(ev.pointerId);
-      const kind = ev.button===1 ? 'pan' : canvas.dataset.tool.toLowerCase();
-      drag = {kind,x:ev.offsetX,y:ev.offsetY,ex:ev.offsetX,ey:ev.offsetY,dx,dy};
-      canvas.dataset.drag = kind;
-    });
-    canvas.addEventListener('pointermove',ev => {
-      if (!drag) {
-        const item = hit(ev);
-        canvas.title = item?.title || '滚轮缩放 · 拖动平移 · 双击器件查看上下游';
-        canvas.style.cursor = item && canvas.dataset.tool==='Select' ? 'pointer' : '';
+      clearHover();
+      clickReady = false;
+      if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+      if (ev.button === 3 || ev.button === 4) {
+        const ctrl = topoControls();
+        const act = ev.button === 3 ? ctrl.sideBackClick : ctrl.sideForwardClick;
+        if (act === 'fit_view') fit();
+        else if (act === 'clear_selection') onSelect(null);
+        else if (act === 'zoom_in') scale(zoom * 1.25);
+        else if (act === 'zoom_out') scale(zoom / 1.25);
         return;
       }
+      if (ev.button > 2) return;
+      const ctrl = topoControls();
+      const toolMode = canvas.dataset.tool.toLowerCase();
+      let kind = null;
+      if (ev.button === 1) kind = ctrl.middleDrag === 'pan' ? 'pan' : 'aux';
+      else if (ev.button === 2) kind = ctrl.rightDrag === 'pan' ? 'pan' : 'aux';
+      else if (ev.button === 0) {
+        if (toolMode === 'box') kind = 'box';
+        else if (toolMode === 'pan') kind = 'pan';
+        else kind = 'select';
+      }
+      if (!kind) return;
+      canvas.setPointerCapture(ev.pointerId);
+      drag = {kind,btn:ev.button,x:ev.offsetX,y:ev.offsetY,ex:ev.offsetX,ey:ev.offsetY,dx,dy,
+        moved:false,panOnDrag:ctrl.leftDrag==='pan'};
+    });
+    canvas.addEventListener('auxclick',ev => {
+      if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+    });
+    canvas.addEventListener('contextmenu',ev => {
+      const ctrl = topoControls();
+      if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
+    });
+    canvas.addEventListener('pointermove',ev => {
+      if (!drag) return hover(ev);
       drag.ex = ev.offsetX;
       drag.ey = ev.offsetY;
-      if (drag.kind!=='box') {
+      if (!drag.moved) {
+        if (Math.hypot(drag.ex-drag.x,drag.ey-drag.y)<4) return;
+        drag.moved = true;
+        if (drag.kind==='select' && drag.panOnDrag) drag.kind = 'pan';
+        canvas.dataset.drag = drag.kind;
+      }
+      if (drag.kind==='pan') {
         dx = drag.dx+drag.ex-drag.x;
         dy = drag.dy+drag.ey-drag.y;
-        if (Math.hypot(dx-drag.dx,dy-drag.dy)>3) fitted = false;
+        fitted = false;
         canvas.style.cursor = 'grabbing';
       }
-      requestDraw();
+      if (drag.kind==='pan' || drag.kind==='box') requestDraw();
     });
     function endDrag() {
+      if (drag?.kind==='box' && drag.moved) requestDraw();
       drag = null;
       delete canvas.dataset.drag;
       canvas.style.cursor = '';
-      requestDraw();
     }
     canvas.addEventListener('pointercancel',endDrag);
     canvas.addEventListener('pointerup',ev => {
       if (!drag) return;
-      const {x,y,kind} = drag, x2 = ev.offsetX, y2 = ev.offsetY;
+      const {x,y,kind,btn,moved} = drag, x2 = ev.offsetX, y2 = ev.offsetY;
       endDrag();
+      const shortClick = !moved && Math.hypot(x2-x,y2-y) < 4;
+      if (!shortClick) firstTarget = null;
       if (kind === 'box') {
         const bw = Math.abs(x2-x), bh = Math.abs(y2-y);
         if (Math.min(bw,bh)>5) {
@@ -410,16 +565,30 @@
           scale(zoom*Math.min(2*cx/bw,2*cy/bh)*.9);
         }
         tool('Select');
-      } else if (kind==='select' && Math.hypot(x2-x,y2-y)<4) {
-        const target = hit(ev);
-        onSelect(target);
-        interaction('click');
-      } else interaction('pan');
+      } else if (btn === 0 && kind === 'select' && shortClick) {
+        clickReady = true;
+      } else if ((btn === 1 || btn === 2) && shortClick) {
+        const ctrl = topoControls();
+        const act = btn === 1 ? ctrl.middleClick : ctrl.rightClick;
+        if (act === 'fit_view') fit();
+        else if (act === 'clear_selection') onSelect(null);
+        else if (act === 'zoom_in') scale(zoom * 1.25);
+        else if (act === 'zoom_out') scale(zoom / 1.25);
+      } else if (kind === 'pan' && !shortClick) interaction('pan');
     });
-    canvas.addEventListener('dblclick',ev => {
-      if (canvas.dataset.tool!=='Select') return;
-      const target = hit(ev);
-      if (target) onExpand(target);
+    canvas.addEventListener('click',ev => {
+      if (!clickReady || ev.button!==0) return;
+      clickReady = false;
+      // Opening the inspector can refit the graph between the two clicks.
+      if (ev.detail===2 && firstTarget) {
+        const target = firstTarget;
+        firstTarget = null;
+        onExpand(target);
+        return;
+      }
+      firstTarget = hit(ev);
+      onSelect(firstTarget);
+      interaction('click');
     });
     function moveMap(ev) {
       if (!mapView) return;
@@ -446,5 +615,5 @@
     const resize = () => fitted ? fit() : requestDraw();
     new ResizeObserver(resize).observe(canvas);
     new MutationObserver(requestDraw).observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
-    return {layout,highlight,fit,resize,requestDraw,setRoles,expanded,cancel:() => { endDrag(); tool('Select'); }};
+    return {layout,highlight,fit,resize,requestDraw,setRoles,setTopology,expanded,cancel:() => { endDrag(); tool('Select'); }};
   }

@@ -312,6 +312,7 @@ def _classify_net(name: str, net_names: set[str] | None = None) -> NetInfo:
         is_ground=is_ground_like_net(name),
         is_power=is_power_or_supply_net(name),
         is_high_speed=classify_high_speed_net_name(name, board_net_names=net_names),
+        high_speed_inferred=True,
     )
 
 
@@ -829,6 +830,7 @@ class _ParsedBoardState:
     def __init__(self) -> None:
         self.decoder = json.JSONDecoder()
         self.seen_pcb_dochead = False
+        self.skipped_pcb_docs = 0
         self.board_title: str | None = None
         self.fp_pads: dict[str, dict[str, dict[str, Any]]] = {}
         self.fp_origins_mil: dict[str, Point2D] = {}
@@ -926,7 +928,10 @@ class _ParsedBoardState:
                         current_doc_uuid = str(payload.get("uuid") or "")
                         if current_doc_type == "PCB":
                             pcb_number += 1
-                            if pcb_ordinal is not None and pcb_number != pcb_ordinal:
+                            # One geometry must never contain several independent PCBs.
+                            if pcb_ordinal is None and pcb_number > 1:
+                                self.skipped_pcb_docs += 1
+                            if pcb_number != (pcb_ordinal if pcb_ordinal is not None else 1):
                                 current_doc_type = None
                                 continue
                             self.seen_pcb_dochead = True
@@ -1416,6 +1421,7 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
     min_via_pad_mm: float | None = None
     default_via_pad_mm: float | None = None
     min_clearance_mm: float | None = None
+    track_to_track_mm: float | None = None
     hole_clearance_mm: float | None = None
     min_trace_width_mm: float | None = None
     default_trace_width_mm: float | None = None
@@ -1446,13 +1452,21 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
             spacing_list = ctx.get("safeSpacing")
             if isinstance(spacing_list, list):
                 vals: list[float] = []
+                track_limits: list[float] = []
                 for entry in spacing_list:
                     if not isinstance(entry, dict) or not entry.get("isOpen", True):
                         continue
                     matrix = entry.get("content")
                     if not isinstance(matrix, list):
                         continue
-                    for row in matrix:
+                    # SAFE uses a lower triangle. The first diagonal entry is
+                    # track-to-track. Drill, outline and other non-copper rows
+                    # must not skew the typical copper spacing.
+                    if matrix and isinstance(matrix[0], list) and matrix[0]:
+                        gap = _positive_mil_to_mm(matrix[0][0])
+                        if gap is not None:
+                            track_limits.append(gap)
+                    for row in matrix[:7]:
                         if not isinstance(row, list):
                             continue
                         for cell in row:
@@ -1462,6 +1476,8 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
                 if vals:
                     vals.sort()
                     min_clearance_mm = vals[len(vals) // 2]
+                    if track_limits:
+                        track_to_track_mm = max(track_limits)
         elif category == "OTHER":
             if hole_clearance_mm is None:
                 hole_clearance_mm = _positive_mil_to_mm(ctx.get("holeClearance"))
@@ -1567,6 +1583,7 @@ def _parse_board_design_rules(rule_records: dict[str, dict[str, Any]]) -> BoardD
         min_via_pad_mm=min_via_pad_mm,
         default_via_pad_mm=default_via_pad_mm,
         min_clearance_mm=min_clearance_mm,
+        track_to_track_mm=track_to_track_mm,
         hole_clearance_mm=hole_clearance_mm,
         min_trace_width_mm=min_trace_width_mm,
         default_trace_width_mm=default_trace_width_mm,
@@ -1637,6 +1654,11 @@ def _assemble_board(
     silkscreen_texts: list[SilkscreenText] = []
     outline_paths: list[tuple[Point2D, ...]] = []
     parse_warnings: list[str] = []
+    if state.skipped_pcb_docs:
+        parse_warnings.append(
+            f"Multiple PCB documents: loaded only the first of {state.skipped_pcb_docs + 1}. "
+            "Select a PCB explicitly to inspect another document."
+        )
 
     # LINE -> TraceSegment (and Layer 11 board-outline segments)
     for pl in state.records["LINE"].values():

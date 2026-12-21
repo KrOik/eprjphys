@@ -73,7 +73,7 @@
                 <select id="fltC1Unit" aria-label="C1 单位">
                   <option value="1e-12">pF</option>
                   <option value="1e-9" selected>nF</option>
-                  <option value="1e-6">uF</option>
+                  <option value="1e-6">µF</option>
                 </select>
               </div>
             </div>
@@ -97,7 +97,7 @@
                 <select id="fltC2Unit" aria-label="C2 单位">
                   <option value="1e-12">pF</option>
                   <option value="1e-9" selected>nF</option>
-                  <option value="1e-6">uF</option>
+                  <option value="1e-6">µF</option>
                 </select>
               </div>
             </div>
@@ -121,7 +121,7 @@
                 <select id="fltC3Unit" aria-label="C3 单位">
                   <option value="1e-12">pF</option>
                   <option value="1e-9" selected>nF</option>
-                  <option value="1e-6">uF</option>
+                  <option value="1e-6">µF</option>
                 </select>
               </div>
             </div>
@@ -132,7 +132,7 @@
                 <input type="number" id="fltLVal" step="any" min="0" aria-label="L 数值" />
                 <select id="fltLUnit" aria-label="L 单位">
                   <option value="1e-9">nH</option>
-                  <option value="1e-6" selected>uH</option>
+                  <option value="1e-6" selected>µH</option>
                   <option value="1e-3">mH</option>
                 </select>
               </div>
@@ -276,7 +276,7 @@
               <span title="工作电压 V_RWM (V)">工作电压 V_RWM (V)</span>
               <input type="number" id="fltEsdVoltage" value="5" step="0.1" min="1" max="60" />
             </label>
-            <label class="flt-field" title="单线允许的最大寄生结电容 Cj（高速信号越小越好）">
+            <label class="flt-field" title="单线允许的最大寄生结电容 Cj">
               <span title="寄生电容上限 (pF)">寄生电容上限 (pF)</span>
               <input type="number" id="fltEsdCap" value="3" step="0.1" min="0.1" max="1000" />
             </label>
@@ -409,7 +409,6 @@
       </div>
       <div class="flt-modal-shortcut">
         <button type="button" class="btn btn-xs" id="btnFltCustomFromCurrent">从当前参数填入</button>
-        <span class="flt-muted">可将当前计算器中的拓扑与器件参数一键带入</span>
       </div>
       <form id="fltCustomForm" class="flt-form flt-modal-body" novalidate>
         <div id="fltCustomError" class="flt-alert-warn" role="alert" hidden></div>
@@ -463,7 +462,7 @@
             <select id="fltCustomC1Unit" aria-label="自定义 C1 单位">
               <option value="1e-12">pF</option>
               <option value="1e-9" selected>nF</option>
-              <option value="1e-6">uF</option>
+              <option value="1e-6">µF</option>
             </select>
           </div>
         </div>
@@ -487,7 +486,7 @@
             <select id="fltCustomC2Unit" aria-label="自定义 C2 单位">
               <option value="1e-12">pF</option>
               <option value="1e-9" selected>nF</option>
-              <option value="1e-6">uF</option>
+              <option value="1e-6">µF</option>
             </select>
           </div>
         </div>
@@ -511,7 +510,7 @@
             <select id="fltCustomC3Unit" aria-label="自定义 C3 单位">
               <option value="1e-12">pF</option>
               <option value="1e-9" selected>nF</option>
-              <option value="1e-6">uF</option>
+              <option value="1e-6">µF</option>
             </select>
           </div>
         </div>
@@ -522,7 +521,7 @@
             <input type="number" id="fltCustomLVal" step="any" min="0" aria-label="自定义 L 数值" />
             <select id="fltCustomLUnit" aria-label="自定义 L 单位">
               <option value="1e-9">nH</option>
-              <option value="1e-6" selected>uH</option>
+              <option value="1e-6" selected>µH</option>
               <option value="1e-3">mH</option>
             </select>
           </div>

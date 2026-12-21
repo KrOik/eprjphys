@@ -37,6 +37,9 @@ EXPECTED = {
     "LAY_CRYSTAL_VIA": 1,
     "EXTERNAL_HEADER_UNPROTECTED_POWER": 5,
     "EXTERNAL_PORT_MISSING_ESD_PROTECTION": 3,
+    "LAY_ACUTE_ANGLE": 8,
+    "LAY_COPPER_EDGE_CLEARANCE": 2,
+    "LAY_TOMBSTONE_ASYMMETRY": 10,
 }
 
 
@@ -74,7 +77,7 @@ def _sample():
 def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     before = hashlib.sha256(DEMO.read_bytes()).digest()
     output = tmp_path / "report.json"
-    assert main(["board", "readiness", str(DEMO), "--out-json", str(output)]) == 0
+    assert main(["board", "readiness", str(DEMO), "--limit", "50", "--out-json", str(output)]) == 0
     cli = json.loads(output.read_text(encoding="utf-8"))
     _sealed(cli)
     audit = cli["layout_audit"]
@@ -228,11 +231,11 @@ def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
         assert ready["layout_audit"]["omitted"] == sum(EXPECTED.values()) - 1
         small = post("analyze", top_n=1, skip_return_path=True)
         assert small["layout_audit"]["omitted"] == sum(EXPECTED.values()) - 1
-        full = post("analyze", top_n=30, skip_return_path=True)
+        full = post("analyze", top_n=50, skip_return_path=True)
         assert full["summary"]["cache_hit"]
         assert full["summary"]["layout_findings_count"] == sum(EXPECTED.values())
         assert not full["layout_audit"]["omitted"]
-        worker = post("analyze", use_worker=True, top_n=30, skip_return_path=True)
+        worker = post("analyze", use_worker=True, top_n=50, skip_return_path=True)
         assert worker["summary"]["worker_isolated"]
         for response in (full, worker):
             manual = [r for r in response["findings"] if r["category"] == "layout"]

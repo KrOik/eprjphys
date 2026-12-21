@@ -76,7 +76,8 @@ const updateRailsTabBadge = noop, updateDirtyUi = noop, renderIntentDrawer = noo
 const clearEdaHighlights = noop, loadIntentFromBridge = noop, setConnStatus = noop;
 const seedRailRolesFromRails = () => ({});
 const updateCachePill = noop, setParseWarnings = noop, hideCanvasTooltip = noop;
-const computeDropPct = () => null, showBanner = noop, fileOrBlobToBase64 = async () => 'test';
+const banners = [];
+const computeDropPct = () => null, showBanner = (...args) => banners.push(args), fileOrBlobToBase64 = async () => 'test';
 function showErrorBanner(err) {throw err;}
 const requests = [], guards = [];
 const allowed = {allowed:true, assessment:{isLarge:false}};
@@ -141,6 +142,31 @@ def _run_js(source: str) -> None:
         [node, "-"], input=script, capture_output=True, encoding="utf8", cwd=ROOT, timeout=15
     )
     assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr
+
+
+def test_legacy_free_split_is_not_shown_as_supply_current() -> None:
+    _run_js(
+        r"""
+const data = result('A','T');
+const env = {version:1, decision:'allocation_sensitive',
+  summary_zh:'A U2 单独取电最先受限，约 0.457 A。只带板载负载约 0.686 A。' +
+    '优化分流后合计最多约 3.41 A，各支路上限不能相加。是否超限取决于实际分流。',
+  branches:[{ref:'U4',i_max_a:3.41}]};
+Object.assign(data.summary, {performance_mode:true, safe_current_envelope:env, skipped_sinks:['TP1']});
+applyAnalysisResult(data,'client','A',false);
+const [message, level] = banners.at(-1);
+assert.equal(level,'warn');
+assert.match(message,/补充各支路电流.*已自动跳过/);
+assert.doesNotMatch(message,/0\.457|3\.41|0\.686|全量求解|性能模式/);
+assert.equal(env.branches[0].i_max_a,3.41);
+const old = envelopeSummaryText({version:2, net:'+3V3', decision:'unknown',
+  summary_zh:'+3V3 仅看铜路，LED4 单独取电时最先受限，约 1.25 A。实际负载未知，1 A 仅用于试算。'});
+assert.match(old,/供电预算和负载电流/);
+assert.doesNotMatch(old,/LED4|1 A|1\.25/);
+const current = '负载 0.6 A 超过供电预算 0.5 A。';
+assert.equal(envelopeSummaryText({version:2,summary_zh:current}),current);
+"""
+    )
 
 
 def test_scene_fallback_holes_ties_and_backend_priority() -> None:
@@ -339,7 +365,7 @@ assert.equal(state.lastCacheOrigin,null);
 assert.equal(state.activeTarget.net,'VDD');
 assert.equal(state.activeLayer,'B');
 assert.deepEqual($('railSelect').children.map(opt=>opt.value),['VDD','B','A','X<&>']);
-assert.equal($('railSelect').children[0].textContent,'VDD 1.2V');
+assert.equal($('railSelect').children[0].textContent,'VDD 1.2 V');
 assert.deepEqual(railsByVoltage([
   {net:'V12',nominal_voltage_v:12},{net:'NC'}, {net:'NEG',nominal_voltage_v:-1.2},
   {net:'V3_10',nominal_voltage_v:3.3},{net:'V3_2',nominal_voltage_v:3.3}

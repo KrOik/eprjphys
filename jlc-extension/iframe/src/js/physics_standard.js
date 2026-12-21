@@ -5,30 +5,6 @@
     let edition = 'standard';
     try { if (localStorage.getItem(key) === 'advanced') edition = 'advanced'; } catch (_) {}
     const standard = () => edition === 'standard';
-    // Use the rail's EDS stroke and sizing. Match by action, not by drag order.
-    const railPaths = {
-      physics:'M14 2 4 14h7l-1 8 10-12h-7z',
-      review:'M3 8V4h5m8 0h5v4M3 16v4h5m12 0-5-5 M16 11a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
-      signoff:'M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5z M8 11l3 3 5-5',
-      versions:'M6 3v12m0 0a3 3 0 1 1 0 6 3 3 0 1 1 0-6m12-6a3 3 0 1 1 0-6 3 3 0 1 1 0 6c0 6-5 9-9 9',
-      analytics:'M3 3v18h18M6 13l5-6 4 2 6-6M8 17v-2m5 2v-5m5 5V9',
-      btnRailGndReturn:'M2 11v2m4-6v10m4-14v18m4-13v8m4-11v14m4-9v4',
-      btnRailTopology:'M3 3h7v6H3zm11 12h7v6h-7zM6 9v6q0 3 3 3h5',
-      btnRailSilkscreen:'M4 21h16M4 17v-2q0-2 3-2h2c2-2-1-5-1-7a4 4 0 1 1 8 0c0 2-3 5-1 7h2q3 0 3 2v2z',
-      btnRailFilter:'M3 6h7v3a3.5 3.5 0 1 1-7 0zM5 3v3m3-3v3m-1.5 7v5a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v5M15 18v-4a3 3 0 0 1 6 0v4zM17 18v3m2-3v3',
-      btnRailRules:'M5 3v5m0 4v9m7-18v10m0 4v4m7-18v3m0 4v11M3 8h4v4H3zM10 13h4v4h-4zM17 6h4v4h-4z',
-    };
-    const railIcons = new Map();
-    function syncRailIcons() {
-      document.querySelectorAll('.eds-rail-item').forEach(btn=>{
-        const icon = btn.querySelector('.eds-rail-icon');
-        const path = railPaths[btn.dataset.ws || btn.id];
-        if (!icon || !path) return;
-        if (!railIcons.has(icon)) railIcons.set(icon,icon.firstElementChild);
-        if (!standard()) return icon.replaceChildren(railIcons.get(icon));
-        icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="'+path+'"/></svg>';
-      });
-    }
     const active = () => standard() && Router.current() === 'physics';
     const app = () => $('edsApp');
     const drawers = { advBar:'高级求解参数', intentDrawer:'供电与负载', stitchDrawer:'四步缝合与扇出' };
@@ -40,7 +16,7 @@
     const menuItems = {
       studies: [
         ['电源与载流',['全板电源','rails'],['压降与载流','hotspots'],['过孔载流','vias']],
-        ['信号与回流',['地平面跨分割','splits'],['阻抗与差分','impedance'],['阻抗与阶跃','zprofile'],['开关串扰','crosstalk']],
+        ['信号与回流',['地平面跨分割','splits'],['阻抗与差分','impedance'],['阻抗与阶跃','zprofile'],['开关电源噪声耦合','crosstalk']],
         ['改板',['四步缝合与扇出','btnStitchToggle']],
       ],
       more: [
@@ -80,6 +56,10 @@
           }
           return button(title, `data-choice="${id}" ${$(id)?.disabled?'disabled':''}`, 'so-menu-item');
         }).join('')).join('<div class="so-menu-sep"></div>');
+      if (name === 'studies') {
+        const signal = document.querySelector('[data-rtab="impedance"] svg');
+        if (signal) el.querySelector('[data-choice="impedance"]').prepend(signal.cloneNode(true));
+      }
       el.hidden = false;
       el.classList.add('open');
       const rect = btn.getBoundingClientRect();
@@ -134,7 +114,7 @@
       $('stdStitchList').hidden = side !== 'stitchDrawer' || !currentPlan();
       if (side || preview) $('edsInspectorTitle').textContent = '检查器 · ' + (drawers[side] || '试算方案');
       $('stdBack').hidden = !(selected || side || preview || expanded || state.activeRightTab !== 'overview');
-      $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && !selected && !side);
+      $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && (!selected || expanded) && !side);
       $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
       $('stdActions').querySelector('[data-std-click]').disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
       syncInspectorCollapseState();
@@ -213,7 +193,6 @@
       }
       edition = next === 'advanced' ? next : 'standard';
       WorkspaceLayout.syncEdition();
-      syncRailIcons();
       state.overviewFindingFilter = 'all';
       try { localStorage.setItem(key,edition); } catch (_) {
         showBanner('面板已切换。当前环境无法保存偏好，本次关闭后将恢复默认。','warn');
@@ -268,7 +247,7 @@
       const net = s.net || $('railSelect').value;
       add(electrical.length === 1 && electrical[0].rule_code === 'PHY_CURRENT_DENSITY' ? '走线电流集中' : '电热与载流',
         [net,electrical.length === 1 && electrical[0].layer_display].filter(Boolean).join(' · '),
-        electrical.length, electrical[0]?.headline || electrical[0]?.title || '查看压降、温升与过孔负载','electrical',electrical);
+        electrical.length, electrical.length ? findingSummary(electrical[0]).title : '','electrical',electrical);
       const total = s.counts?.splits?.total ?? s.split_crossings_count ?? returns.length;
       const nets = new Set(returns.map(r=>r.net).filter(Boolean));
       add('高速回流不连续',returns.length >= total && nets.size === 1 ? [...nets][0] : '全板信号',total,
@@ -297,6 +276,7 @@
       state.overviewFindingFilter = group.tab === 'layout' ? 'layout' : 'electrical';
       if (state.issueFilters) delete state.issueFilters.overview;
       switchRightTab('overview');
+      focusFirstOverviewRow();
     }
     function verdict(groups) {
       const s = state.analysis?.summary;
@@ -306,12 +286,25 @@
         host.textContent = state.analysisProgress?.stopped ? '检查中断 · 仅有部分结果' : s ? '正在补全检查结果…' : '等待检查';
         return;
       }
+      const env = s.safe_current_envelope;
+      if (env?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(env.decision)) {
+        const failed = env.decision === 'exceeds';
+        const summaryText = envelopeSummaryText(env);
+        host.innerHTML = row(EDS.VerdictBadge(failed ? 'fail' : 'warn',
+          {label:failed ? '电流超限' : '分流待核实'}) + '<span>' + esc(summaryText) + '</span>');
+        host.title = summaryText;
+        return;
+      }
+      if (!g && env?.summary_zh && !['warn','error'].includes(s.health_level)) {
+        host.textContent = host.title = envelopeSummaryText(env);
+        return;
+      }
       if (!g && (s.health_basis === 'unit_current_trial' || !s.health_level)) {
-        host.textContent = s.health_basis === 'unit_current_trial' ? '单位电流试算 · 请核对实际负载' : s.overall_summary || '请核对检查范围';
+        host.textContent = s.health_basis === 'unit_current_trial' ? '请补充负载电流以判断供电能力' : s.overall_summary || '请核对检查范围';
         return;
       }
       const level = g?.error || s.health_level === 'error' ? 'fail' : g || s.health_level === 'warn' ? 'warn' : 'pass';
-      const text = level === 'pass' ? '检查通过' : level === 'fail' ? '严重' : '警告';
+      const text = level === 'pass' ? (s.safe_current_envelope?.decision === 'unknown' ? '供电能力待核实' : '检查通过') : level === 'fail' ? '严重' : '警告';
       const title = g ? (g.tab === 'electrical' ? (s.net || '') + ' ' : '') + g.title : '检查结果';
       host.innerHTML = row(EDS.VerdictBadge(level,{label:text}) + '<strong>' + esc(title) + '</strong>') +
         row('<span class="eds-ws-subtitle">' + esc(g ? g.scope+' · '+g.count+' 项' : s.overall_summary || '请查看检查详情') +
@@ -355,7 +348,7 @@
       const focused = selected?.kind === 'finding' && selected.item;
       body.classList.add('std-summary');
       const list = focused ? [{title:focused.rule || '选中问题',scope:focused.net || s.net,count:1,
-        msg:focused.headline || focused.title,first:focused,tab:'electrical'}] : groups;
+        msg:findingSummary(focused).title,first:focused,tab:'electrical'}] : groups;
       const html = list.map((g,i) => {
         const action = focused ? '返回总览' : g.tab==='electrical' && g.count===1 ? '定位' : '查看明细';
         const td = t=>`<td><div class="cell-main" title="${esc(t)}">${esc(t)}</div></td>`;
@@ -376,11 +369,11 @@
       const coords = item.x_mm != null && item.y_mm != null ? `(${fmtNum(item.x_mm,2)}, ${fmtNum(item.y_mm,2)}) mm` : '—';
       return section('对象概要',row(severityBadgeHtml(item.severity_level)+'<strong>'+esc(item.rule || item.category || '检查项')+'</strong>')+
         row(esc([item.net,item.layer_display || item.layer,coords].filter(Boolean).join(' · '))))+
-        section('判定依据与改法',findingGuidanceHtml(item))+
+        section('问题说明',findingGuidanceHtml(item))+
         (fixes.length ? section('建议改动',fixes.map(p=>row(esc(p.layer_display || p.layer || '') + spacer + esc(p.target_width_mm != null ?
           fmtNum(p.current_width_mm,3)+' → '+fmtNum(p.target_width_mm,3)+' mm' : p.kind_label || translatePatchKind(p.kind)))).join('')) : '')+
         section('对象操作',(canLocateBoardInEda() || !fixes.length ? findingActionsHtml(item) : '')+(fixes.length ?
-          row(button('试算所选建议','data-std-preview','btn-primary')+'<span class="field-label">不会修改 PCB</span>') : ''))+
+          row(button('试算所选建议','data-std-preview','btn-primary')) : ''))+
         EDS.TechDetails('技术详情',[{label:'规则',value:item.rule_code},{label:'编号',value:item.id}]);
     }
     function select(sel) {
@@ -396,6 +389,10 @@
       const item = sel.item;
       sync();
       if (sel.kind === 'finding' && !expanded && state.activeRightTab === 'overview') renderRightPane();
+      if (sel.kind === 'finding') {
+        if (item.rule_code === 'PHY_CURRENT_DENSITY') selectAnalysisMode('j_a_mm2');
+        return;
+      }
       if (item.x_mm == null || item.y_mm == null) return;
       const {x_mm:x,y_mm:y} = item;
       if (state.analysis?.heatmaps?.some(h=>h.layer === item.layer)) pickPhysicsLayer(item.layer,$('railSelect').value);
@@ -475,7 +472,6 @@
       return true;
     }
     function init() {
-      syncRailIcons();
       params = document.querySelector('.ws-phy-params');
       paramsAnchor = document.createComment('physics controls');
       params.before(paramsAnchor);
@@ -490,7 +486,7 @@
         state.overviewFindingFilter = 'all';
         if (state.issueFilters) delete state.issueFilters.overview;
         renderRightPane();
-        $('rightBody').scrollTop = 0;
+        focusFirstOverviewRow();
       };
       $('stdMenu').onchange = ev=>{
         const id = ev.target.dataset.filter;

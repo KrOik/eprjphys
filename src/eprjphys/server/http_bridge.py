@@ -232,6 +232,8 @@ from eprjphys.report.rule_catalog import (
     IR_DROP_ERROR_PCT,
     IR_DROP_WARN_PCT,
     TEMP_ERROR_C,
+    TEMP_RISE_ERROR_C,
+    TEMP_RISE_WARN_C,
     TEMP_WARN_C,
     rule_catalog_as_dict,
     rule_limit_text,
@@ -317,7 +319,8 @@ from eprjphys.solvers.return_path import (
     SplitCrossing,
     scan_board_return_paths,
 )
-from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
+from eprjphys.solvers.return_voids import AntipadVia
+from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
 from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
     solve_coupled_electro_thermal_from_board,
@@ -462,7 +465,9 @@ MAX_CURRENT_A: float = 1000.0
 MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
-CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v9"
+# Earlier audits and analysis payloads used name-only selection and could
+# identify a plane slot as an antipad without a matching physical opening.
+CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v11"
 
 DEFAULT_IMPEDANCE_ER: float = 4.2
 DEFAULT_SE_TARGET_OHM: float = 50.0
@@ -1013,6 +1018,7 @@ def _restore_crossing(row: dict[str, Any]) -> BoardReturnPathCrossing:
         row, "start_mm", "end_mm", "suggested_stitching_via_mm", "reference_layers_checked"
     )
     values["kind"] = ReturnPathIssueKind(values["kind"])
+    values["antipad_vias"] = tuple(AntipadVia(**v) for v in row.get("antipad_vias", ()))
     return BoardReturnPathCrossing(**values)
 
 
@@ -1035,6 +1041,7 @@ class _ReturnPathCache(_AuditCache):
             return BoardReturnPathReport(
                 board_name=data["board_name"],
                 scanned_nets=data["scanned_nets"],
+                screened_via_escapes=int(data.get("screened_via_escapes", 0)),
                 trace_results=[_restore_trace(t) for t in data["trace_results"]],
                 crossings=[_restore_crossing(c) for c in data["crossings"]],
                 layer_transitions=[_restore_crossing(c) for c in data["layer_transitions"]],
@@ -1818,6 +1825,8 @@ def _build_rails_payload(
                 if i_is_default
                 else ("confirmed" if rail.confirmed else "trial"),
                 "role_source": rail.role_source,
+                "supply_limit_a": rail.supply_limit_a,
+                "load_limits_a": rail.load_limits_a,
                 "optional_load_refs": list(rail.optional_load_refs),
                 "voltage_inferred": rail.voltage_inferred,
                 "confirmed": rail.confirmed,
@@ -3192,6 +3201,8 @@ def _inspect_board_bytes(
         "parse_warnings": list(board.parse_warnings),
         "board_summary": {
             "board_name": board.name,
+            "net_names": sorted(key for key in board.nets if key),
+            "component_refs": sorted({c.refdes for c in board.components if c.refdes}),
             "layers": layers,
             "layer_displays": [layer_display_name(name) for name in layers],
             "bbox_mm": bbox_list,
@@ -3716,7 +3727,9 @@ def _screening_context(entry: CachedBoardEntry, req: Mapping[str, Any], net: str
         entry.intent.analysis.get("safe_current_envelope") or {}, limits
     )
     return {
-        "version": 1,
+        "version": 2,
+        "supply_limit_a": rail.supply_limit_a if rail else None,
+        "load_limits_a": rail.load_limits_a if rail else {},
         "policy": asdict(policy),
         "optional_load_refs": list(rail.optional_load_refs) if rail else [],
         "return_gnd_net": rail.return_gnd_net if rail else None,
@@ -4070,6 +4083,9 @@ def _hotspot_trace_key(
 def _merge_nearby_hotspots(
     hotspots: list[dict[str, Any]],
     traces: Sequence[TraceSegment] | None = None,
+    *,
+    merge_radius_mm: float = _HOTSPOT_MERGE_RADIUS_MM,
+    include_ok: bool = False,
 ) -> list[dict[str, Any]]:
     """Collapse hotspots on the same trace segment (or within a few mm) into the worst one.
 
@@ -4077,10 +4093,16 @@ def _merge_nearby_hotspots(
     Showing five near-identical rows for one bottleneck confuses novice users, so keep the
     first (worst-ranked) hotspot of each cluster and record how many were merged.
     """
+    radius = float(merge_radius_mm)
     kept: list[dict[str, Any]] = []
     by_trace: dict[tuple[str, int], dict[str, Any]] = {}
     for h in hotspots:
-        if h.get("severity_level") == "ok":
+        if not include_ok and h.get("severity_level") == "ok":
+            continue
+        if radius <= 0.0:
+            item = dict(h)
+            item.setdefault("merged_count", 1)
+            kept.append(item)
             continue
         try:
             hx, hy = float(h["x_mm"]), float(h["y_mm"])
@@ -4093,19 +4115,17 @@ def _merge_nearby_hotspots(
             if k.get("layer") != h.get("layer"):
                 continue
             with contextlib.suppress(KeyError, TypeError, ValueError):
-                if math.hypot(float(k["x_mm"]) - hx, float(k["y_mm"]) - hy) <= (
-                    _HOTSPOT_MERGE_RADIUS_MM
-                ):
+                if math.hypot(float(k["x_mm"]) - hx, float(k["y_mm"]) - hy) <= radius:
                     host = k
                     break
         if host is None:
             item = dict(h)
-            item["merged_count"] = 1
+            item["merged_count"] = int(h.get("merged_count", 1))
             kept.append(item)
             if tkey is not None:
                 by_trace[tkey] = item
         else:
-            count = int(host.get("merged_count", 1)) + 1
+            count = int(host.get("merged_count", 1)) + int(h.get("merged_count", 1))
             if SEVERITY_RANK.get(h.get("severity_level", "ok"), 2) < SEVERITY_RANK.get(
                 host.get("severity_level", "ok"), 2
             ):
@@ -4204,6 +4224,9 @@ def _get_layout_limits_catalog() -> list[dict[str, Any]]:
             {
                 "id": key,
                 "default_value": float(lim.value),
+                "default_enabled": bool(lim.enabled),
+                "value": float(lim.value),
+                "enabled": bool(lim.enabled),
                 "unit": lim.unit,
                 "minimum": bool(lim.minimum),
                 "title_zh": key,
@@ -4358,12 +4381,20 @@ def _build_findings_list(
                 else (th.layer_names[0] if th.layer_names else "")
             )
             tlayer_cn = layer_display_name(tlayer)
-            rise = float(coupled_res.peak_temp_rise_c)
+            # Match grade_temperature, including cases where only the rise trips the rule.
+            rise = float(th.peak_temp_c) - float(ambient_temp_c)
+            error = t_sev == "error"
+            absolute_limit = TEMP_ERROR_C if error else TEMP_WARN_C
+            rise_limit = TEMP_RISE_ERROR_C if error else TEMP_RISE_WARN_C
+            if thresholds is not None:
+                absolute_limit = thresholds.temp_error_c if error else thresholds.temp_warn_c
+                rise_limit = thresholds.temp_rise_error_c if error else thresholds.temp_rise_warn_c
+            by_rise = th.peak_temp_c < absolute_limit and rise >= rise_limit
             if coupled_res.thermal_runaway_risk:
                 title = f"存在热失控风险（峰值 {th.peak_temp_c:.1f}°C）"
                 explanation = (
                     f"网络 {target_net} 在电热耦合迭代中温升持续发散或超过安全上限"
-                    f"（峰值 {th.peak_temp_c:.1f}°C，温升 +{rise:.1f}°C），"
+                    f"（峰值 {th.peak_temp_c:.1f}°C，温升 +{rise:.1f} K），"
                     "铜阻随温度升高引发恶性发热循环。"
                 )
                 fix = (
@@ -4371,11 +4402,11 @@ def _build_findings_list(
                     "并大幅加宽主干铜皮、增厚铜箔或并联多颗载流/散热过孔。"
                 )
             else:
-                title = f"局部温升偏高（{th.peak_temp_c:.1f}°C / +{rise:.1f}°C）"
+                title = f"局部温升偏高（{th.peak_temp_c:.1f}°C / +{rise:.1f} K）"
                 explanation = (
                     f"网络 {target_net} 在{tlayer_cn} ({tx:.2f}, {ty:.2f}) mm 附近稳态温度约 "
                     f"{th.peak_temp_c:.1f}°C"
-                    f"（相对环境 {ambient_temp_c:.0f}°C 温升 +{rise:.1f}°C）。"
+                    f"（相对环境 {ambient_temp_c:.0f}°C 温升 +{rise:.1f} K）。"
                 )
                 fix = "建议在高温区域扩大散热铺铜并增加散热过孔，将热量导通到其他铜层。"
             sev_th = "error" if coupled_res.thermal_runaway_risk else t_sev
@@ -4396,16 +4427,12 @@ def _build_findings_list(
                     "rule": "温升检查",
                     "rule_code": "PHY_TEMP",
                     "headline": headline,
-                    "measured": round(float(th.peak_temp_c), 2),
-                    "limit": (
-                        (thresholds.temp_error_c if sev_th == "error" else thresholds.temp_warn_c)
-                        if thresholds is not None
-                        else (TEMP_ERROR_C if sev_th == "error" else TEMP_WARN_C)
-                    ),
-                    "unit": "°C",
+                    "measured": round(rise if by_rise else float(th.peak_temp_c), 2),
+                    "limit": rise_limit if by_rise else absolute_limit,
+                    "unit": "K" if by_rise else "°C",
                     "measured_text": (
-                        f"最高约 {th.peak_temp_c:.0f} °C"
-                        f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.0f} °C）"
+                        f"最高约 {th.peak_temp_c:.2f} °C"
+                        f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.2f} K）"
                     ),
                     "limit_text": _call_with_thresholds(
                         rule_limit_text, "PHY_TEMP", thresholds=thresholds
@@ -4453,7 +4480,12 @@ def _build_findings_list(
             }
         )
 
-    for h in _merge_nearby_hotspots(hotspots, traces):
+    hotspot_merge_radius = (
+        float(thresholds.hotspot_merge_radius_mm)
+        if thresholds is not None and hasattr(thresholds, "hotspot_merge_radius_mm")
+        else _HOTSPOT_MERGE_RADIUS_MM
+    )
+    for h in _merge_nearby_hotspots(hotspots, traces, merge_radius_mm=hotspot_merge_radius):
         findings.append(
             {
                 "id": make_finding_id("ir_drop", target_net, h["layer"], h["x_mm"], h["y_mm"]),
@@ -4500,6 +4532,7 @@ def _build_findings_list(
                 "x_mil": sp["x_mil"],
                 "y_mil": sp["y_mil"],
                 "zoom_box_mil": sp["zoom_box_mil"],
+                "merged_count": int(sp.get("merged_count", 1)),
                 **_guidance_fields(sp),
             }
         )
@@ -4520,7 +4553,10 @@ def _build_findings_list(
 
 
 def _return_violations(
-    crossings: Sequence[BoardReturnPathCrossing], patch_res: PatchGenerationResult
+    crossings: Sequence[BoardReturnPathCrossing],
+    patch_res: PatchGenerationResult,
+    *,
+    thresholds: Any | None = None,
 ) -> list[dict[str, Any]]:
     fixes = patch_res.return_fixes()
     rp_payload = []
@@ -4529,7 +4565,9 @@ def _return_violations(
         my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
         patch = fixes.get(cr.finding_id)
         stitch_pt = (patch.params["x_mm"], patch.params["y_mm"]) if patch else None
-        rdesc = describe_return_path(
+        merged_count = int(getattr(cr, "merged_count", 1) or 1)
+        rdesc = _call_with_thresholds(
+            describe_return_path,
             net=cr.net,
             layer=cr.layer,
             ref_layer=cr.ref_layer,
@@ -4539,6 +4577,8 @@ def _return_violations(
             stitching_net=cr.stitching_net,
             stitch_xy_mm=stitch_pt,
             distance_mm=cr.max_transition_via_dist_mm,
+            merged_count=merged_count,
+            thresholds=thresholds,
         )
         rp_payload.append(
             {
@@ -4553,6 +4593,8 @@ def _return_violations(
                 "kind": cr.kind.value,
                 "kind_label": rdesc["kind_label"],
                 "length_mm": _q0(cr.length_mm, PREC_MM),
+                "merged_count": merged_count,
+                "antipad_vias": [asdict(v) for v in cr.antipad_vias],
                 "stitching_net": cr.stitching_net or "GND",
                 "severity": _q0(cr.severity_score, 3),
                 "severity_level": rdesc["severity_level"],
@@ -4911,7 +4953,7 @@ def _scan_rails_compat(
             RailScanItem(
                 rank=0,
                 net=net_name,
-                health_level=health,
+                health_level=envelope_health(health, bundle.safe_current_envelope),
                 severity_score=severity,
                 nominal_voltage_v=bundle.voltage_v,
                 current_a=bundle.current_a,
@@ -5152,9 +5194,16 @@ def _compute_full_analysis_payload(
     entry.geometry_hash = geometry_hash
 
     perf_budget = current_performance_budget()
+    thresholds = _build_rule_thresholds(rule_overrides)
     perf_active = bool(perf_budget is not None and perf_budget.enabled)
+    rp_merge_radius_mm = (
+        max(0.0, float(thresholds.return_path_merge_radius_mm))
+        if thresholds is not None and hasattr(thresholds, "return_path_merge_radius_mm")
+        else 3.0
+    )
     audit_key = _audit_geometry_key(geometry_hash, entry.intent)
-    rp_cache_key = f"{audit_key}:perf" if perf_active else audit_key
+    rp_merge_tag = f":m{rp_merge_radius_mm:.2f}" if abs(rp_merge_radius_mm - 3.0) > 1e-6 else ""
+    rp_cache_key = (f"{audit_key}:perf" if perf_active else audit_key) + rp_merge_tag
     rp_cached: BoardReturnPathReport | None = None
     if not skip_return_path and return_path_cache is not None and not force_refresh:
         rp_cached = return_path_cache.get(rp_cache_key)
@@ -5192,6 +5241,7 @@ def _compute_full_analysis_payload(
     rail_solve_key = _build_analysis_cache_key(
         context={
             "rail_only": True,
+            "screening": _screening_context(entry, {}, target_net),
             "precheck": dc_plan.inputs() if dc_plan is not None else None,
             "policy": dict(envelope_policy or {}),
             "stackup": entry.intent.stackup_preset,
@@ -5253,7 +5303,7 @@ def _compute_full_analysis_payload(
     def _run_rp_only() -> BoardReturnPathReport:
         if rp_cached is not None:
             return rp_cached
-        computed_rp = scan_board_return_paths(eff_board)
+        computed_rp = scan_board_return_paths(eff_board, merge_radius_mm=rp_merge_radius_mm)
         if return_path_cache is not None:
             return_path_cache.put(rp_cache_key, computed_rp)
         return computed_rp
@@ -5309,7 +5359,6 @@ def _compute_full_analysis_payload(
 
     impedance_payload: dict[str, Any] | None = None
     layout = _deferred_layout_audit_stub()
-    thresholds = _build_rule_thresholds(rule_overrides)
     if stream is not None:
         stream.begin("grid_roles")
     grid = entry.power_grid(dx_mm) if stream is not None or cached_rail_pair is None else None
@@ -5438,6 +5487,18 @@ def _compute_full_analysis_payload(
                 }
             )
 
+        hotspot_merge_radius_mm = (
+            max(0.0, float(thresholds.hotspot_merge_radius_mm))
+            if thresholds is not None and hasattr(thresholds, "hotspot_merge_radius_mm")
+            else _HOTSPOT_MERGE_RADIUS_MM
+        )
+        hotspots_payload = _merge_nearby_hotspots(
+            hotspots_payload,
+            [t for t in board.traces if t.net == target_net],
+            merge_radius_mm=hotspot_merge_radius_mm,
+            include_ok=True,
+        )
+
         # Preserve all assessments before projecting to the requested top_n.
         vias_source = flagged_vias if flagged_vias else via_rep.assessments
         vias_payload = []
@@ -5498,7 +5559,12 @@ def _compute_full_analysis_payload(
         hotspots_payload, vias_payload = fields
         if rp_rep is not None:
             rp_fixes = patch_res.return_fixes()
-            rp_viol_key = f"{rp_cache_key}:" + canonical_json_fingerprint(
+            rp_err_tag = (
+                f":e{float(thresholds.return_path_error_score):.2f}"
+                if thresholds is not None and hasattr(thresholds, "return_path_error_score")
+                else ""
+            )
+            rp_viol_key = f"{rp_cache_key}{rp_err_tag}:" + canonical_json_fingerprint(
                 {
                     fid: [
                         p.patch_id,
@@ -5518,7 +5584,9 @@ def _compute_full_analysis_payload(
             if rp_payload_cached is not None:
                 rp_payload = rp_payload_cached
             else:
-                all_rp_rows = _return_violations(rp_rep.crossings, patch_res)
+                all_rp_rows = _return_violations(
+                    rp_rep.crossings, patch_res, thresholds=thresholds
+                )
                 rp_payload = all_rp_rows[:CACHE_ITEM_CAP]
                 with entry._rail_cache_lock:
                     entry.last_rp_crossings = all_rp_rows
@@ -5529,7 +5597,9 @@ def _compute_full_analysis_payload(
                 len(entry.last_rp_crossings) != len(rp_rep.crossings)
                 or entry.last_rp_crossings[:CACHE_ITEM_CAP] != rp_payload
             ):
-                all_rp_rows = _return_violations(rp_rep.crossings, patch_res)
+                all_rp_rows = _return_violations(
+                    rp_rep.crossings, patch_res, thresholds=thresholds
+                )
                 with entry._rail_cache_lock:
                     entry.last_rp_crossings = all_rp_rows
         else:
@@ -5614,7 +5684,7 @@ def _compute_full_analysis_payload(
             _append_manual_layout_findings(findings_payload, layout)
         for f in findings_payload:
             n = int(f.get("merged_count", 1))
-            if n > 1 and f.get("measured_text"):
+            if n > 1 and f.get("category") != "return_path" and f.get("measured_text"):
                 f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
         normalized = bundle.precheck.get("mode") == "normalized"
@@ -5643,10 +5713,13 @@ def _compute_full_analysis_payload(
             "thermal_runaway_risk": thermal_runaway_risk,
             "coupled_converged": coupled_converged,
             "layout_findings_count": layout["finding_count"],
-            "health_level": overall["health_level"],
+            "health_level": envelope_health(overall["health_level"], safe_current or {}),
             "overall_summary": (
                 safe_current["summary_zh"]
-                if normalized and safe_current
+                if safe_current and (
+                    normalized
+                    or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
+                )
                 else overall["overall_summary"]
             ),
             "top_actions": overall["top_actions"],
@@ -5655,6 +5728,7 @@ def _compute_full_analysis_payload(
             "warning_vias_count": int(via_rep.warning_count),
             "total_vias_count": int(via_rep.total_vias),
             "split_crossings_count": split_total,
+            "screened_via_escapes": rp_rep.screened_via_escapes if rp_rep else 0,
             "proposed_patches_count": len(patches_payload),
             "skipped_sinks": sorted(ir_res.skipped_sinks),
             "cache_hit": False,
@@ -5715,7 +5789,11 @@ def _compute_full_analysis_payload(
         early_request = cold.envelope_request
         early_envelope = cold.safe_current_envelope
         summary = first["summary"]
-        if summary["health_basis"] == "unit_current_trial" and early_envelope:
+        summary["health_level"] = envelope_health(summary["health_level"], early_envelope)
+        if early_envelope and (
+            summary["health_basis"] == "unit_current_trial"
+            or early_envelope.get("decision") in {"exceeds", "allocation_sensitive"}
+        ):
             summary["overall_summary"] = early_envelope["summary_zh"]
         summary["safe_current_envelope"] = early_envelope
         stream.publish("safe_current_envelope", first)
@@ -6538,6 +6616,8 @@ def _reconstruct_return_path_crossings(
                     str(layer) for layer in cr.get("reference_layers_checked", ())
                 ),
                 note=str(cr.get("note", "")),
+                merged_count=int(cr.get("merged_count", 1)),
+                antipad_vias=tuple(AntipadVia(**v) for v in cr.get("antipad_vias", ())),
                 max_transition_via_dist_mm=float(cr.get("max_transition_via_dist_mm", 2.5)),
             )
         )
@@ -6847,6 +6927,8 @@ def _analyze_cached_board_via_worker(
         "safe_current_envelope": safe_current,
         "health_basis": "unit_current_trial" if plan.mode == "normalized" else "operating",
         "overall_summary": safe_current["summary_zh"],
+        **({"health_level": envelope_health("ok", safe_current)}
+           if safe_current.get("decision") in {"exceeds", "allocation_sensitive"} else {}),
         "precheck": plan.result(
             coupled_dict.get("cold_dc") if coupled else ir_dict.get("dc_reference"),
             coupled=coupled,
@@ -6862,6 +6944,7 @@ def _analyze_cached_board_via_worker(
         "solver_backend": str(ir_dict.get("solver_used") or "worker"),
         "overloaded_vias_count": overloaded_vias_count,
         "split_crossings_count": int(rp_dict.get("total_crossings", 0)) if rp_dict else 0,
+        "screened_via_escapes": int(rp_dict.get("screened_via_escapes", 0)) if rp_dict else 0,
         "proposed_patches_count": len(patches_payload),
         "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
         "elapsed_ms": elapsed_ms,
@@ -8821,6 +8904,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, resp_p)
                 return
 
+            if path == "/api/v1/intent/presets":
+                from eprjphys.core.intent_presets import get_intent_presets_payload
+
+                raw_cat = (query.get("category") or [""])[0].strip() or None
+                try:
+                    payload_ip = get_intent_presets_payload(category=raw_cat)
+                except ValueError as exc:
+                    raise BridgeValidationError(str(exc), error_code="INVALID_CATEGORY") from exc
+                resp_ip = {"ok": True, **payload_ip}
+                obs_result = {"ok": True, "counts": payload_ip["counts"]}
+                self._send_json(HTTPStatus.OK, resp_ip)
+                return
+
             if path == "/api/v1/return-violations":
                 req_tok = (query.get("board_token") or [""])[0].strip()
                 if not req_tok:
@@ -10576,7 +10672,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         return {"ok": True, "board_token_prefix": entry.board_token[:12]}
 
     def _handle_topology_extract(self, body: bytes) -> tuple[dict[str, int], bool]:
-        from eprjphys.adapters.topology import merge_device_attributes, uploaded_sources
+        from eprjphys.adapters.topology import (
+            merge_device_attributes,
+            topology_sources,
+            uploaded_sources,
+        )
         from eprjphys.report.topology_report import (
             render_topology_csv,
             render_topology_markdown,
@@ -10648,7 +10748,21 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     if board is not None:
                         self._resolve_performance_mode(data, board)
                 if entry:
-                    archive = entry.archive_pins(project)
+                    if (Path(filename).suffix.lower() in {".epro2", ".zip", ".epru", ".epcb2"}
+                            and (entry._sealed_raw is not None or entry.managed_board_path)):
+                        if entry._sealed_raw is not None:
+                            archive, board = uploaded_sources(
+                                entry.raw_bytes, filename, document_uuid=entry.document_uuid,
+                                cached_board=board,
+                            )
+                        else:
+                            archive, board = topology_sources(
+                                Path(entry.managed_board_path), document_uuid=entry.document_uuid,
+                                cached_board=board,
+                            )
+                        archive = replace(archive, project_name=project)
+                    else:
+                        archive = entry.archive_pins(project)
                     pins = merge_device_attributes(pins, archive)
                 if not pins or not pins.components:
                     raise BridgeValidationError("No component pins in this project.")
@@ -10929,12 +11043,6 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "stitch/coverage": "缝合覆盖检查",
             "stitch/plan": "规划缝合孔",
             "stitch/evaluate": "评估缝合方案",
-            "study/xtalk": "邻线串扰",
-            "study/pdntarget": "目标阻抗",
-            "study/channel": "信道与眼图",
-            "study/waveform": "信道与眼图",
-            "study/fabband": "制程公差与截面场",
-            "study/netlist": "信道模型导出",
             "gate/padcheck": "焊盘检查",
             "gate/dfm": "可制造性检查",
         }
@@ -10955,7 +11063,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 with server.track_active_request():
                     server.scheduler.run(
                         job.owner,
-                        labels[kind],
+                        stages[-1].label_zh if kind.startswith("study/") else labels[kind],
                         execute,
                         "interactive",
                         job_id=job.scheduler_id,
@@ -14481,7 +14589,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return {"ok": True, "exists": True, "valid": not val_errors}
 
-        dm = default_manifest(board_path=board_name)
+        project_name = _vcs_opt_str(data, "project_name") or Path(board_name).stem
+        dm = default_manifest(board_path=board_name, project_name=project_name)
         starter_yaml = generate_starter_manifest(
             board_path=board_name, project_name=dm.project.name
         )
@@ -14607,7 +14716,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _handle_ci_templates(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
         board_path = _vcs_opt_str(data, "board_path", "board.epro2") or "board.epro2"
-        project_name = _vcs_opt_str(data, "project_name", "hardware-project") or "hardware-project"
+        project_name = _vcs_opt_str(data, "project_name") or Path(board_path).stem
         provider = _vcs_opt_str(data, "provider", "all") or "all"
         target = _vcs_opt_str(data, "target", "physics-full") or "physics-full"
         manifest_path = _vcs_opt_str(data, "manifest_path", "eprjphys.yaml") or "eprjphys.yaml"
@@ -14820,7 +14929,9 @@ def _vcs_compute_diff_bundle(
             requested_target = _vcs_opt_str(data, "target")
             if requested_target and requested_target in discovered_manifest.targets:
                 target_cfg = discovered_manifest.targets[requested_target]
-            elif "physics-full" in discovered_manifest.targets:
+            elif "physics-full" in discovered_manifest.targets and (
+                "physics" in discovered_manifest.targets["physics-full"].stages
+            ):
                 target_cfg = discovered_manifest.targets["physics-full"]
             elif "tapeout-signoff" in discovered_manifest.targets:
                 target_cfg = discovered_manifest.targets["tapeout-signoff"]

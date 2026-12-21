@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
+from math import isfinite
 from time import perf_counter
 
 from .ir import Component, copper_layer_z_mm
@@ -181,7 +183,20 @@ def _load_prior(part, net):
     return ota_priors.get("peripheral_ic", 0.01), "peripheral IC prior"
 
 
-def _load(part, net, domain, pin_count):
+def _split_current(amps: float, count: int, index: int) -> float:
+    """Share a declared total in decimal units, spreading leftover units across rails."""
+    if not isfinite(amps) or amps < 0:
+        raise ValueError("Load current must be finite and non-negative")
+    if count == 1 or not amps:
+        return amps
+    total = Decimal(str(amps))
+    unit = (total / count).adjusted() - 5  # six significant digits per share
+    whole, remainder = divmod(total.scaleb(-unit), count)
+    extra = min(Decimal(1), max(Decimal(0), remainder - index))
+    return float((whole + extra).scaleb(unit))
+
+
+def _load(part, net, domain, pin_count, index=0):
     """The power-tree load is a DC operating point; the step is incremental, not added twice."""
     backup = net.upper().endswith("VBAT") and part.kind == "mcu_soc"
     typical, reason = _load_prior(part, net)
@@ -190,17 +205,16 @@ def _load(part, net, domain, pin_count):
     slew_ratio = ota.get("slew_ratio", 10.0)
     declared = None if backup else read_amps(part, "supply_current")
     current = declared if declared is not None else typical
-    if pin_count > 1:
-        current /= pin_count
+    current = _split_current(current, pin_count, index)
     step = None if backup else read_amps(part, "load_step")
     if step is not None:
-        step /= pin_count
+        step = _split_current(step, pin_count, index)
     else:
-        step = current * step_ratio
+        step = float(f"{current * step_ratio:.15g}")
     row = dict(refdes=part.ref, net=net, current_a=current, ground_net=domain)
     if step:
         # 0.1 us ramp prior. Never treat this as a measured transient.
-        row["load_step"] = dict(step_a=step, slew_a_per_us=step * slew_ratio)
+        row["load_step"] = dict(step_a=step, slew_a_per_us=float(f"{step * slew_ratio:.15g}"))
     suffix = (
         "check duty, slew and pin split"
         if declared is not None
@@ -533,12 +547,15 @@ def infer_power(board, fused):
             and domains[p.net] in nets(part)
             and p.electrical_type != "power_out"
         )
+        count = sum(not n.upper().endswith("VBAT") for n in supplies)
+        index = 0
         for net in supplies:
             backup = net.upper().endswith("VBAT") and len(supplies) > 1
             if backup:
                 standby.add(net)
-            count = len([n for n in supplies if not n.upper().endswith("VBAT")])
-            row, level, note = _load(part, net, domains[net], 1 if backup else max(count, 1))
+            row, level, note = _load(part, net, domains[net], 1 if backup else max(count, 1), index)
+            if not backup:
+                index += 1
             draft.loads.append(row)
             draft.record(part.ref + "." + net, level, note)
             currents[net][part.ref] = row["current_a"]

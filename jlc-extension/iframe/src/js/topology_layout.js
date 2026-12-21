@@ -189,10 +189,10 @@
     for (const e of wire.edges) {
       const reversed = wire.a.n.refdes !== e.source_ref;
       const arrow = e.direction === 'bidirectional' ? ' ↔ ' : reversed ? ' ← ' : ' → ';
-      for (const p of e.pin_pairs) {
+      for (const [pairIndex,p] of e.pin_pairs.entries()) {
         const [a,b] = reversed ? ['target','source'] : ['source','target'];
         const left = p[a+'_net'], right = p[b+'_net'];
-        rows.push({ edge:e, left:p[a+'_pin'], right:p[b+'_pin'],
+        rows.push({ edge:e, pairIndex, left:p[a+'_pin'], right:p[b+'_pin'],
           label:left === right ? left : left+arrow+right, reversed });
       }
     }
@@ -206,8 +206,8 @@
       });
       return { n,members:[n],x:i ? width-194 : 0,y:0,w:194,h:height,pins };
     });
-    const wires = rows.map(({edge:e,label,reversed},i) => ({
-      a:boxes[0],b:boxes[1],edges:[e],domain:e.domain,label,
+    const wires = rows.map(({edge:e,pairIndex,label,reversed},i) => ({
+      a:boxes[0],b:boxes[1],edges:[e],domain:e.domain,label,pairIndex,
       startArrow:reversed || e.direction === 'bidirectional',endArrow:!reversed || e.direction === 'bidirectional',
       points:[[194,64+i*26],[width-194,64+i*26]],
     }));

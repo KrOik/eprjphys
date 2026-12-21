@@ -11,7 +11,7 @@ export function buildReader(source, target) {
   const images = new Set()
   let stylesheet
   for (const file of pages) {
-    if (['index.html', 'guide/index.html', '404.html'].includes(file)) continue
+    if (['index.html', '404.html'].includes(file)) continue
     const $ = load(readFileSync(join(source, file), 'utf8'))
     const content = $('.vp-doc, .eprj-doc-disclaimer')
     if (!content.length) throw new Error('Missing guide content in ' + file)
@@ -22,7 +22,7 @@ export function buildReader(source, target) {
       const link = $(node).attr('href')
       if (link.startsWith('//')) return
       const [path, hash] = link.slice(1).split('#')
-      const destination = !path ? 'index.html' : path === 'guide/' ? 'SUMMARY.html'
+      const destination = !path ? 'index.html' : path === 'guide/' ? 'guide/index.html'
         : posix.extname(path) ? path : path + '.html'
       $(node).attr('href', prefix + destination + (hash ? '#' + hash : ''))
     })
@@ -39,7 +39,7 @@ export function buildReader(source, target) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${$('title').html()}</title><link rel="stylesheet" href="${prefix}reader.css"></head>
 <body><header><a href="${prefix}index.html">← EprjPhys 首页</a>
-<a href="${prefix}SUMMARY.html">指南目录</a></header>
+<a href="${prefix}guide/index.html">教程总览</a></header>
 <main>${$.html(content)}</main></body></html>`
     const destination = join(target, file)
     mkdirSync(dirname(destination), { recursive: true })

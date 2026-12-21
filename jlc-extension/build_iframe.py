@@ -84,6 +84,15 @@ def _expand(path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...]) -> li
             if child_text.endswith("\n"):
                 child_text = child_text[:-1]
             out.append(child_text)
+        elif line in ("@@panel-layout", "@@panel-focus"):
+            # The extension entry may run in a worker without a host DOM.
+            section = line[2:].replace("-", " ")
+            entry = _read_text_lf(EXT_DIR / "dist" / "index.js")
+            _, start, body = entry.partition(f"// BEGIN shared {section}")
+            shared, end, _ = body.partition(f"// END shared {section}")
+            if not start or not end:
+                raise IframeBuildError(f"Missing shared {section} in dist/index.js")
+            out.append(shared.rstrip())
         elif line == "@@hot-update":
             out.append(_read_text_lf(EXT_DIR / "hot_update.js").rstrip())
         elif line == "@@task-module":

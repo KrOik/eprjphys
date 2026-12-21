@@ -118,6 +118,8 @@ def _request(
     optional=(),
     currents=None,
     weights=None,
+    supply_limit=None,
+    load_limits=None,
     roles="intent",
     **options,
 ):
@@ -128,6 +130,8 @@ def _request(
         load_refs=list(loads),
         optional_load_refs=list(optional),
         role_source=roles,
+        supply_limit_a=supply_limit,
+        load_limits_a=load_limits or {},
     )
     plan = resolve_precheck(
         rail,
@@ -548,3 +552,65 @@ def test_legacy_unconfirmed_sidecar_explores_ports_without_overriding_confirmed_
     )
     assert confirmed.loads == ("U1",) and not confirmed.external
     assert not solve_safe_current_envelope(board, confirmed)["question"]
+
+
+def test_supply_budget_is_independent_of_copper_and_mesh():
+    board = _coupon(branch=True)
+    raw = _solve(board, current=0.6, optional=["H5"])
+    assert raw["decision"] == "unknown"
+    assert "优化分流" not in raw["summary_zh"]
+    assert "请核对供电预算" in raw["summary_zh"]
+    assert raw["allocation"]["best_case"]["scope"] == "copper_only_free_split"
+    for roles in ("intent", "conflict"):
+        report = _solve(board, current=0.6, optional=["H5"], supply_limit=0.5, roles=roles)
+        assert report["decision"] == "exceeds"
+        assert "超过供电预算 0.5 A" in report["summary_zh"]
+    port = _solve(board, current=0.3, optional=["H5"], supply_limit=0.5)
+    assert port["question"]["threshold_a"] == pytest.approx(0.2)
+
+
+def test_device_limits_apply_to_fixed_and_unknown_splits():
+    board = _coupon(branch=True)
+    settings = dict(loads=["U1", "H5"], supply_limit=1.0, load_limits={"U1": 0.3, "H5": 0.2})
+    fixed = _solve(board, currents={"U1": 0.4, "H5": 0.05}, **settings)
+    assert fixed["decision"] == "exceeds"
+    assert "U1 负载" in fixed["summary_zh"]
+    assert _solve(board, current=0.6, **settings)["decision"] == "exceeds"
+    assert _solve(board, current=0.4, **settings)["decision"] == "allocation_sensitive"
+    assert _solve(board, current=0.1, **settings)["decision"] == "within"
+
+
+def test_current_limits_roundtrip():
+    from eprjphys.core.intent import power_intent_from_dict
+
+    rail = PowerRailIntent("5V0", supply_limit_a=0.5, load_limits_a={"U2": 0.9})
+    saved = power_intent_from_dict({"rails": [rail.to_compact_dict()]}).rails[0]
+    assert saved.supply_limit_a == 0.5 and saved.load_limits_a == {"U2": 0.9}
+    assert saved.max_current_a is None
+    for bad in (False, 0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            PowerRailIntent("5V0", supply_limit_a=bad)
+
+
+def test_power_summary_uses_only_the_operating_split():
+    board = _coupon(branch=True)
+    unknown = _solve(board)
+    assert "供电预算和负载电流" in unknown["summary_zh"]
+    assert "单独取电" not in unknown["summary_zh"] and "1 A" not in unknown["summary_zh"]
+    assert unknown["power_budget"]["capacity_a"] is None
+    draft = solve_safe_current_envelope(
+        board, replace(_request(board, supply_limit=0.1), nominal_currents={"U1": 0.2})
+    )
+    assert draft["power_budget"]["estimated_onboard_a"] == 0.2
+    assert draft["operating_current_a"] is None and draft["decision"] == "unknown"
+    assert "板载负载估计 200 mA" in draft["summary_zh"]
+    args = dict(loads=["U1", "H5"], supply_limit=0.2, load_limits={"U1": 0.3, "H5": 0.2})
+    result = _solve(board, currents={"U1": 0.08, "H5": 0.02}, **args)
+    assert result["power_budget"]["capacity_a"] == pytest.approx(0.2)
+    assert result["power_budget"]["margin_a"] == pytest.approx(0.1)
+    assert "受供电预算限制" in result["summary_zh"]
+    args["load_limits"]["U1"] = 0.12
+    device = _solve(board, currents={"U1": 0.08, "H5": 0.02}, **args)
+    assert device["power_budget"]["capacity_a"] == pytest.approx(0.15)
+    assert "U1 支路限值" in device["summary_zh"]
+    assert _solve(board, current=0.1, **args)["power_budget"]["margin_a"] is None

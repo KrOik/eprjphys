@@ -137,6 +137,9 @@ class NetInfo:
     is_power: bool = False
     is_ground: bool = False
     is_high_speed: bool = False
+    # The importers also populate is_high_speed from names. A heuristic flag
+    # must not override a schematic control pin as an explicit assignment would.
+    high_speed_inferred: bool = field(default=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +229,7 @@ class BoardDesignRules:
     solder_mask_expansion_mm: float | None = None
     via_solder_mask_expansion_mm: float | None = None
     min_track_angle_deg: float | None = None
+    track_to_track_mm: float | None = None
 
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"source": self.source}
@@ -243,6 +247,7 @@ class BoardDesignRules:
             "solder_mask_expansion_mm",
             "via_solder_mask_expansion_mm",
             "min_track_angle_deg",
+            "track_to_track_mm",
         ):
             val = getattr(self, key)
             if val is not None:

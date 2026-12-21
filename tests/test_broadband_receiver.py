@@ -441,7 +441,7 @@ def test_demo_ci_reports_signed_band_gate_and_pda_violations_in_sarif():
     manifest.gates.min_lane_pda_width_ui = 0.1
     manifest.gates.min_lane_sdd21_db = -10
     manifest.gates.max_lane_sdd11_db = -10
-    result = run_ci_pipeline(DEMO, manifest=manifest, target="physics-full")
+    result = run_ci_pipeline(DEMO, manifest=manifest, target="tapeout-signoff")
     assert result["exit_code"] == 1 and result["source_integrity_verified"]
     assert -32 < result["metrics"]["max_lane_scd21_db"] < -30
     rows = json.loads(emit_sarif_210(result))["runs"][0]["results"]

@@ -12,6 +12,7 @@ from eprjphys.core.ir import BoardGeometry, Pad
 from eprjphys.core.net_classification import require_assigned_net
 
 from .dc_ir_25d import CachedDCIRModel, TerminalSpec
+from .dc_types import ContactCalibration
 from .mesh_25d import (
     CopperMesh,
     GridLimitError,
@@ -49,7 +50,7 @@ class _Circuit:
     def net(self):
         return self.sources[0].net
 
-    def reading_key(self, pitch, origin, temp, limit):
+    def reading_key(self, pitch, origin, temp, limit, calibration):
         """Identity of one bound DC problem within an immutable PCB snapshot."""
         return (
             self.net,
@@ -59,6 +60,7 @@ class _Circuit:
             origin,
             temp,
             limit,
+            calibration,
         )
 
     def validate(self):
@@ -128,7 +130,13 @@ def _mesh_for_pitch(specs, pitch, limit, origin):
         return dict(reason=str(exc))
 
 
-def _solve(case: _Circuit, layers: list[str], temp: float, mesh: CopperMesh | dict) -> dict:
+def _solve(
+    case: _Circuit,
+    layers: list[str],
+    temp: float,
+    mesh: CopperMesh | dict,
+    calibration: ContactCalibration | None,
+) -> dict:
     def port(p, **kwargs):
         layer = _pad_copper_layer(p, layers)
         return TerminalSpec(label(p), layer, pad_copper_polygon(p), **kwargs)
@@ -155,11 +163,13 @@ def _solve(case: _Circuit, layers: list[str], temp: float, mesh: CopperMesh | di
         # from reusing the same independent copper discretization.
         model = CachedDCIRModel.from_mesh(mesh, sources, sinks, top_n_hotspots=0)
         model.net = case.net
-        result = model.solve_with_temperature(temp_c=temp)
+        result = model.solve_with_temperature(temp_c=temp, contact_calibration=calibration)
     except ValueError as exc:
         # A valid probe can fail (e.g. a disconnected pad or an unresolved mesh).
         # Retain the other independent pairs. Never emit a zero for a failed solve.
         return dict(info, status="unresolved", reason=str(exc))
+    if calibration:
+        info["contact_calibration"] = result.contact_calibration
     info.update(
         balance=asdict(result.balance) if result.balance else None,
         skipped_sinks=list(result.skipped_sinks),
@@ -198,11 +208,20 @@ def pad_resistance(
     grid_origin_mm=None,
     max_grid_cells=DEFAULT_GRID_CELLS,
     temp_c=25.0,
+    port_radius_mm=None,
     after: BoardGeometry | None = None,
     _reuse_port: Callable[[tuple, Callable[[], dict]], dict] | None = None,
 ) -> dict:
-    """Each pair gets its own DC excitation. A sources/sinks set shares one excitation."""
+    """Solve each pair independently, or a simultaneous sources/sinks load.
+
+    A supplied radius selects circular centre contacts with passive sheet
+    spreading. Report unresolved probes if either centre lacks intact copper.
+    """
     dx = number(dx_mm, "dx_mm", 0.001, 10)
+    calibration = None
+    if port_radius_mm is not None:
+        radius = number(port_radius_mm, "port_radius_mm", 0.0, math.inf)
+        calibration = ContactCalibration(vias=False, port_radius_mm=radius, strict=True)
     if grid_origin_mm is None:
         grid_origin_mm = (0.0, 0.0)
     if not isinstance(grid_origin_mm, (list, tuple)) or len(grid_origin_mm) != 2:
@@ -255,7 +274,7 @@ def pad_resistance(
                         specs = dict(reason=str(exc))
                 if mesh is None:
                     mesh = _mesh_for_pitch(specs, pitch, max_grid_cells, origin)
-                return _solve(case, layer_names, temp, mesh)
+                return _solve(case, layer_names, temp, mesh, calibration)
 
             # Hold just one mesh at a time. A fine ground plane can already approach
             # the grid limit on its own, even when the terminal list is very short.
@@ -267,7 +286,7 @@ def pad_resistance(
                         solve_case(case, pitch)
                         if reuse is None
                         else reuse(
-                            case.reading_key(pitch, origin, temp, max_grid_cells),
+                            case.reading_key(pitch, origin, temp, max_grid_cells, calibration),
                             partial(solve_case, case, pitch),
                         )
                     )
@@ -301,7 +320,12 @@ def pad_resistance(
             grid_origin_mm=list(origin),
             temp_c=temp,
             source_reference_v=0.0,
-            terminal_model="equipotential_sources_distributed_sinks",
+            terminal_model=(
+                "circular_center_log_self_response"
+                if calibration
+                else "equipotential_sources_distributed_sinks"
+            ),
+            **({"port_radius_mm": calibration.port_radius_mm} if calibration else {}),
             check_dx_mm=fine,
             max_grid_cells=max_grid_cells,
             delta_relative_tolerance=_DELTA_RTOL,
