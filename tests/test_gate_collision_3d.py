@@ -672,6 +672,32 @@ def test_bottom_layer_aliases_map_to_bottom_side() -> None:
         assert _normalize_side(name) == "top"
 
 
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_bisected_cylinder_flush_caps_and_tangent_box(axis) -> None:
+    n = 64
+    angles = np.arange(n) * (2 * np.pi / n)
+    ring = np.column_stack((2 * np.cos(angles), 2 * np.sin(angles), np.zeros(n)))
+    vertices = np.vstack([ring, ring + [0, 0, 4], [0, 0, 0], [0, 0, 4]])
+    faces = []
+    for i in range(n):
+        j = (i + 1) % n
+        faces.extend(((2 * n, j, i), (2 * n + 1, n + i, n + j), (i, j, n + j), (i, n + j, n + i)))
+    cylinder = TriangleBVH(np.roll(vertices, axis, axis=1), np.asarray(faces))
+    for x, expected in [(0, (True, True)), (2, (False, True)), (2.01, (False, False))]:
+        box = TriangleBVH(np.roll(_make_box_verts(x, -3, 0, 4, 3, 4), axis, axis=1), _BOX_TRIS)
+        assert check_bvh_surface_intersection(box, cylinder) == expected
+        assert check_bvh_surface_intersection(cylinder, box) == expected
+
+
+def test_coplanar_triangle_contact_uses_in_plane_separating_axes() -> None:
+    face = np.array([[0, 1, 2]])
+    vertices = np.array([[0.0, 0, 0], [2, 0, 2], [0, 2, 2]])
+    a = TriangleBVH(vertices, face)
+    for shift, touch in [(0.25, True), (1, True), (1.1, False)]:
+        b = TriangleBVH(vertices + [shift, shift, 2 * shift], face[:, ::-1])
+        assert check_bvh_surface_intersection(a, b) == (False, touch)
+
+
 def test_stacked_coplanar_faces_are_touch_not_intersection() -> None:
     """A part resting on another (shared z plane, partial XY overlap) is a TOUCH only."""
     board_box = (0.0, 0.0, 0.0, 50.0, 50.0, 1.6)

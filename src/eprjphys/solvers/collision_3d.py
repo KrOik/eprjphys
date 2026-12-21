@@ -792,6 +792,32 @@ def _segments_intersect_triangles(
     return False, bool(np.any(touch_hit))
 
 
+def _coplanar_touch(
+    a: np.ndarray, b: np.ndarray, normals_a: np.ndarray, normals_b: np.ndarray
+) -> bool:
+    """Separating-axis test in the common plane, including edge and vertex contact."""
+    eps = 1e-8  # mm
+    i, j = np.nonzero(np.abs(normals_a @ normals_b.T) >= 1.0 - 1e-12)
+    if not len(i):
+        return False
+    separation = np.einsum("ij,ikj->ik", normals_a[i], b[j] - a[i, :1])
+    same_plane = np.max(np.abs(separation), axis=1) <= eps
+    if not same_plane.any():
+        return False
+    i, j = i[same_plane], j[same_plane]
+
+    # Each edge defines an inward half-plane. The other triangle must have
+    # at least one vertex in it, for all three edges of both triangles.
+    def separated(p, q, normal):
+        edges = np.roll(p, -1, axis=1) - p
+        inward = np.cross(normal[:, None], edges)
+        delta = q[:, None, :, :] - p[:, :, None, :]
+        projection = np.einsum("ijk,ijlk->ijl", inward, delta)
+        return (projection.max(axis=2) < -eps * np.linalg.norm(edges, axis=2)).any(axis=1)
+
+    return bool(np.any(~separated(a[i], b[j], normals_a[i]) & ~separated(b[j], a[i], normals_b[j])))
+
+
 def _leaf_pair_intersection(
     bvh_a: TriangleBVH,
     na: int,
@@ -834,11 +860,13 @@ def _leaf_pair_intersection(
         bvh_a.unit_normals[sa:ea],
         np.repeat(bvh_b.unit_normals[sb:eb], 3, axis=0),
     )
-    return strict_ba, (touch_ab or touch_ba)
+    return strict_ba, touch_ab or touch_ba or _coplanar_touch(
+        tris_a, tris_b, bvh_a.unit_normals[sa:ea], bvh_b.unit_normals[sb:eb]
+    )
 
 
 def check_bvh_surface_intersection(bvh_a: TriangleBVH, bvh_b: TriangleBVH) -> tuple[bool, bool]:
-    """Return ``(has_strict_crossing, has_boundary_touch)`` between two BVHs."""
+    """Return (penetrating surfaces, boundary contact). Disjoint shells may nest."""
     leaf_pairs = _overlapping_leaf_pairs(bvh_a, bvh_b)
     has_touch = False
     for na, nb in leaf_pairs:
@@ -847,6 +875,14 @@ def check_bvh_surface_intersection(bvh_a: TriangleBVH, bvh_b: TriangleBVH) -> tu
             return True, True
         if touch_hit:
             has_touch = True
+    # A cut can lie exactly on a row of mesh edges (e.g. a bisected cylinder
+    # with flush caps). Require contact *and* a common interior point. A pure
+    # containment has no contact, and stacked caps have no overlap thickness.
+    if has_touch and min(len(bvh_a.tris), len(bvh_b.tris)) >= 4:
+        lo = np.maximum(bvh_a.aabb_min, bvh_b.aabb_min)
+        hi = np.minimum(bvh_a.aabb_max, bvh_b.aabb_max)
+        if np.all(hi - lo > 1e-6) and _shared_interior_sample([bvh_a], [bvh_b], lo, hi):
+            return True, True
     return False, has_touch
 
 
@@ -1028,7 +1064,13 @@ def _has_coarse_containment(
     if centers_a.size and np.any(_points_inside_any(centers_a, bvhs_b)):
         return True
 
-    # 2. Jittered probe grid inside the overlap AABB (reference ``coarseOverlap``:
+    return _shared_interior_sample(bvhs_a, bvhs_b, overlap_min, overlap_max)
+
+
+def _shared_interior_sample(bvhs_a, bvhs_b, overlap_min, overlap_max) -> bool:
+    """Test both closed solids at the same locations inside a positive overlap box."""
+    dx, dy, dz = np.subtract(overlap_max, overlap_min)
+    # Jittered probe grid inside the overlap AABB (reference ``coarseOverlap``:
     #    cell = max(maxDim / 8, 0.05 mm), 1..9 samples per axis).
     cell = max(max(dx, dy, dz) / 8.0, _COARSE_MIN_CELL_MM)
     nx = max(1, min(_COARSE_MAX_SAMPLES, math.ceil(dx / cell)))

@@ -108,10 +108,12 @@
             break;
           case 'focus':
             if (!Router.order.includes(command.workspace)) throw new Error('未知工作区。');
+            if (eda.sys_IFrame?.showIFrame && await eda.sys_IFrame.showIFrame('eprjphys_main_panel') === false) {
+              throw new Error('宿主未能显示工作台。');
+            }
             if (window.EprjPhysShell && typeof window.EprjPhysShell.markPanelExpanded === 'function') {
               window.EprjPhysShell.markPanelExpanded();
             }
-            if (eda.sys_IFrame?.showIFrame) await eda.sys_IFrame.showIFrame('eprjphys_main_panel');
             Router.navigate(command.workspace);
             result.workspace = Router.current();
             if (result.workspace !== command.workspace) throw new Error('工作区切换失败。');

@@ -72,15 +72,16 @@
         graph.layout(viewNodes,viewEdges,selection?.hops,null,auto);
       }
     }
+    function focusSelection(item) {
+      if (item.node || item.group) graph.expanded.add(item.group || item.node.category_zh);
+      arrange(item);
+    }
     function select(item, focus = false, keepMark = false) {
       if (!keepMark) layers.clear();
       selection = item;
       panel.classList.toggle('wb-has-selection',!!item);
       if (standardView() && item && !panel.classList.contains('maximized')) inspector(true);
-      if (focus && item) {
-        if (item.node || item.group) graph.expanded.add(item.group || item.node.category_zh);
-        arrange(item);
-      }
+      if (focus && item) focusSelection(item);
       const marked = layers.highlight(viewEdges);
       const rails = layers.markedRails();
       const markedRefs = unique([...marked.flatMap(e => [e.source_ref,e.target_ref]),
@@ -168,7 +169,7 @@
         arrange(focusItem);
       } else if (hit.wire?.edges.some(e => e.pin_pairs.length)) {
         arrange(selection,hit.wire);
-      } else if (selection) select(selection,true);
+      } else if (selection) focusSelection(selection);
     }
     async function locate() {
       if (!selection || selection.bundle || !canLocateBoardInEda() || currentToken !== state.boardToken) return;
@@ -273,12 +274,22 @@
       updateMap();
       arrange();
     }
+    // One board per workbench. Share in-flight extraction, including with a reopened PI dialog.
+    let integrityCache;
+    function cacheTopology(token, read, intent, promise) {
+      const entry = {token, read, intent, promise};
+      integrityCache = entry;
+      promise.catch(() => { if (integrityCache === entry) integrityCache = null; });
+      return promise;
+    }
     function invalidate() {
+      integrityCache = null;
       generation++;
       data = source = query = null;
       center = '';
       layers.load({edges:[],power_tree:[]});
       graph.setRoles(null);
+      graph.setTopology(null);
       results = [];
       $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
       $('btnTopoExtract').disabled = false;
@@ -305,6 +316,7 @@
       }
       const endPerfTask = PerformanceGuard.beginPerfTask(guard);
       const ticket = ++generation, token = state.boardToken;
+      const read = state.boardReadVersion, intent = state.intentData;
       $('btnTopoExtract').disabled = true;
       $('topoSource').textContent = guard.performanceMode ? '性能模式 · 正在解析器件与网络…' : '正在解析器件与网络…';
       try {
@@ -326,6 +338,10 @@
         );
         if (ticket !== generation || token !== state.boardToken) return;
         data = reply;
+        graph.setTopology(data);
+        if (token && read === state.boardReadVersion && intent === state.intentData) {
+          cacheTopology(token, read, intent, Promise.resolve(data));
+        }
         center = '';
         graph.setRoles(topologyRoles(data.nodes,data.edges));
         layers.load(data);
@@ -669,6 +685,7 @@
           domains: ['power_intent', 'topology_query'],
           isActive: () => opened,
           onInvalidate: () => {
+            integrityCache = null;
             if (!opened) invalidate();
           },
           onReload: () => {
@@ -680,5 +697,12 @@
       }
       invalidate();
     }
-    return { open, close, bind, invalidate, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
+    function forIntegrity(token, refresh = false) {
+      const read = state.boardReadVersion, intent = state.intentData, entry = integrityCache;
+      if (!refresh && entry?.token === token && entry.read === read && entry.intent === intent) {
+        return entry.promise;
+      }
+      return cacheTopology(token, read, intent, request({board_token:token}));
+    }
+    return { forIntegrity, open, close, bind, invalidate, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
   })();

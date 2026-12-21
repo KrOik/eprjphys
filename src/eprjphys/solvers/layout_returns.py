@@ -9,7 +9,7 @@ from itertools import combinations
 import shapely as sh
 
 from eprjphys.core.layout_limits import LAYOUT_LIMITS
-from eprjphys.core.net_classification import classify_high_speed_net_name
+from eprjphys.core.net_classification import board_high_speed_nets
 from eprjphys.core.passive_fields import capacitor_fields
 from eprjphys.core.power_components import nets, resistor, supply_pin
 
@@ -648,12 +648,8 @@ def check_protection(ctx):
         for cls in ctx.board.net_classes:
             if cls.interface_profile or cls.target_z0_ohm or cls.target_zdiff_ohm:
                 extra_nets.update(cls.nets)
-        for n in ctx.copper.nets - ctx.grounds - ctx.rails:
-            info = ctx.board.nets.get(n)
-            if (info and info.is_high_speed) or classify_high_speed_net_name(
-                n, board_net_names=ctx.copper.nets
-            ):
-                extra_nets.add(n)
+        signals = ctx.copper.nets - ctx.grounds - ctx.rails
+        extra_nets.update(board_high_speed_nets(ctx.board, signals))
         for ref, part in ctx.parts.items():
             if part.kind not in ICS:
                 continue

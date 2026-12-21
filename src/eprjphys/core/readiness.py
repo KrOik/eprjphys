@@ -6,7 +6,7 @@ from .capacitor_derating import capacitor_properties
 from .intent import PowerIntent
 from .interface_profiles import match_interface_profile
 from .net_classification import (
-    classify_high_speed_net_name,
+    board_high_speed_nets,
     is_ground_like_net,
     is_power_or_supply_net,
 )
@@ -54,12 +54,13 @@ def evaluate_board_readiness(board, intent=None, category="all"):
         | {p.net for p in board.pads}
         | {r.net for r in intent.rails}
     )
+    fast = board_high_speed_nets(board, nets)
     for net in sorted(nets - {""}):
         info = board.nets.get(net)
         cls = board.net_class(net)
-        if classify_high_speed_net_name(
-            net, board_net_names=nets, marked=bool(info and info.is_high_speed)
-        ) or (cls and (cls.interface_profile or cls.target_z0_ohm or cls.target_zdiff_ohm)):
+        if net in fast or (
+            cls and (cls.interface_profile or cls.target_z0_ohm or cls.target_zdiff_ohm)
+        ):
             if not cls or not (cls.target_z0_ohm or cls.target_zdiff_ohm):
                 add("impedance", net, "target_ohm", True)
             if not (cls and cls.interface_profile) and not match_interface_profile(net):

@@ -19,15 +19,19 @@ from shapely.ops import unary_union
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, TraceSegment, Via
 from eprjphys.core.net_classification import (
     are_same_assigned_net,
-    classify_high_speed_net_name,
+    board_high_speed_nets,
     is_ground_like_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
+)
+from eprjphys.core.net_classification import (
+    is_high_speed_net as is_high_speed_net,
 )
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, flood_void_boundary, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
+from eprjphys.solvers.return_voids import AntipadVia, PlaneSources, screen_reference_gaps
 from eprjphys.solvers.stitch_coverage import (
     CopperScene,
     measure_board_return_vias,
@@ -91,6 +95,8 @@ class BoardReturnPathCrossing:
     candidate_drill_mm: float = 0.3
     candidate_pad_mm: float = 0.6
     max_transition_via_dist_mm: float = 2.5
+    merged_count: int = 1
+    antipad_vias: tuple[AntipadVia, ...] = ()
 
     @property
     def finding_id(self) -> str:
@@ -109,6 +115,7 @@ class BoardReturnPathReport:
     layer_transitions: list[BoardReturnPathCrossing] = field(default_factory=list)
     reference_layer_map: dict[str, tuple[str, ...]] = field(default_factory=dict)
     via_audit: InitVar[Any] = None
+    screened_via_escapes: int = 0
 
     def __post_init__(self, via_audit: Any) -> None:
         self.via_audit: Any = via_audit
@@ -211,18 +218,6 @@ def check_trace_return_path(
         uncovered_length_mm=uncovered_len,
         coverage_ratio=coverage,
         crossings=crossings,
-    )
-
-
-def is_high_speed_net(net_name: str, board: BoardGeometry | None = None) -> bool:
-    """Return True if `net_name` is explicitly marked or matches high-speed conventions."""
-    info = board.nets.get(net_name) if board else None
-    if info and (info.is_ground or info.is_power):
-        return False
-    return classify_high_speed_net_name(
-        net_name,
-        board_net_names=board.nets.keys() if board else None,
-        marked=bool(info and info.is_high_speed),
     )
 
 
@@ -878,8 +873,8 @@ def _collect_layer_reference_geoms(
     board: BoardGeometry,
     layer: str,
     poly_cache: dict[int, BaseGeometry] | None = None,
-) -> tuple[list[BaseGeometry], list[BaseGeometry], str]:
-    """Collect cleaned reference-plane polygons (preserving `holes_mm`) and exterior shells."""
+) -> tuple[list[BaseGeometry], list[tuple[str, BaseGeometry]], str]:
+    """Keep each opening tied to its original reference net before combining planes."""
     polys: list[CopperPolygon] = [
         p for p in board.polygons_on_layer(layer) if not is_unassigned_net_name(p.net)
     ]
@@ -892,7 +887,7 @@ def _collect_layer_reference_geoms(
 
     area_by_net: dict[str, float] = {}
     geoms: list[BaseGeometry] = []
-    exterior_shells: list[BaseGeometry] = []
+    sources: list[tuple[str, BaseGeometry]] = []
 
     for poly in ref_candidates:
         cleaned = poly_cache.get(id(poly)) if poly_cache is not None else None
@@ -901,13 +896,7 @@ def _collect_layer_reference_geoms(
         if cleaned is not None and not cleaned.is_empty:
             geoms.append(cleaned)
             area_by_net[poly.net] = area_by_net.get(poly.net, 0.0) + float(cleaned.area)
-        if poly.holes_mm:
-            if cleaned is not None and cleaned.geom_type == "Polygon":
-                exterior_shells.append(Polygon(cleaned.exterior))
-            else:
-                shell = _clean_polygon(poly.exterior_mm)
-                if shell is not None:
-                    exterior_shells.append(shell)
+            sources.append((poly.net, cleaned))
 
     if not geoms:
         return [], [], "GND"
@@ -918,22 +907,7 @@ def _collect_layer_reference_geoms(
     else:
         dominant_net = max(area_by_net.items(), key=lambda item: item[1])[0]
 
-    return geoms, exterior_shells, dominant_net
-
-
-def _build_layer_reference_geometry(
-    board: BoardGeometry,
-    layer: str,
-    poly_cache: dict[int, BaseGeometry] | None = None,
-) -> tuple[BaseGeometry | None, list[BaseGeometry], str]:
-    """Build valid union of reference-plane polygons (preserving `holes_mm`) and exteriors."""
-    geoms, exterior_shells, dominant_net = _collect_layer_reference_geoms(
-        board, layer, poly_cache=poly_cache
-    )
-    if not geoms:
-        return None, [], "GND"
-    merged = geoms[0] if len(geoms) == 1 else unary_union(geoms)
-    return merged, exterior_shells, dominant_net
+    return geoms, sources, dominant_net
 
 
 class _TraceClearance:
@@ -1472,9 +1446,9 @@ def _trace_uncovered_segments(
     half_w = max(0.0, float(trace.width_mm) / 2.0)
     if half_w > 1.0e-6:
         # Trace footprint is fully covered iff centerline stays inside ref_copper eroded by w/2.
-        # Cache eroded geometry by (id(ref_copper), quantized half_w) so large poured planes
+        # Cache eroded geometry by (id(ref_copper), half_w) so large poured planes
         # with thousands of antipad holes are eroded once per width instead of per segment.
-        cache_key = (id(ref_copper), round(half_w, 4))
+        cache_key = (id(ref_copper), half_w)
         if eroded_cache is not None and cache_key in eroded_cache:
             eroded = eroded_cache[cache_key]
         else:
@@ -1588,7 +1562,7 @@ def _indexed_trace_gaps(
         if lengths[i] <= 1.0e-9 or trace.layer in missing:
             continue
         half = max(0.0, float(trace.width_mm) / 2.0)
-        key = (trace.layer, round(half, 4) if half > 1.0e-6 else None)
+        key = (trace.layer, half if half > 1.0e-6 else None)
         groups.setdefault(key, []).append(i)
 
     tile_jobs: list[tuple[Sequence[BaseGeometry], float, list[np.ndarray]]] = []
@@ -1702,6 +1676,7 @@ def scan_return_geometry(
     transition_metric: Literal["geodesic", "euclidean"] = "geodesic",
     include_all_non_ground_vias: bool = False,
     parallel_traces: bool = False,
+    merge_radius_mm: float = 3.0,
 ) -> BoardReturnPathReport:
     """Scan all high-speed traces and signal vias on `board` for return-path discontinuities.
 
@@ -1727,7 +1702,7 @@ def scan_return_geometry(
             | {v.net for v in board.vias if v.net}
             | {p.net for p in board.pads if p.drill_mm and p.plated}
         )
-        target_nets = sorted(net for net in candidate_nets if is_high_speed_net(net, board))
+        target_nets = sorted(board_high_speed_nets(board, candidate_nets))
 
     target_net_set = set(target_nets)
     if transition_metric not in ("geodesic", "euclidean"):
@@ -1745,11 +1720,11 @@ def scan_return_geometry(
 
     # Pre-collect reference copper polygons per copper layer without full-board `unary_union`.
     ref_geoms_by_layer: dict[str, list[BaseGeometry]] = {}
-    ref_shells_by_layer: dict[str, list[BaseGeometry]] = {}
+    sources: PlaneSources = {}
     ref_net_by_layer: dict[str, str] = {}
     prepared_ref_ids: set[int] = set()
     for layer in copper_layers:
-        geoms_l, shells, dom_net = _collect_layer_reference_geoms(
+        geoms_l, sources[layer.name], dom_net = _collect_layer_reference_geoms(
             board, layer.name, poly_cache=shared_poly_cache
         )
         if require_all_stripline_refs and len(geoms_l) > 1:
@@ -1760,17 +1735,14 @@ def scan_return_geometry(
                 prepare(g_l)
                 prepared_ref_ids.add(id(g_l))
         ref_geoms_by_layer[layer.name] = geoms_l
-        ref_shells_by_layer[layer.name] = shells
         ref_net_by_layer[layer.name] = dom_net
 
     if True:
 
-        # Pre-build adjacent reference lists, prepared shells, and stitching metadata ONCE per
+        # Pre-build adjacent reference lists and stitching metadata ONCE per
         # signal layer without expensive full-board `unary_union` across perforated planes.
         refs_by_sig: dict[str, tuple[BaseGeometry, ...]] = {}
-        shells_by_sig: dict[str, tuple[BaseGeometry, ...]] = {}
         primary_ref_by_sig: dict[str, tuple[str, str]] = {}
-        prepared_shell_ids: set[int] = set()
         for layer in copper_layers:
             adj_layers = adj_map.get(layer.name, ())
             if not adj_layers:
@@ -1779,15 +1751,15 @@ def scan_return_geometry(
                 (
                     rl,
                     ref_geoms_by_layer.get(rl, []),
-                    ref_shells_by_layer.get(rl, []),
                     ref_net_by_layer.get(rl, "GND"),
                 )
                 for rl in adj_layers
             ]
             non_empty_geoms = [
-                g for _, gl, _, _ in available_refs for g in gl if not g.is_empty
+                g for _, gl, _ in available_refs for g in gl if not g.is_empty
             ]
-            if not non_empty_geoms:
+            missing = [rl for rl, gl, _ in available_refs if not gl]
+            if not non_empty_geoms or (require_all_stripline_refs and missing):
                 sig_refs: tuple[BaseGeometry, ...] = ()
             elif len(non_empty_geoms) == 1:
                 sig_refs = (non_empty_geoms[0],)
@@ -1804,27 +1776,17 @@ def scan_return_geometry(
                     sig_refs = (combined,)
             refs_by_sig[layer.name] = sig_refs
 
-            all_shells = [
-                shell
-                for _, _, shells, _ in available_refs
-                for shell in shells
-                if not shell.is_empty
-            ]
-            for sh_g in all_shells:
-                if id(sh_g) not in prepared_shell_ids:
-                    prepare(sh_g)
-                    prepared_shell_ids.add(id(sh_g))
-            shells_by_sig[layer.name] = tuple(all_shells)
-
             primary_ref_layer = next(
-                (rl for rl, gl, _, _ in available_refs if gl), adj_layers[0]
+                (rl for rl, gl, _ in available_refs if gl), adj_layers[0]
             )
             stitching_net = ref_net_by_layer.get(primary_ref_layer, "GND")
-            for rl, gl, _, dom_net in available_refs:
+            for rl, gl, dom_net in available_refs:
                 if gl and _is_ground_net(dom_net, board):
                     primary_ref_layer = rl
                     stitching_net = dom_net
                     break
+            if require_all_stripline_refs and missing:
+                primary_ref_layer = missing[0]
             primary_ref_by_sig[layer.name] = (primary_ref_layer, stitching_net)
 
         obstacle_index = _ForeignObstacleIndex(board)
@@ -1839,13 +1801,13 @@ def scan_return_geometry(
             t for t in board.traces if t.net in target_net_set and t.layer in primary_ref_by_sig
         ]
         if len(traces) >= 64:
-            checks = _indexed_trace_gaps(traces, refs_by_sig, min_gap_mm)
+            checks = _indexed_trace_gaps(traces, refs_by_sig, 0.0)
         else:
             def _scalar_check(t: TraceSegment) -> tuple[float, list[LineString]]:
                 s_refs = refs_by_sig[t.layer]
                 if len(s_refs) <= 1:
                     return _trace_uncovered_segments(
-                        t, s_refs[0] if s_refs else None, min_gap_mm, eroded_cache=eroded_cache
+                        t, s_refs[0] if s_refs else None, 0.0, eroded_cache=eroded_cache
                     )
                 ln = LineString([t.start_mm, t.end_mm])
                 tlen = float(ln.length)
@@ -1855,9 +1817,7 @@ def scan_return_geometry(
                 gap_g = _local_trace_gap(ln, s_refs, hw)
                 if gap_g is None:
                     return tlen, []
-                return tlen, [
-                    seg for seg in _extract_lines(gap_g) if float(seg.length) >= min_gap_mm
-                ]
+                return tlen, _extract_lines(gap_g)
 
             checks = (_scalar_check(t) for t in traces)
         raw_trace_items = [
@@ -1865,7 +1825,15 @@ def scan_return_geometry(
             for trace, (total_len, uncovered_segs) in zip(traces, checks, strict=True)
             if total_len > 0.0
         ]
-        # Vectorize midpoint shell tests & 36-site edge-stitching suggestions per signal layer.
+        screen = screen_reference_gaps(
+            board,
+            raw_trace_items,
+            sources,
+            adj_map,
+            min_gap_mm,
+            require_all_refs=require_all_stripline_refs,
+        )
+        # Vectorize 36-site edge-stitching suggestions per signal layer.
         _pullbacks = np.asarray([0.35, 0.65, 0.0], dtype=float)
         _lat_mults = np.asarray([1.0, 1.5, 2.0], dtype=float)
         _sides = np.asarray([1.0, -1.0], dtype=float)
@@ -1875,7 +1843,7 @@ def scan_return_geometry(
         _grid_e = np.repeat(np.asarray([0, 1], dtype=np.intp), 18)
         _grid_n = np.tile(np.outer(_lat_mults, _sides).ravel(), 6)
 
-        precomp_seg_meta: dict[tuple[int, int], tuple[Point2D, Point2D, float, bool, Point2D]] = {}
+        precomp_seg_meta: dict[tuple[int, int], tuple[Point2D, Point2D, float, Point2D]] = {}
         segs_by_layer: dict[str, list[tuple[int, int, LineString, float]]] = defaultdict(list)
         for t_idx, (tr_o, _, u_segs) in enumerate(raw_trace_items):
             for s_idx, seg_o in enumerate(u_segs):
@@ -1884,14 +1852,12 @@ def scan_return_geometry(
         for sig_lyr, l_items in segs_by_layer.items():
             adj_layers = adj_map[sig_lyr]
             sig_refs = refs_by_sig[sig_lyr]
-            sig_shells = shells_by_sig[sig_lyr]
             _, stitching_net = primary_ref_by_sig[sig_lyr]
             obs_layers = (sig_lyr, *adj_layers)
             n_s = len(l_items)
 
             p0_arr = np.empty((n_s, 2), dtype=float)
             p1_arr = np.empty((n_s, 2), dtype=float)
-            mid_xy = np.empty((n_s, 2), dtype=float)
             len_arr = np.empty(n_s, dtype=float)
             lat_arr = np.empty(n_s, dtype=float)
             for k_s, (_, _, seg_o, tw_mm) in enumerate(l_items):
@@ -1902,17 +1868,6 @@ def scan_return_geometry(
                 p1_arr[k_s] = (x1_s, y1_s)
                 len_arr[k_s] = float(seg_o.length)
                 lat_arr[k_s] = max(0.55, tw_mm * 0.5 + 0.45)
-                if len(c_list) == 2:
-                    mid_xy[k_s] = ((x0_s + x1_s) * 0.5, (y0_s + y1_s) * 0.5)
-                else:
-                    mp = seg_o.interpolate(0.5, normalized=True)
-                    mid_xy[k_s] = (mp.x, mp.y)
-
-            antipad_mask = np.zeros(n_s, dtype=bool)
-            if sig_shells:
-                mid_pts = shapely.points(mid_xy)
-                for sh_g in sig_shells:
-                    antipad_mask |= np.asarray(shapely.covers(sh_g, mid_pts), dtype=bool)
 
             dxy = p1_arr - p0_arr
             chord_len = np.hypot(dxy[:, 0], dxy[:, 1])
@@ -2040,7 +1995,6 @@ def scan_return_geometry(
                     (float(p0_arr[k_s, 0]), float(p0_arr[k_s, 1])),
                     (float(p1_arr[k_s, 0]), float(p1_arr[k_s, 1])),
                     float(len_arr[k_s]),
-                    bool(antipad_mask[k_s]),
                     st_pt,
                 )
 
@@ -2050,11 +2004,17 @@ def scan_return_geometry(
             seg_crossings: list[SplitCrossing] = []
             uncovered_len = 0.0
             for s_idx in range(len(uncovered_segs)):
-                start_pt, end_pt, seg_len, is_antipad, stitch_pt = precomp_seg_meta[t_idx, s_idx]
+                start_pt, end_pt, seg_len, stitch_pt = precomp_seg_meta[t_idx, s_idx]
+                barrels = screen.antipads.get((t_idx, s_idx), ())
+                gap_ref = (
+                    barrels[0].ref_layer
+                    if len({v.ref_layer for v in barrels}) == 1
+                    else primary_ref_layer
+                )
                 uncovered_len += seg_len
                 kind = (
                     ReturnPathIssueKind.ANTIPAD_VOID
-                    if is_antipad
+                    if barrels
                     else ReturnPathIssueKind.SPLIT_CROSSING
                 )
 
@@ -2069,8 +2029,11 @@ def scan_return_geometry(
 
                 layer_weight = 1.25 if len(adj_layers) == 1 else 1.0
                 kind_weight = 1.0 if kind == ReturnPathIssueKind.SPLIT_CROSSING else 0.85
+                # A continuous loss of reference must retain its length-based
+                # severity even when the router inserts many short facets.
+                span = screen.contiguous_lengths.get((t_idx, s_idx), seg_len)
                 severity = (
-                    seg_len * layer_weight * kind_weight
+                    span * layer_weight * kind_weight
                     + 0.5 * (seg_len / max(total_len, 1e-6))
                 )
 
@@ -2078,8 +2041,9 @@ def scan_return_geometry(
                     BoardReturnPathCrossing(
                         net=trace.net,
                         layer=trace.layer,
-                        ref_layer=primary_ref_layer,
+                        ref_layer=gap_ref,
                         kind=kind,
+                        antipad_vias=barrels,
                         start_mm=start_pt,
                         end_mm=end_pt,
                         length_mm=seg_len,
@@ -2473,8 +2437,14 @@ def scan_return_geometry(
         layer_transitions.append(crossing)
         all_crossings.append(crossing)
 
-    all_crossings.sort(key=crossing_sort_key)
-    layer_transitions.sort(key=crossing_sort_key)
+    if merge_radius_mm > 0.0 and len(all_crossings) > 1:
+        all_crossings = _merge_nearby_crossings(all_crossings, merge_radius_mm=merge_radius_mm)
+        layer_transitions = [
+            c for c in all_crossings if c.kind == ReturnPathIssueKind.LAYER_TRANSITION
+        ]
+    else:
+        all_crossings.sort(key=crossing_sort_key)
+        layer_transitions.sort(key=crossing_sort_key)
 
     return BoardReturnPathReport(
         board_name=board.name,
@@ -2484,4 +2454,182 @@ def scan_return_geometry(
         layer_transitions=layer_transitions,
         reference_layer_map=adj_map,
         via_audit=via_audit,
+        screened_via_escapes=screen.screened_via_escapes,
     )
+
+
+def _point_to_segment_dist_sq(
+    px: float, py: float, ax: float, ay: float, bx: float, by: float
+) -> float:
+    dx = bx - ax
+    dy = by - ay
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1.0e-12:
+        ux = px - ax
+        uy = py - ay
+        return ux * ux + uy * uy
+    t = ((px - ax) * dx + (py - ay) * dy) / len_sq
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    proj_x = ax + t * dx
+    proj_y = ay + t * dy
+    ux = px - proj_x
+    uy = py - proj_y
+    return ux * ux + uy * uy
+
+
+def _segments_intersect(
+    a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D
+) -> bool:
+    def _orient(p: Point2D, q: Point2D, r: Point2D) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    o1 = _orient(a0, a1, b0)
+    o2 = _orient(a0, a1, b1)
+    o3 = _orient(b0, b1, a0)
+    o4 = _orient(b0, b1, a1)
+    return (o1 * o2 < 0.0) and (o3 * o4 < 0.0)
+
+
+def _segment_distance_mm(
+    a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D
+) -> float:
+    if _segments_intersect(a0, a1, b0, b1):
+        return 0.0
+    d2 = min(
+        _point_to_segment_dist_sq(a0[0], a0[1], b0[0], b0[1], b1[0], b1[1]),
+        _point_to_segment_dist_sq(a1[0], a1[1], b0[0], b0[1], b1[0], b1[1]),
+        _point_to_segment_dist_sq(b0[0], b0[1], a0[0], a0[1], a1[0], a1[1]),
+        _point_to_segment_dist_sq(b1[0], b1[1], a0[0], a0[1], a1[0], a1[1]),
+    )
+    return math.sqrt(max(0.0, d2))
+
+
+def _same_crossing_segment(a: BoardReturnPathCrossing, b: BoardReturnPathCrossing) -> bool:
+    # Proximity is handled by clustering. Only coincident segments are
+    # duplicates, or adjacent short facets will silently lose copper length.
+    tol = 1e-6
+    same_dir = (
+        math.hypot(a.start_mm[0] - b.start_mm[0], a.start_mm[1] - b.start_mm[1]) <= tol
+        and math.hypot(a.end_mm[0] - b.end_mm[0], a.end_mm[1] - b.end_mm[1]) <= tol
+    )
+    if same_dir:
+        return True
+    return (
+        math.hypot(a.start_mm[0] - b.end_mm[0], a.start_mm[1] - b.end_mm[1]) <= tol
+        and math.hypot(a.end_mm[0] - b.start_mm[0], a.end_mm[1] - b.start_mm[1]) <= tol
+    )
+
+
+def _merge_nearby_crossings(
+    crossings: Sequence[BoardReturnPathCrossing],
+    *,
+    merge_radius_mm: float = 3.0,
+) -> list[BoardReturnPathCrossing]:
+    """Merge adjacent/duplicate return-path crossings on the same net, layer, ref, and kind.
+
+    A single routed trace is composed of many TraceSegments and may pass over adjacent via
+    antipads or bends inside a split. Clustering nearby triggers within `merge_radius_mm`
+    collapses them into one representative finding with `merged_count` recorded.
+    """
+    radius = float(merge_radius_mm)
+    if radius <= 0.0 or len(crossings) <= 1:
+        out = list(crossings)
+        out.sort(key=crossing_sort_key)
+        return out
+
+    groups: dict[tuple[str, str, str, ReturnPathIssueKind], list[BoardReturnPathCrossing]] = (
+        defaultdict(list)
+    )
+    for c in crossings:
+        groups[(c.net, c.layer, c.ref_layer, c.kind)].append(c)
+
+    merged: list[BoardReturnPathCrossing] = []
+    for (_, _, _, kind), group in groups.items():
+        n = len(group)
+        if n == 1:
+            merged.append(group[0])
+            continue
+        group_radius = min(radius, 0.5) if kind == ReturnPathIssueKind.LAYER_TRANSITION else radius
+
+        parent = list(range(n))
+
+        def _find(x: int, parent=parent) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(x: int, y: int, parent=parent, find=_find) -> None:
+            rx, ry = find(x), find(y)
+            if rx != ry:
+                parent[ry] = rx
+
+        bboxes = [
+            (
+                min(c.start_mm[0], c.end_mm[0]) - group_radius,
+                min(c.start_mm[1], c.end_mm[1]) - group_radius,
+                max(c.start_mm[0], c.end_mm[0]) + group_radius,
+                max(c.start_mm[1], c.end_mm[1]) + group_radius,
+            )
+            for c in group
+        ]
+        for i in range(n):
+            ax0, ay0, ax1, ay1 = bboxes[i]
+            ci = group[i]
+            for j in range(i + 1, n):
+                cj = group[j]
+                bx0 = min(cj.start_mm[0], cj.end_mm[0])
+                by0 = min(cj.start_mm[1], cj.end_mm[1])
+                bx1 = max(cj.start_mm[0], cj.end_mm[0])
+                by1 = max(cj.start_mm[1], cj.end_mm[1])
+                if ax1 < bx0 or bx1 < ax0 or ay1 < by0 or by1 < ay0:
+                    continue
+                if (
+                    _segment_distance_mm(ci.start_mm, ci.end_mm, cj.start_mm, cj.end_mm)
+                    <= group_radius
+                ):
+                    _union(i, j)
+
+        clusters: dict[int, list[BoardReturnPathCrossing]] = defaultdict(list)
+        for i, c in enumerate(group):
+            clusters[_find(i)].append(c)
+
+        for cluster in clusters.values():
+            if len(cluster) == 1:
+                merged.append(cluster[0])
+                continue
+            cluster.sort(key=crossing_sort_key)
+            primary = cluster[0]
+            unique_members: list[BoardReturnPathCrossing] = []
+            for m in cluster:
+                if not any(_same_crossing_segment(m, u) for u in unique_members):
+                    unique_members.append(m)
+            total_merged = sum(m.merged_count for m in cluster)
+            if primary.kind == ReturnPathIssueKind.LAYER_TRANSITION:
+                merged_len = 0.0
+            else:
+                merged_len = round(math.fsum(m.length_mm for m in unique_members), 4)
+            merged_sev = max(m.severity_score for m in cluster)
+            note = (
+                f"{primary.kind.value} ({merged_len:.3f} mm total) on {primary.layer} "
+                f"over {'/'.join(primary.reference_layers_checked)} "
+                f"(merged {total_merged} nearby triggers)."
+                if primary.kind != ReturnPathIssueKind.LAYER_TRANSITION
+                else f"{primary.note} (merged {total_merged} nearby triggers)"
+            )
+            merged.append(
+                replace(
+                    primary,
+                    length_mm=merged_len,
+                    severity_score=merged_sev,
+                    merged_count=total_merged,
+                    antipad_vias=tuple(sorted({v for c in cluster for v in c.antipad_vias})),
+                    note=note,
+                )
+            )
+
+    merged.sort(key=crossing_sort_key)
+    return merged

@@ -394,18 +394,36 @@ def _outer_sides_for_layers(layers: frozenset[str]) -> frozenset[str]:
     return frozenset(sides)
 
 
-def _resolve_thresholds(rules: Mapping[str, Any] | None) -> dict[str, float]:
+def physical_vias(board: BoardGeometry) -> list[Via]:
+    """THT connectivity proxies have no independent copper, mask or drill."""
+    return [via for via in board.vias if not via.is_tht_pad]
+
+
+def _resolve_thresholds(board: BoardGeometry, rules: Mapping[str, Any] | None) -> dict[str, float]:
     out = dict(DEFAULT_PADCHECK_RULES)
     ota_rules = get_ota_domain("numeric_rules").get("padcheck_rules")
     if ota_rules:
         for key in DEFAULT_PADCHECK_RULES:
             if key in ota_rules and ota_rules[key] is not None:
                 out[key] = float(ota_rules[key])
-    if not rules:
-        return out
+    dr = board.design_rules
+    # A board minimum replaces both fallback limits. Keep an advisory band
+    # only when explicitly requested, even on dense boards.
+    if dr and dr.min_clearance_mm and dr.min_clearance_mm > 0:
+        for key in ("short_error_mm", "short_warn_mm", "pad_via_error_mm",
+                    "track_clear_error_mm", "track_clear_warn_mm"):
+            out[key] = dr.min_clearance_mm
+    if dr and dr.hole_clearance_mm and dr.hole_clearance_mm > 0:
+        out["hole_hole_error_mm"] = dr.hole_clearance_mm
+    for level in ("error", "warn"):
+        key = f"track_clear_{level}_mm"
+        gap = dr.track_to_track_mm if dr else None
+        out[f"track_pair_{level}_mm"] = gap if gap and gap > 0 else out[key]
     for key in DEFAULT_PADCHECK_RULES:
-        if key in rules and rules[key] is not None:
+        if rules and rules.get(key) is not None:
             out[key] = float(rules[key])
+            if key.startswith("track_clear_"):
+                out[key.replace("track_clear_", "track_pair_")] = out[key]
     return out
 
 
@@ -441,7 +459,7 @@ def run_padcheck(
     silkscreen exists, so callers with real body polygons should pass them here.
     Explicit outlines replace the IR-derived body of that component.
     """
-    cfg = _resolve_thresholds(rules)
+    cfg = _resolve_thresholds(board, rules)
     report = GateReport(
         "padcheck",
         scope=(
@@ -457,7 +475,6 @@ def run_padcheck(
     # 1. Build pad, via, hole, trace items
     pad_items: list[_PadItem] = []
     hole_items: list[_HoleItem] = []
-    tht_pad_coords: set[tuple[str, int, int]] = set()
 
     for idx, pad in enumerate(checked(board.pads)):
         layers = _pad_layers(pad, all_layers)
@@ -480,7 +497,6 @@ def run_padcheck(
             )
         drill_geom = pad_drill_polygon(pad)
         if drill_geom is not None:
-            tht_pad_coords.add((pad.net, round(pad.x_mm * 1000), round(pad.y_mm * 1000)))
             hole_items.append(
                 _HoleItem(
                     idx=len(hole_items),
@@ -497,7 +513,7 @@ def run_padcheck(
             )
 
     via_items: list[_ViaItem] = []
-    for idx, via in enumerate(checked(board.vias)):
+    for idx, via in enumerate(checked(physical_vias(board))):
         layers = _via_layers(via, all_layers)
         outer_sides = _outer_sides_for_layers(layers)
         copper_geom = via_copper_polygon(via)
@@ -520,22 +536,20 @@ def run_padcheck(
             )
         drill_geom = via_drill_polygon(via)
         if drill_geom is not None:
-            coord_key = (via.net, round(via.x_mm * 1000), round(via.y_mm * 1000))
-            if not (via.is_tht_pad and coord_key in tht_pad_coords):
-                hole_items.append(
-                    _HoleItem(
-                        idx=len(hole_items),
-                        geom=drill_geom,
-                        layers=layers,
-                        net=via.net,
-                        refdes="",
-                        pin="",
-                        kind="via_hole",
-                        pad_idx=None,
-                        x_mm=via.x_mm,
-                        y_mm=via.y_mm,
-                    )
+            hole_items.append(
+                _HoleItem(
+                    idx=len(hole_items),
+                    geom=drill_geom,
+                    layers=layers,
+                    net=via.net,
+                    refdes="",
+                    pin="",
+                    kind="via_hole",
+                    pad_idx=None,
+                    x_mm=via.x_mm,
+                    y_mm=via.y_mm,
                 )
+            )
 
     trace_items: list[_TraceItem] = []
     for idx, trace in enumerate(checked(board.traces)):
@@ -552,6 +566,8 @@ def run_padcheck(
         pad_tree = STRtree(pad_geoms)
         query_margin = (
             max(
+                cfg["short_error_mm"],
+                cfg["intra_error_mm"],
                 cfg["short_warn_mm"],
                 cfg["same_net_gap_warn_mm"],
                 cfg["intra_warn_mm"],
@@ -673,7 +689,7 @@ def run_padcheck(
                                 f"Diff-net pads {a.pad.refdes}.{a.pad.pin} "
                                 f"({a.pad.net or 'unnetted'}) "
                                 f"and {b.pad.refdes}.{b.pad.pin} ({b.pad.net or 'unnetted'}) "
-                                f"have clearance {dist:.4f} mm (< {cfg['short_error_mm']:.2f} mm)."
+                                f"have clearance {dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
                             ),
                             fix="Move components apart to restore diff-net copper clearance.",
                             refdes=refs,
@@ -692,7 +708,7 @@ def run_padcheck(
                             (
                                 f"Tight diff-net pad clearance between {a.pad.refdes}.{a.pad.pin} "
                                 f"and {b.pad.refdes}.{b.pad.pin}: {dist:.4f} mm "
-                                f"(< {cfg['short_warn_mm']:.2f} mm)."
+                                f"(< {cfg['short_warn_mm']:.4f} mm)."
                             ),
                             fix="Increase spacing between components for additional DFM margin.",
                             refdes=refs,
@@ -726,7 +742,7 @@ def run_padcheck(
                             f"Diff-net via ({v.via.net or 'unnetted'}) at "
                             f"({v.via.x_mm:.2f}, {v.via.y_mm:.2f}) is {dist:.4f} mm from pad "
                             f"{p.pad.refdes}.{p.pad.pin} ({p.pad.net or 'unnetted'}) "
-                            f"(< {cfg['pad_via_error_mm']:.2f} mm)."
+                            f"(< {cfg['pad_via_error_mm']:.4f} mm)."
                         ),
                         fix="Relocate the via away from the diff-net pad.",
                         refdes=(p.pad.refdes,) if p.pad.refdes else (),
@@ -795,9 +811,9 @@ def run_padcheck(
                         (
                             f"Hole-wall clearance between ({a.x_mm:.2f}, {a.y_mm:.2f}) and "
                             f"({b.x_mm:.2f}, {b.y_mm:.2f}) is {dist:.4f} mm "
-                            f"(< {cfg['hole_hole_error_mm']:.2f} mm)."
+                            f"(< {cfg['hole_hole_error_mm']:.4f} mm)."
                         ),
-                        fix="Increase drill center spacing so hole walls stay >= 0.30 mm apart.",
+                        fix="Increase drill spacing to meet the hole-wall clearance.",
                         refdes=tuple(sorted({r for r in (a.refdes, b.refdes) if r})),
                         nets=tuple(sorted({n for n in (a.net, b.net) if n})),
                         layer="Multi-Layer",
@@ -1142,7 +1158,8 @@ def run_padcheck(
             for lname in v.layers:
                 vias_by_layer[lname].append(v)
 
-        margin = cfg["track_clear_warn_mm"] + 1e-4
+        margin = max(cfg["track_clear_warn_mm"], cfg["track_clear_error_mm"],
+                     cfg["track_pair_warn_mm"], cfg["track_pair_error_mm"]) + 1e-4
 
         for k, (layer, layer_traces) in enumerate(sorted(traces_by_layer.items())):
             study_progress("gate_routing", f"走线净距 · {layer}", k, len(traces_by_layer))
@@ -1161,37 +1178,37 @@ def run_padcheck(
                         dist = float(ta.geom.distance(tb.geom))
                         nets = tuple(sorted({n for n in (ta.trace.net, tb.trace.net) if n}))
                         loc = _midpoint(ta.geom, tb.geom)
-                        if dist < cfg["track_clear_error_mm"] - _EPS:
+                        if dist < cfg["track_pair_error_mm"] - _EPS:
                             report.error(
                                 "TRACK_CLEAR",
                                 (
                                     f"Diff-net track clearance on {layer} is {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_error_mm']:.4f} mm)."
+                                    f"(< {cfg['track_pair_error_mm']:.4f} mm)."
                                 ),
-                                fix="Reroute tracks to maintain >= 6 mil (0.1524 mm) clearance.",
+                                fix="Reroute tracks to meet the specified clearance.",
                                 nets=nets,
                                 layer=layer,
                                 at_mm=loc,
                                 metrics={
                                     "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_error_mm"],
+                                    "threshold_mm": cfg["track_pair_error_mm"],
                                     "pair_kind": "track_track",
                                 },
                             )
-                        elif dist < cfg["track_clear_warn_mm"] - _EPS:
+                        elif dist < cfg["track_pair_warn_mm"] - _EPS:
                             report.warning(
                                 "TRACK_CLEAR",
                                 (
                                     f"Tight diff-net track clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_warn_mm']:.2f} mm)."
+                                    f"(< {cfg['track_pair_warn_mm']:.4f} mm)."
                                 ),
-                                fix="Increase track spacing to >= 0.20 mm where space permits.",
+                                fix="Increase track spacing where space permits.",
                                 nets=nets,
                                 layer=layer,
                                 at_mm=loc,
                                 metrics={
                                     "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_warn_mm"],
+                                    "threshold_mm": cfg["track_pair_warn_mm"],
                                     "pair_kind": "track_track",
                                 },
                             )
@@ -1231,9 +1248,9 @@ def run_padcheck(
                                 "TRACK_CLEAR",
                                 (
                                     f"Tight track-to-pad clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_warn_mm']:.2f} mm)."
+                                    f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
                                 ),
-                                fix="Increase track-to-pad clearance to >= 0.20 mm.",
+                                fix="Increase track-to-pad clearance.",
                                 refdes=(p.pad.refdes,) if p.pad.refdes else (),
                                 nets=nets,
                                 layer=layer,
@@ -1279,9 +1296,9 @@ def run_padcheck(
                                 "TRACK_CLEAR",
                                 (
                                     f"Tight track-to-via clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_warn_mm']:.2f} mm)."
+                                    f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
                                 ),
-                                fix="Increase track-to-via clearance to >= 0.20 mm.",
+                                fix="Increase track-to-via clearance.",
                                 nets=nets,
                                 layer=layer,
                                 at_mm=loc,

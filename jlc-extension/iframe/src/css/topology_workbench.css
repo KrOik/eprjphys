@@ -79,13 +79,13 @@
 }
 #topoSearchInput {
   margin-left: auto;
-  flex: 0 1 22ch;
-  min-width: 14ch;
-  max-width: 24ch;
+  flex: 0 0 15em;
+  min-width: 15em;
+  max-width: none;
 }
 #topoFromSelect { width: 14ch; max-width: 16ch; }
 #topoToSelect { max-width: 18ch; }
-#topoHops { width: auto; max-width: 6ch; }
+#topoHops { width: 5em; min-width: 5em; max-width: none; }
 .topo-workarea {
   position: relative;
   flex: 1;
@@ -101,12 +101,24 @@
 #topoGraphCanvas[data-drag="pan"] { cursor: grabbing; }
 #topoGraphCanvas:focus-visible { outline-offset: -2px; }
 .topo-pop { position: relative; }
-.topo-tools, .topo-menu, #topoMap {
+.topo-tools, .topo-menu, #topoMap, #topoHover {
   position: absolute;
   border: 1px solid var(--border-control-hi);
   border-radius: var(--radius);
   box-shadow: var(--shadow-pop);
   background: var(--bg-recessed);
+}
+#topoHover {
+  pointer-events: none;
+  z-index: 1;
+  max-width: min(42ch, 46%);
+  max-height: 45%;
+  overflow: hidden;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  padding: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
 }
 .topo-tools {
   top: var(--sp-2);

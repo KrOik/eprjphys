@@ -22,9 +22,19 @@
   };
   const CHECK_TARGET_LABELS = {
     'pr-fast': '快速检查',
-    'physics-full': '完整物理检查',
+    'physics-full': '物理检查',
     'tapeout-signoff': '投板终审',
   };
+  function selectedCheckStages() {
+    const target = state.vcs.ciTarget || 'pr-fast';
+    const configured = (state.vcs.manifestTargets || {})[target];
+    if (Array.isArray(configured)) return configured;
+    if (configured && Array.isArray(configured.stages)) return configured.stages;
+    if (target === 'pr-fast') return ['netcheck', 'native_drc'];
+    if (target === 'physics-full') return ['semantic_diff', 'constraints'];
+    return ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc'];
+  }
+
   function checkTargetLabel(target) {
     return CHECK_TARGET_LABELS[target] || (target ? String(target) : '检查');
   }
@@ -426,7 +436,7 @@
 
   function fmtNum(v, digits) {
     if (v == null || v === '' || !Number.isFinite(Number(v))) return '--';
-    return Number(v).toFixed(digits != null ? digits : 2);
+    return EDS.reading(v, digits != null ? digits : 2);
   }
 
   function formatLayerDisplay(layerName, providedDisplay) {

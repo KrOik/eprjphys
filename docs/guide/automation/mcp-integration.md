@@ -1,0 +1,119 @@
+# 33.2 接入 MCP {#mcp-服务接入配置}
+
+> 生成标准 JSON 或 Codex TOML 格式的 MCP 服务配置，启用按需动态工具集发现，并在只读试算、大结果分片读取与授权写板之间管理会话安全边界。
+
+## 33.2.1 功能概述 {#功能简介}
+
+**MCP 服务接入** 支持将 EprjPhys 的物理场求解、板级拓扑、硬件签核与受控改板能力以官方 **MCP v2** 协议暴露给 Claude Code、Codex、Cursor 及各类兼容 MCP 客户端：
+
+- **一键配置生成**：通过 `eprjphys kit info` 直接向标准输出打印纯净的通用 JSON 或 Codex TOML 配置片段，默认通过轻量 `stdio` 隧道复用本机常驻守护进程；
+- **四种连接形态与动态工具集**：支持 `stdio` / Streamable HTTP 动态工具集（`/mcp/dynamic`）、静态全量工具清单（`/mcp/static`）、离线三探针精简配置（`/mcp/pcb-probes`）以及无守护进程独立模式（`standalone`）；
+- **只读优先与句柄一致性保护**：默认保持 `dry_run=true` 只读试算，通过 `board_ref` 与 `board_token` 追踪板卡快照一致性，并提供超长结果 JSON Pointer 分片读取机制。
+
+![本地计算引擎状态窗口中的 MCP 活跃连接计数与服务地址](../assets/automation/cli-mcp-and-faq-step-action.png)
+
+> 图中展示本机守护进程并发承载扩展面板、MCP 会话与 CLI 调用的运行状态指标。
+
+## 33.2.2 功能入口 {#功能入口}
+
+| 入口方式 | 路径 / 命令 | 说明 |
+| --- | --- | --- |
+| **Skill 指导目录查询** | `eprjphys kit info --skill-dir` | 输出内置 Skill 文档路径（含 `SKILL.md` 与 `tool-contract.md`） |
+| **通用 MCP JSON 配置生成** | `eprjphys kit info --mcp-config stdio` | 生成 Claude Desktop / Claude Code / Cursor 等通用 JSON 配置 |
+| **Codex TOML 配置生成** | `eprjphys kit info --codex-config stdio` | 生成适配 OpenAI Codex 客户端的 TOML 配置段落 |
+| **MCP 服务直启命令** | `eprjphys mcp stdio` · `eprjphys mcp standalone` · `eprjphys mcp serve-http` | 启动守护进程隧道、独立进程会话或前台 Streamable HTTP 服务 |
+
+## 33.2.3 操作步骤 {#操作步骤}
+
+### 33.2.3.1 生成并合并客户端 MCP 配置 {#生成并合并客户端-mcp-配置}
+
+1. 在终端运行 `eprjphys kit info --skill-dir` 定位内置 Skill 目录，按客户端规范加载配套 Skill 文档。
+2. 按客户端配置文件格式执行以下两条命令之一（标准输出仅包含纯配置文本）：
+
+```powershell
+# 生成通用 JSON 格式 MCP 配置（共享本机守护进程）
+eprjphys kit info --mcp-config stdio
+
+# 生成 Codex TOML 格式 MCP 配置
+eprjphys kit info --codex-config stdio
+```
+
+3. 将输出的 `eprjphys` 服务条目合并至客户端现有的 MCP 配置文件中（保留其他已有 MCP 服务），重载客户端完成连接。若本机守护进程使用了自定义端口（如 `49621`），在 `daemon start`、`daemon status` 与配置生成命令中同步附加 `--port 49621`。
+
+### 33.2.3.2 发现与按需启用动态工具集 {#发现与按需启用动态工具集}
+
+动态工具集模式（默认 `/mcp/dynamic`）在初始连接时仅暴露 6 个轻量基础工具，以节省上下文窗口开销：
+
+1. 调用 `eprjphys_kit_tools` 并传入 `{"action":"list","query":"压降"}` 检索目标领域的工具集名称。
+2. 调用 `eprjphys_kit_tools` 并传入 `{"action":"enable","toolsets":["power"]}` 激活对应工具集。
+3. 客户端刷新 `tools/list` 后即可直接调用 `eprjphys_power_solve` 等专项求解工具。
+4. 若旧版配置仅显示 3 个只读探针工具，移除配置中的显式 `--profile pcb-probes` 参数或重新运行 `eprjphys kit info --mcp-config stdio` 即可恢复标准动态工具集。
+
+### 33.2.3.3 执行只读试算与大结果分片读取 {#执行只读试算与大结果分片读取}
+
+1. **读板与只读虚拟试算**：
+   - 调用 `eprjphys_board_validate` 传入 `{"board_path":"daplink.epro2"}` 获取板卡快照句柄 `board_ref`，配合 `eprjphys_intent_read` 核对负载与环境温度工况；
+   - 调用 `eprjphys_power_solve` 定位候选网络与铜层对象，使用 `eprjphys_patch_propose` 生成修改提案，并向 `eprjphys_patch_preview` 提交候选 `patch_refs`（多动作组合寻优启用 `config.joint_synthesis`），全程保持 `dry_run=true`。
+2. **超长结果按需分片读取**：
+   - 单次返回结果超过 `24,000` 个字符时，先查阅顶层摘要字段；
+   - 支持 MCP Resource 的客户端可在 `resource_uri` 后追加 `/slice/findings/0` 等 JSON Pointer 路径读取局部子树，或从 `first_chunk_uri`（`/chunk/0/4096`）按 `next_uri` 分段拉取（每段上限 `8,192` 个 Unicode 字符）；
+   - 仅支持 Tool 调用的客户端可调用 `eprjphys_kit_artifact`，传入 `artifact_id` 与 `pointer`（如 `/findings/0`），超长字段通过 `offset` / `next_offset` 续读。
+
+### 33.2.3.4 执行授权写板与结果核验 {#执行授权写板与结果核验}
+
+1. **启用写板工具集**：`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读工具；经工程师审核确认需写入本地单板时，启用 `patch_write` 工具集，调用 `eprjphys_patch_apply_proposal`（设 `dry_run=false`）或 `eprjphys_patch_apply_stitch`（设 `apply=true`）。在线工作台布线与等长写入需携带 `eprjphys_workbench_sync`（`response_detail=standard`）返回的最新 `board_token`、`board_ref` 与有序 `patch_refs`。
+2. **改后重算对比**：版图保存后，调用 `eprjphys_patch_compare` 比对单轨预测差值与重算实测值，再调用 `eprjphys_board_diff`（传入 `before_board_path` / `after_board_path` 或 `before_board_ref` / `after_board_ref`）核查其余网络无附带退化。
+
+## 33.2.4 参数说明 {#参数与界面说明}
+
+### 33.2.4.1 四种 MCP 会话模式与端点对照 {#四种-mcp-会话模式与端点对照}
+
+| 接入场景 | 配置生成附加参数 | 对应传输或 HTTP 端点 |
+| --- | --- | --- |
+| **标准动态会话（默认推荐）** | `stdio` 或 `http` | 共享守护进程动态加载端点 `/mcp/dynamic` |
+| **客户端不支持刷新 `tools/list`** | 追加 `--dynamic-toolsets false` | 静态全量工具清单端点 `/mcp/static` |
+| **离线轻量只读探针会话** | 追加 `--profile pcb-probes` | 固定三项只读探针端点 `/mcp/pcb-probes` |
+| **单进程离线独立运行** | 将 `stdio` 替换为 `standalone` | 独立子进程直连（无需传主机与端口参数） |
+
+### 33.2.4.2 会话头与句柄状态码说明 {#会话头与句柄状态码说明}
+
+| 标识 / 状态码 | 含义与处置方式 |
+| --- | --- |
+| **`X-EprjPhys-Mcp-Session`** | 直连 Streamable HTTP（`http://127.0.0.1:49620/mcp`）时每个客户端独立生成的私有会话头，请勿粘贴至公开共享文档 |
+| **`DAEMON_CONFIG_MISMATCH`** | 客户端请求参数与当前运行中守护进程实例启动模式不一致；先运行 `eprjphys daemon status` 核查，需隔离权限时在另一空闲端口另启实例 |
+| **`HANDLE_CONFLICT`** | 板文件已在外部更新、缓存过期或服务重启，原 `board_ref` / `patch_refs` 已失效；按原文件路径重新调用 `eprjphys_board_validate`（或 `eprjphys_workbench_sync`）获取新快照句柄后重新规划 |
+| **`unchanged_board_snapshot`** | `eprjphys_board_diff` 检测到前后两个输入快照内容完全一致，提示当前尚未写入实质版图改动 |
+
+## 33.2.5 结果解读 {#结果解读与导出联动}
+
+- **分工协同边界**：AI 模型负责整理工况假设、检索候选补丁并归纳多指标权衡；EprjPhys 求解器负责精确几何校验与物理场数值复算；工程师在嘉立创 EDA 中审定设计变更、核对原理图与物料采购信息并运行原生 DRC。虚拟试算界面联动参见 [改板方案虚拟试算](../physics/whatif-preview.md)。
+- **结果分析与配置建议**：
+  - **严格区分不同工况的对比报告**：对比前后两次 `eprjphys_power_solve` 或 `eprjphys_board_diff` 数据时，若负载电流、激励端口、叠层参数、环境温度或器件模型来源不同，建议分表独立呈现，不作跨工况直接差值合并。
+  - **操作状态不明时先回读核实**：在线工作台执行布线或写板事务遇到超时或中断时，先调用 `eprjphys_workbench_sync` 或 `eprjphys_board_validate` 回读当前板卡状态核实变更是否已落盘，避免对同一坐标重复提交写操作。
+
+## 33.2.6 常见问题 {#注意事项与常见问题}
+
+> [!WARNING]
+> 受控底层诊断工具 `eprjphys_unsafe_run_solver` 与 `eprjphys_unsafe_check_eda_api` 默认隐藏，仅在守护进程服务端显式配置 `--enable-unsafe` 并通过调用策略校验时才对受控会话开放；动态与静态客户端共用同一端口时，该权限开关始终由服务端统一管控。
+
+<details>
+<summary><strong>Q：直连 HTTP MCP 时多个不同客户端能否共用同一份生成的配置文件？</strong></summary>
+
+建议使用 `eprjphys kit info --mcp-config http` 为每个客户端单独生成一次配置，使各客户端持有各自独立的 `X-EprjPhys-Mcp-Session` 会话头，保障动态工具集启停状态互不干扰。
+</details>
+
+<details>
+<summary><strong>Q：切换活动 PCB 标签页或手动拖动过走线后，之前生成的 `patch_refs` 还能直接应用吗？</strong></summary>
+
+板卡几何或 BOM 发生任何变动后旧快照句柄即失效。请先重新运行 `eprjphys_workbench_sync`（在线）或 `eprjphys_board_validate`（本地文件），基于最新快照重新运行规划工具获取新一批 `patch_refs`。
+</details>
+
+---
+
+## 33.2.7 相关教程 {#相关教程}
+
+- [AI 模型协同、结构化字段与通信进程架构说明](../agent-mcp-architecture.md)
+- [33.1 命令行参考](cli-reference.md)
+- [33.3 编排宏计划](dag-macro-runner.md)
+- [33.4 HTTP 接口](http-bridge-api.md)
+- [34.1 环境自检](troubleshooting-faq.md)

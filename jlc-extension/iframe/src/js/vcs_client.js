@@ -449,10 +449,11 @@
         } catch (_eLed) {
           state.vcs.ledger = [];
         }
-        if (state.vcs.commits.length >= 2 && (state.vcs.diffBaseRef === 'HEAD' || !state.vcs.diffBaseRef)) {
+        if (!state.vcs.reviewOwnsPair && state.vcs.commits.length >= 2 && (state.vcs.diffBaseRef === 'HEAD' || !state.vcs.diffBaseRef)) {
           const tag0 = state.vcs.tags && state.vcs.tags.length > 0 ? state.vcs.tags[0].name : null;
           state.vcs.diffBaseRef = tag0 || state.vcs.commits[state.vcs.commits.length - 1].commit_id;
           state.vcs.diffHeadRef = state.vcs.commits[0].commit_id;
+          state.vcs.initialDiffPair = [state.vcs.diffBaseRef, state.vcs.diffHeadRef];
         }
       } else {
         state.vcs.commits = [];
@@ -1004,12 +1005,13 @@
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     state.vcs.ciBusy = true;
     state.vcs.ciJobId = null;
+    const checkStages = selectedCheckStages();
     state.vcs.ciProgress = {
       state: 'running',
       current_stage_index: 0,
-      total_stages: 6,
-      current_stage: 'integrity',
-      current_stage_id: 'S0:integrity',
+      total_stages: checkStages.length,
+      current_stage: '',
+      current_stage_id: '',
       completed_stages: 0,
       percent: 0,
       stages: [],
@@ -1080,14 +1082,14 @@
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
       if (repoRoot) body.repo_root = repoRoot;
-      if (state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
+      if (checkStages.some(id => id === 'semantic_diff' || id === 'physics') && state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
         body.base_ref = state.vcs.diffBaseRef;
       }
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
         body.commit_id = state.vcs.headCommit.commit_id;
       }
       requireCurrent();
-      const hostDrc = await collectHostDrcForSignoff();
+      const hostDrc = checkStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
       if (hasEda()) await verifyCanvasBeforeWrite();
       if (hostDrc) {
         body.host_drc = hostDrc;
@@ -1163,12 +1165,12 @@
     state.vcs.ciTplBusy = true;
     notifyVcsUpdated('ci-tpl-start');
     try {
-      const boardPath = String(state.vcs.boardPath || 'board.epro2').trim() || 'board.epro2';
+      const project = ManifestRulesEditor.getProject();
       const resp = await bridgeRequest('/api/v1/ci/templates', 'POST', {
-        board_path: boardPath,
-        project_name: vcsNormalizeBase(boardPath).replace(/\.[^.]+$/, '') || 'hardware-project',
+        board_path: project.board,
+        project_name: project.name,
         provider: 'all',
-        target: state.vcs.ciTarget || 'physics-full',
+        target: state.vcs.ciTarget || 'pr-fast',
       });
       state.vcs.ciTemplates = {
         manifest_yaml: resp.manifest_yaml || '',

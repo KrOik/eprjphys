@@ -644,7 +644,7 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path) -> Non
             "/api/v1/ci/run",
             {
                 "board_path": str(board_v1),
-                "target": "pr-fast",
+                "target": "physics-full",
                 "repo_root": str(repo_root),
                 "base_ref": c1_id,
                 "commit_id": c2_id,
@@ -657,8 +657,8 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path) -> Non
         assert ci_res["ok"] is True
         report = ci_res["report"]
         assert report["source_integrity_verified"] is True
-        assert report["target"] == "pr-fast"
-        assert len(report["stages"]) >= 4
+        assert report["target"] == "physics-full"
+        assert [stage["name"] for stage in report["stages"]] == ["semantic_diff", "constraints"]
         assert (ci_out_dir / "visual-diff.html").is_file()
 
         emitters = ci_res["emitters"]

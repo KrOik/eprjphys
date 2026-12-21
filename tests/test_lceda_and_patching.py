@@ -669,6 +669,11 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
 
 def test_full_board_return_path_scan_detects_split_antipad_and_layer_transition() -> None:
     board = _make_4layer_board()
+    # The bare cutout is still a discontinuity, without evidence of a via.
+    bare = scan_board_return_paths(board, field_frequency_hz=None)
+    assert sum(c.kind == ReturnPathIssueKind.SPLIT_CROSSING for c in bare.crossings) == 2
+    # Supply a real barrel in the cutout before expecting an antipad diagnosis.
+    board.vias.append(Via("VCC_3V3", 32.0, 10.5, 1.2, 2.4, "TopLayer", "BottomLayer"))
     assert is_high_speed_net("MIPI_CLK_P", board) is True
     assert is_high_speed_net("USB3_TX_N", board) is True
     assert is_high_speed_net("RGMII_RXD0") is True

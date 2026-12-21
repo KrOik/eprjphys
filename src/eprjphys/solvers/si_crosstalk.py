@@ -6,19 +6,152 @@ from collections import defaultdict
 import numpy as np
 import shapely
 from shapely import STRtree
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Point
 
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.interface_profiles import PROFILES, match_interface_profile
-from eprjphys.core.net_classification import is_ground_like_net, is_power_or_supply_net
+from eprjphys.core.net_classification import (
+    board_high_speed_nets,
+    is_ground_like_net,
+    is_power_or_supply_net,
+)
 
 from .impedance import (
     _resolve_layer_transmission_geometry,
     detect_differential_pairs,
-    is_high_speed_net,
 )
 from .progressive_hooks import check_solver_cancelled, study_progress
-from .xs_field_2d import CrossSection2D, solve_cross_section
+from .si_line_rlgc import LineSpec, roughness_parameters, series_shunt
+from .xs_field_2d import CrossSection2D, ReferenceCopperIndex, solve_cross_section
+
+
+class _CoupledStack:
+    """Stack depth increases downwards. The field solver's z points away from its first plane."""
+
+    def __init__(self, board):
+        self.z, self.t, self.sheets = {}, {}, []
+        self.copper = ReferenceCopperIndex(board)
+        depth = 0.0
+        for layer in board.ordered_stackup():
+            thickness = layer.thickness_m * 1000
+            if layer.kind == "copper":
+                thickness = thickness or 0.035
+                self.t[layer.name] = thickness
+                self.z[layer.name] = depth + thickness / 2
+            self.sheets.append((depth, depth + thickness, layer))
+            depth += thickness
+
+    def references(self, a, b, start, end):
+        """A reference must cover the coupled run, including its lateral offset."""
+        tangent = np.subtract(end, start)
+        normal = np.array([-tangent[1], tangent[0]]) / np.linalg.norm(tangent)
+        offset = np.subtract(b.start_mm, start) @ normal
+        run = shapely.MultiPoint([start, end, start + offset * normal, end + offset * normal])
+        footprint = run.convex_hull
+        refs = []
+        for name in self.z:
+            if name in (a.layer, b.layer):
+                continue
+            hits = self.copper.query_intersecting(name, footprint)
+            if hits and (hits[0] if len(hits) == 1 else shapely.union_all(hits)).covers(footprint):
+                refs.append(name)
+        return refs
+
+    def broadside(self, a, b, gap, refs, geometry):
+        """Orient the nearer signal at z=0 and retain air above an exterior trace."""
+        z, t = self.z, self.t
+        lo, hi = sorted((z[a.layer], z[b.layer]))
+        if not refs:
+            # With no local reference evidence keep the historical bounded
+            # estimate, clearly distinguishable from a measured cross-section.
+            height = hi - lo
+            return CrossSection2D(
+                a.width_mm,
+                geometry.h_mm,
+                geometry.t_mm,
+                geometry.er,
+                gap,
+                b.width_mm,
+                height + geometry.h_mm,
+                partner_z_mm=height,
+            )
+        ref = min(refs, key=lambda name: min(abs(z[name] - lo), abs(z[name] - hi)))
+        direction = 1 if z[ref] < lo else -1
+        base, partner = sorted((a, b), key=lambda trace: direction * z[trace.layer])
+        origin = z[base.layer] - direction * t[base.layer] / 2
+
+        def local(value):
+            return round(direction * (value - origin), 9)
+
+        h = round(-local(z[ref]) - t[ref] / 2, 9)
+        other = min(
+            (local(z[name]) - t[name] / 2 for name in refs if local(z[name]) > 0), default=None
+        )
+        if h <= 0 or (
+            other is not None and other <= local(z[partner.layer]) + t[partner.layer] / 2
+        ):
+            return self.broadside(a, b, gap, (), geometry)
+        # Fill dielectric around buried copper up to the outer foil, where
+        # the substrate ends. Explicit sheets override the bulk permittivity.
+        sheets = []
+        exterior = max(self.z, key=lambda name: direction * z[name])
+        # The resin in the buried foil's clearance is on the side facing
+        # the other signal. This orientation is independent of victim order.
+        facing = [
+            (min(local(start), local(end)), layer.permittivity)
+            for start, end, layer in self.sheets
+            if layer.kind == "dielectric"
+            and layer.permittivity
+            and min(local(start), local(end)) >= 0
+        ]
+        bulk = min(facing)[1] if facing else 4.2
+        for start, end, layer in self.sheets:
+            y1, y2 = sorted((local(start), local(end)))
+            y1 = max(y1, -h)
+            if other is not None:
+                y2 = min(y2, other)
+            if y2 - y1 <= 1e-9:
+                continue
+            if layer.kind == "copper" and layer.name != exterior:
+                er = layer.permittivity or bulk
+            elif layer.kind in ("dielectric", "solder_mask"):
+                er = layer.permittivity or (3.5 if layer.kind == "solder_mask" else bulk)
+            else:
+                continue
+            sheets.append((y1, y2, er))
+        return CrossSection2D(
+            base.width_mm,
+            h,
+            t[base.layer],
+            max((er for _, _, er in sheets), default=bulk),
+            gap,
+            partner.width_mm,
+            None if other is None else other - t[base.layer],
+            sheets=tuple(sheets),
+            partner_z_mm=local(z[partner.layer]) - t[partner.layer] / 2,
+            partner_t_mm=t[partner.layer],
+        )
+
+
+def _mode_delays_ps(sol, length_mm):
+    """Two quasi-TEM propagation times from the eigenvalues of L'C'."""
+    product = np.asarray(sol["l_h_m"]) @ sol["c_f_m"]
+    trace = float(product.trace())
+    split = math.sqrt(max(0.0, trace**2 - 4 * np.linalg.det(product)))
+    return tuple(length_mm * 1e9 * math.sqrt((trace + d) / 2) for d in (-split, split))
+
+
+def _forward_loss(lines, length_mm, knee_hz, cache):
+    """Average the two propagation losses over distributed forward injection."""
+    exponents = []
+    for line in lines:
+        key = (line, knee_hz)
+        if key not in cache:
+            z, y = series_shunt(knee_hz, line)
+            cache[key] = float(np.sqrt(z * y).real)
+        exponents.append(cache[key] * length_mm * 1e-3)
+    a, b = min(exponents), max(exponents)
+    return math.exp(-a) * (-math.expm1(a - b) / (b - a) if b > a else 1.0)
 
 
 class _Neighbors:
@@ -111,12 +244,36 @@ def scan_crosstalk(
     max_spacing_mm=None,
     min_overlap_mm=0,
     backend="auto",
+    lossy=True,
+    loss_tangent=None,
+    roughness="smooth",
+    roughness_model="huray",
+    rq_um=None,
 ):
     if profile is not None and profile not in PROFILES:
         raise ValueError(f"Unknown interface profile: {profile}")
     source_edges_ps = source_edges_ps or {}
     source_swings_mv = source_swings_mv or {}
     source_tones = source_tones or {}
+    if type(lossy) is not bool:
+        raise ValueError("lossy must be boolean")
+    roughness_parameters(roughness, roughness_model, rq_um)
+    if loss_tangent is None:
+        dielectrics = [
+            layer
+            for layer in board.stackup
+            if layer.kind == "dielectric"
+            and layer.loss_tangent is not None
+            and layer.thickness_m > 0
+        ]
+        loss_tangent = (
+            sum(d.loss_tangent * d.thickness_m for d in dielectrics)
+            / sum(d.thickness_m for d in dielectrics)
+            if dielectrics
+            else 0.018
+        )
+    if not 0 <= loss_tangent <= 0.12:
+        raise ValueError("Invalid loss_tangent")
     if (
         not math.isfinite(threshold_pct)
         or threshold_pct < 0
@@ -145,32 +302,20 @@ def scan_crosstalk(
     controlled = (
         set(nets)
         if nets is not None
-        else {
+        else board_high_speed_nets(board, names)
+        | {
             n
             for n in names
-            if n in mates
-            or is_high_speed_net(n, board)
-            or (board.net_class(n) and board.net_class(n).name != "Default")
+            if n in mates or (board.net_class(n) and board.net_class(n).name != "Default")
         }
     )
     controlled.update(mates[n] for n in list(controlled) if n in mates)
     neighbors = _Neighbors(segments)
-    z = {}
-    depth = 0.0
-    for layer in board.ordered_stackup():
-        if layer.kind == "copper":
-            z[layer.name] = depth + layer.thickness_m * 500
-        depth += layer.thickness_m * 1000
-    layers = {
-        layer: [
-            Polygon(p.exterior_mm, p.holes_mm).buffer(0)
-            for p in board.polygons_on_layer(layer)
-            if is_ground_like_net(p.net) or is_power_or_supply_net(p.net)
-        ]
-        for layer in z
-    }
+    stack = _CoupledStack(board)
+    z = stack.z
     rows = []
     cache = {}
+    loss_cache = {}
     max_width = max((t.width_mm for t in segments), default=0)
 
     def percentages(kl, kc, delay, rise):
@@ -227,17 +372,15 @@ def scan_crosstalk(
             ):
                 continue
             if broad:
-                mid = Point(np.mean([start, end], axis=0))
                 if (
                     gap >= 0
-                    or height <= g.t_mm
-                    or any(
-                        abs(v - z[a.layer]) + abs(v - z[b.layer]) <= height + 1e-8
-                        and layer not in (a.layer, b.layer)
-                        and any(p.covers(mid) for p in layers[layer])
-                        for layer, v in z.items()
-                    )
+                    or a.layer not in z
+                    or b.layer not in z
+                    or height <= (stack.t[a.layer] + stack.t[b.layer]) / 2
                 ):
+                    continue
+                refs = stack.references(a, b, start, end)
+                if any((z[name] - z[a.layer]) * (z[name] - z[b.layer]) < 0 for name in refs):
                     continue
             elif gap <= 0 or gap > 5 * h:
                 continue
@@ -252,18 +395,18 @@ def scan_crosstalk(
             near, far = percentages(kl, kc, td, tr)
             method = "formula"
             extraction = {}
+            spread = 0.0
+            lines = []
             tone = source_tones.get(b.net)
             if tone or (refine and max(abs(near), abs(far)) >= threshold_pct):
-                xs = CrossSection2D(
-                    a.width_mm,
-                    h,
-                    g.t_mm,
-                    g.er,
-                    round(gap, 6),
-                    b.width_mm,
-                    height + h if broad else g.h2_mm,
-                    partner_z_mm=height if broad else 0,
-                )
+                if broad:
+                    xs = stack.broadside(a, b, round(gap, 6), refs, g)
+                    extraction["reference_layers"] = refs
+                    extraction["assumed_reference"] = not refs
+                else:
+                    xs = CrossSection2D(
+                        a.width_mm, h, g.t_mm, g.er, round(gap, 6), b.width_mm, g.h2_mm
+                    )
                 if xs not in cache:
                     check_solver_cancelled()
                     cache[xs] = solve_cross_section(xs, backend=backend, resolution=5)
@@ -274,11 +417,33 @@ def scan_crosstalk(
                     return m[0][1] / math.sqrt(m[0][0] * m[1][1])
 
                 kl, kc = coupling(sol["l_h_m"]), -coupling(sol["c_f_m"])
-                extraction = dict(
+                extraction.update(
                     mutual_pf=-sol["c_f_m"][0][1] * length * 1e9,
                     mutual_nh=sol["l_h_m"][0][1] * length * 1e6,
                 )
-                td = length * math.sqrt(sol["eps_eff"]) / 0.299792458
+                eps_pair = [sol["c_f_m"][i][i] / sol["c0_f_m"][i][i] for i in (0, 1)]
+                td = length * sum(map(math.sqrt, eps_pair)) / (2 * 0.299792458)
+                fast, slow = _mode_delays_ps(sol, length)
+                spread = slow - fast
+                if lossy:
+                    for ix, width in enumerate((xs.width_mm, xs.partner_width_mm)):
+                        impedance = math.sqrt(sol["l_h_m"][ix][ix] / sol["c_f_m"][ix][ix])
+                        lines.append(
+                            LineSpec(
+                                0,
+                                impedance,
+                                max(1, eps_pair[ix]),
+                                width,
+                                xs.thickness(ix),
+                                xs.er,
+                                loss_tangent,
+                                roughness,
+                                xs.h_mm,
+                                not xs.upper_h_mm,
+                                roughness_model,
+                                rq_um,
+                            )
+                        )
                 near, far = percentages(kl, kc, td, tr)
                 if tone:
                     # Electrically short, sinusoidal weak-coupling limit. Keep
@@ -299,6 +464,35 @@ def scan_crosstalk(
                         if "current_ma_rms" in tone:
                             response["open_circuit_mv_rms"] = zm * tone["current_ma_rms"]
                     extraction["tone"] = response
+            knee = 0.5e12 / tr
+            if lossy and not lines and far:
+                lines.append(
+                    LineSpec(
+                        0,
+                        math.sqrt(even * odd),
+                        max(1, eps),
+                        (a.width_mm + b.width_mm) / 2,
+                        g.t_mm,
+                        g.er,
+                        loss_tangent,
+                        roughness,
+                        h,
+                        not g.h2_mm,
+                        roughness_model,
+                        rq_um,
+                    )
+                )
+            attenuation = _forward_loss(lines, length, knee, loss_cache) if lines else 1.0
+            # Two separated modal ramps no longer increase their difference
+            # once their separation exceeds a rise time. NEXT is local.
+            far *= tr / max(tr, spread)
+            extraction.update(
+                fext_lossless_pct=abs(far),
+                fext_attenuation=attenuation,
+                knee_hz=knee,
+                modal_skew_ps=spread,
+            )
+            far *= attenuation
             rows.append(
                 dict(
                     victim=a.net,
@@ -350,6 +544,11 @@ def scan_crosstalk(
             threshold_pct=threshold_pct,
             refine=refine,
             excitation="aggressor_step",
+            lossy=lossy,
+            loss_tangent=loss_tangent,
+            roughness=roughness,
+            roughness_model=roughness_model,
+            rq_um=rq_um,
             backend=backend,
             max_spacing_mm=max_spacing_mm,
             min_overlap_mm=min_overlap_mm,

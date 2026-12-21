@@ -24,7 +24,7 @@
     clearEngineBoardState();
     if (typeof resetBoardAnalysisState === 'function') {
       setConnStatus(false, '正在切换引擎');
-      showBanner('引擎地址已切换，请重新读取 PCB。旧引擎的工程数据不会自动上传。', 'info');
+      showBanner('引擎地址已切换，请重新读取 PCB。', 'info');
     }
   }
 
@@ -176,7 +176,7 @@
       '风险提示：',
       '1. 连接后，您的完整 PCB 工程文件（.epro2 / .epcb2）、网表、工程标识与供电意图将被发送至该外部服务器处理。',
       '2. 开发者不对第三方或用户自建远程服务器的安全性、隐私保护与数据留存作任何担保。',
-      '3. 默认仅在本次面板会话中生效（不持久化），且已暂停自动静默上传，并为您派生独立隔离的会话密钥；若勾选下方「保存并记住」，退出或切换工程后将自动沿用该地址。',
+      '3. 默认仅在本次面板会话中生效（不持久化），且已暂停自动静默上传；若勾选下方「保存并记住」，退出或切换工程后将自动沿用该地址。',
     ];
     if (info.isRemotePlainHttp) {
       lines.push(
@@ -995,22 +995,22 @@
     return btoa(parts.join(''));
   }
 
+  // The editor and its iframe have different ArrayBuffer constructors.
+  // Use the native byteLength getter to check the internal slot across realms.
+  async function exportedFileBytes(file) {
+    const raw = typeof file?.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
+    if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (typeof raw === 'string') return new TextEncoder().encode(raw);
+    try {
+      const length = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(raw);
+      return new Uint8Array(raw, 0, length);
+    } catch (_) {
+      throw new Error('不支持的工程文件格式，请重新导出 .epro2 或 .epcb2 文件。');
+    }
+  }
+
   async function fileOrBlobToBase64(fileLike) {
-    if (fileLike instanceof ArrayBuffer) {
-      return arrayBufferToBase64(fileLike);
-    }
-    if (ArrayBuffer.isView(fileLike)) {
-      return arrayBufferToBase64(fileLike.buffer.slice(fileLike.byteOffset, fileLike.byteOffset + fileLike.byteLength));
-    }
-    if (fileLike && typeof fileLike.arrayBuffer === 'function') {
-      const ab = await fileLike.arrayBuffer();
-      return arrayBufferToBase64(ab);
-    }
-    if (typeof fileLike === 'string') {
-      const enc = new TextEncoder();
-      return arrayBufferToBase64(enc.encode(fileLike).buffer);
-    }
-    throw new Error('不支持的工程文件格式，请重新导出 .epro2 或 .epcb2 文件。');
+    return arrayBufferToBase64(await exportedFileBytes(fileLike));
   }
 
   async function parseHttpResponse(resp) {

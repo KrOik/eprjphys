@@ -13,32 +13,27 @@
 
     function fmtFreqShort(hz) {
       const f = Number(hz);
-      if (!Number.isFinite(f) || f <= 0) return 'DC';
-      if (f >= 1e9) return (f / 1e9).toFixed(f >= 1e10 ? 0 : 1) + 'G';
-      if (f >= 1e6) return (f / 1e6).toFixed(f >= 1e7 ? 0 : 1) + 'M';
-      if (f >= 1e3) return (f / 1e3).toFixed(f >= 1e4 ? 0 : 1) + 'k';
-      return f.toFixed(0);
+      if (!Number.isFinite(f) || f < 0) return '—';
+      if (f === 0) return 'DC';
+      const [scale, suffix] = f >= 1e9 ? [1e9, 'G'] : f >= 1e6 ? [1e6, 'M'] : f >= 1e3 ? [1e3, 'k'] : [1, ''];
+      return Number((f / scale).toPrecision(4)) + suffix;
     }
 
     function fmtFreqExact(hz) {
-      const f = Number(hz);
-      if (!Number.isFinite(f) || f <= 0) return 'DC (0 Hz)';
-      if (f >= 1e9) return (f / 1e9).toFixed(3) + ' GHz';
-      if (f >= 1e6) return (f / 1e6).toFixed(2) + ' MHz';
-      if (f >= 1e3) return (f / 1e3).toFixed(1) + ' kHz';
-      return f.toFixed(1) + ' Hz';
+      return EDS.frequency(hz);
     }
 
     function fmtValAuto(v, digits) {
+      if (v == null || v === '') return '—';
       const n = Number(v);
       if (!Number.isFinite(n)) return '—';
-      if (digits != null) return n.toFixed(digits);
+      if (digits != null) return EDS.reading(n, digits);
       const a = Math.abs(n);
       if (a === 0) return '0';
       if (a >= 1000) return n.toFixed(0);
       if (a >= 100) return n.toFixed(1);
       if (a >= 1) return n.toFixed(2);
-      return n.toFixed(3);
+      return a < 0.001 ? n.toExponential(2) : n.toFixed(3);
     }
 
     function fmtXReadout(val, xFormat, xUnit) {
@@ -180,7 +175,7 @@
         const arr = series[s].values;
         for (let i = 0; i < Math.min(xVals.length, arr.length); i += 1) {
           if (isZoomed && !isIndexVisible(i)) continue;
-          const n = Number(arr[i]);
+          const n = arr[i] == null ? NaN : Number(arr[i]);
           if (Number.isFinite(n) && (!yIsLog || n > 0)) allVals.push(n);
         }
       }
@@ -188,14 +183,14 @@
         for (let s = 0; s < series.length; s += 1) {
           const arr = series[s].values;
           for (let i = 0; i < arr.length; i += 1) {
-            const n = Number(arr[i]);
+            const n = arr[i] == null ? NaN : Number(arr[i]);
             if (Number.isFinite(n) && (!yIsLog || n > 0)) allVals.push(n);
           }
         }
       }
       if (o.threshold && Number.isFinite(Number(o.threshold.value))) {
         const tv = Number(o.threshold.value);
-        if (!yIsLog || tv > 0) allVals.push(tv);
+        if ((!yIsLog || tv > 0) && (!o.fitSignal || !allVals.length || tv <= 2 * Math.max(...allVals))) allVals.push(tv);
       }
 
       let yLo;
@@ -209,7 +204,7 @@
       } else {
         yLo = o.yMin != null ? Number(o.yMin) : (allVals.length ? Math.min.apply(null, allVals) : 0);
         yHi = o.yMax != null ? Number(o.yMax) : (allVals.length ? Math.max.apply(null, allVals) : 1);
-        if (yHi - yLo < 1e-6) {
+        if (yHi - yLo < (o.fitSignal ? 1e-12 : 1e-6)) {
           yHi = yLo + (Math.abs(yLo) > 1 ? Math.abs(yLo) * 0.25 : 1);
         } else if (o.yMax == null) {
           yHi = yHi + (yHi - yLo) * 0.1;
@@ -220,10 +215,10 @@
         const n = Number(val);
         if (yIsLog) {
           const lv = Math.log10(Math.max(n, Math.pow(10, yLo)));
-          const frac = (lv - yLo) / Math.max(yHi - yLo, 1e-9);
+          const frac = (lv - yLo) / Math.max(yHi - yLo, o.fitSignal ? 1e-12 : 1e-9);
           return padT + plotH - Math.max(0, Math.min(1, frac)) * plotH;
         }
-        const frac = (n - yLo) / Math.max(yHi - yLo, 1e-9);
+        const frac = (n - yLo) / Math.max(yHi - yLo, o.fitSignal ? 1e-12 : 1e-9);
         return padT + plotH - Math.max(0, Math.min(1, frac)) * plotH;
       };
 
@@ -322,7 +317,7 @@
       let thresholdSvg = '';
       if (o.threshold && Number.isFinite(Number(o.threshold.value))) {
         const tv = Number(o.threshold.value);
-        if (!yIsLog || tv > 0) {
+        if (yIsLog ? tv > 0 : tv >= yLo && tv <= yHi) {
           const ty = yAtVal(tv);
           if (ty >= padT && ty <= padT + plotH) {
             thresholdSvg =
@@ -352,7 +347,7 @@
             openPath = false;
             continue;
           }
-          const v = Number(s.values[i]);
+          const v = s.values[i] == null ? NaN : Number(s.values[i]);
           if (!Number.isFinite(v) || (yIsLog && v <= 0)) {
             openPath = false;
             continue;
@@ -397,7 +392,7 @@
           const s = series[sIdx];
           const v = s.values[pinIdx];
           const cls = 's-' + (sIdx % 6);
-          if (pinVisible && Number.isFinite(Number(v)) && (!yIsLog || Number(v) > 0)) {
+          if (pinVisible && v != null && Number.isFinite(Number(v)) && (!yIsLog || Number(v) > 0)) {
             pinDots.push(markerSvg(SERIES_MARKERS[sIdx % SERIES_MARKERS.length], px, yAtVal(v), cls, 1.45));
           }
           pinItems.push(
@@ -430,7 +425,7 @@
         '<div class="eds-mc-legend">' + series.map((s, sIdx) => {
           const readIdx = pinIdx != null ? pinIdx : (curIdx != null ? curIdx : (s.values.length - 1));
           const rv = s.values[readIdx];
-          const vStr = fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
+          const vStr = rv == null ? '—' : fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
           const lbl = String(s.label || s.id || '');
           const tip = lbl + ': ' + vStr;
           return '<span class="eds-mc-leg-item" title="' + escapeHtml(tip) + '">' +
@@ -632,7 +627,7 @@
           const tipRows = [];
           for (let sIdx = 0; sIdx < meta.series.length; sIdx += 1) {
             const s = meta.series[sIdx];
-            const v = Number(s.values[idx]);
+            const v = s.values[idx] == null ? NaN : Number(s.values[idx]);
             const cls = 's-' + (sIdx % 6);
             if (Number.isFinite(v) && (!meta.yIsLog || v > 0)) {
               const py = meta.yAtVal(v);

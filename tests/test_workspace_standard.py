@@ -44,6 +44,20 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       window.singleRevision=()=>{state.vcs.ledger=ledger.slice(-1);Router.refreshActive();};
       window.refreshPanel=()=>Router.refreshActive();
       vcsRefreshAll=async()=>{};
+      window.checkRules = () => {
+        state.boardSummary = {net_names:['VDD', 'GND'], component_refs:['U1']};
+        openDesignRulesModal('mf_targets');
+        return state.vcs.ciTarget;
+      };
+      window.checkManifest = async()=>{
+        const original = bridgeRequest;
+        let payload;
+        bridgeRequest = async(path,method,body)=>{payload=body;return {ok:true};};
+        try {
+          await vcsGenerateCiTemplates();
+          return [ManifestRulesEditor.gateNodes.at(-1).label,payload.project_name,payload.board_path];
+        } finally { bridgeRequest=original; state.vcs.ciTplOpen=false; }
+      };
       bridgeRequest=async()=>({ok:true});
       AppStore.refresh();
     };
@@ -58,11 +72,42 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       want,
       s,
     );
+    const railIcons = () => page.locator('.eds-rail-icon svg').evaluateAll(
+      icons => Object.fromEntries(icons.map(icon => [icon.dataset.icon, icon.outerHTML]))
+    );
+    const initialIcons = await railIcons();
+    assert.equal(Object.keys(initialIcons).length, 10);
+    assert.ok(initialIcons.return);
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
       await click('btnSaveConnectDrawer');
+      assert.deepEqual(await railIcons(), initialIcons);
     };
+    assert.deepEqual(await page.evaluate(()=>checkManifest()),['阻断策略','review','review.epro2']);
+    assert.equal(await page.evaluate(()=>checkRules()), 'pr-fast');
+    const checked = () => page.locator('[data-tgt-stage]:checked').evaluateAll(els=>els.map(e=>e.dataset.tgtStage));
+    assert.deepEqual(await checked(), ['netcheck','native_drc']);
+    await visible('#mfTgtDx',false);
+    await page.click('[data-mf-tgt="physics-full"]');
+    assert.deepEqual(await checked(), ['semantic_diff','constraints']);
+    await visible('#mfTgtImp',false);
+    await page.click('[data-mf-tgt="tapeout-signoff"]');
+    assert.ok(await page.isChecked('#mfTgtCoupled'));
+    for (const tab of ['power','signal','via','signoff','intent']) {
+      await page.click('[data-ruletab="'+tab+'"]');
+      const nodes = await page.locator('[data-rule-node]').evaluateAll(els=>els.map(e=>e.dataset.ruleNode));
+      for (const id of nodes) {
+        await page.locator('[data-rule-node="'+id+'"]').evaluate(e=>e.click());
+        assert.ok(await page.locator('#rulesEditorPane').innerText(),id);
+      }
+    }
+    await page.click('[data-rule-node="pi_loads"]');
+    await click('btnPiAddLoad');
+    assert.equal(await page.locator('#mfRefs option').first().getAttribute('value'),'U1');
+    assert.equal(await page.locator('#mfNets option').first().getAttribute('value'),'VDD');
+    await click('btnRulesCloseX');
+    assert.deepEqual(errors,[]);
     await workspace('review');
     await visible('#wsRevMoveTol',false);
     await visible('.ws-rev-drawer-right .ws-rev-legend');
@@ -76,6 +121,14 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#wsRevMoveTol');
     await workspace('signoff');
     await visible('.so-stage-grid');
+    await click('wbSignoff-guide');
+    await visible('.so-flow-node.is-optional .so-flow-opt');
+    assert.ok(await page.locator('.so-flow-track').evaluate(track=>{
+      const badge = track.querySelector('.is-optional .so-flow-opt').getBoundingClientRect();
+      return badge.width > 0 && badge.right <= track.getBoundingClientRect().right &&
+        track.scrollWidth <= track.clientWidth;
+    }));
+    await click('wbSignoff-overview');
     await visible('.so-finding-row');
     await visible('.so-kpi-grid',false);
     await click('wbSignoff-checks');
@@ -113,8 +166,23 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await edition('standard');
     await visible('.wsa-chart-wrap .eds-empty',false);
 
+    const fits = async selector => {
+      const clipped = await page.locator(selector).evaluateAll(nodes => nodes.filter(el => {
+        const style = getComputedStyle(el);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = style.fontSize + ' ' + style.fontFamily;
+        const needed = ctx.measureText(el.placeholder || '6').width + 18;
+        return el.offsetWidth - 2 - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) < needed;
+      }).map(el=>el.id));
+      assert.deepEqual(clipped,[]);
+    };
+    await workspace('physics');
+    await visible('#inputCurrent');
+    await fits('#inputCurrent');
     await page.evaluate(()=>clearBoard());
     await click('btnRailTopology');
+    await page.click('#topoModes [data-mode=query]');
+    await fits('#topoSearchInput,#topoHops');
     await visible('#topoInspector',false);
     await click('wbTopoList');
     await visible('#topoInspector');
@@ -122,13 +190,37 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#gndDxSelect',false);
     await click('wbGndOptions');
     await visible('#gndDxSelect');
+    await page.click('#gndAdvSolverDrawer summary');
+    await fits('#gndAdvSolverDrawer input[placeholder]');
+    await page.click('#gndAdvSolverDrawer summary');
     await click('wbGndDock');
+    await visible('.gnd-plot-setup .gnd-checks');
+    assert.equal(await page.locator('.gnd-plot-setup .gnd-checks label').evaluateAll(nodes =>
+      new Set(nodes.map(el=>el.offsetTop)).size),2);
+    assert.ok(await page.locator('.gnd-plot-setup .gnd-checks').evaluate(el=>el.scrollWidth <= el.clientWidth));
     await click('wbField-scale');
     await visible('.gnd-plot-scale');
     await click('btnGndExpand');
     await visible('#gndMapLayerSelect');
     await click('btnRailSilkscreen');
     await visible('#silkVecDetails',false);
+    assert.equal(await page.locator('#silkCatTabs [data-cat=custom]').count(),0);
+    const imageCard = page.locator('#silkMarkGrid .silk-mark-card[data-custom-image]:last-child');
+    await imageCard.click();
+    await visible('#silkCustomPanel');
+    await visible('#silkModes [data-mode=custom][aria-pressed=true]');
+    await page.click('#silkModes [data-mode=single]');
+    await page.fill('#silkSearchInput','图片');
+    await imageCard.locator('.silk-mark-add').click();
+    await visible('#silkCustomPanel');
+    await page.fill('#silkSearchInput','');
+    await page.click('#silkModes [data-mode=single]');
+    await page.selectOption('#silkPresetSelect',{index:1});
+    await visible('#silkStatusBar');
+    await page.click('#silkModes [data-mode=custom]');
+    await visible('#silkStatusBar',false);
+    await visible('#silkCustomPanel');
+    await page.click('#silkModes [data-mode=single]');
     await click('wbSilk-vector');
     await visible('#silkVecDetails[open]');
     await click('wbSilk-info');
@@ -142,6 +234,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await click('btnRulesCloseX');
 
     await click('btnRailFilter');
+    await page.selectOption('#fltQuickPreset','notch_60hz');
+    const target = async()=>Number(await page.inputValue('#fltTargetFreqVal')) *
+      Number(await page.inputValue('#fltTargetFreqUnit'));
+    assert.ok(Math.abs(await target()-60)<0.01);
     await page.fill('#fltR1Val','39');
     await click('wbFilterInputs-library');
     await visible('#fltPresetGrid');

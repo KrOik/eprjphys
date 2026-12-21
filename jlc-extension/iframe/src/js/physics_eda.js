@@ -58,24 +58,13 @@
   }
 
   function switchLayerIfAvailable(layerName) {
-    if (!layerName || !state.analysis || !Array.isArray(state.analysis.heatmaps)) return;
-    const raw = String(layerName).trim();
-    if (raw.includes('->')) {
-      const endpoints = raw.split('->').map((s) => s.trim()).filter(Boolean);
-      if (endpoints.includes(state.activeLayer)) return;
-      for (const ep of endpoints) {
-        const hit = state.analysis.heatmaps.find((h) => h.layer === ep);
-        if (hit) {
-          state.activeLayer = hit.layer;
-          renderLayerTabs();
-          return;
-        }
-      }
-      return;
-    }
-    const found = state.analysis.heatmaps.find((h) => h.layer === raw);
-    if (found && state.activeLayer !== found.layer) {
-      state.activeLayer = found.layer;
+    if (!layerName || !state.analysis) return;
+    const endpoints = String(layerName).split('->').map(s => s.trim()).filter(Boolean);
+    if (state.activeLayer && endpoints.some(ep => layerNamesMatch(ep, state.activeLayer))) return;
+    const layers = physicsLayerNames(currentPcbScene(), state.analysis.heatmaps || []);
+    const found = layers.find(layer => endpoints.some(ep => layerNamesMatch(ep, layer)));
+    if (found) {
+      state.activeLayer = found;
       renderLayerTabs();
     }
   }

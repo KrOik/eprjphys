@@ -38,6 +38,47 @@ def test_result_views_in_browser():
     _run_browser_probe(PROBE)
 
 
+def test_locating_split_keeps_layer_controls_below_metrics():
+    _run_browser_probe(r"""
+const assert = require('node:assert/strict');
+const { chromium } = require(process.env.PW_MODULE);
+const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
+(async () => {
+  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  try {
+    const page = await browser.newPage({viewport:{width:1360,height:920}});
+    page.setDefaultTimeout(4000);
+    await page.setContent(html.replace('EngineController.init();', `
+      PhysicsPanel.setMode('advanced');
+      const violations = Array.from({length:23}, (_,i)=>({
+        id:'a'+i, net:'USB_P', kind:'antipad_void', severity_level:'warn',
+        x_mm:5.6, y_mm:9.1, layer:'Top', ref_layer:'GND', length_mm:1.91
+      }));
+      state.analysis={summary:{net:'VCC',split_crossings_count:23,max_drop_mv:18.6},
+        return_path_violations:violations};
+      renderKpis();
+      switchRightTab('splits');
+    `));
+    const handle = page.locator('#phySplitHandle');
+    await handle.press('Shift+ArrowDown');
+    const hero = page.locator('.ws-phy-hero');
+    const preferred = (await hero.boundingBox()).height;
+    await page.setViewportSize({width:1360,height:720});
+    for (const i of [14, 4]) {
+      await page.locator('#rightBody .loc-row').nth(i).click();
+      const metrics = await page.locator('#phyKpiStrip').boundingBox();
+      const layers = await page.locator('.ws-phy-hero .pane-head').boundingBox();
+      assert.ok(layers.y >= metrics.y + metrics.height);
+      assert.ok(await page.locator('.ws-phy-split').evaluate(el =>
+        el.scrollTop === 0 && el.scrollHeight === el.clientHeight));
+    }
+    await page.setViewportSize({width:1360,height:920});
+    assert.equal((await hero.boundingBox()).height, preferred);
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exitCode=1; });
+""")
+
+
 DRAWER_PROBE = r"""
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
@@ -52,6 +93,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     await page.setContent(html.replace('EngineController.init();', `
       PhysicsPanel.setMode('advanced');
       state.boardToken = 'test';
+      window.readRail = () => buildIntentPayloadForSave().rails[0];
       const net = '1V05_AVDD_PHY0';
       state.rails = [{net, source_refs:['U23'], sink_refs:['R164']}];
       renderRailOptions($('railSelect'), net);
@@ -80,6 +122,13 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       }
     }
     await page.click('#btnIntentToggle');
+    await page.fill('.role-limit:not([data-idx])','0.5');
+    await page.fill('.role-limit[data-idx]','0.9');
+    await page.locator('.role-limit[data-idx]').blur();
+    const rail = await page.evaluate(()=>window.readRail());
+    assert.equal(rail.max_current_a,undefined);
+    assert.equal(rail.supply_limit_a,0.5);
+    assert.deepEqual(rail.load_limits_a,{R164:0.9});
     for (const width of [1760,1080,700]) {
       await page.setViewportSize({width,height:720});
       const fits = await page.evaluate(() => {
@@ -111,7 +160,7 @@ const fs = require('node:fs');
 const read = file => fs.readFileSync('jlc-extension/iframe/' + file, 'utf8');
 const styles = read('index.html').split('<style>')[1].split('</style>')[0];
 const scripts = ['core_state','store','components','term_help','physics_analysis',
-  'physics_impedance',
+  'physics_impedance','physics_eda',
   'physics_inspector','physics_tabs','gnd_charts','integrity']
   .map(n => read('src/js/'+n+'.js')).join('\n');
 (async () => {
@@ -128,6 +177,9 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     assert.deepEqual(errors,[]);
     await page.evaluate(() => {
       window.updateRailsTabBadge = () => {};
+      // This isolated table fixture has no PCB canvas or layer selector.
+      window.switchLayerIfAvailable = () => {};
+      window.focusPcbCanvasAt = () => {};
       window.invoke = tab => { state.activeRightTab=tab; renderRightPane(); };
       const row = (id, net, kind) => ({id,net,kind,category:'return_path',severity_level:'warn',
         x_mm:5.6,y_mm:9.1,layer:'Top',ref_layer:'GND02',length_mm:1.91});
@@ -191,6 +243,12 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     assert.match(await page.innerText('.eds-result-hover'),/铜厚 35 µm.*εr 4.2/);
     await page.click('.si-study > summary');
     await page.waitForSelector('.si-readiness-table');
+    const tab = page.locator('[data-study=xtalk]');
+    await tab.hover();
+    await page.waitForSelector('#edsTermTip:visible');
+    const termBox = await page.locator('#edsTermTip').boundingBox();
+    assert.ok(termBox.y + termBox.height <= (await tab.boundingBox()).y ||
+      termBox.y >= (await page.locator('.si-results').boundingBox()).y,JSON.stringify(termBox));
     await page.locator('.si-results').evaluate(el=>el.scrollTop=530);
     const pos=await page.evaluate(()=>{
       const panel=document.querySelector('.si-results');
@@ -265,11 +323,11 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
          resistance_ohm:[.2,.3,.4],reactance_ohm:[.1,.2,.3],capacitors:[],status:'PASS'}]
     }));
     await hit.first().hover();
-    assert.match(await tip.innerText(),/100.0 kHz.*0.700 Ω/s);
+    assert.match(await tip.innerText(),/100 kHz.*700\.0 mΩ/s);
     await hit.first().click();
     assert.equal(await page.inputValue('[data-cursor=freq] input'),'1');
     await hit.nth(1).hover();
-    assert.match(await tip.innerText(),/0.300 Ω.*0.200 Ω/s);
+    assert.match(await tip.innerText(),/300\.0 mΩ.*200\.0 mΩ/s);
     const silk=await browser.newPage({viewport:{width:1550,height:940},deviceScaleFactor:2});
     silk.setDefaultTimeout(4500);
     silk.on('pageerror',err=>errors.push(String(err)));
@@ -313,3 +371,150 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1});
 """
+
+
+def test_overview_local_focus_in_browser():
+    _run_browser_probe(OVERVIEW_PROBE)
+
+
+OVERVIEW_PROBE = r"""
+const assert = require('node:assert/strict');
+const { chromium } = require(process.env.PW_MODULE);
+const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
+(async () => {
+  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  try {
+    for (const edition of ['advanced','standard']) {
+      const page = await browser.newPage({viewport:{width:1500,height:920}});
+      page.setDefaultTimeout(3000);
+      const errors = [];
+      page.on('pageerror', e=>errors.push(String(e)));
+      await page.setContent(html.replace('EngineController.init();', `
+        PhysicsPanel.setMode('${edition}');
+        state.boardToken = 'test';
+        state.pcbSceneToken = boardSceneKey('test');
+        state.pcbScene = {bbox_mm:[0,0,100,80],layers:[{name:'Top'},{name:'Bottom'}]};
+        const finding = (id,severity_level,layer,x_mm,y_mm) => ({
+          id,severity_level,layer,x_mm,y_mm,net:'VCC',category:'ir_drop',
+          rule_code:'PHY_CURRENT_DENSITY',headline:'走线太窄',measured_text:'217 A/mm²',
+          limit_text:'120 A/mm²',fix_steps:['建议加宽']
+        });
+        state.analysis = {summary:{net:'VCC'},heatmaps:[],findings:[
+          finding('a','error','Top',20,30),finding('b','warn','Bottom',70,52),
+          finding('c','warn','Top',0,35)
+        ]};
+        window.externalCalls = 0;
+        locateInEda = () => window.externalCalls++;
+        window.position = () => {
+          const e = getPcbCanvasEngine(), t = e.activeTarget;
+          if (!t) return [];
+          const [x,y] = e.worldToScreen(t.xMm,t.yMm);
+          return [t.id,e.activeLayer,Math.round(x-e.viewport.width/2),Math.round(y-e.viewport.height/2)];
+        };
+        switchRightTab('overview');
+        renderHeatmap();
+      `));
+      assert.deepEqual(errors,[]);
+      if (edition==='standard') await page.click('#stdExpand');
+      const table=page.locator('.phy-table-overview');
+      assert.doesNotMatch(await table.innerText(),/走线太窄|217|120|建议加宽/);
+      const check=async (id,layer)=>{
+        await page.waitForFunction(([id,layer])=>JSON.stringify(position())===JSON.stringify([id,layer,0,0]),[id,layer]);
+        assert.equal(await table.locator('.row-active').getAttribute('data-target-id'),id);
+        assert.equal(await table.locator('details[open]').count(),0);
+      };
+      await table.locator('tr[data-target-id=a] .badge').click();
+      await check('a','Top');
+      await table.locator('tr[data-target-id=b] strong').click();
+      await check('b','Bottom');
+      await table.locator('tr[data-target-id=c] [data-finding-locate]').click();
+      await check('c','Top');
+      for (const key of ['warn','error','warn']) {
+        await page.click('[data-overview-filter='+key+']');
+        await check(...(key==='warn'?['b','Bottom']:['a','Top']));
+      }
+      await page.evaluate(() => {
+        for (const key of ['error','warn','error','warn']) {
+          document.querySelector('[data-overview-filter='+key+']').click();
+        }
+      });
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      await check('b','Bottom');
+      await table.locator('summary').last().click();
+      assert.equal(await table.locator('details[open]').count(),1);
+      assert.equal(await page.evaluate(()=>position()[0]),'b');
+      await table.locator('tr[data-target-id=c] strong').dblclick();
+      await page.waitForFunction(()=>position()[0]==='c');
+      assert.equal(await page.evaluate(()=>externalCalls),0);
+      await page.click('[data-overview-filter=layout]');
+      assert.equal(await table.count(),0);
+      await page.waitForFunction(()=>position().length===0);
+      await page.click('[data-overview-filter=error]');
+      await check('a','Top');
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+
+def test_envelope_branch_canvas_focus():
+    _run_browser_probe(r"""
+const assert = require('node:assert/strict');
+const { chromium } = require(process.env.PW_MODULE);
+const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
+(async () => {
+  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  try {
+    for (const edition of ['advanced','standard']) {
+      const page = await browser.newPage({viewport:{width:1500,height:920}});
+      page.setDefaultTimeout(3500);
+      const errors = [];
+      page.on('pageerror', e=>errors.push(String(e)));
+      await page.setContent(html.replace('EngineController.init();', `
+        PhysicsPanel.setMode('${edition}');
+        state.boardToken = 'test';
+        state.pcbSceneToken = boardSceneKey('test');
+        state.pcbScene = {bbox_mm:[0,0,100,80],layers:[{name:'Top Layer'},{name:'VCC'},{name:'Bottom'}]};
+        const branches = [
+          {ref:'LED1',limiter:'via',i_max_a:1.25,bottleneck:{kind:'via',layer:'Top Layer→VCC',x_mm:6.83,y_mm:1.3}},
+          {ref:'LED2',limiter:'thermal_neck',bottleneck:{layer:'Bottom',x_mm:0,y_mm:35}},
+          {ref:'LED3',bottleneck:{x_mm:'',y_mm:3}}
+        ];
+        state.analysis={summary:{net:'+3V3',safe_current_envelope:{branches,
+          version:3, summary_zh:'+3V3 供电能力待确认，请核对供电预算和负载电流。',
+          decision:'unknown',source_refs:['U2'],power_budget:{estimated_onboard_a:0.2}
+        }},heatmaps:[],findings:[]};
+        state.activeLayer='Bottom';
+        switchRightTab('${edition==='advanced'?'overview':'capacity'}');
+        renderHeatmap();
+        window.centered = (i) => {
+          const e=getPcbCanvasEngine(), t=e.activeTarget, b=branches[i].bottleneck;
+          if (!t || t.xMm!==b.x_mm || t.yMm!==b.y_mm || t.net!=='+3V3') return false;
+          const [x,y]=e.worldToScreen(t.xMm,t.yMm);
+          return e.activeLayer===(i?'Bottom':'Top Layer') && t.layer===b.layer.replace('→','->')
+            && Math.abs(x-e.viewport.width/2)<1 && Math.abs(y-e.viewport.height/2)<1;
+        };
+      `));
+      assert.deepEqual(errors,[]);
+      assert.match(await page.locator('.sce-metrics').innerText(),/板载估计/);
+      assert.doesNotMatch(await page.locator('.sce-summary').innerText(),/LED1|1\.25/);
+      const rows=page.locator('.sce-branch-row');
+      assert.equal(await rows.first().isVisible(),false);
+      await page.locator('.sce-details summary').click();
+      for (const [col,selector] of ['td:first-child','.sce-role-chip','.sce-imax','.badge','.sce-bottleneck'].entries()) {
+        const i=col%2;
+        await rows.nth(i).locator(selector).click();
+        await page.waitForFunction(i=>centered(i),i);
+        assert.equal(await page.locator('.sce-branch-row.row-active').getAttribute('data-branch-idx'),String(i));
+      }
+      await rows.nth(2).click();
+      assert.equal(await page.evaluate(()=>centered(0)),true);
+      await rows.nth(1).press('Enter');
+      await page.waitForFunction(()=>centered(1));
+      assert.deepEqual(errors,[]);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
+""")

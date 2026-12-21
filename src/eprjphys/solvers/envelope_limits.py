@@ -207,32 +207,43 @@ class Capacity:
             out["drop_mv_per_a"] = abs(float(drop.matrix[i] @ direction)) * self.spec.plan.budget_mv
         return out
 
-    def best_split(self) -> tuple[float, dict[str, float]]:
+    def best_split(self, *, primary_only: bool = False) -> tuple[float, dict[str, float]]:
         """Maximum total over *all* feasible splits, solved by constraint generation.
 
         Add the most violated physical row for each block. Recheck the full
         operator to certify the proposed LP solution before publishing it.
         """
-        n = len(self.active)
+        active = [
+            j for j in self.active if not primary_only or self.spec.loads[j] in self.spec.primary
+        ]
+        n = len(active)
+        if not n:
+            raise ValueError("missing_primary")
+        limits = self.spec.load_limits_a if primary_only else {}
         if n == 1:
-            j = self.active[0]
+            j = active[0]
             total = self.rating(np.eye(len(self.spec.loads))[j])["i_max_a"]
+            total = min(total, limits.get(self.spec.loads[j], total))
             return total, {self.spec.loads[j]: 1.0}
-        rows = [b.matrix[0, self.active] for b in self.drop]
+        rows = [b.matrix[0, active] for b in self.drop]
+        for k, j in enumerate(active):
+            if (limit := limits.get(self.spec.loads[j])) is not None:
+                row = np.zeros(n)
+                row[k] = 1 / limit
+                rows.append(row)
         for _ in range(32):
             allocation = _maximize_total(np.asarray(rows))
             violated = False
             for block in self.drop + self.blocks:
-                usage = np.abs(block.matrix[:, self.active] @ allocation)
+                usage = np.abs(block.matrix[:, active] @ allocation)
                 idx = int(usage.argmax())
                 if usage[idx] > 1.0 + 1e-7:
-                    rows.append(block.matrix[idx, self.active])
+                    rows.append(block.matrix[idx, active])
                     violated = True
             if not violated:
                 total = float(allocation.sum())
                 return total, {
-                    self.spec.loads[j]: float(allocation[k]) / total
-                    for k, j in enumerate(self.active)
+                    self.spec.loads[j]: float(allocation[k]) / total for k, j in enumerate(active)
                 }
         raise ValueError("allocation_unresolved")
 
@@ -320,7 +331,7 @@ def describe(spec: EnvelopeSpec, result: dict) -> dict:
     display = f"{maximum:.2f}" if maximum >= 0.1 else f"{maximum:.3g}"
     needed = f"{target:.2f}" if target >= 0.1 else f"{target:.3g}"
     return {
-        "summary_zh": f"{path} 单独取电时预计最多持续 {display} A；{reason}。优先检查 {at}。",
+        "summary_zh": f"{path} 单支路铜路估算阈值 {display} A。{reason}。优先检查 {at}。",
         "fix_for_2x": {
             **fix,
             "action_zh": f"若需要 {needed} A，在嘉立创 EDA 中{action}，再复算全路径。",

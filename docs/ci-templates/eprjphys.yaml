@@ -1,0 +1,77 @@
+# EprjPhys Declarative Hardware CI/CD Manifest
+schema_version: eprjphys/manifest/v1
+
+project:
+  name: hardware-project
+  board: board.epro2
+  backend: auto  # auto | jlc | kicad
+  intent: null   # optional path to power_intent.yaml
+  default_branch: main
+  protected_branches:
+    - main
+    - "release/*"
+
+targets:
+  pr-fast:
+    description: 日常检查 PCB 网络连接是否符合原理图，运行原生 DRC。
+    stages:
+      - netcheck
+      - native_drc
+    dx_mm: 0.5
+    coupled: false
+    include_return_path: false
+    include_impedance: false
+    write_visual_diff: false
+  physics-full:
+    description: 对比基线版本的设计变更，检查项目规则。无需物理求解。
+    stages:
+      - semantic_diff
+      - constraints
+    dx_mm: 0.5
+    coupled: false
+    include_return_path: false
+    include_impedance: false
+    write_visual_diff: false
+  tapeout-signoff:
+    description: 投板前运行全套检查，包含电热耦合、回流扫描、阻抗扫描、原生 DRC。
+    stages:
+      - integrity
+      - bom_netlist
+      - semantic_diff
+      - physics
+      - constraints
+      - native_drc
+    dx_mm: 0.5
+    coupled: true
+    include_return_path: true
+    include_impedance: true
+    write_visual_diff: true
+
+gates:
+  max_critical_ecn: 0
+  max_high_ecn: null
+  max_ir_drop_mv: null
+  max_ir_drop_regression_pct: 5.0
+  max_ir_drop_regression_mv: 10.0
+  max_return_split_increase: 0
+  max_impedance_violations: null
+  max_temp_rise_c: null
+  fail_on_parse_warnings: false
+  fail_on_expired_waivers: true
+
+constraints:
+  board_size_max_mm:
+    width: null
+    height: null
+  edge_clearance_mm: 0.3
+  min_trace_width_mm:
+    default: 0.127
+    by_net: {}
+  min_via_count_per_net: {}
+  forbidden_keepout_overlap: true
+  required_bom_fields:
+    - value
+    - footprint
+  disallowed_dnp_nets: []
+
+waivers: []

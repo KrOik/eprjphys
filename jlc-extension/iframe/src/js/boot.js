@@ -181,7 +181,37 @@
   });
 
   const canvas = $('heatmapCanvas');
-  bindPcbViewport(canvas, scheduleHeatmapRender);
+  function handlePhysicsCanvasAction(action) {
+    if (action === 'clear_selection') {
+      state.activeTarget = null;
+      if (typeof AppStore !== 'undefined' && AppStore.clearSelection) AppStore.clearSelection('physics');
+      if (typeof syncActiveRowHighlight === 'function') syncActiveRowHighlight();
+      if (typeof clearEdaHighlights === 'function') clearEdaHighlights();
+      scheduleHeatmapRender();
+      return;
+    }
+    if (action === 'prev_layer' || action === 'next_layer') {
+      const tabs = $('layerTabs') ? Array.from($('layerTabs').querySelectorAll('button[data-layer]')) : [];
+      if (tabs.length > 1) {
+        const curIdx = Math.max(0, tabs.findIndex((b) => b.classList.contains('active')));
+        const nextIdx = (curIdx + (action === 'next_layer' ? 1 : -1) + tabs.length) % tabs.length;
+        tabs[nextIdx].click();
+      }
+      return;
+    }
+    if (action === 'prev_finding' || action === 'next_finding') {
+      const rows = $('rightBody') ? Array.from($('rightBody').querySelectorAll('tr.row-clickable')) : [];
+      if (rows.length > 0) {
+        const curIdx = rows.findIndex((r) => r.classList.contains('row-active'));
+        const nextIdx = curIdx < 0
+          ? 0
+          : (curIdx + (action === 'next_finding' ? 1 : -1) + rows.length) % rows.length;
+        rows[nextIdx].click();
+        rows[nextIdx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
+  }
+  bindPcbViewport(canvas, scheduleHeatmapRender, null, handlePhysicsCanvasAction);
   bindHeatmapTelemetryOnce(canvas);
   Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
   canvas.addEventListener('mousemove', (ev) => {
@@ -193,7 +223,7 @@
       }
       hideCanvasTooltip();
       canvas.style.cursor = 'crosshair';
-      $('hoverReadout').textContent = '悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮';
+      $('hoverReadout').textContent = '滚轮缩放 · 中键/右键拖动平移 · 左键单击选中，双击在嘉立创 EDA 中定位';
       return;
     }
     const hit = hitTestCanvasPatch(pt.px, pt.py);
@@ -228,7 +258,7 @@
     hideCanvasTooltip();
     canvas.style.cursor = 'crosshair';
     const valStr = pt.val !== null && pt.val !== undefined && Number.isFinite(pt.val)
-      ? pt.val.toFixed(2) + ' ' + pt.unit
+      ? EDS.reading(pt.val, 2) + ' ' + pt.unit
       : '无铜区';
     $('hoverReadout').textContent =
       '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm | (' +
@@ -253,9 +283,37 @@
   }
 
   canvas.addEventListener('click', (ev) => {
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    if (engine && engine._recentDragUntil && Date.now() < engine._recentDragUntil) return;
+    const ctrl = typeof getCanvasControls === 'function' ? getCanvasControls() : { leftClick: 'select' };
+    if (ctrl.leftClick === 'none') return;
+    if (ctrl.leftClick === 'fit_view') {
+      if (engine) {
+        engine.pushCameraHistory?.();
+        engine.fitToBoard();
+        engine.pushCameraHistory?.();
+        scheduleHeatmapRender();
+      }
+      return;
+    }
+    if (ctrl.leftClick === 'clear_selection') {
+      handlePhysicsCanvasAction('clear_selection');
+      return;
+    }
     const r = heatmapHitAt(ev);
     if (!r) return;
     const { pt, hit } = r;
+    if (ctrl.leftClick === 'locate_eda') {
+      const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+      locateInEda(netName, null, pt.xMil, pt.yMil, {
+        targetId: 'canvas_click',
+        layer: state.activeLayer,
+        xMm: pt.xMm,
+        yMm: pt.yMm,
+        label: '画布定位位置',
+      });
+      return;
+    }
     if (hit) {
       if (hit.kind === 'split' && hit.item) {
         const sp = hit.item;
@@ -326,6 +384,8 @@
   });
 
   canvas.addEventListener('dblclick', (ev) => {
+    const ctrl = typeof getCanvasControls === 'function' ? getCanvasControls() : { leftDblClick: 'locate_eda' };
+    if (ctrl.leftDblClick !== 'locate_eda') return;
     const r = heatmapHitAt(ev);
     if (!r) return;
     const { pt, hit } = r;
@@ -651,7 +711,7 @@
     const activeOrigin = getValidatedBridgeBase();
     const isLoopback = isLoopbackEndpointUrl(activeOrigin);
     if (state.requireManualBoardRead) {
-      showBanner('已切换引擎。请手动读取当前 PCB 或打开工程文件，旧板不会自动上传。', 'info');
+      showBanner('已切换引擎。请手动读取当前 PCB 或打开工程文件。', 'info');
       return;
     }
     if (isLoopback && !state.boardToken && typeof restoreCachedSession === 'function') {
@@ -679,8 +739,9 @@
       });
     } else if (hasEda()) {
       if (isLoopback) {
-        // Auto-read and auto-check on open/switch is enabled by default for loopback engines.
+        // Reconnecting on focus must not re-export an already loaded document.
         autoLoadOpenPcbIfReady({
+          onlyOnChange: Boolean(state.boardToken),
           auto: true,
           silent: true,
           guideIfEmpty: !state.boardToken,
@@ -691,7 +752,7 @@
         const epInfo = classifyEngineEndpoint(activeOrigin);
         showBanner(
           '当前已连接外部求解器（' + activeOrigin + (epInfo && epInfo.isRemotePlainHttp ? ' · 明文 HTTP' : '') +
-            '）。为保护工程隐私，已暂停自动上传 PCB，请在确认后手动点击「读取当前 PCB」。',
+            '），已暂停自动上传 PCB，请确认后手动点击「读取当前 PCB」。',
           epInfo && epInfo.isRemotePlainHttp ? 'warn' : 'info',
           { title: '远程求解器模式' }
         );
@@ -707,9 +768,7 @@
       typeof window.EprjPhysShell.isPanelCollapsed === 'function' &&
       window.EprjPhysShell.isPanelCollapsed()
     ) {
-      if (typeof window.EprjPhysShell.releaseFocusToHostCanvas === 'function') {
-        window.EprjPhysShell.releaseFocusToHostCanvas({ forceBlurHost: true });
-      }
+      // The shell owns focus transfer, including the first click after showIFrame.
       return;
     }
     if (!state.connected) EngineController.retryNow();

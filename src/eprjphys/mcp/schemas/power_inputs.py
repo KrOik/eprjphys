@@ -64,6 +64,9 @@ class Switcher(McpRequestModel):
         None, description="Shared return resistance in ohms."
     )
     shielded: bool | None = Field(None, description="Inductor has shielding.")
+    plane_images: bool | None = Field(
+        None, description="Use magnetic images where continuous ground copper covers the loop."
+    )
     turns: PositiveInt | None = Field(None, description="Winding count.")
     coil_radius_mm: PositiveFloat | None = Field(None, description="Coil radius in mm.")
     winding_axis: tuple[float, float, float] | None = Field(
@@ -94,6 +97,11 @@ class Receiver(McpRequestModel):
     low_ohm: PositiveFloat | None = Field(None, description="Low-state drive resistance in ohms.")
     termination_ohm: PositiveFloat | None = Field(None, description="Termination in ohms.")
     input_pf: NonNegativeFloat | None = Field(None, description="Input capacitance in pF.")
+    driver_ohm: PositiveFloat | None = Field(
+        None, description="Drive resistance for states without high_ohm or low_ohm."
+    )
+    receiver_ohm: PositiveFloat | None = Field(None, description="Alias for termination_ohm.")
+    receiver_pf: NonNegativeFloat | None = Field(None, description="Alias for input_pf.")
     height_mm: PositiveFloat | None = Field(None, description="Height over reference in mm.")
     split_nh: NonNegativeFloat | None = Field(None, description="Reference split inductance in nH.")
     loss_tangent: NonNegativeFloat | None = Field(None, description="Dielectric loss tangent.")

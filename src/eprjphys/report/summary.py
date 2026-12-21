@@ -231,6 +231,8 @@ def translate_blocking_reason(reason: str) -> str:
 
 
 def _fmt_num(value: float, digits: int = 2) -> str:
+    if 0 < abs(value) < 10 ** -digits:
+        return f"{value:.3g}"
     text = f"{float(value):.{digits}f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")
@@ -354,6 +356,83 @@ def describe_layout_issue(
             f"晶振本体内部渗入 {ev.get('thin_pour_count', 1)} 处细铺铜铜线，"
             f"最窄处面积约 {ev.get('pour_area_mm2', 0.0):.3f} mm²"
         )
+    elif code == "LAY_ACUTE_ANGLE":
+        context = (
+            f"走线在拐点处形成 {ev.get('angle_deg', issue.measured):.1f}° 锐角"
+            f"（相邻两段长 {ev.get('seg1_len_mm', 0.0):.3f} mm / {ev.get('seg2_len_mm', 0.0):.3f} mm）"
+        )
+    elif code == "LAY_VIA_IN_PAD":
+        via_net = ev.get("via_net", "")
+        if ev.get("inside_pad"):
+            context = f"未塞孔/未盖油过孔（{via_net}）直接落入贴片焊盘内"
+        else:
+            context = (
+                f"焊盘边缘距最近未塞孔/未盖油过孔（{via_net}）仅 {issue.measured:.3f} mm"
+            )
+    elif code == "LAY_COPPER_EDGE_CLEARANCE":
+        feat_map = {"trace": "走线", "polygon": "铺铜", "pad": "焊盘"}
+        feat_zh = feat_map.get(ev.get("feature", ""), "铜图形")
+        context = f"{layer} {feat_zh}距板框边缘最短距离仅 {issue.measured:.3f} mm"
+    elif code == "LAY_TOMBSTONE_ASYMMETRY":
+        pkg = ev.get("package", "")
+        context = (
+            f"小封装阻容（{pkg}）两焊盘导出铜宽分别为 "
+            f"{ev.get('pad1_width_mm', 0.0):.3f} mm（{ev.get('pad1_net', '')}）与 "
+            f"{ev.get('pad2_width_mm', 0.0):.3f} mm（{ev.get('pad2_net', '')}），"
+            f"热不对称比达 {issue.measured:.2f} 倍"
+        )
+    elif code == "LAY_MOUNTING_HOLE_KEEPOUT":
+        hole_ref = ev.get("hole_ref", "安装孔")
+        drill = ev.get("hole_drill_mm", 0.0)
+        context = (
+            f"器件 {name} 距安装孔 {hole_ref}（钻孔 Ø{drill:.2f} mm）边缘仅 {issue.measured:.3f} mm"
+        )
+    elif code == "LAY_COMPONENT_EDGE_CLEARANCE":
+        context = f"贴片器件 {name} 外廓距板框边缘仅 {issue.measured:.3f} mm"
+    elif code == "LAY_3W_CROSSTALK_SPACING":
+        neighbor = ev.get("neighbor_net", "")
+        parallel_mm = ev.get("parallel_mm", 0.0)
+        spacing_mm = ev.get("spacing_mm", 0.0)
+        context = (
+            f"与异网走线 {neighbor} 并行约 {parallel_mm:.2f} mm，"
+            f"边缘净距仅 {spacing_mm:.3f} mm（折合 {issue.measured:.2f} 倍线宽）"
+        )
+    elif code == "LAY_20H_PLANE_PULLBACK":
+        ref_lyr = layer_display_name(ev.get("ref_layer", ""))
+        pb = ev.get("pullback_mm", 0.0)
+        h_mm = ev.get("dielectric_h_mm", 0.0)
+        context = (
+            f"相对相邻地层{ref_lyr}外边缘内缩仅 {pb:.3f} mm"
+            f"（层间介质厚 H={h_mm:.3f} mm，折合 {issue.measured:.1f}H）"
+        )
+    elif code == "LAY_HS_PLANE_SPLIT_CROSSING":
+        ref_lyrs = "、".join(layer_display_name(r) for r in (ev.get("ref_layers") or ()))
+        context = (
+            f"高速走线跨越相邻参考层（{ref_lyrs}）平面分割缝，"
+            f"未覆盖段长度约 {issue.measured:.3f} mm"
+        )
+    elif code == "LAY_RETURN_VIA_DISTANCE":
+        s_lyr = layer_display_name(ev.get("start_layer", ""))
+        e_lyr = layer_display_name(ev.get("end_layer", ""))
+        if ev.get("missing_gnd_via"):
+            context = f"高速信号从{s_lyr}换层至{e_lyr}，周边未检测到跨层回流地过孔"
+        else:
+            context = (
+                f"高速信号从{s_lyr}换层至{e_lyr}，"
+                f"最近回流地过孔（{ev.get('nearest_gnd_net', 'GND')}）中心距达 {issue.measured:.3f} mm"
+            )
+    elif code == "LAY_HS_STUB_LENGTH":
+        kind = "测试点分支" if ev.get("is_testpoint") else "悬空残桩"
+        context = f"高速网络检测到 {kind}，从分叉点至末端长度达 {issue.measured:.3f} mm"
+    elif code == "LAY_DIFF_INTRA_SKEW":
+        p_net = ev.get("pos_net", "")
+        n_net = ev.get("neg_net", "")
+        p_len = ev.get("pos_length_mm", 0.0)
+        n_len = ev.get("neg_length_mm", 0.0)
+        context = (
+            f"差分对 {ev.get('pair_name', '')}（{p_net} {p_len:.3f} mm / "
+            f"{n_net} {n_len:.3f} mm）对内长度差达 {issue.measured:.3f} mm"
+        )
     unit = limit.unit
     estimate = code in {"LAY_DECOUPLING_LENGTH", "LAY_DECOUPLING_AREA"} or (
         ev.get("sparse") or ev.get("inline_mm")
@@ -372,7 +451,10 @@ def describe_layout_issue(
         limit=limit.value,
         layout_limits=layout_limits,
     )
-    pair = "|".join(ev.get(key, "") for key in ("connector", "protected", "receiver"))
+    pair = "|".join(
+        str(ev.get(key, ""))
+        for key in ("connector", "protected", "receiver", "neighbor_net", "pair_name", "hole_ref")
+    )
     return {
         **info,
         "id": make_finding_id(
@@ -545,7 +627,7 @@ def describe_hotspot(
 
     explanation = (
         f"网络 {net} 在{layer_cn} ({x_mm:.2f}, {y_mm:.2f}) mm 处电流密度达 "
-        f"{current_density_a_mm2:.1f} A/mm²，累计压降 {drop_mv:.2f} mV"
+        f"{current_density_a_mm2:.1f} A/mm²，累计压降 {_fmt_num(drop_mv)} mV"
         f"（占 {nominal_voltage_v:.2f}V 电源的 {drop_pct:.2f}%）。"
     )
     if sev == "error":
@@ -581,7 +663,7 @@ def describe_hotspot(
             measured=drop_pct,
             unit="%",
             measured_text=(
-                f"压降 {drop_pct:.1f}%（{drop_mv:.0f} mV，"
+                f"压降 {drop_pct:.1f}%（{_fmt_num(drop_mv)} mV，"
                 f"电源 {_fmt_num(nominal_voltage_v)} V）"
             ),
             limit=drop_err if sev == "error" else drop_warn,
@@ -593,7 +675,7 @@ def describe_hotspot(
             measured=current_density_a_mm2,
             unit="A/mm²",
             measured_text=(
-                f"电流密度 {current_density_a_mm2:.0f} A/mm²（压降 {drop_pct:.1f}%）"
+                f"电流密度 {_fmt_num(current_density_a_mm2)} A/mm²（压降 {drop_pct:.1f}%）"
             ),
             limit=j_err if sev == "error" else j_warn,
             thresholds=thresholds,
@@ -632,6 +714,10 @@ def describe_via(
     """Generate beginner-friendly Chinese explanation and fix guidance for a via load assessment."""
     sev = grade_via_status(status, utilization, thresholds=thresholds)
     pct = utilization * 100.0
+    peak = max(abs(current_a), abs(rated_current_a))
+    scale, unit = (1e6, "µA") if 0 < peak < 0.001 else (1e3, "mA") if 0 < peak < 1 else (1, "A")
+    actual = f"{_fmt_num(current_a * scale)} {unit}"
+    rated = f"{_fmt_num(rated_current_a * scale)} {unit}"
     span_cn = f"{layer_display_name(start_layer)}→{layer_display_name(end_layer)}"
     add_n = max(1, int(recommended_additional_vias))
     pos = f"({x_mm:.1f}, {y_mm:.1f}) mm"
@@ -641,8 +727,8 @@ def describe_via(
         headline = f"{net} 的过孔电流太大：超出安全值 {pct - 100.0:.0f}%"
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
-            f"流过 {current_a:.2f} A，已超过单孔安全载流 {rated_current_a:.2f} A"
-            f"（负载率 {pct:.0f}%，预计温升约 +{estimated_temp_rise_c:.1f}°C），"
+            f"流过 {actual}，已超过单孔安全载流 {rated}"
+            f"（负载率 {pct:.0f}%，预计温升约 +{estimated_temp_rise_c:.1f} K），"
             "长期通电存在孔壁过热烧毁风险。"
         )
         fix = (
@@ -659,8 +745,8 @@ def describe_via(
         headline = f"{net} 的过孔电流接近上限（{pct:.0f}%）"
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
-            f"流过 {current_a:.2f} A，已达安全载流 {rated_current_a:.2f} A 的 {pct:.0f}%"
-            f"（预计温升约 +{estimated_temp_rise_c:.1f}°C），余量偏小。"
+            f"流过 {actual}，已达安全载流 {rated} 的 {pct:.0f}%"
+            f"（预计温升约 +{estimated_temp_rise_c:.1f} K），余量偏小。"
         )
         fix = f"建议就近再并联 {add_n} 个同网络过孔以留出充足电流余量。"
         fix_steps = [f"在 {pos} 旁边的 {net} 铜皮上再并联 {add_n} 个同规格过孔，留出余量"]
@@ -669,7 +755,7 @@ def describe_via(
         headline = f"{net} 的过孔载流正常（{pct:.0f}%）"
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
-            f"流过 {current_a:.2f} A，在安全载流 {rated_current_a:.2f} A 以内"
+            f"流过 {actual}，在安全载流 {rated} 以内"
             f"（负载率 {pct:.0f}%）。"
         )
         fix = "当前过孔载流充足，无需额外补孔。"
@@ -688,7 +774,7 @@ def describe_via(
             measured=pct,
             unit="%",
             measured_text=(
-                f"负载率 {pct:.0f}%（流过 {current_a:.2f} A，单孔安全值 {rated_current_a:.2f} A）"
+                f"负载率 {pct:.0f}%（流过 {actual}，单孔安全值 {rated}）"
             ),
             limit=(
                 (thresholds.via_error_util_pct if thresholds is not None else VIA_LOAD_ERROR_PCT)
@@ -713,6 +799,7 @@ def describe_return_path(
     stitching_net: str,
     stitch_xy_mm: tuple[float, float] | None = None,
     distance_mm: float = 2.5,
+    merged_count: int = 1,
     thresholds: RuleThresholds | None = None,
 ) -> dict[str, Any]:
     """Generate beginner-friendly Chinese explanation and fix guidance for a return-path issue."""
@@ -723,18 +810,19 @@ def describe_return_path(
     stitch = stitching_net or "GND"
     fix = ""
     title = f"高速线{kind_label}（{net}）"
+    span = "累计" if merged_count > 1 else ""
     if kind == "split_crossing":
-        headline = f"{net} 从地平面缝隙上方穿过（约 {length_mm:.1f} mm 没有参考地）"
+        headline = f"{net} 在 {ref_cn} 上的参考覆铜不足，{span}约 {length_mm:.3f} mm"
         explanation = (
-            f"高速信号线 {net} 在{layer_cn}跨过了相邻参考层（{ref_cn}）的铜皮缝隙"
-            f"（无参考覆铜长度约 {length_mm:.2f} mm），"
-            "回流电流被迫绕行，易导致信号振铃和电磁干扰（EMI）。"
+            f"{layer_cn}信号线 {net} 的线宽范围内，相邻参考层（{ref_cn}）覆铜不完整"
+            f"（{span}约 {length_mm:.3f} mm）。请核对分割槽、铺铜边界和局部开窗。"
         )
     elif kind == "antipad_void":
-        headline = f"{net} 经过过孔密集区，下方地平面被挖空约 {length_mm:.1f} mm"
+        headline = f"{net} 经过 {ref_cn} 上的过孔避空区，{span}约 {length_mm:.3f} mm"
         explanation = (
-            f"高速信号线 {net} 在{layer_cn}经过了{ref_cn}上的过孔挖空区"
-            f"（长度约 {length_mm:.2f} mm），局部参考平面缺失会导致特征阻抗突变。"
+            f"{layer_cn}信号线 {net} 与{ref_cn}上的过孔避空区重叠"
+            f"（{span}约 {length_mm:.3f} mm）。过孔跨层范围和开窗轮廓均匹配，"
+            "建议复核邻孔避空是否影响回流。"
         )
     else:
         headline = f"{net} 换层回流超距"
@@ -744,6 +832,12 @@ def describe_return_path(
             fix = f"在 ({x:.3f}, {y:.3f}) mm 放 1 个 {stitch} 缝合过孔"
 
     rule_code = RETURN_PATH_KIND_RULE_CODES.get(kind, "SI_SPLIT_CROSSING")
+    merge_suffix = f"（已合并同线邻近 {merged_count} 处）" if merged_count > 1 else ""
+    measured_text = (
+        f"参考覆铜不足的长度{span}约 {length_mm:.3f} mm{merge_suffix}"
+        if kind != "layer_transition"
+        else f"沿铜皮 {distance_mm:g} mm 内无可达地孔{merge_suffix}"
+    )
     return {
         "severity_level": sev,
         "kind_label": kind_label,
@@ -751,18 +845,14 @@ def describe_return_path(
         "ref_layer_display": ref_cn,
         "title": title,
         "headline": headline,
-        "explanation": explanation,
+        "explanation": explanation + merge_suffix,
         "fix_suggestion": fix,
         "fix_steps": [fix] if fix else [],
         **_measured_block(
             rule_code=rule_code,
             measured=length_mm if kind != "layer_transition" else None,
             unit="mm",
-            measured_text=(
-                f"没有参考地的长度约 {length_mm:.1f} mm"
-                if kind != "layer_transition"
-                else f"沿铜皮 {distance_mm:g} mm 内无可达地孔"
-            ),
+            measured_text=measured_text,
             limit=0.0 if kind != "layer_transition" else distance_mm,
         ),
         **(
@@ -936,18 +1026,19 @@ def build_overall_assessment(
         actions.append("立即检查设定电流是否过高，并大幅加宽电源铜皮/并联多颗过孔。")
     elif peak_temp_c is not None and t_sev != "ok":
         rise = peak_temp_c - ambient_temp_c
-        issues.append(f"峰值温度偏高（{peak_temp_c:.1f}°C，温升 +{rise:.1f}°C）")
+        issues.append(f"峰值温度偏高（{peak_temp_c:.1f}°C，温升 +{rise:.1f} K）")
         actions.append("在高温区域增大铺铜散热面积并并联散热过孔。")
 
     drop_err = thresholds.drop_error_pct if thresholds is not None else IR_DROP_ERROR_PCT
     drop_warn = thresholds.drop_warn_pct if thresholds is not None else IR_DROP_WARN_PCT
     if drop_sev == "error":
         issues.append(
-            f"最大压降 {max_drop_mv:.1f} mV（占电源 {drop_pct:.1f}%，超过 {drop_err:g}% 建议上限）"
+            f"最大压降 {_fmt_num(max_drop_mv)} mV（占电源 {drop_pct:.1f}%，"
+            f"超过 {drop_err:g}% 建议上限）"
         )
         actions.append(f"优先加宽 {net} 颈缩走线或局部补铺铜皮，降低线路电阻。")
     elif drop_sev == "warn":
-        issues.append(f"最大压降 {max_drop_mv:.1f} mV（占电源 {drop_pct:.1f}%，略偏大）")
+        issues.append(f"最大压降 {_fmt_num(max_drop_mv)} mV（占电源 {drop_pct:.1f}%，略偏大）")
         actions.append(
             f"可适当加宽 {net} 主干走线或补充并联过孔，将压降控制在 {drop_warn:g}% 以内。"
         )
@@ -975,7 +1066,7 @@ def build_overall_assessment(
 
     if not issues:
         overall_summary = (
-            f"电源网络 {net} 检查通过：最大压降 {max_drop_mv:.2f} mV"
+            f"电源网络 {net} 检查通过：最大压降 {_fmt_num(max_drop_mv)} mV"
             f"（占 {voltage_v:.2f}V 的 {drop_pct:.2f}%），未发现过孔超载或严重瓶颈。"
         )
     else:

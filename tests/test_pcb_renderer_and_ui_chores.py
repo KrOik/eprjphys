@@ -316,6 +316,47 @@ assert(calls.stroke > 0, 'Expected stroke calls during render');
 assert(calls.arc > 0, 'Expected arc calls during render');
 assert(calls.fillText > 0, 'Expected fillText calls during render');
 
+// Edge rulers use board coordinates and follow the camera only along the top and left edges.
+assert(textLabels.includes('mm'));
+assert(!textLabels.some(t => t.endsWith(' mm')));
+const ruler = new PcbCanvasEngine();
+ruler.setScene({ ...scene, bbox_mm: [-20, -15, 20, 15] });
+ruler.fitToBoard(440, 340, 20);
+function checkRulers(step, unit = 'mm') {
+  const labels = [];
+  let vertical = false;
+  const bands = [];
+  ruler._drawRulers({
+    ...mockCtx,
+    fillRect(...rect) { bands.push(rect); },
+    moveTo(x, y) { assert.strictEqual(y, 18); },
+    lineTo(x, y) { assert(y >= 0 && y < 18); },
+    rotate(angle) { vertical = angle === -Math.PI / 2; },
+    fillText(text, x, y) { labels.push({ text, x, y, vertical }); },
+  }, 440, 340);
+  assert.deepStrictEqual(bands, [[0, 0, 440, 18], [0, 18, 18, 322]]);
+  assert(labels.every(l => l.y < 18));
+  assert(labels.some(l => l.text === unit));
+  for (const value of [-step, 0, step]) {
+    const mm = unit === 'mil' ? value * 0.0254 : value;
+    const [x, y] = ruler.worldToScreen(mm, mm);
+    for (const axis of [false, true]) {
+      const matches = labels.filter(l => l.vertical === axis && l.text === String(value));
+      assert.strictEqual(matches.length, 1);
+      assert(Math.abs(matches[0].x - 3 - (axis ? 340 - y : x)) <= 0.51);
+    }
+  }
+}
+checkRulers(10);
+ruler.panBy(17, -13);
+checkRulers(10);
+ruler.zoomAt(...ruler.worldToScreen(0, 0), 2);
+checkRulers(5);
+globalThis.getActiveDesignRules = () => ({ rulerUnit: 'mil' });
+checkRulers(200, 'mil');
+delete globalThis.getActiveDesignRules;
+checkRulers(5);
+
 // 6. Visible traces and picking must follow the selected copper layer, and
 //    setActiveLayer(null) MUST fall back to first copper layer (never all layers!).
 const traceWidths = [];
@@ -519,11 +560,109 @@ assert.equal(vy[0],0);
 fields.project(between,Math.PI/2,vx,vy);
 assert(Math.abs(vx[0]) < 1e-8);
 assert.equal(vy[0],-3);
+// Continuous playback must never mutate an endpoint, including reverse playback.
+const playback = {};
+const decode = globalThis.atob;
+let decoded = 0;
+globalThis.atob = text => { decoded++; return decode(text); };
+const play = pos => fields.read(pair,'Top',pos,'j_a_mm2','delta',playback);
+const firstMix = play(0.25);
+const firstValue = firstMix.values[0];
+const initialDecodes = decoded;
+assert.equal(play(0.75).values, firstMix.values);
+assert.equal(play(0).values[0],1);
+assert.equal(play(0.25).values[0],firstValue);
+assert.equal(decoded,initialDecodes);
+globalThis.atob = decode;
+for (const pos of [1,0.95,0.5,0.2,0,0.1,0.9,1]) {
+  const expected = read('Top','delta',pos);
+  const actual = play(pos);
+  assert.deepEqual(actual.values,expected.values);
+  assert.deepEqual(actual.components,expected.components);
+  assert.deepEqual(actual.vias,expected.vias);
+}
 const mid = read('Mid','after').vias[0];
 assert.equal(mid.re,-0.25);
 assert.equal(mid.im,-0.25);
 assert.equal(read('Top','after').vias[0].re,0.5);
 assert.equal(read('Bot','after').vias[0].re,-0.25);
+"""
+    subprocess.run(
+        [node, "-e", script, str(PCB_ENGINE_JS), str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
+        check=True,
+    )
+
+
+def test_gnd_field_bounds_arrow_density_and_moving_trails() -> None:
+    if not (node := shutil.which("node")):
+        pytest.skip("node executable not available on PATH")
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+require(process.argv[1]);
+const {Flow} = new Function(fs.readFileSync(process.argv[2], 'utf8') + ';return GndField;')();
+const flow = new Flow();
+const n = 128, cells = Array.from({length:n*n}, (_, i) => i);
+const field = {
+  hm: {origin_mm:[0,0], dx_mm:1.5, dy_mm:1.5, nx:n, ny:n, cells:{Top:cells}},
+  cells, values:new Float32Array(n*n).fill(1), jMax:1, vias:[],
+  components:[1,0,0,0].map(v => new Float32Array(n*n).fill(v)),
+};
+function show(mode, scale, width=800, height=480, offset=0, dpr=1) {
+  const engine = {
+    viewport:{width,height,dpr}, cam:{scale}, getCopperMask:()=>null,
+    worldToScreen:()=>[-offset, n*field.hm.dy_mm*scale-offset],
+  };
+  flow.setField(engine,field,false,mode);
+  return flow.points.length;
+}
+for (const [mode, minPitch, maxPitch, cap] of [['stream',32,80,640], ['vectors',26,64,960]]) {
+  const overview = show(mode,10);
+  assert.equal(flow.pitch,minPitch);
+  const zoomed = show(mode,140);
+  assert.equal(flow.pitch,maxPitch);
+  assert(zoomed < overview && zoomed >= Math.floor(800/maxPitch)*Math.floor(480/maxPitch));
+  assert.equal(show(mode,140,800,480,0,2),zoomed,'DPR must not multiply the samples');
+  for (const [w,h] of [[3840,2160],[1280,4096],[8192,240]]) {
+    for (const offset of [0,13.5,71]) {
+      const count = show(mode,50,w,h,offset);
+      assert(count > 0 && count <= cap);
+      const xs = flow.points.map(p => p.homeX ?? p.x), ys = flow.points.map(p => p.homeY ?? p.y);
+      assert(Math.max(...xs) >= w-flow.pitch && Math.max(...ys) >= h-flow.pitch,
+        'the budget must cover the full viewport, including the last row and column');
+    }
+  }
+}
+assert.equal(show('none',140),0);
+assert.equal(show('stream',0.1),1,'keep a sample on a board smaller than the spacing');
+assert.equal(show('stream',140,0,0),0);
+
+// Measure the actual painted paths, including the warm frame and subsequent motion.
+const count = show('stream',140);
+let heads, length, last;
+const ctx = {
+  clearRect(){}, save(){}, restore(){}, stroke(){},
+  beginPath(){ last=null; length=0; },
+  moveTo(x,y) {
+    if (!last) { heads.push([x,y]); last=[x,y]; }
+    else { assert(length <= 40.001); last=null; } // Start of the arrowhead.
+  },
+  lineTo(x,y) {
+    if (last) { length += Math.hypot(x-last[0],y-last[1]); last=[x,y]; }
+  },
+};
+for (let frame=0; frame<120; frame++) {
+  heads=[];
+  flow.draw(ctx,1/60);
+  assert.equal(flow.points.length,count);
+  assert(heads.length > 0 && heads.length <= count);
+  for (let i=0; i<heads.length; i++) {
+    for (let j=0; j<i; j++) {
+      assert(Math.hypot(heads[i][0]-heads[j][0], heads[i][1]-heads[j][1]) >= 24,
+        'moving arrowheads must keep their separation even across bin boundaries');
+    }
+  }
+}
 """
     subprocess.run(
         [node, "-e", script, str(PCB_ENGINE_JS), str(PCB_ENGINE_JS.with_name("gnd_field.js"))],
@@ -599,7 +738,7 @@ def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
     workbench = (src / "html/gnd_workbench.html").read_text(encoding="utf-8")
     assert 'id="heatmapCanvas"' in physics and 'id="heatmapCanvas"' not in workbench
     assert 'data-mode="gnd_return"' not in physics
-    assert re.search(r'id="gndVectorMode"[^>]*>\s*<option value="none"', workbench)
+    assert re.search(r'id="gndVectorMode"[^>]*>\s*<option value="stream" selected', workbench)
     assert re.search(r'<input type="checkbox" id="chkGndVias"\s*/>', workbench)
     for control in (
         "gndFieldCanvas",

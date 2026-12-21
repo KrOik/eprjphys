@@ -1,4 +1,4 @@
-"""Tests for RuleThresholds and 17 LAYOUT_LIMITS plumbing across solvers and HTTP bridge routes."""
+"""Tests for RuleThresholds and LAYOUT_LIMITS plumbing across solvers and HTTP bridge routes."""
 
 from __future__ import annotations
 
@@ -205,14 +205,27 @@ def test_rule_thresholds_and_layout_limits_catalog_unit() -> None:
     assert grade_current_density(45.0, thresholds=t_snake) == "error"
     assert grade_temperature(50.0, 10.0, thresholds=t_snake) == "warn"
 
-    # 2. All 20 LAYOUT_LIMITS present in catalog and resolvable with overrides/disable
+    # 2. All 32 LAYOUT_LIMITS present in catalog and resolvable with overrides/disable
     catalog = serialize_layout_limits_catalog()
-    assert len(catalog) == 20
+    assert len(catalog) == 32
     assert {item["id"] for item in catalog} == set(LAYOUT_LIMITS.keys())
+    default_on = [item for item in catalog if item["default_enabled"] is True]
+    default_off = [item for item in catalog if item["default_enabled"] is False]
+    assert len(default_on) == 25
+    assert len(default_off) == 7
     for item in catalog:
         assert item["title_zh"]
         assert item["category_zh"]
-        assert item["enabled"] is True
+        assert item["enabled"] is item["default_enabled"]
+
+    # Default-OFF rules can be enabled via override catalog plumbing
+    catalog_optin = serialize_layout_limits_catalog(
+        {"LAY_3W_CROSSTALK_SPACING": {"enabled": True, "value": 2.5}}
+    )
+    row_3w = next(item for item in catalog_optin if item["id"] == "LAY_3W_CROSSTALK_SPACING")
+    assert row_3w["default_enabled"] is False
+    assert row_3w["enabled"] is True
+    assert row_3w["value"] == pytest.approx(2.5)
 
     resolved = resolve_layout_limits(
         {
@@ -285,11 +298,11 @@ def test_via_check_impedance_and_layout_pitfalls_honor_overrides() -> None:
 
     # 3. layout_pitfalls skips disabled triggers
     audit_default = audit_layout(board)
-    codes_default = {issue.code for issue in audit_default.findings}
+    codes_default = {issue.rule_code for issue in audit_default.findings}
     if codes_default:
         disabled = {code: {"enabled": False} for code in codes_default}
         audit_disabled = audit_layout(board, layout_limit_overrides=disabled)
-        assert not (codes_default & {issue.code for issue in audit_disabled.findings})
+        assert not (codes_default & {issue.rule_code for issue in audit_disabled.findings})
 
 
 def test_bridge_analyze_demo_board_impedance_and_stitch_honor_overrides(

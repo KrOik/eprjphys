@@ -114,8 +114,9 @@
     }
 
     function formatShortHz(f) {
-      if (f >= 1e6) return (f / 1e6).toFixed(0) + 'M';
-      if (f >= 1e3) return (f / 1e3).toFixed(0) + 'k';
+      if (f >= 1e9) return Number((f / 1e9).toPrecision(3)) + 'G';
+      if (f >= 1e6) return Number((f / 1e6).toPrecision(3)) + 'M';
+      if (f >= 1e3) return Number((f / 1e3).toPrecision(3)) + 'k';
       if (f >= 1) return f.toFixed(0);
       return f.toFixed(1);
     }
@@ -965,6 +966,11 @@
       );
       syncFilterInputsFromState();
       renderFilterView();
+      // Only preset changes reset the inverse design target. Keep manual edits on redraw.
+      const hz = fState.lastFilterResult.fcHz;
+      const unit = hz >= 1e6 ? 1e6 : hz >= 1e3 ? 1e3 : 1;
+      if ($('fltTargetFreqUnit')) $('fltTargetFreqUnit').value = String(unit);
+      if ($('fltTargetFreqVal')) $('fltTargetFreqVal').value = String(Number((hz / unit).toPrecision(6)));
       if ($('fltSolveResult')) {
         const defHint = '基于当前 C1 反算推荐 E24 阻值/感值';
         $('fltSolveResult').textContent = defHint;
@@ -997,6 +1003,11 @@
       fState.activeFilterPreset = '';
       syncFilterInputsFromState();
       renderFilterView();
+      // Only preset changes reset the inverse design target. Keep manual edits on redraw.
+      const hz = fState.lastFilterResult.fcHz;
+      const unit = hz >= 1e6 ? 1e6 : hz >= 1e3 ? 1e3 : 1;
+      if ($('fltTargetFreqUnit')) $('fltTargetFreqUnit').value = String(unit);
+      if ($('fltTargetFreqVal')) $('fltTargetFreqVal').value = String(Number((hz / unit).toPrecision(6)));
       if ($('fltSolveResult')) {
         $('fltSolveResult').textContent = solved.summary;
         $('fltSolveResult').title = solved.summary;
@@ -1209,7 +1220,7 @@
       }
       host.innerHTML = fState.customEsdParts.map((p, idx) =>
         '<div class="flt-custom-esd-item">' +
-          '<span class="mono">' + esc(p.part) + ' (' + esc(p.vrwm) + 'V, ' + esc(p.cjPf) + 'pF, ' + esc(p.channels) + 'ch)</span>' +
+          '<span class="mono">' + esc(p.part) + ' (' + esc(p.vrwm) + ' V, ' + esc(p.cjPf) + ' pF, ' + esc(p.channels) + 'ch)</span>' +
           '<button type="button" class="btn btn-xs btn-ghost" data-custom-esd-del="' + idx + '" title="删除自定义型号">×</button>' +
         '</div>'
       ).join('');
@@ -1260,7 +1271,7 @@
       const summaryEl = $('fltEsdSummaryTag');
       if (summaryEl) {
         summaryEl.textContent =
-          res.config.workingVoltageV + 'V · ≤' + res.config.maxCapacitancePf + 'pF · ' +
+          res.config.workingVoltageV + ' V · ≤' + res.config.maxCapacitancePf + ' pF · ' +
           res.config.channelCount + '路' + (res.config.bidirectional ? '双向' : '单向');
       }
 

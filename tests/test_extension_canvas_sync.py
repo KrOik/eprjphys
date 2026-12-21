@@ -52,7 +52,7 @@ const ctx = vm.createContext({
        sys_FileManager:{getDocumentFile:async()=>getFile()}},
   readEdaProjectContext:async()=>identity(),hasEda:()=>true,
   getValidatedBridgeBase:()=>'',isLoopbackEndpointUrl:()=>false,
-  fileOrBlobToBase64:async file=>file.toString('base64'),
+  btoa,
   VaultSecurity:{sealUpload:async(_,valid)=>valid(),clearUpload:()=>state.lastUpload=null},
   bridgeRequest:async()=>({board_token:'token-'+(++requests),rails:[]}),
   $:()=>({appendChild:noop}), showBanner:noop,showErrorBanner:e=>{throw e},
@@ -62,6 +62,12 @@ const ctx = vm.createContext({
   updateRailsTabBadge:noop,renderHeatmap:noop,renderRightPane:noop,
   renderLayerTabs:noop,renderKpis:noop,clearEdaHighlights:noop,setParseWarnings:noop,
 });
+const bridge = fs.readFileSync('iframe/src/js/bridge_client.js','utf8');
+const core = fs.readFileSync('iframe/src/js/core_state.js','utf8');
+vm.runInContext(core.slice(core.indexOf('  function selectedCheckStages('),
+  core.indexOf('  function checkTargetLabel(')),ctx);
+vm.runInContext(bridge.slice(bridge.indexOf('  function arrayBufferToBase64'),
+  bridge.indexOf('  async function parseHttpResponse')),ctx);
 for(const name of ['task_module.js','hot_update.js','iframe/src/js/physics_board.js',
     'iframe/src/js/physics_patching.js','iframe/src/js/workbench_bridge.js',
     'iframe/src/js/vcs_client.js','iframe/src/js/physics_intent.js']) {
@@ -97,10 +103,27 @@ const focus = () => ctx.autoLoadOpenPcbIfReady({onlyOnChange:true});
   assert.equal(tx.error,'ROLLBACK_FAILED');
   ctx.listenForCanvasChanges();
   assert.equal(host.size,2);
+  const foreign = vm.runInNewContext('new Uint8Array(bytes).buffer',{bytes:getFile()});
+  assert.equal(foreign instanceof ArrayBuffer,false);
+  assert.equal(await ctx.fileOrBlobToBase64(foreign),getFile().toString('base64'));
+  assert.equal(await ctx.canvasSignature(foreign),await ctx.canvasSignature(getFile()));
+  await assert.rejects(ctx.canvasSignature(new ArrayBuffer(0)));
+  await assert.rejects(ctx.canvasSignature({byteLength:42}));
+  ctx.eda.sys_FileManager.getDocumentFile=async()=>({arrayBuffer:async()=>foreign});
   assert.equal((await sync()).board_token,'token-1');
+  let exportsOnFocus=0;
+  ctx.eda.sys_FileManager.getDocumentFile=async()=>{exportsOnFocus++;return getFile()};
   state.analysis={net:'old'};
   file=1;
   await focus();
+  ctx.scheduleCanvasCheck();
+  ctx.scheduleCanvasCheck();
+  await new Promise(resolve=>setTimeout(resolve,320));
+  ctx.readEdaProjectContext=async()=>({...identity(),projectUuid:''});
+  await focus();
+  ctx.readEdaProjectContext=async()=>identity();
+  assert.equal(exportsOnFocus,0,'screenshot and focus must not export the PCB');
+  assert.equal(requests,1);
   assert.equal(state.boardDirty,false);
   assert.equal(state.analysis.net,'old');
   host.get('eprjphys-test-Net')('selected');
@@ -108,7 +131,10 @@ const focus = () => ctx.autoLoadOpenPcbIfReady({onlyOnChange:true});
   file=2;
   const controller=new AbortController();
   Object.assign(state,{analysisRun:{controller},stitchPlan:{},whatIfResult:{},activeBusyTasks:1});
-  await focus();
+  ctx.scheduleCanvasCheck(true);
+  ctx.scheduleCanvasCheck();
+  await new Promise(resolve=>setTimeout(resolve,320));
+  assert.equal(exportsOnFocus,1,'focus cannot suppress a pending edit verification');
   assert.equal(requests,1); // local verification only, even while a solver is running
   assert.equal(controller.signal.aborted,true);
   assert.equal(state.boardDirty,true);

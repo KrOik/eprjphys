@@ -50,7 +50,7 @@
         const a = result.before[key], b = result.after[key];
         if (![a,b].every(Number.isFinite)) return [];
         const delta = Number((b-a).toFixed(digits));
-        const change = delta ? (delta > 0 ? '+' : '') + fmtNum(delta,digits) : '无变化';
+        const change = delta ? (delta > 0 ? '+' : '') + fmtNum(delta,digits) + (title.includes('°C') ? ' K' : '') : '无变化';
         return [{title,a:fmtNum(a,digits),b:fmtNum(b,digits),change,delta}];
       });
     }
@@ -72,8 +72,7 @@
         .map(esc).join(' · ')+'</li>').join('');
       const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>改板试算对比</title>'+
         '<style>body{font:14px/1.6 sans-serif;margin:2rem}table{border-collapse:collapse}td,th{padding:4px 14px;border:1px solid currentColor;text-align:left}</style>'+
-        '<body><h1>改板试算对比</h1><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+
-        ' · 仅试算，未修改 PCB</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
+        '<body><h1>改板试算对比</h1><p>本次试算未修改 PCB。</p><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+'</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
       downloadTextBlob(html,'eprjphys_what_if.html','text/html;charset=utf-8');
     }
     function results(body,result) {
@@ -91,7 +90,7 @@
       $('stdExportTrial').hidden = false;
       $('stdExportTrial').onclick = ()=>exportTrial(result,patches);
       host.hidden = false;
-      host.innerHTML = '<div class="pane-head"><strong>'+summary+'</strong><span class="field-label">未修改 PCB</span></div>'+
+      host.innerHTML = '<div class="pane-head"><strong>'+summary+'</strong></div>'+
         '<div class="pane-head"><div class="tabs tabs-flush">'+layers.map((l,i)=>
           `<button type="button" class="tab" data-layer-index="${i}">${label(patches.find(p=>p.layer===l))}</button>`).join('')+
         '</div><label class="check-wrap"><input type="checkbox" checked data-link>联动缩放</label>'+
@@ -150,6 +149,7 @@
       side.querySelector('[data-return]').onclick = exitPreview;
       const observer = new ResizeObserver(()=>{ if (host.offsetWidth) focus(current); });
       observer.observe(host);
+      unbind.push(Bus.on('pcb-ruler-unit', draw));
       dispose = ()=>{ observer.disconnect(); unbind.forEach(off=>off()); };
       focus(current);
     }

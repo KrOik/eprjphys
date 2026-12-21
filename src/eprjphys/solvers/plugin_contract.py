@@ -18,6 +18,7 @@ from eprjphys.core.dc_precheck import dc_reference
 from eprjphys.core.intent import DevicePowerIntent, PowerIntent
 from eprjphys.core.ir import (
     AssemblyVariantSpec,
+    BoardDesignRules,
     BoardGeometry,
     BoardOutline,
     Component,
@@ -216,6 +217,7 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "is_power": info.is_power,
                 "is_ground": info.is_ground,
                 "is_high_speed": info.is_high_speed,
+                "high_speed_inferred": info.high_speed_inferred,
             }
             for net_name, info in board.nets.items()
         },
@@ -291,6 +293,7 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "part_class": comp.part_class,
                 "footprint_name": comp.footprint_name,
                 "attributes": dict(comp.attributes),
+                "pin_functions": dict(comp.pin_functions),
                 "dnp": comp.dnp,
                 "footprint_graphics": serialize_solver_result(comp.footprint_graphics),
             }
@@ -320,6 +323,7 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
         "layer_id_to_name": {str(lid): lname for lid, lname in board.layer_id_to_name.items()},
         "parse_warnings": list(board.parse_warnings),
         "stackup_preset": board.stackup_preset,
+        "design_rules": serialize_solver_result(board.design_rules),
         "net_classes": serialize_solver_result(board.net_classes),
         "variants": serialize_solver_result(board.variants),
         "stackup_detection": (
@@ -378,6 +382,7 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 is_power=bool(info.get("is_power", False)),
                 is_ground=bool(info.get("is_ground", False)),
                 is_high_speed=bool(info.get("is_high_speed", False)),
+                high_speed_inferred=bool(info.get("high_speed_inferred", False)),
             )
             for net_name, info in data.get("nets", {}).items()
         },
@@ -461,6 +466,7 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                 part_class=str(item.get("part_class", "")),
                 footprint_name=str(item.get("footprint_name", "")),
                 attributes=dict(item.get("attributes", {})),
+                pin_functions=dict(item.get("pin_functions", {})),
                 dnp=bool(item.get("dnp", False)),
                 footprint_graphics=tuple(
                     FootprintGraphic(
@@ -490,6 +496,7 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
             int(lid): str(lname) for lid, lname in data.get("layer_id_to_name", {}).items()
         },
         parse_warnings=[str(w) for w in data.get("parse_warnings", ())],
+        design_rules=BoardDesignRules(**data["design_rules"]) if data.get("design_rules") else None,
         net_classes=[
             NetClassSpec(**dict(c, nets=tuple(c.get("nets", ()))))
             for c in data.get("net_classes", [])

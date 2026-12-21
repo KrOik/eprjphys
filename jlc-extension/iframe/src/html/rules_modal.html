@@ -11,13 +11,14 @@
 
     <div id="rulesTopTabs" class="jlc-rules-tabs" role="tablist">
       <button class="jlc-rules-tab active" data-ruletab="manage" type="button" role="tab">规则管理</button>
-      <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab">电源与温升</button>
-      <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab">阻抗与回流</button>
-      <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab">过孔与净空</button>
+      <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab">电源完整性</button>
+      <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab">信号完整性</button>
+      <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab">布线规则</button>
       <button class="jlc-rules-tab" data-ruletab="layout" type="button" role="tab">版图审查</button>
       <button class="jlc-rules-tab" data-ruletab="signoff" type="button" role="tab">项目签核</button>
       <button class="jlc-rules-tab" data-ruletab="intent" type="button" role="tab">电源意图</button>
       <button class="jlc-rules-tab" data-ruletab="topology" type="button" role="tab">拓扑样式</button>
+      <button class="jlc-rules-tab" data-ruletab="canvas" type="button" role="tab">画布交互</button>
       <input class="wb-only" type="search" id="wbRuleSearch" placeholder="搜索全部规则" aria-label="搜索全部规则" />
     </div>
 
@@ -27,9 +28,9 @@
     </div>
 
     <div id="rulesPhysicalNote" class="jlc-rules-priority-bar">
-      规则分配优先级为：<span class="jlc-rules-priority-accent">自定义规则 &gt; 预设方案 &gt; 默认规则</span>，修改后点击「应用」或「确认」立即生效并应用于后续检查。
+      规则分配优先级为：<span class="jlc-rules-priority-accent">自定义规则 &gt; 预设方案 &gt; 默认规则</span>。
     </div>
-    <div id="rulesStyleNote" class="jlc-rules-priority-bar" hidden>修改会实时预览。点击「应用」或「确认」保存，取消则恢复到上次应用的配置。导入和导出包含全部设计规则。</div>
+    <div id="rulesStyleNote" class="jlc-rules-priority-bar" hidden>修改会实时预览。配置文件包含全部设计规则。</div>
 
     <div class="jlc-rules-foot">
       <div class="jlc-rules-foot-left">

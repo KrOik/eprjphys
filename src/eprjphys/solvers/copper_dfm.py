@@ -52,6 +52,7 @@ from eprjphys.solvers.padcheck_2d import (
     ordered_copper_layers,
     pad_copper_polygon,
     pad_drill_polygon,
+    physical_vias,
     report_missing_pad_geometry,
     trace_polygon,
     via_copper_polygon,
@@ -142,6 +143,7 @@ class ResolvedDfmRules:
     """Effective thresholds in millimetres (angles in degrees)."""
 
     clearance_mm: float = DFM_DEFAULTS_MIL["clearance"] * MIL_TO_MM
+    track_to_track_mm: float | None = None
     track_width_mm: float = DFM_DEFAULTS_MIL["minTrack"] * MIL_TO_MM
     edge_clearance_mm: float = DFM_DEFAULTS_MIL["edge"] * MIL_TO_MM
     min_drill_mm: float = DEFAULT_MIN_DRILL_MM
@@ -157,6 +159,7 @@ class ResolvedDfmRules:
         """Thresholds in mm plus the official ``pcb.rules`` six keys in mil."""
         out: dict[str, Any] = {
             "clearance_mm": round(self.clearance_mm, 4),
+            "track_to_track_mm": round(self.track_to_track_mm or self.clearance_mm, 4),
             "track_width_mm": round(self.track_width_mm, 4),
             "edge_clearance_mm": round(self.edge_clearance_mm, 4),
             "min_drill_mm": round(self.min_drill_mm, 4),
@@ -231,10 +234,14 @@ def _apply_rules(resolved: ResolvedDfmRules, mapping: Mapping[str, Any]) -> None
         val = _length_mm(raw, unit="mil")
         if val is not None:
             setattr(resolved, attr, val)
+            if attr == "clearance_mm":
+                resolved.track_to_track_mm = None
     for key, attr in _MM_KEYS.items():
         val = _length_mm(mapping.get(key), unit="mm")
         if val is not None:
             setattr(resolved, attr, val)
+            if attr == "clearance_mm":
+                resolved.track_to_track_mm = None
     for key in _ANGLE_KEYS:
         val = _finite_float(mapping.get(key))
         if val is not None:
@@ -315,6 +322,7 @@ def resolve_dfm_rules(
     if dr is not None:
         for src, attr in (
             ("min_clearance_mm", "clearance_mm"),
+            ("track_to_track_mm", "track_to_track_mm"),
             ("min_trace_width_mm", "track_width_mm"),
             ("edge_clearance_mm", "edge_clearance_mm"),
             ("min_annular_ring_mm", "min_ring_mm"),
@@ -535,7 +543,8 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
         for lname in item.layers:
             by_layer[lname].append(idx)
     seen: set[tuple[int, int]] = set()
-    limit = cfg.clearance_mm - _TOL_MM
+    track_gap = cfg.track_to_track_mm or cfg.clearance_mm
+    margin = max(track_gap, cfg.clearance_mm)
     # Reuse each via's query envelope across its plated span. Preserve the
     # original round-buffer bounds even for near-threshold pairs, since the
     # first direction found determines the reported pair_kind and location.
@@ -543,7 +552,7 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
     for first in range(0, len(copper), 1024):
         study_progress("gate_clearance", "准备间距检查")
         geoms = [item.geom for item in copper[first : first + 1024]]
-        expanded = shp.buffer(geoms, cfg.clearance_mm, quad_segs=16)
+        expanded = shp.buffer(geoms, margin, quad_segs=16)
         windows.extend(shp.envelope(expanded))
     for k, layer in enumerate(sorted(by_layer)):
         study_progress("gate_clearance", f"铜间距 · {layer}", k, len(by_layer))
@@ -586,13 +595,14 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     )
                     continue
                 gap = float(a.geom.distance(b.geom))
-                if gap >= limit:
+                threshold = track_gap if a.kind == b.kind == "track" else cfg.clearance_mm
+                if gap >= threshold - _TOL_MM:
                     continue
                 seen.add(pair)
                 report.error(
                     "D001",
-                    f"{a.label} ({a.net or 'no net'}) is {gap:.3f} mm from {b.label} "
-                    f"({b.net or 'no net'}) on {layer}; minimum {cfg.clearance_mm:.3f} mm.",
+                    f"{a.label} ({a.net or 'no net'}) is {gap:.4f} mm from {b.label} "
+                    f"({b.net or 'no net'}) on {layer}; minimum {threshold:.4f} mm.",
                     fix="Move the parts or reroute the segment to open the gap, or lower "
                     "pcb.rules.clearance for a fine-pitch design.",
                     refdes=_refs(a.refdes, b.refdes),
@@ -601,7 +611,7 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     at_mm=_midpoint(a.geom, b.geom),
                     metrics={
                         "gap_mm": gap,
-                        "threshold_mm": cfg.clearance_mm,
+                        "threshold_mm": threshold,
                         "pair_kind": f"{a.kind}_{b.kind}",
                     },
                 )
@@ -1116,8 +1126,9 @@ def run_copper_dfm(
 
     cfg = resolve_dfm_rules(board, rules=rules, design=design, ground_nets=ground_nets)
     report_missing_pad_geometry(report, board)
+    vias = physical_vias(board)
     if placed_only is None:
-        placed_only = not (board.traces or board.vias or board.polygons or board.pours)
+        placed_only = not (board.traces or vias or board.polygons or board.pours)
     all_layers = ordered_copper_layers(board)
 
     copper: list[_Copper] = []
@@ -1132,7 +1143,7 @@ def run_copper_dfm(
         if pad.refdes:
             pad_geoms[pad.refdes].append(geom)
         copper.append(_Copper("pad", pad.net, pad.refdes, pad.pin, geom, layers))
-    for via in checked(board.vias):
+    for via in checked(vias):
         geom = via_copper_polygon(via)
         if geom is not None:
             copper.append(_Copper("via", via.net, "", "", geom, _via_layers(via, all_layers)))
@@ -1158,7 +1169,7 @@ def run_copper_dfm(
         pour_joined_pads = _check_d004(report, board, copper, all_layers)
     _check_d006(report, board, cfg, placed_only=placed_only)
     _check_d007(report, board.pads, cfg)
-    _check_vias(report, board.vias, cfg)
+    _check_vias(report, vias, cfg)
     _check_pad_holes(report, board.pads, cfg)
     _check_d011(report, board, pad_entries)
     _check_d012(report, board.traces, cfg)
@@ -1173,7 +1184,7 @@ def run_copper_dfm(
         mode="placed-only" if placed_only else "routed",
         rules=cfg.to_dict(),
         pads_checked=len(pad_entries),
-        vias_checked=len(board.vias),
+        vias_checked=len(vias),
         tracks_checked=len(board.traces),
         pours=len(board.pours) + len(board.polygons),
         pour_joined_pads=pour_joined_pads,

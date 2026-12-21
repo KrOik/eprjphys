@@ -53,7 +53,8 @@
 }
 
 .ws-phy-params .num-input.num-input-current {
-  width: 56px;
+  width: 7em;
+  min-width: 7em;
 }
 
 .ws-phy-params .btn-xs {
@@ -313,7 +314,7 @@
 
 .ws-phy-hero {
   flex: 1.55 1 0;
-  min-height: 160px;
+  min-height: min(160px, 55%);
   display: flex;
   flex-direction: column;
   background: var(--bg-recessed);
@@ -322,7 +323,7 @@
 
 .ws-phy-issues {
   flex: 0.95 1 0;
-  min-height: 120px;
+  min-height: min(120px, 42%);
   display: flex;
   flex-direction: column;
   background: var(--bg-recessed);
@@ -330,7 +331,9 @@
 }
 
 .ws-phy-split.has-custom-split > .ws-phy-hero {
-  flex: 0 0 var(--phy-hero-h);
+  /* A saved height must yield to the issue list when the viewport shrinks.
+     Otherwise focusing a row can scroll the layer controls out of view. */
+  flex: 0 1 var(--phy-hero-h);
 }
 
 .ws-phy-split.has-custom-split > .ws-phy-issues {
@@ -1069,6 +1072,27 @@
   gap: var(--sp-1);
   flex-shrink: 0;
 }
+.sce-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+.sce-metrics strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  font-variant-numeric: var(--num-variant);
+}
+.sce-details {
+  margin-top: var(--sp-2);
+  overflow-wrap: anywhere;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+}
+.sce-details summary { cursor: pointer; }
 .sce-summary {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
@@ -1095,6 +1119,9 @@
   font-weight: var(--fw-strong);
   background: var(--bg-recessed);
 }
+.sce-table .row-clickable { cursor: pointer; }
+.sce-table .row-clickable:hover { background: var(--int-hover-bg); }
+.sce-table .row-active { background: var(--int-selected-bg); }
 .sce-imax {
   font-weight: var(--fw-strong);
   color: var(--text-primary);
@@ -1215,6 +1242,11 @@
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.finding-why { width: fit-content; max-width: 100%; }
+.finding-why summary { width: fit-content; cursor: pointer; }
+.finding-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.finding-summary .eds-ins-actions { margin: 0 0 0 auto; }
+.finding-summary .finding-why[open] { order: 1; flex-basis: 100%; }
 .phy-table-overview .col-sev { width: 76px; }
 .phy-table-overview .col-rule { width: 118px; }
 .phy-table-overview .col-obj { width: 132px; }

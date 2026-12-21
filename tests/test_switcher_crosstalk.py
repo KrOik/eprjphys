@@ -18,6 +18,87 @@ def test_parallel_strip_and_microstrip():
     assert cross_section(0.2, 0.1, 4)["z0_ohm"] == pytest.approx(51.0, rel=0.02)
 
 
+def test_pec_images_orientation_reciprocity_and_distance():
+    from eprjphys.solvers.peec_25d import parallel_mutual_h, rectangular_mutual_h
+
+    length, height, spacing = 0.01, 0.0002, 0.0007
+    a = np.array([0, 0, height])
+    b = a + [length, 0, 0]
+    c, d = a + [0, spacing, 0], b + [0, spacing, 0]
+    expected = parallel_mutual_h(length, spacing) - parallel_mutual_h(
+        length, np.hypot(spacing, 2 * height)
+    )
+    for ends in [(a, b, c, d), (c, d, a, b), (d, c, b, a)]:
+        assert mutual_h(*ends, plane_z_m=0) == pytest.approx(expected, rel=1e-10)
+    b, d = a + [0, 0, height], c + [0, 0, height]
+    assert mutual_h(a, b, c, d, plane_z_m=0) > mutual_h(a, b, c, d) > 0
+    with pytest.raises(ValueError, match="half-spaces"):
+        mutual_h(a, b, c, d, plane_z_m=1.5 * height)
+
+    bar = (length, 0.0005, 35e-6)
+    near = rectangular_self_h(*bar, plane_distance_m=height)
+    far = rectangular_self_h(*bar, plane_distance_m=10 * height)
+    assert 0 < near < far < rectangular_self_h(*bar)
+    assert rectangular_mutual_h(*bar, *bar, 0, 0, 0, image_depth_m=2 * height) == pytest.approx(
+        near, rel=1e-6
+    )
+
+
+def test_plane_requires_coverage_and_honours_termination_aliases():
+    from eprjphys.core.ir import BoardGeometry, CopperPolygon, Pad, StackupLayer, TraceSegment
+
+    board = BoardGeometry(
+        "parallel",
+        stackup=[
+            StackupLayer("S", 0, "copper", 35e-6),
+            StackupLayer("D", 1, "dielectric", 0.20e-3, permittivity=4.2),
+            StackupLayer("G", 2, "copper", 35e-6),
+        ],
+    )
+    outline = ((0, 0), (20, 0), (20, 16), (0, 16))
+    board.polygons = [CopperPolygon("GND", "G", outline)]
+    for y, net in [(10, "VIN"), (11.5, "GND"), (8.5, "SW"), (7, "CLK")]:
+        width = 0.25 if net == "CLK" else 0.8
+        board.traces.append(TraceSegment(net, "S", (5, y), (15, y), width))
+        for ref, x in [("C", 5), ("U", 15)]:
+            board.pads.append(Pad(ref, net, net, "S", x, y, 0.8, 0.8))
+    source = dict(
+        net="SW",
+        hot_loops=[dict(net="VIN", start="C", end="U"), dict(net="GND", start="U", end="C")],
+    )
+
+    def solve(dx=0.25, images=True, **options):
+        cfg = dict(
+            switchers=[dict(source, plane_images=images)],
+            victims=["CLK"],
+            harmonics=8,
+            dx_mm=dx,
+            receivers={"CLK": options},
+        )
+        return solve_crosstalk(board, cfg)["sources"][0]
+
+    result = solve(driver_ohm=50, receiver_ohm=50, receiver_pf=0)
+    info = result["source"]
+    assert info["loop_model"] == "rectangular_bars"
+    assert info["loop_reference_layer"] == "G"
+    assert info["loop_nh"] == pytest.approx(3.87, rel=0.01)
+    assert info["loop_nh"] == pytest.approx(info["loop_free_space_nh"] + info["loop_image_nh"])
+    assert solve(dx=0.5)["source"]["loop_nh"] == pytest.approx(info["loop_nh"])
+    assert (
+        result["victims"]
+        == solve(high_ohm=50, low_ohm=50, termination_ohm=50, input_pf=0)["victims"]
+    )
+    assert solve(images=False)["source"]["loop_nh"] == pytest.approx(info["loop_free_space_nh"])
+    # The slot lies away from every segment midpoint.
+    hole = ((6, 8), (7, 8), (7, 13), (6, 13))
+    board.polygons = [CopperPolygon("GND", "G", outline, (hole,))]
+    split = solve()["source"]
+    assert split["loop_reference_layer"] is None
+    assert split["loop_nh"] == pytest.approx(info["loop_free_space_nh"])
+    with pytest.raises(ValueError, match="positive"):
+        solve(driver_ohm=0)
+
+
 def test_recovery_and_interleaving():
     _, v, hot, coil, info = spectrum(Switcher("SW", phases=3, qrr_nc=4, dead_ns=100), 20)
     assert info["fall_damping"] > info["hard_damping"]

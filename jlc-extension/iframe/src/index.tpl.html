@@ -46,10 +46,25 @@
 @@include js/telemetry_watermark.js
 @@include js/vcs_client.js
 @@include js/shell_chrome.js
+  // Same-origin fallback when the extension entry cannot inspect the host dialog.
+@@panel-focus
+  (() => {
+    const layoutFrame = window.frameElement;
+    if (!layoutFrame || layoutFrame.getAttribute('data-eprjphys-panel-id') !== 'eprjphys_main_panel') return;
+@@panel-layout
+    const panelId = 'eprjphys_main_panel';
+    scheduleAttachHeaderPointerTracker(panelId);
+    window.addEventListener('pagehide', () => {
+      restoreExpandedPanelLayout(panelId);
+      detachHeaderPointerTracker();
+    }, { once: true });
+  })();
+  // End same-origin fallback
 @@include js/topology_styles.js
 @@include js/topology_style_editor.js
 @@include js/config_hot_reload.js
 @@include js/ota_catalog_client.js
+@@include js/intent_presets.js
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
 @@include js/physics_intent.js

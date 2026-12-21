@@ -8,16 +8,16 @@
 
   function classifyLayoutFindingBadge(f) {
     const code = String((f && (f.rule_code || f.rule_id || f.code)) || '');
-    if (code === 'LAY_POUR_NECK') return '铺铜细脖子';
-    if (code.startsWith('LAY_DECOUPLING_')) return '假去耦';
-    if (code.startsWith('LAY_PROTECTION_')) return '保护顺序';
+    if (code === 'LAY_POUR_NECK') return '铺铜颈缩';
+    if (code.startsWith('LAY_DECOUPLING_')) return '电源去耦';
+    if (code.startsWith('LAY_PROTECTION_')) return '接口保护';
     if (code.startsWith('LAY_FEEDBACK_')) return '反馈耦合';
     if (code === 'LAY_THERMAL_VIAS') return '散热焊盘';
-    if (code === 'LAY_SENSITIVE_CLEARANCE') return '敏感净空';
-    if (code.startsWith('LAY_CRYSTAL_')) return '晶振禁区';
+    if (code === 'LAY_SENSITIVE_CLEARANCE') return '敏感器件间距';
+    if (code.startsWith('LAY_CRYSTAL_')) return '晶振禁布区';
     if (code === 'LAY_SHUNT_SHARED') return '开尔文采样';
-    if (code === 'LAY_PAD_SPOKES') return '十字花限流';
-    return '布线防翻车';
+    if (code === 'LAY_PAD_SPOKES') return '热焊盘载流';
+    return '布局布线';
   }
 
   function issueFilterState(tab, netName) {
@@ -65,8 +65,9 @@
     };
   }
 
-  function issueParameters(row) {
-    const parts = [row.rule_code, row.measured_text, row.limit_text && '判定线 ' + row.limit_text];
+  function issueParameters(row, overview = false) {
+    const parts = [row.rule_code];
+    if (!overview) parts.push(row.measured_text, row.limit_text && '判定阈值 ' + row.limit_text);
     if (row.length_mm != null) parts.push('跨距 ' + fmtNum(row.length_mm, 3) + ' mm');
     if (row.ref_layer) parts.push('参考层 ' + formatLayerDisplay(row.ref_layer, row.ref_layer_display));
     if (row.x_mm != null && row.y_mm != null) parts.push('位置 (' + fmtNum(row.x_mm,3) + ', ' + fmtNum(row.y_mm,3) + ') mm');
@@ -105,12 +106,17 @@
     return '<span class="badge info">' + escapeHtml(key || '—') + '</span>';
   }
 
+  function hasEnvelopePoint(bn) {
+    return bn && [bn.x_mm, bn.y_mm].every(n =>
+      (typeof n === 'number' || (typeof n === 'string' && n.trim())) && Number.isFinite(Number(n)));
+  }
+
   function formatEnvelopeBottleneck(branch) {
     const bn = branch && branch.bottleneck;
     if (bn && typeof bn === 'object') {
       const parts = [];
       if (bn.layer) parts.push(formatLayerDisplay(bn.layer));
-      if (bn.x_mm != null && bn.y_mm != null && Number.isFinite(Number(bn.x_mm)) && Number.isFinite(Number(bn.y_mm))) {
+      if (hasEnvelopePoint(bn)) {
         parts.push('(' + fmtNum(bn.x_mm, 1) + ', ' + fmtNum(bn.y_mm, 1) + ' mm)');
       }
       if (bn.kind === 'via') {
@@ -131,23 +137,25 @@
     if (!env || typeof env !== 'object') return '';
     const branches = Array.isArray(env.branches) ? env.branches : [];
     const titleNet = env.net || netName || '';
-    const summaryText = env.summary_zh ? String(env.summary_zh) : '';
+    const summaryText = envelopeSummaryText(env);
     const meshBadge = formatEnvelopeMeshBadge(env);
 
     const rowsHtml = branches.length > 0
-      ? '<table class="sce-table"><thead><tr><th>支路</th><th>类型</th><th>安全上限</th><th>受限项</th><th>瓶颈位置</th></tr></thead><tbody>' +
+      ? '<table class="sce-table"><thead><tr><th>支路</th><th>类型</th><th>单支路铜路阈值</th><th>受限项</th><th>瓶颈位置</th></tr></thead><tbody>' +
         branches.map((b, idx) => {
           const bn = b && b.bottleneck;
-          const canLoc = Boolean(bn && bn.x_mm != null && bn.y_mm != null && Number.isFinite(Number(bn.x_mm)) && Number.isFinite(Number(bn.y_mm)));
+          const canLoc = hasEnvelopePoint(bn);
           const imaxStr = (b && b.i_max_a != null && Number.isFinite(Number(b.i_max_a)))
-            ? (Number(b.i_max_a) >= 0.1 ? fmtNum(b.i_max_a, 2) : fmtNum(b.i_max_a, 3)) + ' A'
+            ? EDS.currents([b.i_max_a])
             : '—';
           const roleChip = b && b.external
             ? '<span class="sce-role-chip sce-role-ext">外接</span>'
             : '<span class="sce-role-chip sce-role-onboard">板载</span>';
-          const rowCls = canLoc ? 'row-clickable sce-branch-row' : 'sce-branch-row';
-          const rowTitle = canLoc ? ' title="双击定位瓶颈位置"' : '';
-          return '<tr class="' + rowCls + '" data-branch-idx="' + idx + '"' + rowTitle + '>' +
+          const targetId = 'sce_' + titleNet + '_' + idx + '_' + (b?.ref || '');
+          const active = canLoc && state.activeTarget?.id === targetId;
+          const rowCls = 'sce-branch-row' + (canLoc ? ' row-clickable' : '') + (active ? ' row-active' : '');
+          const attrs = canLoc ? ' data-target-id="' + escapeHtml(targetId) + '" tabindex="0" title="单击定位瓶颈位置"' : '';
+          return '<tr class="' + rowCls + '" data-branch-idx="' + idx + '"' + attrs + '>' +
             '<td class="mono">' + escapeHtml((b && b.ref) || '—') + '</td>' +
             '<td>' + roleChip + '</td>' +
             '<td class="mono sce-imax">' + escapeHtml(imaxStr) + '</td>' +
@@ -163,57 +171,81 @@
       ? '<div id="sceQuestionBar" class="sce-question-bar">' +
         '<span class="sce-question-text">' + escapeHtml(q.text_zh) + '</span>' +
         '<span class="sce-question-actions">' +
-        '<button id="btnSceConfirmSafe" type="button" class="btn btn-xs" data-sce-action="dismiss">不超过（安全）</button>' +
-        '<button id="btnSceEnterCurrent" type="button" class="btn btn-xs btn-primary" data-sce-action="enter-current">会超过，填入电流…</button>' +
+        '<button id="btnSceConfirmSafe" type="button" class="btn btn-xs" data-sce-action="dismiss">收起提示</button>' +
+        '<button id="btnSceEnterCurrent" type="button" class="btn btn-xs btn-primary" data-sce-action="enter-current">填写总负载…</button>' +
         '</span>' +
         '</div>'
       : '';
 
+    const budget = env.power_budget;
+    const sources = (env.source_refs || []).join('、');
+    const metric = (label, value) => '<span>' + label + '<strong>' +
+      escapeHtml(Number.isFinite(value) ? EDS.currents([value]) : '待确认') + '</strong></span>';
+    const margin = budget?.margin_a;
+    const metrics = '<div class="sce-metrics">' +
+      metric('可用电流', budget?.capacity_a) + metric(budget?.estimated_onboard_a != null ? '板载估计' : '工况负载',
+        env.operating_current_a ?? budget?.estimated_onboard_a) +
+      metric(margin < 0 ? '缺口' : '剩余裕量', margin < 0 ? -margin : margin) + '</div>';
+    const reasons = [
+      sources && '供电端 ' + sources,
+      budget?.estimated_onboard_a != null && '板载估计来自电源拓扑，不含外接负载，未用于超限判定。',
+      env.supply_limit_a != null && '供电预算 ' + EDS.currents([env.supply_limit_a]),
+      budget?.missing_limit_refs?.length && '待确认器件限值 ' + budget.missing_limit_refs.join('、'),
+      budget?.capacity_a != null && '按当前负载比例比较供电预算、器件限值与铜路约束，取最小值。余量仅适用于相同比例。',
+      ...(env.limit_violations || []),
+      rowsHtml && '下表为各支路单独取电时的铜路估算值，不能相加或作为整网供电能力。',
+    ].filter(Boolean).map(line => '<div>' + escapeHtml(line) + '</div>').join('');
+    const open = !summaryText || state.activeTarget?.id?.startsWith('sce_');
+    const edit = ['unknown','allocation_sensitive'].includes(env.decision)
+      ? '<button type="button" class="btn btn-xs" id="btnSceBudget">补充供电与负载参数</button>' : '';
+
     return '<div id="safeCurrentEnvelopeCard" class="sce-card">' +
       '<div class="sce-card-head">' +
-      '<span class="sce-card-title">支路安全承载力账单' + (titleNet ? ' · <span class="mono">' + escapeHtml(titleNet) + '</span>' : '') + '</span>' +
+      '<span class="sce-card-title">供电能力与裕量' + (titleNet ? ' · <span class="mono">' + escapeHtml(titleNet) + '</span>' : '') + '</span>' +
       '<span class="sce-card-badges">' + meshBadge + '</span>' +
       '</div>' +
       (summaryText ? '<div class="sce-summary">' + escapeHtml(summaryText) + '</div>' : '') +
-      rowsHtml +
-      questionHtml +
+      metrics + edit +
+      '<details class="sce-details"' + (open ? ' open' : '') + '><summary>为什么</summary>' +
+      reasons + rowsHtml + questionHtml + '</details>' +
       '</div>';
   }
 
   function bindSafeCurrentEnvelopeCard(body, env, netName) {
     if (!body || !env || typeof env !== 'object') return;
     const branches = Array.isArray(env.branches) ? env.branches : [];
-    body.querySelectorAll('tr.sce-branch-row').forEach((tr) => {
-      const idx = Number(tr.getAttribute('data-branch-idx'));
-      const b = branches[idx];
-      const bn = b && b.bottleneck;
-      if (!bn || bn.x_mm == null || bn.y_mm == null) return;
-      tr.addEventListener('dblclick', (event) => {
-        if (event.target.closest('button')) return;
-        locateTarget(
-          {
-            net: bn.net || env.net || netName,
-            layer: bn.layer,
-            x_mm: bn.x_mm,
-            y_mm: bn.y_mm,
-            refdes: b.ref,
-          },
-          {
-            net: bn.net || env.net || netName,
-            targetId: 'sce_' + (b.ref || idx),
-            layer: bn.layer,
-            label: '承载力瓶颈 ' + (b.ref || ''),
-          }
-        );
+    body.querySelectorAll('tr.sce-branch-row[data-target-id]').forEach((tr) => {
+      const branch = branches[Number(tr.dataset.branchIdx)];
+      const bn = branch?.bottleneck;
+      if (!hasEnvelopePoint(bn)) return;
+      const locate = () => locateTarget(bn, {
+        net: bn.net || env.net || netName,
+        targetId: tr.dataset.targetId,
+        // The envelope solver uses a Unicode arrow, the canvas expects "->".
+        layer: String(bn.layer || '').replaceAll('→', '->'),
+        refdes: branch.ref,
+        label: '承载力瓶颈 ' + (branch.ref || ''),
+      });
+      tr.addEventListener('click', (event) => {
+        if (event.detail <= 1 && !event.target.closest('button')) locate();
+      });
+      tr.addEventListener('keydown', (event) => {
+        if (event.target !== tr || !['Enter', ' '].includes(event.key)) return;
+        event.preventDefault();
+        if (!event.repeat) locate();
       });
     });
 
+    body.querySelector('#btnSceBudget')?.addEventListener('click', () => {
+      if (!state.intentOpen) $('btnIntentToggle').click();
+      $('intentDrawer')?.scrollIntoView({block:'nearest'});
+    });
     const btnSafe = body.querySelector('#btnSceConfirmSafe');
     if (btnSafe) {
       btnSafe.addEventListener('click', () => {
         state.envelopeQuestionDismissed = true;
         renderRightPane();
-        showBanner('已确认外接负载不超过安全承载上限。', 'ok');
+        showBanner('已收起提示，未更改负载或判定。', 'info');
       });
     }
     const btnEnter = body.querySelector('#btnSceEnterCurrent');
@@ -231,8 +263,20 @@
           };
           inp.addEventListener('keydown', onKey);
         }
-        showBanner('请在上方电流框填入实际工作电流 (A)，按回车或点击「重新运行检查」复算。', 'info');
+        showBanner('上方填写整条电源轨的总负载 (A)。单个接口电流请在负载配置中填写。', 'info');
       });
+    }
+  }
+
+  function focusFirstOverviewRow() {
+    const body = $('rightBody');
+    const first = body.querySelector('.phy-table-overview [data-finding-locate]:enabled');
+    body.scrollTop = 0;
+    if (first) first.click();
+    else {
+      state.activeTarget = null;
+      AppStore.clearSelection('physics');
+      scheduleHeatmapRender();
     }
   }
 
@@ -303,21 +347,20 @@
         ? PhysicsPanel.findings() : Array.isArray(state.analysis.findings)
         ? state.analysis.findings
         : buildFallbackFindings(state.analysis, netName);
+      const severity = f => normalizeSeverity(f.severity_level, f.severity);
       const visibleFindings = state.hidePassed
-        ? allFindings.filter((f) => normalizeSeverity(f.severity_level) !== 'ok')
+        ? allFindings.filter((f) => severity(f) !== 'ok')
         : allFindings;
       const hiddenFindingsCount = allFindings.length - visibleFindings.length;
       const layoutCount = visibleFindings.filter(isLayoutFinding).length;
       const isElectrical = f => !isLayoutFinding(f) && (!standard || f.category !== 'return_path');
       const electricalCount = visibleFindings.filter(isElectrical).length;
       const activeFilter = state.overviewFindingFilter || 'all';
-      const grouped = activeFilter === 'layout'
-        ? visibleFindings.filter(isLayoutFinding)
-        : (activeFilter === 'electrical'
-          ? visibleFindings.filter(isElectrical)
-          : visibleFindings);
+      const matches = { error: f => severity(f) === 'error', warn: f => severity(f) === 'warn',
+        layout: isLayoutFinding, electrical: isElectrical };
+      const grouped = matches[activeFilter] ? visibleFindings.filter(matches[activeFilter]) : visibleFindings;
       const ruleNameMap = {
-        ir_drop:'压降与载流', via:'过孔载流', thermal:'温升风险', return_path:'地平面跨分割', layout:'布线防翻车',
+        ir_drop:'压降与载流', via:'过孔载流', thermal:'温升风险', return_path:'地平面跨分割', layout:'布局布线',
       };
       const splitTypes = { SI_SPLIT_CROSSING:'split_crossing', SI_ANTIPAD_VOID:'antipad_void', SI_MISSING_STITCH:'layer_transition' };
       const issueKind = f => {
@@ -330,20 +373,17 @@
       const findings = grouped.filter(f => (!filter.kind || issueKind(f) === filter.kind) &&
         (!filter.net || (f.net || netName) === filter.net));
 
+      const targetIdFor = f => String(f.id || ('f_' + allFindings.indexOf(f)));
       const health = summary.health_level || (
-        visibleFindings.some((f) => normalizeSeverity(f.severity_level) === 'error') ? 'error'
-        : visibleFindings.some((f) => normalizeSeverity(f.severity_level) === 'warn') ? 'warn' : 'ok'
+        visibleFindings.some((f) => severity(f) === 'error') ? 'error'
+        : visibleFindings.some((f) => severity(f) === 'warn') ? 'warn' : 'ok'
       );
-      const healthLabel = health === 'error' ? '发现高风险项' : health === 'warn' ? '存在待优化项' : '检查通过';
-      const overallText = summary.overall_summary || (
-        visibleFindings.length === 0
-          ? '当前电源网络与高速回流未发现明显风险，可直接继续布局或打样。'
-          : '共汇总 ' + visibleFindings.length + ' 项建议关注的问题，单击查看改法，双击或点「定位」跳转到 PCB。'
-      );
-      const topActions = Array.isArray(summary.top_actions) ? summary.top_actions : [];
-      const actionsHtml = topActions.length > 0
-        ? '<ul class="overview-actions">' + topActions.map((a) => '<li>' + escapeHtml(a) + '</li>').join('') + '</ul>'
-        : '';
+      const healthLabel = health === 'error' ? '发现高风险项' : health === 'warn' ? '存在待优化项' : summary.safe_current_envelope?.decision === 'unknown' ? '供电能力待核实' : '检查通过';
+      const envelope = summary.safe_current_envelope;
+      const overallText = envelope?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(envelope.decision)
+        ? envelopeSummaryText(envelope) : visibleFindings.length
+        ? '共 ' + visibleFindings.length + ' 项检查结果，单击条目可在当前画布定位。'
+        : envelope?.summary_zh ? envelopeSummaryText(envelope) : '当前检查范围内无待处理问题。';
 
       const compOverviewHtml = state.comparisonResult
         ? renderComparisonCardHtml(state.comparisonResult, 'post_patch')
@@ -389,8 +429,10 @@
 
       const filterPills = [
         { key: 'all', label: standard ? '已载入' : '全部', count: visibleFindings.length },
+        { key: 'error', label: '严重', count: visibleFindings.filter(f => severity(f) === 'error').length },
+        { key: 'warn', label: '警告', count: visibleFindings.filter(f => severity(f) === 'warn').length },
         { key: 'electrical', label: '电热与压降', count: electricalCount },
-        { key: 'layout', label: standard ? '布局布线' : '布线防翻车', count: layoutCount },
+        { key: 'layout', label: '布局布线', count: layoutCount },
       ];
       const filterStripHtml =
         '<div id="overviewFilterStrip" class="overview-filter-strip issue-filters" role="group" aria-label="问题分类筛选">' +
@@ -412,7 +454,6 @@
           ? '<span class="badge info">部分结果</span>' + (progress.stopped ? '仅显示已完成的检查项。' : '正在补全其余检查项。')
           : severityBadgeHtml(health, healthLabel) + '<span>' + escapeHtml(overallText) + '</span>') +
         '</div>' +
-        actionsHtml +
         '</div>') +
         phase3Html +
         compOverviewHtml + sampleImportHtml() +
@@ -426,12 +467,14 @@
         bindIssueFilters(body, filter, reset => {
           if (reset) state.overviewFindingFilter = 'all';
           renderRightPane();
+          focusFirstOverviewRow();
         });
         body.querySelectorAll('.overview-filter-pill').forEach((btn) => {
           btn.addEventListener('click', () => {
             state.overviewFindingFilter = btn.getAttribute('data-overview-filter') || 'all';
             filter.kind = filter.net = '';
             renderRightPane();
+            focusFirstOverviewRow();
           });
         });
       };
@@ -440,8 +483,10 @@
         let emptyDesc;
         if (filter.kind || filter.net) {
           emptyDesc = '没有符合当前问题类型和网络的检查项。';
+        } else if (activeFilter === 'error' || activeFilter === 'warn') {
+          emptyDesc = activeFilter === 'error' ? '当前没有严重问题。' : '当前没有警告。';
         } else if (visibleFindings.length > 0 && activeFilter === 'layout') {
-          emptyDesc = '当前未检测到布线防翻车问题。';
+          emptyDesc = '当前未检测到布局布线问题。';
         } else if (visibleFindings.length > 0 && activeFilter === 'electrical') {
           emptyDesc = '当前未检测到电热与压降问题。';
         } else if (hiddenFindingsCount > 0) {
@@ -463,26 +508,25 @@
 
       body.innerHTML =
         headHtml +
-        '<table class="phy-table phy-table-overview"><colgroup><col class="col-sev"/><col class="col-rule"/><col class="col-obj"/><col class="col-desc"/><col class="col-pos"/></colgroup><thead><tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>说明与改板建议</th><th>位置 (mm)</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-overview"><colgroup><col class="col-sev"/><col class="col-rule"/><col class="col-obj"/><col class="col-desc"/><col class="col-pos"/></colgroup><thead><tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>问题说明</th><th>位置 (mm)</th></tr></thead><tbody>' +
         findings.map((f, i) => {
-          const targetId = String(f.id || ('f_' + i));
+          const targetId = targetIdFor(f);
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const ruleLabel = f.category === 'return_path' ? issueKind(f) : f.rule || ruleNameMap[f.category] || '物理预检';
           const isLay = isLayoutFinding(f);
           const layBadge = isLay ? classifyLayoutFindingBadge(f) : '';
           const ruleCellHtml = isLay
-            ? '<span class="badge warn lay-cat-badge">' + escapeHtml(layBadge) + '</span>' +
-              (ruleLabel && ruleLabel !== layBadge ? '<div class="cell-sub">' + escapeHtml(ruleLabel) + '</div>' : '')
+            ? '<span class="badge lay-cat-badge">' + escapeHtml(layBadge) + '</span>'
             : escapeHtml(ruleLabel);
           const layerLabel = f.layer ? formatLayerDisplay(f.layer, f.layer_display) : '跨层/通孔';
           const coordText = (f.x_mm != null && Number.isFinite(Number(f.x_mm)))
             ? '(' + fmtNum(f.x_mm, 1) + ', ' + fmtNum(f.y_mm, 1) + ')'
             : '-';
-          return '<tr class="row-clickable' + activeCls + '" data-params="' + issueParameters(f) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
-            '<td>' + severityBadgeHtml(f.severity_level) + '</td>' +
+          return '<tr class="row-clickable' + activeCls + '" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+            '<td>' + severityBadgeHtml(severity(f)) + '</td>' +
             '<td>' + ruleCellHtml + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(f.net || netName) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
-            '<td>' + findingGuidanceHtml(f) + findingActionsHtml(f) + '</td>' +
+            '<td><div class="finding-summary">' + findingGuidanceHtml(f) + findingActionsHtml(f) + '</div></td>' +
             '<td class="mono">' + escapeHtml(coordText) + '</td>' +
             '</tr>';
         }).join('') +
@@ -499,16 +543,10 @@
         const idx = Number(tr.dataset.idx);
         const f = findings[idx];
         if (!f) return;
-        const id = String(f.id || ('f_' + idx));
-        const locate = bindFindingActions(tr, f, id);
+        const id = targetIdFor(f);
+        bindFindingActions(tr, f, id);
         tr.addEventListener('click', (event) => {
-          if (!event.target.closest('details,button')) {
-            selectFinding(f, id, 'finding');
-            if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
-          }
-        });
-        tr.addEventListener('dblclick', (event) => {
-          if (canLocateBoardInEda() && !event.target.closest('details,button')) locate();
+          if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
         });
       });
       return;
@@ -544,17 +582,20 @@
       const hiddenHs = allRows.length - rows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
       const metaBar = allHsOk
-        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均在安全范围内，仅供参考（点击「定位」查看位置）</span></div>'
+        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值，仅供参考（点击「定位」查看位置）</span></div>'
         : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（点击「定位」自动缩放聚焦）</span></div>';
 
       body.innerHTML =
         metaBar +
-        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>说明与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
         rows.map((h, i) => {
           const targetId = 'hs_' + (h.rank || (i + 1)) + '_' + (h.layer || '');
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
           const hsTitle = h.title || h.explanation || '电流局部集中';
+          const hsMergeBadge = Number(h.merged_count || 1) > 1
+            ? ' <span class="badge info" title="同走线邻近热点已自动合并">合并 ' + Number(h.merged_count) + ' 处</span>'
+            : '';
           const hsSub = (h.explanation && h.explanation !== hsTitle)
             ? '<div class="cell-sub">' + escapeHtml(h.explanation) + '</div>'
             : '';
@@ -564,7 +605,7 @@
             '<td>' + severityBadgeHtml(sev) + '</td>' +
             '<td>' + escapeHtml(formatLayerDisplay(h.layer, h.layer_display)) + '</td>' +
             '<td class="mono"><div class="cell-main">' + fmtNum(h.drop_mv, 1) + ' mV</div><div class="cell-sub">' + fmtNum(h.current_density_a_mm2, 1) + ' A/mm²</div></td>' +
-            '<td><div class="cell-main">' + escapeHtml(hsTitle) + '</div>' +
+            '<td><div class="cell-main">' + escapeHtml(hsTitle) + hsMergeBadge + '</div>' +
             hsSub +
             (h.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(h.fix_suggestion) + '</div>' : '') +
             '</td>' +
@@ -615,7 +656,7 @@
       const viaWarnRatio = (Number.isFinite(Number(activeRules.viaWarnUtilPct)) ? Number(activeRules.viaWarnUtilPct) : 80) / 100;
       const viaErrRatio = (Number.isFinite(Number(activeRules.viaErrorUtilPct)) ? Number(activeRules.viaErrorUtilPct) : 100) / 100;
       if (allRows.length === 0) {
-        body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到过孔或所有过孔载流安全。' });
+        body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到过孔或未发现过孔载流超限。' });
         return;
       }
       const rows = state.hidePassed
@@ -646,7 +687,7 @@
           const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
           const statusLabel = sev === 'error' ? '过载' : sev === 'warn' ? '偏高' : '正常';
           const tempNote = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c))
-            ? ' · 估算温升 +' + Number(v.estimated_temp_rise_c).toFixed(1) + '°C'
+            ? ' · 估算温升 +' + EDS.reading(v.estimated_temp_rise_c, 1) + ' K'
             : '';
           const addNote = v.recommended_additional_vias > 0
             ? '建议并联 +' + v.recommended_additional_vias + ' 个同规格过孔'
@@ -656,7 +697,7 @@
           return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(sev, statusLabel) + '</td>' +
             '<td class="mono">' + escapeHtml(v.via_id || ('V' + (i + 1))) + '</td>' +
-            '<td class="mono">' + fmtNum(v.current_a, 2) + ' / ' + fmtNum(v.max_current_a, 2) + ' A</td>' +
+            '<td class="mono">' + EDS.currents([v.current_a, v.max_current_a]) + '</td>' +
             '<td class="mono">' + (u * 100).toFixed(0) + '%</td>' +
             '<td><div class="cell-main">孔 ' + fmtNum(v.drill_mm, 2) + ' / 盘 ' + fmtNum(v.pad_mm, 2) + ' mm' + escapeHtml(tempNote) + '</div>' +
             (v.explanation ? '<div class="cell-sub">' + escapeHtml(v.explanation) + '</div>' : '') +
@@ -729,6 +770,9 @@
         const lenNote = s.length_mm != null && Number.isFinite(Number(s.length_mm)) && Number(s.length_mm) > 0
           ? '（跨距 ' + Number(s.length_mm).toFixed(2) + ' mm）'
           : '';
+        const mergeBadge = Number(s.merged_count || 1) > 1
+          ? ' <span class="badge info" title="同走线邻近触发已合并为一条">合并 ' + Number(s.merged_count) + ' 处</span>'
+          : '';
         const desc = s.explanation || s.message || '高速信号下方参考铜皮不连续，回流路径变长易引发干扰。';
         const fix = s.fix_suggestion;
         const coordText = '(' + fmtNum(s.x_mm, 1) + ', ' + fmtNum(s.y_mm, 1) + ' mm)';
@@ -737,7 +781,7 @@
           '<td class="mono">' + escapeHtml(s.net) + '</td>' +
           '<td><div class="cell-main">' + escapeHtml(formatLayerDisplay(s.layer, s.layer_display)) + '</div>' +
           '<div class="cell-sub">参考: ' + escapeHtml(formatLayerDisplay(s.ref_layer, s.ref_layer_display)) + '</div></td>' +
-          '<td><div class="cell-main">' + escapeHtml(kindLabel + lenNote) + '</div>' +
+          '<td><div class="cell-main">' + escapeHtml(kindLabel + lenNote) + mergeBadge + '</div>' +
           '<div class="cell-sub">' + escapeHtml(desc) + '</div>' +
           (fix ? '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div>' : '') + '</td>' +
           '<td><button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button></td>' +
@@ -1048,7 +1092,7 @@
           unit: 'mΩ',
           digits: 1,
           value: Number(after.pdn.peak_ohm) * 1000,
-          subtext: bPdn != null ? ('原板 ' + bPdn.toFixed(1) + ' mΩ') : '',
+          subtext: bPdn != null ? ('原板 ' + fmtNum(bPdn, 1) + ' mΩ') : '',
           provenance: prov,
         }));
       }
@@ -1057,10 +1101,10 @@
         atoms.push(EDS.MetricAtom({
           compact: true,
           label: '回路阻抗峰',
-          unit: 'Ω',
-          digits: 3,
-          value: Number(after.loop.peak_ohm),
-          subtext: bLoop != null ? ('原板 ' + bLoop.toFixed(3) + ' Ω') : '',
+          unit: 'mΩ',
+          digits: 2,
+          value: Number(after.loop.peak_ohm) * 1000,
+          subtext: bLoop != null ? ('原板 ' + fmtNum(bLoop * 1000, 2) + ' mΩ') : '',
           provenance: prov,
         }));
       }
@@ -1072,7 +1116,7 @@
         const objGain = Number(ind.objective_gain || 0);
         const indDrop = ind.after && ind.after.drop_mv != null ? fmtNum(ind.after.drop_mv, 2) + ' mV' : '--';
         const cmpMsg = extraMv > 0.005
-          ? '联合寻优比独立拼凑单点 Top-K 多节省 ' + extraMv.toFixed(2) + ' mV（独立 Top-K 压降 ' + indDrop + '）'
+          ? '联合寻优比独立拼凑单点 Top-K 多节省 ' + fmtNum(extraMv, 2) + ' mV（独立 Top-K 压降 ' + indDrop + '）'
           : (objGain > 1e-6
             ? '联合寻优综合目标优于独立拼凑 Top-K（规避单点叠加引发的阻抗/阻尼回升，独立 Top-K 压降 ' + indDrop + '）'
             : '联合寻优与独立 Top-K 压降持平（独立 Top-K 压降 ' + indDrop + '），已同步校验协同效应');
@@ -1121,15 +1165,15 @@
                   const esrOhm = Number(params.esr_ohm != null ? params.esr_ohm : ms.esr_ohm);
                   const eslH = Number(params.esl_h != null ? params.esl_h : ms.esl_h);
                   if (Number.isFinite(esrOhm) && esrOhm > 0) {
-                    detailParts.push('ESR ' + parseFloat((esrOhm * 1e3).toPrecision(3)) + 'mΩ');
+                    detailParts.push('ESR ' + parseFloat((esrOhm * 1e3).toPrecision(3)) + ' mΩ');
                   }
                   if (Number.isFinite(eslH) && eslH > 0) {
-                    detailParts.push('ESL ' + parseFloat((eslH * 1e9).toPrecision(3)) + 'nH');
+                    detailParts.push('ESL ' + EDS.inductance(eslH * 1e9));
                   }
                   modelText = detailParts.join(' / ');
                 }
               }
-              spec = (ref ? ref + ' → ' : '') + (modelText || '建议低 ESL 型号') + '（只读 BOM 建议）';
+              spec = (ref ? ref + ' → ' : '') + (modelText || '建议低 ESL 型号') + '（BOM 建议）';
             } else if (p.kind === 'widen_trace') {
               const w0 = params.original_width_mm != null ? fmtNum(params.original_width_mm, 2) : '?';
               const w1 = params.target_width_mm != null ? fmtNum(params.target_width_mm, 2) : '?';
@@ -1142,12 +1186,12 @@
             const gainParts = [];
             if (st.saved_mv != null && Number.isFinite(Number(st.saved_mv))) {
               const sv = Number(st.saved_mv);
-              gainParts.push((sv >= 0 ? '-' : '+') + Math.abs(sv).toFixed(2) + ' mV');
+              gainParts.push((sv >= 0 ? '-' : '+') + fmtNum(Math.abs(sv), 2) + ' mV');
             }
             if (st.saved_peak_ohm && st.saved_peak_ohm.pdn != null && Number.isFinite(Number(st.saved_peak_ohm.pdn))) {
               const sp = Number(st.saved_peak_ohm.pdn) * 1000;
               if (Math.abs(sp) >= 0.05) {
-                gainParts.push('PDN ' + (sp >= 0 ? '-' : '+') + Math.abs(sp).toFixed(1) + ' mΩ');
+                gainParts.push('PDN ' + (sp >= 0 ? '-' : '+') + fmtNum(Math.abs(sp), 1) + ' mΩ');
               }
             }
             const hasLoc = Boolean(
@@ -1158,7 +1202,7 @@
             return '<tr>' +
               '<td class="mono">#' + escapeHtml(st.step != null ? st.step : (idx + 1)) + '</td>' +
               '<td><span class="badge ' + (isMlcc ? 'warn' : 'info') + '">' + escapeHtml(kindLabel) + '</span>' +
-              (isMlcc ? ' <span class="badge warn" title="电容换料仅作只读 BOM 建议，不自动修改铜皮或写入 DRC 队列">BOM 换料</span>' : '') + '</td>' +
+              (isMlcc ? ' <span class="badge warn" title="仅作 BOM 选型建议">BOM 换料</span>' : '') + '</td>' +
               '<td class="mono">' + escapeHtml(spec) + '</td>' +
               '<td class="mono">' + escapeHtml(gainParts.join(' · ') || '—') + '</td>' +
               '<td><button type="button" class="btn btn-xs loc-joint-step" data-step-idx="' + idx + '"' + (hasLoc ? '' : ' disabled') + '>定位</button></td>' +
@@ -1168,7 +1212,7 @@
 
       const mlccNoteHtml = mlccPatches.length > 0
         ? '<div style="margin-top:var(--sp-2);font-size:var(--fs-meta);color:var(--text-secondary);">' +
-          '<strong>BOM 换料建议（' + mlccPatches.length + ' 项，只读）：</strong>电容换料仅用于原理图/BOM 选型核对，绝不混入自动铜皮 DRC 写入队列。' +
+          '<strong>BOM 换料建议（' + mlccPatches.length + ' 项）：</strong>仅用于原理图/BOM 选型核对。' +
           '</div>'
         : '';
 
@@ -1221,14 +1265,14 @@
       }
       if (!ds.ok) return '';
       const addedStr = Array.isArray(ds.added_via_peak_a) && ds.added_via_peak_a.length
-        ? ds.added_via_peak_a.map((a, i) => 'V+' + (i + 1) + ': ' + fmtNum(a, 3) + ' A').join(' · ')
+        ? ds.added_via_peak_a.map((a, i) => 'V+' + (i + 1) + ': ' + EDS.currents([a])).join(' · ')
         : '--';
       const topExisting = Array.isArray(ds.existing_via_peak_a)
         ? ds.existing_via_peak_a
             .slice()
             .sort((a, b) => Math.abs(b.delta_a || 0) - Math.abs(a.delta_a || 0))
             .slice(0, 3)
-            .map((v) => v.via_id + ': ' + fmtNum(v.before_a, 2) + '→' + fmtNum(v.after_a, 2) + ' A')
+            .map((v) => v.via_id + ': ' + EDS.currents([v.before_a, v.after_a], ' → '))
             .join(' · ')
         : '';
       return (
@@ -1274,7 +1318,7 @@
           } else {
             const rcParts = [];
             if (p.est_loop_inductance_nh != null && Number.isFinite(Number(p.est_loop_inductance_nh))) {
-              rcParts.push('回流电感 L_loop≈' + Number(p.est_loop_inductance_nh).toFixed(2) + ' nH（越低越好）');
+              rcParts.push('回流电感 L_loop≈' + EDS.inductance(p.est_loop_inductance_nh));
             }
             if (p.est_r_reduction_pct != null && Number.isFinite(Number(p.est_r_reduction_pct))) {
               rcParts.push('预计降阻 -' + Number(p.est_r_reduction_pct).toFixed(0) + '%');
@@ -1417,7 +1461,7 @@
         '<div class="patch-apply-confirm-text"><strong>即将修改当前 PCB：</strong>' +
         (confirmViaCount > 0 ? '放置 ' + confirmViaCount + ' 个过孔；' : '') +
         (confirmWidenCount > 0 ? '加宽 ' + confirmWidenCount + ' 段走线；' : '') +
-        '并重建全板铺铜。前后各运行一次原生 DRC，出现新增错误会自动撤销；提交后可用 Ctrl+Z 整组撤销。</div>' +
+        '并重建全板铺铜，前后各运行一次原生 DRC（新增错误自动回滚，支持 Ctrl+Z 撤销）。</div>' +
         '<span class="pane-head-actions">' +
         '<button id="btnConfirmApplyTransaction" class="btn btn-xs btn-amber" type="button">确认修改</button>' +
         '<button id="btnCancelApplyTransaction" class="btn btn-xs btn-ghost" type="button">取消</button>' +
@@ -1432,12 +1476,12 @@
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
       '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || previewCount === 0 ? ' disabled' : '') +
-      ' title="对比加宽走线、添加过孔前后的压降和电流分配，不修改 PCB">预览压降</button>' +
+      ' title="对比加宽走线、添加过孔前后的压降和电流分配">预览压降</button>' +
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
       '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (progress || state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
       ' title="' + (progress ? '请先完成本次检查，确认最终建议后再修改 PCB' :
-        '在真实 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（不自动覆盖保存，支持 Ctrl+Z 撤销）') +
+        '在 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（支持 Ctrl+Z 撤销）') +
         '">应用所选修改（DRC 校验）…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
       ' title="导出零外链单文件交互式离线对比报告">导出离线报告</button>' +
@@ -1566,7 +1610,7 @@
         renderRightPane();
         scheduleHeatmapRender();
         if (matched > 0) {
-          showBanner('已在补丁列表中勾选 ' + matched + ' 项几何修改建议（仅含过孔与加宽走线，不含只读 BOM 电容换料）。', 'ok');
+          showBanner('已勾选 ' + matched + ' 项几何修改建议（过孔与走线，不含 BOM 换料）。', 'ok');
         } else {
           showBanner('联合方案中的 ' + geom.length + ' 项几何修改已叠加到热图，请通过步骤表「定位」核对坐标。', 'info');
         }
@@ -1724,8 +1768,8 @@
       sizeEl: heroEl,
       cssVar: '--phy-hero-h',
       activeClass: 'has-custom-split',
-      min: 140,
-      max: () => Math.max(180, Math.floor((splitEl.clientHeight || 520) - 120)),
+      min: 160,
+      max: () => (splitEl.clientHeight || 520) - handle.offsetHeight - 120,
       storageKey: 'eds.split.physicsHero',
       onResize: () => {
         if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();

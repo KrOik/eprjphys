@@ -302,6 +302,7 @@
 
     // Upsample the scalar before applying the nonlinear colour ramp. GPU filtering
     // handles the remaining fractional scale without allocating a board-sized bitmap.
+    const textureBuffers = new WeakMap();
     function fieldTexture(hm, values, min, max, ramp, vectorMask, reuse, maxCap) {
       const { nx, ny } = hm;
       // While dragging or zoomed out use a smaller intermediate texture with exactly
@@ -313,8 +314,20 @@
       if (off.width !== nx * factor) off.width = nx * factor;
       if (off.height !== ny * factor) off.height = ny * factor;
       const ctx = off.getContext('2d');
-      const img = ctx.createImageData(off.width, off.height);
-      const lut = Array.from({ length: 1025 }, (_, i) => ramp(i / 1024));
+      // The sweep changes values, not the ramp or the texture dimensions.
+      let buffer = textureBuffers.get(off);
+      if (!buffer || buffer.width !== off.width || buffer.height !== off.height || buffer.ramp !== ramp) {
+        buffer = {
+          width: off.width, height: off.height, ramp,
+          img: ctx.createImageData(off.width, off.height),
+          lut: Array.from({ length: 1025 }, (_, i) => ramp(i / 1024)),
+        };
+        textureBuffers.set(off, buffer);
+      } else {
+        // Missing cells must stay transparent when changing layers or boards.
+        buffer.img.data.fill(0);
+      }
+      const { img, lut } = buffer;
       const log = hm.logScale && min > 0;
       const scale = max > min ? 1024 / (log ? Math.log(max / min) : max - min) : 0;
       for (let py = 0; py < off.height; py++) {
@@ -1476,20 +1489,29 @@
         if (closed) ctx.closePath();
       }
 
-      _drawGrid(ctx, cw, ch, gridColor) {
-        const step = 28;
+      _rulerMetrics() {
+        const unit = typeof getActiveDesignRules === 'function' && getActiveDesignRules().rulerUnit === 'mil' ? 'mil' : 'mm';
+        const mmPerUnit = unit === 'mil' ? 0.0254 : 1;
+        // Choose a 1/2/5 interval with room for a coordinate between major ticks.
+        const target = 64 / (this.cam.scale * mmPerUnit);
+        const decade = 10 ** Math.floor(Math.log10(target));
+        const step = [1, 2, 5, 10].find(n => n * decade >= target) * decade;
+        return { unit, step, pitch: step * mmPerUnit * this.cam.scale / 10 };
+      }
+
+      _drawGrid(ctx, cw, ch, gridColor, ruler) {
+        const step = ruler.pitch * 2;
+        const [originX, originY] = this.worldToScreen(0, 0);
         ctx.strokeStyle = gridColor || SUBSTRATE_STYLE.grid;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        const ox = ((this.cam.offsetX % step) + step) % step;
-        const oy = ((this.cam.offsetY % step) + step) % step;
-        for (let x = ox; x < cw; x += step) {
-          ctx.moveTo(Math.round(x) + 0.5, 0);
-          ctx.lineTo(Math.round(x) + 0.5, ch);
+        for (let x = ((originX % step) + step) % step; x < cw; x += step) {
+          ctx.moveTo(Math.floor(x) + 0.5, 0);
+          ctx.lineTo(Math.floor(x) + 0.5, ch);
         }
-        for (let y = oy; y < ch; y += step) {
-          ctx.moveTo(0, Math.round(y) + 0.5);
-          ctx.lineTo(cw, Math.round(y) + 0.5);
+        for (let y = ((originY % step) + step) % step; y < ch; y += step) {
+          ctx.moveTo(0, Math.floor(y) + 0.5);
+          ctx.lineTo(cw, Math.floor(y) + 0.5);
         }
         ctx.stroke();
       }
@@ -3174,37 +3196,49 @@
         ctx.restore();
       }
 
-      _drawScaleBar(ctx, cw, ch) {
-        const targetPx = 72;
-        const mmRaw = targetPx / Math.max(1e-6, this.cam.scale);
-        const niceSteps = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
-        let stepMm = niceSteps[niceSteps.length - 1];
-        for (let i = 0; i < niceSteps.length; i += 1) {
-          if (niceSteps[i] >= mmRaw) {
-            stepMm = niceSteps[i];
-            break;
-          }
-        }
-        const barPx = stepMm * this.cam.scale;
-        if (barPx < 20 || barPx > cw * 0.45) return;
-        const x = 12;
-        const y = ch - 12;
+      _drawRulers(ctx, cw, ch, ruler = this._rulerMetrics()) {
+        if (cw < 120 || ch < 80) return;
+        const band = 18;
+        const { unit, step, pitch } = ruler;
+        const [originX, originY] = this.worldToScreen(0, 0);
+        const ink = this._isLightTheme ? 'rgb(38,55,70)' : 'rgb(237,242,247)';
         ctx.save();
-        ctx.fillStyle = SUBSTRATE_STYLE.badgeBgDark;
-        ctx.fillRect(x - 4, y - 18, Math.max(barPx + 10, 52), 22);
-        ctx.strokeStyle = SUBSTRATE_STYLE.white;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(x, y - 3);
-        ctx.lineTo(x, y);
-        ctx.lineTo(x + barPx, y);
-        ctx.lineTo(x + barPx, y - 3);
-        ctx.stroke();
-        ctx.fillStyle = SUBSTRATE_STYLE.white;
+        ctx.fillStyle = this._isLightTheme ? 'rgba(237,242,246,0.78)' : 'rgba(24,30,38,0.68)';
+        ctx.fillRect(0, 0, cw, band);
+        ctx.fillRect(0, band, band, ch - band);
+        ctx.fillStyle = ink;
+        ctx.strokeStyle = this._isLightTheme ? 'rgba(38,55,70,0.65)' : 'rgba(237,242,247,0.72)';
+        ctx.lineWidth = 1;
         ctx.font = '11px Consolas, monospace';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        ctx.fillText(unit, band / 2, band / 2, band - 1);
         ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(stepMm + ' mm', x + 2, y - 4);
+
+        // Exclude the unit corner at the start of X and the end of rotated Y.
+        const drawAxis = (start, end, origin) => {
+          const first = Math.ceil((start - origin) / pitch);
+          const last = Math.floor((end - origin) / pitch);
+          ctx.beginPath();
+          for (let offset = 0; offset <= last - first; offset++) {
+            const i = first + offset;
+            const pos = Math.floor(origin + i * pitch) + 0.5;
+            const major = i % 10 === 0;
+            const size = major ? band - 1 : i % 5 === 0 ? 7 : 4;
+            ctx.moveTo(pos, band);
+            ctx.lineTo(pos, band - size);
+            if (!major) continue;
+            const label = String(Number((i * step / 10).toFixed(6)));
+            const width = ctx.measureText(label).width;
+            if (width + 6 > pitch * 10 || pos + width + 4 > end) continue;
+            ctx.fillText(label, pos + 3, 6.5);
+          }
+          ctx.stroke();
+        };
+        drawAxis(band, cw, originX);
+        ctx.translate(0, ch);
+        ctx.rotate(-Math.PI / 2);
+        drawAxis(0, ch - band, ch - originY);
         ctx.restore();
       }
 
@@ -3282,7 +3316,8 @@
           ctx.fillStyle = resolveCanvasBackdrop(theme.bg);
         }
         ctx.fillRect(0, 0, cw, ch);
-        this._drawGrid(ctx, cw, ch, theme.paper ? (theme.grid || SUBSTRATE_STYLE.grid) : resolveCanvasGrid(theme.grid));
+        const ruler = this._rulerMetrics();
+        this._drawGrid(ctx, cw, ch, theme.paper ? (theme.grid || SUBSTRATE_STYLE.grid) : resolveCanvasGrid(theme.grid), ruler);
 
         const bgRgb = parseAnyRgb(theme && theme.bg);
         this._isLightTheme = Boolean(bgRgb && (bgRgb[0] + bgRgb[1] + bgRgb[2]) / 3 > 128);
@@ -3303,7 +3338,7 @@
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
         this._drawActiveTarget(ctx, theme);
-        if (!theme.paper || (!this.cam.isFitted && ch >= 160)) this._drawScaleBar(ctx, cw, ch);
+        this._drawRulers(ctx, cw, ch, ruler);
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
           EpWatermark.stampCanvasTile(ctx, cw, ch);
         }
@@ -3317,12 +3352,80 @@
         };
       }
 
+      _ensureCamHistory() {
+        if (!Array.isArray(this._camHistory)) {
+          this._camHistory = [];
+          this._camHistoryIdx = -1;
+        }
+      }
+
+      pushCameraHistory() {
+        if (!this.cam || !Number.isFinite(this.cam.scale) || this.cam.scale <= 0) return;
+        this._ensureCamHistory();
+        const snap = {
+          offsetX: this.cam.offsetX,
+          offsetY: this.cam.offsetY,
+          scale: this.cam.scale,
+          isFitted: Boolean(this.cam.isFitted),
+        };
+        const cur = this._camHistory[this._camHistoryIdx];
+        if (
+          cur
+          && Math.abs(cur.offsetX - snap.offsetX) < 0.5
+          && Math.abs(cur.offsetY - snap.offsetY) < 0.5
+          && Math.abs(cur.scale - snap.scale) / Math.max(cur.scale, 1e-6) < 0.01
+        ) {
+          return;
+        }
+        if (this._camHistoryIdx < this._camHistory.length - 1) {
+          this._camHistory.splice(this._camHistoryIdx + 1);
+        }
+        this._camHistory.push(snap);
+        if (this._camHistory.length > 32) {
+          this._camHistory.shift();
+        }
+        this._camHistoryIdx = this._camHistory.length - 1;
+      }
+
+      navigateCameraHistory(delta) {
+        this._ensureCamHistory();
+        if (this._camHistory.length === 0) return false;
+        const nextIdx = this._camHistoryIdx + (delta < 0 ? -1 : 1);
+        if (nextIdx < 0 || nextIdx >= this._camHistory.length) return false;
+        this._camHistoryIdx = nextIdx;
+        const snap = this._camHistory[nextIdx];
+        this.cam.offsetX = snap.offsetX;
+        this.cam.offsetY = snap.offsetY;
+        this.cam.scale = snap.scale;
+        this.cam.isFitted = snap.isFitted;
+        return true;
+      }
+
       bindInteractions(canvas, callbacks) {
         if (!canvas || typeof canvas.addEventListener !== 'function') {
           return () => {};
         }
         const cb = callbacks || {};
+        const fallbackControls = {
+          leftClick: 'select',
+          leftDblClick: 'locate_eda',
+          leftDrag: 'pan',
+          middleDrag: 'pan',
+          middleClick: 'fit_view',
+          rightDrag: 'pan',
+          rightClick: 'clear_selection',
+          sideBackClick: 'view_back',
+          sideForwardClick: 'view_forward',
+          fitKey: 'k',
+          clearKey: 'Escape',
+        };
+        const readControls = () => (
+          typeof getCanvasControls === 'function'
+            ? Object.assign({}, fallbackControls, getCanvasControls())
+            : fallbackControls
+        );
         let dragging = false;
+        let activeButton = -1;
         let moved = false;
         let lastX = 0;
         let lastY = 0;
@@ -3343,14 +3446,53 @@
             settleTimer = null;
             if (!dragging && this._interacting) {
               this._interacting = false;
+              this.pushCameraHistory();
               if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
             }
           }, SETTLE_MS);
         };
 
+        const dispatchAction = (action, ev) => {
+          if (!action || action === 'none') return;
+          const rect = canvas.getBoundingClientRect();
+          const sx = ev && Number.isFinite(ev.clientX) ? ev.clientX - rect.left : rect.width * 0.5;
+          const sy = ev && Number.isFinite(ev.clientY) ? ev.clientY - rect.top : rect.height * 0.5;
+          const [xMm, yMm] = this.screenToWorld(sx, sy);
+          if (action === 'fit_view') {
+            this.pushCameraHistory();
+            this.fitToBoard();
+            this.pushCameraHistory();
+            if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
+            return;
+          }
+          if (action === 'view_back') {
+            if (this.navigateCameraHistory(-1) && typeof cb.onCameraChange === 'function') {
+              cb.onCameraChange(this.cam);
+            }
+            return;
+          }
+          if (action === 'view_forward') {
+            if (this.navigateCameraHistory(1) && typeof cb.onCameraChange === 'function') {
+              cb.onCameraChange(this.cam);
+            }
+            return;
+          }
+          if (action === 'zoom_in' || action === 'zoom_out') {
+            this.pushCameraHistory();
+            this.zoomAt(sx, sy, action === 'zoom_in' ? 1.25 : 1 / 1.25);
+            this.pushCameraHistory();
+            if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
+            return;
+          }
+          if (typeof cb.onAction === 'function') {
+            cb.onAction(action, { px: sx, py: sy, xMm, yMm, event: ev });
+          }
+        };
+
         const onWheel = (ev) => {
           if (!this.scene) return;
           ev.preventDefault();
+          if (!this._interacting) this.pushCameraHistory();
           const rect = canvas.getBoundingClientRect();
           const sx = ev.clientX - rect.left;
           const sy = ev.clientY - rect.top;
@@ -3363,12 +3505,38 @@
           if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
         };
 
+        const dragActionForButton = (btn, ctrl) => {
+          if (btn === 0) return ctrl.leftDrag;
+          if (btn === 1) return ctrl.middleDrag;
+          if (btn === 2) return ctrl.rightDrag;
+          return 'none';
+        };
+
+        const clickActionForButton = (btn, ctrl) => {
+          if (btn === 0) return ctrl.leftClick;
+          if (btn === 1) return ctrl.middleClick;
+          if (btn === 2) return ctrl.rightClick;
+          if (btn === 3) return ctrl.sideBackClick;
+          if (btn === 4) return ctrl.sideForwardClick;
+          return 'none';
+        };
+
         const onMouseDown = (ev) => {
-          if (ev.button !== 0 || !this.scene) return;
-          dragging = true;
+          if (!this.scene) return;
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) {
+            ev.preventDefault();
+          }
+          const ctrl = readControls();
+          activeButton = ev.button;
           moved = false;
           lastX = ev.clientX;
           lastY = ev.clientY;
+          if (dragActionForButton(ev.button, ctrl) === 'pan') {
+            dragging = true;
+            this.pushCameraHistory();
+          } else {
+            dragging = false;
+          }
         };
 
         const onMouseMove = (ev) => {
@@ -3385,10 +3553,17 @@
           if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
         };
 
-        const endDrag = () => {
-          if (!dragging) return;
+        const endDrag = (ev) => {
+          if (ev && (ev.button === 3 || ev.button === 4)) {
+            ev.preventDefault();
+          }
+          const btn = activeButton;
+          const wasDragging = dragging;
+          const wasMoved = moved;
           dragging = false;
-          if (moved) {
+          activeButton = -1;
+          moved = false;
+          if (wasDragging && wasMoved) {
             this._recentDragUntil = Date.now() + 180;
             canvas.style.cursor = 'crosshair';
             if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
@@ -3398,13 +3573,37 @@
             clearSettleTimer();
             if (this._interacting) {
               this._interacting = false;
+              this.pushCameraHistory();
               if (typeof cb.onCameraChange === 'function') cb.onCameraChange(this.cam);
             }
+            return;
           }
-          moved = false;
+          if (!wasMoved && btn >= 1 && ev && ev.button === btn) {
+            const ctrl = readControls();
+            dispatchAction(clickActionForButton(btn, ctrl), ev);
+          }
+        };
+
+        const onAuxClick = (ev) => {
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) {
+            ev.preventDefault();
+          }
+        };
+
+        const onContextMenu = (ev) => {
+          const ctrl = readControls();
+          if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') {
+            ev.preventDefault();
+          }
         };
 
         const onDblClick = (ev) => {
+          const ctrl = readControls();
+          if (ctrl.leftDblClick === 'none') return;
+          if (ctrl.leftDblClick === 'fit_view' || ctrl.leftDblClick === 'view_back' || ctrl.leftDblClick === 'view_forward' || ctrl.leftDblClick === 'zoom_in' || ctrl.leftDblClick === 'zoom_out') {
+            dispatchAction(ctrl.leftDblClick, ev);
+            return;
+          }
           if (typeof cb.onDblClick === 'function') {
             const rect = canvas.getBoundingClientRect();
             const sx = ev.clientX - rect.left;
@@ -3414,10 +3613,29 @@
           }
         };
 
+        const onKeyDown = (ev) => {
+          if (!this.scene || canvas.offsetParent === null) return;
+          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+          const t = ev.target;
+          if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+          if (document.querySelector('.jlc-rules-backdrop.open')) return;
+          const ctrl = readControls();
+          const key = String(ev.key || '').toLowerCase();
+          if (ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
+            ev.preventDefault();
+            dispatchAction('fit_view', null);
+          } else if (ctrl.clearKey && key === String(ctrl.clearKey).toLowerCase()) {
+            dispatchAction('clear_selection', null);
+          }
+        };
+
         canvas.addEventListener('wheel', onWheel, { passive: false });
         canvas.addEventListener('mousedown', onMouseDown);
+        canvas.addEventListener('auxclick', onAuxClick);
+        canvas.addEventListener('contextmenu', onContextMenu);
         window.addEventListener('mousemove', onMouseMove);
         window.addEventListener('mouseup', endDrag);
+        window.addEventListener('keydown', onKeyDown);
         canvas.addEventListener('dblclick', onDblClick);
 
         return () => {
@@ -3425,8 +3643,11 @@
           this._interacting = false;
           canvas.removeEventListener('wheel', onWheel);
           canvas.removeEventListener('mousedown', onMouseDown);
+          canvas.removeEventListener('auxclick', onAuxClick);
+          canvas.removeEventListener('contextmenu', onContextMenu);
           window.removeEventListener('mousemove', onMouseMove);
           window.removeEventListener('mouseup', endDrag);
+          window.removeEventListener('keydown', onKeyDown);
           canvas.removeEventListener('dblclick', onDblClick);
         };
       }

@@ -1,133 +1,110 @@
-# 签核报告导出与 CI 配置模板生成
+# 30.4 导出签核报告 {#硬件签核报告导出}
 
-> 在硬件签核工作空间（`Alt+3`）通过「导出签核报告」与「更多 ▾」菜单复制 PR 评审汇总 Markdown、下载 SARIF 2.1.0 与 JUnit XML 报告，并一键生成 `eprjphys.yaml` 及 GitHub Actions / Gitea Actions / GitLab CI 流水线模板。
+> 在硬件签核工作空间中通过「导出签核报告」与「更多 ▾」菜单导出 Markdown / JSON 主签核报告、PR 评审汇总、SARIF 2.1.0 与 JUnit XML 报告，并通过 CLI 比对两次签核报告差异。
 
-## 功能简介
+## 30.4.1 功能概述 {#功能简介}
 
-硬件签核的价值不仅在于单机自查，更在于将「立创·DAPLINK仿真下载器」的签核结论沉淀为 **可审计报告** 与 **自动化 CI/CD 门禁**。**「签核（`Alt+3`）」** 工具条提供完整的产物导出与模板脚手架能力：
+**硬件签核报告导出** 用于将 **「签核」** 工作空间的 S0–S5 多阶段核验结论与违例明细转化为标准化交付文件，服务于团队设计评审、代码托管平台静态扫描与测试看板统计：
 
-- **4 类工业标准签核产物**：一键下载 Markdown / JSON 签核报告、复制 PR 评审汇总 Markdown 到剪贴板、下载 SARIF 2.1.0 代码扫描报告（`.sarif.json`）与 JUnit XML 测试报告（`.junit.xml`）；
-- **声明式门禁与 CI 模板生成器**：点击 **「生成 CI 配置模板」** 在页面下方展开交互式模板抽屉，支持预览、复制、下载 `eprjphys.yaml` 项目配置，以及一键下载适配 **GitHub Actions**、**Gitea Actions**、**GitLab CI** 等平台的 YAML 工作流文件。
+- **主签核报告下载**：一键保存完整的 Markdown 汇总报告或结构化 JSON 签核报告；
+- **三类平台集成产物**：通过 **「更多 ▾」** 菜单支持 **「复制 PR 评审汇总」**（Markdown 剪贴板复制）、**「下载 SARIF 2.1.0」**（`.sarif.json` 静态扫描格式）与 **「下载 JUnit XML」**（`.junit.xml` 单元测试报告格式）；
+- **跨批次签核报告比对**：配合 CLI `eprjphys ci diff` 命令可对比前后两份签核 JSON 报告，量化新增违例、已消除违例与核心物理指标变化。
 
-![硬件签核导出菜单与 CI 流水线配置模板抽屉](../assets/signoff/reports-and-ci-templates.png)
+![硬件签核工具条导出签核报告按钮与更多产物下拉菜单](../assets/signoff/reports-and-ci-templates.png)
 
-> 图中依次标出：`①` 工具条「重新签核」与「导出签核报告」主按钮、`②` 「更多 ▾」下拉菜单（复制 PR 评审汇总 MD、下载 SARIF 2.1.0、下载 JUnit XML、生成 CI 配置模板）、`③` 下方展开的「CI 流水线配置模板」抽屉（复制/下载 `eprjphys.yaml` 与各平台工作流下载按钮及 YAML 预览区）。
+> 图中顶部工具条展示：`①` 「重新签核」与主按钮「导出签核报告」、`②` 「更多 ▾」菜单中的签核产物分组（复制 PR 评审汇总、下载 SARIF 2.1.0、下载 JUnit XML）。
 
-## 功能入口
+## 30.4.2 功能入口 {#功能入口}
 
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
-| **扩展界面（主报告导出）** | `签核（Alt+3）→ 工具条「导出签核报告」` | 签核通过/警告时主按钮自动切换为该项 |
-| **扩展界面（专业产物与模板）** | `签核（Alt+3）→ 工具条「更多 ▾」` | 含 PR Markdown、SARIF、JUnit 与 CI 模板生成 |
-| **CLI（生成配置与 CI 模板）** | `eprjphys ci init [--board-path <板文件>]` | 在工程根目录生成 `eprjphys.yaml` 与 CI 工作流文件 |
-| **CLI（导出与状态查询）** | `eprjphys ci run <板文件> --manifest eprjphys.yaml --out-dir ci-artifacts` · `ci status` · `ci findings` · `ci diff` | 供 CI 流水线归档报告、查询签核状态/违例明细与对比两份签核报告差异 |
-| **MCP 工具** | `eprjphys_ci_run` | 返回结构化签核报告 JSON |
+| **扩展界面（主报告导出）** | `左侧导航栏 → 签核 → 工具条「导出签核报告」` | 快捷键 `Alt+3`，签核通过、豁免通过或警告通过时主按钮切换为该项 |
+| **扩展界面（多格式产物）** | `签核 → 工具条「更多 ▾」→「签核产物」分组` | 提供 PR Markdown 复制、SARIF 2.1.0 下载与 JUnit XML 下载 |
+| **CLI（批量产出报告）** | `eprjphys ci run <板文件> --manifest eprjphys.yaml --out-dir ci-artifacts --pr-comment signoff.md --sarif eprjphys-ci.sarif.json --junit eprjphys-ci.junit.xml` | 一次执行同步写入全套签核报告产物 |
+| **CLI（查询与报告对比）** | `eprjphys ci status` · `eprjphys ci findings` · `eprjphys ci diff <旧报告.json> <新报告.json>` | 查询最近签核状态、筛选违例明细或比对两份签核报告差异 |
+| **MCP 工具** | `eprjphys_ci_run` | 返回完整结构化签核报告 JSON 数据 |
 
-## 操作步骤
+## 30.4.3 操作步骤 {#操作步骤}
 
-### 第一步：重新签核或导出主签核报告
+### 30.4.3.1 刷新签核状态并导出主签核报告 {#刷新签核状态并导出主签核报告}
 
-1. 在 **「签核（`Alt+3`）」** 完成一次 S0–S5 签核后，若修改了工程或切换了签核目标，可随时点击工具条次按钮 **「重新签核」** 刷新报告。
-2. 签核通过（含条件通过、豁免通过、警告通过）时，点击右上角主按钮 **「导出签核报告」**：
-   - 若本次签核生成了 PR 汇总文本，浏览器自动下载 `eprjphys-signoff-<板名>-<目标>.md`；
-   - 否则自动下载完整结构化 `eprjphys-signoff-<板名>-<目标>.json`。
+1. 在 **「签核」** 工作空间完成 S0–S5 流水线运行；若期间调整了版图或切换了签核目标档位，点击工具条次按钮 **「重新签核」** 更新当前报告。
+2. 当签核结论处于通过态（完全通过、条件通过、豁免通过或警告通过）时，点击右上角主按钮 **「导出签核报告」**：
+   - 当前报告包含 PR 评审汇总文本时，浏览器自动下载 `eprjphys-signoff-<板名>-<目标>.md`；
+   - 未生成汇总文本时，浏览器下载完整结构化 `eprjphys-signoff-<板名>-<目标>.json`。
 
-### 第二步：通过「更多 ▾」菜单导出 PR 汇总、SARIF 与 JUnit
+### 30.4.3.2 导出评审结果 {#复制-pr-评审汇总与下载-sarif-junit-报告}
 
-点击顶部工具条右侧 **「更多 ▾」** 展开弹出菜单，在 **「签核产物」** 分组按需操作：
+点击顶部工具条右侧 **「更多 ▾」** 展开下拉菜单，在 **「签核产物」** 分组按用途选择：
 
-1. **「复制 PR 评审汇总」**（`MD`）：一键将带阶段状态表、关键 KPI 与阻断项摘要的 Markdown 文本复制到系统剪贴板，可直接粘贴到 GitHub / Gitea / GitLab 的 Pull Request 评审评论区。
-2. **「下载 SARIF 2.1.0」**（`.sarif`）：下载符合 OASIS SARIF 2.1.0 规范的 `eprjphys-ci.sarif.json`，可直接上传至 GitHub Code Scanning 等代码扫描面板进行行内/规则级追踪。
-3. **「下载 JUnit XML」**（`.xml`）：下载标准 `eprjphys-ci.junit.xml`，可直接被 Jenkins、GitLab CI、GitHub Actions 等测试报告插件解析统计通过率与耗时。
+1. **「复制 PR 评审汇总」**（标签 `MD`）：将包含 S0–S5 阶段状态表、全板关键物理 KPI 与阻断项摘要的 Markdown 文本写入系统剪贴板，可直接粘贴至 GitHub、Gitea 或 GitLab 的 Pull Request / Merge Request 评论区。
+2. **「下载 SARIF 2.1.0」**（标签 `.sarif`）：下载符合 OASIS SARIF 2.1.0 规范的 `eprjphys-ci.sarif.json` 文件，支持上传至 GitHub Code Scanning 等静态代码分析面板按规则代码追踪违例生命周期。
+3. **「下载 JUnit XML」**（标签 `.xml`）：下载标准 `eprjphys-ci.junit.xml` 文件，支持 Jenkins、GitLab CI、GitHub Actions 等构建平台的测试报告解析器统计阶段通过率与执行耗时。
 
-![硬件签核「更多 ▾」菜单签核产物分组特写：PR Markdown、SARIF 与 JUnit](../assets/signoff/reports-and-ci-templates-step-controls.png)
+![更多菜单中的签核产物导出项特写](../assets/signoff/reports-and-ci-templates-step-controls.png)
 
-> 图中特写标出：`①` 顶部工具条 **「更多 ▾」** 菜单按钮、`②` 「复制 PR 评审汇总 (MD)」、`③` 「下载 SARIF 2.1.0 (.sarif)」、`④` 「下载 JUnit XML (.xml)」。
+> 图中特写标出：`①` 工具条 **「更多 ▾」** 按钮、`②` 「复制 PR 评审汇总 (MD)」、`③` 「下载 SARIF 2.1.0 (.sarif)」、`④` 「下载 JUnit XML (.xml)」。
 
-### 第三步：一键生成并下载 CI 流水线配置模板
+### 30.4.3.3 在命令行归档报告与对比两次签核差异 {#在命令行归档报告与对比两次签核差异}
 
-1. 在 **「更多 ▾」** 菜单的 **「流水线模板」** 分组点击 **「生成 CI 配置模板」**（格式标签：`配置`）。
-2. 页面下方展开 **「CI 流水线配置模板」** 卡片抽屉，包含：
-   - **「复制项目配置」**：将声明式硬件签核清单模板（`eprjphys.yaml`）复制到剪贴板；
-   - **「下载项目配置」**：下载 `eprjphys.yaml` 配置文件（放置于工程根目录）；
-   - **各平台工作流下载按钮**（自动按平台识别并标注，如 **「下载 GitHub Actions (eprjphys-ci.yml)」**、**「下载 Gitea Actions (...)」**、**「下载 GitLab CI (...)」**）：一键下载对应平台的流水线 YAML 文件；
-   - **YAML 预览区**：实时预览前 3000 字符的 `eprjphys.yaml` 模板内容；
-   - **「收起」**：关闭模板抽屉释放页面空间。
-
-![「更多 ▾」菜单流水线模板生成与重新签核按钮特写](../assets/signoff/reports-and-ci-templates-step-action.png)
-
-> 图中特写标出：`①` 「重新签核」刷新按钮、`②` 「流水线模板 → 生成 CI 配置模板 (YAML)」入口。
-
-## 参数与界面说明
-
-### 1. 「更多 ▾」菜单项与导出文件对照表
-
-| 菜单分组 | 菜单项名称 | 快捷键/格式标签 | 导出文件名 / 行为 | 可用前提 |
-| --- | --- | --- | --- | --- |
-| **签核产物** | **复制 PR 评审汇总** | `MD` | 复制 Markdown 汇总至剪贴板 | 需先运行一次签核 |
-| **签核产物** | **下载 SARIF 2.1.0** | `.sarif` | `eprjphys-ci.sarif.json` | 需先运行一次签核 |
-| **签核产物** | **下载 JUnit XML** | `.xml` | `eprjphys-ci.junit.xml` | 需先运行一次签核 |
-| **流水线模板** | **生成 CI 配置模板** | `配置` | 展开下方模板抽屉 | 随时可用 |
-
-### 2. 「CI 流水线配置模板」抽屉控件说明
-
-| 控件 | 作用 |
-| --- | --- |
-| **复制项目配置** | 复制完整 `eprjphys.yaml` 声明式签核配置内容 |
-| **下载项目配置** | 保存为本地 `eprjphys.yaml`（`text/yaml` UTF-8） |
-| **下载 `<平台>` (`<workflow>.yml`)** | 按后端返回的工作流列表动态识别平台（GitHub Actions / Gitea Actions / GitLab CI 等），一键下载对应 YAML |
-| **收起** | 折叠模板抽屉（保留已生成内容，再次打开可快速查看） |
-
-## 结果解读与导出联动
-
-- **典型 CI 流水线集成命令**：
+在本地回归脚本或 CI 任务中，可通过 `--out-dir` 一次性归档多格式产物，并用 `ci diff` 对比改板前后的两份签核 JSON 报告：
 
 ```powershell
-# 1. 在仓库根目录初始化 eprjphys.yaml 与 CI 工作流文件
-eprjphys ci init --board-path daplink.epro2
-
-# 2. 在 CI Runner 中执行投板终审并同时产出 Markdown / SARIF / JUnit
+# 1. 运行投板终审并输出完整报告目录、PR 评论 Markdown、SARIF 与 JUnit XML
 eprjphys ci run daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff `
-  --out-dir ci-artifacts --pr-comment signoff.md --sarif eprjphys-ci.sarif.json --junit eprjphys-ci.junit.xml
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-# 3. 对比两次签核报告的新增/消除违例与指标变化
-eprjphys ci diff baseline-report.json current-report.json --pretty
+  --out-dir ci-artifacts --pr-comment signoff.md `
+  --sarif eprjphys-ci.sarif.json --junit eprjphys-ci.junit.xml
+
+# 2. 对比基线签核报告与当前签核报告的新增/消除违例及物理 KPI 差值
+eprjphys ci diff baseline-report.json ci-artifacts/signoff-report.json --pretty
 ```
 
-- **关联硬件版本库**。需要把检查结果记录到指定硬件提交时，给 `ci run` 添加 `--repo-root . --commit-id <硬件提交ID>`。用 `eprjphys vcs log --repo-root . --limit 10` 查找提交。使用 `--base-ref` 对比基线时也要指定 `--repo-root`。
-- 在 CI 中保留原命令的退出码。即使检查失败，也先归档报告，再让任务以该退出码结束。运行 `eprjphys kit info --skill-dir`，打开输出目录中的 `tool-contract.md`，即可查阅当前安装版本的参数与退出码约定。
-- **工程解读与设计指导**：
-  - **按评审受众选择报告格式**：向团队评审群或 PR 评论同步结论时优先使用 **「复制 PR 评审汇总」**（人类一眼看清阶段状态、关键 KPI 与阻断摘要）；接入代码安全/静态扫描面板追踪历史违例时上传 **SARIF 2.1.0**；接入构建看板统计通过率与阶段耗时则归档 **JUnit XML**。
-  - **分阶段收紧 `eprjphys.yaml` 判定线**：EVT 首轮试产可先以 `pr-fast` 与核心电热/禁布区规则为主，避免过多非关键项阻塞进度；进入 DVT/PVT 量产定型前，切至 `tapeout-signoff` 并将板边净空、阻焊桥、3D 干涉与压降/温升上限全部纳入必选门禁，配合 `eprjphys ci diff` 确保每次小改版都不引入新违例。
+## 30.4.4 参数说明 {#参数与界面说明}
+
+### 30.4.4.1 导出菜单项与产物格式对照表 {#导出菜单项与产物格式对照表}
+
+| 入口位置 | 操作名称 | 格式标识 | 输出目标 / 默认文件名 | 可用条件 |
+| --- | --- | --- | --- | --- |
+| **工具条主按钮** | **导出签核报告** | `.md` / `.json` | `eprjphys-signoff-<板名>-<目标>.md`（或 `.json`） | 已完成签核且无未豁免阻断项 |
+| **更多 ▾ → 签核产物** | **复制 PR 评审汇总** | `MD` | 系统剪贴板（Markdown 格式表格与摘要） | 已完成至少一次签核运行 |
+| **更多 ▾ → 签核产物** | **下载 SARIF 2.1.0** | `.sarif` | `eprjphys-ci.sarif.json` | 已完成至少一次签核运行 |
+| **更多 ▾ → 签核产物** | **下载 JUnit XML** | `.xml` | `eprjphys-ci.junit.xml` | 已完成至少一次签核运行 |
+
+### 30.4.4.2 右侧检查器签核概要字段说明 {#右侧检查器签核概要字段说明}
 
 ![右侧对象检查器本次签核概要、全板物理摘要与技术详情特写](../assets/signoff/reports-and-ci-templates-step-result.png)
 
-> 图中特写展示：`①` 本次签核概要（目标 `投板终审`、已执行 `6 / 6`、阻断策略 `severity>=error`、总耗时 `27.77 s`）、`②` 全板物理摘要（最大压降 `18.647 mV`）、`③` 可展开的「技术详情」折叠区。
+> 图中特写展示：`①` 本次签核概要（签核目标 `投板终审`、已执行 `6 / 6`、阻断策略 `severity>=error`、总耗时 `27.77 s`）、`②` 全板物理摘要（最大压降 `18.647 mV`）、`③` 「技术详情」折叠区。
 
-## 注意事项与常见问题
+## 30.4.5 结果解读 {#结果解读与导出联动}
 
-> [!TIP]
-> 即使尚未运行本地签核，也可以随时点击 **「更多 ▾ → 生成 CI 配置模板」** 先把 `eprjphys.yaml` 与 CI 工作流文件放到仓库中，再按项目实际电源轨与工艺能力微调门禁阈值。
+- **与硬件版本库质量台账联动**：通过 CLI 执行 `eprjphys ci run` 时附加 `--repo-root . --commit-id <硬件提交ID>`（可通过 `eprjphys vcs log --repo-root . --limit 10` 查询提交号），可将本次签核的核心物理与违例指标写入 `.eprjphys/` 质量台账，供 **「版本」** 与 **「趋势」** 工作空间读取展示；自动化工作流脚手架配置参见 [持续集成流水线模板生成](ci-pipeline-templates.md)。
+- **结果分析与配置建议**：
+  - **按协作场景选用报告格式**：日常代码与硬件合并评审适合使用 **PR 评审汇总 Markdown** 在评论区直观展示阶段表格；安全合规与历史违例消减追踪适合归档 **SARIF 2.1.0**；多板卡每日构建看板统计耗时与通过率适合归档 **JUnit XML**。
+  - **CI 任务退出码保留建议**：在自动化构建脚本中运行 `eprjphys ci run` 时，建议先上传归档 `ci-artifacts` 目录下的报告文件，再按命令原始退出码（`$LASTEXITCODE`）结束流水线步骤，确保门禁拦截的同时保留完整可查阅报告。
+
+## 30.4.6 常见问题 {#注意事项与常见问题}
 
 > [!WARNING]
-> 若需将导出的 Markdown / JSON / SARIF / JUnit 报告或界面截图公开发布至外部仓库或教程站点，请先在 **「设置」** 中确认 **隐式水印处于关闭状态**，避免对外暴露内部溯源元数据。
+> 将导出的 Markdown、JSON、SARIF、JUnit 报告或面板截图发布至公开代码仓库前，建议在 [导出隐式水印配置](../rules/telemetry-and-watermark.md) 中核对隐式水印开关状态，按团队信息公开策略管理内嵌溯源元数据。
 
 <details>
-<summary><strong>Q：为什么「复制 PR 评审汇总」「下载 SARIF 2.1.0」「下载 JUnit XML」呈灰色禁用状态？</strong></summary>
+<summary><strong>Q：「更多 ▾」菜单中的「复制 PR 评审汇总」「下载 SARIF 2.1.0」「下载 JUnit XML」为何呈灰色不可点击？</strong></summary>
 
-这三项产物依赖一次已完成的签核报告结果。请先点击工具条的 **「运行签核」** 或 **「重新签核」**，运行完成后它们会自动恢复可点击状态。
+这三项导出功能基于当前会话已完成的签核结果生成。请先点击工具条的 **「运行签核」** 或 **「重新签核」**，待流水线执行完毕后菜单项自动恢复可用状态。
 </details>
 
 <details>
-<summary><strong>Q：点击「复制 PR 评审汇总」提示复制失败怎么办？</strong></summary>
+<summary><strong>Q：在部分内嵌浏览器环境中点击「复制 PR 评审汇总」提示剪贴板写入受限时如何获取文本？</strong></summary>
 
-部分受限 WebView 或浏览器 iframe 环境可能限制剪贴板写入权限。此时可直接点击主按钮 **「导出签核报告」** 将同款 Markdown 汇总保存为本地 `.md` 文件后打开复制。
+部分受限 WebView 或 iframe 宿主环境限制直接写入系统剪贴板。此时可点击主按钮 **「导出签核报告」** 将同款 Markdown 汇总下载为本地 `.md` 文件后打开复制。
 </details>
 
 ---
 
-## 相关教程
+## 30.4.7 相关教程 {#相关教程}
 
-- [多阶段硬件签核流水线（S0–S5）与阻断定位](pipeline-and-stages.md)
-- [发布标签与二进制独占锁管理](../versions/tags-and-binary-locks.md)
-- [CLI、MCP 协议、DAG 宏编排与排障 FAQ](../automation/cli-mcp-and-faq.md)
+- [30.1 签核流水线](pipeline-and-stages.md)
+- [30.5 生成 CI 模板](ci-pipeline-templates.md)
+- [31.3 发布版本](../versions/release-tags.md)
+- [12.2 导出水印](../rules/telemetry-and-watermark.md)

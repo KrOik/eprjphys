@@ -448,3 +448,39 @@ def test_native_return_fields_and_paired_preview_match_refactored_solution():
                 unpack(rebuilt.field_snapshots["frames"][i], layer),
                 rtol=2e-5, atol=2e-6,
             )
+
+
+def test_trial_sites_exclude_internal_obstacles_and_require_both_contacts():
+    from eprjphys.core.ir import BoardOutline, KeepoutRegion, Pad, TraceSegment
+
+    board = board_case()
+    board.stackup[1:1] = [
+        StackupLayer("Core1", 1, "dielectric", 0.8e-3),
+        StackupLayer("Inner", 2, "copper", 35e-6),
+    ]
+    board.stackup = [replace(layer, index=i) for i, layer in enumerate(board.stackup)]
+    board.polygons[1] = replace(board.polygons[1], holes_mm=(((6, 1), (7, 1), (7, 3), (6, 3)),))
+    board.polygons.append(CopperPolygon("VCC", "Inner", ((8, 1), (9, 1), (9, 4), (8, 4))))
+    board.traces.append(TraceSegment("CLK", "Inner", (5.5, 0), (5.5, 8), 0.2))
+    board.keepouts.append(KeepoutRegion("all", ((10, 1), (11, 1), (11, 4), (10, 4))))
+    board.pads.append(Pad("U1", "1", "GND", "Top", 11.5, 2.5, 0.6, 0.6))
+    board.outline = BoardOutline(board.polygons[0].exterior_mm)
+    cfg = scan_config()
+    fs = solve_gnd_return_noise_scan(board, cfg).field_snapshots
+    grid = fs["grid"]
+    ox, oy = grid["origin_mm"]
+    allowed = {
+        (ox + (i % grid["nx"] + 0.5) * grid["dx_mm"], oy + (i // grid["nx"] + 0.5) * grid["dy_mm"])
+        for i, cu, free, edge in fs["trial_vias"]["sites"]
+        if cu >= 250 and free >= 400 and edge >= 500
+    }
+    assert (9.5, 4.5) in allowed
+    assert not any((x, 2.5) in allowed for x in [3.5, 5.5, 6.5, 8.5, 10.5, 11.5])
+    via = ViaSpec(9.5, 4.5, 0.25, "Top", "Bot", pad_mm=0.5, net="GND")
+    pair = (
+        ReturnStudy.for_sweep(board, cfg, frequencies_hz=[0, 1e6])
+        .preview_sweep(vias=[via], include_fields=True)
+        .field_snapshots
+    )
+    assert len(pair["before"]) == len(pair["after"]) == 2
+    assert pair["before"][1]["layers"]["Bot"] != pair["after"][1]["layers"]["Bot"]

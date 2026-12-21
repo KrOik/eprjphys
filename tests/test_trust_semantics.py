@@ -385,7 +385,7 @@ def test_ci_required_stage_skipped_gives_fail_and_manifest_override(
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
 
     # Case A: default required stage S2:semantic_diff skipped (no base_board)
-    res_no_base = run_ci_pipeline(MINI_2LAYER, target="pr-fast")
+    res_no_base = run_ci_pipeline(MINI_2LAYER, target="physics-full")
     assert res_no_base["exit_code"] == 0  # existing exit code unchanged
     assert res_no_base["signoff"]["level"] == "fail"
     assert res_no_base["signoff"]["required_skipped"] == ["S2:semantic_diff"]
@@ -461,7 +461,7 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
     res_fail = run_ci_pipeline(
         MINI_2LAYER,
         manifest=manifest,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         now_date="2026-06-01",
     )
@@ -496,7 +496,7 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
     res_waived = run_ci_pipeline(
         MINI_2LAYER,
         manifest=manifest,
-        target="physics-full",
+        target="tapeout-signoff",
         base_board=MINI_2LAYER,
         now_date="2026-06-01",
     )
@@ -534,10 +534,10 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
 
 
 def test_ci_full_signoff_when_all_stages_execute_cleanly() -> None:
-    res = run_ci_pipeline(MINI_2LAYER, target="pr-fast", base_board=MINI_2LAYER)
+    res = run_ci_pipeline(MINI_2LAYER, target="physics-full", base_board=MINI_2LAYER)
     assert res["exit_code"] == 0
     assert res["signoff"]["level"] == "full"
-    assert res["signoff"]["stages_executed"] == res["signoff"]["stages_total"] == 4
+    assert res["signoff"]["stages_executed"] == res["signoff"]["stages_total"] == 2
     assert res["signoff"]["optional_skipped"] == []
     assert res["signoff"]["required_skipped"] == []
 

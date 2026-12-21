@@ -39,6 +39,8 @@ TEMP_RISE_ERROR_C: float = 45.0
 VIA_LOAD_WARN_PCT: float = 80.0
 VIA_LOAD_ERROR_PCT: float = 100.0
 RETURN_PATH_ERROR_SCORE: float = 5.0
+RETURN_PATH_MERGE_RADIUS_MM: float = 3.0
+HOTSPOT_MERGE_RADIUS_MM: float = 6.0
 GND_NOISE_ANALOG_WARN_MV: float = 10.0
 GND_NOISE_ANALOG_ERROR_MV: float = 25.0
 GND_NOISE_DIGITAL_WARN_MV: float = 30.0
@@ -61,6 +63,8 @@ _THRESHOLD_KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "temp_rise_warn_c": ("temp_rise_warn_c", "tempRiseWarnC"),
     "temp_rise_error_c": ("temp_rise_error_c", "tempRiseErrorC"),
     "return_path_error_score": ("return_path_error_score", "returnPathErrorScore"),
+    "return_path_merge_radius_mm": ("return_path_merge_radius_mm", "returnPathMergeRadiusMm"),
+    "hotspot_merge_radius_mm": ("hotspot_merge_radius_mm", "hotspotMergeRadiusMm"),
     "gnd_noise_analog_warn_mv": ("gnd_noise_analog_warn_mv", "gndNoiseAnalogWarnMv"),
     "gnd_noise_analog_error_mv": ("gnd_noise_analog_error_mv", "gndNoiseAnalogErrorMv"),
     "gnd_noise_digital_warn_mv": ("gnd_noise_digital_warn_mv", "gndNoiseDigitalWarnMv"),
@@ -85,6 +89,8 @@ class RuleThresholds:
     temp_rise_warn_c: float = TEMP_RISE_WARN_C
     temp_rise_error_c: float = TEMP_RISE_ERROR_C
     return_path_error_score: float = RETURN_PATH_ERROR_SCORE
+    return_path_merge_radius_mm: float = RETURN_PATH_MERGE_RADIUS_MM
+    hotspot_merge_radius_mm: float = HOTSPOT_MERGE_RADIUS_MM
     gnd_noise_analog_warn_mv: float = GND_NOISE_ANALOG_WARN_MV
     gnd_noise_analog_error_mv: float = GND_NOISE_ANALOG_ERROR_MV
     gnd_noise_digital_warn_mv: float = GND_NOISE_DIGITAL_WARN_MV
@@ -199,8 +205,8 @@ _PHYSICS_RULES: tuple[RuleInfo, ...] = (
         warn_limit=TEMP_WARN_C,
         error_limit=TEMP_ERROR_C,
         limit_text=(
-            f"最高温度 ≥{TEMP_ERROR_C:g} °C 或温升 ≥{TEMP_RISE_ERROR_C:g} °C 为严重，"
-            f"≥{TEMP_WARN_C:g} °C 或温升 ≥{TEMP_RISE_WARN_C:g} °C 为警告"
+            f"最高温度 ≥{TEMP_ERROR_C:g} °C 或温升 ≥{TEMP_RISE_ERROR_C:g} K 为严重，"
+            f"≥{TEMP_WARN_C:g} °C 或温升 ≥{TEMP_RISE_WARN_C:g} K 为警告"
         ),
         why="铜越热电阻越大，电阻越大又越热；温度过高会加速器件老化，严重时形成恶性循环。",
         fix_hint="扩大发热区域的铺铜面积，并加散热过孔把热量导到其他铜层。",
@@ -629,6 +635,90 @@ _LAYOUT_RULES = (
         "在电源支路靠近排针处串联自恢复保险丝（PTC）、防反接二极管或限流开关芯片，"
         "并在丝印上标注极性。",
     ),
+    _layout(
+        "LAY_ACUTE_ANGLE",
+        "走线存在锐角折弯（酸蚀陷阱）",
+        "同层走线拐角内角",
+        "依据《华为PCB设计规范》与 IPC-2221B §6.3，小于 90° 的锐角内侧在蚀刻工艺中易残留药水形成酸蚀陷阱（Acid Trap）导致铜箔过蚀断线，同时在高频下引起局部阻抗突变。",
+        "将锐角折弯修改为 135° 钝角（45° 倒角）或平滑圆弧走线过渡。",
+    ),
+    _layout(
+        "LAY_VIA_IN_PAD",
+        "未塞孔过孔落入焊盘或距焊盘过近（吸锡风险）",
+        "贴片焊盘铜皮到未盖油未塞孔过孔的边缘净距",
+        "依据《华为单板PCB工艺设计规范》与 IPC-4761 Type VII，未树脂塞孔且未阻焊盖油的过孔直接打在 SMD 焊盘内或过近时，回流焊熔融锡膏会沿过孔毛细吸锡，造成虚焊、少锡或立碑。",
+        "将过孔移出焊盘并保持足够阻焊桥净距，或在板厂工艺中采用过孔盖油/树脂塞孔电镀填平（POFV）。",
+    ),
+    _layout(
+        "LAY_COPPER_EDGE_CLEARANCE",
+        "铜皮或走线距板边净距不足",
+        "铜图形到板框边缘的最短距离",
+        "依据《华为单板PCB工艺设计规范》与 IPC-2222 §7.2，走线或铜皮距板边过近在数控铣边或 V-CUT 分板时易出现侧边露铜、铜箔起翘分层或与金属外壳短接风险。",
+        "将贴近板边的走线向板内平移，或内缩铺铜边框后重建铺铜，留足板边工艺安全距。",
+    ),
+    _layout(
+        "LAY_TOMBSTONE_ASYMMETRY",
+        "小封装阻容两端热连接不对称（立碑风险）",
+        "两焊盘外接铜宽度之比",
+        "依据《华为单板PCB工艺设计规范》与 IPC-7351B 焊盘热平衡准则，0201/0402/0603 阻容一端直连大面积铺铜而另一端仅接细线时，回流焊两端熔锡不同步极易产生拉偏或立碑。",
+        "在大铜皮侧改用细颈引出或热风十字焊盘（Thermal Relief）连接，使两端焊盘的散热铜宽尽量对称。",
+    ),
+    _layout(
+        "LAY_MOUNTING_HOLE_KEEPOUT",
+        "安装孔周边器件距孔边过近",
+        "器件本体到安装孔钻孔边缘的最短距离",
+        "依据《华为单板PCB工艺设计规范》螺钉孔禁布条款，器件过于靠近安装孔边缘在锁付螺钉帽、垫片或铜柱时极易被压损、刮伤或引发绝缘击穿短路。",
+        "将该器件移出安装孔螺钉帽禁布区，并在机械层/丝印层绘制螺钉禁布圈以防误放。",
+    ),
+    _layout(
+        "LAY_COMPONENT_EDGE_CLEARANCE",
+        "贴片器件距板边工艺距不足",
+        "贴片器件外廓到板框边缘的最短距离",
+        "依据《华为单板PCB工艺设计规范》SMT 轨道夹持与 V-CUT 条款，无工艺边时贴片器件过近板边会被 SMT 导轨顶撞或受分板机械应力导致陶瓷电容/芯片隐裂。",
+        "将非板边接口类贴片器件向板内平移，或确认拼板外侧已预留足够宽度的工艺边。",
+    ),
+    _layout(
+        "LAY_3W_CROSSTALK_SPACING",
+        "高速或时钟线并行间距不满足 3W 原则",
+        "相邻平行走线边缘净距与线宽之比",
+        "依据《华为PCB设计规范》3W 原则，高速或时钟线与邻近异网走线长距离并行且边缘净距不足 2 倍线宽（中心距 3W）时，互容互感耦合显著增大，易引发串扰与时序抖动。",
+        "拉开并行走线边缘净距至 2 倍线宽以上（中心距 ≥ 3W），或缩短并行段长度并利用参考地平面隔离。",
+    ),
+    _layout(
+        "LAY_20H_PLANE_PULLBACK",
+        "电源平面相对相邻地平面内缩不足 20H",
+        "电源层相对相邻地层外边缘内缩量与介质厚度之比",
+        "依据《华为PCB设计规范》20H 原则，多层板内层电源平面未相对相邻地平面外边缘内缩足够介质厚度倍数时，边缘交变电场易向外辐射导致 EMI 超标。",
+        "将内层电源铺铜外框相对相邻地平面边界向内缩进至 20 倍层间介质厚度以上，或沿板边布置密集接地缝合过孔。",
+    ),
+    _layout(
+        "LAY_HS_PLANE_SPLIT_CROSSING",
+        "高速信号线跨越相邻参考平面分割缝",
+        "高速走线正下方缺少连续参考平面的跨缝长度",
+        "依据《华为PCB设计规范》跨分割红线条款，高速、时钟或差分线跨越相邻参考平面分割缝会迫使高频回流绕远，引发阻抗突变、信号反射与强电磁辐射。",
+        "调整走线路径使其全程位于完整参考地/电源平面投影内，或合并相关参考铜皮消除跨缝。",
+    ),
+    _layout(
+        "LAY_RETURN_VIA_DISTANCE",
+        "高速信号换层过孔缺少就近伴随回流地过孔",
+        "高速换层过孔到最近同层间参考地过孔的中心距",
+        "依据《华为PCB设计规范》换层回流地过孔条款，高速信号换层时若旁侧缺少就近接地过孔提供回流通道，回流电流被迫绕行整个平面，显著恶化信号完整性与 EMI。",
+        "在高速信号换层过孔旁 1.27–2.54 mm 以内紧邻添加 1–2 个连接两参考层的 GND 缝合过孔。",
+    ),
+    _layout(
+        "LAY_HS_STUB_LENGTH",
+        "高速信号存在过长分支残桩（Stub）",
+        "高速网络末端悬空分支或测试点支线长度",
+        "依据《华为PCB设计规范》Stub 控制条款，高速信号线上拉出的悬空分叉残桩或过长测试点支线会产生末端开路反射与谐振陷波，严重压缩信号眼图裕量。",
+        "删除多余悬空分支线段，并将测试点直接串接在主干走线上以消除分支残桩。",
+    ),
+    _layout(
+        "LAY_DIFF_INTRA_SKEW",
+        "高速差分对内 P/N 等长偏差超限",
+        "差分对正负两根走线总长度差",
+        "依据《华为PCB设计规范》差分等长条款，差分对内 P/N 走线长度偏差过大会引入相位偏移并将差模信号转化为共模噪声，导致眼图闭合与辐射超标。",
+        "在较短的一侧差分线上就近增加规范的 45°/圆弧蛇形绕线，使 P/N 对内长度差收敛至允许范围内。",
+    ),
     RuleInfo(
         "GATE_MAX_LAYOUT_FINDINGS",
         "布局风险超出允许数量",
@@ -747,7 +837,7 @@ _SIGNOFF_RULES: tuple[RuleInfo, ...] = (
         "GATE_MAX_TEMP_RISE_C",
         "温升超出预算",
         "签核",
-        unit="°C",
+        unit="K",
         why="电源网络最高温升超过了签核方案设定的上限。",
         fix_hint="在物理空间打开温度视图，扩大发热区域铺铜并加散热过孔。",
     ),
@@ -1716,9 +1806,9 @@ def rule_limit_text(
         if rule.code == "PHY_TEMP":
             return (
                 f"最高温度 ≥{thresholds.temp_error_c:g} °C 或温升 "
-                f"≥{thresholds.temp_rise_error_c:g} °C 为严重，"
+                f"≥{thresholds.temp_rise_error_c:g} K 为严重，"
                 f"≥{thresholds.temp_warn_c:g} °C 或温升 "
-                f"≥{thresholds.temp_rise_warn_c:g} °C 为警告"
+                f"≥{thresholds.temp_rise_warn_c:g} K 为警告"
             )
         if rule.code == "GND_NOISE_BOUNCE":
             return (

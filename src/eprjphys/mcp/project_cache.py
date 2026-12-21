@@ -240,7 +240,35 @@ class Project:
 
     @_snapshot_property
     def topology(self):
+        from dataclasses import replace
+
+        from eprjphys.adapters.topology import primary_pcb
         from eprjphys.core.topology import extract_board_topology
+
+        if len(self.documents) > 1:
+            doc = (
+                self.documents[self.pcb_index - 1]
+                if self.pcb_index
+                else primary_pcb(self.documents)
+            )
+            if doc.board_id:
+                # Keep an unscoped query schematic-only. Matching SCH ownership
+                # also prevents mixing revisions that repeat every designator.
+                board = self.board if self.pcb_index else None
+                pins = extract_project_pinout(
+                    self.path,
+                    board=board,
+                    board_loader=lambda: None,
+                    include_pcb_parity=False,
+                    schematic_board=doc.board_id,
+                )
+                self._confirm()
+                if not pins.components:
+                    self.require_single()
+                if board is None:
+                    note = f"按器件数选择 {doc.title} 的原理图，指定 pcb_index 可切换板卡。"
+                    pins = replace(pins, parse_warnings=(*pins.parse_warnings, note))
+                return extract_board_topology(pins, board), board
 
         # The topology reader ignores parity. Reuse a previously indexed pin directory.
         index = self._pinouts.get(True) or self.pinout(False)

@@ -78,6 +78,7 @@ STAGE_IDS: dict[str, str] = {
     "semantic_diff": "S2:semantic_diff",
     "physics": "S3:physics",
     "constraints": "S4:constraints",
+    "netcheck": "S6:netcheck",
     "native_drc": "S5:native_drc",
 }
 
@@ -87,6 +88,7 @@ STAGE_LABELS_ZH: dict[str, str] = {
     "semantic_diff": "语义变更分析",
     "physics": "多物理场分析",
     "constraints": "项目规则校验",
+    "netcheck": "原理图到 PCB 网络一致性",
     "native_drc": "原生 DRC",
 }
 
@@ -144,8 +146,8 @@ class _CiProgressClock:
 
 TARGET_LABELS_ZH: dict[str, str] = {
     "tapeout-signoff": "投板终审",
-    "physics-full": "物理全检",
-    "pr-fast": "快速预检",
+    "physics-full": "物理检查",
+    "pr-fast": "快速检查",
 }
 
 
@@ -160,6 +162,7 @@ def format_target_label_zh(target: str) -> str:
 DEFAULT_REQUIRED_STAGES: tuple[str, ...] = (
     "integrity",
     "bom_netlist",
+    "netcheck",
     "semantic_diff",
     "physics",
     "constraints",
@@ -323,6 +326,7 @@ def _make_finding(
     rule_source_zh: str | None = None,
     is_default_rule: bool = False,
     headline_override: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if isinstance(measured, float) and not isinstance(measured, bool):
         q_measured: Any = _q(measured, 8 if 0.0 < abs(measured) < 1e-4 else 4)
@@ -361,13 +365,20 @@ def _make_finding(
             headline_override=headline_override,
         )
     )
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                out[k] = v
     return out
 
 
 _SEVERITY_ZH: dict[str, str] = {
     "error": "严重",
+    "critical": "严重",
     "warning": "警告",
     "warn": "警告",
+    "pass": "通过",
+    "ok": "通过",
     "note": "提示",
     "info": "提示",
 }
@@ -440,7 +451,8 @@ def _plain_language_fields(
         else:
             measured_text = f"实测 {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
 
-    blocks = str(severity).lower() == "error"
+    blocks = str(severity).lower() in {"error", "critical"}
+    sev_zh = _SEVERITY_ZH.get(str(severity).lower(), "严重" if blocks else "警告")
     return {
         "unit": unit,
         "subject_zh": subject_zh,
@@ -453,8 +465,8 @@ def _plain_language_fields(
         "measured_text": measured_text,
         "why": rule.why if rule is not None else "",
         "fix_hint": rule.fix_hint if rule is not None else "",
-        "severity_text": _SEVERITY_ZH.get(str(severity).lower(), "提示"),
-        "blocking_text": "会阻止投板终审" if blocks else "不阻止投板",
+        "severity_text": sev_zh,
+        "blocking_text": sev_zh,
     }
 
 
@@ -631,30 +643,165 @@ def _pad_box_or_point(pad: Pad) -> Any:
     return Point(pad.x_mm, pad.y_mm)
 
 
+_GENERIC_KEEPOUT_TOKENS: frozenset[str] = frozenset(
+    {
+        "",
+        "all",
+        "*",
+        "keepout",
+        "prohibit",
+        "region",
+        "trace",
+        "traces",
+        "track",
+        "tracks",
+        "wire",
+        "wires",
+        "routing",
+        "route",
+        "via",
+        "vias",
+        "drill",
+        "hole",
+        "holes",
+        "pad",
+        "pads",
+        "component",
+        "components",
+        "part",
+        "parts",
+        "footprint",
+        "footprints",
+        "copper",
+        "copperpour",
+        "copper_pour",
+        "pour",
+        "pours",
+        "fill",
+        "fills",
+        "plane",
+    }
+)
+
+
+def _extract_keepout_label(reason: str | None) -> str:
+    raw = (reason or "").strip()
+    if not raw:
+        return ""
+    for prefix in ("keepout:", "prohibit:", "region:"):
+        if raw.lower().startswith(prefix):
+            raw = raw[len(prefix) :].strip()
+            break
+    if not raw:
+        return ""
+    tokens = [tok.strip().lower() for tok in re.split(r"[,;/\s]+", raw) if tok.strip()]
+    if tokens and all(tok in _GENERIC_KEEPOUT_TOKENS for tok in tokens):
+        return ""
+    return raw
+
+
+def _find_nearby_components(
+    board: BoardGeometry,
+    geom: Any,
+    *,
+    max_dist_mm: float = 3.0,
+    limit: int = 2,
+) -> list[str]:
+    """Return refdes of components overlapping or closest to *geom*."""
+    candidates: dict[str, float] = {}
+    for comp in board.components:
+        ref = (comp.refdes or "").strip()
+        if not ref:
+            continue
+        dist = float(geom.distance(Point(comp.x_mm, comp.y_mm)))
+        if dist <= max_dist_mm:
+            prev = candidates.get(ref)
+            if prev is None or dist < prev:
+                candidates[ref] = dist
+    for pad in board.pads:
+        ref = (pad.refdes or "").strip()
+        if not ref:
+            continue
+        dist = float(geom.distance(_pad_box_or_point(pad)))
+        if dist <= max_dist_mm:
+            prev = candidates.get(ref)
+            if prev is None or dist < prev:
+                candidates[ref] = dist
+    ordered = sorted(candidates.items(), key=lambda kv: (kv[1], kv[0]))
+    return [ref for ref, _ in ordered[:limit]]
+
+
+def _describe_keepout_location_zh(
+    keepout: KeepoutRegion,
+    ko_poly: Any,
+    board: BoardGeometry,
+    *,
+    keepout_idx: int = 1,
+    total_keepouts: int = 1,
+) -> tuple[str, list[str], list[float]]:
+    """Build a human-identifiable keepout description with landmark and coordinates."""
+    base = _describe_keepout_zh(keepout)
+    minx, miny, maxx, maxy = ko_poly.bounds
+    cx = 0.5 * (minx + maxx)
+    cy = 0.5 * (miny + maxy)
+    ko_bbox = [round(float(minx), 3), round(float(miny), 3), round(float(maxx), 3), round(float(maxy), 3)]
+    nearby = _find_nearby_components(board, ko_poly)
+    label = _extract_keepout_label(keepout.reason)
+
+    qualifiers: list[str] = []
+    if label and label not in base:
+        qualifiers.append(label)
+    if nearby:
+        qualifiers.append(f"{'/'.join(nearby)} 附近")
+    qualifiers.append(f"({cx:.1f}, {cy:.1f}) mm")
+
+    idx_tag = f" #{keepout_idx}" if total_keepouts > 1 else ""
+    q_text = " · ".join(qualifiers)
+    if base.endswith("）") and "（" in base:
+        head, tail = base.rsplit("（", 1)
+        inner = tail[:-1]
+        desc = f"{head}{idx_tag}（{inner} · {q_text}）"
+    else:
+        desc = f"{base}{idx_tag}（{q_text}）"
+    return desc, nearby, ko_bbox
+
+
 def _format_trace_subject_zh(net: str, layer: str, width_mm: float | None = None) -> str:
     layer_zh = _layer_zh(layer)
-    base = f"{net} {layer_zh}走线" if net else f"{layer_zh}走线"
+    base = f"{net} {layer_zh}走线" if net else f"无网络{layer_zh}走线"
     if width_mm is not None:
         return f"{base}（宽 {float(width_mm):g} mm）"
     return base
 
 
-def _format_via_subject_zh(net: str) -> str:
-    return f"{net} 过孔" if net else "无网络过孔"
+def _format_via_subject_zh(
+    net: str,
+    *,
+    drill_mm: float | None = None,
+    pad_mm: float | None = None,
+) -> str:
+    base = f"{net} 过孔" if net else "无网络过孔"
+    if drill_mm is not None and pad_mm is not None and float(drill_mm) > 0 and float(pad_mm) > 0:
+        return f"{base}（Ø{float(drill_mm):g}/{float(pad_mm):g} mm）"
+    return base
 
 
 def _format_pad_subject_zh(pad: Pad) -> str:
     pad_id = (
-        f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or pad.pin or "未知")
+        f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or pad.pin or "")
     )
+    if pad_id:
+        if pad.net:
+            return f"焊盘 {pad_id}（{pad.net}）"
+        return f"焊盘 {pad_id}"
     if pad.net:
-        return f"焊盘 {pad_id}（{pad.net}）"
-    return f"焊盘 {pad_id}"
+        return f"独立焊盘（{pad.net}）"
+    return "独立焊盘"
 
 
 def _format_pour_subject_zh(poly: CopperPolygon) -> str:
     layer_zh = _layer_zh(poly.layer)
-    return f"{poly.net} {layer_zh}铺铜" if poly.net else f"{layer_zh}铺铜"
+    return f"{poly.net} {layer_zh}铺铜" if poly.net else f"无网络{layer_zh}铺铜"
 
 
 def _is_edge_exempt_connector(
@@ -1058,6 +1205,7 @@ def evaluate_constraints(
     # 5) Keepout polygon overlap check (traces, vias, pads, copper pours)
     if cfg.forbidden_keepout_overlap and board.keepouts:
         keepout_rule_src = "S4 默认基础规则：禁止受限图元侵入对应禁布区"
+        valid_keepouts: list[tuple[KeepoutRegion, Any]] = []
         for keepout in board.keepouts:
             if len(keepout.exterior_mm) < 3:
                 continue
@@ -1066,7 +1214,17 @@ def evaluate_constraints(
                 ko_poly = ko_poly.buffer(0)
             if ko_poly.is_empty:
                 continue
-            ko_target_zh = _describe_keepout_zh(keepout)
+            valid_keepouts.append((keepout, ko_poly))
+        total_keepouts = len(valid_keepouts)
+
+        for ko_idx, (keepout, ko_poly) in enumerate(valid_keepouts, start=1):
+            ko_target_zh, ko_nearby, ko_bbox = _describe_keepout_location_zh(
+                keepout,
+                ko_poly,
+                board,
+                keepout_idx=ko_idx,
+                total_keepouts=total_keepouts,
+            )
 
             if _keepout_prohibits(keepout, "trace"):
                 for trace in board.traces:
@@ -1081,6 +1239,7 @@ def evaluate_constraints(
                             getattr(inter, "area", 0.0) > 1e-8 or getattr(inter, "length", 0.0) > 0
                         ):
                             rep = inter.representative_point()
+                            ov_bbox = [round(float(v), 3) for v in inter.bounds]
                             t_subj = _format_trace_subject_zh(
                                 trace.net, trace.layer, trace.width_mm
                             )
@@ -1107,6 +1266,13 @@ def evaluate_constraints(
                                     headline_override=(
                                         f"进入禁止区域：{t_subj} 侵入 {ko_target_zh}"
                                     ),
+                                    extra={
+                                        "object_kind": "trace",
+                                        "object_kind_zh": "走线",
+                                        "keepout_bbox_mm": ko_bbox,
+                                        "overlap_bbox_mm": ov_bbox,
+                                        "nearby_refdes": ko_nearby or None,
+                                    },
                                 )
                             )
 
@@ -1124,7 +1290,10 @@ def evaluate_constraints(
                     if ko_poly.intersects(via_geom):
                         inter = ko_poly.intersection(via_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
-                            v_subj = _format_via_subject_zh(via.net)
+                            ov_bbox = [round(float(v), 3) for v in inter.bounds]
+                            v_subj = _format_via_subject_zh(
+                                via.net, drill_mm=via.drill_mm, pad_mm=via.pad_mm
+                            )
                             violations.append(
                                 _make_finding(
                                     rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
@@ -1148,6 +1317,13 @@ def evaluate_constraints(
                                     headline_override=(
                                         f"进入禁止区域：{v_subj} 侵入 {ko_target_zh}"
                                     ),
+                                    extra={
+                                        "object_kind": "via",
+                                        "object_kind_zh": "过孔",
+                                        "keepout_bbox_mm": ko_bbox,
+                                        "overlap_bbox_mm": ov_bbox,
+                                        "nearby_refdes": ko_nearby or None,
+                                    },
                                 )
                             )
 
@@ -1164,7 +1340,11 @@ def evaluate_constraints(
                     if ko_poly.intersects(pad_geom):
                         inter = ko_poly.intersection(pad_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
+                            ov_bbox = [round(float(v), 3) for v in inter.bounds]
                             p_subj = _format_pad_subject_zh(pad)
+                            pad_nearby = list(ko_nearby)
+                            if pad.refdes and pad.refdes not in pad_nearby:
+                                pad_nearby.insert(0, pad.refdes)
                             violations.append(
                                 _make_finding(
                                     rule_id="CONSTRAINT_KEEPOUT_OVERLAP",
@@ -1189,6 +1369,13 @@ def evaluate_constraints(
                                     headline_override=(
                                         f"进入禁止区域：{p_subj} 侵入 {ko_target_zh}"
                                     ),
+                                    extra={
+                                        "object_kind": "pad",
+                                        "object_kind_zh": "焊盘",
+                                        "keepout_bbox_mm": ko_bbox,
+                                        "overlap_bbox_mm": ov_bbox,
+                                        "nearby_refdes": pad_nearby or None,
+                                    },
                                 )
                             )
 
@@ -1203,6 +1390,7 @@ def evaluate_constraints(
                         inter = ko_poly.intersection(poly_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
                             rep = inter.representative_point()
+                            ov_bbox = [round(float(v), 3) for v in inter.bounds]
                             pour_subj = _format_pour_subject_zh(poly)
                             violations.append(
                                 _make_finding(
@@ -1227,6 +1415,13 @@ def evaluate_constraints(
                                     headline_override=(
                                         f"进入禁止区域：{pour_subj} 侵入 {ko_target_zh}"
                                     ),
+                                    extra={
+                                        "object_kind": "pour",
+                                        "object_kind_zh": "铺铜",
+                                        "keepout_bbox_mm": ko_bbox,
+                                        "overlap_bbox_mm": ov_bbox,
+                                        "nearby_refdes": ko_nearby or None,
+                                    },
                                 )
                             )
 
@@ -1860,8 +2055,8 @@ def _evaluate_rail_gates(
                         stage=stage_id,
                         net=rail.net,
                         message=(
-                            f"Rail '{rail.net}' peak temperature rise {tr:.2f} C exceeds "
-                            f"budget {gates.max_temp_rise_c:.2f} C."
+                            f"Rail '{rail.net}' peak temperature rise {tr:.2f} K exceeds "
+                            f"budget {gates.max_temp_rise_c:.2f} K."
                         ),
                         measured=tr,
                         limit=float(gates.max_temp_rise_c),
@@ -2493,6 +2688,47 @@ def _run_ci_pipeline(
                         )
                     )
 
+            elif stage_name == "netcheck":
+                try:
+                    from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
+                    from eprjphys.solvers.electrical_audit import run_netcheck
+
+                    schematic = (
+                        extract_schematic_layout_snapshot(board_p)
+                        if _is_jlc_container_path(board_p)
+                        else None
+                    )
+                    if schematic is None or not schematic.pins:
+                        stage_status = "skipped"
+                        stage_note = "未读取到原理图引脚，请连接包含原理图的嘉立创工程。"
+                    else:
+                        result = run_netcheck(schematic, _ensure_board_loaded())
+                        if result.stats.get("runnable") is False:
+                            raise ValueError("未读取到可比较的 PCB 网络")
+                        errors = result.error_count
+                        stage_metrics["electrical_netcheck_errors"] = errors
+                        metrics["electrical_errors"] = errors
+                        for item in result.findings:
+                            if item.severity in ("error", "warning", "warn"):
+                                stage_findings.append(
+                                    _make_finding(
+                                        rule_id=item.code,
+                                        severity="error" if item.severity == "error" else "warning",
+                                        stage=stage_id,
+                                        refdes=next(iter(item.refdes), None),
+                                        net=next(iter(item.nets), None),
+                                        message=item.message,
+                                    )
+                                )
+                except Exception as exc:
+                    stage_status = "fail"
+                    stage_findings.append(
+                        _make_finding(
+                            rule_id="NETCHECK_FAILED", severity="error", stage=stage_id,
+                            message=f"原理图网络核对失败，{exc}",
+                        )
+                    )
+
             elif stage_name == "bom_netlist":
                 if parse_failed:
                     stage_status = "skipped"
@@ -2647,8 +2883,8 @@ def _run_ci_pipeline(
                                             rule_id=e_item.code,
                                             severity="error" if e_sev == "error" else "warning",
                                             stage=stage_id,
-                                            refdes=e_item.refdes or None,
-                                            net=e_item.net or None,
+                                            refdes=next(iter(e_item.refdes), None),
+                                            net=next(iter(e_item.nets), None),
                                             message=e_item.message,
                                         )
                                     )
@@ -3075,7 +3311,7 @@ def _run_ci_pipeline(
                                         ),
                                         rule_source_zh=(
                                             "S4 默认基础规则：焊盘与阻焊真多边形检查"
-                                            "（可在 28 项签核判定线中开关）"
+                                            "（可在 签核判定线中开关）"
                                         ),
                                         is_default_rule=True,
                                     )
@@ -3409,7 +3645,11 @@ def _run_ci_pipeline(
                                     adapter.close(destroy=True)
 
                 # Optional 3D component-body collision check (cached OBJ or headless CLI)
-                if not parse_failed and getattr(gates, "enable_3d_collision", False):
+                if (
+                    not parse_failed
+                    and "netcheck" not in target_cfg.stages
+                    and getattr(gates, "enable_3d_collision", False)
+                ):
                     with contextlib.suppress(Exception):
                         from eprjphys.adapters.obj_mesh_loader import (
                             find_cached_audit3d_obj,
@@ -4049,7 +4289,7 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
     if metrics.get("worst_ir_drop_mv") is not None:
         qor_rows.append(("Worst IR-Drop", f"{metrics['worst_ir_drop_mv']} mV"))
     if metrics.get("worst_temp_rise_c") is not None:
-        qor_rows.append(("Worst Temp Rise", f"{metrics['worst_temp_rise_c']} °C"))
+        qor_rows.append(("Worst Temp Rise", f"{metrics['worst_temp_rise_c']} K"))
     if metrics.get("impedance_violations") is not None:
         qor_rows.append(("Impedance Violations", str(metrics["impedance_violations"])))
     if metrics.get("return_path_delta") is not None:

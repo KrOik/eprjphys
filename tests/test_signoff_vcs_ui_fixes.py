@@ -59,6 +59,7 @@ const sandbox = {{
     boardToken: 'tok1',
   }},
   CHECK_TARGET_LABELS: {{ 'tapeout-signoff': '投板终审' }},
+  selectedCheckStages: () => ['integrity','bom_netlist','semantic_diff','physics','constraints','native_drc'],
   checkTargetLabel: (t) => t === 'tapeout-signoff' ? '投板终审' : String(t || ''),
   escapeHtml: (s) => String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -583,6 +584,7 @@ def test_review_toolbar_css_allows_clean_wrapping() -> None:
 def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None:
     """Analytics localizes audit/padcheck errors, avoids HEAD overlap, disambiguates dropdowns."""
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
+    components_path = json.dumps(str(SRC_JS / "components.js"))
     script = f"""
 const fs = require('fs');
 const vm = require('vm');
@@ -650,6 +652,8 @@ const sandbox = {{
   }},
 }};
 vm.createContext(sandbox);
+sandbox.EDS.reading = vm.runInNewContext(
+  fs.readFileSync({components_path}, 'utf8') + '\\nEDS.reading');
 vm.runInContext(fs.readFileSync({ws_analytics_path}, 'utf8'), sandbox);
 
 const ctx = {{ project: {{ connected: true }} }};
@@ -945,3 +949,209 @@ console.log(JSON.stringify({{ allHtml, insHtml }}));
     assert "max-width: 520px;" in css_analytics
     assert "auto-fill" in css_analytics
     assert "auto-fill" in css_standard
+
+
+def test_signoff_severity_copy_and_keepout_locate_flow() -> None:
+    """Severity copy shows concise 严重/警告/通过 and keepout findings show object+region+locate."""
+    ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const registered = {{}};
+const locateCalls = [];
+const sandbox = {{
+  console,
+  setTimeout,
+  clearTimeout,
+  MIL_PER_MM: 39.37007874,
+  document: {{
+    addEventListener() {{}},
+    querySelector() {{ return null; }},
+  }},
+  window: {{}},
+  state: {{
+    vcs: {{
+      ciTarget: 'tapeout-signoff',
+      ciBusy: false,
+      ciReport: null,
+      boardPath: 'DEMO.eprj',
+      manifestTargets: {{}},
+    }},
+    filename: 'DEMO.eprj',
+    boardToken: 'tok1',
+  }},
+  CHECK_TARGET_LABELS: {{ 'tapeout-signoff': '投板终审' }},
+  selectedCheckStages: () => ['integrity','bom_netlist','semantic_diff','physics','constraints','native_drc'],
+  checkTargetLabel: (t) => t === 'tapeout-signoff' ? '投板终审' : String(t || ''),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  formatLayerDisplay: (l) => l === 'TopLayer' ? '顶层' : String(l || ''),
+  locateTarget(item, opts) {{ locateCalls.push({{ item, opts }}); }},
+  AppStore: {{
+    selection: null,
+    getRuleSpec: () => null,
+    select(s) {{ this.selection = s; }},
+  }},
+  Bus: {{ on() {{}} }},
+  EDS: {{
+    VerdictBadge: (lvl, opts) =>
+      '<span class="verdict-' + lvl + '">' + ((opts && opts.label) || lvl) + '</span>',
+    StageCard: (d) =>
+      '<div class="eds-stage-card" data-stage-id="' + d.stage_id + '">' + d.stage_id + '</div>',
+    MetricAtom: (o) => '<div class="eds-ma">' + (o.label || o.metricKey) + '=' +
+      (o.displayValue || o.value) + '</div>',
+    InspectorSection: (t, b) => '<section><h4>' + t + '</h4>' + b + '</section>',
+    TechDetails: (t, e) => '<details>' + t + '</details>',
+    EmptyState: (o) => '<div class="empty">' + o.title + '</div>',
+    formatOwnerShort: (s) => String(s || ''),
+  }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'signoff',
+    refreshActive() {{}},
+    updateToolbar() {{}},
+    updateBadges() {{}},
+    navigate() {{}},
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({ws_signoff_path}, 'utf8'), sandbox);
+
+const ctx = {{
+  board: {{ displayName: 'DEMO.eprj' }},
+  revision: {{ sha: 'abc1234', dirty: false }},
+}};
+
+const keepoutFinding = {{
+  rule_id: 'CONSTRAINT_KEEPOUT_OVERLAP',
+  rule_name: '进入禁止区域',
+  headline: '进入禁止区域：GND 顶层铺铜 侵入 顶层禁止铺铜区（Y1 附近 · (15.0, 15.0) mm）',
+  subject_zh: 'GND 顶层铺铜',
+  target_zh: '顶层禁止铺铜区（Y1 附近 · (15.0, 15.0) mm）',
+  nearby_refdes: ['Y1'],
+  measured: 6.0,
+  limit: 0.0,
+  limit_op: 'zero',
+  unit: 'mm²',
+  measured_text: '重叠面积 6.00 mm²，要求 0 mm²（禁止重叠）',
+  severity: 'error',
+  severity_text: '严重',
+  stage: 'S4:constraints',
+  net: 'GND',
+  layer: 'TopLayer',
+  x_mm: 13.0,
+  y_mm: 13.5,
+  keepout_bbox_mm: [10.0, 10.0, 20.0, 20.0],
+  overlap_bbox_mm: [12.0, 12.0, 14.0, 15.0],
+  blocks_signoff: true,
+  is_default_rule: true,
+}};
+const warnFinding = {{
+  rule_id: 'PADCHECK_SOLDERMASK',
+  rule_name: '阻焊检查',
+  headline: '阻焊检查：U1.1',
+  severity: 'warning',
+  severity_text: '警告',
+  stage: 'S4:constraints',
+  blocks_signoff: false,
+}};
+const passFinding = {{
+  rule_id: 'DEMO_PASS',
+  rule_name: '示例项',
+  headline: '示例项通过',
+  severity: 'pass',
+  severity_text: '通过',
+  stage: 'S4:constraints',
+  blocks_signoff: false,
+}};
+
+sandbox.state.vcs.ciReport = {{
+  status: 'fail',
+  target: 'tapeout-signoff',
+  source_integrity_verified: true,
+  stages: [
+    {{
+      id: 'S4:constraints',
+      name: 'constraints',
+      status: 'fail',
+      executed: true,
+      required: true,
+      finding_count: 3,
+    }},
+  ],
+  findings: [keepoutFinding, warnFinding, passFinding],
+  waived_findings: [],
+  signoff: {{ level: 'fail', stages_executed: 1, stages_total: 1, blocking_count: 1 }},
+}};
+
+const clickHandlers = [];
+const panel = {{
+  innerHTML: '',
+  querySelector: () => null,
+  querySelectorAll: (sel) => {{
+    if (sel === '.so-locate-btn[data-fid]') {{
+      return [{{
+        getAttribute: () => 'blk/S4%3Aconstraints/CONSTRAINT_KEEPOUT_OVERLAP/GND//0',
+        addEventListener: (ev, fn) => {{ if (ev === 'click') clickHandlers.push(fn); }},
+      }}];
+    }}
+    return [];
+  }},
+}};
+registered.signoff.render(panel, ctx);
+clickHandlers.forEach((fn) => fn({{ stopPropagation() {{}} }}));
+
+const findingInsHtml = registered.signoff.renderInspector(
+  {{ ws: 'signoff', kind: 'finding', id: 'f0', item: keepoutFinding }},
+  ctx
+);
+const stageInsHtml = registered.signoff.renderInspector(
+  {{ ws: 'signoff', kind: 'stage', id: 'S4:constraints',
+    item: sandbox.state.vcs.ciReport.stages[0] }},
+  ctx
+);
+
+console.log(JSON.stringify({{
+  listHtml: panel.innerHTML,
+  findingInsHtml,
+  stageInsHtml,
+  locateCalls,
+}}));
+"""
+    res = _run_node(script)
+    list_html = res["listHtml"]
+    finding_ins = res["findingInsHtml"]
+    stage_ins = res["stageInsHtml"]
+    locate_calls = res["locateCalls"]
+
+    # 1) Concise severity labels: no "会阻止投板终审" / "不阻止投板终审"
+    assert "会阻止投板终审" not in list_html
+    assert "不阻止投板终审" not in list_html
+    assert "会阻止投板终审" not in finding_ins
+    assert '>严重</span>' in list_html
+    assert '>警告</span>' in list_html
+    assert '>通过</span>' in list_html
+    assert '>严重</div>' in finding_ins
+
+    # 2) Keepout finding shows invading object, target region, nearby component, and locate buttons
+    assert "GND 顶层铺铜 侵入 顶层禁止铺铜区（Y1 附近 · (15.0, 15.0) mm）" in list_html
+    assert "进入的禁止区域" in finding_ins
+    assert "附近器件" in finding_ins
+    assert "Y1" in finding_ins
+    assert "GND 顶层铺铜 侵入 顶层禁止铺铜区（Y1 附近 · (15.0, 15.0) mm）" in stage_ins
+    assert "so-stage-locate-btn" in stage_ins
+
+    # 3) Direct canvas locate receives coordinates, tight zoom_box_mil, and human-readable label
+    assert len(locate_calls) == 1
+    call = locate_calls[0]
+    assert call["item"]["x_mm"] == 13.0
+    assert call["item"]["y_mm"] == 13.5
+    assert isinstance(call["item"]["zoom_box_mil"], list) and len(call["item"]["zoom_box_mil"]) == 4
+    assert "GND 顶层铺铜" in call["opts"]["label"]
+    assert "顶层禁止铺铜区" in call["opts"]["label"]
+

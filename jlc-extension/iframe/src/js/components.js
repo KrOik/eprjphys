@@ -1,6 +1,44 @@
   // ===== EDS Reusable Components (docs/design/ui-spec.md section 12) =====
   // Pure renderers using ONLY EDS token variables (zero raw hex, >=11px floor).
   const EDS = (() => {
+    // Presentation only. Gate comparisons and exports retain native values.
+    function reading(value, digits = 2) {
+      if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+      const n = Number(value);
+      const fixed = n.toFixed(digits);
+      return n !== 0 && Math.abs(n) < 10 ** (1 - digits) && Number(fixed) !== n
+        ? String(Number(n.toPrecision(3))) : fixed;
+    }
+
+    function currentScale(values) {
+      const peak = values.reduce((a, v) => Number.isFinite(Number(v)) ? Math.max(a, Math.abs(v)) : a, 0);
+      if (peak > 0 && peak < 0.001) return { factor: 1e6, unit: 'µA' };
+      if (peak > 0 && peak < 1) return { factor: 1000, unit: 'mA' };
+      return { factor: 1, unit: 'A' };
+    }
+
+    function currents(values, separator = ' / ') {
+      const { factor, unit } = currentScale(values);
+      return values.map(v => v == null || v === '' ? '—' : reading(v * factor, 2)).join(separator) + ' ' + unit;
+    }
+
+    function inductance(nh) {
+      if (nh == null || nh === '' || !Number.isFinite(Number(nh))) return '—';
+      return Math.abs(nh) > 0 && Math.abs(nh) < 1
+        ? reading(nh * 1000) + ' pH' : reading(nh) + ' nH';
+    }
+
+    function scaleSeries(values, factor) {
+      return values.map(v => v == null || v === '' || !Number.isFinite(Number(v)) ? null : v * factor);
+    }
+
+    function frequency(hz) {
+      if (hz == null || hz === '' || !Number.isFinite(Number(hz)) || hz < 0) return '—';
+      if (Number(hz) === 0) return 'DC (0 Hz)';
+      const [scale, unit] = hz >= 1e9 ? [1e9, 'GHz'] : hz >= 1e6 ? [1e6, 'MHz'] : hz >= 1e3 ? [1e3, 'kHz'] : [1, 'Hz'];
+      return Number((hz / scale).toPrecision(6)) + ' ' + unit;
+    }
+
     const VERDICT_META = {
       full: { icon: '✓', label: '完整签核通过', cls: 'lvl-full' },
       pass: { icon: '✓', label: '通过', cls: 'lvl-pass' },
@@ -85,10 +123,10 @@
       if (!cond || typeof cond !== 'object') return '';
       const parts = [];
       if (cond.current_a != null && Number.isFinite(Number(cond.current_a))) {
-        parts.push(Number(cond.current_a).toFixed(1) + ' A');
+        parts.push(currents([cond.current_a]));
       }
       if (cond.voltage_v != null && Number.isFinite(Number(cond.voltage_v))) {
-        parts.push(Number(cond.voltage_v).toFixed(1) + ' V');
+        parts.push(reading(cond.voltage_v, 2) + ' V');
       }
       if (cond.ambient_c != null && Number.isFinite(Number(cond.ambient_c))) {
         parts.push(Number(cond.ambient_c).toFixed(0) + ' °C');
@@ -132,14 +170,15 @@
       const n = edsNum(delta);
       if (n == null) return '<span class="eds-quality dir-neutral">—</span>';
       const spec = AppStore.getMetricSpec(metricKey);
-      const u = unit != null ? unit : (spec ? spec.unit : '');
+      const rawUnit = unit != null ? unit : (spec ? spec.unit : '');
+      const u = rawUnit === '°C' ? 'K' : rawUnit;
       const d = digits != null ? digits : (spec && spec.digits != null ? spec.digits : 2);
       const dir = AppStore.qualityDirection(metricKey, n);
       const arrow = n > 0 ? '▲' : (n < 0 ? '▼' : '·');
       const sign = n > 0 ? '+' : '';
       return '<span class="eds-quality dir-' + dir + '" title="方向判定: ' + escapeHtml(dir) + '">' +
         '<span aria-hidden="true">' + arrow + '</span>' +
-        '<span>' + escapeHtml(sign + n.toFixed(d) + (u ? (' ' + u) : '')) + '</span>' +
+        '<span>' + escapeHtml(sign + reading(n, d) + (u ? (' ' + u) : '')) + '</span>' +
         '</span>';
     }
 
@@ -161,7 +200,7 @@
       const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
       const rawLabel = o.label || (o.metricKey && METRIC_FALLBACK_LABELS[o.metricKey]) || (spec ? spec.label_zh : (o.metricKey || '指标'));
       const label = String(rawLabel || '指标').replace(/高危/g, '高风险'); // eds-allow: copy
-      const unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
+      let unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
       const digits = o.digits != null ? o.digits : (spec && spec.digits != null ? spec.digits : 1);
       const isDelta = o.kind === 'delta' || (spec && spec.kind === 'delta');
       const valNum = edsNum(o.value);
@@ -170,7 +209,11 @@
         valText = String(o.displayValue);
       } else if (valNum != null) {
         const prefix = isDelta && valNum > 0 ? '+' : '';
-        valText = prefix + valNum.toFixed(digits);
+        valText = prefix + reading(valNum, digits);
+        if (unit === 'MHz' && !isDelta && o.baseline == null && valNum >= 0) {
+          valText = frequency(valNum * 1e6);
+          unit = '';
+        }
       }
       const sevCls = o.severity ? (' sev-' + o.severity) : (valNum == null && o.displayValue == null ? ' sev-muted' : '');
       const prov = o.provenance || {};
@@ -186,6 +229,8 @@
 
       const tooltipParts = [];
       if (o.title) tooltipParts.push(o.title);
+      if (valNum != null) tooltipParts.push(label + ' ' + valText + (unit ? ' ' + unit : ''));
+      if (o.subtext) tooltipParts.push(o.subtext);
       if (scopeChip) tooltipParts.push('范围: ' + scopeChip);
       if (revChip) tooltipParts.push('版本: ' + revChip);
       if (condChip) tooltipParts.push('工况: ' + condChip);
@@ -364,7 +409,7 @@
       const seenTickLabels = new Set();
       const gridTicks = [];
       rawTicks.forEach((tv) => {
-        const lbl = tv.toFixed(digits);
+        const lbl = reading(tv, digits);
         if (!seenTickLabels.has(lbl)) {
           seenTickLabels.add(lbl);
           gridTicks.push({ value: tv, label: lbl });
@@ -382,7 +427,7 @@
         const tyNum = yAt(threshold);
         const ty = tyNum.toFixed(1);
         const thLblY = (tyNum < padT + 16 ? (tyNum + 12) : (tyNum - 4)).toFixed(1);
-        const thLbl = (o.thresholdLabel || '阈值') + ' ' + threshold.toFixed(digits) + (unit ? (' ' + unit) : '');
+        const thLbl = (o.thresholdLabel || '阈值') + ' ' + reading(threshold, digits) + (unit ? (' ' + unit) : '');
         thresholdSvg =
           '<line class="eds-trend-threshold" x1="' + padL + '" y1="' + ty + '" x2="' + (w - padR) + '" y2="' + ty + '"/>' +
           '<text class="eds-trend-threshold-lbl" x="' + (w - padR - 2) + '" y="' + thLblY + '" text-anchor="end">' +
@@ -451,7 +496,7 @@
           xTickSvg = '<text class="eds-trend-tick" x="' + tickX + '" y="' + (h - 7) + '" text-anchor="' + tickAnchor + '">' + escapeHtml(lbl) + '</text>';
         }
         return '<circle class="eds-trend-dot dir-' + dir + (isHead ? ' is-head' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (isHead ? '4.5' : '3.5') + '">' +
-          '<title>' + escapeHtml(lbl + ': ' + Number(p.value).toFixed(digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
+          '<title>' + escapeHtml(lbl + ': ' + reading(Number(p.value), digits) + (unit ? (' ' + unit) : '')) + '</title></circle>' +
           headLbl +
           xTickSvg;
       }).join('');
@@ -460,7 +505,7 @@
         ? '<text class="eds-trend-tick eds-trend-unit" x="' + (padL - 6) + '" y="' + (padT - 11) + '" text-anchor="end">' + escapeHtml(unit) + '</text>'
         : '';
 
-      const latestValStr = (isStepDelta && latestValNum > 0 ? '+' : '') + latestValNum.toFixed(digits) + (unit ? (' ' + unit) : '');
+      const latestValStr = (isStepDelta && latestValNum > 0 ? '+' : '') + reading(latestValNum, digits) + (unit ? (' ' + unit) : '');
       let latestBadgeHtml = '';
       if (!latestSameCond) {
         latestBadgeHtml = '<span class="eds-ma-chip chip-incomparable">工况变更</span>';
@@ -617,10 +662,13 @@
         notifyResize(null);
       };
 
-      const getCurrentSize = () => {
+      const getVisualSize = () => {
         const rect = sizeEl.getBoundingClientRect();
         return dir === 'horizontal' ? rect.width : rect.height;
       };
+      // Layout CSS sizes are unscaled. Pointer coordinates and bounding boxes
+      // include the workbench's UI scale (and any enclosing transforms).
+      const getCurrentSize = () => (dir === 'horizontal' ? sizeEl.offsetWidth : sizeEl.offsetHeight) || getVisualSize();
 
       // Restore persisted size on attach
       if (storageKey) {
@@ -632,41 +680,49 @@
         } catch (_) {}
       }
 
-      let dragging = false;
+      let dragPointer = null;
+      let dragScale = 1;
       let startPos = 0;
       let startSize = 0;
       let lastSize = null;
       const bodyCls = dir === 'horizontal' ? 'eds-resizing-h' : 'eds-resizing-v';
 
       const onPointerDown = (ev) => {
-        if (ev.button !== 0) return;
+        if (ev.button !== 0 || ev.isPrimary === false || dragPointer != null) return;
         ev.preventDefault();
-        dragging = true;
+        dragPointer = ev.pointerId;
         startPos = dir === 'horizontal' ? ev.clientX : ev.clientY;
         startSize = getCurrentSize();
-        lastSize = startSize;
+        dragScale = startSize > 0 ? getVisualSize() / startSize || 1 : 1;
+        lastSize = null;
         handleEl.classList.add('is-dragging');
         document.body.classList.add(bodyCls);
+        window.addEventListener('blur', endDrag);
+        window.addEventListener('pointerup', endDrag, true);
+        window.addEventListener('pointercancel', endDrag, true);
         if (typeof handleEl.setPointerCapture === 'function') {
           try { handleEl.setPointerCapture(ev.pointerId); } catch (_) {}
         }
       };
 
       const onPointerMove = (ev) => {
-        if (!dragging) return;
+        if (dragPointer == null || ev.pointerId !== dragPointer) return;
+        if (!(ev.buttons & 1)) return endDrag(ev);
         const pos = dir === 'horizontal' ? ev.clientX : ev.clientY;
-        const delta = (pos - startPos) * (invert ? -1 : 1);
+        const delta = (pos - startPos) / dragScale * (invert ? -1 : 1);
         lastSize = applySize(startSize + delta, false);
       };
 
       const endDrag = (ev) => {
-        if (!dragging) return;
-        dragging = false;
+        if (dragPointer == null || (ev?.pointerId != null && ev.pointerId !== dragPointer)) return;
+        const id = dragPointer;
+        dragPointer = null;
+        window.removeEventListener('blur', endDrag);
+        window.removeEventListener('pointerup', endDrag, true);
+        window.removeEventListener('pointercancel', endDrag, true);
         handleEl.classList.remove('is-dragging');
         document.body.classList.remove(bodyCls);
-        if (ev && typeof handleEl.releasePointerCapture === 'function') {
-          try { handleEl.releasePointerCapture(ev.pointerId); } catch (_) {}
-        }
+        if (handleEl.hasPointerCapture?.(id)) handleEl.releasePointerCapture(id);
         if (lastSize != null && storageKey) {
           try { localStorage.setItem(storageKey, String(lastSize)); } catch (_) {}
         }
@@ -694,8 +750,7 @@
 
       handleEl.addEventListener('pointerdown', onPointerDown);
       handleEl.addEventListener('pointermove', onPointerMove);
-      handleEl.addEventListener('pointerup', endDrag);
-      handleEl.addEventListener('pointercancel', endDrag);
+      handleEl.addEventListener('lostpointercapture', endDrag);
       handleEl.addEventListener('dblclick', onDblClick);
       handleEl.addEventListener('keydown', onKeyDown);
 
@@ -704,10 +759,10 @@
         getSize: getCurrentSize,
         reset: resetSize,
         destroy: () => {
+          endDrag();
           handleEl.removeEventListener('pointerdown', onPointerDown);
           handleEl.removeEventListener('pointermove', onPointerMove);
-          handleEl.removeEventListener('pointerup', endDrag);
-          handleEl.removeEventListener('pointercancel', endDrag);
+          handleEl.removeEventListener('lostpointercapture', endDrag);
           handleEl.removeEventListener('dblclick', onDblClick);
           handleEl.removeEventListener('keydown', onKeyDown);
         },
@@ -804,6 +859,7 @@
     }
 
     return {
+      reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
       MetricAtom,
       VerdictBadge,

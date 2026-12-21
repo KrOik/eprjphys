@@ -85,6 +85,24 @@ def _headroom(cap: Capacity, j: int) -> dict | None:
         if not np.isclose(background.sum(), total, rtol=1e-6, atol=1e-12):
             return None
     result = cap.rating(direction, background)
+    # A port question must respect the remaining supply and device budgets.
+    if result["status"] == "estimated":
+        constraints = [(spec.supply_limit_a, background.sum(), direction.sum())]
+        constraints.extend(
+            (spec.load_limits_a.get(r), background[k], direction[k])
+            for k, r in enumerate(spec.loads)
+        )
+        for limit, base, slope in constraints:
+            if limit is None:
+                continue
+            if base > limit and slope >= 0:
+                return None
+            if slope > 0 and (limit - base) / slope < result["i_max_a"]:
+                result = dict(
+                    result, i_max_a=float((limit - base) / slope), limiter="current_budget"
+                )
+        if result["i_max_a"] <= 0:
+            return None
     if mode == "fixed_total" and (result["status"] != "estimated" or result["i_max_a"] >= total):
         return None  # No decision change anywhere in the possible range.
     context = {r: float(v) for r, v in zip(spec.loads, background, strict=True) if v > 0}
@@ -280,7 +298,10 @@ def _question(spec: EnvelopeSpec, report: dict) -> dict | None:
 
 def _solve(board: BoardGeometry, spec: EnvelopeSpec) -> dict:
     result = {
-        "version": 1,
+        "version": 3,
+        "scope": "pcb_conductors",
+        "supply_limit_a": spec.supply_limit_a,
+        "load_limits_a": spec.load_limits_a,
         "net": spec.net,
         "source_refs": list(spec.sources),
         "signoff": False,
@@ -412,9 +433,27 @@ def _solve(board: BoardGeometry, spec: EnvelopeSpec) -> dict:
     if "allocation" in report:
         try:
             total, split = cap.best_split()
-            report["allocation"]["best_case"] = {"i_max_a": total, "fractions": split}
+            report["allocation"]["best_case"] = {
+                "i_max_a": total,
+                "fractions": split,
+                "scope": "copper_only_free_split",
+                "is_operating_assumption": False,
+            }
         except ValueError:
             report["allocation"]["best_case"] = {"status": "unresolved"}
+        alloc = report["allocation"]
+        requested = alloc.get("requested_split", {})
+        if requested.get("split_basis") == "equal_per_pad" and len(requested["fractions"]) > 1:
+            # Optional connectors cannot absorb current from the declared load.
+            primary = [r for r in report["branches"] if r["ref"] in spec.primary]
+            low = min(min(r["i_max_a"], spec.load_limits_a.get(r["ref"], np.inf)) for r in primary)
+            requested["any_split_limit_a"] = low
+            if requested.get("requested_a", 0) > low:
+                try:
+                    high = cap.best_split(primary_only=True)[0]
+                    requested["all_splits_exceed"] = requested["requested_a"] > high * (1 + 1e-7)
+                except ValueError:
+                    requested["all_splits_exceed"] = None
     return {**result, **report}
 
 
@@ -434,39 +473,147 @@ def _summarize(report: dict) -> dict:
             "resolution_cap": "网格上限不足以分辨局部窄口",
         }.get(report.get("reason"), "没有可核实的完整供电路径")
         return {"decision": "unknown", "summary_zh": f"{net} {why}。"}
-    alloc = report["allocation"]
-    worst = alloc["worst_case"]
-    best = alloc["best_case"].get("i_max_a")
-    requested = alloc.get("requested_split", {})
-    current = requested.get("requested_a")
-    decision = "unknown"
-    basis = "连通支路中，" if report["status"] == "partial" else ""
-    text = f"{net} {basis}{worst['ref']} 单独取电最先受限，约 {worst['i_max_a']:.3g} A。"
-    if len(report["transfer_mohm"]["refs"]) > 1:
-        nominal = alloc["nominal"]
-        if nominal["basis"] == "onboard_only":
-            text += f"只带板载负载约 {nominal['i_max_a']:.3g} A。"
-        if best is not None:
-            text += f"优化分流后合计最多约 {best:.3g} A，各支路上限不能相加。"
-    if report["operating_current_a"] is None:
-        text += "实际电流未知，1 A 仅用于计算。"
-    elif current is not None:
-        decision = requested["decision"]
-        # Per-pad shares are only a scenario. Do not let that scenario
-        # decide the verdict when another feasible allocation reverses it.
-        if (
-            requested.get("split_basis") == "equal_per_pad"
-            and len(requested["fractions"]) > 1
-            and current > worst["i_max_a"]
-            and (best is None or current <= best)
-        ):
-            decision = "allocation_sensitive"
-        text += {
-            "within": "给定工况在估算范围内。",
-            "exceeds": "给定工况超出估算范围。",
-            "allocation_sensitive": "是否超限取决于实际分流。",
-        }[decision]
-    return {"summary_zh": text, "decision": decision}
+    split = report["allocation"].get("requested_split", {})
+    decision = split.get("decision", "unknown")
+    if "all_splits_exceed" in split:
+        decision = "exceeds" if split["all_splits_exceed"] else "allocation_sensitive"
+    return {"decision": decision}
+
+
+def _amps(value: float) -> str:
+    return f"{value * 1000:.4g} mA" if abs(value) < 1 else f"{value:.4g} A"
+
+
+def _power_summary(report: dict, spec: EnvelopeSpec, split: dict) -> None:
+    """Only scale a verified load pattern, never a free or equal-pad split."""
+    current = spec.plan.operating_current_a
+    supply = spec.supply_limit_a
+    net = spec.net
+    missing = sorted(set(spec.primary).difference(spec.load_limits_a))
+    complete = report["status"] == "estimated" and bool(split.get("fractions"))
+    fixed = complete and "any_split_limit_a" not in split
+    labels = {"drop": "压降", "via": "过孔载流", "thermal_neck": "走线温升"}
+    copper = labels.get(split.get("limiter"), "铜路载流")
+    capacity = margin = limiting = None
+    if fixed and supply is not None and not missing:
+        limits = [(supply, "供电预算"), (split["i_max_a"], copper)]
+        limits.extend(
+            (spec.load_limits_a[ref] / fraction, f"{ref} 支路限值")
+            for ref, fraction in split["fractions"].items()
+            if fraction > 0
+        )
+        capacity, limiting = min(limits, key=lambda item: item[0])
+        if current is not None:
+            margin = capacity - current
+            if abs(margin) < 1e-12:
+                margin = 0.0
+
+    # A complete onboard draft is informative but cannot establish a verdict.
+    onboard = set(spec.primary) - set(spec.external)
+    draft = None
+    if (
+        current is None
+        and complete
+        and onboard
+        and not spec.currents
+        and onboard.issubset(spec.nominal_currents)
+    ):
+        draft = sum(spec.nominal_currents[ref] for ref in sorted(onboard))
+    report["power_budget"] = {
+        "estimated_onboard_a": draft,
+        "capacity_a": capacity,
+        "margin_a": margin,
+        "limiting_factor_zh": limiting,
+        "missing_limit_refs": missing,
+        "fixed_split": fixed,
+    }
+    violations = report["limit_violations"]
+    if violations:
+        text = violations[0]
+        if margin is not None and margin < 0:
+            text += f"，按当前比例缺口 {_amps(-margin)}，受{limiting}限制"
+        elif supply is not None and current is not None and current > supply + 1e-12:
+            text += f"，供电预算缺口 {_amps(current - supply)}"
+    elif "summary_zh" in report:
+        return  # Preserve specific mesh, connectivity and role diagnostics.
+    elif report["decision"] == "exceeds":
+        if split.get("all_splits_exceed"):
+            text = f"负载 {_amps(current)}，任何支路分配均超限"
+        else:
+            text = f"负载 {_amps(current)} 超过{copper}约束下的上限 {_amps(split['i_max_a'])}"
+    elif report["decision"] == "allocation_sensitive":
+        text = f"负载 {_amps(current)}，请补充各支路电流以判断是否超限"
+    elif margin is not None:
+        text = (
+            f"负载 {_amps(current)}，按当前比例可用约 {_amps(capacity)}，"
+            f"余量 {_amps(margin)}，受{limiting}限制"
+        )
+    elif report["decision"] == "within":
+        text = f"负载 {_amps(current)}，任意分流均未超限，需明确支路电流才能估算余量"
+    else:
+        needs = []
+        if supply is None:
+            needs.append("供电预算")
+        if current is None:
+            needs.append("负载电流")
+        elif not split.get("requested_a"):
+            needs.append("总电流与支路分配")
+        if missing and supply is not None and current is not None:
+            needs.append("器件限值")
+        if report["status"] == "partial":
+            needs.append("未连通支路")
+        known = ""
+        if current is not None and split.get("requested_a"):
+            known = f"负载 {_amps(current)}，"
+        elif draft is not None:
+            known = f"板载负载估计 {_amps(draft)}，"
+        if capacity is not None:
+            known += f"按当前比例可用约 {_amps(capacity)}，"
+        pending = "供电能力待确认" if capacity is None else "余量待确认"
+        text = known + pending + "，请核对" + "和".join(needs)
+    report["summary_zh"] = f"{net} {text}。"
+
+
+def _check_limits(report: dict, spec: EnvelopeSpec) -> None:
+    current = spec.plan.operating_current_a
+    supply = spec.supply_limit_a
+    split = report.get("allocation", {}).get("requested_split", {})
+    violations = []
+    if supply is not None and current is not None and current > supply + 1e-12:
+        violations.append(f"负载 {current:.4g} A 超过供电预算 {supply:.4g} A")
+    # Explicit amperes remain checkable even if the mesh or role inference fails.
+    loads = {}
+    if current is not None and "requested_a" in split and "any_split_limit_a" not in split:
+        loads = {ref: current * ratio for ref, ratio in split["fractions"].items()}
+    elif current is not None and len(spec.primary) == 1:
+        loads[spec.primary[0]] = current
+    elif current is not None and np.isclose(sum(spec.currents.values()), current, atol=1e-12):
+        for key, amps in spec.currents.items():
+            ref = key.split(".", 1)[0]
+            loads[ref] = loads.get(ref, 0.0) + amps
+    for ref, amps in loads.items():
+        limit = spec.load_limits_a.get(ref)
+        if limit is not None and amps > limit + 1e-12:
+            violations.append(f"{ref} 负载 {amps:.4g} A 超过支路限值 {limit:.4g} A")
+    if violations:
+        report["decision"] = "exceeds"
+        report["question"] = None
+    report["limit_violations"] = violations
+    if report["decision"] == "within" and (
+        supply is None
+        or not set(spec.primary).issubset(spec.load_limits_a)
+        or report["status"] != "estimated"
+    ):
+        report["decision"] = "unknown"
+    _power_summary(report, spec, split)
+
+
+def envelope_health(health: str, report: dict) -> str:
+    if report.get("decision") == "exceeds":
+        return "error"
+    if health == "ok" and report.get("decision") == "allocation_sensitive":
+        return "warn"
+    return health
 
 
 def solve_safe_current_envelope(board: BoardGeometry, spec: EnvelopeSpec) -> dict[str, Any]:
@@ -476,6 +623,7 @@ def solve_safe_current_envelope(board: BoardGeometry, spec: EnvelopeSpec) -> dic
     try:
         report = _solve(board, spec)
         report.update(_summarize(report))
+        _check_limits(report, spec)
         status = "ok" if report["status"] in {"estimated", "partial"} else "error"
         return report
     finally:

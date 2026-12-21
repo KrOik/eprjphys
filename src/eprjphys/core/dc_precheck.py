@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from eprjphys.core.intent import DEFAULT_MAX_IR_DROP_MV, UNIT_CURRENT_A, PowerRailIntent
@@ -255,6 +255,8 @@ class EnvelopeSpec:
     gnd_net: str | None
     role_conflict_ref: str | None
     nominal_currents: dict[str, float]
+    supply_limit_a: float | None = None
+    load_limits_a: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> EnvelopeSpec:
@@ -348,6 +350,8 @@ def envelope_spec(
         gnd_net or (rail.return_gnd_net if rail else None),
         role_conflict,
         nominal,
+        rail.supply_limit_a if rail else None,
+        dict(rail.load_limits_a) if rail else {},
     )
 
 

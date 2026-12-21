@@ -74,6 +74,35 @@ def detected(board):
     return cap
 
 
+@pytest.mark.parametrize("double", [False, True])
+def test_plane_images_split_the_barrel_and_respect_reference_slots(double):
+    from eprjphys.solvers.decap_mounting import MountingIndex, extract_mounting
+    from eprjphys.solvers.mesh_25d import _board_layer_z_positions_mm
+
+    board = coupon(double)
+    z = _board_layer_z_positions_mm(board)
+
+    def solve(enabled):
+        index = MountingIndex(board, z, plane_images=enabled)
+        return extract_mounting(index, *board.pads[:2])
+
+    free = solve(False)[0]
+    value, *_, details = solve(True)
+    assert 0 < value < free
+    assert details["reference_layer"] == "G"
+    assert details["magnetic_model"] == "pec_images"
+    matrix = np.array(details["partial_inductance_nh"])
+    assert np.linalg.eigvalsh(matrix).min() > 0
+    np.testing.assert_allclose(matrix, matrix.T)
+    for name in ("power", "ground"):
+        assert sum(p["current_fraction"] for p in details[name]) == pytest.approx(1)
+    slot = ((4.9, 3.5), (5.1, 3.5), (5.1, 5.5), (4.9, 5.5))
+    board.polygons[0] = replace(board.polygons[0], holes_mm=(slot,))
+    split, *_, details = solve(True)
+    assert details["magnetic_model"] == "free_space"
+    assert split == pytest.approx(free, rel=1e-10, abs=1e-18)
+
+
 def test_port_preview_defers_mounting_and_reuses_full_extraction(monkeypatch):
     from eprjphys.solvers import gnd_return as gnd
 

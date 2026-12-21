@@ -110,13 +110,13 @@
               <label for="gndMapModeSelect">场量</label>
               <select id="gndMapModeSelect" data-term="j_mag" aria-label="选择场图模式" title="选择回流场显示的物理量">
                 <option value="j_a_mm2" title="电流密度 |J| (A/mm²)">电流密度 |J|</option>
-                <option value="v_mv" title="地弹 |V| (mV/A)">地弹 |V|</option>
+                <option value="v_mv" title="1 A 注入时的地电位幅值，实际地弹见组3">地电位 |V|</option>
               </select>
               <label for="gndVectorMode">叠加</label>
               <select id="gndVectorMode" title="底图为场量幅值，矢量和流线表示当前相位下的电流">
-                <option value="none" title="仅幅值">仅幅值</option>
+                <option value="stream" selected title="沿回流方向移动的箭头">流动箭头</option>
                 <option value="vectors" title="电流矢量">电流矢量</option>
-                <option value="stream" title="电流流线">电流流线</option>
+                <option value="none" title="仅幅值">仅幅值</option>
               </select>
               <div class="gnd-checks">
                 <label title="按当前量程每隔 1/8 绘制等值线"><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
@@ -161,7 +161,9 @@
             <button type="button" data-field-view="after" aria-pressed="false" disabled title="查看试算修改后的回流场分布">改后</button>
             <button type="button" data-term="delta_j" data-field-view="delta" aria-pressed="false" disabled title="改后幅值减改前幅值，矢量、流线和过孔显示改后电流">Δ|J|</button>
           </div>
-          <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="在铜皮上点击放置虚拟地过孔，对比加孔前后的回流电流密度与阻抗变化（仅试算，不修改原 PCB）">虚拟加孔试算</button>
+          <button id="btnGndCompareSweep" type="button" hidden title="播放当前对比视图随频率的变化">播放对比</button>
+          <button id="btnGndNoise" type="button" title="查看敏感端噪声频谱、时域波形与上升时间扫描">地回流噪声</button>
+          <button id="btnGndPlaceVia" type="button" aria-pressed="false" title="选择候选地回流过孔，对比补偿前后的回流电流密度与阻抗">尝试补偿地回流过孔</button>
           <button id="btnGndFit" type="button" title="双击画布也可复位">适配视图</button>
           <button id="btnGndExpand" type="button" aria-expanded="false" title="展开全屏回流场图或返回四组联动曲线">展开场图</button>
         </div>
@@ -173,9 +175,9 @@
           </div>
           <div class="gnd-map-canvas-wrap">
             <div class="gnd-trial-bar" id="gndTrialBar" hidden>
-              <span class="gnd-trial-hint" id="gndTrialHint">试算模式：在下方铜皮上点击放置虚拟地过孔（已放 0 颗，不改原板）</span>
+              <span class="gnd-trial-hint" id="gndTrialHint">点击绿色网格选择地回流过孔</span>
               <span class="gnd-trial-actions">
-                <button type="button" id="btnGndTrialRun" class="btn btn-xs btn-primary" disabled>运行加孔对比</button>
+                <button type="button" id="btnGndTrialRun" class="btn btn-xs btn-primary" disabled>运行补偿对比</button>
                 <button type="button" id="btnGndTrialUndo" class="btn btn-xs" disabled>撤销</button>
                 <button type="button" id="btnGndTrialClear" class="btn btn-xs" disabled>清空</button>
                 <button type="button" id="btnGndTrialExit" class="btn btn-xs btn-ghost">退出试算</button>

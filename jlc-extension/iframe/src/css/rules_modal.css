@@ -559,6 +559,24 @@
   cursor: pointer;
   user-select: none;
 }
+.jlc-mf-group-meta {
+  margin-left: var(--sp-2);
+  font-size: var(--fs-meta);
+  font-weight: normal;
+  color: var(--text-muted);
+}
+.jlc-mf-optin-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-muted);
+  background: var(--bg-control);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  vertical-align: middle;
+}
 .jlc-mf-row-disabled {
   opacity: 0.56;
 }
@@ -612,4 +630,90 @@
   width: 44px;
   text-align: center;
   padding: 4px 2px;
+}
+
+/* Power-Intent Preset Toolbar & Citation Strip */
+.jlc-mf-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+.jlc-mf-preset-filter {
+  width: 152px;
+  flex: 0 0 152px;
+  height: 26px;
+}
+.jlc-mf-preset-select {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 100%;
+  height: 26px;
+}
+.jlc-mf-preset-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.jlc-mf-preset-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin: -2px 0 8px;
+  padding: 5px 8px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.jlc-mf-preset-src-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: var(--radius);
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+  font-size: 11px;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+.jlc-mf-preset-src-text {
+  color: var(--text-primary);
+  font-weight: var(--fw-strong);
+}
+.jlc-mf-preset-summary {
+  color: var(--text-secondary);
+}
+.dev-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  width: 100%;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+.dev-preset-select {
+  flex: 1 1 160px;
+  min-width: 140px;
+  max-width: 260px;
+  height: 22px;
+  font-size: var(--fs-meta);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  padding: 0 4px;
 }

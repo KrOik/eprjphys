@@ -46,6 +46,10 @@ class CrossSection2D:
     sheets: tuple[tuple[float, float, float], ...] = ()
     partner_z_mm: float = 0
     ignored_overlapping_pour: bool = False
+    partner_t_mm: float | None = None
+
+    def thickness(self, index):
+        return self.partner_t_mm if index == 1 and self.partner_t_mm is not None else self.t_mm
 
     def conductors(self):
         w = self.width_mm
@@ -129,8 +133,7 @@ def extract_cross_section(
         for part in getattr(hit, "geoms", [hit]):
             if part.length > 1e-6:
                 xs = [
-                    round(float((np.array(p) - mid) @ normal), interval_digits)
-                    for p in part.coords
+                    round(float((np.array(p) - mid) @ normal), interval_digits) for p in part.coords
                 ]
                 lo_x, hi_x = min(xs), max(xs)
                 if hi_x > lo_x:
@@ -312,7 +315,8 @@ def _mesh(xs, res, backend="fem"):
         for a, b, _ in traces:
             edges.extend([a + xs.undercut_mm / 2, b - xs.undercut_mm / 2])
     pad = 10 * max(h, min(xs.width_mm, 3 * h))
-    top = t + (xs.upper_h_mm or pad)
+    trace_tops = [y + xs.thickness(i) for i, (_, _, y) in enumerate(traces)]
+    top = t + xs.upper_h_mm if xs.upper_h_mm else max(trace_tops) + pad
     z_knots = [
         -h,
         0,
@@ -321,7 +325,8 @@ def _mesh(xs, res, backend="fem"):
         t + xs.mask_mm,
         xs.mask_base_mm,
         *[v for a, b, _ in xs.sheets for v in (a, b)],
-        *[v for _, _, y in traces for v in (y, y + t)],
+        *[y for _, _, y in traces],
+        *trace_tops,
     ]
     if backend != "fem":
         x = _axis([min(edges) - pad, *edges, max(edges) + pad], h, res)
@@ -380,8 +385,9 @@ def _labels(xs, x, z):
     for a, b in xs.coplanar_mm:
         labels[between(x, a, b) & between(z, 0, xs.t_mm)] = 0
     for i, (a, b, y) in enumerate(xs.conductors(), 1):
-        cut = (z - y) * xs.undercut_mm / (2 * max(xs.t_mm, tol))
-        metal = between(x, a + cut, b - cut) & between(z, y, y + xs.t_mm)
+        thickness = xs.thickness(i - 1)
+        cut = (z - y) * xs.undercut_mm / (2 * max(thickness, tol))
+        metal = between(x, a + cut, b - cut) & between(z, y, y + thickness)
         if np.any(labels[metal] >= 0):
             raise ValueError("Overlapping conductors in section")
         labels[metal] = i
@@ -496,18 +502,18 @@ def _solve_p2_structured(xs, x, z, need_fields: bool):
         wxc, wzc = wx[cond][:, None], wz[cond][:, None]
         elc, ehc = elo[cond][:, None], ehi[cond][:, None]
         k44a = (16.0 / 6.0) * (wxc + wzc)
-        kb4a = wxc * (_P2_AX_LO_B4 + _P2_AX_HI_B4)[None, :] + wzc * (
-            _P2_AZ_LO_B4 + _P2_AZ_HI_B4
-        )[None, :]
+        kb4a = (
+            wxc * (_P2_AX_LO_B4 + _P2_AX_HI_B4)[None, :]
+            + wzc * (_P2_AZ_LO_B4 + _P2_AZ_HI_B4)[None, :]
+        )
         v8a = (
             wxc * (_P2_AX_LO_8 + _P2_AX_HI_8)[None, :]
             + wzc * (_P2_AZ_LO_8 + _P2_AZ_HI_8)[None, :]
             - (kb4a[:, _P2_R8] * kb4a[:, _P2_C8]) / k44a
         )
         k44d = (8.0 / 6.0) * (elc + ehc) * (wxc + wzc)
-        kb4d = (
-            elc * (wxc * _P2_AX_LO_B4[None, :] + wzc * _P2_AZ_LO_B4[None, :])
-            + ehc * (wxc * _P2_AX_HI_B4[None, :] + wzc * _P2_AZ_HI_B4[None, :])
+        kb4d = elc * (wxc * _P2_AX_LO_B4[None, :] + wzc * _P2_AZ_LO_B4[None, :]) + ehc * (
+            wxc * _P2_AX_HI_B4[None, :] + wzc * _P2_AZ_HI_B4[None, :]
         )
         v8d = (
             elc * (wxc * _P2_AX_LO_8[None, :] + wzc * _P2_AZ_LO_8[None, :])
@@ -523,12 +529,11 @@ def _solve_p2_structured(xs, x, z, need_fields: bool):
         off9 = (np.arange(9) // 3) * nz2 + (np.arange(9) % 3)
         wxu, wzu = wx[~cond][:, None], wz[~cond][:, None]
         elu, ehu = elo[~cond][:, None], ehi[~cond][:, None]
-        v9a = wxu * (_P2_AX_LO_9 + _P2_AX_HI_9)[None, :] + wzu * (
-            _P2_AZ_LO_9 + _P2_AZ_HI_9
-        )[None, :]
-        v9d = (
-            elu * (wxu * _P2_AX_LO_9[None, :] + wzu * _P2_AZ_LO_9[None, :])
-            + ehu * (wxu * _P2_AX_HI_9[None, :] + wzu * _P2_AZ_HI_9[None, :])
+        v9a = (
+            wxu * (_P2_AX_LO_9 + _P2_AX_HI_9)[None, :] + wzu * (_P2_AZ_LO_9 + _P2_AZ_HI_9)[None, :]
+        )
+        v9d = elu * (wxu * _P2_AX_LO_9[None, :] + wzu * _P2_AZ_LO_9[None, :]) + ehu * (
+            wxu * _P2_AX_HI_9[None, :] + wzu * _P2_AZ_HI_9[None, :]
         )
         r_parts.append((base[~cond][:, None] + off9[_P2_R9][None, :]).ravel())
         c_parts.append((base[~cond][:, None] + off9[_P2_C9][None, :]).ravel())
@@ -710,7 +715,7 @@ def solve_cross_section(
         backend = backend_norm
     if backend not in ("fvm", "fem") or not 3 <= resolution <= 60:
         raise ValueError("Invalid mesh resolution or field backend")
-    if min(xs.width_mm, xs.h_mm, xs.er) <= 0 or xs.t_mm < 0:
+    if min(xs.width_mm, xs.h_mm, xs.er) <= 0 or min(xs.t_mm, xs.thickness(1)) < 0:
         raise ValueError("Invalid section dimensions")
 
     def quant(v):

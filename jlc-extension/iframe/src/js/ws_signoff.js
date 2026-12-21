@@ -5,7 +5,8 @@
   (() => {
     const STAGE_LABELS = {
       'S0:integrity': '完整性校验',
-      'S1:bom_netlist': 'BOM 与网表',
+      'S6:netcheck': '原理图到 PCB 网络一致性',
+      'S1:bom_netlist': '物料审核',
       'S2:semantic_diff': '语义 Diff',
       'S3:physics': '物理签核',
       'S4:constraints': '项目规则校验',
@@ -14,6 +15,7 @@
 
     const STAGE_SHORT_TITLES = {
       'S0:integrity': 'S0 完整性',
+      'S6:netcheck': '原理图到 PCB 网络一致性',
       'S1:bom_netlist': 'S1 BOM/网表',
       'S2:semantic_diff': 'S2 语义 Diff',
       'S3:physics': 'S3 物理签核',
@@ -30,16 +32,11 @@
         const lbl = CHECK_TARGET_LABELS[val] || (desc ? (val + ' · ' + desc) : val);
         out.push({ value: val, label: lbl });
       };
+      Object.keys(CHECK_TARGET_LABELS).forEach(name => pushTgt(name));
       const mfTargets = state.vcs && state.vcs.manifestTargets;
       if (mfTargets && typeof mfTargets === 'object') {
         for (const [k, cfg] of Object.entries(mfTargets)) {
           pushTgt(k, cfg && cfg.description ? String(cfg.description).slice(0, 18) : '');
-        }
-      }
-      for (const [k, lbl] of Object.entries(CHECK_TARGET_LABELS)) {
-        if (!seen.has(k)) {
-          seen.add(k);
-          out.push({ value: k, label: lbl });
         }
       }
       return out;
@@ -103,6 +100,8 @@
       ...INTEGRITY_GATES,
       GATE_MAX_IR_DROP_MV: { key: 'worst_ir_drop_mv', label: '最大压降', unit: 'mV', digits: 2, kind: 'absolute' },
       GATE_MAX_TEMP_RISE_C: { key: 'worst_temp_rise_c', label: '最大温升 ΔT', unit: 'K', digits: 2, kind: 'delta' },
+      PHY_IR_DROP: { key: null, label: '压降占比', unit: '%', digits: 2, kind: 'absolute' },
+      PHY_VIA_LOAD: { key: null, label: '过孔负载率', unit: '%', digits: 2, kind: 'absolute' },
       PHY_TEMP_MAX: { key: 'worst_peak_temp_c', label: '最高温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' },
       PHY_CURRENT_DENSITY: { key: 'peak_j_a_per_mm2', label: '峰值电流密度', unit: 'A/mm²', digits: 2, kind: 'absolute' },
       GATE_MAX_IMPEDANCE_VIOLATIONS: { key: 'impedance_violations', label: '阻抗违例', unit: '项', digits: 0, kind: 'absolute' },
@@ -147,25 +146,68 @@
       return out;
     }
 
+    function extractFindingBboxMm(f) {
+      if (!f || typeof f !== 'object') return null;
+      const cand = Array.isArray(f.overlap_bbox_mm) && f.overlap_bbox_mm.length === 4
+        ? f.overlap_bbox_mm
+        : (Array.isArray(f.keepout_bbox_mm) && f.keepout_bbox_mm.length === 4 ? f.keepout_bbox_mm : null);
+      if (!cand) return null;
+      const nums = cand.map((v) => edsNum(v));
+      return nums.every((n) => n != null) ? nums : null;
+    }
+
     function canCrossProbeFinding(f) {
       if (!f || typeof f !== 'object') return false;
       const refs = extractFindingRefdesList(f);
       const hasCoords = (edsNum(f.x_mm) != null && edsNum(f.y_mm) != null)
         || (Array.isArray(f.location_mm) && f.location_mm.length >= 2 && edsNum(f.location_mm[0]) != null && edsNum(f.location_mm[1]) != null)
-        || (Array.isArray(f.center_mm) && f.center_mm.length >= 2 && edsNum(f.center_mm[0]) != null && edsNum(f.center_mm[1]) != null);
+        || (Array.isArray(f.center_mm) && f.center_mm.length >= 2 && edsNum(f.center_mm[0]) != null && edsNum(f.center_mm[1]) != null)
+        || extractFindingBboxMm(f) != null;
       return refs.length > 0 || hasCoords;
+    }
+
+    function buildFindingLocateLabel(f, refs) {
+      const ruleName = findingRuleName(f);
+      if (f && f.subject_zh && f.target_zh) {
+        return String(f.subject_zh) + ' → ' + String(f.target_zh);
+      }
+      if (f && f.subject_zh) {
+        return ruleName + ' · ' + String(f.subject_zh);
+      }
+      return ruleName + (refs.length > 0 ? (' · ' + refs.join(' ↔ ')) : '');
     }
 
     function locateSignoffFindingInEda(f) {
       if (!f || typeof locateTarget !== 'function') return;
       const refs = extractFindingRefdesList(f);
       const locArr = Array.isArray(f.location_mm) ? f.location_mm : (Array.isArray(f.center_mm) ? f.center_mm : null);
+      const bboxMm = extractFindingBboxMm(f);
       const xMm = edsNum(f.x_mm) != null
         ? Number(f.x_mm)
-        : (locArr && edsNum(locArr[0]) != null ? Number(locArr[0]) : null);
+        : (locArr && edsNum(locArr[0]) != null
+            ? Number(locArr[0])
+            : (bboxMm ? 0.5 * (bboxMm[0] + bboxMm[2]) : null));
       const yMm = edsNum(f.y_mm) != null
         ? Number(f.y_mm)
-        : (locArr && edsNum(locArr[1]) != null ? Number(locArr[1]) : null);
+        : (locArr && edsNum(locArr[1]) != null
+            ? Number(locArr[1])
+            : (bboxMm ? 0.5 * (bboxMm[1] + bboxMm[3]) : null));
+      let zoomBoxMil = null;
+      let focusSpanMm = 12.0;
+      if (bboxMm) {
+        const spanW = Math.max(Math.abs(bboxMm[2] - bboxMm[0]), 0.5);
+        const spanH = Math.max(Math.abs(bboxMm[3] - bboxMm[1]), 0.5);
+        const padMm = Math.max(1.5, Math.min(Math.max(spanW, spanH) * 0.6, 4.0));
+        focusSpanMm = Math.max(6.0, Math.min(Math.max(spanW, spanH) + padMm * 2.0, 24.0));
+        const milPerMm = typeof MIL_PER_MM === 'number' ? MIL_PER_MM : 39.37007874;
+        zoomBoxMil = [
+          (bboxMm[0] - padMm) * milPerMm,
+          (bboxMm[2] + padMm) * milPerMm,
+          (bboxMm[1] - padMm) * milPerMm,
+          (bboxMm[3] + padMm) * milPerMm,
+        ];
+      }
+      const locateLabel = buildFindingLocateLabel(f, refs);
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
         EpTelemetry.track('signoff.finding_locate', {
           ws: 'signoff',
@@ -180,15 +222,18 @@
           layer: f.layer || null,
           x_mm: xMm,
           y_mm: yMm,
+          zoom_box_mil: zoomBoxMil,
           refdes: refs[0] || null,
           refdes_list: refs,
-          headline: findingRuleName(f) + (refs.length > 0 ? (' · ' + refs.join(' ↔ ')) : ''),
+          headline: locateLabel,
         },
         {
           net: f.net || '',
           refdes: refs[0] || null,
           refdesList: refs,
-          label: findingRuleName(f) + (refs.length > 0 ? (' · ' + refs.join(' ↔ ')) : ''),
+          label: locateLabel,
+          zoomBoxMil,
+          focusSpanMm,
         }
       );
     }
@@ -219,7 +264,7 @@
         '<div class="so-gate-actions"><button type="button" class="btn btn-xs" data-gate-run="padcheck">焊盘检查</button>' +
         '<button type="button" class="btn btn-xs" data-gate-run="dfm">可制造性检查 (DFM)</button></div></div>' +
         '<div class="so-section-sub">' + (source.board_token ? '使用已同步的 PCB' : '使用工程板文件') +
-        '，单独运行，不更新整套签核结论。</div>' +
+        '，单独运行。</div>' +
         '<div data-gate-bar></div><div data-gate-status role="status"></div><div data-gate-list></div></section>';
     }
 
@@ -534,11 +579,6 @@
       });
     }
 
-    // Default demo target to tapeout-signoff so S0-S5 (incl. optional S5 native DRC) run together
-    if (!state.vcs.ciTarget || state.vcs.ciTarget === 'pr-fast') {
-      state.vcs.ciTarget = 'tapeout-signoff';
-    }
-
     function stageDisplayName(stageOrId) {
       if (!stageOrId) return '未知阶段';
       if (typeof stageOrId === 'string') {
@@ -614,18 +654,20 @@
       return sev === 'error' || sev === 'critical';
     }
 
-    function describeBlockingReason(f, targetName) {
-      const tgt = checkTargetLabel(targetName || state.vcs.ciTarget);
-      const sev = f.severity_text || (isFindingBlocking(f) ? '严重' : '警告');
+    function describeBlockingReason(f) {
       const reason = String((f && f.blocking_reason) || '').toLowerCase();
-      if (f._waived || reason === 'waived') {
+      if (f && (f._waived || reason === 'waived')) {
         const exp = f.waived_by && f.waived_by.expires_on ? (' · 到期 ' + f.waived_by.expires_on) : '';
-        return '已豁免 · 不阻止' + tgt + exp;
+        return '已豁免' + exp;
+      }
+      const rawSev = String((f && f.severity) || '').toLowerCase();
+      if (rawSev === 'pass' || rawSev === 'ok' || (f && f.severity_text === '通过')) {
+        return '通过';
       }
       if (isFindingBlocking(f) || reason === 'severity_error') {
-        return sev + ' · 会阻止' + tgt;
+        return '严重';
       }
-      return sev + ' · 不阻止' + tgt;
+      return (f && f.severity_text) || (rawSev === 'info' || rawSev === 'note' ? '提示' : '警告');
     }
 
     function currentSignoffReport() {
@@ -713,6 +755,7 @@
             layer: f.layer || null,
             x_mm: f.x_mm,
             y_mm: f.y_mm,
+            bbox_mm: extractFindingBboxMm(f),
           },
         },
       };
@@ -748,7 +791,8 @@
     }
 
     function inferMetricSpecForFinding(f) {
-      const rid = String((f && f.rule_id) || '').toUpperCase();
+      const rid = String((f && (f.rule_id || f.rule_code)) || '').toUpperCase();
+      if (rid === 'PHY_TEMP' && f.unit === 'K') return RULE_METRIC_MAP.GATE_MAX_TEMP_RISE_C;
       const canonical = AppStore.getRuleSpec(rid)?.code || rid;
       if (RULE_METRIC_MAP[canonical]) return RULE_METRIC_MAP[canonical];
       if (RULE_METRIC_MAP[rid]) return RULE_METRIC_MAP[rid];
@@ -816,8 +860,8 @@
     function sanitizeSignoffCopy(text) {
       return String(text || '')
         .replace(/\btapeout-signoff\b/gi, '投板终审') // eds-allow: term
-        .replace(/\bphysics-full\b/gi, '物理全检') // eds-allow: term
-        .replace(/\bpr-fast\b/gi, '快速预检') // eds-allow: term
+        .replace(/\bphysics-full\b/gi, '物理检查') // eds-allow: term
+        .replace(/\bpr-fast\b/gi, '快速检查') // eds-allow: term
         .replace(/约束即代码/g, '项目规则校验') // eds-allow: copy
         .replace(/台账/g, '记录') // eds-allow: copy
         .replace(/门禁/g, '规则检查') // eds-allow: copy
@@ -844,7 +888,7 @@
         }
       } else {
         detailLine = report.source_integrity_verified === false
-          ? '源文件完整性校验失败，只读签核被中断。'
+          ? '源文件完整性校验失败，签核已中断。'
           : '签核流水线执行异常，请展开技术详情排查。';
       }
       detailLine = sanitizeSignoffCopy(detailLine);
@@ -873,11 +917,11 @@
         || groups.blockers.some((f) => String((f && f.stage) || '').toLowerCase().includes('integrity'));
 
       const integrityChip = report.source_integrity_verified === false
-        ? '<span class="so-verdict-chip is-fail">只读完整性校验异常</span>'
+        ? '<span class="so-verdict-chip is-fail">完整性校验异常</span>'
         : (s0Failed
             ? '<span class="so-verdict-chip is-fail">完整性校验未通过</span>'
             : (report.source_integrity_verified === true
-                ? '<span class="so-verdict-chip is-ok">只读完整性校验通过</span>'
+                ? '<span class="so-verdict-chip is-ok">完整性校验通过</span>'
                 : ''));
 
       const blockerChip = groups.blockers.length > 0
@@ -895,7 +939,7 @@
             '<span class="so-verdict-detail">' + escapeHtml(detailLine) + '</span>' +
           '</div>' +
           '<div class="so-verdict-meta">' +
-            '<span class="so-verdict-chip mono">目标：' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</span>' +
+            '<span class="so-verdict-chip mono">方案：' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</span>' +
             blockerChip +
             nonBlockerChip +
             integrityChip +
@@ -960,7 +1004,7 @@
 
       return '<section class="so-section">' +
         '<div class="so-section-head">' +
-          '<h3 class="so-section-title">流水线阶段（S0–S5）</h3>' +
+          '<h3 class="so-section-title">流水线阶段</h3>' +
           '<span class="so-section-sub">已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现</span>' +
         '</div>' +
         '<div class="so-stage-grid">' + cardsHtml + '</div>' +
@@ -1049,22 +1093,36 @@
       const ruleName = findingRuleName(f);
       const rawHeadline = String(f.headline || '').trim();
       const headline = rawHeadline === PLACEHOLDER_RULE_NAME ? '' : rawHeadline;
+      const stripRulePrefix = (txt) => {
+        if (!txt || !ruleName) return txt;
+        for (const sep of ['：', ':']) {
+          const pfx = ruleName + sep;
+          if (txt.startsWith(pfx)) return txt.slice(pfx.length).trim();
+        }
+        return txt;
+      };
+      const cleanHeadline = stripRulePrefix(headline);
       const measuredText = String(f.measured_text || '').trim();
       const parsedMsg = parseFindingMessageAndLocation(f);
       let msgSummary = '';
-      if (headline && headline !== ruleName && measuredText) {
-        msgSummary = headline.includes(measuredText) ? headline : (headline + ' · ' + measuredText);
-      } else if (f.subject_zh && measuredText && (!headline || headline === ruleName)) {
-        const subjPart = f.target_zh ? (f.subject_zh + ' → ' + f.target_zh) : String(f.subject_zh);
+      if (cleanHeadline && cleanHeadline !== ruleName && measuredText) {
+        msgSummary = cleanHeadline.includes(measuredText) ? cleanHeadline : (cleanHeadline + ' · ' + measuredText);
+      } else if (f.subject_zh && measuredText && (!cleanHeadline || cleanHeadline === ruleName)) {
+        const subjPart = f.target_zh ? (f.subject_zh + ' 侵入 ' + f.target_zh) : String(f.subject_zh);
         msgSummary = subjPart + ' · ' + measuredText;
       } else {
-        msgSummary = measuredText || headline || parsedMsg.summary || String(f.message || '').trim() || ruleName;
+        msgSummary = cleanHeadline || measuredText || parsedMsg.summary || String(f.message || '').trim() || ruleName;
       }
+      const nearbyRefs = Array.isArray(f.nearby_refdes) ? f.nearby_refdes.filter(Boolean) : [];
+      const nearbyText = nearbyRefs.length > 0 && (!f.target_zh || !nearbyRefs.every((r) => String(f.target_zh).includes(String(r))))
+        ? ('附近器件 ' + nearbyRefs.join('/'))
+        : '';
       const metaParts = [
         f.stage ? stageDisplayName(f.stage) : '',
         parsedMsg.fileLoc || '',
         f.subject_zh || '',
         f.target_zh || '',
+        nearbyText,
         (f.net && (!f.subject_zh || !String(f.subject_zh).includes(String(f.net)))) ? f.net : '',
         (f.refdes && (!f.subject_zh || !String(f.subject_zh).includes(String(f.refdes)))) ? f.refdes : '',
         f.layer ? formatLayerDisplay(f.layer) : '',
@@ -1094,7 +1152,7 @@
 
     function renderFindingsSection(report, groups, sel) {
       const stages = Array.isArray(report.stages) ? report.stages : [];
-      const targetName = report.target || state.vcs.ciTarget || 'tapeout-signoff';
+      const targetName = report.target || state.vcs.ciTarget || 'pr-fast';
       const selFid = sel && sel.kind === 'finding' ? sel.id : null;
 
       const filterFn = (f) => !ui.stageFilter || String(f.stage || '') === ui.stageFilter;
@@ -1210,7 +1268,8 @@
       '</section>';
     }
 
-    const DEFAULT_PROGRESS_STAGES = [
+    const PROGRESS_STAGES = [
+      { id: 'S6:netcheck', name: 'netcheck', status: 'pending' },
       { id: 'S0:integrity', name: 'integrity', status: 'pending' },
       { id: 'S1:bom_netlist', name: 'bom_netlist', status: 'pending' },
       { id: 'S2:semantic_diff', name: 'semantic_diff', status: 'pending' },
@@ -1233,13 +1292,15 @@
         ? state.vcs.ciProgress
         : {};
       const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
-      const total = Number(prog.total_stages) || DEFAULT_PROGRESS_STAGES.length;
+      const pendingStages = selectedCheckStages().map(name =>
+        PROGRESS_STAGES.find(stage => stage.name === name)).filter(Boolean);
+      const total = Number(prog.total_stages) || pendingStages.length;
       const done = Math.min(total, Math.max(0, Number(prog.completed_stages) || 0));
       const curStageId = prog.current_stage_id || prog.current_stage || '';
       const curLabel = curStageId ? stageDisplayName(curStageId) : '准备中';
       const rawStages = Array.isArray(prog.stages) && prog.stages.length > 0
         ? prog.stages
-        : DEFAULT_PROGRESS_STAGES;
+        : pendingStages;
 
       const liveCards = Array.isArray(prog.partial_stages) && prog.partial_stages.length;
       const detail = sanitizeSignoffCopy(prog.current_detail_zh);
@@ -1283,18 +1344,26 @@
 
     const PIPELINE_FLOW_STEPS = [
       { code: 'S0', name: '文件完整性', desc: '校验工程与板卡数据完整可读', optional: false },
-      { code: 'S1', name: 'BOM 与网表', desc: '核对器件清单与网络连接一致性', optional: false },
+      { code: 'S1', name: '物料审核', desc: '检查 BOM、ERC、网络一致性', optional: false },
       { code: 'S2', name: '版图变更对比', desc: '与基线版本比对新增/删除/改动', optional: false },
-      { code: 'S3', name: '物理指标检查', desc: '压降、温升、回流与阻抗阈值核验', optional: false },
-      { code: 'S4', name: '项目规则校验', desc: '几何/BOM 规则与默认禁布区、焊盘检查', optional: false },
-      { code: 'S5', name: '原生 DRC（可选）', desc: '汇总设计规则违例并输出签核结论', optional: true },
+      { code: 'S3', name: '物理求解', desc: '压降、温升、回流与阻抗阈值核验', optional: false },
+      { code: 'S4', name: '项目规则校验', desc: '检查板框、线宽、禁布区、焊盘、BOM', optional: false },
+      { code: 'S6', name: '网络一致性', desc: '逐引脚核对原理图到 PCB 的网络连接', optional: false },
+      { code: 'S5', name: '原生 DRC', desc: '汇总设计规则违例并输出签核结论', optional: true },
     ];
 
     function renderPipelineGuideCard(collapsible) {
       const arrowSvg = '<span class="so-flow-arrow" aria-hidden="true">' +
         '<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"/></svg>' +
         '</span>';
-      const nodesHtml = PIPELINE_FLOW_STEPS.map((step, idx) =>
+      const required = state.vcs.manifestGates?.required_stages;
+      const steps = selectedCheckStages().map(name => {
+        const code = PROGRESS_STAGES.find(st => st.name === name)?.id.split(':')[0];
+        const step = PIPELINE_FLOW_STEPS.find(item => item.code === code);
+        if (!step || !Array.isArray(required)) return step;
+        return { ...step, optional: !required.some(id => [name, code, code + ':' + name].includes(id)) };
+      }).filter(Boolean);
+      const nodesHtml = steps.map((step, idx) =>
         '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
           '<div class="so-flow-node-top">' +
             '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
@@ -1303,23 +1372,22 @@
           '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
           '<div class="so-flow-desc">' + escapeHtml(step.desc) + '</div>' +
         '</div>' +
-        (idx < PIPELINE_FLOW_STEPS.length - 1 ? arrowSvg : '')
+        (idx < steps.length - 1 ? arrowSvg : '')
       ).join('');
 
       const cardHtml = '<div class="so-guide-card">' +
         '<div class="so-guide-head">' +
-          '<h3 class="so-guide-title">什么是硬件签核（S0–S5 投板前综合检查）</h3>' +
-          '<span class="so-guide-tag">只读校验 · 不修改 PCB</span>' +
+          '<h3 class="so-guide-title">本次检查 · ' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '</h3>' +
         '</div>' +
-        '<p class="so-guide-desc">硬件签核是发版与打板前的自动化综合体检与质量检查：按顺序逐级校验文件完整性、BOM 与网表、版图改动、物理指标、项目规则与原生 DRC，自动区分「阻断项」与「警告项」，帮助在打样前拦住致命缺陷。</p>' +
-        '<div class="so-flow-track" role="list" aria-label="S0 至 S5 签核流水线流程图">' +
+        '<p class="so-guide-desc">运行所选检查，查看阻断问题。版本管理可用检查结果判断是否允许合并。</p>' +
+        '<div class="so-flow-track" role="list" aria-label="所选检查流程">' +
           nodesHtml +
         '</div>' +
       '</div>';
 
       if (collapsible) {
         return '<details class="so-guide-details">' +
-          '<summary>流水线说明（S0–S5 硬件签核流程）</summary>' +
+          '<summary>流水线说明</summary>' +
           cardHtml +
         '</details>';
       }
@@ -1488,9 +1556,20 @@
       );
 
       const findingRows = stageFindings.slice(0, 5).map((finding) => {
-        const description = finding.measured_text || parseFindingMessageAndLocation(finding).summary;
-        const title = findingRuleName(finding) + (description ? ' · ' + description : '');
-        return '<li>' + escapeHtml(sanitizeSignoffCopy(title)) + '</li>';
+        const rName = findingRuleName(finding);
+        const rawH = String(finding.headline || '').trim();
+        const detail = (rawH && rawH !== PLACEHOLDER_RULE_NAME && rawH !== rName)
+          ? rawH
+          : (finding.subject_zh
+              ? (rName + '：' + finding.subject_zh + (finding.target_zh ? (' 侵入 ' + finding.target_zh) : ''))
+              : (rName + (finding.measured_text ? (' · ' + finding.measured_text) : (parseFindingMessageAndLocation(finding).summary ? (' · ' + parseFindingMessageAndLocation(finding).summary) : ''))));
+        const locBtn = canCrossProbeFinding(finding)
+          ? ' <button type="button" class="btn btn-xs so-stage-locate-btn" data-stage-locate-fid="' + escapeHtml(finding._fid || '') + '">定位</button>'
+          : '';
+        return '<li style="display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-1);">' +
+          '<span>' + escapeHtml(sanitizeSignoffCopy(detail)) + '</span>' +
+          locBtn +
+        '</li>';
       }).join('');
       const extra = stageFindings.length > 5 ? '<li>其余 ' + (stageFindings.length - 5) + ' 项可通过阶段筛选查看。</li>' : '';
       return EDS.InspectorSection('阶段概要', headHtml) +
@@ -1504,7 +1583,7 @@
       const blocking = isFindingBlocking(f);
       const badgeLvl = f._waived ? 'waived' : (blocking ? 'fail' : 'warn');
       const badgeLabel = f._waived ? '已豁免' : (blocking ? '阻断签核' : '非阻断警告');
-      const targetName = (report && report.target) || state.vcs.ciTarget || 'tapeout-signoff';
+      const targetName = (report && report.target) || state.vcs.ciTarget || 'pr-fast';
       const reasonText = describeBlockingReason(f, targetName);
       const prov = buildCiProvenance(report, ctx);
       if (f.net) {
@@ -1592,11 +1671,14 @@
       const coord = (edsNum(f.x_mm) != null && edsNum(f.y_mm) != null)
         ? '(' + Number(f.x_mm).toFixed(2) + ', ' + Number(f.y_mm).toFixed(2) + ') mm'
         : '—';
+      const targetLabel = ridUpper === 'CONSTRAINT_KEEPOUT_OVERLAP' ? '进入的禁止区域' : '受限区域';
+      const insNearby = Array.isArray(f.nearby_refdes) ? f.nearby_refdes.filter(Boolean) : [];
       const locHtml = '<dl class="eds-ins-kv">' +
         '<dt>所属阶段</dt><dd>' + escapeHtml(stageDisplayName(f.stage || '')) + '</dd>' +
         (parsedInsMsg.fileLoc ? '<dt>文件位置</dt><dd class="mono">' + escapeHtml(parsedInsMsg.fileLoc) + '</dd>' : '') +
         (f.subject_zh ? '<dt>违规对象</dt><dd>' + escapeHtml(f.subject_zh) + '</dd>' : '') +
-        (f.target_zh ? '<dt>受限区域</dt><dd>' + escapeHtml(f.target_zh) + '</dd>' : '') +
+        (f.target_zh ? '<dt>' + targetLabel + '</dt><dd>' + escapeHtml(f.target_zh) + '</dd>' : '') +
+        (insNearby.length > 0 ? '<dt>附近器件</dt><dd class="mono">' + escapeHtml(insNearby.join('、')) + '</dd>' : '') +
         (f.rule_source_zh ? '<dt>规则来源</dt><dd>' + escapeHtml(f.rule_source_zh) + '</dd>' : '') +
         (f.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(f.net) + '</dd>' : '') +
         (f.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(f.refdes) + '</dd>' : '') +
@@ -1659,13 +1741,13 @@
       if (!report || !signoff) {
         return EDS.EmptyState({
           title: '未运行签核',
-          description: '点击工具条右侧「运行签核」执行 S0–S5 多阶段检查；点击任意阶段卡或发现条目在此查看详情。',
+          description: '点击工具条右侧「运行签核」执行 多阶段检查；点击任意阶段卡或发现条目在此查看详情。',
         });
       }
       const prov = buildCiProvenance(report, ctx);
       const summaryKv = '<dl class="eds-ins-kv">' +
         '<dt>签核等级</dt><dd>' + EDS.VerdictBadge(signoff.level) + '</dd>' +
-        '<dt>流水线目标</dt><dd class="mono">' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</dd>' +
+        '<dt>检查方案</dt><dd class="mono">' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</dd>' +
         '<dt>已执行阶段</dt><dd class="mono">' + signoff.stagesExecuted + ' / ' + signoff.stagesTotal + '</dd>' +
         '<dt>阻断策略</dt><dd class="mono">' + escapeHtml(signoff.blockingPolicy) + '</dd>' +
         '<dt>总耗时</dt><dd class="mono">' + escapeHtml(formatMs(report.duration_ms)) + '</dd>' +
@@ -1695,7 +1777,7 @@
         (atoms.length > 0 ? EDS.InspectorSection('全板物理摘要', atoms.join('')) : '') +
         EDS.EmptyState({
           title: '选择阶段或发现',
-          description: '点击左侧任意阶段卡（S0–S5）或发现条目，在此查看实测值与阈值对比及定位操作。',
+          description: '点击左侧任意阶段卡或发现条目，在此查看实测值与阈值对比及定位操作。',
         }) +
         EDS.TechDetails('技术详情', techEntries);
     }
@@ -1735,7 +1817,7 @@
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         if (hasBoard && state.vcs.ciReport && !state.vcs.ciBusy) {
-          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' });
+          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
         } else if (Router.current() === 'signoff') {
           Router.refreshActive();
         }
@@ -1749,7 +1831,7 @@
         const rep = state.vcs.ciReport;
         if (!rep) {
           return ctx.board.displayName
-            ? ('目标 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行 S0–S5 签核')
+            ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行签核')
             : '流水线阶段 · 分级签核判定 · 阻断项定位';
         }
         const so = deriveSignoffInfo(rep);
@@ -1773,10 +1855,10 @@
             label: '运行签核',
             disabled: !hasBoard,
             disabledReason: '请先在「连接工程」中指定板文件',
-            title: '执行多阶段只读硬件签核流水线（S0–S5）',
+            title: '执行多阶段硬件签核流水线',
             onClick: () => {
               if (!hasBoard) EDS.openConnectWizard();
-              else vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' });
+              else vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
             },
           };
         }
@@ -1793,7 +1875,7 @@
           return {
             label: '重新运行签核',
             disabled: !hasBoard,
-            onClick: () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' }),
+            onClick: () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }),
           };
         }
         return {
@@ -1825,7 +1907,7 @@
         ).join('');
 
         slotEl.innerHTML =
-          '<select id="soTargetSelect" class="so-target-select" aria-label="签核流水线目标"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
+          '<select id="soTargetSelect" class="so-target-select" aria-label="检查方案"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
             targetOptsHtml +
           '</select>' +
           '<button type="button" class="btn btn-xs" id="btnSoCollision3d"' + (ui.collision3dBusy ? ' disabled' : '') + '>' + (ui.collision3dBusy ? '3D 核验中…' : '3D 实体干涉核验') + '</button>' +
@@ -1868,13 +1950,13 @@
         const btnEditRules = slotEl.querySelector('#btnSoEditRules');
         if (btnEditRules) {
           btnEditRules.addEventListener('click', () => {
-            if (typeof openDesignRulesModal === 'function') openDesignRulesModal('mf_constraints');
+            if (typeof openDesignRulesModal === 'function') openDesignRulesModal('mf_targets');
           });
         }
         const btnRerun = slotEl.querySelector('#btnSoRerun');
         if (btnRerun) {
           btnRerun.addEventListener('click', () => {
-            vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' });
+            vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
           });
         }
         const btnMenu = slotEl.querySelector('#btnSoMoreMenu');
@@ -1943,11 +2025,11 @@
         }
         if (!rep) {
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-          panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
+          panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
               title: hasBoard ? '尚未运行硬件签核' : '请先连接工程与板文件',
               description: hasBoard
-                ? '点击右上角「运行签核」执行只读 S0–S5 流水线（完整性、BOM/网表、版图变更对比、物理指标、项目规则校验与可选原生 DRC）。'
+                ? '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。'
                 : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
@@ -1960,7 +2042,7 @@
           '</div>';
 
           const btnRun = panel.querySelector('#btnSoEmptyRun');
-          if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'tapeout-signoff' }));
+          if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }));
           const btnConn = panel.querySelector('#btnSoEmptyConnect');
           if (btnConn) btnConn.addEventListener('click', () => EDS.openConnectWizard());
           bindCollision3DEvents(panel);
@@ -2001,7 +2083,7 @@
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
         const header = rep._live
           ? renderLiveProgressBanner()
-          : '<button class="btn" type="button" data-integrity-open="margins">电压容差预算</button>' +
+          : '<button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             renderVerdictBanner(rep, deriveSignoffInfo(rep), groups) + renderPipelineGuideCard(true);
         panel.innerHTML = '<div class="so-root">' +
           header +
@@ -2166,11 +2248,22 @@
           btnEditRule.addEventListener('click', () => {
             const rid = String((sel.item && sel.item.rule_id) || '');
             if (typeof openDesignRulesModal === 'function') {
-              if (/^(?:PADCHECK_|GATE_|D\d{3})/.test(rid)) {
-                openDesignRulesModal('mf_gates');
-              } else {
-                openDesignRulesModal('mf_constraints');
-              }
+              const routes = [
+                [/PADCHECK/, 'mf_gate_pad'],
+                [/DFM|^D\d{3}/, 'mf_gate_dfm'],
+                [/MIN_TRACE_WIDTH/, 'mf_trace'],
+                [/MIN_VIA_COUNT/, 'mf_vias'],
+                [/KEEPOUT/, 'mf_keepout'],
+                [/DNP_NET/, 'mf_dnp'],
+                [/BOM/, 'mf_bom'],
+                [/IR_DROP/, 'mf_gate_drop'],
+                [/TEMP_RISE/, 'mf_gate_temp'],
+                [/RETURN_SPLIT/, 'mf_gate_return'],
+                [/IMPEDANCE/, 'mf_gate_impedance'],
+                [/LAYOUT_FINDINGS/, 'mf_gate_layout'],
+                [/ECN/, 'mf_gate_ecn'],
+              ];
+              openDesignRulesModal(routes.find(([pattern]) => pattern.test(rid))?.[1] || 'mf_constraints');
             }
           });
         }
@@ -2194,6 +2287,20 @@
         const btnRev = body.querySelector('#btnInsSoOpenReview');
         if (btnRev) {
           btnRev.addEventListener('click', () => Router.navigate('review'));
+        }
+        const stageLocBtns = body.querySelectorAll('.so-stage-locate-btn[data-stage-locate-fid]');
+        if (stageLocBtns && stageLocBtns.length > 0) {
+          const rep = currentSignoffReport();
+          const allFindings = collectFindings(rep).all;
+          const byId = new Map(allFindings.map((item) => [item._fid, item]));
+          stageLocBtns.forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const fid = btn.getAttribute('data-stage-locate-fid');
+              const finding = byId.get(fid);
+              if (finding) locateSignoffFindingInEda(finding);
+            });
+          });
         }
       },
     });

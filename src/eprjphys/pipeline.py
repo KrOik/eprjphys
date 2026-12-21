@@ -74,7 +74,11 @@ from eprjphys.core.intent import (
     pick_default_rail,
 )
 from eprjphys.core.ir import BoardGeometry, CopperPolygon, Via
-from eprjphys.core.net_classification import require_assigned_net, summarize_unassigned_copper
+from eprjphys.core.net_classification import (
+    require_assigned_net,
+    signal_pin_roles,
+    summarize_unassigned_copper,
+)
 from eprjphys.core.payload import (
     PREC_A,
     PREC_DRC_MM,
@@ -172,7 +176,7 @@ from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
-from eprjphys.solvers.safe_current_envelope import solve_safe_current_envelope
+from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
 from eprjphys.solvers.stitch_progress import advance as stitch_advance
 from eprjphys.solvers.stitch_progress import complete as stitch_complete
 from eprjphys.solvers.thermal_25d import (
@@ -442,6 +446,20 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
     )
     if special_pads:
         _feed_canonical_hash(h.update, ("pad_features", special_pads))
+    # Only the normalized signal decisions affect these scans. Keep raw pin
+    # labels and unrelated BOM metadata out of the physical cache identity.
+    roles = signal_pin_roles(board)
+    if roles:
+        signals = sorted(
+            (net, role, bool(net in board.nets and board.nets[net].high_speed_inferred))
+            for net, role in roles.items()
+        )
+        _feed_canonical_hash(h.update, ("signal_roles", signals))
+    if board.vias and board.design_rules:
+        rules = board.design_rules
+        _feed_canonical_hash(h.update, (
+            "via_clearance", rules.min_clearance_mm, rules.hole_clearance_mm
+        ))
     return h.hexdigest()
 
 
@@ -773,6 +791,8 @@ def intent_to_dict(
             "budget_explicit": r.has_drop_budget,
             "role_source": r.role_source,
             "voltage_inferred": r.voltage_inferred,
+            "supply_limit_a": r.supply_limit_a,
+            "load_limits_a": dict(r.load_limits_a),
             "optional_load_refs": list(r.optional_load_refs),
             "source_refs": list(dict.fromkeys(r.source_refs)),
             "load_refs": list(dict.fromkeys(r.load_refs)),
@@ -894,12 +914,16 @@ def intent_from_dict(
                 str(x).strip() for x in (raw_r.get("decoupling_cap_refs") or []) if str(x).strip()
             ]
             v_raw = raw_r.get("nominal_voltage_v")
+            if v_raw is None:
+                v_raw = raw_r.get("nominal_v")
             i_raw = raw_r.get("max_current_a")
             drop_raw = raw_r.get("max_ir_drop_mv", DEFAULT_MAX_IR_DROP_MV)
             kwargs: dict[str, Any] = {
                 "net": net_name,
                 "nominal_voltage_v": float(v_raw) if v_raw is not None else None,
                 "max_current_a": float(i_raw) if i_raw is not None else None,
+                "supply_limit_a": raw_r.get("supply_limit_a"),
+                "load_limits_a": raw_r.get("load_limits_a") or {},
                 "source_refs": list(dict.fromkeys(src_refs)),
                 "load_refs": list(dict.fromkeys(load_refs)),
                 "max_ir_drop_mv": (
@@ -970,9 +994,14 @@ def intent_from_dict(
                 "heatsink_rth_c_per_w",
                 "tj_max_c",
             ):
-                if raw_d.get(fkey) is not None:
-                    dkw[fkey] = float(raw_d[fkey])
+                fval = raw_d.get(fkey)
+                if fval is None and fkey == "tj_max_c":
+                    fval = raw_d.get("t_j_max_c")
+                if fval is not None:
+                    dkw[fkey] = float(fval)
             raw_layer = raw_d.get("layer")
+            if not (isinstance(raw_layer, str) and raw_layer.strip()):
+                raw_layer = raw_d.get("mounting_side")
             if isinstance(raw_layer, str) and raw_layer.strip():
                 dkw["layer"] = raw_layer.strip()
             raw_fp = raw_d.get("footprint_size_mm")
@@ -999,7 +1028,8 @@ def intent_from_dict(
         devices=devices_out,
         stackup_preset=stackup_preset,
     )
-    from eprjphys.core.intent import power_intent_from_dict
+    from eprjphys.core.component_models import LoadGroupIntent
+    from eprjphys.core.intent import RegulatorIntent, power_intent_from_dict
 
     ext_keys = (
         "loads",
@@ -1013,7 +1043,46 @@ def intent_from_dict(
         "dismissed_items",
         "c_at_bias",
     )
-    extra = power_intent_from_dict({k: data[k] for k in ext_keys if k in data})
+    ext_payload: dict[str, Any] = {k: data[k] for k in ext_keys if k in data}
+    if isinstance(ext_payload.get("regulators"), Sequence) and not isinstance(
+        ext_payload["regulators"], (str, bytes)
+    ):
+        reg_fields = {f.name for f in dataclasses.fields(RegulatorIntent)}
+        cleaned_regs: list[Any] = []
+        for raw_reg in ext_payload["regulators"]:
+            if not isinstance(raw_reg, Mapping):
+                cleaned_regs.append(raw_reg)
+                continue
+            rdict = dict(raw_reg)
+            if rdict.get("voltage_v") is None and rdict.get("v_out_v") is not None:
+                rdict["voltage_v"] = rdict["v_out_v"]
+            if rdict.get("efficiency_pct") is None and rdict.get("efficiency") is not None:
+                eff = float(rdict["efficiency"])
+                rdict["efficiency_pct"] = eff * 100.0 if 0.0 < eff <= 1.0 else eff
+            cleaned_regs.append({k: v for k, v in rdict.items() if k in reg_fields})
+        ext_payload["regulators"] = cleaned_regs
+    if isinstance(ext_payload.get("loads"), Sequence) and not isinstance(
+        ext_payload["loads"], (str, bytes)
+    ):
+        load_fields = {f.name for f in dataclasses.fields(LoadGroupIntent)}
+        cleaned_loads: list[Any] = []
+        for raw_load in ext_payload["loads"]:
+            if not isinstance(raw_load, Mapping):
+                cleaned_loads.append(raw_load)
+                continue
+            ldict = dict(raw_load)
+            if ldict.get("current_a") is None and ldict.get("i_dc_a") is not None:
+                ldict["current_a"] = float(ldict["i_dc_a"])
+            if (
+                ldict.get("dc_tolerance") is None
+                and ldict.get("total_tolerance") is None
+                and ldict.get("tolerance_pct") is not None
+            ):
+                ldict["dc_tolerance"] = f"{ldict['tolerance_pct']}%"
+            cleaned_loads.append({k: v for k, v in ldict.items() if k in load_fields})
+        ext_payload["loads"] = cleaned_loads
+
+    extra = power_intent_from_dict(ext_payload)
     for key in ext_keys:
         setattr(
             intent, key, getattr(extra if key in data or base_intent is None else base_intent, key)
@@ -1327,6 +1396,8 @@ def inspect_rail_roles(
             _q0(max_i, PREC_A) if matching and matching.max_current_a is not None else None
         ),
         "role_source": matching.role_source if matching else "heuristic",
+        "supply_limit_a": matching.supply_limit_a if matching else None,
+        "load_limits_a": dict(matching.load_limits_a) if matching else {},
         "optional_load_refs": list(matching.optional_load_refs) if matching else [],
         "confirmed": bool(matching and matching.confirmed),
         "max_ir_drop_mv": _q0(max_drop_mv, PREC_MV),
@@ -3554,7 +3625,7 @@ def scan_all_rails(
             RailScanItem(
                 rank=0,
                 net=net_name,
-                health_level=health,
+                health_level=envelope_health(health, bundle.safe_current_envelope),
                 severity_score=severity,
                 nominal_voltage_v=bundle.voltage_v,
                 current_a=bundle.current_a,
@@ -4095,6 +4166,7 @@ def bundle_to_compact_dict(
         rp_block: dict[str, Any] = {
             "evidence": rp.evidence,
             "scanned_nets": len(rp.scanned_nets),
+            "screened_via_escapes": rp.screened_via_escapes,
             "total_crossings": len(rp.crossings),
             "passed": rp.passed,
             "top_crossings": repairs.compact_return_crossings(kept_cr),
@@ -5324,7 +5396,7 @@ def run_patch(
     return result
 
 
-_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=2)
+_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=4)
 
 
 def _resolve_file_intent(
@@ -5470,6 +5542,7 @@ def _gnd_scan_cache_key(
     cfg_fingerprint = canonical_digest(
         {
             "config": scan_cfg,
+            "trial_rules": board.design_rules,
             "board_inputs": solver_cache_inputs(board),
             "intent": eff_intent,
             "pinout": pinout,

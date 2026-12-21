@@ -479,7 +479,7 @@
       const n = edsNum(val);
       if (n == null) return '—';
       const prefix = meta.kind === 'delta' && n > 0 ? '+' : '';
-      return prefix + n.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '');
+      return prefix + EDS.reading(n, meta.digits) + (meta.unit ? (' ' + meta.unit) : '');
     }
 
     function ensureCompareSelection(entries) {
@@ -618,7 +618,7 @@
               const arrow = diff > 0 ? '▲' : (diff < 0 ? '▼' : '·');
               const sign = diff > 0 ? '+' : '';
               deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
-                arrow + ' ' + escapeHtml(sign + diff.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) +
+                arrow + ' ' + escapeHtml(sign + EDS.reading(diff, meta.digits) + (meta.unit === '°C' ? ' K' : meta.unit ? ' ' + meta.unit : '')) +
                 '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
             } else {
               deltaCell = EDS.QualityDelta(k, diff, meta.unit, meta.digits);
@@ -716,7 +716,7 @@
         '<dl class="eds-ins-kv">' +
           '<dt>质量极性</dt><dd><span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span></dd>' +
           '<dt>数值语义</dt><dd>' + escapeHtml(getMetricSemanticsLabel(metricKey, meta)) + '</dd>' +
-          '<dt>检查阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + th.value.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
+          '<dt>检查阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
           '<dt>历史样本</dt><dd class="num">' + pts.length + ' 个版本</dd>' +
         '</dl>';
 
@@ -918,7 +918,7 @@
                 chartHtml +
                 '<div class="wsa-chart-foot">' +
                   '<span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span>' +
-                  '<span>' + pts.length + ' 个版本' + (th ? (' · ' + th.label + ' ' + th.value.toFixed(meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
+                  '<span>' + pts.length + ' 个版本' + (th ? (' · ' + th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
                 '</div>' +
               '</div>';
             }).join('') + '</div>';

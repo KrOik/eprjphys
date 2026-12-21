@@ -47,19 +47,34 @@
       return floats;
     }
 
-    function interpolate(frames, position, extract) {
+    // Keep only the two endpoints per series and one interpolation buffer.
+    // Never interpolate in place on a decoded solver sample.
+    function interpolate(frames, position, layer, cache) {
       const lo = Math.floor(position), f = position - lo;
-      const a = unpack(extract(frames[lo]));
-      if (f > 0) {
-        const b = unpack(extract(frames[lo + 1]));
-        for (let i = 0; i < a.length; i++) a[i] += f * (b[i] - a[i]);
+      const decode = frame => layer == null ? unpack(frame.via_a) : unpack(frame.layers[layer]);
+      if (cache.layer !== layer || cache.frames !== frames) {
+        cache.layer = layer;
+        cache.frames = frames;
+        cache.index = -2;
       }
-      return a;
+      if (lo !== cache.index) {
+        const left = lo === cache.index + 1 && cache.right ? cache.right : decode(frames[lo]);
+        cache.right = lo === cache.index - 1 ? cache.left : null;
+        cache.left = left;
+        cache.index = lo;
+      }
+      const a = cache.left;
+      if (!f) return a;
+      const b = cache.right || (cache.right = decode(frames[lo + 1]));
+      if (cache.mix?.length !== a.length) cache.mix = new Float32Array(a.length);
+      const mix = cache.mix;
+      for (let i = 0; i < a.length; i++) mix[i] = a[i] + f * (b[i] - a[i]);
+      return mix;
     }
 
-    function viaFlows(grid, frames, position, layer, before) {
-      const amps = interpolate(frames, position, frame => frame.via_a);
-      const base = before && interpolate(before, position, frame => frame.via_a);
+    function viaFlows(grid, frames, position, layer, before, cache) {
+      const amps = interpolate(frames, position, null, cache.amps ??= {});
+      const base = before === frames ? amps : before && interpolate(before, position, null, cache.base ??= {});
       const byBarrel = new Map();
       // Positive is leaving the displayed sheet. On an inner plane subtract
       // incoming barrel current from outgoing, including the relative phase.
@@ -83,33 +98,37 @@
       }));
     }
 
-    function read(fs, layer, position, mode, view) {
+    function read(fs, layer, position, mode, view, cache = {}) {
       const grid = fs.grid;
       const cells = grid.cells[layer];
       const before = fs.before || fs.frames;
       const frames = view === 'before' ? before : fs.after;
       const delta = view === 'delta';
-      const channel = f => f.layers[layer];
-      const a = interpolate(before, position, channel);
-      const b = fs.after ? interpolate(fs.after, position, channel) : a;
+      const a = interpolate(before, position, layer, cache.before ??= {});
+      const b = fs.after ? interpolate(fs.after, position, layer, cache.after ??= {}) : a;
       const data = view === 'before' ? a : b;
       const hm = { ...grid, layer };
-      const values = new Float32Array(grid.nx * grid.ny).fill(NaN);
-      const components = Array.from({ length: 4 }, () => new Float32Array(values.length).fill(NaN));
+      if (cache.cells !== cells || cache.grid !== grid) {
+        cache.cells = cells;
+        cache.grid = grid;
+        cache.values = new Float32Array(grid.nx * grid.ny).fill(NaN);
+        cache.components = Array.from({ length: 4 }, () => new Float32Array(cache.values.length).fill(NaN));
+      }
+      const { values, components } = cache;
       let peak = 0, range = 0, jMax = 0;
       for (let k = 0; k < cells.length; k++) {
         const i = k * 5, idx = cells[k];
         const v0 = mode === 'v_mv' ? a[i] : magnitude(a, i);
-        const v1 = mode === 'v_mv' ? b[i] : magnitude(b, i);
+        const v1 = b === a ? v0 : mode === 'v_mv' ? b[i] : magnitude(b, i);
         const v = delta ? v1 - v0 : view === 'before' ? v0 : v1;
         values[idx] = v;
         peak = Math.max(peak, Math.abs(v));
         range = Math.max(range, v0, v1);
         for (let c = 0; c < 4; c++) components[c][idx] = data[i + c + 1];
-        jMax = Math.max(jMax, magnitude(data, i));
+        jMax = Math.max(jMax, mode === 'v_mv' ? magnitude(data, i) : data === a ? v0 : v1);
       }
       const max = delta ? peak : range;
-      const vias = viaFlows(grid, frames, position, layer, fs.before);
+      const vias = viaFlows(grid, frames, position, layer, fs.before, cache);
       return {
         hm, values, components, cells, jMax, peak, max, min: delta ? -max : 0,
         ramp: delta ? diverging : heat, delta,
@@ -139,6 +158,24 @@
         vx[i] = xr[i] * c - xi[i] * s;
         vy[i] = yr[i] * c - yi[i] * s;
       }
+    }
+
+    // Spacing is in CSS pixels. Moving arrows need room for their trails.
+    const arrowLimits = {
+      stream: { minPitch: 32, maxPitch: 80, maxCount: 640 },
+      vectors: { minPitch: 26, maxPitch: 64, maxCount: 960 },
+    };
+
+    function arrowPitch(mode, width, height, hm, scale) {
+      const { minPitch, maxPitch, maxCount } = arrowLimits[mode];
+      // Follow the board at high zoom, even when the solver mesh is very fine.
+      const stepMm = Math.max(0.45, Math.max(hm.dx_mm, hm.dy_mm) / 2);
+      const pitch = clamp(stepMm * scale, minPitch, maxPitch);
+      // Budget whole rows and columns, including partial ones after a pan.
+      // On oversized canvases the count limit takes priority over maxPitch.
+      const cols = clamp(Math.round(Math.sqrt(maxCount * width / height)), 1, maxCount);
+      const rows = Math.floor(maxCount / cols);
+      return Math.max(pitch, Math.ceil(width / cols), Math.ceil(height / rows));
     }
 
     class Flow {
@@ -183,16 +220,26 @@
         this.sx = sx;
         this.sy = sy;
         this.points = [];
-        if (mode === 'none' || field.legacy) return;
+        this.headBins = null;
+        if (mode === 'none' || field.legacy || width <= 0 || height <= 0) return;
         this.vx = new Float32Array(hm.nx * hm.ny).fill(NaN);
         this.vy = new Float32Array(hm.nx * hm.ny).fill(NaN);
-        const pitch = Math.max(clamp(height / 25, 15, 23), Math.sqrt(width * height / 2000));
+        const pitch = arrowPitch(mode, width, height, hm, engine.cam.scale);
         this.speed = clamp(height * 0.28, 62, 140);
         this.pitch = pitch;
+        if (mode === 'stream') {
+          this.trailLimit = Math.min(0.72 * pitch, 40);
+          this.stride = Math.ceil(width / pitch) + 2;
+          this.headBins = new Array(this.stride * (Math.ceil(height / pitch) + 2));
+        }
         // Anchor the lattice to the board so that a pan cannot change the sample sites.
-        const first = start => start + pitch * (Math.max(0, Math.ceil(-start / pitch - 0.5)) + 0.5);
-        for (let y = first(bottom - hm.ny * sy); y < Math.min(height, bottom); y += pitch) {
-          for (let x = first(left); x < Math.min(width, left + hm.nx * sx); x += pitch) {
+        const first = (start, span) => {
+          const center = start + Math.min(pitch, span) / 2;
+          return center + pitch * Math.max(0, Math.ceil(-center / pitch));
+        };
+        const x0 = first(left, hm.nx * sx), y0 = first(bottom - hm.ny * sy, hm.ny * sy);
+        for (let y = y0; y < Math.min(height, bottom); y += pitch) {
+          for (let x = x0; x < Math.min(width, left + hm.nx * sx); x += pitch) {
             if (!this.valid(x, y)) continue;
             if (mode === 'vectors') {
               this.points.push({ x, y });
@@ -281,7 +328,7 @@
           const s = this.strength;
           if (!(s > 0.036)) continue;
           const u = this.u / (this.speed * s), v = this.v / (this.speed * s);
-          const length = this.pitch * 0.84 * Math.min(1, 1.54 * s);
+          const length = Math.min(this.pitch * 0.84, 26) * Math.min(1, 1.54 * s);
           const head = Math.min(length * 0.48, 5.2);
           const wing = head * 0.5, shaft = Math.min(0.85, length * 0.078);
           const x = p.x + u * length * 0.5, y = p.y + v * length * 0.5;
@@ -303,19 +350,55 @@
         ctx.fill();
       }
 
+      // Paths can converge near vias. Fade crowded heads without stopping the
+      // particles. One empty border around the bins keeps all nine lookups valid.
+      headOpacity(p) {
+        const { pitch, stride, headBins, trailLimit } = this;
+        const bin = (1 + Math.floor(p.y / pitch)) * stride + 1 + Math.floor(p.x / pitch);
+        let nearest2 = trailLimit ** 2;
+        for (let row = bin - stride; row <= bin + stride; row += stride) {
+          for (let i = row - 1; i <= row + 1; i++) {
+            for (let q = headBins[i]; q; q = q.next) {
+              nearest2 = Math.min(nearest2, (p.x - q.x) ** 2 + (p.y - q.y) ** 2);
+            }
+          }
+        }
+        const opacity = clamp((Math.sqrt(nearest2) / trailLimit - 0.6) / 0.4, 0, 1);
+        if (opacity > 0) {
+          p.next = headBins[bin];
+          headBins[bin] = p;
+        }
+        return opacity;
+      }
+
       drawTrail(ctx, p) {
         if (p.count < 6 || p.light < 0.035) return;
         const dx = p.x - p.tail[3], dy = p.y - p.tail[4];
         const len = Math.hypot(dx, dy);
         if (len < 0.1) return;
+        const opacity = this.headOpacity(p);
+        if (!opacity) return;
         const u = dx / len, v = dy / len;
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        for (let i = 0; i < p.count; i += 3) ctx.lineTo(p.tail[i], p.tail[i + 1]);
+        let remaining = this.trailLimit;
+        let x = p.x, y = p.y;
+        for (let i = 0; i < p.count; i += 3) {
+          const tx = p.tail[i], ty = p.tail[i + 1];
+          const segment = Math.hypot(tx - x, ty - y);
+          if (segment > remaining) {
+            ctx.lineTo(x + (tx - x) * remaining / segment, y + (ty - y) * remaining / segment);
+            break;
+          }
+          ctx.lineTo(tx, ty);
+          remaining -= segment;
+          x = tx;
+          y = ty;
+        }
         ctx.moveTo(p.x - 3 * u - 2.2 * v, p.y - 3 * v + 2.2 * u);
         ctx.lineTo(p.x, p.y);
         ctx.lineTo(p.x - 3 * u + 2.2 * v, p.y - 3 * v - 2.2 * u);
-        ctx.globalAlpha = Math.sqrt(p.light);
+        ctx.globalAlpha = Math.sqrt(p.light) * opacity;
         ctx.strokeStyle = 'rgba(255,255,255,0.7)';
         ctx.lineWidth = 2.4;
         ctx.stroke();
@@ -371,13 +454,14 @@
       draw(ctx, dt) {
         const phase = this.ac ? this.phase : 0;
         ctx.clearRect(0, 0, this.width, this.height);
-        if (this.mode !== 'none' && this.field.jMax > 0) {
+        if (this.points.length && this.field.jMax > 0) {
           project(this.field, phase, this.vx, this.vy);
           ctx.save();
           ctx.lineCap = ctx.lineJoin = 'round';
           if (this.mode === 'vectors') {
             this.drawVectors(ctx);
           } else {
+            this.headBins.fill(null);
             for (const p of this.points) {
               if (this.warm || (!dt && this.fresh)) {
                 this.seed(p);

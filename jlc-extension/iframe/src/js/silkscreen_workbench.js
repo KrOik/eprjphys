@@ -425,6 +425,7 @@
         return;
       }
       el.hidden = false;
+      el.dataset.mode = sState.mode;
       el.textContent = text;
       el.className = 'silk-status' + (tone ? ' ' + tone : '');
     }
@@ -518,7 +519,8 @@
 
     function renderCategoriesAndPresets() {
       if (!catalogReady()) return;
-      const cats = SilkscreenCatalog.CATEGORIES || [];
+      // Image import is a mode, not a library of marks.
+      const cats = (SilkscreenCatalog.CATEGORIES || []).filter(c => c.id !== 'custom');
       const catHtml = [
         '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '">全部</button>',
       ].concat(
@@ -553,12 +555,14 @@
         list = list.filter((m) => m.category === sState.category);
       }
 
-      if (!list.length) {
+      const showCustom = sState.category === 'all' &&
+        '自定义图片 图像 导入 png jpg jpeg svg'.includes(sState.search.trim().toLowerCase());
+      if (!list.length && !showCustom) {
         $('silkMarkGrid').innerHTML = '<div class="silk-muted">未找到匹配的丝印标识</div>';
         return;
       }
 
-      $('silkMarkGrid').innerHTML = list.map((m) => {
+      const cards = list.map((m) => {
         const selected = sState.mode === 'single' && sState.selectedMarkId === m.id;
         let thumb = '';
         try {
@@ -572,7 +576,20 @@
           '<div class="silk-mark-name">' + esc(m.name) + '</div>' +
           '<div class="silk-mark-std">' + esc(m.standard || m.nameEn || '') + '</div>' +
           '</div>';
-      }).join('');
+      });
+      if (showCustom) {
+        const selected = sState.mode === 'custom';
+        cards.push('<button type="button" class="silk-mark-card' + (selected ? ' selected' : '') +
+          '" data-custom-image aria-pressed="' + selected + '" title="打开自定义图片模式">' +
+          '<span class="silk-mark-add" aria-hidden="true">+</span>' +
+          '<span class="silk-mark-thumb" aria-hidden="true">' +
+          '<svg viewBox="0 0 48 36" width="48" height="36" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round">' +
+          '<rect x="2" y="2" width="44" height="32" rx="3"/><circle cx="14" cy="12" r="4"/>' +
+          '<path d="M2 29l12-9 7 5 12-13 13 14"/></svg></span>' +
+          '<span class="silk-mark-name">自定义图片</span>' +
+          '<span class="silk-mark-std">PNG / JPG / SVG</span></button>');
+      }
+      $('silkMarkGrid').innerHTML = cards.join('');
     }
 
     function renderStripChips() {
@@ -1261,11 +1278,19 @@
           grabOffsetY = sState.yMm - wy;
           setCanvasCursorClass('dragging-mark');
           ev.preventDefault();
-        } else if (ev.button === 0 || ev.button === 1 || ev.button === 2) {
-          dragKind = 'pan';
-          dragStartSnap = null;
-          setCanvasCursorClass('panning');
-          ev.preventDefault();
+        } else {
+          const ctrl = typeof getCanvasControls === 'function'
+            ? getCanvasControls()
+            : { leftDrag: 'pan', middleDrag: 'pan', rightDrag: 'pan' };
+          const canPan = (ev.button === 0 && ctrl.leftDrag === 'pan')
+            || (ev.button === 1 && ctrl.middleDrag === 'pan')
+            || (ev.button === 2 && ctrl.rightDrag === 'pan');
+          if (canPan) {
+            dragKind = 'pan';
+            dragStartSnap = null;
+            setCanvasCursorClass('panning');
+            ev.preventDefault();
+          }
         }
       });
 
@@ -1570,7 +1595,13 @@
       renderPreview();
     }
 
+    let renderedMode;
     function renderPreview() {
+      if (renderedMode !== sState.mode) {
+        if ($('silkStatusBar')?.dataset.mode !== sState.mode) setStatus('');
+        if (sState.mode !== 'strip') $('silkPresetSelect').value = '';
+        renderedMode = sState.mode;
+      }
       const stage = $('silkPreviewStage');
       stage.setAttribute('data-mask', sState.maskTheme);
       stage.classList.toggle('show-grid', sState.showGrid);
@@ -1778,7 +1809,7 @@
       const dateStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
       let rating = '5V 1A';
       if (ctx && ctx.conditions && Number.isFinite(Number(ctx.conditions.voltage_v)) && Number.isFinite(Number(ctx.conditions.current_a))) {
-        rating = Number(ctx.conditions.voltage_v).toFixed(1) + 'V ' + Number(ctx.conditions.current_a).toFixed(1) + 'A';
+        rating = EDS.reading(ctx.conditions.voltage_v, 2) + ' V ' + EDS.currents([ctx.conditions.current_a]);
       }
       const cleanModel = String(model).replace(/\.[^.]+$/, '').slice(0, 28);
       const cleanRev = String(rev).slice(0, 16);
@@ -2142,6 +2173,7 @@
       $('silkModes').addEventListener('click', (ev) => {
         const btn = ev.target.closest('[data-mode]');
         if (!btn) return;
+        if (sState.mode === 'custom' && btn.dataset.mode !== 'custom') sState.compareMode = false;
         sState.mode = btn.dataset.mode;
         if (sState.mode === 'custom') {
           sState.compareMode = true;
@@ -2176,20 +2208,20 @@
         const btn = ev.target.closest('[data-cat]');
         if (!btn) return;
         sState.category = btn.dataset.cat;
-        if (sState.category === 'custom') {
-          sState.mode = 'custom';
-          sState.compareMode = true;
-          renderCategoriesAndPresets();
-          renderPreview();
-          return;
+        if (sState.mode === 'custom') {
+          sState.mode = 'single';
+          sState.compareMode = false;
         }
-        if (sState.mode === 'custom') sState.mode = 'single';
         renderCategoriesAndPresets();
         renderMarkGrid();
         renderPreview();
       });
 
       $('silkMarkGrid').addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-custom-image]')) {
+          $('silkModes').querySelector('[data-mode="custom"]').click();
+          return;
+        }
         const addBtn = ev.target.closest('[data-add-mark]');
         if (addBtn) {
           ev.stopPropagation();
@@ -2629,6 +2661,7 @@
         if (sState.anchor !== 'manual') applyAnchorCoords();
         if (sState.opened) renderBoardPreview();
       });
+      Bus.on('pcb-ruler-unit', () => { if (sState.opened) renderBoardPreview(); });
       Bus.on('pcb-scene-ready', () => {
         if (sState.anchor !== 'manual') applyAnchorCoords();
         if (sState.opened) renderBoardPreview();

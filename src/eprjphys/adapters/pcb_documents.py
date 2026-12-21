@@ -32,6 +32,7 @@ class PCBSource:
     pad_nets: int | None
     kicad: bool = False
     document_uuid: str | None = None
+    board_id: str = ""
 
 
 def _scan(stream, member, *, standalone):
@@ -40,6 +41,7 @@ def _scan(stream, member, *, standalone):
     count = 0
     title = ""
     document_uuid = None
+    board_id = ""
     active = standalone
     for header_text, raw in _iter_record_lines(stream):
         if '"DOCHEAD"' in header_text:
@@ -54,13 +56,20 @@ def _scan(stream, member, *, standalone):
                 continue
             if active and count:
                 yield PCBSource(
-                    member, count, title, len(parts), len(pins), document_uuid=document_uuid
+                    member,
+                    count,
+                    title,
+                    len(parts),
+                    len(pins),
+                    document_uuid=document_uuid,
+                    board_id=board_id,
                 )
             active = doc.get("docType") == "PCB"
             if active:
                 document_uuid = doc.get("uuid")
                 count += 1
                 title = ""
+                board_id = ""
                 parts.clear()
                 pins.clear()
             continue
@@ -75,6 +84,7 @@ def _scan(stream, member, *, standalone):
             tomb, meta = _decode_payload(decoder, raw)
             if not tomb and isinstance(meta, dict):
                 title = display_field(str(meta.get("title") or "").strip())
+                board_id = str(meta.get("board") or "")
         elif kind in ("COMPONENT", "PAD_NET"):
             bucket = parts if kind == "COMPONENT" else pins
             rid = str(header.get("id", ""))
@@ -84,7 +94,13 @@ def _scan(stream, member, *, standalone):
                 bucket.add(rid)
     if active:
         yield PCBSource(
-            member, count or 1, title, len(parts), len(pins), document_uuid=document_uuid
+            member,
+            count or 1,
+            title,
+            len(parts),
+            len(pins),
+            document_uuid=document_uuid,
+            board_id=board_id,
         )
 
 

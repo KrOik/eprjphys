@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -112,6 +113,21 @@ class PowerRailIntent:
     budget_explicit: bool = False
     optional_load_refs: list[str] = field(default_factory=list)
 
+    supply_limit_a: float | None = None
+    load_limits_a: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self):
+        def limit(value):
+            if isinstance(value, bool) or not math.isfinite(float(value)) or float(value) <= 0:
+                raise ValueError("Expected a positive finite current limit")
+            return float(value)
+
+        if self.supply_limit_a is not None:
+            self.supply_limit_a = limit(self.supply_limit_a)
+        if not isinstance(self.load_limits_a, Mapping):
+            raise ValueError("Expected load_limits_a keyed by load reference")
+        self.load_limits_a = {str(k): limit(v) for k, v in self.load_limits_a.items()}
+
     @property
     def has_drop_budget(self) -> bool:
         return self.budget_explicit or self.max_ir_drop_mv != DEFAULT_MAX_IR_DROP_MV
@@ -123,6 +139,10 @@ class PowerRailIntent:
             v = quantize_float(self.nominal_voltage_v, PREC_V)
             if v is not None:
                 out["nominal_voltage_v"] = v
+        if self.supply_limit_a is not None:
+            out["supply_limit_a"] = self.supply_limit_a
+        if self.load_limits_a:
+            out["load_limits_a"] = dict(sorted(self.load_limits_a.items()))
         if self.max_current_a is not None:
             i = quantize_float(self.max_current_a, PREC_A)
             if i is not None:

@@ -8,6 +8,7 @@ from zipfile import BadZipFile
 
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_schematic import extract_project_pinout
+from eprjphys.adapters.pcb_documents import PCBSource, load_document, pcb_documents
 from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import ProjectPinNetlist
@@ -47,9 +48,34 @@ def complete_rail_roles(intent: PowerIntent, draft: PowerIntent) -> PowerIntent:
     return replace(intent, rails=rails)
 
 
-def topology_sources(path: Path) -> tuple[ProjectPinNetlist, BoardGeometry | None]:
-    board = None
-    if path.suffix.lower() not in {".json", ".esch2", ".esch"}:
+def primary_pcb(documents: tuple[PCBSource, ...]) -> PCBSource:
+    """Choose one populated layout deterministically when no active PCB is supplied."""
+    return max(documents, key=lambda d: (d.components or 0, d.pad_nets or 0))
+
+
+def topology_sources(
+    path: Path, *, document_uuid: str | None = None, cached_board: BoardGeometry | None = None
+) -> tuple[ProjectPinNetlist, BoardGeometry | None]:
+    if path.is_file() and path.suffix.lower() == ".eprj3":
+        path = path.parent
+    board = cached_board
+    if path.is_dir() or path.suffix.lower() in {".epro2", ".zip", ".epru", ".epcb2"}:
+        documents = pcb_documents(path)
+        if len(documents) > 1 and not documents[0].kicad:
+            selected = next(
+                (d for d in documents if document_uuid and d.document_uuid == document_uuid), None
+            )
+            if document_uuid and selected is None:
+                raise ValueError("当前 PCB 与工程中的板卡不匹配，请重新同步后解析拓扑。")
+            doc = selected or primary_pcb(documents)
+            board = load_document(path, doc)
+            pins = extract_project_pinout(
+                path, board=board, include_pcb_parity=False, schematic_board=doc.board_id
+            )
+            mode = "当前" if selected else "按器件数自动选择"
+            note = f"工程包含 {len(documents)} 张 PCB，{mode} {doc.title or board.name}。"
+            return replace(pins, parse_warnings=(*pins.parse_warnings, note)), board
+    if board is None and path.suffix.lower() not in {".json", ".esch2", ".esch"}:
         try:
             board = load_board(path)
         except (ValueError, FileNotFoundError):
@@ -61,11 +87,17 @@ def topology_sources(path: Path) -> tuple[ProjectPinNetlist, BoardGeometry | Non
     return extract_project_pinout(path, include_pcb_parity=False, board=board), board
 
 
-def uploaded_sources(raw: bytes, filename: str) -> tuple[ProjectPinNetlist, BoardGeometry | None]:
+def uploaded_sources(
+    raw: bytes,
+    filename: str,
+    *,
+    document_uuid: str | None = None,
+    cached_board: BoardGeometry | None = None,
+) -> tuple[ProjectPinNetlist, BoardGeometry | None]:
     with TemporaryDirectory(prefix="eprjphys_topology_") as folder:
         path = Path(folder) / Path(filename).name
         path.write_bytes(raw)
-        return topology_sources(path)
+        return topology_sources(path, document_uuid=document_uuid, cached_board=cached_board)
 
 
 def merge_device_attributes(
@@ -84,7 +116,11 @@ def merge_device_attributes(
         ):
             info = {}
         merged.append(replace(c, device={**info, **c.device}))
-    return replace(live, components=tuple(merged))
+    return replace(
+        live,
+        components=tuple(merged),
+        parse_warnings=tuple(dict.fromkeys((*live.parse_warnings, *archive.parse_warnings))),
+    )
 
 
 def load_project_topology(path: Path) -> BoardTopology:

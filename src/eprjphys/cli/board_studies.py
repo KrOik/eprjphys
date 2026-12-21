@@ -40,8 +40,16 @@ def register_studies(dom):
         if cmd.study in ("waveform", "netlist", "pdntarget"):
             p.add_argument("--points", type=int)
             p.add_argument("--f-max-hz", type=float)
-        if cmd.study in ("waveform", "netlist"):
+        if cmd.study in ("waveform", "netlist", "xtalk", "exposure"):
             p.add_argument("--roughness", choices=["smooth", "hvlp", "standard_ed"])
+            p.add_argument("--roughness-model", choices=["huray", "groisse", "hammerstad"])
+            p.add_argument(
+                "--rq-um", type=float, help="RMS roughness in µm for Groisse or Hammerstad"
+            )
+        if cmd.study in ("xtalk", "exposure"):
+            p.add_argument("--loss-tangent", type=float)
+            p.add_argument("--lossless", action="store_false", dest="lossy", default=None)
+        if cmd.study in ("waveform", "netlist"):
             p.add_argument("--backdrill-to-layer")
             p.add_argument("--connector", type=Path, help="External output cable .s2p or .s4p")
         if cmd.study == "waveform":
@@ -98,6 +106,10 @@ def run(args, cmd, dumps, pretty):
         "ripple_pct",
         "stackup_preset",
         "roughness",
+        "roughness_model",
+        "rq_um",
+        "lossy",
+        "loss_tangent",
         "tolerance_pct",
         "backdrill_to_layer",
     ):

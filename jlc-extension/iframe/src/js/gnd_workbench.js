@@ -38,31 +38,31 @@
     }
 
     function formatReturnPreviewError(rs) {
-      if (!rs || typeof rs !== 'object') return '虚拟地孔试算失败，请调整落点位置后重试。';
+      if (!rs || typeof rs !== 'object') return '地回流过孔补偿试算失败，请调整落点位置后重试。';
       const raw = String(
         rs.error || rs.user_message || rs.message || rs.technical_detail || ''
       ).trim();
       const code = String(rs.error_code || rs.code || '').trim().toUpperCase();
       if (/outside the existing mesh|needs new copper|outside the study lattice/i.test(raw)) {
-        return '虚拟地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
+        return '候选地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
       }
       if (/changes the active island|floating/i.test(raw)) {
-        return '落点涉及浮空孤岛或改变了有效连通域，请在主参考地连续铜皮区域内放置虚拟地孔。';
+        return '落点涉及浮空孤岛或改变了有效连通域，请在主参考地连续铜皮区域内放置候选地孔。';
       }
       if (/belongs to another net/i.test(raw)) {
-        return '虚拟地孔归属网络与当前目标地网络不一致，请检查地网络选择。';
+        return '候选地孔归属网络与当前目标地网络不一致，请检查地网络选择。';
       }
       if (/residual|converge|singular|ill-conditioned|nonfinite/i.test(raw)) {
-        return '该落点局部求解未收敛或矩阵病态，请略微调整虚拟地孔坐标后重试。';
+        return '该落点局部求解未收敛或矩阵病态，请略微调整候选地孔坐标后重试。';
       }
       if (/remeshing|capacitor port|mounting pair|cavity/i.test(raw)) {
         return '修改的电容端口超出当前固定网格范围，请重新运行频域扫描后再试算。';
       }
       if (rs.rebuild_required || code === 'REBUILD_REQUIRED') {
-        return '虚拟地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
+        return '候选地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
       }
       if (raw && /[\u4e00-\u9fff]/.test(raw)) return raw;
-      return '虚拟地孔试算未通过，请调整落点至有效参考地铜皮内后重试。';
+      return '地回流过孔补偿试算未通过，请调整落点至有效参考地铜皮内后重试。';
     }
 
     function isReturnPreviewDomainError(err) {
@@ -118,13 +118,56 @@
       return { drill_mm: drill, pad_mm: pad };
     }
 
+    // Use the baseline lattice for both rendering and hit testing, even in Δ view.
+    let trialCache = null;
+    function trialGrid(spec, existing = gndState.previewVias) {
+      const fs = gndState.scanResult?.field_snapshots;
+      if (!fs?.trial_vias || !fs.grid || gndState.identifiedToken !== state.boardToken) return null;
+      const { sites, rules } = fs.trial_vias;
+      const { nx, dx_mm: dx, dy_mm: dy, origin_mm: [ox, oy] } = fs.grid;
+      const local = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const gap = Math.max(local.clearanceMm ?? 0.15, rules.min_clearance_mm || 0);
+      const hole = Math.max(local.holeClearanceMm ?? 0.2, rules.hole_clearance_mm || 0);
+      const edge = Math.max(local.boardEdgeClearanceMm ?? 0.25, rules.edge_clearance_mm || 0);
+      const radius = spec.pad_mm / 2;
+      const free = Math.max(radius + gap, spec.drill_mm / 2 + hole);
+      const key = JSON.stringify([spec.drill_mm, spec.pad_mm, gap, hole, edge, existing]);
+      if (trialCache?.gridSource === fs.grid && trialCache.key === key) return trialCache.grid;
+      const allowed = new Map();
+      if (spec.drill_mm >= (rules.min_via_drill_mm || 0) && spec.pad_mm >= (rules.min_via_pad_mm || 0)
+          && spec.pad_mm + 1e-10 >= spec.drill_mm + 2 * (rules.min_annular_ring_mm || 0)) {
+        for (const [id, copper, obstacle, border] of sites) {
+          if (copper < radius * 1000 || obstacle < free * 1000 || border < (radius + edge) * 1000) continue;
+          const x_mm = ox + (id % nx + 0.5) * dx;
+          const y_mm = oy + (Math.floor(id / nx) + 0.5) * dy;
+          if (existing.some(v => Math.hypot(x_mm - v.x_mm, y_mm - v.y_mm) <
+              Math.max(radius + v.pad_mm / 2 + gap, (spec.drill_mm + v.drill_mm) / 2 + hole))) continue;
+          allowed.set(id, { x_mm, y_mm, drill_mm: spec.drill_mm, pad_mm: spec.pad_mm });
+        }
+      }
+      const grid = { allowed, dx, dy, at(x, y) {
+        const col = Math.floor((x - ox) / dx), row = Math.floor((y - oy) / dy);
+        return col >= 0 && col < nx ? allowed.get(row * nx + col) : null;
+      } };
+      trialCache = { gridSource: fs.grid, key, grid };
+      return grid;
+    }
+
+    function drawTrialSites(ctx) {
+      const grid = trialGrid(getDefaultTrialViaSpec());
+      if (!grid?.allowed.size) return;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 235, 126, 0.52)';
+      for (const { x_mm: x, y_mm: y } of grid.allowed.values()) {
+        const [a, b] = engine.worldToScreen(x - grid.dx / 2, y - grid.dy / 2);
+        const [c, d] = engine.worldToScreen(x + grid.dx / 2, y + grid.dy / 2);
+        ctx.fillRect(a, b, c - a, d - b);
+      }
+      ctx.restore();
+    }
+
     function formatFreqFull(hz) {
-      const f = Number(hz);
-      if (!Number.isFinite(f) || f <= 0) return 'DC (0 Hz)';
-      if (f >= 1e9) return (f / 1e9).toFixed(2) + ' GHz';
-      if (f >= 1e6) return (f / 1e6).toFixed(2) + ' MHz';
-      if (f >= 1e3) return (f / 1e3).toFixed(1) + ' kHz';
-      return f.toFixed(0) + ' Hz';
+      return EDS.frequency(hz);
     }
 
     function updateRailState() {
@@ -164,6 +207,64 @@
       }
     }
 
+    function viaPlacementBlocker() {
+      if (!state.boardToken) return '请先在「物理」工作空间读取当前 PCB。';
+      if (gndState.returnStudyBusy) return '正在计算回流对比，请完成后再选择过孔。';
+      if (gndState.busy) return '正在准备地回流数据，请完成后再选择过孔。';
+      const res = gndState.scanResult;
+      if (!res || res.partial || gndState.identifiedToken !== state.boardToken) {
+        return '请先点击「运行频域与噪声扫描」，完成当前 PCB 的地回流扫描。';
+      }
+      const cells = res.field_snapshots?.grid?.cells;
+      if (cells && !cells[gndState.mapLayer]?.length) {
+        return '当前铜层没有可用的地铜网格，请在「铜层」中选择有地铜的图层。';
+      }
+      return '';
+    }
+
+    function hasViaData() {
+      const fs = gndState.scanResult?.field_snapshots;
+      return fs?.grid?.cells && Array.isArray(fs.trial_vias?.sites);
+    }
+
+    function syncViaButton() {
+      const btn = $('btnGndPlaceVia');
+      btn.title = placing ? '退出地回流过孔选点模式' : viaPlacementBlocker() ||
+        (!hasViaData() ? '缺少候选孔位，点击查看原因和重新扫描选项'
+          : '点击绿色网格选择候选地回流过孔，对比补偿前后的回流电流密度与阻抗，不修改 PCB');
+    }
+
+    async function toggleViaPlacement(refresh = false) {
+      if (!placing) {
+        const reason = viaPlacementBlocker();
+        if (reason) return showBanner(reason, 'info');
+        if (!hasViaData()) {
+          if (!refresh) {
+            return showBanner('当前扫描结果缺少候选孔位数据，重新扫描后才能选择地回流过孔。', 'info', {
+              actionLabel: '重新扫描',
+              onAction: () => {
+                hideBanner();
+                if (!placing) return toggleViaPlacement(true);
+              },
+            });
+          }
+          const fresh = await runScan({ forceRefresh: true, keepTrial: true });
+          if (!fresh || fresh !== gndState.scanResult) return;
+          const blocker = viaPlacementBlocker();
+          if (blocker) return showBanner(blocker, 'info');
+          if (!hasViaData()) {
+            return showBanner('重新扫描后仍缺少候选孔位数据，请更新后端引擎并重启后再试。', 'warn');
+          }
+        }
+        if (!trialGrid(getDefaultTrialViaSpec())?.allowed.size) {
+          return showBanner('没有符合当前规则的候选孔位，请检查顶层与底层地铜是否重叠，以及孔径和间距设置。', 'info');
+        }
+      }
+      placing = !placing;
+      syncTrialBar();
+      scheduleField();
+    }
+
     function setBusy(isBusy, label) {
       gndState.busy = Boolean(isBusy);
       gndState.busyLabel = isBusy ? (label || gndState.busyLabel) : '';
@@ -177,7 +278,7 @@
       const btnExp = $('btnGndExportCsv');
       const usable = gndState.scanResult && !gndState.scanResult.partial;
       if (btnExp) btnExp.disabled = gndState.busy || !usable;
-      $('btnGndPlaceVia').disabled = gndState.busy || !usable;
+      syncViaButton();
       if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
       scheduleField();
     }
@@ -289,7 +390,7 @@
 
       const elRes = $('gndKpiResonance');
       if (elRes) {
-        const srfTxt = s.gnd_srf_mhz != null ? ('去耦谷 ' + fmtNum(s.gnd_srf_mhz, 1) + ' MHz · ') : '';
+        const srfTxt = s.gnd_srf_mhz != null ? ('去耦谷 ' + EDS.frequency(s.gnd_srf_mhz == null ? null : s.gnd_srf_mhz * 1e6) + ' · ') : '';
         elRes.outerHTML = EDS.MetricAtom({
           id: 'gndKpiResonance',
           metricKey: 'gnd_peak_resonance_mhz',
@@ -326,12 +427,13 @@
           id: 'gndKpiVictimNoise',
           metricKey: 'peak_victim_gnd_noise_mv',
           termKey: 'v_bounce', label: '敏感端峰值地弹',
-          value: s.peak_victim_gnd_noise_mv,
-          unit: 'mV',
+          value: s.peak_victim_gnd_noise_mv > 0 && s.peak_victim_gnd_noise_mv < 0.01
+            ? s.peak_victim_gnd_noise_mv * 1000 : s.peak_victim_gnd_noise_mv,
+          unit: s.peak_victim_gnd_noise_mv > 0 && s.peak_victim_gnd_noise_mv < 0.01 ? 'µV' : 'mV',
           digits: 2,
           severity: sev,
           compact: true,
-          subtext: s.worst_victim_label ? ('最差端: ' + s.worst_victim_label) : '多源叠加感应噪声',
+          subtext: s.worst_victim_label ? ('最差端: ' + s.worst_victim_label) : '各源独立计算取峰值',
           provenance: prov,
         });
       }
@@ -501,17 +603,17 @@
               '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
                 '<div class="gnd-port-head">' +
                   '<span class="gnd-port-name mono" title="' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
-                  '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + fmtNum(c.srf_mhz, 1) + ' MHz</span>' +
+                  '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + EDS.frequency(c.srf_mhz == null ? null : c.srf_mhz * 1e6) + '</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta mono">' +
-                  escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + fmtNum(c.esl_nh, 2) + ' nH · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
+                  escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + EDS.inductance(c.esl_nh) + ' · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
                 '</div>' +
                 '<div class="gnd-port-meta">' + (c.unbound
                   ? '未接入本次扫描网格'
                   : gndState.ident?.mounting_deferred
                   ? '扫频时计算安装路径，当前为器件 ESL'
                   : c.mounting_area_mm2 > 0
-                  ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · ESL 已计入安装增量 ' + fmtNum(c.mounting_esl_nh, 3) + ' nH'
+                  ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · ESL 已计入安装增量 ' + EDS.inductance(c.mounting_esl_nh)
                   : '未提取安装回路，使用给定 ESL') + '</div>' +
                 '<div class="gnd-decap-edit-row">' +
                   '<span class="field-label">试算容值(nF)</span>' +
@@ -523,8 +625,8 @@
                   (hasOvr ? '<button type="button" class="btn btn-xs btn-ghost gnd-decap-reset" data-ref="' + escapeHtml(c.refdes) + '">恢复</button>' : '') +
                 '</div>' +
                 '<div class="gnd-decap-edit-row" style="margin-top:3px;">' +
-                  '<label class="gnd-mini-field"><span>ESR(mΩ)</span><input type="number" step="1" min="0" class="gnd-decap-esr-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsr != null ? Number(curEsr).toFixed(1) : '') + '" /></label>' +
-                  '<label class="gnd-mini-field"><span>ESL(nH)</span><input type="number" step="0.05" min="0" class="gnd-decap-esl-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsl != null ? Number(curEsl).toFixed(2) : '') + '" /></label>' +
+                  '<label class="gnd-mini-field"><span>ESR(mΩ)</span><input type="number" step="1" min="0" class="gnd-decap-esr-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsr != null ? Number(curEsr) : '') + '" /></label>' +
+                  '<label class="gnd-mini-field"><span>ESL(nH)</span><input type="number" step="0.05" min="0" class="gnd-decap-esl-input" style="width:54px;" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curEsl != null ? Number(curEsl) : '') + '" /></label>' +
                 '</div>' +
               '</div>'
             );
@@ -534,7 +636,7 @@
         ? '<div class="gnd-prev-via-list mono">' +
             gndState.previewVias.map((v, i) =>
               '<span class="gnd-prev-via-chip">V+' + (i + 1) + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm · Ø' + fmtNum(v.drill_mm, 2) + ')' +
-              '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '" title="移除虚拟孔">✕</button></span>'
+              '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '" title="移除候选孔">✕</button></span>'
             ).join('') +
           '</div>'
         : '';
@@ -548,7 +650,7 @@
           '<div class="gnd-decap-edit-row">' +
             '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="0.5" id="gndPrevViaX" placeholder="10.0" /></label>' +
             '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="0.5" id="gndPrevViaY" placeholder="5.0" /></label>' +
-            '<label class="gnd-mini-field"><span>孔径(mm)</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="' + escapeHtml(defTrialVia.drill_mm) + '" placeholder="' + escapeHtml(defTrialVia.drill_mm) + '" aria-label="虚拟孔孔径 (mm)" /></label>' +
+            '<label class="gnd-mini-field"><span>孔径(mm)</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="' + escapeHtml(defTrialVia.drill_mm) + '" placeholder="' + escapeHtml(defTrialVia.drill_mm) + '" aria-label="候选孔孔径 (mm)" /></label>' +
             '<button type="button" class="btn btn-xs" id="btnGndAddPreviewVia" data-ep-track="return_add_via">+ 加孔试算</button>' +
           '</div>' +
           viaListHtml +
@@ -635,7 +737,11 @@
           }
           const finalDrill = dVal > 0 ? dVal : defSpec.drill_mm;
           const finalPad = Math.max(defSpec.pad_mm, finalDrill * 2);
-          const addedVia = { x_mm: xVal, y_mm: yVal, drill_mm: finalDrill, pad_mm: finalPad };
+          const addedVia = trialGrid({ drill_mm: finalDrill, pad_mm: finalPad })?.at(xVal, yVal);
+          if (!addedVia) {
+            showBanner('请先完成扫描并输入可放孔网格内的坐标，孔位将吸附到网格中心。', 'warn');
+            return;
+          }
           gndState.previewVias.push(addedVia);
           renderPortList();
           runReturnStudyPreview({ rollbackVia: addedVia });
@@ -668,7 +774,7 @@
         strip.className = 'gnd-preview-strip is-warn';
         strip.setAttribute('role', 'alert');
         strip.innerHTML =
-          '<strong>虚拟地孔试算失败</strong>' +
+          '<strong>地回流过孔补偿试算失败</strong>' +
           '<span>' + escapeHtml(msg) + '</span>' +
           '<span class="spacer"></span>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">清除试算</button>';
@@ -713,14 +819,19 @@
       renderCurveCards();
     }
 
-    function scanParams() {
-      const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+    function scanFrequencyRange() {
       const fminHzRaw = $('gndAdvFminHz') && $('gndAdvFminHz').value.trim() ? Number($('gndAdvFminHz').value) : null;
       const fminHz = fminHzRaw != null && Number.isFinite(fminHzRaw) && fminHzRaw > 0 ? fminHzRaw : 10000.0;
       const fmaxHzRaw = $('gndAdvFmaxHz') && $('gndAdvFmaxHz').value.trim() ? Number($('gndAdvFmaxHz').value) : null;
       const fmaxMhz = (fmaxHzRaw != null && Number.isFinite(fmaxHzRaw) && fmaxHzRaw > fminHz)
         ? (fmaxHzRaw / 1e6)
         : Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+      return { fminHz, fmaxMhz };
+    }
+
+    function scanParams() {
+      const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
+      const { fminHz, fmaxMhz } = scanFrequencyRange();
       const dxCustom = $('gndAdvDxMm') && $('gndAdvDxMm').value.trim() ? Number($('gndAdvDxMm').value) : null;
       const dxMm = (dxCustom != null && Number.isFinite(dxCustom) && dxCustom >= 0.2)
         ? dxCustom
@@ -785,7 +896,7 @@
         || gndState.previewVias.length > 0;
       if (!hasEdits) {
         resetReturnStudyPreview();
-        showBanner('请先修改电容值或添加候选地孔。试算不会修改 PCB。', 'warn');
+        showBanner('请先修改电容值或添加候选地孔。', 'warn');
         return null;
       }
       const guard = await PerformanceGuard.confirmBeforeSolve({
@@ -810,6 +921,13 @@
           }
           if (version !== gndState.previewVersion) return null;
         }
+        for (const [i, via] of gndState.previewVias.entries()) {
+          const site = trialGrid(via, gndState.previewVias.slice(0, i))?.at(via.x_mm, via.y_mm);
+          if (!site || Math.hypot(site.x_mm - via.x_mm, site.y_mm - via.y_mm) > 1e-7) {
+            showBanner('网格或间距已改变，请清空后在绿色区域重新选孔。', 'warn');
+            return null;
+          }
+        }
         const body = PerformanceGuard.applyPayload({
           ...scanParams(), full_sweep: true, include_fields: true,
           capacitance_nf: gndState.capOverridesNf,
@@ -833,11 +951,12 @@
           }
           const friendlyMsg = formatReturnPreviewError(data);
           showBanner(friendlyMsg, 'warn', {
-            title: '虚拟地孔试算失败',
+            title: '地回流过孔补偿试算失败',
             detail: [data.error_code, data.error].filter(Boolean).join(': '),
           });
         } else if (data.ok && data.field_snapshots && body.candidate_vias.length) {
-          const segments = data.field_snapshots.grid.via_segments;
+          $('gndMapModeSelect').value = gndState.mapMode = 'j_a_mm2';
+          const segments = data.field_snapshots.grid.via_segments || [];
           const last = segments[segments.length - 1];
           if (last && last.candidate) selectedVia = last.id;
         }
@@ -856,7 +975,7 @@
         renderCurveCards();
         if (isReturnPreviewDomainError(err)) {
           showBanner(formatReturnPreviewError(err), 'warn', {
-            title: '虚拟地孔试算失败',
+            title: '地回流过孔补偿试算失败',
             detail: [err.error_code, err.message || err.technical_detail].filter(Boolean).join(': '),
           });
         } else {
@@ -866,6 +985,8 @@
       } finally {
         endPerfTask();
         gndState.returnStudyBusy = false;
+        syncTrialBar();
+        scheduleField();
         if (!gndState.returnStudyResult) renderReturnPreviewStrip();
         if (gndState.previewPending) {
           gndState.previewPending = false;
@@ -977,6 +1098,7 @@
 
     function scheduleField() {
       if (!isFieldActive()) { stopAnimation(); return; }
+      if (sweep) sweep.nextReadout = 0;
       if (paintId) return;
       paintId = requestAnimationFrame(() => {
         paintId = 0;
@@ -1035,7 +1157,12 @@
         if (t >= 1) setCursorIndex(sweep.end);
         else {
           position = sweep.start + (sweep.end - sweep.start) * t;
-          renderFieldCanvas();
+          // A camera or settings change already queued a full redraw this frame.
+          if (paintId) {
+            cancelAnimationFrame(paintId);
+            paintId = 0;
+          }
+          renderFieldCanvas(dt);
         }
         return;
       }
@@ -1085,42 +1212,48 @@
       $('gndScaleError').hidden = true;
     }
 
-    function syncScale(field, mode) {
+    function syncScale(field, mode, refreshUi) {
       const key = (field.delta ? 'delta-' : '') + mode;
+      const changed = scaleMode !== key;
       if (scaleMode !== key) {
         if (scaleMode) scalePrefs.set(scaleMode, { logScale, lockedRange });
         resetScale(key);
         if (scalePrefs.has(key)) {
           ({ logScale, lockedRange } = scalePrefs.get(key));
-          if (lockedRange) {
-            $('gndMax').value = lockedRange.max;
-            $('gndMin').value = lockedRange.min;
-          }
         }
       }
       const range = shownRange = GndField.plotRange(field, logScale, lockedRange);
       field.hm.logScale = range.logScale;
+      if (!refreshUi && !changed) return range;
       $('gndAuto').checked = !lockedRange;
       $('gndLog').checked = range.logScale;
       $('gndLog').disabled = field.delta;
       $('gndLinear').checked = !range.logScale;
       $('btnGndScaleApply').disabled = $('gndMax').disabled = !lockedRange;
       $('gndMin').disabled = !lockedRange || field.delta;
-      if (!lockedRange) {
-        $('gndMax').value = Number(range.max.toPrecision(6));
-        $('gndMin').value = Number(range.min.toPrecision(6));
+      for (const [id, value, label] of [['gndMax', range.max, '上限'], ['gndMin', range.min, '下限']]) {
+        const input = $(id);
+        const kind = range.logScale ? 'log' : 'linear';
+        if (!lockedRange || changed || input.dataset.scale !== kind) {
+          input.dataset.scale = kind;
+          input.step = 'any';
+          input.title = range.logScale ? '输入以 10 为底的指数，例如 -3 表示 10⁻³' : '色标' + label;
+          document.querySelector('label[for="' + id + '"]').textContent = label + (range.logScale ? ' 10^' : '');
+          input.value = Number((range.logScale ? Math.log10(value) : value).toPrecision(7));
+        }
       }
       return range;
     }
 
     function applyScale() {
-      const min = $('gndMin').valueAsNumber, max = $('gndMax').valueAsNumber;
+      const read = id => logScale ? 10 ** $(id).valueAsNumber : $(id).valueAsNumber;
+      const min = read('gndMin'), max = read('gndMax');
       const delta = cachedField && cachedField.delta;
       const error = $('gndScaleError');
       error.hidden = delta ? max > 0 && Number.isFinite(2 * max)
         : max > min && (logScale ? min > 0 && Number.isFinite(max / min) : min >= 0);
       if (!error.hidden) {
-        error.textContent = delta ? '差分上限须大于 0' : logScale ? '须满足 0 < 下限 < 上限' : '须满足 0 ≤ 下限 < 上限';
+        error.textContent = delta ? '差分上限须大于 0' : logScale ? '请输入有效指数，下限指数须小于上限指数' : '须满足 0 ≤ 下限 < 上限';
         return;
       }
       lockedRange = { min: delta ? -max : min, max };
@@ -1128,12 +1261,16 @@
       scheduleField();
     }
 
+    function fmtNoiseMv(value) {
+      return value == null || !Number.isFinite(Number(value)) ? '—' : EDS.reading(value, 2) + ' mV';
+    }
+
     function resolveFieldDisplayUnit(maxAbs, voltage) {
       const a = Math.abs(Number(maxAbs) || 0);
       if (voltage) {
-        if (a >= 1000) return { scale: 1e-3, unit: 'V/A' };
-        if (a > 0 && a < 0.01) return { scale: 1e3, unit: 'µV/A' };
-        return { scale: 1, unit: 'mV/A' };
+        if (a >= 1000) return { scale: 1e-3, unit: 'V' };
+        if (a > 0 && a < 0.01) return { scale: 1e3, unit: 'µV' };
+        return { scale: 1, unit: 'mV' };
       }
       if (a >= 1000) return { scale: 1e-3, unit: 'kA/mm²' };
       if (a > 0 && a < 0.01) return { scale: 1e3, unit: 'mA/mm²' };
@@ -1233,6 +1370,7 @@
 
     function drawAnnotations(ctx, res, theme, screenVias) {
       const labels = [];
+      if (placing) drawTrialSites(ctx);
       drawDimensions(ctx);
       const showPins = $('chkGndPins').checked && engine.viewport.height >= 160;
       if (!showPins && !gndState.previewVias.length) return labels;
@@ -1335,14 +1473,18 @@
           hint.textContent = '试算失败：' + formatReturnPreviewError(rs);
         } else {
           hint.textContent = placing
-            ? ('试算模式：在下方铜皮上点击放置虚拟地过孔（已放 ' + viaCnt + ' 颗，不改原板）')
-            : ('已放置 ' + viaCnt + ' 颗虚拟地过孔，可点击「运行加孔对比」或切换 改前/改后/Δ 查看效果');
+            ? (trialGrid(getDefaultTrialViaSpec())?.allowed.size
+              ? '点击绿色网格选择地回流过孔 · 已选 ' + viaCnt + ' 颗'
+              : '没有可用孔位，请检查两端地铜、间距和孔径')
+            : gndState.returnStudyBusy ? '正在计算补偿前后的回流场…'
+            : rs?.field_snapshots ? '已试算 ' + viaCnt + ' 颗 · 可切换改前、改后或差分并播放对比'
+            : '已选择 ' + viaCnt + ' 颗候选地回流过孔，请运行补偿对比';
         }
       }
       const btnRun = $('btnGndTrialRun');
       if (btnRun) {
         btnRun.disabled = Boolean(gndState.returnStudyBusy || gndState.busy || (viaCnt === 0 && capCnt === 0));
-        btnRun.textContent = gndState.returnStudyBusy ? '对比计算中…' : '运行加孔对比';
+        btnRun.textContent = gndState.returnStudyBusy ? '对比计算中…' : '运行补偿对比';
       }
       const btnUndo = $('btnGndTrialUndo');
       if (btnUndo) btnUndo.disabled = Boolean(gndState.returnStudyBusy || viaCnt === 0);
@@ -1358,10 +1500,10 @@
       info.classList.toggle('is-trial', Boolean(v && v.candidate));
       if (v) {
         const phase = Math.atan2(v.im, v.re) * 180 / Math.PI;
-        const change = gndState.fieldView === 'before' ? '' : (v.baseline * 1000).toFixed(2) + ' → ';
+        const currents = gndState.fieldView === 'before' ? [v.abs] : [v.baseline, v.abs];
         $('gndViaDetails').textContent = (v.candidate ? '候选孔' : '地孔') + ' (' + v.x_mm.toFixed(2) + ', ' + v.y_mm.toFixed(2)
-          + ') mm · ' + v.other.map(formatLayerDisplay).join(' / ') + ' · 本层分流幅值 ' + change
-          + (v.abs * 1000).toFixed(2) + ' mA · ' + (v.abs * 100).toFixed(2) + '%'
+          + ') mm · ' + v.other.map(formatLayerDisplay).join(' / ') + ' · 本层分流幅值 '
+          + EDS.currents(currents, ' → ') + ' · ' + fmtNum(v.abs * 100, 2) + '%'
           + (v.abs > 1e-10 ? ' ∠' + phase.toFixed(1) + '°' : '');
       } else {
         $('gndViaDetails').textContent = $('gndViaDirection').textContent = '';
@@ -1400,13 +1542,17 @@
     }
 
     // Only the workbench owns frequency, phase, annotations and trial selection.
-    function renderFieldCanvas() {
+    function renderFieldCanvas(frameDt = 0) {
       if (!isFieldActive()) { stopAnimation(); return; }
       const canvas = $('gndFieldCanvas');
       $('gndProbe').hidden = true;
-      syncMapLayerSelect();
       const scene = currentPcbScene();
-      const plot = prepareField(scene);
+      const dt = sweep && Number.isFinite(frameDt) ? frameDt : 0;
+      // Keep the slider and physical fields at display cadence. Text, tick labels
+      // and via readouts need not cause a full layout on every animation frame.
+      const refreshUi = !dt || sweep.elapsed >= sweep.nextReadout;
+      if (sweep && refreshUi) sweep.nextReadout = sweep.elapsed + 1 / 15;
+      const plot = prepareField(scene, refreshUi);
       const activeRes = (gndState.scanResult && gndState.identifiedToken === state.boardToken)
         ? gndState.scanResult
         : null;
@@ -1426,12 +1572,12 @@
         plot: plot && { ...plot, visible: true, contours: $('chkGndContours').checked },
         viewOptions,
       });
-      if (fieldViewport && plot) paintField(canvas, plot, palette);
+      if (fieldViewport && plot) paintField(canvas, plot, palette, dt, refreshUi);
       else stopAnimation();
     }
 
-    function prepareField(scene) {
-      syncMapLayerSelect();
+    function prepareField(scene, refreshUi) {
+      if (refreshUi) syncMapLayerSelect();
       const res = gndState.scanResult;
       const activeRes = (res && gndState.identifiedToken === state.boardToken) ? res : null;
       const focusNet = resolveFocusGndNet(activeRes);
@@ -1441,12 +1587,15 @@
       const layer = gndState.mapLayer, mode = gndState.mapMode;
       const pos = position == null ? gndState.cursorIndex : position;
       const freqs = (res && res.frequencies_hz) || [];
-      syncFrequencyList(freqs, pos);
+      if (refreshUi) syncFrequencyList(freqs, pos);
       const slider = $('gndFrequency');
       slider.disabled = !freqs.length;
       slider.max = Math.max(0, freqs.length - 1);
       slider.value = pos;
       const view = gndState.fieldView = pair ? gndState.fieldView : 'before';
+      $('btnGndCompareSweep').hidden = !pair;
+      $('btnGndCompareSweep').disabled = $('btnGndSweep').disabled;
+      updateText('btnGndCompareSweep', sweep ? '停止对比' : '播放对比');
       const delta = view === 'delta';
       const voltage = mode === 'v_mv';
       $('gndMapModeSelect').dataset.term = voltage ? 'v_bounce' : 'j_mag';
@@ -1467,11 +1616,11 @@
       $('btnGndPlaceVia').setAttribute('aria-pressed', String(placing));
       const layerReady = fs && fs.grid && fs.grid.cells[layer] && fs.grid.cells[layer].length;
       $('gndVectorMode').disabled = !layerReady;
-      $('btnGndPlaceVia').disabled = !layerReady || gndState.busy;
+      syncViaButton();
       const key = [pos, layer, mode, view, position != null].join('|');
       if (fs !== currentSource || !cachedField || cachedField.key !== key) {
         const field = fs && fs.grid
-          ? (layerReady ? GndField.read(fs, layer, pos, mode, view) : null)
+          ? (layerReady ? GndField.read(fs, layer, pos, mode, view, sweep?.cache) : null)
           : GndField.legacy(fs, layer, pos, mode);
         if (field) field.hm.scrubbing = position != null;
         cachedField = field && { ...field, key };
@@ -1506,42 +1655,40 @@
         return null;
       }
       const { hm } = field;
-      const range = syncScale(field, mode);
-      drawLegend(field, range, voltage);
+      const range = syncScale(field, mode, refreshUi);
+      if (refreshUi) drawLegend(field, range, voltage);
       const f0 = freqs[Math.floor(pos)], f1 = freqs[Math.ceil(pos)];
       const frac = pos - Math.floor(pos);
       const hz = f0 > 0 ? f0 * Math.pow(f1 / f0, frac) : f1 * frac;
-      const label = field.legacy ? '旧快照 ' + field.legacy : (frac ? '插值 ' : '') + formatFreqFull(hz);
-      slider.setAttribute('aria-valuetext', label);
-      $('gndMapReadout').textContent = label;
-      const warning = fs.diagnostic_only ? '仅诊断 · ' : !scene ? '网格预览 · ' : '';
-      const source = (res.aggressors || []).find(a => a.enabled);
-      const uiSrc = (gndState.aggressors || []).find(a => a && a.enabled && (!source || a.id === source.id)) || source;
-      const ipk = uiSrc && Number.isFinite(Number(uiSrc.current_peak_a))
-        ? Number(uiSrc.current_peak_a)
-        : (source && Number.isFinite(Number(source.current_peak_a)) ? Number(source.current_peak_a) : 1);
-      const ipkLabel = Number.isFinite(ipk) ? (Number(ipk.toFixed(3)) + ' A') : '1 A';
-      const name = source ? (source.label || source.id) + '  ' + ipkLabel : '';
-      const resultName = [res.gnd_net, formatLayerDisplay(layer), voltage ? '地弹幅值' : '电流密度', name];
-      updateText('gndResultName', resultName.filter(Boolean).join('  /  '));
-      const legend = [];
-      if (delta) legend.push('青色下降，橙色上升');
-      if (field.legacy) legend.push('旧快照无相位');
-      else {
-        if (overlayMode !== 'none') legend.push((delta ? '改后' : '') + (hz ? '瞬时电流 Re[J exp(jφ)]' : '直流电流'));
-        if (field.vias.length) legend.push('单击地孔查看分流和方向');
-        if (hm.dx_mm) legend.push('网格 ' + Number(hm.dx_mm.toPrecision(4)) + ' mm');
+      if (refreshUi) {
+        const label = field.legacy ? '旧快照 ' + field.legacy : (frac ? '插值 ' : '') + formatFreqFull(hz);
+        slider.setAttribute('aria-valuetext', label);
+        updateText('gndMapReadout', label);
+        const warning = fs.diagnostic_only ? '仅诊断 · ' : !scene ? '网格预览 · ' : '';
+        const source = (res.aggressors || []).find(a => a.enabled);
+        // Both field frames and profiles are solved with unit current, independent of I_pk.
+        const name = (source ? (source.label || source.id) + ' · ' : '') + '1 A 注入';
+        const resultName = [res.gnd_net, formatLayerDisplay(layer), voltage ? '地电位幅值' : '电流密度', name];
+        updateText('gndResultName', resultName.filter(Boolean).join('  /  '));
+        const legend = [];
+        if (delta) legend.push('青色下降，橙色上升');
+        if (field.legacy) legend.push('旧快照无相位');
+        else {
+          if (overlayMode !== 'none') legend.push((delta ? '改后' : '') + (hz ? '瞬时电流 Re[J exp(jφ)]' : '直流电流'));
+          if (field.vias.length) legend.push('单击地孔查看分流和方向');
+          if (hm.dx_mm) legend.push('网格 ' + Number(hm.dx_mm.toPrecision(4)) + ' mm');
+        }
+        updateText('gndMapLegend', warning + legend.join('　│　'));
       }
-      updateText('gndMapLegend', warning + legend.join('　│　'));
       return {
         hm, net: res.gnd_net, fieldArr: field.values, mode, opacity: 1,
         vmin: range.min, vmax: range.max, colorRamp: field.ramp,
-        unit: voltage ? 'mV/A' : 'A/mm²',
+        unit: voltage ? 'mV' : 'A/mm²',
         field, hz, overlayMode,
       };
     }
 
-    function paintField(canvas, plot, palette) {
+    function paintField(canvas, plot, palette, dt, refreshUi) {
       if (!plot || document.hidden || !isFieldActive()) {
         stopAnimation();
         $('gndViaInfo').hidden = true;
@@ -1560,14 +1707,18 @@
       const dynamic = !field.legacy && (overlayMode !== 'none' || probe?.abs > 1e-10);
       const phaseEnabled = dynamic && hz > 0;
       const canPlay = phaseEnabled || (dynamic && overlayMode === 'stream');
-      $('gndPhaseAngle').disabled = !phaseEnabled || Boolean(sweep);
-      $('btnGndMotion').disabled = !canPlay || Boolean(sweep);
-      updateText('btnGndMotion', (canPlay && playing && !sweep ? '暂停' : '播放')
-        + (hz || overlayMode !== 'stream' ? '相位' : '流线'));
-      showPhase();
-      showViaInfo();
+      if (refreshUi) {
+        $('gndPhaseAngle').disabled = !phaseEnabled || Boolean(sweep);
+        $('btnGndMotion').disabled = !canPlay || Boolean(sweep);
+        updateText('btnGndMotion', (canPlay && playing && !sweep ? '暂停' : '播放')
+          + (hz || overlayMode !== 'stream' ? '相位' : '流线'));
+        showPhase();
+        showViaInfo();
+      }
       const run = !sweep && playing && canPlay;
-      engine.paintMotion(overlayMode === 'none' ? null : ctx => flow.draw(ctx, 0), canvas);
+      // Keep the reference phase fixed during frequency playback, but advect
+      // existing arrows through the interpolated current instead of reseeding.
+      engine.paintMotion(overlayMode === 'none' ? null : ctx => flow.draw(ctx, dt), canvas);
       if (sweep || run) {
         if (!animationId) animationId = requestAnimationFrame(animate);
       } else stopAnimation();
@@ -1577,18 +1728,15 @@
       if (!flow || !isFieldActive()) return false;
       if (engine.wasRecentDrag()) return true;
       if (placing) {
-        if (!flow.valid(x, y)) {
-          showBanner('请在当前地网络的有效铜面上选择候选孔位置。', 'warn');
+        const via = trialGrid(getDefaultTrialViaSpec())?.at(...engine.screenToWorld(x, y));
+        if (!via || gndState.returnStudyBusy) {
+          showBanner('请选择绿色高亮区域，孔位将吸附到网格中心。', 'warn');
           return true;
         }
-        const [x_mm, y_mm] = engine.screenToWorld(x, y);
         selectedVia = null;
-        if (gndState.returnStudyResult && (gndState.returnStudyResult.ok === false || gndState.returnStudyResult.rebuild_required)) {
-          gndState.returnStudyResult = null;
-          renderReturnPreviewStrip();
-        }
-        const defSpec = getDefaultTrialViaSpec();
-        gndState.previewVias.push({ x_mm, y_mm, drill_mm: defSpec.drill_mm, pad_mm: defSpec.pad_mm });
+        gndState.returnStudyResult = null;
+        renderReturnPreviewStrip();
+        gndState.previewVias.push(via);
         renderPortList();
         syncTrialBar();
       } else {
@@ -1606,14 +1754,20 @@
       const fit = () => { engine.resetView(); scheduleField(); };
       bindPcbViewport(canvas, scheduleField, fit);
       $('btnGndFit').addEventListener('click', fit);
+      $('btnGndCompareSweep').addEventListener('click', () => $('btnGndSweep').click());
+      $('btnGndNoise').addEventListener('click', () => {
+        gndState.group3Sub = 'spectrum';
+        expandField(false);
+        setViewMode('group3');
+      });
       $('btnGndExpand').addEventListener('click', () => expandField(!expanded));
       const findHoveredVia = (px, py) => {
         const res = gndState.scanResult;
         const gndNet = (res && res.gnd_net) || 'GND';
         const via = flow?.nearestVia(px, py);
         if (via) {
-          const kindLabel = via.candidate ? '虚拟试算孔' : 'GND 回流过孔';
-          return kindLabel + ' (' + gndNet + ') · ' + (via.abs * 1000).toFixed(2) + ' mA · ('
+          const kindLabel = via.candidate ? '候选地回流过孔' : 'GND 回流过孔';
+          return kindLabel + ' (' + gndNet + ') · ' + EDS.currents([via.abs]) + ' · ('
             + Number(via.x_mm).toFixed(2) + ', ' + Number(via.y_mm).toFixed(2) + ') mm'
             + (via.id === selectedVia ? '' : ' · 单击查看方向');
         }
@@ -1672,7 +1826,7 @@
         const { scale, unit } = resolveFieldDisplayUnit(refMax, voltage);
         const isHot = !placing && !delta && shownRange && Math.abs(shownRange.max) > 0
           && Math.abs(pt.val) >= Math.abs(shownRange.max) * 0.65;
-        const hotTip = isHot ? ' · 点击上方「虚拟加孔试算」可在此处试算加地孔效果' : '';
+        const hotTip = isHot ? ' · 点击「尝试补偿地回流过孔」评估此处的分流效果' : '';
         probe.textContent = coords + (delta ? 'Δ ' : '') + (delta && pt.val > 0 ? '+' : '')
           + formatColorbarTick(pt.val * scale) + ' ' + unit + hotTip;
       });
@@ -1695,7 +1849,7 @@
         }
         const start = $('gndSweepStart').selectedIndex, end = $('gndSweepEnd').selectedIndex;
         if (!flow || start === end) return;
-        sweep = { start, end, elapsed: 0, duration: Math.max(2, Math.abs(end - start) * 0.3) };
+        sweep = { start, end, cache: {}, elapsed: 0, nextReadout: 0, duration: Math.max(2, Math.abs(end - start) * 0.3) };
         if (!flow.ac) flow.phase = 0;
         position = start;
         scheduleField();
@@ -1715,7 +1869,6 @@
           logScale = $('gndLog').checked;
           if (lockedRange && logScale && lockedRange.min <= 0) {
             lockedRange.min = lockedRange.max / 1000;
-            $('gndMin').value = lockedRange.min;
           }
           $('gndScaleError').hidden = true;
           scheduleField();
@@ -1739,11 +1892,7 @@
         if (!playing) stopAnimation();
         scheduleField();
       });
-      $('btnGndPlaceVia').addEventListener('click', () => {
-        placing = !placing;
-        syncTrialBar();
-        scheduleField();
-      });
+      $('btnGndPlaceVia').addEventListener('click', () => toggleViaPlacement());
       if ($('btnGndTrialRun')) {
         $('btnGndTrialRun').addEventListener('click', () => {
           placing = false;
@@ -1755,10 +1904,9 @@
         $('btnGndTrialUndo').addEventListener('click', () => {
           if (gndState.previewVias.length > 0) {
             gndState.previewVias.pop();
-            if (gndState.returnStudyResult && (gndState.returnStudyResult.ok === false || gndState.returnStudyResult.rebuild_required)) {
-              gndState.returnStudyResult = null;
-              renderReturnPreviewStrip();
-            }
+            gndState.returnStudyResult = null;
+            selectedVia = null;
+            renderReturnPreviewStrip();
             renderPortList();
             syncTrialBar();
             scheduleField();
@@ -1831,9 +1979,9 @@
       const host = $('gndChartsHost');
       if (!host) return;
       const res = gndState.scanResult;
-      const fmaxMhz = Number(($('gndFmaxSelect') && $('gndFmaxSelect').value) || 300);
+      const fmaxMhz = scanFrequencyRange().fmaxMhz;
       if ($('gndModelTag')) {
-        $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + fmaxMhz + ' MHz';
+        $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(fmaxMhz * 1e6);
       }
       const waiting = res?.partial ? '<div class="phy-stage-wait">' +
         (res.stopped ? '扫描已停止，仅显示已完成的频点。' : '计算中… 完整频响就绪后自动补全。') + '</div>' : '';
@@ -1846,7 +1994,7 @@
         host.innerHTML = EDS.EmptyState({
           title: state.boardToken ? '已就绪，点击右上角「运行频域与噪声扫描」' : '尚未加载 PCB 板卡',
           description: state.boardToken
-            ? ('将自动识别铜层 GND 攻击源与敏感端，执行 DC ~ ' + fmaxMhz + ' MHz 分布 R(f)+jωL+jωC 求解并生成四组同步联动工程曲线。')
+            ? ('将自动识别铜层 GND 攻击源与敏感端，执行 DC ~ ' + EDS.frequency(fmaxMhz * 1e6) + ' 分布 R(f)+jωL+jωC 求解并生成四组同步联动工程曲线。')
             : '请先在左侧「物理」工作空间读取嘉立创 PCB 或导入本地板文件，再切换至此独立工作台。',
         });
         return;
@@ -1880,9 +2028,9 @@
                 '<td>' + escapeHtml(r.victim_label) + '</td>' +
                 '<td class="num">' + fmtNum(r.z_dc_mohm, 2) + ' mΩ</td>' +
                 '<td class="num">' + fmtNum(r.z_peak_mohm, 2) + ' mΩ</td>' +
-                '<td class="num">' + fmtNum(r.z_peak_freq_mhz, 2) + ' MHz</td>' +
-                '<td class="num"><strong>' + fmtNum(r.peak_noise_mv, 2) + ' mV</strong></td>' +
-                '<td class="num">' + fmtNum(r.budget_mv, 1) + ' mV</td>' +
+                '<td class="num">' + EDS.frequency(r.z_peak_freq_mhz == null ? null : r.z_peak_freq_mhz * 1e6) + '</td>' +
+                '<td class="num"><strong>' + fmtNoiseMv(r.peak_noise_mv) + '</strong></td>' +
+                '<td class="num">' + fmtNoiseMv(r.budget_mv) + '</td>' +
               '</tr>'
             ).join('') +
             '</tbody></table>';
@@ -1894,7 +2042,7 @@
                 '<div class="gnd-port-head">' +
                   severityBadgeHtml(f.severity_level) +
                   '<span class="gnd-port-name" title="' + escapeHtml(f.title) + '">' + escapeHtml(f.title) + '</span>' +
-                  '<span class="mono">' + escapeHtml(f.measured + ' / ' + f.limit) + '</span>' +
+                  '<span class="mono">' + escapeHtml('实测 ' + f.measured + ' · 限值 ' + f.limit) + '</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta">' + escapeHtml(f.explanation || '') + '</div>' +
                 '<div class="cell-fix">建议：' + escapeHtml(f.fix_suggestion || '') + '</div>' +
@@ -1903,14 +2051,14 @@
 
         const local = res.local_returns || [];
         const localHtml = !local.length ? '' : '<section><h3 class="gnd-pane-title">局部回流 · 单颗缝合孔试算（正值表示下降）</h3>' +
-          '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>' + EDS.TermText('z21', '局部 |Z21| (mΩ)') + '</th><th>位移电流 (mA/A)</th></tr></thead><tbody>' +
+          '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>' + EDS.TermText('z21', '局部 |Z21| (mΩ)') + '</th><th>位移电流 (mA，注入 1 A)</th></tr></thead><tbody>' +
           local.map((r) => {
             const change = (key, delta) => !r.before ? '—' : fmtNum(r.before[key], 3) +
               (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : ' (Δ ' + fmtNum(delta, 3) + ')') : '');
             return '<tr><td>' + escapeHtml(r.net + ' · ' + r.layer) + '<br>' +
               (r.suggested_stitching_via_mm || []).map((x) => fmtNum(x, 2)).join(', ') +
               (r.reason ? '<br><span class="gnd-reason-note">无法比较 · ' + escapeHtml(localizeLocalReturnReason(r.reason)) + '</span>' : '') + '</td><td>' +
-              fmtNum(r.frequency_hz / 1e6, 3) + ' MHz</td><td>' + change('loop_nh', r.saved_loop_nh) +
+              EDS.frequency(r.frequency_hz) + '</td><td>' + change('loop_nh', r.saved_loop_nh) +
               (r.before && r.before.loop_nh < 0 ? '（容性）' : '') + '</td><td>' +
               change('transfer_mohm', r.saved_transfer_mohm) + '</td><td>' +
               change('displacement_ma_per_a') + '</td></tr>';
@@ -2038,9 +2186,15 @@
       const nc = res.curves.noise_spectrum || {};
       const trc = res.curves.tr_sweep || {};
       const vicSeries = nc.victim_series_mv || [];
-      const minBudget = vicSeries.length
-        ? Math.min.apply(null, vicSeries.map((s) => Number(s.budget_mv || 25)))
-        : null;
+      // A shared limit line is meaningful only for identical port budgets.
+      const budgetOptions = (series) => {
+        const budgets = series.map(s => Number(s.budget_mv));
+        if (budgets.length && budgets[0] > 0 && Number.isFinite(budgets[0]) && budgets.every(b => b === budgets[0])) {
+          return { series, threshold: { value: budgets[0], label: '敏感端预算 ' + budgets[0] + ' mV' } };
+        }
+        return { series: series.map((s, i) => Number.isFinite(budgets[i]) && budgets[i] > 0
+          ? { ...s, label: (s.label || s.id) + '（预算 ' + budgets[i] + ' mV）' } : s) };
+      };
       const waves = (res.time_domain && res.time_domain.waveforms) || [];
       const wave = waves[gndState.waveIndex] || waves[0];
       const sub3 = !wave && gndState.group3Sub === 'time' ? 'spectrum' : gndState.group3Sub;
@@ -2055,7 +2209,7 @@
             series: [{ id: 'v_bounce', label: '峰值处地弹', values: wave.v_bounce_mv }],
           }) + '<div class="gnd-port-meta mono">|峰值| ' + fmtNum(wave.peak_abs_mv, 3) +
           ' mV @ ' + fmtNum(wave.peak_time_ns, 3) + ' ns · 峰峰值 ' + fmtNum(wave.peak_to_peak_mv, 3) +
-          ' mV · ' + fmtNum(wave.bandwidth_hz / 1e6, 2) + ' MHz' + (wave.includes_dc ? ' · 含直流' : ' · 仅交流') + '</div>'
+          ' mV · ' + EDS.frequency(wave.bandwidth_hz) + (wave.includes_dc ? ' · 含直流' : ' · 仅交流') + '</div>'
         : sub3 === 'tr_sweep'
         ? GndCharts.render({
             chartId: 'gnd_tr_sweep',
@@ -2067,8 +2221,7 @@
             yScale: 'linear',
             yUnit: 'mV',
             yMin: 0,
-            series: trc.series || [],
-            threshold: minBudget != null ? { value: minBudget, label: '敏感端预算 ' + minBudget + ' mV' } : null,
+            ...budgetOptions(trc.series || []),
             width: chartW,
             height: chartH,
             interactiveFreq: false,
@@ -2083,9 +2236,9 @@
             yScale: 'linear',
             yUnit: 'mV',
             yMin: 0,
-            series: vicSeries,
+            ...budgetOptions(vicSeries),
+            fitSignal: true,
             markers: freqMarkers,
-            threshold: minBudget != null ? { value: minBudget, label: '敏感端预算 ' + minBudget + ' mV' } : null,
             cursorIndex: gndState.cursorIndex,
             width: chartW,
             height: chartH,
@@ -2112,14 +2265,14 @@
       const spSeries = gndState.group4Sub === 'current'
         ? (sp.current_density_series || [])
         : (sp.voltage_mv_series || []);
-      const g4Title = '组4 · 空间剖面 (' + (sp.path_label || '源→敏感端') + ')';
+      const g4Title = '组4 · 1 A 注入剖面 (' + (sp.path_label || '源→敏感端') + ')';
       const card4 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
             '<span class="gnd-curve-title" title="' + escapeHtml(g4Title) + '">' + escapeHtml(g4Title) + '</span>' +
             '<div class="gnd-curve-actions">' +
-              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'voltage' ? ' active' : '') + '" data-g4sub="voltage" title="沿路径查看地弹电位 |V(s)|">地弹 |V(s)|</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'current' ? ' active' : '') + '" data-g4sub="current" title="沿路径查看电流密度 |J(s)|">电流 |J(s)|</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'voltage' ? ' active' : '') + '" data-g4sub="voltage" title="沿路径查看 1 A 注入时的地电位 |V(s)|">地电位 |V(s)|</button>' +
+              '<button type="button" class="gnd-subtab' + (gndState.group4Sub === 'current' ? ' active' : '') + '" data-g4sub="current" title="沿路径查看电流密度 |J(s)|">电流密度 |J(s)|</button>' +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group4' ? 'grid' : 'group4') + '" title="' + (gndState.viewMode === 'group4' ? '返回四组联动视图' : '放大查看组4曲线') + '">' + (gndState.viewMode === 'group4' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
@@ -2132,7 +2285,7 @@
               xFormat: 'num',
               xUnit: '路径距离 (mm)',
               yScale: 'linear',
-              yUnit: gndState.group4Sub === 'current' ? 'A/mm²' : 'mV/A',
+              yUnit: gndState.group4Sub === 'current' ? 'A/mm²' : 'mV',
               yMin: 0,
               series: spSeries,
               width: chartW,
@@ -2648,7 +2801,7 @@
           gndState.portsDirty = true;
           if (id === 'gndFmaxSelect' || id === 'gndAdvFmaxHz') {
             const sp = scanParams();
-            if ($('gndModelTag')) $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + Math.round(sp.f_max_mhz) + ' MHz';
+            if ($('gndModelTag')) $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(sp.f_max_mhz * 1e6);
             if (!gndState.scanResult) renderCurveCards();
           }
         });

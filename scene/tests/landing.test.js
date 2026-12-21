@@ -99,7 +99,7 @@ test('one landing page, first paint includes a thumbnail without guide code, scr
 async function followGuide(page) {
   await page.getByRole('link', { name: '快速上手' }).click()
   await page.waitForURL(/\/getting-started\/quickstart\.html$/)
-  assert.match(await page.locator('.vp-doc h1').innerText(), /快速上手/)
+  assert.match(await page.locator('.vp-doc h1').innerText(), /首次物理预检/)
   const images = await page.locator('.vp-doc img').evaluateAll(async images => {
     await Promise.all(images.map(image => { image.loading = 'eager'; return image.decode() }))
     return images.length
@@ -127,12 +127,36 @@ test('quickstart is one click away and both guide navigation and logo return to 
   assert.equal(page.url(), url)
 })
 
+for (const width of [390, 946]) {
+  test(`guide sidebar and back-to-top work at ${width}px`, async t => {
+    const page = await openPage(t, url + 'getting-started/install-and-menu.html', {
+      viewport: { width, height: 889 },
+    })
+    const bar = page.locator('.VPLocalNav')
+    const top = bar.getByRole('button', { name: '回到顶部' })
+    await top.waitFor()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.evaluate(() => window.scrollTo(0, 1300))
+    await page.waitForFunction(() => scrollY > 500)
+    await bar.getByRole('button', { name: '目录', exact: true }).click()
+    const drawer = page.locator('.VPSidebar.open')
+    await drawer.waitFor()
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached' })
+    await top.click()
+    await page.waitForFunction(() => scrollY === 0)
+    await bar.getByRole('button', { name: '页面导航' }).click()
+    await bar.locator('.outline-link').first().waitFor()
+  })
+}
+
 test('the local preview opens the real guide and its screenshots without a network', async t => {
   const page = await openPage(t, offline)
   await page.context().setOffline(true)
   await followGuide(page)
-  await page.getByRole('link', { name: '指南目录', exact: true }).click()
-  await page.waitForURL(/\/SUMMARY\.html$/)
+  await page.getByRole('link', { name: '教程总览', exact: true }).click()
+  await page.waitForURL(/\/guide\/index\.html$/)
+  await page.getByRole('link', { name: '1.1 软件简介' }).waitFor()
   await page.locator('header a').filter({ hasText: '首页' }).click()
   await expectFeature(page, 'thermal')
 })
@@ -283,4 +307,36 @@ test('horizontal and vertical touch swipes switch features without page movement
   await expectFeature(page, 'return')
   await swipe(195, 320, 0, 180)
   await expectFeature(page, 'thermal')
+})
+
+test('both pill edges keep moving through the final third with stable corners', async t => {
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    const page = await openPage(t, offline, { viewport, reducedMotion: 'no-preference' })
+    await page.clock.install()
+    await page.clock.pauseAt(new Date(Date.now() + 1500))
+    const nav = page.locator('.controls nav')
+    const read = () => nav.evaluate(el => {
+      const left = parseFloat(el.style.getPropertyValue('--pill-x'))
+      const right = left + parseFloat(el.style.getPropertyValue('--pill-w'))
+      const path = getComputedStyle(el, '::before').clipPath
+      return { left, right, radius: path.match(/M\s*0\s+([\d.]+)/)?.[1] }
+    })
+    const initial = await read()
+    assert.ok(initial.radius)
+    await nav.locator('button').nth(1).evaluate(button => button.click())
+    await page.clock.runFor(240)
+    let previous = await read()
+    for (let i = 0; i < 6; i++) {
+      await page.clock.runFor(16)
+      const current = await read()
+      assert.ok(current.left > previous.left && current.right > previous.right)
+      assert.equal(current.radius, initial.radius)
+      previous = current
+    }
+    await page.clock.runFor(80)
+    const settled = await read()
+    assert.equal(settled.radius, initial.radius)
+    await page.clock.runFor(200)
+    assert.deepEqual(await read(), settled)
+  }
 })

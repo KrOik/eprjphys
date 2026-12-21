@@ -47,7 +47,11 @@ from eprjphys.core.intent import (
     is_power_net_name,
 )
 from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer, TraceSegment
-from eprjphys.core.net_classification import is_unassigned_net_name, require_assigned_net
+from eprjphys.core.net_classification import (
+    board_high_speed_nets,
+    is_unassigned_net_name,
+    require_assigned_net,
+)
 from eprjphys.core.ota_registry import get_ota_compiled
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
@@ -76,7 +80,6 @@ from eprjphys.solvers.return_crossing import ImageNetwork, solve_image_ports
 from eprjphys.solvers.return_geometry import (
     BoardReturnPathCrossing,
     _is_ground_net,
-    is_high_speed_net,
     scan_return_geometry,
 )
 from eprjphys.solvers.return_linear import KrylovSweep, ReturnPattern, ScaledLU, peak_samples
@@ -1173,6 +1176,7 @@ def auto_identify_gnd_noise_setup(
         used_agg_refs.add(ref)
 
     # 2. High-speed / clock driver aggressors (ICs connected to high-speed nets).
+    fast_nets = board_high_speed_nets(board, {p.net for p in board.pads})
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
         if (
             ref in used_agg_refs
@@ -1182,7 +1186,7 @@ def auto_identify_gnd_noise_setup(
         ):
             continue
         rpads = pads_by_ref.get(ref, ())
-        hs_nets = sorted({p.net for p in rpads if p.net and is_high_speed_net(p.net, board)})
+        hs_nets = sorted({p.net for p in rpads if p.net in fast_nets})
         if not hs_nets:
             continue
         gpad = _best_gnd_pad(ref)
@@ -3825,7 +3829,7 @@ def solve_gnd_return_noise_scan(
                     "z_dc_mohm": round(z_dc_mohm, 3) if frequencies_hz[0] == 0 else None,
                     "z_peak_mohm": round(float(z_ji_mohm[z_pk_i]), 3),
                     "z_peak_freq_mhz": round(float(frequencies_hz[z_pk_i]) * 1.0e-6, 3),
-                    "peak_noise_mv": round(peak_v_mv, 3),
+                    "peak_noise_mv": float(peak_v_mv),
                     "peak_method": "periodic_irfft" if wave else "spectral_envelope",
                     "peak_time_ns": wave["peak_time_ns"] if wave else None,
                     "peak_to_peak_mv": wave["peak_to_peak_mv"] if wave else None,
@@ -3979,7 +3983,7 @@ def solve_gnd_return_noise_scan(
             location = (
                 f"t = {row['peak_time_ns']:.3f} ns"
                 if row["peak_time_ns"] is not None
-                else f"{row['peak_noise_freq_mhz']:.2f} MHz"
+                else _format_freq_label(row["peak_noise_freq_mhz"] * 1e6)
             )
             findings.append(
                 {
@@ -3987,7 +3991,7 @@ def solve_gnd_return_noise_scan(
                     "severity_level": row["severity_level"],
                     "title": f"{row['victim_label']} 感应地弹偏高 ({row['peak_noise_mv']:.1f} mV)",
                     "measured": (f"{row['peak_noise_mv']:.2f} mV @ {location}"),
-                    "limit": f"≤ {row['budget_mv']:.1f} mV",
+                    "limit": f"≤ {row['budget_mv']:g} mV",
                     "aggressor_id": row["aggressor_id"],
                     "victim_id": row["victim_id"],
                     "x_mm": round(vic_obj.x_mm, 3) if vic_obj else 0.0,
@@ -4011,10 +4015,10 @@ def solve_gnd_return_noise_scan(
                 "rule_code": "GND_PLANE_ANTIRESONANCE",
                 "severity_level": "warn",
                 "title": (
-                    f"地平面反谐振峰 ({res_peak_hz * 1.0e-6:.1f} MHz · "
+                    f"地平面反谐振峰 ({_format_freq_label(res_peak_hz)} · "
                     f"{z_mag_mohm[anti_idx]:.1f} mΩ)"
                 ),
-                "measured": f"{z_mag_mohm[anti_idx]:.1f} mΩ @ {res_peak_hz * 1.0e-6:.2f} MHz",
+                "measured": f"{z_mag_mohm[anti_idx]:.1f} mΩ @ {_format_freq_label(res_peak_hz)}",
                 "limit": "建议平滑抑制高 Q 阻抗尖峰",
                 "x_mm": round(active_aggs[0].x_mm, 3),
                 "y_mm": round(active_aggs[0].y_mm, 3),
@@ -4160,7 +4164,7 @@ def solve_gnd_return_noise_scan(
                 "id": vic.port_id,
                 "label": vic.label,
                 "budget_mv": round(vic.noise_budget_mv, 2),
-                "values": [round(float(v), 4) for v in vic_noise_mv[:, j]],
+                "values": [float(v) for v in vic_noise_mv[:, j]],
             }
             for j, vic in enumerate(active_vics)
         ],
@@ -4202,8 +4206,11 @@ def solve_gnd_return_noise_scan(
                 "severity_level": "warn",
                 "rule_code": "GND_NUMERICAL_BALANCE",
                 "title": "回流解受数值残差或人工泄漏支路影响",
-                "measured": f"KCL {worst_residual:.3g} A, leakage {worst_leakage:.3g} A / 1 A",
-                "limit": "KCL ≤ 1e-7 A，人工泄漏 ≤ 1e-4 A / 1 A",
+                "measured": (
+                    f"KCL 残差 {worst_residual * 1e6:.3g} µA，"
+                    f"人工泄漏 {worst_leakage * 1e6:.3g} µA（注入 1 A）"
+                ),
+                "limit": "KCL 残差 ≤ 0.1 µA，人工泄漏 ≤ 100 µA（注入 1 A）",
                 "explanation": "电压和电流图仅供排查连通性，已停用本次扫描的峰值排名。",
                 "fix_suggestion": "请核对参考点与实际连接。",
             }
@@ -4268,7 +4275,7 @@ def solve_gnd_return_noise_scan(
         if srf_idx is not None
         else None,
         "peak_gnd_transfer_z_mohm": round(peak_transfer_mohm, 3),
-        "peak_victim_gnd_noise_mv": round(peak_victim_mv, 3),
+        "peak_victim_gnd_noise_mv": float(peak_victim_mv),
         "peak_time_domain_mv": max((w["peak_abs_mv"] for w in waves.values()), default=None),
         "worst_victim_label": worst_victim_label,
         "health_level": health_level,
@@ -4300,7 +4307,10 @@ def solve_gnd_return_noise_scan(
         for key in markers:
             if not key.startswith("default_cursor"):
                 markers[key] = None
+    from eprjphys.solvers.return_sites import trial_sites
+
     field_snapshots = {
+        "trial_vias": trial_sites(board, mesh, gnd_net),
         "diagnostic_only": not balance_passed,
         "bounds_mm": [
             round(float(mesh.x_coords_mm[0] - 0.5 * mesh.dx_mm), 3),
@@ -4324,12 +4334,9 @@ def solve_gnd_return_noise_scan(
             and a.associated_net != gnd_net
             and not is_power(board, a.associated_net)
         }
-        high_speed = {
-            item.net
-            for group in (board.traces, board.vias)
-            for item in group
-            if is_high_speed_net(item.net, board)
-        }
+        high_speed = board_high_speed_nets(
+            board, {item.net for group in (board.traces, board.vias) for item in group}
+        )
         geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
         selected = geometry.crossings[:12]
         # Local 1 A probes are independent of the driver/supply ports used for Z21.

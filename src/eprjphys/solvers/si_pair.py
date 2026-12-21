@@ -236,6 +236,9 @@ def pair_sections(positive, negative):
         def same_barrel(a, b):
             return (
                 a.pair_pitch_mm == b.pair_pitch_mm
+                and a.stub_planes_mm == b.stub_planes_mm
+                and a.entry_stub_planes_mm == b.entry_stub_planes_mm
+                and a.stub_tan_delta == b.stub_tan_delta
                 and len(a.spans_mm) == len(b.spans_mm)
                 and len(a.returns_mm) == len(b.returns_mm)
                 and np.allclose(

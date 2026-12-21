@@ -75,6 +75,7 @@ RESISTANCE_OPTION_KEYS: frozenset[str] = frozenset(
         "dx_mm",
         "grid_origin_mm",
         "check_dx_mm",
+        "port_radius_mm",
         "max_grid_cells",
         "temp_c",
     }

@@ -226,7 +226,7 @@ def test_cache_schema_version_invalidates_stale_v8_thermal_entries() -> None:
     """CACHE_SCHEMA_VERSION must be >= bridge_v9 so pre-fix thermal disk cache is bypassed."""
     from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION
 
-    assert CACHE_SCHEMA_VERSION.endswith(":bridge_v9")
+    assert int(CACHE_SCHEMA_VERSION.rsplit(":bridge_v", 1)[1]) >= 9
 
 
 def test_pdn_contact_multipin_selects_dominant_island_instead_of_failing() -> None:

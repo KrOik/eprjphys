@@ -1,7 +1,7 @@
 // Shared by the local bridge and the offline report. All values stay local.
   const IntegrityView = (() => {
     const esc = escapeHtml;
-    const n = (v, d=2) => v == null ? '—' : Number(v).toFixed(d);
+    const n = (v, d=2) => EDS.reading(v, d);
     const label = {PASS:'通过', FAIL:'未通过', INCOMPLETE:'输入不完整', DISCONNECTED:'断连', VRM_OUT_OF_REGULATION:'稳压失效'};
     const missingFieldLabels = {
       dc_accuracy_pct_or_v: '稳压精度',
@@ -20,20 +20,29 @@
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics',action);
     function cursor(el,x,log,index,draw) {
       const slider=el.querySelector('input');
+      const span = log ? 0 : x.reduce((peak, v) => Math.max(peak, Math.abs(v)), 0);
+      const timeFactor = !log && span > 0 && span < 1 ? (span < 0.001 ? 1e6 : 1000) : 1;
+      const timeUnit = timeFactor === 1 ? 'µs' : timeFactor === 1000 ? 'ns' : 'ps';
+      const axis = timeFactor === 1 ? x : EDS.scaleSeries(x, timeFactor);
       let current = Math.min(index,x.length-1);
       const fill = i => {
         current = i;
-        el.querySelector('output').textContent = log ? GndCharts.fmtFreqShort(x[i])+'Hz' : n(x[i],5)+' µs';
+        el.querySelector('output').textContent = log ? EDS.frequency(x[i]) : n(axis[i],5)+' '+timeUnit;
         slider.value=i;
       };
       slider.max=x.length-1;
       fill(current);
       const redraw = GndCharts.mount(el.querySelector('.pi-grid'), render => {
-        const chart = (lines,unit,logY=false,markers=[]) => render({
-          xValues:x,xScale:log?'log':'linear',xFormat:log?'freq':'num',xUnit:log?'Hz':'µs',
-          yScale:logY?'log':'linear',yUnit:unit,cursorIndex:current,interactiveFreq:true,
-          width:560,height:226,markers,series:lines.map(([title,values],i)=>({id:'pi'+i,label:title,values}))
-        });
+        const chart = (lines,unit,logY=false,markers=[]) => {
+          // All PDN traces, including masks and capacitor curves, share one scale.
+          const display = unit === 'Ω' ? { factor: 1000, unit: 'mΩ' }
+            : unit === 'A' ? EDS.currentScale(lines.flatMap(line => line[1])) : { factor: 1, unit };
+          return render({
+            xValues:axis,xScale:log?'log':'linear',xFormat:log?'freq':'num',xUnit:log?'Hz':timeUnit,
+            yScale:logY?'log':'linear',yUnit:display.unit,cursorIndex:current,interactiveFreq:true,
+            width:560,height:226,markers,series:lines.map(([title,values],i)=>({id:'pi'+i,label:title,values:display.factor === 1 ? values : EDS.scaleSeries(values, display.factor)}))
+          });
+        };
         return draw(chart);
       }, i => { fill(i); redraw(); notify('integrity_cursor'); });
       slider.onchange=()=>notify('integrity_cursor');
@@ -144,7 +153,7 @@
           const labelsZh = missingList.map(k => '<span class="pi-missing-chip">'+esc(missingFieldLabels[k] || k)+'</span>').join('');
           sections.push('<div class="pi-missing-callout">'+
             EDS.VerdictBadge('skipped', { label: '待补容差参数' })+
-            '<span class="pi-missing-text">自动初筛未补齐以下容差输入，系统不伪造通过判定：</span>'+
+            '<span class="pi-missing-text">自动初筛未补齐以下容差输入：</span>'+
             '<span class="pi-missing-list">'+labelsZh+'</span></div>');
         }
         const nums=[];
@@ -157,13 +166,13 @@
           b.rows.map(r=>[({dc:'直流',ac:'交流',total:'合计'})[r.kind],...[r.used_mv,r.limit_mv,r.margin_mv].flatMap(v=>[n(v?.[0]),n(v?.[1])]),badge(r.status)]))));
         if(p) sections.push(cursorBox('freq'));
         if(t) sections.push(cursorBox('time'));
-        if(p?.capacitors.length) sections.push(panel('逐颗电容降额',table(['位号','偏压 V','温度 °C','有效容值 µF','自谐振 MHz','额定范围'],
-          p.capacitors.map(c=>[esc(c.refdes),n(c.voltage_v),n(c.temperature_c),n(c.effective_f*1e6,4),n(c.srf_hz*1e-6,3),c.outside_rating?'超出':'范围内']))));
+        if(p?.capacitors.length) sections.push(panel('逐颗电容降额',table(['位号','偏压 V','温度 °C','有效容值 µF','自谐振频率','额定范围'],
+          p.capacitors.map(c=>[esc(c.refdes),n(c.voltage_v),n(c.temperature_c),n(c.effective_f*1e6,4),EDS.frequency(c.srf_hz),c.outside_rating?'超出':'范围内']))));
         if(dc) {
-          sections.push(panel('负载引脚',table(['引脚','网络','电流 A','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
-            [esc(r.pin||r.refdes),esc(r.net),n(r.current_a,3),n(r.voltage_v,5),n(r.drop_mv),n(r.boost_mv),badge(r.status)]))));
-          if(dc.regulators.length) sections.push(panel('稳压器与相间均流',table(['器件','输出网络','输入 V','输入 A','各相电流 A','相差 mV','损耗 W','稳压状态'],
-            dc.regulators.map(r=>[esc(r.refdes),esc(r.net),n(r.input_voltage_v,4),n(r.input_current_a,4),r.phase_currents_a.map(v=>n(v,4)).join(' / '),n(r.imbalance_mv),n(r.loss_w,4),badge(r.status)]))));
+          sections.push(panel('负载引脚',table(['引脚','网络','电流','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
+            [esc(r.pin||r.refdes),esc(r.net),EDS.currents([r.current_a]),n(r.voltage_v,5),n(r.drop_mv),n(r.boost_mv),badge(r.status)]))));
+          if(dc.regulators.length) sections.push(panel('稳压器与相间均流',table(['器件','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
+            dc.regulators.map(r=>[esc(r.refdes),esc(r.net),n(r.input_voltage_v,4),EDS.currents([r.input_current_a]),r.phase_currents_a.length ? EDS.currents(r.phase_currents_a) : '—',n(r.imbalance_mv),n(r.loss_w,4),badge(r.status)]))));
           if(dc.thermal) sections.push(panel('热平衡', '<div class="pi-nums">'+metric('峰值温度',dc.thermal.peak_c,'°C')+metric('热平衡误差',dc.thermal.heat_balance_error_w,'W',6)+dc.thermal.clamp_heat_w.map((v,i)=>metric('夹持边 '+(i+1),v,'W',4)).join('')+'</div>'));
         }
         const hotLoops = Array.isArray(source?.hot_loops) && source.hot_loops.length
@@ -189,7 +198,7 @@
           const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" width="800" height="240"></canvas><div class="pi-segments">'+
               table(['段号','层','起点 mm','终点 mm','贡献 mV'],victim.segments.map((v,i)=>[i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)]))+'</div>'):'';
           const units=ui.field==='e_v_m'?' V/m':' A/m';
-          sections.push('<div class="pi-grid">'+details+panel('近场切片 · '+n(source.field.height_mm)+' mm · '+GndCharts.fmtFreqShort(source.field_hz)+'Hz',
+          sections.push('<div class="pi-grid">'+details+panel('近场切片 · '+n(source.field.height_mm)+' mm · '+EDS.frequency(source.field_hz),
             '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>')+'</div>');
         }
         root.innerHTML=sections.join('');

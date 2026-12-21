@@ -8,9 +8,10 @@ from eprjphys.solvers.si_via_ladder import ViaSpec, via_elements
 
 
 @pytest.mark.parametrize("roughness", ROUGHNESS)
-def test_dc_to_25ghz_passivity_and_time(roughness):
+@pytest.mark.parametrize("model", ["huray", "groisse", "hammerstad"])
+def test_dc_to_25ghz_passivity_and_time(roughness, model):
     f = np.linspace(0, 25e9, 2049)
-    line = LineSpec(45, roughness=roughness)
+    line = LineSpec(45, roughness=roughness, roughness_model=model)
     assert djordjevic_sarkar(1e9, 4, 0.02) == pytest.approx(4 - 0.08j)
     z, y = series_shunt(f, line)
     assert min(z.real) > 0 and min(y.real) >= 0
@@ -35,6 +36,54 @@ def test_dc_to_25ghz_passivity_and_time(roughness):
     assert t["precursor_ratio"] < 0.01
     assert np.max(abs(np.asarray(result["spectrum"]["scd21"]))) > 0.01
     assert sum(prbs7()) == 64
+
+
+@pytest.mark.parametrize("model", ["groisse", "hammerstad"])
+def test_rms_loss_law_and_causal_reactance(model):
+    from scipy.integrate import quad
+
+    from eprjphys.solvers.si_line_rlgc import MU0, RHO
+
+    f = np.array([0, 1e7, 1e9, 10e9, 100e9])
+    line = LineSpec(40, roughness_model=model, rq_um=0.7)
+    smooth, _ = series_shunt(f, LineSpec(40, roughness="smooth"))
+    z, _ = series_shunt(f, line)
+    np.testing.assert_array_equal(
+        series_shunt(f, LineSpec(40, roughness_model=model, rq_um=0))[0], smooth
+    )
+    assert z[0] == smooth[0]
+
+    def resistance(freq):
+        delta = np.sqrt(RHO / (np.pi * freq * MU0))
+        ratio = 0.7e-6 / delta
+        k = (
+            np.exp(-((0.5 / ratio) ** 1.6))
+            if model == "groisse"
+            else 2 / np.pi * np.arctan(1.4 * ratio**2)
+        )
+        return k * RHO / delta * 1e3 / (line.width_mm + line.t_mm)
+
+    np.testing.assert_allclose((z - smooth).real[1:], resistance(f[1:]), atol=1e-10)
+    # Independent dispersion integral on a logarithmic frequency axis.
+    ref = f[3]
+    expected = (
+        quad(
+            lambda u: (resistance(ref * np.exp(u)) - resistance(ref * np.exp(-u))) / np.sinh(u),
+            0,
+            60,
+        )[0]
+        / np.pi
+    )
+    assert (z[3] - smooth[3]).imag == pytest.approx(expected, rel=1e-7)
+    assert series_shunt(ref, line)[0] == pytest.approx(z[3])
+
+
+@pytest.mark.parametrize(
+    "model,rq", [("unknown", None), ("huray", 1), ("groisse", -1), ("hammerstad", np.nan)]
+)
+def test_invalid_roughness(model, rq):
+    with pytest.raises(ValueError):
+        LineSpec(10, roughness_model=model, rq_um=rq)
 
 
 def test_matched_line_eye():

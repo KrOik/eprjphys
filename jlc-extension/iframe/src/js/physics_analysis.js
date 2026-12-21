@@ -241,6 +241,18 @@
     if (pendingAnalysisTab(state.activeRightTab)) withInspectorScroll(renderRightPane);
   }
 
+  function envelopeSummaryText(env) {
+    const text = String(env?.summary_zh || '');
+    if (env?.version >= 3 || !/单独取电|优化分流后|仅看铜路|只带板载负载约/.test(text)) return text;
+    // Legacy reports have no verified rail capacity. Retain explicit violations.
+    const net = env.net ? env.net + ' ' : '';
+    if (env.limit_violations?.length) return net + env.limit_violations[0] + '。';
+    if (env.decision === 'exceeds') return net + '当前负载超限，请复核供电与支路电流。';
+    if (env.decision === 'allocation_sensitive') return net + '请补充各支路电流以判断是否超限。';
+    if (env.decision === 'within') return net + '当前工况未超限，重新检查可查看供电裕量。';
+    return net + '供电能力待确认，请核对供电预算和负载电流。';
+  }
+
   function applyAnalysisResult(data, origin, net, coupled, opts) {
     const o = opts || {};
     const preserveInspect = Boolean(o.preserveInspectState);
@@ -374,19 +386,20 @@
     }
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
-    const perfNote = Boolean(s.performance_mode || data.performance_mode) ? '（性能模式 · 全量求解）' : '';
-    const level = s.health_level === 'error' ? 'warn' : 'ok';
     const sce = s.safe_current_envelope;
+    const review = ['exceeds', 'allocation_sensitive'].includes(sce?.decision);
+    const level = review || ['warn', 'error'].includes(s.health_level) ? 'warn'
+      : sce?.decision === 'unknown' ? 'info' : 'ok';
     if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active() && level === 'ok' &&
-        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote && !perfNote) {
+        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote) {
       if ($('banner').matches('.info,.ok')) hideBanner();
       return;
     }
-    if (s.health_basis === 'unit_current_trial' && sce && sce.summary_zh) {
-      showBanner(completion + sce.summary_zh + perfNote + skipNote + coarsenNote, level);
+    if ((review || s.health_basis === 'unit_current_trial') && sce && sce.summary_zh) {
+      showBanner(completion + envelopeSummaryText(sce) + skipNote + coarsenNote, level);
     } else {
       showBanner(
-        completion + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + perfNote + skipNote + coarsenNote,
+        completion + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
         level
       );
     }
@@ -424,7 +437,7 @@
       return;
     }
     if (!isNormalized && (!Number.isFinite(currentA) || currentA <= 0)) {
-      showBanner('请填写大于 0 的负载电流（例如 1.0 或 2.0 A），或留空以自动反推安全承载力。', 'warn', { title: '参数检查未通过' });
+      showBanner('请填写大于 0 的负载电流（例如 1.0 或 2.0 A），或留空以估算铜路载流阈值。', 'warn', { title: '参数检查未通过' });
       $('inputCurrent').focus();
       return;
     }
@@ -483,7 +496,7 @@
     AppStore.refresh();
     const modeTags = [];
     if (perfMode) modeTags.push('性能模式 · 全量求解');
-    if (isNormalized) modeTags.push('安全承载力反推');
+    if (isNormalized) modeTags.push('铜路载流估算');
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
     if (roiZoom) modeTags.push(t1.roiBcMode === 'schur' ? '双向耦合精算' : '热点区域精算');

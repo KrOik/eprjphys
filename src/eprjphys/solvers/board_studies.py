@@ -27,6 +27,7 @@ from .progressive_hooks import check_solver_cancelled, study_progress
 from .si_channel import _eye, _receiver_params, analyze_channel
 from .si_export import export_bus
 from .si_eye import receiver_eye
+from .si_line_rlgc import roughness_parameters
 from .si_pair import ReferenceCuts
 from .si_route import RouteIndex, build_lane, topology_edges
 from .stackup_comparison import compare_stackups
@@ -132,6 +133,8 @@ def _lanes(board, report, config):
                 references=references,
                 route_index=route_index,
                 roughness=config.get("roughness", "hvlp"),
+                roughness_model=config.get("roughness_model", "huray"),
+                rq_um=config.get("rq_um"),
                 backdrill_to_layer=config.get("backdrill_to_layer"),
                 series_resistance_overrides=res_overrides,
                 default_series_resistance_ohm=default_res_ohm,
@@ -150,7 +153,7 @@ def _pick(data, keys):
 
 _active_channels = ContextVar("active_channels", default=None)
 _ROUTE_KEYS = (
-    "variant stackup_preset nets roughness backdrill_to_layer "
+    "variant stackup_preset nets roughness roughness_model rq_um backdrill_to_layer "
     "series_resistance_overrides default_series_resistance_ohm backend resolution "
     "tolerance_pct se_target_ohm solver process include_soldermask top_n"
 )
@@ -406,6 +409,16 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
         return study(board, intent, action, cfg)
     cache = cached = None
     if action in {"channel", "waveform", "netlist"}:
+        foil = cfg.get("roughness", "hvlp")
+        law = cfg.get("roughness_model", "huray")
+        radius, area = roughness_parameters(foil, law, cfg.get("rq_um"))
+        copper_model = dict(roughness=foil, roughness_model=law)
+        if area is None:
+            copper_model["rq_um"] = radius * 1e6
+            if cfg.get("rq_um") is not None:
+                copper_model["roughness"] = "measured"
+        else:
+            copper_model.update(radius_um=radius * 1e6, area_ratio=area)
         active = _active_channels.get()
         if active and active[0] is source_board:
             cache = active[1]
@@ -502,7 +515,9 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
             f"{layer.name} {layer.thickness_m * 1000:g} {layer.permittivity or '-'}"
             for layer in board.ordered_stackup()
         )
+        metadata += " Copper " + json.dumps(copper_model, sort_keys=True)
         result = dict(
+            copper_model=copper_model,
             skipped=deepcopy(skipped),
             warnings=sorted({w for lane in lanes for w in lane.warnings}),
             **export_bus(
@@ -555,6 +570,7 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
     receivers = [r["equalization"]["after"] for r in results]
     return dict(
         lanes=results,
+        copper_model=copper_model,
         max_lane_scd21_db=max(
             (m["scd21_db"] for m in mixed if m["scd21_db"] is not None), default=None
         ),

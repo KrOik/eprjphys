@@ -68,14 +68,22 @@
 
     // 1. Max IR Drop
     const drop = s.max_drop_mv != null && Number.isFinite(Number(s.max_drop_mv)) ? Number(s.max_drop_mv) : null;
-    const dropPct = computeDropPct(s);
+    const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : null;
+    const rawPct = computeDropPct(s);
+    const dropPct = rawPct == null ? null : Number(rawPct.toFixed(2));
+    const dropWarn = rules?.dropWarnPct ?? 3;
+    const dropFail = rules?.dropErrorPct ?? 5;
+    const tempWarn = rules?.tempWarnC ?? 60;
+    const tempFail = rules?.tempErrorC ?? 85;
+    const riseWarn = rules?.tempRiseWarnC ?? 25;
+    const riseFail = rules?.tempRiseErrorC ?? 45;
     const dropSev = drop == null ? null : (
       dropPct != null
-        ? (dropPct >= 5.0 ? 'fail' : dropPct >= 3.0 ? 'warn' : 'pass')
+        ? (dropPct >= dropFail ? 'fail' : dropPct >= dropWarn ? 'warn' : 'pass')
         : (drop > 150 ? 'fail' : drop > 90 ? 'warn' : 'pass')
     );
     const loopPart = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
-      ? ' · 回路 ' + Number(s.loop_drop_mv).toFixed(1) + ' mV'
+      ? ' · 回路 ' + fmtNum(s.loop_drop_mv, 2) + ' mV'
       : '';
     mountMetricCard('kpiCardDrop', {
       metricKey: 'max_drop_mv', termKey: 'ir_drop',
@@ -84,12 +92,11 @@
       digits: 1,
       value: drop,
       severity: dropSev,
-      subtext: drop == null ? '无数据' : ((dropPct != null ? dropPct.toFixed(1) + '% · ' : '') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart),
+      subtext: drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart),
       provenance: prov,
     });
 
     // 2. Peak Current Density (respects user Design Rules thresholds)
-    const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : null;
     const jWarnLim = rules && Number.isFinite(Number(rules.jWarnAMm2)) ? Number(rules.jWarnAMm2) : 65;
     const jErrLim = rules && Number.isFinite(Number(rules.jErrorAMm2)) ? Number(rules.jErrorAMm2) : 120;
     const j = s.peak_j_a_per_mm2 != null && Number.isFinite(Number(s.peak_j_a_per_mm2)) ? Number(s.peak_j_a_per_mm2) : null;
@@ -101,7 +108,7 @@
       digits: 1,
       value: j,
       severity: jSev,
-      subtext: j == null ? '无数据' : (jSev === 'fail' ? ('铜皮瓶颈（≥' + jErrLim.toFixed(0) + '）') : jSev === 'warn' ? ('局部偏高（限 ' + jWarnLim.toFixed(0) + '）') : ('载流充足（限 ' + jWarnLim.toFixed(0) + '）')),
+      subtext: j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²',
       provenance: prov,
     });
 
@@ -115,8 +122,8 @@
     const hm0 = getActiveHeatmap();
     const nullReason = (hm0 && hm0.temp_c_null_reason) || (coupledRequested ? '温度场未生成' : '未勾选「同时评估温升」');
     const runaway = Boolean(s.thermal_runaway_risk);
-    const tSev = t == null ? null : ((runaway || t >= 85) ? 'fail' : (t >= 60 ? 'warn' : 'pass'));
-    const dtSev = rise == null ? null : ((runaway || rise >= 45) ? 'fail' : (rise >= 25 ? 'warn' : 'pass'));
+    const tSev = t == null ? null : ((runaway || t >= tempFail) ? 'fail' : (t >= tempWarn ? 'warn' : 'pass'));
+    const dtSev = rise == null ? null : ((runaway || rise >= riseFail) ? 'fail' : (rise >= riseWarn ? 'warn' : 'pass'));
 
     mountMetricCard('kpiCardTmax', {
       metricKey: 'peak_temp_c', termKey: 'tmax',
@@ -126,7 +133,7 @@
       value: t,
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
-      subtext: t == null ? nullReason : (runaway ? '热失控风险' : tSev === 'fail' ? '≥85 °C 过高' : tSev === 'warn' ? '温度偏高' : '温度正常'),
+      subtext: t == null ? nullReason : (runaway ? '热失控风险' : '警告/错误 ' + tempWarn + '/' + tempFail + ' °C'),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -140,7 +147,7 @@
       value: rise,
       displayValue: rise == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: dtSev,
-      subtext: rise == null ? nullReason : ('环境 ' + amb.toFixed(0) + ' °C'),
+      subtext: rise == null ? nullReason : ('环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K'),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -311,6 +318,13 @@
     overlay.querySelector('button').addEventListener('click', () => pickPhysicsLayer(primary, null));
   }
 
+  function physicsLayerNames(scene, heatmaps) {
+    const source = scene?.layers?.length ? scene.layers
+      : state.boardSummary?.layers?.length ? state.boardSummary.layers
+      : state.analysis?.layers?.length ? state.analysis.layers : heatmaps;
+    return source.map(ly => typeof ly === 'string' ? ly : ly.name || ly.layer).filter(Boolean);
+  }
+
   function renderLayerTabs() {
     const wrap = $('layerTabs');
     if (!wrap) return;
@@ -318,10 +332,7 @@
     wrap.innerHTML = '';
     const heatmaps = state.analysis?.heatmaps || [];
     const scene = typeof currentPcbScene === 'function' ? currentPcbScene() : state.pcbScene;
-    const source = scene?.layers?.length ? scene.layers
-      : state.boardSummary?.layers?.length ? state.boardSummary.layers
-      : state.analysis?.layers?.length ? state.analysis.layers : heatmaps;
-    const layers = source.map(ly => typeof ly === 'string' ? ly : ly.name || ly.layer).filter(Boolean);
+    const layers = physicsLayerNames(scene, heatmaps);
     if (!layers.length) {
       wrap.innerHTML = '<span class="tab-placeholder">开始检查后显示铜层</span>';
       renderPhysicsCanvasGuide(!state.boardToken && !state.analysis ? 'intro' : '');
@@ -502,11 +513,13 @@
 
     // 1. Hotspots -> modifiedPoints
     const hotspots = (state.analysis && state.analysis.hotspots) || [];
+    const limits = state.hidePassed && typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : null;
     for (let i = 0; i < hotspots.length; i += 1) {
       const hs = hotspots[i];
       if (!Number.isFinite(Number(hs.x_mm)) || !Number.isFinite(Number(hs.y_mm))) continue;
       if (state.hidePassed) {
-        const hsSev = hs.severity_level || (Number(hs.current_density_a_mm2 || 0) >= 120 ? 'error' : Number(hs.current_density_a_mm2 || 0) >= 65 ? 'warn' : 'ok');
+        const density = Number(hs.current_density_a_mm2 || 0);
+        const hsSev = hs.severity_level || (density >= (limits?.jErrorAMm2 ?? 120) ? 'error' : density >= (limits?.jWarnAMm2 ?? 65) ? 'warn' : 'ok');
         if (hsSev === 'ok') continue;
       }
       const hsKey = 'hs_' + (hs.rank || (i + 1)) + '_' + (hs.layer || '');
@@ -725,8 +738,8 @@
     const hasData = Number.isFinite(vmin);
     if (!hasData) { vmin = 0; vmax = 1; }
     const unit = mode === 'drop_mv' ? 'mV' : mode === 'j_a_mm2' ? 'A/mm²' : '°C';
-    $('legendMin').textContent = vmin.toFixed(1) + ' ' + unit;
-    $('legendMax').textContent = vmax.toFixed(1) + ' ' + unit;
+    $('legendMin').textContent = hasData ? EDS.reading(vmin, 2) + ' ' + unit : '—';
+    $('legendMax').textContent = hasData ? EDS.reading(vmax, 2) + ' ' + unit : '—';
     return { hm, net: state.analysis.summary && state.analysis.summary.net,
       mode, fieldArr, vmin, vmax, unit, hasData, opacity: 0.58, colorRamp };
   }
@@ -1262,7 +1275,7 @@
       const statusLabel = hb.applied ? '已应用' : (hb.checked ? '已勾选' : (isPatchSelectable(p) ? '未勾选' : '仅手动参考'));
       const benefit = p.explanation || p.description || (
         state.whatIfResult && state.whatIfResult.delta && state.whatIfResult.delta.max_drop_mv != null
-          ? '虚拟试算预计总压降变化 ' + Number(state.whatIfResult.delta.max_drop_mv).toFixed(1) + ' mV'
+          ? '虚拟试算预计总压降变化 ' + fmtNum(state.whatIfResult.delta.max_drop_mv, 2) + ' mV'
           : '点击可直接定位并在右侧补孔列表高亮'
       );
       const spec = (typeof isLinePatch === 'function' && isLinePatch(p) && typeof formatLinePatchSpec === 'function')

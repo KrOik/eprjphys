@@ -59,7 +59,7 @@
         id: 'debounce_btn',
         name: '按键消抖 RC',
         tag: '数字输入',
-        desc: '机械按键抖动抑制（R=10kΩ, C=1uF, τ=10ms）',
+        desc: '机械按键抖动抑制（R=10kΩ, C=1µF, τ=10ms）',
         topology: 'rc1_lp',
         params: { r1: 10000, c1: 1e-6 },
       },
@@ -91,7 +91,7 @@
         id: 'buck_lc',
         name: '开关电源 500 kHz LC 滤波',
         tag: '电源滤波',
-        desc: 'DC-DC Buck 输出纹波滤波（L=10uH, C=22uF, Rload=5Ω）',
+        desc: 'DC-DC Buck 输出纹波滤波（L=10µH, C=22µF, Rload=5Ω）',
         topology: 'lc',
         params: { l: 10e-6, c1: 22e-6, rLoad: 5, r1: 0.08 },
       },
@@ -99,7 +99,7 @@
         id: 'emi_pi_clc',
         name: '电源 EMI π 型 CLC 滤波',
         tag: '电源 EMI',
-        desc: '输入端传导噪声抑制（C1=10uF, L=4.7uH, C2=10uF, Rload=10Ω）',
+        desc: '输入端传导噪声抑制（C1=10µF, L=4.7µH, C2=10µF, Rload=10Ω）',
         topology: 'pi_clc',
         params: { c1: 10e-6, l: 4.7e-6, c2: 10e-6, rLoad: 10, r1: 0.1, rSource: 0.5 },
       },
@@ -107,7 +107,7 @@
         id: 'power_pi_crc',
         name: '低压小电流 π 型 CRC 滤波',
         tag: '模拟供电',
-        desc: 'AVDD / 基准源低噪声滤波（C1=10uF, R=10Ω, C2=10uF）',
+        desc: 'AVDD / 基准源低噪声滤波（C1=10µF, R=10Ω, C2=10µF）',
         topology: 'pi_crc',
         params: { c1: 10e-6, r1: 10, c2: 10e-6, rLoad: 100, rSource: 0.5 },
       },
@@ -115,7 +115,7 @@
         id: 'ferrite_rc',
         name: '磁珠 + 电容高频去耦',
         tag: '高频去耦',
-        desc: '模拟/数字电源隔离（磁珠等效 L=1uH + R=0.3Ω, C=1uF）',
+        desc: '模拟/数字电源隔离（磁珠等效 L=1µH + R=0.3Ω, C=1µF）',
         topology: 'rl_lp',
         params: { l: 1e-6, r1: 0.3, c1: 1e-6, rLoad: 20 },
       },
@@ -174,7 +174,7 @@
         [1e3, 'k'],
         [1, ''],
         [1e-3, 'm'],
-        [1e-6, 'u'],
+        [1e-6, 'µ'],
         [1e-9, 'n'],
         [1e-12, 'p'],
       ];
@@ -1188,7 +1188,7 @@
 
       if (includeCmc) {
         const cmcSpec = portType === 'can_rs485'
-          ? { part: 'CAN / RS485 总线共模电感 (51uH)', pkg: '4532 / 3225', reason: '抑制工业长线共模干扰，满足 CAN / RS485 电磁兼容要求' }
+          ? { part: 'CAN / RS485 总线共模电感 (51 µH)', pkg: '4532 / 3225', reason: '抑制工业长线共模干扰，满足 CAN / RS485 电磁兼容要求' }
           : { part: '高速差分共模电感 (90Ω@100MHz)', pkg: '0805 / 0603', reason: '抑制高速差分线共模辐射，保持 90Ω / 100Ω 差分阻抗连续' };
         recommendations.push({
           part: cmcSpec.part,
@@ -1243,7 +1243,9 @@
       if (includeCmc) {
         auxKeywords.push({
           label: '共模电感',
-          keywords: portType === 'can_rs485' ? '共模电感 CAN 51uH 4532' : '共模电感 90Ω 0805 USB',
+          keywords: portType === 'can_rs485' ? '共模电感 CAN 51uH 4532' :
+            portType === 'eth_hdmi' ? '共模电感 以太网 HDMI 高速差分' :
+            portType.startsWith('usb') ? '共模电感 90Ω 0805 USB' : '共模电感 高速差分',
         });
       }
       if (includeSeriesR) {
