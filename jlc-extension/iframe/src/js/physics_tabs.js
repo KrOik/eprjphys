@@ -214,27 +214,49 @@
   function bindSafeCurrentEnvelopeCard(body, env, netName) {
     if (!body || !env || typeof env !== 'object') return;
     const branches = Array.isArray(env.branches) ? env.branches : [];
-    body.querySelectorAll('tr.sce-branch-row[data-target-id]').forEach((tr) => {
-      const branch = branches[Number(tr.dataset.branchIdx)];
-      const bn = branch?.bottleneck;
-      if (!hasEnvelopePoint(bn)) return;
-      const locate = () => locateTarget(bn, {
-        net: bn.net || env.net || netName,
-        targetId: tr.dataset.targetId,
-        // The envelope solver uses a Unicode arrow, the canvas expects "->".
-        layer: String(bn.layer || '').replaceAll('→', '->'),
-        refdes: branch.ref,
-        label: '承载力瓶颈 ' + (branch.ref || ''),
+    const sceTable = body.querySelector('.sce-table');
+    if (sceTable && typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      InspectableController.bindList(
+        sceTable,
+        (row) => {
+          if (!row || !row.hasAttribute('data-target-id')) return null;
+          const idx = Number(row.dataset.branchIdx);
+          const branch = branches[idx];
+          if (!branch || !hasEnvelopePoint(branch.bottleneck)) return null;
+          return InspectableItems.from('envelope_branch', branch, {
+            index: idx,
+            net: branch.bottleneck.net || env.net || netName,
+            refdes: branch.ref,
+            targetId: row.dataset.targetId,
+          });
+        },
+        { rowSelector: 'tr.sce-branch-row[data-target-id]' }
+      );
+    } else {
+      body.querySelectorAll('tr.sce-branch-row[data-target-id]').forEach((tr) => {
+        const branch = branches[Number(tr.dataset.branchIdx)];
+        const bn = branch?.bottleneck;
+        if (!hasEnvelopePoint(bn)) return;
+        const locate = () => locateTarget(bn, {
+          mode: 'internal',
+          net: bn.net || env.net || netName,
+          targetId: tr.dataset.targetId,
+          // The envelope solver uses a Unicode arrow, the canvas expects "->".
+          layer: String(bn.layer || '').replaceAll('→', '->'),
+          refdes: branch.ref,
+          label: '承载力瓶颈 ' + (branch.ref || ''),
+        });
+        tr.addEventListener('click', (event) => {
+          if (event.detail <= 1 && !event.target.closest('button')) locate();
+        });
+        tr.addEventListener('keydown', (event) => {
+          if (event.target !== tr || !['Enter', ' '].includes(event.key)) return;
+          event.preventDefault();
+          if (!event.repeat) locate();
+        });
       });
-      tr.addEventListener('click', (event) => {
-        if (event.detail <= 1 && !event.target.closest('button')) locate();
-      });
-      tr.addEventListener('keydown', (event) => {
-        if (event.target !== tr || !['Enter', ' '].includes(event.key)) return;
-        event.preventDefault();
-        if (!event.repeat) locate();
-      });
-    });
+    }
 
     body.querySelector('#btnSceBudget')?.addEventListener('click', () => {
       if (!state.intentOpen) $('btnIntentToggle').click();
@@ -519,14 +541,15 @@
             ? '<span class="badge lay-cat-badge">' + escapeHtml(layBadge) + '</span>'
             : escapeHtml(ruleLabel);
           const layerLabel = f.layer ? formatLayerDisplay(f.layer, f.layer_display) : '跨层/通孔';
-          const coordText = (f.x_mm != null && Number.isFinite(Number(f.x_mm)))
-            ? '(' + fmtNum(f.x_mm, 1) + ', ' + fmtNum(f.y_mm, 1) + ')'
+          const fPt = typeof findingPoint === 'function' ? findingPoint(f) : null;
+          const coordText = fPt
+            ? '(' + fmtNum(fPt[0], 1) + ', ' + fmtNum(fPt[1], 1) + ')'
             : '-';
-          return '<tr class="row-clickable' + activeCls + '" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(severity(f)) + '</td>' +
             '<td>' + ruleCellHtml + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(f.net || netName) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
-            '<td><div class="finding-summary">' + findingGuidanceHtml(f) + findingActionsHtml(f) + '</div></td>' +
+            '<td><div class="finding-summary">' + findingGuidanceHtml(f) + findingActionsHtml(f, targetId) + '</div></td>' +
             '<td class="mono">' + escapeHtml(coordText) + '</td>' +
             '</tr>';
         }).join('') +
@@ -538,17 +561,46 @@
       bindSampleImport(body);
       bindSafeCurrentEnvelopeCard(body, summary.safe_current_envelope, netName);
       bindOverviewFilters();
-      body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-        if (tr.classList.contains('sce-branch-row')) return;
-        const idx = Number(tr.dataset.idx);
-        const f = findings[idx];
-        if (!f) return;
-        const id = targetIdFor(f);
-        bindFindingActions(tr, f, id);
-        tr.addEventListener('click', (event) => {
-          if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
+      const overviewTable = body.querySelector('.phy-table-overview');
+      if (overviewTable && typeof InspectableItems !== 'undefined' && InspectableItems &&
+          typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.bindList(
+          overviewTable,
+          (row) => {
+            if (!row || row.classList.contains('sce-branch-row')) return null;
+            const idx = Number(row.dataset.idx);
+            const f = findings[idx];
+            if (!f) return null;
+            return InspectableItems.from('finding', f, { targetId: targetIdFor(f), index: idx });
+          },
+          { rowSelector: 'tr.row-clickable' }
+        );
+        overviewTable.querySelectorAll('tr.row-clickable').forEach((tr) => {
+          const idx = Number(tr.dataset.idx);
+          const f = findings[idx];
+          if (!f) return;
+          const fix = tr.querySelector('[data-finding-fix]');
+          if (fix) {
+            fix.addEventListener('click', (event) => {
+              event.stopPropagation();
+              const preview = !canLocateBoardInEda();
+              openSelectedRepairs(findingPatches(f, preview), preview);
+            });
+          }
         });
-      });
+      } else {
+        body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+          if (tr.classList.contains('sce-branch-row')) return;
+          const idx = Number(tr.dataset.idx);
+          const f = findings[idx];
+          if (!f) return;
+          const id = targetIdFor(f);
+          bindFindingActions(tr, f, id);
+          tr.addEventListener('click', (event) => {
+            if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
+          });
+        });
+      }
       return;
     }
 
@@ -582,16 +634,33 @@
       const hiddenHs = allRows.length - rows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
       const metaBar = allHsOk
-        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值，仅供参考（点击「定位」查看位置）</span></div>'
-        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（点击「定位」自动缩放聚焦）</span></div>';
+        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值，仅供参考（单击行在画布内预览）</span></div>'
+        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
+
+      const hotspotEntityAt = (i) => {
+        const h = rows[i];
+        if (!h || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
+        return InspectableItems.from('hotspot', h, { index: i, net: h.net || netName });
+      };
 
       body.innerHTML =
         metaBar +
         '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
         rows.map((h, i) => {
-          const targetId = 'hs_' + (h.rank || (i + 1)) + '_' + (h.layer || '');
+          const hsEnt = hotspotEntityAt(i);
+          const targetId = hsEnt ? hsEnt.id : ('hs_' + (h.rank || (i + 1)) + '_' + (h.layer || ''));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
+          const matches = (state.analysis?.patches || []).filter(p =>
+            (isWidenPatch(p) || isShovePatch(p)) && p.net === netName && p.layer === h.layer &&
+            (p.routes_mm || p.params?.routes_mm)?.some(r => {
+              if (r.original?.length !== 5) return false;
+              const [sx, sy, ex, ey, w] = r.original;
+              const dx = ex - sx, dy = ey - sy;
+              const t = Math.max(0, Math.min(1, ((h.x_mm-sx)*dx + (h.y_mm-sy)*dy)/(dx*dx+dy*dy)));
+              return Math.hypot(h.x_mm-sx-t*dx, h.y_mm-sy-t*dy) <= w/2 + 1e-6;
+            }));
+          const hotspotPatch = matches.length === 1 ? matches[0] : null;
           const hsTitle = h.title || h.explanation || '电流局部集中';
           const hsMergeBadge = Number(h.merged_count || 1) > 1
             ? ' <span class="badge info" title="同走线邻近热点已自动合并">合并 ' + Number(h.merged_count) + ' 处</span>'
@@ -600,7 +669,11 @@
             ? '<div class="cell-sub">' + escapeHtml(h.explanation) + '</div>'
             : '';
           const coordText = '(' + fmtNum(h.x_mm, 1) + ', ' + fmtNum(h.y_mm, 1) + ' mm)';
-          return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const widenBtnHtml = typeof widenAction === 'function' ? widenAction(hotspotPatch) : '';
+          const actHtml = hsEnt && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(hsEnt, { dataIdx: i, extraHtml: widenBtnHtml })
+            : ('<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>' + widenBtnHtml);
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td class="mono">' + escapeHtml(h.rank || (i + 1)) + '</td>' +
             '<td>' + severityBadgeHtml(sev) + '</td>' +
             '<td>' + escapeHtml(formatLayerDisplay(h.layer, h.layer_display)) + '</td>' +
@@ -609,7 +682,7 @@
             hsSub +
             (h.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(h.fix_suggestion) + '</div>' : '') +
             '</td>' +
-            '<td><button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button></td>' +
+            '<td>' + actHtml + '</td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -617,35 +690,36 @@
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
 
-      const locateHotspotAt = (idx) => {
-        const h = rows[idx];
-        if (!h) return;
-        locateTarget(h, {
-          net: netName,
-          targetId: 'hs_' + (h.rank || (idx + 1)) + '_' + (h.layer || ''),
-          layer: h.layer,
-          label: '热点 #' + (h.rank || (idx + 1)),
-        });
-      };
-      body.querySelectorAll('.loc-row').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          locateHotspotAt(Number(btn.getAttribute('data-idx')));
-        });
-      });
-      body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-        tr.addEventListener('click', (event) => {
-          if (event.target.closest('button')) return;
-          const idx = Number(tr.getAttribute('data-idx'));
+      if (typeof bindWidenActions === 'function') bindWidenActions(body);
+      const hsTable = body.querySelector('.phy-table-hotspots');
+      if (hsTable && typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.bindList(
+          hsTable,
+          (row, btn) => {
+            const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-idx'));
+            return rawIdx != null ? hotspotEntityAt(Number(rawIdx)) : null;
+          },
+          { rowSelector: 'tr.row-clickable' }
+        );
+      } else {
+        const previewHotspotAt = (idx) => {
           const h = rows[idx];
           if (!h) return;
-          selectFinding(h, 'hs_' + (h.rank || (idx + 1)), 'hotspot');
+          selectFinding(h, 'hs_' + (h.rank || (idx + 1)) + '_' + (h.layer || ''), 'hotspot');
+        };
+        body.querySelectorAll('.loc-row').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            previewHotspotAt(Number(btn.getAttribute('data-idx')));
+          });
         });
-        tr.addEventListener('dblclick', (event) => {
-          if (event.target.closest('button')) return;
-          locateHotspotAt(Number(tr.dataset.idx));
+        body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+          tr.addEventListener('click', (event) => {
+            if (event.target.closest('button')) return;
+            previewHotspotAt(Number(tr.getAttribute('data-idx')));
+          });
         });
-      });
+      }
       return;
     }
 
@@ -675,13 +749,20 @@
       const totalVias = counts.vias && counts.vias.total != null ? counts.vias.total : allRows.length;
       const overloadCnt = summary.overloaded_vias_count != null ? summary.overloaded_vias_count : 0;
       const hiddenVias = allRows.length - rows.length;
-      const metaBar = '<div class="list-meta-bar"><span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（点击「定位」自动缩放聚焦）</span></div>';
+      const metaBar = '<div class="list-meta-bar"><span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
+
+      const viaEntityAt = (i) => {
+        const v = rows[i];
+        if (!v || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
+        return InspectableItems.from('via', v, { index: i, net: v.net || netName });
+      };
 
       body.innerHTML =
         metaBar +
         '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>状态</th><th>过孔</th><th>电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
         rows.map((v, i) => {
-          const targetId = 'via_' + (v.via_id || (i + 1));
+          const viaEnt = viaEntityAt(i);
+          const targetId = viaEnt ? viaEnt.id : ('via_' + (v.via_id || (i + 1)));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const u = Number(v.utilization || 0);
           const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
@@ -694,7 +775,10 @@
             : '';
           const fixText = v.fix_suggestion || addNote;
           const coordText = '(' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm)';
-          return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const actHtml = viaEnt && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(viaEnt, { dataIdx: i })
+            : '<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>';
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(sev, statusLabel) + '</td>' +
             '<td class="mono">' + escapeHtml(v.via_id || ('V' + (i + 1))) + '</td>' +
             '<td class="mono">' + EDS.currents([v.current_a, v.max_current_a]) + '</td>' +
@@ -703,7 +787,7 @@
             (v.explanation ? '<div class="cell-sub">' + escapeHtml(v.explanation) + '</div>' : '') +
             (fixText ? '<div class="cell-fix">建议：' + escapeHtml(fixText) + '</div>' : '') +
             '</td>' +
-            '<td><button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button></td>' +
+            '<td>' + actHtml + '</td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -711,34 +795,35 @@
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
 
-      const locateViaAt = (idx) => {
-        const v = rows[idx];
-        if (!v) return;
-        locateTarget(v, {
-          net: v.net || netName,
-          targetId: 'via_' + (v.via_id || (idx + 1)),
-          label: '过孔 ' + (v.via_id || ('V' + (idx + 1))),
-        });
-      };
-      body.querySelectorAll('.loc-row').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          locateViaAt(Number(btn.getAttribute('data-idx')));
-        });
-      });
-      body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-        tr.addEventListener('click', (event) => {
-          if (event.target.closest('button')) return;
-          const idx = Number(tr.getAttribute('data-idx'));
+      const viaTable = body.querySelector('.phy-table-vias');
+      if (viaTable && typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.bindList(
+          viaTable,
+          (row, btn) => {
+            const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-idx'));
+            return rawIdx != null ? viaEntityAt(Number(rawIdx)) : null;
+          },
+          { rowSelector: 'tr.row-clickable' }
+        );
+      } else {
+        const previewViaAt = (idx) => {
           const v = rows[idx];
           if (!v) return;
           selectFinding(v, 'via_' + (v.via_id || (idx + 1)), 'via');
+        };
+        body.querySelectorAll('.loc-row').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            previewViaAt(Number(btn.getAttribute('data-idx')));
+          });
         });
-        tr.addEventListener('dblclick', (event) => {
-          if (event.target.closest('button')) return;
-          locateViaAt(Number(tr.dataset.idx));
+        body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+          tr.addEventListener('click', (event) => {
+            if (event.target.closest('button')) return;
+            previewViaAt(Number(tr.getAttribute('data-idx')));
+          });
         });
-      });
+      }
       return;
     }
 
@@ -776,7 +861,13 @@
         const desc = s.explanation || s.message || '高速信号下方参考铜皮不连续，回流路径变长易引发干扰。';
         const fix = s.fix_suggestion;
         const coordText = '(' + fmtNum(s.x_mm, 1) + ', ' + fmtNum(s.y_mm, 1) + ' mm)';
-        return '<tr class="row-clickable' + activeCls + '" data-params="' + issueParameters(s) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+        const spEnt = typeof InspectableItems !== 'undefined' && InspectableItems
+          ? InspectableItems.from('split', s, { index: i })
+          : null;
+        const actHtml = spEnt && typeof InspectableController !== 'undefined' && InspectableController
+          ? InspectableController.renderActionButtons(spEnt, { dataIdx: i })
+          : '<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>';
+        return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(s) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
           '<td class="mono">' + escapeHtml(s.net) + '</td>' +
           '<td><div class="cell-main">' + escapeHtml(formatLayerDisplay(s.layer, s.layer_display)) + '</div>' +
@@ -784,7 +875,7 @@
           '<td><div class="cell-main">' + escapeHtml(kindLabel + lenNote) + mergeBadge + '</div>' +
           '<div class="cell-sub">' + escapeHtml(desc) + '</div>' +
           (fix ? '<div class="cell-fix">建议：' + escapeHtml(fix) + '</div>' : '') + '</td>' +
-          '<td><button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button></td>' +
+          '<td>' + actHtml + '</td>' +
           '</tr>';
       };
 
@@ -902,22 +993,24 @@
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
 
-      const locateSplitAt = (idx) => {
-        const s = visibleRows[idx];
-        if (!s) return;
-        locateTarget(s, {
-          net: s.net,
-          targetId: splitTargetId(s),
-          layer: s.layer,
-          label: s.kind_label || translateSplitKind(s.kind),
-        });
-      };
-      if (tbodyEl) {
+      if (tbodyEl && typeof InspectableItems !== 'undefined' && InspectableItems &&
+          typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.bindList(
+          tbodyEl,
+          (row, btn) => {
+            const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-idx'));
+            const s = rawIdx != null ? visibleRows[Number(rawIdx)] : null;
+            return s ? InspectableItems.from('split', s, { index: Number(rawIdx) }) : null;
+          },
+          { rowSelector: 'tr.row-clickable' }
+        );
+      } else if (tbodyEl) {
         tbodyEl.addEventListener('click', (ev) => {
           const locBtn = ev.target.closest('.loc-row');
           if (locBtn) {
             ev.stopPropagation();
-            locateSplitAt(Number(locBtn.getAttribute('data-idx')));
+            const s = visibleRows[Number(locBtn.getAttribute('data-idx'))];
+            if (s) selectFinding(s, splitTargetId(s), 'split');
             return;
           }
           const tr = ev.target.closest('tr.row-clickable');
@@ -927,12 +1020,6 @@
           if (!s) return;
           selectFinding(s, splitTargetId(s), 'split');
           if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
-        });
-        tbodyEl.addEventListener('dblclick', (ev) => {
-          if (ev.target.closest('button')) return;
-          const tr = ev.target.closest('tr.row-clickable');
-          if (!tr) return;
-          locateSplitAt(Number(tr.dataset.idx));
         });
       }
       return;
@@ -986,7 +1073,7 @@
       ? '<div id="jointSynthDrawer" class="section-box" style="margin-bottom:var(--sp-2);padding:var(--sp-2);background:var(--bg-recessed);border:1px solid var(--border-subtle);border-radius:var(--radius);">' +
         '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);font-size:var(--fs-body);">' +
         '<label class="field-group"><span>过孔 K</span><input id="jointBudgetK" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.K) + '" aria-label="过孔上限 K" /></label>' +
-        '<label class="field-group"><span>扩线 W</span><input id="jointBudgetW" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.W) + '" aria-label="加宽走线上限 W" /></label>' +
+        (traceWideningEnabled() ? '<label class="field-group"><span>扩线 W</span><input id="jointBudgetW" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.W) + '" aria-label="加宽走线上限 W" /></label>' : '') +
         '<label class="field-group"><span>换料 M</span><input id="jointBudgetM" class="num-input" type="number" min="0" max="32" step="1" value="' + escapeHtml(jointForm.M) + '" aria-label="电容换料上限 M" /></label>' +
         '<label class="field-group"><span>目标压降 (mV)</span><input id="jointTargetDropMv" class="num-input" type="number" min="0.1" step="0.5" placeholder="可选" value="' + escapeHtml(jointForm.dropMv) + '" aria-label="目标压降毫伏" /></label>' +
         '<label class="check-wrap"><input id="jointIncludeReturnDc" type="checkbox"' + (jointForm.includeReturnDc ? ' checked' : '') + ' /><span>计入回流地直流压降</span></label>' +
@@ -1024,7 +1111,7 @@
             '<label class="field-group" style="width:100%;"><span>自定义 MLCC 料库 (JSON)</span><input id="jointMlccCatalog" class="num-input mono" type="text" style="flex:1;min-width:220px;" placeholder=\'[{"part":"GRM155","c_nf":100,"esr_mohm":15,"esl_nh":0.4}]\' value="' + escapeHtml(jointForm.mlccCatalogJson) + '" /></label>' +
           '</div>' +
         '</details>' +
-        '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料可一键写回电源意图。</div>' +
+        (traceWideningEnabled() ? '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料可一键写回电源意图。</div>' : '') +
         '</div>'
       : '';
 
@@ -1194,18 +1281,26 @@
                 gainParts.push('PDN ' + (sp >= 0 ? '-' : '+') + fmtNum(Math.abs(sp), 1) + ' mΩ');
               }
             }
-            const hasLoc = Boolean(
+            const stepEnt = typeof InspectableItems !== 'undefined' && InspectableItems
+              ? InspectableItems.from('joint_step', p, { index: idx, step: st.step, net: p.net || js.net || netName })
+              : null;
+            const hasLoc = stepEnt ? stepEnt.canFocusInternal() : Boolean(
               (params.x_mm != null && params.y_mm != null) ||
               (Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) ||
               params.refdes
             );
-            return '<tr>' +
+            const stepTargetId = stepEnt ? stepEnt.id : ('joint_' + (p.patch_id || st.step || idx));
+            const stepActiveCls = state.activeTarget && state.activeTarget.id === stepTargetId ? ' row-active' : '';
+            const stepActHtml = stepEnt && typeof InspectableController !== 'undefined' && InspectableController
+              ? InspectableController.renderActionButtons(stepEnt, { dataStepIdx: idx })
+              : '<button type="button" class="btn btn-xs loc-joint-step" data-step-idx="' + idx + '"' + (hasLoc ? '' : ' disabled') + '>定位</button>';
+            return '<tr class="row-clickable' + stepActiveCls + '" tabindex="0" data-step-idx="' + idx + '" data-target-id="' + escapeHtml(stepTargetId) + '">' +
               '<td class="mono">#' + escapeHtml(st.step != null ? st.step : (idx + 1)) + '</td>' +
               '<td><span class="badge ' + (isMlcc ? 'warn' : 'info') + '">' + escapeHtml(kindLabel) + '</span>' +
               (isMlcc ? ' <span class="badge warn" title="仅作 BOM 选型建议">BOM 换料</span>' : '') + '</td>' +
               '<td class="mono">' + escapeHtml(spec) + '</td>' +
               '<td class="mono">' + escapeHtml(gainParts.join(' · ') || '—') + '</td>' +
-              '<td><button type="button" class="btn btn-xs loc-joint-step" data-step-idx="' + idx + '"' + (hasLoc ? '' : ' disabled') + '>定位</button></td>' +
+              '<td>' + stepActHtml + '</td>' +
               '</tr>';
           }).join('') +
           '</tbody></table>';
@@ -1230,7 +1325,7 @@
         '<strong>联合预算优化方案 · ' + escapeHtml(js.net || '') + '</strong>' +
         certBadge +
         '<span class="badge info">已用 K=' + escapeHtml(used.K || 0) + '/' + escapeHtml(budget.K || 0) +
-        ' · W=' + escapeHtml(used.W || 0) + '/' + escapeHtml(budget.W || 0) +
+        (traceWideningEnabled() ? ' · W=' + escapeHtml(used.W || 0) + '/' + escapeHtml(budget.W || 0) : '') +
         ' · M=' + escapeHtml(used.M || 0) + '/' + escapeHtml(budget.M || 0) + '</span>' +
         '</span>' +
         '<span class="pane-head-actions">' +
@@ -1252,14 +1347,14 @@
     const dcStudyHtml = (() => {
       const ds = state.dcViaStudyResult;
       if (!ds) return '';
-      if (ds.rebuild_required) {
+      if (ds.rebuild_required || ds.error_code === 'REBUILD_REQUIRED') {
         return (
           '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--warn)">' +
           '<div class="compare-card-head">' +
           '<strong>压降预览：需要完整重算</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
           '</div>' +
-          '<div class="field-label" style="margin-top:4px">' + escapeHtml(ds.error || '该候选过孔超出固定晶格增量模型边界，请使用「先试算」。') + '</div>' +
+          '<div class="field-label" style="margin-top:4px">' + escapeHtml(ds.error || ds.user_message || '该候选过孔超出固定晶格增量模型边界，请使用「先试算」。') + '</div>' +
           '</div>'
         );
       }
@@ -1347,8 +1442,18 @@
             : ((isWidenPatch(p) && railOkNow) || p.kind === 'add_stitching_via'
               ? ' <span class="badge info" title="低速参考或当前压降已达标，此项为可选优化">可选</span>'
               : '');
-          const hasCoords = Number.isFinite(Number(p.x_mil)) && Number.isFinite(Number(p.y_mil));
-          return '<tr class="row-clickable' + activeCls + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const patchEnt = typeof InspectableItems !== 'undefined' && InspectableItems
+            ? InspectableItems.from('patch', p, { index: i })
+            : null;
+          const hasCoords = patchEnt
+            ? patchEnt.canFocusInternal()
+            : ((Number.isFinite(Number(p.x_mm)) && Number.isFinite(Number(p.y_mm))) ||
+               (Number.isFinite(Number(p.x_mil)) && Number.isFinite(Number(p.y_mil))));
+          const widenPatchBtnHtml = typeof widenAction === 'function' ? widenAction(p) : '';
+          const patchActHtml = patchEnt && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(patchEnt, { dataIdx: i, extraHtml: widenPatchBtnHtml })
+            : ('<button class="btn btn-xs loc-patch" data-idx="' + i + '" type="button"' + (hasCoords ? '' : ' disabled title="此项没有可定位的坐标"') + '>定位</button>' + widenPatchBtnHtml);
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td><input type="checkbox" class="chk-patch" data-pid="' + escapeHtml(p.patch_id) + '"' +
             checked + (canApply ? '' : ' disabled') + ' /></td>' +
             '<td><span class="badge ' + (isPatchSelectable(p) ? 'info' : 'warn') + '">P' + (i + 1) + ' ' + escapeHtml(kindLabel) + '</span>' + priTag + appliedTag + '</td>' +
@@ -1356,7 +1461,7 @@
             '<td><div class="cell-main mono">' + escapeHtml(specLine) + '</div>' +
             (desc ? '<div class="cell-sub">' + escapeHtml(desc) + '</div>' : '') +
             '</td>' +
-            '<td><button class="btn btn-xs loc-patch" data-idx="' + i + '" type="button"' + (hasCoords && canLocateBoardInEda() ? '' : ' disabled title="读取 EDA 中的同一块 PCB 后可定位"') + '>定位</button></td>' +
+            '<td>' + patchActHtml + '</td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -1417,23 +1522,46 @@
       const existing = adviceGroupMap.get(key);
       if (existing) {
         existing.count += 1;
+        if (!existing.sampleRaw && d && typeof d === 'object') existing.sampleRaw = d;
       } else {
-        const entry = Object.assign({ count: 1 }, norm);
+        const entry = Object.assign({ count: 1, sampleRaw: (d && typeof d === 'object') ? d : null }, norm);
         adviceGroupMap.set(key, entry);
         groupedAdvice.push(entry);
       }
     }
 
-    const renderGroupedAdviceItem = (g) => {
+    const adviceEntityAt = (idx) => {
+      const g = groupedAdvice[idx];
+      if (!g || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
+      const src = g.sampleRaw ? Object.assign({}, g.sampleRaw, { net: g.sampleRaw.net || g.netBadge }) : { net: g.netBadge };
+      return InspectableItems.from('downgraded_advice', src, {
+        index: idx,
+        net: g.netBadge || (g.sampleRaw && g.sampleRaw.net) || netName,
+        label: g.target || '优化建议',
+      });
+    };
+
+    const renderGroupedAdviceItem = (g, idx) => {
       const countBadge = g.count > 1
         ? '<span class="badge info mono advice-count" title="合并自 ' + g.count + ' 条同类建议">×' + g.count + ' ' + escapeHtml(g.unitLabel) + '</span>'
         : '';
-      return '<div class="advice-item">' +
-        (g.netBadge || g.target || countBadge
+      const advEnt = adviceEntityAt(idx);
+      const locatable = Boolean(advEnt && advEnt.canFocusInternal());
+      const advTargetId = advEnt ? advEnt.id : ('advice_' + idx);
+      const activeCls = locatable && state.activeTarget && state.activeTarget.id === advTargetId ? ' row-active' : '';
+      const rowAttrs = locatable
+        ? ' data-entity-row="advice" data-advice-idx="' + idx + '" data-target-id="' + escapeHtml(advTargetId) + '" tabindex="0"'
+        : '';
+      const actHtml = locatable && typeof InspectableController !== 'undefined' && InspectableController
+        ? InspectableController.renderActionButtons(advEnt, { dataIdx: idx })
+        : '';
+      return '<div class="advice-item' + (locatable ? ' row-clickable' : '') + activeCls + '"' + rowAttrs + '>' +
+        (g.netBadge || g.target || countBadge || actHtml
           ? '<div class="advice-item-head">' +
             (g.netBadge ? '<span class="badge info mono">[' + escapeHtml(g.netBadge) + ']</span>' : '') +
             (g.target ? '<span class="advice-target">' + escapeHtml(g.target) + '</span>' : '') +
             countBadge +
+            actHtml +
             '</div>'
           : '') +
         '<div class="advice-text">' + escapeHtml(g.bodyTxt) + '</div>' +
@@ -1445,7 +1573,7 @@
       : '';
     const downgradedHtml = groupedAdvice.length > 0
       ? '<div class="section-box advice-box"><div class="section-title">优化建议' + adviceSummaryBadge + '</div><div class="advice-list">' +
-        groupedAdvice.map(renderGroupedAdviceItem).join('') +
+        groupedAdvice.map((g, idx) => renderGroupedAdviceItem(g, idx)).join('') +
         '</div></div>'
       : '';
 
@@ -1616,44 +1744,62 @@
         }
       });
     }
-    body.querySelectorAll('.loc-joint-step').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const js = state.jointSynthesisResult;
-        if (!js || !Array.isArray(js.steps)) return;
-        const st = js.steps[Number(btn.getAttribute('data-step-idx'))];
-        if (!st) return;
-        const p = (Array.isArray(js.patches) ? js.patches : []).find((x) => x.patch_id === st.patch_id);
-        if (!p) return;
-        const params = (p.params && typeof p.params === 'object') ? p.params : {};
-        let xMm = params.x_mm != null ? Number(params.x_mm) : NaN;
-        let yMm = params.y_mm != null ? Number(params.y_mm) : NaN;
-        if ((!Number.isFinite(xMm) || !Number.isFinite(yMm)) && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
-          xMm = (Number(params.start_mm[0]) + Number(params.end_mm[0])) / 2;
-          yMm = (Number(params.start_mm[1]) + Number(params.end_mm[1])) / 2;
-        }
-        if ((!Number.isFinite(xMm) || !Number.isFinite(yMm)) && params.refdes && state.pcbScene && Array.isArray(state.pcbScene.components)) {
-          const comp = state.pcbScene.components.find((c) => c && c.ref === params.refdes);
-          if (comp && Number.isFinite(Number(comp.x)) && Number.isFinite(Number(comp.y))) {
-            xMm = Number(comp.x);
-            yMm = Number(comp.y);
+    const jointCardEl = body.querySelector('#jointSynthCard');
+    if (jointCardEl && typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      InspectableController.bindList(
+        jointCardEl,
+        (row, btn) => {
+          const js = state.jointSynthesisResult;
+          if (!js || !Array.isArray(js.steps)) return null;
+          const rawIdx = (btn && btn.getAttribute('data-step-idx')) || (row && row.getAttribute('data-step-idx'));
+          if (rawIdx == null) return null;
+          const st = js.steps[Number(rawIdx)];
+          if (!st) return null;
+          const p = (Array.isArray(js.patches) ? js.patches : []).find((x) => x.patch_id === st.patch_id);
+          if (!p) return null;
+          return InspectableItems.from('joint_step', p, {
+            index: Number(rawIdx),
+            step: st.step,
+            net: p.net || js.net || netName,
+          });
+        },
+        { rowSelector: 'tr[data-step-idx]' }
+      );
+    } else {
+      body.querySelectorAll('.loc-joint-step').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const js = state.jointSynthesisResult;
+          if (!js || !Array.isArray(js.steps)) return;
+          const st = js.steps[Number(btn.getAttribute('data-step-idx'))];
+          if (!st) return;
+          const p = (Array.isArray(js.patches) ? js.patches : []).find((x) => x.patch_id === st.patch_id);
+          if (!p) return;
+          const params = (p.params && typeof p.params === 'object') ? p.params : {};
+          let xMm = params.x_mm != null ? Number(params.x_mm) : NaN;
+          let yMm = params.y_mm != null ? Number(params.y_mm) : NaN;
+          if ((!Number.isFinite(xMm) || !Number.isFinite(yMm)) && Array.isArray(params.start_mm) && Array.isArray(params.end_mm)) {
+            xMm = (Number(params.start_mm[0]) + Number(params.end_mm[0])) / 2;
+            yMm = (Number(params.start_mm[1]) + Number(params.end_mm[1])) / 2;
           }
-        }
-        const target = {
-          net: p.net || js.net || netName,
-          layer: p.layer || '',
-          refdes: params.refdes || '',
-          x_mm: Number.isFinite(xMm) ? xMm : undefined,
-          y_mm: Number.isFinite(yMm) ? yMm : undefined,
-        };
-        locateTarget(target, {
-          net: target.net,
-          targetId: 'joint_' + (p.patch_id || st.step),
-          layer: target.layer,
-          label: translatePatchKind(p.kind) + (params.refdes ? ' · ' + params.refdes : ''),
+          const target = {
+            net: p.net || js.net || netName,
+            layer: p.layer || '',
+            refdes: params.refdes || '',
+            x_mm: Number.isFinite(xMm) ? xMm : undefined,
+            y_mm: Number.isFinite(yMm) ? yMm : undefined,
+          };
+          locateTarget(target, {
+            mode: 'internal',
+            net: target.net,
+            targetId: 'joint_' + (p.patch_id || st.step),
+            layer: target.layer,
+            label: translatePatchKind(p.kind) + (params.refdes ? ' · ' + params.refdes : ''),
+          });
         });
       });
-    });
+    }
 
     const btnDcStudy = $('btnDcViaStudy');
     if (btnDcStudy) {
@@ -1729,30 +1875,53 @@
         scheduleHeatmapRender();
       });
     });
-    const locatePatchAt = (idx, moveCanvas) => {
-      const p = patches[idx];
-      if (!p) return;
-      if (moveCanvas) locateTarget(p, {
-        net: p.net,
-        targetId: 'patch_' + (p.patch_id || idx),
-        label: p.kind_label || translatePatchKind(p.kind),
+    if (typeof bindWidenActions === 'function') bindWidenActions(body);
+    const patchesTableEl = body.querySelector('.phy-table-patches');
+    if (patchesTableEl && typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      InspectableController.bindList(
+        patchesTableEl,
+        (row, btn) => {
+          const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-idx'));
+          const idx = rawIdx != null ? Number(rawIdx) : -1;
+          const p = patches[idx];
+          return p ? InspectableItems.from('patch', p, { index: idx }) : null;
+        },
+        { rowSelector: 'tr.row-clickable' }
+      );
+    } else {
+      const previewPatchAt = (idx) => {
+        const p = patches[idx];
+        if (!p) return;
+        const targetId = 'patch_' + (p.patch_id || idx);
+        const label = 'P' + (idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind));
+        locateTarget(p, { mode: 'internal', net: p.net, targetId, label });
+        AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label });
+      };
+      body.querySelectorAll('.loc-patch').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          previewPatchAt(Number(btn.getAttribute('data-idx')));
+        });
       });
-      AppStore.select({ ws: 'physics', kind: 'patch', id: 'patch_' + (p.patch_id || idx), item: p, label: 'P' + (idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)) });
-    };
-    body.querySelectorAll('.loc-patch').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        locatePatchAt(Number(btn.getAttribute('data-idx')), true);
+      body.querySelectorAll('.phy-table-patches tr.row-clickable').forEach((tr) => {
+        tr.addEventListener('click', (event) => {
+          if (event.target.closest('button,input')) return;
+          previewPatchAt(Number(tr.getAttribute('data-idx')));
+        });
       });
-    });
-    body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-      tr.addEventListener('click', () => {
-        locatePatchAt(Number(tr.getAttribute('data-idx')), false);
-      });
-      tr.addEventListener('dblclick', (event) => {
-        if (!event.target.closest('button,input')) locatePatchAt(Number(tr.dataset.idx), true);
-      });
-    });
+    }
+    const adviceListEl = body.querySelector('.advice-list');
+    if (adviceListEl && typeof InspectableController !== 'undefined' && InspectableController) {
+      InspectableController.bindList(
+        adviceListEl,
+        (row, btn) => {
+          const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-advice-idx'));
+          return rawIdx != null ? adviceEntityAt(Number(rawIdx)) : null;
+        },
+        { rowSelector: '.advice-item[data-entity-row]' }
+      );
+    }
   }
 
   function initPhysicsVerticalSplitter() {
@@ -1782,4 +1951,3 @@
   } else {
     initPhysicsVerticalSplitter();
   }
-

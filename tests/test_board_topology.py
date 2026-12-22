@@ -303,7 +303,7 @@ def test_shared_led_pull_down_still_has_a_signal_driver():
     t = extract_board_topology(pins)
     lamp = next(n for n in t.nodes if n.refdes == "LED3")
     assert lamp.category_zh == "指示灯" and lamp.input_ports[0].net == "STATUS_LED"
-    edge, = t.edges
+    (edge,) = t.edges
     assert (edge.source_ref, edge.target_ref, edge.label) == ("U1", "LED3", "STATUS_LED")
     assert edge.shunt_components[0].refdes == "R1"
 
@@ -470,9 +470,7 @@ def test_rk3588_bounded_extraction():
     assert {e.label for e in t.edges if "CAN" in e.signal_groups} == {"CAN0", "CAN1"}
     assert {e.label for e in t.edges if "UART" in e.signal_groups} == {"UART2"}
     dp = [e for e in t.edges if "D+/D-" in e.signal_groups]
-    assert dp and all(
-        not re.search("AUX|SSTX|SSRX|SBU", net) for e in dp for net in e.nets
-    )
+    assert dp and all(not re.search("AUX|SSTX|SSRX|SBU", net) for e in dp for net in e.nets)
     check_graph(t)
 
 
@@ -866,3 +864,37 @@ def test_iframe_graph_assembly():
     if node := shutil.which("node"):
         script = html.split("<script>", 1)[1].rsplit("</script>", 1)[0]
         subprocess.run([node, "--check"], input=script, encoding="utf-8", check=True)
+
+
+def test_sparse_live_power_pin_recovery_and_zero_ohm_feed():
+    from dataclasses import replace
+
+    from eprjphys.adapters.topology import merge_device_attributes
+
+    rows = [
+        PinRecord("U4", "1", "V_IN", net="+5V"),
+        PinRecord("U4", "2", "V_OUT", net="+3V3"),
+        PinRecord("U4", "3", "GND", net="GND"),
+        PinRecord("R1", "1", net="+3V3", value="0R"),
+        PinRecord("R1", "2", net="AVDD", value="0R"),
+        PinRecord("U1", "1", "VDD", net="AVDD"),
+        PinRecord("U1", "2", "EN", net="+3V3"),
+        PinRecord("U1", "3", "GND", net="GND"),
+    ]
+
+    def netlist(records):
+        return build_project_pin_netlist(
+            records, project_name="test", source_kind="jlc_eda_netlist"
+        )
+
+    saved = netlist(rows)
+    live = [replace(p, pin_name="") if p.designator == "U4" else p for p in rows]
+    topology = extract_board_topology(merge_device_attributes(netlist(live), saved))
+    rails = {s.rail_net: s for s in topology.power_tree}
+    assert rails["+3V3"].feeder_ref == "U4"
+    assert "U1" not in rails["+3V3"].load_refs
+    assert rails["AVDD"].parent_rail_net == "+3V3"
+    assert rails["AVDD"].load_refs == ("U1",)
+    live[1] = replace(live[1], net="OTHER")
+    stale = merge_device_attributes(netlist(live), saved)
+    assert not any(p.pin_name for c in stale.components if c.designator == "U4" for p in c.pins)

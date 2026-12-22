@@ -155,12 +155,17 @@ def test_vault_http(tmp_path, monkeypatch):
         status, result = post(
             "cache/clear", {"clear_boards": True, "clear_workspaces": True, "board_token": token}
         )
-        assert status == 200 and result["cleared_workspaces"] == 1
-        assert not path.exists() and other_path.is_dir()
+        assert status == 200 and result["cleared_workspaces"] == 0
+        assert result["preserved_workspaces"] == 1
+        assert path.is_dir() and other_path.is_dir()
+        status, copy = post(
+            "vcs/revision", {"action": "copy", "repo_root": str(path), "ref": "HEAD"}
+        )
+        assert status == 200 and copy["content_base64"] == data["content_base64"]
         os.utime(other_path, (1, 1))
         assert _prune_expired_managed_workspaces(60, {str(other_path)}) == 0
-        assert _prune_expired_managed_workspaces(60) == 1
-        assert not other_path.exists()
+        assert _prune_expired_managed_workspaces(60) == 0
+        assert other_path.exists()
 
 
 def test_loopback_bound_host_header_guard(tmp_path):

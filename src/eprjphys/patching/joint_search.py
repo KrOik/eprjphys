@@ -6,7 +6,7 @@ import math
 from collections import Counter
 from itertools import combinations, product
 
-from eprjphys.patching.line_edits import line_edits
+from eprjphys.patching.line_edits import fill_polygons, line_edits
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.joint_impedance import mask_points
 
@@ -136,6 +136,7 @@ class Search:
             {},
             {a.patch.params["refdes"]: a.patch.params for a in group if a.slot == "M"},
             edits=tuple(edit for a in group if a.slot == "W" for edit in line_edits(a.patch)),
+            polygons=tuple(poly for a in group if a.slot == "W" for poly in fill_polygons(a.patch)),
             curves=curves,
             sharing=sharing,
         )

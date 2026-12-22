@@ -1064,3 +1064,578 @@ def test_inspect_workspace_failure_keeps_board_available(tmp_path: Path, monkeyp
     assert status == 200, body
     assert body["board_token"] and body["workspace_error"]
     assert "workspace" not in body
+
+
+def test_version_panel_copy_restore_and_protected_overwrite(tmp_path):
+    import base64
+
+    from eprjphys.vcs.store import HardwareRepo
+
+    root = tmp_path / "board-history"
+    root.mkdir()
+    (root / "eprjphys-transaction.yaml").write_text("version: 1\nrevalidate: false\n")
+    board = root / "demo.kicad_pcb"
+    repo = HardwareRepo(root)
+    repo.init()
+    board.write_bytes(KICAD_BASE_BOARD.encode())
+    old = repo.commit(board, "first")["commit_id"]
+    board.write_bytes(KICAD_HEAD_BOARD.encode())
+    current = repo.commit(board, "second")["commit_id"]
+    route = "/api/v1/vcs/revision"
+    with _running_bridge(tmp_path) as url:
+        args = dict(repo_root=str(root), board_path=board.name, ref=old, branch="main",
+                    expected_head=current, expected_source=repo.status(board)["source_sha256"])
+        def post(action, **extra):
+            return _post_json(url, route, dict(args, action=action, **extra))
+
+        status, _, copy = post("copy")
+        assert status == 200
+        assert base64.b64decode(copy["content_base64"]) == KICAD_BASE_BOARD.encode()
+        assert old[:8] in copy["filename"] and board.read_bytes() == KICAD_HEAD_BOARD.encode()
+        assert post("restore")[0] != 200
+        assert post("restore", confirmed=True, expected_head=old)[0] != 200
+        assert post("restore", confirmed=True, branch="other")[0] != 200
+        lock = repo.acquire_lock(board, "another-user")
+        assert post("overwrite", confirmed=True, overwrite_confirmed=True)[0] == 409
+        assert repo.resolve_ref("HEAD") == current
+        repo.release_lock(board, "another-user", lock_id=lock["lock_id"])
+        status, _, restored = post("restore", confirmed=True)
+        assert status == 200, restored
+        assert board.read_bytes() == KICAD_BASE_BOARD.encode()
+        assert repo.get_commit("HEAD")["parent_ids"] == [current]
+        board.write_bytes(KICAD_HEAD_BOARD.encode() + b"\n")
+        changed = board.read_bytes()
+        args.update(expected_head=restored["commit_id"], ref=current)
+        assert post("overwrite", confirmed=True, overwrite_confirmed=True)[0] != 200
+        args.update(expected_source=repo.status(board)["source_sha256"])
+        assert post("restore", confirmed=True)[0] != 200
+        assert post("overwrite", confirmed=True)[0] != 200
+        assert board.read_bytes() == changed
+        status, _, result = post("overwrite", confirmed=True, overwrite_confirmed=True)
+        assert status == 200, result
+        assert repo.get_commit("HEAD")["parent_ids"] == [result["backup_id"]]
+        assert repo.get_blob(repo.get_commit(result["backup_id"])["raw_blob"]) == changed
+        assert board.read_bytes() == KICAD_HEAD_BOARD.encode()
+
+
+def test_version_panel_managed_editor_sync_and_retry(tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "managed"))
+    with _running_bridge(tmp_path) as url:
+        binding = dict(project_uuid="p1", document_uuid="d1")
+
+        def inspect(text, source):
+            status, _, res = _post_json(url, "/api/v1/inspect", dict(
+                binding, filename="test.kicad_pcb", editor_source=source,
+                content_base64=base64.b64encode(text.encode()).decode(),
+            ))
+            assert status == 200, res
+            return res
+
+        initial = inspect(KICAD_BASE_BOARD, "editor-a")
+        assert initial["editor_source_saved"]
+        ws = initial["workspace"]
+        root = Path(ws["repo_root"])
+        (root / "eprjphys-transaction.yaml").write_text("version: 1\nrevalidate: false\n")
+        args = dict(repo_root=str(root), board_path=ws["board_path"])
+        status = _post_json(url, "/api/v1/vcs/status", args)[2]
+        current = inspect(KICAD_HEAD_BOARD, "editor-b")
+        source = _post_json(url, "/api/v1/vcs/status", args)[2]["board_status"]["source_sha256"]
+        req = dict(args, **binding, board_token=current["board_token"], branch=status["branch"],
+                   action="overwrite", confirmed=True, overwrite_confirmed=True,
+                   expected_head=status["head_commit"]["commit_id"],
+                   ref=status["head_commit"]["commit_id"], expected_source=source)
+        route = "/api/v1/vcs/revision"
+        assert _post_json(url, route, dict(req, document_uuid="other"))[0] != 200
+        code, _, result = _post_json(url, route, req)
+        assert code == 200, result
+        assert result["editor"]["expected_source"] == "editor-b"
+        assert result["editor"]["restore_source"] == "editor-a"
+        assert _post_json(url, "/api/v1/vcs/status", args)[2]["editor_pending"]
+        req.update(action="resume", expected_head=result["commit_id"], ref=result["commit_id"])
+        stale = inspect(KICAD_HEAD_BOARD, "editor-b")
+        assert stale["pending_workspace"]["repo_root"] == str(root)
+        assert _post_json(url, route, req)[2]["editor"] == result["editor"]
+        assert not inspect(KICAD_BASE_BOARD, "editor-a").get("workspace_error")
+        assert not _post_json(url, "/api/v1/vcs/status", args)[2]["editor_pending"]
+
+
+def _make_epro2_bytes(epru_bytes: bytes, *, update_time: int = 1000, thumb: bytes = b"PNG1") -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        info = zipfile.ZipInfo("mini_2layer.epru", date_time=(2026, 1, 1, 0, 0, update_time % 60))
+        zf.writestr(info, epru_bytes)
+        zf.writestr(
+            "project.json",
+            json.dumps({"name": "电源板", "updateTime": update_time, "modifyTime": update_time}),
+        )
+        zf.writestr("THUMBNAIL/preview.png", thumb)
+    return buf.getvalue()
+
+
+def test_real_epro2_volatile_metadata_sync_and_post_restore_fence(tmp_path, monkeypatch):
+    import base64
+    import zipfile
+
+    from eprjphys.server import http_bridge as bridge
+    from eprjphys.vcs.store import HardwareRepo
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "managed"))
+    sample_zip = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
+    with zipfile.ZipFile(sample_zip, "r") as zf:
+        epru_a = zf.read(zf.namelist()[0])
+    epru_b = epru_a.replace(b"mini_2layer_demo", b"real_board_rev_B")
+
+    board_a1 = _make_epro2_bytes(epru_a, update_time=1001, thumb=b"PNG-A1")
+    board_a2 = _make_epro2_bytes(epru_a, update_time=2002, thumb=b"PNG-A2")
+    board_b1 = _make_epro2_bytes(epru_b, update_time=3003, thumb=b"PNG-B1")
+
+    # Volatile project.json timestamps and thumbnails must not churn canonical upload digest.
+    assert bridge._canonical_upload_digest(board_a1) == bridge._canonical_upload_digest(board_a2)
+    assert bridge._canonical_upload_digest(board_a1) != bridge._canonical_upload_digest(board_b1)
+
+    with _running_bridge(tmp_path) as url:
+        binding = dict(project_uuid="p-real", document_uuid="d-real", project_name="电源主控板")
+
+        def inspect(raw_bytes, source):
+            status, _, res = _post_json(
+                url,
+                "/api/v1/inspect",
+                dict(
+                    binding,
+                    filename="电源主控板.epro2",
+                    editor_source=source,
+                    content_base64=base64.b64encode(raw_bytes).decode(),
+                ),
+            )
+            assert status == 200, res
+            return res
+
+        first = inspect(board_a1, "src-A")
+        assert first["editor_source_saved"]
+        ws = first["workspace"]
+        root = Path(ws["repo_root"])
+        (root / "eprjphys-transaction.yaml").write_text("version: 1\nrevalidate: false\n")
+        args = dict(repo_root=str(root), board_path=ws["board_path"])
+
+        # Re-exporting unchanged board with new timestamps keeps the same board_token.
+        resync = inspect(board_a2, "src-A")
+        assert resync["board_token"] == first["board_token"]
+
+        # Edit and sync board B, then commit via HTTP bridge.
+        edited = inspect(board_b1, "src-B")
+        assert edited["board_token"] != first["board_token"]
+        code, _, c_resp = _post_json(
+            url,
+            "/api/v1/vcs/commit",
+            dict(args, message="调整电源铜皮", author="human:engineer", owner="human:engineer"),
+        )
+        assert code == 200, c_resp
+        head_b = c_resp["commit"]["commit_id"]
+
+        # Acquire lock as human:engineer — restoring as the same owner must NOT 409.
+        lock_code, _, lock_resp = _post_json(
+            url,
+            "/api/v1/vcs/locks",
+            dict(args, action="acquire", target=ws["board_path"], owner="human:engineer"),
+        )
+        assert lock_code == 200, lock_resp
+
+        st = _post_json(url, "/api/v1/vcs/status", args)[2]
+        first_cid = HardwareRepo(root).log()[-1]["commit_id"]
+        rev_code, _, rev_resp = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                args,
+                **binding,
+                board_token=edited["board_token"],
+                branch=st["branch"],
+                action="restore",
+                confirmed=True,
+                expected_head=head_b,
+                ref=first_cid,
+                expected_source=st["board_status"]["source_sha256"],
+                owner="human:engineer",
+            ),
+        )
+        assert rev_code == 200, rev_resp
+        assert rev_resp["editor"]["expected_source"] == "src-B"
+        assert rev_resp["editor"]["restore_source"] == "src-A"
+
+        # User's lock must be preserved with updated base_sha256 after restore.
+        st_after = _post_json(url, "/api/v1/vcs/status", args)[2]
+        assert st_after["editor_pending"]
+        assert len(st_after["locks"]) == 1
+        assert st_after["locks"][0]["owner"] == "human:engineer"
+
+        # Stale re-export of B is rejected by the editor fence.
+        stale = inspect(board_b1, "src-B")
+        assert stale.get("workspace_error")
+
+        # Post-restore save/export of A with updated project.json timestamp clears the fence!
+        restored_sync = inspect(board_a2, "src-A")
+        assert not restored_sync.get("workspace_error"), restored_sync
+        assert restored_sync.get("editor_source_saved")
+        assert not _post_json(url, "/api/v1/vcs/status", args)[2]["editor_pending"]
+
+
+def test_clean_overwrite_skips_redundant_backup_commit(tmp_path):
+    from eprjphys.vcs.store import HardwareRepo
+
+    root = tmp_path / "clean-overwrite"
+    root.mkdir()
+    (root / "eprjphys-transaction.yaml").write_text("version: 1\nrevalidate: false\n")
+    board = root / "demo.kicad_pcb"
+    repo = HardwareRepo(root)
+    repo.init()
+    board.write_bytes(KICAD_BASE_BOARD.encode())
+    old = repo.commit(board, "first")["commit_id"]
+    board.write_bytes(KICAD_HEAD_BOARD.encode())
+    current = repo.commit(board, "second")["commit_id"]
+
+    with _running_bridge(tmp_path) as url:
+        status, _, res = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                repo_root=str(root),
+                board_path=board.name,
+                ref=old,
+                branch="main",
+                expected_head=current,
+                expected_source=repo.status(board)["source_sha256"],
+                action="overwrite",
+                confirmed=True,
+                overwrite_confirmed=True,
+            ),
+        )
+        assert status == 200, res
+        assert res.get("backup_id") is None
+        assert board.read_bytes() == KICAD_BASE_BOARD.encode()
+        assert len(repo.log()) == 3
+
+
+def test_real_epro2_restore_extracts_epcb2_when_editor_sources_empty(tmp_path, monkeypatch):
+    """Restoring a real `.epro2` must work even when `editor-sources/` is completely empty."""
+    import base64
+    import io
+    import zipfile
+
+    from eprjphys.vcs.store import HardwareRepo
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "managed"))
+    epcb_base = (
+        Path(__file__).parent / "fixtures/public/mini_4layer.eprj3/PCB/board.epcb2"
+    ).read_text(encoding="utf-8")
+    epcb_edited = epcb_base.replace("mini_4layer_board", "mini_4layer_board_v2")
+    other_epcb = epcb_base.replace("pcb_mini4", "pcb_other").replace(
+        "mini_4layer_board", "other_board"
+    )
+
+    def make_project_epro2(pcb_text: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("PCB/pcb_mini4.epcb2", pcb_text.encode("utf-8"))
+            zf.writestr("PCB/pcb_other.epcb2", other_epcb.encode("utf-8"))
+            zf.writestr("project.json", json.dumps({"name": "real_proj", "updateTime": 12345}))
+        return buf.getvalue()
+
+    raw_a = make_project_epro2(epcb_base)
+    raw_b = make_project_epro2(epcb_edited)
+
+    with _running_bridge(tmp_path) as url:
+        binding = dict(project_uuid="p-epcb2", document_uuid="pcb_mini4", project_name="四层板")
+
+        def inspect_no_source(raw_bytes):
+            # Intentionally omit `editor_source` to simulate historical commits / dropped source.
+            status, _, res = _post_json(
+                url,
+                "/api/v1/inspect",
+                dict(
+                    binding,
+                    filename="四层板.epro2",
+                    content_base64=base64.b64encode(raw_bytes).decode(),
+                ),
+            )
+            assert status == 200, res
+            return res
+
+        first = inspect_no_source(raw_a)
+        ws = first["workspace"]
+        root = Path(ws["repo_root"])
+        (root / "eprjphys-transaction.yaml").write_text("version: 1\nrevalidate: false\n")
+        assert not (root / ".eprjphys" / "editor-sources").exists()
+
+        args = dict(repo_root=str(root), board_path=ws["board_path"])
+        edited = inspect_no_source(raw_b)
+        commit_code, _, c_resp = _post_json(
+            url, "/api/v1/vcs/commit", dict(args, message="v2", author="human:engineer")
+        )
+        assert commit_code == 200, c_resp
+        head_b = c_resp["commit"]["commit_id"]
+        first_cid = HardwareRepo(root).log()[-1]["commit_id"]
+
+        st = _post_json(url, "/api/v1/vcs/status", args)[2]
+        rev_code, _, rev_resp = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                args,
+                **binding,
+                board_token=edited["board_token"],
+                branch=st["branch"],
+                action="restore",
+                confirmed=True,
+                expected_head=head_b,
+                ref=first_cid,
+                expected_source=st["board_status"]["source_sha256"],
+                owner="human:engineer",
+            ),
+        )
+        assert rev_code == 200, rev_resp
+        assert rev_resp["editor"]["expected_source"] == epcb_edited
+        assert rev_resp["editor"]["restore_source"] == epcb_base
+
+
+def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Regression: block `..` traversal, `.git`/`.eprjphys` writes, and CWD fallback leakage."""
+    repo_root = tmp_path / "guarded_repo"
+    repo_root.mkdir()
+    board_file = repo_root / "board.kicad_pcb"
+    board_file.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+    cwd_dir = tmp_path / "server_cwd"
+    cwd_dir.mkdir()
+    (cwd_dir / "leaked.kicad_pcb").write_text(KICAD_HEAD_BOARD, encoding="utf-8")
+    monkeypatch.chdir(cwd_dir)
+
+    with _running_bridge(tmp_path) as base_url:
+        st, _, _ = _post_json(base_url, "/api/v1/vcs/init", {"repo_root": str(repo_root)})
+        assert st == 200
+        st, _, c1 = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {"repo_root": str(repo_root), "board_path": "board.kicad_pcb", "message": "v1"},
+        )
+        assert st == 200
+        c1_id = c1["commit"]["commit_id"]
+
+        # 1. /api/v1/vcs/checkout rejects traversal, .eprjphys, and .git targets
+        for bad_out in (
+            "../escaped.kicad_pcb",
+            ".eprjphys/config.json",
+            ".git/hooks/pre-commit",
+            str(repo_root / ".eprjphys" / "objects" / "evil.kicad_pcb"),
+            str(repo_root / ".git" / "config"),
+        ):
+            st, _, err = _post_json(
+                base_url,
+                "/api/v1/vcs/checkout",
+                {"repo_root": str(repo_root), "ref": c1_id, "output_path": bad_out},
+            )
+            assert st == 400, (bad_out, st, err)
+            assert err["error"]["code"] == "bad_request"
+
+        # 2. /api/v1/vcs/visual-diff rejects traversal, non-HTML suffix, .git/.eprjphys, and CWD writes
+        for bad_vdiff in (
+            {"repo_root": str(repo_root), "out_path": "../escape.html"},
+            {"repo_root": str(repo_root), "out_path": ".eprjphys/diff.html"},
+            {"repo_root": str(repo_root), "out_path": ".git/diff.html"},
+            {"repo_root": str(repo_root), "out_path": "evil.py"},
+        ):
+            st, _, err = _post_json(
+                base_url,
+                "/api/v1/vcs/visual-diff",
+                {**bad_vdiff, "base_ref": c1_id, "head_ref": c1_id},
+            )
+            assert st == 400, (bad_vdiff, st, err)
+            assert err["error"]["code"] == "bad_request"
+
+        # Relative out_path without repo_root must not write into server CWD
+        st, _, err = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {
+                "base_path": str(board_file),
+                "head_path": str(board_file),
+                "out_path": "cwd_leak.html",
+            },
+        )
+        assert st == 400
+        assert not (cwd_dir / "cwd_leak.html").exists()
+
+        # 3. _vcs_resolve_path must not traverse out of repo_root or fall back to server CWD
+        st, _, err = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"repo_root": str(repo_root), "board_path": "../server_cwd/leaked.kicad_pcb"},
+        )
+        assert st == 400
+        assert err["error"]["code"] == "bad_request"
+
+        st, _, err = _post_json(
+            base_url,
+            "/api/v1/vcs/status",
+            {"repo_root": str(repo_root), "board_path": "leaked.kicad_pcb"},
+        )
+        assert st == 404
+        assert err["error"]["code"] == "file_not_found"
+
+
+def test_vcs_revision_resume_force_editor_sync_and_pending_fence_status(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Regression: `force_editor_sync` breaks stuck editor-pending resume deadlocks safely."""
+    import base64
+
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "managed_force"))
+    with _running_bridge(tmp_path) as url:
+        binding = dict(project_uuid="p-force", document_uuid="d-force", project_name="ForceBoard")
+
+        def inspect(text: str, source: str) -> dict[str, Any]:
+            st, _, res = _post_json(
+                url,
+                "/api/v1/inspect",
+                dict(
+                    binding,
+                    filename="board.kicad_pcb",
+                    editor_source=source,
+                    content_base64=base64.b64encode(text.encode()).decode(),
+                ),
+            )
+            assert st == 200, res
+            return res
+
+        first = inspect(KICAD_BASE_BOARD, "editor-v1")
+        ws = first["workspace"]
+        root = Path(ws["repo_root"])
+        # Intentionally do NOT write eprjphys-transaction.yaml: interactive UI restores
+        # default to revalidate=False so revert commits aren't auto-stamped as CI-failed.
+        args = dict(repo_root=str(root), board_path=ws["board_path"])
+
+        second = inspect(KICAD_HEAD_BOARD, "editor-v2")
+        st, _, c2 = _post_json(url, "/api/v1/vcs/commit", dict(args, message="v2"))
+        assert st == 200, c2
+        c1_id = HardwareRepo(root).log()[-1]["commit_id"]
+        c2_id = c2["commit"]["commit_id"]
+
+        st_before = _post_json(url, "/api/v1/vcs/status", args)[2]
+        assert st_before["editor_pending"] is False
+        assert "pending_fence" not in st_before
+
+        # Restore v1 -> creates editor-restore.json fence
+        code, _, rev_res = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                args,
+                **binding,
+                board_token=second["board_token"],
+                branch=st_before["branch"],
+                action="restore",
+                confirmed=True,
+                expected_head=c2_id,
+                ref=c1_id,
+                expected_source=st_before["board_status"]["source_sha256"],
+            ),
+        )
+        assert code == 200, rev_res
+        rev_cid = rev_res["commit_id"]
+        assert rev_res["revalidation"]["passed"] is None
+        assert HardwareRepo(root).get_commit(rev_cid).get("checks") == {}
+
+        # Status exposes editor_pending=True and pending_fence details
+        st_pending = _post_json(url, "/api/v1/vcs/status", args)[2]
+        assert st_pending["editor_pending"] is True
+        assert st_pending["pending_fence"]["board"] == Path(ws["board_path"]).name
+        assert st_pending["pending_fence"]["transaction_id"] == rev_res["editor"]["transaction_id"]
+
+        # force_editor_sync without overwrite_confirmed=True must be rejected
+        code_no_confirm, _, _ = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                args,
+                **binding,
+                board_token=second["board_token"],
+                branch=st_pending["branch"],
+                action="resume",
+                confirmed=True,
+                force_editor_sync=True,
+                expected_head=rev_cid,
+                ref=rev_cid,
+            ),
+        )
+        assert code_no_confirm == 400
+
+        # force_editor_sync with confirmed + overwrite_confirmed succeeds even without board_token
+        code_force, _, force_res = _post_json(
+            url,
+            "/api/v1/vcs/revision",
+            dict(
+                args,
+                **binding,
+                branch=st_pending["branch"],
+                action="resume",
+                confirmed=True,
+                overwrite_confirmed=True,
+                force_editor_sync=True,
+                expected_head=rev_cid,
+                ref=rev_cid,
+            ),
+        )
+        assert code_force == 200, force_res
+        assert force_res["editor"]["force"] is True
+        assert force_res["editor"]["restore_source"] == "editor-v1"
+        assert force_res["editor"]["transaction_id"] == rev_res["editor"]["transaction_id"]
+
+        # Post-restore re-export checks:
+        # 1) Stale pre-restore board is still blocked by fence even with restore_transaction_id
+        st_stale, _, stale_res = _post_json(
+            url,
+            "/api/v1/inspect",
+            dict(
+                binding,
+                filename="board.kicad_pcb",
+                editor_source="editor-v2",
+                restore_transaction_id=force_res["editor"]["transaction_id"],
+                content_base64=base64.b64encode(KICAD_HEAD_BOARD.encode()).decode(),
+            ),
+        )
+        assert st_stale == 200
+        assert stale_res.get("workspace_error")
+        assert _post_json(url, "/api/v1/vcs/status", args)[2]["editor_pending"] is True
+
+        # 2) Re-serialized restored board with matching restore_transaction_id clears fence
+        #    and captures the updated editor_source.
+        reserialized_v1 = KICAD_BASE_BOARD + "\n; easyeda-save-timestamp-2026\n"
+        st_ok_tx, _, ok_tx_res = _post_json(
+            url,
+            "/api/v1/inspect",
+            dict(
+                binding,
+                filename="board.kicad_pcb",
+                editor_source="editor-v1-reserialized",
+                restore_transaction_id=force_res["editor"]["transaction_id"],
+                content_base64=base64.b64encode(reserialized_v1.encode()).decode(),
+            ),
+        )
+        assert st_ok_tx == 200, ok_tx_res
+        assert not ok_tx_res.get("workspace_error"), ok_tx_res
+        assert ok_tx_res["workspace"].get("fence_cleared") is True
+        assert ok_tx_res.get("editor_source_saved") is True
+        st_cleared = _post_json(url, "/api/v1/vcs/status", args)[2]
+        assert st_cleared["editor_pending"] is False
+        assert "pending_fence" not in st_cleared
+
+
+
+
+

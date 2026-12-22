@@ -16,7 +16,7 @@
       const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
       if (!manual) {
         if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
-        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open')) return;
+        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show')) return;
         attempted.add(state.analysis);
         if (guide?.maybeAutoStart) {
           shown = guide.maybeAutoStart('physics_v1', steps) !== false;
@@ -36,8 +36,8 @@
 
   (() => {
     function renderPhysicsInspector(sel, ctx) {
-      if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard() && sel?.item?.headline) {
-        return PhysicsPanel.inspector(sel.item);
+      if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard() && sel?.kind === 'finding' && sel?.item?.headline) {
+        return PhysicsPanel.inspector(sel.item, sel.id);
       }
       if (!sel || !sel.item) {
         const prov = buildActiveProvenance('net');
@@ -160,9 +160,18 @@
       const prov = buildActiveProvenance('net');
       const net = item.net || ctx.freshness.net || '';
       const layer = item.layer ? formatLayerDisplay(item.layer, item.layer_display) : '';
-      const coord = (edsNum(item.x_mm) != null && edsNum(item.y_mm) != null)
-        ? '(' + Number(item.x_mm).toFixed(2) + ', ' + Number(item.y_mm).toFixed(2) + ') mm'
-        : '—';
+      const insEntity = sel.entity || (typeof InspectableItems !== 'undefined' && InspectableItems
+        ? InspectableItems.from(sel.kind || 'item', item, {
+            targetId: sel.id,
+            net: net || '',
+            label: sel.label,
+          })
+        : null);
+      const coord = insEntity && insEntity.hasPoint()
+        ? insEntity.coordText(2)
+        : ((edsNum(item.x_mm) != null && edsNum(item.y_mm) != null)
+            ? '(' + Number(item.x_mm).toFixed(2) + ', ' + Number(item.y_mm).toFixed(2) + ') mm'
+            : '—');
 
       const sev = normalizeSeverity(item.severity_level || item.status, item.severity);
       const verdictLvl = sev === 'error' ? 'fail' : (sev === 'warn' ? 'warn' : 'pass');
@@ -225,7 +234,8 @@
         item.recommended_additional_vias > 0 ? ('建议并联 +' + item.recommended_additional_vias + ' 个同规格过孔') : ''
       );
 
-      const explainHtml = sel.kind === 'finding' || item.headline
+      const isFindingSel = sel.kind === 'finding';
+      const explainHtml = isFindingSel
         ? EDS.InspectorSection('问题说明', findingGuidanceHtml(item))
         : (explanation || fix)
         ? EDS.InspectorSection('物理说明与改板建议',
@@ -234,14 +244,26 @@
           )
         : '';
 
-      const actionsHtml = sel.kind === 'finding' || item.headline
-        ? EDS.InspectorSection('对象操作', findingActionsHtml(item))
+      const actionsHtml = isFindingSel
+        ? EDS.InspectorSection('对象操作', findingActionsHtml(insEntity || item, sel.id))
         : EDS.InspectorSection('对象操作',
-        '<div class="eds-ins-actions">' +
-          '<button type="button" class="btn btn-xs" id="btnInsPhyLocate"' + (canLocateBoardInEda() ? '' : ' disabled title="读取 EDA 中的同一块 PCB 后可定位"') + '>定位</button>' +
-          (sel.kind === 'patch' ? '<button type="button" class="btn btn-xs" id="btnInsPhyGoPatches">打开补孔列表</button>' : '') +
-        '</div>'
-      );
+            insEntity && typeof InspectableController !== 'undefined' && InspectableController
+              ? InspectableController.renderActionButtons(insEntity, {
+                  previewId: 'btnInsPhyLocate',
+                  previewLabel: '画布定位',
+                  edaId: 'btnInsPhyLocateEda',
+                  alwaysShowEdaButton: true,
+                  wrapClass: 'eds-ins-actions',
+                  extraHtml: sel.kind === 'patch'
+                    ? '<button type="button" class="btn btn-xs" id="btnInsPhyGoPatches">打开补孔列表</button>'
+                    : '',
+                })
+              : ('<div class="eds-ins-actions">' +
+                  '<button type="button" class="btn btn-xs" id="btnInsPhyLocate"' +
+                    (canLocateBoardInEda() ? '' : ' disabled title="读取 EDA 中的同一块 PCB 后可定位"') + '>定位</button>' +
+                  (sel.kind === 'patch' ? '<button type="button" class="btn btn-xs" id="btnInsPhyGoPatches">打开补孔列表</button>' : '') +
+                '</div>')
+          );
 
       const techHtml = EDS.TechDetails('技术详情', [
         { label: '对象类型', value: sel.kind || '' },
@@ -291,11 +313,39 @@
           onClick: async () => {
             if (!state.connected) return handleReadCurrentPcb();
             if (hasEda()) {
-              if (!state.boardToken || state.boardDirty) {
+              let needsRead = !state.boardToken || state.boardDirty ||
+                Boolean(state.workspaceError || state.vcs?.editorPending);
+              let switchedDoc = false;
+              if (!needsRead && typeof readEdaProjectContext === 'function') {
+                try {
+                  const edaCtx = await readEdaProjectContext();
+                  const loaded = state.loadedBoardIdentity;
+                  if (edaCtx && edaCtx.hasOpenPcb) {
+                    if (loaded) {
+                      const same = typeof sameCanvas === 'function'
+                        ? sameCanvas(edaCtx, loaded)
+                        : Boolean(edaCtx.documentUuid && edaCtx.documentUuid === loaded.documentUuid &&
+                            (edaCtx.projectUuid || '') === (loaded.projectUuid || ''));
+                      const fallbackSame = !edaCtx.documentUuid && !loaded.documentUuid &&
+                        Boolean(edaCtx.boardName && edaCtx.boardName === loaded.boardName);
+                      if (!same && !fallbackSame) {
+                        needsRead = true;
+                        switchedDoc = true;
+                      }
+                    } else if (state.sample) {
+                      needsRead = true;
+                      switchedDoc = true;
+                    }
+                  } else if (loaded && edaCtx && edaCtx.probedPcb && !edaCtx.hasOpenPcb) {
+                    needsRead = true;
+                  }
+                } catch (_e) { /* keep existing board if host context probe fails */ }
+              }
+              if (needsRead) {
                 const wasDirty = Boolean(state.boardDirty);
                 const res = await handleReadCurrentPcb({ autoAnalyze: false, forceRefresh: wasDirty });
                 if (res && state.boardToken && state.rails && state.rails.length > 0) {
-                  await handleAnalyze({ forceRefresh: wasDirty });
+                  await handleAnalyze({ forceRefresh: Boolean(wasDirty || switchedDoc) });
                 }
               } else {
                 await handleAnalyze({ forceRefresh: false });
@@ -390,16 +440,31 @@
           const preview = body.querySelector('[data-std-preview]');
           if (preview) preview.onclick = () => openSelectedRepairs(findingPatches(sel.item, true), true);
         }
-        if (sel && sel.item && (sel.kind === 'finding' || sel.item.headline)) bindFindingActions(body, sel.item, sel.id);
-        const btnLoc = body.querySelector('#btnInsPhyLocate');
-        if (btnLoc && sel && sel.item) {
-          btnLoc.addEventListener('click', () => {
-            locateTarget(sel.item, {
-              net: sel.item.net || ctx.freshness.net || '',
-              targetId: sel.id,
-              label: sel.label,
-            });
-          });
+        if (sel && sel.item) {
+          const insEntity = sel.entity || (typeof InspectableItems !== 'undefined' && InspectableItems
+            ? InspectableItems.from(sel.kind || 'item', sel.item, {
+                targetId: sel.id,
+                net: sel.item.net || ctx.freshness.net || '',
+                label: sel.label,
+              })
+            : null);
+          if (sel.kind === 'finding') {
+            bindFindingActions(body, insEntity || sel.item, sel.id);
+          } else if (insEntity && typeof InspectableController !== 'undefined' && InspectableController) {
+            InspectableController.bindActionContainer(body, insEntity);
+          } else {
+            const btnLoc = body.querySelector('#btnInsPhyLocate');
+            if (btnLoc) {
+              btnLoc.addEventListener('click', () => {
+                locateTarget(sel.item, {
+                  mode: 'internal',
+                  net: sel.item.net || ctx.freshness.net || '',
+                  targetId: sel.id,
+                  label: sel.label,
+                });
+              });
+            }
+          }
         }
         const btnPatch = body.querySelector('#btnInsPhyGoPatches');
         if (btnPatch) {

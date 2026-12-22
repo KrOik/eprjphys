@@ -77,7 +77,9 @@ const clearEdaHighlights = noop, loadIntentFromBridge = noop, setConnStatus = no
 const seedRailRolesFromRails = () => ({});
 const updateCachePill = noop, setParseWarnings = noop, hideCanvasTooltip = noop;
 const banners = [];
-const computeDropPct = () => null, showBanner = (...args) => banners.push(args), fileOrBlobToBase64 = async () => 'test';
+const computeDropPct = () => null;
+const showBanner = (...args) => banners.push(args);
+const fileOrBlobToBase64 = async () => 'test';
 function showErrorBanner(err) {throw err;}
 const requests = [], guards = [];
 const allowed = {allowed:true, assessment:{isLarge:false}};
@@ -152,7 +154,10 @@ const env = {version:1, decision:'allocation_sensitive',
   summary_zh:'A U2 单独取电最先受限，约 0.457 A。只带板载负载约 0.686 A。' +
     '优化分流后合计最多约 3.41 A，各支路上限不能相加。是否超限取决于实际分流。',
   branches:[{ref:'U4',i_max_a:3.41}]};
-Object.assign(data.summary, {performance_mode:true, safe_current_envelope:env, skipped_sinks:['TP1']});
+Object.assign(
+  data.summary,
+  {performance_mode:true, safe_current_envelope:env, skipped_sinks:['TP1']},
+);
 applyAnalysisResult(data,'client','A',false);
 const [message, level] = banners.at(-1);
 assert.equal(level,'warn');

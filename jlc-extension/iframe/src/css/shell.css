@@ -120,12 +120,20 @@ select optgroup {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
   background: var(--bg-header);
   border-right: 1px solid var(--border-seam);
   padding: var(--sp-1) 0;
   gap: var(--sp-1);
   z-index: 20;
   user-select: none;
+}
+
+.eds-rail::-webkit-scrollbar {
+  width: 3px;
 }
 
 .eds-rail-nav {
@@ -135,13 +143,14 @@ select optgroup {
   gap: var(--sp-1);
   padding-top: var(--sp-1);
   width: 100%;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
 }
 
 .eds-rail-item {
   position: relative;
   width: 40px;
   min-height: 44px;
+  flex-shrink: 0;
   padding: var(--sp-1) 2px;
   display: flex;
   flex-direction: column;
@@ -191,7 +200,7 @@ select optgroup {
 .eds-rail-item.active::before {
   content: "";
   position: absolute;
-  left: -4px;
+  left: -2px;
   top: 6px;
   bottom: 6px;
   width: 3px;
@@ -260,6 +269,7 @@ select optgroup {
   padding-top: var(--sp-1);
   border-top: 1px solid var(--border-seam);
   width: 100%;
+  flex-shrink: 0;
 }
 
 /* ===== Zone 2: Top ContextBar (36px) ===== */
@@ -615,6 +625,21 @@ body.eds-resizing-h .eds-inspector {
     width: min(var(--inspector-w), calc(100% - 48px));
     box-shadow: var(--shadow-pop);
     z-index: 30;
+  }
+}
+
+@media (max-width: 480px) {
+  .eds-ws-toolbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: var(--sp-1);
+    overflow-x: visible;
+  }
+
+  .eds-ws-actions {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    max-width: 100%;
   }
 }
 

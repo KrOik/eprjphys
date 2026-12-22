@@ -123,9 +123,11 @@ yaml_lifecycle: restore
 
 | CLI | MCP | 用途与检索词 | MCP 执行条件 |
 | --- | --- | --- | --- |
+| `eprjphys board ampacity` | — | Screen continuous copper paths and conditional load scenarios. 载流校核、连续铜宽 | — |
 | `eprjphys board diff` | `eprjphys_board_diff` | Compare two saved boards for power, return-path and impedance regressions. MCP out_markdown exports require a new file. compare boards、物理回归、板卡对比、两块板 | 可选导出到新文件 |
 | `eprjphys board hazards` | `eprjphys_board_hazards` | Find copper necks, thin remnants, isolated pours and same-net bridges. 孤岛、铜皮、咽喉 | 只读 |
 | `eprjphys board inspect` | `eprjphys_board_inspect` | Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for local refs, pad distances (pairs) or virtual component moves. 图片、图像、截图、看板、测距、焊盘、尺寸、预移 | 只读 |
+| `eprjphys board layout-audit` | — | Review functional placement, body overlap and candidate regressions. 功能布局、实体投影、布局回归 | — |
 | `eprjphys board pinout` | `eprjphys_board_pinout` | Query schematic pages, parts, nets and pins or check parity with the PCB. MCP out_path exports require a new file. 原理图、引脚、管脚、网络表 | 可选导出到新文件 |
 | `eprjphys board readiness` | `eprjphys_board_readiness` | Audit missing stackup, interface and power inputs. 缺失输入、就绪 | 只读 |
 | `eprjphys board topology` | `eprjphys_board_topology` | Trace power, clock and data-flow paths across components. 拓扑、电源树、时钟树 | 只读 |

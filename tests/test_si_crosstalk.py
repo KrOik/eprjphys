@@ -111,3 +111,14 @@ def test_broadside_slotted_screen_is_not_a_continuous_plane():
     hole = ((4, -1), (6, -1), (6, 1), (4, 1))
     board.polygons[-1] = replace(board.polygons[-1], holes_mm=(hole,))
     assert _scan(board)["fext_pct"] > 0
+    # A narrow strip covers both centre lines but leaves copper exposed.
+    narrow = ((-1, -0.04), (51, -0.04), (51, 0.04), (-1, 0.04))
+    board.polygons[-1] = CopperPolygon("GND", "shield", narrow)
+    assert _scan(board)["fext_pct"] > 0
+    left = ((-1, -1), (25, -1), (25, 1), (-1, 1))
+    right = ((25, -1), (51, -1), (51, 1), (25, 1))
+    board.polygons[-1] = CopperPolygon("GND", "shield", left)
+    board.polygons.append(CopperPolygon("VCC", "shield", right))
+    assert _scan(board)["fext_pct"] > 0
+    board.polygons[-1] = replace(board.polygons[-1], net="GND")
+    assert not scan_crosstalk(board, ["CLK"])["segments"]

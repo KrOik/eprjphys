@@ -17,6 +17,7 @@ from eprjphys.adapters.lceda_cli import (
     _build_patch_invoke_script,
 )
 from eprjphys.adapters.native_lines import LINE_SCRIPT, undo_args
+from eprjphys.core.ir import TraceSegment
 from eprjphys.patching.gate import PatchGate
 from eprjphys.patching.joint_synthesis import plan_joint_synthesis
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
@@ -30,13 +31,14 @@ _EDITOR = r"""
 const assert=require("node:assert/strict");
 const {code,args}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
 const run=new (Object.getPrototypeOf(async()=>{}).constructor)("eda","__CLI__",code);
-let lines=new Map(), snapshot, events=[], next=1, lock=false, corrupt=false;
-let previous=args.ops.find(op=>op.before)?.before;
+let lines=new Map(), fills=new Map(), snapshot, fillSnap, events=[];
+let next=1, nextFill=1, lock=false, corrupt=false;
+let previous=args.ops.find(op=>op.before)?.before || args.anchors?.[0];
 if (previous) {
     const [a,b,c,d,w]=previous;
     lines.set("orig",[c,d,a,b,w]); // source drawn with the opposite orientation
 }
-const seed=new Map(lines);
+const seed=new Map(lines), seedFills=new Map(fills);
 function handle(id) {
     if (!lines.has(id)) return;
     const [a,b,c,d,w]=lines.get(id);
@@ -48,14 +50,42 @@ function handle(id) {
         getState_LineWidth:()=>w,
     };
 }
+function fillHandle(id) {
+    if (!fills.has(id)) return;
+    const f=fills.get(id);
+    return {
+        getState_PrimitiveId:()=>id,
+        getState_Layer:()=>f.layer,
+        getState_Net:()=>f.net,
+        getState_FillMode:()=>f.mode,
+    };
+}
 const eda={
     dmt_Pcb:{getCurrentPcbInfo:()=>({uuid:"target"})},
     pcb_Document:{
-        beginCommandGroup:()=>{snapshot=new Map(lines); events.push("begin");return {groupId:"G"};},
+        beginCommandGroup:()=>{
+            snapshot=new Map(lines); fillSnap=new Map(fills);
+            events.push("begin"); return {groupId:"G"};
+        },
         commitCommandGroup:g=>{assert.equal(g,"G");events.push("commit");return true;},
         rollbackCommandGroup:g=>{
-            assert.equal(g,"G");lines=snapshot;events.push("rollback");return true;
+            assert.equal(g,"G");lines=snapshot;fills=fillSnap;events.push("rollback");return true;
         },
+    },
+    pcb_MathPolygon:{
+        createPolygon:tokens=>({tokens}),
+    },
+    pcb_PrimitiveFill:{
+        get:fillHandle,
+        create:(layer,shape,net,mode)=>{
+            assert.equal(layer,args.layerId);assert.equal(net,args.net);assert.equal(mode,0);
+            assert.ok(shape && Array.isArray(shape.tokens));
+            const id="fill"+nextFill++;
+            fills.set(id,{layer,net,mode,tokens:shape.tokens});
+            events.push("+"+id);
+            return fillHandle(id);
+        },
+        delete:id=>{events.push("-"+id);return fills.delete(id);},
     },
     pcb_PrimitiveLine:{
         get:handle,
@@ -89,22 +119,30 @@ const eda={
     }
     assert.deepEqual(events,[]);
     const receipt=await run(eda,{args});
-    assert.equal(lines.size,args.ops.length);
+    assert.equal(lines.size,args.ops.length || 1);
+    assert.equal(fills.size,(args.fills || []).length);
     for(const row of receipt.ops)assert.deepEqual(lines.get(row.id),row.after);
     const inverse={...args,undo:true,uuid:receipt.uuid,ops:receipt.ops};
-    const first=receipt.ops[0];
-    lines.set(first.id,[0,0,1,1,1]);
-    await assert.rejects(run(eda,{args:inverse}),/Stale/);
-    lines.set(first.id,first.after);
+    if (receipt.fills) inverse.fills=receipt.fills;
+    if (receipt.ops.length) {
+        const first=receipt.ops[0];
+        lines.set(first.id,[0,0,1,1,1]);
+        await assert.rejects(run(eda,{args:inverse}),/Stale/);
+        lines.set(first.id,first.after);
+    }
     await run(eda,{args:inverse});
     assert.deepEqual(lines,seed);
+    assert.deepEqual(fills,seedFills);
     const success=events.slice();
     await run(eda,{args:inverse});
     assert.deepEqual(events,success);
-    corrupt=true;
-    await assert.rejects(run(eda,{args}),/readback/);
-    assert.equal(events.at(-1),"rollback");
-    assert.deepEqual(lines,seed);
+    if (args.ops.some(op=>!op.before)) {
+        corrupt=true;
+        await assert.rejects(run(eda,{args}),/readback/);
+        assert.equal(events.at(-1),"rollback");
+        assert.deepEqual(lines,seed);
+        assert.deepEqual(fills,seedFills);
+    }
     process.stdout.write(JSON.stringify({success,receipt}));
 })().catch(err=>{console.error(err);process.exitCode=1;});
 """
@@ -129,8 +167,19 @@ def test_js_readback_and_exact_reverse_operations(kind):
     result = json.loads(completed.stdout)
     inverse = undo_args(args, result["receipt"])
     assert inverse["undo"] and inverse["uuid"] == "target"
-    adds = ["+new1", "+new2", "=orig"] if kind == "track" else ["+new1"]
-    reverse = ["=orig", "-new2", "-new1"] if kind == "track" else ["-new1"]
+    n_new = sum(1 for op in args["ops"] if op["before"] is None)
+    has_mod = any(op["before"] is not None for op in args["ops"])
+    n_fills = len(args.get("fills") or ())
+    adds = [
+        *(f"+new{i}" for i in range(1, n_new + 1)),
+        *(["=orig"] if has_mod else []),
+        *(f"+fill{i}" for i in range(1, n_fills + 1)),
+    ]
+    reverse = [
+        *(f"-fill{i}" for i in range(n_fills, 0, -1)),
+        *(["=orig"] if has_mod else []),
+        *(f"-new{i}" for i in range(n_new, 0, -1)),
+    ]
     assert result["success"] == ["begin", *adds, "commit", "begin", *reverse, "commit"]
 
 
@@ -157,11 +206,18 @@ class MemoryEditor:
                 dict(id=op["id"], before=op["after"], after=op["before"])
                 for op in reversed(args["ops"])
             ]
+            fills = [
+                dict(id=f["id"], points=f["points"]) for f in reversed(args.get("fills") or ())
+            ]
         else:
             assert not self.edited
             self.edited = True
             rows = [dict(op, id=str(i)) for i, op in enumerate(args["ops"])]
-        return LcedaResponse(True, dict(applied=True, uuid="target", ops=rows, kind=args["kind"]))
+            fills = [dict(id=f"f{i}", points=pts) for i, pts in enumerate(args.get("fills") or ())]
+        payload = dict(applied=True, uuid="target", ops=rows, kind=args["kind"])
+        if fills:
+            payload["fills"] = fills
+        return LcedaResponse(True, payload)
 
     def save_document(self, sid):
         return True
@@ -276,3 +332,108 @@ def test_no_active_geometry_reader_no_line_write():
     with pytest.raises(LcedaValidationError, match="geometry"):
         adapter.apply_patch(p)
     assert not client.calls
+
+
+def test_mode_a_pure_fill_bridge_native_script_and_undo():
+    """CLI/MCP LINE_SCRIPT applies and cleanly undoes Mode A pure-fill teardrop bridges."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed only for the native script contract")
+    b = coupon()
+    b.vias = []
+    b.pads = [
+        replace(b.pads[0], x_mm=2.0, y_mm=3.0, width_mm=1.0, height_mm=1.0),
+        replace(b.pads[1], x_mm=3.8, y_mm=3.0, width_mm=0.8, height_mm=0.32),
+    ]
+    b.traces = [TraceSegment("PWR", "Top", (2.0, 3.0), (3.8, 3.0), 0.2)]
+    (patch,) = propose(b, xy=(2.9, 3.0)).patches
+    code, args = _build_patch_invoke_script(patch)
+    assert args["ops"] == [] and len(args["fills"]) == 1 and len(args["anchors"]) == 1
+    completed = subprocess.run(
+        [node, "-e", _EDITOR],
+        input=json.dumps(dict(code=code, args=args)),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["success"] == ["begin", "+fill1", "commit", "begin", "-fill1", "commit"]
+    inverse = undo_args(args, result["receipt"])
+    assert inverse["undo"] and len(inverse["fills"]) == 1
+
+
+def test_mode_a_undo_deletes_fill_when_fill_get_api_absent():
+    """Without pcb_PrimitiveFill.get, Mode A undo must still call delete (never exit early)."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed only for the native script contract")
+    b = coupon()
+    b.vias = []
+    b.pads = [
+        replace(b.pads[0], x_mm=2.0, y_mm=3.0, width_mm=1.0, height_mm=1.0),
+        replace(b.pads[1], x_mm=3.8, y_mm=3.0, width_mm=0.8, height_mm=0.32),
+    ]
+    b.traces = [TraceSegment("PWR", "Top", (2.0, 3.0), (3.8, 3.0), 0.2)]
+    (patch,) = propose(b, xy=(2.9, 3.0)).patches
+    code, args = _build_patch_invoke_script(patch)
+    no_get_editor = r"""
+const assert=require("node:assert/strict");
+const {code,args}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const run=new (Object.getPrototypeOf(async()=>{}).constructor)("eda","__CLI__",code);
+const [a,b,c,d,w]=args.anchors[0];
+const lines=new Map([["orig",[a,b,c,d,w]]]);
+const fills=new Map();
+let nextFill=1;
+const events=[];
+const lineHandle=id=>{
+    const [sx,sy,ex,ey,lw]=lines.get(id);
+    return {
+        getState_PrimitiveId:()=>id, getState_PrimitiveLock:()=>false,
+        getState_Layer:()=>args.layerId, getState_Net:()=>args.net,
+        getState_StartX:()=>sx, getState_StartY:()=>sy,
+        getState_EndX:()=>ex, getState_EndY:()=>ey, getState_LineWidth:()=>lw,
+    };
+};
+const eda={
+    dmt_Pcb:{getCurrentPcbInfo:()=>({uuid:"target"})},
+    pcb_Document:{
+        beginCommandGroup:()=>({groupId:"G"}),
+        commitCommandGroup:()=>true,
+        rollbackCommandGroup:()=>true,
+    },
+    pcb_MathPolygon:{createPolygon:tokens=>({tokens})},
+    pcb_PrimitiveLine:{
+        get:id=>lines.has(id)?lineHandle(id):null,
+        getAll:()=>[...lines.keys()].map(lineHandle),
+    },
+    pcb_PrimitiveFill:{
+        // Deliberately omit .get to verify Mode A undo still deletes the fill.
+        create:(layer,shape,net,mode)=>{
+            const id="fill"+nextFill++;
+            fills.set(id,{layer,net,mode});
+            events.push("+"+id);
+            return {primitiveId:id,layer,net};
+        },
+        delete:id=>{events.push("-"+id); return fills.delete(id);},
+    },
+};
+(async()=>{
+    const receipt=await run(eda,{args});
+    assert.equal(fills.size,1);
+    const inv={...args,undo:true,uuid:receipt.uuid,ops:receipt.ops,fills:receipt.fills};
+    await run(eda,{args:inv});
+    assert.equal(fills.size,0);
+    assert.deepEqual(events,["+fill1","-fill1"]);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+    completed = subprocess.run(
+        [node, "-e", no_get_editor],
+        input=json.dumps(dict(code=code, args=args)),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 0, completed.stderr

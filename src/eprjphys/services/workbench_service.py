@@ -125,7 +125,7 @@ def _resolve_directory_payload(
     runtime: McpRuntimeContext | None,
     entry: Any,
 ) -> dict[str, Any]:
-    from eprjphys.server.http_bridge import _canonical_upload_digest
+    from eprjphys.server.http_bridge import _matches_managed_upload
 
     if not entry.managed_workspace_root or not entry.managed_board_path:
         raise McpToolError(
@@ -133,10 +133,7 @@ def _resolve_directory_payload(
             error_code="WORKSPACE_UNAVAILABLE",
         )
     path = Path(entry.managed_board_path)
-    content = entry.raw_bytes
-    if not content or _canonical_upload_digest(read_board_bytes(path)) != _canonical_upload_digest(
-        content
-    ):
+    if not _matches_managed_upload(entry, read_board_bytes(path)):
         raise McpToolError(
             "The workspace has a newer PCB. Synchronize again.",
             error_code="STALE_BOARD",
@@ -292,8 +289,15 @@ def run_workbench_savepoint(
                     target_client_id=peers[0]["client_id"],
                     extra_args={
                         "board_token": peers[0]["board_token"],
-                        "expected_source": editor_source(repo, fence["from_sha"]),
-                        "restore_source": editor_source(repo, fence["to_sha"]),
+                        "transaction_id": fence["transaction_id"],
+                        "expected_source": editor_source(
+                            repo, fence["from_sha"], document_uuid=document,
+                            blob=fence.get("from_editor_blob"),
+                        ),
+                        "restore_source": editor_source(
+                            repo, fence["to_sha"], document_uuid=document,
+                            blob=fence.get("to_editor_blob"),
+                        ),
                     },
                 )
                 if not reply.get("ok") or not reply.get("source_verified"):
@@ -502,10 +506,14 @@ def run_workbench_mirror(
         with workspace_lock:
             result = {"ok": True, **_resolve_directory_payload(runtime, entry)}
             if reply.get("document_source"):
+                from eprjphys.server.http_bridge import _canonical_upload_digest
+
+                board_p = Path(result["board_path"])
                 capture_source(
                     HardwareRepo(result["repo_root"]),
-                    Path(result["board_path"]),
+                    board_p,
                     reply["document_source"],
+                    canonical_digest=_canonical_upload_digest(read_board_bytes(board_p)),
                 )
         return result
     return reply

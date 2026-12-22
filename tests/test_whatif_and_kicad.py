@@ -113,7 +113,7 @@ def _solve(board: BoardGeometry, *, current_a: float, dx_mm: float = 0.25) -> fl
 # --------------------------------------------------------------------------------------
 
 
-def test_widen_trace_by_endpoints_and_by_nearest_point() -> None:
+def test_widen_trace_by_endpoints_and_by_nearest_point(enable_trace_widening) -> None:
     board = _trace_board()
     snapshot = copy.deepcopy(board)
     patches = [
@@ -148,7 +148,7 @@ def test_widen_trace_by_endpoints_and_by_nearest_point() -> None:
     assert [t.width_mm for t in board.traces_on_net("VDD")] == [0.5, 0.5]
 
 
-def test_widen_trace_skips_invalid_width_and_missing_segment() -> None:
+def test_widen_trace_skips_invalid_width_and_missing_segment(enable_trace_widening) -> None:
     board = _trace_board()
     patches = [
         AdditivePatch("no_w", PatchKind.WIDEN_TRACE, "VDD", "TopLayer", params={"x_mm": 1.0}),
@@ -296,7 +296,7 @@ def test_add_all_via_kinds_layers_defaults_and_duplicates() -> None:
     assert len(board.vias) == 1
 
 
-def test_whatif_widen_trace_reduces_solved_ir_drop() -> None:
+def test_whatif_widen_trace_reduces_solved_ir_drop(enable_trace_widening) -> None:
     board = _trace_board(width_mm=0.5)
     before = _solve(board, current_a=1.0)
     patches = [
@@ -873,7 +873,7 @@ def test_kicad_adapter_dispatcher_and_read_only(tmp_path: Path) -> None:
         load_kicad_board(tmp_path / "missing.kicad_pcb")
 
 
-def test_kicad_patched_board_whatif_roundtrip(tmp_path: Path) -> None:
+def test_kicad_patched_board_whatif_roundtrip(enable_trace_widening, tmp_path: Path) -> None:
     """Virtual patches apply to KiCad-imported geometry using KiCad layer names."""
     board = load_kicad_board(_write(tmp_path, "demo4.kicad_pcb", KICAD_4LAYER))
     patched, summary = apply_patches_to_geometry(

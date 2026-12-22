@@ -51,6 +51,12 @@ def test_loaded_stub_uses_position_and_the_same_passive_tap_in_export():
     summary = via_summary(via)
     loads = summary["stub_loads"]["exit"]
     assert [r["offset_mm"] for r in loads] == [0.235, 2]
+    assert loads[0]["tan_delta"] == pytest.approx(via.stub_tan_delta)
+    assert 0 < loads[1]["tan_delta"] < via.stub_tan_delta
+    buried = via_summary(replace(via, stub_tip_er=via.er))
+    assert buried["stub_loads"]["exit"][1]["tan_delta"] == pytest.approx(via.stub_tan_delta)
+    assert buried["stub_loads"]["exit"][1]["capacitance_f"] > loads[1]["capacitance_f"]
+    assert summary["stub_lines"]["exit"]["return_radius_mm"] == pytest.approx(2**0.25)
     assert all(0 < r["capacitance_f"] < summary["pad_capacitance_f"] for r in loads)
     f0 = summary["resonance_hz"]
     assert 13.5e9 < f0 < 14.8e9
@@ -62,6 +68,7 @@ def test_loaded_stub_uses_position_and_the_same_passive_tap_in_export():
     f = np.linspace(0, 20e9, 401)
     lane = Lane(("D",), [via_elements(via)], 0, [], [], [])
     s = via_scattering(f, via)
+    np.testing.assert_allclose(via_scattering(f[10], via), s[10])
     np.testing.assert_allclose(lane_scattering(f, lane), s, atol=1e-12)
     assert np.max(np.linalg.svd(s, compute_uv=False)) <= 1 + 1e-10
     assert f[np.argmin(abs(s[:, 1, 0]))] == pytest.approx(f0, rel=0.02)
@@ -74,6 +81,20 @@ def test_loaded_stub_uses_position_and_the_same_passive_tap_in_export():
     np.testing.assert_allclose(
         via_scattering(f, cut), via_scattering(f, replace(via, stub_mm=0, stub_planes_mm=()))
     )
+
+
+def test_exported_fringe_relaxation_is_positive_and_matches_channel():
+    from eprjphys.solvers.si_channel import chain_abcd
+    from eprjphys.solvers.si_export import _Circuit
+
+    freq = np.r_[0.0, np.geomspace(1e4, 50e9, 201)]
+    circuit = _Circuit(freq, 10)
+    cap, loss = 5e-14, 0.018
+    y = circuit.fringe("input", cap, loss)[:, 1, 0]
+    ref = chain_abcd(freq, [("fringe", (cap, loss))])[:, 1, 0]
+    assert np.all(y.real >= 0) and y[0] == 0
+    assert all(float(line.split()[-1]) > 0 for line in circuit.lines)
+    np.testing.assert_allclose(y, ref, rtol=0.001)
 
 
 @pytest.mark.parametrize("offsets", [(0,), (-1,), (1, 1), (2, 1), (2.1,), (np.nan,)])
@@ -111,6 +132,33 @@ def test_board_planes_require_local_copper_and_reverse_with_the_route():
     )
     forward = via_from_board(board, v, "L1", "L3", antipad_mm=0.9)
     reverse = via_from_board(board, v, "L3", "L1", antipad_mm=0.9)
+    measured = via_from_board(board, v, "L1", "L3")
+    assert measured.antipad_mm == pytest.approx(0.9)
+    assert measured.stub_planes_mm == forward.stub_planes_mm
+    assert via_from_board(board, v, "L1", "L3", antipad_mm=0.8).stub_planes_mm == ()
+    # A ground barrel joining G1 and G2 does not have to extend to the L1 pad.
+    # A lower-only barrel and a via outside the reference copper are not returns.
+    cage = [Via("GND", x, y, 0.25, 0.5, "G1", "G3") for x, y in [(1, 0), (-1, 0), (0, 1), (0, -1)]]
+    cage.extend(
+        [
+            Via("GND", 1.5, 0, 0.25, 0.5, "G2", "G3"),
+            Via("GND", 2.8, 0, 0.25, 0.5, "G1", "G3"),
+        ]
+    )
+    bridged = via_from_board(replace(board, vias=[v, *cage]), v, "L1", "L3")
+    assert bridged.returns_mm == (1.0,) * 4
+    local = via_from_board(replace(board, vias=[v, *cage[:-1]]), v, "L1", "L3")
+    assert bridged.stub_return_radius_mm == local.stub_return_radius_mm
+    regular = via_from_board(replace(board, vias=[v, *cage[:4]]), v, "L1", "L3")
+    assert regular.stub_return_radius_mm == pytest.approx(2**0.25)
+    one_side = via_from_board(replace(board, vias=[v, cage[0], cage[2]]), v, "L1", "L3")
+    assert one_side.stub_return_radius_mm == pytest.approx(0.45)
+    assert not via_summary(bridged)["warnings"]
+    freq_ghz = np.arange(0.5, 20.1, 0.5)
+    s21 = via_scattering(freq_ghz * 1e9, bridged)[:, 1, 0]
+    assert freq_ghz[np.argmin(abs(s21))] == pytest.approx(
+        via_summary(bridged)["resonance_hz"] * 1e-9, abs=0.5
+    )
     assert forward.stub_planes_mm == pytest.approx((0.235, 2.035))
     assert reverse.entry_stub_planes_mm == forward.stub_planes_mm
     assert not forward.entry_stub_planes_mm and not reverse.stub_planes_mm

@@ -5,9 +5,12 @@ from typing import Any
 
 import anyio
 from mcp.server.stdio import stdio_server
+from mcp.shared.message import SessionMessage
+from mcp_types import JSONRPCRequest
+from mcp_types.jsonrpc import INVALID_PARAMS, ErrorData, JSONRPCError
 
 from eprjphys.mcp.arguments import add_stdio_options, resolve_dynamic
-from eprjphys.mcp.asgi_host import McpAsgiHost
+from eprjphys.mcp.asgi_host import McpAsgiHost, validate_client_info
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     STANDARD_PROFILE,
@@ -107,7 +110,46 @@ async def run_standalone_stdio_async(
     )
     init_options = server.create_initialization_options()
     async with stdio_server(stdin=stdin, stdout=stdout) as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, init_options)
+        filtered_send, filtered_read = anyio.create_memory_object_stream[
+            SessionMessage | Exception
+        ](0)
+
+        async def _validate_inbound() -> None:
+            agent: tuple[str, str] | None = None
+            try:
+                async with read_stream, filtered_send:
+                    async for item in read_stream:
+                        if isinstance(item, SessionMessage) and isinstance(
+                            item.message, JSONRPCRequest
+                        ):
+                            rpc_msg = item.message
+                            try:
+                                info = validate_client_info(rpc_msg.method, rpc_msg.params)
+                                if info is not None:
+                                    if agent is not None and agent != info:
+                                        raise ValueError(
+                                            "MCP clientInfo changed during this stdio session."
+                                        )
+                                    agent = info
+                            except ValueError as exc:
+                                error = ErrorData(code=INVALID_PARAMS, message=str(exc))
+                                await write_stream.send(
+                                    SessionMessage(
+                                        JSONRPCError(jsonrpc="2.0", id=rpc_msg.id, error=error)
+                                    )
+                                )
+                                continue
+                        await filtered_send.send(item)
+            except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                pass
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_validate_inbound)
+            try:
+                async with filtered_read:
+                    await server.run(filtered_read, write_stream, init_options)
+            finally:
+                tg.cancel_scope.cancel()
     return 0
 
 

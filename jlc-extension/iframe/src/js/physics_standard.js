@@ -32,8 +32,10 @@
     let params, paramsAnchor, menuButton, side, sideAnchor, manualCollapse, lastBoard, lastNet;
     let expanded = false, selected = null, preview = null, showBlocked = false;
     let splitsOverlay = false, patchOverlay = false;
-    const showSplits = () => !active() || splitsOverlay || state.activeRightTab === 'splits';
-    const showPatches = () => !active() || patchOverlay || state.activeRightTab === 'patches';
+    const showSplits = () => !active() || splitsOverlay || state.activeRightTab === 'splits' ||
+      Boolean(state.activeTarget && state.activeTarget.kind === 'split');
+    const showPatches = () => !active() || patchOverlay || state.activeRightTab === 'patches' ||
+      Boolean(state.activeTarget && state.activeTarget.kind === 'patch');
     function closeMenu() {
       if (!menuButton) return;
       menuButton.setAttribute('aria-expanded','false');
@@ -363,16 +365,22 @@
       body.querySelectorAll('[data-group]').forEach(tr=>tr.onclick=()=>focused ? back() : openGroup(list[Number(tr.dataset.group)]));
       return true;
     }
-    function inspector(item) {
+    function inspector(item, targetId) {
       const section = EDS.InspectorSection;
       const fixes = findingPatches(item,true);
-      const coords = item.x_mm != null && item.y_mm != null ? `(${fmtNum(item.x_mm,2)}, ${fmtNum(item.y_mm,2)}) mm` : '—';
+      const geom = typeof InspectableItems !== 'undefined' && InspectableItems
+        ? InspectableItems.resolveGeometry(item)
+        : null;
+      const cx = geom && geom.xMm != null ? geom.xMm : item.x_mm;
+      const cy = geom && geom.yMm != null ? geom.yMm : item.y_mm;
+      const coords = cx != null && cy != null ? `(${fmtNum(cx,2)}, ${fmtNum(cy,2)}) mm` : '—';
+      const resolvedId = targetId != null ? targetId : item.id;
       return section('对象概要',row(severityBadgeHtml(item.severity_level)+'<strong>'+esc(item.rule || item.category || '检查项')+'</strong>')+
         row(esc([item.net,item.layer_display || item.layer,coords].filter(Boolean).join(' · '))))+
         section('问题说明',findingGuidanceHtml(item))+
         (fixes.length ? section('建议改动',fixes.map(p=>row(esc(p.layer_display || p.layer || '') + spacer + esc(p.target_width_mm != null ?
           fmtNum(p.current_width_mm,3)+' → '+fmtNum(p.target_width_mm,3)+' mm' : p.kind_label || translatePatchKind(p.kind)))).join('')) : '')+
-        section('对象操作',(canLocateBoardInEda() || !fixes.length ? findingActionsHtml(item) : '')+(fixes.length ?
+        section('对象操作',findingActionsHtml(item,resolvedId)+(fixes.length ?
           row(button('试算所选建议','data-std-preview','btn-primary')) : ''))+
         EDS.TechDetails('技术详情',[{label:'规则',value:item.rule_code},{label:'编号',value:item.id}]);
     }
@@ -389,15 +397,19 @@
       const item = sel.item;
       sync();
       if (sel.kind === 'finding' && !expanded && state.activeRightTab === 'overview') renderRightPane();
-      if (sel.kind === 'finding') {
-        if (item.rule_code === 'PHY_CURRENT_DENSITY') selectAnalysisMode('j_a_mm2');
-        return;
-      }
-      if (item.x_mm == null || item.y_mm == null) return;
-      const {x_mm:x,y_mm:y} = item;
-      if (state.analysis?.heatmaps?.some(h=>h.layer === item.layer)) pickPhysicsLayer(item.layer,$('railSelect').value);
       if (item.rule_code === 'PHY_CURRENT_DENSITY') selectAnalysisMode('j_a_mm2');
-      state.activeTarget = {...state.activeTarget,xMm:x,yMm:y,layer:item.layer,net:item.net};
+      // InspectableController.preview already manages activeTarget, layer switching, and
+      // resize-safe canvas centering when sel.entity is attached.
+      if (sel.entity) return;
+      if (sel.kind === 'finding') return;
+      const geom = typeof InspectableItems !== 'undefined' && InspectableItems
+        ? InspectableItems.resolveGeometry(item)
+        : null;
+      const x = geom ? geom.xMm : item.x_mm;
+      const y = geom ? geom.yMm : item.y_mm;
+      if (x == null || y == null) return;
+      if (typeof switchLayerIfAvailable === 'function' && item.layer) switchLayerIfAvailable(item.layer);
+      state.activeTarget = {...state.activeTarget,id:sel.id || state.activeTarget?.id || null,kind:sel.kind,xMm:x,yMm:y,layer:item.layer,net:item.net};
       requestAnimationFrame(()=>{ if (selected?.item === item) focusPcbCanvasAt(x,y,13); });
     }
     function highlights(thermal) {
@@ -431,28 +443,62 @@
         updatePlan();
       });
       let offset = 0;
+      const entityForStitch = (idx) => {
+        const rec = records[idx];
+        if (!rec) return null;
+        const p = rec.params || rec;
+        if (typeof InspectableItems !== 'undefined' && InspectableItems) {
+          return InspectableItems.from(
+            showBlocked ? 'stitch_blocked' : 'stitch_candidate',
+            Object.assign({}, rec, p),
+            { index: idx, blocked: showBlocked }
+          );
+        }
+        return null;
+      };
       function append() {
         host.querySelector('[data-next]')?.remove();
         const html = records.slice(offset,offset+80).map((r,i)=>{
+          const rowIdx = i + offset;
           const p = r.params || r;
           const info = showBlocked ? (p.reason === 'no_common_return_site' ? '未找到共用回流孔位' : p.reason) :
             p.signal_net || r.kind_label || translatePatchKind(r.kind);
-          return `<tr><td>${i+offset+1}</td><td>${esc(r.net || p.net || '')}</td><td>${esc(info||'—')}</td>`+
-            `<td>${fmtNum(p.x_mm,3)}</td><td>${fmtNum(p.y_mm,3)}</td><td>${button('定位','data-pos="'+(i+offset)+'"')}</td></tr>`;
+          const ent = entityForStitch(rowIdx);
+          const actHtml = ent && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(ent, { dataPos: rowIdx })
+            : button('定位','data-pos="'+rowIdx+'"');
+          return `<tr class="row-clickable" tabindex="0" data-pos-row="${rowIdx}" data-target-id="${esc(ent ? ent.id : ('stitch_' + rowIdx))}"><td>${rowIdx+1}</td><td>${esc(r.net || p.net || '')}</td><td>${esc(info||'—')}</td>`+
+            `<td>${fmtNum(p.x_mm,3)}</td><td>${fmtNum(p.y_mm,3)}</td><td>${actHtml}</td></tr>`;
         }).join('');
         host.querySelector('tbody').insertAdjacentHTML('beforeend',html);
         offset += 80;
         if (offset < records.length) host.insertAdjacentHTML('beforeend',button('加载更多','data-next'));
       }
       append();
+      if (host._disposeStitchList) host._disposeStitchList();
       host.onclick = ev=>{
         if (ev.target.closest('[data-next]')) append();
-        const index = ev.target.closest('[data-pos]')?.dataset.pos;
-        if (index == null) return;
-        const p = records[index].params || records[index];
-        state.activeTarget = {xMm:p.x_mm,yMm:p.y_mm};
-        focusPcbCanvasAt(p.x_mm,p.y_mm,8);
       };
+      if (typeof InspectableController !== 'undefined' && InspectableController) {
+        host._disposeStitchList = InspectableController.bindList(
+          host,
+          (row, btn) => {
+            const rawIdx = (btn && btn.dataset.pos != null ? btn.dataset.pos : null) ??
+              (row && row.dataset.posRow != null ? row.dataset.posRow : null);
+            return rawIdx != null ? entityForStitch(Number(rawIdx)) : null;
+          },
+          { rowSelector: 'tr[data-pos-row]' }
+        );
+      } else {
+        host.onclick = ev=>{
+          if (ev.target.closest('[data-next]')) { append(); return; }
+          const index = ev.target.closest('[data-pos]')?.dataset.pos;
+          if (index == null) return;
+          const p = records[index].params || records[index];
+          state.activeTarget = {xMm:p.x_mm,yMm:p.y_mm};
+          focusPcbCanvasAt(p.x_mm,p.y_mm,8);
+        };
+      }
     }
     function compare(result,patches) {
       if (!active() || side || state.boardDirty || state.activeRightTab !== 'patches' || !patches.length || !currentPcbScene()) return;

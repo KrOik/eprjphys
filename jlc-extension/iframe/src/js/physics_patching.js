@@ -124,16 +124,27 @@
       const offMm = p.max_offset_mm != null
         ? Number(p.max_offset_mm)
         : (params.max_offset_mm != null ? Number(params.max_offset_mm) : NaN);
+      const routesList = Array.isArray(p.routes_mm)
+        ? p.routes_mm
+        : (Array.isArray(params.routes_mm) ? params.routes_mm : []);
+      const fillCount = routesList.reduce(
+        (acc, r) => acc + (r && Array.isArray(r.chamfers) ? r.chamfers.length : 0),
+        0,
+      );
       const dir = inferShoveOffsetDirection(p);
-      const offPart = Number.isFinite(offMm) && offMm > 0
-        ? ' · 偏心让位 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm · 45° 过渡'
-        : ' · 45° 过渡';
-      const segCnt = Number(p.segment_count || (Array.isArray(p.routes_mm) ? p.routes_mm.length : 1));
+      const offPart = fillCount > 0
+        ? (' · 焊盘边界泪滴铺铜 ' + fillCount + ' 处' +
+          (Number.isFinite(offMm) && offMm > 1e-4 ? ' · 避让 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm' : ''))
+        : (Number.isFinite(offMm) && offMm > 0
+          ? ' · 偏心让位 ' + (dir ? dir + ' ' : '') + fmtNum(offMm, 2) + ' mm · 45° 过渡'
+          : ' · 45° 过渡');
+      const segCnt = Number(p.segment_count || (routesList.length || 1));
       const chainNote = segCnt > 1 ? ' · ' + segCnt + ' 段' : '';
-      const txNote = (typeof hasTraceApi === 'function' && hasTraceApi() && typeof hasTraceCreateApi === 'function' && hasTraceCreateApi())
-        ? ' · DRC 校验应用'
-        : ' · 手动调整';
-      return '偏心让位加宽 · ' + widthPart + offPart + chainNote + txNote;
+      const hasApi = typeof hasTraceApi === 'function' && hasTraceApi() &&
+        typeof hasTraceCreateApi === 'function' && hasTraceCreateApi() &&
+        (fillCount === 0 || (typeof hasFillApi === 'function' && hasFillApi()));
+      const txNote = hasApi ? ' · DRC 校验应用' : ' · 手动调整';
+      return (fillCount > 0 ? '泪滴铺铜加宽 · ' : '平滑加宽 · ') + widthPart + offPart + chainNote + txNote;
     }
 
     if (kind === 'add_copper_strap') {
@@ -345,6 +356,7 @@
     state.activeBusyTasks += 1;
     updatePatchSelectionToolbarInPlace();
     try {
+      const adv = getPhysicsAdvSolverOptions();
       const reqPayload = PerformanceGuard.applyPayload(Object.assign(
         {
           board_token: state.boardToken,
@@ -352,22 +364,29 @@
           voltage_v: voltageV,
           current_a: currentA,
           dx_mm: dxMm,
-          ambient_temp_c: 25.0,
+          ambient_temp_c: adv.ambient_temp_c ?? 25.0,
+          port_radius_mm: adv.port_radius_mm ?? undefined,
           candidate_vias: candidateVias,
           candidate_patches: widths,
         },
         overrides
       ), guard);
-      const data = await bridgeRequest('/api/v1/study/dc-via/preview', 'POST', reqPayload, PerformanceGuard.mergeRequestOptions({}, guard));
+      const data = await bridgeRequest(
+        '/api/v1/study/dc-via/preview',
+        'POST',
+        reqPayload,
+        PerformanceGuard.mergeRequestOptions({ allowSoftErrorCodes: ['REBUILD_REQUIRED'] }, guard)
+      );
       if (analysis !== state.analysis || reqPayload.board_token !== state.boardToken) return;
       if (!custom) {
         const selected = getSelectedCandidatePatches({ preview: true });
         if (selected.length !== patches.length || selected.some((p, i) => p.patch_id !== patches[i].patch_id)) return;
       }
-      state.dcViaStudyResult = data;
-      if (data && data.rebuild_required) {
+      const needsRebuild = Boolean(data && (data.rebuild_required || data.error_code === 'REBUILD_REQUIRED'));
+      state.dcViaStudyResult = needsRebuild ? Object.assign({ rebuild_required: true }, data) : data;
+      if (needsRebuild) {
         showBanner(
-          '当前修改超出固定晶格增量预览范围（' + (data.error || '需完整重算') + '），请使用「先试算」执行完整重建。',
+          '当前修改超出固定晶格增量预览范围（' + (data.error || data.user_message || '需完整重算') + '），请使用「先试算」执行完整重建。',
           'warn'
         );
       } else if (data && data.ok) {
@@ -398,13 +417,13 @@
     }
     const form = state.jointSynthForm || { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
     const kVal = parseInt(form.K, 10);
-    const wVal = parseInt(form.W, 10);
+    const wVal = traceWideningEnabled() ? parseInt(form.W, 10) : 0;
     const mVal = parseInt(form.M, 10);
     const K = Number.isFinite(kVal) ? Math.max(0, Math.min(32, kVal)) : 0;
     const W = Number.isFinite(wVal) ? Math.max(0, Math.min(32, wVal)) : 0;
     const M = Number.isFinite(mVal) ? Math.max(0, Math.min(32, mVal)) : 0;
     if (K + W + M <= 0) {
-      showBanner('请至少为过孔 (K)、加宽走线 (W) 或电容换料 (M) 设置一项大于 0 的预算。', 'warn');
+      showBanner('请至少为过孔 (K)' + (traceWideningEnabled() ? '、加宽走线 (W)' : '') + ' 或电容换料 (M) 设置一项大于 0 的预算。', 'warn');
       return;
     }
     if (K + W + M > 48) {
@@ -540,18 +559,25 @@
         '/api/v1/study/dc-via/preview',
         'POST',
         reqPayload,
-        PerformanceGuard.mergeRequestOptions({ timeoutMs: 120000 }, guard)
+        PerformanceGuard.mergeRequestOptions({ timeoutMs: 120000, allowSoftErrorCodes: ['REBUILD_REQUIRED'] }, guard)
       );
       if (analysisRef !== state.analysis || boardTokenRef !== state.boardToken) return;
-      state.jointSynthesisResult = data;
-      if (data && data.rebuild_required) {
-        showBanner('联合寻优超出固定网格校验范围：' + (data.error || '请调整预算或精度后重试。'), 'warn');
+      const needsRebuild = Boolean(data && (data.rebuild_required || data.error_code === 'REBUILD_REQUIRED'));
+      // A mixed plan's predicted metrics cannot be reused for a subset.
+      if (Array.isArray(data?.patches) && data.patches.some(blockedWidening)) {
+        state.jointSynthesisResult = null;
+        scheduleHeatmapRender();
+        return;
+      }
+      state.jointSynthesisResult = needsRebuild ? Object.assign({ rebuild_required: true }, data) : data;
+      if (needsRebuild) {
+        showBanner('联合寻优超出固定网格校验范围：' + (data.error || data.user_message || '请调整预算或精度后重试。'), 'warn');
       } else if (data && data.ok) {
         const bDrop = data.baseline && data.baseline.drop_mv;
         const aDrop = data.after && data.after.drop_mv;
         const used = data.used || {};
         showBanner(
-          '联合预算寻优完成（已用 K=' + (used.K || 0) + ' / W=' + (used.W || 0) + ' / M=' + (used.M || 0) + '）：压降 ' +
+          '联合预算寻优完成（已用 K=' + (used.K || 0) + (traceWideningEnabled() ? ' / W=' + (used.W || 0) : '') + ' / M=' + (used.M || 0) + '）：压降 ' +
           fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
           'ok'
         );
@@ -884,6 +910,9 @@
     EpTelemetry.track('extension.stitch_drawer', {opened:show});
     $('stitchDrawer').classList.toggle('show', show);
     $('btnStitchToggle').setAttribute('aria-expanded', String(show));
+    if (show && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
+      EDS.SpotlightGuide.dismiss(false);
+    }
     if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('stitchDrawer', show);
     scheduleHeatmapRender();
   }
@@ -1218,4 +1247,3 @@
       renderHeatmap();
     };
   }
-

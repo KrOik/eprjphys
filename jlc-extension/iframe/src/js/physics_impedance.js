@@ -266,7 +266,16 @@
       '<div class="list-meta-bar"><span>单端 ' + allSeRows.length + ' 项' + (seHardFail > 0 ? '（' + seHardFail + ' 项高速超标）' : '（高速项正常）') +
       ' · 差分对 ' + (allDpRows.length - dpFail) + '/' + allDpRows.length + ' 通过' +
       (hiddenImp > 0 ? ' · 已隐藏 ' + hiddenImp + ' 项通过项' : '') +
-      '（低速调试/控制线标「参考」为非强制；点击「定位」聚焦最差点）</span></div>';
+      '（低速调试/控制线标「参考」为非强制；单击行在画布内预览最差点，点「跳转 EDA」定位到 PCB）</span></div>';
+
+    const impEntityAt = (kind, idx) => {
+      const isDp = kind === 'dp';
+      const r = (isDp ? dpRows : seRows)[idx];
+      if (!r || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
+      const wp = readWorstPointMm(r);
+      const itemWithWorst = wp ? Object.assign({}, r, { x_mm: wp.x, y_mm: wp.y }) : r;
+      return InspectableItems.from(isDp ? 'impedance_dp' : 'impedance_se', itemWithWorst, { index: idx });
+    };
 
     const seHtml = seRows.length === 0
       ? '<div class="empty">' + (allSeRows.length > 0 ? ('全部 ' + allSeRows.length + ' 项单端阻抗均已通过（已隐藏，取消勾选右上角「隐藏已通过」可查看）。') : '未发现单端受控阻抗网络。') + '</div>'
@@ -283,7 +292,11 @@
           const sub = [formatTopologyLabel(r.topology), firstFinite(r.width_mm) != null ? ('线宽 ' + fmtNum(r.width_mm, 3) + ' mm') : '']
             .filter(Boolean).join(' · ');
           const refNote = refOnly ? '<div class="cell-sub">低速调试/控制信号，通常无需按 50 Ω 强制调宽。</div>' : '';
-          return '<tr class="row-clickable' + activeCls + '" data-params="' + impedanceParameters(r) + '" data-kind="se" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const seEnt = impEntityAt('se', i);
+          const seActHtml = seEnt && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(seEnt, { dataKind: 'se', dataIdx: i })
+            : '<button class="btn btn-xs loc-imp" data-kind="se" data-idx="' + i + '" type="button">定位</button>';
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + impedanceParameters(r) + '" data-kind="se" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + passBadgeHtml(passed, refOnly) + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(r.net || '-') + '</div>' +
             '<div class="cell-sub">' + escapeHtml(formatLayerDisplay(r.layer, r.layer_display)) + (sub ? ' · ' + escapeHtml(sub) : '') + '</div></td>' +
@@ -295,7 +308,7 @@
             '<td class="mono">' + fmtNum(r.length_mm, 2) + ' mm<div class="cell-sub">' + fmtNum(r.delay_ps, 1) + ' ps</div></td>' +
             '<td>' + refNote + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (!refOnly && r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
-            '<td><button class="btn btn-xs loc-imp" data-kind="se" data-idx="' + i + '" type="button">定位</button></td>' +
+            '<td>' + seActHtml + '</td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -317,7 +330,11 @@
           const geo = firstFinite(r.width_mm) != null
             ? '线宽/线距 ' + fmtNum(r.width_mm, 3) + '/' + fmtNum(r.gap_mm, 3) + ' mm'
             : '';
-          return '<tr class="row-clickable' + activeCls + '" data-params="' + impedanceParameters(r) + '" data-kind="dp" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const dpEnt = impEntityAt('dp', i);
+          const dpActHtml = dpEnt && typeof InspectableController !== 'undefined' && InspectableController
+            ? InspectableController.renderActionButtons(dpEnt, { dataKind: 'dp', dataIdx: i })
+            : '<button class="btn btn-xs loc-imp" data-kind="dp" data-idx="' + i + '" type="button">定位</button>';
+          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + impedanceParameters(r) + '" data-kind="dp" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + passBadgeHtml(passed, false) + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(name) + '</div>' +
             '<div class="cell-sub">' + escapeHtml((r.pos_net || '') + (r.neg_net ? ' / ' + r.neg_net : '')) + '</div>' +
@@ -333,7 +350,7 @@
             (maxSkew != null ? ' · 限值 ±' + fmtNum(Math.abs(maxSkew), 1) + ' ps' : '') + '</div></td>' +
             '<td>' + (r.note || r.explanation ? '<div class="cell-sub">' + escapeHtml(r.note || r.explanation) + '</div>' : '') +
             (r.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(r.fix_suggestion) + '</div>' : '') + '</td>' +
-            '<td><button class="btn btn-xs loc-imp" data-kind="dp" data-idx="' + i + '" type="button">定位</button></td>' +
+            '<td>' + dpActHtml + '</td>' +
             '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -343,45 +360,61 @@
       '<div class="disclaimer">阻抗为二维闭式截面估算（微带线 / 带状线 / 共面波导），用于布线前快速预检；签核请使用专业 2D/3D 场求解器。</div>';
     bindImpToolbar();
 
-    const locateImpedanceRow = (kind, idx, targetId) => {
-      const isDp = kind === 'dp';
-      const r = (isDp ? dpRows : seRows)[idx];
-      if (!r) return;
-      const wp = readWorstPointMm(r);
-      const net = isDp ? (r.pos_net || r.neg_net || '') : (r.net || '');
-      const name = isDp ? (r.pair_name || r.name || net) : net;
-      locateTarget(
-        Object.assign({}, r, {
-          x_mm: wp ? wp.x : r.x_mm,
-          y_mm: wp ? wp.y : r.y_mm,
-        }),
-        {
-          net,
-          targetId,
-          layer: r.layer,
-          label: (isDp ? '差分对 ' : '阻抗 ') + name,
-        }
-      );
-    };
-    body.querySelectorAll('.loc-imp').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const kind = btn.getAttribute('data-kind');
-        const idx = Number(btn.getAttribute('data-idx'));
-        const tr = btn.closest('tr');
-        locateImpedanceRow(kind, idx, tr ? tr.getAttribute('data-target-id') : null);
-      });
-    });
-    body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-      tr.addEventListener('click', (ev) => {
-        if (ev.target.closest('button')) return;
-        locateImpedanceRow(
-          tr.getAttribute('data-kind'),
-          Number(tr.getAttribute('data-idx')),
-          tr.getAttribute('data-target-id')
+    if (typeof InspectableController !== 'undefined' && InspectableController) {
+      body.querySelectorAll('table').forEach((tbl) => {
+        if (!tbl.querySelector('tr[data-kind]')) return;
+        InspectableController.bindList(
+          tbl,
+          (row, btn) => {
+            const kind = (btn && btn.getAttribute('data-kind')) || (row && row.getAttribute('data-kind'));
+            const rawIdx = (btn && btn.getAttribute('data-idx')) || (row && row.getAttribute('data-idx'));
+            return kind && rawIdx != null ? impEntityAt(kind, Number(rawIdx)) : null;
+          },
+          { rowSelector: 'tr.row-clickable[data-kind]' }
         );
       });
-    });
+    } else {
+      const locateImpedanceRow = (kind, idx, targetId) => {
+        const isDp = kind === 'dp';
+        const r = (isDp ? dpRows : seRows)[idx];
+        if (!r) return;
+        const wp = readWorstPointMm(r);
+        const net = isDp ? (r.pos_net || r.neg_net || '') : (r.net || '');
+        const name = isDp ? (r.pair_name || r.name || net) : net;
+        locateTarget(
+          Object.assign({}, r, {
+            x_mm: wp ? wp.x : r.x_mm,
+            y_mm: wp ? wp.y : r.y_mm,
+          }),
+          {
+            mode: 'internal',
+            net,
+            targetId,
+            layer: r.layer,
+            label: (isDp ? '差分对 ' : '阻抗 ') + name,
+          }
+        );
+      };
+      body.querySelectorAll('.loc-imp').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const kind = btn.getAttribute('data-kind');
+          const idx = Number(btn.getAttribute('data-idx'));
+          const tr = btn.closest('tr');
+          locateImpedanceRow(kind, idx, tr ? tr.getAttribute('data-target-id') : null);
+        });
+      });
+      body.querySelectorAll('tr.row-clickable').forEach((tr) => {
+        tr.addEventListener('click', (ev) => {
+          if (ev.target.closest('button')) return;
+          locateImpedanceRow(
+            tr.getAttribute('data-kind'),
+            Number(tr.getAttribute('data-idx')),
+            tr.getAttribute('data-target-id')
+          );
+        });
+      });
+    }
   }
 
 
@@ -974,6 +1007,17 @@
       series:lines.map(([label,values],i)=>({id:'si'+i,label,values}))}, extra || {}));
     let serial = 0;
     let activeStudy = null;
+    const xtalkBar = panel.querySelector('[data-study-bar="xtalk"]');
+    const lossyInput = xtalkBar.querySelector('[data-xt="lossy"]');
+    const tangentInput = xtalkBar.querySelector('[data-xt="loss_tangent"]');
+    const syncLossOptions = () => {
+      const xtalkLoss = (activeStudy === 'xtalk' || activeStudy === 'exposure') && lossyInput.checked;
+      tangentInput.disabled = !xtalkLoss;
+      const visible = activeStudy === 'channel' || activeStudy === 'netlist' || xtalkLoss;
+      foilBar.style.display = visible ? 'flex' : 'none';
+      return visible;
+    };
+    lossyInput.onchange = syncLossOptions;
     let activeSlot = null;
     let detailRequest = null;
     function stopStudy() {
@@ -1105,9 +1149,12 @@
       activeStudy = action;
       setActiveStudyBtn(action);
       eqBar.classList.toggle('show', action === 'channel');
-      const usesFoil = action === 'channel' || action === 'netlist' || (action === 'xtalk' && panel.querySelector('[data-xt="lossy"]').checked);
-      foilBar.style.display = usesFoil ? 'flex' : 'none';
+      const usesFoil = syncLossOptions();
       const config = Object.assign({spectrum:false}, readStudyBarConfig(action));
+      if (!tangentInput.disabled && !tangentInput.reportValidity()) {
+        statusEl.textContent = '请填写 0 到 0.12 之间的损耗角正切，或留空沿用叠层。';
+        return;
+      }
       if (usesFoil) {
         if (!rqInput.reportValidity()) {
           statusEl.textContent = '请填写有效的铜箔均方根粗糙度 Rq (µm)。';
@@ -1278,8 +1325,16 @@
             const t=rows[i];
             if(!t?.xy_mm) return;
             tr.className='row-clickable'; tr.tabIndex=0;
-            tr.onclick=()=>{notify('locate');locateTarget({x_mm:t.xy_mm[0],y_mm:t.xy_mm[1]},
-              {net:t.net||t.nets?.[0],layer:t.layer,label:t.ref||t.net});};
+            tr.onclick=()=>{
+              notify('locate');
+              if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+                  typeof InspectableController !== 'undefined' && InspectableController) {
+                InspectableController.preview(InspectableItems.from('si_hazard', t, { index: i }));
+              } else {
+                locateTarget({x_mm:t.xy_mm[0],y_mm:t.xy_mm[1]},
+                  {mode:'internal',net:t.net||t.nets?.[0],layer:t.layer,label:t.ref||t.net});
+              }
+            };
             tr.onkeydown=e=>{if(e.key==='Enter') tr.click();};
           });
         } else if (action==='xtalk'||action==='exposure') {
@@ -1297,8 +1352,16 @@
             if (!t) return;
             tr.className='row-clickable';
             tr.tabIndex=0;
-            tr.onclick=()=>{ notify('locate'); locateTarget({x_mm:t.start_mm[0],y_mm:t.start_mm[1]},
-              {net:t.victim,layer:t.layer,label:'串扰 '+t.victim}); };
+            tr.onclick=()=>{
+              notify('locate');
+              if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+                  typeof InspectableController !== 'undefined' && InspectableController) {
+                InspectableController.preview(InspectableItems.from('si_crosstalk', t, { index: i }));
+              } else {
+                locateTarget({x_mm:t.start_mm[0],y_mm:t.start_mm[1]},
+                  {mode:'internal',net:t.victim,layer:t.layer,label:'串扰 '+t.victim});
+              }
+            };
             tr.onkeydown=e=>{ if(e.key==='Enter') tr.click(); };
           });
         } else if (action==='pdntarget') {

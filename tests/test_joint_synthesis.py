@@ -223,7 +223,7 @@ def test_goal_minimizes_cardinality_and_does_not_claim_infeasible_target(target,
     assert len(report["patches"]) == size
 
 
-def test_joint_power_return_trace_and_dnp_vs_fresh_direct_and_sampled_masks():
+def test_joint_power_return_trace_and_dnp_vs_fresh_direct_and_sampled_masks(enable_trace_widening):
     b, t, cfg = case()
     original = deepcopy(b)
     plan = plan_joint_synthesis(b, t, {**cfg, "include_curves": True})
@@ -350,7 +350,7 @@ class DiskFixture:
 
 
 @pytest.mark.parametrize("fail", [True, False])
-def test_transaction_commits_or_rolls_back_the_entire_physical_batch(tmp_path, fail):
+def test_transaction_commits_or_rolls_back_the_entire_physical_batch(enable_trace_widening, tmp_path, fail):
     b, t, cfg = case()
     plan = plan_joint_synthesis(b, t, cfg)
     disk = DiskFixture(b, plan, tmp_path / "journal.json", fail)
@@ -389,7 +389,7 @@ def test_model_label_cannot_turn_unrouted_pads_into_a_new_capacitor():
     assert pool.blocked["no_routed_site"] == 1
 
 
-def test_stm32_joint_cli_mcp_http_and_blind_file_seal(tmp_path: Path, capsys):
+def test_stm32_joint_cli_mcp_http_and_blind_file_seal(enable_trace_widening, tmp_path: Path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main as cli_main
     from eprjphys.demo import demo_board_bytes

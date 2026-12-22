@@ -109,7 +109,7 @@ def test_patch_write_requires_separate_tool(
 
 
 @pytest.mark.parametrize("stitch", [False, True])
-def test_native_patch_target_and_receipt(tmp_path, monkeypatch, stitch):
+def test_native_patch_target_and_receipt(enable_trace_widening, tmp_path, monkeypatch, stitch):
     from eprjphys import pipeline
     from test_pipeline import _MockBoardAdapter, _write_minimal_epcb2
 

@@ -14,7 +14,7 @@ from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.patching.drc import complete_drc
 from eprjphys.patching.gate import PatchGate, invalidated_models_for_patch
 from eprjphys.patching.generator import verify_patch_clearance
-from eprjphys.patching.line_edits import is_line_plan, line_edits, same_line
+from eprjphys.patching.line_edits import fill_polygons, is_line_plan, line_edits, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.transaction import (
     EvidenceStatus,
@@ -52,12 +52,36 @@ def _site(board, patch):
         )
     if is_line_plan(patch):
         # Use a canonical ledger index, not rounded absolute coordinates:
-        # a missing bevel, extra line or changed width must fail readback.
+        # a missing bevel, fill, extra line or changed width must fail readback.
         targets = [t for pair in line_edits(patch) for t in pair if t is not None]
-        return sorted(
-            (i, line.editable) for i, target in enumerate(targets)
-            for line in board.traces if same_line(target, line)
+        line_hits = sorted(
+            ("line", i, line.editable)
+            for i, target in enumerate(targets)
+            for line in board.traces
+            if same_line(target, line)
         )
+        fills = fill_polygons(patch)
+        fill_hits = []
+        if fills:
+            from shapely.geometry import Polygon
+
+            board_polys = [
+                (p.net, p.layer, Polygon(p.exterior_mm))
+                for p in board.polygons
+                if len(p.exterior_mm) >= 3
+            ]
+            for i, target_fill in enumerate(fills):
+                t_poly = Polygon(target_fill.exterior_mm)
+                for p_net, p_layer, b_poly in board_polys:
+                    if (
+                        p_net == target_fill.net
+                        and p_layer == target_fill.layer
+                        and b_poly.is_valid
+                        and t_poly.is_valid
+                        and t_poly.symmetric_difference(b_poly).area <= 1e-4
+                    ):
+                        fill_hits.append(("fill", i, True))
+        return sorted(line_hits + fill_hits)
     if patch.kind == PatchKind.WIDEN_TRACE:
         a, b = p["start_mm"], p["end_mm"]
         return sorted(
@@ -93,7 +117,11 @@ def _transitions(board, patches, constraints):
             raise ValueError("Virtual batch skipped a patch.")
         name = patch.patch_id
         after = {**current, name: _site(board, patch)}
-        count = len(line_edits(patch)) if is_line_plan(patch) else 1
+        count = (
+            len(line_edits(patch)) + len(fill_polygons(patch))
+            if is_line_plan(patch)
+            else 1
+        )
         if len(after[name]) != count or after == current:
             raise ValueError("Ambiguous or ineffective virtual edit.")
         phase = (

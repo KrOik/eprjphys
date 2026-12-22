@@ -41,6 +41,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
   background: var(--bg-recessed);
@@ -148,8 +149,10 @@
 .wsv-lock-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-1);
   flex-shrink: 0;
+  max-width: 100%;
 }
 
 /* Inline Composer Bar (Commit Snapshot / Release Tag / New Branch) */
@@ -216,6 +219,20 @@
   .wsv-sidebar {
     width: 152px;
     flex: 0 0 152px;
+  }
+}
+
+@media (max-width: 480px) {
+  .wsv-split {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .wsv-sidebar {
+    width: 100%;
+    flex: 0 0 auto;
+    max-height: 160px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-seam);
   }
 }
 

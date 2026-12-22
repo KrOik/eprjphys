@@ -131,7 +131,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="0.85V SoC/FPGA 核心轨",
         group="核心与内存 (Core / DDR)",
         source="AMD/Xilinx DS181 / Intel & TI PDN Guidelines",
-        summary="低压大电流内核轨，总容差 ±3%，PCB 直流压降预算 12mV（约 1.4%），建议紧邻完整 GND 平面并配 0201/0402 去耦阵列",
+        summary=(
+            "低压大电流内核轨，总容差 ±3%，PCB 直流压降预算 12mV（约 1.4%），"
+            "建议紧邻完整 GND 平面并配 0201/0402 去耦阵列"
+        ),
         params={
             "net": "VDD_0V85",
             "nominal_voltage_v": 0.85,
@@ -146,7 +149,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="0.90V SoC/FPGA 核心轨",
         group="核心与内存 (Core / DDR)",
         source="AMD/Xilinx DS181 / Intel & TI PDN Guidelines",
-        summary="低压内核轨，总容差 ±3%，PCB 直流压降预算 15mV（约 1.7%），建议低电感回流与远端采样",
+        summary=(
+            "低压内核轨，总容差 ±3%，PCB 直流压降预算 15mV（约 1.7%），"
+            "建议低电感回流与远端采样"
+        ),
         params={
             "net": "VDD_0V9",
             "nominal_voltage_v": 0.90,
@@ -161,7 +167,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.00V FPGA/SoC 核心轨 (Artix-7)",
         group="核心与内存 (Core / DDR)",
         source="AMD/Xilinx DS181 (Artix-7 0.95-1.05V)",
-        summary="典型 1.0V FPGA/SoC 核心轨（±5% 总容差），PCB 直流压降预算 15mV（1.5%），保留瞬态纹波余量",
+        summary=(
+            "典型 1.0V FPGA/SoC 核心轨（±5% 总容差），"
+            "PCB 直流压降预算 15mV（1.5%），保留瞬态纹波余量"
+        ),
         params={
             "net": "VDD_1V0",
             "nominal_voltage_v": 1.00,
@@ -176,7 +185,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.10V DDR5 VDD / VDDQ",
         group="核心与内存 (Core / DDR)",
         source="JEDEC JESD79-5",
-        summary="DDR5 内存主供电（-3%/+6%，1.067-1.166V），PCB 直流压降预算 18mV（≤2%），需连续参考地与低回路电感",
+        summary=(
+            "DDR5 内存主供电（-3%/+6%，1.067-1.166V），"
+            "PCB 直流压降预算 18mV（≤2%），需连续参考地与低回路电感"
+        ),
         params={
             "net": "VDD_DDR5_1V1",
             "nominal_voltage_v": 1.10,
@@ -191,7 +203,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.20V DDR4 VDD / FPGA 核心",
         group="核心与内存 (Core / DDR)",
         source="JEDEC JESD79-4",
-        summary="DDR4 主供电（±5%，1.14-1.26V），PCB 直流压降预算 20mV（约 1.7%），需独立 2.5V VPP 并按引脚配 0.1µF 去耦",
+        summary=(
+            "DDR4 主供电（±5%，1.14-1.26V），PCB 直流压降预算 20mV（约 1.7%），"
+            "需独立 2.5V VPP 并按引脚配 0.1µF 去耦"
+        ),
         params={
             "net": "VDD_DDR4_1V2",
             "nominal_voltage_v": 1.20,
@@ -206,7 +221,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.35V DDR3L VDD",
         group="核心与内存 (Core / DDR)",
         source="JEDEC JESD79-3-1",
-        summary="低电压 DDR3L 主供电（-5%/+7%，1.283-1.45V），PCB 直流压降预算 22mV（≤2%），配合 0.675V VTT 跟踪",
+        summary=(
+            "低电压 DDR3L 主供电（-5%/+7%，1.283-1.45V），"
+            "PCB 直流压降预算 22mV（≤2%），配合 0.675V VTT 跟踪"
+        ),
         params={
             "net": "VDD_DDR3L_1V35",
             "nominal_voltage_v": 1.35,
@@ -221,7 +239,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.50V DDR3 VDD",
         group="核心与内存 (Core / DDR)",
         source="JEDEC JESD79-3",
-        summary="标准 DDR3 主供电（±5%，1.425-1.575V），PCB 直流压降预算 25mV（约 1.7%），每对电源球就近去耦",
+        summary=(
+            "标准 DDR3 主供电（±5%，1.425-1.575V），"
+            "PCB 直流压降预算 25mV（约 1.7%），每对电源球就近去耦"
+        ),
         params={
             "net": "VDD_DDR3_1V5",
             "nominal_voltage_v": 1.50,
@@ -236,7 +257,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="1.80V I/O 与数字逻辑",
         group="数字与模拟 I/O (Logic / Analog)",
         source="JEDEC JESD8-7",
-        summary="1.8V 标准 I/O 轨（标准 ±8.3%，工程设计按 ±5%），PCB 压降预算 30mV（约 1.7%），每 VCC 引脚 100nF + 10µF 储能",
+        summary=(
+            "1.8V 标准 I/O 轨（标准 ±8.3%，工程设计按 ±5%），"
+            "PCB 压降预算 30mV（约 1.7%），每 VCC 引脚 100nF + 10µF 储能"
+        ),
         params={
             "net": "VDD_1V8",
             "nominal_voltage_v": 1.80,
@@ -251,7 +275,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="2.50V I/O / DDR4 VPP",
         group="数字与模拟 I/O (Logic / Analog)",
         source="JEDEC JESD8-5",
-        summary="2.5V I/O 或 DDR4 VPP 轨（±5%-8%），PCB 压降预算 40mV（1.6%），IC 电源 Bank 旁配低 ESR 陶瓷去耦",
+        summary=(
+            "2.5V I/O 或 DDR4 VPP 轨（±5%-8%），PCB 压降预算 40mV（1.6%），"
+            "IC 电源 Bank 旁配低 ESR 陶瓷去耦"
+        ),
         params={
             "net": "VDD_2V5",
             "nominal_voltage_v": 2.50,
@@ -266,7 +293,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="3.30V 数字/MCU 标准轨",
         group="数字与模拟 I/O (Logic / Analog)",
         source="JEDEC JESD8C / JESD8-B",
-        summary="通用 3.3V 数字/MCU 电源轨（±5%，3.135-3.465V），PCB 直流压降预算 50mV（1.5%），每 VDD 引脚 100nF + 4.7-10µF 储能",
+        summary=(
+            "通用 3.3V 数字/MCU 电源轨（±5%，3.135-3.465V），"
+            "PCB 直流压降预算 50mV（1.5%），每 VDD 引脚 100nF + 4.7-10µF 储能"
+        ),
         params={
             "net": "3V3",
             "nominal_voltage_v": 3.30,
@@ -281,14 +311,20 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="3.30V 高速 PHY/时钟严苛轨",
         group="数字与模拟 I/O (Logic / Analog)",
         source="TI / ST MCU PDN Guidelines",
-        summary="严苛 3.3V 轨（±3%，3.201-3.399V），面向高速 PHY、时钟源与参考电源，PCB 压降预算 33mV（1.0%）",
+        summary=(
+            "严苛 3.3V 轨（±3%，3.201-3.399V），"
+            "面向高速 PHY、时钟源与参考电源，PCB 压降预算 33mV（1.0%）"
+        ),
         params={
             "net": "3V3_DIG",
             "nominal_voltage_v": 3.30,
             "max_current_a": 1.0,
             "max_ir_drop_mv": 33.0,
             "return_gnd_net": "GND",
-            "note": "3.3V Tight (±3%, 3.201-3.399V); high-speed PHY/clock/ADC ref, star or plane feed",
+            "note": (
+                "3.3V Tight (±3%, 3.201-3.399V); high-speed PHY/clock/ADC ref, "
+                "star or plane feed"
+            ),
         },
     ),
     _preset(
@@ -296,14 +332,20 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="3.30V 模拟电源 AVDD",
         group="数字与模拟 I/O (Logic / Analog)",
         source="TI AN / ST AN5036",
-        summary="低纹波模拟 3.3V（±2%-3%，纹波 <10mVpp），PCB 压降预算 25mV（≤1%），建议经低噪 LDO 或磁珠滤波并回流至安静 AGND",
+        summary=(
+            "低纹波模拟 3.3V（±2%-3%，纹波 <10mVpp），PCB 压降预算 25mV（≤1%），"
+            "建议经低噪 LDO 或磁珠滤波并回流至安静 AGND"
+        ),
         params={
             "net": "AVDD_3V3",
             "nominal_voltage_v": 3.30,
             "max_current_a": 0.2,
             "max_ir_drop_mv": 25.0,
             "return_gnd_net": "AGND",
-            "note": "3.3V Analog AVDD (±2-3%, <10mVpp ripple); low-noise LDO/ferrite bead + quiet AGND",
+            "note": (
+                "3.3V Analog AVDD (±2-3%, <10mVpp ripple); "
+                "low-noise LDO/ferrite bead + quiet AGND"
+            ),
         },
     ),
     _preset(
@@ -311,7 +353,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="5.00V USB VBUS 供电轨",
         group="接口与总线 (USB / System Bus)",
         source="USB-IF USB 2.0/3.2 & Type-C Spec",
-        summary="USB VBUS 源端 5V ±5%（4.75-5.25V），板内 PCB 压降预算 80mV（50-100mV），需下游储能电容、ESD 与限流开关",
+        summary=(
+            "USB VBUS 源端 5V ±5%（4.75-5.25V），"
+            "板内 PCB 压降预算 80mV（50-100mV），需下游储能电容、ESD 与限流开关"
+        ),
         params={
             "net": "VBUS_5V",
             "nominal_voltage_v": 5.00,
@@ -326,7 +371,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="5.00V 逻辑与外设供电轨",
         group="接口与总线 (USB / System Bus)",
         source="JEDEC / 5V CMOS & TTL Standard",
-        summary="常规 5V 逻辑/外设电源轨（±5%，4.75-5.25V），PCB 压降预算 80mV（1.6%），每 IC 配 100nF + 10-47µF 储能",
+        summary=(
+            "常规 5V 逻辑/外设电源轨（±5%，4.75-5.25V），"
+            "PCB 压降预算 80mV（1.6%），每 IC 配 100nF + 10-47µF 储能"
+        ),
         params={
             "net": "5V",
             "nominal_voltage_v": 5.00,
@@ -341,7 +389,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="9.00V USB PD 3.0 电源轨",
         group="接口与总线 (USB / System Bus)",
         source="USB-IF USB PD 3.0",
-        summary="USB PD 9V 档位（±5%，8.55-9.45V），PCB 压降预算 100mV（~1.1%），需 ≥25V 耐压 MLCC 与宽铜皮",
+        summary=(
+            "USB PD 9V 档位（±5%，8.55-9.45V），PCB 压降预算 100mV（~1.1%），"
+            "需 ≥25V 耐压 MLCC 与宽铜皮"
+        ),
         params={
             "net": "VBUS_9V",
             "nominal_voltage_v": 9.00,
@@ -356,7 +407,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="12.0V USB PD 3.0 电源轨",
         group="接口与总线 (USB / System Bus)",
         source="USB-IF USB PD 3.0",
-        summary="USB PD 12V 档位（±5%，11.4-12.6V），PCB 压降预算 120mV（1.0%），需 ≥25V 耐压 MLCC 与宽铜皮",
+        summary=(
+            "USB PD 12V 档位（±5%，11.4-12.6V），PCB 压降预算 120mV（1.0%），"
+            "需 ≥25V 耐压 MLCC 与宽铜皮"
+        ),
         params={
             "net": "VBUS_12V",
             "nominal_voltage_v": 12.00,
@@ -371,7 +425,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="15.0V USB PD 3.0 电源轨",
         group="接口与总线 (USB / System Bus)",
         source="USB-IF USB PD 3.0",
-        summary="USB PD 15V 档位（±5%，14.25-15.75V），PCB 压降预算 150mV（1.0%），需 ≥25V/35V 耐压 MLCC",
+        summary=(
+            "USB PD 15V 档位（±5%，14.25-15.75V），PCB 压降预算 150mV（1.0%），"
+            "需 ≥25V/35V 耐压 MLCC"
+        ),
         params={
             "net": "VBUS_15V",
             "nominal_voltage_v": 15.00,
@@ -386,7 +443,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="20.0V USB PD 3.0 电源轨 (最高 5A)",
         group="接口与总线 (USB / System Bus)",
         source="USB-IF USB PD 3.0",
-        summary="USB PD 20V 档位（±5%，19.0-21.0V，3A-5A），PCB 压降预算 200mV（1.0%），需 ≥35V 耐压电容与 2oz 铜皮",
+        summary=(
+            "USB PD 20V 档位（±5%，19.0-21.0V，3A-5A），"
+            "PCB 压降预算 200mV（1.0%），需 ≥35V 耐压电容与 2oz 铜皮"
+        ),
         params={
             "net": "VBUS_20V",
             "nominal_voltage_v": 20.00,
@@ -401,7 +461,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="12.0V PCIe / 系统主总线",
         group="接口与总线 (USB / System Bus)",
         source="PCI-SIG PCIe CEM Spec",
-        summary="PCIe 插槽及系统 12V 主总线（±8%，11.04-13.04V），PCB 压降预算 180mV（1.5%），大电流建议 2oz 铜与电解+陶瓷混合储能",
+        summary=(
+            "PCIe 插槽及系统 12V 主总线（±8%，11.04-13.04V），"
+            "PCB 压降预算 180mV（1.5%），大电流建议 2oz 铜与电解+陶瓷混合储能"
+        ),
         params={
             "net": "12V",
             "nominal_voltage_v": 12.00,
@@ -416,7 +479,10 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         name="24.0V 工业 PLC 电源总线",
         group="接口与总线 (USB / System Bus)",
         source="IEC 61131-2",
-        summary="工业 24V 总线（-15%/+20%，20.4-28.8V，纹波 ≤5%），PCB 压降预算 300mV（1.25%），需 TVS 浪涌防护与 50V 耐压电容",
+        summary=(
+            "工业 24V 总线（-15%/+20%，20.4-28.8V，纹波 ≤5%），"
+            "PCB 压降预算 300mV（1.25%），需 TVS 浪涌防护与 50V 耐压电容"
+        ),
         params={
             "net": "24V",
             "nominal_voltage_v": 24.00,
@@ -1012,7 +1078,10 @@ _REGULATOR_PRESETS: tuple[dict[str, Any], ...] = (
         name="MT3608 (24V 异步 Boost 升压)",
         group="升压 / 升降压 (Boost / Buck-Boost)",
         source="Aerosemi MT3608 Datasheet",
-        summary="常用 1.2MHz 异步升压，Vin 2.0-24V，Vout 最高 28V，2A 开关管（约 1A 输出），效率 90-93%",
+        summary=(
+            "常用 1.2MHz 异步升压，Vin 2.0-24V，Vout 最高 28V，"
+            "2A 开关管（约 1A 输出），效率 90-93%"
+        ),
         params={
             "kind": "switcher",
             "input_net": "5V",
@@ -1032,7 +1101,10 @@ _REGULATOR_PRESETS: tuple[dict[str, Any], ...] = (
         name="TPS61022 (3A 同步 Boost 升压)",
         group="升压 / 升降压 (Boost / Buck-Boost)",
         source="TI TPS61022 Datasheet",
-        summary="大电流同步升压，Vin 0.5-5.5V，Vout 2.2-5.5V（3.6V→5V@3A），1MHz，效率 94.7%，Iq=26µA",
+        summary=(
+            "大电流同步升压，Vin 0.5-5.5V，Vout 2.2-5.5V（3.6V→5V@3A），"
+            "1MHz，效率 94.7%，Iq=26µA"
+        ),
         params={
             "kind": "switcher",
             "input_net": "VBAT",
@@ -1052,7 +1124,10 @@ _REGULATOR_PRESETS: tuple[dict[str, Any], ...] = (
         name="TPS63020 (四开关 Buck-Boost)",
         group="升压 / 升降压 (Boost / Buck-Boost)",
         source="TI TPS63020 Datasheet",
-        summary="锂电池稳压利器，Vin 1.8-5.5V，Vout 1.2-5.5V，降压 3A / 升压 2A，2.4MHz，效率最高 96%",
+        summary=(
+            "锂电池稳压利器，Vin 1.8-5.5V，Vout 1.2-5.5V，"
+            "降压 3A / 升压 2A，2.4MHz，效率最高 96%"
+        ),
         params={
             "kind": "switcher",
             "input_net": "VBAT",
@@ -1131,7 +1206,10 @@ _LOAD_PRESETS: tuple[dict[str, Any], ...] = (
         name="ESP32-S3 Wi-Fi 发射负载",
         group="微控制器 / 无线 SoC (MCU / RF)",
         source="Espressif ESP32-S3 Datasheet",
-        summary="3.3V 供电，平均发射 120mA，802.11b +21dBm 突发峰值 340mA（高 di/dt），需就近 10-22µF 储能",
+        summary=(
+            "3.3V 供电，平均发射 120mA，802.11b +21dBm 突发峰值 340mA（高 di/dt），"
+            "需就近 10-22µF 储能"
+        ),
         params={
             "net": "3V3",
             "current_a": 0.120,
@@ -1182,7 +1260,10 @@ _LOAD_PRESETS: tuple[dict[str, Any], ...] = (
         name="Artix-7 XC7A35T FPGA 核心",
         group="内存与 FPGA 核心 (DDR / FPGA)",
         source="AMD/Xilinx DS181 (Artix-7)",
-        summary="1.0V 核心轨，静态 95mA + 动态 200-500mA（配置/重 DSP 峰值 1-2A），高 di/dt 同步时钟负载",
+        summary=(
+            "1.0V 核心轨，静态 95mA + 动态 200-500mA（配置/重 DSP 峰值 1-2A），"
+            "高 di/dt 同步时钟负载"
+        ),
         params={
             "net": "VDD_1V0",
             "current_a": 0.400,

@@ -62,6 +62,7 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 .wb-standard .gnd-wb-right .gnd-result-bar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); padding-block:var(--sp-1); }
 .wb-standard .gnd-wb-right .gnd-result-dock .gnd-plot-sweep { flex:1; }
 .wb-standard .gnd-wb-right .gnd-checks { display:grid; grid-template-columns:1fr 1fr; }
+.wb-standard .gnd-wb-right .gnd-plot-setup .gnd-checks { grid-template-columns:repeat(3,max-content); }
 .wb-standard .gnd-wb-right .gnd-checks label { white-space:nowrap; }
 .wb-standard #wbField .tab { border-radius:0; flex:1; }
 .wb-standard .gnd-map-pane #wbGndDock[aria-expanded="true"] { background:var(--accent); color:var(--accent-on); }
@@ -71,7 +72,7 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 .wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) :is(#topoPaths + .topo-bar,#topoDetails) { display:none; }
 .wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) #topoPaths { flex:1 1 auto; }
 .wb-standard .topo-controls { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
-.wb-standard #topoSearchInput { min-width:120px; }
+
 
 /* Placement, conversion, and source metadata share the original inspector. */
 .wb-standard .silk-presets-box { display:none; }
@@ -99,4 +100,7 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 @media (max-width:820px) {
   .wb-standard .flt-workarea { grid-template-columns:minmax(250px,40%) minmax(0,1fr); }
   .wb-standard .flt-topbar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
+}
+@media (max-width:780px) {
+  .wb-standard .flt-workarea { grid-template-columns:minmax(0,1fr); }
 }

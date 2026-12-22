@@ -178,18 +178,18 @@ class Scene:
                 if not polys and p.plated and p.drill_mm > 0 and len(p.copper_polygons) == 1:
                     polys = p.copper_polygons
                 for poly in polys:
-                    yield Feature(_region(poly.exterior_mm, poly.holes_mm), p.net)
+                    yield Feature(_region(poly.exterior_mm, poly.holes_mm), p.net, kind="pad")
             elif (p.plated and p.drill_mm > 0 or _on_layer(layer, p.layer)) and (
                 p.width_mm > 0 and p.height_mm > 0
             ):
-                yield Feature(pad_shape(p), p.net)
+                yield Feature(pad_shape(p), p.net, kind="pad")
         for v in b.vias:
             if all(name in self.layers for name in (layer, v.start_layer, v.end_layer)):
                 lo, hi = sorted((self.layers.index(v.start_layer), self.layers.index(v.end_layer)))
                 if not lo <= self.layers.index(layer) <= hi:
                     continue
             center = Point(v.x_mm, v.y_mm)
-            yield Feature(center, v.net, v.pad_mm / 2)
+            yield Feature(center, v.net, v.pad_mm / 2, kind="via")
             yield Feature(center, v.net, v.drill_mm / 2, "hole")
 
     def window(self, net, layer, axis, reach):
@@ -223,24 +223,87 @@ class Scene:
             if self.layers and t.layer not in self.layers:
                 raise ValueError("unknown_copper_layer")
             line = LineString([t.start_mm, *(p.end_mm for p in r.pieces)])
-            win = self.window(t.net, t.layer, line, max(p.width_mm for p in r.pieces))
+            chamfer_reach = max(
+                (line.distance(Point(pt)) for ring in r.chamfers for pt in ring),
+                default=0.0,
+            )
+            win = self.window(
+                t.net,
+                t.layer,
+                line,
+                max(max(p.width_mm for p in r.pieces), chamfer_reach + BIND_MM),
+            )
             source = None
+            own_pads = [f.shape for f in win.own if f.kind == "pad"]
             if r.source:
                 source = win.bind(self.board, r.source)
                 if source in replaced:
                     raise ValueError("duplicate_route")
                 replaced.add(source)
+                if r.chamfers:
+                    width = max(max(p.width_mm for p in r.pieces), r.source.width_mm)
+                    route_metal = shp.union_all(
+                        [
+                            LineString([p.start_mm, p.end_mm]).buffer(
+                                p.width_mm / 2, quad_segs=16
+                            )
+                            for p in r.pieces
+                        ]
+                    )
+                    touching_terms = [
+                        f.shape.buffer(f.radius, quad_segs=16) if f.radius else f.shape
+                        for f in win.own
+                        if f.kind in {"pad", "via"}
+                        and (
+                            f.shape.distance(Point(r.source.start_mm))
+                            <= r.source.width_mm / 2 + f.radius + 0.01
+                            or f.shape.distance(Point(r.source.end_mm))
+                            <= r.source.width_mm / 2 + f.radius + 0.01
+                        )
+                    ]
+                    envelope_r = max(width / 2, self.limits.maximum / 2) + BIND_MM
+                    local_hull = shp.union_all(
+                        [line.buffer(envelope_r, cap_style="flat"), *touching_terms]
+                    ).convex_hull.buffer(BIND_MM * 4)
+                    for points in r.chamfers:
+                        poly = Polygon(points)
+                        if (
+                            not poly.is_valid
+                            or poly.is_empty
+                            or poly.interiors
+                            or poly.area <= 1e-7
+                            or not local_hull.covers(poly)
+                            or poly.distance(route_metal) > BIND_MM * 4
+                            or win.slack(poly, 0)[0] < -1e-10
+                            or any(poly.intersection(pad).area > 1e-10 for pad in own_pads)
+                        ):
+                            raise ValueError("invalid_chamfer")
             else:
                 self._validate_strap(win, t, line, r.support)
             for p in r.pieces:
+                if r.source and r.is_fill_only and p is r.main:
+                    continue
+                if (
+                    r.source
+                    and p.width_mm > r.source.width_mm
+                    and any(
+                        LineString([p.start_mm, p.end_mm]).distance(pad) < p.width_mm / 2 - 1e-9
+                        for pad in own_pads
+                    )
+                ):
+                    raise ValueError("fixed_pad")
                 problem = win.check(p)
                 if problem:
                     raise ValueError(problem)
                 if any(same_line(q, p) for _, q in pending) or any(
-                    f.trace_index is not None and same_line(self.board.traces[f.trace_index], p)
+                    f.trace_index is not None
+                    and f.trace_index != source
+                    and same_line(self.board.traces[f.trace_index], p)
                     for f in win.own
                 ):
                     raise ValueError("duplicate_line")
+                if r.source and p is r.main and same_line(r.source, p):
+                    continue
                 pending.append((source if p is r.main else None, p))
         return pending
 

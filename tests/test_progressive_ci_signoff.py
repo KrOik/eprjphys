@@ -129,7 +129,12 @@ def test_progress_is_observational_even_if_callback_mutates_and_raises(monkeypat
     manifest.waivers = [
         WaiverEntry("OLD_RULE", reason="Old", approved_by="test", expires_on="2020-01-01")
     ]
-    manifest.targets["pr-fast"].stages = ["integrity", "bom_netlist", "semantic_diff", "constraints"]
+    manifest.targets["pr-fast"].stages = [
+        "integrity",
+        "bom_netlist",
+        "semantic_diff",
+        "constraints",
+    ]
     expected = ci_runner.run_ci_pipeline(BOARD, manifest=manifest, now_date="2026-06-01")
     snapshots = []
 

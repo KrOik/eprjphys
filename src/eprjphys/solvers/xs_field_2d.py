@@ -16,7 +16,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu, spsolve
 from shapely import STRtree
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from eprjphys.core.accuracy_catalog import tags
@@ -74,10 +74,14 @@ def _is_reference_polygon(board, poly) -> bool:
 class ReferenceCopperIndex:
     """Per-layer STRtree spatial index of pre-validated ground/power reference polygons."""
 
-    def __init__(self, board) -> None:
+    def __init__(self, board, *, net: str | None = None) -> None:
         self._by_layer: dict[str, tuple[STRtree, list[Polygon]]] = {}
+        self._nets: dict[str, list[str]] = {}
+        self._openings: dict[str, STRtree] = {}
         by_layer_polys: dict[str, list[Polygon]] = {}
         for poly in board.polygons:
+            if net is not None and poly.net != net:
+                continue
             if not _is_reference_polygon(board, poly) or len(poly.exterior_mm) < 3:
                 continue
             shp = Polygon(poly.exterior_mm, poly.holes_mm)
@@ -85,12 +89,10 @@ class ReferenceCopperIndex:
                 shp = shp.buffer(0)
             if shp.is_empty:
                 continue
-            if shp.geom_type == "Polygon":
-                by_layer_polys.setdefault(poly.layer, []).append(shp)
-            elif hasattr(shp, "geoms"):
-                by_layer_polys.setdefault(poly.layer, []).extend(
-                    g for g in shp.geoms if g.geom_type == "Polygon" and not g.is_empty
-                )
+            for piece in getattr(shp, "geoms", (shp,)):
+                if piece.geom_type == "Polygon" and not piece.is_empty:
+                    by_layer_polys.setdefault(poly.layer, []).append(piece)
+                    self._nets.setdefault(poly.layer, []).append(poly.net)
         for layer, polys in by_layer_polys.items():
             if polys:
                 self._by_layer[layer] = (STRtree(polys), polys)
@@ -105,6 +107,41 @@ class ReferenceCopperIndex:
         tree, polys = entry
         idxs = tree.query(geom, predicate="intersects")
         return [polys[int(i)] for i in idxs]
+
+    def covering_by_net(self, layer: str, geom) -> dict:
+        """Only a continuous pour on one net can act as the local reference."""
+        if layer not in self._by_layer:
+            return {}
+        tree, polys = self._by_layer[layer]
+        groups = {}
+        for i in tree.query(geom, predicate="intersects"):
+            groups.setdefault(self._nets[layer][i], []).append(polys[i])
+        result = {}
+        for net, hits in groups.items():
+            copper = hits[0] if len(hits) == 1 else unary_union(hits)
+            if copper.covers(geom):
+                result[net] = copper
+        return result
+
+    def circular_opening_mm(self, layer: str, x_mm: float, y_mm: float) -> float | None:
+        """Diameter of a round, concentric void. Do not treat splits as antipads."""
+        if layer not in self._by_layer:
+            return None
+        if layer not in self._openings:
+            polygons = self._by_layer[layer][1]
+            self._openings[layer] = STRtree(
+                [Polygon(hole) for poly in polygons for hole in poly.interiors]
+            )
+        tree = self._openings[layer]
+        for i in tree.query(Point(x_mm, y_mm), predicate="within"):
+            coords = np.asarray(tree.geometries[i].exterior.coords)[:-1]
+            if len(coords) < 8:
+                continue
+            radii = np.linalg.norm(coords - [x_mm, y_mm], axis=1)
+            # Allow polygon rounding, but reject an off-centre or oblong cutout.
+            if radii.min() >= 0.98 * radii.max():
+                return float(2 * np.median(radii))
+        return None
 
 
 LayerReferenceCopperIndex = ReferenceCopperIndex
@@ -748,6 +785,58 @@ def solve_cross_section(
             )[:-cache_size]:
                 old.unlink()
     return result
+
+
+def via_fringe_half_f(
+    barrel_mm, pad_mm, aperture_mm, return_mm, er, length_mm, *, tip_er=1.0,
+    foil_mm=0.035, resolution=5, return_bulk=False,
+):
+    """Excess C on one side of a plane, using radii in mm and a coaxial return.
+
+    A zero length denotes the end face, with fringing into the exterior medium.
+    For an interior plane the symmetry boundary is halfway to the next plane.
+    Remove the energy of the same length of uniform coax on the same radial grid.
+    When requested, also return the portion stored in the lossy substrate.
+    """
+    if not (
+        0 < barrel_mm <= pad_mm < aperture_mm <= return_mm < math.inf
+        and 0 <= length_mm < math.inf and 0 < foil_mm < math.inf
+        and 1 <= er < math.inf and 1 <= tip_er < math.inf and resolution >= 1
+    ):
+        raise ValueError("Invalid axial fringe cell")
+    gap = aperture_mm - pad_mm
+    tip = length_mm == 0
+    height = foil_mm / 2 + 6 * gap if tip else length_mm
+    face = min(foil_mm / 2, height)
+    r = _axis([0, barrel_mm, pad_mm, aperture_mm, return_mm], gap, resolution)
+    z = _axis([0, face, height], gap, resolution)
+    x, y = (a.ravel() for a in np.meshgrid(r, z))
+    eps = np.where(z[1:, None] <= face + 1e-9, er, tip_er if tip else er)
+    radial = (r[1:] + r[:-1]) / 2
+    matrix = _volume(r, z, radial[None, :] * eps)
+    foil = y <= face + 1e-9
+    pos = (x <= pad_mm + 1e-9) & foil
+    neg = (x >= aperture_mm - 1e-9) & foil
+    base = 0.0
+    if not tip:
+        pos |= x <= barrel_mm + 1e-9
+        neg |= x >= return_mm - 1e-9
+        # Series combination of radial cells. This tends to er*h/log(b/a).
+        inside = radial > barrel_mm
+        base = er * height / np.sum(np.diff(r)[inside] / radial[inside])
+    free = ~(pos | neg)
+    phi = pos.astype(float)
+    phi[free] = spsolve(matrix[free][:, free], -(matrix @ phi)[free])
+    scale = 2 * np.pi * EPS0 * 1e-3
+    cap = float(max(0.0, phi @ (matrix @ phi) - base) * scale)
+    if not return_bulk:
+        return cap
+    if not tip or tip_er == er:
+        return cap, cap
+    # Use the solved potential on the dielectric cells alone. Re-solving
+    # with the air cells removed would redistribute the electric field.
+    bulk = _volume(r, z, radial[None, :] * er * (z[1:, None] <= face + 1e-9))
+    return cap, float(np.clip(phi @ (bulk @ phi) * scale, 0.0, cap))
 
 
 def axisymmetric_capacitance(

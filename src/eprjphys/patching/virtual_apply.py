@@ -30,7 +30,7 @@ from eprjphys.core.net_classification import is_ground_like_net
 from eprjphys.patching.corridor import Scene, _on_layer
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.line_edits import is_line_plan, parse_routes, same_line
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 
 DEFAULT_VIA_DRILL_MM = 0.3
 DEFAULT_VIA_PAD_MM = 0.6
@@ -1056,14 +1056,25 @@ def apply_patches_to_geometry(
     invalidated: set[str] = set()
 
     for patch in patches:
+        if widening_disabled(patch.kind):
+            skipped.append((patch.patch_id, "unsupported_kind"))
+            continue
         if is_line_plan(patch):
             # Compile and bind the entire edit ledger before mutating the
             # clone. A stale third segment must not leave two partial edits.
             try:
-                edits = Scene(patched, params=patch.params).validate(parse_routes(patch))
+                routes = parse_routes(patch)
+                edits = Scene(patched, params=patch.params).validate(routes)
             except (TypeError, ValueError) as exc:
                 reason = str(exc)
             else:
+                for route in routes:
+                    for points in route.chamfers:
+                        patched.polygons.append(
+                            CopperPolygon(patch.net, patch.layer, (*points, points[0]))
+                        )
+                    if route.is_fill_only:
+                        widened += 1
                 for index, line in edits:
                     if index is None:
                         patched.traces.append(line)

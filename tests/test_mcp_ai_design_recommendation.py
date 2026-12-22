@@ -165,6 +165,7 @@ def demo_ref():
 COMMON = dict(net="3V3", dx_mm=0.5, skip_return_path=True, limit=20)
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_proposed_routes_replay_without_retyping_or_losing_geometry():
     proposal = call("patch_propose", board_ref=demo_ref(), **COMMON)
     routes = {p["kind"]: p for p in proposal["patches"]}
@@ -197,6 +198,7 @@ def test_proposed_routes_replay_without_retyping_or_losing_geometry():
     )
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp_path):
     path = _write_mini_eprj3(tmp_path / "before.eprj3")
     other = _write_mini_eprj3(tmp_path / "other.eprj3")
@@ -236,6 +238,7 @@ def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp
     assert file.read_bytes() == changed
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_hotspots_and_explicit_edits_report_partial_and_blocked():
     ref = demo_ref()
     solved = call("power_solve", board_ref=ref, **COMMON)
@@ -371,6 +374,7 @@ def test_joint_explicit_inputs_override_intent_without_changing_model_source():
 
 
 @pytest.mark.parametrize("family", ["strap", "mixed"])
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_controlled_geometry_and_typed_handles_match_on_coupons(tmp_path, monkeypatch, family):
     if family == "strap":
         board = coupon("neck")
@@ -448,6 +452,7 @@ def _two_revisions(folder):
     return before, after
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path):
     before, after = _two_revisions(tmp_path)
     inputs = _file_hashes(before, after)
@@ -540,6 +545,7 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
     assert _file_hashes(before, after) == inputs
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_direct_mlcc_preview_reports_true_limits_and_per_item_rejections():
     from eprjphys.solvers.joint_impedance import TDK_FITS
 
@@ -654,6 +660,7 @@ def test_typed_ground_and_custom_vias_remain_on_their_declared_nets(tmp_path, mo
     assert len(board.vias) == 2
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     board = load_board(demo_board_path())
     intent = draft_power_intent_from_board(board)
@@ -708,6 +715,7 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     assert full_study["verification"]["status"] == "passed"
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_joint_and_dc_solve_report_current_provenance_and_scale_linearly():
     ref = demo_ref()
     intent = str(Path(demo_board_path()).with_name("power-intent.yaml"))
@@ -731,6 +739,7 @@ def test_joint_and_dc_solve_report_current_provenance_and_scale_linearly():
         assert joint == pytest.approx(samples[0][1], rel=1e-8)
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_singleton_reporting_reuses_evaluations_and_keeps_original_order(monkeypatch):
     from eprjphys.patching.joint_search import Search
     from eprjphys.solvers.joint_fields import JointFields
@@ -882,7 +891,13 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         DO_NOT_TRACK="1",
     )
     with subprocess.Popen(
-        [sys.executable, "-B", "-m", "eprjphys.mcp.server", "--dynamic-toolsets", "false"],
+        [
+            sys.executable, "-B", "-c",
+            "import runpy; from eprjphys.patching import models; "
+            "models.TRACE_WIDENING_ENABLED = True; "
+            "runpy.run_module('eprjphys.mcp.server', run_name='__main__')",
+            "--dynamic-toolsets", "false",
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         cwd=tmp_path,
@@ -1167,6 +1182,7 @@ def test_cli_http_and_mcp_honor_the_same_intent_and_study_conditions(tmp_path, m
     assert _file_hashes(board, intent, config_file) == inputs
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_intent_temperature_distribution_precedence_and_source_snapshot(tmp_path):
     before, after = _two_revisions(tmp_path)
     file = tmp_path / "intent.yaml"
@@ -1342,6 +1358,7 @@ def test_invalid_preview_missing_board_fails_at_rpc_preflight():
     assert not answer["ok"] and answer["error_code"] == "INVALID_ARGUMENT"
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path, monkeypatch):
     board, _, config = case()
     monkeypatch.setattr(pipeline, "load_board_cached", lambda *a, **kw: board)
@@ -1419,3 +1436,21 @@ def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path,
         and "Duplicate patch ID" in duplicate["message"]
     )
     assert board.traces[0] == t
+
+
+def test_release_hotspots_keep_measurements_without_widening_candidates():
+    ref = demo_ref()
+    solved = call("power_solve", board_ref=ref, **COMMON)
+    assert solved["top_hotspots"][0]["current_width_mm"] > 0
+    for row in solved["top_hotspots"]:
+        assert not {"widen_trace", "shove_trace"}.intersection(row.get("candidate_directions", []))
+    assert not any("trial_width_range_mm" in t for t in solved.get("editable_targets", []))
+    proposal = call("patch_propose", board_ref=ref, **COMMON)
+    assert proposal["dry_run"]
+    assert not any(p["kind"] in {"widen_trace", "shove_trace"} for p in proposal.get("patches", []))
+    trial = call(
+        "patch_preview", board_ref=ref, **COMMON,
+        candidate_patches=[dict(kind="widen_trace", trace_index=172, target_width_mm=1.143)],
+    )
+    assert not trial.get("applied_patch_ids")
+    assert trial["skipped_patches"][0]["reason"] == "unsupported_kind"

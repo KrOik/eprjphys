@@ -60,13 +60,14 @@ def _source_stamp(path: Path) -> bytes:
     else:
         sources = [path]
     from eprjphys.core.vault_crypto import vault_key_fingerprint
+    from eprjphys.vcs.archive import compute_file_sha256
 
     stamp = hashlib.sha256(vault_key_fingerprint().encode())
     for part in sources:
         stamp.update(str(part).encode("utf8"))
         stamp.update(b"\x00")
-        with part.open("rb") as stream:
-            stamp.update(hashlib.file_digest(stream, "sha256").digest())
+        # Authenticate EPV1 and monitor its content, never its randomized envelope.
+        stamp.update(bytes.fromhex(compute_file_sha256(part)))
     return stamp.digest()
 
 
@@ -150,8 +151,9 @@ class Project:
         from eprjphys.pipeline import compute_board_revision_fingerprint
 
         if self.path.suffix.lower() in {".esch2", ".kicad_sch"}:
-            with self.path.open("rb") as stream:
-                value = hashlib.file_digest(stream, "sha256").hexdigest()
+            from eprjphys.vcs.archive import compute_file_sha256
+
+            value = compute_file_sha256(self.path)
             self._confirm()
             return value
         try:

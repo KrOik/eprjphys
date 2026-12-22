@@ -2,8 +2,8 @@
 schema_version: eprjphys/manifest/v1
 
 project:
-  name: hardware-project
-  board: board.epro2
+  name: "board"
+  board: "board.epro2"
   backend: auto  # auto | jlc | kicad
   intent: null   # optional path to power_intent.yaml
   default_branch: main

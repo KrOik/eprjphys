@@ -1,115 +1,120 @@
-  // Tag our host iframe element (when same-origin) so the extension host entry
-  // can locate the exact dialog even when EasyEDA Pro uses blob: URLs or random IDs.
-  try {
-    if (window.frameElement && typeof window.frameElement.setAttribute === 'function') {
-      window.frameElement.setAttribute('data-eprjphys-panel-id', 'eprjphys_main_panel');
-    }
-  } catch (_eTagFrame) {
-    // Ignore cross-origin frameElement errors
-  }
-
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
   let inspectorUserCollapsed = null; // null = auto by width; true/false = explicit user choice
-  let panelFoldedState = false;
-  let wasPanelCollapsed = false;
-
-  let observedHiddenFrame = false;
   let foldInFlight = null;
-  let revealGeneration = 0;
 
-  function isPanelVisuallyCollapsed() {
-    if (
-      typeof window !== 'undefined' &&
-      ((Number.isFinite(window.innerHeight) && window.innerHeight < PANEL_COLLAPSE_MIN_PX) ||
-        (Number.isFinite(window.innerWidth) && window.innerWidth < PANEL_COLLAPSE_MIN_PX))
-    ) {
-      return true;
-    }
-    try {
-      return isElementVisuallyCollapsed(window.parent, window.frameElement);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isPanelCollapsed() {
-    return panelFoldedState || isPanelVisuallyCollapsed();
-  }
-
-  function markPanelExpanded() {
-    revealGeneration++;
-    observedHiddenFrame = false;
-    panelFoldedState = false;
-    wasPanelCollapsed = false;
-    try {
-      localStorage.removeItem('eprjphys_panel_folded');
-    } catch (_eStorage) {
-      // Ignore storage errors
-    }
-  }
-
-  function dispatchEscapeToHost(hostWin, hostDoc, targetEl) {
-    const dispatchTarget = targetEl || (hostDoc && (hostDoc.activeElement || hostDoc.body)) || hostWin;
-    if (!dispatchTarget || typeof dispatchTarget.dispatchEvent !== 'function') return false;
-    const KeyEvt = (hostWin && hostWin.KeyboardEvent) || KeyboardEvent;
-    const init = {
-      key: 'Escape',
-      code: 'Escape',
-      keyCode: 27,
-      which: 27,
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-    };
-    for (const type of ['keydown', 'keyup']) {
-      const synthetic = new KeyEvt(type, init);
-      try {
-        Object.defineProperty(synthetic, 'keyCode', { value: 27 });
-        Object.defineProperty(synthetic, 'which', { value: 27 });
-      } catch (_eDef) {
-        // Ignore non-configurable keyCode/which
+  // EDA 4.1 routes PCB Escape to the top visible flex dialog, even when
+  // its body is folded. Keep the native single-child title bar in place
+  // without claiming the dialog shortcut or the corresponding keyup.
+  function bindNativeFoldEscape() {
+    const body = window.frameElement?.closest?.('[data-dialog-tagitem="lc_modal_dialog__body"]');
+    const root = body?.closest('[data-render="react"][id$="eprjphys_main_panel"]');
+    if (!root || root.getAttribute('mask') === 'true' || typeof MutationObserver === 'undefined') return;
+    const host = root.ownerDocument.defaultView;
+    const dialog = body.parentElement;
+    const box = root.querySelector('[id$="_dialog_box"]');
+    let previous = null;
+    let maximizedBox = null;
+    let startingDrag = false;
+    function restore() {
+      if (!previous) return;
+      // The native restore button may already have restored the normal bounds.
+      if (maximizedBox && dialog.dataset.maximized === 'true') {
+        Object.assign(box.style, maximizedBox);
+        dialog.style.width = '100%';
       }
-      dispatchTarget.dispatchEvent(synthetic);
+      maximizedBox = null;
+      if (root.style.display === 'grid') root.style.display = previous.display;
+      if (previous.esc === null) root.removeAttribute('esc');
+      else root.setAttribute('esc', previous.esc);
+      previous = null;
     }
-    return true;
-  }
-
-  function releaseFocusToHostCanvas(opts) {
-    const parentWin = window.parent;
-    if (!parentWin || parentWin === window) return false;
+    function sync() {
+      if (startingDrag) return;
+      if (body.style.display !== 'none' && !body.hidden) return restore();
+      if (host.getComputedStyle(root).display !== 'flex') return;
+      if (!previous) previous = { display: root.style.display, esc: root.getAttribute('esc') };
+      // EDA folds the inner dialog but leaves its maximized hit area intact.
+      // Its right-edge calculation also treats "100%" as 100 pixels.
+      if (box && !maximizedBox && dialog.dataset.maximized === 'true') {
+        const { width, height, top } = box.style;
+        maximizedBox = { width, height, top, left: '0px' };
+        box.style.width = box.style.height = 'auto';
+        box.style.left = Math.max(0, host.innerWidth - dialog.offsetWidth) + 'px';
+      }
+      root.style.display = 'grid';
+      root.setAttribute('esc', 'false');
+    }
+    // The native mousedown handler looks up the top flex dialog and refuses
+    // maximized windows. Only expose it for that lookup, never for keydown.
+    function finishDragStart() {
+      if (!startingDrag) return;
+      startingDrag = false;
+      if (maximizedBox) dialog.dataset.maximized = 'true';
+      sync();
+    }
+    function prepareDrag() {
+      if (!previous || root.style.display !== 'grid') return;
+      startingDrag = true;
+      if (maximizedBox) dialog.dataset.maximized = 'false';
+      root.style.display = 'flex';
+      host.setTimeout(finishDragStart, 0); // Fallback if propagation stops.
+    }
+    root.addEventListener('mousedown', prepareDrag, true);
+    root.addEventListener('mousedown', finishDragStart);
+    const observer = new MutationObserver(sync);
+    observer.observe(body, { attributes: true, attributeFilter: ['style', 'hidden'] });
+    // showIFrame restores display:flex even if the body is still folded.
+    observer.observe(root, { attributes: true, attributeFilter: ['style'] });
+    let revealSubscription;
     try {
-      const frame = window.frameElement;
-      const root = frame?.closest?.('[id$="eprjphys_main_panel_dialog_box"], [role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
-        frame?.parentElement;
-      return returnPanelFocus(parentWin, frame, root, document, opts?.forwardEscape ? dispatchEscapeToHost : null);
-    } catch (_) {
-      // A cross-origin frame can only give up its own focus.
-      document.activeElement?.blur?.();
-      try { parentWin.focus(); } catch (_) {}
-      return false;
-    }
+      revealSubscription = eda.sys_MessageBus?.subscribe('eprjphys.panel.reveal', id => {
+        if (id !== 'eprjphys_main_panel' || (body.style.display !== 'none' && !body.hidden)) return;
+        // Let EDA restore its own dimensions and maximized state.
+        const header = dialog.querySelector('[data-dialog-tagitem="lc_modal_dialog__header"]');
+        header?.querySelector('[data-test="fold-down"], [data-test="fold-up"]')?.click();
+      });
+    } catch (_) { /* Standalone iframe without the EDA bus. */ }
+    window.addEventListener('pagehide', () => {
+      try { revealSubscription?.cancel?.(); } catch (_) {}
+      observer.disconnect();
+      root.removeEventListener('mousedown', prepareDrag, true);
+      root.removeEventListener('mousedown', finishDragStart);
+      finishDragStart();
+      restore();
+    }, { once: true });
+    sync();
   }
 
-  function syncPanelCollapsedFocusState(event) {
-    // Backgrounding EDA is unrelated to minimizing the panel.
-    if (document.hidden) return;
-    const hidden = isPanelVisuallyCollapsed();
-    if (hidden) {
-      observedHiddenFrame = true;
-      if (!wasPanelCollapsed || event?.type === 'focus') releaseFocusToHostCanvas();
-      wasPanelCollapsed = true;
-      return;
+  function sanitizeShellStorage() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return;
+      const rawScale = localStorage.getItem('eprjphys.uiScale');
+      if (rawScale !== null) {
+        const n = Number(rawScale);
+        if (!Number.isFinite(n) || n < 75 || n > 130) {
+          localStorage.removeItem('eprjphys.uiScale');
+        }
+      }
+      const rawOrder = localStorage.getItem('eprjphys.railOrder');
+      if (rawOrder !== null) {
+        let validOrder = false;
+        try {
+          const arr = JSON.parse(rawOrder);
+          validOrder = Array.isArray(arr) && arr.every((k) => typeof k === 'string');
+        } catch (_eOrd) {
+          validOrder = false;
+        }
+        if (!validOrder) localStorage.removeItem('eprjphys.railOrder');
+      }
+    } catch (_eSanitize) {
+      // Ignore storage access errors
     }
-    // In worker mode showIFrame cannot call markPanelExpanded directly. A real
-    // focus/click or a hidden -> visible transition confirms the panel is back.
-    if (panelFoldedState && (observedHiddenFrame || event?.type === 'focus' || event?.type === 'pointerdown')) {
-      markPanelExpanded();
-    }
-    observedHiddenFrame = false;
-    if (!panelFoldedState) wasPanelCollapsed = false;
   }
+  sanitizeShellStorage();
 
+  // Explicit cross-probe actions hide the workbench through the SDK. Native
+  // title-bar minimize/restore never enters this path.
   function foldWorkbenchToPcb(toastMessage) {
     if (!foldInFlight) {
       foldInFlight = hideWorkbench(toastMessage).finally(() => { foldInFlight = null; });
@@ -123,27 +128,16 @@
       if (toastMessage) showBanner(toastMessage, 'info');
       return false;
     }
-    const generation = revealGeneration;
     // Omitting the ID would hide/close *all* frames belonging to the extension.
     let hidden = false;
     try { hidden = Boolean(await eda.sys_IFrame.hideIFrame?.(PANEL_ID)); } catch (_) {}
-    if (generation !== revealGeneration) return false;
     if (!hidden) {
       try {
         if (!await eda.sys_IFrame.closeIFrame?.(PANEL_ID)) return false;
       } catch (_) {
         return false;
       }
-      if (generation !== revealGeneration) return false;
     }
-    panelFoldedState = hidden;
-    observedHiddenFrame = isPanelVisuallyCollapsed();
-    try {
-      if (hidden) localStorage.setItem('eprjphys_panel_folded', '1');
-      else localStorage.removeItem('eprjphys_panel_folded');
-    } catch (_) {}
-    wasPanelCollapsed = true;
-    releaseFocusToHostCanvas();
     if (toastMessage) {
       try { eda.sys_Message?.showToastMessage?.(String(toastMessage), 'info', 4); } catch (_) {}
     }
@@ -152,9 +146,6 @@
 
   window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
     foldWorkbenchToPcb,
-    isPanelCollapsed,
-    markPanelExpanded,
-    releaseFocusToHostCanvas,
   });
 
   function syncInspectorCollapseState() {
@@ -216,7 +207,9 @@
       const gitRev = state.gitRevision || (state.vcs && state.vcs.gitRevision) || null;
       const br = vcsBr || (gitRev && gitRev.branch) || c.revision.branch || '';
       const sha = (vcsSha ? String(vcsSha).slice(0, 7) : '') || (gitRev && gitRev.short_commit) || (c.revision.sha ? c.revision.sha.slice(0, 7) : '');
-      const isDirty = Boolean(c.revision.dirty || (gitRev && gitRev.dirty));
+      const isDirty = vcsBr
+        ? Boolean(c.revision.dirty || (state.vcs && state.vcs.editorPending))
+        : Boolean(c.revision.dirty || (gitRev && gitRev.dirty));
       const dot = isDirty ? '<span class="eds-dirty-dot" title="当前分支有未提交改动"></span>' : '';
       if (vcsBr) {
         revEl.innerHTML = '<span class="mono">' + escapeHtml(vcsBr + (sha ? (' @' + sha) : '') + (isDirty ? '*' : '')) + '</span>';
@@ -843,6 +836,7 @@
   }
 
   function bindShellChrome() {
+    try { bindNativeFoldEscape(); } catch (_) { /* Isolated or non-EDA iframe. */ }
     // Rail workspace navigation
     const rail = $('edsRail');
     if (rail) {
@@ -864,26 +858,6 @@
         });
       });
     }
-
-    // If the plugin window is collapsed/hidden and still somehow holds focus,
-    // immediately return focus to the host EDA canvas and forward Escape so
-    // canvas cancel actions never get trapped by the minimized iframe.
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && isPanelCollapsed()) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        releaseFocusToHostCanvas({ forwardEscape: true });
-      }
-    }, true);
-
-    document.addEventListener('visibilitychange', syncPanelCollapsedFocusState);
-    window.addEventListener('pagehide', () => {
-      releaseFocusToHostCanvas();
-    });
-    window.addEventListener('focus', syncPanelCollapsedFocusState);
-    document.addEventListener('pointerdown', (event) => {
-      if (panelFoldedState) syncPanelCollapsedFocusState(event);
-    }, true);
 
     // Esc closes the connect drawer even while focus is inside one of its inputs;
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
@@ -998,7 +972,7 @@
     $('btnClearVault').addEventListener('click', async function () {
       const ok = await openSettingsConfirmModal({
         title: '清理本地缓存',
-        message: '确认清理本地缓存与托管副本？清理后下次打开工程需要重新同步与计算。',
+        message: '清理后需要重新同步与计算。本地版本历史和工作文件会保留。',
         confirmLabel: '确认清理',
         cancelLabel: '取消',
       });
@@ -1007,7 +981,7 @@
       state.clearingVault = true;
       try {
         const clearBoards = $('cfgClearBoards') ? Boolean($('cfgClearBoards').checked) : true;
-        const clearWorkspaces = $('cfgClearWorkspaces') ? Boolean($('cfgClearWorkspaces').checked) : true;
+        const clearWorkspaces = Boolean($('cfgClearWorkspaces')?.checked);
         const clearResp = await bridgeRequest('/api/v1/cache/clear', 'POST', {
           clear_boards: clearBoards,
           clear_workspaces: clearWorkspaces,
@@ -1015,7 +989,7 @@
         if (typeof updateServerCacheInfo === 'function') updateServerCacheInfo(clearResp);
         clearEngineBoardState();
         closeConnectDrawer();
-        showBanner('已清理本地缓存与托管副本。', 'info');
+        showBanner('已清理本地缓存，保留版本历史和工作文件。', 'info');
       } catch (err) {
         showErrorBanner(err, '清理本地缓存失败');
       } finally {
@@ -1188,7 +1162,6 @@
     if (typeof ResizeObserver !== 'undefined' && $('edsApp')) {
       try {
         const appRo = new ResizeObserver(() => {
-          syncPanelCollapsedFocusState();
           syncInspectorCollapseState();
           triggerActiveCanvasRedraw();
         });
@@ -1221,10 +1194,8 @@
     }
 
     window.addEventListener('resize', () => {
-      syncPanelCollapsedFocusState();
       syncInspectorCollapseState();
       triggerActiveCanvasRedraw();
     });
-    syncPanelCollapsedFocusState();
     syncInspectorCollapseState();
   }

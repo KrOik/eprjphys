@@ -294,3 +294,11 @@ def mcp_unsafe_test_client() -> McpSyncTestClient:
     """Synchronous in-memory MCP v2 client fixture with ``enable_unsafe=True``."""
     project_cache.clear_projects()
     return McpSyncTestClient(enable_unsafe=True)
+
+
+@pytest.fixture
+def enable_trace_widening(monkeypatch):
+    """Exercise the retained implementation only in opt-in tests."""
+    from eprjphys.patching import models
+
+    monkeypatch.setattr(models, "TRACE_WIDENING_ENABLED", True)

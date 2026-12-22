@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
-from shapely import LineString, Point
+from shapely import LineString, Point, Polygon
 
 from eprjphys.core.evidence import mounting_review
 from eprjphys.core.ir import TraceSegment
@@ -18,8 +18,8 @@ from eprjphys.patching.generator import (
     _BoardSpatialIndex,
     _check_via_free_space,
 )
-from eprjphys.patching.line_edits import line_edits, same_line
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.line_edits import fill_polygons, line_edits, same_line
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.patching.return_repair import iter_joint_return_sites
 from eprjphys.patching.stitch_planner import _Placement, _snap, iter_joint_stitch_sites
 from eprjphys.solvers.joint_impedance import TDK_FITS, series_model
@@ -73,6 +73,8 @@ class Candidate:
             else:
                 for _, t in line_edits(item.patch):
                     yield LineString((t.start_mm, t.end_mm)), t.width_mm / 2
+                for poly in fill_polygons(item.patch):
+                    yield Polygon(poly.exterior_mm), 0.0
 
         return any(
             a.distance(b) < r+s+clearance for a,r in bodies(self) for b,s in bodies(other)
@@ -306,6 +308,8 @@ class GeometryCandidates:
         return Candidate("K", patch, via=via), None
 
     def _width(self, item, ident):
+        if widening_disabled(PatchKind.WIDEN_TRACE):
+            return None, "unsupported_kind"
         _keys(item, ("trace_index", "target_width_mm"), ("trace_index", "target_width_mm"))
         i = item["trace_index"]
         if type(i) is not int or not 0 <= i < len(self.board.traces):
@@ -439,6 +443,8 @@ class CandidatePool(GeometryCandidates):
             ("W", "straps", self._strap),
             ("M", "mlcc", self._cap),
         ):
+            if name == "widths" and widening_disabled(PatchKind.WIDEN_TRACE):
+                continue
             if not config["budget"].get(slot):
                 continue
             if name in raw:

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -309,7 +311,10 @@ def _opt_float(value: Any, field_name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Manifest field '{field_name}' must be a number or null.")
-    return float(value)
+    fval = float(value)
+    if not isfinite(fval):
+        raise ValueError(f"Manifest field '{field_name}' must be a finite number or null.")
+    return fval
 
 
 def _opt_int(value: Any, field_name: str) -> int | None:
@@ -786,8 +791,8 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
                         f"targets.{t_name} references unknown stage '{stage}' "
                         f"(valid: {VALID_STAGES})."
                     )
-            if t_cfg.dx_mm <= 0.0:
-                errors.append(f"targets.{t_name}.dx_mm must be > 0 (got {t_cfg.dx_mm}).")
+            if not isfinite(t_cfg.dx_mm) or t_cfg.dx_mm <= 0.0:
+                errors.append(f"targets.{t_name}.dx_mm must be finite and > 0 (got {t_cfg.dx_mm}).")
 
     non_neg_gates: tuple[tuple[str, int | float | None], ...] = (
         ("gates.max_critical_ecn", manifest.gates.max_critical_ecn),
@@ -803,8 +808,8 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         ("gates.min_lane_pda_height_mv", manifest.gates.min_lane_pda_height_mv),
     )
     for field_name, val in non_neg_gates:
-        if val is not None and val < 0:
-            errors.append(f"{field_name} must be >= 0 (got {val}).")
+        if val is not None and (not isfinite(val) or val < 0):
+            errors.append(f"{field_name} must be finite and >= 0 (got {val}).")
 
     if manifest.gates.min_dfm_score is not None and not (0 <= manifest.gates.min_dfm_score <= 100):
         errors.append(
@@ -826,14 +831,14 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
             )
 
     size = manifest.constraints.board_size_max_mm
-    if size.width is not None and size.width <= 0.0:
+    if size.width is not None and (not isfinite(size.width) or size.width <= 0.0):
         errors.append(f"constraints.board_size_max_mm.width must be > 0 (got {size.width}).")
-    if size.height is not None and size.height <= 0.0:
+    if size.height is not None and (not isfinite(size.height) or size.height <= 0.0):
         errors.append(f"constraints.board_size_max_mm.height must be > 0 (got {size.height}).")
 
-    if (
-        manifest.constraints.edge_clearance_mm is not None
-        and manifest.constraints.edge_clearance_mm < 0.0
+    if manifest.constraints.edge_clearance_mm is not None and (
+        not isfinite(manifest.constraints.edge_clearance_mm)
+        or manifest.constraints.edge_clearance_mm < 0.0
     ):
         errors.append(
             "constraints.edge_clearance_mm must be >= 0 "
@@ -841,10 +846,10 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         )
 
     tw = manifest.constraints.min_trace_width_mm
-    if tw.default is not None and tw.default <= 0.0:
+    if tw.default is not None and (not isfinite(tw.default) or tw.default <= 0.0):
         errors.append(f"constraints.min_trace_width_mm.default must be > 0 (got {tw.default}).")
     for net_name, width_val in sorted(tw.by_net.items()):
-        if width_val <= 0.0:
+        if not isfinite(width_val) or width_val <= 0.0:
             errors.append(
                 f"constraints.min_trace_width_mm.by_net.{net_name} must be > 0 (got {width_val})."
             )
@@ -1007,7 +1012,16 @@ def save_manifest(
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, target)
+        for delay in (0.02, 0.05, 0.1, 0.2):
+            try:
+                os.replace(tmp_path, target)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32}:
+                    raise
+                time.sleep(delay)
+        else:
+            os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -1212,8 +1226,13 @@ def generate_ci_workflow_templates(
 ) -> dict[str, str]:
     """Generate CI workflow YAML templates for `github`, `woodpecker`, `gitea`, or `all`."""
     norm = provider.strip().lower()
-    clean_manifest = manifest_path.replace("\\", "/")
-    clean_target = target.strip() or "physics-full"
+    raw_manifest = manifest_path.replace("\\", "/").strip()
+    raw_target = target.strip() or "physics-full"
+    for label, val in (("manifest_path", raw_manifest), ("target", raw_target)):
+        if not val or any(ch in val for ch in ("\r", "\n", "\x00")) or val.startswith("-"):
+            raise ValueError(f"Invalid CI workflow {label}: {val!r}")
+    clean_manifest = shlex.quote(raw_manifest)
+    clean_target = shlex.quote(raw_target)
 
     mapping: dict[str, tuple[str, str]] = {
         "github": (

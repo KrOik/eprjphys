@@ -8,6 +8,7 @@ from eprjphys.adapters.base import BoardAdapter, DrcIssue, DrcReport
 from eprjphys.adapters.jlc_eprj3 import (
     MIN_LCEDA_VERSION,
     LcedaCliStatus,
+    _is_jlc_zip_file,
     inspect_lceda_cli,
     load_jlc_board,
     parse_version_tuple,
@@ -54,10 +55,10 @@ def load_board(path: Path | str) -> BoardGeometry:
         if not has_jlc:
             return load_kicad_board(target)
     board = load_jlc_board(target)
-    if target.is_file() and target.suffix.lower()==".eprj3":
-        target=target.parent
+    if target.is_file() and target.suffix.lower() == ".eprj3" and not _is_jlc_zip_file(target):
+        target = target.parent
     if board.components and (
-        target.is_dir() or target.suffix.lower() in {".epro2", ".zip", ".epru"}
+        target.is_dir() or target.suffix.lower() in {".epro2", ".eprj3", ".zip", ".epru"}
     ):
         from .jlc_schematic import enrich_component_fields
 

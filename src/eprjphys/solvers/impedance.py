@@ -181,13 +181,10 @@ def _matches_hundred_ohm_component(desc: str) -> bool:
 # ---------------------------------------------------------------------------
 # Analytical primitives
 # ---------------------------------------------------------------------------
-def _thickness_corrected_width(w_mm: float, h_mm: float, t_mm: float) -> float:
-    """IPC-2141 / Wheeler finite-thickness effective width (safe for thin traces)."""
-    if t_mm <= 1.0e-9:
-        return w_mm
-    ratio = 2.0 * h_mm / t_mm
-    log_term = math.log(ratio) if ratio > 1.0 else 0.0
-    return w_mm + (t_mm / math.pi) * (1.0 + log_term)
+def _microstrip_air_ohm(u: float) -> float:
+    """Zero-thickness Hammerstad-Jensen impedance in air, u = width / height."""
+    f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / u) ** 0.7528))
+    return 60.0 * math.log(f_u / u + math.sqrt(1.0 + (2.0 / u) ** 2))
 
 
 def _validate_positive(**values: float) -> None:
@@ -256,7 +253,9 @@ def _apply_soldermask_coating(
         return z0_bare, eps_bare
     q_sub = (eps_bare - 1.0) / (er - 1.0) if abs(er - 1.0) > 1.0e-9 else 0.5
     q_sub = min(max(q_sub, 0.0), 1.0)
-    c_eff = 0.5 * (c1_mm + c2_mm) + 0.35 * t_mm
+    # Only count the sidewall immersed in the mask above the substrate.
+    # The top overcoat is already in c2. Avoid a finite jump at zero coating.
+    c_eff = 0.5 * (c1_mm + c2_mm) + 0.35 * min(t_mm, c1_mm)
     f_sm = 1.0 - math.exp(-_SOLDERMASK_FILL_ALPHA * c_eff / h_mm)
     eps_coated = eps_bare + (1.0 - q_sub) * (soldermask_er - 1.0) * f_sm
     z0_coated = z0_bare * math.sqrt(eps_bare / eps_coated)
@@ -284,8 +283,20 @@ def microstrip_z0_ohm(
     if etch_factor is not None and etch_factor > 0.0 and t_mm > 1.0e-9:
         _, _, w_nominal = etch_trapezoid_widths_mm(w_mm, t_mm, etch_factor=etch_factor)
 
-    w_eff = _thickness_corrected_width(w_nominal, h_mm, t_mm)
-    u = w_eff / h_mm
+    if er < 1:
+        raise ValueError("Microstrip relative permittivity must be at least one.")
+    # Hammerstad-Jensen thickness correction. Air and the mixed dielectric
+    # have different effective widths. The impedance ratio below also
+    # corrects propagation delay, including the isolated CPWG limit.
+    u = u_air = w_nominal / h_mm
+    if t_mm > 1e-9:
+        tau = t_mm / h_mm
+        du = tau / math.pi * math.log1p(
+            4.0 * math.e / tau * math.tanh(math.sqrt(6.517 * u)) ** 2
+        )
+        u_air += du
+        q = math.exp(-math.sqrt(er - 1))
+        u += du / 2 * (1 + 2 * q / (1 + q * q))
 
     a = (
         1.0
@@ -295,9 +306,10 @@ def microstrip_z0_ohm(
     b = 0.564 * ((er - 0.9) / (er + 3.0)) ** 0.053
     eps_eff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 * (1.0 + 10.0 / u) ** (-a * b)
 
-    f_u = 6.0 + (2.0 * math.pi - 6.0) * math.exp(-((30.666 / u) ** 0.7528))
-    z0_air = 60.0 * math.log(f_u / u + math.sqrt(1.0 + (2.0 / u) ** 2))
-    z0_bare = z0_air / math.sqrt(eps_eff)
+    z_mixed = _microstrip_air_ohm(u)
+    z0_bare = z_mixed / math.sqrt(eps_eff)
+    if u_air != u:
+        eps_eff = max(1.0, eps_eff * (_microstrip_air_ohm(u_air) / z_mixed) ** 2)
     if not include_soldermask:
         return z0_bare, eps_eff
     return _apply_soldermask_coating(
@@ -487,8 +499,8 @@ def cpwg_z0_ohm(
     if embedded:
         dc_diel = er * dc_air
     else:
-        if include_soldermask and (c1_mm > 1.0e-9 or t_mm > 1.0e-9):
-            f_slot = 1.0 - math.exp(-1.5 * (c1_mm + t_mm) / max(g_mm, _MIN_WIDTH_MM))
+        if include_soldermask and (c1_mm > 1.0e-9 or c2_mm > 1.0e-9):
+            f_slot = -math.expm1(-1.5 * (c1_mm + min(t_mm, c2_mm)) / max(g_mm, _MIN_WIDTH_MM))
             eps_slot = 1.0 + (soldermask_er - 1.0) * f_slot
         else:
             eps_slot = 1.0
@@ -627,9 +639,15 @@ def cpwg_diff_impedance(
         k_base = 0.347 * math.exp(-2.9 * s_mm / b_val)
     else:
         z_base, _ = microstrip_z0_ohm(
-            w_mm, h_mm, t_mm, er, include_soldermask=include_soldermask,
-            soldermask_er=soldermask_er, soldermask_c1_mm=c1_mm,
-            soldermask_c2_mm=c2_mm, etch_factor=etch_factor,
+            w_mm,
+            h_mm,
+            t_mm,
+            er,
+            include_soldermask=include_soldermask,
+            soldermask_er=soldermask_er,
+            soldermask_c1_mm=c1_mm,
+            soldermask_c2_mm=c2_mm,
+            etch_factor=etch_factor,
         )
         k_base = _microstrip_coupling_factor(
             s_mm,

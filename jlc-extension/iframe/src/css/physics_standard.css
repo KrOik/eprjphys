@@ -84,3 +84,13 @@
   .std-physics #stdVerdict { grid-column:1/-1; flex-direction:row; align-items:center; justify-content:space-between; }
   .std-physics .std-summary th:nth-child(3) { width:64px; }
 }
+@media (max-width: 600px) {
+  .std-physics #phyKpiStrip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .std-physics #stdVerdict { flex-wrap:wrap; gap:var(--sp-1); }
+  .std-physics #stdVerdict .overview-head-row { flex-wrap:wrap; }
+  .std-physics .pane-head-right { height:auto; min-height:28px; flex-wrap:wrap; padding:2px var(--sp-1); }
+  .std-physics #stdExpand { margin-left:0; }
+}
+@media (max-width: 480px) {
+  .std-physics .ws-phy-issues:has(.std-summary) { max-height:none; }
+}

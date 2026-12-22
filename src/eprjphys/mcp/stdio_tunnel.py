@@ -11,13 +11,20 @@ Transport flow:
    `mcp.client.streamable_http.streamable_http_client`.
 """
 
+import codecs
+import io
+import os
 import secrets
-from collections.abc import Mapping
+import sys
+import threading
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import anyio
+import anyio.from_thread
 import httpx2
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.stdio import stdio_server
@@ -30,7 +37,7 @@ from mcp.shared.inbound import (
 )
 from mcp.shared.message import ClientMessageMetadata, SessionMessage
 from mcp_types import JSONRPCRequest, JSONRPCResponse, RequestId
-from mcp_types.jsonrpc import INVALID_PARAMS, ErrorData, JSONRPCError
+from mcp_types.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, ErrorData, JSONRPCError
 
 from eprjphys.mcp.arguments import resolve_dynamic
 from eprjphys.mcp.asgi_host import (
@@ -48,6 +55,112 @@ from eprjphys.server.build_info import get_abi_fingerprint
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 15.0
 DEFAULT_HTTP_CONNECT_TIMEOUT_S: float = 30.0
 DEFAULT_HTTP_SSE_READ_TIMEOUT_S: float = 300.0
+_SDK_STDIO_SERVER = stdio_server
+
+
+class _RelayShutdownError(Exception):
+    """Internal signal to unwind `stdio_server` promptly when the HTTP relay fails."""
+
+
+def _unwrap_relay_error(exc: BaseException) -> Exception | None:
+    """Extract the first concrete `Exception` leaf from an exception or exception group."""
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            leaf = _unwrap_relay_error(sub)
+            if leaf is not None:
+                return leaf
+        return None
+    if isinstance(exc, Exception):
+        return exc
+    return None
+
+
+def _stdin_fileno() -> int | None:
+    try:
+        return sys.stdin.buffer.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return None
+
+
+@asynccontextmanager
+async def _cancellable_process_stdin(
+    stdin: anyio.AsyncFile[str] | None,
+) -> AsyncIterator[Any]:
+    """Provide a cancellable line stream for process stdin without hanging Windows exit.
+
+    `mcp.server.stdio.stdio_server` wraps `sys.stdin` with `anyio.wrap_file()`, whose
+    `readline()` runs on a non-daemon AnyIO worker thread with `abandon_on_cancel=False`.
+    If the daemon disconnects while stdin remains open, unwinding `stdio_server` blocks
+    indefinitely waiting for stdin EOF. Reading a duplicated descriptor on a dedicated
+    daemon thread feeding an AnyIO memory stream lets cancellation unwind immediately
+    without touching the descriptor under an active Windows UCRT `_read` lock.
+    """
+    if stdin is not None or stdio_server is not _SDK_STDIO_SERVER:
+        yield stdin
+        return
+    fd = _stdin_fileno()
+    if fd is None:
+        yield None
+        return
+    try:
+        wire_fd = os.dup(fd)
+    except OSError:
+        yield None
+        return
+
+    send_stream, recv_stream = anyio.create_memory_object_stream[str](64)
+    stop_event = threading.Event()
+
+    async with anyio.from_thread.BlockingPortal() as portal:
+
+        def _reader() -> None:
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            buf = ""
+            try:
+                while not stop_event.is_set():
+                    try:
+                        chunk = os.read(wire_fd, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        tail = decoder.decode(b"", final=True)
+                        buf += tail
+                        if buf:
+                            with suppress(Exception):
+                                portal.call(send_stream.send, buf)
+                        break
+                    buf += decoder.decode(chunk, final=False)
+                    while True:
+                        nl = buf.find("\n")
+                        if nl == -1:
+                            break
+                        line = buf[: nl + 1]
+                        buf = buf[nl + 1 :]
+                        if line.endswith("\r\n"):
+                            line = line[:-2] + "\n"
+                        try:
+                            portal.call(send_stream.send, line)
+                        except Exception:
+                            return
+            finally:
+                with suppress(Exception):
+                    portal.call(send_stream.aclose)
+                with suppress(OSError):
+                    os.close(wire_fd)
+
+        thread = threading.Thread(
+            target=_reader,
+            name="eprjphys-mcp-stdio-stdin",
+            daemon=True,
+        )
+        thread.start()
+        try:
+            yield recv_stream
+        finally:
+            stop_event.set()
+            with anyio.CancelScope(shield=True):
+                await recv_stream.aclose()
+                await portal.stop(cancel_remaining=True)
 
 _CLIENT_RELATIVE_PATH_KEYS: frozenset[str] = frozenset(
     {
@@ -143,6 +256,7 @@ async def _post_lifecycle(
     *,
     client_id: str,
     instance_id: str | None = None,
+    timeout_s: float = 5.0,
 ) -> None:
     """Confirm registration against the probed instance. Cleanup is best-effort."""
     url = f"{base_url}/api/v1/lifecycle/{action}"
@@ -151,7 +265,7 @@ async def _post_lifecycle(
             url,
             json={"kind": "mcp"},
             headers={"X-EprjPhys-Client-Id": client_id},
-            timeout=5.0,
+            timeout=timeout_s,
         )
         if action == "register":
             response.raise_for_status()
@@ -279,6 +393,7 @@ async def run_stdio_tunnel_async(
 
     negotiated_version: list[str | None] = [None]
     init_request_ids: set[RequestId] = set()
+    pending_request_ids: set[RequestId] = set()
     relay_failure: Exception | None = None
 
     async with httpx2.AsyncClient(
@@ -295,119 +410,189 @@ async def run_stdio_tunnel_async(
                 instance_id=instance_id,
             )
             client_cwd = Path.cwd()
-            async with (
-                stdio_server(stdin=stdin, stdout=stdout) as (stdio_read, stdio_write),
-                streamable_http_client(
-                    mcp_url,
-                    http_client=http_client,
-                    terminate_on_close=True,
-                ) as (http_read, http_write),
-                stdio_read,
-                stdio_write,
-                http_read,
-                http_write,
-                anyio.create_task_group() as tg,
-            ):
-                if heartbeat_interval_s > 0:
-                    tg.start_soon(
-                        _heartbeat_loop,
+            try:
+                async with (
+                    _cancellable_process_stdin(stdin) as tunnel_stdin,
+                    stdio_server(stdin=tunnel_stdin, stdout=stdout) as (
+                        stdio_read,
+                        stdio_write,
+                    ),
+                    stdio_read,
+                    stdio_write,
+                ):
+                    try:
+                        async with (
+                            streamable_http_client(
+                                mcp_url,
+                                http_client=http_client,
+                                terminate_on_close=True,
+                            ) as (http_read, http_write),
+                            http_read,
+                            http_write,
+                            anyio.create_task_group() as tg,
+                        ):
+                            if heartbeat_interval_s > 0:
+                                tg.start_soon(
+                                    _heartbeat_loop,
+                                    http_client,
+                                    base_url,
+                                    tunnel_client_id,
+                                    heartbeat_interval_s,
+                                )
+
+                            async def _forward_stdio_to_http() -> None:
+                                agent = None
+                                try:
+                                    async for item in stdio_read:
+                                        if isinstance(item, Exception):
+                                            continue
+                                        rpc_msg = item.message
+                                        if isinstance(rpc_msg, JSONRPCRequest):
+                                            try:
+                                                info = validate_client_info(
+                                                    rpc_msg.method, rpc_msg.params
+                                                )
+                                                if info is not None:
+                                                    if agent is not None and agent != info:
+                                                        raise ValueError(
+                                                            "MCP clientInfo changed during "
+                                                            "this stdio session."
+                                                        )
+                                                    agent = info
+                                                rpc_msg = _anchor_client_relative_paths(
+                                                    rpc_msg, client_cwd
+                                                )
+                                            except ValueError as exc:
+                                                error = ErrorData(
+                                                    code=INVALID_PARAMS, message=str(exc)
+                                                )
+                                                await stdio_write.send(
+                                                    SessionMessage(
+                                                        JSONRPCError(
+                                                            jsonrpc="2.0",
+                                                            id=rpc_msg.id,
+                                                            error=error,
+                                                        )
+                                                    )
+                                                )
+                                                continue
+                                        if (
+                                            isinstance(rpc_msg, JSONRPCRequest)
+                                            and rpc_msg.method == "initialize"
+                                        ):
+                                            init_request_ids.add(rpc_msg.id)
+                                            outbound = SessionMessage(rpc_msg)
+                                        else:
+                                            ver = (
+                                                negotiated_version[0]
+                                                or _extract_envelope_protocol_version(rpc_msg)
+                                            )
+                                            if ver:
+                                                req_headers = {MCP_PROTOCOL_VERSION_HEADER: ver}
+                                                if isinstance(rpc_msg, JSONRPCRequest):
+                                                    req_headers[MCP_METHOD_HEADER] = rpc_msg.method
+                                                    key = NAME_BEARING_METHODS.get(rpc_msg.method)
+                                                    if key and isinstance(
+                                                        rpc_msg.params, Mapping
+                                                    ):
+                                                        name = rpc_msg.params.get(key)
+                                                        if isinstance(name, str):
+                                                            req_headers[MCP_NAME_HEADER] = (
+                                                                encode_header_value(name)
+                                                            )
+                                                meta = ClientMessageMetadata(headers=req_headers)
+                                                outbound = SessionMessage(rpc_msg, metadata=meta)
+                                            else:
+                                                outbound = SessionMessage(rpc_msg)
+                                        if isinstance(rpc_msg, JSONRPCRequest):
+                                            pending_request_ids.add(rpc_msg.id)
+                                        await http_write.send(outbound)
+                                except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                                    pass
+                                finally:
+                                    tg.cancel_scope.cancel()
+
+                            async def _forward_http_to_stdio() -> None:
+                                nonlocal relay_failure
+                                try:
+                                    async for item in http_read:
+                                        if isinstance(item, Exception):
+                                            raise item
+                                        rpc_msg = item.message
+                                        if isinstance(rpc_msg, (JSONRPCResponse, JSONRPCError)):
+                                            pending_request_ids.discard(rpc_msg.id)
+                                        if (
+                                            isinstance(rpc_msg, JSONRPCResponse)
+                                            and rpc_msg.id in init_request_ids
+                                        ):
+                                            init_request_ids.discard(rpc_msg.id)
+                                            if isinstance(rpc_msg.result, Mapping):
+                                                proto = rpc_msg.result.get("protocolVersion")
+                                                if isinstance(proto, str) and proto.strip():
+                                                    negotiated_version[0] = proto.strip()
+                                        await stdio_write.send(SessionMessage(rpc_msg))
+                                    if not tg.cancel_scope.cancel_called:
+                                        relay_failure = EOFError(
+                                            "Daemon closed the MCP HTTP stream."
+                                        )
+                                except Exception as exc:
+                                    # Surface transport failures after AnyIO has unwound the group
+                                    # and released the lease. JSON-RPC errors above remain messages.
+                                    if not tg.cancel_scope.cancel_called:
+                                        relay_failure = exc
+                                finally:
+                                    tg.cancel_scope.cancel()
+
+                            tg.start_soon(_forward_stdio_to_http)
+                            tg.start_soon(_forward_http_to_stdio)
+                    except Exception as exc:
+                        if relay_failure is None:
+                            relay_failure = _unwrap_relay_error(exc) or exc
+
+                    if relay_failure is not None:
+                        if pending_request_ids:
+                            err_msg = (
+                                f"MCP HTTP relay failed at {mcp_url} "
+                                f"({type(relay_failure).__name__}). "
+                                "Check daemon status and reconnect."
+                            )
+                            with anyio.CancelScope(shield=True), anyio.move_on_after(1.0):
+                                for req_id in list(pending_request_ids):
+                                    try:
+                                        await stdio_write.send(
+                                            SessionMessage(
+                                                JSONRPCError(
+                                                    jsonrpc="2.0",
+                                                    id=req_id,
+                                                    error=ErrorData(
+                                                        code=INTERNAL_ERROR,
+                                                        message=err_msg,
+                                                    ),
+                                                )
+                                            )
+                                        )
+                                    except (
+                                        anyio.ClosedResourceError,
+                                        anyio.BrokenResourceError,
+                                        OSError,
+                                    ):
+                                        break
+                                with suppress(Exception):
+                                    await stdio_write.aclose()
+                                await anyio.sleep(0.05)
+                        raise _RelayShutdownError() from relay_failure
+            except _RelayShutdownError:
+                pass
+        finally:
+            if not isinstance(relay_failure, httpx2.ConnectError):
+                with anyio.CancelScope(shield=True):
+                    await _post_lifecycle(
                         http_client,
                         base_url,
-                        tunnel_client_id,
-                        heartbeat_interval_s,
+                        "release",
+                        client_id=tunnel_client_id,
+                        timeout_s=2.0 if relay_failure is not None else 5.0,
                     )
-
-                async def _forward_stdio_to_http() -> None:
-                    agent = None
-                    try:
-                        async for item in stdio_read:
-                            if isinstance(item, Exception):
-                                continue
-                            rpc_msg = item.message
-                            if isinstance(rpc_msg, JSONRPCRequest):
-                                try:
-                                    info = validate_client_info(rpc_msg.method, rpc_msg.params)
-                                    if info is not None:
-                                        if agent is not None and agent != info:
-                                            raise ValueError(
-                                                "MCP clientInfo changed during this stdio session."
-                                            )
-                                        agent = info
-                                    rpc_msg = _anchor_client_relative_paths(rpc_msg, client_cwd)
-                                except ValueError as exc:
-                                    error = ErrorData(code=INVALID_PARAMS, message=str(exc))
-                                    await stdio_write.send(
-                                        SessionMessage(
-                                            JSONRPCError(jsonrpc="2.0", id=rpc_msg.id, error=error)
-                                        )
-                                    )
-                                    continue
-                            if (
-                                isinstance(rpc_msg, JSONRPCRequest)
-                                and rpc_msg.method == "initialize"
-                            ):
-                                init_request_ids.add(rpc_msg.id)
-                                outbound = SessionMessage(rpc_msg)
-                            else:
-                                ver = negotiated_version[0] or _extract_envelope_protocol_version(
-                                    rpc_msg
-                                )
-                                if ver:
-                                    headers = {MCP_PROTOCOL_VERSION_HEADER: ver}
-                                    if isinstance(rpc_msg, JSONRPCRequest):
-                                        headers[MCP_METHOD_HEADER] = rpc_msg.method
-                                        key = NAME_BEARING_METHODS.get(rpc_msg.method)
-                                        if key and isinstance(rpc_msg.params, Mapping):
-                                            name = rpc_msg.params.get(key)
-                                            if isinstance(name, str):
-                                                headers[MCP_NAME_HEADER] = encode_header_value(name)
-                                    meta = ClientMessageMetadata(headers=headers)
-                                    outbound = SessionMessage(rpc_msg, metadata=meta)
-                                else:
-                                    outbound = SessionMessage(rpc_msg)
-                            await http_write.send(outbound)
-                    except (anyio.ClosedResourceError, anyio.BrokenResourceError):
-                        pass
-                    finally:
-                        tg.cancel_scope.cancel()
-
-                async def _forward_http_to_stdio() -> None:
-                    nonlocal relay_failure
-                    try:
-                        async for item in http_read:
-                            if isinstance(item, Exception):
-                                raise item
-                            rpc_msg = item.message
-                            if (
-                                isinstance(rpc_msg, JSONRPCResponse)
-                                and rpc_msg.id in init_request_ids
-                            ):
-                                init_request_ids.discard(rpc_msg.id)
-                                if isinstance(rpc_msg.result, Mapping):
-                                    proto = rpc_msg.result.get("protocolVersion")
-                                    if isinstance(proto, str) and proto.strip():
-                                        negotiated_version[0] = proto.strip()
-                            await stdio_write.send(SessionMessage(rpc_msg))
-                        if not tg.cancel_scope.cancel_called:
-                            relay_failure = EOFError("Daemon closed the MCP HTTP stream.")
-                    except Exception as exc:
-                        # Surface transport failures after AnyIO has unwound the group
-                        # and released the lease. JSON-RPC errors above remain messages.
-                        if not tg.cancel_scope.cancel_called:
-                            relay_failure = exc
-                    finally:
-                        tg.cancel_scope.cancel()
-
-                tg.start_soon(_forward_stdio_to_http)
-                tg.start_soon(_forward_http_to_stdio)
-        finally:
-            with anyio.CancelScope(shield=True):
-                await _post_lifecycle(
-                    http_client,
-                    base_url,
-                    "release",
-                    client_id=tunnel_client_id,
-                )
 
     if relay_failure is not None:
         raise daemon.DaemonError(

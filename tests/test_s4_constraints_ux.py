@@ -125,7 +125,9 @@ def test_jlc_copper_only_keepout_ignores_traces_vias_pads_and_flags_poured_polyg
     assert f["is_default_rule"] is True
     assert f["subject_zh"] == "GND 顶层铺铜"
     assert f["target_zh"] == "顶层禁止铺铜区（L1 附近 · (15.0, 15.0) mm）"
-    assert f["headline"] == "进入禁止区域：GND 顶层铺铜 侵入 顶层禁止铺铜区（L1 附近 · (15.0, 15.0) mm）"
+    assert f["headline"] == (
+        "进入禁止区域：GND 顶层铺铜 侵入 顶层禁止铺铜区（L1 附近 · (15.0, 15.0) mm）"
+    )
     assert f["object_kind"] == "pour"
     assert f["object_kind_zh"] == "铺铜"
     assert f["nearby_refdes"] == ["L1"]
@@ -202,7 +204,9 @@ def test_kicad_plural_keepout_types_flag_each_respective_primitive() -> None:
         "GND 顶层铺铜",
     }
     for f in findings:
-        assert f["target_zh"] == "顶层禁布区（禁铺铜/禁布线/禁过孔 · rf_zone · C1 附近 · (15.0, 15.0) mm）"
+        assert f["target_zh"] == (
+            "顶层禁布区（禁铺铜/禁布线/禁过孔 · rf_zone · C1 附近 · (15.0, 15.0) mm）"
+        )
         assert f["unit"] == "mm²"
         assert f["limit_op"] == "zero"
         assert f["is_default_rule"] is True
@@ -221,9 +225,9 @@ def test_kicad_plural_keepout_types_flag_each_respective_primitive() -> None:
     fp_findings = evaluate_constraints(board, ConstraintsConfig(forbidden_keepout_overlap=True))
     assert len(fp_findings) == 1
     assert fp_findings[0]["subject_zh"] == "焊盘 C1.1（RF_OUT）"
-    assert (
-        fp_findings[0]["headline"]
-        == "进入禁止区域：焊盘 C1.1（RF_OUT） 侵入 全层禁止器件区（height · C1 附近 · (15.0, 15.0) mm）"
+    assert fp_findings[0]["headline"] == (
+        "进入禁止区域：焊盘 C1.1（RF_OUT） 侵入 "
+        "全层禁止器件区（height · C1 附近 · (15.0, 15.0) mm）"
     )
     assert fp_findings[0]["object_kind"] == "pad"
 

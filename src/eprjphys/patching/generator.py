@@ -55,7 +55,7 @@ from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.copper_routes import strap_patch, widen_patch
 from eprjphys.patching.corridor import Feature, Scene
 from eprjphys.patching.line_edits import is_line_plan, parse_routes
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.patching.return_repair import plan_verified_returns
 from eprjphys.solvers.layout_copper import get_clean_board_polygons
 from eprjphys.solvers.return_path import (
@@ -200,9 +200,7 @@ class PatchGenerationResult:
         }
 
     def return_positions(self) -> dict[str, Point2D]:
-        return {
-            fid: (p.params["x_mm"], p.params["y_mm"]) for fid, p in self.return_fixes().items()
-        }
+        return {fid: (p.params["x_mm"], p.params["y_mm"]) for fid, p in self.return_fixes().items()}
 
     def compact_return_crossings(
         self, crossings: Sequence[BoardReturnPathCrossing]
@@ -253,9 +251,7 @@ class PatchGenerationResult:
         kept_d, omitted_d = truncate_top_n(self.downgrade_advice, top_n)
         out: dict[str, Any] = {
             "proposed_count": len(self.patches),
-            "patches": [
-                p.to_compact_dict(include_rationale=include_prose) for p in kept_p
-            ],
+            "patches": [p.to_compact_dict(include_rationale=include_prose) for p in kept_p],
         }
         if omitted_p:
             out["patches_omitted"] = omitted_p
@@ -353,9 +349,7 @@ class _BoardSpatialIndex:
     def __init__(self, board: BoardGeometry) -> None:
         self.board = board
         self.ordered_layers: list[str] = [layer.name for layer in board.copper_layers()]
-        self.layer_idx: dict[str, int] = {
-            name: idx for idx, name in enumerate(self.ordered_layers)
-        }
+        self.layer_idx: dict[str, int] = {name: idx for idx, name in enumerate(self.ordered_layers)}
         self.outer_layers: set[str] = (
             {self.ordered_layers[0], self.ordered_layers[-1]}
             if len(self.ordered_layers) >= 2
@@ -520,9 +514,7 @@ class _BoardSpatialIndex:
             return (tr.net, tr.layer, tr.start_mm, tr.end_mm)
 
         # Keep only segments with matching width
-        same_w = [
-            tr for tr in segs if abs(tr.width_mm - seed.width_mm) <= width_tol_mm
-        ]
+        same_w = [tr for tr in segs if abs(tr.width_mm - seed.width_mm) <= width_tol_mm]
         if not same_w:
             return [seed]
 
@@ -581,9 +573,7 @@ class _BoardSpatialIndex:
         wkb_map = get_clean_board_polygons(self.board)
         raw_wkb = wkb_map.get(id(raw)) if wkb_map is not None else None
         geom = (
-            from_wkb(raw_wkb)
-            if raw_wkb is not None
-            else _clean_poly(raw.exterior_mm, raw.holes_mm)
+            from_wkb(raw_wkb) if raw_wkb is not None else _clean_poly(raw.exterior_mm, raw.holes_mm)
         )
         if geom is not None and not geom.is_empty:
             prepare(geom)
@@ -601,9 +591,10 @@ class _BoardSpatialIndex:
         return True
 
     def intersects_keepout(self, layer: str, geom: BaseGeometry) -> bool:
-        if self._ko_global_tree is not None and len(
-            self._ko_global_tree.query(geom, predicate="intersects")
-        ) > 0:
+        if (
+            self._ko_global_tree is not None
+            and len(self._ko_global_tree.query(geom, predicate="intersects")) > 0
+        ):
             return True
         tree = self._ko_layer_trees.get(layer)
         return tree is not None and len(tree.query(geom, predicate="intersects")) > 0
@@ -1063,10 +1054,9 @@ def _check_via_free_space(
             )
 
         if is_inner and constraints.allow_inner_plane_antipad:
-            if (
-                index.intersects_foreign_polygon(layer, net, antipad_geom)
-                and index.intersects_adjacent_hs_trace(layer, antipad_geom)
-            ):
+            if index.intersects_foreign_polygon(
+                layer, net, antipad_geom
+            ) and index.intersects_adjacent_hs_trace(layer, antipad_geom):
                 return False, f"inner_plane_antipad_return_path:{layer}"
         elif index.intersects_foreign_polygon(layer, net, annular_clearance_geom):
             return False, f"foreign_copper_clearance:{layer}"
@@ -1183,7 +1173,7 @@ def _score_via_candidate(
     # stitching contact, however, must have evidence on each distinct layer.
     stitching = kind == PatchKind.ADD_STITCHING_VIA
     copper_hits = 0
-    for layer in (dict.fromkeys(connect_layers) if stitching else connect_layers):
+    for layer in dict.fromkeys(connect_layers) if stitching else connect_layers:
         on_extra = bool(
             extra_lines_by_layer
             and any(
@@ -1229,9 +1219,7 @@ def _score_via_candidate(
             and not index.intersects_foreign_non_poly(layer, net, margin_geom, skip_vias=True)
         ):
             margin_clean_layers += 1
-    parasitic_margin_ratio = (
-        margin_clean_layers / float(len(check_layers)) if check_layers else 1.0
-    )
+    parasitic_margin_ratio = margin_clean_layers / float(len(check_layers)) if check_layers else 1.0
 
     dist_mm = math.hypot(x_mm - anchor_mm[0], y_mm - anchor_mm[1])
     score = 0.0
@@ -1366,6 +1354,8 @@ def _repair_neck(scene, index, hs, trace, cfg, patch_id, reserved):
     if near:
         gap = LineString([trace.start_mm, trace.end_mm]).distance(Point(xy))
         near = gap <= trace.width_mm / 2 + 0.20
+    if near and widening_disabled(PatchKind.WIDEN_TRACE):
+        return None, "unsupported_kind"
     default_w = cfg.default_trace_width_mm
     base = trace.width_mm if near else max(default_w if default_w is not None else 0.2, minimum)
     desired = hs.suggested_width_mm
@@ -1393,9 +1383,7 @@ def _repair_neck(scene, index, hs, trace, cfg, patch_id, reserved):
         for width in trials(base, desired):
             if width < max(base + cfg.min_trace_widen_delta_mm, minimum):
                 continue
-            patch, reason = widen_patch(
-                scene, chain, trace, width, patch_id, reserved=reserved
-            )
+            patch, reason = widen_patch(scene, chain, trace, width, patch_id, reserved=reserved)
             if patch:
                 return patch, "ok"
     # A filled polygon or a thermal spoke is NOT an editable LINE. Require
@@ -1427,6 +1415,7 @@ def generate_additive_patches(
         (
             _board_cache_sig(board),
             cfg,
+            widening_disabled(PatchKind.WIDEN_TRACE),
             tuple(ir_hotspots),
             tuple(thermal_hotspots),
             tuple(overloaded_vias),
@@ -1469,6 +1458,7 @@ def generate_additive_patches(
     if cached_rail_state is None and ir_hotspots:
         scene = _get_cached_scene(board, cfg)
         extra: list[TraceSegment] = []
+        shoulders: list[CopperPolygon] = []
         for idx, hs in enumerate(sorted(ir_hotspots, key=hotspot_sort_key), start=1):
             if len(patches) >= cfg.max_patches_per_kind:
                 break
@@ -1480,8 +1470,10 @@ def generate_additive_patches(
                 <= trace.width_mm / 2 + 0.20
             ):
                 continue
-            patch_id = f"p_widen_{len(patches)+1:02d}"
+            patch_id = f"p_widen_{len(patches) + 1:02d}"
             patch, reason = _repair_neck(scene, index, hs, trace, cfg, patch_id, widened_traces)
+            if patch is None and widening_disabled(PatchKind.WIDEN_TRACE):
+                continue
             if patch is None:
                 downgrades.append(
                     DowngradedRecommendation(
@@ -1501,10 +1493,15 @@ def generate_additive_patches(
                 continue
             patches.append(patch)
             prev_extra_len = len(extra)
+            previous_shoulders = len(shoulders)
             for route in parse_routes(patch):
                 if route.source:
                     widened_traces.add(route.source)
-                extra.extend(route.pieces)
+                if not route.is_fill_only:
+                    extra.extend(route.pieces)
+                for ring in route.chamfers:
+                    shoulders.append(CopperPolygon(patch.net, patch.layer, (*ring, ring[0])))
+                    extra_lines_by_layer[patch.layer].append((Polygon(ring), patch.net, 0.0))
             new_pieces = extra[prev_extra_len:]
             for piece in new_pieces:
                 if (
@@ -1519,7 +1516,10 @@ def generate_additive_patches(
                         )
                     )
             base_idx = len(board.traces) + prev_extra_len
-            next_scene = Scene(replace(board, traces=board.traces + extra), cfg)
+            next_scene = Scene(
+                replace(board, traces=board.traces + extra, polygons=board.polygons + shoulders),
+                cfg,
+            )
             for lyr_k, (old_items, old_tree, old_r) in scene._layers.items():
                 added_f = [
                     Feature(
@@ -1529,15 +1529,17 @@ def generate_additive_patches(
                         trace_index=base_idx + k_i,
                     )
                     for k_i, t in enumerate(new_pieces)
-                    if (
-                        t.layer == lyr_k
-                        or t.layer.strip().lower() in {"all", "*", "multilayer"}
-                    )
+                    if (t.layer == lyr_k or t.layer.strip().lower() in {"all", "*", "multilayer"})
                     and (
                         abs(t.start_mm[0] - t.end_mm[0]) > 1e-7
                         or abs(t.start_mm[1] - t.end_mm[1]) > 1e-7
                     )
                 ]
+                added_f.extend(
+                    Feature(Polygon(p.exterior_mm), p.net)
+                    for p in shoulders[previous_shoulders:]
+                    if p.layer == lyr_k
+                )
                 if not added_f:
                     next_scene._layers[lyr_k] = (old_items, old_tree, old_r)
                 else:
@@ -1552,9 +1554,7 @@ def generate_additive_patches(
 
     # 2. ADD_THERMAL_VIA from thermal hotspots (ranked by temp_c descending).
     ranked_th = (
-        sorted(thermal_hotspots, key=thermal_hotspot_sort_key)
-        if cached_rail_state is None
-        else ()
+        sorted(thermal_hotspots, key=thermal_hotspot_sort_key) if cached_rail_state is None else ()
     )
     thermal_count = 0
     for idx, hs in enumerate(ranked_th, start=1):
@@ -1646,9 +1646,7 @@ def generate_additive_patches(
             )
 
     # 3. ADD_CURRENT_VIA from overloaded vias (ranked by utilization descending).
-    ranked_vias = (
-        sorted(overloaded_vias, key=via_sort_key) if cached_rail_state is None else ()
-    )
+    ranked_vias = sorted(overloaded_vias, key=via_sort_key) if cached_rail_state is None else ()
     current_via_count = 0
     for idx, ov in enumerate(ranked_vias, start=1):
         if current_via_count >= cfg.max_patches_per_kind:
@@ -1863,6 +1861,8 @@ def signal_patches(board, study, constraints=None):
     layers = [layer.name for layer in board.copper_layers()]
     ground = next((n for n, v in board.nets.items() if v.is_ground), None)
     for row in study.get("single_ended", []):
+        if widening_disabled(PatchKind.WIDEN_TRACE):
+            break
         target = row.get("suggested_width_mm")
         if (
             not target
@@ -1873,22 +1873,11 @@ def signal_patches(board, study, constraints=None):
         trace = index.find_nearest_trace(row["net"], row["layer"], *row["worst_point_mm"])
         if not trace or not trace.width_mm < target <= cfg.max_trace_width_mm:
             continue
-        if _check_widen_trace_free_space(index, trace, target, cfg)[0]:
-            patches.append(
-                AdditivePatch(
-                    f"si_width_{len(patches)}",
-                    PatchKind.WIDEN_TRACE,
-                    trace.net,
-                    trace.layer,
-                    dict(
-                        start_mm=trace.start_mm,
-                        end_mm=trace.end_mm,
-                        original_width_mm=trace.width_mm,
-                        target_width_mm=target,
-                    ),
-                    "High field-solved impedance. Recheck impedance and coupling after widening.",
-                )
-            )
+        patch, _ = widen_patch(
+            _get_cached_scene(board, cfg), [trace], trace, target, f"si_width_{len(patches)}"
+        )
+        if patch:
+            patches.append(patch)
     for row in study.get("segments", []):
         if (
             not ground

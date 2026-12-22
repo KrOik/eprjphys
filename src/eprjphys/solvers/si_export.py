@@ -14,9 +14,19 @@ from eprjphys.core.watermark import build_payload, embed_zip_watermark, encode_p
 
 from .frequency_stage import frequency_stage
 from .progressive_hooks import check_solver_cancelled, study_progress
-from .si_channel import chain_abcd, conversion_budget, db, lane_scattering, prbs7
-from .si_line_rlgc import MIX, abcd, cascade, modal_network, scattering, series, series_shunt, shunt
-from .si_via_ladder import radial_cells
+from .si_chain import chain_abcd, radial_cells
+from .si_channel import conversion_budget, db, lane_scattering, prbs7
+from .si_line_rlgc import (
+    MIX,
+    abcd,
+    cascade,
+    djordjevic_sarkar,
+    modal_network,
+    scattering,
+    series,
+    series_shunt,
+    shunt,
+)
 
 
 def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False, surface="cli"):
@@ -129,6 +139,7 @@ class _Circuit:
         self.count = 0
         self.density = density
         self.cache = {}
+        self.fringe_fits = {}
 
     def node(self):
         self.count += 1
@@ -184,12 +195,34 @@ class _Circuit:
             a = out
         return m
 
+    def fringe(self, a, cap, loss):
+        # Fit a unit capacitance once per dielectric participation. Rebuild
+        # the response from the emitted positive RC branches for the audit.
+        if loss not in self.fringe_fits:
+            freq = np.r_[0.0, np.geomspace(min(1e4, self.f[1]), self.f[-1], 160)]
+            y = 2j * np.pi * freq * djordjevic_sarkar(freq, 1.0, loss)
+            self.fringe_fits[loss] = _fit(freq, y)
+        _, c, rc = self.fringe_fits[loss]
+        s = 2j * np.pi * self.f
+        admittance = s * (cap * c)
+        if c:
+            self.part("C", a, "0", cap * c)
+        for conductance, pole in rc:
+            node = self.node()
+            self.part("R", a, node, 1 / (cap * conductance))
+            self.part("C", node, "0", cap * conductance / pole)
+            admittance += cap * conductance * s / (s + pole)
+        return shunt(admittance)
+
     def chain(self, chain, a, b):
         result = np.broadcast_to(np.eye(2), (len(self.f), 2, 2))
         for kind, p in chain:
             out = self.node()
             if kind == "line":
                 m = self.line(p, a, out)
+            elif kind == "fringe":
+                m = self.fringe(a, *p)
+                out = a
             elif kind in ("tap", "stub"):
                 branch = self.chain(p, a, out) if kind == "tap" else self.line(p, a, out)
                 m = shunt(branch[:, 1, 0] / branch[:, 0, 0])

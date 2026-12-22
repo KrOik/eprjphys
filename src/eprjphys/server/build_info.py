@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,37 +30,67 @@ DEFAULT_VERSION: str = "0+unknown"
 DEFAULT_BUILD_STAMP: str | None = None
 DEFAULT_DISTRIBUTION_SEAL: str | None = None
 
-_GIT_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
-_PYPROJECT_VERSION_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+_GIT_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 
 
 def _default_repo_root() -> Path:
     """Infer repository root from `src/eprjphys/server/build_info.py`."""
-    return Path(__file__).resolve().parents[3]
+    here = Path(__file__).resolve()
+    return here.parents[3] if len(here.parents) > 3 else here.parents[-1]
+
+
+def _read_pyproject_version(root: Path) -> str | None:
+    """Read `[project].version` from `root / pyproject.toml` when it belongs to `eprjphys`."""
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return None
+    try:
+        with pyproject.open("rb") as stream:
+            info = tomllib.load(stream).get("project", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(info, dict) or info.get("name") != "eprjphys":
+        return None
+    ver = str(info.get("version") or "").strip()
+    return ver or None
+
+
+def _is_source_checkout() -> bool:
+    """Return True when this module is loaded from a `src/eprjphys/...` source checkout."""
+    here = Path(__file__).resolve()
+    return len(here.parents) >= 3 and here.parents[2].name == "src"
 
 
 def _resolve_package_version(repo_root: Path | None = None) -> str:
-    """Resolve package version without importing heavy top-level modules."""
-    # A running package has already resolved its own source, wheel or frozen version.
+    """Resolve package version deterministically without importing heavy top-level modules.
+
+    Matches `eprjphys.version.package_version()` precedence regardless of import order:
+    1. `pyproject.toml` at an explicitly supplied `repo_root` (if valid for `eprjphys`).
+    2. `pyproject.toml` at the source checkout root (when running from `src/eprjphys/`).
+    3. Already-loaded `eprjphys.__version__` (for frozen/runtime-injected builds).
+    4. Installed package metadata (`importlib.metadata.version("eprjphys")`).
+    5. `DEFAULT_VERSION` fallback (`"0+unknown"`).
+    """
+    if repo_root is not None:
+        explicit_ver = _read_pyproject_version(Path(repo_root).resolve())
+        if explicit_ver:
+            return explicit_ver
+
+    if _is_source_checkout():
+        checkout_ver = _read_pyproject_version(_default_repo_root())
+        if checkout_ver:
+            return checkout_ver
+
     runtime_version = getattr(sys.modules.get("eprjphys"), "__version__", None)
     if runtime_version:
-        return str(runtime_version)
+        return str(runtime_version).strip()
+
     try:
         dist_ver = importlib.metadata.version("eprjphys").strip()
         if dist_ver:
             return dist_ver
     except importlib.metadata.PackageNotFoundError:
         pass
-
-    root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
-    pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
-        try:
-            match = _PYPROJECT_VERSION_RE.search(pyproject.read_text(encoding="utf-8"))
-            if match and match.group(1).strip():
-                return match.group(1).strip()
-        except OSError:
-            pass
 
     return DEFAULT_VERSION
 
@@ -71,7 +102,7 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
         return env_commit[:7].lower()
 
     cwd = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
-    if not cwd.exists():
+    if not cwd.is_dir():
         return NOGIT_LABEL
 
     # A transient Git timeout during a cold start must not split client/daemon ABI.
@@ -85,7 +116,9 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 capture_output=True,
                 text=True,
-                timeout=2.0,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5.0,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -112,7 +145,7 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
     """
     target = Path(path).resolve() if path is not None else _default_repo_root()
     cwd = target if target.is_dir() else target.parent
-    if not cwd.exists():
+    if not cwd.is_dir():
         return None
 
     try:
@@ -123,7 +156,9 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
-            timeout=2.0,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
             check=False,
         )
         if sha_proc.returncode != 0:
@@ -139,7 +174,9 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
-            timeout=2.0,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
             check=False,
         )
         branch = (branch_proc.stdout.strip() if branch_proc.returncode == 0 else "") or "HEAD"
@@ -152,7 +189,9 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
             text=True,
-            timeout=2.0,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
             check=False,
         )
         if st_proc.returncode == 0 and st_proc.stdout.strip():

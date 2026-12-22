@@ -96,6 +96,7 @@ class ViaAssessment:
     recommendation: str
     field_loss_w: float | None = None
     field_connected: bool | None = None
+    temp_rise_model: str = "ipc2152_barrel_screening"
 
 
 @dataclass(slots=True)

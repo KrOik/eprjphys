@@ -9,7 +9,7 @@
       <button type="button" class="btn" data-mode="query" aria-pressed="false">通路寻路</button>
     </div>
     <div class="topo-pop">
-      <button type="button" class="btn btn-xs" id="btnTopoExport" aria-expanded="false" aria-controls="topoExportMenu" disabled>导出 ▾</button>
+      <button type="button" class="btn btn-xs" id="btnTopoExport" aria-expanded="false" aria-controls="topoExportMenu" title="请先点击「解析板级拓扑」生成拓扑后再导出" aria-label="导出拓扑（请先解析板级拓扑）" disabled>导出 ▾</button>
       <div class="topo-menu" id="topoExportMenu" hidden>
         <button type="button" id="btnTopoExportMd" data-ep-track="topology_export_md">Markdown</button>
         <button type="button" id="btnTopoExportCsv" data-ep-track="topology_export_csv">CSV</button>
@@ -93,7 +93,7 @@
       <div id="topoPaths"></div>
       <div class="topo-bar"><h3>选择详情</h3>
         <button type="button" class="btn btn-xs" id="btnTopoCenter" hidden>设为中心</button>
-        <button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" disabled>在 EDA 定位</button></div>
+        <button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" title="选择器件或通路并同步当前 EDA 工程后可定位" disabled>在 EDA 定位</button></div>
       <div id="topoDetails"></div>
       <details data-eds-tech><summary>解析详情</summary><div id="topoTech"></div></details>
     </aside>

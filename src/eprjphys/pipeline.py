@@ -125,7 +125,7 @@ from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
 from eprjphys.patching.line_edits import LINE_KINDS, is_line_plan
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.patching.virtual_apply import VirtualPatchSummary, apply_patches_to_geometry
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.report.html_report import (
@@ -508,9 +508,25 @@ def _revision_comparison(before, after):
     return data
 
 
-def _path_signature(board_path: Path) -> tuple[str, int, int, int]:
-    """Return `(resolved_path, max_mtime_ns, total_size, file_count)` for cache invalidation."""
+def _path_signature(board_path: Path) -> tuple[str, int | str, int, int]:
+    """Use authenticated content for sealed boards and stat metadata for ordinary files."""
     resolved = board_path.resolve()
+    if resolved.is_file():
+        from eprjphys.core.vault_crypto import MAGIC_EPV1
+
+        with resolved.open("rb") as stream:
+            sealed = stream.read(4) == MAGIC_EPV1
+        if sealed:
+            from eprjphys.vcs.archive import compute_file_sha256
+
+            parts = [resolved]
+            if resolved.suffix.lower() == ".kicad_pcb":
+                parts.extend(
+                    p for ext in (".kicad_pro", ".kicad_sch")
+                    if (p := resolved.with_suffix(ext)).is_file()
+                )
+            stamp = "|".join(f"{p.suffix}:{compute_file_sha256(p)}" for p in parts)
+            return (str(resolved), stamp, resolved.stat().st_size, len(parts))
     if resolved.is_file() and resolved.suffix.lower() == ".eprj3":
         resolved = resolved.parent
     if resolved.is_file():
@@ -553,9 +569,9 @@ class BoardGeometryCache:
             raise ValueError("max_entries must be positive.")
         self._max_entries = int(max_entries)
         self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[str, int, int, int, str], tuple[BoardGeometry, str]] = (
-            OrderedDict()
-        )
+        self._entries: OrderedDict[
+            tuple[str, int | str, int, int, str], tuple[BoardGeometry, str]
+        ] = OrderedDict()
         self._hits = 0
         self._misses = 0
 
@@ -1179,6 +1195,18 @@ def resolve_rail_inputs(
     current_a: float | None = None,
 ) -> tuple[str, list[str], list[str], float, float]:
     """Resolve `(target_net, source_refs, sink_refs, voltage_v, current_a)` deterministically."""
+    if voltage_v is not None:
+        if isinstance(voltage_v, bool):
+            raise ValueError(
+                "Parameter 'voltage_v' must be a finite positive number (> 0 V), "
+                f"got {voltage_v!r}."
+            )
+        parsed_v = float(voltage_v)
+        if not math.isfinite(parsed_v) or parsed_v <= 0.0:
+            raise ValueError(
+                "Parameter 'voltage_v' must be a finite positive number (> 0 V), "
+                f"got {voltage_v!r}."
+            )
     if net is not None:
         require_assigned_net(net)
     if intent is None:
@@ -1226,11 +1254,16 @@ def resolve_rail_inputs(
             f"Net '{target_net}' requires non-empty source_refs and sink_refs "
             f"(resolved sources={final_src}, sinks={final_snk})."
         )
+    resolved_v = float(voltage_v if voltage_v is not None else auto_v)
+    if not math.isfinite(resolved_v) or resolved_v <= 0.0:
+        raise ValueError(
+            f"Resolved rail voltage must be a finite positive number (> 0 V), got {resolved_v!r}."
+        )
     return (
         target_net,
         list(final_src),
         list(final_snk),
-        float(voltage_v if voltage_v is not None else auto_v),
+        resolved_v,
         float(current_a if current_a is not None else auto_i),
     )
 
@@ -3820,6 +3853,8 @@ def apply_patches_transactionally(
     target_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute additive patches through `LcedaCliAdapter` / `PatchGate` with verified rollback."""
+    if any(widening_disabled(p.kind) for p in patches):
+        raise ValueError("Unsupported patch kind")
     if not apply:
         return {
             "dry_run": True,
@@ -4796,9 +4831,11 @@ def run_analyze(
         summary["editable_targets"] = link_hotspots(
             bundle.board, bundle.target_net, summary.get("top_hotspots", []), bundle.ir_result
         )
-        summary["editable_candidates_hint"] = (
-            "Nearby objects only. Width ranges are trial inputs, pending clearance and re-solve."
-        )
+        if not widening_disabled(PatchKind.WIDEN_TRACE):
+            summary["editable_candidates_hint"] = (
+                "Nearby objects only. Width ranges are trial inputs, "
+                "pending clearance and re-solve."
+            )
     summary["layout_audit"] = run_layout_audit(bundle.board, bundle.layout_intent, top_n=top_n)
     summary = _seal_pipeline_dict(summary, surface)
     if out_json is not None:

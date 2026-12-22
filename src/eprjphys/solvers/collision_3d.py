@@ -12,11 +12,11 @@ Implements deterministic 3D mesh verification without external geometry engines
    origin tiebreak capped at ``0.5 mm`` + opposite-side penalty ``+0.6 mm``,
    threshold ``<= 4.0 mm``; supports multi-solid components).
 3. Axis-aligned BVH (:class:`TriangleBVH`) + vectorized Möller–Trumbore
-   segment-triangle strict interior intersection test (filtering coplanar /
-   parallel contacts with ``|cos theta| > 0.9999``) + adaptive voxel grid
+   segment-triangle crossing test. Coplanar contacts use in-plane separating
+   axes and shared-interior probes on closed shells. An adaptive voxel grid
    (``0.04–0.25 mm`` step, sub-voxel jitter ``(0.5137, 0.5071, 0.5033)``)
-   parity ray-casting (:func:`point_inside_bvh`) for shared volume estimation
-   covering both surface crossing and full containment.
+   uses parity ray-casting (:func:`point_inside_bvh`) to estimate shared volume
+   for both surface crossing and full containment.
 4. Severity and coverage contract:
    - ``INTERSECTION``: ``error`` (shared volume ``> 0.001 mm^3``)
    - ``TOUCH``: ``warning`` (``strict=True`` -> ``error``, shared volume ``<= 0.001 mm^3``)
@@ -540,11 +540,13 @@ class TriangleBVH:
         "node_count",
         "aabb_min",
         "aabb_max",
+        "_closed",
     )
 
     def __init__(
         self, vertices: np.ndarray, faces: np.ndarray, leaf_size: int = _BVH_LEAF_SIZE
     ) -> None:
+        self._closed = None
         if faces.shape[0] == 0:
             self.tris = np.empty((0, 3, 3), dtype=np.float64)
             self.v0 = np.empty((0, 3), dtype=np.float64)
@@ -751,7 +753,15 @@ def _segments_intersect_triangles(
     if seg_unit_normals is not None:
         seg_n = seg_unit_normals[valid_seg]
         cos_tri = np.abs(np.einsum("ik,jk->ij", seg_n, tri_unit_normals))
-        non_parallel = (np.abs(det) > 1e-14) & (cos_tri <= COPLANAR_COS_THRESHOLD)
+        # Even when two facets are transverse, an edge of one can be parallel
+        # to the other. A rotated cap then has a tiny, nonzero determinant
+        # scaled by facet area. Reject it before dividing for barycentrics.
+        normal_travel_mm = np.abs(seg_d @ tri_unit_normals.T)
+        non_parallel = (
+            (np.abs(det) > 1e-14)
+            & (cos_tri <= COPLANAR_COS_THRESHOLD)
+            & (normal_travel_mm > 1e-9)
+        )
     else:
         # |sin(angle_to_plane)| = |d_unit . n_unit|
         sin_plane = np.abs(np.einsum("ik,jk->ij", seg_unit, tri_unit_normals))
@@ -792,6 +802,22 @@ def _segments_intersect_triangles(
     return False, bool(np.any(touch_hit))
 
 
+def _closed_shell(bvh: TriangleBVH) -> bool:
+    """Parity can resolve ambiguous contacts only on a watertight shell."""
+    if bvh._closed is None:
+        bvh._closed = False
+        if len(bvh.tris) >= 4 and len(bvh.tris) % 2 == 0:
+            # OBJ exports can have separate vertex indices at a normal seam.
+            _, indices = np.unique(bvh.tris.reshape(-1, 3).round(9), axis=0, return_inverse=True)
+            faces = indices.reshape(-1, 3)
+            edges = np.stack((faces, np.roll(faces, -1, axis=1)), axis=-1).reshape(-1, 2)
+            edges.sort(axis=1)
+            if np.all(edges[:, 0] != edges[:, 1]):
+                counts = np.unique(edges, axis=0, return_counts=True)[1]
+                bvh._closed = bool(np.all(counts == 2))
+    return bvh._closed
+
+
 def _coplanar_touch(
     a: np.ndarray, b: np.ndarray, normals_a: np.ndarray, normals_b: np.ndarray
 ) -> bool:
@@ -801,7 +827,10 @@ def _coplanar_touch(
     if not len(i):
         return False
     separation = np.einsum("ij,ikj->ik", normals_a[i], b[j] - a[i, :1])
-    same_plane = np.max(np.abs(separation), axis=1) <= eps
+    reverse = np.einsum("ij,ikj->ik", normals_b[j], a[i] - b[j, :1])
+    same_plane = (np.max(np.abs(separation), axis=1) <= eps) & (
+        np.max(np.abs(reverse), axis=1) <= eps
+    )
     if not same_plane.any():
         return False
     i, j = i[same_plane], j[same_plane]
@@ -865,6 +894,25 @@ def _leaf_pair_intersection(
     )
 
 
+def _shared_face_interior(a: TriangleBVH, b: TriangleBVH, lo, hi) -> bool:
+    """Probe narrow cuts that follow tessellation edges between coarse grid points."""
+    # A facet centroid by itself may be a shared boundary. Step to both sides
+    # (OBJ winding need not be consistent) and require a point inside *both*
+    # shells. The offset exceeds the ray jitter but is below the AABB tolerance.
+    for mesh, other in ((a, b), (b, a)):
+        ids = np.flatnonzero(((mesh.tri_max >= lo) & (mesh.tri_min <= hi)).all(axis=1))
+        for start in range(0, len(ids), 1024):
+            chunk = ids[start : start + 1024]
+            center = mesh.tris[chunk].mean(axis=1)
+            step = mesh.unit_normals[chunk] * 5e-7
+            points = np.vstack((center + step, center - step))
+            points = points[((points > lo) & (points < hi)).all(axis=1)]
+            inside = point_inside_bvh(points, other)
+            if inside.any() and point_inside_bvh(points[inside], mesh).any():
+                return True
+    return False
+
+
 def check_bvh_surface_intersection(bvh_a: TriangleBVH, bvh_b: TriangleBVH) -> tuple[bool, bool]:
     """Return (penetrating surfaces, boundary contact). Disjoint shells may nest."""
     leaf_pairs = _overlapping_leaf_pairs(bvh_a, bvh_b)
@@ -878,10 +926,18 @@ def check_bvh_surface_intersection(bvh_a: TriangleBVH, bvh_b: TriangleBVH) -> tu
     # A cut can lie exactly on a row of mesh edges (e.g. a bisected cylinder
     # with flush caps). Require contact *and* a common interior point. A pure
     # containment has no contact, and stacked caps have no overlap thickness.
-    if has_touch and min(len(bvh_a.tris), len(bvh_b.tris)) >= 4:
+    if has_touch:
         lo = np.maximum(bvh_a.aabb_min, bvh_b.aabb_min)
         hi = np.minimum(bvh_a.aabb_max, bvh_b.aabb_max)
-        if np.all(hi - lo > 1e-6) and _shared_interior_sample([bvh_a], [bvh_b], lo, hi):
+        if (
+            np.all(hi - lo > 1e-6)
+            and _closed_shell(bvh_a)
+            and _closed_shell(bvh_b)
+            and (
+                _shared_interior_sample([bvh_a], [bvh_b], lo, hi)
+                or _shared_face_interior(bvh_a, bvh_b, lo, hi)
+            )
+        ):
             return True, True
     return False, has_touch
 

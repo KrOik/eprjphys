@@ -154,6 +154,36 @@ def test_new_pitch_reuses_coarse_port_and_fine_readings_are_independent(tmp_path
     assert "J1.1" not in json.dumps(diagnostic)
 
 
+def test_center_contacts_round_trip_through_the_serialized_port_cache(tmp_path, counts):
+    client = McpSyncTestClient(profile="pcb-probes")
+    board = _write_mini_eprj3(tmp_path / "contacts.eprj3")
+
+    def read(**opts):
+        data = _call_probe(
+            client,
+            "power_resistance",
+            board_path=str(board),
+            pairs=[dict(from_pad="J1.1", to_pad="U1.1")],
+            response_detail="full",
+            dx_mm=0.1,
+            **opts,
+        )
+        assert data["conditions"].get("port_radius_mm") == opts.get("port_radius_mm")
+        return _port(data)
+
+    full = read()
+    small = read(port_radius_mm=0.05)
+    large = read(port_radius_mm=0.10)
+    assert "contact_calibration" not in full
+    assert small["contact_calibration"]["port_contacts"] == 2
+    assert small["resistance_mohm"] > large["resistance_mohm"] > full["resistance_mohm"]
+    # Explicit default current bypasses query reuse but binds the same DC port.
+    assert read(port_radius_mm=0.05, current_a=0.01) == small
+    assert read(current_a=0.01) == full
+    assert counts["_solve"] == 3
+    assert project_cache.cache_info()["dc_port_hits"] == 2
+
+
 def test_currents_temp_origin_grid_limit_and_different_file_never_alias(tmp_path, counts):
     client = McpSyncTestClient(profile="pcb-probes")
     source = _write_mini_eprj3(tmp_path / "a.eprj3")

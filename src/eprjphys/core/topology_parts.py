@@ -48,9 +48,12 @@ ROLES = {
     "active_discrete": "分立器件",
     "passive_hub": "连接节点",
 }
-SUPPLY_INPUT = re.compile(r"(?:P?VIN|IN|VLDOIN|VCCIN|VINPUT|VI)\d*$", re.I)
-SUPPLY_OUTPUT = re.compile(r"(?:V?OUT|VOUTPUT|\+?VO|REFOUT|SW|LX|PHASE|[ABCDNP]?LDO)\d*$", re.I)
-SWITCHING = re.compile(r"(?:SW|LX|PHASE)\d*$", re.I)
+SUPPLY_INPUT = re.compile(r"(?:P?V_?IN|IN|VLDOIN|VCCIN|VINPUT|VI)_?\d*$", re.I)
+SUPPLY_OUTPUT = re.compile(
+    r"(?:V?_?OUT|VOUTPUT|\+?VO|REFOUT|SW|LX[A-D]?|PHASE|[ABCDNP]?LDO(?:OUT)?|BUCK\d+_SW)(?:_?\d+)?(?:_\d+)?$",
+    re.I,
+)
+SWITCHING = re.compile(r"(?:SW|LX[A-D]?|PHASE|BUCK\d+_SW)(?:_?\d+)?(?:_\d+)?$", re.I)
 _LED = re.compile(
     r"(?<![A-Z])LED[-_]?(?:SMD|TH|0[2468]0[1235]|1206)|WS2812|NCD0[68]0[35]|XL-1[06]\d\d",
     re.I,
@@ -250,6 +253,8 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
         return "diode_esd"
     if prefix == "D" and len(pins) <= 8 and _LED.search(description):
         return "active_discrete"
+    if len(pins) == 2 and prefix.partition("_")[0] in passives:
+        return passives[prefix.partition("_")[0]]
     if prefix in passives:
         return passives[prefix]
     if prefix in conn_prefixes or _CONNECTOR_RE.search(description):
@@ -283,7 +288,7 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
             )
         )
         or re.search(
-            r"\b(?:LDO|BUCK|BOOST|PMIC|AMS1117|LM78\d+|TP5108|TPRT9013|LP5907|XC6210|"
+            r"\b(?:LDO|BUCK|BOOST|PMIC|(?:AMS|LD|LM|AZ|AP)1117|(?:HT|ME|XC)62\d\d|HT75\d\d|LM78\d+|TP5108|TPRT9013|LP5907|XC6210|"
             r"TPS82130|MP8759|SC8701|F\d{4}S)",
             description,
         )

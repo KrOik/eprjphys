@@ -12,7 +12,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     const page = await browser.newPage({viewport:{width:900,height:620}});
     page.setDefaultTimeout(3500);
@@ -20,17 +22,28 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     page.on('pageerror', e=>errors.push(String(e)));
     page.on('console', m=>{ if (m.text().includes('[EprjPhys render]')) errors.push(m.text()); });
     function setup(){
-      const first = {commit_id:'c924744b',message:'自动基线：首次读取 PCB',parent_ids:[],timestamp_utc:'2026-02-01T09:30Z'};
-      const second = {commit_id:'abcd1234',message:'调整电源走线',parent_ids:[first.commit_id],timestamp_utc:'2026-02-02T09:30Z'};
+      const first = {
+        commit_id:'c924744b',
+        message:'自动基线：首次读取 PCB',
+        parent_ids:[],
+        timestamp_utc:'2026-02-01T09:30Z',
+      };
+      const second = {
+        commit_id:'abcd1234',
+        message:'调整电源走线',
+        parent_ids:[first.commit_id],
+        timestamp_utc:'2026-02-02T09:30Z',
+      };
       const v = state.vcs;
       state.boardToken='test';
       state.filename='test.epro2';
       Object.assign(v,{commits:[first,second],headCommit:second,repoRoot:'fixture',branch:'main',
         boardPath:state.filename,initialized:true,boardStatus:{state:'clean'},tags:[{name:'v1',commit_id:first.commit_id}]});
       window.refreshHistory=()=>vcsRefreshAll({silent:true});
-      bridgeRequest=async path=>path.endsWith('/status') ?
-        {initialized:true,branch:'main',head_commit:v.headCommit,board_status:v.boardStatus,tags:v.tags} :
-        {commits:v.commits};
+      bridgeRequest=async path=>path.endsWith('/status') ? {
+        initialized:true, branch:'main', head_commit:v.headCommit,
+        board_status:v.boardStatus, tags:v.tags,
+      } : {commits:v.commits};
       window.pair=()=>[v.diffBaseRef,v.diffHeadRef];
       window.fixture=(count,status)=>{
         v.commits=[first,second].slice(0,count);
@@ -64,7 +77,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         const list=document.getElementById(id+'List');
         const samples=[];
         function sample(){
-          if (!list.matches(':popover-open') || getComputedStyle(list).visibility==='hidden') return;
+          if (
+            !list.matches(':popover-open')
+            || getComputedStyle(list).visibility==='hidden'
+          ) return;
           const anchor=trigger.getBoundingClientRect();
           const rect=list.getBoundingClientRect();
           samples.push([rect.left,rect.top,
@@ -95,7 +111,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.click('#wsRevBaseSel');
     await page.waitForSelector('#wsRevBaseSelList:popover-open');
     const menu=page.locator('#wsRevBaseSelList');
-    assert.deepEqual(await menu.locator('strong').allTextContents(),['当前设计','调整电源走线','首次读取 PCB','v1']);
+    assert.deepEqual(
+      await menu.locator('strong').allTextContents(),
+      ['当前设计', '调整电源走线', '首次读取 PCB', 'v1'],
+    );
     assert.equal(await menu.locator('[aria-pressed=true] strong').textContent(),'调整电源走线');
     await menu.getByText('首次读取 PCB').click();
     assert.deepEqual(await pair(),['c924744b','__WORKDIR__']);
@@ -104,7 +123,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.click('[data-preset=recent]');
     assert.deepEqual(await pair(),['c924744b','abcd1234']);
     await page.evaluate(()=>window.deep());
-    await page.waitForFunction(()=>document.querySelector('#edsWsSubtitle').textContent.includes('0 项变更'));
+    await page.waitForFunction(
+      ()=>document.querySelector('#edsWsSubtitle').textContent.includes('0 项变更'),
+    );
     assert.deepEqual(await pair(),['v1','HEAD']);
     await page.click('[data-preset=live]');
     await page.evaluate(()=>fixture(1,'modified'));

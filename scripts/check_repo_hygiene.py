@@ -175,19 +175,41 @@ TEXT_EXTENSIONS = {
 
 def _git_files(repo_root: Path, staged: bool) -> list[str]:
     if staged:
-        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"]
+        cmd = [
+            "git",
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACM",
+        ]
     else:
-        cmd = ["git", "ls-files"]
-    proc = subprocess.run(
-        cmd,
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+        cmd = ["git", "-c", "core.quotepath=false", "ls-files", "-z"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("git executable not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git command timed out after {exc.timeout}s") from exc
+    except OSError as exc:
+        raise RuntimeError(f"git command failed to start: {exc}") from exc
     if proc.returncode != 0:
-        raise RuntimeError(f"git command failed: {proc.stderr.strip()}")
-    return [line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()]
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"git command failed: {detail}")
+    return [entry.replace("\\", "/") for entry in proc.stdout.split("\0") if entry]
 
 
 def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
@@ -274,7 +296,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = args.repo.resolve()
-    files = _git_files(repo_root, staged=args.staged)
+    try:
+        files = _git_files(repo_root, staged=args.staged)
+    except RuntimeError as exc:
+        print(f"Repository hygiene check ERROR: {exc}", file=sys.stderr)
+        return 1
     violations = check_paths(repo_root, files)
 
     if violations:

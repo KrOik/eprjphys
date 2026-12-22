@@ -1,5 +1,5 @@
   const TopologyWorkbench = (() => {
-    let graph, opened = false, data, source, currentToken, generation = 0;
+    let graph, opened = false, data, source, currentToken, generation = 0, extracting = false;
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
     let focusItem = null, layers, center = '';
@@ -91,7 +91,9 @@
       $('btnTopoClear').disabled = !item && !layers.active();
       $('btnTopoCenter').hidden = !item?.node;
       $('btnTopoLocate').disabled = !item || !!item.bundle || !canLocateBoardInEda();
-      $('btnTopoLocate').title = canLocateBoardInEda() ? '定位当前选择' : '同步当前 EDA 工程后可定位';
+      $('btnTopoLocate').title = !canLocateBoardInEda()
+        ? '同步当前 EDA 工程后可定位'
+        : (!item || item.bundle ? '请先选择单个器件或通路后定位' : '定位当前选择');
       $('topoPaths').querySelectorAll('button').forEach((b,i) => b.setAttribute('aria-pressed',String(rows[i] === item)));
       metrics();
       let html = '选择器件查看引脚，或选择通路查看逐跳元件。';
@@ -181,17 +183,6 @@
       await locateInEda(nets[0] || '', null, n && n.x_mm != null ? n.x_mm * MIL_PER_MM : null,
         n && n.y_mm != null ? n.y_mm * MIL_PER_MM : null,
         { refdesList:selection.refs, netList:nets, label:selection.title, layer:n && n.layer });
-      const banner = $('banner');
-      const locateFailed = Boolean(banner && banner.classList.contains('show')
-        && (banner.classList.contains('err') || banner.classList.contains('warn')));
-      if (!locateFailed && hasEda() && eda.sys_IFrame) {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        let alreadyFolded = false;
-        try { alreadyFolded = localStorage.getItem('eprjphys_panel_folded') === '1'; } catch (_e) {}
-        if (!alreadyFolded && typeof foldWorkbenchToPcb === 'function') {
-          await foldWorkbenchToPcb();
-        }
-      }
     }
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
@@ -201,7 +192,12 @@
       $('topoListTitle').textContent = directory ? '器件目录' : domains[mode];
       $('btnTopoDirectory').textContent = directory ? '返回通路' : '器件目录';
       $('btnTopoDirectory').setAttribute('aria-pressed',String(directory));
-      $('btnTopoExport').disabled = !data;
+      const btnExport = $('btnTopoExport');
+      if (btnExport) {
+        btnExport.disabled = !data;
+        btnExport.title = data ? '导出拓扑报告（Markdown / CSV / JSON）' : '请先点击「解析板级拓扑」生成拓扑后再导出';
+        btnExport.setAttribute('aria-label', data ? '导出拓扑报告' : '导出拓扑（请先解析板级拓扑）');
+      }
       const badge = $('railBadgeTopology');
       badge.textContent = data ? String(data.nodes.length) : '';
       badge.className = 'eds-rail-badge' + (data ? ' show info' : '');
@@ -285,6 +281,7 @@
     function invalidate() {
       integrityCache = null;
       generation++;
+      extracting = false;
       data = source = query = null;
       center = '';
       layers.load({edges:[],power_tree:[]});
@@ -304,22 +301,28 @@
       render();
     }
     async function extract(opts) {
-      const o = opts && typeof opts === 'object' ? opts : {};
-      const guard = await PerformanceGuard.confirmBeforeSolve({
-        taskLabel: '板级拓扑提取',
-        triggerSource: o.triggerSource || 'manual',
-        onResume: () => extract({ triggerSource: 'manual' }),
-      });
-      if (!guard.allowed) {
-        $('topoSource').textContent = '已暂缓拓扑解析（大型工程）';
-        return;
-      }
-      const endPerfTask = PerformanceGuard.beginPerfTask(guard);
-      const ticket = ++generation, token = state.boardToken;
-      const read = state.boardReadVersion, intent = state.intentData;
-      $('btnTopoExtract').disabled = true;
-      $('topoSource').textContent = guard.performanceMode ? '性能模式 · 正在解析器件与网络…' : '正在解析器件与网络…';
+      if (extracting) return;
+      extracting = true;
+      const ticket = ++generation;
+      const btnExtract = $('btnTopoExtract');
+      if (btnExtract) btnExtract.disabled = true;
+      let endPerfTask = () => {};
       try {
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const guard = await PerformanceGuard.confirmBeforeSolve({
+          taskLabel: '板级拓扑提取',
+          triggerSource: o.triggerSource || 'manual',
+          onResume: () => extract({ triggerSource: 'manual' }),
+        });
+        if (ticket !== generation) return;
+        if (!guard.allowed) {
+          $('topoSource').textContent = '已暂缓拓扑解析（大型工程）';
+          return;
+        }
+        endPerfTask = PerformanceGuard.beginPerfTask(guard);
+        const token = state.boardToken;
+        const read = state.boardReadVersion, intent = state.intentData;
+        $('topoSource').textContent = guard.performanceMode ? '性能模式 · 正在解析器件与网络…' : '正在解析器件与网络…';
         const input = {};
         if (!token || canLocateBoardInEda()) {
           const live = await readHostProjectPinoutSafe();
@@ -375,7 +378,10 @@
         }
       } finally {
         endPerfTask();
-        if (ticket === generation) $('btnTopoExtract').disabled = false;
+        if (ticket === generation) {
+          extracting = false;
+          if (btnExtract) btnExtract.disabled = false;
+        }
       }
     }
     async function find() {
@@ -512,12 +518,14 @@
     }
     function close() {
       if (!opened) return;
+      if (typeof hideBanner === 'function') hideBanner();
       closeMenus();
       toggle(false);
       EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
     function open(trigger = 'rail') {
       if (opened) return;
+      if (typeof hideBanner === 'function') hideBanner();
       const prev = GndWorkbench.isOpen()
         ? 'gnd_return'
         : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())

@@ -625,7 +625,10 @@ def load_kicad_board(path: Path | str, *, variant: str | None = None) -> BoardGe
     if not target.exists():
         raise FileNotFoundError(f"KiCad board path does not exist: {target}")
     source = _resolve_source_path(target)
-    text = source.read_text(encoding="utf-8", errors="replace")
+    from eprjphys.core.vault_crypto import open_board_stream
+
+    with open_board_stream(source) as stream:
+        text = stream.read().decode("utf-8", errors="replace")
     parsed = parse_sexpr(text)
     root = next((n for n in parsed if _head(n) == "kicad_pcb"), None)
     if not isinstance(root, list):

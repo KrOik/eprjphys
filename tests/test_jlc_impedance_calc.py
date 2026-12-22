@@ -156,6 +156,46 @@ def test_surface_cpwg_monotonic_and_microstrip_limit(include_soldermask: bool) -
     assert eps_far == pytest.approx(eps_ms, rel=0.01)
 
 
+@pytest.mark.parametrize(
+    "width,gap,height,thickness",
+    [(0.19, 0.15, 0.12, 0.035), (0.08, 0.05, 0.09, 0.07), (0.35, 0.1, 0.2, 0.018)],
+)
+def test_cpwg_uses_physical_slots_and_tracks_independent_field_solution(
+    width, gap, height, thickness
+):
+    from eprjphys.solvers.xs_field_2d import CrossSection2D, solve_cross_section
+
+    edge = width / 2 + gap
+    section = CrossSection2D(width, height, thickness, 4.2, coplanar_mm=((-2, -edge), (edge, 2)))
+    field = solve_cross_section(section, backend="fvm", resolution=6)
+    analytical, eps = cpwg_z0_ohm(width, gap, height, thickness, 4.2)
+    assert analytical == pytest.approx(field["z0_ohm"], rel=0.065)
+    assert eps == pytest.approx(field["eps_eff"], rel=0.065)
+
+
+@pytest.mark.parametrize("width", [0.08, 0.215, 0.4])
+def test_thick_microstrip_phase_and_impedance_agree_with_field(width):
+    from eprjphys.solvers.xs_field_2d import CrossSection2D, solve_cross_section
+
+    line = CrossSection2D(width, 0.12, 0.035, 4.2)
+    field = solve_cross_section(line, backend="fvm", resolution=7)
+    z, eps = microstrip_z0_ohm(width, 0.12, 0.035, 4.2)
+    assert z == pytest.approx(field["z0_ohm"], rel=0.02)
+    assert eps == pytest.approx(field["eps_eff"], rel=0.025)
+    assert microstrip_z0_ohm(width, 0.12, 0.035, 1)[1] == pytest.approx(1)
+    assert microstrip_z0_ohm(width * 2, 0.24, 0.07, 4.2) == pytest.approx((z, eps))
+
+
+def test_vanishing_overcoat_recovers_bare_copper_at_finite_thickness():
+    args = (0.19, 0.12, 0.035, 4.2)
+    coated = coated_microstrip_z0_ohm(*args, c1_mm=1e-8, c2_mm=1e-8, etch_factor=None)
+    assert coated == pytest.approx(microstrip_z0_ohm(*args), rel=1e-6)
+    cpw = (0.19, 0.15, 0.12, 0.035, 4.2)
+    assert cpwg_z0_ohm(*cpw, include_soldermask=True, c1_mm=1e-8, c2_mm=1e-8) == pytest.approx(
+        cpwg_z0_ohm(*cpw), rel=1e-6
+    )
+
+
 def test_embedded_cpwg_monotonic_and_stripline_limit() -> None:
     w, h, t, er = 0.15, 0.20, T_HALF_OZ, 4.2
     b = 2.0 * h + t

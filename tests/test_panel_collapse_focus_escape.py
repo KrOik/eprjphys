@@ -142,7 +142,7 @@ const api = ctx.edaEsbuildExportName;
   assert.equal(
     capturedOpenOpts.minimizeStyle,
     'constricted',
-    'EDA keeps the full original width in collapsed mode',
+    'Keep the compact EDA title bar with the native window controls',
   );
 
   // 1. If panel is still expanded (e.g. restore click), minimize callback must NOT steal focus.
@@ -484,7 +484,10 @@ function fireDocKeydown(key) {{
   }}
   const beforeFailure = selfBtnBlurred;
   assert.equal(await shell.foldWorkbenchToPcb(), false);
-  assert.deepEqual(calls, [['hideIFrame', 'eprjphys_main_panel'], ['closeIFrame', 'eprjphys_main_panel']]);
+  assert.deepEqual(calls, [
+    ['hideIFrame', 'eprjphys_main_panel'],
+    ['closeIFrame', 'eprjphys_main_panel'],
+  ]);
   assert.equal(selfBtnBlurred, beforeFailure, 'Failed hide must leave the focused input alone');
   let resolveHide;
   ctx.eda.sys_IFrame.hideIFrame = () => new Promise(resolve => {{ resolveHide = resolve; }});
@@ -493,7 +496,11 @@ function fireDocKeydown(key) {{
   shell.markPanelExpanded();
   resolveHide(true);
   assert.equal(await pending, false);
-  assert.equal(shell.isPanelCollapsed(), false, 'A late hide result must not override a newer reveal');
+  assert.equal(
+    shell.isPanelCollapsed(),
+    false,
+    'A late hide result must not override a newer reveal',
+  );
   assert.equal(parentDoc.activeElement, frameEl);
 }})().catch((err) => {{
   console.error(err);
@@ -727,7 +734,9 @@ const hostWin = {{
   innerWidth: 1920,
   innerHeight: 1080,
   localStorage: {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }},
-  getComputedStyle: () => ({{ position: 'fixed', display: 'block', visibility: 'visible', opacity: '1' }}),
+  getComputedStyle: () => ({{
+    position: 'fixed', display: 'block', visibility: 'visible', opacity: '1',
+  }}),
   addEventListener: () => {{}},
   removeEventListener: () => {{}},
   focus: () => {{}},
@@ -906,7 +915,8 @@ async function verifyLayout(page, layoutKind) {
     await page.evaluate(() => {
       const parent = document.createElement('div');
       parent.style.cssText = 'position:absolute;top:20px;left:10px;border:5px solid;' +
-        'width:1600px;height:960px;transform:scale(.85);transform-origin:0 0;overflow:auto;pointer-events:none';
+        'width:1600px;height:960px;transform:scale(.85);transform-origin:0 0;' +
+        'overflow:auto;pointer-events:none';
       document.body.appendChild(parent);
       const dialog = document.getElementById('dlg');
       dialog.style.cssText = 'position:absolute;pointer-events:auto';
@@ -929,7 +939,8 @@ async function verifyLayout(page, layoutKind) {
       dialog.replaceWith(box);
       box.appendChild(dialog);
       dialog.id = 'inner';
-      dialog.style.cssText = 'position:relative;left:0;top:0;width:1080px;height:720px;box-sizing:border-box';
+      dialog.style.cssText = 'position:relative;left:0;top:0;width:1080px;height:720px;' +
+        'box-sizing:border-box';
       header.dataset.dialogTagitem = 'lc_modal_dialog__header';
       header.style.justifyContent = 'space-between';
       body.dataset.dialogTagitem = 'lc_modal_dialog__body';
@@ -944,7 +955,8 @@ async function verifyLayout(page, layoutKind) {
       await page.evaluate(() => {
         const box = document.getElementById('eprjphys_main_panel_dialog_box');
         const center = document.createElement('div');
-        center.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;pointer-events:none';
+        center.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;' +
+          'pointer-events:none';
         box.replaceWith(center);
         center.appendChild(box);
         box.style.cssText = 'position:static;pointer-events:auto';
@@ -980,8 +992,13 @@ async function verifyLayout(page, layoutKind) {
   if (layoutKind === 'iframe-only' || native) {
     const path = require('node:path');
     const built = fs.readFileSync(path.resolve(process.argv[2], '../../iframe/index.html'), 'utf8');
-    const fallback = built.slice(built.indexOf('// Same-origin fallback'), built.indexOf('// End same-origin fallback'));
-    await page.addStyleTag({ content: '.eda-dialog-header button { width: 41px; } #title { font-size: 16px; }' });
+    const fallback = built.slice(
+      built.indexOf('// Same-origin fallback'),
+      built.indexOf('// End same-origin fallback'),
+    );
+    await page.addStyleTag({
+      content: '.eda-dialog-header button { width: 41px; } #title { font-size: 16px; }',
+    });
     await page.evaluate((src) => {
       const frame = document.querySelector('iframe');
       frame.setAttribute('data-eprjphys-panel-id', 'eprjphys_main_panel');
@@ -1011,7 +1028,10 @@ async function verifyLayout(page, layoutKind) {
     const width = dialog.getBoundingClientRect().width;
     body.style.display = 'none';
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    if (document.querySelector('[data-eprjphys-collapsed]') || dialog.getBoundingClientRect().width !== width)
+    if (
+      document.querySelector('[data-eprjphys-collapsed]')
+      || dialog.getBoundingClientRect().width !== width
+    )
       throw Error('mount applied compact geometry before any fold action');
     body.style.display = '';
   });
@@ -1038,7 +1058,9 @@ async function verifyLayout(page, layoutKind) {
         body.style.display = fold ? 'none' : 'block';
         inner.style.height = fold ? 'auto' : '720px';
         const width = fold ? document.getElementById('title').offsetWidth + 82 : 1080;
-        box.style.left = (parseFloat(box.style.left) + parseFloat(inner.style.width) - width) + 'px';
+        box.style.left = (
+          parseFloat(box.style.left) + parseFloat(inner.style.width) - width
+        ) + 'px';
         inner.style.width = width + 'px';
       } else document.getElementById('dlg').classList.toggle('host-collapsed');
       window.__capturedCb('minimize');
@@ -1066,13 +1088,21 @@ async function verifyLayout(page, layoutKind) {
       return (!style.width || style.width === '1080px') && !style.maxWidth && !style.minWidth;
     }), 'compact layout overwrote persistent host dimensions');
   }
-  assert.equal(await page.evaluate(() => document.activeElement.id), 'pcb', layoutKind + ' fold focus');
+  assert.equal(
+    await page.evaluate(() => document.activeElement.id),
+    'pcb',
+    layoutKind + ' fold focus',
+  );
   const checkHits = async () => {
-    const missed = await page.evaluate(() => ['title', 'btnMin', 'btnMax', 'btnClose'].filter(id => {
-      const node = document.getElementById(id);
-      const r = node.getBoundingClientRect();
-      return !node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
-    }));
+    const missed = await page.evaluate(() => (
+      ['title', 'btnMin', 'btnMax', 'btnClose'].filter(id => {
+        const node = document.getElementById(id);
+        const r = node.getBoundingClientRect();
+        return !node.contains(
+          document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+        );
+      })
+    ));
     assert.deepEqual(missed, [], layoutKind + ' unreachable elements: ' + missed);
   };
   await checkHits();
@@ -1095,15 +1125,23 @@ async function verifyLayout(page, layoutKind) {
       window.lateClose = document.getElementById('btnClose');
       window.lateClose.remove();
     });
-    await page.evaluate(() => document.querySelector('[data-eprjphys-collapse-header]').append(window.lateClose));
-    assert.equal((await page.locator('#eprjphys_main_panel_dialog_box').boundingBox()).width, originalWidth);
+    await page.evaluate(
+      () => document.querySelector('[data-eprjphys-collapse-header]').append(window.lateClose),
+    );
+    assert.equal(
+      (await page.locator('#eprjphys_main_panel_dialog_box').boundingBox()).width,
+      originalWidth,
+    );
     await page.click('#btnClose', { timeout: 2000 });
     assert.equal(await page.evaluate(() => window.closeClicks), 1);
     await page.hover('#btnMin');
   }
 
   const collapsedMetrics = await page.evaluate(() => {
-    const dlg = document.getElementById('dlg') || document.getElementById('eprjphys_main_panel_dialog_box');
+    const dlg = (
+      document.getElementById('dlg')
+      || document.getElementById('eprjphys_main_panel_dialog_box')
+    );
     const title = document.getElementById('title');
     const btnMin = document.getElementById('btnMin');
     const dlgRect = (document.getElementById('inner') || dlg).getBoundingClientRect();
@@ -1112,7 +1150,11 @@ async function verifyLayout(page, layoutKind) {
     const textRect = range.getBoundingClientRect();
     const btnRect = btnMin.getBoundingClientRect();
     const btnHovered = btnMin.matches(':hover');
-    if (title.textContent !== 'EprjPhys' || textRect.left < dlgRect.left || title.scrollWidth > title.clientWidth)
+    if (
+      title.textContent !== 'EprjPhys'
+      || textRect.left < dlgRect.left
+      || title.scrollWidth > title.clientWidth
+    )
       throw Error('Clipped EprjPhys title');
     let right = textRect.right;
     for (const id of ['btnMin', 'btnMax', 'btnClose']) {
@@ -1122,7 +1164,12 @@ async function verifyLayout(page, layoutKind) {
       right = box.right;
     }
     return {
-      dlgRect: { left: dlgRect.left, top: dlgRect.top, width: dlgRect.width, height: dlgRect.height },
+      dlgRect: {
+        left: dlgRect.left,
+        top: dlgRect.top,
+        width: dlgRect.width,
+        height: dlgRect.height,
+      },
       textRect: { left: textRect.left, right: textRect.right, width: textRect.width },
       btnRect: { left: btnRect.left, right: btnRect.right, width: btnRect.width },
       btnHovered,
@@ -1150,7 +1197,10 @@ async function verifyLayout(page, layoutKind) {
     await page.waitForSelector('[data-eprjphys-collapsed]');
   }
   await page.setViewportSize({ width: 740, height: 600 });
-  await page.waitForFunction(() => document.querySelector('#dlg, #eprjphys_main_panel_dialog_box').getBoundingClientRect().right <= 740);
+  await page.waitForFunction(
+    () => document.querySelector('#dlg, #eprjphys_main_panel_dialog_box')
+      .getBoundingClientRect().right <= 740,
+  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => {
     const target = document.querySelector('#dlg, #eprjphys_main_panel_dialog_box');
@@ -1187,7 +1237,9 @@ async function verifyLayout(page, layoutKind) {
       await page.click('#btnMin');
       await page.waitForSelector('[data-eprjphys-collapsed]', { state: 'detached' });
       if (layoutKind === 'eda-native-anchor') {
-        await page.evaluate(() => document.getElementById('eprjphys_main_panel_dialog_box').classList.add('zero'));
+        await page.evaluate(
+          () => document.getElementById('eprjphys_main_panel_dialog_box').classList.add('zero'),
+        );
       }
       await page.mouse.click(preBtn.cx, preBtn.cy);
       await page.waitForSelector('[data-eprjphys-collapsed] [data-eprjphys-collapse-header]');
@@ -1250,7 +1302,10 @@ async function verifyLayout(page, layoutKind) {
   await page.waitForTimeout(100);
 
   const expandedMetrics = await page.evaluate(() => {
-    const dlg = document.getElementById('dlg') || document.getElementById('eprjphys_main_panel_dialog_box');
+    const dlg = (
+      document.getElementById('dlg')
+      || document.getElementById('eprjphys_main_panel_dialog_box')
+    );
     const r = dlg.getBoundingClientRect();
     return {
       left: r.left,
@@ -1283,7 +1338,10 @@ async function verifyLayout(page, layoutKind) {
     });
     await page.waitForSelector('[data-eprjphys-collapsed]', { state: 'detached' });
     const box = await page.locator('#eprjphys_main_panel_dialog_box').boundingBox();
-    assert.ok(box.width >= 1440 && box.x === 0 && box.y === 0, 'maximized window retained compact layout');
+    assert.ok(
+      box.width >= 1440 && box.x === 0 && box.y === 0,
+      'maximized window retained compact layout',
+    );
   }
 
   return { layoutKind, preBtn, collapsedMetrics, expandedMetrics };
@@ -1326,7 +1384,10 @@ async function verifyWorkbench(page) {
   await frame.click('#testField');
   await page.keyboard.type('abc');
   await page.keyboard.press('Alt+2');
-  assert.equal(await frame.locator('.eds-rail-item[data-ws="physics"]').getAttribute('aria-selected'), 'true');
+  assert.equal(
+    await frame.locator('.eds-rail-item[data-ws="physics"]').getAttribute('aria-selected'),
+    'true',
+  );
   assert.equal(await frame.inputValue('#testField'), 'abc');
   assert.equal(await frame.evaluate(() => window.EprjPhysShell.isPanelCollapsed()), false);
   assert.equal(await page.locator('#dlg').getAttribute('data-eprjphys-collapsed'), null);
@@ -1378,7 +1439,10 @@ async function verifyWorkbench(page) {
   await frame.locator('.eds-rail-item.is-dragging').waitFor();
   await page.mouse.move(first.x + 8, first.y + 5);
   await page.mouse.up();
-  assert.equal(await frame.locator('.eds-rail-nav .eds-rail-item').first().getAttribute('data-ws'), 'signoff');
+  assert.equal(
+    await frame.locator('.eds-rail-nav .eds-rail-item').first().getAttribute('data-ws'),
+    'signoff',
+  );
   assert.equal(await nav.getAttribute('aria-selected'), 'true');
   await signoff.click();
   assert.equal(await signoff.getAttribute('aria-selected'), 'true');
@@ -1388,7 +1452,11 @@ async function verifyWorkbench(page) {
   const channel = process.env.PW_CHANNEL;
   const browser = await chromium.launch(channel ? { channel } : {});
   const results = [];
-  for (const kind of ['abs-controls', 'direct-buttons', 'iframe-only', 'eda-native', 'scaled-container', 'eda-native-shadow', 'eda-native-anchor', 'eda-native-centered']) {
+  const kinds = [
+    'abs-controls', 'direct-buttons', 'iframe-only', 'eda-native',
+    'scaled-container', 'eda-native-shadow', 'eda-native-anchor', 'eda-native-centered',
+  ];
+  for (const kind of kinds) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
@@ -1452,7 +1520,8 @@ def test_collapsed_bar_hover_no_overlap_in_real_browser(tmp_path: Path) -> None:
         col = item["collapsedMetrics"]
         exp = item["expandedMetrics"]
         # 1. Compact bar width (tightly fits name + 3 buttons, far shorter than 1080px).
-        assert 144 <= col["dlgRect"]["width"] <= (256 if kind.startswith("eda-native") or kind == "iframe-only" else 184), (kind, col)
+        max_w = 256 if kind.startswith("eda-native") or kind == "iframe-only" else 184
+        assert 144 <= col["dlgRect"]["width"] <= max_w, (kind, col)
         # 2. Centered on the actual click (within 2px rounding).
         col_cx = col["dlgRect"]["left"] + col["dlgRect"]["width"] / 2
         col_cy = col["dlgRect"]["top"] + col["dlgRect"]["height"] / 2
@@ -1500,7 +1569,9 @@ function makeAttrs() {{
 function makeStyle(initial = {{}}) {{
   const props = new Map(Object.entries(initial).map(([k, v]) => [k, {{ value: v, priority: '' }}]));
   const styleObj = {{
-    setProperty(k, v, prio = '') {{ props.set(k, {{ value: String(v), priority: String(prio) }}); }},
+    setProperty(k, v, prio = '') {{
+      props.set(k, {{ value: String(v), priority: String(prio) }});
+    }},
     removeProperty(k) {{ props.delete(k); }},
     getPropertyPriority(k) {{ return props.has(k) ? props.get(k).priority : ''; }},
     getPropertyValue(k) {{ return props.has(k) ? props.get(k).value : ''; }},
@@ -1588,7 +1659,11 @@ const headerEl = Object.assign(makeAttrs(), {{
   removeEventListener: () => {{}},
 }});
 
-const resizeHandle = {{ tagName: 'DIV', className: 'lceda-resize-handle', contains: (el) => el === resizeHandle }};
+const resizeHandle = {{
+  tagName: 'DIV',
+  className: 'lceda-resize-handle',
+  contains: (el) => el === resizeHandle,
+}};
 // Blob URL + random ID (no '/iframe/index.html', no id='eprjphys_main_panel')!
 const panelIframe = Object.assign(makeAttrs(), {{
   id: 'lceda-random-frame-991',
@@ -1676,7 +1751,8 @@ const api = ctx.edaEsbuildExportName;
   dialogRect = {{ left: 200, top: 100, right: 1280, bottom: 136, width: 1080, height: 36 }};
   capturedOpenOpts.buttonCallbackFn('minimize');
 
-  // Must find outerDialog (NOT bodyWrap!), apply compact !important width, and hide extra badge + pin button.
+  // Must find outerDialog (NOT bodyWrap!), apply compact !important width,
+  // and hide extra badge + pin button.
   assert.equal(outerDialog.getAttribute('data-eprjphys-collapsed'), '1');
   assert.equal(bodyWrap.getAttribute('data-eprjphys-collapsed'), null);
   assert.equal(outerDialog.style.getPropertyPriority('width'), 'important');

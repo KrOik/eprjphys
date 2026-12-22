@@ -782,11 +782,35 @@ def _infer_poured_unit_mil(
     return EPCB2_POURED_UNIT_MIL, "fill extents fit both 1-mil and 10-mil scales"
 
 
-def _iter_record_lines(stream: Iterable[bytes]) -> Iterator[tuple[str, str]]:
+_JLC_ARCHIVE_SUFFIXES: frozenset[str] = frozenset({".epro2", ".zip"})
+_JLC_STREAM_SUFFIXES: frozenset[str] = frozenset({".epcb2", ".epru"})
+
+
+def _is_jlc_zip_file(path: Path) -> bool:
+    """Return True if `path` is a plain or vault-sealed ZIP archive."""
+    if not path.is_file():
+        return False
+    from eprjphys.core.vault_crypto import board_zip_source
+
+    try:
+        return zipfile.is_zipfile(board_zip_source(path))
+    except (OSError, ValueError):
+        return False
+
+
+def _iter_record_lines(
+    stream: Iterable[bytes], *, strict: bool = False
+) -> Iterator[tuple[str, str]]:
     """Yield `(header_str, payload_str)` pairs from `{header}||{payload}|` lines."""
-    for raw in stream:
+    for line_no, raw in enumerate(stream, 1):
         line = raw.decode("utf-8", errors="replace").strip()
-        if not line or "||" not in line:
+        if not line:
+            continue
+        if "||" not in line:
+            if strict:
+                raise ValueError(
+                    f"Invalid JLC record syntax on line {line_no}: missing '||' delimiter."
+                )
             continue
         h_str, p_str = line.split("||", 1)
         yield h_str, p_str
@@ -830,6 +854,7 @@ class _ParsedBoardState:
     def __init__(self) -> None:
         self.decoder = json.JSONDecoder()
         self.seen_pcb_dochead = False
+        self.valid_pcb_records = 0
         self.skipped_pcb_docs = 0
         self.board_title: str | None = None
         self.fp_pads: dict[str, dict[str, dict[str, Any]]] = {}
@@ -864,11 +889,11 @@ class _ParsedBoardState:
     def ingest_project_json(self, raw_bytes: bytes) -> None:
         """Extract device 3D model bindings from a `.eprj3` / `.epro2` `project.json`."""
         try:
-            data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError:
-            return
+            data = json.loads(raw_bytes.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Corrupt project.json: {exc}") from exc
         if not isinstance(data, dict):
-            return
+            raise ValueError("Corrupt project.json: expected a JSON object.")
         devices = data.get("devices")
         if not isinstance(devices, dict):
             return
@@ -914,37 +939,36 @@ class _ParsedBoardState:
         pcb_number = 0
         dec = self.decoder
 
-        for h_str, p_str in _iter_record_lines(stream):
-            # Fast pre-filter: always inspect DOCHEAD to switch sub-document context.
-            if '"DOCHEAD"' in h_str:
-                try:
-                    hdr = json.loads(h_str)
-                except json.JSONDecodeError:
-                    continue
-                if hdr.get("type") == "DOCHEAD":
-                    is_tomb, payload = _decode_payload(dec, p_str)
-                    if not is_tomb and isinstance(payload, dict):
-                        current_doc_type = str(payload.get("docType") or "")
-                        current_doc_uuid = str(payload.get("uuid") or "")
-                        if current_doc_type == "PCB":
-                            pcb_number += 1
-                            # One geometry must never contain several independent PCBs.
-                            if pcb_ordinal is None and pcb_number > 1:
-                                self.skipped_pcb_docs += 1
-                            if pcb_number != (pcb_ordinal if pcb_ordinal is not None else 1):
-                                current_doc_type = None
-                                continue
-                            self.seen_pcb_dochead = True
-                    continue
+        for h_str, p_str in _iter_record_lines(stream, strict=True):
+            try:
+                hdr = json.loads(h_str)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JLC record header JSON: {exc}") from exc
+            if not isinstance(hdr, dict):
+                raise ValueError("Invalid JLC record header: expected a JSON object.")
+            rec_type = hdr.get("type")
+
+            # Always inspect DOCHEAD to switch sub-document context.
+            if rec_type == "DOCHEAD":
+                is_tomb, payload = _decode_payload(dec, p_str)
+                if is_tomb or not isinstance(payload, dict):
+                    raise ValueError("Invalid DOCHEAD payload: expected a JSON object.")
+                current_doc_type = str(payload.get("docType") or "")
+                current_doc_uuid = str(payload.get("uuid") or "")
+                if current_doc_type == "PCB":
+                    pcb_number += 1
+                    # One geometry must never contain several independent PCBs.
+                    if pcb_ordinal is None and pcb_number > 1:
+                        self.skipped_pcb_docs += 1
+                    if pcb_number != (pcb_ordinal if pcb_ordinal is not None else 1):
+                        current_doc_type = None
+                        continue
+                    self.seen_pcb_dochead = True
+                continue
 
             if current_doc_type == "FOOTPRINT":
                 if not current_doc_uuid:
                     continue
-                try:
-                    hdr = json.loads(h_str)
-                except json.JSONDecodeError:
-                    continue
-                rec_type = hdr.get("type")
                 if (
                     rec_type not in ("PAD", "CANVAS", "META")
                     and rec_type not in _FOOTPRINT_GRAPHIC_TYPES
@@ -992,11 +1016,6 @@ class _ParsedBoardState:
             if current_doc_type == "DEVICE":
                 if not current_doc_uuid:
                     continue
-                try:
-                    hdr = json.loads(h_str)
-                except json.JSONDecodeError:
-                    continue
-                rec_type = hdr.get("type")
                 if rec_type not in ("META", "ATTR"):
                     continue
                 is_tomb, payload = _decode_payload(dec, p_str)
@@ -1017,15 +1036,11 @@ class _ParsedBoardState:
             if current_doc_type != "PCB":
                 continue
 
-            try:
-                hdr = json.loads(h_str)
-            except json.JSONDecodeError:
-                continue
-            rec_type = hdr.get("type")
             if rec_type not in _PCB_RECORD_TYPES:
                 continue
             rid = str(hdr.get("id", ""))
             is_tomb, payload = _decode_payload(dec, p_str)
+            self.valid_pcb_records += 1
             bucket = self.records[rec_type]
             if is_tomb:
                 bucket.pop(rid, None)
@@ -2216,8 +2231,21 @@ def load_jlc_board(
     if not target.exists():
         raise FileNotFoundError(f"JLC EDA project path does not exist: {target}")
 
+    is_zip_archive = False
     if target.is_file() and target.suffix.lower() == ".eprj3":
-        target = target.parent
+        if _is_jlc_zip_file(target):
+            is_zip_archive = True
+        elif (
+            any((target.parent / sub).is_dir() for sub in ("sch", "pcb", "SCH", "PCB"))
+            or any(target.parent.glob("*.epcb2"))
+            or any(target.parent.glob("*.epru"))
+        ):
+            target = target.parent
+        else:
+            raise ValueError(
+                f"Invalid .eprj3 file '{target.name}': expected a packaged ZIP archive "
+                "or a folder-format project index."
+            )
     state = _ParsedBoardState()
     default_name = target.stem
 
@@ -2275,7 +2303,9 @@ def load_jlc_board(
             board_file = select_file(epcb_files)
             with board_file.open("rb") as fh:
                 state.ingest_stream(fh, default_doc_type="PCB", pcb_ordinal=pcb_ordinal)
-    elif target.suffix.lower() in (".epro2", ".zip"):
+            if not state.seen_pcb_dochead and state.valid_pcb_records == 0:
+                raise ValueError(f"No valid JLC PCB records found in {board_file.name}")
+    elif is_zip_archive or target.suffix.lower() in _JLC_ARCHIVE_SUFFIXES:
         from eprjphys.core.vault_crypto import board_zip_source
 
         with zipfile.ZipFile(board_zip_source(target), "r") as zf:
@@ -2349,17 +2379,28 @@ def load_jlc_board(
                     _iter_guarded_zip_lines(zf, primary, budget), default_doc_type="PCB",
                     pcb_ordinal=pcb_ordinal,
                 )
+                if not state.seen_pcb_dochead and state.valid_pcb_records == 0:
+                    raise ValueError(f"No valid JLC PCB records found in {primary.filename}")
             else:
                 raise ValueError(
                     f"Archive {target.name} contains neither .epru nor .epcb2 board files."
                 )
     else:
         suffix = target.suffix.lower()
+        if suffix not in _JLC_STREAM_SUFFIXES:
+            raise ValueError(
+                f"Unsupported board file format '{suffix or '<none>'}' for {target.name}; "
+                "expected .epro2, .eprj3, .epcb2, .epru, or .kicad_pcb."
+            )
         default_doc = None if suffix == ".epru" else "PCB"
-        with target.open("rb") as fh:
+        from eprjphys.core.vault_crypto import open_board_stream
+
+        with open_board_stream(target) as fh:
             state.ingest_stream(fh, default_doc_type=default_doc, pcb_ordinal=pcb_ordinal)
         if suffix == ".epru" and not state.seen_pcb_dochead:
             raise ValueError(f"No PCB document section found in {target.name}")
+        if not state.seen_pcb_dochead and state.valid_pcb_records == 0:
+            raise ValueError(f"No valid JLC PCB records found in {target.name}")
 
     return _assemble_board(
         state, default_name=default_name, max_chord_error_mm=arc_max_chord_error_mm

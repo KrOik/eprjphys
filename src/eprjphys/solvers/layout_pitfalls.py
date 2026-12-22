@@ -23,8 +23,8 @@ from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 
 from .layout_copper import InvalidCopperError
 from .layout_huawei import (
-    check_20h_plane_pullback,
     check_3w_crosstalk_spacing,
+    check_20h_plane_pullback,
     check_acute_angle,
     check_component_edge_clearance,
     check_copper_edge_clearance,
@@ -395,7 +395,11 @@ def audit_layout(
                     (fn, codes)
                     for fn, codes in _CHECK_RULE_CODES.items()
                     if any(
-                        (active_limits[c] if effective_limits is not None else LAYOUT_LIMITS[c]).enabled
+                        (
+                            active_limits[c]
+                            if effective_limits is not None
+                            else LAYOUT_LIMITS[c]
+                        ).enabled
                         for c in codes
                     )
                 ]

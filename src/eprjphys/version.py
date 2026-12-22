@@ -12,12 +12,17 @@ def package_version() -> str:
         with project.open("rb") as stream:
             info = load(stream).get("project", {})
         if info.get("name") == "eprjphys":
-            return str(info["version"])
+            ver = str(info.get("version") or "").strip()
+            if ver:
+                return ver
     try:
-        return metadata.version("eprjphys")
+        dist_ver = metadata.version("eprjphys").strip()
+        if dist_ver:
+            return dist_ver
     except metadata.PackageNotFoundError:
-        # Uninstalled source snapshots may lack both the manifest and wheel metadata.
-        return "0+unknown"
+        pass
+    # Uninstalled source snapshots may lack both the manifest and wheel metadata.
+    return "0+unknown"
 
 
 __version__ = package_version()

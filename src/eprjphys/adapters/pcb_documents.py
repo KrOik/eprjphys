@@ -12,6 +12,7 @@ from eprjphys.core.device_fields import display_field
 from .jlc_eprj3 import (
     _check_zip_archive_metadata,
     _decode_payload,
+    _is_jlc_zip_file,
     _iter_guarded_zip_lines,
     _iter_record_lines,
     _validate_zip_member,
@@ -119,7 +120,10 @@ def _discover(path: Path):
                 )
         return
     suffix = path.suffix.lower()
-    if suffix in {".epro2", ".zip"}:
+    if suffix == ".eprj3" and not _is_jlc_zip_file(path):
+        yield from _discover(path.parent)
+        return
+    if suffix in {".epro2", ".zip"} or (suffix == ".eprj3" and _is_jlc_zip_file(path)):
         from eprjphys.core.vault_crypto import board_zip_source
 
         with zipfile.ZipFile(board_zip_source(path)) as zf:
@@ -142,7 +146,9 @@ def _discover(path: Path):
                 if found:
                     break
     elif suffix in {".epru", ".epcb2"}:
-        with path.open("rb") as stream:
+        from eprjphys.core.vault_crypto import open_board_stream
+
+        with open_board_stream(path) as stream:
             yield from _scan(stream, None, standalone=suffix == ".epcb2")
     elif suffix in {".kicad_pro", ".kicad_pcb"}:
         yield PCBSource(None, 1, path.stem, None, None, kicad=True)

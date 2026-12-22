@@ -338,12 +338,16 @@
 }
 @media (max-width: 680px) {
   #topoMetrics { display: none; }
-  #topoLayers { margin-left: auto; gap: var(--sp-1); }
+  #topoLayers { margin-left: auto; gap: var(--sp-1); flex-wrap: wrap; max-width: 100%; }
+  #topoSearchInput { flex: 1 1 120px; min-width: 0; max-width: 100%; }
   .topo-graph footer { position: relative; }
   .topo-layer { position: static; }
   #btnTopoBack { top: auto; bottom: var(--sp-2); }
   #topoModes { overflow-x: auto; }
   .topo-menu { max-width: 42vw; }
+}
+@media (max-width: 480px) {
+  #topoModes { flex-wrap: wrap; overflow-x: visible; max-width: 100%; }
 }
 
 .topo-product {

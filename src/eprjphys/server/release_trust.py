@@ -672,6 +672,152 @@ def _is_frozen_binary() -> bool:
     return bool(main_mod is not None and hasattr(main_mod, "__compiled__"))
 
 
+def _is_source_checkout_dir(pkg_dir: Path) -> bool:
+    """Return True when *pkg_dir* resides inside a source checkout (`src/<pkg>`)."""
+    try:
+        resolved = pkg_dir.resolve()
+    except OSError:
+        return True
+    return resolved.parent.name == "src" and (resolved.parent.parent / "pyproject.toml").is_file()
+
+
+def _has_compiled_extensions(pkg_dir: Path) -> bool:
+    """Return True if *pkg_dir* contains at least one native `.pyd`/`.so` module."""
+    for path in pkg_dir.rglob("*"):
+        if "__pycache__" in path.parts:
+            continue
+        if path.is_file() and path.suffix.lower() in {".pyd", ".so"}:
+            return True
+    return False
+
+
+def _has_compiled_build_info_ext(pkg_dir: Path) -> bool:
+    """Return True when `server/_compiled_build_info` is a compiled `.pyd`/`.so` module."""
+    server_dir = pkg_dir / "server"
+    if not server_dir.is_dir():
+        return False
+    if (server_dir / "_compiled_build_info.py").is_file():
+        return False
+    return any(
+        p.is_file()
+        and p.name.startswith("_compiled_build_info.")
+        and p.suffix.lower() in {".pyd", ".so"}
+        for p in server_dir.iterdir()
+    )
+
+
+def _verify_compiled_wheel_attestation(
+    *,
+    version: str,
+    build_stamp: str,
+    pkg_dir: Path,
+    attestation_path: Path | None,
+    public_key_raw: bytes | None,
+) -> BuildTrustResult:
+    """Verify an installed Python wheel package against its Ed25519 `release-attestation.json`."""
+    if _is_source_checkout_dir(pkg_dir):
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="source_checkout",
+        )
+    if not pkg_dir.is_dir():
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="missing_package_dir",
+        )
+
+    att_path = (
+        Path(attestation_path)
+        if attestation_path is not None
+        else pkg_dir / ATTESTATION_FILENAME
+    )
+    has_compiled = _has_compiled_extensions(pkg_dir)
+    if not att_path.is_file():
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="missing_attestation" if has_compiled else "source_checkout",
+        )
+
+    try:
+        raw_doc = json.loads(att_path.read_text(encoding="utf-8"))
+    except Exception:
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="unreadable_attestation",
+        )
+
+    try:
+        att_resolved = att_path.resolve()
+        pkg_resolved = pkg_dir.resolve()
+    except OSError:
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="missing_package_dir",
+        )
+
+    expected_artifacts: dict[str, tuple[str, int]] = {}
+    try:
+        for path in sorted(pkg_resolved.rglob("*")):
+            if not path.is_file():
+                continue
+            rel_parts = path.relative_to(pkg_resolved).parts
+            if "__pycache__" in rel_parts or path.suffix.lower() in {".pyc", ".pyo"}:
+                continue
+            if path.resolve() == att_resolved:
+                continue
+            rel_posix = path.relative_to(pkg_resolved).as_posix()
+            expected_artifacts[rel_posix] = compute_file_sha256(path)
+    except OSError:
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="unreadable_package_artifact",
+        )
+
+    result = verify_attestation_document(
+        raw_doc,
+        expected_artifact_kind="python_wheel",
+        expected_artifacts=expected_artifacts,
+        base_version=version,
+        build_stamp=build_stamp,
+        require_version_match=True,
+        require_build_stamp_match=True,
+        public_key_raw=public_key_raw,
+    )
+    if not result.verified:
+        return result
+
+    try:
+        payload = json.loads(
+            base64.b64decode(raw_doc["payload_b64"], validate=True).decode("utf-8")
+        )
+    except Exception:
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="invalid_payload_json",
+            signature_valid=True,
+        )
+
+    profile = str(payload.get("profile") or "").strip().lower()
+    if profile.startswith("compiled") and not (
+        has_compiled and _has_compiled_build_info_ext(pkg_resolved)
+    ):
+        return _fail_closed(
+            base_version=version,
+            build_stamp=build_stamp,
+            reason="uncompiled_wheel",
+            key_id=result.key_id,
+            signature_valid=True,
+        )
+    return result
+
+
 def verify_runtime_attestation(
     *,
     version: str,
@@ -679,19 +825,32 @@ def verify_runtime_attestation(
     executable_path: Path | None = None,
     attestation_path: Path | None = None,
     is_frozen: bool | None = None,
+    package_dir: Path | None = None,
     public_key_raw: bytes | None = None,
 ) -> BuildTrustResult:
-    """Verify the running engine executable's SHA-256 against its signed attestation.
+    """Verify the running engine executable or compiled wheel against its signed attestation.
 
     Strictly fail-closed: source checkouts, missing attestation files, corrupted binaries,
     or invalid signatures always produce `is_dev=True` and `<version>-dev`.
     """
-    frozen = _is_frozen_binary() if is_frozen is None else bool(is_frozen)
-    if not frozen:
+    if is_frozen is False:
         return _fail_closed(
             base_version=version,
             build_stamp=build_stamp,
             reason="source_checkout",
+        )
+
+    frozen = _is_frozen_binary() if is_frozen is None else bool(is_frozen)
+    if not frozen:
+        resolved_pkg_dir = (
+            Path(package_dir) if package_dir is not None else Path(__file__).resolve().parent.parent
+        )
+        return _verify_compiled_wheel_attestation(
+            version=version,
+            build_stamp=build_stamp,
+            pkg_dir=resolved_pkg_dir,
+            attestation_path=attestation_path,
+            public_key_raw=public_key_raw,
         )
 
     exe = Path(executable_path) if executable_path is not None else Path(sys.executable)
@@ -763,7 +922,11 @@ def resolve_local_private_key_path(
     env_val = os.environ.get(RELEASE_PRIVATE_KEY_ENV, "").strip()
     if env_val:
         candidates.append(Path(env_val))
-    root = repo_root.resolve() if repo_root is not None else Path(__file__).resolve().parents[3]
+    if repo_root is not None:
+        root = repo_root.resolve()
+    else:
+        here = Path(__file__).resolve()
+        root = here.parents[3] if len(here.parents) > 3 else here.parents[-1]
     candidates.append(root / DEFAULT_PRIVATE_KEY_RELPATH)
 
     for candidate in candidates:

@@ -503,6 +503,7 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
 
 
 def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_leak(
+    enable_trace_widening,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -762,7 +763,7 @@ def test_trace_footprint_width_catches_grazing_split_overhang() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid() -> None:
+def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid(enable_trace_widening) -> None:
     board = _make_4layer_board()
     # Give USB3_TX_N a second ground contact, separate from the power corridor.
     board.polygons = [
@@ -840,7 +841,7 @@ def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid() -> None:
             assert math.isclose(y_val, snap_mm_to_mil_grid(y_val, 1.0), abs_tol=1e-6)
 
 
-def test_patch_generator_blocks_keepout_and_foreign_copper_with_downgrade_advice() -> None:
+def test_patch_generator_blocks_keepout_and_foreign_copper_with_downgrade_advice(enable_trace_widening) -> None:
     board = _make_4layer_board()
     # Add a REGION keepout right over the VCC_3V3 trace AND a keepout over U1 thermal pad
     board.keepouts.extend(

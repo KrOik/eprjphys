@@ -16,6 +16,7 @@ from eprjphys.solvers import (
     TerminalSpec,
     ViaSpec,
 )
+from eprjphys.solvers.dc_types import ContactCalibration
 from eprjphys.solvers.gnd_return import (
     DecapElement,
     GndReturnScanConfig,
@@ -107,6 +108,7 @@ def test_dc_preview_nonzero_boundary_and_multiple_barrels_match_full_solve(monke
     monkeypatch.setattr("eprjphys.solvers.field_operator.splu", lambda *a: pytest.fail("refactor"))
     change = study.preview(candidates)
     assert change.updated_drop_mv == pytest.approx(full.max_ir_drop_v * 1e3, rel=1e-8)
+    assert change.updated_sink_avg_mv == pytest.approx(full.sink_avg_ir_drop_v * 1e3, rel=1e-8)
     assert change.updated_loss_w == pytest.approx(full.joule_power_w, rel=1e-8)
     assert change.added_via_peak_a == pytest.approx(
         [v.abs_current_a for v in full.via_currents[1:]]
@@ -117,6 +119,33 @@ def test_dc_preview_nonzero_boundary_and_multiple_barrels_match_full_solve(monke
     assert study.preview(candidates) == change
     with pytest.raises(RebuildRequiredError):
         study.preview([replace(candidates[0], x_mm=100)])
+
+
+@pytest.mark.parametrize("radius", [0.1, 0.45])
+def test_dc_preview_keeps_terminal_projection_and_contact_work(radius, monkeypatch):
+    board = board_case()
+    case = dc_model(board, BoardDiscretization(board, 0.5))
+    calibration = ContactCalibration(vias=False, port_radius_mm=radius, strict=True)
+    base = case.solve_with_temperature(60, contact_calibration=calibration)
+    study = DcViaStudy(case, "GND", 60, port_radius_mm=radius)
+    candidate = ViaSpec(11, 4, 0.3, "Top", "Bot", pad_mm=0.6, net="GND", plating_m=25e-6)
+    via = Via("GND", 11, 4, 0.3, 0.6, "Top", "Bot", plating_m=25e-6)
+    updated = replace(board, vias=[*board.vias, via])
+    full = dc_model(updated, BoardDiscretization(updated, 0.5)).solve_with_temperature(
+        60, contact_calibration=calibration
+    )
+    monkeypatch.setattr("eprjphys.solvers.field_operator.splu", lambda *a: pytest.fail("refactor"))
+    trial = study.preview([candidate])
+    assert trial.baseline_drop_mv == pytest.approx(base.max_ir_drop_v * 1e3, rel=1e-8)
+    assert trial.baseline_sink_avg_mv == pytest.approx(base.sink_avg_ir_drop_v * 1e3, rel=1e-8)
+    assert trial.updated_drop_mv == pytest.approx(full.max_ir_drop_v * 1e3, rel=1e-8)
+    assert trial.updated_sink_avg_mv == pytest.approx(full.sink_avg_ir_drop_v * 1e3, rel=1e-8)
+    assert trial.updated_loss_w == pytest.approx(full.joule_power_w, rel=1e-8)
+    assert trial.added_via_peak_a[0] == pytest.approx(full.via_currents[-1].abs_current_a)
+    assert trial.residual < 1e-9
+    assert study.preview([]).saved_mv == 0
+    with pytest.raises(RebuildRequiredError, match="projection"):
+        study.preview(copper_cells=[object()])
 
 
 @pytest.mark.parametrize("farads", [0, 22e-9])

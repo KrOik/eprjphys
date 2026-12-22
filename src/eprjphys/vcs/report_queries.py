@@ -10,8 +10,9 @@ from eprjphys.vcs.store import HardwareRepo
 
 
 def page(rows: list, args: dict) -> dict:
-    start = args.get("offset", 0)
-    stop = start + args.get("limit", 25)
+    start = max(0, int(args.get("offset", 0)))
+    limit = max(0, int(args.get("limit", 25)))
+    stop = start + limit
     return {
         "total": len(rows),
         "offset": start,

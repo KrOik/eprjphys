@@ -110,6 +110,7 @@ var eprjphysTaskModule = (() => {
 
   const ADD_PAD_VIA_KIND = 'add_pad_via';
   const VIA_PATCH_KINDS = [ADD_PAD_VIA_KIND, 'add_current_via', 'add_thermal_via', 'add_stitching_via'];
+  const TRACE_WIDENING_ENABLED = false;
   const WIDEN_TRACE_KIND = 'widen_trace';
   const SHOVE_TRACE_KIND = 'shove_trace';
   const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
@@ -842,7 +843,36 @@ var eprjphysTaskModule = (() => {
         if (![ox1, oy1, ox2, oy2, ow].every(isFiniteNum) || ow <= 0) return null;
         original = { sx: ox1, sy: oy1, ex: ox2, ey: oy2, width: ow };
       }
-      routes.push({ pieces, original });
+      const chamfers = [];
+      if (raw.chamfers !== undefined) {
+        if (!Array.isArray(raw.chamfers) || raw.chamfers.length > 4) return null;
+        for (const ring of raw.chamfers) {
+          if (!Array.isArray(ring) || ring.length < 3 || ring.length > 1024) return null;
+          const polygon = [];
+          for (const vertex of ring) {
+            const pt = readPoint(vertex);
+            if (!pt) return null;
+            const xMil = pt.x * scale;
+            const yMil = pt.y * scale;
+            const prev = polygon.length > 0 ? polygon[polygon.length - 1] : null;
+            if (!prev || Math.hypot(xMil - prev.x, yMil - prev.y) > 1e-3) {
+              polygon.push({ x: xMil, y: yMil });
+            }
+          }
+          if (
+            polygon.length > 1 &&
+            Math.hypot(
+              polygon[0].x - polygon[polygon.length - 1].x,
+              polygon[0].y - polygon[polygon.length - 1].y,
+            ) <= 1e-3
+          ) {
+            polygon.pop();
+          }
+          if (polygon.length < 3) return null;
+          chamfers.push(polygon);
+        }
+      }
+      routes.push({ pieces, original, chamfers });
     }
     return routes;
   }
@@ -947,8 +977,62 @@ var eprjphysTaskModule = (() => {
     return count === expected ? bad : null;
   }
 
+  async function createSolidCopperFillMil(layerId, net, ptsMil) {
+    if (!eda.pcb_PrimitiveFill || typeof eda.pcb_PrimitiveFill.create !== 'function' ||
+        !eda.pcb_MathPolygon || typeof eda.pcb_MathPolygon.createPolygon !== 'function') {
+      throw new Error('CHAMFER_FILL_UNAVAILABLE');
+    }
+    const shape = buildHostPolygonArg(ptsMil);
+    if (!shape || Array.isArray(shape)) {
+      throw new Error('CHAMFER_POLYGON_FAILED');
+    }
+    await assertWriteAllowed();
+    let fill = null;
+    try {
+      fill = await eda.pcb_PrimitiveFill.create(layerId, shape, net, 0);
+    } catch (_eNumericMode) {
+      const solidMode =
+        (eda.EPCB_PrimitiveFillMode && eda.EPCB_PrimitiveFillMode.SOLID !== undefined)
+          ? eda.EPCB_PrimitiveFillMode.SOLID
+          : 'solid';
+      await assertWriteAllowed();
+      fill = await eda.pcb_PrimitiveFill.create(layerId, shape, net, solidMode);
+    }
+    const id = callState(fill, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    if (
+      !id ||
+      callState(fill, 'getState_Net', ['net']) !== net ||
+      callState(fill, 'getState_Layer', ['layer']) !== layerId
+    ) {
+      throw new Error('CHAMFER_FILL_FAILED');
+    }
+    if (typeof eda.pcb_PrimitiveFill.get === 'function') {
+      const check = await eda.pcb_PrimitiveFill.get(id);
+      if (
+        !check ||
+        callState(check, 'getState_Net', ['net']) !== net ||
+        callState(check, 'getState_Layer', ['layer']) !== layerId
+      ) {
+        throw new Error('CHAMFER_FILL_FAILED');
+      }
+    }
+    return id;
+  }
+
+  function isSameLineMil(a, b, tol) {
+    const t = tol || 1e-3;
+    if (Math.abs(a.width - b.width) > t) return false;
+    const fwd = Math.hypot(a.sx - b.sx, a.sy - b.sy) <= t && Math.hypot(a.ex - b.ex, a.ey - b.ey) <= t;
+    const rev = Math.hypot(a.sx - b.ex, a.sy - b.ey) <= t && Math.hypot(a.ex - b.sx, a.ey - b.sy) <= t;
+    return fwd || rev;
+  }
+
   async function applyWidenTracePatch(p) {
     const kind = WIDEN_TRACE_KIND;
+    const routed = parseRouteListMil(p);
+    if (routed && routed.some((r) => r.pieces.length > 1 || r.chamfers.length > 0)) {
+      return await applyShoveTracePatch(p);
+    }
     if (!hasTraceApi()) {
       return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
     }
@@ -1053,11 +1137,16 @@ var eprjphysTaskModule = (() => {
         return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
       }
       usedIds.add(match.id);
+      if (r.chamfers.length && (!eda.pcb_PrimitiveFill?.create || !eda.pcb_MathPolygon?.createPolygon)) {
+        return {status:'skipped', kind, reason:'CHAMFER_FILL_UNAVAILABLE'};
+      }
       matchedPlan.push({ route: r, match });
     }
 
-    // Apply in line_edits order: create shoulder/extra pieces first, then modify main span.
+    // Apply in line_edits order: create shoulder/extra pieces + solid copper fills first,
+    // then modify main span (skipping modify when Mode A pure-fill bridge leaves LINE unchanged).
     const createdIds = [];
+    const createdFillIds = [];
     const modifiedIds = [];
     let maxWidthMil = 0;
     for (let i = 0; i < matchedPlan.length; i += 1) {
@@ -1087,30 +1176,50 @@ var eprjphysTaskModule = (() => {
         const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
         if (cid !== undefined && cid !== null && cid !== '') createdIds.push(cid);
       }
-      const mainPiece = route.pieces[mainIdx];
-      await assertWriteAllowed();
-      const modRes = await eda.pcb_PrimitiveLine.modify(match.id, {
-        startX: mainPiece.sx,
-        startY: mainPiece.sy,
-        endX: mainPiece.ex,
-        endY: mainPiece.ey,
-        lineWidth: mainPiece.width,
-      });
-      if (modRes === false) {
-        throw new Error('SHOVE_TRACE_MODIFY_FAILED');
+      for (const polygon of route.chamfers) {
+        const fid = await createSolidCopperFillMil(layerId, p.net, polygon);
+        createdIds.push(fid);
+        createdFillIds.push(fid);
       }
-      modifiedIds.push(match.id);
+      const mainPiece = route.pieces[mainIdx];
+      const pureFillBridge =
+        route.pieces.length === 1 &&
+        route.chamfers.length > 0 &&
+        Boolean(route.original) &&
+        isSameLineMil(mainPiece, route.original, 1e-2);
+      if (!pureFillBridge) {
+        await assertWriteAllowed();
+        const modRes = await eda.pcb_PrimitiveLine.modify(match.id, {
+          startX: mainPiece.sx,
+          startY: mainPiece.sy,
+          endX: mainPiece.ex,
+          endY: mainPiece.ey,
+          lineWidth: mainPiece.width,
+        });
+        if (modRes === false) {
+          throw new Error('SHOVE_TRACE_MODIFY_FAILED');
+        }
+        modifiedIds.push(match.id);
+      }
     }
+    const targetW = toFiniteNum(
+      p.target_width_mil !== undefined
+        ? p.target_width_mil
+        : p.target_width_mm !== undefined
+          ? Number(p.target_width_mm) * MM_TO_MIL
+          : undefined,
+    );
     return {
       status: 'applied',
       kind,
-      primitiveId: modifiedIds[0] || null,
+      primitiveId: modifiedIds[0] || createdIds[0] || null,
       primitiveIds: modifiedIds.concat(createdIds),
       modifiedIds,
       createdIds,
+      createdFillIds,
       segmentCount: matchedPlan.length,
       fromWidthMil: isFiniteNum(matchedPlan[0].match.width) ? matchedPlan[0].match.width : null,
-      toWidthMil: maxWidthMil,
+      toWidthMil: isFiniteNum(targetW) ? Math.max(maxWidthMil, targetW) : maxWidthMil,
     };
   }
 
@@ -2050,101 +2159,17 @@ var eprjphysTaskModule = (() => {
       return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
     }
     const polyPts = parsePolygonPointsMil(p, params);
-    const rawLines = Array.isArray(p.lines_mil)
-      ? { list: p.lines_mil, k: 1 }
-      : Array.isArray(params.lines_mil)
-        ? { list: params.lines_mil, k: 1 }
-        : Array.isArray(p.lines_mm)
-          ? { list: p.lines_mm, k: MM_TO_MIL }
-          : Array.isArray(params.lines_mm)
-            ? { list: params.lines_mm, k: MM_TO_MIL }
-            : { list: [], k: 1 };
-    const fanLines = [];
-    for (let i = 0; i < rawLines.list.length; i += 1) {
-      const seg = parseMeanderSegment(rawLines.list[i], rawLines.k);
-      if (!seg) return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
-      fanLines.push(seg);
-    }
-    if ((!polyPts || polyPts.length < 3) && fanLines.length === 0) {
+    if (!polyPts || polyPts.length < 3) {
       return { status: 'skipped', kind, reason: 'INVALID_TEARDROP_POUR_PATCH' };
     }
-
-    const createdFillIds = [];
-    const createdLineIds = [];
-    let backend = null;
-
-    if (polyPts && polyPts.length >= 3 && typeof eda !== 'undefined' && eda) {
-      const polyArg = buildHostPolygonArg(polyPts);
-      const coordPairs = polyPts.map((pt) => [pt.x, pt.y]);
-      let createdFill = null;
-      if (eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.create === 'function') {
-        await assertWriteAllowed();
-        try {
-          createdFill = await eda.pcb_PrimitiveFill.create(layerId, polyArg, net);
-          if (createdFill) backend = 'pcb_PrimitiveFill';
-        } catch (_eFill1) {
-          await assertWriteAllowed();
-          try {
-            createdFill = await eda.pcb_PrimitiveFill.create({
-              net,
-              layer: layerId,
-              polygon: coordPairs,
-            });
-            if (createdFill) backend = 'pcb_PrimitiveFill';
-          } catch (_eFill2) {
-            createdFill = null;
-          }
-        }
-      }
-      if (!createdFill && eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.create === 'function') {
-        await assertWriteAllowed();
-        try {
-          createdFill = await eda.pcb_PrimitivePour.create(net, layerId, polyArg, undefined, true);
-          if (createdFill) backend = 'pcb_PrimitivePour';
-        } catch (_ePour1) {
-          await assertWriteAllowed();
-          try {
-            createdFill = await eda.pcb_PrimitivePour.create({
-              net,
-              layer: layerId,
-              polygon: coordPairs,
-            });
-            if (createdFill) backend = 'pcb_PrimitivePour';
-          } catch (_ePour2) {
-            createdFill = null;
-          }
-        }
-      }
-      if (createdFill && createdFill !== false) {
-        const fid = callState(createdFill, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        createdFillIds.push(fid != null && fid !== '' ? fid : 'fill_L' + layerId);
-      }
-    }
-
-    if (fanLines.length > 0 && hasTraceCreateApi()) {
-      for (let i = 0; i < fanLines.length; i += 1) {
-        const seg = fanLines[i];
-        await assertWriteAllowed();
-        const created = await eda.pcb_PrimitiveLine.create(
-          net,
-          layerId,
-          seg.sx,
-          seg.sy,
-          seg.ex,
-          seg.ey,
-          seg.width,
-          false,
-        );
-        if (created === false || created === null) {
-          throw new Error('TEARDROP_LINE_CREATE_FAILED');
-        }
-        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        if (cid !== undefined && cid !== null && cid !== '') createdLineIds.push(cid);
-      }
-      if (!backend) backend = 'pcb_PrimitiveLine';
-    }
-
-    if (createdFillIds.length === 0 && createdLineIds.length === 0) {
+    if (
+      typeof eda === 'undefined' ||
+      !eda ||
+      !eda.pcb_PrimitiveFill ||
+      typeof eda.pcb_PrimitiveFill.create !== 'function' ||
+      !eda.pcb_MathPolygon ||
+      typeof eda.pcb_MathPolygon.createPolygon !== 'function'
+    ) {
       return {
         status: 'skipped',
         kind,
@@ -2152,18 +2177,19 @@ var eprjphysTaskModule = (() => {
         degraded: true,
       };
     }
-    const allIds = createdFillIds.concat(createdLineIds);
+
+    const fid = await createSolidCopperFillMil(layerId, net, polyPts);
     return {
       status: 'applied',
       kind,
       net,
       layerId,
-      backend: backend || 'pcb_PrimitiveLine',
-      degraded: Boolean(polyPts && polyPts.length >= 3 && createdFillIds.length === 0),
-      createdFillIds,
-      createdLineIds,
-      primitiveId: allIds[0] || null,
-      primitiveIds: allIds,
+      backend: 'pcb_PrimitiveFill',
+      degraded: false,
+      createdFillIds: [fid],
+      createdLineIds: [],
+      primitiveId: fid,
+      primitiveIds: [fid],
     };
   }
 
@@ -3020,6 +3046,9 @@ var eprjphysTaskModule = (() => {
           );
         }
         const kinds = patches.map((p) => normalizePatchKind(p));
+        if (!TRACE_WIDENING_ENABLED && kinds.some(k => k === WIDEN_TRACE_KIND || k === SHOVE_TRACE_KIND)) {
+          return packEnvelope('eprjphysPatchJson', { ok: false, committed: false, error: 'UNSUPPORTED_PATCH_KIND' }, false);
+        }
         const needsVia = kinds.some((k) => VIA_PATCH_KINDS.indexOf(k) >= 0);
         if (
           typeof eda === 'undefined' ||

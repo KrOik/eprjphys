@@ -19,7 +19,10 @@
     function blocked() {
       return document.querySelector('dialog[open]') ||
         document.querySelector('.eds-drawer-backdrop.show') ||
-        document.querySelector('.eds-drawer-backdrop.open');
+        document.querySelector('.eds-drawer-backdrop.open') ||
+        document.querySelector('#stitchDrawer.show') ||
+        document.querySelector('#advBar.show') ||
+        document.querySelector('#intentDrawer.show');
     }
 
     function targetFor(step) {

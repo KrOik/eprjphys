@@ -63,7 +63,7 @@
   width:min(320px, 96vw); max-height:min(380px, 65vh); overflow:auto;
   padding:var(--sp-1); color:var(--text-primary); background:var(--bg-dialog);
   border:1px solid var(--border-control); border-radius:var(--radius);
-  box-shadow:0 5px 18px #0004;
+  box-shadow:var(--shadow-pop);
 }
 .rev-list button { width:100%; padding-block:var(--sp-2); }
 .rev-list button > span:first-child { width:14px; color:var(--accent); }

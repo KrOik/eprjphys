@@ -60,7 +60,16 @@ const mark = index => tabs()[index].children[2]?.textContent;
 const state = {rails: [], activeMode: 'drop_mv', activeLayer: null, showHeatmapOverlay: true};
 let ws, blocked = false, workspace = 'physics';
 const context = vm.createContext({
-  $, state, EDS: {}, Router: {current: () => workspace, register: (_, mod) => {ws = mod;}},
+  $, state,
+  EDS: {
+    reading: (v, d = 2) => (
+      v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d)
+    ),
+    currents: (vals, sep = ' / ') => (
+      vals.map(v => (v == null || v === '' ? '—' : Number(v).toFixed(2))).join(sep) + ' A'
+    ),
+  },
+  Router: {current: () => workspace, register: (_, mod) => {ws = mod;}},
   document: {
     createElement: tag => new Element(tag), createTextNode: text => ({textContent: text}),
     querySelector: () => blocked ? new Element() : null,
@@ -292,7 +301,7 @@ assert.match(calls[0][0], /选电源网络.*主铜层.*双击热点/);
 def test_standalone_guide_does_not_replace_a_solver_warning() -> None:
     _run(r"""
 enablePaint();
-delete context.EDS;
+delete context.EDS.SpotlightGuide;
 state.boardToken = 'loaded';
 state.activeLayer = 'Top';
 state.analysis = {summary:{net:'P'}, heatmaps:[{layer:'Top', drop_mv:[0]}]};

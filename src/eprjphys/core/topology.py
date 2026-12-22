@@ -456,6 +456,12 @@ def _summary(nodes, edges, power, clock, data):
     )
 
 
+_REGULATED_OUT = re.compile(r"(?:VREG_?OUT|(?:VDD|VD|VCC)\d+_(?:O|OUT)|[A-Z]*LDO_OUT)\d*", re.I)
+_CONTROL_PIN = re.compile(
+    r"(?:EN(?:ABLE)?|PG(?:OOD)?|FB|SENSE|OVC(?:UR)?|FAULT|RESET|CE|SHDN|NC)\d*#?", re.I
+)
+
+
 def _classify(parts, board, intent):
     names = {p.net for c in parts.values() for p in c.pins if p.net}
     gnd = {n for n in names if is_ground_like_net(n)}
@@ -503,6 +509,7 @@ def _classify(parts, board, intent):
                     and re.fullmatch(r"(?:A|D|P|IO)?V(?:CC|DD)\d*[-_]\w+", name)
                 )
                 or re.fullmatch(r"[ABCDNP]?LDO(?:IN|OUT|\d+)", name)
+                or _REGULATED_OUT.fullmatch(name)
                 or pin.electrical_type in {"power", "power_in", "power_out"}
                 or (c.converter and (SUPPLY_INPUT.fullmatch(name) or SUPPLY_OUTPUT.fullmatch(name)))
             ):
@@ -542,11 +549,21 @@ def _channels(parts, classes):
             types = {classes[a], classes[b]}
             if "ground" in types or part.kind == "test_point":
                 continue
-            if types == {"power"} and part.kind in (
-                "inductor_bead",
-                "fuse",
-                "diode_esd",
-                "cm_choke",
+            jumper = (
+                part.kind == "resistor"
+                and len(part.pins) == 2
+                and not (part.placement and part.placement.dnp)
+                and re.fullmatch(r"0(?:[.R]0+)?\s*(?:R|Ω|OHMS?)?", part.value.strip(), re.I)
+            )
+            if types == {"power"} and (
+                jumper
+                or part.kind
+                in (
+                    "inductor_bead",
+                    "fuse",
+                    "diode_esd",
+                    "cm_choke",
+                )
             ):
                 graph = supply
             elif "power" not in types and part.kind != "diode_esd":
@@ -624,12 +641,15 @@ def _power_tree(parts, classes, supply, shunts, intent, indicator_legs=None):
             continue
         pins = [p for p in c.pins if classes.get(p.net) == "power"]
         for p in pins:
-            members[p.net].setdefault(c.ref, p.pin_number)
+            if not _CONTROL_PIN.fullmatch(p.pin_name) or c.ref in declared_loads.get(p.net, ()):
+                members[p.net].setdefault(c.ref, p.pin_number)
         inputs = [p for p in pins if SUPPLY_INPUT.fullmatch(p.pin_name)]
         outputs = [
             p
             for p in pins
-            if SUPPLY_OUTPUT.fullmatch(p.pin_name) or p.electrical_type == "power_out"
+            if SUPPLY_OUTPUT.fullmatch(p.pin_name)
+            or _REGULATED_OUT.fullmatch(p.pin_name)
+            or p.electrical_type == "power_out"
         ]
         if c.converter and not outputs and len({p.net for p in pins}) == 2:
             # PCB-only LDO: explicit regulator identity and two named supply rails.
@@ -638,7 +658,11 @@ def _power_tree(parts, classes, supply, shunts, intent, indicator_legs=None):
                 outputs = [ranked[0]]
                 inputs = [ranked[-1]]
         if not c.converter:
-            outputs = [p for p in outputs if p.electrical_type == "power_out"]
+            outputs = [
+                p
+                for p in pins
+                if p.electrical_type == "power_out" or _REGULATED_OUT.fullmatch(p.pin_name)
+            ]
         for p in outputs:
             target = p.net
             path = ()
@@ -649,7 +673,7 @@ def _power_tree(parts, classes, supply, shunts, intent, indicator_legs=None):
             if SWITCHING.fullmatch(p.pin_name):
                 tag = "buck_boost"
                 legs = [(n, x) for n, x in supply[p.net] if x.part_kind == "inductor_bead"]
-                if legs:
+                if len(legs) == 1:
                     target, inductor = legs[0]
                     switches.add(p.net)
                     path = (inductor,)
@@ -729,7 +753,7 @@ def _power_tree(parts, classes, supply, shunts, intent, indicator_legs=None):
         if ref and parts[ref].kind not in ROLES:
             if parts[ref].kind in {"diode_esd", "fuse"}:
                 protection.add(ref)
-            else:
+            elif parts[ref].kind != "resistor":
                 coils.add(ref)
             for n in lineage(net):
                 prev, feeder, _, source_net, upstream = roots[n]
@@ -883,6 +907,8 @@ def _nodes(parts, classes, mates, shunts, power, indicator_legs):
                     c.converter and SWITCHING.fullmatch(p.pin_name)
                 )
                 direction = "power_out" if driver else "power_in"
+                if _CONTROL_PIN.fullmatch(p.pin_name) and not driver:
+                    direction = "input"
                 for ref, cap in shunts[p.net].items():
                     if cap.part_kind != "capacitor" or cap.role != "shunt_gnd":
                         continue

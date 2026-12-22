@@ -380,7 +380,7 @@
           id: 'sub_clear',
           label: '布线约束',
           items: [
-            { id: 'patch_limits', label: '走线加宽', tab: 'via' },
+            ...(typeof traceWideningEnabled === 'function' && traceWideningEnabled() ? [{ id: 'patch_limits', label: '走线加宽', tab: 'via' }] : []),
             { id: 'patch_count', label: '补丁数量', tab: 'via' },
             { id: 'clearance', label: '铜皮间距', tab: 'via' },
             { id: 'hole_gap', label: '钻孔净空', tab: 'via' },
@@ -1112,10 +1112,38 @@
     return 'manage';
   }
 
+  let rulesModalPrevFocus = null;
+
+  function getRulesModalFocusables(bd) {
+    if (!bd) return [];
+    const container = (typeof bd.querySelector === 'function' && bd.querySelector('.jlc-rules-dialog')) || bd;
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    const nodes = container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    );
+    const out = [];
+    for (let i = 0; i < nodes.length; i += 1) {
+      const el = nodes[i];
+      if (!el || el.hidden) continue;
+      if (el.classList && el.classList.contains('hidden-file')) continue;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) continue;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+      }
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue;
+      out.push(el);
+    }
+    return out;
+  }
+
   function openDesignRulesModal(initialNode, opts) {
     draftDesignRules = copyDesignRules(activeDesignRules);
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      rulesModalPrevFocus = document.activeElement;
+    }
     const o = opts && typeof opts === 'object' ? opts : {};
     if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
     if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard() && rulesModalTopTab === 'manage') {
@@ -1143,6 +1171,11 @@
     renderRulesTree();
     renderRulesEditor();
     bd.classList.add('open');
+    const focusables = getRulesModalFocusables(bd);
+    const firstFocus = focusables[0] || (typeof bd.querySelector === 'function' && bd.querySelector('.jlc-rules-dialog'));
+    if (firstFocus && typeof firstFocus.focus === 'function') {
+      try { firstFocus.focus(); } catch (_e) {}
+    }
 
     if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.loadManifestFromBridge === 'function') {
       ManifestRulesEditor.loadManifestFromBridge().then(() => {
@@ -1157,6 +1190,11 @@
     const bd = $('rulesModalBackdrop');
     if (bd) bd.classList.remove('open');
     TopologyStyles.preview(activeDesignRules.topologyStyle);
+    const prev = rulesModalPrevFocus;
+    rulesModalPrevFocus = null;
+    if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+      try { prev.focus(); } catch (_e) {}
+    }
   }
 
   function bindDesignRulesModal() {
@@ -1181,12 +1219,38 @@
       if (picker && !picker.contains(ev.target)) picker.hidden = true;
     },true);
     document.addEventListener('keydown',ev => {
-      if (ev.key!=='Escape' || !bd.classList.contains('open')) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const picker = $('topoColorPicker');
-      if (picker && !picker.hidden) picker.hidden = true;
-      else closeDesignRulesModal();
+      if (!bd.classList || !bd.classList.contains('open')) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const picker = $('topoColorPicker');
+        if (picker && !picker.hidden) picker.hidden = true;
+        else closeDesignRulesModal();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusables = getRulesModalFocusables(bd);
+        if (!focusables.length) {
+          ev.preventDefault();
+          const dlg = typeof bd.querySelector === 'function' ? bd.querySelector('.jlc-rules-dialog') : null;
+          if (dlg && typeof dlg.focus === 'function') dlg.focus();
+          return;
+        }
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        const inModal = Boolean(active && typeof bd.contains === 'function' && bd.contains(active));
+        const idx = inModal ? focusables.indexOf(active) : -1;
+        if (ev.shiftKey) {
+          if (!inModal || idx <= 0) {
+            ev.preventDefault();
+            const last = focusables[focusables.length - 1];
+            if (last && typeof last.focus === 'function') last.focus();
+          }
+        } else if (!inModal || idx === -1 || idx >= focusables.length - 1) {
+          ev.preventDefault();
+          const first = focusables[0];
+          if (first && typeof first.focus === 'function') first.focus();
+        }
+      }
     },true);
     bd.addEventListener('click', (ev) => {
       if (ev.target === bd) closeDesignRulesModal();

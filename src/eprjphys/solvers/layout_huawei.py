@@ -74,7 +74,9 @@ def _qpt(pt: tuple[float, float]) -> tuple[float, float]:
     return (round(float(pt[0]), 3), round(float(pt[1]), 3))
 
 
-def _hs_and_diff_nets(ctx: LayoutContext) -> tuple[set[str], dict[str, str], list[tuple[str, str, str]]]:
+def _hs_and_diff_nets(
+    ctx: LayoutContext,
+) -> tuple[set[str], dict[str, str], list[tuple[str, str, str]]]:
     """Return (high_speed_or_clk_nets, diff_mate_map, diff_pairs)."""
     routed_nets = {
         t.net
@@ -211,9 +213,12 @@ def _is_thermal_pad(ctx: LayoutContext, pad: Any, comp_median_area: dict[str, fl
         return True
     part = ctx.parts.get(pad.refdes)
     n_pads = len(ctx.pad_map.get(pad.refdes, ()))
-    if pad.width_mm >= 2.0 and pad.height_mm >= 2.0:
-        if (part and part.kind in ICS) or n_pads >= 5:
-            return True
+    if (
+        pad.width_mm >= 2.0
+        and pad.height_mm >= 2.0
+        and ((part and part.kind in ICS) or n_pads >= 5)
+    ):
+        return True
     if n_pads >= 4:
         area = pad.width_mm * pad.height_mm
         med = comp_median_area.get(pad.refdes, 0.0)
@@ -243,7 +248,11 @@ def check_via_in_pad(ctx: LayoutContext) -> None:
         if v.fill_k_w_per_mk > 0 or v.fill_sigma_s_per_m > 0:
             continue
         # Skip tented vias (negative solder mask expansion).
-        sme = v.solder_mask_expansion_mm if v.solder_mask_expansion_mm is not None else board_via_sme
+        sme = (
+            v.solder_mask_expansion_mm
+            if v.solder_mask_expansion_mm is not None
+            else board_via_sme
+        )
         if sme is not None and sme < 0.0:
             continue
         if v.start_layer not in layer_idx or v.end_layer not in layer_idx:
@@ -322,9 +331,7 @@ def _is_edge_connector_ref(ctx: LayoutContext, ref: str) -> bool:
     if _EDGE_CONN_REF_RE.match(ref):
         return True
     part = ctx.parts.get(ref)
-    if part is not None and _EDGE_CONN_DESC_RE.search(description(part)):
-        return True
-    return False
+    return bool(part is not None and _EDGE_CONN_DESC_RE.search(description(part)))
 
 
 def check_copper_edge_clearance(ctx: LayoutContext) -> None:
@@ -358,7 +365,14 @@ def check_copper_edge_clearance(ctx: LayoutContext) -> None:
     # Track worst (smallest distance) per (net, layer) to avoid duplicate spam.
     worst: dict[tuple[str, str], tuple[float, tuple[float, float], str, Any]] = {}
 
-    def _consider(net: str, layer: str, dist: float, pt: tuple[float, float], feat: str, pad: Any = None) -> None:
+    def _consider(
+        net: str,
+        layer: str,
+        dist: float,
+        pt: tuple[float, float],
+        feat: str,
+        pad: Any = None,
+    ) -> None:
         key = (net, layer)
         cur = worst.get(key)
         if cur is None or dist < cur[0]:
@@ -454,7 +468,12 @@ def check_tombstone_asymmetry(ctx: LayoutContext) -> None:
         if len(pads) != 2:
             continue
         p1, p2 = pads
-        if p1.drill_mm > 0 or p2.drill_mm > 0 or p1.layer != p2.layer or p1.layer not in ctx.copper.z:
+        if (
+            p1.drill_mm > 0
+            or p2.drill_mm > 0
+            or p1.layer != p2.layer
+            or p1.layer not in ctx.copper.z
+        ):
             continue
         if max(p1.width_mm, p1.height_mm, p2.width_mm, p2.height_mm) > 1.5:
             continue
@@ -560,7 +579,10 @@ def check_mounting_hole_keepout(ctx: LayoutContext) -> None:
             d = float(drill_geom.distance(hull))
             if d < record_ceiling:
                 recorded_any = True
-                near_pad = min(pads, key=lambda p: math.hypot(p.x_mm - hole.x_mm, p.y_mm - hole.y_mm))
+                near_pad = min(
+                    pads,
+                    key=lambda p: math.hypot(p.x_mm - hole.x_mm, p.y_mm - hole.y_mm),
+                )
                 ctx.audit.record(
                     "LAY_MOUNTING_HOLE_KEEPOUT",
                     d,
@@ -573,7 +595,10 @@ def check_mounting_hole_keepout(ctx: LayoutContext) -> None:
                     component_layer=comp_layer,
                 )
             elif nearest_clean is None or d < nearest_clean[0]:
-                near_pad = min(pads, key=lambda p: math.hypot(p.x_mm - hole.x_mm, p.y_mm - hole.y_mm))
+                near_pad = min(
+                    pads,
+                    key=lambda p: math.hypot(p.x_mm - hole.x_mm, p.y_mm - hole.y_mm),
+                )
                 nearest_clean = (d, ref, near_pad, comp_layer)
 
         if not recorded_any and nearest_clean is not None:
@@ -663,9 +688,9 @@ def check_3w_crosstalk_spacing(ctx: LayoutContext) -> None:
         for t in traces:
             dx = t.end_mm[0] - t.start_mm[0]
             dy = t.end_mm[1] - t.start_mm[1]
-            L = math.hypot(dx, dy)
-            dirs.append((dx / L, dy / L))
-            lengths.append(L)
+            seg_len = math.hypot(dx, dy)
+            dirs.append((dx / seg_len, dy / seg_len))
+            lengths.append(seg_len)
         tree = sh.STRtree(lines)
 
         # Accumulate parallel run length and minimum spacing ratio per (hs_net, neighbor_net).
@@ -1058,6 +1083,19 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
 
     layer_idx = {name: i for i, name in enumerate(ctx.copper.layers)}
 
+    def _add_edge(
+        graph: dict[tuple[str, float, float], dict[tuple[str, float, float], float]],
+        u: tuple[str, float, float],
+        v: tuple[str, float, float],
+        length: float,
+    ) -> None:
+        if u == v:
+            return
+        prev = graph[u].get(v)
+        if prev is None or length < prev:
+            graph[u][v] = length
+            graph[v][u] = length
+
     for net, traces in sorted(traces_by_net.items()):
         if len(traces) < 2:
             continue
@@ -1075,15 +1113,9 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
                     pts_by_layer[lyr].add(vq)
 
         # Build undirected graph: node = (layer, qx, qy), adj[node] -> dict[nbr, length_mm]
-        adj: dict[tuple[str, float, float], dict[tuple[str, float, float], float]] = defaultdict(dict)
-
-        def _add_edge(u: tuple[str, float, float], v: tuple[str, float, float], length: float) -> None:
-            if u == v:
-                return
-            prev = adj[u].get(v)
-            if prev is None or length < prev:
-                adj[u][v] = length
-                adj[v][u] = length
+        adj: dict[
+            tuple[str, float, float], dict[tuple[str, float, float], float]
+        ] = defaultdict(dict)
 
         for t in traces:
             qa, qb = _qpt(t.start_mm), _qpt(t.end_mm)
@@ -1100,7 +1132,7 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
             # Split segment at any interior point belonging to another trace or via.
             splits: list[tuple[float, tuple[float, float]]] = [(0.0, qa), (seg_len, qb)]
             for pt in pts_by_layer[t.layer]:
-                if pt == qa or pt == qb:
+                if pt in (qa, qb):
                     continue
                 rx = pt[0] - qa[0]
                 ry = pt[1] - qa[1]
@@ -1114,7 +1146,7 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
             for (_, p0), (_, p1) in zip(splits, splits[1:], strict=False):
                 d = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
                 if d > 1e-5:
-                    _add_edge((t.layer, p0[0], p0[1]), (t.layer, p1[0], p1[1]), d)
+                    _add_edge(adj, (t.layer, p0[0], p0[1]), (t.layer, p1[0], p1[1]), d)
 
         # Add vertical via edges connecting layers.
         for v in vias_by_net.get(net, ()):
@@ -1129,7 +1161,7 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
                 if vn in adj:
                     v_nodes.append(vn)
             for u, w in zip(v_nodes, v_nodes[1:], strict=False):
-                _add_edge(u, w, 0.0)
+                _add_edge(adj, u, w, 0.0)
 
         # Classify terminal nodes (fitted non-testpoint pads) vs testpoint nodes.
         terminal_nodes: set[tuple[str, float, float]] = set()

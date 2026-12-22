@@ -44,7 +44,7 @@
     });
     state.highlightedNets.clear();
     Object.assign(state.vcs, {
-      branch: null, boardStatus: null, locks: [], branches: [], tags: [],
+      branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
       diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
       workspaceManaged: false, conflictAlert: null,
@@ -1100,7 +1100,7 @@
         if (bodyObj && method === 'POST') bodyObj = guard.applyPayload({ ...bodyObj }, {
           performanceMode, budgetRatio: bodyObj.resource_budget_ratio,
         });
-        if (options && !('headers' in options || 'timeoutMs' in options || 'signal' in options)) {
+        if (options && !('headers' in options || 'timeoutMs' in options || 'signal' in options || 'baseUrl' in options || 'allowSoftErrorCodes' in options)) {
           options = { headers: options };
         }
         options = guard.mergeRequestOptions(options, { performanceMode });
@@ -1135,7 +1135,7 @@
       return Object.assign(new Error(reason || '已取消'), { name: 'AbortError', cancelled: true });
     }
     if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
-    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) ? opts : {});
+    const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) && !('baseUrl' in opts) && !('allowSoftErrorCodes' in opts) ? opts : {});
     const headers = Object.assign(
       {
         'X-EprjPhys-Client-Id': CLIENT_ID,
@@ -1209,7 +1209,12 @@
       'eprjphysReportJson'
     );
     const httpBad = resp && ((typeof resp.ok === 'boolean' && !resp.ok) || (typeof resp.status === 'number' && resp.status >= 400));
-    if (httpBad || !data || data.ok === false) {
+    const softAllowed = !httpBad && data && typeof data === 'object' && data.ok === false &&
+      Array.isArray(opts.allowSoftErrorCodes) && (
+        (data.error_code && opts.allowSoftErrorCodes.includes(data.error_code)) ||
+        (data.rebuild_required === true && opts.allowSoftErrorCodes.includes('REBUILD_REQUIRED'))
+      );
+    if (httpBad || !data || (data.ok === false && !softAllowed)) {
       const errObj = data && data.error && typeof data.error === 'object' ? data.error : null;
       const errStr = data && typeof data.error === 'string' ? data.error : '';
       const errMsg =

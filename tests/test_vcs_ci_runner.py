@@ -492,7 +492,7 @@ def _make_kicad_pcb_text(trace_width_mm: float = 2.0, *, remove_u2: bool = False
 
 
 def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None:
-    # 1) Real JLC .eprj3 directory fixture runs tapeout-signoff cleanly and verifies directory SHA-256
+    # 1) Real JLC .eprj3 directory fixture runs tapeout-signoff cleanly and verifies SHA-256
     manifest_dir = default_manifest(board_path="mini_4layer.eprj3", project_name="mini4")
     res_dir = run_ci_pipeline(
         MINI_4LAYER,
@@ -953,3 +953,73 @@ def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
     assert report["metrics"]["electrical_errors"] == 1
     mismatch = next(f for f in report["findings"] if f["rule_id"] == "PAD_NET")
     assert (mismatch["refdes"], mismatch["net"]) == ("U1", "VDD")
+
+
+def test_manifest_workflow_template_injection_and_nan_validation() -> None:
+    import math
+
+    from eprjphys.vcs.manifest import parse_manifest_dict
+
+    # Reject newlines, control chars, and leading-dash option injection.
+    for bad_target in ("pr-fast\nrun: evil", "--evil", "target\x00"):
+        with pytest.raises(ValueError, match="Invalid CI workflow"):
+            generate_ci_workflow_templates("github", target=bad_target)
+    with pytest.raises(ValueError, match="Invalid CI workflow"):
+        generate_ci_workflow_templates("github", manifest_path="-evil.yaml")
+
+    # Spaces / shell metacharacters are safely shell-quoted.
+    wf = generate_ci_workflow_templates(
+        "github", manifest_path="hw dir/eprjphys.yaml", target="pr-fast"
+    )
+    body = next(iter(wf.values()))
+    assert "--manifest 'hw dir/eprjphys.yaml' --target pr-fast" in body
+
+    # NaN / Inf values must fail manifest parsing and validation.
+    with pytest.raises(ValueError, match="finite"):
+        parse_manifest_dict({"gates": {"max_ir_drop_mv": float("nan")}})
+
+    m = default_manifest()
+    m.targets["pr-fast"].dx_mm = math.nan
+    m.gates.max_ir_drop_mv = math.inf
+    m.constraints.edge_clearance_mm = math.nan
+    errs = validate_manifest(m)
+    assert any("dx_mm" in e for e in errs)
+    assert any("max_ir_drop_mv" in e for e in errs)
+    assert any("edge_clearance_mm" in e for e in errs)
+
+
+def test_ci_runner_records_signoff_level_and_required_skipped_in_checks_and_ledger(
+    tmp_path: Path,
+) -> None:
+    from eprjphys.vcs.store import HardwareRepo
+
+    repo_root = tmp_path / "signoff_repo"
+    repo_root.mkdir()
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    c1 = repo.commit(MINI_2LAYER, "Initial PCB-only board", author="ee")
+
+    result = run_ci_pipeline(
+        MINI_2LAYER,
+        target="pr-fast",
+        repo_root=repo_root,
+        commit_id=c1["commit_id"],
+    )
+    assert result["status"] == "pass"
+    assert result["exit_code"] == 0
+    assert result["signoff"]["level"] == "fail"
+    assert result["signoff"]["required_skipped"] == ["S6:netcheck"]
+
+    commit = repo.get_commit(c1["commit_id"])
+    check_details = commit["checks"]["ci/pr-fast"]["details"]
+    assert check_details["signoff_level"] == "fail"
+    assert check_details["required_skipped"] == ["S6:netcheck"]
+    assert check_details["stages_executed"] == 0
+
+    ledger = repo.read_ledger(commit_id=c1["commit_id"])
+    assert len(ledger) == 1
+    assert ledger[0]["signoff_level"] == "fail"
+    assert ledger[0]["required_skipped"] == ["S6:netcheck"]
+    assert ledger[0]["stages_executed"] == 0
+
+

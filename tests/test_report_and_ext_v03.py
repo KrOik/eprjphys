@@ -287,7 +287,7 @@ _NODE_WIDEN_HARNESS = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const start = src.lastIndexOf("const WIDEN_TRACE_KIND = 'widen_trace';");
-let block = src.slice(start);
+let block = "function traceWideningEnabled() { return true; }\n" + src.slice(start);
 block = block.slice(0, block.indexOf('function renderRailScanProgress'));
 const calls = [];
 const lines = [

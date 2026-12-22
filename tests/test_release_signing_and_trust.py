@@ -335,6 +335,357 @@ def test_runtime_attestation_strict_fail_closed_matrix(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 2b. Compiled Python Wheel Runtime Attestation & Signing (Fail-Closed)
+# ---------------------------------------------------------------------------
+def test_compiled_wheel_runtime_attestation_strict_fail_closed(tmp_path: Path) -> None:
+    seed, pub = rt.ed25519_generate_keypair()
+    other_seed, _ = rt.ed25519_generate_keypair()
+
+    version = "0.4.0"
+    stamp = "0.4.0+abc1234+202612211430"
+
+    # Build a simulated installed site-packages/eprjphys layout with compiled .pyd extensions.
+    site_pkg = tmp_path / "site-packages" / "eprjphys"
+    (site_pkg / "server").mkdir(parents=True)
+    (site_pkg / "cli").mkdir(parents=True)
+    (site_pkg / "__init__.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
+    (site_pkg / "cli" / "main.py").write_text("def main():\n    return 0\n", encoding="utf-8")
+    (site_pkg / "server" / "__init__.py").write_text("", encoding="utf-8")
+    compiled_bi = site_pkg / "server" / "_compiled_build_info.cp312-win_amd64.pyd"
+    compiled_bi.write_bytes(b"MZ-fake-compiled-build-info-pyd")
+    compiled_rt = site_pkg / "server" / "release_trust.cp312-win_amd64.pyd"
+    compiled_rt.write_bytes(b"MZ-fake-compiled-release-trust-pyd")
+
+    # 1. Missing release-attestation.json in compiled wheel -> MUST fail closed
+    missing_trust = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert missing_trust.verified is False
+    assert missing_trust.is_dev is True
+    assert missing_trust.reason == "missing_attestation"
+
+    # 2. Signed wheel attestation -> PASSES and ignores runtime __pycache__/*.pyc files
+    artifacts = {}
+    for p in sorted(site_pkg.rglob("*")):
+        if p.is_file():
+            sha, sz = rt.compute_file_sha256(p)
+            artifacts[p.relative_to(site_pkg).as_posix()] = {"sha256": sha, "size_bytes": sz}
+
+    att_doc = rt.create_signed_attestation(
+        private_seed=seed,
+        artifact_kind="python_wheel",
+        version=version,
+        build_stamp=stamp,
+        artifacts=artifacts,
+        profile="compiled_cp312_win_amd64",
+        channel="release:wheel",
+    )
+    att_path = site_pkg / rt.ATTESTATION_FILENAME
+    att_path.write_text(json.dumps(att_doc, indent=2), encoding="utf-8")
+
+    pycache = site_pkg / "cli" / "__pycache__"
+    pycache.mkdir(parents=True)
+    (pycache / "main.cpython-312.pyc").write_bytes(b"runtime-pyc-cache")
+
+    ok_trust = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert ok_trust.verified is True
+    assert ok_trust.is_dev is False
+    assert ok_trust.channel == "release"
+    assert ok_trust.effective_version == "0.4.0"
+    assert ok_trust.effective_build_stamp == stamp
+    assert ok_trust.reason == "verified"
+
+    # 3. Source checkout layout (`src/eprjphys` next to `pyproject.toml`) MUST fail closed
+    # even if a valid release-attestation.json is planted inside it.
+    src_checkout_root = tmp_path / "checkout"
+    src_pkg = src_checkout_root / "src" / "eprjphys"
+    shutil.copytree(site_pkg, src_pkg)
+    (src_checkout_root / "pyproject.toml").write_text(
+        '[project]\nname = "eprjphys"\n', encoding="utf-8"
+    )
+    src_trust = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=src_pkg,
+        public_key_raw=pub,
+    )
+    assert src_trust.verified is False
+    assert src_trust.is_dev is True
+    assert src_trust.reason == "source_checkout"
+
+    # 4. Rogue key -> MUST fail closed
+    rogue_doc = rt.create_signed_attestation(
+        private_seed=other_seed,
+        artifact_kind="python_wheel",
+        version=version,
+        build_stamp=stamp,
+        artifacts=artifacts,
+        profile="compiled_cp312_win_amd64",
+        channel="release:wheel",
+    )
+    att_path.write_text(json.dumps(rogue_doc), encoding="utf-8")
+    rogue_fail = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert rogue_fail.verified is False
+    assert rogue_fail.is_dev is True
+    assert rogue_fail.reason == "key_id_mismatch"
+
+    # 5. Tampered .pyd -> MUST fail closed
+    att_path.write_text(json.dumps(att_doc), encoding="utf-8")
+    compiled_rt.write_bytes(b"MZ-tampered-release-trust-pyd")
+    tamper_fail = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert tamper_fail.verified is False
+    assert tamper_fail.is_dev is True
+    assert tamper_fail.reason == "artifact_hash_mismatch"
+
+    # 6. Extra unexpected .py file dropped into site-packages -> MUST fail closed
+    compiled_rt.write_bytes(b"MZ-fake-compiled-release-trust-pyd")
+    extra_py = site_pkg / "server" / "injected.py"
+    extra_py.write_text("evil = True\n", encoding="utf-8")
+    extra_fail = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert extra_fail.verified is False
+    assert extra_fail.is_dev is True
+    assert extra_fail.reason == "artifact_set_mismatch"
+    extra_py.unlink()
+
+    # 7. Uncompiled wheel claiming compiled profile -> MUST fail closed
+    uncompiled_pkg = tmp_path / "site-packages-pure" / "eprjphys"
+    (uncompiled_pkg / "server").mkdir(parents=True)
+    (uncompiled_pkg / "__init__.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
+    (uncompiled_pkg / "server" / "_compiled_build_info.py").write_text(
+        'WHEEL_TREE_SHA256 = "abc"\n', encoding="utf-8"
+    )
+    pure_artifacts = {}
+    for p in sorted(uncompiled_pkg.rglob("*")):
+        if p.is_file():
+            sha, sz = rt.compute_file_sha256(p)
+            pure_artifacts[p.relative_to(uncompiled_pkg).as_posix()] = {
+                "sha256": sha,
+                "size_bytes": sz,
+            }
+    pure_doc = rt.create_signed_attestation(
+        private_seed=seed,
+        artifact_kind="python_wheel",
+        version=version,
+        build_stamp=stamp,
+        artifacts=pure_artifacts,
+        profile="compiled_cp312_win_amd64",
+        channel="release:wheel",
+    )
+    (uncompiled_pkg / rt.ATTESTATION_FILENAME).write_text(
+        json.dumps(pure_doc), encoding="utf-8"
+    )
+    uncompiled_fail = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=uncompiled_pkg,
+        public_key_raw=pub,
+    )
+    assert uncompiled_fail.verified is False
+    assert uncompiled_fail.is_dev is True
+    assert uncompiled_fail.reason == "uncompiled_wheel"
+
+
+def test_build_protected_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import tomllib
+
+    import build_protected_wheel as bpw
+
+    local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
+    if local_key is None:
+        pytest.skip("Local official release private key not present")
+
+    wheel_cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = str(wheel_cfg["project"]["version"])
+    stamp = f"{version}+test+{202612211430}"
+
+    stage_dir = tmp_path / "stage"
+    stage_src, _ = bpw._prepare_stage(
+        stage_dir,
+        wheel_cfg,
+        build_stamp=stamp,
+        dist_seal="epwm1.testseal0123456789abcd",
+    )
+    staged_bi = (stage_src / "server" / "build_info.py").read_text(encoding="utf-8")
+    assert f"DEFAULT_BUILD_STAMP: str | None = {stamp!r}" in staged_bi
+    assert "DEFAULT_DISTRIBUTION_SEAL: str | None = 'epwm1.testseal0123456789abcd'" in staged_bi
+
+    whl_path = tmp_path / f"eprjphys-{version}-cp312-cp312-win_amd64.whl"
+    resources = {
+        dst: REPO_ROOT / src
+        for src, dst in wheel_cfg["tool"]["hatch"]["build"]["targets"]["wheel"][
+            "force-include"
+        ].items()
+    }
+    for demo in ("eprjphys_demo.epro2", "power-intent.yaml"):
+        key = f"eprjphys/demo/{demo}"
+        resources[key] = REPO_ROOT / "src" / key
+
+    with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for dst, src in resources.items():
+            zf.write(src, arcname=dst)
+        zf.writestr("eprjphys/__init__.py", b'__version__ = "0.4.0"\n')
+        zf.writestr(
+            "eprjphys/mcp/routers/board.cp312-win_amd64.pyd",
+            b"MZ-fake-board-pyd",
+        )
+        zf.writestr(
+            f"eprjphys-{version}.dist-info/RECORD",
+            f"eprjphys/__init__.py,,\neprjphys-{version}.dist-info/RECORD,,\n",
+        )
+
+    sign_summary = bpw._sign_wheel_archive(
+        whl_path,
+        private_key_path=local_key,
+        version=version,
+        build_stamp=stamp,
+    )
+    assert sign_summary["verified"] is True
+    assert sign_summary["key_id"] == rt.OFFICIAL_RELEASE_KEY_ID
+
+    audit = bpw._audit_wheel(
+        whl_path,
+        ["mcp/routers/board.py"],
+        require_attestation=True,
+        expected_version=version,
+        expected_build_stamp=stamp,
+    )
+    assert audit["release_attestation"]["verified"] is True
+    assert audit["release_attestation"]["is_dev"] is False
+
+    with zipfile.ZipFile(whl_path, "r") as zf:
+        record_text = zf.read(f"eprjphys-{version}.dist-info/RECORD").decode("utf-8")
+        assert f"eprjphys/{rt.ATTESTATION_FILENAME},sha256=" in record_text
+
+
+def test_universal_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import tomllib
+
+    import build_protected_wheel as bpw
+
+    local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
+    if local_key is None:
+        pytest.skip("Local official release private key not present")
+
+    wheel_cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = str(wheel_cfg["project"]["version"])
+    stamp = f"{version}+test+{202612221400}"
+
+    stage_dir = tmp_path / "stage_uni"
+    stage_src, compile_targets = bpw._prepare_stage(
+        stage_dir,
+        wheel_cfg,
+        build_stamp=stamp,
+        dist_seal="epwm1.uniseal0123456789abcd",
+        universal=True,
+    )
+    assert compile_targets == []
+    assert (stage_dir / "pyproject.toml").is_file()
+    assert not (stage_src / "server" / "_compiled_build_info.py").exists()
+
+    whl_path = tmp_path / f"eprjphys-{version}-py3-none-any.whl"
+    resources = {
+        dst: REPO_ROOT / src
+        for src, dst in wheel_cfg["tool"]["hatch"]["build"]["targets"]["wheel"][
+            "force-include"
+        ].items()
+    }
+    for demo in ("eprjphys_demo.epro2", "power-intent.yaml"):
+        key = f"eprjphys/demo/{demo}"
+        resources[key] = REPO_ROOT / "src" / key
+
+    with zipfile.ZipFile(whl_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for dst, src in resources.items():
+            zf.write(src, arcname=dst)
+        zf.writestr("eprjphys/__init__.py", b'__version__ = "0.4.0"\n')
+        zf.writestr("eprjphys/server/__init__.py", b"")
+        zf.write(stage_src / "server" / "build_info.py", arcname="eprjphys/server/build_info.py")
+        zf.writestr(
+            f"eprjphys-{version}.dist-info/RECORD",
+            f"eprjphys/__init__.py,,\neprjphys-{version}.dist-info/RECORD,,\n",
+        )
+
+    sign_summary = bpw._sign_wheel_archive(
+        whl_path,
+        private_key_path=local_key,
+        version=version,
+        build_stamp=stamp,
+        profile="universal_py3_none_any",
+    )
+    assert sign_summary["verified"] is True
+
+    audit = bpw._audit_wheel(
+        whl_path,
+        [],
+        require_attestation=True,
+        expected_version=version,
+        expected_build_stamp=stamp,
+    )
+    assert audit["compiled_pyd_count"] == 0
+    assert audit["release_attestation"]["verified"] is True
+    assert audit["release_attestation"]["is_dev"] is False
+
+    site_pkg = tmp_path / "site-packages" / "eprjphys"
+    with zipfile.ZipFile(whl_path, "r") as zf:
+        for name in zf.namelist():
+            if name.startswith("eprjphys/") and not name.endswith("/"):
+                out_f = tmp_path / "site-packages" / name
+                out_f.parent.mkdir(parents=True, exist_ok=True)
+                out_f.write_bytes(zf.read(name))
+
+    pub = rt.get_embedded_public_key()
+    ok_trust = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert ok_trust.verified is True
+    assert ok_trust.is_dev is False
+    assert ok_trust.channel == "release"
+    assert ok_trust.reason == "verified"
+
+    (site_pkg / "server" / "build_info.py").write_text("# tampered\n", encoding="utf-8")
+    bad_trust = rt.verify_runtime_attestation(
+        version=version,
+        build_stamp=stamp,
+        package_dir=site_pkg,
+        public_key_raw=pub,
+    )
+    assert bad_trust.verified is False
+    assert bad_trust.is_dev is True
+    assert bad_trust.reason == "artifact_hash_mismatch"
+
+
+# ---------------------------------------------------------------------------
 # 3. HTTP Bridge & CLI Source Checkout Fail-Closed -dev Enforcement
 # ---------------------------------------------------------------------------
 def test_http_bridge_and_cli_enforce_dev_in_source_checkout(tmp_path: Path) -> None:

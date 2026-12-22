@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import secrets
 import sys
 import time
@@ -684,19 +685,22 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
             limit=args.limit,
         )
     elif action == "branch":
+        branch_name = args.name.strip() if isinstance(args.name, str) else None
         if args.delete:
-            if not args.name or args.switch or args.start_ref:
+            if not branch_name or args.switch or args.start_ref:
                 raise ValueError("Branch deletion requires just a name and --delete")
-            payload = repo.delete_branch(args.name)
-        elif args.name is None:
+            payload = repo.delete_branch(branch_name)
+        elif branch_name is None:
+            if args.switch or args.start_ref:
+                raise ValueError("Branch name is required with --switch or --start-ref")
             payload = {"branches": repo.list_branches()}
         elif args.switch:
             existing_names = {b["name"] for b in repo.list_branches()}
-            if args.name not in existing_names:
-                repo.create_branch(args.name, start_ref=args.start_ref)
-            payload = repo.switch_branch(args.name)
+            if branch_name not in existing_names:
+                repo.create_branch(branch_name, start_ref=args.start_ref)
+            payload = repo.switch_branch(branch_name)
         else:
-            payload = repo.create_branch(args.name, start_ref=args.start_ref)
+            payload = repo.create_branch(branch_name, start_ref=args.start_ref)
     elif action == "tag":
         if args.name is None:
             payload = {"tags": repo.list_tags()}
@@ -717,9 +721,12 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
             )
     elif action == "checkout":
         tracked = (repo.root_dir / repo.get_commit(args.ref)["board_relpath"]).resolve()
+        resolved_out = Path(args.out).resolve()
         if (
-            Path(args.out).resolve() == tracked
-            or repo.config_file.parent in Path(args.out).resolve().parents
+            resolved_out == tracked
+            or resolved_out == repo.config_file.parent
+            or repo.config_file.parent in resolved_out.parents
+            or any(part.casefold() in {".git", ".eprjphys"} for part in resolved_out.parts)
         ):
             raise ValueError(
                 "Use vcs revert to restore the working PCB. Choose a new checkout path."
@@ -1218,7 +1225,12 @@ def _add_analysis_args(parser: argparse.ArgumentParser) -> None:
         "--source-refs", type=str, default=None, help="Comma-separated source refs."
     )
     parser.add_argument("--sink-refs", type=str, default=None, help="Comma-separated sink refs.")
-    parser.add_argument("--voltage", type=float, default=None, help="Source voltage in Volts.")
+    parser.add_argument(
+        "--voltage",
+        type=_positive_voltage,
+        default=None,
+        help="Source voltage in Volts (must be > 0).",
+    )
     parser.add_argument("--current", type=float, default=None, help="Total sink current in Amps.")
     parser.add_argument("--dx-mm", type=float, default=0.5, help="FVM grid spacing in mm.")
     parser.add_argument(
@@ -1358,6 +1370,16 @@ def _report_limit(value: str) -> int:
     return limit
 
 
+def _positive_voltage(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError("expected a finite positive voltage (> 0 V)")
+    return parsed
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, allow_abbrev=False, **kwargs)
@@ -1453,6 +1475,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_pretty_arg(draft)
 
+    from eprjphys.solvers.ampacity import add_arguments as add_ampacity_arguments
+    from eprjphys.solvers.layout_audit import add_arguments as add_layout_audit_arguments
+
+    add_layout_audit_arguments(dom["board"].add_parser(
+        "layout-audit", help="Review functional placement, body overlap and candidate regressions."
+    ))
+
+    add_ampacity_arguments(dom["board"].add_parser(
+        "ampacity", help="Screen continuous copper paths and conditional load scenarios."
+    ))
     validate_p = dom["board"].add_parser(
         "validate",
         help=(
@@ -2027,7 +2059,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     eng_metrics_p.add_argument(
         "--limit",
-        type=int,
+        type=_report_limit,
         default=20,
         help="Maximum recent timing samples to include (default: 20).",
     )
@@ -3042,6 +3074,14 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         result = _cmd_draft_intent(args.input_path, args.output)
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
+    if args.command == "layout-audit":
+        from eprjphys.solvers.layout_audit import execute
+
+        return execute(args)
+    if args.command == "ampacity":
+        from eprjphys.solvers.ampacity import execute
+
+        return execute(args)
     if args.command == "validate":
         result = _cmd_validate(
             args.board,
@@ -3058,10 +3098,15 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
 
             result["format_audit"] = audit_jlc_project_format(args.board).to_compact_dict(top_n=20)
+            if result["format_audit"].get("ok") is False:
+                result["valid_parse"] = False
         print(dumps_canonical(result, pretty=pretty))
         validation = result.get("cli_format_validation")
         if validation and validation.get("ok") is False:
             return result_exit_code(validation, failure="Board format validation failed.")
+        format_audit = result.get("format_audit")
+        if format_audit and format_audit.get("ok") is False:
+            return result_exit_code(format_audit, failure="Board format audit failed.")
         failure = "Board parse failed." if result.get("valid_parse") is False else None
         return result_exit_code(result, failure=failure)
     if (args.domain, args.cli_action) in {cmd.cli_path for cmd in naming.PAD_PROBES}:

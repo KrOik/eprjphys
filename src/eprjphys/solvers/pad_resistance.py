@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, astuple, dataclass, replace
 from functools import partial
 
 from eprjphys.core.ir import BoardGeometry, Pad
@@ -45,12 +45,13 @@ def _difference(before: float, after: float) -> float:
 class _Circuit:
     sources: list[Pad]
     sinks: list[tuple[Pad, float]]
+    calibration: ContactCalibration | None = None
 
     @property
     def net(self):
         return self.sources[0].net
 
-    def reading_key(self, pitch, origin, temp, limit, calibration):
+    def reading_key(self, pitch, origin, temp, limit):
         """Identity of one bound DC problem within an immutable PCB snapshot."""
         return (
             self.net,
@@ -60,7 +61,8 @@ class _Circuit:
             origin,
             temp,
             limit,
-            calibration,
+            # The shared project cache serializes keys, while local readers hash them.
+            astuple(self.calibration) if self.calibration else None,
         )
 
     def validate(self):
@@ -78,12 +80,12 @@ class _Circuit:
                 raise ValueError(f"No conductive terminal at {label(p)}.")
 
 
-def _circuits(index: PadIndex, *, pairs, sources, sinks, current_a) -> list[_Circuit]:
+def _circuits(index: PadIndex, *, pairs, sources, sinks, current_a, calibration) -> list[_Circuit]:
     if pairs is not None:
         if sources is not None or sinks is not None:
             raise ValueError("Choose independent pairs or simultaneous sources and sinks.")
         current = number(0.01 if current_a is None else current_a, "current_a", 1e-9, 1e6)
-        cases = [_Circuit([a], [(b, current)]) for a, b in index.pairs(pairs)]
+        cases = [_Circuit([a], [(b, current)], calibration) for a, b in index.pairs(pairs)]
         if not cases:
             raise ValueError("Supply at least one fixed pair.")
     else:
@@ -97,7 +99,7 @@ def _circuits(index: PadIndex, *, pairs, sources, sinks, current_a) -> list[_Cir
             fields(row, "sink", {"pad", "current_a"})
             current = number(row["current_a"], "sink.current_a", 1e-9, 1e6)
             loads.append((index.pad(row["pad"]), current))
-        cases = [_Circuit(src, loads)]
+        cases = [_Circuit(src, loads, calibration)]
     for case in cases:
         case.validate()
     return cases
@@ -130,13 +132,7 @@ def _mesh_for_pitch(specs, pitch, limit, origin):
         return dict(reason=str(exc))
 
 
-def _solve(
-    case: _Circuit,
-    layers: list[str],
-    temp: float,
-    mesh: CopperMesh | dict,
-    calibration: ContactCalibration | None,
-) -> dict:
+def _solve(case: _Circuit, layers: list[str], temp: float, mesh: CopperMesh | dict) -> dict:
     def port(p, **kwargs):
         layer = _pad_copper_layer(p, layers)
         return TerminalSpec(label(p), layer, pad_copper_polygon(p), **kwargs)
@@ -163,12 +159,12 @@ def _solve(
         # from reusing the same independent copper discretization.
         model = CachedDCIRModel.from_mesh(mesh, sources, sinks, top_n_hotspots=0)
         model.net = case.net
-        result = model.solve_with_temperature(temp_c=temp, contact_calibration=calibration)
+        result = model.solve_with_temperature(temp_c=temp, contact_calibration=case.calibration)
     except ValueError as exc:
         # A valid probe can fail (e.g. a disconnected pad or an unresolved mesh).
         # Retain the other independent pairs. Never emit a zero for a failed solve.
         return dict(info, status="unresolved", reason=str(exc))
-    if calibration:
+    if case.calibration:
         info["contact_calibration"] = result.contact_calibration
     info.update(
         balance=asdict(result.balance) if result.balance else None,
@@ -235,7 +231,9 @@ def pad_resistance(
         if fine >= dx:
             raise ValueError("check_dx_mm must be smaller than dx_mm.")
     temp = number(temp_c, "temp_c", -100, 250)
-    settings = dict(pairs=pairs, current_a=current_a, sources=sources, sinks=sinks)
+    settings = dict(
+        pairs=pairs, current_a=current_a, sources=sources, sinks=sinks, calibration=calibration
+    )
     index = PadIndex(board)
     cases = _circuits(index, **settings)
     other = PadIndex(after) if after is not None else None
@@ -274,7 +272,7 @@ def pad_resistance(
                         specs = dict(reason=str(exc))
                 if mesh is None:
                     mesh = _mesh_for_pitch(specs, pitch, max_grid_cells, origin)
-                return _solve(case, layer_names, temp, mesh, calibration)
+                return _solve(case, layer_names, temp, mesh)
 
             # Hold just one mesh at a time. A fine ground plane can already approach
             # the grid limit on its own, even when the terminal list is very short.
@@ -286,7 +284,7 @@ def pad_resistance(
                         solve_case(case, pitch)
                         if reuse is None
                         else reuse(
-                            case.reading_key(pitch, origin, temp, max_grid_cells, calibration),
+                            case.reading_key(pitch, origin, temp, max_grid_cells),
                             partial(solve_case, case, pitch),
                         )
                     )

@@ -359,7 +359,8 @@ def describe_layout_issue(
     elif code == "LAY_ACUTE_ANGLE":
         context = (
             f"走线在拐点处形成 {ev.get('angle_deg', issue.measured):.1f}° 锐角"
-            f"（相邻两段长 {ev.get('seg1_len_mm', 0.0):.3f} mm / {ev.get('seg2_len_mm', 0.0):.3f} mm）"
+            f"（相邻两段长 {ev.get('seg1_len_mm', 0.0):.3f} mm / "
+            f"{ev.get('seg2_len_mm', 0.0):.3f} mm）"
         )
     elif code == "LAY_VIA_IN_PAD":
         via_net = ev.get("via_net", "")
@@ -419,7 +420,8 @@ def describe_layout_issue(
         else:
             context = (
                 f"高速信号从{s_lyr}换层至{e_lyr}，"
-                f"最近回流地过孔（{ev.get('nearest_gnd_net', 'GND')}）中心距达 {issue.measured:.3f} mm"
+                f"最近回流地过孔（{ev.get('nearest_gnd_net', 'GND')}）"
+                f"中心距达 {issue.measured:.3f} mm"
             )
     elif code == "LAY_HS_STUB_LENGTH":
         kind = "测试点分支" if ev.get("is_testpoint") else "悬空残桩"
@@ -728,7 +730,7 @@ def describe_via(
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
             f"流过 {actual}，已超过单孔安全载流 {rated}"
-            f"（负载率 {pct:.0f}%，预计温升约 +{estimated_temp_rise_c:.1f} K），"
+            f"（负载率 {pct:.0f}%，IPC-2152 保守估算温升约 +{estimated_temp_rise_c:.1f} K），"
             "长期通电存在孔壁过热烧毁风险。"
         )
         fix = (
@@ -746,7 +748,7 @@ def describe_via(
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
             f"流过 {actual}，已达安全载流 {rated} 的 {pct:.0f}%"
-            f"（预计温升约 +{estimated_temp_rise_c:.1f} K），余量偏小。"
+            f"（IPC-2152 保守估算温升约 +{estimated_temp_rise_c:.1f} K），余量偏小。"
         )
         fix = f"建议就近再并联 {add_n} 个同网络过孔以留出充足电流余量。"
         fix_steps = [f"在 {pos} 旁边的 {net} 铜皮上再并联 {add_n} 个同规格过孔，留出余量"]
@@ -879,8 +881,21 @@ def describe_patch(
     if kind in {"shove_trace", "add_copper_strap"}:
         width = _fmt_num(float(params["target_width_mm"]))
         offset = float(params.get("max_offset_mm", 0.0))
+        routes = params.get("routes_mm") or ()
+        has_teardrop_fills = any(
+            isinstance(r, dict) and bool(r.get("chamfers")) for r in routes
+        )
         if kind == "shove_trace":
-            action = f"保留原接点，向空闲侧偏移最多 {offset:.4f} mm，加宽至 {width} mm"
+            if has_teardrop_fills:
+                kind_label = "泪滴铺铜加宽"
+                shift = f"避让偏移最多 {offset:.4f} mm，" if offset > 1e-6 else ""
+                action = (
+                    f"保留焊盘边界，以同网络实心铜区泪滴过渡，{shift}等效加宽至 {width} mm"
+                )
+            else:
+                kind_label = "平滑加宽"
+                shift = f"向空闲侧偏移最多 {offset:.4f} mm，" if offset > 1e-6 else ""
+                action = f"保留原接点和焊盘尺寸，{shift}最大线宽 {width} mm"
         else:
             action = f"保留原铜皮，沿细颈并联一段 {width} mm 宽的铜线"
         return {
@@ -888,8 +903,8 @@ def describe_patch(
             "layer_display": layer_cn,
             "title": f"{net}（{layer_cn}）{kind_label}",
             "action_text": f"{layer_cn} ({x_mm:.2f}, {y_mm:.2f}) mm：{action}",
-            "explanation": f"{action}，降低局部电流密度与压降。",
-            "fix_suggestion": "先试算，再用命令行按原生线段方案写板并运行 DRC。",
+            "explanation": f"{action}。不修改或覆盖焊盘，应用后自动复检 DRC。",
+            "fix_suggestion": "建议先试算。应用后需重铺铜并复检 DRC。",
         }
 
     if kind == "add_current_via":

@@ -6,7 +6,7 @@ so runtime type annotations remain concrete classes after Cython `.pyd` compilat
 
 from typing import Any, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, field_validator
 
 from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
 
@@ -124,6 +124,14 @@ class VcsCommitRequest(McpRequestModel):
         description="Result detail.",
     )
 
+    @field_validator("message")
+    @classmethod
+    def _validate_non_blank_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Commit message must not be blank.")
+        return cleaned
+
 
 class VcsCommitResponse(McpOutputModel):
     """Structured output for `eprjphys_vcs_commit`."""
@@ -176,6 +184,24 @@ class VcsLogRequest(McpRequestModel):
         default="compact",
         description="Result detail.",
     )
+
+    @field_validator("repo_root")
+    @classmethod
+    def _validate_repo_root(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("repo_root must not be blank.")
+        return cleaned
+
+    @field_validator("ref")
+    @classmethod
+    def _validate_ref(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("ref must not be blank when provided.")
+        return cleaned
 
 
 class VcsLogResponse(McpOutputModel):
@@ -255,6 +281,14 @@ class VcsDiffRequest(McpRequestModel):
         description="Result detail.",
     )
 
+    @field_validator("base", "head")
+    @classmethod
+    def _validate_endpoints(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Diff endpoint must not be blank.")
+        return cleaned
+
 
 class VcsDiffResponse(McpOutputModel):
     """Structured output for `eprjphys_vcs_diff`."""
@@ -306,6 +340,14 @@ class VcsLockRequest(McpRequestModel):
         default="compact",
         description="Result detail.",
     )
+
+    @field_validator("repo_root", "target", "owner")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be blank.")
+        return cleaned
 
 
 class VcsLockResponse(McpOutputModel):

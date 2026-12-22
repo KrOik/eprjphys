@@ -179,7 +179,8 @@ def test_pi_cap_values_without_edges(pi_page):
     }""")
     page.click("[data-integrity-open]")
     page.wait_for_selector("[data-cap-del=C5]")
-    values = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('[data-cap-del]')]
+    values = page.evaluate("""() => Object.fromEntries(
+        [...document.querySelectorAll('[data-cap-del]')]
         .map(b=>[b.dataset.capDel,b.closest('tr').querySelector('[data-cap-k=c_nf]').value]))""")
     assert values == {"C1": "100", "C2": "4700", "C3": "0.022", "C4": "1000", "C5": ""}
     page.click(".pi-run")

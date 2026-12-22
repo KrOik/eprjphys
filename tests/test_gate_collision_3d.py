@@ -672,8 +672,16 @@ def test_bottom_layer_aliases_map_to_bottom_side() -> None:
         assert _normalize_side(name) == "top"
 
 
-@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("axis", [0, 1, 2, pytest.param(None, id="oblique")])
 def test_bisected_cylinder_flush_caps_and_tangent_box(axis) -> None:
+    def place(points):
+        if axis is not None:
+            return np.roll(points, axis, axis=1)
+        # Two 3-4-5 rotations and a translation. The cap is no longer aligned
+        # with the BVH axes, and grazing edges have floating-point roundoff.
+        rotation = np.array([[0.8, -0.36, 0.48], [0.6, 0.48, -0.64], [0, 0.8, 0.6]])
+        return points @ rotation.T + [-123.4, 135.2, 6.99]
+
     n = 64
     angles = np.arange(n) * (2 * np.pi / n)
     ring = np.column_stack((2 * np.cos(angles), 2 * np.sin(angles), np.zeros(n)))
@@ -682,9 +690,17 @@ def test_bisected_cylinder_flush_caps_and_tangent_box(axis) -> None:
     for i in range(n):
         j = (i + 1) % n
         faces.extend(((2 * n, j, i), (2 * n + 1, n + i, n + j), (i, j, n + j), (i, n + j, n + i)))
-    cylinder = TriangleBVH(np.roll(vertices, axis, axis=1), np.asarray(faces))
-    for x, expected in [(0, (True, True)), (2, (False, True)), (2.01, (False, False))]:
-        box = TriangleBVH(np.roll(_make_box_verts(x, -3, 0, 4, 3, 4), axis, axis=1), _BOX_TRIS)
+    cylinder = TriangleBVH(place(vertices), np.asarray(faces))
+    for bounds, expected in [
+        ((0, -3, 0, 4, 3, 4), (True, True)),
+        # The cut coincides with the two generator edges next to the tangent.
+        ((ring[1, 0], -3, 0, 4, 3, 4), (True, True)),
+        ((2, -3, 0, 4, 3, 4), (False, True)),
+        ((2.01, -3, 0, 4, 3, 4), (False, False)),
+        ((-1, -1, 4, 3, 3, 5), (False, True)),
+        ((-0.2, -0.2, 0.1, 0.2, 0.2, 3.9), (False, False)),
+    ]:
+        box = TriangleBVH(place(_make_box_verts(*bounds)), _BOX_TRIS)
         assert check_bvh_surface_intersection(box, cylinder) == expected
         assert check_bvh_surface_intersection(cylinder, box) == expected
 
@@ -696,6 +712,14 @@ def test_coplanar_triangle_contact_uses_in_plane_separating_axes() -> None:
     for shift, touch in [(0.25, True), (1, True), (1.1, False)]:
         b = TriangleBVH(vertices + [shift, shift, 2 * shift], face[:, ::-1])
         assert check_bvh_surface_intersection(a, b) == (False, touch)
+
+
+def test_open_tilted_sheets_cannot_prove_shared_interior() -> None:
+    # A +X parity ray through either open sheet has a single crossing.
+    points = np.array([[0, 0, 0], [1, 1, 0], [2, 1, 1], [1, 0, 1], [1, 0.5, 0.5]])
+    fan = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
+    a, b = TriangleBVH(points, fan), TriangleBVH(points, fan[:, ::-1])
+    assert check_bvh_surface_intersection(a, b) == (False, True)
 
 
 def test_stacked_coplanar_faces_are_touch_not_intersection() -> None:

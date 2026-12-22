@@ -12,6 +12,12 @@ hero:
     - theme: brand
       text: 快速上手
       link: /getting-started/quickstart
+    - theme: alt
+      text: 八项模型复测
+      link: /getting-started/accuracy-and-ansys-benchmark#model-comparison
+    - theme: alt
+      text: 我们的碎碎念
+      link: '#三十五、我们的碎碎念'
 ---
 
 ## 板块导航
@@ -38,7 +44,7 @@ hero:
 
 ### 四、精度验证
 
-[4.1 对标测试概览](/getting-started/accuracy-and-ansys-benchmark) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression)
+[4.1 对标测试概览](/getting-started/accuracy-and-ansys-benchmark) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression) · [4.6 精度自测与三块 Demo 板实测对比](/getting-started/demo-accuracy) · [4.7 全引擎标准算例对标](/getting-started/canonical-benchmark) · [4.8 实板全网络多域对标](/getting-started/realboard-benchmark)
 
 <span id="二、主界面与工程连接"></span>
 
@@ -188,9 +194,15 @@ hero:
 
 [34.1 环境自检](/automation/troubleshooting-faq) · [34.2 查看服务日志](/automation/logs) · [34.3 工程同步故障](/automation/sync) · [34.4 预检与签核故障](/automation/check) · [34.5 自动化故障](/automation/mcp)
 
+### 三十五、我们的碎碎念
+
+[35.1 产品定位](/notes/product-positioning) · [35.2 赛道选择](/notes/direction) · [35.3 关于模型](/notes/models)
+
 ---
 
 ## 运行模式概览
+
+准备复测自己的板子？推荐[安装本地求解器](/getting-started/engine-setup)，配好 [MCP 和 CLI 联动](/automation/mcp-integration#cli-replay)。让助手核对焊盘，用命令行复跑同一组条件。
 
 | 运行模式 | 适用对象 | 支持板卡格式 | 写入能力说明 |
 | --- | --- | --- | --- |

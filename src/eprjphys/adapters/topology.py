@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 
 from eprjphys.adapters import load_board
+from eprjphys.adapters.jlc_eprj3 import _is_jlc_zip_file
 from eprjphys.adapters.jlc_schematic import extract_project_pinout
 from eprjphys.adapters.pcb_documents import PCBSource, load_document, pcb_documents
 from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
@@ -56,10 +57,10 @@ def primary_pcb(documents: tuple[PCBSource, ...]) -> PCBSource:
 def topology_sources(
     path: Path, *, document_uuid: str | None = None, cached_board: BoardGeometry | None = None
 ) -> tuple[ProjectPinNetlist, BoardGeometry | None]:
-    if path.is_file() and path.suffix.lower() == ".eprj3":
+    if path.is_file() and path.suffix.lower() == ".eprj3" and not _is_jlc_zip_file(path):
         path = path.parent
     board = cached_board
-    if path.is_dir() or path.suffix.lower() in {".epro2", ".zip", ".epru", ".epcb2"}:
+    if path.is_dir() or path.suffix.lower() in {".epro2", ".eprj3", ".zip", ".epru", ".epcb2"}:
         documents = pcb_documents(path)
         if len(documents) > 1 and not documents[0].kicad:
             selected = next(
@@ -106,16 +107,38 @@ def merge_device_attributes(
     """Fill sparse primitive data only for matching devices. Host properties take priority."""
     if live is None:
         return archive
-    devices = {c.designator: c.device for c in archive.components if c.device}
+    devices = {c.designator: c for c in archive.components}
     merged = []
     for c in live.components:
-        info = devices.get(c.designator, {})
+        saved = devices.get(c.designator)
+        info = saved.device if saved else {}
         if any(
             c.device.get(k) and info.get(k) and c.device[k] != info[k]
             for k in ("model", "supplier_part")
         ):
-            info = {}
-        merged.append(replace(c, device={**info, **c.device}))
+            merged.append(c)
+            continue
+        # Match the complete pin map before borrowing missing host metadata.
+        pins = c.pins
+        if saved and {(p.pin_number, p.net) for p in pins} == {
+            (p.pin_number, p.net) for p in saved.pins
+        }:
+            prior = {p.pin_number: p for p in saved.pins}
+            pins = tuple(
+                replace(
+                    p,
+                    pin_name=prior[p.pin_number].pin_name
+                    if p.pin_name in ("", p.pin_number)
+                    else p.pin_name,
+                    electrical_type=prior[p.pin_number].electrical_type
+                    if p.electrical_type in ("", "unspecified")
+                    else p.electrical_type,
+                )
+                for p in pins
+            )
+        merged.append(
+            replace(c, pins=pins, device={**info, **{k: v for k, v in c.device.items() if v}})
+        )
     return replace(
         live,
         components=tuple(merged),

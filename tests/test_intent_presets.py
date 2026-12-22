@@ -79,7 +79,9 @@ def test_physical_validity_of_all_six_categories():
         assert p["return_gnd_net"]
 
     # 2. Devices: must project every template in thermal_packages + extra verified packages
-    device_families = {item["params"]["package_family"] for item in payload["categories"]["devices"]}
+    device_families = {
+        item["params"]["package_family"] for item in payload["categories"]["devices"]
+    }
     for tpl in list_package_templates():
         assert tpl.package_family in device_families
     assert "TSSOP-20" in device_families
@@ -280,7 +282,8 @@ def test_http_bridge_intent_presets_endpoint():
         assert set(data["categories"].keys()) == set(CANONICAL_CATEGORIES)
         assert all(v > 0 for v in data["counts"].values())
 
-        with urllib.request.urlopen(f"{base}/api/v1/intent/presets?category=caps", timeout=5) as resp:
+        caps_url = f"{base}/api/v1/intent/presets?category=caps"
+        with urllib.request.urlopen(caps_url, timeout=5) as resp:
             assert resp.status == 200
             caps_data = json.loads(resp.read().decode("utf-8"))
         assert caps_data["ok"] is True

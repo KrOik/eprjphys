@@ -563,20 +563,31 @@
     // 3. Candidate / applied patches -> modifiedPoints (+ copperSegments for widen_trace)
     const patchesOverlay = (state.analysis && state.analysis.patches) || [];
     const drawPatches = state.showPatchOverlay && (typeof PhysicsPanel === 'undefined' || PhysicsPanel.showPatches());
-    if (drawPatches && patchesOverlay.length > 0) {
+    const activeTargetId = state.activeTarget ? state.activeTarget.id : null;
+    if (patchesOverlay.length > 0 && (drawPatches || (activeTargetId && String(activeTargetId).startsWith('patch_')))) {
       for (let i = 0; i < patchesOverlay.length; i += 1) {
         const p = patchesOverlay[i];
-        const xMm = p.x_mm != null && Number.isFinite(Number(p.x_mm))
-          ? Number(p.x_mm)
-          : (p.x_mil != null && Number.isFinite(Number(p.x_mil)) ? Number(p.x_mil) / MIL_PER_MM : NaN);
-        const yMm = p.y_mm != null && Number.isFinite(Number(p.y_mm))
-          ? Number(p.y_mm)
-          : (p.y_mil != null && Number.isFinite(Number(p.y_mil)) ? Number(p.y_mil) / MIL_PER_MM : NaN);
+        const patchTargetId = 'patch_' + (p.patch_id || i);
+        const isFocused = Boolean(activeTargetId && activeTargetId === patchTargetId);
+        if (!drawPatches && !isFocused) continue;
         const applied = state.appliedPatchIds.has(p.patch_id);
-        if (state.hidePassed && applied) continue;
+        if (state.hidePassed && applied && !isFocused) continue;
         const checked = isPatchSelectable(p) && state.selectedPatchIds.has(p.patch_id) && !applied;
         const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
-        const isFocused = state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i));
+
+        const geom = typeof InspectableItems !== 'undefined' && InspectableItems
+          ? InspectableItems.resolveGeometry(p)
+          : null;
+        const xMm = geom && geom.xMm != null
+          ? geom.xMm
+          : (p.x_mm != null && Number.isFinite(Number(p.x_mm))
+            ? Number(p.x_mm)
+            : (p.x_mil != null && Number.isFinite(Number(p.x_mil)) ? Number(p.x_mil) / MIL_PER_MM : NaN));
+        const yMm = geom && geom.yMm != null
+          ? geom.yMm
+          : (p.y_mm != null && Number.isFinite(Number(p.y_mm))
+            ? Number(p.y_mm)
+            : (p.y_mil != null && Number.isFinite(Number(p.y_mil)) ? Number(p.y_mil) / MIL_PER_MM : NaN));
 
         let startMm = null;
         let endMm = null;
@@ -607,7 +618,7 @@
         if (Number.isFinite(xMm) && Number.isFinite(yMm)) {
           modifiedPoints.push({
             kind: p.kind || 'patch',
-            hoverKey: p.patch_id || ('patch_' + i),
+            hoverKey: p.patch_id || patchTargetId,
             idx: i,
             patch: p,
             tag: (applied ? '✓P' : 'P') + (i + 1),
@@ -625,17 +636,34 @@
             nativeSupported: Boolean(p.native_supported),
           });
         }
-        if (startMm && endMm && (checked || isHovered || isFocused)) {
-          copperSegments.push({
-            net: p.net || '',
-            layer: p.layer || '',
-            x1: startMm[0],
-            y1: startMm[1],
-            x2: endMm[0],
-            y2: endMm[1],
-            w: p.current_width_mm != null ? Number(p.current_width_mm) : 0.25,
-            targetW: targetWidthMm,
-          });
+        if (checked || isHovered || isFocused) {
+          const curW = p.current_width_mm != null ? Number(p.current_width_mm) : 0.25;
+          if (segmentsMm && segmentsMm.length > 0) {
+            for (let sIdx = 0; sIdx < segmentsMm.length; sIdx += 1) {
+              const seg = segmentsMm[sIdx];
+              copperSegments.push({
+                net: p.net || '',
+                layer: p.layer || '',
+                x1: seg[0][0],
+                y1: seg[0][1],
+                x2: seg[1][0],
+                y2: seg[1][1],
+                w: curW,
+                targetW: targetWidthMm,
+              });
+            }
+          } else if (startMm && endMm) {
+            copperSegments.push({
+              net: p.net || '',
+              layer: p.layer || '',
+              x1: startMm[0],
+              y1: startMm[1],
+              x2: endMm[0],
+              y2: endMm[1],
+              w: curW,
+              targetW: targetWidthMm,
+            });
+          }
         }
       }
     }
@@ -690,21 +718,27 @@
     }
 
     // 5. Active Inspector selection / activeTarget -> components, copperNets, vias
-    const sel = (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getSelection === 'function')
-      ? AppStore.getSelection('physics')
+    const sel = (typeof AppStore !== 'undefined' && AppStore)
+      ? (typeof AppStore.getSelection === 'function'
+          ? AppStore.getSelection('physics')
+          : (AppStore.selection && AppStore.selection.ws === 'physics' ? AppStore.selection : null))
       : null;
     const selItem = sel && sel.item ? sel.item : null;
     if (selItem) {
+      if (sel.entity && Array.isArray(sel.entity.refdesList)) {
+        for (const r of sel.entity.refdesList) addComp(r);
+      }
       if (selItem.refdes) addComp(selItem.refdes);
       if (selItem.component) addComp(selItem.component);
       if (selItem.worst_component_refdes) addComp(selItem.worst_component_refdes);
       if (Array.isArray(selItem.components)) {
         for (const c of selItem.components) addComp(c);
       }
+      if (sel.entity && sel.entity.net) addNet(sel.entity.net);
       if (selItem.net) addNet(selItem.net);
       if (sel.kind === 'via' || selItem.via_id || selItem.category === 'via') {
-        const vx = selItem.x_mm != null ? Number(selItem.x_mm) : NaN;
-        const vy = selItem.y_mm != null ? Number(selItem.y_mm) : NaN;
+        const vx = sel.entity && sel.entity.xMm != null ? sel.entity.xMm : (selItem.x_mm != null ? Number(selItem.x_mm) : NaN);
+        const vy = sel.entity && sel.entity.yMm != null ? sel.entity.yMm : (selItem.y_mm != null ? Number(selItem.y_mm) : NaN);
         addVia(vx, vy, selItem.net, 'error', selItem.via_id || '');
       }
     }
@@ -856,10 +890,23 @@
   }
 
   function drawLinePatchGeometryOverlay(canvas, engine, theme) {
-    if (!state.showPatchOverlay || !engine || !canvas) return;
+    if (!engine || !canvas) return;
     if (state.highlightFilters && state.highlightFilters.modifiedPoints === false) return;
     const patches = (state.analysis && state.analysis.patches) || [];
     if (!patches.length) return;
+
+    const sel = (typeof AppStore !== 'undefined' && AppStore)
+      ? (typeof AppStore.getSelection === 'function'
+          ? AppStore.getSelection('physics')
+          : (AppStore.selection && AppStore.selection.ws === 'physics' ? AppStore.selection : null))
+      : null;
+    const selPatchId = sel && sel.kind === 'patch' && sel.item ? sel.item.patch_id : null;
+    const activeTargetId = state.activeTarget ? state.activeTarget.id : null;
+    const drawPatches = state.showPatchOverlay && (typeof PhysicsPanel === 'undefined' || PhysicsPanel.showPatches());
+    const hasFocusedPatch = Boolean(
+      selPatchId != null || (activeTargetId && String(activeTargetId).startsWith('patch_'))
+    );
+    if (!drawPatches && !hasFocusedPatch) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -874,11 +921,6 @@
     const colAccentOn = readEdsToken('--accent-on', '--pcb-text') || (theme && theme.accentOn);
     const activeLayer = state.activeLayer || '';
 
-    const sel = (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getSelection === 'function')
-      ? AppStore.getSelection('physics')
-      : null;
-    const selPatchId = sel && sel.kind === 'patch' && sel.item ? sel.item.patch_id : null;
-
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.lineCap = 'round';
@@ -889,13 +931,16 @@
       if (!p) continue;
       const kind = String(p.kind || '').toLowerCase();
       if (kind !== 'shove_trace' && kind !== 'add_copper_strap') continue;
-      if (state.hidePassed && state.appliedPatchIds.has(p.patch_id)) continue;
+      const isFocused = Boolean(
+        (activeTargetId && activeTargetId === ('patch_' + (p.patch_id || i))) ||
+        (selPatchId != null && selPatchId === p.patch_id)
+      );
+      if (!drawPatches && !isFocused) continue;
+      if (state.hidePassed && state.appliedPatchIds.has(p.patch_id) && !isFocused) continue;
       if (activeLayer && p.layer && !layerNamesMatch(p.layer, activeLayer)) continue;
 
       const isChecked = state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id);
       const isHovered = state.hoveredPatchId != null && state.hoveredPatchId === p.patch_id;
-      const isFocused = (state.activeTarget && state.activeTarget.id === ('patch_' + (p.patch_id || i))) ||
-        (selPatchId != null && selPatchId === p.patch_id);
       const active = isChecked || isHovered || isFocused;
       const params = p.params && typeof p.params === 'object' ? p.params : {};
       const routes = Array.isArray(p.routes_mm)
@@ -906,8 +951,22 @@
         for (let rIdx = 0; rIdx < routes.length; rIdx += 1) {
           const r = routes[rIdx];
           if (!r || typeof r !== 'object') continue;
-          // 1) Dashed original trace
-          if (Array.isArray(r.original) && r.original.length >= 5) {
+          const isPureFillBridge =
+            Array.isArray(r.chamfers) &&
+            r.chamfers.length > 0 &&
+            Array.isArray(r.points) &&
+            r.points.length === 2 &&
+            Array.isArray(r.widths) &&
+            r.widths.length === 1 &&
+            Array.isArray(r.original) &&
+            r.original.length >= 5 &&
+            Math.abs(Number(r.widths[0]) - Number(r.original[4])) < 1e-4 &&
+            ((Math.hypot(Number(r.points[0][0]) - Number(r.original[0]), Number(r.points[0][1]) - Number(r.original[1])) < 1e-3 &&
+              Math.hypot(Number(r.points[1][0]) - Number(r.original[2]), Number(r.points[1][1]) - Number(r.original[3])) < 1e-3) ||
+             (Math.hypot(Number(r.points[0][0]) - Number(r.original[2]), Number(r.points[0][1]) - Number(r.original[3])) < 1e-3 &&
+              Math.hypot(Number(r.points[1][0]) - Number(r.original[0]), Number(r.points[1][1]) - Number(r.original[1])) < 1e-3));
+          // 1) Dashed original trace (skip when Mode A pure-fill bridge keeps original trace intact)
+          if (!isPureFillBridge && Array.isArray(r.original) && r.original.length >= 5) {
             const [sx, sy] = engine.worldToScreen(Number(r.original[0]), Number(r.original[1]));
             const [ex, ey] = engine.worldToScreen(Number(r.original[2]), Number(r.original[3]));
             const origW = Math.max(1.5, Number(r.original[4]) * pxPerMm * 0.65);
@@ -922,8 +981,34 @@
             ctx.stroke();
             ctx.restore();
           }
-          // 2) Solid shifted/widened corridor (with 45° transition shoulders)
-          if (Array.isArray(r.points) && r.points.length >= 2 && Array.isArray(r.widths)) {
+          // 2) Pad-boundary teardrop solid copper fill polygons (r.chamfers)
+          if (Array.isArray(r.chamfers) && r.chamfers.length > 0) {
+            for (let cIdx = 0; cIdx < r.chamfers.length; cIdx += 1) {
+              const ring = r.chamfers[cIdx];
+              if (!Array.isArray(ring) || ring.length < 3) continue;
+              ctx.save();
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              for (let vIdx = 0; vIdx < ring.length; vIdx += 1) {
+                const pt = ring[vIdx];
+                if (!Array.isArray(pt) || pt.length < 2) continue;
+                const [vx, vy] = engine.worldToScreen(Number(pt[0]), Number(pt[1]));
+                if (vIdx === 0) ctx.moveTo(vx, vy);
+                else ctx.lineTo(vx, vy);
+              }
+              ctx.closePath();
+              ctx.globalAlpha = active ? 0.44 : 0.26;
+              ctx.fillStyle = colAdded;
+              ctx.fill();
+              ctx.globalAlpha = active ? 0.96 : 0.78;
+              ctx.strokeStyle = active ? colSelected : colAdded;
+              ctx.lineWidth = active ? 2 : 1.5;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          // 3) Solid shifted/widened corridor (skip drawing widened stroke when Mode A pure-fill bridge leaves original line unchanged)
+          if (!isPureFillBridge && Array.isArray(r.points) && r.points.length >= 2 && Array.isArray(r.widths)) {
             for (let j = 0; j < r.widths.length; j += 1) {
               const a = r.points[j];
               const b = r.points[j + 1];
@@ -1020,7 +1105,10 @@
 
       if (active && Number.isFinite(Number(p.x_mm)) && Number.isFinite(Number(p.y_mm))) {
         const [lx, ly] = engine.worldToScreen(Number(p.x_mm), Number(p.y_mm));
-        const tag = kind === 'shove_trace' ? 'P' + (i + 1) + ' 偏心让位' : 'P' + (i + 1) + ' 咽喉补铜';
+        const hasFills = routes.some((r) => r && Array.isArray(r.chamfers) && r.chamfers.length > 0);
+        const tag = kind === 'shove_trace'
+          ? ('P' + (i + 1) + (hasFills ? ' 泪滴铺铜' : ' 偏心让位'))
+          : ('P' + (i + 1) + ' 咽喉补铜');
         ctx.save();
         ctx.setLineDash([]);
         ctx.font = '600 11px "Microsoft YaHei", "Segoe UI", sans-serif';

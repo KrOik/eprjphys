@@ -25,6 +25,16 @@
       return id ? String(id).slice(0, 8) : '';
     }
 
+    function commitTitle(commit) {
+      // Legacy encrypted histories did not retain restore metadata.
+      const msg = commit.message || '';
+      const restore = /^Revert ([0-9a-f]{16}) to ([0-9a-f]{16}): restore$/.exec(msg);
+      if (restore && commit.parent_ids?.[0] === restore[1]) {
+        return '恢复到版本 ' + shortSha(restore[2]);
+      }
+      return msg || '（无提交说明）';
+    }
+
     function formatWorkdirRevLabel(ctx, isDirty) {
       const v = state.vcs || {};
       const br = (v.branch && String(v.branch).trim())
@@ -79,10 +89,9 @@
     function inferCommitVerdict(commit) {
       if (!commit) return null;
       const cid = String(commit.commit_id || '');
-      const headCid = state.vcs.headCommit ? String(state.vcs.headCommit.commit_id || '') : '';
       const ciRep = state.vcs.ciReport;
       if (ciRep && ciRep.signoff && ciRep.signoff.level) {
-        const repCid = ciRep.commit_id ? String(ciRep.commit_id) : headCid;
+        const repCid = String(ciRep.commit_id || '');
         if (repCid && repCid === cid) {
           return {
             level: String(ciRep.signoff.level).toLowerCase(),
@@ -328,6 +337,7 @@
       let sub = '单人改板可直接在上方提交版本 (Commit)；多人协作时可锁定当前板卡以防并发修改。';
       let actionsHtml = '';
 
+      if (lock.status !== 'conflict') forceUnlockPending = false;
       if (lock.status === 'unlocked') {
         const ttlCur = Number(v.lockTtlSeconds || 3600);
         const ttlOpts = [
@@ -378,6 +388,27 @@
       '</div>';
     }
 
+    function renderEditorPendingAlertHtml() {
+      const v = state.vcs || {};
+      if (!v.editorPending) return '';
+      const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
+      const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
+      return '<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">' +
+        '<div class="wsv-alert-head">' +
+          '<strong>工作区已恢复，待同步至当前 EDA 画布</strong>' +
+          (headCid
+            ? '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                '<button type="button" class="btn btn-xs btn-primary" id="btnWsvResumeEditorSync"' + (busy ? ' disabled' : '') + '>' +
+                  (v.revisionBusy ? '同步中…' : '继续同步到编辑器') + '</button>' +
+                '<button type="button" class="btn btn-xs btn-amber" id="btnWsvForceResumeEditorSync"' + (busy ? ' disabled' : '') + ' title="当画布内容已变化导致常规同步被中止时，强制用已恢复版本覆盖画布">' +
+                  '强制覆盖画布</button>' +
+              '</div>'
+            : '') +
+        '</div>' +
+        '<div>历史版本已写入托管工作区' + (headCid ? ('（' + escapeHtml(shortSha(headCid)) + '）') : '') + '，请点击「继续同步到编辑器」将其应用到当前打开的 PCB 画布；若画布有未提交修改导致同步被拦截，可点击「强制覆盖画布」。</div>' +
+      '</div>';
+    }
+
     function renderConflictAlertHtml() {
       const a = state.vcs && state.vcs.conflictAlert;
       if (!a) return '';
@@ -400,7 +431,7 @@
     function renderCommitComposerHtml(ctx) {
       const v = state.vcs || {};
       const isConflict = Boolean(ctx && ctx.lock && ctx.lock.status === 'conflict');
-      const commitDisabled = Boolean(v.commitBusy || isConflict);
+      const commitDisabled = Boolean(v.commitBusy || v.revisionBusy || v.statusBusy || v.editorPending || v.historyOnly || isConflict);
       const conflictTitle = isConflict
         ? (' title="' + escapeHtml('当前板卡由 ' + EDS.formatOwnerShort(ctx.lock.owner) + ' 锁定，解除锁定后可提交') + '"')
         : '';
@@ -408,8 +439,8 @@
         '<div class="wsv-composer-row">' +
           '<label class="wsv-composer-title" for="wsvCommitMsgInput">提交当前改动 (Git Commit)</label>' +
           '<input type="text" id="wsvCommitMsgInput" class="wsv-composer-input" value="' + escapeHtml(v.commitMsg || '') + '" placeholder="输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区" />' +
-          '<button type="button" class="btn btn-xs btn-primary" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + conflictTitle + '>' +
-            (v.commitBusy ? '提交中…' : '提交版本 (Commit)') +
+          '<button type="button" class="btn btn-xs btn-primary" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + (conflictTitle || ' title="使用当前输入的提交说明保存版本 (Git Commit)"') + '>' +
+            (v.commitBusy ? '提交中…' : '立即提交') +
           '</button>' +
         '</div>' +
       '</div>';
@@ -434,7 +465,7 @@
               ? '<select id="wsvTagGateTarget" class="jlc-rules-unit-select" aria-label="发布前检查范围">' + gateOptsHtml + '</select>'
               : '') +
             '<label class="check-wrap"><input type="checkbox" id="chkWsvTagWaiver"' + (v.tagUseWaiver ? ' checked' : '') + ' /><span>跳过检查直接发布</span></label>' +
-            '<button type="button" class="btn btn-xs" id="btnWsvSubmitTag"' + (v.commitBusy ? ' disabled' : '') + '>' + (v.commitBusy ? '发布中…' : '发布版本 (Git Tag)') + '</button>' +
+            '<button type="button" class="btn btn-xs" id="btnWsvSubmitTag"' + ((v.commitBusy || v.revisionBusy || v.statusBusy) ? ' disabled' : '') + ' title="创建发布版本号 (Git Tag)">' + (v.commitBusy ? '发布中…' : '确认发布') + '</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvCancelComposer">收起</button>' +
           '</div>' +
           (v.tagUseWaiver
@@ -450,7 +481,7 @@
           '<div class="wsv-composer-row">' +
             '<label class="wsv-composer-title" for="wsvBranchNameInput">新建分支 (Git Branch)</label>' +
             '<input type="text" id="wsvBranchNameInput" class="wsv-composer-input" value="' + escapeHtml(v.newBranchName || '') + '" placeholder="输入分支名（如 feat/usb-routing）" />' +
-            '<button type="button" class="btn btn-xs" id="btnWsvSubmitBranch"' + (v.statusBusy ? ' disabled' : '') + '>创建分支</button>' +
+            '<button type="button" class="btn btn-xs" id="btnWsvSubmitBranch"' + ((v.statusBusy || v.commitBusy || v.revisionBusy) ? ' disabled' : '') + '>创建分支</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvCancelComposer">收起</button>' +
           '</div>' +
         '</div>';
@@ -476,7 +507,7 @@
               (isProt ? '<span class="badge warn" title="受保护分支（来自项目配置）">保护</span>' : '') +
               (isCur
                 ? '<span class="badge info">当前</span>'
-                : '<button type="button" class="wsv-ref-switch" data-switch-branch="' + escapeHtml(nm) + '"' + (v.statusBusy ? ' disabled' : '') + '>切换</button>') +
+                : '<button type="button" class="wsv-ref-switch" data-switch-branch="' + escapeHtml(nm) + '"' + ((v.statusBusy || v.commitBusy || v.revisionBusy || v.editorPending) ? ' disabled' : '') + '>切换</button>') +
             '</div>';
           }).join('');
 
@@ -521,18 +552,23 @@
       return model.rows.map((r) => {
         if (r.kind === 'workdir') {
           const isSel = sel && sel.ws === 'versions' && sel.kind === 'workdir';
-          const statusLbl = r.isDirty ? '未提交改动' : '与 HEAD 一致';
+          const editorPending = Boolean(v.editorPending);
+          const showDirty = r.isDirty || editorPending;
+          const statusLbl = editorPending ? '待同步至画布' : (r.isDirty ? '未提交改动' : '与 HEAD 一致');
           const boardLbl = ctx.board.displayName || '当前板卡';
-          const revLabel = formatWorkdirRevLabel(ctx, r.isDirty);
-          return '<div class="wsv-row is-workdir' + (r.isDirty ? ' is-dirty' : '') + (isSel ? ' selected' : '') + '" data-row-kind="workdir" tabindex="0" role="button">' +
+          const revLabel = formatWorkdirRevLabel(ctx, showDirty);
+          const metaText = editorPending
+            ? '托管工作区已恢复至最新提交，当前 EDA 画布尚未同步；请点击上方「继续同步到编辑器」或「强制覆盖画布」'
+            : (r.isDirty ? '在上方输入提交说明并点击「提交版本 (Commit)」即可保存当前改动' : '当前设计文件与最新提交一致');
+          return '<div class="wsv-row is-workdir' + (showDirty ? ' is-dirty' : '') + (isSel ? ' selected' : '') + '" data-row-kind="workdir" tabindex="0" role="button">' +
             '<div class="wsv-row-top">' +
-              (r.isDirty
+              (showDirty
                 ? '<span class="wsv-pill pill-dirty mono">● ' + escapeHtml(revLabel) + '</span>'
                 : '<span class="wsv-pill mono">' + escapeHtml(revLabel) + '</span>') +
-              '<span class="wsv-row-msg">' + escapeHtml(boardLbl + ' · ' + statusLbl) + '</span>' +
+              '<span class="wsv-row-msg"' + (showDirty ? '' : ' title="HEAD：当前分支检出的最新提交版本"') + '>' + escapeHtml(boardLbl + ' · ' + statusLbl) + '</span>' +
             '</div>' +
             '<div class="wsv-row-meta">' +
-              '<span>' + escapeHtml(r.isDirty ? '在上方输入提交说明并点击「提交版本 (Commit)」即可保存当前改动' : '当前设计文件与最新提交一致') + '</span>' +
+              '<span>' + escapeHtml(metaText) + '</span>' +
             '</div>' +
           '</div>';
         }
@@ -547,7 +583,7 @@
         const isHeadRef = v.diffHeadRef === cid;
 
         const pills = [];
-        if (r.isHead) pills.push('<span class="wsv-pill pill-head">HEAD</span>');
+        if (r.isHead) pills.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
         for (let i = 0; i < cBranches.length; i += 1) {
           const b = cBranches[i];
           const bLane = model.branchLaneMap.has(b.name) ? model.branchLaneMap.get(b.name) : 0;
@@ -575,7 +611,7 @@
             pills.join('') +
             '<span class="wsv-sha">' + escapeHtml(shortSha(cid)) + '</span>' +
           '</div>' +
-          '<div class="wsv-row-msg" title="' + escapeHtml(c.message || '') + '">' + escapeHtml(c.message || '（无提交说明）') + '</div>' +
+            '<div class="wsv-row-msg" title="' + escapeHtml(c.message || '') + '">' + escapeHtml(commitTitle(c)) + '</div>' +
           '<div class="wsv-row-meta">' +
             '<span>' + escapeHtml(EDS.formatOwnerShort(c.author || 'engineer')) + '</span>' +
             '<span>' + escapeHtml(vcsFormatShortTime(c.timestamp_utc)) + '</span>' +
@@ -658,7 +694,7 @@
       const isHead = Boolean(state.vcs.headCommit && state.vcs.headCommit.commit_id === cid);
 
       const chipParts = [];
-      if (isHead) chipParts.push('<span class="wsv-pill pill-head">HEAD</span>');
+      if (isHead) chipParts.push('<span class="wsv-pill pill-head" title="HEAD：当前分支检出的最新提交版本（工作区基于此提交）">HEAD</span>');
       cBranches.forEach((b) => chipParts.push('<span class="wsv-pill pill-branch">' + escapeHtml(b.name) + '</span>'));
       cTags.forEach((t) => chipParts.push('<span class="wsv-pill pill-tag">' + (t.checks_verified ? '✓ ' : '') + escapeHtml(t.name) + '</span>'));
 
@@ -670,7 +706,7 @@
       if (sum.track_count != null) geomParts.push(sum.track_count + ' 走线');
 
       const summaryHtml =
-        '<div class="wsv-ins-msg">' + escapeHtml(commit.message || '（无提交说明）') + '</div>' +
+        '<div class="wsv-ins-msg" title="' + escapeHtml(commit.message || '') + '">' + escapeHtml(commitTitle(commit)) + '</div>' +
         (chipParts.length > 0 ? '<div class="wsv-ins-chips">' + chipParts.join('') + '</div>' : '') +
         (verdict
           ? '<div class="wsv-ins-chips">' +
@@ -759,14 +795,24 @@
           '<button type="button" class="btn btn-xs" id="btnWsvCompareReview">与所选对比</button>' +
         '</div>' +
         '<div class="eds-ins-actions">' +
-          '<button type="button" class="btn btn-xs" id="btnWsvInsTagCommit">发布版本 (Git Tag)</button>' +
+          '<button type="button" class="btn btn-xs" id="btnWsvInsTagCommit" title="为此提交创建发布版本号 (Git Tag)">为此提交打标签</button>' +
           '<button type="button" class="btn btn-xs" id="btnWsvInsViewAnalytics">在趋势中查看</button>' +
+        '</div>' +
+        '<div class="eds-ins-actions" style="flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-xs" data-wsv-revision="copy">另存历史副本</button>' +
+          (state.vcs.historyOnly ? '<span>工作文件无法认证，可另存历史副本</span>' : state.vcs.editorPending
+            ? (isHead ? '<button type="button" class="btn btn-xs" data-wsv-revision="resume">继续同步到编辑器</button>' +
+              '<button type="button" class="btn btn-xs btn-amber" data-wsv-revision="resume" data-force-sync="true">强制覆盖画布</button>' : '')
+            : (sum.raw_kind === 'directory_zip' ? '' :
+              (isHead ? '' : '<button type="button" class="btn btn-xs" data-wsv-revision="restore">恢复到此版本</button>') +
+              '<button type="button" class="btn btn-xs" data-wsv-revision="overwrite">覆盖当前工作区</button>')) +
         '</div>';
 
       const techEntries = [
         { label: '完整提交号', value: cid },
         { label: '父提交', value: Array.isArray(commit.parent_ids) && commit.parent_ids.length > 0 ? commit.parent_ids.join(', ') : '无（初始提交）' },
         { label: '源内容指纹', value: commit.source_sha256 || '' },
+        { label: '恢复来源', value: commit.editor_source_blob ? '原始文件和编辑器源码' : '原始文件' },
         { label: '规范结构指纹', value: commit.canonical_sha256 || '' },
         { label: '工况指纹', value: ledgerRow && ledgerRow.conditions_hash ? ledgerRow.conditions_hash : '' },
       ];
@@ -778,20 +824,25 @@
     }
 
     function renderWorkdirInspector(ctx) {
+      const editorPending = Boolean(state.vcs && state.vcs.editorPending);
       const isDirty = Boolean(ctx.revision.dirty);
+      const showDirty = isDirty || editorPending;
       const boardName = ctx.board.displayName || '未指定板文件';
       const headSha = ctx.revision.sha;
-      const revLabel = formatWorkdirRevLabel(ctx, isDirty);
+      const revLabel = formatWorkdirRevLabel(ctx, showDirty);
       const isConflict = Boolean(ctx.lock && ctx.lock.status === 'conflict');
+      const statusBadge = editorPending
+        ? '<span class="badge warn">待同步至 EDA 画布</span>'
+        : (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok" title="HEAD：当前分支检出的最新提交版本">与 HEAD 一致</span>');
       const bodyHtml =
         '<dl class="eds-ins-kv">' +
           '<dt>当前板卡</dt><dd>' + escapeHtml(boardName) + '</dd>' +
           '<dt>当前版本</dt><dd class="mono">' + escapeHtml(revLabel) + '</dd>' +
-          '<dt>修改状态</dt><dd>' + (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok">与 HEAD 一致</span>') + '</dd>' +
+          '<dt>修改状态</dt><dd>' + statusBadge + '</dd>' +
           '<dt>基于提交</dt><dd class="mono">' + escapeHtml(headSha ? shortSha(headSha) : '尚无提交') + '</dd>' +
         '</dl>' +
         '<div class="eds-ins-actions">' +
-          '<button type="button" class="btn btn-xs btn-primary" id="btnWsvInsCommitFromWorkdir"' + (isConflict ? ' disabled title="板卡已被其他协作者锁定"' : '') + '>提交版本 (Commit)</button>' +
+          '<button type="button" class="btn btn-xs btn-primary" id="btnWsvInsCommitFromWorkdir"' + (isConflict ? ' disabled title="板卡已被其他协作者锁定"' : ' title="跳转至提交说明输入框保存版本 (Git Commit)"') + '>填写提交说明</button>' +
           (headSha ? '<button type="button" class="btn btn-xs" id="btnWsvInsCompareWorkdir">与 HEAD 对比</button>' : '') +
         '</div>';
       return EDS.InspectorSection('当前版本状态', bodyHtml);
@@ -814,9 +865,9 @@
         '</dl>' +
         '<div class="eds-ins-actions">' +
           (lock.status === 'mine'
-            ? '<button type="button" class="btn btn-xs" id="btnWsvInsReleaseLock">解除锁定</button>'
+            ? '<button type="button" class="btn btn-xs" id="btnWsvInsReleaseLock"' + (state.vcs.lockBusy ? ' disabled' : '') + '>立即解除锁定</button>'
             : (lock.status === 'unlocked'
-                ? '<button type="button" class="btn btn-xs" id="btnWsvInsAcquireLock">锁定当前板卡</button>'
+                ? '<button type="button" class="btn btn-xs" id="btnWsvInsAcquireLock"' + (state.vcs.lockBusy ? ' disabled' : '') + '>立即锁定板卡</button>'
                 : '')) +
         '</div>';
 
@@ -928,8 +979,8 @@
           label: '提交版本 (Commit)',
           busy: Boolean(v.commitBusy),
           busyLabel: '提交中…',
-          disabled: isConflict,
-          disabledReason: isConflict
+          disabled: Boolean(isConflict || v.revisionBusy || v.statusBusy || v.editorPending || v.historyOnly),
+          disabledReason: v.historyOnly ? '工作文件无法认证，请另存历史副本' : v.editorPending ? '请先完成画布同步' : isConflict
             ? ('当前板卡由 ' + EDS.formatOwnerShort(ctx.lock.owner) + ' 锁定')
             : '',
           onClick: () => {
@@ -962,12 +1013,7 @@
           mkBtn(v.statusBusy ? '刷新中…' : '刷新', () => vcsRefreshAll({ silent: false }), v.statusBusy, '刷新分支、提交记录、发布版本与锁定状态');
         }
         if (v.initialized) {
-          mkBtn('发布版本 (Git Tag)', () => openComposer('tag', 'HEAD'), v.commitBusy, '为当前 HEAD 创建发布版本号 (Git Tag)');
-          if (ctx.lock && ctx.lock.status === 'mine') {
-            mkBtn(v.lockBusy ? '解锁中…' : '解除锁定', () => vcsReleaseLock(), v.lockBusy, '解除当前板卡锁定');
-          } else if (!ctx.lock || ctx.lock.status === 'unlocked') {
-            mkBtn(v.lockBusy ? '锁定中…' : '锁定当前板卡', () => vcsAcquireLock(), v.lockBusy, '多人协作时锁定当前板卡，防止他人并发修改');
-          }
+          mkBtn('发布版本 (Git Tag)', () => openComposer('tag', 'HEAD'), v.commitBusy || v.revisionBusy || v.statusBusy, '为当前 HEAD 创建发布版本号 (Git Tag)');
         }
         mkBtn('工程设置', () => EDS.openConnectWizard(), false, '修改工程目录、板文件与协作者标识');
       },
@@ -1030,6 +1076,7 @@
 
         panel.innerHTML =
           '<div class="wsv-root">' +
+            renderEditorPendingAlertHtml() +
             renderConflictAlertHtml() +
             renderCommitComposerHtml(ctx) +
             renderSecondaryComposerHtml() +
@@ -1047,6 +1094,20 @@
           '</div>';
 
         // Bind events
+        const btnResumeSync = panel.querySelector('#btnWsvResumeEditorSync');
+        if (btnResumeSync) {
+          btnResumeSync.addEventListener('click', () => {
+            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            if (headCid) vcsRevisionAction('resume', headCid);
+          });
+        }
+        const btnForceResumeSync = panel.querySelector('#btnWsvForceResumeEditorSync');
+        if (btnForceResumeSync) {
+          btnForceResumeSync.addEventListener('click', () => {
+            const headCid = state.vcs && state.vcs.headCommit && state.vcs.headCommit.commit_id;
+            if (headCid) vcsRevisionAction('resume', headCid, { forceEditorSync: true });
+          });
+        }
         const btnDismiss = panel.querySelector('#btnWsvDismissAlert');
         if (btnDismiss) {
           btnDismiss.addEventListener('click', () => {
@@ -1191,7 +1252,7 @@
             if (ev.key === 'Enter') {
               ev.preventDefault();
               const btn = panel.querySelector('#btnWsvSubmitBranch');
-              if (btn) btn.click();
+              if (btn && !btn.disabled) btn.click();
             }
           });
         }
@@ -1210,8 +1271,19 @@
               if (brInput) brInput.focus();
               return;
             }
-            composerMode = null;
-            await vcsCreateBranch(nm);
+            if (typeof vcsValidateRefName === 'function') {
+              const refErr = vcsValidateRefName(nm, 'branch');
+              if (refErr) {
+                showBanner(refErr, 'warn');
+                if (brInput) brInput.focus();
+                return;
+              }
+            }
+            const ok = await vcsCreateBranch(nm);
+            if (ok) {
+              composerMode = null;
+              Router.refreshActive();
+            }
           });
         }
 
@@ -1298,11 +1370,15 @@
               baseRef = sel.id;
               headRef = '__WORKDIR__';
             }
-            state.vcs.diffBaseRef = baseRef;
-            state.vcs.diffHeadRef = headRef;
-            AppStore.refresh();
             Router.navigate('review', { baseRef, headRef });
-            vcsRunDiff({ baseRef, headRef });
+          });
+        }
+        if (sel.kind === 'commit') {
+          bodyEl.querySelectorAll('[data-wsv-revision]').forEach(btn => {
+            btn.disabled = Boolean(state.vcs.commitBusy || state.vcs.revisionBusy || state.vcs.statusBusy);
+            btn.addEventListener('click', () => vcsRevisionAction(btn.dataset.wsvRevision, sel.id, {
+              forceEditorSync: btn.dataset.forceSync === 'true',
+            }));
           });
         }
         const btnTagC = bodyEl.querySelector('#btnWsvInsTagCommit');
@@ -1322,11 +1398,7 @@
           btnWorkdirCmp.addEventListener('click', () => {
             const baseRef = (state.vcs.headCommit && state.vcs.headCommit.commit_id) || 'HEAD';
             const headRef = '__WORKDIR__';
-            state.vcs.diffBaseRef = baseRef;
-            state.vcs.diffHeadRef = headRef;
-            AppStore.refresh();
             Router.navigate('review', { baseRef, headRef });
-            vcsRunDiff({ baseRef, headRef });
           });
         }
         const btnInsRel = bodyEl.querySelector('#btnWsvInsReleaseLock');
