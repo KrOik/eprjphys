@@ -735,3 +735,330 @@ def test_qor_metric_ledger_and_whatif_experiments(tmp_path: Path) -> None:
 
     with pytest.raises(VcsError):
         repo.compare_experiments(["nonexistent_exp"])
+
+
+# ---------------------------------------------------------------------------
+# 5. Security, integrity, and edge-case regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_ref_and_commit_id_reject_path_traversal(tmp_path: Path) -> None:
+    repo_root = tmp_path / "sec_repo"
+    repo_root.mkdir()
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    c1 = repo.commit(board, "Initial commit", author="ee")
+
+    # Outside JSON file must never be readable via resolve_ref / get_commit.
+    secret = tmp_path / "secret.json"
+    secret.write_text('{"secret": true}\n', encoding="utf-8")
+
+    for bad_ref in (
+        "../config",
+        "../../secret",
+        "refs/heads/../../config.json",
+        "refs/tags/../../HEAD",
+        str(secret),
+        "refs/heads/main\x00",
+        "a\\b",
+    ):
+        with pytest.raises(RefNotFoundError):
+            repo.resolve_ref(bad_ref)
+        with pytest.raises(RefNotFoundError):
+            repo.get_commit(bad_ref)
+
+    # Corrupted HEAD pointing outside refs/ must not escape .eprjphys/refs/.
+    (repo.vcs_dir / "HEAD").write_text("ref: ../../secret.json\n", encoding="utf-8")
+    assert repo._try_resolve_head() is None
+
+    # Restore valid HEAD and verify normal resolution still works.
+    (repo.vcs_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert repo.resolve_ref("HEAD") == c1["commit_id"]
+
+
+def test_ref_name_validation_and_hierarchical_conflicts(tmp_path: Path) -> None:
+    repo = HardwareRepo(tmp_path / "ref_repo")
+    repo.init()
+    board = _write_epro2(
+        tmp_path / "ref_repo" / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    repo.commit(board, "Initial", author="ee")
+
+    # Reject leading dash, leading dot segment, .lock suffix, @, and Windows illegal chars.
+    for bad_name in ("-evil", "--force", ".hidden", "feat/.hidden", "feat.lock", "a/b.lock", "@", "a<b", 'a"b', "a|b"):
+        with pytest.raises(VcsError) as exc_info:
+            repo.create_branch(bad_name)
+        assert exc_info.value.error_code == "VCS_INVALID_REF"
+        with pytest.raises(VcsError) as tag_exc:
+            repo.create_tag(bad_name)
+        assert tag_exc.value.error_code == "VCS_INVALID_REF"
+
+    # Hierarchical ref conflict: `feat` vs `feat/sub` must raise clean VCS_REF_CONFLICT.
+    repo.create_branch("feat")
+    with pytest.raises(VcsError) as conflict1:
+        repo.create_branch("feat/sub")
+    assert conflict1.value.error_code == "VCS_REF_CONFLICT"
+
+    repo.delete_branch("feat")
+    repo.create_branch("feat/sub")
+    with pytest.raises(VcsError) as conflict2:
+        repo.create_branch("feat", force=True)
+    assert conflict2.value.error_code == "VCS_REF_CONFLICT"
+
+    # Deleting `feat/sub` prunes empty parent dir so `feat` can be created again.
+    repo.delete_branch("feat/sub")
+    assert not (repo.refs_heads_dir / "feat").exists()
+    repo.create_branch("feat")
+
+
+def test_normalize_target_prevents_lock_bypass_via_dotdot(tmp_path: Path) -> None:
+    repo_root = tmp_path / "lock_repo"
+    repo_root.mkdir()
+    (repo_root / "sub").mkdir()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    repo.commit(board, "Init", author="alice")
+    repo.acquire_lock("board.epro2", "alice")
+
+    # Bob must not bypass Alice's lock using `sub/../board.epro2`.
+    assert repo._normalize_target("sub/../board.epro2") == "board.epro2"
+    with pytest.raises(LockConflictError):
+        repo.verify_lock_for_write("sub/../board.epro2", "bob")
+
+
+def test_checkout_directory_zip_in_place_removes_stale_files(tmp_path: Path) -> None:
+    import shutil
+
+    repo_root = tmp_path / "dir_repo"
+    repo_root.mkdir()
+    board_dir = repo_root / "proj.eprj3"
+    shutil.copytree(MINI_4LAYER_EPRJ3, board_dir)
+
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    c1 = repo.commit(board_dir, "v1 directory", author="ee")
+
+    # Add an extra file in v2 and commit.
+    extra_file = board_dir / "extra_note.txt"
+    extra_file.write_text("added in v2\n", encoding="utf-8")
+    c2 = repo.commit(board_dir, "v2 with extra file", author="ee")
+    assert c1["source_sha256"] != c2["source_sha256"]
+
+    # In-place checkout back to v1 must remove `extra_note.txt` and pass SHA-256 verification.
+    res = repo.checkout(c1["commit_id"], board_dir)
+    assert res["verified"] is True
+    assert not extra_file.exists()
+    assert compute_file_sha256(board_dir) == c1["source_sha256"]
+
+
+def test_savepoint_unborn_stale_head_and_lock_owner_isolation(tmp_path: Path) -> None:
+    from eprjphys.vcs.lifecycle import event
+    from eprjphys.vcs.report_queries import page
+    from eprjphys.vcs.savepoint import savepoint
+
+    repo_root = tmp_path / "sp_repo"
+    repo_root.mkdir()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    repo = HardwareRepo(repo_root)
+    repo.init()
+
+    # Unborn repo with wrong expected_head must return STALE_HEAD cleanly, not crash on resolve_ref("HEAD").
+    res = savepoint(
+        {
+            "repo_root": str(repo_root),
+            "board_path": str(board),
+            "action": "commit",
+            "expected_head": "deadbeef12345678",
+            "message": "should detect stale head",
+            "author": "alice",
+        }
+    )
+    assert res["ok"] is False
+    assert res["error_code"] == "STALE_HEAD"
+    assert res["head_commit_id"] is None
+
+    # Multi-owner scoped locks: alice running savepoint must NOT steal bob's active lock.
+    repo.acquire_lock(board, "alice", scope="net:VDD")
+    repo.acquire_lock(board, "bob", scope="net:GND")
+    with pytest.raises(LockConflictError):
+        savepoint(
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board),
+                "action": "commit",
+                "expected_head": "unborn",
+                "message": "must not steal bob lock",
+                "author": "alice",
+            }
+        )
+    # Bob's lock is still intact.
+    active_owners = {lk["owner"] for lk in repo.list_locks()}
+    assert "bob" in active_owners
+
+    # lifecycle.event rejects path traversal in txid.
+    with pytest.raises(ValueError, match="Invalid transaction identifier"):
+        event(repo, "../escape", state="bad")
+
+    # report_queries.page clamps negative offset/limit.
+    paged = page([1, 2, 3], {"offset": -5, "limit": 2})
+    assert paged["offset"] == 0
+    assert paged["items"] == [1, 2]
+
+
+def test_encrypted_commit_preserves_safe_restore_hex_metadata(tmp_path: Path) -> None:
+    key = b"k" * 32
+    repo_root = tmp_path / "enc_repo"
+    repo_root.mkdir()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    repo = HardwareRepo(repo_root, vault_key=key)
+    repo.init(encrypted=True)
+    c1 = repo.commit(
+        board,
+        "Restore commit",
+        author="ee",
+        metadata={
+            "reverts": "19619d2f2f869150",
+            "restored_from": "1978592c4b20468b",
+            "before_restore": "abcdef1234567890",
+            "sensitive_note": "must-be-stripped",
+        },
+    )
+    assert c1["metadata"] == {
+        "reverts": "19619d2f2f869150",
+        "restored_from": "1978592c4b20468b",
+        "before_restore": "abcdef1234567890",
+    }
+
+
+def test_savepoint_revert_skip_revalidation_option(tmp_path: Path) -> None:
+    from eprjphys.vcs.savepoint import savepoint
+
+    repo_root = tmp_path / "sp_reval_repo"
+    repo_root.mkdir()
+    board = _write_epro2(
+        repo_root / "board.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    repo = HardwareRepo(repo_root)
+    repo.init()
+    c1 = repo.commit(board, "v1", author="ee")
+    _write_epro2(
+        board,
+        _sample_jlc_epru_lines(trace_width_mil=40),
+        zip_dt=(2025, 1, 2, 3, 4, 8),
+    )
+    c2 = repo.commit(board, "v2", author="ee")
+
+    res = savepoint(
+        {
+            "repo_root": str(repo_root),
+            "board_path": str(board),
+            "action": "revert",
+            "expected_head": c2["commit_id"],
+            "ref": c1["commit_id"],
+            "author": "ee",
+            "revalidate": False,
+        }
+    )
+    assert res["ok"] is True
+    assert res["revalidation"] == {
+        "passed": None,
+        "skipped_by_policy": False,
+        "skipped_by_request": True,
+    }
+    rev_commit = repo.get_commit(res["commit_id"])
+    assert rev_commit["checks"] == {}
+    assert rev_commit["metadata"]["restored_from"] == c1["commit_id"]
+
+
+def test_guard_upload_accepts_reexported_board_with_section_inventory_churn(tmp_path: Path) -> None:
+    from eprjphys.vcs.lifecycle import fence_path, guard_upload
+    from eprjphys.vcs.store import _atomic_write_json
+
+    key = b"k" * 32
+    repo_root = tmp_path / "fence_repo"
+    repo_root.mkdir()
+    board = repo_root / "PCB.epro2"
+    repo = HardwareRepo(repo_root, vault_key=key)
+    repo.init(encrypted=True)
+
+    # Commit v1 (20 mil trace) and v2 (40 mil trace).
+    _write_epro2(
+        board,
+        _sample_jlc_epru_lines(trace_width_mil=20),
+        zip_dt=(2025, 1, 2, 3, 4, 6),
+    )
+    c1 = repo.commit(board, "v1", author="ee")
+    _write_epro2(
+        board,
+        _sample_jlc_epru_lines(trace_width_mil=40),
+        zip_dt=(2025, 1, 2, 3, 4, 8),
+    )
+    c2 = repo.commit(board, "v2", author="ee")
+
+    # Simulate restore of v1 onto disk + pending editor-restore.json fence (even without reverts metadata).
+    repo.checkout(c1["commit_id"], board)
+    c3 = repo.commit(board, "Revert to v1", author="ee")
+    _atomic_write_json(
+        fence_path(repo),
+        {
+            "board": "PCB.epro2",
+            "from_sha": c2["source_sha256"],
+            "to_sha": c1["source_sha256"],
+            "transaction_id": "tx-abc",
+        },
+    )
+
+    # Simulate EasyEDA Pro saving restored v1 with extra volatile non-engineering records
+    # (changes raw bytes AND section_inventory["PCB"] -> different canonical_sha256,
+    #  but identical engineering geometry/BOM/netlist/stackup).
+    lines_reexport = [
+        *_sample_jlc_epru_lines(trace_width_mil=20),
+        _rec({"type": "CANVAS", "ticket": 999, "id": "cv1"}, {"zoom": 1.25}),
+    ]
+    reexport_path = _write_epro2(
+        tmp_path / "reexport.epro2",
+        lines_reexport,
+        zip_dt=(2026, 5, 6, 7, 8, 10),
+    )
+    reexport_bytes = reexport_path.read_bytes()
+    reexport_snap = extract_board_snapshot(reexport_path)
+    assert reexport_snap["canonical_sha256"] != c3["canonical_sha256"]
+
+    # guard_upload must accept the re-exported target board, while still rejecting stale v2 bytes!
+    assert guard_upload(repo, board, reexport_bytes, lambda b: hashlib.sha256(b).digest()) is True
+
+    stale_v2_path = _write_epro2(
+        tmp_path / "stale_v2.epro2",
+        _sample_jlc_epru_lines(trace_width_mil=40),
+        zip_dt=(2026, 5, 6, 7, 8, 12),
+    )
+    with pytest.raises(ValueError, match="EDITOR_SYNC_PENDING"):
+        guard_upload(
+            repo, board, stale_v2_path.read_bytes(), lambda b: hashlib.sha256(b).digest()
+        )
+
+
+
+

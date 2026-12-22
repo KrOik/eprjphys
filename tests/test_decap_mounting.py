@@ -103,6 +103,44 @@ def test_plane_images_split_the_barrel_and_respect_reference_slots(double):
     assert split == pytest.approx(free, rel=1e-10, abs=1e-18)
 
 
+@pytest.mark.parametrize("double", [False, True])
+def test_local_plane_short_has_reciprocal_spreading_and_no_second_lower_barrel(double):
+    from eprjphys.solvers.decap_mounting import MountingIndex, PlaneShort, extract_mounting
+    from eprjphys.solvers.mesh_25d import _board_layer_z_positions_mm
+
+    board = coupon(double)
+    z = _board_layer_z_positions_mm(board)
+    index = MountingIndex(board, z)
+
+    def fixture(radius):
+        return extract_mounting(index, *board.pads[:2], plane_short=PlaneShort(5, 4, radius))
+
+    ordinary = extract_mounting(index, *board.pads[:2])
+    value, *_, details = fixture(0.3)
+    spread = np.asarray(details["plane_matrix_nh"])
+    np.testing.assert_allclose(spread, spread.T)
+    assert np.linalg.eigvalsh(spread).min() > 0
+    # The 1/r magnetic field integrates to mu0*h/(2*pi) times a log ratio.
+    per_log = 0.2 * abs(z["P"] - z["G"])
+    assert spread[0, 0] == pytest.approx(per_log * np.log(2 / 0.3**2))
+    if double:
+        assert spread[0, 1] == pytest.approx(per_log * np.log(2 / (2 * 0.3)))
+    assert (fixture(0.15)[0] - value) * 1e9 == pytest.approx(per_log * np.log(2))
+    assert value * 1e9 > details["plane_spreading_nh"] > 0
+    assert extract_mounting(index, *board.pads[:2]) == ordinary
+    with pytest.raises(ValueError, match="short"):
+        extract_mounting(index, *board.pads[:2], plane_short=PlaneShort(5, -2, 0.3))
+    with pytest.raises(ValueError, match="positive"):
+        PlaneShort(5, 4, 0)
+
+    # Vary only the lower plane spacing. The upper fanout contribution is invariant.
+    deep = MountingIndex(board, dict(z, P=z["P"] + 0.6))
+    changed, *_, other = extract_mounting(deep, *board.pads[:2], plane_short=PlaneShort(5, 4, 0.3))
+    assert (changed - value) * 1e9 == pytest.approx(
+        other["plane_spreading_nh"] - details["plane_spreading_nh"]
+    )
+
+
 def test_port_preview_defers_mounting_and_reuses_full_extraction(monkeypatch):
     from eprjphys.solvers import gnd_return as gnd
 

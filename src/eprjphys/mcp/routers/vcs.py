@@ -34,6 +34,7 @@ from eprjphys.mcp.schemas.vcs import (
     VcsUnlockResponse,
 )
 from eprjphys.services.vcs_service import (
+    _wrap_vcs_error,
     run_mcp_vcs_commit,
     run_mcp_vcs_diff,
     run_mcp_vcs_lock,
@@ -45,7 +46,7 @@ from eprjphys.services.vcs_service import (
 )
 from eprjphys.services.workbench_service import run_workbench_savepoint
 from eprjphys.vcs.lifecycle import initialize
-from eprjphys.vcs.store import HardwareRepo
+from eprjphys.vcs.store import HardwareRepo, VcsError
 
 router = DomainRouter(domain="vcs", default_toolset="vcs")
 
@@ -201,7 +202,10 @@ def handle_vcs_locks(req: VcsLocksRequest) -> dict[str, Any]:
     idempotent=True,
 )
 def handle_init(req: InitRequest) -> dict[str, Any]:
-    return {"ok": True, **initialize(HardwareRepo(req.repo_root), req.branch)}
+    try:
+        return {"ok": True, **initialize(HardwareRepo(req.repo_root), req.branch)}
+    except VcsError as exc:
+        raise _wrap_vcs_error(exc) from exc
 
 
 @router.tool(
@@ -213,44 +217,50 @@ def handle_init(req: InitRequest) -> dict[str, Any]:
     destructive=True,
 )
 def handle_branch(req: BranchRequest) -> dict[str, Any]:
-    repo = HardwareRepo(req.repo_root)
-    if req.action == "list":
-        return {"ok": True, "branches": repo.list_branches()}
-    if req.action == "create":
-        data = repo.create_branch(req.name, start_ref=req.start_ref)
-    elif req.action == "switch":
-        data = repo.switch_branch(req.name)
-    else:
-        data = repo.delete_branch(req.name)
-    return {"ok": True, **data}
+    try:
+        repo = HardwareRepo(req.repo_root)
+        if req.action == "list":
+            return {"ok": True, "branches": repo.list_branches()}
+        if req.action == "create":
+            data = repo.create_branch(req.name, start_ref=req.start_ref)
+        elif req.action == "switch":
+            data = repo.switch_branch(req.name)
+        else:
+            data = repo.delete_branch(req.name)
+        return {"ok": True, **data}
+    except VcsError as exc:
+        raise _wrap_vcs_error(exc) from exc
 
 
 @router.tool(
     "tag", request_model=TagRequest, response_model=RevisionResponse, lane="write", read_only=False
 )
 def handle_tag(req: TagRequest) -> dict[str, Any]:
-    repo = HardwareRepo(req.repo_root)
-    if req.action == "list":
-        return {"ok": True, "tags": repo.list_tags()}
-    waiver = (
-        {
-            "reason": req.waiver_reason,
-            "approved_by": req.approved_by,
-            "expires_on": req.waiver_expires,
+    try:
+        repo = HardwareRepo(req.repo_root)
+        if req.action == "list":
+            return {"ok": True, "tags": repo.list_tags()}
+        waiver = (
+            {
+                "reason": req.waiver_reason,
+                "approved_by": req.approved_by,
+                "expires_on": req.waiver_expires,
+            }
+            if req.waiver_reason
+            else None
+        )
+        return {
+            "ok": True,
+            **repo.create_tag(
+                req.name,
+                req.ref,
+                require_checks_passed=req.require_checks,
+                required_checks=req.required_checks,
+                waiver=waiver,
+            ),
         }
-        if req.waiver_reason
-        else None
-    )
-    return {
-        "ok": True,
-        **repo.create_tag(
-            req.name,
-            req.ref,
-            require_checks_passed=req.require_checks,
-            required_checks=req.required_checks,
-            waiver=waiver,
-        ),
-    }
+    except VcsError as exc:
+        raise _wrap_vcs_error(exc) from exc
 
 
 @router.tool(
@@ -261,41 +271,48 @@ def handle_tag(req: TagRequest) -> dict[str, Any]:
     read_only=False,
 )
 def handle_checkout(req: CheckoutRequest) -> dict[str, Any]:
-    repo = HardwareRepo(req.repo_root)
-    record = repo.get_commit(req.ref)
-    suffix = Path(record["board_relpath"]).suffix.lower()
-    if record["summary"]["raw_kind"] != "file" or suffix not in {
-        ".epcb",
-        ".epcb2",
-        ".epro",
-        ".epro2",
-        ".epru",
-        ".kicad_pcb",
-        ".json",
-        ".eprj3",
-    }:
-        raise ValueError("Only a supported PCB file can be extracted")
-    dest = validate_output_path(
-        str(repo.root_dir / req.output_path), allowed_suffixes=(suffix,), allowed_roots=None
-    )
-    if not dest.is_relative_to(repo.root_dir):
-        raise ValueError("Extract under repo_root")
-    if ".eprjphys" in (part.casefold() for part in dest.relative_to(repo.root_dir).parts):
-        raise ValueError("Cannot extract into repository metadata")
-    if dest == (repo.root_dir / record["board_relpath"]).resolve() or dest.exists():
-        raise ValueError("Use a new file for checkout. To replace the PCB use vcs revert.")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with dest.open("xb"):
-        pass
     try:
-        return {
-            "ok": True,
-            **repo.checkout(record["commit_id"], dest),
-            "encrypted": bool(repo._encryption_key()),
-        }
-    except Exception:
-        dest.unlink(missing_ok=True)
-        raise
+        repo = HardwareRepo(req.repo_root)
+        record = repo.get_commit(req.ref)
+        raw_kind = (record.get("summary") or {}).get("raw_kind")
+        suffix = Path(record["board_relpath"]).suffix.lower()
+        if raw_kind != "file" or suffix not in {
+            ".epcb",
+            ".epcb2",
+            ".epro",
+            ".epro2",
+            ".epru",
+            ".kicad_pcb",
+            ".json",
+            ".eprj3",
+        }:
+            raise ValueError("Only a supported PCB file can be extracted")
+        clean_out = req.output_path.strip()
+        if not clean_out:
+            raise ValueError("Output path must be a non-empty string.")
+        dest = validate_output_path(
+            str(repo.root_dir / clean_out), allowed_suffixes=(suffix,), allowed_roots=None
+        )
+        if not dest.is_relative_to(repo.root_dir):
+            raise ValueError("Extract under repo_root")
+        if ".eprjphys" in (part.casefold() for part in dest.relative_to(repo.root_dir).parts):
+            raise ValueError("Cannot extract into repository metadata")
+        if dest == (repo.root_dir / record["board_relpath"]).resolve() or dest.exists():
+            raise ValueError("Use a new file for checkout. To replace the PCB use vcs revert.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb"):
+            pass
+        try:
+            return {
+                "ok": True,
+                **repo.checkout(record["commit_id"], dest),
+                "encrypted": bool(repo._encryption_key()),
+            }
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+    except VcsError as exc:
+        raise _wrap_vcs_error(exc) from exc
 
 
 @router.tool(

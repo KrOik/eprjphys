@@ -148,7 +148,8 @@ def register_probes(dom):
                 "--check-dx-mm", type=float, help="Repeat at this finer pitch for sensitivity."
             )
             p.add_argument(
-                "--port-radius-mm", type=float,
+                "--port-radius-mm",
+                type=float,
                 help="Circular contact radius at each pad centre in mm. Omit for full pad areas.",
             )
             p.add_argument(
@@ -202,8 +203,13 @@ def run(args: argparse.Namespace) -> dict:
         if args.sink:
             flags["sinks"] = [dict(pad=p, current_a=float(i)) for p, i in args.sink]
         keys = (
-            "current_a", "dx_mm", "check_dx_mm", "grid_origin_mm", "max_grid_cells",
-            "temp_c", "port_radius_mm",
+            "current_a",
+            "dx_mm",
+            "check_dx_mm",
+            "grid_origin_mm",
+            "max_grid_cells",
+            "temp_c",
+            "port_radius_mm",
         )
     flags.update({k: getattr(args, k) for k in keys})
     for key, value in flags.items():

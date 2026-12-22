@@ -350,10 +350,28 @@ def upload_to_github_release(
     if not files:
         raise RuntimeError(f"No JSON artifacts found under {out_dir}")
 
-    cmd = [gh_bin, "release", "upload", tag, *files, "--clobber"]
+    cmd = [gh_bin, "release", "upload", "--clobber"]
     if repo:
         cmd.extend(["--repo", repo])
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    cmd.extend(["--", tag, *files])
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"GitHub CLI executable not found: {gh_bin}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"`gh release upload` timed out after {exc.timeout}s") from exc
+    except OSError as exc:
+        raise RuntimeError(f"`gh release upload` failed to start: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(
             f"`gh release upload` failed (exit {proc.returncode}): "

@@ -744,7 +744,12 @@ def _describe_keepout_location_zh(
     minx, miny, maxx, maxy = ko_poly.bounds
     cx = 0.5 * (minx + maxx)
     cy = 0.5 * (miny + maxy)
-    ko_bbox = [round(float(minx), 3), round(float(miny), 3), round(float(maxx), 3), round(float(maxy), 3)]
+    ko_bbox = [
+        round(float(minx), 3),
+        round(float(miny), 3),
+        round(float(maxx), 3),
+        round(float(maxy), 3),
+    ]
     nearby = _find_nearby_components(board, ko_poly)
     label = _extract_keepout_label(keepout.reason)
 
@@ -2424,7 +2429,13 @@ def _run_ci_pipeline(
                 raise ValueError("PCB or settings changed between snapshot and CI")
         if resolved_base_path is None and base_ref is not None and vcs_repo is not None:
             tmp_ctx = tempfile.TemporaryDirectory(prefix="eprjphys_ci_base_")
-            checkout_dest = Path(tmp_ctx.name) / board_p.name
+            checkout_name = board_p.name
+            with contextlib.suppress(Exception):
+                base_commit = vcs_repo.get_commit(base_ref)
+                rel_name = Path(str(base_commit.get("board_relpath") or "")).name
+                if rel_name:
+                    checkout_name = rel_name
+            checkout_dest = Path(tmp_ctx.name) / checkout_name
             with contextlib.suppress(Exception):
                 vcs_repo.checkout(base_ref, checkout_dest)
                 if checkout_dest.exists():
@@ -3930,6 +3941,9 @@ def _run_ci_pipeline(
                         "finding_count": len(active_findings),
                         "waived_count": len(waived_findings),
                         "source_sha256": source_sha256_before,
+                        "signoff_level": signoff["level"],
+                        "required_skipped": list(signoff["required_skipped"]),
+                        "stages_executed": signoff["stages_executed"],
                     },
                 )
             except Exception as exc:
@@ -3958,6 +3972,8 @@ def _run_ci_pipeline(
                         ),
                         "conditions_hash": _conditions_hash(ci_conditions),
                         "signoff_level": signoff["level"],
+                        "required_skipped": list(signoff["required_skipped"]),
+                        "stages_executed": signoff["stages_executed"],
                     }
                 )
 

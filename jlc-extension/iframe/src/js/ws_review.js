@@ -854,7 +854,7 @@
             escapeHtml(item.detail) + '</small></span><span class="rev-status">' + item.badge + '</span></button>';
         }).join('');
         const name = ref === 'HEAD' && head ? '最近保存的快照' : selected?.name || '选择版本';
-        const detail = ref === 'HEAD' && head ? selected.name : selected?.detail;
+        const detail = ref === 'HEAD' && head ? selected?.name : selected?.detail;
         return '<div class="rev-picker"><button type="button" class="ws-rev-select" id="' + id +
           '" popovertarget="' + id + 'List" title="' + escapeHtml(selected?.hint || detail || name) + '"' + disabled + '>' +
           EDS.RoleBadge(role) + '<span class="rev-caption"><small>' + label + '</small><strong>' + escapeHtml(name) +
@@ -902,8 +902,10 @@
           list.style.top = Math.max(4, Math.min(rect.bottom + 4, innerHeight - height - 4)) + 'px';
           list.style.visibility = '';
           const target = list.querySelector('[aria-pressed=true]') || list.querySelector('button');
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ block: 'nearest' });
+          if (target) {
+            target.focus({ preventScroll: true });
+            target.scrollIntoView({ block: 'nearest' });
+          }
         }
         list.onkeydown = e => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
@@ -1187,12 +1189,19 @@
         revUi.project = v.repoRoot;
         revUi.autoPair = false;
         revUi.preset = null;
+        revUi.lastDiffBase = null;
+        revUi.lastDiffHead = null;
+        revUi.selectedEcnId = null;
+        revUi.pendingSelect = null;
       }
       // Handle incoming deep-link options once per navigation (from Sign-off or Versions)
       let needDiffForDeepLink = false;
       if (opts && typeof opts === 'object' && opts !== revUi.lastHandledOpts) {
         revUi.lastHandledOpts = opts;
-        if (opts.baseRef || opts.headRef) revUi.preset = 'custom';
+        if (opts.baseRef || opts.headRef) {
+          revUi.preset = 'custom';
+          if (!isDiffCurrent()) needDiffForDeepLink = true;
+        }
         if (opts.baseRef && opts.baseRef !== state.vcs.diffBaseRef) {
           state.vcs.diffBaseRef = opts.baseRef;
           needDiffForDeepLink = true;
@@ -1465,21 +1474,6 @@
         });
       }
 
-      // ECN search & severity filter
-      const ecnSearch = panel.querySelector('#wsRevEcnSearch');
-      if (ecnSearch) {
-        ecnSearch.addEventListener('input', () => {
-          revUi.ecnQuery = ecnSearch.value;
-          const body = panel.querySelector('#wsRevDrawerBody');
-          if (body && state.vcs.diffData) {
-            body.innerHTML = renderEcnDrawerHtml(state.vcs.diffData);
-            bindDrawerBodyEvents(panel, ctx);
-            const inp2 = panel.querySelector('#wsRevEcnSearch');
-            if (inp2) { inp2.focus(); inp2.setSelectionRange(inp2.value.length, inp2.value.length); }
-          }
-        });
-      }
-
       bindDrawerBodyEvents(panel, ctx);
       bindCanvasInteraction(panel);
     }
@@ -1487,6 +1481,20 @@
     function bindDrawerBodyEvents(panel) {
       const diff = state.vcs.diffData;
       const attrs = (diff && diff.physics_attribution) || [];
+
+      const ecnSearch = panel.querySelector('#wsRevEcnSearch');
+      if (ecnSearch) {
+        ecnSearch.addEventListener('input', () => {
+          revUi.ecnQuery = ecnSearch.value;
+          const body = panel.querySelector('#wsRevDrawerBody');
+          if (body && state.vcs.diffData) {
+            body.innerHTML = renderEcnDrawerHtml(state.vcs.diffData);
+            bindDrawerBodyEvents(panel);
+            const inp2 = panel.querySelector('#wsRevEcnSearch');
+            if (inp2) { inp2.focus(); inp2.setSelectionRange(inp2.value.length, inp2.value.length); }
+          }
+        });
+      }
 
       panel.querySelectorAll('[data-ecn-sev]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1572,9 +1580,11 @@
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
-        if (action === 'fit_view' && typeof fitDiffView === 'function') {
+        if (action === 'fit_view') {
           pushRevHist();
-          fitDiffView();
+          state.vcs.diffFocusBox = null;
+          fitBbox(state.vcs.diffBoardBbox, true);
+          scheduleDraw();
           pushRevHist();
         } else if (action === 'view_back') {
           navRevHist(-1);

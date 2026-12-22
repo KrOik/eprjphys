@@ -198,7 +198,7 @@ from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
 from eprjphys.patching.line_edits import LINE_KINDS, ROUTED_KINDS, is_line_plan, parse_routes
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
@@ -341,7 +341,18 @@ from eprjphys.vcs.ci_runner import (
     emit_sarif_210,
     run_ci_pipeline,
 )
-from eprjphys.vcs.lifecycle import fence_path, guard_upload, workspace_lock
+from eprjphys.vcs.lifecycle import (
+    acknowledge_restore,
+    capture_source,
+    editor_source,
+    guard_upload,
+    read_fence,
+    rebuilt_copper_summary,
+    same_pcb_source,
+    stable_pcb_headers,
+    verified_reexport,
+    workspace_lock,
+)
 from eprjphys.vcs.manifest import (
     default_manifest,
     generate_ci_workflow_templates,
@@ -366,6 +377,8 @@ from eprjphys.vcs.store import (
     StaleBaseError,
     TagGateError,
     VcsError,
+    _atomic_write_bytes,
+    _atomic_write_json,
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 
@@ -388,8 +401,10 @@ if TYPE_CHECKING:
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 49620
-MAX_BODY_BYTES: int = 100 * 1024 * 1024  # 100 MiB
-ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".epro2", ".epcb2", ".epru", ".kicad_pcb"})
+MAX_BODY_BYTES: int = 256 * 1024 * 1024  # 256 MiB
+ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
+    {".epro2", ".eprj3", ".epcb2", ".epru", ".kicad_pcb"}
+)
 MM_TO_MIL: float = 1.0 / MIL_TO_MM  # 39.37007874015748
 DEFAULT_ZOOM_HALF_SPAN_MIL: float = 120.0
 MAX_HEATMAP_DIM: int = 128
@@ -504,6 +519,7 @@ _VCS_CI_ROUTES: frozenset[str] = frozenset(
         "/api/v1/vcs/branches",
         "/api/v1/vcs/tags",
         "/api/v1/vcs/checkout",
+        "/api/v1/vcs/revision",
         "/api/v1/vcs/locks",
         "/api/v1/vcs/diff",
         "/api/v1/vcs/visual-diff",
@@ -670,6 +686,8 @@ class CachedBoardEntry:
     workspace_seed: str | None = None
     managed_workspace_root: str | None = None
     managed_board_path: str | None = None
+    managed_source_sha256: str | None = None
+    pending_board_path: str | None = None
     extra_rail_fields: dict[str, dict[str, Any]] = field(default_factory=dict)
     intent_path: str | None = None
     draft_intent: PowerIntent | None = None
@@ -1747,7 +1765,7 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
         )
     # Allow only safe ASCII/word/dot/dash/space characters inside temp directory.
     safe_stem = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in Path(basename).stem)
-    safe_stem = safe_stem.strip() or "board"
+    safe_stem = safe_stem.strip(" .") or "board"
     return f"{safe_stem}{suffix}"
 
 
@@ -2307,18 +2325,9 @@ def _managed_workspaces_root() -> Path:
 
 
 def _write_managed_file(target: Path, data: bytes) -> None:
-    tmp_file = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp_file.write_bytes(
-            seal_bytes(
-                current_vault_key(), data, aad=target.name.encode(), context=b"managed-board"
-            )
-        )
-        os.replace(tmp_file, target)
-    finally:
-        with contextlib.suppress(OSError):
-            if tmp_file.exists():
-                tmp_file.unlink()
+    _atomic_write_bytes(target, seal_bytes(
+        current_vault_key(), data, aad=target.name.encode(), context=b"managed-board"
+    ))
 
 
 def _export_demo_board_copy(raw_bytes: bytes) -> str | None:
@@ -2366,6 +2375,25 @@ def _managed_dirs():
             continue
 
 
+def _has_managed_history(path: Path) -> bool:
+    """Only an empty, disposable workspace can be reclaimed as cache."""
+    vcs = path / ".eprjphys"
+    try:
+        return (
+            any((vcs / name).exists() for name in (
+                "editor-restore.json", "transactions", "editor-sources", _DEFERRED_BASELINE_MARKER
+            ))
+            or any((vcs / "commits").iterdir())
+            or any((vcs / "objects" / "sha256").iterdir())
+            or any((vcs / "refs" / kind).is_dir() and any((vcs / "refs" / kind).iterdir())
+                   for kind in ("heads", "tags"))
+            or (vcs / "ledger.jsonl").stat().st_size > 0
+            or any(item != vcs for item in path.iterdir())
+        )
+    except OSError:
+        return True
+
+
 def _remove_managed_workspace(path: Path) -> None:
     # A short-lived Git probe can hold the directory open on Windows.
     for delay in (0.03, 0.1, 0.3, 0.8):
@@ -2386,8 +2414,8 @@ def _prune_expired_managed_workspaces(ttl_seconds: float, active: set[str] | Non
             with contextlib.suppress(OSError):
                 if (
                     str(path) not in (active or ())
-                    and not (path / '.eprjphys' / 'editor-restore.json').exists()
                     and time.time() - path.stat().st_mtime >= ttl_seconds
+                    and not _has_managed_history(path)
                 ):
                     _remove_managed_workspace(path)
                     removed += 1
@@ -2407,6 +2435,17 @@ def _workspace_seed(
     return json.dumps([project_name, safe_name])
 
 
+def _managed_project_key(seed: str, display_name: str, document_uuid: str | None) -> str:
+    key_hash = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10]
+    slug = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "-"
+        for ch in display_name.lower()
+    )
+    slug = "-".join(part for part in slug.split("-") if part)[:32] or "project"
+    prefix = "project" if document_uuid else slug
+    return f"{prefix}-{key_hash}-{vault_key_fingerprint()[:12]}"
+
+
 _DEFERRED_BASELINE_MARKER: str = "deferred_baseline.json"
 
 
@@ -2419,6 +2458,9 @@ def _sync_managed_workspace(
     project_name: str | None = None,
     intent_text: str | None = None,
     defer_baseline_commit: bool = False,
+    restore_transaction_id: str | None = None,
+    accepted_copper: str | None = None,
+    editor_text: str | None = None,
 ) -> dict[str, Any]:
     """Materialize an uploaded EDA board into a deterministic local project workspace.
 
@@ -2426,46 +2468,107 @@ def _sync_managed_workspace(
     built-in demo board); an existing sidecar is never overwritten so user edits survive.
     """
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
-    key_hash = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10]
     display_name = (project_name or "").strip() or Path(safe_name).stem or "project"
-    slug = "".join(
-        ch if (ch.isascii() and (ch.isalnum() or ch in "-_")) else "-"
-        for ch in display_name.lower()
-    )
-    slug = "-".join(part for part in slug.split("-") if part)[:32] or "project"
-    project_key = f"project-{key_hash}" if document_uuid else f"{slug}-{key_hash}"
-
-    project_key += "-" + vault_key_fingerprint()[:12]
+    project_key = _managed_project_key(seed, display_name, document_uuid)
     with _MANAGED_WORKSPACE_LOCK:
+        history = []
         try:
             ws_dir = _managed_workspaces_root() / project_key
             ws_dir.mkdir(parents=True, exist_ok=True)
             if ws_dir.resolve() != ws_dir:
                 raise ValueError("Invalid workspace directory")
             repo = HardwareRepo(ws_dir, vault_key=current_vault_key())
+            if repo.vcs_dir.is_symlink() or repo.vcs_dir.resolve() != repo.vcs_dir:
+                raise ValueError("Invalid managed history directory")
+            if repo.vcs_dir.exists() and not repo.is_initialized() and _has_managed_history(ws_dir):
+                raise ValueError("Managed history is incomplete. Preserve it before recovery.")
             repo.init(encrypted=True)
+            marker_file = repo.vcs_dir / _DEFERRED_BASELINE_MARKER
+            history = repo.log(limit=1)
+            deferred = {}
+            if not history and marker_file.is_file():
+                deferred = json.loads(marker_file.read_bytes())
+                if not isinstance(deferred, dict):
+                    raise ValueError("Invalid deferred baseline")
+            tracked = history[0]["board_relpath"] if history else deferred.get("board_filename")
+            if document_uuid and tracked:
+                # A document can be renamed in EDA. Its original relative path is also EPV1 AAD.
+                if (_sanitize_upload_filename(tracked) != tracked
+                        or Path(tracked).suffix.lower() != Path(safe_name).suffix.lower()):
+                    raise ValueError("Managed document format changed")
+                safe_name = tracked
             board_file = ws_dir / safe_name
             if board_file.is_symlink():
                 raise ValueError("Invalid managed board path")
-            restored = guard_upload(repo, board_file, raw_bytes, _canonical_upload_digest)
-            if not restored and (
-                not board_file.is_file() or read_board_bytes(board_file) != raw_bytes
-            ):
-                _write_managed_file(board_file, raw_bytes)
+            clean_txid = (
+                restore_transaction_id.strip()
+                if isinstance(restore_transaction_id, str) and restore_transaction_id.strip()
+                else None
+            )
+            restored = guard_upload(
+                repo,
+                board_file,
+                raw_bytes,
+                _canonical_upload_digest,
+                transaction_id=clean_txid,
+                accepted_copper=accepted_copper,
+                document_uuid=document_uuid,
+                source=editor_text,
+            )
+            existing = None
+            if board_file.is_file():
+                existing = open_bytes(
+                    current_vault_key(), board_file.read_bytes(), aad=board_file.name.encode(),
+                    context=b"managed-board",
+                )
+            if deferred:
+                first_blob = deferred.get("editor_source_blob")
+                changed_source = (
+                    first_blob and editor_text
+                    and first_blob != hashlib.sha256(editor_text.encode()).hexdigest()
+                )
+                if existing != raw_bytes or changed_source:
+                    # Preserve the first export before accepting a replacement.
+                    _ensure_managed_baseline(ws_dir, board_path=board_file)
+                    history = repo.log(limit=1)
+                    if not history:
+                        raise ValueError("Cannot preserve deferred baseline")
+            # getDocumentFile repacks the ZIP on each read. Keep a clean HEAD's
+            # authenticated bytes when only timestamps/preview and session fields
+            # changed, so a read cannot manufacture a dirty workspace or backup.
+            keep_existing = restored
+            if (not restored and document_uuid and history and existing and existing != raw_bytes
+                    and hashlib.sha256(existing).hexdigest() == history[0]["source_sha256"]):
+                exported = _canonical_upload_digest(raw_bytes, vcs_document_uuid=document_uuid)
+                if (verified_reexport(repo, history[0], exported)
+                        or exported == _canonical_upload_digest(
+                            existing, vcs_document_uuid=document_uuid
+                        )):
+                    prior = repo.editor_blob(history[0]["source_sha256"], working=True)
+                    keep_existing = not prior or not editor_text or same_pcb_source(
+                        repo.get_blob(prior).decode(), editor_text
+                    )
+            stored_bytes = existing if keep_existing else raw_bytes
+            if existing != stored_bytes:
+                _write_managed_file(board_file, stored_bytes)
+            source_blob = None
+            if editor_text:
+                source_blob = capture_source(
+                    repo, board_file, editor_text,
+                    canonical_digest=_canonical_upload_digest(raw_bytes),
+                )
             os.utime(ws_dir, None)
 
             intent_file = ws_dir / "power-intent.yaml"
             if intent_text is not None and not intent_file.is_file():
                 _write_managed_file(intent_file, intent_text.encode())
             intent_path = str(intent_file) if intent_file.is_file() else None
-            marker_file = ws_dir / ".eprjphys" / _DEFERRED_BASELINE_MARKER
-            if not repo.log(limit=1):
+            if not history:
                 if defer_baseline_commit:
-                    marker_file.parent.mkdir(parents=True, exist_ok=True)
-                    marker_file.write_text(
-                        json.dumps({"board_filename": safe_name}),
-                        encoding="utf-8",
-                    )
+                    _atomic_write_json(marker_file, {
+                        "board_filename": safe_name,
+                        "editor_source_blob": source_blob or deferred.get("editor_source_blob"),
+                    })
                 else:
                     with contextlib.suppress(OSError):
                         marker_file.unlink(missing_ok=True)
@@ -2479,8 +2582,14 @@ def _sync_managed_workspace(
                 with contextlib.suppress(OSError):
                     marker_file.unlink(missing_ok=True)
             if restored:
-                fence_path(repo).unlink()
-            return {
+                acknowledge_restore(
+                    repo,
+                    editor_blob=source_blob if accepted_copper else None,
+                    export_digest=_canonical_upload_digest(
+                        raw_bytes, vcs_document_uuid=document_uuid
+                    ).hex(),
+                )
+            ws_out: dict[str, Any] = {
                 "repo_root": str(ws_dir),
                 "board_path": str(board_file),
                 "project_key": project_key,
@@ -2488,15 +2597,36 @@ def _sync_managed_workspace(
                 "intent_path": intent_path,
                 "vcs_initialized": True,
                 "managed": True,
+                "source_sha256": hashlib.sha256(stored_bytes).hexdigest(),
+                "editor_source_saved": bool(source_blob),
             }
+            if restored:
+                ws_out["fence_cleared"] = True
+            return ws_out
         except (OSError, VcsError, ValueError, KeyError) as exc:
+            recovery = {}
+            if isinstance(exc, VaultDecryptionError) and history:
+                # A damaged working copy must not hide independently authenticated commits.
+                recovery["history_workspace"] = {
+                    "repo_root": str(ws_dir), "board_path": str(board_file),
+                    "project_key": project_key, "project_name": display_name,
+                    "managed": True, "history_only": True,
+                }
             return {
+                **recovery,
                 "workspace_error": (
                     "历史版本已恢复，编辑器仍是其他版本。请重新同步目标版本。"
                     if "EDITOR_SYNC_PENDING" in str(exc)
+                    else "托管文件认证失败，已保留原文件。请核对本机密钥或从历史版本另存副本。"
+                    if isinstance(exc, VaultDecryptionError)
                     else "自动准备版本库失败，请检查托管目录的写入权限。"
                 ),
                 "workspace_error_detail": str(exc),
+                **({"pending_workspace": {
+                    "repo_root": str(ws_dir), "board_path": str(board_file),
+                    "project_key": project_key, "project_name": display_name, "managed": True,
+                }} if "EDITOR_SYNC_PENDING" in str(exc)
+                    and (read_fence(repo) or {}).get("board") == safe_name else {}),
             }
 
 
@@ -2521,16 +2651,21 @@ def _ensure_managed_baseline(
             meta = json.loads(marker_file.read_text(encoding="utf-8"))
             if isinstance(meta, Mapping) and isinstance(meta.get("board_filename"), str):
                 board_filename = meta["board_filename"]
-        with contextlib.suppress(OSError):
-            marker_file.unlink(missing_ok=True)
         with contextlib.suppress(OSError, VcsError, ValueError, KeyError):
             repo = HardwareRepo(ws_dir, vault_key=current_vault_key())
-            if not repo.is_initialized() or repo.log(limit=1):
+            if not repo.is_initialized():
+                return
+            if repo.log(limit=1):
+                with contextlib.suppress(OSError):
+                    marker_file.unlink(missing_ok=True)
+                return
+            if board_filename and _sanitize_upload_filename(board_filename) != board_filename:
                 return
             candidate = (ws_dir / board_filename) if board_filename else None
             if candidate is None or not candidate.is_file():
                 candidate = Path(board_path) if board_path else None
-            if candidate is None or not candidate.is_file():
+            if (not candidate or candidate.is_symlink() or not candidate.is_file()
+                    or candidate.resolve().parent != ws_dir):
                 return
             owner = _default_owner_identity()
             repo.commit(
@@ -2538,6 +2673,8 @@ def _ensure_managed_baseline(
                 f"自动基线：首次读取 {Path(candidate.name).stem}",
                 author=owner,
             )
+            with contextlib.suppress(OSError):
+                marker_file.unlink(missing_ok=True)
 
 
 def _snapshot_managed_repair(
@@ -2968,14 +3105,43 @@ _LARGE_BOARD_WORKER = _LargeBoardWorker()
 atexit.register(_LARGE_BOARD_WORKER.shutdown)
 
 
-def _canonical_upload_digest(raw_bytes: bytes) -> bytes:
+_VOLATILE_PROJECT_JSON_KEYS: frozenset[str] = frozenset(
+    {
+        "updateTime",
+        "modifyTime",
+        "update_time",
+        "modify_time",
+        "lastModified",
+        "exportTime",
+        "timestamp",
+    }
+)
+
+
+def _strip_volatile_project_json(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: _strip_volatile_project_json(v)
+            for k, v in obj.items()
+            if k not in _VOLATILE_PROJECT_JSON_KEYS
+        }
+    if isinstance(obj, list):
+        return [_strip_volatile_project_json(item) for item in obj]
+    return obj
+
+
+def _canonical_upload_digest(raw_bytes: bytes, *, vcs_document_uuid: str | None = None) -> bytes:
     """Return a deterministic SHA-256 digest of uploaded board bytes.
 
     For ZIP-based archives (``.epro2``, ``.epcb2``, ``.epru``), hashes the sorted
-    ``(member_name, member_bytes)`` pairs so re-exporting an unchanged board with
-    new ZIP timestamps still produces the exact same ``board_token`` and hits
-    ``BoardCache`` + ``AnalysisCache``.
+    ``(member_name, member_bytes)`` pairs — skipping preview thumbnails and
+    volatile timestamps inside ``project.json`` — so re-exporting an unchanged
+    board with new ZIP/save timestamps still produces the exact same
+    ``board_token`` and hits ``BoardCache`` + ``AnalysisCache``.
+    Only managed VCS comparisons omit the active PCB's generated preview and
+    session fields. Cache keys and restore verification keep the original data.
     """
+    pcb_id = (vcs_document_uuid or "").strip().lower()
     if raw_bytes[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
         try:
             with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
@@ -2983,8 +3149,27 @@ def _canonical_upload_digest(raw_bytes: bytes) -> bytes:
                 for info in sorted(zf.infolist(), key=lambda item: item.filename):
                     if info.is_dir():
                         continue
+                    norm_name = info.filename.replace("\\", "/").lstrip("/")
+                    if norm_name.lower().startswith("thumbnail/"):
+                        continue
+                    if pcb_id and norm_name.lower() == f"image/{pcb_id}.webp":
+                        continue
                     name_bytes = info.filename.encode("utf-8", errors="replace")
                     data = zf.read(info.filename)
+                    if pcb_id and norm_name.lower().endswith((".epru", ".epcb2")):
+                        data = stable_pcb_headers(data, pcb_id)
+                    if norm_name.lower() == "project.json" or norm_name.lower().endswith(
+                        "/project.json"
+                    ):
+                        with contextlib.suppress(UnicodeDecodeError, json.JSONDecodeError):
+                            parsed = json.loads(data.decode("utf-8"))
+                            if isinstance(parsed, dict):
+                                data = json.dumps(
+                                    _strip_volatile_project_json(parsed),
+                                    sort_keys=True,
+                                    separators=(",", ":"),
+                                    ensure_ascii=False,
+                                ).encode("utf-8")
                     h.update(len(name_bytes).to_bytes(4, "big"))
                     h.update(name_bytes)
                     h.update(len(data).to_bytes(8, "big"))
@@ -2993,6 +3178,15 @@ def _canonical_upload_digest(raw_bytes: bytes) -> bytes:
         except (zipfile.BadZipFile, OSError, RuntimeError, KeyError, ValueError):
             pass
     return hashlib.sha256(raw_bytes).digest()
+
+
+def _matches_managed_upload(entry: CachedBoardEntry, data: bytes) -> bool:
+    """Compare the authenticated file with the binding established by the last verified sync."""
+    expected = getattr(entry, "managed_source_sha256", None)
+    if expected:
+        return hashlib.sha256(data).hexdigest() == expected
+    raw = entry.raw_bytes
+    return bool(raw and _canonical_upload_digest(raw) == _canonical_upload_digest(data))
 
 
 def _inspect_board_bytes(
@@ -3010,6 +3204,9 @@ def _inspect_board_bytes(
     intent_text: str | None = None,
     defer_baseline: bool = False,
     verify_document: bool = False,
+    restore_transaction_id: str | None = None,
+    accepted_copper: str | None = None,
+    editor_text: str | None = None,
 ) -> dict[str, Any]:
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
@@ -3072,6 +3269,7 @@ def _inspect_board_bytes(
                 KeyError,
                 UnicodeDecodeError,
                 json.JSONDecodeError,
+                FileNotFoundError,
             ) as exc:
                 eda_label = "KiCad" if is_kicad else "JLC EDA"
                 raise BridgeValidationError(
@@ -3137,8 +3335,12 @@ def _inspect_board_bytes(
         carried = cache.get_saved_intent(seed)
         if not entry.geometry_hash:
             entry.geometry_hash = compute_geometry_hash(entry.board)
-        if entry._sealed_raw is None:
+        # A cache hit can have different ZIP bytes. Keep the exact latest export for VCS.
+        source_sha = hashlib.sha256(raw_bytes).hexdigest()
+        if entry._sealed_raw is None or entry.source_sha256 != source_sha:
             entry._sealed_raw = _BOARD_BOX.seal(raw_bytes, aad=board_token.encode())
+            entry.source_sha256 = source_sha
+        entry.filename = safe_name
         if project_uuid:
             entry.project_uuid = project_uuid
         if project_name:
@@ -3164,8 +3366,13 @@ def _inspect_board_bytes(
             project_name=project_name or entry.project_name,
             intent_text=intent_text,
             defer_baseline_commit=defer_baseline or bool(large_assessment.is_large),
+            restore_transaction_id=restore_transaction_id,
+            accepted_copper=accepted_copper,
+            editor_text=editor_text,
         )
     )
+    entry.pending_board_path = workspace_info.get("pending_workspace", {}).get("board_path")
+    entry.managed_source_sha256 = workspace_info.get("source_sha256")
     entry.workspace_error = workspace_info.get("workspace_error")
     entry.workspace_error_detail = workspace_info.get("workspace_error_detail")
     if entry.workspace_error:
@@ -3235,8 +3442,14 @@ def _inspect_board_bytes(
     if entry.workspace_error:
         payload["workspace_error"] = entry.workspace_error
         payload["workspace_error_detail"] = entry.workspace_error_detail
+        if workspace_info.get("history_workspace"):
+            payload["history_workspace"] = workspace_info["history_workspace"]
+        if entry.pending_board_path:
+            payload["pending_workspace"] = workspace_info["pending_workspace"]
     else:
         payload["workspace"] = workspace_info
+        if workspace_info.get("editor_source_saved"):
+            payload["editor_source_saved"] = True
     if large_assessment.is_large and not cache_hit:
         with contextlib.suppress(Exception):
             entry.get_discretization(
@@ -3608,6 +3821,13 @@ def _parse_device_powers_from_req(req: Mapping[str, Any]) -> dict[str, float] | 
     return powers
 
 
+def _dc_port_radius(req: Mapping[str, Any]) -> float | None:
+    value = req.get("port_radius_mm")
+    if value is None:
+        return None
+    return _parse_finite_float(value, "port_radius_mm", min_val=0.02, max_val=5.0)
+
+
 def _extract_phase3_request_options(
     entry: CachedBoardEntry,
     req: Mapping[str, Any],
@@ -3657,12 +3877,7 @@ def _extract_phase3_request_options(
         )
     roi_zoom = bool(req.get("roi_zoom", False)) or roi_bc_mode == "schur"
     calibrate_vias = bool(req.get("calibrate_vias", False))
-    port_radius_raw = req.get("port_radius_mm")
-    port_radius_mm = (
-        _parse_finite_float(port_radius_raw, "port_radius_mm", min_val=0.02, max_val=5.0)
-        if port_radius_raw is not None
-        else None
-    )
+    port_radius_mm = _dc_port_radius(req)
     roi_dx_raw = req.get("roi_dx_mm")
     roi_dx_mm = (
         _parse_finite_float(roi_dx_raw, "roi_dx_mm", min_val=0.01, max_val=MAX_DX_MM)
@@ -3849,6 +4064,7 @@ def _build_analysis_cache_key(
     """Canonical SHA-256 cache key for `/api/v1/analyze` (intentionally excludes `top_n`)."""
     canonical: dict[str, Any] = {
         "schema": CACHE_SCHEMA_VERSION,
+        "trace_widening": not widening_disabled(PatchKind.WIDEN_TRACE),
         "dc_reference": 2,
         "context": context,
         "geometry_hash": geometry_hash,
@@ -5542,6 +5758,7 @@ def _compute_full_analysis_payload(
                     "status": v.status,
                     "severity_level": vdesc["severity_level"],
                     "estimated_temp_rise_c": _q0(v.estimated_temp_rise_c, PREC_TEMP_C),
+                    "temp_rise_model": v.temp_rise_model,
                     "recommended_additional_vias": int(v.recommended_additional_vias),
                     "title": vdesc["title"],
                     "explanation": vdesc["explanation"],
@@ -7089,6 +7306,11 @@ def _parse_candidate_patch_dict(
                 f"Unsupported patch kind '{raw_kind}' at candidate_patches[{index}]."
             ) from exc
 
+    if widening_disabled(kind):
+        raise BridgeValidationError(
+            f"Unsupported patch kind '{kind}' at candidate_patches[{index}]."
+        )
+
     patch_id = str(item.get("patch_id") or f"cand_{index}").strip() or f"cand_{index}"
     net = str(item.get("net") or default_net).strip() or default_net
     layer = str(item.get("layer") or default_layer).strip() or default_layer
@@ -7277,8 +7499,13 @@ _MCP_PATHS = frozenset(("/mcp", "/mcp/dynamic", "/mcp/static", PCB_MCP_PATH))
 class BridgeServer(ThreadingHTTPServer):
     """Multi-threaded HTTP bridge integrating caches, daemon, lease, OTA, MCP, and observability."""
 
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(
         self,
@@ -7832,6 +8059,8 @@ def _study_copper_edits(board, data, net, patches=()):
     for i, item in enumerate([*patches, *edits]):
         if not isinstance(item, Mapping) or not _is_widen_patch_dict(item):
             raise BridgeValidationError("Use candidate_vias for barrel edits.")
+        if widening_disabled(str(item.get("kind") or "widen_trace").strip().lower()):
+            continue
         nested = item.get("params")
         segments = item.get(
             "segments_mm", nested.get("segments_mm") if isinstance(nested, Mapping) else None
@@ -7959,6 +8188,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         max_val=MAX_AMBIENT_TEMP_C,
     )
 
+    port_radius_mm = _dc_port_radius(data)
     raw_vias: list[dict[str, Any]] = []
     widen_patches = []
     if data.get("candidate_vias") is not None:
@@ -7998,6 +8228,9 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         ambient_temp_c=ambient_temp_c, stackup_preset=board.stackup_preset,
         sink_currents=options.get("sink_currents"), sink_weights=options.get("sink_weights"),
     )
+    if port_radius_mm is not None:
+        key_obj["port_radius_mm"] = conditions["port_radius_mm"] = port_radius_mm
+        origins["port_radius_mm"] = "explicit"
     study_key = hashlib.sha256(
         json.dumps(key_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:24]
@@ -8027,7 +8260,9 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 )
                 if not np.isclose(model.total_sink_current, current_a, atol=1e-12, rtol=1e-9):
                     raise BridgeValidationError("Sink currents must sum to the rail current.")
-                study = DcViaStudy(model, target_net, temp_c=ambient_temp_c)
+                study = DcViaStudy(
+                    model, target_net, temp_c=ambient_temp_c, port_radius_mm=port_radius_mm
+                )
                 if len(entry.dc_via_studies) >= 6:
                     entry.dc_via_studies.pop(next(iter(entry.dc_via_studies)))
                 entry.dc_via_studies[study_key] = study
@@ -8068,6 +8303,8 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         "candidate_count": len(via_specs) + len(cells) + len(widths),
         "baseline_drop_mv": round(trial.baseline_drop_mv, 4),
         "updated_drop_mv": round(trial.updated_drop_mv, 4),
+        "baseline_sink_avg_mv": round(trial.baseline_sink_avg_mv, 4),
+        "updated_sink_avg_mv": round(trial.updated_sink_avg_mv, 4),
         "saved_mv": round(trial.saved_mv, 4),
         "saved_pct": round(saved_pct, 2),
         "baseline_loss_w": round(trial.baseline_loss_w, 6),
@@ -10634,6 +10871,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             filename = self.headers.get("X-Filename") or "board.epro2"
             force_refresh = header_refresh
 
+        restore_txid_raw = (routing_data or {}).get("restore_transaction_id")
+        restore_txid = (
+            restore_txid_raw.strip()
+            if isinstance(restore_txid_raw, str) and restore_txid_raw.strip()
+            else None
+        )
+        source = (routing_data or {}).get("editor_source")
+        if not (document_uuid and project_uuid and isinstance(source, str)
+                and source.strip() and is_loopback_host(self.client_address[0])):
+            source = None
         with self._maybe_enforce_session_routing(routing_data):
             payload = _inspect_board_bytes(
                 self.server.board_cache,
@@ -10647,6 +10894,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 project_uuid=project_uuid,
                 document_uuid=document_uuid,
                 project_name=project_name,
+                restore_transaction_id=restore_txid,
+                accepted_copper=(routing_data or {}).get("accepted_copper"),
+                editor_text=source,
             )
         payload["cached_boards"] = len(self.server.board_cache)
         payload["cached_analyses"] = len(self.server.analysis_cache)
@@ -10748,8 +10998,11 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     if board is not None:
                         self._resolve_performance_mode(data, board)
                 if entry:
-                    if (Path(filename).suffix.lower() in {".epro2", ".zip", ".epru", ".epcb2"}
-                            and (entry._sealed_raw is not None or entry.managed_board_path)):
+                    if (
+                        Path(filename).suffix.lower()
+                        in {".epro2", ".eprj3", ".zip", ".epru", ".epcb2"}
+                        and (entry._sealed_raw is not None or entry.managed_board_path)
+                    ):
                         if entry._sealed_raw is not None:
                             archive, board = uploaded_sources(
                                 entry.raw_bytes, filename, document_uuid=entry.document_uuid,
@@ -11410,12 +11663,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 if key[0] == vault_key_fingerprint() and (not tok_clean or key[1] == tok_clean):
                     del self.server.topology_cache[key]
         cleared_workspaces = 0
+        preserved_workspaces = 0
         if data.get("clear_workspaces") is True:
             with _MANAGED_WORKSPACE_LOCK:
                 for path, owner in _managed_dirs():
                     if owner == vault_key_fingerprint() and (
                         not tok_clean or (entry and str(path) == entry.managed_workspace_root)
                     ):
+                        if _has_managed_history(path):
+                            preserved_workspaces += 1
+                            continue
                         _remove_managed_workspace(path)
                         cleared_workspaces += 1
         self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
@@ -11471,6 +11728,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             "ok": True,
             "cleared_analyses": cleared_analyses,
             "cleared_workspaces": cleared_workspaces,
+            "preserved_workspaces": preserved_workspaces,
             "cleared_boards": cleared_boards,
             "cleared_return_paths": cleared_rp,
             "cleared_impedance": cleared_imp,
@@ -13049,6 +13307,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     return "completed", self._handle_vcs_branches(body), None, None
                 if path == "/api/v1/vcs/tags":
                     return "completed", self._handle_vcs_tags(body), None, None
+                if path == "/api/v1/vcs/revision":
+                    return "completed", self._handle_vcs_revision(body), None, None
                 if path == "/api/v1/vcs/checkout":
                     return "completed", self._handle_vcs_checkout(body), None, None
                 if path == "/api/v1/vcs/locks":
@@ -13650,6 +13910,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         entry = self.server.board_cache.get(token)
         if entry is None:
             return None, None
+        if entry.workspace_error:
+            # Status, log and diff requests must not replay a rejected upload.
+            return None, None
         if entry.managed_board_path and Path(entry.managed_board_path).is_file():
             _ensure_managed_baseline(
                 entry.managed_workspace_root, board_path=entry.managed_board_path
@@ -13799,17 +14062,26 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         branches = repo.list_branches()
         tags = repo.list_tags()
 
+        pending_fence = read_fence(repo)
         payload = {
             "ok": True,
             "initialized": True,
             "branch": branch,
             "head_commit": head_commit,
             "board_status": board_status,
+            "editor_pending": bool(pending_fence),
             "locks": locks,
             "branches": branches,
             "tags": tags,
             "manifest_summary": manifest_summary,
         }
+        if pending_fence:
+            payload["pending_fence"] = {
+                "board": pending_fence.get("board"),
+                "transaction_id": pending_fence.get("transaction_id"),
+                "from_sha": pending_fence.get("from_sha"),
+                "to_sha": pending_fence.get("to_sha"),
+            }
         if include_git:
             payload["git_revision"] = detect_git_revision(repo_root)
         self._send_json(HTTPStatus.OK, payload)
@@ -13860,15 +14132,31 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
-        commit = repo.commit(
-            board_p,
-            message,
-            author=author,
-            owner=owner,
-            lock_token=lock_token,
-            require_lock=require_lock,
-            metadata=metadata,
-        )
+        token = _vcs_opt_str(data, "board_token")
+        expected = _vcs_opt_str(data, "expected_source")
+        with workspace_lock:
+            if read_fence(repo):
+                raise VcsError(
+                    "工作区已恢复，请先完成画布同步再提交。",
+                    error_code="EDITOR_SYNC_PENDING",
+                )
+            if token and repo.is_initialized() and repo._encryption_key():
+                entry = self.server.board_cache.get(token)
+                if (not entry or not entry.managed_board_path
+                        or Path(entry.managed_board_path).resolve() != board_p.resolve()
+                        or not _matches_managed_upload(entry, read_board_bytes(board_p))):
+                    raise ValueError("画布或工作区已变化，请重新同步后提交。")
+                expected = expected or entry.managed_source_sha256
+            commit = repo.commit(
+                board_p,
+                message,
+                author=author,
+                owner=owner,
+                lock_token=lock_token,
+                require_lock=require_lock,
+                metadata=metadata,
+                expected_source=expected,
+            )
         payload = {"ok": True, "commit": commit}
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "commit_id": commit.get("commit_id")}
@@ -13948,6 +14236,199 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "action": action, "tag_count": len(tags)}
 
+    def _handle_vcs_revision(self, body: bytes) -> dict[str, Any]:
+        """Export a verified copy or restore the same tracked PCB via the transaction gate."""
+        from eprjphys.vcs.savepoint import savepoint
+
+        data = self._decode_json_object(body)
+        repo = HardwareRepo(_vcs_require_str(data, "repo_root"))
+        action = _vcs_require_str(data, "action")
+        target = repo.get_commit(_vcs_require_str(data, "ref"))
+        cid = target["commit_id"]
+        name = Path(target["board_relpath"]).name
+        if action == "copy":
+            raw = repo.get_blob(target["raw_blob"])
+            if target["summary"]["raw_kind"] == "directory_zip":
+                name += ".zip"
+            elif hashlib.sha256(raw).hexdigest() != target["source_sha256"]:
+                raise ValueError("历史文件校验失败。")
+            self._send_json(HTTPStatus.OK, {
+                "ok": True, "filename": f"{Path(name).stem}-{cid[:8]}{Path(name).suffix}",
+                "content_base64": base64.b64encode(raw).decode("ascii"),
+            })
+            return {"ok": True, "commit_id": cid}
+
+        preview = action == "preview_copper"
+        if not preview and (action not in ("restore", "overwrite", "resume")
+                            or data.get("confirmed") is not True):
+            raise ValueError("请确认要恢复的版本。")
+        force_editor_sync = action == "resume" and data.get("force_editor_sync") is True
+        if ((action == "overwrite" or force_editor_sync)
+                and data.get("overwrite_confirmed") is not True):
+            raise ValueError("覆盖工作区需要再次确认。")
+        board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
+        if (board.is_symlink() or not board.is_file()
+                or not board.resolve().is_relative_to(repo.root_dir)
+                or repo.config_file.parent in board.resolve().parents):
+            raise ValueError("请选择仓库内的 PCB 文件。")
+        board = board.resolve()
+        status = repo.status(board)
+        head = _vcs_require_str(data, "expected_head")
+        if head != status["head_commit_id"] or status["branch"] != _vcs_require_str(data, "branch"):
+            raise ValueError("分支或最新版本已变化，请刷新后重试。")
+        if (target["summary"]["raw_kind"] != "file"
+                or target["board_relpath"] != status["board_relpath"]
+                or repo.get_commit(head)["board_relpath"] != status["board_relpath"]):
+            raise ValueError("只能恢复同一 PCB 文件的历史版本。")
+        managed = bool(repo._encryption_key())
+        pending = read_fence(repo)
+        if pending and action != "resume" and not preview:
+            raise ValueError("上次恢复尚未同步至编辑器，请先继续同步。")
+        if (action == "resume" or preview) and (
+            not pending or cid != head or pending["board"] != name
+            or pending["to_sha"] != target["source_sha256"]
+            or status["source_sha256"] != pending["to_sha"]
+        ):
+            raise ValueError("待同步的版本已变化，请刷新。")
+
+        response = {"ok": True, "commit_id": cid}
+        if preview:
+            project = _vcs_require_str(data, "project_uuid")
+            document = _vcs_require_str(data, "document_uuid")
+            seed = _workspace_seed(name, project, document, None)
+            key = _managed_project_key(seed, name, document)
+            tx = _vcs_require_str(data, "restore_transaction_id")
+            if (not managed or board != _managed_workspaces_root() / key / name
+                    or tx != pending["transaction_id"] or not pending.get("to_editor_blob")):
+                raise ValueError("覆铜核对的工程或恢复目标已变化。")
+            summary = rebuilt_copper_summary(
+                repo.get_blob(pending["to_editor_blob"]).decode(),
+                _vcs_require_str(data, "editor_source"),
+            )
+            self._send_json(HTTPStatus.OK, {**response, "transaction_id": tx, "copper": summary})
+            return response
+        if managed:
+            token = (_vcs_opt_str(data, "board_token") if force_editor_sync
+                     else _vcs_require_str(data, "board_token"))
+            entry = self.server.board_cache.get(token) if token else None
+            if entry is None:
+                if not force_editor_sync or not pending:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                req_proj = _vcs_opt_str(data, "project_uuid")
+                req_doc = _vcs_opt_str(data, "document_uuid")
+                if not req_proj or not req_doc:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                entry = self.server.board_cache.latest(
+                    project_uuid=req_proj,
+                    document_uuid=req_doc,
+                )
+                token = entry.board_token if entry else None
+            if entry is None:
+                # A restart drops board tokens, but not the verified pending revision.
+                # Re-bind only a confirmed resume to its exact vault/project/document.
+                seed = _workspace_seed(name, req_proj, req_doc, None)
+                key = _managed_project_key(seed, name, req_doc)
+                if board != _managed_workspaces_root() / key / name:
+                    raise ValueError("当前编辑器与目标板卡不匹配。")
+                project_uuid, document_uuid = req_proj, req_doc
+            else:
+                bound = entry.managed_board_path or (entry.pending_board_path if pending else None)
+                if not bound or Path(bound).resolve() != board:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                if not pending and not _matches_managed_upload(entry, read_board_bytes(board)):
+                    raise ValueError("画布与工作区内容不一致，请重新同步。")
+                project_uuid, document_uuid = entry.project_uuid, entry.document_uuid
+            if document_uuid:
+                if (not project_uuid or project_uuid != data.get("project_uuid")
+                        or document_uuid != data.get("document_uuid")):
+                    raise ValueError("当前编辑器与目标板卡不匹配。")
+                try:
+                    board_bytes = read_board_bytes(board)
+                    target_raw = repo.get_blob(target["raw_blob"])
+                    expected_sha = pending["from_sha"] if pending else status["source_sha256"]
+                    expected_raw = (
+                        repo.get_blob(expected_sha)
+                        if pending and repo.has_blob(expected_sha)
+                        else (None if pending else board_bytes)
+                    )
+                    expected_digest = (
+                        _canonical_upload_digest(expected_raw) if expected_raw is not None else None
+                    )
+                    target_digest = _canonical_upload_digest(target_raw)
+                    expected_blob = (
+                        pending.get("from_editor_blob") if pending
+                        else repo.editor_blob(expected_sha, working=True)
+                    )
+                    try:
+                        resolved_expected_source = editor_source(
+                            repo,
+                            expected_sha,
+                            canonical_digest=expected_digest,
+                            raw_bytes=expected_raw,
+                            document_uuid=document_uuid,
+                            blob=expected_blob,
+                        )
+                    except (FileNotFoundError, ValueError):
+                        if not force_editor_sync:
+                            raise
+                        resolved_expected_source = ""
+                    editor_payload = dict(
+                        action="restore", board_token=token, project_uuid=project_uuid,
+                        document_uuid=document_uuid,
+                        expected_source=resolved_expected_source,
+                        restore_source=editor_source(
+                            repo,
+                            target["source_sha256"],
+                            canonical_digest=target_digest,
+                            raw_bytes=target_raw,
+                            document_uuid=document_uuid,
+                            blob=target.get("editor_source_blob"),
+                        ),
+                    )
+                    if force_editor_sync:
+                        editor_payload["force"] = True
+                    response["editor"] = editor_payload
+                except (FileNotFoundError, ValueError) as exc:
+                    raise ValueError("缺少编辑器源码，请先同步当前 PCB 或另存历史副本。") from exc
+            else:
+                response.update(filename=name, content_base64=base64.b64encode(
+                    repo.get_blob(target["raw_blob"])
+                ).decode("ascii"))
+
+        if pending and "editor" in response:
+            response["editor"]["transaction_id"] = pending["transaction_id"]
+        if action != "resume":
+            if status["source_sha256"] != _vcs_require_str(data, "expected_source"):
+                raise ValueError("工作区内容已变化，请刷新后重试。")
+
+            def stage_editor_request(repo, board, fence):
+                # The panel writes only after this response. Keep the fence until re-export.
+                if (fence["from_sha"] != status["source_sha256"]
+                        or fence["to_sha"] != target["source_sha256"]):
+                    raise ValueError("恢复内容已变化。")
+                response["editor"]["transaction_id"] = fence["transaction_id"]
+
+            req_owner = _vcs_opt_str(data, "owner") or "human:engineer"
+            result = savepoint(dict(
+                action="revert", repo_root=repo.root_dir, board_path=board, ref=cid,
+                expected_head=head, expected_branch=status["branch"],
+                expected_source=status["source_sha256"],
+                snapshot_before_restore=action == "overwrite",
+                document_uuid=data.get("document_uuid"),
+                author=req_owner,
+                owner=req_owner,
+                revalidate=bool(data.get("revalidate", False)),
+                editor_restore=stage_editor_request if "editor" in response else None,
+            ))
+            if not result.get("commit_id") or result.get("restored_from") != cid:
+                raise ValueError(result.get("error") or "恢复失败，请刷新版本记录。")
+            if result.get("editor_error"):
+                raise ValueError(result["editor_error"])
+            response.update(commit_id=result["commit_id"], backup_id=result.get("backup_id"),
+                            revalidation=result.get("revalidation"))
+        self._send_json(HTTPStatus.OK, response)
+        return {"ok": True, "commit_id": response["commit_id"]}
+
     def _handle_vcs_checkout(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
@@ -13955,9 +14436,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         output_path_raw = _vcs_require_str(data, "output_path")
         repo = HardwareRepo(repo_root)
 
-        out_p = Path(output_path_raw)
-        if not out_p.is_absolute():
-            out_p = repo.root_dir / out_p
+        raw_out = Path(output_path_raw)
+        if ".." in raw_out.parts:
+            raise BridgeValidationError(
+                f"Path traversal ('..') is forbidden in checkout 'output_path': {output_path_raw!r}"
+            )
+        if not raw_out.is_absolute():
+            out_p = (repo.root_dir / raw_out).resolve()
+            if not out_p.is_relative_to(repo.root_dir):
+                raise BridgeValidationError(
+                    "Relative checkout 'output_path' must stay inside 'repo_root'."
+                )
+        else:
+            out_p = raw_out.resolve()
+        if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
+            raise BridgeValidationError(
+                "Checkout 'output_path' cannot target .git or .eprjphys metadata directories."
+            )
 
         checkout = repo.checkout(ref, out_p)
         payload = {"ok": True, "checkout": checkout}
@@ -14147,9 +14642,33 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         out_path_raw = _vcs_opt_str(data, "out_path")
         written_out_path: str | None = None
         if out_path_raw is not None:
-            out_p = Path(out_path_raw)
-            if not out_p.is_absolute() and repo_root is not None:
-                out_p = Path(repo_root).resolve() / out_p
+            raw_out = Path(out_path_raw)
+            if ".." in raw_out.parts:
+                raise BridgeValidationError(
+                    "Path traversal ('..') is forbidden in visual-diff 'out_path': "
+                    f"{out_path_raw!r}"
+                )
+            if not raw_out.is_absolute():
+                if repo_root is None:
+                    raise BridgeValidationError(
+                        "Relative visual-diff 'out_path' requires 'repo_root'."
+                    )
+                base_dir = Path(repo_root).resolve()
+                out_p = (base_dir / raw_out).resolve()
+                if not out_p.is_relative_to(base_dir):
+                    raise BridgeValidationError(
+                        "Relative visual-diff 'out_path' must stay inside 'repo_root'."
+                    )
+            else:
+                out_p = raw_out.resolve()
+            if out_p.suffix.lower() not in {".html", ".htm"}:
+                raise BridgeValidationError(
+                    "Visual-diff 'out_path' must use a '.html' or '.htm' extension."
+                )
+            if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
+                raise BridgeValidationError(
+                    "Visual-diff 'out_path' cannot target .git or .eprjphys metadata directories."
+                )
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(html_text, encoding="utf-8", newline="\n")
             written_out_path = str(out_p)
@@ -14788,9 +15307,17 @@ def _vcs_opt_str_list(data: Mapping[str, Any], field_name: str) -> list[str] | N
 def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
     candidate = Path(raw_path)
     if not candidate.is_absolute() and repo_root is not None:
-        joined = repo_root / candidate
-        if joined.exists():
-            return joined
+        if ".." in candidate.parts:
+            raise BridgeValidationError(
+                f"Path traversal ('..') is forbidden in relative VCS path: {raw_path!r}"
+            )
+        base = repo_root.resolve()
+        joined = (base / candidate).resolve()
+        if not joined.is_relative_to(base):
+            raise BridgeValidationError(
+                f"Relative VCS path escapes repository root: {raw_path!r}"
+            )
+        return joined
     return candidate
 
 

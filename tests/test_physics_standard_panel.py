@@ -21,6 +21,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     page.on('pageerror', e=>errors.push(String(e)));
     page.setDefaultTimeout(5000);
     const seed = () => {
+      traceWideningEnabled = () => true;
       const net = 'VDD', layer = 'Top Layer';
       const trace = {net,layer,x1:2,y1:3,x2:8,y2:3,w:0.2};
       const patch = {net,layer,patch_id:'p1',kind:'widen_trace',x_mm:5,y_mm:3,

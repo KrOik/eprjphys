@@ -19,8 +19,11 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
+import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from collections.abc import Sequence
@@ -68,7 +71,7 @@ EXPERIMENTS_SCHEMA_VERSION: str = "eprjphys/vcs-experiments/v1"
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX_PREFIX_RE = re.compile(r"^[0-9a-f]{6,64}$")
-_INVALID_REF_CHARS_RE = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+_INVALID_REF_CHARS_RE = re.compile(r"[\x00-\x20\x7f~^:?*\[\\<>\"|]")
 _VALID_CHECK_STATUSES: frozenset[str] = frozenset(
     {"pass", "warn", "fail", "error", "skipped", "pending"}
 )
@@ -222,6 +225,14 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        for delay in (0.02, 0.05, 0.1, 0.2):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32}:
+                    raise
+                time.sleep(delay)
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
@@ -257,7 +268,9 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
                 error_code="VCS_INVALID_REF",
             )
     if (
-        cleaned.startswith("/")
+        cleaned == "@"
+        or cleaned.startswith("-")
+        or cleaned.startswith("/")
         or cleaned.endswith("/")
         or cleaned.endswith(".")
         or "//" in cleaned
@@ -268,38 +281,100 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
         if kind == "tag":
             raise VcsError(
                 f"发布版本号格式无效（{name!r}）："
-                "不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符，例如可填 v1.0.0。",
+                "不能以 - 开头，不能包含空格或 ~ ^ : ? * [ \\ < > \" | 等特殊字符，"
+                "例如可填 v1.0.0。",
                 error_code="VCS_INVALID_REF",
             )
         if kind == "branch":
             raise VcsError(
-                f"分支名称格式无效（{name!r}）：不能包含空格或 ~ ^ : ? * [ \\ 等特殊字符。",
+                f"分支名称格式无效（{name!r}）：不能以 - 开头，"
+                "不能包含空格或 ~ ^ : ? * [ \\ < > \" | 等特殊字符。",
                 error_code="VCS_INVALID_REF",
             )
         raise VcsError(f"Invalid {kind} name: {name!r}", error_code="VCS_INVALID_REF")
     parts = cleaned.split("/")
-    if any(not part or part in (".", "..") for part in parts):
+    if any(
+        not part or part in (".", "..") or part.startswith(".") or part.endswith(".lock")
+        for part in parts
+    ):
         if kind == "tag":
             raise VcsError(
-                f"发布版本号格式无效（{name!r}）：路径分段不能含 . 或 ..，例如可填 v1.0.0。",
+                f"发布版本号格式无效（{name!r}）：路径分段不能以 . 开头、"
+                "以 .lock 结尾或含 . / ..，例如可填 v1.0.0。",
                 error_code="VCS_INVALID_REF",
             )
         if kind == "branch":
             raise VcsError(
-                f"分支名称格式无效（{name!r}）：路径分段不能含 . 或 ..。",
+                f"分支名称格式无效（{name!r}）：路径分段不能以 . 开头、以 .lock 结尾或含 . / ..。",
                 error_code="VCS_INVALID_REF",
             )
         raise VcsError(f"Invalid {kind} name: {name!r}", error_code="VCS_INVALID_REF")
     return cleaned
 
 
+def _safe_subpath(base_dir: Path, rel_path: str) -> Path | None:
+    """Resolve *rel_path* strictly inside *base_dir*, returning `None` on traversal."""
+    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
+        return None
+    if Path(rel_path).is_absolute():
+        return None
+    parts = rel_path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    base_resolved = base_dir.resolve()
+    candidate = (base_dir / rel_path).resolve()
+    if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+        return None
+    return candidate
+
+
+def _check_ref_path_collision(
+    base_dir: Path,
+    ref_path: Path,
+    ref_name: str,
+    *,
+    kind: str,
+) -> None:
+    """Reject hierarchical ref collisions (e.g. `feat` vs `feat/sub`)."""
+    if ref_path.is_dir():
+        raise VcsError(
+            f"{kind.capitalize()} {ref_name!r} conflicts with existing hierarchical {kind}s.",
+            error_code="VCS_REF_CONFLICT",
+        )
+    base_resolved = base_dir.resolve()
+    cur = ref_path.parent
+    while cur != base_resolved and cur != cur.parent:
+        if cur.exists() and not cur.is_dir():
+            raise VcsError(
+                f"{kind.capitalize()} {ref_name!r} conflicts with existing {kind} "
+                f"{cur.relative_to(base_resolved).as_posix()!r}.",
+                error_code="VCS_REF_CONFLICT",
+            )
+        cur = cur.parent
+
+
+def _rename_with_retry(src: Path, dst: Path) -> None:
+    for delay in (0.02, 0.05, 0.1, 0.2):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32}:
+                raise
+            time.sleep(delay)
+    os.replace(src, dst)
+
+
 def _pack_directory_zip_bytes(dir_path: Path) -> bytes:
     """Pack a directory (e.g. `.eprj3`) into deterministic ZIP bytes for CAS storage."""
     buf = io.BytesIO()
-    files = sorted(
-        (p for p in dir_path.rglob("*") if p.is_file()),
-        key=lambda p: p.relative_to(dir_path).as_posix(),
-    )
+    files: list[Path] = []
+    for p in dir_path.rglob("*"):
+        if p.is_symlink():
+            raise IntegrityError(f"Symlink not allowed in board directory: {p.name!r}")
+        if p.is_file():
+            files.append(p)
+    files.sort(key=lambda p: p.relative_to(dir_path).as_posix())
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in files:
             rel = file_path.relative_to(dir_path).as_posix()
@@ -466,12 +541,28 @@ class HardwareRepo:
         self._require_initialized()
         digest = hashlib.sha256(data).hexdigest()
         obj_path = self._object_path(digest)
+        if obj_path.is_file():
+            # Do not publish a new commit pointing at a damaged deduplicated object.
+            self.get_blob(digest)
+            return digest
         key = self._encryption_key()
         if key:
             data = seal_bytes(key, data, aad=f"vcs-blob:{digest}".encode())
-        if not obj_path.is_file():
-            _atomic_write_bytes(obj_path, data)
+        _atomic_write_bytes(obj_path, data)
         return digest
+
+    def editor_blob(self, digest: str, *, working: bool = False) -> str | None:
+        """Resolve a working binding or a legacy immutable source index by raw digest."""
+        if not _SHA256_RE.fullmatch(digest):
+            raise IntegrityError("Invalid editor source digest")
+        folder = self.vcs_dir / "editor-sources"
+        current = folder / "current.json"
+        if working and current.is_file():
+            binding = json.loads(current.read_bytes())
+            if binding["source_sha256"] == digest:
+                return binding["blob"]
+        original = folder / (digest + ".json")
+        return json.loads(original.read_bytes())["blob"] if original.is_file() else None
 
     def get_blob(self, sha256_hex: str) -> bytes:
         """Read bytes from the CAS and verify SHA-256 integrity."""
@@ -528,7 +619,15 @@ class HardwareRepo:
 
         while raw_str.startswith("./"):
             raw_str = raw_str[2:]
-        return raw_str.lstrip("/")
+        norm = posixpath.normpath(raw_str.lstrip("/"))
+        if norm in ("", "."):
+            raise VcsError("Target path must be non-empty.", error_code="VCS_INVALID_TARGET")
+        if norm == ".." or norm.startswith("../"):
+            resolved = (self.root_dir / norm).resolve()
+            if resolved.is_relative_to(self.root_dir):
+                return resolved.relative_to(self.root_dir).as_posix()
+            return resolved.name
+        return norm
 
     def current_branch(self) -> str | None:
         """Return active branch name, or `None` when HEAD is detached."""
@@ -553,12 +652,25 @@ class HardwareRepo:
             return None
         if raw.startswith("ref: "):
             rel_ref = raw[5:].strip()
-            return self._read_ref_file(self.vcs_dir / rel_ref)
+            if not rel_ref.startswith("refs/"):
+                return None
+            ref_path = _safe_subpath(self.vcs_dir / "refs", rel_ref[len("refs/") :])
+            if ref_path is None:
+                return None
+            return self._read_ref_file(ref_path)
         return raw
 
     def _load_commit_by_id(self, commit_id: str) -> dict[str, Any]:
-        commit_path = self.commits_dir / f"{commit_id}.json"
-        if not commit_path.is_file():
+        if (
+            not commit_id
+            or "\x00" in commit_id
+            or "/" in commit_id
+            or "\\" in commit_id
+            or ".." in commit_id
+        ):
+            raise RefNotFoundError(commit_id, "invalid commit id")
+        commit_path = (self.commits_dir / f"{commit_id}.json").resolve()
+        if commit_path.parent != self.commits_dir.resolve() or not commit_path.is_file():
             raise RefNotFoundError(commit_id, "commit object not found")
         return json.loads(commit_path.read_text(encoding="utf-8"))
 
@@ -566,8 +678,8 @@ class HardwareRepo:
         """Resolve `HEAD`, `HEAD~N`, branch name, tag name, or commit ID/prefix to commit ID."""
         self._require_initialized()
         raw = ref.strip()
-        if not raw:
-            raise RefNotFoundError(ref, "empty ref")
+        if not raw or "\x00" in raw or "\\" in raw:
+            raise RefNotFoundError(ref, "empty or invalid ref")
 
         steps_back = 0
         base_ref = raw
@@ -584,17 +696,27 @@ class HardwareRepo:
             commit_id = self._try_resolve_head()
             if commit_id is None:
                 raise RefNotFoundError("HEAD", "no commits yet")
-        elif base_ref.startswith(("refs/heads/", "refs/tags/")):
-            commit_id = self._read_ref_file(self.vcs_dir / base_ref)
+        elif base_ref.startswith("refs/heads/"):
+            ref_path = _safe_subpath(self.refs_heads_dir, base_ref[len("refs/heads/") :])
+            if ref_path is not None:
+                commit_id = self._read_ref_file(ref_path)
+        elif base_ref.startswith("refs/tags/"):
+            ref_path = _safe_subpath(self.refs_tags_dir, base_ref[len("refs/tags/") :])
+            if ref_path is not None:
+                commit_id = self._read_ref_file(ref_path)
         else:
-            branch_cand = self.refs_heads_dir / base_ref
-            tag_cand = self.refs_tags_dir / base_ref
-            commit_cand = self.commits_dir / f"{base_ref}.json"
-            if branch_cand.is_file():
+            branch_cand = _safe_subpath(self.refs_heads_dir, base_ref)
+            tag_cand = _safe_subpath(self.refs_tags_dir, base_ref)
+            commit_cand = (
+                _safe_subpath(self.commits_dir, f"{base_ref}.json")
+                if "/" not in base_ref
+                else None
+            )
+            if branch_cand is not None and branch_cand.is_file():
                 commit_id = self._read_ref_file(branch_cand)
-            elif tag_cand.is_file():
+            elif tag_cand is not None and tag_cand.is_file():
                 commit_id = self._read_ref_file(tag_cand)
-            elif commit_cand.is_file():
+            elif commit_cand is not None and commit_cand.is_file():
                 commit_id = base_ref
             elif _HEX_PREFIX_RE.match(base_ref.lower()):
                 prefix = base_ref.lower()
@@ -884,8 +1006,7 @@ class HardwareRepo:
         """Inspect read-only working board status relative to HEAD and active locks."""
         self._require_initialized()
         target = Path(board_path)
-        with materialized_board_path(target, vault_key=self._encryption_key()) as source:
-            snapshot = extract_board_snapshot(source)
+        key = self._encryption_key()
         norm_target = self._normalize_target(target)
         head_id = self._try_resolve_head()
         branch = self.current_branch()
@@ -893,6 +1014,29 @@ class HardwareRepo:
         active_locks = [
             lock for lock in self.list_locks(include_expired=False) if lock["target"] == norm_target
         ]
+
+        if head_id is not None:
+            head_commit = self._load_commit_by_id(head_id)
+            source_sha256 = compute_file_sha256(target, vault_key=key)
+            head_canonical = head_commit.get("canonical_sha256")
+            if source_sha256 == head_commit.get("source_sha256") and head_canonical:
+                return {
+                    "initialized": True,
+                    "branch": branch,
+                    "head_commit_id": head_id,
+                    "board_relpath": norm_target,
+                    "source_sha256": source_sha256,
+                    "canonical_sha256": head_canonical,
+                    "head_source_sha256": head_commit.get("source_sha256"),
+                    "head_canonical_sha256": head_canonical,
+                    "state": "clean",
+                    "raw_changed": False,
+                    "canonical_changed": False,
+                    "active_locks": active_locks,
+                }
+
+        with materialized_board_path(target, vault_key=key) as source:
+            snapshot = extract_board_snapshot(source)
 
         if head_id is None:
             return {
@@ -908,7 +1052,6 @@ class HardwareRepo:
                 "active_locks": active_locks,
             }
 
-        head_commit = self._load_commit_by_id(head_id)
         raw_changed = snapshot["source_sha256"] != head_commit.get("source_sha256")
         canonical_changed = snapshot["canonical_sha256"] != head_commit.get("canonical_sha256")
         if not raw_changed and not canonical_changed:
@@ -945,6 +1088,7 @@ class HardwareRepo:
         metadata: dict[str, Any] | None = None,
         settings_blob: str | None = None,
         expected_source: str | None = None,
+        editor_source_blob: str | None = None,
     ) -> dict[str, Any]:
         """Snapshot and commit a board revision into the content-addressed store."""
         self._require_initialized()
@@ -994,6 +1138,15 @@ class HardwareRepo:
         if settings_blob is not None:
             self.get_blob(settings_blob)
         raw_blob = self.put_blob(raw_bytes)
+        if raw_kind == "file" and raw_blob != snapshot["source_sha256"]:
+            raise VcsError("Board changed during snapshot.", error_code="STALE_BOARD")
+        if key and raw_kind == "file":
+            if not editor_source_blob:
+                editor_source_blob = self.editor_blob(raw_blob, working=True)
+            if editor_source_blob:
+                self.get_blob(editor_source_blob).decode("utf-8")
+        else:
+            editor_source_blob = None
         snapshot_bytes = canonical_json(snapshot).encode("utf-8")
         snapshot_blob = self.put_blob(snapshot_bytes)
 
@@ -1020,6 +1173,8 @@ class HardwareRepo:
             "snapshot_blob": snapshot_blob,
             "raw_blob": raw_blob,
         }
+        if editor_source_blob:
+            id_seed["editor_source_blob"] = editor_source_blob
         commit_id = hashlib.sha256(canonical_json(id_seed).encode("utf-8")).hexdigest()[:16]
         nonce = 0
         while (self.commits_dir / f"{commit_id}.json").exists():
@@ -1056,10 +1211,19 @@ class HardwareRepo:
             },
             "checks": {},
             "metadata": (
-                {"repair_before_sha256": metadata["repair_before_sha256"]}
-                if key
-                and metadata
-                and _SHA256_RE.fullmatch(str(metadata.get("repair_before_sha256", "")))
+                {
+                    **(
+                        {"repair_before_sha256": metadata["repair_before_sha256"]}
+                        if _SHA256_RE.fullmatch(str(metadata.get("repair_before_sha256", "")))
+                        else {}
+                    ),
+                    **{
+                        k: str(metadata[k])
+                        for k in ("reverts", "restored_from", "before_restore")
+                        if _HEX_PREFIX_RE.fullmatch(str(metadata.get(k, "")))
+                    },
+                }
+                if key and metadata
                 else {}
                 if key
                 else dict(metadata or {})
@@ -1068,6 +1232,8 @@ class HardwareRepo:
 
         if settings_blob is not None:
             commit_record["settings_blob"] = settings_blob
+        if editor_source_blob:
+            commit_record["editor_source_blob"] = editor_source_blob
         _atomic_write_json(self.commits_dir / f"{commit_id}.json", commit_record)
         if branch is not None:
             _atomic_write_bytes(self.refs_heads_dir / branch, f"{commit_id}\n".encode())
@@ -1161,6 +1327,7 @@ class HardwareRepo:
         self._require_initialized()
         branch = _validate_ref_name(name, kind="branch")
         ref_path = self.refs_heads_dir / branch
+        _check_ref_path_collision(self.refs_heads_dir, ref_path, branch, kind="branch")
         if ref_path.exists():
             if not force:
                 raise VcsError(f"Branch already exists: {branch!r}", error_code="VCS_BRANCH_EXISTS")
@@ -1199,6 +1366,15 @@ class HardwareRepo:
             raise RefNotFoundError(branch, "branch does not exist")
         prev_commit = self._read_ref_file(ref_path)
         ref_path.unlink()
+        # Prune empty parent directories so hierarchical prefixes can be reused.
+        cur = ref_path.parent
+        heads_root = self.refs_heads_dir.resolve()
+        while cur.resolve() != heads_root and cur.resolve().is_relative_to(heads_root):
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
         return {"name": branch, "deleted": True, "previous_commit_id": prev_commit}
 
     def switch_branch(self, name: str) -> dict[str, Any]:
@@ -1321,6 +1497,7 @@ class HardwareRepo:
         self._require_initialized()
         tag = _validate_ref_name(name, kind="tag")
         tag_path = self.refs_tags_dir / tag
+        _check_ref_path_collision(self.refs_tags_dir, tag_path, tag, kind="tag")
         if tag_path.exists():
             raise VcsError(f"Tag already exists: {tag!r}", error_code="VCS_TAG_EXISTS")
 
@@ -1418,19 +1595,56 @@ class HardwareRepo:
         # `get_blob` already verifies CAS SHA-256 == `raw_blob`.
         raw_bytes = self.get_blob(raw_blob)
         dest = Path(output_path)
+        resolved = dest.resolve()
+        if (resolved.is_relative_to(self.vcs_dir) or resolved.is_relative_to(self.root_dir / ".git")
+                or dest.is_symlink()
+                or (raw_kind == "directory_zip" and self.vcs_dir.is_relative_to(resolved))):
+            raise VcsError(
+                "Checkout cannot replace repository history.", error_code="VCS_INVALID_TARGET"
+            )
+        if raw_kind == "file" and expected_source_sha != raw_blob:
+            raise IntegrityError("Revision source digest does not match its raw file.")
 
         if raw_kind == "directory_zip":
-            written = _unpack_directory_zip_bytes(raw_bytes, dest)
-            restored_sha = compute_file_sha256(dest)
-            if restored_sha != expected_source_sha:
-                raise IntegrityError(
-                    f"Restored directory SHA-256 mismatch for commit {commit['commit_id']}: "
-                    f"expected {expected_source_sha}, got {restored_sha}",
-                    details={
-                        "expected_sha256": expected_source_sha,
-                        "actual_sha256": restored_sha,
-                    },
-                )
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            staging_dir = Path(
+                tempfile.mkdtemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".stage")
+            )
+            backup_dir: Path | None = None
+            try:
+                written = _unpack_directory_zip_bytes(raw_bytes, staging_dir)
+                restored_sha = compute_file_sha256(staging_dir)
+                if restored_sha != expected_source_sha:
+                    raise IntegrityError(
+                        f"Restored directory SHA-256 mismatch for commit {commit['commit_id']}: "
+                        f"expected {expected_source_sha}, got {restored_sha}",
+                        details={
+                            "expected_sha256": expected_source_sha,
+                            "actual_sha256": restored_sha,
+                        },
+                    )
+                if dest.exists():
+                    if dest.is_file() or dest.is_symlink():
+                        raise VcsError(
+                            "Cannot restore directory revision over non-directory path: "
+                            f"{dest.name!r}",
+                            error_code="VCS_INVALID_TARGET",
+                        )
+                    backup_dir = dest.parent / f".{dest.name}.{uuid.uuid4().hex[:8]}.bak"
+                    _rename_with_retry(dest, backup_dir)
+                try:
+                    _rename_with_retry(staging_dir, dest)
+                except Exception:
+                    if backup_dir is not None and backup_dir.exists() and not dest.exists():
+                        with contextlib.suppress(OSError):
+                            _rename_with_retry(backup_dir, dest)
+                    raise
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+            except Exception:
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                raise
         else:
             key = self._encryption_key()
             if key and dest.resolve().is_relative_to(self.root_dir):

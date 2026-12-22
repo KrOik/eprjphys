@@ -56,6 +56,7 @@ const assert = require("node:assert/strict");
 const state = {boardToken: "demo"}, window = {};
 let count = 0, point = null, download = false, hold = false, stops = 0, calls = 0;
 const buttons = Object.keys(samples).map(study=>({dataset:{study}}));
+let lastConfig;
 const escapeHtml = String, fmtNum = x => x.toFixed(2);
 const locateTarget = x=>{point=x};
 function element(type) {
@@ -66,11 +67,16 @@ function element(type) {
       contains(name) { return classes.has(name) }
     },
     value: type==="select" ? "wc" : "",
+    get valueAsNumber(){return Number(this.value)},
+    reportValidity(){return this.disabled || !this.required || this.value !== ""},
     getContext:()=>({fillRect(){ count++ }}),
     appendChild(x){ this.child=x }, prepend(x){ this.child=x },
     querySelector(k) {
       if(!nodes[k]) {
         nodes[k]=element(k);
+        if(k==='[data-ch="roughness"]') nodes[k].value="hvlp";
+        if(k==='[data-ch="roughness_model"]') nodes[k].value="huray";
+        if(k==='[data-xt="lossy"]') nodes[k].checked=true;
         if(k==="select" && type==="div") nodes[k].value="phi_v";
       }
       return nodes[k];
@@ -88,6 +94,7 @@ async function bridgeRequest(path,method,body) {
     return {ok:true};
   }
   calls++;
+  lastConfig=body.config;
   assert.equal(body.board_token,"demo");
   if (/\/(readiness|pdntarget|hazards)$/.test(path)) assert.equal(body.config.nets, undefined);
   else assert.deepEqual(body.config.nets,["USB_D+_PA12","USB_D-_PA11"]);
@@ -121,6 +128,40 @@ async function bridgeRequest(path,method,body) {
     if(action==="xtalk"){
       main.row.onclick();
       assert.deepEqual(point,{x_mm:1,y_mm:2});
+      assert.equal(lastConfig.lossy,true);
+      const bar=host.child.querySelector('[data-study-bar="xtalk"]');
+      const loss=bar.querySelector('[data-xt="lossy"]');
+      const tan=bar.querySelector('[data-xt="loss_tangent"]');
+      const foil=host.child.querySelector('[data-foil-options]');
+      const kind=foil.querySelector('[data-ch="roughness"]');
+      const law=foil.querySelector('[data-ch="roughness_model"]');
+      const rq=foil.querySelector('[data-ch="rq_um"]');
+      assert.equal(rq.disabled,true);
+      loss.checked=false;loss.onchange();
+      assert.equal(foil.style.display,"none");
+      assert(tan.disabled);
+      await b.onclick();
+      assert.equal(lastConfig.lossy,false);
+      assert.equal(lastConfig.roughness_model,undefined);
+      loss.checked=true;loss.onchange();
+      assert.equal(foil.style.display,"flex");
+      tan.value="0.015";
+      kind.value="rtf";kind.onchange();
+      assert.equal(law.value,"groisse");
+      assert(!rq.disabled && rq.required);
+      const old=calls;
+      await b.onclick();
+      assert.equal(calls,old);
+      rq.value="0.6";
+      await b.onclick();
+      assert.equal(lastConfig.rq_um,0.6);
+      assert.equal(lastConfig.roughness_model,"groisse");
+      assert.equal(lastConfig.loss_tangent,0.015);
+      assert.equal(lastConfig.roughness,undefined);
+      kind.value="standard_ed";kind.onchange();
+      await b.onclick();
+      assert.equal(lastConfig.roughness,"standard_ed");
+      assert.equal(lastConfig.rq_um,undefined);
     }
     if(action==="netlist") assert.equal(download,"channels.zip");
   }

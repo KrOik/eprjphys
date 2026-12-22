@@ -110,6 +110,30 @@ def test_exactly_one_rollback_with_fresh_gates(project, monkeypatch, failure):
     assert len(repo.log()) == 3
 
 
+def test_incomplete_quick_signoff_does_not_revert_a_passing_commit(project, monkeypatch):
+    board, repo, rpc = project
+    parent = repo.commit(board, "baseline")
+    modify(board)
+    changed = board.read_bytes()
+    monkeypatch.setattr(transactions, "read_gate", lambda *args: {})
+    monkeypatch.setattr(
+        transactions, "run_ci_pipeline",
+        lambda *args, **kwargs: dict(
+            report_id="incomplete", status="pass", exit_code=0,
+            source_integrity_verified=True,
+            signoff=dict(level="fail", required_skipped=["S6:netcheck"], blocking_count=0),
+        ),
+    )
+    result = rpc(
+        "workbench_transaction", expected_head=parent["commit_id"], board_path=str(board),
+        message="edit PCB", target="pr-fast",
+    )
+    assert result["ok"] and not result["passed"]
+    assert result["rollback"]["skipped"] == "signoff_incomplete"
+    assert repo.resolve_ref("HEAD") == result["commit_id"]
+    assert len(repo.log()) == 2 and board.read_bytes() == changed
+
+
 def test_failed_revalidation_never_recurses(project, monkeypatch):
     board, repo, rpc = project
     fake_gate(monkeypatch, [1, 1])
@@ -245,7 +269,7 @@ def test_keep_policy_and_clean_rollback_requirement(project, monkeypatch):
 def test_panel_restore_checks_document_source_save_and_export():
     source = (
         Path(__file__).parents[1] / "jlc-extension/iframe/src/js/workbench_bridge.js"
-    ).read_text()
+    ).read_text(encoding="utf-8")
     harness = r"""
     const assert = require('node:assert/strict');
     const state = {loadedDocumentUuid:'doc',loadedBoardIdentity:{projectUuid:'p'},boardToken:'B'};
@@ -275,13 +299,17 @@ def test_panel_restore_checks_document_source_save_and_export():
       assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
       assert.equal(state.boardDirty,true);
       assert.equal(exports,1);
-      live='B'; saveOK=true; state.boardDirty=false;
+      saveOK=true;
+      const retry=await WorkbenchBridge.execute(cmd, true);
+      assert.equal(retry.ok,true,retry.error);
+      assert.equal(writes,1);
+      live='B'; state.boardToken='B'; state.boardDirty=false;
       const result=await WorkbenchBridge.execute(cmd);
       assert.equal(result.ok,true,result.error);
       assert.equal(result.source_verified,true);
       assert.equal(result.board_token,'A');
-      assert.equal(saves,2);
-      assert.equal(exports,2);
+      assert.equal(saves,3);
+      assert.equal(exports,3);
       assert.equal(state.txRunning,false);
       assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
       assert.equal(writes,2);
@@ -334,6 +362,8 @@ def test_managed_editor_restore_and_reexport(tmp_path, monkeypatch):
 
     def restore(runtime, action, **kw):
         assert action == "restore" and kw["target_document_uuid"] == "D"
+        txid = json.loads(fence_path(repo).read_bytes())["transaction_id"]
+        assert kw["extra_args"].pop("transaction_id") == txid
         assert kw["extra_args"] == dict(
             board_token="token", expected_source="source B", restore_source="source A"
         )
@@ -377,3 +407,73 @@ def test_cli_transaction_and_revert_use_registered_schema(project, monkeypatch, 
     data = json.loads(capsys.readouterr().out)
     assert data["revalidation"]["passed"] and data["reverts"] == b
     assert len(repo.log()) == 3
+
+
+def test_status_fast_path_skips_reparse_when_clean(project, monkeypatch):
+    from eprjphys.vcs import store as store_mod
+
+    board, repo, _ = project
+    repo.commit(board, "baseline")
+
+    called = []
+    orig = store_mod.extract_board_snapshot
+
+    def spy(path):
+        called.append(path)
+        return orig(path)
+
+    monkeypatch.setattr(store_mod, "extract_board_snapshot", spy)
+    st = repo.status(board)
+    assert st["state"] == "clean" and not st["raw_changed"] and not st["canonical_changed"]
+    assert called == []
+
+    modify(board)
+    st2 = repo.status(board)
+    assert st2["state"] == "modified" and st2["raw_changed"]
+    assert len(called) == 1
+
+
+def test_guard_upload_accepts_canonical_equivalent_post_restore(tmp_path, monkeypatch):
+    from eprjphys.server import http_bridge as bridge
+    from eprjphys.vcs.lifecycle import fence_path, guard_upload
+
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "private"))
+    monkeypatch.setattr(bridge, "_managed_workspaces_root", lambda: tmp_path / "managed")
+    fake_gate(monkeypatch, [0])
+    source = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
+    original = source.read_bytes()
+
+    def upload(data):
+        return bridge._sync_managed_workspace(
+            data, "board.epro2", project_uuid="P2", document_uuid="D2", project_name="canon-test"
+        )
+
+    first = upload(original)
+    repo = HardwareRepo(first["repo_root"])
+    board = Path(first["board_path"])
+    a = repo.resolve_ref("HEAD")
+
+    edited = tmp_path / "edited.epro2"
+    shutil.copyfile(source, edited)
+    modify(edited)
+    assert upload(edited.read_bytes())["managed"]
+    b = repo.commit(board, "second")["commit_id"]
+
+    result = transactions.savepoint(
+        dict(action="revert", ref=a, expected_head=b, board_path=board, repo_root=repo.root_dir)
+    )
+    assert result["error_code"] == "EDITOR_SYNC_PENDING"
+    assert fence_path(repo).exists()
+
+    # Re-pack original with an extra non-PCB metadata file so raw digest differs,
+    # while canonical PCB snapshot is identical to target A.
+    repacked = tmp_path / "repacked_a.epro2"
+    with zipfile.ZipFile(source, "r") as zin, zipfile.ZipFile(repacked, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info.filename, zin.read(info.filename))
+        zout.writestr("meta_extra.txt", b"export-nonce-12345")
+
+    assert guard_upload(repo, board, repacked.read_bytes(), bridge._canonical_upload_digest) is True
+    with pytest.raises(ValueError, match="EDITOR_SYNC_PENDING"):
+        guard_upload(repo, board, edited.read_bytes(), bridge._canonical_upload_digest)
+

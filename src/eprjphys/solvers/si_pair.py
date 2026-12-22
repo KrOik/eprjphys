@@ -239,6 +239,10 @@ def pair_sections(positive, negative):
                 and a.stub_planes_mm == b.stub_planes_mm
                 and a.entry_stub_planes_mm == b.entry_stub_planes_mm
                 and a.stub_tan_delta == b.stub_tan_delta
+                and a.stub_return_radius_mm == b.stub_return_radius_mm
+                and a.entry_stub_return_radius_mm == b.entry_stub_return_radius_mm
+                and a.stub_tip_er == b.stub_tip_er
+                and a.entry_stub_tip_er == b.entry_stub_tip_er
                 and len(a.spans_mm) == len(b.spans_mm)
                 and len(a.returns_mm) == len(b.returns_mm)
                 and np.allclose(

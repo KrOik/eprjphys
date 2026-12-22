@@ -73,6 +73,7 @@
     }
     return [
       String(geomKey || ''),
+      typeof traceWideningEnabled === 'function' && traceWideningEnabled() ? '1' : '0',
       String(net || ''),
       Number(voltageV).toFixed(6),
       currentA == null ? 'normalized' : Number(currentA).toFixed(6),
@@ -170,6 +171,15 @@
     body.scrollLeft = position.left;
   }
 
+  function filterAnalysisPatches(data) {
+    if (!data || typeof blockedWidening !== 'function') return;
+    for (const key of ['patches', 'downgraded']) {
+      if (Array.isArray(data[key]) && data[key].some(blockedWidening)) {
+        data[key] = data[key].filter(p => !blockedWidening(p));
+      }
+    }
+  }
+
   function mergeAnalysisPatch(data, patch) {
     // Arrays (including large field buffers) are authoritative, not append-only.
     return { ...data, ...patch, summary: { ...data?.summary, ...patch?.summary } };
@@ -199,6 +209,7 @@
       state.appliedPatchIds = new Set();
     }
     run.partial = mergeAnalysisPatch(run.partial, patch);
+    filterAnalysisPatches(run.partial);
     state.analysis = run.partial;
     if (key === 'dc_ir_vias' && state.activeMode === 'temp_c' &&
         !run.partial.heatmaps?.some((h) => Array.isArray(h.temp_c))) {
@@ -267,6 +278,7 @@
       data.__edsReceivedAt = new Date().toISOString();
     }
     state.analysisProgress = null;
+    filterAnalysisPatches(data);
     state.analysis = data;
     state.lastCacheOrigin = origin;
     if (typeof savePanelSessionPointer === 'function') {

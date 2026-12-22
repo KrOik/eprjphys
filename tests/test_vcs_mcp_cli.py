@@ -346,7 +346,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(
         "eprjphys_ci_run",
         {
             "manifest_path": str(strict_manifest),
-            "target": "pr-fast",
+            "target": "physics-full",
             "repo_root": str(repo_dir),
             "base_ref": "HEAD~1",
             "commit_id": c2["commit_id"],
@@ -376,7 +376,7 @@ def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(
     )
     assert log_res["ok"] is True
     assert log_res["total_returned"] == 2
-    assert log_res["commits"][0]["checks"].get("ci/pr-fast") == "fail"
+    assert log_res["commits"][0]["checks"].get("ci/physics-full") == "fail"
     assert len(log_res["ledger"]) >= 1
 
 
@@ -675,7 +675,7 @@ def test_cli_ci_init_and_run_exit_codes(
             "--manifest",
             str(pass_manifest),
             "--target",
-            "pr-fast",
+            "physics-full",
             "--base",
             str(base_board),
             "--out-dir",
@@ -722,7 +722,7 @@ def test_cli_ci_init_and_run_exit_codes(
             "--manifest",
             str(fail_manifest),
             "--target",
-            "pr-fast",
+            "physics-full",
         ]
     )
     human_fail = capsys.readouterr().out
@@ -745,3 +745,82 @@ def test_cli_ci_init_and_run_exit_codes(
     err_data = json.loads(capsys.readouterr().out)
     assert rc_err == 2
     assert err_data["status"] == "error"
+
+
+def test_vcs_service_and_cli_security_and_ref_edge_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Regression: `.eprjphys` output guard, diff CWD collision, unlock isolation, CLI guards."""
+    from eprjphys.services import vcs_service
+
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+
+    # 1. validate_output_path blocks both .git and .eprjphys
+    with pytest.raises(ValueError, match="\\.git|\\.eprjphys"):
+        vcs_service.validate_output_path(
+            str(tmp_path / ".eprjphys" / "diff.html"),
+            allowed_suffixes=(".html",),
+        )
+    with pytest.raises(ValueError, match="\\.git|\\.eprjphys"):
+        vcs_service.validate_output_path(
+            str(tmp_path / ".git" / "diff.html"),
+            allowed_suffixes=(".html",),
+        )
+
+    # 2. run_vcs_diff must not mistake a CWD directory named 'main' for a board file,
+    #    and must resolve relative board paths inside repo_root even from another CWD.
+    repo_dir = tmp_path / "diff_repo"
+    repo_dir.mkdir()
+    board = _write_board(repo_dir / "board.kicad_pcb", _KICAD_BASE)
+    vcs_service.run_vcs_commit(
+        board, "v1", repo_root=repo_dir, auto_init=True
+    )
+    _write_board(board, _KICAD_HEAD)
+
+    cwd_dir = tmp_path / "other_cwd"
+    (cwd_dir / "main").mkdir(parents=True)
+    monkeypatch.chdir(cwd_dir)
+
+    diff_out = vcs_service.run_vcs_diff("main", "board.kicad_pcb", repo_root=repo_dir)
+    assert diff_out["summary"]["total_changes"] > 0
+
+    # 3. run_vcs_lock("release") with unknown lock_id must not touch unrelated 'board' lock
+    lk = vcs_service.run_vcs_lock("acquire", repo_root=repo_dir, target="board", owner="alice")
+    assert lk["lock"]["target"] == "board"
+    miss = vcs_service.run_vcs_lock(
+        "release", repo_root=repo_dir, lock_id="nonexistent-lock-id", owner="bob"
+    )
+    assert miss["released"] is False
+    assert miss["lock"] is None
+    active = vcs_service.run_vcs_lock("list", repo_root=repo_dir)
+    assert active["count"] == 1
+
+    # 4. CLI vcs checkout rejects .git and .eprjphys paths
+    assert (
+        cli_main(
+            [
+                "vcs", "checkout", "HEAD",
+                "--out", str(repo_dir / ".git" / "hooks" / "evil.kicad_pcb"),
+                "--repo-root", str(repo_dir),
+                "--json",
+            ]
+        )
+        == 2
+    )
+    co_err = json.loads(capsys.readouterr().err)
+    assert co_err["error_code"] == "INVALID_ARGUMENT"
+
+    # 5. CLI vcs branch rejects --switch without a name and strips whitespace on branch names
+    assert cli_main(["vcs", "branch", "--switch", "--repo-root", str(repo_dir), "--json"]) == 2
+    br_err = json.loads(capsys.readouterr().err)
+    assert br_err["error_code"] == "INVALID_ARGUMENT"
+
+    assert (
+        cli_main(["vcs", "branch", " main ", "--switch", "--repo-root", str(repo_dir), "--json"])
+        == 0
+    )
+    sw_payload = json.loads(capsys.readouterr().out)
+    assert sw_payload["branch"] == "main"
+

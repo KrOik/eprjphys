@@ -49,12 +49,13 @@
   }
 
   function syncActiveRowHighlight() {
-    const body = $('rightBody');
-    if (!body) return;
     const activeId = state.activeTarget ? state.activeTarget.id : null;
-    body.querySelectorAll('tr[data-target-id]').forEach((tr) => {
-      tr.classList.toggle('row-active', activeId != null && tr.getAttribute('data-target-id') === activeId);
-    });
+    const roots = [$('rightBody'), $('stdStitchList')].filter(Boolean);
+    for (let i = 0; i < roots.length; i += 1) {
+      roots[i].querySelectorAll('[data-target-id]').forEach((el) => {
+        el.classList.toggle('row-active', activeId != null && el.getAttribute('data-target-id') === activeId);
+      });
+    }
   }
 
   function switchLayerIfAvailable(layerName) {
@@ -102,26 +103,34 @@
       ];
     }
 
-    if (m.layer) {
-      switchLayerIfAvailable(m.layer);
-    }
+    if (!m.skipInternalFocus) {
+      if (m.layer) {
+        switchLayerIfAvailable(m.layer);
+      }
 
-    state.activeTarget = {
-      id: m.targetId || null,
-      net: net || '',
-      layer: m.layer || null,
-      xMm: Number.isFinite(xMmNum) ? xMmNum : null,
-      yMm: Number.isFinite(yMmNum) ? yMmNum : null,
-      xMil: Number.isFinite(xMilNum) ? xMilNum : null,
-      yMil: Number.isFinite(yMilNum) ? yMilNum : null,
-      label: m.label || net || '目标位置',
-    };
-    syncActiveRowHighlight();
-    // Auto-zoom & center the panel's 2D PCB canvas on the target location.
-    if (typeof focusPcbCanvasAt === 'function' && Number.isFinite(xMmNum) && Number.isFinite(yMmNum)) {
-      focusPcbCanvasAt(xMmNum, yMmNum, m.focusSpanMm || 12.0);
-    } else {
-      scheduleHeatmapRender();
+      state.activeTarget = {
+        id: m.targetId || null,
+        kind: m.kind || null,
+        net: net || '',
+        layer: m.layer || null,
+        xMm: Number.isFinite(xMmNum) ? xMmNum : null,
+        yMm: Number.isFinite(yMmNum) ? yMmNum : null,
+        xMil: Number.isFinite(xMilNum) ? xMilNum : null,
+        yMil: Number.isFinite(yMilNum) ? yMilNum : null,
+        bboxMm: Array.isArray(m.bboxMm) ? m.bboxMm.slice() : null,
+        refdes: m.refdes || (Array.isArray(m.refdesList) ? m.refdesList[0] : null) || null,
+        label: m.label || net || '目标位置',
+      };
+      syncActiveRowHighlight();
+      // Auto-zoom & center the panel's 2D PCB canvas synchronously BEFORE any host fold/hide.
+      if (typeof focusPcbCanvasAt === 'function' && Number.isFinite(xMmNum) && Number.isFinite(yMmNum)) {
+        focusPcbCanvasAt(xMmNum, yMmNum, m.focusSpanMm || 12.0);
+      } else if (typeof scheduleHeatmapRender === 'function') {
+        scheduleHeatmapRender();
+      }
+      if (typeof renderHeatmap === 'function') {
+        renderHeatmap();
+      }
     }
 
     const coordStr = Number.isFinite(xMmNum) && Number.isFinite(yMmNum)
@@ -223,7 +232,7 @@
         ? ('（已高亮关联信号 ' + probeNet + '，避免全选地铜皮）')
         : (skippedGroundSelect ? '（已定位坐标，避免全选地铜皮）' : '');
       showBanner('已交叉定位并聚焦到：' + labelText + (net || '目标区域') + coordStr + probeHint, 'ok');
-      if (typeof foldWorkbenchToPcb === 'function') {
+      if (!m.skipFold && typeof foldWorkbenchToPcb === 'function') {
         foldWorkbenchToPcb('已定位到 PCB 画布，点击顶栏 EprjPhys 可恢复面板');
       }
     } catch (err) {
@@ -232,9 +241,20 @@
   }
 
   // Unified locate entry point shared by Overview, Hotspots, Vias, Return-Path Splits, Patches & Inspector.
+  // Supports opts.mode = 'internal' (in-panel preview only) or 'eda' (default for explicit external cross-probe).
   function locateTarget(item, opts) {
     if (!item || typeof item !== 'object') return Promise.resolve();
     const o = opts || {};
+    if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      const entity = item instanceof InspectableItem
+        ? item
+        : InspectableItems.from(o.kind || 'item', item, o);
+      if (o.mode === 'internal') {
+        return Promise.resolve(InspectableController.preview(entity, o));
+      }
+      return InspectableController.locateInEda(entity, o);
+    }
     const fallbackNet = (state.analysis && state.analysis.summary && state.analysis.summary.net)
       || ($('railSelect') ? $('railSelect').value : '')
       || '';
@@ -247,6 +267,27 @@
     const yMil = item.y_mil != null && Number.isFinite(Number(item.y_mil))
       ? Number(item.y_mil)
       : (yMm != null ? yMm * MIL_PER_MM : null);
+    if (o.mode === 'internal') {
+      const layer = o.layer || item.layer || item.start_layer || null;
+      if (layer) switchLayerIfAvailable(layer);
+      state.activeTarget = {
+        id: o.targetId || item.id || item.patch_id || item.via_id || null,
+        net: net || '',
+        layer,
+        xMm,
+        yMm,
+        xMil,
+        yMil,
+        label: o.label || item.headline || item.title || item.kind_label || item.rule || net || '目标位置',
+      };
+      syncActiveRowHighlight();
+      if (typeof focusPcbCanvasAt === 'function' && xMm != null && yMm != null) {
+        focusPcbCanvasAt(xMm, yMm, o.focusSpanMm || 12.0);
+      } else if (typeof scheduleHeatmapRender === 'function') {
+        scheduleHeatmapRender();
+      }
+      return Promise.resolve();
+    }
     return locateInEda(net, item.zoom_box_mil || o.zoomBoxMil || null, xMil, yMil, {
       targetId: o.targetId || item.id || item.patch_id || item.via_id || null,
       layer: o.layer || item.layer || item.start_layer || null,

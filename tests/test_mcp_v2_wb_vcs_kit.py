@@ -756,3 +756,80 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
                 worker.join(timeout=2.0)
     finally:
         bridge.server_close()
+
+
+@pytest.mark.anyio
+async def test_mcp_vcs_error_wrapping_and_blank_input_validation(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Regression: router VcsError wrapping preserves details/retry_safe and schemas reject blanks."""
+    repo_dir = tmp_path / "err_repo"
+    repo_dir.mkdir()
+    board_file = repo_dir / "board.kicad_pcb"
+    board_file.write_text(KICAD_REV1, encoding="utf-8", newline="\n")
+
+    runtime = McpRuntimeContext(log_stream=io.StringIO())
+    app = McpAppBuilder().include_routers(_all_seven_routers()).build(runtime)
+
+    async with open_test_session(app) as session:
+        # Blank strings rejected at schema layer
+        for tool_name, args in (
+            (
+                "eprjphys_vcs_commit",
+                {"repo_root": str(repo_dir), "board_path": str(board_file), "message": "   "},
+            ),
+            ("eprjphys_vcs_log", {"repo_root": str(repo_dir), "ref": "   "}),
+            ("eprjphys_vcs_diff", {"repo_root": str(repo_dir), "base": "   ", "head": "HEAD"}),
+            (
+                "eprjphys_vcs_lock",
+                {"repo_root": str(repo_dir), "target": "   ", "owner": "alice"},
+            ),
+        ):
+            res = await session.call_tool(tool_name, args)
+            assert res.is_error is True, (tool_name, args)
+            assert res.structured_content["error_code"] == "INVALID_ARGUMENT"  # type: ignore[index]
+
+        # Initialize & commit once, then verify VcsError wrapping on branch/tag/checkout
+        init_res = await session.call_tool("eprjphys_vcs_init", {"repo_root": str(repo_dir)})
+        assert init_res.is_error is False
+        c_res = await session.call_tool(
+            "eprjphys_vcs_commit",
+            {"repo_root": str(repo_dir), "board_path": str(board_file), "message": "v1"},
+        )
+        assert c_res.is_error is False
+
+        # Tag gate failure preserves error_code, details.missing_checks, and retry_safe=False
+        tag_fail = await session.call_tool(
+            "eprjphys_vcs_tag",
+            {
+                "repo_root": str(repo_dir),
+                "action": "create",
+                "name": "v1.0.0",
+                "require_checks": True,
+                "required_checks": ["ci/pr-fast"],
+            },
+        )
+        assert tag_fail.is_error is True
+        assert tag_fail.structured_content["error_code"] == "VCS_TAG_GATE_FAILED"  # type: ignore[index]
+        assert tag_fail.structured_content["retry_safe"] is False  # type: ignore[index]
+        assert "ci/pr-fast" in tag_fail.structured_content["details"]["missing_checks"]  # type: ignore[index]
+
+        # Missing ref on checkout preserves error_code, details.ref, and retry_safe=False
+        co_fail = await session.call_tool(
+            "eprjphys_vcs_checkout",
+            {"repo_root": str(repo_dir), "ref": "no-such-ref", "output_path": "copy.kicad_pcb"},
+        )
+        assert co_fail.is_error is True
+        assert co_fail.structured_content["error_code"] == "VCS_REF_NOT_FOUND"  # type: ignore[index]
+        assert co_fail.structured_content["retry_safe"] is False  # type: ignore[index]
+        assert co_fail.structured_content["details"]["ref"] == "no-such-ref"  # type: ignore[index]
+
+        # Deleting current branch preserves error_code and retry_safe=False
+        del_fail = await session.call_tool(
+            "eprjphys_vcs_branch",
+            {"repo_root": str(repo_dir), "action": "delete", "name": "main"},
+        )
+        assert del_fail.is_error is True
+        assert del_fail.structured_content["error_code"] == "VCS_CANNOT_DELETE_CURRENT_BRANCH"  # type: ignore[index]
+        assert del_fail.structured_content["retry_safe"] is False  # type: ignore[index]
+

@@ -180,34 +180,48 @@
     function locateSignoffFindingInEda(f) {
       if (!f || typeof locateTarget !== 'function') return;
       const refs = extractFindingRefdesList(f);
-      const locArr = Array.isArray(f.location_mm) ? f.location_mm : (Array.isArray(f.center_mm) ? f.center_mm : null);
-      const bboxMm = extractFindingBboxMm(f);
-      const xMm = edsNum(f.x_mm) != null
-        ? Number(f.x_mm)
-        : (locArr && edsNum(locArr[0]) != null
-            ? Number(locArr[0])
-            : (bboxMm ? 0.5 * (bboxMm[0] + bboxMm[2]) : null));
-      const yMm = edsNum(f.y_mm) != null
-        ? Number(f.y_mm)
-        : (locArr && edsNum(locArr[1]) != null
-            ? Number(locArr[1])
-            : (bboxMm ? 0.5 * (bboxMm[1] + bboxMm[3]) : null));
+      const locateLabel = buildFindingLocateLabel(f, refs);
+      let xMm = null;
+      let yMm = null;
       let zoomBoxMil = null;
       let focusSpanMm = 12.0;
-      if (bboxMm) {
-        const spanW = Math.max(Math.abs(bboxMm[2] - bboxMm[0]), 0.5);
-        const spanH = Math.max(Math.abs(bboxMm[3] - bboxMm[1]), 0.5);
-        const padMm = Math.max(1.5, Math.min(Math.max(spanW, spanH) * 0.6, 4.0));
-        focusSpanMm = Math.max(6.0, Math.min(Math.max(spanW, spanH) + padMm * 2.0, 24.0));
-        const milPerMm = typeof MIL_PER_MM === 'number' ? MIL_PER_MM : 39.37007874;
-        zoomBoxMil = [
-          (bboxMm[0] - padMm) * milPerMm,
-          (bboxMm[2] + padMm) * milPerMm,
-          (bboxMm[1] - padMm) * milPerMm,
-          (bboxMm[3] + padMm) * milPerMm,
-        ];
+      if (typeof InspectableItems !== 'undefined' && InspectableItems) {
+        const entity = InspectableItems.from('signoff_finding', f, {
+          label: locateLabel,
+          refdesList: refs,
+          refdes: refs[0] || null,
+        });
+        xMm = entity.xMm;
+        yMm = entity.yMm;
+        zoomBoxMil = entity.zoomBoxMil;
+        focusSpanMm = entity.focusSpanMm;
+      } else {
+        const locArr = Array.isArray(f.location_mm) ? f.location_mm : (Array.isArray(f.center_mm) ? f.center_mm : null);
+        const bboxMm = extractFindingBboxMm(f);
+        xMm = edsNum(f.x_mm) != null
+          ? Number(f.x_mm)
+          : (locArr && edsNum(locArr[0]) != null
+              ? Number(locArr[0])
+              : (bboxMm ? 0.5 * (bboxMm[0] + bboxMm[2]) : null));
+        yMm = edsNum(f.y_mm) != null
+          ? Number(f.y_mm)
+          : (locArr && edsNum(locArr[1]) != null
+              ? Number(locArr[1])
+              : (bboxMm ? 0.5 * (bboxMm[1] + bboxMm[3]) : null));
+        if (bboxMm) {
+          const spanW = Math.max(Math.abs(bboxMm[2] - bboxMm[0]), 0.5);
+          const spanH = Math.max(Math.abs(bboxMm[3] - bboxMm[1]), 0.5);
+          const padMm = Math.max(1.5, Math.min(Math.max(spanW, spanH) * 0.6, 4.0));
+          focusSpanMm = Math.max(6.0, Math.min(Math.max(spanW, spanH) + padMm * 2.0, 24.0));
+          const milPerMm = typeof MIL_PER_MM === 'number' ? MIL_PER_MM : 39.37007874;
+          zoomBoxMil = [
+            (bboxMm[0] - padMm) * milPerMm,
+            (bboxMm[2] + padMm) * milPerMm,
+            (bboxMm[1] - padMm) * milPerMm,
+            (bboxMm[3] + padMm) * milPerMm,
+          ];
+        }
       }
-      const locateLabel = buildFindingLocateLabel(f, refs);
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
         EpTelemetry.track('signoff.finding_locate', {
           ws: 'signoff',
@@ -228,6 +242,9 @@
           headline: locateLabel,
         },
         {
+          kind: 'signoff_finding',
+          hasInternalCanvas: false,
+          mode: 'eda',
           net: f.net || '',
           refdes: refs[0] || null,
           refdesList: refs,
@@ -571,9 +588,12 @@
       });
       panel.querySelectorAll('#soCollision3dSection .so-finding-row[data-c3d-idx]').forEach((row) => {
         const idx = Number(row.getAttribute('data-c3d-idx'));
-        row.addEventListener('dblclick', () => {
+        row.addEventListener('click', (ev) => {
+          if (ev.target && ev.target.closest('.so-c3d-locate-btn')) return;
           if (Number.isInteger(idx) && findings[idx]) {
-            locateSignoffFindingInEda(findings[idx]);
+            const f = findings[idx];
+            AppStore.select({ ws: 'signoff', kind: 'finding', id: f._fid || ('c3d_' + idx), item: f, label: buildFindingLocateLabel(f, extractFindingRefdesList(f)) });
+            panel.querySelectorAll('#soCollision3dSection .so-finding-row').forEach((r) => r.classList.toggle('selected', r === row));
           }
         });
       });
@@ -1782,14 +1802,27 @@
         EDS.TechDetails('技术详情', techEntries);
     }
 
-    // Close secondary dropdown when clicking outside
+    function closeMoreMenu(wrapEl) {
+      ui.menuOpen = false;
+      const wrap = wrapEl || (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector('.so-menu-wrap') : null);
+      if (!wrap) return;
+      const pop = wrap.querySelector('.so-menu-pop');
+      if (pop) pop.classList.remove('open');
+      const btn = wrap.querySelector('#btnSoMoreMenu');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    // Close secondary dropdown when clicking outside or pressing Escape
     document.addEventListener('click', (ev) => {
       if (!ui.menuOpen) return;
       const wrap = document.querySelector('.so-menu-wrap');
       if (wrap && !wrap.contains(ev.target)) {
-        ui.menuOpen = false;
-        const pop = wrap.querySelector('.so-menu-pop');
-        if (pop) pop.classList.remove('open');
+        closeMoreMenu(wrap);
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && ui.menuOpen) {
+        closeMoreMenu();
       }
     });
 
@@ -1972,6 +2005,7 @@
         const closeMenu = () => {
           ui.menuOpen = false;
           if (pop) pop.classList.remove('open');
+          if (btnMenu) btnMenu.setAttribute('aria-expanded', 'false');
         };
         const btnCopyPr = slotEl.querySelector('#btnSoCopyPrMd');
         if (btnCopyPr) {
@@ -2147,9 +2181,6 @@
           row.addEventListener('click', (ev) => {
             if (ev.target && ev.target.closest('.so-jump-btn, .so-locate-btn')) return;
             pick();
-          });
-          row.addEventListener('dblclick', () => {
-            if (canCrossProbeFinding(finding)) locateSignoffFindingInEda(finding);
           });
           row.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' || ev.key === ' ') {

@@ -44,7 +44,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     const page = await browser.newPage({viewport:{width:1360,height:920}});
     page.setDefaultTimeout(4000);
@@ -331,7 +333,7 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     const silk=await browser.newPage({viewport:{width:1550,height:940},deviceScaleFactor:2});
     silk.setDefaultTimeout(4500);
     silk.on('pageerror',err=>errors.push(String(err)));
-    const html=read('index.html').split('// ===== Event Bindings & EDS Shell Boot =====')[0];
+    const html=read('index.html').split("$('btnParseWarningsToggle').addEventListener")[0];
     await silk.setContent(html+`
       state.boardToken='silk';
       state.pcbSceneToken=boardSceneKey(state.boardToken);
@@ -382,7 +384,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     for (const edition of ['advanced','standard']) {
       const page = await browser.newPage({viewport:{width:1500,height:920}});
@@ -409,7 +413,12 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
           const e = getPcbCanvasEngine(), t = e.activeTarget;
           if (!t) return [];
           const [x,y] = e.worldToScreen(t.xMm,t.yMm);
-          return [t.id,e.activeLayer,Math.round(x-e.viewport.width/2),Math.round(y-e.viewport.height/2)];
+          return [
+            t.id,
+            e.activeLayer,
+            Math.round(x - e.viewport.width / 2),
+            Math.round(y - e.viewport.height / 2),
+          ];
         };
         switchRightTab('overview');
         renderHeatmap();
@@ -419,7 +428,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       const table=page.locator('.phy-table-overview');
       assert.doesNotMatch(await table.innerText(),/走线太窄|217|120|建议加宽/);
       const check=async (id,layer)=>{
-        await page.waitForFunction(([id,layer])=>JSON.stringify(position())===JSON.stringify([id,layer,0,0]),[id,layer]);
+        await page.waitForFunction(
+          ([id, layer]) => JSON.stringify(position()) === JSON.stringify([id, layer, 0, 0]),
+          [id, layer],
+        );
         assert.equal(await table.locator('.row-active').getAttribute('data-target-id'),id);
         assert.equal(await table.locator('details[open]').count(),0);
       };
@@ -438,7 +450,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
           document.querySelector('[data-overview-filter='+key+']').click();
         }
       });
-      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      await page.evaluate(
+        () => new Promise(resolve => requestAnimationFrame(
+          () => requestAnimationFrame(() => resolve()),
+        )),
+      );
       await check('b','Bottom');
       await table.locator('summary').last().click();
       assert.equal(await table.locator('details[open]').count(),1);
@@ -464,7 +480,9 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
 (async () => {
-  const browser = await chromium.launch({channel:process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome'});
+  const browser = await chromium.launch({
+    channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
+  });
   try {
     for (const edition of ['advanced','standard']) {
       const page = await browser.newPage({viewport:{width:1500,height:920}});
@@ -475,9 +493,15 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         PhysicsPanel.setMode('${edition}');
         state.boardToken = 'test';
         state.pcbSceneToken = boardSceneKey('test');
-        state.pcbScene = {bbox_mm:[0,0,100,80],layers:[{name:'Top Layer'},{name:'VCC'},{name:'Bottom'}]};
+        state.pcbScene = {
+          bbox_mm:[0,0,100,80],
+          layers:[{name:'Top Layer'},{name:'VCC'},{name:'Bottom'}],
+        };
         const branches = [
-          {ref:'LED1',limiter:'via',i_max_a:1.25,bottleneck:{kind:'via',layer:'Top Layer→VCC',x_mm:6.83,y_mm:1.3}},
+          {
+            ref:'LED1', limiter:'via', i_max_a:1.25,
+            bottleneck:{kind:'via', layer:'Top Layer→VCC', x_mm:6.83, y_mm:1.3},
+          },
           {ref:'LED2',limiter:'thermal_neck',bottleneck:{layer:'Bottom',x_mm:0,y_mm:35}},
           {ref:'LED3',bottleneck:{x_mm:'',y_mm:3}}
         ];
@@ -502,11 +526,17 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       const rows=page.locator('.sce-branch-row');
       assert.equal(await rows.first().isVisible(),false);
       await page.locator('.sce-details summary').click();
-      for (const [col,selector] of ['td:first-child','.sce-role-chip','.sce-imax','.badge','.sce-bottleneck'].entries()) {
-        const i=col%2;
+      const selectors = [
+        'td:first-child', '.sce-role-chip', '.sce-imax', '.badge', '.sce-bottleneck',
+      ];
+      for (const [col, selector] of selectors.entries()) {
+        const i = col % 2;
         await rows.nth(i).locator(selector).click();
-        await page.waitForFunction(i=>centered(i),i);
-        assert.equal(await page.locator('.sce-branch-row.row-active').getAttribute('data-branch-idx'),String(i));
+        await page.waitForFunction(i => centered(i), i);
+        assert.equal(
+          await page.locator('.sce-branch-row.row-active').getAttribute('data-branch-idx'),
+          String(i),
+        );
       }
       await rows.nth(2).click();
       assert.equal(await page.evaluate(()=>centered(0)),true);

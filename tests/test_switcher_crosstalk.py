@@ -99,6 +99,39 @@ def test_plane_requires_coverage_and_honours_termination_aliases():
         solve(driver_ohm=0)
 
 
+def test_switch_net_spanning_a_plane_uses_each_segments_own_side():
+    from shapely.geometry import LineString
+
+    from eprjphys.core.ir import BoardGeometry, CopperPolygon, StackupLayer, TraceSegment
+    from eprjphys.solvers.mesh_25d import _board_layer_z_positions_mm
+    from eprjphys.solvers.switcher_noise import _ground_planes, _line_params
+
+    layers = [
+        StackupLayer("F", 0, "copper", 35e-6),
+        StackupLayer("prepreg", 1, "dielectric", 0.2e-3),
+        StackupLayer("G", 2, "copper", 35e-6),
+        StackupLayer("core", 3, "dielectric", 0.2e-3),
+        StackupLayer("B", 4, "copper", 35e-6),
+    ]
+    plane = CopperPolygon("GND", "G", ((-5, -5), (15, -5), (15, 5), (-5, 5)))
+    victim = TraceSegment("DATA", "F", (0, 0), (10, 0), 0.2)
+    front = TraceSegment("SW", "F", (0, 2), (10, 2), 0.4)
+    back = TraceSegment("SW", "B", (0, 1), (10, 1), 0.4)
+
+    def magnetic(*traces):
+        board = BoardGeometry("mixed", stackup=layers, traces=[victim, *traces], polygons=[plane])
+        z = _board_layer_z_positions_mm(board)
+        lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
+        s = 2j * np.pi * np.array([1e6, 1e9])
+        planes = _ground_planes(board, z)
+        return _line_params(
+            board, victim, lines, z, Switcher("SW"), s, None, None, None, {}, planes
+        )[3]
+
+    np.testing.assert_allclose(magnetic(front, back), magnetic(front) + magnetic(back), atol=1e-19)
+    assert abs(magnetic(back)[-1]) < 1e-4 * abs(magnetic(front)[-1])
+
+
 def test_recovery_and_interleaving():
     _, v, hot, coil, info = spectrum(Switcher("SW", phases=3, qrr_nc=4, dead_ns=100), 20)
     assert info["fall_damping"] > info["hard_damping"]

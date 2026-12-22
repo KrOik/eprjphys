@@ -374,7 +374,7 @@ def test_build_html_report_data_and_run_report_wire_si_and_parse_warnings(tmp_pa
     assert 'id="si-impedance-panel"' in out_html.read_text(encoding="utf-8")
 
 
-def test_run_what_if_widen_trace_patch_does_not_mutate_cached_board(tmp_path: Path) -> None:
+def test_run_what_if_widen_trace_patch_does_not_mutate_cached_board(enable_trace_widening, tmp_path: Path) -> None:
     invalidate_board_cache()
     epcb2 = _write_epcb2_variant(
         tmp_path / "whatif_widen.epcb2",

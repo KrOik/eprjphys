@@ -206,6 +206,25 @@ def local_client_scope(*, enabled: bool = True):
         yield
 
 
+@contextmanager
+def open_board_stream(path: Path, *, vault_key: bytes | None = None):
+    """Read a regular or EPV1 board from a single open file, authenticating before use."""
+    from io import BytesIO
+
+    with path.open("rb") as stream:
+        sealed = stream.read(4) == MAGIC_EPV1
+        stream.seek(0)
+        if not sealed:
+            yield stream
+            return
+        plain = open_bytes(
+            vault_key or current_vault_key(), stream.read(),
+            aad=path.name.encode(), context=b"managed-board",
+        )
+    with BytesIO(plain) as decoded:
+        yield decoded
+
+
 def board_zip_source(path: Path):
     """Pass regular archives through, authenticate managed ZIPs in memory."""
     from io import BytesIO

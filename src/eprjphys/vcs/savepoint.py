@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from pathlib import Path
@@ -11,15 +12,24 @@ from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import _resolve_intent_path, run_ci_pipeline
 from eprjphys.vcs.lifecycle import (
     apply_yaml,
+    editor_source_changed,
     event,
     fence_path,
     load_policy,
+    managed_reexport,
     read_fence,
     workspace_lock,
 )
 from eprjphys.vcs.manifest import default_manifest, load_manifest, validate_manifest
 from eprjphys.vcs.report_queries import read_gate
-from eprjphys.vcs.store import HardwareRepo, _atomic_write_json, snapshot_yaml
+from eprjphys.vcs.store import (
+    HardwareRepo,
+    LockConflictError,
+    _atomic_write_json,
+    _parse_utc,
+    _utc_now,
+    snapshot_yaml,
+)
 
 # Serialize acquisition in a shared engine. The repository lease covers the run.
 _acquire = RLock()
@@ -81,6 +91,8 @@ def _checkpoint(args, repo, board, owner, lease, txid):
         same = (
             last.get("settings_blob") == digest
             and not status["raw_changed"]
+            and (not repo._encryption_key() or last.get("editor_source_blob")
+                 == repo.editor_blob(status["source_sha256"], working=True))
             and last.get("board_relpath") == status["board_relpath"]
         )
         record = (
@@ -279,13 +291,17 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
         else None
     )
     managed = bool(repo._encryption_key())
+    from_blob = repo.editor_blob(current["source_sha256"], working=True) if managed else None
+    to_blob = previous.get("editor_source_blob")
+    if managed and not to_blob:
+        to_blob = repo.editor_blob(previous["source_sha256"])
     if policy.editor_sync == "required" and (not managed or not args.get("editor_restore")):
         raise ValueError("EDITOR_REQUIRED: synchronize a bound EDA panel before restoring")
     if policy.editor_sync == "required":
         from eprjphys.vcs.lifecycle import editor_source
 
-        editor_source(repo, current["source_sha256"])
-        editor_source(repo, previous["source_sha256"])
+        editor_source(repo, current["source_sha256"], blob=from_blob)
+        editor_source(repo, previous["source_sha256"], blob=to_blob)
     with workspace_lock:
         status = repo.status(board)
         if (
@@ -299,7 +315,10 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
             )
         original_yaml = snapshot_yaml(repo)
         if expected_yaml is not None and expected_yaml != original_yaml:
-            raise ValueError("STALE_YAML: commit local manifest or power intent edits first")
+            raise ValueError(
+                "STALE_YAML: 项目配置（power-intent.yaml / eprjphys.yaml）有未提交改动，"
+                "请先提交改动或使用「覆盖当前工作区」。"
+            )
         desired_yaml = desired_yaml or original_yaml
         event(
             repo,
@@ -316,6 +335,8 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
                     "board": board.name,
                     "from_sha": current["source_sha256"],
                     "to_sha": previous["source_sha256"],
+                    "from_editor_blob": from_blob,
+                    "to_editor_blob": to_blob,
                     "transaction_id": txid,
                 },
             )
@@ -329,7 +350,7 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
             encoded = json.dumps(
                 settings, sort_keys=True, allow_nan=False, ensure_ascii=False
             ).encode()
-            if repo.resolve_ref("HEAD") != head or repo.current_branch() != args["_branch"]:
+            if repo._try_resolve_head() != head or repo.current_branch() != args["_branch"]:
                 raise ValueError("STALE_HEAD: branch changed during restore")
             reverse = repo.commit(
                 board,
@@ -339,18 +360,24 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
                 lock_token=lease["lock_id"],
                 require_lock=True,
                 expected_source=previous["source_sha256"],
+                editor_source_blob=to_blob,
                 settings_blob=repo.put_blob(encoded),
                 metadata={"reverts": head, "restored_from": previous["commit_id"]},
             )
         except Exception:
-            if repo.resolve_ref("HEAD") == head:
-                actual = repo.status(board)["source_sha256"]
+            if repo._try_resolve_head() == head:
+                try:
+                    actual = repo.status(board)["source_sha256"]
+                except Exception:
+                    actual = None
                 if actual in (current["source_sha256"], previous["source_sha256"]):
                     repo.checkout(head, board)
                     if desired_yaml != original_yaml:
                         apply_yaml(repo, original_yaml)
-                    if managed:
-                        fence_path(repo).unlink(missing_ok=True)
+            if managed:
+                current_fence = read_fence(repo)
+                if current_fence and current_fence.get("transaction_id") == txid:
+                    fence_path(repo).unlink(missing_ok=True)
             raise
     cid = reverse["commit_id"]
     event(repo, txid, state="restored", reverse_id=cid)
@@ -367,13 +394,18 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
             out["editor_error"] = str(exc)
         if not read_fence(repo) and not out.get("editor_error"):
             out["editor_sync"] = "verified"
-    if policy.revalidate:
+    should_revalidate = policy.revalidate and (args.get("revalidate", True) is not False)
+    if should_revalidate:
         try:
             out["revalidation"] = _verify(repo, board, reverse, settings)
         except Exception as exc:
             out["revalidation"] = {"passed": False, "error": str(exc)}
     else:
-        out["revalidation"] = {"passed": None, "skipped_by_policy": True}
+        out["revalidation"] = {
+            "passed": None,
+            "skipped_by_policy": not policy.revalidate,
+            **({"skipped_by_request": True} if policy.revalidate else {}),
+        }
     out["ok"] = out["editor_sync"] != "pending" and out["revalidation"]["passed"] is not False
     if not out["ok"]:
         out["error_code"] = (
@@ -404,8 +436,32 @@ def savepoint(args):
         raise ValueError("Unknown transaction action")
     txid = uuid.uuid4().hex
     owner = "transaction-" + txid
+    caller_owner = str(args.get("owner") or args.get("author") or "").strip()
+    prior_lock = None
     with _acquire:
-        lease = repo.acquire_lock(board, owner, reason="Hardware transaction")
+        try:
+            lease = repo.acquire_lock(board, owner, reason="Hardware transaction")
+        except LockConflictError as exc:
+            norm_board = repo._normalize_target(board)
+            active_on_board = [
+                lk for lk in repo.list_locks(include_expired=False)
+                if lk.get("target") == norm_board
+            ]
+            other_owners = [
+                lk
+                for lk in active_on_board
+                if str(lk.get("owner") or "").strip() != caller_owner
+            ]
+            if (
+                exc.lock
+                and caller_owner
+                and str(exc.lock.get("owner") or "").strip() == caller_owner
+                and not other_owners
+            ):
+                prior_lock = dict(exc.lock)
+                lease = repo.acquire_lock(board, owner, reason="Hardware transaction", force=True)
+            else:
+                raise
     result = {}
     try:
         status = repo.status(board)
@@ -425,6 +481,42 @@ def savepoint(args):
                 error_code="EDITOR_SYNC_PENDING",
                 error="Verify the restored board with workbench transaction --action sync.",
             )
+        backup_id = None
+        if action == "revert" and head:
+            if status["source_sha256"] != args.get("expected_source", status["source_sha256"]) or (
+                "expected_branch" in args and status["branch"] != args["expected_branch"]
+            ):
+                raise ValueError("工作区或分支已变化，请刷新后重试。")
+            before = repo.get_commit(head)
+            destination = repo.get_commit(args["ref"])
+            if (destination["board_relpath"] != status["board_relpath"]
+                    or destination["summary"]["raw_kind"] != "file"):
+                raise ValueError("Only a revision of the same PCB file may be restored")
+            # Resolve HEAD or branch names before a protective commit advances them.
+            args["ref"] = destination["commit_id"]
+            source_changed = editor_source_changed(repo, before, status["source_sha256"])
+            backup_requested = args.get("snapshot_before_restore") and args.get("expected_source")
+            reexport = not backup_requested and status["raw_changed"] and managed_reexport(
+                repo, board, before, status, document_uuid=args.get("document_uuid")
+            )
+            if status["raw_changed"] and not (backup_requested or reexport):
+                raise ValueError("请先提交改动，或使用覆盖当前工作区。")
+            if backup_requested or reexport or source_changed:
+                with workspace_lock:
+                    if repo._try_resolve_head() != head or repo.current_branch() != args["_branch"]:
+                        raise ValueError("分支或最新版本已变化，请刷新后重试。")
+                    head_yaml = repo.get_commit(head).get("yaml_files") if head else None
+                    yaml_dirty = head_yaml is not None and head_yaml != snapshot_yaml(repo)
+                    if status["raw_changed"] or yaml_dirty or source_changed:
+                        backup = repo.commit(
+                            board, "覆盖前自动快照",
+                            author=args.get("author", "agent"), owner=owner,
+                            lock_token=lease["lock_id"], require_lock=True,
+                            expected_source=status["source_sha256"],
+                            metadata={"before_restore": args["ref"]},
+                        )
+                        head = backup_id = backup["commit_id"]
+                        status = repo.status(board)
         if action != "commit" and (
             not head
             or status["raw_changed"]
@@ -464,10 +556,21 @@ def savepoint(args):
                 )
         elif action == "revert":
             result = _restore(repo, board, args, owner, lease, head, args["ref"], policy, txid)
+            if backup_id:
+                result["backup_id"] = backup_id
         else:
             result = _checkpoint(args, repo, board, owner, lease, txid)
             if result.get("created") and not result.get("passed"):
-                if policy.on_ci_failure == "keep" or not head:
+                signoff = result.get("signoff") or {}
+                # A PCB-only quick check may pass CI while full signoff still
+                # lacks a schematic netcheck. Keep the failed signoff evidence
+                # and release gate, without writing a compensating PCB revision.
+                if (result.get("ok") and result.get("target") == "pr-fast"
+                        and result.get("exit_code") == 0 and result.get("status") == "pass"
+                        and signoff.get("level") == "fail" and signoff.get("required_skipped")
+                        and not signoff.get("blocking_count")):
+                    result["rollback"] = {"skipped": "signoff_incomplete"}
+                elif policy.on_ci_failure == "keep" or not head:
                     result["rollback"] = {"skipped": "policy_keep" if head else "no_baseline"}
                 else:
                     result["failed_commit_id"] = result["commit_id"]
@@ -478,8 +581,10 @@ def savepoint(args):
                         repo, board, args, owner, lease, result["commit_id"], head, policy, txid
                     )
         result["transaction_id"] = txid
-        result["head_commit_id"] = repo.resolve_ref("HEAD")
+        result["head_commit_id"] = repo._try_resolve_head()
         state = "complete" if result.get("ok") and result.get("passed") is not False else "failed"
+        if result.get("rollback", {}).get("skipped") == "signoff_incomplete":
+            state = "complete"
         if result.get("rollback", {}).get("ok"):
             state = "rolled_back"
         elif result.get("rollback", {}).get("error_code"):
@@ -509,3 +614,24 @@ def savepoint(args):
     finally:
         with _acquire:
             repo.release_lock(board, owner, lock_id=lease["lock_id"])
+            if prior_lock is not None:
+                remaining_ttl = int(prior_lock.get("ttl_seconds") or 3600)
+                if prior_lock.get("expires_at_utc"):
+                    try:
+                        expires = _parse_utc(str(prior_lock["expires_at_utc"]))
+                        rem = int((expires - _utc_now()).total_seconds())
+                        remaining_ttl = max(60, rem)
+                    except ValueError:
+                        pass
+                new_base = repo._head_source_sha256_for_target(repo._normalize_target(board))
+                with contextlib.suppress(Exception):
+                    repo.acquire_lock(
+                        board,
+                        str(prior_lock["owner"]),
+                        scope=str(prior_lock.get("scope") or "board"),
+                        base_sha256=(
+                            new_base if new_base is not None else prior_lock.get("base_sha256")
+                        ),
+                        reason=str(prior_lock.get("reason") or ""),
+                        ttl_seconds=remaining_ttl,
+                    )

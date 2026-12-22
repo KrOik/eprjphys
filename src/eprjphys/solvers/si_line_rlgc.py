@@ -22,7 +22,7 @@ def roughness_parameters(roughness="hvlp", roughness_model="huray", rq_um=None):
     if rq_um is not None:
         if roughness_model == "huray":
             raise ValueError("rq_um requires groisse or hammerstad, Huray uses radius and area")
-        if not math.isfinite(rq_um) or rq_um < 0:
+        if isinstance(rq_um, bool) or not math.isfinite(rq_um) or rq_um < 0:
             raise ValueError("rq_um must be finite and nonnegative")
         return rq_um * 1e-6, None
     radius, area = ROUGHNESS[roughness]
@@ -47,9 +47,10 @@ class LineSpec:
     def __post_init__(self):
         roughness_parameters(self.roughness, self.roughness_model, self.rq_um)
         if (
-            min(self.width_mm, self.t_mm, self.h_mm, self.z0_ohm) <= 0
-            or self.length_mm < 0
-            or not (self.eps_eff >= 1 and self.er >= 1 and 0 <= self.tan_delta <= 0.12)
+            any(not 0 < x < math.inf for x in (self.width_mm, self.t_mm, self.h_mm, self.z0_ohm))
+            or not 0 <= self.length_mm < math.inf
+            or not (1 <= self.eps_eff < math.inf and 1 <= self.er < math.inf)
+            or not 0 <= self.tan_delta <= 0.12
         ):
             raise ValueError("Invalid RLGC parameters")
 

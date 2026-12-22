@@ -59,6 +59,17 @@ def test_host_is_not_an_interactive_panel(panels, action):
     assert error.value.code == "TARGET_CLIENT_REQUIRED"
 
 
+def test_sync_can_select_a_later_tab_without_crossing_documents(panels):
+    _, manager, connect, route = panels
+    connect("first", doc="pcb-a")
+    connect("second", doc="pcb-b")
+    assert manager.status()["peer_count"] == 2
+    assert route("sync", target_client_id="second", target_document_uuid="pcb-b") == "second"
+    with pytest.raises(LeaseRoutingError) as error:
+        route("sync", target_client_id="second", target_document_uuid="pcb-a")
+    assert error.value.code == "TARGET_DOCUMENT_MISMATCH"
+
+
 def test_stale_tab_not_implicitly_replaced_for_writes(panels):
     now, manager, connect, route = panels
     connect("old")

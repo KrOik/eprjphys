@@ -31,7 +31,7 @@ _FIELDS = {
     "thresholds": (),
     "focus": ("workspace",),
     "zoom": ("x_mm", "y_mm"),
-    "restore": ("expected_source", "restore_source", "board_token"),
+    "restore": ("expected_source", "restore_source", "board_token", "transaction_id"),
     "equalize": _ROUTE_FIELDS,
     "orchestrate": _ROUTE_FIELDS,
 }

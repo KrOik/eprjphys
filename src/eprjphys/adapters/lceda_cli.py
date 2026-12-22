@@ -48,7 +48,7 @@ from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.drc import complete_drc, diff_drc_reports, same_drc
 from eprjphys.patching.drc import drc_issue_identity as drc_issue_identity
 from eprjphys.patching.line_edits import is_line_plan
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 
 # Tested baseline version of JLC EDA Pro CLI.
 LCEDA_TESTED_VERSION: str = "4.1.126"
@@ -2087,6 +2087,8 @@ class LcedaCliAdapter:
         return result
 
     def apply_patch(self, patch: AdditivePatch) -> None:
+        if widening_disabled(patch.kind):
+            raise LcedaValidationError("Unsupported patch kind")
         if self._line_uncertain:
             raise LcedaValidationError("Reconcile the unverified LINE edit first")
         if is_line_plan(patch):
@@ -2372,6 +2374,8 @@ try {
         patch_writer: Callable[[Path, AdditivePatch], None] | None = None,
     ) -> TransactionalPatchResult:
         """Full snapshot -> apply -> format validate -> repour -> native DRC -> rollback gate."""
+        if widening_disabled(patch.kind):
+            raise LcedaValidationError("Unsupported patch kind")
         if dry_run:
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,

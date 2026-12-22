@@ -26,6 +26,14 @@ class PatchKind(StrEnum):
     ROUTE_ANCHOR_SPAN = "route_anchor_span"
 
 
+# Temporary release gate. Keep in sync with the iframe and native task module.
+TRACE_WIDENING_ENABLED = False
+
+
+def widening_disabled(kind: str) -> bool:
+    return not TRACE_WIDENING_ENABLED and kind in (PatchKind.WIDEN_TRACE, PatchKind.SHOVE_TRACE)
+
+
 @dataclass(frozen=True, slots=True)
 class AdditivePatch:
     patch_id: str

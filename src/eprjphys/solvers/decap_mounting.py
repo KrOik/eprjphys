@@ -13,7 +13,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 
 import numpy as np
@@ -64,6 +64,21 @@ class Fanout:
             method=self.method,
             current_fraction=float(weight),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class PlaneShort:
+    """Ideal circular shorting port between adjacent, continuous plane sheets."""
+
+    x_mm: float
+    y_mm: float
+    radius_mm: float
+
+    def __post_init__(self):
+        if not all(math.isfinite(v) for v in (self.x_mm, self.y_mm, self.radius_mm)) or (
+            self.radius_mm <= 0
+        ):
+            raise ValueError("Expected finite plane short coordinates and a positive radius")
 
 
 def _reflex(poly):
@@ -467,7 +482,8 @@ class MountingIndex:
             for path in paths:
                 xy = path.contact[1:]
                 via = contacts[xy][2]
-                if abs(self.z[layer] - self.z[pad.layer]) <= path.depth:
+                lo, hi = sorted((self.z[pad.layer], self.z[path.contact[0]]))
+                if lo <= self.z[layer] <= hi:
                     r = via.pad_mm / 2 + self.clearance if pad is power else via.drill_mm / 2
                     footprint = footprint.difference(Point(xy).buffer(r + 1e-7, quad_segs=8))
         if not footprint.is_empty and plane.covers(footprint):
@@ -619,8 +635,101 @@ def _area(p, g):
     return (abs(cross) + math.dist(p.points[-1], g.points[-1]) * (p.depth + g.depth)) / 2
 
 
-def extract_mounting(index, power, ground):
-    """Return loop H, area, primary power/ground contacts and audit diagnostics."""
+def _fixture_lead(index, pad, path, depth):
+    """Start at the ideal pin boundary and include the finite width of the via land."""
+    via = index._contacts(pad.net, pad.layer)[path.contact[1:]][2]
+    pin = _land(pad)
+    land = Point(path.contact[1:]).buffer(via.pad_mm / 2)
+    points = []
+    widths = []
+    for a, b, width in zip(path.points[:-1], path.points[1:], path.widths, strict=True):
+        line = LineString([a, b])
+        if line.length < 1e-12:
+            continue
+        cuts = {0.0, line.length}
+        for shape in (pin, land):
+            for xy in shapely.get_coordinates(line.intersection(shape.boundary)):
+                cuts.add(line.project(Point(xy)))
+        cuts = sorted(cuts)
+        for start, end in zip(cuts, cuts[1:], strict=False):
+            if end - start < 1e-10:
+                continue
+            mid = line.interpolate((start + end) / 2)
+            if pin.covers(mid):
+                # The current can leave anywhere on the equipotential pin.
+                points.clear()
+                widths.clear()
+                continue
+            points.append(line.interpolate(start).coords[0])
+            widths.append(max(width, via.pad_mm) if land.covers(mid) else width)
+    points.append(path.contact[1:])
+    return replace(path, points=tuple(points), widths=tuple(widths), depth=depth)
+
+
+def _shorted_pair(index, power, ground, p, g, ref, short):
+    """Magnetic energy above the reference plus a two-plane radial current sheet.
+
+    Between PEC sheets the repeated normal images give the 1/r field of a
+    long wire. Integrating between disjoint circular contacts i and the common
+    short s gives Lii = mu0*h/(2*pi) * log(d_is²/(r_i*r_s)). Polarization
+    gives Lij with d_is*d_js in the numerator and d_ij*r_s below. Use the
+    plane land radius as the sheet injection radius. The lower barrel is
+    replaced by this term, so adding plane spreading again would double count.
+    """
+    target = p[0].contact[0]
+    z0, zp = index.z[power.layer], index.z[target]
+    if (
+        ref is None
+        or not min(z0, zp) < index.z[ref] < max(z0, zp)
+        or any(path.landing != "pour" or path.contact[0] != target for path in p)
+        or any(min(index.z[ref], zp) < z < max(index.z[ref], zp) for z in index.z.values())
+    ):
+        raise ValueError("Plane short needs a continuous reference next to the power plane")
+    center = (short.x_mm, short.y_mm)
+    port = Point(center).buffer(short.radius_mm)
+    xy = [path.contact[1:] for path in p]
+    ground_xy = {path.contact[1:] for path in g}
+    vias = [index._contacts(power.net, power.layer)[pt][2] for pt in xy]
+    radii = np.asarray([via.pad_mm / 2 for via in vias])
+    gap = abs(zp - index.z[ref])
+    footprint = MultiPoint([*xy, center]).convex_hull.buffer(max(gap, short.radius_mm, *radii))
+    for pad, layer in ((power, target), (ground, ref)):
+        plane = index._layer(pad.net, layer)[0]
+        region = footprint
+        for via in index.vias[layer]:
+            pt = (via.x_mm, via.y_mm)
+            if via.net == power.net and pt in xy:
+                r = via.drill_mm / 2 if pad is power else via.pad_mm / 2 + index.clearance
+            elif via.net == ground.net and pt in ground_xy:
+                r = via.drill_mm / 2 if pad is ground else via.pad_mm / 2 + index.clearance
+            else:
+                continue
+            region = region.difference(Point(pt).buffer(r + 1e-7, quad_segs=8))
+        if region.is_empty or not plane.covers(port) or not plane.covers(region):
+            raise ValueError("Plane short requires intact copper around the return path")
+    distances = np.asarray([math.dist(pt, center) for pt in xy])
+    separation = cdist(xy, xy)
+    np.fill_diagonal(separation, np.inf)
+    if np.any(distances <= radii + short.radius_mm) or np.any(
+        separation <= radii[:, None] + radii[None, :]
+    ):
+        raise ValueError("Overlapping plane contacts are outside the radial sheet model")
+    np.fill_diagonal(separation, radii)
+    spreading = 0.2 * gap * np.log(np.outer(distances, distances) / (separation * short.radius_mm))
+    depth = abs(index.z[ref] - z0)
+    leads = [_fixture_lead(index, power, path, depth) for path in p]
+    leads.extend(_fixture_lead(index, ground, path, depth) for path in g)
+    matrix = partial_matrix_nh(leads, index.z, power.layer, plane_z_mm=index.z[ref])
+    matrix[: len(p), : len(p)] += spreading
+    return matrix, spreading
+
+
+def extract_mounting(index, power, ground, *, plane_short: PlaneShort | None = None):
+    """Return loop H, area, primary power/ground contacts and audit diagnostics.
+
+    Supply a plane short only for a short-circuit fixture with equipotential
+    component pins. Board PDN assembly resolves its own plane return separately.
+    """
     p, ps = index.fanouts(power)
     g, gs = index.fanouts(ground)
     details = dict(
@@ -631,6 +740,8 @@ def extract_mounting(index, power, ground):
         max_vias_per_side=_MAX_PER_SIDE,
     )
     if not p or not g or power.layer != ground.layer:
+        if plane_short is not None:
+            raise ValueError("Plane short requires both routed fanouts on one mounting layer")
         if power.layer == ground.layer:
             details["power_contact"] = p[0].contact if p else index.coplanar_contact(power)
             details["ground_contact"] = index.coplanar_contact(ground, allow_traces=True) or (
@@ -638,11 +749,20 @@ def extract_mounting(index, power, ground):
             )
         return 0.0, 0.0, None, None, details
     ref = index.reference_plane(power, ground, p, g)
-    matrix = partial_matrix_nh(
-        p + g, index.z, power.layer, plane_z_mm=index.z[ref] if ref is not None else None
-    )
+    if plane_short is None:
+        matrix = partial_matrix_nh(
+            p + g, index.z, power.layer, plane_z_mm=index.z[ref] if ref is not None else None
+        )
+    else:
+        matrix, spreading = _shorted_pair(index, power, ground, p, g, ref, plane_short)
     value, weights = split_currents(matrix, len(p))
     wp, wg = weights[: len(p)], weights[len(p) :]
+    if plane_short is not None:
+        details.update(
+            plane_short_mm=(plane_short.x_mm, plane_short.y_mm, plane_short.radius_mm),
+            plane_spreading_nh=float(wp @ spreading @ wp),
+            plane_matrix_nh=spreading.tolist(),
+        )
     area = sum(wp[i] * wg[j] * _area(a, b) for i, a in enumerate(p) for j, b in enumerate(g))
     estimated = any(x.method == "missing_routing_estimate" for x in p + g)
     details.update(
@@ -655,6 +775,8 @@ def extract_mounting(index, power, ground):
         uncoupled_nh=float((weights**2) @ matrix.diagonal()),
         mutual_nh=float(value - (weights**2) @ matrix.diagonal()),
     )
+    if plane_short is not None:
+        details["magnetic_model"] = "pec_images_shorted_plane_pair"
     return (
         max(0.0, value) * 1e-9,
         float(area),

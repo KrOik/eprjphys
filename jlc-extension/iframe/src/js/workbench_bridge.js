@@ -12,12 +12,176 @@
       }
     }
 
+    const VOLATILE_EPCB_RECORDS = new Set([
+      'HEAD', 'CANVAS', 'PREFERENCE', 'VIEWPORT', 'GRID', 'SNAPSHOT', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO',
+    ]);
+    const VOLATILE_EPCB_KEYS = new Set([
+      'updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion', 'c_para',
+    ]);
+
+    function canonicalJsonValue(val, native = false) {
+      if (val === null || typeof val !== 'object') return JSON.stringify(val);
+      if (Array.isArray(val)) return '[' + val.map(item => canonicalJsonValue(item, native)).join(',') + ']';
+      const keys = Object.keys(val).filter(k => native || !VOLATILE_EPCB_KEYS.has(k)).sort();
+      return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalJsonValue(val[k], native)).join(',') + '}';
+    }
+
+    function fillCoordinate(val) {
+      return Array.isArray(val) ? val.map(fillCoordinate) :
+        typeof val === 'number' ? Number(val.toFixed(6)) : val;
+    }
+
+    function canonicalizeEditorJsonl(text) {
+      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (lines.length === 0) return null;
+      const out = [];
+      let native = false;
+      let keyed = true;
+      const ids = new Set();
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (line[0] !== '[' && line[0] !== '{') return null;
+        let parsed;
+        // getDocumentSource() may omit the final record's trailing pipe.
+        if (line[0] === '{' && line.includes('||') &&
+            (line.endsWith('|') || i === lines.length - 1)) {
+          // Only a single PCB with unique primitive IDs can be compared out of order.
+          const sep = line.indexOf('||');
+          if (sep < 1) return null;
+          try {
+            const header = JSON.parse(line.slice(0, sep));
+            if (typeof header?.type !== 'string') return null;
+            native = true;
+            const kind = header.type.toUpperCase();
+            if (['CANVAS', 'VIEWPORT', 'ACTIVE_LAYER', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO'].includes(kind)) continue;
+            const raw = line.slice(sep + 2).trim().replace(/\|$/, '');
+            const payload = raw ? JSON.parse(raw) : null;
+            delete header.ticket;
+            delete header.firstTicket;
+            const key = JSON.stringify([kind, header.id]);
+            if (out.length === 0) {
+              keyed = kind === 'DOCHEAD' && payload?.docType === 'PCB' && Boolean(payload.uuid);
+            } else if (kind === 'DOCHEAD' || typeof header.id !== 'string' || ids.has(key)) {
+              keyed = false;
+            }
+            ids.add(key);
+            const fills = kind === 'POURED' ? payload?.pourFill :
+              kind === 'LAYER_FILL' ? payload?.fill : null;
+            if (Array.isArray(fills)) for (const fill of fills) {
+              if (!Array.isArray(fill?.path)) continue;
+              if (/^[0-9a-f]{16}$/i.test(fill.id)) delete fill.id;
+              fill.path = fillCoordinate(fill.path);
+            }
+            // getDocumentSource() can issue a new client ID and version on every read.
+            // Only DOCHEAD owns these session fields. Keep uuid, docType and PCB data.
+            if (kind === 'DOCHEAD' && payload && typeof payload === 'object') {
+              delete payload.client;
+              delete payload.version;
+              delete payload.editVersion;
+            }
+            for (const key of ['updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion']) {
+              delete header[key];
+              if (['DOCHEAD', 'META', 'HEAD'].includes(kind) && payload && typeof payload === 'object') {
+                delete payload[key];
+              }
+            }
+            out.push(canonicalJsonValue([header, payload], true));
+            continue;
+          } catch (_) { return null; }
+        }
+        keyed = false;
+        try { parsed = JSON.parse(line); } catch (_) { return null; }
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && VOLATILE_EPCB_RECORDS.has(parsed[0].toUpperCase())) {
+          continue;
+        }
+        out.push(canonicalJsonValue(parsed));
+      }
+      if (!out.length) return null;
+      if (!native || keyed) out.sort();
+      return out.join('\n');
+    }
+
+    function sameEditorSource(a, b) {
+      if (a === b) return true;
+      if (typeof a !== 'string' || typeof b !== 'string') return false;
+      const na = a.replace(/\r\n/g, '\n').trimEnd();
+      const nb = b.replace(/\r\n/g, '\n').trimEnd();
+      if (na === nb) return true;
+      const ca = canonicalizeEditorJsonl(na);
+      if (ca === null) return false;
+      const cb = canonicalizeEditorJsonl(nb);
+      return cb !== null && ca === cb;
+    }
+
+    function nativeRestoreInfo(text) {
+      const spacing = new Map();
+      let pcb = false, fills = false;
+      try {
+        for (const line of text.trim().split('\n')) {
+          if (!line.trim()) continue;
+          const sep = line.indexOf('||');
+          if (sep < 1) return null;
+          const header = JSON.parse(line.slice(0, sep));
+          if (header.type === 'POURED' || header.type === 'LAYER_FILL') fills = true;
+          if (header.type !== 'DOCHEAD' && header.type !== 'RULE_SELECTOR') continue;
+          const payload = JSON.parse(line.slice(sep + 2).trim().replace(/\|$/, '') || 'null');
+          if (header.type === 'DOCHEAD') pcb = payload?.docType === 'PCB';
+          if (header.type !== 'RULE_SELECTOR' || typeof payload?.ruleKeyValue?.SAFE !== 'string') continue;
+          const id = JSON.parse(header.id);
+          if (id[0] === 'RULE_SELECTOR' && id[1]?.[0] === 'REGION') {
+            spacing.set(id[1][1], payload.ruleKeyValue.SAFE);
+          }
+        }
+      } catch (_) { return null; }
+      return pcb ? { spacing, fills } : null;
+    }
+
+    // Native imports can lose region bindings and leave generated copper empty.
+    // Repair only missing bindings from this revision, then verify every record
+    // before saving. A non-empty, conflicting rule must never be replaced here.
+    async function finishNativeRestore(command, afterSet, confirmRebuild) {
+      const target = nativeRestoreInfo(command.restore_source);
+      if (!target || sameEditorSource(afterSet, command.restore_source)) return afterSet;
+      const current = nativeRestoreInfo(afterSet);
+      const drc = eda.pcb_Drc;
+      const check = async () => assertBinding(command, await readEdaProjectContext());
+      const missing = [...target.spacing].filter(([id]) => !current?.spacing.has(id));
+      if (missing.length && drc?.getRegionRules && drc?.overwriteRegionRules) {
+        await check();
+        const rules = await drc.getRegionRules();
+        const repaired = rules.map(r => ({ ...r }));
+        for (const [id, name] of missing) {
+          const rows = repaired.filter(r => r.type === 'region' && r.name === id);
+          if (rows.length !== 1 || rows[0]['Safe Spacing'] != null) {
+            throw new Error('区域安全间距规则与目标不一致，尚未保存。');
+          }
+          rows[0]['Safe Spacing'] = name;
+        }
+        await check();
+        if (await drc.overwriteRegionRules(repaired) !== true) {
+          throw new Error('区域规则恢复失败，尚未保存。');
+        }
+      }
+      if (target.fills && eda.pcb_PrimitivePour?.rebuildAllCopperRegions) {
+        await check();
+        if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
+          throw new Error('覆铜重建失败，尚未保存。');
+        }
+      }
+      await check();
+      const verified = await eda.sys_FileManager.getDocumentSource();
+      if (!sameEditorSource(verified, command.restore_source) && !await confirmRebuild(verified)) {
+        throw new Error('原生 PCB 回读与目标不一致，尚未保存。请核对区域规则及覆铜。');
+      }
+      return verified;
+    }
+
     function currentToken(ctx) {
       return !state.boardDirty && state.loadedDocumentUuid === ctx.documentUuid &&
         state.loadedBoardIdentity?.projectUuid === ctx.projectUuid ? state.boardToken : null;
     }
 
-    async function execute(command) {
+    async function execute(command, retryRestore = false, verifyLegacyRestore = null, checkCopper = null) {
       const result = { id: command.id, ok: false };
       try {
         const ctx = await readEdaProjectContext();
@@ -43,7 +207,7 @@
             }
             if (before && typeof before === 'string') {
               const after = await eda.sys_FileManager.getDocumentSource();
-              if (before !== after) {
+              if (!sameEditorSource(before, after)) {
                 markCanvasDirty();
                 throw new Error('同步期间 PCB 已修改，请重试。');
               }
@@ -53,44 +217,112 @@
           }
           case 'restore': {
             const fm = eda.sys_FileManager;
+            // A failed write or save can leave either expected_source or restore_source
+            // on the canvas while boardDirty is true. Allow retry when live matches either,
+            // or when the user explicitly confirmed force-overwriting a drifted canvas on resume.
+            const sameBound = state.boardToken === command.board_token &&
+              state.loadedDocumentUuid === ctx.documentUuid &&
+              state.loadedBoardIdentity?.projectUuid === ctx.projectUuid;
+            const retryDirty = retryRestore && state.boardDirty && sameBound;
+            const forceRestore = retryRestore && command.force === true;
             if (state.txRunning || state.analysisRun || state.activeBusyTasks ||
-                !command.board_token || currentToken(ctx) !== command.board_token ||
-                !command.restore_source || !command.expected_source ||
+                (!forceRestore && (!command.board_token || (!retryDirty && currentToken(ctx) !== command.board_token))) ||
+                !command.restore_source || (!forceRestore && !command.expected_source) ||
                 typeof fm?.getDocumentSource !== 'function' || typeof fm?.setDocumentSource !== 'function' ||
                 typeof eda.pcb_Document?.save !== 'function') {
               throw new Error('无法安全恢复当前 PCB，请检查前台文档与宿主接口。');
             }
             state.txRunning = true;
             let attempted = false;
+            let savedSource;
+            let acceptedCopper;
+            const confirmRebuild = async source => {
+              if (!checkCopper || !command.transaction_id || !source ||
+                  !nativeRestoreInfo(command.restore_source)?.fills) return false;
+              const digest = await checkCopper(source);
+              // The modal may have been open while the user edited or changed tabs.
+              assertBinding(command, await readEdaProjectContext());
+              if (!sameEditorSource(source, await fm.getDocumentSource())) {
+                throw new Error('核对覆铜时画布已变化，尚未保存，请重新同步。');
+              }
+              acceptedCopper = digest || undefined;
+              return Boolean(acceptedCopper);
+            };
             try {
-              await verifyCanvasBeforeWrite();
+              // Restore has the complete, bound pre-write source. Another ZIP export
+              // may have a different CRC even when this native document is unchanged.
+              const revision = state.canvasRevision;
               const live = await fm.getDocumentSource();
               assertBinding(command, await readEdaProjectContext());
-              if (currentToken(ctx) !== command.board_token ||
-                  (live !== command.expected_source && live !== command.restore_source)) {
+              if (revision !== state.canvasRevision || typeof live !== 'string' || !live.trim()) {
+                throw new Error('画布状态已变化，请重新同步。');
+              }
+              let alreadyAtTarget = sameEditorSource(live, command.restore_source);
+              const atExpected = sameEditorSource(live, command.expected_source);
+              if (retryRestore && !alreadyAtTarget && !atExpected) {
+                // A previous import may already have completed copper rebuild.
+                // Confirm that result instead of overwriting the same PCB again.
+                alreadyAtTarget = await confirmRebuild(live);
+              }
+              if (!forceRestore && (
+                  (retryDirty ? state.boardToken !== command.board_token
+                              : currentToken(ctx) !== command.board_token) ||
+                  (!atExpected && !alreadyAtTarget))) {
                 throw new Error('画布有未提交修改，已中止恢复。');
               }
               attempted = true;
-              if (live !== command.restore_source && await fm.setDocumentSource(command.restore_source) !== true) {
+              if (!alreadyAtTarget && await fm.setDocumentSource(command.restore_source) !== true) {
                 throw new Error('宿主拒绝恢复 PCB 源码。');
               }
               assertBinding(command, await readEdaProjectContext());
-              if (await fm.getDocumentSource() !== command.restore_source) {
+              let afterSet = await fm.getDocumentSource();
+              const exactSetMatch = sameEditorSource(afterSet, command.restore_source);
+              if (!afterSet || (!exactSetMatch && !alreadyAtTarget && sameEditorSource(afterSet, live))) {
                 throw new Error('恢复后源码回读不一致。');
               }
+              if (alreadyAtTarget && !sameEditorSource(afterSet, live)) {
+                throw new Error('核对后画布已变化，尚未保存，请重新同步。');
+              }
+              if (!exactSetMatch && !acceptedCopper) {
+                afterSet = await finishNativeRestore(command, afterSet, confirmRebuild);
+              }
               assertBinding(command, await readEdaProjectContext());
-              if (await eda.pcb_Document.save() !== true ||
-                  await fm.getDocumentSource() !== command.restore_source) {
-                throw new Error('PCB 保存或回读失败，工作区仍受保护。');
+              if (await eda.pcb_Document.save(command.document_uuid) !== true) {
+                throw new Error('EDA 未确认保存 PCB，工作区仍受保护。');
+              }
+              savedSource = await fm.getDocumentSource();
+              if (!savedSource || (!sameEditorSource(savedSource, command.restore_source) && !sameEditorSource(savedSource, afterSet))) {
+                throw new Error('保存后 PCB 回读不一致，工作区仍受保护。');
               }
               assertBinding(command, await readEdaProjectContext());
             } finally {
               state.txRunning = false;
               if (attempted) markCanvasDirty();
             }
-            const data = await handleReadCurrentPcb({ silent: true, autoAnalyze: false, binding: command });
+            const binding = { ...command, accepted_copper: acceptedCopper };
+            let data = await handleReadCurrentPcb({ silent: true, autoAnalyze: false, binding });
+            if (!data?.board_token && !state.txRunning) {
+              // Delayed pcb_Event callbacks from setDocumentSource/save can bump canvasRevision
+              // mid-export; retry once if the restored source is still intact on the canvas.
+              try {
+                const retrySrc = await fm.getDocumentSource();
+                if (retrySrc && sameEditorSource(retrySrc, savedSource)) {
+                  data = await handleReadCurrentPcb({ silent: true, autoAnalyze: false, binding });
+                }
+              } catch (_) {}
+            }
             if (!data?.board_token || data.workspace_error || data.board_token !== currentToken(ctx)) {
+              if (data?.workspace_error) throw new Error(data.workspace_error);
               throw new Error('恢复后重新导出未通过校验，请核对目标版本。');
+            }
+            if (command.transaction_id && data.workspace?.fence_cleared !== true) {
+              // Older engines clear the pending file but omit the receipt from /inspect.
+              // Verify both the saved source and the same repository's HEAD before accepting.
+              if (!data.workspace || 'fence_cleared' in data.workspace || !verifyLegacyRestore ||
+                  !sameEditorSource(savedSource, command.restore_source) ||
+                  !await verifyLegacyRestore(data.workspace) || data.board_token !== currentToken(ctx)) {
+                throw new Error('恢复后重新导出未通过校验，请核对目标版本。');
+              }
             }
             result.source_verified = true;
             break;
@@ -110,9 +342,6 @@
             if (!Router.order.includes(command.workspace)) throw new Error('未知工作区。');
             if (eda.sys_IFrame?.showIFrame && await eda.sys_IFrame.showIFrame('eprjphys_main_panel') === false) {
               throw new Error('宿主未能显示工作台。');
-            }
-            if (window.EprjPhysShell && typeof window.EprjPhysShell.markPanelExpanded === 'function') {
-              window.EprjPhysShell.markPanelExpanded();
             }
             Router.navigate(command.workspace);
             result.workspace = Router.current();
@@ -317,5 +546,5 @@
       }, {once: true});
       setTimeout(poll, 0);
     }
-    return { start, assertBinding, execute, beforeSwitch };
+    return { start, assertBinding, execute, beforeSwitch, sameEditorSource };
   })();

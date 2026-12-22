@@ -22,12 +22,12 @@
       const ids = result.applied_patch_ids;
       if (!result.before || !result.after || !scene?.traces || !Array.isArray(ids) || result.skipped_patches?.length ||
           ids.length !== patches.length || !patches.length) return null;
-      const original = [], changed = [];
+      const original = [], changed = [], addedPours = [];
       for (const p of patches) {
-        if (!ids.includes(p.patch_id) || p.kind !== 'widen_trace' || !p.routes_mm?.length ||
+        if (!ids.includes(p.patch_id) || (p.kind !== 'widen_trace' && p.kind !== 'shove_trace') || !p.routes_mm?.length ||
             ![p.x_mm,p.y_mm,p.current_width_mm,p.target_width_mm].every(Number.isFinite)) return null;
         for (const route of p.routes_mm) {
-          const {original:seg,points,widths} = route;
+          const {original:seg,points,widths,chamfers} = route;
           if (seg?.length !== 5 || !widths?.length || points?.length !== widths.length + 1 ||
               !points.every(pt=>pt?.length === 2 && pt.every(Number.isFinite)) ||
               !widths.every(w=>Number.isFinite(w) && w > 0)) return null;
@@ -39,10 +39,23 @@
             const [x1,y1] = points[i], [x2,y2] = points[i+1];
             changed.push({...matches[0],x1,y1,x2,y2,w});
           });
+          if (Array.isArray(chamfers)) {
+            for (const ring of chamfers) {
+              if (!Array.isArray(ring) || ring.length < 3) continue;
+              const ext = ring.map(pt => [Number(pt[0]), Number(pt[1])]);
+              if (ext.every(pt => pt.every(Number.isFinite))) {
+                addedPours.push({ net: p.net, layer: p.layer, ext, holes: [] });
+              }
+            }
+          }
         }
       }
       const replace = new Set(original);
-      const after = {...scene,traces:scene.traces.filter(t=>!replace.has(t)).concat(changed)};
+      const after = {
+        ...scene,
+        traces: scene.traces.filter(t=>!replace.has(t)).concat(changed),
+        pours: (Array.isArray(scene.pours) ? scene.pours : []).concat(addedPours),
+      };
       return [{scene,segments:original},{scene:after,segments:changed}];
     }
     function rows(result) {

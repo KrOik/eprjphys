@@ -59,7 +59,9 @@ const sandbox = {{
     boardToken: 'tok1',
   }},
   CHECK_TARGET_LABELS: {{ 'tapeout-signoff': '投板终审' }},
-  selectedCheckStages: () => ['integrity','bom_netlist','semantic_diff','physics','constraints','native_drc'],
+  selectedCheckStages: () => [
+    'integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc',
+  ],
   checkTargetLabel: (t) => t === 'tapeout-signoff' ? '投板终审' : String(t || ''),
   escapeHtml: (s) => String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -179,7 +181,7 @@ console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHT
     fail_html = res["failHtml"]
     pass_html = res["passHtml"]
 
-    assert "只读完整性校验通过" not in fail_html
+    assert "完整性校验通过" not in fail_html
     assert "完整性校验未通过" in fail_html
     assert "FORMAT_JSON_LINE_INVALID" in fail_html
     assert "Malformed JSON record in PCB file" in fail_html
@@ -189,7 +191,7 @@ console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHT
     assert "PCB/1.epcb:99" in fail_html
     assert "签核检查项" not in fail_html
 
-    assert "只读完整性校验通过" in pass_html
+    assert "完整性校验通过" in pass_html
 
 
 def test_versions_workdir_matches_active_branch_and_inspector_state() -> None:
@@ -982,7 +984,9 @@ const sandbox = {{
     boardToken: 'tok1',
   }},
   CHECK_TARGET_LABELS: {{ 'tapeout-signoff': '投板终审' }},
-  selectedCheckStages: () => ['integrity','bom_netlist','semantic_diff','physics','constraints','native_drc'],
+  selectedCheckStages: () => [
+    'integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc',
+  ],
   checkTargetLabel: (t) => t === 'tapeout-signoff' ? '投板终审' : String(t || ''),
   escapeHtml: (s) => String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -1154,4 +1158,1035 @@ console.log(JSON.stringify({{
     assert isinstance(call["item"]["zoom_box_mil"], list) and len(call["item"]["zoom_box_mil"]) == 4
     assert "GND 顶层铺铜" in call["opts"]["label"]
     assert "顶层禁止铺铜区" in call["opts"]["label"]
+
+
+
+def test_revision_actions_and_confirmation_in_browser():
+    from test_inspectable_items_ui import _run_playwright
+
+    _run_playwright(r"""
+const { chromium } = require(process.env.PW_MODULE);
+const assert = require('node:assert/strict');
+const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
+(async () => {
+  const channel = process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome';
+  const browser = await chromium.launch({channel});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(4000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setContent(html.replace('EngineController.init();', `
+      window.sent = [];
+      window.ready = () => !state.vcs.revisionBusy;
+      const old = {commit_id:'aaaa1111', message:'old'};
+      const current = {commit_id:'bbbb2222', message:'new'};
+      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main',
+        headCommit:current, commits:[current,old], boardStatus:{source_sha256:'live'} });
+      const selection = {ws:'versions',kind:'commit',id:old.commit_id,item:old};
+      hasEda = () => false;
+      getValidatedBridgeBase = () => 'http://127.0.0.1:8765';
+      vcsRefreshAll = async () => {};
+      notifyVcsUpdated = () => {};
+      bridgeRequest = async (path, method, args) => {
+        if (path.endsWith('/status')) return {
+          head_commit:current,branch:'main',board_status:state.vcs.boardStatus
+        };
+        window.sent.push(args);
+        if (args.action === 'copy') return {filename:'test-aaaa1111.epcb2',content_base64:'AAEC'};
+        return {commit_id:'cc33'};
+      };
+      const panel = document.createElement('div');
+      panel.style.cssText='position:fixed;z-index:500;top:0;left:0;width:340px;background:#333;';
+      document.body.appendChild(panel);
+      panel.innerHTML = WsVersions.renderInspector(selection, {
+        board:{displayName:'test.epcb2'},revision:{branch:'main'}
+      });
+      WsVersions.bindInspector(panel, selection);
+    `));
+    assert.deepEqual(errors, []);
+    const action = name => page.locator('[data-wsv-revision="'+name+'"]').click();
+    const confirm = () => page.click('#btnConfirmOk');
+    await action('overwrite');
+    await confirm();
+    assert.match(await page.innerText('#edsConfirmTitle'), /确认覆盖/);
+    await page.click('#btnConfirmCancel');
+    await page.waitForFunction(() => ready());
+    assert.equal(await page.evaluate(() => sent.length), 0);
+    await action('overwrite');
+    await confirm();
+    await confirm();
+    await page.waitForFunction(() => ready());
+    const req = await page.evaluate(() => sent[0]);
+    assert.equal(req.ref, 'aaaa1111');
+    assert.equal(req.expected_head, 'bbbb2222');
+    assert.equal(req.expected_source, 'live');
+    assert.equal(req.overwrite_confirmed, true);
+    await action('restore');
+    await confirm();
+    await page.waitForFunction(() => ready());
+    assert.equal(await page.evaluate(() => sent[1].action), 'restore');
+    const downloading = page.waitForEvent('download');
+    await action('copy');
+    const download = await downloading;
+    assert.equal(download.suggestedFilename(), 'test-aaaa1111.epcb2');
+    assert.deepEqual([...require('fs').readFileSync(await download.path())], [0,1,2]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+})().catch(e => {console.error(e); process.exitCode = 1;});
+""")
+
+
+def test_vcs_tag_gate_required_checks_and_ref_validation() -> None:
+    """Release tag must send required_checks (not ignored gate_target), default ref to HEAD,
+    and pre-flight validate option-injection / reserved / .lock ref names."""
+    vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const requests = [];
+const banners = [];
+const sandbox = {{
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  setInterval: () => 1,
+  clearInterval() {{}},
+  URL: {{ createObjectURL: () => '', revokeObjectURL() {{}} }},
+  Blob: function() {{}},
+  window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
+  document: {{ createElement: () => ({{ click() {{}}, remove() {{}} }}), body: {{ appendChild() {{}}, removeChild() {{}} }} }},
+  hasEda: () => false,
+  VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
+  VCS_REPO_STORAGE_KEY: 'vcs_repo',
+  VCS_BOARD_STORAGE_KEY: 'vcs_board',
+  VCS_OWNER_STORAGE_KEY: 'vcs_owner',
+  state: {{
+    filename: 'board.epro2',
+    boardToken: 'tok1',
+    defaultOwner: 'human:engineer',
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'board.epro2',
+      initialized: true,
+      branch: 'main',
+      diffBaseRef: 'old11111',
+      diffHeadRef: 'old22222',
+      tagRequireChecks: true,
+      tagGateTarget: 'tapeout-signoff',
+      tagUseWaiver: false,
+      headCommit: {{ commit_id: 'head9999' }},
+      commits: [],
+      branches: [],
+      tags: [],
+      locks: [],
+      ledger: [],
+    }},
+  }},
+  AppStore: {{ refresh() {{}} }},
+  Router: {{ updateBadges() {{}}, updateToolbar() {{}} }},
+  Bus: {{ emit() {{}} }},
+  EDS: {{ formatOwnerShort: (s) => String(s || ''), formatDuration: (s) => String(s) }},
+  showBanner(msg, lvl) {{ banners.push({{ msg, lvl }}); }},
+  showErrorBanner(err, ctx) {{ banners.push({{ err: String(err && err.message || err), ctx }}); }},
+  bridgeRequest: async (path, method, body) => {{
+    requests.push({{ path, method, body }});
+    if (path.endsWith('/status')) return {{ initialized: true, branch: 'main', head_commit: {{ commit_id: 'head9999' }}, locks: [], branches: [], tags: [] }};
+    if (path.endsWith('/log')) return {{ commits: [] }};
+    if (path.endsWith('/ledger')) return {{ ledger: [] }};
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
+
+(async () => {{
+  const invalidNames = ['-leading-dash', '--exec=evil', 'HEAD', '@', '.hidden', 'feat/.dot', 'release.lock', 'feat/x.lock'];
+  const invalidResults = {{}};
+  for (const nm of invalidNames) {{
+    invalidResults[nm] = {{
+      branchErr: sandbox.vcsValidateRefName(nm, 'branch'),
+      tagErr: sandbox.vcsValidateRefName(nm, 'tag'),
+    }};
+  }}
+  const validBranch = sandbox.vcsValidateRefName('feat/usb-routing', 'branch');
+  const validTag = sandbox.vcsValidateRefName('v1.2.3-rc1', 'tag');
+
+  // Pre-flight rejection makes 0 network calls
+  const badCreate = await sandbox.vcsCreateBranch('-evil-branch');
+  const reqsAfterBad = requests.length;
+
+  // Tag creation with gateTarget sends required_checks=['ci/tapeout-signoff'] and defaults ref='HEAD'
+  const tagOk = await sandbox.vcsCreateReleaseTag({{ name: 'v1.0.0' }});
+  const tagReq = requests.find((r) => r.path === '/api/v1/vcs/tags');
+
+  console.log(JSON.stringify({{
+    invalidResults,
+    validBranch,
+    validTag,
+    badCreate,
+    reqsAfterBad,
+    tagOk,
+    tagBody: tagReq && tagReq.body,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    for nm, pair in res["invalidResults"].items():
+        assert pair["branchErr"], f"Expected branch rejection for {nm!r}"
+        assert pair["tagErr"], f"Expected tag rejection for {nm!r}"
+    assert res["validBranch"] == ""
+    assert res["validTag"] == ""
+    assert res["badCreate"] is False
+    assert res["reqsAfterBad"] == 0
+    assert res["tagOk"] is True
+    tag_body = res["tagBody"]
+    assert tag_body is not None
+    assert tag_body["ref"] == "HEAD"
+    assert tag_body["required_checks"] == ["ci/tapeout-signoff"]
+    assert "gate_target" not in tag_body
+
+
+def test_vcs_async_race_double_submit_and_filename_sanitization() -> None:
+    """Verify double-submit commit guard, out-of-order refresh/diff seq guards,
+    editorPending branch-switch guard, and visual-diff filename sanitization."""
+    vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const requests = [];
+const downloads = [];
+const banners = [];
+const navCalls = [];
+const registered = {{}};
+
+function defer() {{
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {{ resolve = res; reject = rej; }});
+  return {{ promise, resolve, reject }};
+}}
+
+let syncGate = null;
+const statusGates = [];
+const diffGates = [];
+
+const sandbox = {{
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  setInterval: () => 1,
+  clearInterval() {{}},
+  URL: {{ createObjectURL: () => 'blob:test', revokeObjectURL() {{}} }},
+  Blob: function(parts) {{ this.parts = parts; }},
+  window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
+  document: {{
+    createElement: (tag) => ({{
+      tag,
+      download: '',
+      href: '',
+      click() {{ downloads.push(this.download); }},
+      remove() {{}},
+      addEventListener() {{}},
+    }}),
+    body: {{ appendChild() {{}}, removeChild() {{}} }},
+  }},
+  hasEda: () => true,
+  handleReadCurrentPcb: async () => {{
+    if (syncGate) await syncGate.promise;
+    return {{ board_token: sandbox.state.boardToken }};
+  }},
+  VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
+  VCS_REPO_STORAGE_KEY: 'vcs_repo',
+  VCS_BOARD_STORAGE_KEY: 'vcs_board',
+  VCS_OWNER_STORAGE_KEY: 'vcs_owner',
+  CHECK_TARGET_LABELS: {{}},
+  checkTargetLabel: (t) => String(t || ''),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  state: {{
+    filename: 'board.epro2',
+    boardToken: 'tok1',
+    boardDirty: false,
+    defaultOwner: 'human:engineer',
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'board.epro2',
+      initialized: true,
+      branch: 'main',
+      commitMsg: '',
+      diffBaseRef: 'feat/usb#1',
+      diffHeadRef: 'release/v2%0',
+      diffData: {{ summary: {{ total_changes: 1 }} }},
+      headCommit: {{ commit_id: 'c1111111' }},
+      commits: [{{ commit_id: 'c1111111', branch: 'main', message: 'init', parent_ids: [] }}],
+      branches: [
+        {{ name: 'main', commit_id: 'c1111111', is_current: true }},
+        {{ name: 'feat/x', commit_id: 'c1111111', is_current: false }},
+      ],
+      tags: [],
+      locks: [],
+      ledger: [],
+      editorPending: false,
+    }},
+  }},
+  AppStore: {{ selection: null, refresh() {{}}, select(s) {{ this.selection = s; }} }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'versions',
+    refreshActive() {{}},
+    renderInspector() {{}},
+    updateBadges() {{}},
+    updateToolbar() {{}},
+    navigate(ws, opts) {{ navCalls.push({{ ws, opts }}); }},
+  }},
+  Bus: {{ on() {{}}, emit() {{}} }},
+  EDS: {{
+    formatOwnerShort: (s) => String(s || ''),
+    formatDuration: (s) => String(s),
+    VerdictBadge: (l) => '<span>' + l + '</span>',
+    RoleBadge: (r) => '<span>' + r + '</span>',
+    InspectorSection: (t, b) => '<section>' + t + b + '</section>',
+    TechDetails: () => '',
+    EmptyState: (o) => '<div>' + o.title + '</div>',
+  }},
+  showBanner(msg, lvl) {{ banners.push({{ msg, lvl }}); }},
+  showErrorBanner(err, ctx) {{ banners.push({{ err: String(err && err.message || err), ctx }}); }},
+  bridgeRequest: async (path, method, body) => {{
+    requests.push({{ path, method, body }});
+    if (path === '/api/v1/vcs/status' && statusGates.length > 0) {{
+      return await statusGates.shift().promise;
+    }}
+    if (path === '/api/v1/vcs/diff' && diffGates.length > 0) {{
+      return await diffGates.shift().promise;
+    }}
+    if (path === '/api/v1/vcs/status') {{
+      return {{ initialized: true, branch: sandbox.state.vcs.branch, head_commit: sandbox.state.vcs.headCommit, locks: [], branches: sandbox.state.vcs.branches, tags: [] }};
+    }}
+    if (path === '/api/v1/vcs/log') return {{ commits: sandbox.state.vcs.commits }};
+    if (path === '/api/v1/vcs/ledger') return {{ ledger: [] }};
+    if (path === '/api/v1/vcs/commit') return {{ ok: true, commit: {{ commit_id: 'c2222222' }} }};
+    if (path === '/api/v1/vcs/visual-diff') return {{ ok: true, html: '<html>diff</html>' }};
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
+
+(async () => {{
+  // 1) Double-submit commit while ensureFreshBoardSyncedForVcs is still pending
+  syncGate = defer();
+  const pCommit1 = sandbox.vcsCommitSnapshot('first commit');
+  const busyDuringSync = sandbox.state.vcs.commitBusy;
+  const pCommit2 = sandbox.vcsCommitSnapshot('duplicate commit');
+  syncGate.resolve();
+  const [c1, c2] = await Promise.all([pCommit1, pCommit2]);
+  syncGate = null;
+  const commitReqs = requests.filter((r) => r.path === '/api/v1/vcs/commit').length;
+  const commitBusyAfter = sandbox.state.vcs.commitBusy;
+
+  // 2) Out-of-order vcsRefreshAll: older finishes after newer -> newer wins, stale HEAD diff invalidated
+  sandbox.state.vcs.diffBaseRef = 'HEAD';
+  sandbox.state.vcs.diffHeadRef = '__WORKDIR__';
+  sandbox.state.vcs.diffData = {{ summary: {{ total_changes: 9 }} }};
+  const sg1 = defer();
+  const sg2 = defer();
+  statusGates.push(sg1, sg2);
+  const pRef1 = sandbox.vcsRefreshAll({{ silent: true }});
+  const pRef2 = sandbox.vcsRefreshAll({{ silent: true }});
+  sg2.resolve({{ initialized: true, branch: 'feat/new', head_commit: {{ commit_id: 'new99999' }}, locks: [], branches: [], tags: [] }});
+  await pRef2;
+  const branchAfterNew = sandbox.state.vcs.branch;
+  const diffInvalidated = sandbox.state.vcs.diffData === null;
+  sg1.resolve({{ initialized: true, branch: 'stale-old', head_commit: {{ commit_id: 'old00000' }}, locks: [], branches: [], tags: [] }});
+  await pRef1;
+  const branchAfterStale = sandbox.state.vcs.branch;
+  const headAfterStale = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
+
+  // 3) Out-of-order vcsRunDiff: older finishes after newer -> newer wins
+  const dg1 = defer();
+  const dg2 = defer();
+  diffGates.push(dg1, dg2);
+  const pDiff1 = sandbox.vcsRunDiff({{ baseRef: 'a1', headRef: 'b1' }});
+  const pDiff2 = sandbox.vcsRunDiff({{ baseRef: 'a2', headRef: 'b2' }});
+  dg2.resolve({{ summary: {{ total_changes: 2 }}, ecn_items: [] }});
+  const d2 = await pDiff2;
+  dg1.resolve({{ summary: {{ total_changes: 99 }}, ecn_items: [] }});
+  const d1 = await pDiff1;
+  const finalDiffChanges = sandbox.state.vcs.diffData && sandbox.state.vcs.diffData.summary.total_changes;
+
+  // 4) Switch branch blocked when editorPending is true
+  sandbox.state.vcs.editorPending = true;
+  const reqBeforeSwitch = requests.length;
+  await sandbox.vcsSwitchBranch('feat/x');
+  const reqAfterSwitch = requests.length;
+  sandbox.state.vcs.editorPending = false;
+
+  // 5) Visual diff export sanitizes '/' and special chars in filename
+  sandbox.state.vcs.diffBaseRef = 'feat/usb#1';
+  sandbox.state.vcs.diffHeadRef = 'rel/v2%0';
+  await sandbox.vcsExportVisualDiffHtml();
+  const exportedFname = downloads[0] || '';
+
+  console.log(JSON.stringify({{
+    busyDuringSync,
+    c1,
+    c2,
+    commitReqs,
+    commitBusyAfter,
+    branchAfterNew,
+    diffInvalidated,
+    branchAfterStale,
+    headAfterStale,
+    d1IsNull: d1 === null,
+    d2Changes: d2 && d2.summary.total_changes,
+    finalDiffChanges,
+    switchBlockedReqs: reqAfterSwitch - reqBeforeSwitch,
+    exportedFname,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["busyDuringSync"] is True
+    assert res["c1"] is True
+    assert res["c2"] is False
+    assert res["commitReqs"] == 1
+    assert res["commitBusyAfter"] is False
+
+    assert res["branchAfterNew"] == "feat/new"
+    assert res["diffInvalidated"] is True
+    assert res["branchAfterStale"] == "feat/new"
+    assert res["headAfterStale"] == "new99999"
+
+    assert res["d1IsNull"] is True
+    assert res["d2Changes"] == 2
+    assert res["finalDiffChanges"] == 2
+
+    assert res["switchBlockedReqs"] == 0
+
+    assert "/" not in res["exportedFname"]
+    assert "#" not in res["exportedFname"]
+    assert "%" not in res["exportedFname"]
+    assert res["exportedFname"].startswith("eprjphys_visual_diff_")
+    assert res["exportedFname"].endswith(".html")
+
+
+def test_editor_pending_dirty_consistency_and_force_resume_escape_hatch() -> None:
+    """Verify editorPending never shows '与 HEAD 一致', top bar ignores outer gitRevision.dirty
+    when Hardware VCS is active, and force_editor_sync breaks drifted-canvas deadlock."""
+    ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
+    wb_path = json.dumps(str(SRC_JS / "workbench_bridge.js"))
+    shell_path = json.dumps(str(SRC_JS / "shell_chrome.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const registered = {{}};
+const revEl = {{ innerHTML: '' }};
+const sandbox = {{
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }},
+  sessionStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }},
+  window: {{}},
+  document: {{ addEventListener() {{}}, querySelectorAll: () => [], activeElement: null }},
+  $: (id) => (id === 'ctxRevisionChip' ? revEl : null),
+  hasEda: () => true,
+  PANEL_COLLAPSE_MIN_PX: 80,
+  isElementVisuallyCollapsed: () => false,
+  returnPanelFocus: () => true,
+  scheduleHeatmapRender() {{}},
+  state: {{
+    filename: 'PCB.epro2',
+    boardToken: 'tok-old',
+    boardDirty: true,
+    loadedDocumentUuid: 'doc-1',
+    loadedBoardIdentity: {{ projectUuid: 'proj-1' }},
+    gitRevision: {{ branch: 'main', short_commit: 'ea7f230', dirty: true, display: 'main @ea7f230*' }},
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'PCB.epro2',
+      initialized: true,
+      branch: 'main',
+      editorPending: true,
+      boardStatus: {{ state: 'clean' }},
+      headCommit: {{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert' }},
+      commits: [{{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert', parent_ids: [], timestamp_utc: '2026-12-22T09:00:00Z' }}],
+      branches: [{{ name: 'main', commit_id: 'ea7f230b1234', is_current: true }}],
+      tags: [],
+      locks: [],
+      ledger: [],
+    }},
+  }},
+  CHECK_TARGET_LABELS: {{}},
+  checkTargetLabel: (t) => String(t || ''),
+  escapeHtml: (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  edsNum: (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null),
+  vcsFormatShortTime: (t) => String(t || ''),
+  vcsGetActiveLockState: () => ({{ status: 'unlocked', lock: null, remainingSec: 0 }}),
+  AppStore: {{
+    selection: {{ ws: 'versions', kind: 'workdir', id: '__WORKDIR__' }},
+    select(s) {{ this.selection = s; }},
+    get: () => ({{
+      project: {{ connected: true, initialized: true, name: 'PCB' }},
+      board: {{ displayName: 'PCB.epro2', loaded: true }},
+      revision: {{ branch: 'main', sha: 'ea7f230b1234', dirty: false }},
+      baseline: {{ ref: null }},
+      conditions: {{}},
+      lock: {{ status: 'unlocked', owner: '', remainingSec: 0 }},
+      freshness: {{}},
+    }}),
+  }},
+  Bus: {{ on() {{}} }},
+  EDS: {{
+    formatOwnerShort: (s) => String(s || ''),
+    formatDuration: (s) => String(s) + 's',
+    formatConditionsChip: () => '',
+    VerdictBadge: (l) => '<span>' + l + '</span>',
+    RoleBadge: (r) => '<span>' + r + '</span>',
+    InspectorSection: (t, b) => '<section><h4>' + t + '</h4>' + b + '</section>',
+    TechDetails: () => '',
+    EmptyState: (o) => '<div>' + o.title + '</div>',
+  }},
+  Router: {{
+    register(id, mod) {{ registered[id] = mod; }},
+    current: () => 'versions',
+    refreshActive() {{}},
+    renderInspector() {{}},
+  }},
+}};
+sandbox.window = sandbox;
+let liveSrc = 'DRIFTED_CANVAS_SRC';
+sandbox.readEdaProjectContext = async () => ({{ hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1' }});
+sandbox.verifyCanvasBeforeWrite = async () => {{}};
+sandbox.markCanvasDirty = () => {{ sandbox.state.boardDirty = true; }};
+sandbox.handleReadCurrentPcb = async () => {{
+  sandbox.state.boardToken = 'tok-restored';
+  sandbox.state.boardDirty = false;
+  return {{ board_token: 'tok-restored' }};
+}};
+sandbox.eda = {{
+  sys_FileManager: {{
+    getDocumentSource: async () => liveSrc,
+    setDocumentSource: async (s) => {{ liveSrc = s; return true; }},
+  }},
+  pcb_Document: {{ save: async () => true }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({shell_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({wb_path}, 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
+
+(async () => {{
+  const ctx = sandbox.AppStore.get();
+  const panel = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }};
+  registered.versions.render(panel, ctx);
+  const insHtml = registered.versions.renderInspector(sandbox.AppStore.selection, ctx);
+
+  // Top bar with editorPending=true -> dirty asterisk; with editorPending=false (even though outer gitRevision.dirty=true) -> clean!
+  sandbox.renderContextBar(ctx);
+  const chipPending = revEl.innerHTML;
+  sandbox.state.vcs.editorPending = false;
+  sandbox.renderContextBar(ctx);
+  const chipClean = revEl.innerHTML;
+
+  // Normal resume with drifted live source still blocks; force=true succeeds and restores liveSrc!
+  const wb = vm.runInContext('WorkbenchBridge', sandbox);
+  const cmd = {{
+    action: 'restore', board_token: 'tok-old', expected_source: 'EXPECTED_OLD',
+    restore_source: 'RESTORED_TARGET', document_uuid: 'doc-1', project_uuid: 'proj-1',
+  }};
+  const normalRes = await wb.execute(cmd, true);
+  const forceRes = await wb.execute({{ ...cmd, force: true }}, true);
+
+  console.log(JSON.stringify({{
+    panelHtml: panel.innerHTML,
+    insHtml,
+    chipPending,
+    chipClean,
+    normalOk: normalRes.ok,
+    normalErr: normalRes.error,
+    forceOk: forceRes.ok,
+    forceVerified: forceRes.source_verified,
+    finalLiveSrc: liveSrc,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert "与 HEAD 一致" not in res["panelHtml"]
+    assert "待同步至画布" in res["panelHtml"]
+    assert "btnWsvForceResumeEditorSync" in res["panelHtml"]
+    assert "强制覆盖画布" in res["panelHtml"]
+    assert "待同步至 EDA 画布" in res["insHtml"]
+    assert "与 HEAD 一致" not in res["insHtml"]
+
+    assert "main @ea7f230*" in res["chipPending"]
+    assert "main @ea7f230*" not in res["chipClean"]
+    assert "main @ea7f230" in res["chipClean"]
+
+    assert res["normalOk"] is False
+    assert "画布有未提交修改" in res["normalErr"]
+    assert res["forceOk"] is True
+    assert res["forceVerified"] is True
+    assert res["finalLiveSrc"] == "RESTORED_TARGET"
+
+
+def test_collapsed_panel_inert_focus_and_host_escape_forwarding() -> None:
+    """Minimized plugin window must mark iframe inert, release focusin back to PCB canvas,
+    and forward Escape trapped inside the collapsed dialog to the PCB canvas."""
+    dist_index_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "dist" / "index.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const code = fs.readFileSync({dist_index_path}, 'utf8');
+const dialogListeners = {{}};
+const docListeners = {{}};
+const winListeners = {{}};
+const canvasEvents = [];
+let canvasFocused = 0;
+
+class FakeKeyEvent {{
+  constructor(type, init) {{
+    this.type = type;
+    Object.assign(this, init || {{}});
+  }}
+}}
+
+const pcbCanvas = {{
+  tagName: 'CANVAS',
+  tabIndex: 0,
+  hasAttribute: (n) => n === 'tabindex',
+  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }}),
+  closest: () => null,
+  focus: () => {{ canvasFocused += 1; hostDoc.activeElement = pcbCanvas; }},
+  dispatchEvent: (ev) => {{ canvasEvents.push({{ type: ev.type, key: ev.key, forwarded: Boolean(ev.__eprjphysForwarded) }}); return true; }},
+}};
+
+const attrs = new Map();
+const makeEl = (tag, extra) => Object.assign({{
+  nodeType: 1,
+  tagName: tag,
+  style: {{ setProperty() {{}}, removeProperty() {{}}, getPropertyValue: () => '' }},
+  children: [],
+  dataset: {{}},
+  isConnected: true,
+  getAttribute: (k) => attrs.get(extra && extra.id ? extra.id + ':' + k : k) ?? null,
+  setAttribute: (k, v) => attrs.set(extra && extra.id ? extra.id + ':' + k : k, String(v)),
+  removeAttribute: (k) => attrs.delete(extra && extra.id ? extra.id + ':' + k : k),
+  contains: () => false,
+  closest: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getBoundingClientRect: () => ({{ left: 100, top: 20, right: 260, bottom: 56, width: 160, height: 36 }}),
+  addEventListener() {{}},
+  removeEventListener() {{}},
+  blur: () => {{ hostDoc.activeElement = hostDoc.body; }},
+}}, extra || {{}});
+
+const collapseBtn = makeEl('I', {{ id: 'btnFold', dataset: {{ test: 'fold-down' }}, getBoundingClientRect: () => ({{ left: 220, top: 24, right: 240, bottom: 44, width: 20, height: 20 }}) }});
+const titleEl = makeEl('SPAN', {{ id: 'title', textContent: 'EprjPhys', matches: (s) => s === '.dialog-title' }});
+const header = makeEl('DIV', {{
+  id: 'header',
+  children: [titleEl, collapseBtn],
+  querySelector: (s) => (s.includes('fold-up') ? collapseBtn : null),
+  contains: (el) => el === header || el === titleEl || el === collapseBtn,
+}});
+collapseBtn.parentElement = header;
+titleEl.parentElement = header;
+const iframe = makeEl('IFRAME', {{
+  id: 'eprjphys_main_panel',
+  src: '/iframe/index.html',
+  inert: false,
+  getAttribute: (k) => (k === 'src' ? '/iframe/index.html' : (attrs.get('eprjphys_main_panel:' + k) ?? null)),
+  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }}),
+  contentWindow: {{ document: {{ activeElement: {{ blur() {{}} }} }}, blur() {{}} }},
+}});
+const body = makeEl('DIV', {{
+  id: 'body',
+  contains: (el) => el === body || el === iframe,
+  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }}),
+}});
+iframe.parentElement = body;
+const nativeDialog = makeEl('DIV', {{ id: 'nativeDialog', children: [header, body] }});
+body.parentElement = nativeDialog;
+header.parentElement = nativeDialog;
+const dialog = makeEl('DIV', {{
+  id: 'eprjphys_main_panel_dialog_box',
+  children: [nativeDialog],
+  contains: (el) => el === dialog || el === nativeDialog || el === header || el === body || el === iframe || el === collapseBtn || el === titleEl,
+  querySelector: (s) => {{
+    if (s.includes('lc_modal_dialog__body')) return body;
+    if (s.includes('lc_modal_dialog__header')) return header;
+    return null;
+  }},
+  addEventListener: (ev, fn) => {{ (dialogListeners[ev] ||= []).push(fn); }},
+  removeEventListener: (ev, fn) => {{ dialogListeners[ev] = (dialogListeners[ev] || []).filter((f) => f !== fn); }},
+}});
+nativeDialog.parentElement = dialog;
+iframe.closest = (s) => (s.includes('dialog_box') ? dialog : null);
+
+const hostDoc = {{
+  body: {{ tagName: 'BODY', clientWidth: 1280, clientHeight: 800 }},
+  documentElement: {{ tagName: 'HTML', clientWidth: 1280, clientHeight: 800 }},
+  head: {{ appendChild() {{}} }},
+  hidden: false,
+  hasFocus: () => true,
+  activeElement: collapseBtn,
+  getElementById: (id) => (id === 'eprjphys_main_panel_dialog_box' ? dialog : (id === 'eprjphys_main_panel' ? iframe : null)),
+  querySelector: () => null,
+  querySelectorAll: (s) => (s === 'canvas' ? [pcbCanvas] : (s === 'iframe' ? [iframe] : [])),
+  createElement: () => makeEl('STYLE'),
+  addEventListener: (ev, fn) => {{ (docListeners[ev] ||= []).push(fn); }},
+  removeEventListener: (ev, fn) => {{ docListeners[ev] = (docListeners[ev] || []).filter((f) => f !== fn); }},
+}};
+const hostWin = {{
+  document: hostDoc,
+  innerWidth: 1280,
+  innerHeight: 800,
+  KeyboardEvent: FakeKeyEvent,
+  getComputedStyle: (el) => ({{
+    display: (el === iframe || el === body) ? 'none' : 'block',
+    visibility: 'visible',
+    opacity: '1',
+    position: 'fixed',
+  }}),
+  focus() {{}},
+  addEventListener(ev, fn, capture) {{
+    if (ev === 'keydown' && capture) (winListeners[ev] ||= []).push(fn);
+  }},
+  removeEventListener(ev, fn, capture) {{
+    if (ev === 'keydown' && capture) winListeners[ev] = winListeners[ev].filter(f => f !== fn);
+  }},
+}};
+hostDoc.defaultView = hostWin;
+hostWin.window = hostWin;
+hostWin.parent = hostWin;
+hostWin.top = hostWin;
+
+const ctx = vm.createContext({{
+  window: hostWin,
+  document: hostDoc,
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  URL,
+}});
+vm.runInContext(code, ctx);
+const api = ctx.edaEsbuildExportName;
+
+const syncRes = api.syncCollapsedPanelLayout('eprjphys_main_panel', {{ requestFold: true }});
+const inertWhenCollapsed = iframe.inert;
+const activeAfterCollapse = hostDoc.activeElement === pcbCanvas;
+
+// Focus may return to a title button, but an EDA editor must keep its own focus.
+const assert = require('node:assert/strict');
+assert.equal(dialogListeners.focusin.length, 1);
+assert.equal(winListeners.keydown.length, 1);
+hostDoc.activeElement = collapseBtn;
+dialogListeners.focusin[0]();
+assert.equal(hostDoc.activeElement, pcbCanvas);
+const editor = {{ tagName: 'INPUT' }};
+hostDoc.activeElement = editor;
+dialogListeners.focusin[0]();
+winListeners.keydown[0]({{ key: 'Escape', target: editor }});
+assert.equal(hostDoc.activeElement, editor);
+assert.equal(canvasEvents.length, 0);
+assert.equal((docListeners.keydown || []).length, 0);
+
+// Simulate focus returning to collapseBtn inside collapsed dialog, then Escape pressed during PCB routing
+hostDoc.activeElement = collapseBtn;
+let escPrevented = false;
+let escStopped = false;
+for (const fn of (winListeners.keydown || [])) {{
+  fn({{
+    key: 'Escape',
+    target: collapseBtn,
+    preventDefault() {{ escPrevented = true; }},
+    stopImmediatePropagation() {{ escStopped = true; }},
+  }});
+}}
+const activeAfterEsc = hostDoc.activeElement === pcbCanvas;
+
+// Expand restores iframe.inert = false and detaches collapsed keydown/focusin watchers
+api.restoreExpandedPanelLayout('eprjphys_main_panel');
+const inertAfterExpand = iframe.inert;
+const keyListenersAfterExpand = (winListeners.keydown || []).length;
+assert.equal(dialogListeners.focusin.length, 0);
+
+console.log(JSON.stringify({{
+  collapsed: syncRes.collapsed,
+  inertWhenCollapsed,
+  activeAfterCollapse,
+  escPrevented,
+  escStopped,
+  activeAfterEsc,
+  canvasEvents,
+  inertAfterExpand,
+  keyListenersAfterExpand,
+}}));
+"""
+    res = _run_node(script)
+    assert res["collapsed"] is True
+    assert res["inertWhenCollapsed"] is True
+    assert res["activeAfterCollapse"] is True
+    assert res["escPrevented"] is True
+    assert res["escStopped"] is True
+    assert res["activeAfterEsc"] is True
+    assert any(ev["type"] == "keydown" and ev["key"] == "Escape" and ev["forwarded"] for ev in res["canvasEvents"])
+    assert res["inertAfterExpand"] is False
+    assert res["keyListenersAfterExpand"] == 0
+
+
+def test_workbench_bridge_canonical_jsonl_readback_and_reserialization() -> None:
+    """EasyEDA Pro re-serializing HEAD/CANVAS/updateTime/floats after setDocumentSource must not
+    abort restore with '恢复后源码回读不一致。', while a true no-op setDocumentSource still fails."""
+    wb_path = json.dumps(str(SRC_JS / "workbench_bridge.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const restoreSrc = [
+  '["DOCTYPE","PCB","1.8"]',
+  '["HEAD",{{"editorVersion":"4.1.126","updateTime":1000}}]',
+  '["CANVAS",{{"zoom":1.0,"x":0,"y":0}}]',
+  '["LINE","e1","GND",1,10.0,20.0,30.0,40.0]',
+].join('\\n');
+
+const reserializedSrc = [
+  '["DOCTYPE","PCB","1.8"]',
+  '["HEAD",{{"updateTime":9999,"editorVersion":"4.1.128"}}]',
+  '["CANVAS",{{"zoom":2.5,"x":12,"y":34}}]',
+  '["LINE","e1","GND",1,10,20,30,40]',
+].join('\\r\\n') + '\\r\\n';
+
+const extraMetaSrc = reserializedSrc + '["ATTR","e99","transient","v"]\\n';
+
+let liveSrc = '["DOCTYPE","PCB","1.8"]\\n["LINE","e2","VCC",1,0,0,5,5]\\n';
+let mode = 'reserialize';
+const sandbox = {{
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  window: {{ addEventListener() {{}} }},
+  state: {{
+    boardToken: 'tok-1',
+    boardDirty: false,
+    loadedDocumentUuid: 'doc-1',
+    loadedBoardIdentity: {{ projectUuid: 'proj-1' }},
+  }},
+  readEdaProjectContext: async () => ({{ hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1' }}),
+  verifyCanvasBeforeWrite: async () => {{}},
+  markCanvasDirty: () => {{ sandbox.state.boardDirty = true; }},
+  handleReadCurrentPcb: async () => {{
+    sandbox.state.boardToken = 'tok-2';
+    sandbox.state.boardDirty = false;
+    return {{ board_token: 'tok-2' }};
+  }},
+  eda: {{
+    sys_FileManager: {{
+      getDocumentSource: async () => liveSrc,
+      setDocumentSource: async () => {{
+        if (mode === 'reserialize') liveSrc = reserializedSrc;
+        else if (mode === 'extra_meta') liveSrc = extraMetaSrc;
+        // mode === 'noop' leaves liveSrc unchanged
+        return true;
+      }},
+    }},
+    pcb_Document: {{ save: async () => true }},
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({wb_path}, 'utf8'), sandbox);
+const wb = vm.runInContext('WorkbenchBridge', sandbox);
+
+(async () => {{
+  const cmd = {{
+    action: 'restore', board_token: 'tok-1', expected_source: liveSrc,
+    restore_source: restoreSrc, document_uuid: 'doc-1', project_uuid: 'proj-1',
+  }};
+
+  // 1) Normal restore where EasyEDA re-serializes HEAD/CANVAS/updateTime/floats succeeds
+  mode = 'reserialize';
+  const r1 = await wb.execute(cmd, false);
+
+  // 2) Force resume where EasyEDA adds extra transient record still proceeds to save + backend inspect
+  liveSrc = '["DOCTYPE","PCB","1.8"]\\n["LINE","e3","3V3",1,1,1,2,2]\\n';
+  sandbox.state.boardToken = 'tok-stale';
+  sandbox.state.boardDirty = true;
+  mode = 'extra_meta';
+  const r2 = await wb.execute({{ ...cmd, force: true }}, true);
+
+  // 3) Silent no-op setDocumentSource (live unchanged) still fails with '恢复后源码回读不一致。'
+  liveSrc = '["DOCTYPE","PCB","1.8"]\\n["LINE","e4","5V",1,1,1,2,2]\\n';
+  sandbox.state.boardToken = 'tok-1';
+  sandbox.state.boardDirty = false;
+  mode = 'noop';
+  const r3 = await wb.execute({{ ...cmd, expected_source: liveSrc }}, false);
+
+  console.log(JSON.stringify({{
+    r1Ok: r1.ok, r1Verified: r1.source_verified, r1Err: r1.error,
+    r2Ok: r2.ok, r2Verified: r2.source_verified, r2Err: r2.error,
+    r3Ok: r3.ok, r3Err: r3.error,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["r1Ok"] is True and res["r1Verified"] is True, res["r1Err"]
+    assert res["r2Ok"] is True and res["r2Verified"] is True, res["r2Err"]
+    assert res["r3Ok"] is False
+    assert "恢复后源码回读不一致" in res["r3Err"]
+
+
+def test_minimize_keeps_native_eda_window_and_workspace() -> None:
+    """Native minimize must preserve the live iframe even when closeIFrame is available."""
+    dist_index_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "dist" / "index.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const code = fs.readFileSync({dist_index_path}, 'utf8');
+const storage = new Map();
+const closedIds = [];
+let openCount = 0;
+let capturedCb = null;
+const bodyChildren = [];
+let canvasFocused = 0;
+
+const pcbCanvas = {{
+  tagName: 'CANVAS',
+  tabIndex: 0,
+  hasAttribute: (n) => n === 'tabindex',
+  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }}),
+  closest: () => null,
+  focus: () => {{ canvasFocused += 1; hostDoc.activeElement = pcbCanvas; }},
+}};
+
+function makeEl(tag) {{
+  const attrs = new Map();
+  const listeners = {{}};
+  const el = {{
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id: '',
+    textContent: '',
+    style: {{ cssText: '', setProperty() {{}}, removeProperty() {{}}, getPropertyValue: () => '' }},
+    children: [],
+    isConnected: true,
+    parentElement: null,
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    removeAttribute: (k) => attrs.delete(k),
+    appendChild(child) {{ child.parentElement = el; el.children.push(child); return child; }},
+    removeChild(child) {{ const idx = el.children.indexOf(child); if (idx >= 0) el.children.splice(idx, 1); child.parentElement = null; }},
+    remove() {{ if (el.parentElement) el.parentElement.removeChild(el); el.isConnected = false; }},
+    contains: (node) => node === el || el.children.some((c) => c.contains(node)),
+    addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
+    removeEventListener(ev, fn) {{ listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); }},
+    click() {{ (listeners.click || []).forEach((fn) => fn({{ stopPropagation() {{}}, preventDefault() {{}} }})); }},
+    getBoundingClientRect: () => ({{ left: 1000, top: 44, right: 1152, bottom: 76, width: 152, height: 32 }}),
+  }};
+  return el;
+}}
+
+const iframe = makeEl('iframe');
+iframe.id = 'eprjphys_main_panel';
+iframe.setAttribute('src', '/iframe/index.html');
+iframe.contentWindow = {{ Router: {{ current: () => 'versions' }}, document: {{ activeElement: {{ blur() {{}} }} }}, blur() {{}} }};
+
+const hostDoc = {{
+  body: {{
+    tagName: 'BODY',
+    clientWidth: 1280,
+    clientHeight: 800,
+    appendChild(child) {{ child.parentElement = hostDoc.body; bodyChildren.push(child); return child; }},
+    removeChild(child) {{ const idx = bodyChildren.indexOf(child); if (idx >= 0) bodyChildren.splice(idx, 1); child.parentElement = null; }},
+  }},
+  documentElement: {{ tagName: 'HTML', clientWidth: 1280, clientHeight: 800 }},
+  head: {{ appendChild() {{}} }},
+  hidden: false,
+  hasFocus: () => true,
+  activeElement: iframe,
+  getElementById: (id) => {{
+    if (id === 'eprjphys_main_panel') return iframe;
+    return bodyChildren.find((c) => c.id === id) || null;
+  }},
+  querySelector: () => null,
+  querySelectorAll: (s) => (s === 'canvas' ? [pcbCanvas] : (s === 'iframe' ? [iframe] : [])),
+  createElement: (tag) => makeEl(tag),
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}};
+
+const hostWin = {{
+  document: hostDoc,
+  innerWidth: 1280,
+  innerHeight: 800,
+  localStorage: {{
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  }},
+  getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1', position: 'fixed' }}),
+  focus() {{}},
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}};
+hostDoc.defaultView = hostWin;
+hostWin.window = hostWin;
+hostWin.parent = hostWin;
+hostWin.top = hostWin;
+
+const eda = {{
+  sys_IFrame: {{
+    openIFrame: async (_p, _w, _h, _id, opts) => {{
+      openCount += 1;
+      capturedCb = opts && opts.buttonCallbackFn;
+      return true;
+    }},
+    closeIFrame: async (id) => {{
+      closedIds.push(id);
+      return true;
+    }},
+  }},
+}};
+hostWin.eda = eda;
+
+const ctx = vm.createContext({{
+  window: hostWin,
+  document: hostDoc,
+  eda,
+  console,
+  setTimeout: (fn) => {{ fn(); return 1; }},
+  clearTimeout() {{}},
+  URL,
+}});
+vm.runInContext(code, ctx);
+const api = ctx.edaEsbuildExportName;
+
+(async () => {{
+  await api.eprjphysWorkbenchReveal();
+  capturedCb('minimize');
+  await new Promise((r) => setTimeout(r, 0));
+  console.log(JSON.stringify({{
+    closedIds, openCount,
+    barMounted: Boolean(hostDoc.getElementById('eprjphys-floating-restore-bar')),
+    savedWs: storage.has('eprjphys_restore_ws'),
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["closedIds"] == []
+    assert res["barMounted"] is False
+    assert res["savedWs"] is False
+    assert res["openCount"] == 1
+
+
+
 

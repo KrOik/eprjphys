@@ -14,6 +14,7 @@ from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.copper_preview import CopperCellEdit, CopperStencil, ReturnCopper
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
+from eprjphys.solvers.dc_types import ContactCalibration
 from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
 from eprjphys.solvers.gnd_return import (
     DecapElement,
@@ -104,6 +105,8 @@ class DcPreview:
     added_via_peak_a: tuple[float, ...]
     existing_via_peak_a: tuple[tuple[str, float, float], ...]
     residual: float
+    baseline_sink_avg_mv: float
+    updated_sink_avg_mv: float
 
     @property
     def saved_mv(self) -> float:
@@ -111,35 +114,90 @@ class DcPreview:
 
 
 class DcViaStudy:
-    """Local copper and barrel conductance edits at fixed temperature and terminals."""
+    """Local copper and barrel conductance edits at fixed temperature and terminals.
 
-    def __init__(self, model: CachedDCIRModel, net: str, temp_c: float | np.ndarray = 25.0):
+    With circular centre contacts, reuse the full passive DC contact operator.
+    Changing sheet geometry then requires rebuilding the contact projections.
+    """
+
+    def __init__(
+        self,
+        model: CachedDCIRModel,
+        net: str,
+        temp_c: float | np.ndarray = 25.0,
+        *,
+        port_radius_mm: float | None = None,
+    ):
         if model.net is not None and model.net != net:
             raise RebuildRequiredError("DC model belongs to another net.")
         if model.skipped_sinks or not model.n_unknown:
             raise RebuildRequiredError("Preview requires a complete DC load case.")
         self._model = model
         self._net = net
-        self._temp = model._prepare_temp_field(temp_c)[model.copper_mask]
-        self._sigma, gx, gy, gv, _ = model.update_sigma(temp_c)
-        self._via_g = gv
-        self._g = np.concatenate((gx, gy, gv))[model.edge_active]
-        matrix, rhs = model.pattern.assemble(self._g, model.base_rhs)
-        inverse = local_inverse(matrix) if model.n_unknown >= 4096 else None
+        field = model._prepare_temp_field(temp_c)
+        self._temp = model.mesh.node_values(field)
+        self._op = None
+        if port_radius_mm is None:
+            self._sigma, gx, gy, self._via_g, _ = model.update_sigma(temp_c)
+            self._g = np.concatenate((gx, gy, self._via_g))[model.edge_active]
+            matrix, rhs = model.pattern.assemble(self._g, model.base_rhs)
+            self._lookup = model.unknown_idx
+            self._fixed = model.dirichlet_val_cell
+        else:
+            from .adaptive_dc import AdaptiveDC
+
+            calibration = ContactCalibration(vias=False, port_radius_mm=port_radius_mm, strict=True)
+            network = AdaptiveDC(model, None, calibration).coarse
+            _, sigma = model.mesh._sigma_nodes(field)
+            sheet = sigma * model.thicknesses_m[model.copper_coords[:, 0]]
+            self._via_g, _ = model.mesh._via_conductances(field)
+            self._op = network.evaluate(self._temp, sheet)
+            free = network.free
+            matrix = self._op.matrix[free][:, free]
+            rhs = network.load[free] - self._op.matrix[free][:, ~free] @ network.fixed[~free]
+            # Via endpoints index the original mesh. The contact operator numbers
+            # only connected pieces, then face traces and the terminal nodes.
+            lookup = np.full(network.n_dofs, -1, dtype=np.int64)
+            lookup[free] = np.arange(free.sum())
+            self._lookup = np.full(model.n_copper, -1, dtype=np.int64)
+            self._lookup[network.grid.parent] = lookup[: network.n]
+            self._fixed = np.zeros(model.n_copper)
+        inverse = local_inverse(matrix) if matrix.shape[0] >= 4096 else None
         self._response = BranchResponse(matrix, rhs, inverse=inverse)
-        self._drop, self._loss = self._metrics(self._voltages(self._response.base))
+        self._base_voltage, self._drop, self._loss, self._avg = self._state(self._response.base)
         get_telemetry_tracker().track("solver.dc_via_study", surface="solver", status="ok")
 
     def _voltages(self, result: np.ndarray) -> np.ndarray:
-        voltage = self._model.dirichlet_val_cell.copy()
-        voltage[self._model.unknown_cell_ids] = result[: self._model.n_unknown, 0]
+        """Absolute voltages in original mesh order, also used for joint via ranking."""
+        voltage = self._fixed.copy()
+        if self._op is None:
+            voltage[self._model.unknown_cell_ids] = result[: self._model.n_unknown, 0]
+        else:
+            parent = self._op.network.grid.parent
+            voltage[parent] = result[self._lookup[parent], 0] + self._model.v_ref
         return voltage
 
-    def _metrics(self, voltage: np.ndarray) -> tuple[float, float]:
+    def _state(self, result: np.ndarray) -> tuple[np.ndarray, float, float, float]:
         model = self._model
-        drop = model.v_ref - float(np.min(voltage[model.active_copper_flags]))
-        loss = float(np.sum(self._g * (voltage[model.eu] - voltage[model.ev]) ** 2))
-        return drop * 1e3, loss
+        voltage = self._voltages(result)
+        if self._op is None:
+            unknown = result[: model.n_unknown, 0]
+            drop = model.v_ref - float(np.min(voltage[model.active_copper_flags]))
+            loss = float(np.sum(self._g * (voltage[model.eu] - voltage[model.ev]) ** 2))
+            work = float(model.base_rhs @ (unknown - model.v_ref))
+        else:
+            network = self._op.network
+            relative = network.fixed.copy()
+            relative[network.free] = result[:, 0]
+            drop = -float(relative[: network.n].min())
+            for port in network.electrodes:
+                if not port.source:
+                    drop = max(drop, -float(relative[port.ids].min()))
+            dv, current = self._op.currents(relative)
+            loss = float(dv @ current)
+            work = float(network.load @ relative)
+        avg = work / model.total_sink_current if model.total_sink_current else 0.0
+        return voltage, drop * 1e3, loss, avg * 1e3
 
     def preview(
         self,
@@ -149,6 +207,8 @@ class DcViaStudy:
         trace_widths_mm: Mapping[TraceSegment, float] | None = None,
     ) -> DcPreview:
         m = self._model
+        if self._op is not None and (copper_cells or trace_widths_mm):
+            raise RebuildRequiredError("Copper edits require new circular contact projections.")
         u, v, contacts = _contacts(m.mesh, vias, self._net)
         if not np.all(m.active_copper_flags[u] & m.active_copper_flags[v]):
             raise RebuildRequiredError("The new via changes the active island set.")
@@ -159,18 +219,21 @@ class DcViaStudy:
                 temperature = float(np.mean((self._temp[u[sl]] + self._temp[v[sl]]) * 0.5))
                 r = seg.r_seg_20c * (1 + CU_ALPHA_20C * (temperature - 20))
                 g[sl] = 1.0 / (len(seg.u_cells) * r)
-        fixed = m.dirichlet_val_cell
+        fixed = self._fixed
         copper = CopperStencil.build(m.mesh, self._net, copper_cells, trace_widths_mm)
-        cu, cv, dg, bias = copper.dc(m, self._sigma)
+        if self._op is None:
+            cu, cv, dg, bias = copper.dc(m, self._sigma)
+        else:
+            cu = cv = np.empty(0, dtype=np.int64)
+            dg = bias = np.empty(0)
         solution, residual = self._response.evaluate(
-            np.r_[m.unknown_idx[u], cu],
-            np.r_[m.unknown_idx[v], cv],
+            np.r_[self._lookup[u], cu],
+            np.r_[self._lookup[v], cv],
             np.r_[g, dg],
             np.r_[fixed[u] - fixed[v], bias],
             new_nodes=len(copper.added),
         )
-        voltage = self._voltages(solution)
-        drop, loss = self._metrics(voltage)
+        voltage, drop, loss, avg = self._state(solution)
         if len(cu):
             values = np.r_[solution[:, 0], 0.0]  # -1 denotes the prescribed endpoint.
             loss += float(dg @ (values[cu] - values[cv] + bias) ** 2)
@@ -184,7 +247,7 @@ class DcViaStudy:
         )
         # Segment currents are summed over one physical barrel before taking its peak.
         current_changes = []
-        base_voltage = self._voltages(self._response.base)
+        base_voltage = self._base_voltage
         via_g = self._via_g
         for meta in m.via_meta:
             before = after = 0.0
@@ -204,6 +267,8 @@ class DcViaStudy:
             peaks,
             tuple(current_changes),
             residual,
+            self._avg,
+            avg,
         )
 
 

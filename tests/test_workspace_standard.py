@@ -55,7 +55,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         bridgeRequest = async(path,method,body)=>{payload=body;return {ok:true};};
         try {
           await vcsGenerateCiTemplates();
-          return [ManifestRulesEditor.gateNodes.at(-1).label,payload.project_name,payload.board_path];
+          return [
+            ManifestRulesEditor.gateNodes.at(-1).label,
+            payload.project_name,
+            payload.board_path,
+          ];
         } finally { bridgeRequest=original; state.vcs.ciTplOpen=false; }
       };
       bridgeRequest=async()=>({ok:true});
@@ -86,7 +90,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     };
     assert.deepEqual(await page.evaluate(()=>checkManifest()),['阻断策略','review','review.epro2']);
     assert.equal(await page.evaluate(()=>checkRules()), 'pr-fast');
-    const checked = () => page.locator('[data-tgt-stage]:checked').evaluateAll(els=>els.map(e=>e.dataset.tgtStage));
+    const checked = () => page.locator('[data-tgt-stage]:checked').evaluateAll(
+      els => els.map(e => e.dataset.tgtStage),
+    );
     assert.deepEqual(await checked(), ['netcheck','native_drc']);
     await visible('#mfTgtDx',false);
     await page.click('[data-mf-tgt="physics-full"]');
@@ -96,7 +102,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.ok(await page.isChecked('#mfTgtCoupled'));
     for (const tab of ['power','signal','via','signoff','intent']) {
       await page.click('[data-ruletab="'+tab+'"]');
-      const nodes = await page.locator('[data-rule-node]').evaluateAll(els=>els.map(e=>e.dataset.ruleNode));
+      const nodes = await page.locator('[data-rule-node]').evaluateAll(
+        els => els.map(e => e.dataset.ruleNode),
+      );
       for (const id of nodes) {
         await page.locator('[data-rule-node="'+id+'"]').evaluate(e=>e.click());
         assert.ok(await page.locator('#rulesEditorPane').innerText(),id);
@@ -172,7 +180,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         const ctx = document.createElement('canvas').getContext('2d');
         ctx.font = style.fontSize + ' ' + style.fontFamily;
         const needed = ctx.measureText(el.placeholder || '6').width + 18;
-        return el.offsetWidth - 2 - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) < needed;
+        const inner = el.offsetWidth - 2 - parseFloat(style.paddingLeft)
+          - parseFloat(style.paddingRight);
+        return inner < needed;
       }).map(el=>el.id));
       assert.deepEqual(clipped,[]);
     };
@@ -197,7 +207,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('.gnd-plot-setup .gnd-checks');
     assert.equal(await page.locator('.gnd-plot-setup .gnd-checks label').evaluateAll(nodes =>
       new Set(nodes.map(el=>el.offsetTop)).size),2);
-    assert.ok(await page.locator('.gnd-plot-setup .gnd-checks').evaluate(el=>el.scrollWidth <= el.clientWidth));
+    assert.ok(
+      await page.locator('.gnd-plot-setup .gnd-checks')
+        .evaluate(el => el.scrollWidth <= el.clientWidth),
+    );
     await click('wbField-scale');
     await visible('.gnd-plot-scale');
     await click('btnGndExpand');

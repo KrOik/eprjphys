@@ -64,6 +64,9 @@
   $('btnAdvToggle').addEventListener('click', () => {
     state.advOpen = !state.advOpen;
     $('advBar').classList.toggle('show', state.advOpen);
+    if (state.advOpen && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
+      EDS.SpotlightGuide.dismiss(false);
+    }
     PhysicsPanel.drawer('advBar', state.advOpen);
     updateAdvButtonLabel();
     scheduleHeatmapRender();
@@ -84,6 +87,9 @@
   $('btnIntentToggle').addEventListener('click', () => {
     state.intentOpen = !state.intentOpen;
     $('intentDrawer').classList.toggle('show', state.intentOpen);
+    if (state.intentOpen && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
+      EDS.SpotlightGuide.dismiss(false);
+    }
     updateIntentToggleLabel();
     if (state.intentOpen) renderIntentDrawer();
     PhysicsPanel.drawer('intentDrawer', state.intentOpen);
@@ -223,7 +229,7 @@
       }
       hideCanvasTooltip();
       canvas.style.cursor = 'crosshair';
-      $('hoverReadout').textContent = '滚轮缩放 · 中键/右键拖动平移 · 左键单击选中，双击在嘉立创 EDA 中定位';
+      $('hoverReadout').textContent = '滚轮缩放 · 中键/右键拖动平移 · 左键单击预览，双击在嘉立创 EDA 中定位';
       return;
     }
     const hit = hitTestCanvasPatch(pt.px, pt.py);
@@ -274,12 +280,43 @@
   });
 
   // Single click = inspect inside the panel only (never touches the host canvas).
-  // Double click = clear host highlights and zoom the PCB to the clicked spot.
+  // Double click = update internal focus and jump the host PCB to the clicked spot.
   function heatmapHitAt(ev) {
     const pt = canvasEventToCoords(ev);
     if (!pt) return null;
     const hit = hitTestCanvasPatch(pt.px, pt.py);
     return { pt, hit };
+  }
+
+  function canvasHitToEntity(hit) {
+    if (!hit || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
+    if (hit.kind === 'split' && hit.item) {
+      return InspectableItems.from('split', hit.item, {
+        index: hit.idx,
+        targetId: hit.hoverKey || ('sp_' + hit.idx + '_' + (hit.item.net || '')),
+        xMm: hit.xMm,
+        yMm: hit.yMm,
+      });
+    }
+    if (hit.kind === 'hotspot' && hit.item) {
+      const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+      return InspectableItems.from('hotspot', hit.item, {
+        index: hit.idx,
+        net: hit.item.net || netName,
+        targetId: hit.hoverKey || ('hs_' + (hit.item.rank || (hit.idx + 1)) + '_' + (hit.item.layer || '')),
+        xMm: hit.xMm,
+        yMm: hit.yMm,
+      });
+    }
+    if (hit.patch) {
+      return InspectableItems.from('patch', hit.patch, {
+        index: hit.idx,
+        targetId: 'patch_' + (hit.patch.patch_id || hit.idx),
+        xMm: hit.xMm,
+        yMm: hit.yMm,
+      });
+    }
+    return null;
   }
 
   canvas.addEventListener('click', (ev) => {
@@ -315,67 +352,13 @@
       return;
     }
     if (hit) {
-      if (hit.kind === 'split' && hit.item) {
-        const sp = hit.item;
-        const targetId = hit.hoverKey || ('sp_' + hit.idx + '_' + (sp.net || ''));
-        switchRightTab('splits');
-        state.activeTarget = {
-          id: targetId,
-          net: sp.net || '',
-          layer: sp.layer || null,
-          xMm: hit.xMm,
-          yMm: hit.yMm,
-          label: sp.kind_label || translateSplitKind(sp.kind),
-        };
-        selectFinding(sp, targetId, 'split');
-        syncActiveRowHighlight();
-        scheduleHeatmapRender();
-        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
-        if (row && typeof row.scrollIntoView === 'function') {
-          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-        return;
-      }
-      if (hit.kind === 'hotspot' && hit.item) {
-        const hs = hit.item;
-        const targetId = hit.hoverKey || ('hs_' + (hs.rank || (hit.idx + 1)) + '_' + (hs.layer || ''));
-        switchRightTab('hotspots');
-        state.activeTarget = {
-          id: targetId,
-          net: hs.net || '',
-          layer: hs.layer || null,
-          xMm: hit.xMm,
-          yMm: hit.yMm,
-          label: '热点 #' + (hs.rank || (hit.idx + 1)),
-        };
-        selectFinding(hs, targetId, 'hotspot');
-        syncActiveRowHighlight();
-        scheduleHeatmapRender();
-        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
-        if (row && typeof row.scrollIntoView === 'function') {
-          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-        return;
-      }
-      if (hit.patch) {
-        const p = hit.patch;
-        const targetId = 'patch_' + (p.patch_id || hit.idx);
-        switchRightTab('patches');
-        state.activeTarget = {
-          id: targetId,
-          net: p.net || '',
-          layer: p.layer || null,
-          xMm: hit.xMm,
-          yMm: hit.yMm,
-          label: 'P' + (hit.idx + 1) + ' ' + (p.kind_label || translatePatchKind(p.kind)),
-        };
-        AppStore.select({ ws: 'physics', kind: 'patch', id: targetId, item: p, label: state.activeTarget.label });
-        syncActiveRowHighlight();
-        scheduleHeatmapRender();
-        const row = $('rightBody') && $('rightBody').querySelector('tr[data-target-id="' + targetId.replace(/"/g, '\\"') + '"]');
-        if (row && typeof row.scrollIntoView === 'function') {
-          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
+      const hitEntity = canvasHitToEntity(hit);
+      if (hitEntity && typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.preview(hitEntity, {
+          switchTab: true,
+          scrollRowIntoView: true,
+          preserveCamera: true,
+        });
         return;
       }
     }
@@ -390,31 +373,12 @@
     if (!r) return;
     const { pt, hit } = r;
     if (hit) {
-      if (hit.kind === 'split' && hit.item) {
-        locateTarget(hit.item, {
-          net: hit.item.net,
-          targetId: hit.hoverKey,
-          layer: hit.item.layer,
-          label: hit.item.kind_label || translateSplitKind(hit.item.kind),
-        });
-        return;
-      }
-      if (hit.kind === 'hotspot' && hit.item) {
-        const netName = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
-        locateTarget(hit.item, {
-          net: hit.item.net || netName,
-          targetId: hit.hoverKey,
-          layer: hit.item.layer,
-          label: '热点 #' + (hit.item.rank || (hit.idx + 1)),
-        });
-        return;
-      }
-      if (hit.patch) {
-        const p = hit.patch;
-        locateTarget(p, {
-          net: p.net,
-          targetId: 'patch_' + (p.patch_id || hit.idx),
-          label: '候选修改 P' + (hit.idx + 1) + ' · ' + (p.kind_label || translatePatchKind(p.kind)),
+      const hitEntity = canvasHitToEntity(hit);
+      if (hitEntity && typeof InspectableController !== 'undefined' && InspectableController) {
+        InspectableController.locateInEda(hitEntity, {
+          switchTab: true,
+          scrollRowIntoView: true,
+          preserveCamera: true,
         });
         return;
       }
@@ -763,14 +727,6 @@
   }
   listenForCanvasChanges();
   window.addEventListener('focus', () => {
-    if (
-      window.EprjPhysShell &&
-      typeof window.EprjPhysShell.isPanelCollapsed === 'function' &&
-      window.EprjPhysShell.isPanelCollapsed()
-    ) {
-      // The shell owns focus transfer, including the first click after showIFrame.
-      return;
-    }
     if (!state.connected) EngineController.retryNow();
     if (hasEda()) scheduleCanvasCheck();
   });

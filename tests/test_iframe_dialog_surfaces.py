@@ -371,7 +371,9 @@ def test_copper_tree_only_previews_presets() -> None:
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
         try:
-            browser = driver.chromium.launch(channel=os.getenv("EPRJPHYS_PLAYWRIGHT_CHANNEL", "chrome"))
+            browser = driver.chromium.launch(
+                channel=os.getenv("EPRJPHYS_PLAYWRIGHT_CHANNEL", "chrome")
+            )
         except pw.Error as exc:
             if "Executable doesn't exist" in str(exc) or "not found" in str(exc):
                 pytest.skip("Chrome unavailable")

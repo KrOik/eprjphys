@@ -75,7 +75,9 @@ def _board(*layers: str, outline_rect=(0.0, 0.0, 50.0, 50.0)) -> BoardGeometry:
         stackup.append(StackupLayer(name, idx, "copper", 35e-6))
         idx += 1
         if i < len(layer_names) - 1:
-            stackup.append(StackupLayer(f"Diel{i + 1}", idx, "dielectric", 0.2e-3, permittivity=4.4))
+            stackup.append(
+                StackupLayer(f"Diel{i + 1}", idx, "dielectric", 0.2e-3, permittivity=4.4)
+            )
             idx += 1
     return BoardGeometry(
         "huawei-test",
@@ -293,7 +295,12 @@ def _board_via_in_pad(
             footprint="QFN-16",
         )
     else:
-        _part(b, "R1", "10k", [("SIG1", "1", 10.0, 10.0, 1.0, 1.0), ("GND", "2", 14.0, 10.0, 1.0, 1.0)])
+        _part(
+            b,
+            "R1",
+            "10k",
+            [("SIG1", "1", 10.0, 10.0, 1.0, 1.0), ("GND", "2", 14.0, 10.0, 1.0, 1.0)],
+        )
     b.vias.append(
         Via(
             "SIG1" if not thermal_pad else "GND",
@@ -317,7 +324,7 @@ def test_lay_via_in_pad_positive_negative_and_exclusions():
     assert hits[0]["measured"] == pytest.approx(0.0, abs=1e-4)
     assert hits[0]["evidence"]["inside_pad"] is True
 
-    # Positive: via edge 0.10 mm from pad edge (pad right edge = 10.5, via radius = 0.3 -> center at 10.9)
+    # Positive: via edge 0.10 mm from pad edge (pad right 10.5, via r=0.3 -> center 10.9)
     hits_near = _run_and_validate(_board_via_in_pad(via_x=10.9), "LAY_VIA_IN_PAD")
     assert len(hits_near) == 1
     assert hits_near[0]["measured"] == pytest.approx(0.10, abs=0.01)
@@ -387,7 +394,9 @@ def test_lay_copper_edge_clearance_positive_negative_and_exclusions():
 # ---------------------------------------------------------------------------
 
 
-def _board_tombstone(*, asymmetric: bool = True, footprint: str = "R_0402", dnp: bool = False) -> BoardGeometry:
+def _board_tombstone(
+    *, asymmetric: bool = True, footprint: str = "R_0402", dnp: bool = False
+) -> BoardGeometry:
     b = _board()
     _part(
         b,
@@ -452,7 +461,8 @@ def _board_mounting_hole(*, comp_x: float = 12.6, drill_mm: float = 3.0) -> Boar
         "M3",
         [("GND", "1", 10.0, 10.0, drill_mm + 1.0, drill_mm + 1.0, drill_mm, False)],
     )
-    # Small component centered at comp_x with pads at comp_x and comp_x + 1.0 (width 0.4 -> left edge = comp_x - 0.2)
+    # Small component centered at comp_x with pads at comp_x and comp_x + 1.0
+    # (width 0.4 -> left edge = comp_x - 0.2)
     _part(
         b,
         "R5",
@@ -463,8 +473,10 @@ def _board_mounting_hole(*, comp_x: float = 12.6, drill_mm: float = 3.0) -> Boar
 
 
 def test_lay_mounting_hole_keepout_positive_negative_and_exclusions():
-    # Positive: hole radius 1.5, comp left edge = 12.6 - 0.2 = 12.4 -> clearance = 0.90 mm (< 1.50 mm)
-    hits = _run_and_validate(_board_mounting_hole(comp_x=12.6, drill_mm=3.0), "LAY_MOUNTING_HOLE_KEEPOUT")
+    # Positive: hole r=1.5, comp left = 12.6 - 0.2 = 12.4 -> clearance 0.90 mm (< 1.50 mm)
+    hits = _run_and_validate(
+        _board_mounting_hole(comp_x=12.6, drill_mm=3.0), "LAY_MOUNTING_HOLE_KEEPOUT"
+    )
     assert len(hits) == 1
     assert hits[0]["measured"] == pytest.approx(0.90, abs=0.05)
     assert hits[0]["evidence"]["hole_ref"] == "MH1"
@@ -493,7 +505,9 @@ def test_lay_mounting_hole_keepout_positive_negative_and_exclusions():
 # ---------------------------------------------------------------------------
 
 
-def _board_component_edge(*, y: float = 1.5, ref: str = "U2", value: str = "OPAMP") -> BoardGeometry:
+def _board_component_edge(
+    *, y: float = 1.5, ref: str = "U2", value: str = "OPAMP"
+) -> BoardGeometry:
     b = _board(outline_rect=(0.0, 0.0, 50.0, 50.0))
     # Component with 0.4x0.4 pads at (20, y) and (22, y) -> hull bottom edge = y - 0.2
     _part(
@@ -555,10 +569,16 @@ def test_lay_component_edge_clearance_positive_negative_and_switches():
 # ---------------------------------------------------------------------------
 
 
-def _board_3w(*, net1: str = "SYS_CLK", net2: str = "DATA0", edge_gap_mm: float = 0.20, width: float = 0.20) -> BoardGeometry:
+def _board_3w(
+    *,
+    net1: str = "SYS_CLK",
+    net2: str = "DATA0",
+    edge_gap_mm: float = 0.20,
+    width: float = 0.20,
+) -> BoardGeometry:
     b = _board()
     b.nets[net1] = NetInfo(net1, is_high_speed=True)
-    b.nets[net2] = NetInfo(net2, is_high_speed=True if "USB" in net2 else False)
+    b.nets[net2] = NetInfo(net2, is_high_speed="USB" in net2)
     center_sep = edge_gap_mm + width
     _trace(b, net1, (5.0, 20.0), (25.0, 20.0), width)
     _trace(b, net2, (5.0, 20.0 + center_sep), (25.0, 20.0 + center_sep), width)
@@ -843,7 +863,10 @@ def _board_hs_stub(
             b,
             "U3",
             "ADC",
-            [("SYS_CLK", "CLK", 20.0, 20.0 + stub_len_mm), ("GND", "GND", 22.0, 20.0 + stub_len_mm)],
+            [
+                ("SYS_CLK", "CLK", 20.0, 20.0 + stub_len_mm),
+                ("GND", "GND", 22.0, 20.0 + stub_len_mm),
+            ],
         )
     elif terminate_with_tp:
         _part(b, "TP1", "TestPoint", [("SYS_CLK", "1", 20.0, 20.0 + stub_len_mm)])
@@ -908,11 +931,15 @@ def test_lay_hs_stub_length_positive_negative_and_switches():
 
 def _board_diff_skew(*, skew_mm: float = 0.80, explicit_net_class: bool = False) -> BoardGeometry:
     b = _board()
-    pos_net, neg_net = ("ETH_TX_P", "ETH_TX_N") if not explicit_net_class else ("LANE_A_P", "LANE_A_N")
+    pos_net, neg_net = (
+        ("ETH_TX_P", "ETH_TX_N") if not explicit_net_class else ("LANE_A_P", "LANE_A_N")
+    )
     b.nets[pos_net] = NetInfo(pos_net)
     b.nets[neg_net] = NetInfo(neg_net)
     if explicit_net_class:
-        b.net_classes.append(NetClassSpec("diff100", target_zdiff_ohm=100.0, nets=(pos_net, neg_net)))
+        b.net_classes.append(
+            NetClassSpec("diff100", target_zdiff_ohm=100.0, nets=(pos_net, neg_net))
+        )
     _trace(b, pos_net, (5.0, 20.0), (25.0 + skew_mm, 20.0), 0.2)
     _trace(b, neg_net, (5.0, 20.4), (25.0, 20.4), 0.2)
     return b

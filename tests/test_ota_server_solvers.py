@@ -352,7 +352,7 @@ def test_copper_dfm_and_padcheck_ota_numeric_rules():
     base_dfm = resolve_dfm_rules(board)
     assert base_dfm.min_drill_mm == pytest.approx(0.30)
 
-    base_pad = _resolve_thresholds(None)
+    base_pad = _resolve_thresholds(board, None)
     assert base_pad["short_error_mm"] == pytest.approx(DEFAULT_PADCHECK_RULES["short_error_mm"])
 
     pack = {
@@ -375,9 +375,9 @@ def test_copper_dfm_and_padcheck_ota_numeric_rules():
         explicit_dfm = resolve_dfm_rules(board, rules={"min_drill_mm": 0.28})
         assert explicit_dfm.min_drill_mm == pytest.approx(0.28)
 
-        ota_pad = _resolve_thresholds(None)
+        ota_pad = _resolve_thresholds(board, None)
         assert ota_pad["short_error_mm"] == pytest.approx(0.11)
-        explicit_pad = _resolve_thresholds({"short_error_mm": 0.18})
+        explicit_pad = _resolve_thresholds(board, {"short_error_mm": 0.18})
         assert explicit_pad["short_error_mm"] == pytest.approx(0.18)
 
 

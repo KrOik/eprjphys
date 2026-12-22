@@ -1,4 +1,5 @@
   // ===== Native widen_trace / shove_trace / add_copper_strap support (mirrors task_module.js) =====
+  function traceWideningEnabled() { return false; }
   const WIDEN_TRACE_KIND = 'widen_trace';
   const SHOVE_TRACE_KIND = 'shove_trace';
   const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
@@ -10,12 +11,16 @@
   const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
   const MAX_TRACE_WIDTH_MIL = 2000;
 
+  function blockedWidening(p) {
+    return !traceWideningEnabled() && (isWidenPatch(p) || isShovePatch(p));
+  }
+
   function isWidenPatch(p) {
-    return Boolean(p) && String(p.kind || '').toLowerCase() === WIDEN_TRACE_KIND;
+    return Boolean(p) && String(p.kind || '').trim().toLowerCase() === WIDEN_TRACE_KIND;
   }
 
   function isShovePatch(p) {
-    return Boolean(p) && String(p.kind || '').toLowerCase() === SHOVE_TRACE_KIND;
+    return Boolean(p) && String(p.kind || '').trim().toLowerCase() === SHOVE_TRACE_KIND;
   }
 
   function isCopperStrapPatch(p) {
@@ -78,16 +83,43 @@
     );
   }
 
+  function hasFillApi() {
+    return Boolean(
+      hasEda() &&
+        eda.pcb_PrimitiveFill &&
+        typeof eda.pcb_PrimitiveFill.create === 'function' &&
+        eda.pcb_MathPolygon &&
+        typeof eda.pcb_MathPolygon.createPolygon === 'function'
+    );
+  }
+
+  function patchHasChamfers(p) {
+    if (!p || typeof p !== 'object') return false;
+    const routes = Array.isArray(p.routes_mm)
+      ? p.routes_mm
+      : Array.isArray(p.routes_mil)
+        ? p.routes_mil
+        : (p.params && Array.isArray(p.params.routes_mm)
+          ? p.params.routes_mm
+          : (p.params && Array.isArray(p.params.routes_mil) ? p.params.routes_mil : []));
+    return routes.some((r) => r && Array.isArray(r.chamfers) && r.chamfers.length > 0);
+  }
+
   /** A patch can be ticked for preview/transaction: vias (server-flagged) or line edits (widen/shove/strap). */
   function isPatchPreviewable(p) {
+    if (blockedWidening(p)) return false;
     return Boolean(p && (p.native_supported || isLinePatch(p)));
   }
 
   function isPatchSelectable(p) {
+    if (blockedWidening(p)) return false;
     if (!canLocateBoardInEda() || !p) return false;
     if (p.native_supported) return true;
     if (isWidenPatch(p)) return hasTraceApi();
-    if (isShovePatch(p)) return hasTraceApi() && hasTraceCreateApi();
+    if (isShovePatch(p)) {
+      if (patchHasChamfers(p) && !hasFillApi()) return false;
+      return hasTraceApi() && hasTraceCreateApi();
+    }
     if (isCopperStrapPatch(p)) return hasTraceCreateApi();
     if (isMeanderPatch(p)) return hasTraceApi() && hasTraceCreateApi();
     if (isMoveStitchingViaPatch(p)) {
@@ -111,12 +143,7 @@
       );
     }
     if (isAddTeardropPourPatch(p)) {
-      return Boolean(
-        hasEda() &&
-          ((eda.pcb_PrimitiveFill && typeof eda.pcb_PrimitiveFill.create === 'function') ||
-            (eda.pcb_PrimitivePour && typeof eda.pcb_PrimitivePour.create === 'function') ||
-            hasTraceCreateApi())
-      );
+      return hasFillApi();
     }
     return false;
   }
@@ -268,11 +295,15 @@
     ESD_BYPASS_TRACE_NOT_FOUND: '未在画布上匹配到直通式 ESD 内部旁路走线',
     INVALID_TEARDROP_POUR_PATCH: '缺少泪滴铺铜几何或图层信息',
     TEARDROP_POUR_API_UNAVAILABLE: '当前宿主未提供泪滴铺铜接口',
+    CHAMFER_FILL_UNAVAILABLE: '当前宿主缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口',
+    CHAMFER_POLYGON_FAILED: '构造焊盘泪滴铜区多边形失败',
+    CHAMFER_FILL_FAILED: '创建焊盘泪滴实心铜区失败或回读不一致',
   };
 
   /** Apply one widen_trace patch. A failed ownership check aborts the group. */
   async function applyWidenTracePatchNative(p) {
     const kind = WIDEN_TRACE_KIND;
+    if (!traceWideningEnabled()) return { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
     if (!hasTraceApi()) {
       return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
     }
@@ -602,7 +633,33 @@
       '</div>';
   }
 
+  function widenAction(p) {
+    if (blockedWidening(p)) return '';
+    if (!p || !(isWidenPatch(p) || isShovePatch(p))) return '';
+    const enabled = isPatchSelectable(p) && !state.boardDirty && !state.txRunning &&
+      !state.appliedPatchIds.has(p.patch_id);
+    return ' <button class="btn btn-xs apply-widen" type="button" data-pid="' +
+      escapeHtml(p.patch_id) + '" title="仅应用这条建议并复检 DRC"' +
+      (enabled ? '' : ' disabled') + '>加宽</button>';
+  }
+
+  function bindWidenActions(body) {
+    const analysis = state.analysis;
+    body.querySelectorAll('.apply-widen').forEach(btn => {
+      btn.addEventListener('click', async ev => {
+        ev.stopPropagation();
+        if (state.analysis !== analysis) return;
+        const patch = analysis.patches.find(p => p.patch_id === btn.dataset.pid);
+        if (patch) await applyPhysicalPatches(patch);
+      });
+    });
+  }
+
   async function handleApplySelectedPatches() {
+    return applyPhysicalPatches(null);
+  }
+
+  async function applyPhysicalPatches(single) {
     if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.analysisProgress || state.txRunning || !canLocateBoardInEda()) return;
     const identity = state.loadedBoardIdentity;
@@ -613,7 +670,10 @@
       showBanner('请切回读取时的 PCB，或重新读取当前 PCB 后再修复。', 'warn');
       return;
     }
-    const selected = getSelectedCandidatePatches();
+    const selected = single
+      ? (state.analysis?.patches?.includes(single) && isPatchSelectable(single) &&
+         !state.appliedPatchIds.has(single.patch_id) ? [single] : [])
+      : getSelectedCandidatePatches();
     if (selected.length === 0) {
       showBanner('请至少勾选 1 个尚未应用的推荐补孔或走线/补铜建议。', 'warn');
       return;
@@ -652,6 +712,14 @@
     if (hasRoutedLinePatches && viaPatches.length === 0 && widenPatches.length === 0) {
       if (shovePatches.length > 0 && (!hasTraceApi() || !hasTraceCreateApi())) {
         showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveLine 读写接口，无法自动执行偏心让位加宽。', 'warn');
+        return;
+      }
+      if (shovePatches.some((p) => patchHasChamfers(p)) && !hasFillApi()) {
+        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口，无法写入焊盘边界泪滴铺铜。', 'warn');
+        return;
+      }
+      if (teardropPatches.length > 0 && !hasFillApi()) {
+        showBanner('当前嘉立创 EDA 版本缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口，无法写入泪滴铺铜。', 'warn');
         return;
       }
       if (strapPatches.length > 0 && !hasTraceCreateApi()) {

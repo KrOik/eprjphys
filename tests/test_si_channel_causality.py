@@ -79,11 +79,19 @@ def test_rms_loss_law_and_causal_reactance(model):
 
 
 @pytest.mark.parametrize(
-    "model,rq", [("unknown", None), ("huray", 1), ("groisse", -1), ("hammerstad", np.nan)]
+    "model,rq",
+    [("unknown", None), ("huray", 1), ("groisse", -1), ("hammerstad", np.nan), ("groisse", True)],
 )
 def test_invalid_roughness(model, rq):
     with pytest.raises(ValueError):
         LineSpec(10, roughness_model=model, rq_um=rq)
+
+
+@pytest.mark.parametrize("field", ["width_mm", "t_mm", "h_mm", "er", "z0_ohm", "length_mm"])
+@pytest.mark.parametrize("invalid", [np.nan, np.inf])
+def test_nonfinite_rlgc_geometry(field, invalid):
+    with pytest.raises(ValueError):
+        LineSpec(**{"length_mm": 10, field: invalid})
 
 
 def test_matched_line_eye():

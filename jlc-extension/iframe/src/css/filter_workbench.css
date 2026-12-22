@@ -47,7 +47,10 @@
 .flt-quick-wrap {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--sp-1);
+  max-width: 100%;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: var(--fs-body);
   white-space: nowrap;
@@ -61,7 +64,8 @@
   background: var(--bg-control);
   color: var(--text-primary);
   font-size: var(--fs-body);
-  max-width: 240px;
+  min-width: 0;
+  max-width: min(240px, 100%);
 }
 
 .flt-top-meta {
@@ -560,6 +564,7 @@
 
 .flt-bom-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-1);
 }
 
@@ -839,7 +844,7 @@
 
 @media (max-width: 780px) {
   .flt-workarea {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
   .flt-left {

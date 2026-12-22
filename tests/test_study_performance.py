@@ -97,6 +97,8 @@ def test_readiness_work_is_opt_out_and_cache_is_separate(server, monkeypatch):
     [
         ("power/pdntarget", "ics"),
         ("signal/xtalk", "segments"),
+        ("signal/exposure", "proximity"),
+        ("board/hazards", "links"),
         ("signal/channel", "lanes"),
         ("signal/waveform", "lanes"),
         ("signal/fabband", "single_ended"),
@@ -111,6 +113,14 @@ def test_progressive_study_reuses_synchronous_result(server, path, key):
     assert data["ok"] and key in data
     cached = _request(server, path, req)
     assert cached["cache"]["hit"] and cached[key] == data[key]
+
+
+@pytest.mark.parametrize("nets", [["USB_D+_PA12", "USB_D-_PA11"], ["OSC_IN"]])
+def test_progressive_exposure_on_selected_demo_nets(server, nets):
+    token = _request(server, "inspect?filename=demo.epro2", demo_board_bytes())["board_token"]
+    req = dict(board_token=token, progressive=True, config={"nets": nets, "spectrum": False})
+    _, data = _drain(server, _request(server, "signal/exposure", req))
+    assert data["ok"] and "proximity" in data and "segments" in data
 
 
 def test_study_cancel_releases_solver_and_cannot_publish_or_cache_partial_result(

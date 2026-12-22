@@ -44,16 +44,23 @@ class _CoupledStack:
     def references(self, a, b, start, end):
         """A reference must cover the coupled run, including its lateral offset."""
         tangent = np.subtract(end, start)
-        normal = np.array([-tangent[1], tangent[0]]) / np.linalg.norm(tangent)
-        offset = np.subtract(b.start_mm, start) @ normal
-        run = shapely.MultiPoint([start, end, start + offset * normal, end + offset * normal])
-        footprint = run.convex_hull
+        tangent /= np.linalg.norm(tangent)
+        normal = np.array([-tangent[1], tangent[0]])
+        # The neighbour can run backwards and at a small angle. Project
+        # both ends of the overlap and test the full widths at each end.
+        delta = np.subtract(b.end_mm, b.start_mm)
+        slope = delta / (delta @ tangent)
+        corners = []
+        for pt in (start, end):
+            other = b.start_mm + slope * (np.subtract(pt, b.start_mm) @ tangent)
+            for center, width in ((pt, a.width_mm), (other, b.width_mm)):
+                corners.extend((center + normal * width / 2, center - normal * width / 2))
+        footprint = shapely.MultiPoint(corners).convex_hull
         refs = []
         for name in self.z:
             if name in (a.layer, b.layer):
                 continue
-            hits = self.copper.query_intersecting(name, footprint)
-            if hits and (hits[0] if len(hits) == 1 else shapely.union_all(hits)).covers(footprint):
+            if self.copper.covering_by_net(name, footprint):
                 refs.append(name)
         return refs
 
@@ -402,7 +409,7 @@ def scan_crosstalk(
                 if broad:
                     xs = stack.broadside(a, b, round(gap, 6), refs, g)
                     extraction["reference_layers"] = refs
-                    extraction["assumed_reference"] = not refs
+                    extraction["assumed_reference"] = not refs or not xs.sheets
                 else:
                     xs = CrossSection2D(
                         a.width_mm, h, g.t_mm, g.er, round(gap, 6), b.width_mm, g.h2_mm

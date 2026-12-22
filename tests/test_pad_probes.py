@@ -324,6 +324,48 @@ def strip():
 PAIRS = [pair("J1.1", "U1.8")]
 
 
+def test_circular_probe_uses_passive_log_spreading_on_both_ends_and_separates_cache():
+    board = strip()
+    readings = {}
+
+    def reuse(key, compute):
+        if key not in readings:
+            readings[key] = compute()
+        return deepcopy(readings[key])
+
+    def measure(radius):
+        out = pad_resistance(
+            board,
+            pairs=PAIRS,
+            dx_mm=0.2,
+            check_dx_mm=0.1,
+            temp_c=20,
+            port_radius_mm=radius,
+            _reuse_port=reuse,
+        )
+        if radius is not None:
+            assert out["conditions"]["port_radius_mm"] == radius
+        return out["baseline"]["results"][0]
+
+    full = measure(None)
+    small, large = measure(0.05), measure(0.1)
+    assert len(readings) == 6
+    assert small == measure(0.05)
+    assert "contact_calibration" not in full
+    assert full["resistance_mohm"] < large["resistance_mohm"] < small["resistance_mohm"]
+    # Two radial contacts with a 2:1 radius change on an intact sheet.
+    delta = 1e3 * CU_RHO_20C / 35e-6 * math.log(2.0) / math.pi
+    for a, b in [(small, large), (small["mesh_check"], large["mesh_check"])]:
+        assert a["balance"]["passed"] and b["balance"]["passed"]
+        assert a["contact_calibration"]["port_contacts"] == 2
+        assert a["contact_calibration"]["native_fallbacks"] == 0
+        assert a["resistance_mohm"] - b["resistance_mohm"] == pytest.approx(delta, abs=0.002)
+    # The projection would extend outside the conductor. Do not silently use the full pad.
+    assert measure(0.6)["status"] == "unresolved"
+    with pytest.raises(ValueError, match="port_radius_mm"):
+        measure(0.0)
+
+
 def test_dc_strip_matches_distributed_sink_and_reports_pitch_sensitivity():
     board = strip()
     saved = deepcopy(board)

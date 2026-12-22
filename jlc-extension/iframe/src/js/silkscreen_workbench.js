@@ -2083,11 +2083,13 @@
 
     function close() {
       if (!sState.opened) return;
+      if (typeof hideBanner === 'function') hideBanner();
       toggle(false);
     }
 
     function open(trigger = 'rail') {
       if (sState.opened) return;
+      if (typeof hideBanner === 'function') hideBanner();
       const prev = (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen())
         ? 'gnd_return'
         : ((typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())

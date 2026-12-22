@@ -414,6 +414,20 @@ COMMANDS = (
     ),
     CommandName(
         "board",
+        "layout-audit",
+        _CLI,
+        "Review functional placement, body overlap and candidate regressions.",
+        ("功能布局", "实体投影", "布局回归"),
+    ),
+    CommandName(
+        "board",
+        "ampacity",
+        _CLI,
+        "Screen continuous copper paths and conditional load scenarios.",
+        ("载流校核", "连续铜宽"),
+    ),
+    CommandName(
+        "board",
         "validate",
         _BOTH,
         "Validate PCB geometry and stackup. Includes a labeled board image unless "

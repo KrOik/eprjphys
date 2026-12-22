@@ -537,7 +537,7 @@ class _MockBoardAdapter:
         return DrcReport(passed=True, issues=[])
 
 
-def test_transactional_patch_apply_and_rollback_never_preview_only(tmp_path: Path) -> None:
+def test_transactional_patch_apply_and_rollback_never_preview_only(enable_trace_widening, tmp_path: Path) -> None:
     epcb2 = _write_minimal_epcb2(tmp_path / "tx_board.epcb2")
 
     # 1. Dry-run returns dry_run_only.
@@ -617,16 +617,32 @@ def test_transactional_patch_apply_and_rollback_never_preview_only(tmp_path: Pat
                 # A generic "applied": true is no longer proof of a LINE write.
                 args = json.loads(cmd[cmd.index("--args") + 1])
                 assert args["uuid"] == "pcb_tx_test"
-                op, = args["ops"]
-                assert op["before"][4] == 20
-                source = epcb2.read_text(encoding="utf-8")
-                width = op["after"][4]
-                epcb2.write_text(
-                    source.replace('"width":20', f'"width":{width}'), encoding="utf-8"
-                )
+                # Persist the complete generated LINE/FILL ledger for native readback.
+                assert [op["before"][4] for op in args["ops"] if op["before"]] == [20]
+                records = [
+                    row for row in epcb2.read_text(encoding="utf-8").splitlines()
+                    if '"id":"l1"' not in row
+                ]
+
+                def append_record(kind, ident, **geometry):
+                    hdr = dict(type=kind, ticket=100 + len(records), id=ident)
+                    body = dict(layerId=1, netName="+3V3", **geometry)
+                    records.append(f"{json.dumps(hdr)}||{json.dumps(body)}|")
+
+                ops, fills = [], []
+                for i, op in enumerate(args["ops"], 1):
+                    ident = "l1" if op["before"] else f"new{i}"
+                    x, y, u, v, w = op["after"]
+                    append_record("LINE", ident, startX=x, startY=y, endX=u, endY=v, width=w)
+                    ops.append(dict(id=ident, **op))
+                for i, points in enumerate(args.get("fills", [])):
+                    path = [*points[0], "L", *(c for pt in points[1:] for c in pt), *points[0]]
+                    append_record("FILL", f"f{i}", path=[path], fillStyle="SOLID")
+                    fills.append(dict(id=f"f{i}", points=points))
+                epcb2.write_text("\n".join(records) + "\n", encoding="utf-8")
                 out = {"ok": True, "value": {
                     "applied": True, "kind": args["kind"], "uuid": args["uuid"],
-                    "ops": [{"id": "l1", **op}],
+                    "ops": ops, "fills": fills,
                 }}
             elif "checkDetailed" in code_arg:
                 out = {"ok": True, "value": {"state": "passed", "failedItems": 0, "violations": []}}

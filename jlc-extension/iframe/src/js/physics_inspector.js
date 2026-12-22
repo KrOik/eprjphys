@@ -225,6 +225,11 @@
   }
 
   function findingPoint(item) {
+    if (typeof InspectableItems !== 'undefined' && InspectableItems) {
+      const g = InspectableItems.resolveGeometry(item);
+      if (g && g.xMm != null && g.yMm != null) return [g.xMm, g.yMm];
+      return null;
+    }
     const valid = n => n != null && n !== '' && Number.isFinite(Number(n));
     if (valid(item.x_mm) && valid(item.y_mm)) return [Number(item.x_mm), Number(item.y_mm)];
     if (valid(item.x_mil) && valid(item.y_mil)) return [item.x_mil / MIL_PER_MM, item.y_mil / MIL_PER_MM];
@@ -243,51 +248,92 @@
       (preview ? isPatchPreviewable(patch) : isPatchSelectable(patch)));
   }
 
-  function findingActionsHtml(item) {
+  function findingActionsHtml(item, targetId) {
+    const raw = (typeof InspectableItem !== 'undefined' && item instanceof InspectableItem)
+      ? item.raw
+      : item;
     const preview = !canLocateBoardInEda();
-    const canFix = findingPatches(item, preview).length > 0;
+    const canFix = findingPatches(raw, preview).length > 0;
+    const fixHtml = canFix
+      ? '<button type="button" class="btn btn-xs" data-finding-fix' +
+        (state.txRunning || state.whatIfRunning ? ' disabled' : '') + '>' + (preview ? '先试算' : '修复…') + '</button>'
+      : '';
+    if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      const entity = (typeof InspectableItem !== 'undefined' && item instanceof InspectableItem)
+        ? item
+        : InspectableItems.from('finding', raw, targetId != null ? { targetId } : undefined);
+      return InspectableController.renderActionButtons(entity, {
+        previewLabel: '定位',
+        previewAttr: 'data-finding-locate',
+        wrapClass: 'eds-ins-actions',
+        extraHtml: fixHtml,
+      });
+    }
     return '<div class="eds-ins-actions">' +
       '<button type="button" class="btn btn-xs" data-finding-locate' +
-      (findingPoint(item) ? ' title="在当前画布中定位"' : ' disabled title="此项没有可定位的坐标"') + '>定位</button>' +
-      (canFix ? '<button type="button" class="btn btn-xs" data-finding-fix' +
-        (state.txRunning || state.whatIfRunning ? ' disabled' : '') + '>' + (preview ? '先试算' : '修复…') + '</button>' : '') +
+      (findingPoint(raw) ? ' title="在当前画布中定位"' : ' disabled title="此项没有可定位的坐标"') + '>定位</button>' +
+      fixHtml +
       '</div>';
   }
 
-  function selectFinding(item, targetId, kind) {
-    const label = kind === 'finding' ? findingSummary(item).title : item.headline || item.title || item.rule || '物理预检';
+  function selectFinding(item, targetId, kind, opts) {
+    const resolvedKind = kind || 'finding';
+    if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      const entity = item instanceof InspectableItem
+        ? item
+        : InspectableItems.from(resolvedKind, item, Object.assign({ targetId }, opts || {}));
+      return InspectableController.preview(entity, opts);
+    }
+    const label = resolvedKind === 'finding' ? findingSummary(item).title : item.headline || item.title || item.rule || '物理预检';
     const point = findingPoint(item);
-    const target = { id: targetId, label, net: item.net || state.analysis?.summary?.net,
+    const target = { id: targetId, kind: resolvedKind, label, net: item.net || state.analysis?.summary?.net,
       layer: item.layer || item.start_layer, xMm: point?.[0], yMm: point?.[1] };
     state.activeTarget = target;
     syncActiveRowHighlight();
-    AppStore.select({ ws: 'physics', kind, id: targetId, item, label });
-    if (kind !== 'finding') return;
+    AppStore.select({ ws: 'physics', kind: resolvedKind, id: targetId, item, label });
     if (!point) {
-      scheduleHeatmapRender();
+      if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
       return;
     }
     switchLayerIfAvailable(target.layer);
-    if (target.layer && state.activeLayer && !String(target.layer).includes('->') && !layerNamesMatch(target.layer, state.activeLayer)) {
-      // Some board-wide findings reference non-copper layers. Keep their markers visible.
+    if (target.layer && state.activeLayer && !String(target.layer).includes('->') &&
+        typeof layerNamesMatch === 'function' && !layerNamesMatch(target.layer, state.activeLayer)) {
       target.layer = null;
     }
-    // The inspector may resize the canvas. Ignore callbacks superseded by a newer selection.
-    requestAnimationFrame(() => {
-      if (state.activeTarget === target) focusPcbCanvasAt(point[0], point[1], 12);
-    });
+    if (typeof focusPcbCanvasAt === 'function') focusPcbCanvasAt(point[0], point[1], 12);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (state.activeTarget === target && typeof focusPcbCanvasAt === 'function') focusPcbCanvasAt(point[0], point[1], 12);
+      });
+    }
   }
 
   function bindFindingActions(container, item, id) {
-    const locate = container.querySelector('[data-finding-locate]');
-    const locateItem = () => selectFinding(item, id, 'finding');
-    if (locate) locate.addEventListener('click', (event) => { event.stopPropagation(); locateItem(); });
+    const raw = (typeof InspectableItem !== 'undefined' && item instanceof InspectableItem)
+      ? item.raw
+      : item;
+    if (typeof InspectableItems !== 'undefined' && InspectableItems &&
+        typeof InspectableController !== 'undefined' && InspectableController) {
+      const entity = (typeof InspectableItem !== 'undefined' && item instanceof InspectableItem)
+        ? item
+        : InspectableItems.from('finding', raw, { targetId: id });
+      InspectableController.bindActionContainer(container, entity);
+    } else {
+      const locate = container.querySelector('[data-finding-locate]');
+      const locateItem = () => selectFinding(raw, id, 'finding');
+      if (locate) locate.addEventListener('click', (event) => { event.stopPropagation(); locateItem(); });
+    }
     const fix = container.querySelector('[data-finding-fix]');
-    if (fix) fix.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const preview = !canLocateBoardInEda();
-      openSelectedRepairs(findingPatches(item, preview), preview);
-    });
+    if (fix && (!fix.dataset || fix.dataset.fixBound !== '1')) {
+      if (fix.dataset) fix.dataset.fixBound = '1';
+      fix.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const preview = !canLocateBoardInEda();
+        openSelectedRepairs(findingPatches(raw, preview), preview);
+      });
+    }
   }
 
   function openSelectedRepairs(patches, preview) {

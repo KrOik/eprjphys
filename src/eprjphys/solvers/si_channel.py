@@ -1,6 +1,6 @@
 """Frequency-domain channel, matched-load TDR, and linear NRZ eye."""
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 
 import numpy as np
 
@@ -9,58 +9,9 @@ from eprjphys.core.interface_profiles import GENERIC
 from eprjphys.core.touchstone import parse_touchstone
 
 from .frequency_stage import frequency_stage
+from .si_chain import chain_abcd
 from .si_eye import receiver_eye
-from .si_line_rlgc import (
-    MIX,
-    cascade,
-    distributed,
-    line_abcd,
-    modal_network,
-    scattering,
-    series,
-    series_shunt,
-    shunt,
-)
-from .si_via_ladder import plate_impedance
-
-
-def chain_abcd(f, elements, sections=None):
-    """Tree Schur reduction. Each tap stamps its driving-point admittance at its junction."""
-    s = 2j * np.pi * f
-
-    def line_matrix(line):
-        # Same frequency samples and cross-section, independent of length.
-        # Preserve every segment and the order of matrix multiplication.
-        if sections is None:
-            return line_abcd(f, line)
-        key = replace(line, length_mm=0)
-        if key not in sections:
-            if len(sections) >= 64:
-                sections.clear()
-            sections[key] = series_shunt(f, line)
-        return distributed(*sections[key], line.length_mm * 0.001)
-
-    result = np.broadcast_to(np.eye(2), (len(f), 2, 2))
-    for kind, p in elements:
-        if kind == "line":
-            m = line_matrix(p)
-        elif kind in ("tap", "stub"):
-            branch = chain_abcd(f, p, sections) if kind == "tap" else line_matrix(p)
-            m = shunt(branch[:, 1, 0] / branch[:, 0, 0])
-        elif kind == "cap":
-            m = shunt(s * p)
-        elif kind == "plate":
-            m = series(plate_impedance(f, *p))
-        elif kind == "res":
-            m = series(p)
-        elif kind == "ind":
-            m = series(s * p)
-        elif kind == "block":
-            m = series(1 / (s * p + 1e-25))
-        else:
-            raise ValueError(f"Unsupported primitive {kind}")
-        result = result @ m
-    return result
+from .si_line_rlgc import MIX, cascade, modal_network, scattering
 
 
 def external_network(f, item, n, ref):

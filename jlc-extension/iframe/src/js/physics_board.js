@@ -330,19 +330,36 @@
     while (end >= min && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== bytes.length)) --end;
     if (end < min) return null;
     const count = u16(end + 10);
-    let at = u32(end + 16);
-    if (count === 65535 || at + u32(end + 12) !== end) return null;
+    const cdSize = u32(end + 12);
+    const cdStart = u32(end + 16);
+    let at = cdStart;
+    if (count === 65535 || cdStart + cdSize > end) return null;
     const entries = [];
+    const metadataFallback = [];
+    const dec = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
     for (let i = 0; i < count; ++i) {
-      if (at + 46 > end || u32(at) !== 0x02014b50) return null;
+      if (at + 46 > cdStart + cdSize || u32(at) !== 0x02014b50) return null;
       const stop = at + 46 + u16(at + 28);
-      if (stop > end || u32(at + 24) === 0xffffffff) return null;
+      if (stop > cdStart + cdSize || u32(at + 24) === 0xffffffff) return null;
       if (bytes[stop - 1] !== 47) {
-        entries.push([Array.from(bytes.subarray(at + 46, stop)).join('.'), u32(at + 16), u32(at + 24)]);
+        const nameBytes = bytes.subarray(at + 46, stop);
+        const nameStr = dec ? dec.decode(nameBytes) : String.fromCharCode.apply(null, nameBytes);
+        const normName = nameStr.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        if (!normName.startsWith('thumbnail/')) {
+          const item = [Array.from(nameBytes).join('.'), u32(at + 16), u32(at + 24)];
+          if (normName === 'project.json' || normName.endsWith('/project.json')) {
+            metadataFallback.push(item);
+          } else {
+            entries.push(item);
+          }
+        }
       }
       at = stop + u16(at + 30) + u16(at + 32);
     }
-    return at === end ? new TextEncoder().encode(JSON.stringify(entries.sort())) : null;
+    if (at !== cdStart + cdSize) return null;
+    const indexed = entries.length > 0 ? entries : metadataFallback;
+    indexed.sort((a, b) => (a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0)));
+    return new TextEncoder().encode(JSON.stringify(indexed));
   }
 
   async function canvasSignature(file) {
@@ -450,7 +467,7 @@
     clearTimeout(canvasTimer);
     canvasTimer = setTimeout(() => {
       canvasTimer = null;
-      if (state.txRunning || state.autoLoadInFlight) return scheduleCanvasCheck();
+      if (state.txRunning || state.autoLoadInFlight || state.vcs?.revisionBusy || state.vcs?.commitBusy) return scheduleCanvasCheck();
       const verify = pendingContentCheck;
       pendingContentCheck = false;
       if (!verify && document.hidden) return;
@@ -514,7 +531,10 @@
         sample: o.sample || undefined,
         filename: filename || 'current_board.epro2',
         content_base64: contentBase64,
+        editor_source: o.editorSource || undefined,
         defer_baseline: o.deferBaseline || undefined,
+        restore_transaction_id: o.transactionId || undefined,
+        accepted_copper: o.acceptedCopper || undefined,
         force_refresh: Boolean(o.forceRefresh),
         client_id: CLIENT_ID,
         build_stamp: BUILD_STAMP,
@@ -565,7 +585,12 @@
       }
 
       if (state.workspaceError) {
-        clearAutoWorkspaceBinding();
+        if (data.pending_workspace) {
+          applyAutoWorkspaceFromInspect(data.pending_workspace, { silent: true });
+          state.vcs.editorPending = true;
+        } else if (data.history_workspace) {
+          applyAutoWorkspaceFromInspect(data.history_workspace, { silent: true });
+        } else clearAutoWorkspaceBinding();
         showBanner(state.workspaceError, 'warn', { detail: data.workspace_error_detail });
       }
 
@@ -798,6 +823,16 @@
     if (data.workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
       applyAutoWorkspaceFromInspect(data.workspace, { silent: true });
     }
+    if (state.workspaceError) {
+      if (data.pending_workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
+        applyAutoWorkspaceFromInspect(data.pending_workspace, { silent: true });
+        state.vcs.editorPending = true;
+      } else if (data.history_workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
+        applyAutoWorkspaceFromInspect(data.history_workspace, { silent: true });
+      } else if (typeof clearAutoWorkspaceBinding === 'function') {
+        clearAutoWorkspaceBinding();
+      }
+    }
     if (typeof updateServerCacheInfo === 'function') {
       updateServerCacheInfo(resp);
     }
@@ -956,6 +991,7 @@
     }
     const readVersion = ++state.boardReadVersion;
     const revision = state.canvasRevision;
+    state.lastBoardSyncError = null;
     let edaCtx = {};
     try {
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
@@ -990,6 +1026,14 @@
           'info'
         );
       }
+      // Only associate a stable native source with the matching local export.
+      const fm = eda.sys_FileManager;
+      const canCapture = edaCtx.documentUuid && edaCtx.projectUuid &&
+        typeof fm.getDocumentSource === 'function' && isLoopbackEndpointUrl(getValidatedBridgeBase());
+      let editorSource;
+      if (canCapture) {
+        try { editorSource = await fm.getDocumentSource(); } catch (_) { /* export-only host */ }
+      }
       let docFile;
       try {
         docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
@@ -1003,12 +1047,43 @@
         }
         return null;
       }
-      const fname = (docFile && docFile.name && docFile.name !== 'eprjphys_current.epro2')
-        ? docFile.name
+      const rawDocName = (docFile && docFile.name && docFile.name !== 'eprjphys_current.epro2')
+        ? String(docFile.name).trim()
+        : '';
+      const fname = rawDocName
+        ? (/\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i.test(rawDocName) ? rawDocName : rawDocName + '.epro2')
         : (exportBase + '.epro2');
       const buffer = await exportedFileBytes(docFile);
       const signature = await canvasSignature(buffer);
+      if (typeof editorSource === 'string' && editorSource) {
+        // Some hosts regenerate metadata in source text on export. Verify via a second
+        // export signature that the PCB did not change, and keep the post-export source.
+        let after;
+        try { after = await fm.getDocumentSource(); } catch (_) { /* optional snapshot */ }
+        if (after !== editorSource && typeof WorkbenchBridge !== 'undefined' &&
+            WorkbenchBridge.sameEditorSource?.(editorSource, after)) {
+          editorSource = after;
+        } else if (after !== editorSource) {
+          if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
+          if (!sameCanvas(edaCtx, await readEdaProjectContext())) return null;
+          const checked = await readCanvasSignature(edaCtx);
+          if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
+          if (checked !== signature) {
+            markCanvasDirty();
+            throw new Error('导出期间画布已变化，请重新同步。');
+          }
+          editorSource = (typeof after === 'string' && after) ? after : undefined;
+        }
+      } else editorSource = undefined;
       const b64 = await fileOrBlobToBase64(buffer);
+      // Avoid iframe OOM/stalls or exceeding HTTP bridge body limits on very large real boards
+      // when attaching uncompressed editor_source inline alongside content_base64.
+      const MAX_INLINE_EDITOR_SOURCE_CHARS = 32 * 1024 * 1024;
+      const MAX_INLINE_INSPECT_CHARS = 80 * 1024 * 1024;
+      if (editorSource && (editorSource.length > MAX_INLINE_EDITOR_SOURCE_CHARS ||
+          (b64.length + editorSource.length) > MAX_INLINE_INSPECT_CHARS)) {
+        editorSource = undefined;
+      }
       if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
       if (edaCtx.documentUuid && !sameCanvas(edaCtx, await readEdaProjectContext())) return null;
       if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
@@ -1016,7 +1091,10 @@
           !sameCanvas(edaCtx, state.loadedBoardIdentity))) markCanvasDirty();
       return await inspectBoardBase64(fname, b64, {
         readVersion, signature,
+        editorSource: editorSource && isLoopbackEndpointUrl(getValidatedBridgeBase()) ? editorSource : undefined,
         deferBaseline: Boolean(o.binding),
+        transactionId: o.binding?.transaction_id || undefined,
+        acceptedCopper: o.binding?.accepted_copper || undefined,
         identity: edaCtx,
         silent: Boolean(o.silent),
         forceRefresh: Boolean(o.forceRefresh),
@@ -1025,6 +1103,7 @@
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : Boolean(o.auto),
       });
     } catch (err) {
+      state.lastBoardSyncError = err;
       if (!edaCtx.hasOpenPcb) {
         if (!o.silent || o.guideIfEmpty) {
           showNoOpenProjectGuidance(edaCtx, o, err);
@@ -1041,7 +1120,7 @@
   async function autoLoadOpenPcbIfReady(opts) {
     if (state.requireManualBoardRead) return false;
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (!hasEda() || state.txRunning || state.autoLoadInFlight ||
+    if (!hasEda() || state.txRunning || state.autoLoadInFlight || state.vcs?.revisionBusy || state.vcs?.commitBusy ||
         typeof eda.sys_FileManager?.getDocumentFile !== 'function') return null;
     const read = state.boardReadVersion;
     const token = state.boardToken;

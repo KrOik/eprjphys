@@ -125,6 +125,13 @@ const solved = calc.solveComponentFromTarget('rc1_lp', 1000, 100e-9);
 assert.ok(solved && typeof solved === 'object', 'solveComponentFromTarget must return object');
 
 // 5) Port & ESD protection recommendations + search keywords
+const cmc = portType => (
+  calc.recommendPortProtection({portType, includeCmc: true}).auxKeywords[0].keywords
+);
+assert.match(cmc('eth_hdmi'),/HDMI/);
+assert.doesNotMatch(cmc('eth_hdmi'),/USB/);
+assert.match(cmc('usb2'),/USB/);
+assert.match(cmc('can_rs485'),/CAN/);
 function extractKeywordString(lcKeywords) {
   if (typeof lcKeywords === 'string') return lcKeywords;
   if (lcKeywords && typeof lcKeywords === 'object') {

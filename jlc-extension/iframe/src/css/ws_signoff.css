@@ -803,6 +803,8 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   line-height: var(--lh-body);
 }
 
+.so-guide-card { container-type: inline-size; }
+
 .so-flow-track {
   display: flex;
   align-items: stretch;
@@ -813,7 +815,7 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 
 .so-flow-node {
   flex: 1 1 132px;
-  min-width: 124px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -909,9 +911,10 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   border-radius: 0 0 var(--radius) var(--radius);
 }
 
-@media (max-width: 1080px) {
+@container (max-width: 940px) {
   .so-flow-track {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
   }
   .so-flow-arrow {
     display: none;

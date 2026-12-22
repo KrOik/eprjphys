@@ -18,7 +18,7 @@ from eprjphys.patching.generator import (
 )
 from eprjphys.patching.joint_candidates import Candidate, GeometryCandidates
 from eprjphys.patching.line_edits import BIND_MM, LINE_KINDS, is_line_plan, parse_routes, same_line
-from eprjphys.patching.models import AdditivePatch, PatchKind
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.solvers.joint_impedance import PdnSweep, bound_capacitors
 from eprjphys.solvers.mesh_25d import ViaSpec
 
@@ -173,6 +173,8 @@ def link_hotspots(board, net, hotspots, ir):
                     end_mm=t.end_mm,
                     copper_gap_mm=round(max(gap, 0), 6),
                 )
+                if t.editable and widening_disabled(PatchKind.WIDEN_TRACE):
+                    continue
                 low = max(t.width_mm + cfg.min_trace_widen_delta_mm, scene.limits.minimum)
                 high = min(cfg.max_trace_width_mm, max(low, t.width_mm * cfg.widen_factor))
                 if t.editable and low <= high:
@@ -307,6 +309,8 @@ def _build(builder, raw, ident, caps, catalog, volts, temp):
     if kind not in {v.value for v in PatchKind}:
         raise ValueError("unsupported_kind")
     kind = PatchKind(kind)
+    if widening_disabled(kind):
+        raise ValueError("unsupported_kind")
     net = item.pop("net", builder.ground if kind == PatchKind.ADD_STITCHING_VIA else builder.net)
     if (
         net not in builder.nets
@@ -427,7 +431,7 @@ def compile_semantic_candidates(
     if len(seen) != len(existing):
         raise ValueError("Duplicate patch ID. Submit each patch once.")
     raw_indexes = {}
-    candidates = [_as_candidate(p) for p in existing]
+    candidates = [_as_candidate(p) for p in existing if not widening_disabled(p.kind)]
     caps = None
     for n, request in enumerate(raw_candidates):
         if isinstance(request, AdditivePatch):
@@ -462,7 +466,8 @@ def compile_semantic_candidates(
             index = request.get("trace_index")
             width = request.get("target_width_mm")
             if (
-                type(index) is int
+                not widening_disabled(PatchKind.WIDEN_TRACE)
+                and type(index) is int
                 and 0 <= index < len(board.traces)
                 and board.traces[index].net == default_net
                 and board.traces[index].editable

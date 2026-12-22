@@ -538,7 +538,10 @@ def _iter_archive_record_streams(
             for info in selected:
                 yield info.filename, _iter_guarded_zip_lines(zf, info, budget)
     else:
-        yield path.name, iter(path.read_bytes().splitlines())
+        from eprjphys.core.vault_crypto import open_board_stream
+
+        with open_board_stream(path) as stream:
+            yield path.name, iter(stream.read().splitlines())
 
 
 def _page_labels(pages):
@@ -1396,7 +1399,11 @@ def extract_schematic_layout_snapshot(
         target = Path(path)
         if not target.exists():
             raise FileNotFoundError(f"Schematic source path does not exist: {target}")
-        if target.is_file() and target.suffix.lower() == ".eprj3":
+        if (
+            target.is_file()
+            and target.suffix.lower() == ".eprj3"
+            and not zipfile.is_zipfile(target)
+        ):
             target = target.parent
         src_obj = target
         resolved_name = project_name or target.stem

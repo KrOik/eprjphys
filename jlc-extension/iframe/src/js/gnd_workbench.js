@@ -940,7 +940,7 @@
           '/api/v1/study/return/preview',
           'POST',
           body,
-          PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000 }, guard)
+          PerformanceGuard.mergeRequestOptions({ timeoutMs: 60000, allowSoftErrorCodes: ['REBUILD_REQUIRED'] }, guard)
         );
         if (version !== gndState.previewVersion || body.board_token !== state.boardToken) return null;
         gndState.returnStudyResult = data;
@@ -2720,11 +2720,12 @@
     }
 
     function open(opts) {
+      const o = opts || {};
+      const wasOpen = gndState.open;
+      if (!wasOpen && typeof hideBanner === 'function') hideBanner();
       TopologyWorkbench.close();
       if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
-      const o = opts || {};
-      const wasOpen = gndState.open;
       gndState.open = true;
       if (o.focusSplitNet || o.expandField === false) expandField(false);
       else if (o.expandField || !wasOpen) expandField(true);
@@ -2754,6 +2755,7 @@
 
     function close() {
       if (!gndState.open) return;
+      if (typeof hideBanner === 'function') hideBanner();
       gndState.open = false;
       leaveField();
       fieldViewport = null;

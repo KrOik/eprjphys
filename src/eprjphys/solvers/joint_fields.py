@@ -222,16 +222,21 @@ class JointFields:
         tracks.extend(new for old,new in edits if old is None)
         return tracks
 
-    def _changed_caps(self, vias, parts, widths, edits):
+    def _changed_caps(self, vias, parts, widths, edits, polygons=()):
         changed = {ref: install_mlcc(self.caps[ref], p) for ref, p in parts.items()}
         # If a nearer physical via changes an existing mounting pair, remove its old
         # admittance and stamp the new pair. Unrelated rail models remain untouched.
-        if (vias or edits or widths) and (self.pdn or self.ac):
-            affected = {v.net for v in vias} | {t.net for _, t in edits} | {t.net for t in widths}
+        if (vias or edits or widths or polygons) and (self.pdn or self.ac):
+            affected = (
+                {v.net for v in vias}
+                | {t.net for _, t in edits}
+                | {t.net for t in widths}
+                | {p.net for p in polygons}
+            )
             # A capacitor value changes the series model, never the physical
-            # fanout. Cache by the complete via/LINE geometry (not by net or
+            # fanout. Cache by the complete via/LINE/FILL geometry (not by net or
             # width alone); populate only sites active in at least one trial.
-            key = (tuple(vias), frozenset(widths.items()), tuple(edits))
+            key = (tuple(vias), frozenset(widths.items()), tuple(edits), tuple(polygons))
             if key not in self._mountings and len(self._mountings) >= 64:
                 self._mountings.pop(next(iter(self._mountings)))
             cached = self._mountings.setdefault(key, {})
@@ -257,6 +262,7 @@ class JointFields:
                     self.board,
                     vias=[*self.board.vias, *vias],
                     traces=self._edited_traces(widths, edits),
+                    polygons=[*self.board.polygons, *polygons],
                 )
                 physical = extract_mountings(patched_board, self.z, recheck_pairs)
                 cached.update(zip(recheck_refs, physical, strict=True))
@@ -311,25 +317,28 @@ class JointFields:
         self._buried[via] = result
         return result
 
-    def _copper_edits(self, net, vias, widths, edits=()):
+    def _copper_edits(self, net, vias, widths, edits=(), polygons=()):
         """Re-rasterize geometry, not an electrical solve, once per distinct layout.
 
-        At junctions the production rasterizer combines both swept traces and the
-        actual area of wide parts including new annuli. A width-only stencil would
-        miss this. Cache just the changed cells; all BOM trials share these stamps.
+        At junctions the production rasterizer combines both swept traces, solid
+        teardrop copper fills, and the actual area of wide parts including new
+        annuli. A width-only stencil would miss this. Cache just the changed
+        cells; all BOM trials share these stamps.
         """
         barrels = frozenset(v for v in vias if v.net == net and not self._on_solid_copper(v))
         traces = frozenset((tr, w) for tr, w in widths.items() if tr.net == net)
-        routes = tuple((old,new) for old,new in edits if new.net == net)
-        if not barrels and not traces and not routes:
+        routes = tuple((old, new) for old, new in edits if new.net == net)
+        fills = tuple(p for p in polygons if p.net == net)
+        if not barrels and not traces and not routes and not fills:
             return ()
-        key = net, barrels, traces, routes
+        key = net, barrels, traces, routes, fills
         if key in self._geometry:
             return self._geometry[key]
         baseline = self.grid.copper(net)
         trial = replace(
             self.board,
             traces=self._edited_traces(widths, routes),
+            polygons=[*self.board.polygons, *fills],
             vias=[
                 *self.board.vias,
                 *(
@@ -366,6 +375,19 @@ class JointFields:
             or added[tuple(fresh.copper_coords[fresh.v_via].T)].any()
         ):
             raise RebuildRequiredError("New cells change a barrel contact stencil.")
+        if added.any() and net in self.dc:
+            model = self.dc[net]._model
+            layer_idx = {name: i for i, name in enumerate(fresh.layer_names)}
+            for term in (
+                *model.source_terms,
+                *(entry[0] for entry in model.active_sink_entries),
+            ):
+                li = layer_idx.get(term.layer)
+                if li is None:
+                    continue
+                t_nodes, _ = fresh.resolve_terminal_nodes(li, term.region)
+                if len(t_nodes) and added[tuple(fresh.copper_coords[t_nodes].T)].any():
+                    raise RebuildRequiredError("New cells change a terminal contact stencil.")
         old = 1.0 if baseline.conductance_scale is None else baseline.conductance_scale
         new = 1.0 if fresh.conductance_scale is None else fresh.conductance_scale
         changed = added | (mask & (old != new))
@@ -387,12 +409,22 @@ class JointFields:
         self._geometry[key] = cells
         return cells
 
-    def evaluate(self, vias=(), widths=None, parts=None, *, edits=(), curves=False, sharing=False):
+    def evaluate(
+        self,
+        vias=(),
+        widths=None,
+        parts=None,
+        *,
+        edits=(),
+        polygons=(),
+        curves=False,
+        sharing=False,
+    ):
         widths = widths or {}
         dc, currents, bands = {}, {}, {}
         for net, study in self.dc.items():
             selected = [v for v in vias if v.net == net]
-            cells = self._copper_edits(net, selected, widths, edits)
+            cells = self._copper_edits(net, selected, widths, edits, polygons)
             row = study.preview(selected, copper_cells=cells)
             dc[net] = row
             currents[net] = {
@@ -400,7 +432,7 @@ class JointFields:
                 **{v.via_id: a for v, a in zip(selected, row.added_via_peak_a, strict=True)},
             }
 
-        changed = self._changed_caps(vias, parts or {}, widths, edits)
+        changed = self._changed_caps(vias, parts or {}, widths, edits, polygons)
         sweep = None
         if self.ac:
             # Power planes in the AC model only contain actual fills; without two
@@ -416,7 +448,7 @@ class JointFields:
             sweep = self.ac.preview_sweep(
                 vias=[v for v in vias if v.net == self.ground],
                 power_vias=plane_vias,
-                copper_cells=self._copper_edits(self.ground, vias, widths, edits),
+                copper_cells=self._copper_edits(self.ground, vias, widths, edits, polygons),
                 decap_models=changed,
                 include_barrel_peaks=sharing,
             )

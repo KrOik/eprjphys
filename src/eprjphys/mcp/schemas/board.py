@@ -6,7 +6,7 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from eprjphys.mcp.schemas.common import (
     BoardSourceMixin,
@@ -106,7 +106,7 @@ class BoardSanityRequest(BoardSourceMixin, TargetRoutingMixin):
         default=True,
         description="Attach the plugin PCB image and mm positions. False for text only.",
     )
-    layer_count: int | None = Field(
+    layer_count: StrictInt | None = Field(
         default=None,
         ge=1,
         description="Optional copper layer count filter when listing JLCPCB stackup presets.",
@@ -237,7 +237,7 @@ class BoardContrastRequest(ResultDetailMixin):
         default=True,
         description="Compare single-ended and differential impedance violations.",
     )
-    max_rails: int = Field(
+    max_rails: StrictInt = Field(
         default=20,
         ge=1,
         le=100,
@@ -253,7 +253,7 @@ class BoardContrastRequest(ResultDetailMixin):
         ge=0.0,
         description="Peak temperature rise threshold in Celsius for regression flagging.",
     )
-    limit: int = Field(
+    limit: StrictInt = Field(
         default=20,
         ge=1,
         le=200,
@@ -294,7 +294,7 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
         default=None,
         description="Opaque continuation cursor from a previous response's nextCursor.",
     )
-    offset: int | None = Field(
+    offset: StrictInt | None = Field(
         default=None,
         ge=0,
         description="0-based row offset when paging a topology directory view.",
@@ -311,13 +311,13 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
         default=None,
         description="Substring or exact net filter for pathway extraction.",
     )
-    max_hops: int = Field(
+    max_hops: StrictInt = Field(
         default=6,
         ge=1,
         le=8,
         description="Maximum component hops for pathway walks (1..8).",
     )
-    limit: int = Field(
+    limit: StrictInt = Field(
         default=20,
         ge=1,
         le=200,
@@ -378,12 +378,12 @@ class BoardPinoutRequest(IndexedBoardSourceMixin):
         default=None,
         description="Opaque continuation cursor from a previous response's nextCursor.",
     )
-    offset: int | None = Field(
+    offset: StrictInt | None = Field(
         default=None,
         ge=0,
         description="0-based row offset for pagination.",
     )
-    limit: int = Field(
+    limit: StrictInt = Field(
         default=16,
         ge=1,
         le=2000,
@@ -500,7 +500,7 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         min_length=1,
         description="Second cached board_ref (c_*) for revision comparison.",
     )
-    after_pcb_index: int | None = Field(
+    after_pcb_index: StrictInt | None = Field(
         default=None,
         ge=1,
         description="1-based PCB document index on after_board_path.",
@@ -568,7 +568,7 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         default=None,
         description="Opaque continuation cursor from a previous response's nextCursor.",
     )
-    offset: int | None = Field(
+    offset: StrictInt | None = Field(
         default=None,
         ge=0,
         description="0-based directory row offset.",
@@ -600,7 +600,7 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         le=100.0,
         description="Local only. Screening clearance threshold in mm.",
     )
-    limit: int | None = Field(
+    limit: StrictInt | None = Field(
         default=None,
         ge=1,
         le=200,

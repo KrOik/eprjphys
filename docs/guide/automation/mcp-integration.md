@@ -64,6 +64,22 @@ eprjphys kit info --codex-config stdio
 1. **启用写板工具集**：`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读工具；经工程师审核确认需写入本地单板时，启用 `patch_write` 工具集，调用 `eprjphys_patch_apply_proposal`（设 `dry_run=false`）或 `eprjphys_patch_apply_stitch`（设 `apply=true`）。在线工作台布线与等长写入需携带 `eprjphys_workbench_sync`（`response_detail=standard`）返回的最新 `board_token`、`board_ref` 与有序 `patch_refs`。
 2. **改后重算对比**：版图保存后，调用 `eprjphys_patch_compare` 比对单轨预测差值与重算实测值，再调用 `eprjphys_board_diff`（传入 `before_board_path` / `after_board_path` 或 `before_board_ref` / `after_board_ref`）核查其余网络无附带退化。
 
+### 33.2.3.5 用 CLI 复算 MCP 的结果 {#cli-replay}
+
+推荐将 MCP 与 CLI 配合使用。安装[本地求解器](../getting-started/engine-setup.md)后，先用 `eprjphys kit doctor` 检查命令行环境，再按本节开头的步骤接入 MCP。
+
+可以先这样问助手：
+
+> 只读检查我指定的已保存 PCB。列出这条电源网上的供电和负载焊盘，给出位号和引脚号。等我确认表笔落点、电流和铜温后，用 eprjphys_power_resistance 算两点间的压降，并给我参数相同的 CLI 命令。不要改板。
+
+下面是一对焊盘、单一负载的命令示例。请把文件名、端点、电流和铜温换成自己的记录。这里的参数仅用于演示命令格式。
+
+```powershell
+eprjphys power resistance board.epro2 --pair J1.1 U2.1 --current-a 0.5 --temp-c 25 --dx-mm 0.15 --check-dx-mm 0.10 --pretty
+```
+
+把命令、引擎版本、PCB 版本和输出保存在一起。两次结果对不上时，先核对助手读的是哪份文件，再看焊盘和参数。MCP 与 CLI 共用求解内核，两边算得一致只能说明这次复算成功。要知道和实板差多少，还得[对照实板测量结果](../getting-started/demo-accuracy.md)。
+
 ## 33.2.4 参数说明 {#参数与界面说明}
 
 ### 33.2.4.1 四种 MCP 会话模式与端点对照 {#四种-mcp-会话模式与端点对照}

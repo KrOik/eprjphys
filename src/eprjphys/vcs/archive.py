@@ -29,7 +29,7 @@ from eprjphys.core.envelope import canonical_json
 from eprjphys.core.ir import BoardGeometry, Point2D
 from eprjphys.core.payload import PREC_MM, quantize_float
 from eprjphys.core.units import OZ_TO_METERS
-from eprjphys.core.vault_crypto import MAGIC_EPV1, current_vault_key, open_bytes
+from eprjphys.core.vault_crypto import MAGIC_EPV1, open_board_stream
 
 SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
 
@@ -79,12 +79,8 @@ _BOM_FALSE_VALUES: frozenset[str] = frozenset(
 
 
 def read_board_bytes(path: Path, *, vault_key: bytes | None = None) -> bytes:
-    data = path.read_bytes()
-    if data.startswith(MAGIC_EPV1):
-        return open_bytes(
-            vault_key or current_vault_key(), data, aad=path.name.encode(), context=b"managed-board"
-        )
-    return data
+    with open_board_stream(path, vault_key=vault_key) as stream:
+        return stream.read()
 
 
 @contextmanager
@@ -103,7 +99,7 @@ def materialized_board_path(board_path: str | Path, *, vault_key: bytes | None =
     yield path
 
 
-def compute_file_sha256(path: str | Path) -> str:
+def compute_file_sha256(path: str | Path, *, vault_key: bytes | None = None) -> str:
     """Compute a deterministic SHA-256 hex digest for a file or directory (read-only).
 
     For regular files, hashes exact raw bytes in 64 KiB chunks.
@@ -116,10 +112,7 @@ def compute_file_sha256(path: str | Path) -> str:
 
     if target.is_file():
         digest = hashlib.sha256()
-        with target.open("rb") as fh:
-            if fh.read(4) == MAGIC_EPV1:
-                return hashlib.sha256(read_board_bytes(target)).hexdigest()
-            fh.seek(0)
+        with open_board_stream(target, vault_key=vault_key) as fh:
             while True:
                 chunk = fh.read(_HASH_CHUNK_BYTES)
                 if not chunk:
@@ -129,14 +122,17 @@ def compute_file_sha256(path: str | Path) -> str:
 
     if target.is_dir():
         dir_digest = hashlib.sha256()
-        files = sorted(
-            (p for p in target.rglob("*") if p.is_file()),
-            key=lambda p: p.relative_to(target).as_posix(),
-        )
+        files: list[Path] = []
+        for p in target.rglob("*"):
+            if p.is_symlink():
+                raise ValueError(f"Symlink not allowed inside board directory: {p.name!r}")
+            if p.is_file():
+                files.append(p)
+        files.sort(key=lambda p: p.relative_to(target).as_posix())
         for file_path in files:
             rel = file_path.relative_to(target).as_posix()
             size = file_path.stat().st_size
-            file_sha = compute_file_sha256(file_path)
+            file_sha = compute_file_sha256(file_path, vault_key=vault_key)
             dir_digest.update(f"{rel}\0{size}\0{file_sha}\n".encode())
         return dir_digest.hexdigest()
 
@@ -669,8 +665,10 @@ def extract_board_bom(target: Path, board: BoardGeometry) -> list[dict[str, Any]
     return _build_bom(board, comp_ext)
 
 
-def extract_board_snapshot(board_path: str | Path) -> dict[str, Any]:
-    with materialized_board_path(board_path) as path:
+def extract_board_snapshot(
+    board_path: str | Path, *, vault_key: bytes | None = None
+) -> dict[str, Any]:
+    with materialized_board_path(board_path, vault_key=vault_key) as path:
         return _extract_snapshot(path)
 
 

@@ -311,6 +311,8 @@ def run_engine_metrics(
     request_ctx: Any = None,
 ) -> dict[str, Any]:
     """Build zero-PII runtime metrics, artifact/handle store stats, build ABI, and bridge state."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError(f"Parameter 'limit' must be an integer between 1 and 200, got {limit!r}.")
     session_state = (
         runtime.get_session_state(session_id)
         if session_id and session_id.strip()
@@ -319,7 +321,7 @@ def run_engine_metrics(
     raw_metrics = runtime.metrics.snapshot()
     tools_map = raw_metrics.get("tools")
     if isinstance(tools_map, Mapping):
-        limited_items = list(tools_map.items())[: max(1, int(limit))]
+        limited_items = list(tools_map.items())[:limit]
         if not include_timings:
             trimmed_tools = {
                 name: {

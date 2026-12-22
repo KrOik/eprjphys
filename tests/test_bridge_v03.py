@@ -330,7 +330,7 @@ def test_impedance_endpoint_alias_caching_and_validation() -> None:
         assert st_404 == 404
 
 
-def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords() -> None:
+def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(enable_trace_widening) -> None:
     assert CACHE_SCHEMA_VERSION.endswith(":bridge_v11")
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
@@ -387,10 +387,12 @@ def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords() -> Non
         assert imp_direct["cache_hit"] is True
 
         # widen_trace patches carry full endpoint & width coordinates in both mm and mil
-        widen_patches = [p for p in ana["patches"] if p["kind"] == "widen_trace"]
+        widen_patches = [p for p in ana["patches"] if p["kind"] in {"widen_trace", "shove_trace"}]
         assert len(widen_patches) >= 1, f"Expected widen_trace patch, got {ana['patches']}"
         wp = widen_patches[0]
         assert wp["native_supported"] is False
+        widths = wp["routes_mm"][0]["widths"]
+        assert widths[0] == widths[-1] == wp["current_width_mm"] < max(widths)
         assert len(wp["start_mm"]) == 2
         assert len(wp["end_mm"]) == 2
         assert len(wp["start_mil"]) == 2
@@ -418,7 +420,7 @@ def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords() -> Non
         assert ana_skip["parse_warnings"] == insp["parse_warnings"]
 
 
-def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board() -> None:
+def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board(enable_trace_widening) -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
         st, _, body = _http(
@@ -453,7 +455,7 @@ def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board() -> 
             },
         )
         assert st_ana == 200
-        widen_patches = [p for p in ana["patches"] if p["kind"] == "widen_trace"]
+        widen_patches = [p for p in ana["patches"] if p["kind"] in {"widen_trace", "shove_trace"}]
         assert widen_patches
 
         # 1. Explicit candidate_patches widen_trace reduces IR drop on both what-if routes

@@ -12,7 +12,7 @@
 在投板前检查供电热点、地回流与地弹噪声、高速信号完整性，直观对比每一次改版差异；<br>
 提供专业服务器部署、企业私有化部署与个人本地部署全套方案。
 
-**[立即下载](https://github.com/KrOik/eprjphys/releases)** | **[使用教程](https://eprjphys.netlify.app)**
+**[立即下载](https://github.com/KrOik/eprjphys/releases)** | **[使用教程](https://eprjphys.netlify.app/guide/)** | **[求解器对标](https://eprjphys.netlify.app/getting-started/accuracy-and-ansys-benchmark.html#model-comparison)** | **[我们的碎碎念](https://eprjphys.netlify.app/guide/#三十五、我们的碎碎念)**
 
 </div>
 

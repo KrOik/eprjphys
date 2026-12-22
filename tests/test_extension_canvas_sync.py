@@ -175,6 +175,39 @@ const focus = () => ctx.autoLoadOpenPcbIfReady({onlyOnChange:true});
   finish(getFile());
   assert.equal(await old,null);
   assert.equal(state.boardToken,latest.board_token);
+  // Source text can change on export even when the PCB contents are identical.
+  ctx.isLoopbackEndpointUrl=()=>true;
+  const fm=ctx.eda.sys_FileManager;
+  const uploaded=[];
+  ctx.bridgeRequest=async(path,method,body)=>{uploaded.push(body);return send()};
+  let sourceReads=0, fileReads=0;
+  fm.getDocumentSource=async()=>String(++sourceReads);
+  fm.getDocumentFile=async()=>{file=(fileReads++)%2;return getFile()};
+  assert.ok((await sync()).board_token);
+  assert.equal(uploaded.at(-1).editor_source,'2');
+  assert.equal(state.boardDirty,false);
+  assert.equal(fileReads,2);
+  fm.getDocumentSource=async()=> 'stable';
+  assert.ok((await sync()).board_token);
+  assert.equal(uploaded.at(-1).editor_source,'stable');
+  assert.equal(fileReads,3);
+  sourceReads=0;
+  fm.getDocumentSource=async()=>{if(++sourceReads===2)throw Error('unavailable');return 'a'};
+  assert.ok((await sync()).board_token);
+  assert.equal(uploaded.at(-1).editor_source,undefined);
+  const beforeChange=uploaded.length;
+  fm.getDocumentSource=async()=>String(++sourceReads);
+  file=0;
+  fm.getDocumentFile=async()=>{const bytes=getFile();file=2;return bytes};
+  await assert.rejects(sync(),/画布已变化/);
+  assert.equal(uploaded.length,beforeChange);
+  assert.equal(state.boardDirty,true);
+  delete fm.getDocumentSource;
+  ctx.isLoopbackEndpointUrl=()=>false;
+  ctx.bridgeRequest=send;
+  fm.getDocumentFile=async()=>getFile();
+  file=1;
+  await sync();
   // Exercise production guards on each side of a slow host call.
   state.vcs={};
   const command={action:'orchestrate',document_uuid:'pcb',project_uuid:'project',
@@ -353,3 +386,277 @@ const focus = () => ctx.autoLoadOpenPcbIfReady({onlyOnChange:true});
         timeout=20,
     )
     assert result.returncode == 0 and "completed" in result.stdout, result.stderr
+
+
+def test_real_board_sync_and_restore_retry_regressions(tmp_path: Path) -> None:
+    """Cover real-board ZIP thumbnails, error surfacing, restore retry, and host mirror."""
+    for idx, thumb in enumerate((b"thumb-v1", b"thumb-v2")):
+        with zipfile.ZipFile(tmp_path / f"real_{idx}.epro2", "w") as archive:
+            archive.writestr("PCB/main.epcb", b'{"doc":"real-board"}')
+            metadata = f'{{"name":"主控板","updateTime":{1700000000 + idx}}}'
+            archive.writestr("project.json", metadata.encode())
+            archive.writestr("THUMBNAIL/preview.png", thumb)
+
+    assert NODE
+    result = subprocess.run(
+        [NODE, "-", str(tmp_path)],
+        cwd=EXTENSION,
+        input=r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const noop = () => {};
+
+const banners = [];
+const vcsErrors = [];
+let doc = 'pcb-1', liveSource = 'SRC_B', setSourceOk = false, saveOk = true;
+let exportCount = 0, canvasEventDuringExport = false;
+const state = {
+  boardReadVersion: 0, canvasRevision: 0, requestGen: 0, railSelectionVersion: 0,
+  activeBusyTasks: 0, connected: true, rails: [], boardDirty: false, txRunning: false,
+  vcs: { repoRoot: 'repo', boardPath: '主控板.epro2',
+    revisionBusy: false, commitBusy: false, editorPending: false },
+};
+const ctx = vm.createContext({
+  state, console, TextEncoder, TextDecoder, URLSearchParams, ArrayBuffer,
+  crypto: require('node:crypto').webcrypto,
+  setTimeout, clearTimeout, BUILD_STAMP: 'test', CLIENT_ID: 'test', btoa,
+  window: { addEventListener: noop, sessionStorage: { setItem: noop, getItem: () => null },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop } },
+  document: { addEventListener: noop, removeEventListener: noop, createElement: () => ({}) },
+  eda: {
+    sys_FileManager: {
+      getDocumentFile: async () => {
+        exportCount++;
+        if (canvasEventDuringExport) {
+          canvasEventDuringExport = false;
+          state.canvasRevision++;
+        }
+        return {
+          name: '主控板',
+          arrayBuffer: async () => fs.readFileSync(
+            process.argv[2] + '/real_' + ((exportCount - 1) % 2) + '.epro2'),
+        };
+      },
+      getDocumentSource: async () => liveSource,
+      setDocumentSource: async (src) => {
+        if (!setSourceOk) return false;
+        liveSource = src;
+        return true;
+      },
+    },
+    pcb_Document: { save: async () => saveOk },
+  },
+  readEdaProjectContext: async () => ({ projectUuid: 'proj-1', documentUuid: doc,
+    boardName: '主控板', projectName: '工程A', hasOpenPcb: true }),
+  hasEda: () => true,
+  getValidatedBridgeBase: () => 'http://127.0.0.1:49620',
+  isLoopbackEndpointUrl: () => true,
+  VaultSecurity: { sealUpload: async (_, valid) => valid(), clearUpload: noop },
+  bridgeRequest: async (_p, _m, body) => ({ board_token: 'tok-' + body.filename + '-' + liveSource,
+    filename: body.filename, rails: [] }),
+  $: () => ({ appendChild: noop }),
+  showBanner: (m, l) => banners.push([m, l]),
+  showErrorBanner: (e, c) => vcsErrors.push([e.message || String(e), c]),
+  TopologyWorkbench: { invalidate: noop },
+  AppStore: { refresh: noop, clearSelection: noop },
+  Router: { updateBadges: noop, updateToolbar: noop },
+  Bus: { emit: noop },
+  updateDirtyUi: noop, hideCanvasTooltip: noop, renderParseWarningsBar: noop,
+  updateCachePill: noop, updateRailsTabBadge: noop, renderHeatmap: noop,
+  renderRightPane: noop, renderLayerTabs: noop, renderKpis: noop,
+  clearEdaHighlights: noop, setParseWarnings: noop,
+});
+const bridge = fs.readFileSync('iframe/src/js/bridge_client.js', 'utf8');
+vm.runInContext(bridge.slice(bridge.indexOf('  function arrayBufferToBase64'),
+  bridge.indexOf('  async function parseHttpResponse')), ctx);
+for (const name of ['iframe/src/js/physics_board.js', 'iframe/src/js/workbench_bridge.js',
+    'iframe/src/js/vcs_client.js']) {
+  vm.runInContext(fs.readFileSync(name, 'utf8'), ctx, { filename: name });
+}
+ctx.renderRailQuickBar = noop;
+ctx.updateRailsTabBadge = noop;
+const wb = vm.runInContext('WorkbenchBridge', ctx);
+
+(async () => {
+  // 1. zipMemberIndex ignores THUMBNAIL/ changes between exports of the same real board.
+  const sig0 = await ctx.canvasSignature(fs.readFileSync(process.argv[2] + '/real_0.epro2'));
+  const sig1 = await ctx.canvasSignature(fs.readFileSync(process.argv[2] + '/real_1.epro2'));
+  assert.equal(sig0, sig1, 'THUMBNAIL/ differences must not invalidate canvasSignature');
+
+  // 2. Missing .epro2 extension on docFile.name is normalized.
+  const synced = await ctx.handleReadCurrentPcb({ silent: true, autoAnalyze: false });
+  assert.equal(synced.filename, '主控板.epro2');
+
+  // 3. autoLoadOpenPcbIfReady skips while revisionBusy or commitBusy is active.
+  state.vcs.revisionBusy = true;
+  assert.equal(await ctx.autoLoadOpenPcbIfReady({ onlyOnChange: false }), null);
+  state.vcs.revisionBusy = false;
+
+  // 4. ensureFreshBoardSyncedForVcs returns false on workspace_error instead of proceeding.
+  const origBridge = ctx.bridgeRequest;
+  ctx.bridgeRequest = async () => ({ board_token: 'tok-err',
+    workspace_error: 'EDITOR_SYNC_PENDING', rails: [] });
+  assert.equal(await ctx.ensureFreshBoardSyncedForVcs(), false);
+  ctx.bridgeRequest = async () => { throw new Error('HTTP 413 Payload Too Large'); };
+  assert.equal(await ctx.ensureFreshBoardSyncedForVcs(), false);
+  assert.ok(vcsErrors.some(([m]) => m.includes('413')), 'real sync error must be surfaced');
+  ctx.bridgeRequest = origBridge;
+  state.workspaceError = '';
+  assert.equal(await ctx.ensureFreshBoardSyncedForVcs(), true);
+
+  // 5. A failed write must be retryable when live === expected_source.
+  const cmd = {
+    action: 'restore', board_token: state.boardToken, expected_source: 'SRC_B',
+    restore_source: 'SRC_A', document_uuid: 'pcb-1', project_uuid: 'proj-1',
+  };
+  setSourceOk = false;
+  const firstAttempt = await wb.execute(cmd, false);
+  assert.equal(firstAttempt.ok, false);
+  assert.equal(state.boardDirty, true);
+  assert.equal(liveSource, 'SRC_B');
+
+  // Retry with a delayed pcb_Event bumping canvasRevision during export.
+  // Also verify CRLF/trailing-newline normalization in sameEditorSource().
+  setSourceOk = true;
+  canvasEventDuringExport = true;
+  const crlfCmd = { ...cmd, expected_source: 'SRC_B\r\n', restore_source: 'SRC_A\n' };
+  const retryAttempt = await wb.execute(crlfCmd, true);
+  assert.equal(retryAttempt.ok, true, retryAttempt.error);
+  assert.equal(retryAttempt.source_verified, true);
+  assert.equal(liveSource, 'SRC_A\n');
+  assert.equal(state.boardDirty, false);
+
+  // Native EasyEDA records are paired JSON, not a JSON array per line.
+  const native = (width, ticket) => [
+    '{"type":"DOCHEAD","ticket":' + ticket +
+      '}||{"docType":"PCB","uuid":"pcb-1","client":"c' + ticket + '","version":"' +
+      ticket + '","editVersion":"4.1.' + ticket + '","updateTime":' + ticket + '}|',
+    '{"type":"ACTIVE_LAYER"}||{"layerId":' + ticket + '}|',
+    '{"type":"LINE","ticket":' + ticket + ',"id":"l1"}||{"width":' +
+      width + ',"netName":"VCC","layerId":1}|',
+    '{"type":"CANVAS"}||{"zoom":' + ticket + '}|',
+  ].join('\n');
+  assert.equal(wb.sameEditorSource(native(4,1), native(4,2)), true);
+  assert.equal(wb.sameEditorSource(native(4,1), native(5,1)), false);
+  assert.equal(wb.sameEditorSource(native(4,1),
+    native(4,2).replace('"layerId":1', '"layerId":16')), false);
+  assert.equal(wb.sameEditorSource(native(4,1), native(4,2).replace('pcb-1', 'pcb-2')), false);
+  assert.equal(wb.sameEditorSource(native(4,1),
+    native(4,2).replace('"width":4', '"width":4,"version":2')), false);
+  const nativeCmd = { ...cmd, board_token: state.boardToken, expected_source: native(4,1),
+    restore_source: native(5,1), transaction_id: 'tx-native' };
+  liveSource = native(4,2);
+  state.canvasSignature = 'old-zip-crc';
+  ctx.eda.sys_FileManager.setDocumentSource = async (src) => {
+    assert.equal(src, nativeCmd.restore_source);
+    liveSource = native(5,2);
+    return true;
+  };
+  ctx.eda.pcb_Document.save = async () => { liveSource = native(5,3); return true; };
+  ctx.bridgeRequest = async (_p, _m, body) => {
+    assert.equal(body.restore_transaction_id, nativeCmd.transaction_id);
+    assert.equal(body.editor_source, liveSource);
+    return { board_token: 'native-a', workspace: {fence_cleared: true}, rails: [] };
+  };
+  const verified = await wb.execute(nativeCmd);
+  assert.equal(verified.source_verified, true, verified.error);
+  liveSource = native(7,3);
+  const conflict = await wb.execute({ ...nativeCmd, board_token: state.boardToken });
+  assert.equal(conflict.ok, false);
+  assert.equal(liveSource, native(7,3));
+
+  // The final native record can lack a terminator. Copper IDs and document
+  // order change during rebuild, but losing a rule or a vertex is a real edit.
+  const selector = '{"type":"RULE_SELECTOR","id":"[\\"RULE_SELECTOR\\",[\\"REGION\\",\\"r1\\"]]"}' +
+    '||{"ruleKeyValue":{"SAFE":"clearance1"}}|';
+  const copper = '{"type":"POURED","id":"c1"}||{"pourFill":[' +
+    '{"path":[[1,2,3]],"id":"1234567812345678"}]}';
+  const restored = [native(5,1), selector, copper].join('\n');
+  const rebuilt = [native(5,2), copper.replace('1234567812345678', '0123456789abcdef')
+    .replace('[1,2,3]', '[1,2.0000000001,3]') + '|', selector.slice(0,-1)].join('\n');
+  assert.equal(wb.sameEditorSource(restored, rebuilt), true);
+  assert.equal(wb.sameEditorSource(restored, rebuilt.replace('clearance1', 'x')), false);
+  assert.equal(wb.sameEditorSource(restored, rebuilt.replace('[1,2.', '[4,2.')), false);
+  const ops = [];
+  ctx.eda.sys_FileManager.setDocumentSource = async () => {
+    liveSource = native(5,2) + '\n' + selector.replace('{"SAFE":"clearance1"}','{}');
+    return true;
+  };
+  ctx.eda.pcb_Drc = {
+    getRegionRules: async () => [{name:'r1', type:'region', 'Safe Spacing':null, Track:'track1'}],
+    overwriteRegionRules: async rows => {
+      assert.equal(rows[0].Track,'track1');
+      assert.equal(rows[0]['Safe Spacing'],'clearance1');
+      ops.push('rules');
+      return true;
+    },
+  };
+  ctx.eda.pcb_PrimitivePour = {
+    rebuildAllCopperRegions: async () => { ops.push('copper'); liveSource = rebuilt; return []; },
+  };
+  ctx.eda.pcb_Document.save = async () => { ops.push('save'); return true; };
+  const forceCmd = { ...nativeCmd, force:true, restore_source:restored };
+  const realRetry = await wb.execute(forceCmd, true);
+  assert.equal(realRetry.source_verified, true, realRetry.error);
+  assert.deepEqual(ops, ['rules','copper','save']);
+  liveSource = native(7,3);
+  ctx.eda.pcb_PrimitivePour.rebuildAllCopperRegions = async () => [];
+  const refused = await wb.execute(forceCmd, true);
+  assert.equal(refused.ok, false);
+  assert.equal(ops.filter(op => op === 'save').length, 1, 'never save lost rules or missing pours');
+
+  // An import can already have applied all edits before a host copper
+  // rebuild changes the generated path. A retry must not write it again.
+  const rerendered = rebuilt.replace('[1,2.', '[1,2.001');
+  liveSource = rerendered;
+  const resume = { ...forceCmd, board_token: state.boardToken, force:false };
+  ctx.eda.sys_FileManager.setDocumentSource = async () => { throw Error('unexpected write'); };
+  ctx.bridgeRequest = async (_p, _m, body) => {
+    assert.equal(body.accepted_copper, 'verified');
+    assert.equal(body.restore_transaction_id, nativeCmd.transaction_id);
+    return { board_token: 'native-b', workspace: {fence_cleared:true}, rails:[] };
+  };
+  const cancel = await wb.execute(resume, true, null, async () => { throw Error('cancel'); });
+  assert.equal(cancel.ok, false);
+  const raced = await wb.execute(resume, true, null, async () => {
+    liveSource = native(7,2);
+    return 'verified';
+  });
+  assert.equal(raced.ok, false);
+  assert.equal(ops.filter(op => op === 'save').length, 1);
+  liveSource = rerendered;
+  const continued = await wb.execute(resume, true, null, async source => {
+    assert.equal(source, rerendered);
+    return 'verified';
+  });
+  assert.equal(continued.source_verified, true, continued.error);
+  assert.equal(ops.filter(op => op === 'save').length, 2);
+  liveSource = resume.expected_source;
+  ctx.eda.sys_FileManager.setDocumentSource = async () => { liveSource = rerendered; return true; };
+  const initial = await wb.execute({...resume,board_token:state.boardToken}, false, null,
+    async source => source === rerendered ? 'verified' : null);
+  assert.equal(initial.source_verified, true, initial.error);
+  assert.equal(ops.filter(op => op === 'save').length, 3);
+
+  // 6. Check cross-realm ArrayBuffer and export filename handling.
+  const hostSrc = fs.readFileSync('dist/index.js', 'utf8');
+  const encStart = hostSrc.indexOf('  function sanitizeHostExportBaseName(');
+  const encEnd = hostSrc.indexOf('  async function review(');
+  const hostCtx = vm.createContext({ TextEncoder, ArrayBuffer, Uint8Array, btoa });
+  vm.runInContext(hostSrc.slice(encStart, encEnd), hostCtx);
+  const rawBuf = fs.readFileSync(process.argv[2] + '/real_0.epro2');
+  const foreignBuf = vm.runInNewContext('new Uint8Array(bytes).buffer', { bytes: rawBuf });
+  assert.equal(await hostCtx.encodeBoard(foreignBuf), rawBuf.toString('base64'));
+  assert.equal(hostCtx.sanitizeHostExportBaseName('主控板:v2.epro2'), '主控板_v2');
+
+  console.log('regressions-ok');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+""",
+        text=True,
+        capture_output=True,
+        encoding="utf8",
+        timeout=20,
+    )
+    assert result.returncode == 0 and "regressions-ok" in result.stdout, result.stderr
+

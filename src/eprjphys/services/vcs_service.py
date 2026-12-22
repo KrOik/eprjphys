@@ -5,7 +5,6 @@ the caller's lifespan-scoped `McpRuntimeContext`.
 """
 
 import contextlib
-import hashlib
 import json
 import tempfile
 import zipfile
@@ -80,7 +79,9 @@ def compute_board_snapshot_fingerprint(
     if not board_path.exists():
         return None
     if board_path.suffix.lower() in {".esch2", ".kicad_sch"}:
-        return hashlib.sha256(board_path.read_bytes()).hexdigest()
+        from eprjphys.vcs.archive import compute_file_sha256
+
+        return compute_file_sha256(board_path)
     from eprjphys.pipeline import compute_board_revision_fingerprint, load_board_cached
 
     return compute_board_revision_fingerprint(load_board_cached(board_path, force_refresh=refresh))
@@ -282,11 +283,12 @@ def validate_output_path(
     allowed_suffixes: tuple[str, ...],
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> Path:
-    """Validate an MCP output file path against traversal, `.git` writes, and allowed roots."""
+    """Validate an MCP output file path against traversal, metadata writes, and allowed roots."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("Output path must be a non-empty string.")
-    candidate = Path(raw_path)
-    safe_raw = sanitize_error_text(raw_path)
+    cleaned = raw_path.strip()
+    candidate = Path(cleaned)
+    safe_raw = sanitize_error_text(cleaned)
     if ".." in candidate.parts:
         raise ValueError(f"Path traversal ('..') is forbidden in MCP output path: {safe_raw!r}")
 
@@ -295,8 +297,10 @@ def validate_output_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() == ".git" for part in resolved.parts):
-        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+    if any(part.casefold() in {".git", ".eprjphys"} for part in resolved.parts):
+        raise ValueError(
+            f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}"
+        )
 
     return check_output_root(resolved, allowed_roots)
 
@@ -331,6 +335,19 @@ def _compact_commit_record(
     }
 
 
+def _is_board_artifact_path(path: Path) -> bool:
+    """Return True if *path* is an existing file or `.eprj3` board directory."""
+    return path.is_file() or (path.is_dir() and path.suffix.lower() == ".eprj3")
+
+
+def _safe_checkout_filename(relpath: Any, *, fallback: str) -> str:
+    raw = str(relpath or "").strip().replace("\\", "/")
+    name = Path(raw).name if raw else ""
+    if name in {"", ".", ".."}:
+        return fallback
+    return name
+
+
 def _resolve_vcs_diff_endpoint(
     token: str,
     repo: HardwareRepo | None,
@@ -339,25 +356,38 @@ def _resolve_vcs_diff_endpoint(
     checkout_root: Path | None,
 ) -> tuple[dict[str, Any], Path | None, str]:
     """Resolve a diff endpoint token as either a local board path or a `HardwareRepo` ref."""
-    candidate = Path(token)
-    if candidate.exists():
+    cleaned = token.strip()
+    if not cleaned:
+        raise ValueError(f"Diff {side} endpoint must be a non-empty board path or VCS ref.")
+
+    candidate = Path(cleaned)
+    if repo is not None and not candidate.is_absolute() and ".." not in candidate.parts:
+        repo_cand = (repo.root_dir / candidate).resolve()
+        if repo_cand.is_relative_to(repo.root_dir) and _is_board_artifact_path(repo_cand):
+            snap = extract_board_snapshot(repo_cand)
+            return snap, repo_cand, repo_cand.name
+
+    if _is_board_artifact_path(candidate):
         snap = extract_board_snapshot(candidate)
         return snap, candidate, candidate.name
 
     if repo is not None and repo.is_initialized():
-        commit = repo.get_commit(token)
-        snap = repo.load_snapshot(token)
+        commit = repo.get_commit(cleaned)
+        snap = repo.load_snapshot(cleaned)
         checked_out_path: Path | None = None
         if checkout_root is not None:
-            rel_name = Path(str(commit.get("board_relpath") or "board.epro2")).name
+            rel_name = _safe_checkout_filename(
+                commit.get("board_relpath"),
+                fallback=f"{side}.epro2",
+            )
             dest = checkout_root / side / rel_name
-            repo.checkout(token, dest)
+            repo.checkout(cleaned, dest)
             checked_out_path = dest
-        label = f"{token} ({str(commit.get('commit_id') or '')[:8]})"
+        label = f"{cleaned} ({str(commit.get('commit_id') or '')[:8]})"
         return snap, checked_out_path, label
 
     raise FileNotFoundError(
-        f"Diff {side} endpoint {token!r} is neither an existing board path nor a resolvable "
+        f"Diff {side} endpoint {cleaned!r} is neither an existing board path nor a resolvable "
         "VCS ref in an initialized repository."
     )
 
@@ -408,7 +438,11 @@ def run_vcs_status(
 
         pending = read_fence(repo)
         editor = (
-            {"editor_sync": "pending", "pending_transaction_id": pending["transaction_id"]}
+            {
+                "editor_sync": "pending",
+                "editor_pending": True,
+                "pending_transaction_id": pending["transaction_id"],
+            }
             if pending
             else {}
         )
@@ -417,7 +451,12 @@ def run_vcs_status(
         tags = repo.list_tags()
 
         if board_path is not None:
-            st = repo.status(board_path)
+            bp = Path(board_path)
+            if not bp.is_absolute() and ".." not in bp.parts:
+                repo_bp = (repo.root_dir / bp).resolve()
+                if repo_bp.is_relative_to(repo.root_dir) and repo_bp.exists():
+                    bp = repo_bp
+            st = repo.status(bp)
             return {
                 **st,
                 **editor,
@@ -495,6 +534,18 @@ def run_vcs_log(
             if cid:
                 tags_by_commit.setdefault(cid, []).append(str(tag.get("name") or ""))
 
+        if ref is not None:
+            if not isinstance(ref, str) or not ref.strip():
+                raise McpToolError(
+                    "Parameter `ref` must be a non-empty VCS ref when provided.",
+                    error_code="INVALID_ARGUMENT",
+                )
+            ref = ref.strip()
+        if limit < 1:
+            raise McpToolError(
+                "Parameter `limit` must be at least 1.",
+                error_code="INVALID_ARGUMENT",
+            )
         offset = decode_offset_cursor(cursor, expected_scope="vcs_log")
         commits_raw = repo.log(ref=ref, limit=offset + limit + 1)
         head_id = str(commits_raw[0].get("commit_id") or "") if commits_raw else None
@@ -575,7 +626,12 @@ def run_vcs_diff(
         return normalize_path_str(path)
 
     try:
-        repo = HardwareRepo(repo_root) if repo_root is not None else HardwareRepo(".")
+        effective_root: str | Path = "."
+        if isinstance(repo_root, Path):
+            effective_root = repo_root
+        elif isinstance(repo_root, str) and repo_root.strip():
+            effective_root = repo_root.strip()
+        repo = HardwareRepo(effective_root)
         active_repo = repo if repo.is_initialized() else None
 
         with tempfile.TemporaryDirectory(prefix="eprjphys_vcs_diff_") as tmpdir:
@@ -724,7 +780,13 @@ def run_vcs_lock(
                     ),
                     None,
                 )
-                effective_target = str((matched_lock or {}).get("target") or "board")
+                if matched_lock is None or not matched_lock.get("target"):
+                    return {
+                        "action": "release",
+                        "released": False,
+                        "lock": None,
+                    }
+                effective_target = str(matched_lock["target"])
             released = repo.release_lock(
                 effective_target,
                 owner=owner,
