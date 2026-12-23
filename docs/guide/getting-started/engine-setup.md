@@ -21,16 +21,19 @@ EprjPhys 的板级物理计算由运行在本机用户态的求解器守护进�
 
 ### 2.1.3.1 安装后端求解器 Wheel 包 {#第一步-安装后端求解器-wheel-包}
 
-从本地测试构建目录或官方发布页获取与扩展同版本的后端 Wheel 包，在安装包所在目录打开 PowerShell。Windows x64 环境推荐使用 `uv` 隔离安装 Python 3.12 环境与后端工具：
+在**实际运行计算的主机**上，从 [GitHub Releases](https://github.com/KrOik/eprjphys/releases) 下载与插件同版本的通用 wheel（文件名以 `py3-none-any.whl` 结尾）。个人使用时安装在本机，团队共享时安装在内网计算主机上。
+
+Windows 用户如尚未安装 uv，先在 PowerShell 运行 `winget install --id=astral-sh.uv -e`，再重新打开终端。进入 wheel 所在目录执行以下命令，将示例文件名替换为实际下载的文件名。引擎支持 Python 3.11 及以上版本，下面以 3.12 为例。
 
 ```powershell
-winget install --id=astral-sh.uv -e
-# 首次安装 uv 后重新打开终端以刷新环境变量
-uv tool install --python 3.12 ".\eprjphys-0.4.0-cp312-cp312-win_amd64.whl"
+uv tool install --python 3.12 ".\eprjphys-0.4.0-py3-none-any.whl"
+eprjphys daemon start --host 127.0.0.1 --port 49620
+eprjphys daemon status
 ```
 
-- 本机已有 Python 3.12 环境时，也可执行 `py -3.12 -m pip install ".\eprjphys-0.4.0-cp312-cp312-win_amd64.whl"` 完成安装。
-- 跨平台通用环境可使用 `py3-none-any.whl` 搭配 Python 3.11 及以上版本安装。
+看到 `state` 为 `running` 后，本机插件可连接 `http://127.0.0.1:49620`。如需让其他电脑使用这台主机，请继续阅读[局域网接入与端口配置](daemon.md)。
+
+- 已有独立 Python 环境的用户也可在该环境中运行 `python -m pip install ".\eprjphys-0.4.0-py3-none-any.whl"`，再执行上述启动和状态查询命令。
 - 版本升级时，可先运行 `eprjphys daemon status` 核对当前在途任务状态，再通过 `uv tool install --force` 更新同名工具包。
 
 <details>
