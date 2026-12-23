@@ -22,6 +22,11 @@
       this.yMm = a.yMm != null && Number.isFinite(Number(a.yMm)) ? Number(a.yMm) : null;
       this.xMil = a.xMil != null && Number.isFinite(Number(a.xMil)) ? Number(a.xMil) : null;
       this.yMil = a.yMil != null && Number.isFinite(Number(a.yMil)) ? Number(a.yMil) : null;
+      this.startMm = Array.isArray(a.startMm) && a.startMm.length >= 2 ? a.startMm.slice(0, 2) : null;
+      this.endMm = Array.isArray(a.endMm) && a.endMm.length >= 2 ? a.endMm.slice(0, 2) : null;
+      this.startMil = Array.isArray(a.startMil) && a.startMil.length >= 2 ? a.startMil.slice(0, 2) : null;
+      this.endMil = Array.isArray(a.endMil) && a.endMil.length >= 2 ? a.endMil.slice(0, 2) : null;
+      this.lengthMm = a.lengthMm != null && Number.isFinite(Number(a.lengthMm)) ? Number(a.lengthMm) : null;
       this.bboxMm = Array.isArray(a.bboxMm) && a.bboxMm.length === 4 ? a.bboxMm.slice() : null;
       this.zoomBoxMil = Array.isArray(a.zoomBoxMil) && a.zoomBoxMil.length === 4 ? a.zoomBoxMil.slice() : null;
       this.focusSpanMm = Number.isFinite(Number(a.focusSpanMm)) ? Number(a.focusSpanMm) : 12.0;
@@ -73,6 +78,9 @@
         yMm: this.yMm,
         xMil: this.xMil,
         yMil: this.yMil,
+        startMm: this.startMm ? this.startMm.slice() : null,
+        endMm: this.endMm ? this.endMm.slice() : null,
+        lengthMm: this.lengthMm,
         bboxMm: this.bboxMm ? this.bboxMm.slice() : null,
         refdes: this.refdes || this.refdesList[0] || null,
         label: this.label || this.net || '目标位置',
@@ -238,17 +246,90 @@
       return null;
     }
 
+    function isReturnDiscontinuityRaw(r, o) {
+      if (o && o.isReturnSplit) return true;
+      if (!r || typeof r !== 'object') return false;
+      if (r.category === 'return_path') return true;
+      const k = String(r.kind || '').trim();
+      if (
+        k === 'split_crossing' ||
+        k === 'plane_split_crossing' ||
+        k === 'antipad_void' ||
+        k === 'layer_transition'
+      ) {
+        return true;
+      }
+      const rc = String(r.rule_code || r.rule_id || '').trim();
+      return rc === 'SI_SPLIT_CROSSING' || rc === 'SI_ANTIPAD_VOID' || rc === 'SI_MISSING_STITCH';
+    }
+
+    function inferCrossingEndpointsFromScene(netName, layerName, xMm, yMm, lengthMm) {
+      if (!netName || xMm == null || yMm == null || !(lengthMm > 0)) return null;
+      const scene = typeof currentPcbScene === 'function'
+        ? currentPcbScene()
+        : (typeof state !== 'undefined' && state ? state.pcbScene : null);
+      const traces = scene && Array.isArray(scene.traces) ? scene.traces : null;
+      if (!traces || !traces.length) return null;
+      const layerParts = layerName
+        ? String(layerName).split('->').map((s) => s.trim()).filter(Boolean)
+        : [];
+      let best = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < traces.length; i += 1) {
+        const tr = traces[i];
+        if (!tr || tr.net !== netName) continue;
+        if (
+          layerParts.length > 0 &&
+          tr.layer &&
+          typeof layerNamesMatch === 'function' &&
+          !layerParts.some((lp) => layerNamesMatch(lp, tr.layer))
+        ) {
+          continue;
+        }
+        const x1 = finiteNum(tr.x1 != null ? tr.x1 : (Array.isArray(tr.start_mm) ? tr.start_mm[0] : null));
+        const y1 = finiteNum(tr.y1 != null ? tr.y1 : (Array.isArray(tr.start_mm) ? tr.start_mm[1] : null));
+        const x2 = finiteNum(tr.x2 != null ? tr.x2 : (Array.isArray(tr.end_mm) ? tr.end_mm[0] : null));
+        const y2 = finiteNum(tr.y2 != null ? tr.y2 : (Array.isArray(tr.end_mm) ? tr.end_mm[1] : null));
+        if (x1 == null || y1 == null || x2 == null || y2 == null) continue;
+        const vx = x2 - x1;
+        const vy = y2 - y1;
+        const len2 = vx * vx + vy * vy;
+        if (len2 < 1e-9) continue;
+        let t = ((xMm - x1) * vx + (yMm - y1) * vy) / len2;
+        t = Math.max(0, Math.min(1, t));
+        const d = Math.hypot(xMm - (x1 + t * vx), yMm - (y1 + t * vy));
+        if (d < bestDist) {
+          bestDist = d;
+          best = { vx, vy, segLen: Math.sqrt(len2) };
+        }
+      }
+      if (!best || bestDist > 1.5 || best.segLen < 1e-6) return null;
+      const ux = best.vx / best.segLen;
+      const uy = best.vy / best.segLen;
+      const half = 0.5 * lengthMm;
+      return {
+        startMm: [xMm - ux * half, yMm - uy * half],
+        endMm: [xMm + ux * half, yMm + uy * half],
+      };
+    }
+
     function resolveGeometry(raw, opts) {
       const r = raw && typeof raw === 'object' ? raw : {};
       const o = opts || {};
       const params = r.params && typeof r.params === 'object' ? r.params : {};
+      const roi = r.defect_roi && typeof r.defect_roi === 'object' ? r.defect_roi : {};
       const mpm = milFactor();
       const invMpm = 1 / mpm;
+      const isReturnSplit = isReturnDiscontinuityRaw(r, o);
 
-      let xMm = finiteNum(o.xMm != null ? o.xMm : r.x_mm);
-      let yMm = finiteNum(o.yMm != null ? o.yMm : r.y_mm);
-      const rawXMil = finiteNum(o.xMil != null ? o.xMil : (r.x_mil != null ? r.x_mil : params.x_mil));
-      const rawYMil = finiteNum(o.yMil != null ? o.yMil : (r.y_mil != null ? r.y_mil : params.y_mil));
+      let xMm = finiteNum(o.xMm != null ? o.xMm : (r.x_mm != null ? r.x_mm : roi.x_mm));
+      let yMm = finiteNum(o.yMm != null ? o.yMm : (r.y_mm != null ? r.y_mm : roi.y_mm));
+      const rawXMil = finiteNum(
+        o.xMil != null ? o.xMil : (r.x_mil != null ? r.x_mil : (roi.x_mil != null ? roi.x_mil : params.x_mil))
+      );
+      const rawYMil = finiteNum(
+        o.yMil != null ? o.yMil : (r.y_mil != null ? r.y_mil : (roi.y_mil != null ? roi.y_mil : params.y_mil))
+      );
 
       if (xMm == null || yMm == null) {
         const px = finiteNum(params.x_mm);
@@ -363,28 +444,59 @@
       if (params.polygon_mm) expandFromRing(acc, params.polygon_mm, 1);
       if (Array.isArray(r.path_mm)) expandFromRing(acc, r.path_mm, 1);
 
-      const bboxMm = Number.isFinite(acc[0]) && Number.isFinite(acc[1]) &&
+      let startMm = readPair(o.startMm || r.start_mm || roi.start_mm || params.start_mm, 1) ||
+        readPair(o.startMil || r.start_mil || roi.start_mil || params.start_mil, invMpm);
+      let endMm = readPair(o.endMm || r.end_mm || roi.end_mm || params.end_mm, 1) ||
+        readPair(o.endMil || r.end_mil || roi.end_mil || params.end_mil, invMpm);
+      const lengthMm = finiteNum(
+        o.lengthMm != null ? o.lengthMm : (r.length_mm != null ? r.length_mm : (r.gap_span_mm != null ? r.gap_span_mm : roi.gap_span_mm))
+      );
+
+      let bboxMm = Number.isFinite(acc[0]) && Number.isFinite(acc[1]) &&
         Number.isFinite(acc[2]) && Number.isFinite(acc[3])
         ? acc
         : null;
 
       // Validate explicit zoom_box_mil ([left, right, top, bottom] in mil)
-      const rawZoomBox = Array.isArray(o.zoomBoxMil) ? o.zoomBoxMil : r.zoom_box_mil;
+      const rawZoomBox = Array.isArray(o.zoomBoxMil)
+        ? o.zoomBoxMil
+        : (Array.isArray(r.zoom_box_mil) ? r.zoom_box_mil : roi.zoom_box_mil);
       let zoomBoxMil = null;
       if (Array.isArray(rawZoomBox) && rawZoomBox.length === 4) {
         const zb = rawZoomBox.map(finiteNum);
         if (zb.every((v) => v != null)) {
-          zoomBoxMil = zb;
+          const left = Math.min(zb[0], zb[1]);
+          const right = Math.max(zb[0], zb[1]);
+          const bottom = Math.min(zb[2], zb[3]);
+          const top = Math.max(zb[2], zb[3]);
+          zoomBoxMil = [left, right, top, bottom];
         }
       }
 
       if (xMm == null || yMm == null) {
-        if (bboxMm) {
+        if (startMm && endMm) {
+          xMm = 0.5 * (startMm[0] + endMm[0]);
+          yMm = 0.5 * (startMm[1] + endMm[1]);
+        } else if (bboxMm) {
           xMm = 0.5 * (bboxMm[0] + bboxMm[2]);
           yMm = 0.5 * (bboxMm[1] + bboxMm[3]);
         } else if (zoomBoxMil) {
           xMm = 0.5 * (zoomBoxMil[0] + zoomBoxMil[1]) * invMpm;
           yMm = 0.5 * (zoomBoxMil[2] + zoomBoxMil[3]) * invMpm;
+        }
+      }
+
+      if (isReturnSplit && (!startMm || !endMm) && xMm != null && yMm != null && lengthMm != null && lengthMm > 0) {
+        const inferred = inferCrossingEndpointsFromScene(
+          o.net || r.net || '',
+          o.layer || r.layer || '',
+          xMm,
+          yMm,
+          lengthMm
+        );
+        if (inferred) {
+          startMm = inferred.startMm;
+          endMm = inferred.endMm;
         }
       }
 
@@ -399,9 +511,64 @@
 
       const xMil = rawXMil != null ? rawXMil : (xMm != null ? xMm * mpm : null);
       const yMil = rawYMil != null ? rawYMil : (yMm != null ? yMm * mpm : null);
+      const startMil = startMm ? [startMm[0] * mpm, startMm[1] * mpm] : null;
+      const endMil = endMm ? [endMm[0] * mpm, endMm[1] * mpm] : null;
 
       let derivedSpanMm = null;
-      if (bboxMm) {
+      if (isReturnSplit && xMm != null && yMm != null) {
+        const chordMm = startMm && endMm
+          ? Math.hypot(endMm[0] - startMm[0], endMm[1] - startMm[1])
+          : 0;
+        const gapSpanMm = Math.max(lengthMm || 0, chordMm);
+        const tightAcc = [xMm, yMm, xMm, yMm];
+        if (startMm && endMm) {
+          expandBbox(tightAcc, startMm[0], startMm[1]);
+          expandBbox(tightAcc, endMm[0], endMm[1]);
+        }
+        if (Array.isArray(r.antipad_vias)) {
+          const guardMm = Math.max(gapSpanMm * 0.75, 2.0);
+          for (let i = 0; i < r.antipad_vias.length; i += 1) {
+            const av = r.antipad_vias[i];
+            const vx = av ? finiteNum(av.x_mm) : null;
+            const vy = av ? finiteNum(av.y_mm) : null;
+            if (vx != null && vy != null && Math.hypot(vx - xMm, vy - yMm) <= guardMm) {
+              expandBbox(tightAcc, vx, vy);
+            }
+          }
+        }
+        // Replace any missing or overly wide whole-net bbox with the tight defect bbox
+        const maxAllowedBboxMm = Math.max(gapSpanMm * 1.6, 6.0);
+        if (
+          !bboxMm ||
+          Math.abs(bboxMm[2] - bboxMm[0]) > maxAllowedBboxMm ||
+          Math.abs(bboxMm[3] - bboxMm[1]) > maxAllowedBboxMm
+        ) {
+          bboxMm = tightAcc;
+        }
+        derivedSpanMm = Math.min(24.0, Math.max(9.0, gapSpanMm * 2.5));
+        const rawW = Math.abs(bboxMm[2] - bboxMm[0]);
+        const rawH = Math.abs(bboxMm[3] - bboxMm[1]);
+        const padMm = Math.max(2.0, 0.5 * (derivedSpanMm - Math.max(rawW, rawH)));
+        const halfWMm = Math.min(12.0, Math.max(0.5 * derivedSpanMm, 0.5 * rawW + padMm));
+        const halfHMm = Math.min(12.0, Math.max(0.5 * derivedSpanMm, 0.5 * rawH + padMm));
+        const cxMm = 0.5 * (bboxMm[0] + bboxMm[2]);
+        const cyMm = 0.5 * (bboxMm[1] + bboxMm[3]);
+        const existingW = zoomBoxMil ? Math.abs(zoomBoxMil[1] - zoomBoxMil[0]) * invMpm : 0;
+        const existingH = zoomBoxMil ? Math.abs(zoomBoxMil[2] - zoomBoxMil[3]) * invMpm : 0;
+        // Override generic fixed ±120 mil (6.1 mm) box or oversized whole-net box with padded defect ROI
+        if (
+          !zoomBoxMil ||
+          Math.max(existingW, existingH) < derivedSpanMm * 0.85 ||
+          Math.max(existingW, existingH) > 24.5
+        ) {
+          zoomBoxMil = [
+            (cxMm - halfWMm) * mpm,
+            (cxMm + halfWMm) * mpm,
+            (cyMm + halfHMm) * mpm,
+            (cyMm - halfHMm) * mpm,
+          ];
+        }
+      } else if (bboxMm) {
         const spanW = Math.max(Math.abs(bboxMm[2] - bboxMm[0]), 0.5);
         const spanH = Math.max(Math.abs(bboxMm[3] - bboxMm[1]), 0.5);
         const padMm = Math.max(1.5, Math.min(Math.max(spanW, spanH) * 0.6, 4.0));
@@ -410,8 +577,8 @@
           zoomBoxMil = [
             (bboxMm[0] - padMm) * mpm,
             (bboxMm[2] + padMm) * mpm,
-            (bboxMm[1] - padMm) * mpm,
             (bboxMm[3] + padMm) * mpm,
+            (bboxMm[1] - padMm) * mpm,
           ];
         }
       }
@@ -421,6 +588,11 @@
         yMm,
         xMil,
         yMil,
+        startMm,
+        endMm,
+        startMil,
+        endMil,
+        lengthMm,
         bboxMm,
         zoomBoxMil,
         derivedSpanMm,
@@ -459,15 +631,24 @@
       };
 
       const geomInput = typeof desc.geometryOf === 'function' ? desc.geometryOf(r, c) : r;
+      const isSplitItem = key === 'split' || Boolean(resolveField('isReturnSplit', false)) || isReturnDiscontinuityRaw(r, c);
       const geom = resolveGeometry(geomInput, {
         xMm: c.xMm,
         yMm: c.yMm,
         xMil: c.xMil,
         yMil: c.yMil,
+        startMm: c.startMm,
+        endMm: c.endMm,
+        startMil: c.startMil,
+        endMil: c.endMil,
+        lengthMm: c.lengthMm,
         bboxMm: c.bboxMm,
         zoomBoxMil: c.zoomBoxMil,
         refdes: c.refdes,
         refdesList: c.refdesList,
+        net: c.net,
+        layer: c.layer,
+        isReturnSplit: isSplitItem,
       });
 
       const resolvedNet = c.net !== undefined
@@ -485,9 +666,12 @@
         ? c.label
         : resolveField('label', r.headline || r.title || r.kind_label || r.rule || resolvedNet || '目标位置');
       const defaultSpan = resolveField('focusSpanMm', 12.0);
+      const useBbox = resolveField('useBboxSpan', true);
       const focusSpanMm = finiteNum(c.focusSpanMm) != null
         ? Number(c.focusSpanMm)
-        : (geom.derivedSpanMm != null && desc.useBboxSpan !== false ? Math.max(defaultSpan * 0.75, geom.derivedSpanMm) : defaultSpan);
+        : (geom.derivedSpanMm != null && (useBbox !== false || isSplitItem)
+          ? (isSplitItem ? geom.derivedSpanMm : Math.max(defaultSpan * 0.75, geom.derivedSpanMm))
+          : defaultSpan);
 
       const rawSeverity = r.severity_level || r.status || r.severity;
       const severity = typeof normalizeSeverity === 'function'
@@ -511,6 +695,11 @@
         yMm: geom.yMm,
         xMil: geom.xMil,
         yMil: geom.yMil,
+        startMm: geom.startMm,
+        startMil: geom.startMil,
+        endMm: geom.endMm,
+        endMil: geom.endMil,
+        lengthMm: geom.lengthMm,
         bboxMm: geom.bboxMm,
         zoomBoxMil: geom.zoomBoxMil,
         focusSpanMm,
@@ -576,9 +765,10 @@
       workspace: 'physics',
       tab: 'splits',
       selectionKind: 'split',
+      isReturnSplit: true,
       id: (r, c) => (typeof splitTargetId === 'function' ? splitTargetId(r) : String(r.id || ('sp_' + (c.index || 0)))),
       label: (r) => r.kind_label || (typeof translateSplitKind === 'function' ? translateSplitKind(r.kind) : (r.kind || '地平面跨分割')),
-      focusSpanMm: 12.0,
+      focusSpanMm: (r) => Math.min(24.0, Math.max(9.5, (Number(r && r.length_mm) || 0) * 2.5)),
       overlayHint: { forceSplitVisible: true },
       actionHooks: { previewClass: 'loc-row' },
     });
@@ -880,6 +1070,11 @@
             layer: entity.layer,
             xMm: entity.xMm,
             yMm: entity.yMm,
+            startMm: entity.startMm,
+            endMm: entity.endMm,
+            startMil: entity.startMil,
+            endMil: entity.endMil,
+            lengthMm: entity.lengthMm,
             bboxMm: entity.bboxMm,
             refdes: entity.refdes,
             refdesList: entity.refdesList.length ? entity.refdesList : null,
@@ -888,7 +1083,7 @@
             label: entity.label,
             focusSpanMm: entity.focusSpanMm,
             zoomHalfMil: entity.zoomHalfMil,
-            skipInternalFocus: entity.hasInternalCanvas && !o.skipInternalPreview,
+            skipInternalFocus: !entity.hasInternalCanvas || !o.skipInternalPreview || Boolean(o.skipInternalFocus),
             skipFold: Boolean(o.skipFold),
           }
         );

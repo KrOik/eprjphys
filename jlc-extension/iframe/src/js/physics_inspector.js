@@ -362,6 +362,202 @@
     if (btnWi) btnWi.disabled = state.txRunning || state.whatIfRunning || previewCount === 0;
   }
 
+  function resolveRailPeakCurrentDensity(r, opts) {
+    if (!r || typeof r !== 'object') return null;
+    const reqDx = opts && Number.isFinite(Number(opts.dxMm)) ? Number(opts.dxMm) : null;
+    const candidates = [
+      r.peak_j_a_per_mm2,
+      r.max_current_density,
+      r.max_current_density_a_mm2,
+      r.peak_current_density_a_per_mm2,
+      r.current_density_a_mm2,
+      r.peak_j,
+      r.summary && r.summary.peak_j_a_per_mm2,
+    ];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const v = candidates[i];
+      if (v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v))) {
+        return Number(v);
+      }
+    }
+    if (Array.isArray(r.hotspots) && r.hotspots.length > 0) {
+      let best = null;
+      for (let i = 0; i < r.hotspots.length; i += 1) {
+        const h = r.hotspots[i];
+        const hv = h && (h.current_density_a_mm2 ?? h.current_density_a_per_mm2);
+        if (hv != null && Number.isFinite(Number(hv))) {
+          best = best == null ? Number(hv) : Math.max(best, Number(hv));
+        }
+      }
+      if (best != null) return best;
+    }
+    if (typeof state !== 'undefined' && state && r.net) {
+      const geomKey = String(state.geometryHash || state.boardToken || '');
+      const bKey = geomKey + '|' + r.net;
+      const cached = state.railPeakJByNet && state.railPeakJByNet[bKey];
+      if (cached && Number.isFinite(Number(cached.peak_j_a_per_mm2))) {
+        const sameCur = r.current_a == null || cached.current_a == null ||
+          Math.abs(Number(r.current_a) - Number(cached.current_a)) <= 1e-3;
+        const sameDx = reqDx == null || cached.dx_mm == null ||
+          Math.abs(reqDx - Number(cached.dx_mm)) <= 1e-3;
+        if (sameCur && sameDx) return Number(cached.peak_j_a_per_mm2);
+      }
+      const matchesSolvedAnalysis = (ana) => {
+        if (!ana || typeof ana !== 'object') return null;
+        if (ana.__solvedGeomKey && geomKey && ana.__solvedGeomKey !== geomKey) return null;
+        const sum = ana.summary;
+        if (!sum || sum.net !== r.net || sum.peak_j_a_per_mm2 == null || !Number.isFinite(Number(sum.peak_j_a_per_mm2))) {
+          return null;
+        }
+        const sameCur = r.current_a == null || sum.current_a == null ||
+          Math.abs(Number(r.current_a) - Number(sum.current_a)) <= 1e-3;
+        const solvedDx = ana.__solvedInputs && Number.isFinite(Number(ana.__solvedInputs.dxMm))
+          ? Number(ana.__solvedInputs.dxMm)
+          : null;
+        const sameDx = reqDx == null || solvedDx == null || Math.abs(reqDx - solvedDx) <= 1e-3;
+        return (sameCur && sameDx) ? Number(sum.peak_j_a_per_mm2) : null;
+      };
+      const activeJ = matchesSolvedAnalysis(state.analysis);
+      if (activeJ != null) return activeJ;
+      if (state.analysisCache instanceof Map) {
+        const prefix = geomKey ? (geomKey + '|') : '';
+        for (const [k, entry] of state.analysisCache.entries()) {
+          if (prefix && !String(k).startsWith(prefix)) continue;
+          const cachedJ = matchesSolvedAnalysis(entry && entry.data);
+          if (cachedJ != null) return cachedJ;
+        }
+      }
+    }
+    return null;
+  }
+
+  function evaluateRailScanRow(r) {
+    const rules = typeof getActiveDesignRules === 'function' ? (getActiveDesignRules() || {}) : {};
+    const jWarn = Number.isFinite(Number(rules.jWarnAMm2)) ? Number(rules.jWarnAMm2) : 65;
+    const jErr = Number.isFinite(Number(rules.jErrorAMm2)) ? Number(rules.jErrorAMm2) : 120;
+    const dropWarnPct = Number.isFinite(Number(rules.dropWarnPct)) ? Number(rules.dropWarnPct) : 3;
+    const dropErrPct = Number.isFinite(Number(rules.dropErrorPct)) ? Number(rules.dropErrorPct) : 5;
+    const tempWarnC = Number.isFinite(Number(rules.tempWarnC)) ? Number(rules.tempWarnC) : 60;
+    const tempErrC = Number.isFinite(Number(rules.tempErrorC)) ? Number(rules.tempErrorC) : 85;
+    const riseWarnK = Number.isFinite(Number(rules.tempRiseWarnC)) ? Number(rules.tempRiseWarnC) : 25;
+    const riseErrK = Number.isFinite(Number(rules.tempRiseErrorC)) ? Number(rules.tempRiseErrorC) : 45;
+    const viaWarnPct = Number.isFinite(Number(rules.viaWarnUtilPct)) ? Number(rules.viaWarnUtilPct) : 80;
+    const viaErrPct = Number.isFinite(Number(rules.viaErrorUtilPct)) ? Number(rules.viaErrorUtilPct) : 100;
+
+    if (r && typeof r === 'object' && r._server_health_level === undefined) {
+      const initBase = r._base_health_level !== undefined
+        ? r._base_health_level
+        : (r.health_level != null ? r.health_level : 'ok');
+      r._server_health_level = initBase;
+      r._base_health_level = initBase;
+    }
+
+    const sevRank = { error: 0, warn: 1, ok: 2 };
+    const baselineRaw = r && r._server_health_level !== undefined
+      ? r._server_health_level
+      : (r && r._base_health_level !== undefined
+          ? r._base_health_level
+          : (r && r.health_level != null ? r.health_level : 'ok'));
+    let sev = normalizeSeverity(baselineRaw);
+    if (!(sev in sevRank)) sev = 'ok';
+    const escalate = (next) => {
+      if ((sevRank[next] ?? 2) < (sevRank[sev] ?? 2)) sev = next;
+    };
+
+    const peakJ = resolveRailPeakCurrentDensity(r);
+    let jSev = 'ok';
+    if (peakJ != null) {
+      if (peakJ >= jErr) {
+        jSev = 'error';
+        escalate('error');
+      } else if (peakJ >= jWarn) {
+        jSev = 'warn';
+        escalate('warn');
+      }
+    }
+
+    const numVal = (v) => (v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const vDropPct = numVal(r && r.voltage_drop_pct);
+    const irRatio = numVal(r && r.ir_drop_ratio);
+    const hasCustomDropRules = Number.isFinite(Number(rules.dropWarnPct)) || Number.isFinite(Number(rules.dropErrorPct));
+    if (vDropPct != null) {
+      if (vDropPct >= dropErrPct) escalate('error');
+      else if (vDropPct >= dropWarnPct) escalate('warn');
+    } else if (!hasCustomDropRules && irRatio != null) {
+      if (irRatio >= 1.0) escalate('error');
+      else if (irRatio >= 0.6) escalate('warn');
+    }
+
+    const peakTemp = numVal(r && r.peak_temp_c);
+    const peakRise = numVal(r && r.peak_temp_rise_c);
+    if ((peakTemp != null && peakTemp >= tempErrC) || (peakRise != null && peakRise >= riseErrK)) {
+      escalate('error');
+    } else if ((peakTemp != null && peakTemp >= tempWarnC) || (peakRise != null && peakRise >= riseWarnK)) {
+      escalate('warn');
+    }
+
+    const ovVias = numVal(r && r.overloaded_vias_count);
+    const viaUtil = numVal(r && r.via_max_utilization);
+    const hasCustomViaRules = Number.isFinite(Number(rules.viaWarnUtilPct)) || Number.isFinite(Number(rules.viaErrorUtilPct));
+    if (viaUtil != null) {
+      if (viaUtil * 100 >= viaErrPct) escalate('error');
+      else if (viaUtil * 100 >= viaWarnPct) escalate('warn');
+    }
+    if (!hasCustomViaRules && ovVias != null && ovVias > 0) {
+      escalate('error');
+    }
+
+    // Only propagate structural (non-threshold) power findings so live design-rule relaxation never stays latched
+    if (typeof state !== 'undefined' && state && !state.rulesDirty && state.analysis && r && r.net) {
+      const aSum = state.analysis.summary || {};
+      if (aSum.net === r.net && Array.isArray(state.analysis.findings)) {
+        const sameCur = r.current_a == null || aSum.current_a == null ||
+          Math.abs(Number(r.current_a) - Number(aSum.current_a)) <= 1e-3;
+        if (sameCur) {
+          for (let i = 0; i < state.analysis.findings.length; i += 1) {
+            const f = state.analysis.findings[i];
+            if (!f) continue;
+            const cat = String(f.category || '').toLowerCase();
+            const code = String(f.rule_code || '');
+            if (cat === 'return_path' || cat === 'layout' || cat === 'ir_drop' || cat === 'via' || cat === 'thermal' ||
+                code.startsWith('LAY_') || code.startsWith('SI_') ||
+                code === 'PHY_CURRENT_DENSITY' || code === 'PHY_VIA_LOAD' || code === 'PHY_IR_DROP' || code === 'PHY_THERMAL') {
+              continue;
+            }
+            if (f.net && f.net !== r.net) continue;
+            const fSev = normalizeSeverity(f.severity_level, f.severity);
+            if (fSev === 'error' || fSev === 'warn') escalate(fSev);
+          }
+        }
+      }
+    }
+
+    const baseScore = numVal(r && r.severity_score) ?? 0;
+    const jTerm = peakJ != null && jErr > 0 ? (peakJ / jErr) * 2.0 : 0;
+    const effectiveScore = Number((baseScore + jTerm).toFixed(3));
+
+    if (r && typeof r === 'object') {
+      r.health_level = sev;
+    }
+
+    return { sev, peakJ, jSev, jWarn, jErr, effectiveScore };
+  }
+
+  function sortAndRankRailScanRows(rows) {
+    if (!Array.isArray(rows)) return rows;
+    const grade = { error: 0, warn: 1, ok: 2 };
+    rows.sort((a, b) => {
+      const ea = evaluateRailScanRow(a);
+      const eb = evaluateRailScanRow(b);
+      return (grade[ea.sev] ?? 2) - (grade[eb.sev] ?? 2) ||
+        eb.effectiveScore - ea.effectiveScore ||
+        (Number(b.max_drop_mv) || 0) - (Number(a.max_drop_mv) || 0) ||
+        (String(a.net || '') < String(b.net || '') ? -1 : String(a.net || '') > String(b.net || '') ? 1 : 0);
+    });
+    rows.forEach((r, idx) => { r.rank = idx + 1; });
+    return rows;
+  }
+
   function renderRailsScanTab(body) {
     const rep = state.railScanReport;
     if (!rep || !Array.isArray(rep.rails)) {
@@ -369,7 +565,7 @@
       body.innerHTML =
         '<div class="empty">' +
         '<div style="color:var(--text-primary);font-weight:600;margin-bottom:6px;">全板多电源轨一键体检</div>' +
-        '<div>自动扫描板卡上全部可分析电源轨，按压降超标率、温升与过孔负载率排序，点击任意电源行即可直达该网络详细分析。</div>' +
+        '<div>自动扫描板卡上全部可分析电源轨，按电流密度集中、压降超标率、温升与过孔负载率综合排序，点击任意电源行即可直达该网络详细分析。</div>' +
         '<div style="margin-top:10px;">' +
         '<button id="btnScanRailsInline" class="btn btn-primary" type="button"' + (canScan ? '' : ' disabled') + '>一键扫描全部电源轨</button>' +
         '</div></div>';
@@ -385,9 +581,29 @@
       return;
     }
 
-    const sortKey = state.railScanSort.key || 'rank';
-    const sortDir = state.railScanSort.dir === 'desc' ? -1 : 1;
+    const evalMap = new Map(rawRows.map((r) => [r, evaluateRailScanRow(r)]));
+    if (typeof updateRailsTabBadge === 'function') updateRailsTabBadge();
+
+    const sortKey = (state.railScanSort && state.railScanSort.key) || 'rank';
+    const sortDir = state.railScanSort && state.railScanSort.dir === 'desc' ? -1 : 1;
+    const grade = { error: 0, warn: 1, ok: 2 };
     rawRows.sort((a, b) => {
+      const ea = evalMap.get(a);
+      const eb = evalMap.get(b);
+      if (sortKey === 'rank') {
+        const gDiff = (grade[ea.sev] ?? 2) - (grade[eb.sev] ?? 2);
+        if (gDiff !== 0) return gDiff * sortDir;
+      }
+      if (sortKey === 'severity_score') {
+        const gDiff = (grade[eb.sev] ?? 2) - (grade[ea.sev] ?? 2);
+        if (gDiff !== 0) return gDiff * sortDir;
+        return (ea.effectiveScore - eb.effectiveScore) * sortDir;
+      }
+      if (sortKey === 'peak_j_a_per_mm2') {
+        const ja = ea.peakJ != null ? ea.peakJ : -Infinity;
+        const jb = eb.peakJ != null ? eb.peakJ : -Infinity;
+        return (ja - jb) * sortDir;
+      }
       const av = a[sortKey];
       const bv = b[sortKey];
       if (typeof av === 'string' || typeof bv === 'string') {
@@ -398,13 +614,13 @@
       return (an - bn) * sortDir;
     });
 
-    const errCnt = rawRows.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
-    const warnCnt = rawRows.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
+    const errCnt = rawRows.filter((r) => evalMap.get(r).sev === 'error').length;
+    const warnCnt = rawRows.filter((r) => evalMap.get(r).sev === 'warn').length;
     const okCnt = rawRows.length - errCnt - warnCnt;
     const activeNet = $('railSelect') ? $('railSelect').value : '';
 
     const arrowFor = (key) => {
-      if (state.railScanSort.key !== key) return '';
+      if (!state.railScanSort || state.railScanSort.key !== key) return '';
       return '<span class="sort-arrow">' + (state.railScanSort.dir === 'asc' ? '▲' : '▼') + '</span>';
     };
 
@@ -413,7 +629,7 @@
       '<span>已扫描 ' + rawRows.length + ' 路电源：' +
         '<strong style="color:var(--err)">' + errCnt + ' 高风险</strong> · ' +
         '<strong style="color:var(--warn)">' + warnCnt + ' 待优化</strong> · ' +
-        '<strong style="color:var(--ok)">' + okCnt + ' 通过</strong>（点击行跳转分析）</span>' +
+        '<strong style="color:var(--ok)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
@@ -425,11 +641,13 @@
       '<th class="sortable" data-sort="severity_score">状态' + arrowFor('severity_score') + '</th>' +
       '<th class="sortable" data-sort="net">电源网络' + arrowFor('net') + '</th>' +
       '<th class="sortable" data-sort="max_drop_mv">最大压降 / 占比' + arrowFor('max_drop_mv') + '</th>' +
+      '<th class="sortable" data-sort="peak_j_a_per_mm2">峰值电流密度' + arrowFor('peak_j_a_per_mm2') + '</th>' +
       '<th class="sortable" data-sort="peak_temp_c">最高温 / 温升' + arrowFor('peak_temp_c') + '</th>' +
       '<th class="sortable" data-sort="via_max_utilization">过孔负载率' + arrowFor('via_max_utilization') + '</th>' +
       '</tr></thead><tbody>' +
-      rawRows.map((r) => {
-        const sev = normalizeSeverity(r.health_level);
+      rawRows.map((r, idx) => {
+        const evRes = evalMap.get(r);
+        const sev = evRes.sev;
         const activeCls = r.net === activeNet ? ' row-active' : '';
         const dropPct = r.voltage_drop_pct != null && Number.isFinite(Number(r.voltage_drop_pct))
           ? Number(r.voltage_drop_pct).toFixed(1) + '%'
@@ -440,6 +658,17 @@
         const loopSub = r.loop_drop_mv != null && Number.isFinite(Number(r.loop_drop_mv))
           ? ' · 回路 ' + fmtNum(r.loop_drop_mv, 2) + ' mV'
           : '';
+        let jCellHtml = '--';
+        if (evRes.peakJ != null) {
+          const jTxt = fmtNum(evRes.peakJ, 1) + ' A/mm²';
+          const jBadge = evRes.jSev === 'error'
+            ? ' <span class="badge err">电流集中 ' + escapeHtml(jTxt) + '</span>'
+            : (evRes.jSev === 'warn'
+                ? ' <span class="badge warn">电流偏高 ' + escapeHtml(jTxt) + '</span>'
+                : '');
+          jCellHtml = '<div class="cell-main">' + escapeHtml(jTxt) + jBadge + '</div>' +
+            '<div class="cell-sub">限值 ' + escapeHtml(evRes.jWarn + ' / ' + evRes.jErr) + ' A/mm²</div>';
+        }
         const tempTxt = r.peak_temp_c != null && Number.isFinite(Number(r.peak_temp_c))
           ? Number(r.peak_temp_c).toFixed(1) + '°C' +
             (r.peak_temp_rise_c != null ? ' (+' + fmtNum(r.peak_temp_rise_c, 1) + ' K)' : '')
@@ -450,13 +679,15 @@
         const viaOv = r.overloaded_vias_count != null && Number(r.overloaded_vias_count) > 0
           ? ' <span class="badge err">' + r.overloaded_vias_count + ' 过载</span>'
           : '';
+        const displayRank = sortKey === 'rank' && sortDir === 1 ? (idx + 1) : (r.rank != null ? r.rank : (idx + 1));
         return '<tr class="row-clickable' + activeCls + '" data-rail-net="' + escapeHtml(r.net) + '">' +
-          '<td class="mono">' + escapeHtml(r.rank != null ? r.rank : '-') + '</td>' +
+          '<td class="mono">' + escapeHtml(displayRank) + '</td>' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
           '<td class="mono"><div class="cell-main">' + escapeHtml(r.net) + '</div>' +
             '<div class="cell-sub">' + fmtNum(r.nominal_voltage_v, 2) + ' V · ' + EDS.currents([r.current_a]) + '</div></td>' +
           '<td class="mono"><div class="cell-main">' + fmtNum(r.max_drop_mv, 2) + ' mV (' + dropPct + ')</div>' +
             '<div class="cell-sub">' + escapeHtml(limitStr + loopSub) + '</div></td>' +
+          '<td class="mono">' + jCellHtml + '</td>' +
           '<td class="mono">' + escapeHtml(tempTxt) + '</td>' +
           '<td class="mono">' + escapeHtml(viaPct) + viaOv + '</td>' +
           '</tr>';

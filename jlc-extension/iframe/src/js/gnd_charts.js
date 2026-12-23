@@ -8,8 +8,15 @@
 
     const zoomByChart = new Map(); // chartId -> { xMin, xMax, includeDc }
     const pinByChart = new Map();  // chartId -> dataIndex
+    const hiddenByChart = new Map(); // chartId -> Set<seriesKey>
     const chartMeta = new Map();   // chartId -> layout & data metadata for interaction
     const lastClickByChart = new Map(); // chartId -> { time, hadPin, prevPin }
+
+    function seriesKeyOf(s, idx) {
+      if (s && s.id != null && String(s.id) !== '') return String(s.id);
+      if (s && s.label != null && String(s.label) !== '') return String(s.label);
+      return String(idx);
+    }
 
     function fmtFreqShort(hz) {
       const f = Number(hz);
@@ -87,12 +94,55 @@
     function resetAll() {
       zoomByChart.clear();
       pinByChart.clear();
+      hiddenByChart.clear();
       lastClickByChart.clear();
     }
 
     function resetZoom(chartId) {
       if (chartId) zoomByChart.delete(chartId);
       else zoomByChart.clear();
+    }
+
+    function getHiddenSeries(chartId) {
+      const set = chartId ? hiddenByChart.get(String(chartId)) : null;
+      return set ? Array.from(set) : [];
+    }
+
+    function setHiddenSeries(chartId, keys) {
+      if (!chartId) return;
+      const cid = String(chartId);
+      const arr = Array.isArray(keys) ? keys.map((k) => String(k)).filter(Boolean) : [];
+      if (arr.length > 0) hiddenByChart.set(cid, new Set(arr));
+      else hiddenByChart.delete(cid);
+    }
+
+    function toggleSeries(chartId, seriesKey, allKeys) {
+      if (!chartId || seriesKey == null) return [];
+      const cid = String(chartId);
+      const key = String(seriesKey);
+      const validKeys = Array.isArray(allKeys) && allKeys.length > 0
+        ? allKeys.map((k) => String(k))
+        : null;
+      const cur = new Set(hiddenByChart.get(cid) || []);
+      if (validKeys) {
+        for (const k of Array.from(cur)) {
+          if (!validKeys.includes(k)) cur.delete(k);
+        }
+      }
+      if (cur.has(key)) {
+        cur.delete(key);
+      } else {
+        const total = validKeys ? validKeys.length : 2;
+        if (total - cur.size > 1) {
+          cur.add(key);
+        } else {
+          // Clicking the last remaining visible curve restores all curves.
+          cur.clear();
+        }
+      }
+      if (cur.size > 0) hiddenByChart.set(cid, cur);
+      else hiddenByChart.delete(cid);
+      return Array.from(cur);
     }
 
     function render(opts) {
@@ -104,6 +154,33 @@
       }
 
       const chartId = String(o.chartId || ('mc_' + Math.random().toString(36).slice(2, 8)));
+      const rawHidden = hiddenByChart.get(chartId) || null;
+      const seriesEntries = series.map((s, sIdx) => {
+        const key = seriesKeyOf(s, sIdx);
+        return {
+          s,
+          origIdx: sIdx,
+          key,
+          hidden: Boolean(rawHidden && rawHidden.has(key)),
+        };
+      });
+      const visibleEntries = seriesEntries.filter((e) => !e.hidden);
+      const allSeriesHidden = visibleEntries.length === 0;
+      const clampLogZero = Boolean(o.clampLogZero);
+
+      const fmtSeriesReadout = (s, idx) => {
+        if (!s || !Array.isArray(s.values)) return '—';
+        const v = s.values[idx];
+        if (v == null || v === '' || !Number.isFinite(Number(v))) return '—';
+        const mainStr = fmtValAuto(v, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
+        if (Array.isArray(s.rawValues) && s.rawValues[idx] != null && Number.isFinite(Number(s.rawValues[idx]))) {
+          const rDigits = s.rawDigits != null ? s.rawDigits : (o.rawDigits != null ? o.rawDigits : null);
+          const physStr = fmtValAuto(s.rawValues[idx], rDigits) + (s.rawUnit ? (' ' + s.rawUnit) : '');
+          return physStr + ' (' + mainStr + ')';
+        }
+        return mainStr;
+      };
+
       const w = Number(o.width) || 520;
       const h = Number(o.height) || 196;
       const compact = h <= 125;
@@ -114,22 +191,51 @@
       const plotW = Math.max(120, w - padL - padR);
       const plotH = Math.max(56, h - padT - padB);
 
+      const MAX_AXIS_TICKS = 128;
       const xIsLog = o.xScale === 'log';
       const yIsLog = o.yScale === 'log';
-      const rawHasDc = xIsLog && Number(xVals[0]) <= 0;
+      const firstXNum = xVals[0] == null || xVals[0] === '' ? NaN : Number(xVals[0]);
+      const rawHasDc = xIsLog && Number.isFinite(firstXNum) && firstXNum <= 0;
 
-      // Full data bounds
+      // Full data bounds (strictly reject NaN / Infinity / -Infinity so log ticks can never infinite-loop)
       let fullLogMin = 0;
       let fullLogMax = 1;
       if (xIsLog) {
-        const posXs = xVals.filter((v) => Number(v) > 0);
-        const minPos = posXs.length ? Math.min.apply(null, posXs) : 1;
-        const maxPos = posXs.length ? Math.max.apply(null, posXs) : 10;
+        let minPos = Infinity;
+        let maxPos = -Infinity;
+        for (let i = 0; i < xVals.length; i += 1) {
+          const n = xVals[i] == null || xVals[i] === '' ? NaN : Number(xVals[i]);
+          if (Number.isFinite(n) && n > 0) {
+            if (n < minPos) minPos = n;
+            if (n > maxPos) maxPos = n;
+          }
+        }
+        if (!Number.isFinite(minPos) || !Number.isFinite(maxPos)) {
+          minPos = 1;
+          maxPos = 10;
+        }
         fullLogMin = Math.log10(minPos);
         fullLogMax = Math.log10(Math.max(maxPos, minPos * 1.1));
+        if (!Number.isFinite(fullLogMin) || !Number.isFinite(fullLogMax) || fullLogMax <= fullLogMin) {
+          fullLogMin = 0;
+          fullLogMax = 1;
+        }
       } else {
-        fullLogMin = Math.min.apply(null, xVals);
-        fullLogMax = Math.max.apply(null, xVals);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        for (let i = 0; i < xVals.length; i += 1) {
+          const n = xVals[i] == null || xVals[i] === '' ? NaN : Number(xVals[i]);
+          if (Number.isFinite(n)) {
+            if (n < minX) minX = n;
+            if (n > maxX) maxX = n;
+          }
+        }
+        if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+          minX = 0;
+          maxX = 1;
+        }
+        fullLogMin = minX;
+        fullLogMax = maxX;
         if (fullLogMax - fullLogMin < 1e-9) fullLogMax = fullLogMin + 1;
       }
 
@@ -140,7 +246,7 @@
 
       let logXMin = isZoomed ? zoom.xMin : fullLogMin;
       let logXMax = isZoomed ? zoom.xMax : fullLogMax;
-      if (logXMax - logXMin < 1e-9) {
+      if (!Number.isFinite(logXMin) || !Number.isFinite(logXMax) || logXMax - logXMin < 1e-9) {
         logXMin = fullLogMin;
         logXMax = fullLogMax;
       }
@@ -150,29 +256,34 @@
       const acPlotW = Math.max(60, plotW - dcSlotW);
 
       const xAtIndex = (idx) => {
-        const xv = Number(xVals[idx]);
+        const raw = xVals[idx];
+        const xv = raw == null || raw === '' ? NaN : Number(raw);
         if (xIsLog) {
           if (rawHasDc && idx === 0) return hasDc ? (padL + 4) : (padL - 999);
+          if (!Number.isFinite(xv) || xv <= 0) return padL - 999;
           const lv = Math.log10(Math.max(xv, 1e-12));
           const frac = (lv - logXMin) / Math.max(logXMax - logXMin, 1e-9);
           return acStartX + frac * acPlotW;
         }
+        if (!Number.isFinite(xv)) return padL - 999;
         const frac = (xv - logXMin) / Math.max(logXMax - logXMin, 1e-9);
         return padL + frac * plotW;
       };
 
       const isIndexVisible = (idx) => {
         if (rawHasDc && idx === 0) return hasDc;
-        const xv = Number(xVals[idx]);
+        const raw = xVals[idx];
+        const xv = raw == null || raw === '' ? NaN : Number(raw);
+        if (!Number.isFinite(xv) || (xIsLog && xv <= 0)) return false;
         const keyVal = xIsLog ? Math.log10(Math.max(xv, 1e-12)) : xv;
         const eps = (logXMax - logXMin) * 0.002;
         return keyVal >= logXMin - eps && keyVal <= logXMax + eps;
       };
 
-      // Y range calculation (computed across visible indices so zoomed view stays crisp!)
+      // Y range calculation (computed across visible series & visible indices so toggling/zooming auto-rescales!)
       const allVals = [];
-      for (let s = 0; s < series.length; s += 1) {
-        const arr = series[s].values;
+      for (let vs = 0; vs < visibleEntries.length; vs += 1) {
+        const arr = visibleEntries[vs].s.values;
         for (let i = 0; i < Math.min(xVals.length, arr.length); i += 1) {
           if (isZoomed && !isIndexVisible(i)) continue;
           const n = arr[i] == null ? NaN : Number(arr[i]);
@@ -180,8 +291,8 @@
         }
       }
       if (allVals.length === 0) {
-        for (let s = 0; s < series.length; s += 1) {
-          const arr = series[s].values;
+        for (let vs = 0; vs < visibleEntries.length; vs += 1) {
+          const arr = visibleEntries[vs].s.values;
           for (let i = 0; i < arr.length; i += 1) {
             const n = arr[i] == null ? NaN : Number(arr[i]);
             if (Number.isFinite(n) && (!yIsLog || n > 0)) allVals.push(n);
@@ -196,17 +307,32 @@
       let yLo;
       let yHi;
       if (yIsLog) {
-        const posMin = allVals.length ? Math.min.apply(null, allVals) : 0.1;
         const posMax = allVals.length ? Math.max.apply(null, allVals) : 100;
-        yLo = Math.floor(Math.log10(Math.max(posMin, 1e-4)));
+        const floorCut = clampLogZero ? Math.max(1e-6, posMax * 1e-6) : 0;
+        const sigVals = floorCut > 0 ? allVals.filter((v) => v >= floorCut) : allVals;
+        const posMin = sigVals.length
+          ? Math.min.apply(null, sigVals)
+          : (allVals.length ? Math.min.apply(null, allVals) : 0.1);
+        yLo = Math.floor(Math.log10(Math.max(posMin, clampLogZero ? 1e-6 : 1e-4)));
         yHi = Math.ceil(Math.log10(Math.max(posMax, posMin * 2)));
+        if (!Number.isFinite(yLo) || !Number.isFinite(yHi)) {
+          yLo = -1;
+          yHi = 2;
+        }
         if (yHi <= yLo) yHi = yLo + 1;
       } else {
-        yLo = o.yMin != null ? Number(o.yMin) : (allVals.length ? Math.min.apply(null, allVals) : 0);
-        yHi = o.yMax != null ? Number(o.yMax) : (allVals.length ? Math.max.apply(null, allVals) : 1);
-        if (yHi - yLo < (o.fitSignal ? 1e-12 : 1e-6)) {
+        const optYMin = o.yMin != null && Number.isFinite(Number(o.yMin)) ? Number(o.yMin) : null;
+        const optYMax = o.yMax != null && Number.isFinite(Number(o.yMax)) ? Number(o.yMax) : null;
+        yLo = optYMin != null ? optYMin : (allVals.length ? Math.min.apply(null, allVals) : 0);
+        yHi = optYMax != null ? optYMax : (allVals.length ? Math.max.apply(null, allVals) : 1);
+        if (!Number.isFinite(yLo) || !Number.isFinite(yHi)) {
+          yLo = 0;
+          yHi = 1;
+        }
+        const minSpan = (o.fitSignal || allVals.length > 0) ? 1e-12 : 1e-6;
+        if (yHi - yLo < minSpan) {
           yHi = yLo + (Math.abs(yLo) > 1 ? Math.abs(yLo) * 0.25 : 1);
-        } else if (o.yMax == null) {
+        } else if (optYMax == null) {
           yHi = yHi + (yHi - yLo) * 0.1;
         }
       }
@@ -222,15 +348,17 @@
         return padT + plotH - Math.max(0, Math.min(1, frac)) * plotH;
       };
 
-      // Y grid lines & ticks
+      // Y grid lines & ticks (hard iteration cap <= MAX_AXIS_TICKS)
       const yTickVals = [];
       if (yIsLog) {
-        const span = yHi - yLo;
-        const step = span > 5 ? 2 : 1;
-        for (let p = yLo; p <= yHi; p += step) yTickVals.push(Math.pow(10, p));
+        const span = Number.isFinite(yHi - yLo) ? Math.max(1, yHi - yLo) : 1;
+        const step = Math.max(1, Math.ceil(span / 12), span > 5 ? 2 : 1);
+        for (let p = yLo, iter = 0; p <= yHi && iter < MAX_AXIS_TICKS; p += step, iter += 1) {
+          yTickVals.push(Math.pow(10, p));
+        }
       } else {
         const steps = 4;
-        for (let k = 0; k <= steps; k += 1) {
+        for (let k = 0; k <= steps && k < MAX_AXIS_TICKS; k += 1) {
           yTickVals.push(yLo + (k / steps) * (yHi - yLo));
         }
       }
@@ -243,7 +371,7 @@
           escapeHtml(lbl) + '</text>';
       }).join('');
 
-      // X grid lines & ticks (crisp even when zoomed within a single decade!)
+      // X grid lines & ticks (crisp even when zoomed within a single decade; hard cap <= MAX_AXIS_TICKS)
       const xTickItems = [];
       if (xIsLog) {
         if (hasDc) {
@@ -252,8 +380,9 @@
         const decLo = Math.ceil(logXMin);
         const decHi = Math.floor(logXMax);
         const spanDec = logXMax - logXMin;
-        if (decHi - decLo >= 1) {
-          for (let d = decLo; d <= decHi; d += 1) {
+        if (Number.isFinite(decLo) && Number.isFinite(decHi) && Number.isFinite(spanDec) && decHi - decLo >= 1) {
+          const decStep = Math.max(1, Math.ceil((decHi - decLo + 1) / MAX_AXIS_TICKS));
+          for (let d = decLo, iter = 0; d <= decHi && iter < MAX_AXIS_TICKS; d += decStep, iter += 1) {
             const v = Math.pow(10, d);
             const frac = (d - logXMin) / Math.max(spanDec, 1e-9);
             xTickItems.push({
@@ -262,7 +391,7 @@
             });
           }
           const lastX = Math.pow(10, logXMax);
-          if (Math.abs(logXMax - decHi) > 0.22) {
+          if (Math.abs(logXMax - decHi) > 0.22 && xTickItems.length < MAX_AXIS_TICKS) {
             xTickItems.push({
               px: acStartX + acPlotW,
               label: o.xFormat === 'freq' ? fmtFreqShort(lastX) : fmtValAuto(lastX),
@@ -271,7 +400,7 @@
         } else {
           // Zoomed inside < 1.5 decades: place 4 evenly spaced log ticks
           const steps = 4;
-          for (let k = 0; k <= steps; k += 1) {
+          for (let k = 0; k <= steps && k < MAX_AXIS_TICKS; k += 1) {
             const frac = k / steps;
             const v = Math.pow(10, logXMin + frac * spanDec);
             xTickItems.push({
@@ -282,7 +411,7 @@
         }
       } else {
         const steps = 4;
-        for (let k = 0; k <= steps; k += 1) {
+        for (let k = 0; k <= steps && k < MAX_AXIS_TICKS; k += 1) {
           const frac = k / steps;
           const v = logXMin + frac * (logXMax - logXMin);
           xTickItems.push({
@@ -332,9 +461,11 @@
       const clipId = 'edsMcClip_' + chartId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const defsSvg = '<defs><clipPath id="' + clipId + '"><rect x="' + padL + '" y="' + (padT - 4) + '" width="' + plotW + '" height="' + (plotH + 8) + '"/></clipPath></defs>';
 
-      // Data series polylines + sampled accessible markers
+      // Data series polylines + sampled accessible markers (preserving original series color/dash index)
       const ptStride = Math.max(1, Math.floor(xVals.length / 7));
-      const linesSvg = '<g clip-path="url(#' + clipId + ')">' + series.map((s, sIdx) => {
+      const linesSvg = '<g clip-path="url(#' + clipId + ')">' + visibleEntries.map((entry) => {
+        const s = entry.s;
+        const sIdx = entry.origIdx;
         const cls = 's-' + (sIdx % 6);
         const dash = SERIES_DASH[sIdx % SERIES_DASH.length];
         const dashAttr = dash ? ' stroke-dasharray="' + dash + '"' : '';
@@ -347,13 +478,23 @@
             openPath = false;
             continue;
           }
+          const rawX = xVals[i];
+          const xv = rawX == null || rawX === '' ? NaN : Number(rawX);
+          if (!Number.isFinite(xv) || (xIsLog && xv <= 0 && !(rawHasDc && i === 0))) {
+            openPath = false;
+            continue;
+          }
           const v = s.values[i] == null ? NaN : Number(s.values[i]);
-          if (!Number.isFinite(v) || (yIsLog && v <= 0)) {
+          if (!Number.isFinite(v) || (yIsLog && (clampLogZero ? v < 0 : v <= 0))) {
             openPath = false;
             continue;
           }
           const px = xAtIndex(i);
           const py = yAtVal(v);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) {
+            openPath = false;
+            continue;
+          }
           segParts.push((openPath ? 'L' : 'M') + px.toFixed(1) + ' ' + py.toFixed(1));
           openPath = true;
           if (px >= padL - 2 && px <= w - padR + 2 && (i === 0 || i === xVals.length - 1 || i % ptStride === 0 || i === o.cursorIndex)) {
@@ -388,18 +529,20 @@
         const pinDots = [];
         const px = xAtIndex(pinIdx);
         const pinVisible = isIndexVisible(pinIdx) && px >= padL && px <= w - padR;
-        for (let sIdx = 0; sIdx < series.length; sIdx += 1) {
-          const s = series[sIdx];
+        for (let vs = 0; vs < visibleEntries.length; vs += 1) {
+          const entry = visibleEntries[vs];
+          const s = entry.s;
+          const sIdx = entry.origIdx;
           const v = s.values[pinIdx];
           const cls = 's-' + (sIdx % 6);
-          if (pinVisible && v != null && Number.isFinite(Number(v)) && (!yIsLog || Number(v) > 0)) {
+          if (pinVisible && v != null && Number.isFinite(Number(v)) && (!yIsLog || (clampLogZero ? Number(v) >= 0 : Number(v) > 0))) {
             pinDots.push(markerSvg(SERIES_MARKERS[sIdx % SERIES_MARKERS.length], px, yAtVal(v), cls, 1.45));
           }
           pinItems.push(
             '<span class="eds-mc-pin-val">' +
               legendSwatchSvg(sIdx) +
               '<span>' + escapeHtml(String(s.label || s.id || '')) + ':</span> ' +
-              '<strong class="mono">' + escapeHtml(fmtValAuto(v, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '')) + '</strong>' +
+              '<strong class="mono">' + escapeHtml(fmtSeriesReadout(s, pinIdx)) + '</strong>' +
             '</span>'
           );
         }
@@ -421,14 +564,39 @@
         ? '<button type="button" class="eds-mc-zoom-pill" data-mc-reset-zoom="' + escapeHtml(chartId) + '" title="点击或双击图表复原 X 轴范围">已放大 · 双击复原</button>'
         : '';
 
+      const peakIndexOf = (s) => {
+        if (!s || !Array.isArray(s.values) || s.values.length === 0) return 0;
+        let bestI = 0;
+        let bestAbs = -1;
+        for (let i = 0; i < s.values.length; i += 1) {
+          const n = Number(s.values[i]);
+          if (Number.isFinite(n) && Math.abs(n) > bestAbs) {
+            bestAbs = Math.abs(n);
+            bestI = i;
+          }
+        }
+        return bestI;
+      };
+      const canToggleLegend = seriesEntries.length > 1 && o.interactiveLegend !== false;
       const legendHtml = '<div class="eds-mc-legend-row">' +
-        '<div class="eds-mc-legend">' + series.map((s, sIdx) => {
-          const readIdx = pinIdx != null ? pinIdx : (curIdx != null ? curIdx : (s.values.length - 1));
-          const rv = s.values[readIdx];
-          const vStr = rv == null ? '—' : fmtValAuto(rv, o.yDigits) + (o.yUnit ? (' ' + o.yUnit) : '');
+        '<div class="eds-mc-legend">' + seriesEntries.map((entry) => {
+          const s = entry.s;
+          const sIdx = entry.origIdx;
+          const fallbackIdx = o.legendReadout === 'peak' ? peakIndexOf(s) : (s.values.length - 1);
+          const readIdx = pinIdx != null ? pinIdx : (curIdx != null ? curIdx : fallbackIdx);
+          const vStr = fmtSeriesReadout(s, readIdx);
           const lbl = String(s.label || s.id || '');
-          const tip = lbl + ': ' + vStr;
-          return '<span class="eds-mc-leg-item" title="' + escapeHtml(tip) + '">' +
+          const actionHint = canToggleLegend
+            ? (entry.hidden ? ' · 已隐藏（点击恢复显示并重缩放纵轴）' : ' · 点击隐藏该曲线并自动重缩放纵轴')
+            : '';
+          const tip = lbl + ': ' + vStr + actionHint;
+          const toggleAttrs = canToggleLegend
+            ? (' role="button" tabindex="0" aria-pressed="' + (entry.hidden ? 'false' : 'true') + '"' +
+               ' data-mc-toggle-chart="' + escapeHtml(chartId) + '"' +
+               ' data-mc-series-key="' + escapeHtml(entry.key) + '"')
+            : '';
+          const clsExtra = (canToggleLegend ? ' is-toggleable' : '') + (entry.hidden ? ' is-muted' : '');
+          return '<span class="eds-mc-leg-item' + clsExtra + '"' + toggleAttrs + ' title="' + escapeHtml(tip) + '">' +
             legendSwatchSvg(sIdx) +
             '<span class="eds-mc-leg-label">' + escapeHtml(lbl) + '</span>' +
             '<span class="eds-mc-leg-val">' + escapeHtml(vStr) + '</span>' +
@@ -450,6 +618,10 @@
         '" data-ac-w="' + acPlotW.toFixed(2) + '" data-has-dc="' + (hasDc ? '1' : '0') +
         '" data-log-min="' + logXMin.toFixed(6) + '" data-log-max="' + logXMax.toFixed(6) + '" data-vb-w="' + w + '"';
 
+      const allHiddenNoticeSvg = allSeriesHidden
+        ? '<text class="eds-mc-axis-lbl" x="' + (padL + plotW / 2).toFixed(1) + '" y="' + (padT + plotH / 2).toFixed(1) + '" text-anchor="middle">已隐藏全部曲线，点击上方图例恢复显示</text>'
+        : '';
+
       const hoverOverlaySvg =
         '<line class="eds-mc-hover-line" x1="0" y1="' + padT + '" x2="0" y2="' + (padT + plotH) + '" style="display:none"/>' +
         '<g class="eds-mc-hover-dots" style="display:none"></g>' +
@@ -461,6 +633,11 @@
         chartId,
         xVals,
         series,
+        seriesEntries,
+        visibleEntries,
+        allKeys: seriesEntries.map((e) => e.key),
+        clampLogZero,
+        fmtSeriesReadout,
         xIsLog,
         yIsLog,
         xFormat: o.xFormat || 'num',
@@ -500,6 +677,7 @@
             thresholdSvg +
             markersSvg +
             linesSvg +
+            allHiddenNoticeSvg +
             cursorSvg +
             pinSvg +
             hoverOverlaySvg +
@@ -528,8 +706,9 @@
       let bestIdx = meta.rawHasDc ? 1 : 0;
       let bestDist = Infinity;
       for (let i = (meta.rawHasDc ? 1 : 0); i < meta.xVals.length; i += 1) {
-        const xv = Number(meta.xVals[i]);
-        if (meta.xIsLog && xv <= 0) continue;
+        const raw = meta.xVals[i];
+        const xv = raw == null || raw === '' ? NaN : Number(raw);
+        if (!Number.isFinite(xv) || (meta.xIsLog && xv <= 0)) continue;
         const keyVal = meta.xIsLog ? Math.log10(xv) : xv;
         const d = Math.abs(keyVal - coord.val);
         if (d < bestDist) {
@@ -588,6 +767,25 @@
         });
       });
 
+      const onSeriesToggle = typeof cb.onSeriesToggle === 'function' ? cb.onSeriesToggle : null;
+      containerEl.querySelectorAll('[data-mc-toggle-chart]').forEach((item) => {
+        const handleToggle = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const cid = item.getAttribute('data-mc-toggle-chart');
+          const skey = item.getAttribute('data-mc-series-key');
+          if (!cid || skey == null) return;
+          const meta = chartMeta.get(cid);
+          const hiddenList = toggleSeries(cid, skey, meta ? meta.allKeys : null);
+          if (onSeriesToggle) onSeriesToggle(cid, hiddenList);
+          if (onRerender) onRerender();
+        };
+        item.addEventListener('click', handleToggle);
+        item.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') handleToggle(ev);
+        });
+      });
+
       containerEl.querySelectorAll('.eds-mc-wrap[data-chart-id]').forEach((wrap) => {
         const cid = wrap.getAttribute('data-chart-id');
         const meta = chartMeta.get(cid);
@@ -612,6 +810,10 @@
         };
 
         const showHoverAt = (clientX, clientY) => {
+          if (!meta.visibleEntries || meta.visibleEntries.length === 0) {
+            hideHover();
+            return;
+          }
           const vbX = clientXToVbX(hitRect, meta, clientX);
           const idx = nearestIndexForVbX(meta, vbX);
           const px = meta.xAtIndex(idx);
@@ -625,19 +827,27 @@
 
           const dotParts = [];
           const tipRows = [];
-          for (let sIdx = 0; sIdx < meta.series.length; sIdx += 1) {
-            const s = meta.series[sIdx];
+          const activeList = Array.isArray(meta.visibleEntries)
+            ? meta.visibleEntries
+            : meta.series.map((s, sIdx) => ({ s, origIdx: sIdx }));
+          for (let vs = 0; vs < activeList.length; vs += 1) {
+            const entry = activeList[vs];
+            const s = entry.s;
+            const sIdx = entry.origIdx;
             const v = s.values[idx] == null ? NaN : Number(s.values[idx]);
             const cls = 's-' + (sIdx % 6);
-            if (Number.isFinite(v) && (!meta.yIsLog || v > 0)) {
+            if (Number.isFinite(v) && (!meta.yIsLog || (meta.clampLogZero ? v >= 0 : v > 0))) {
               const py = meta.yAtVal(v);
               dotParts.push(markerSvg(SERIES_MARKERS[sIdx % SERIES_MARKERS.length], px, py, cls, 1.35));
             }
+            const valReadout = typeof meta.fmtSeriesReadout === 'function'
+              ? meta.fmtSeriesReadout(s, idx)
+              : (fmtValAuto(v, meta.yDigits) + (meta.yUnit ? (' ' + meta.yUnit) : ''));
             tipRows.push(
               '<div class="eds-mc-tip-row">' +
                 legendSwatchSvg(sIdx) +
                 '<span class="eds-mc-tip-lbl">' + escapeHtml(String(s.label || s.id || '')) + '</span>' +
-                '<span class="eds-mc-tip-val mono">' + escapeHtml(fmtValAuto(v, meta.yDigits) + (meta.yUnit ? (' ' + meta.yUnit) : '')) + '</span>' +
+                '<span class="eds-mc-tip-val mono">' + escapeHtml(valReadout) + '</span>' +
               '</div>'
             );
           }
@@ -842,6 +1052,9 @@
       bindInteractions,
       resetAll,
       resetZoom,
+      getHiddenSeries,
+      setHiddenSeries,
+      toggleSeries,
       fmtFreqShort,
       fmtValAuto,
       clientXToFreqIndex,

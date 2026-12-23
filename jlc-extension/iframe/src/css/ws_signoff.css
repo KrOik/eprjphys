@@ -922,9 +922,226 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 }
 
 .so-gate-actions {
-  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); margin:var(--sp-1) 0;
-  font-variant-numeric:tabular-nums;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: var(--sp-1) 0;
+  font-variant-numeric: tabular-nums;
 }
-.so-gate-actions input { width:6em; }
-.so-gate-rows { max-height:38vh; overflow:auto; }
-.so-gate-row { padding:var(--sp-2) 0; border-bottom:1px solid var(--border-subtle); overflow-wrap:anywhere; }
+
+.so-gate-actions input {
+  width: 6em;
+}
+
+.so-gate-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+  font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.so-gate-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.so-gate-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  border-left-width: 3px;
+  background: var(--bg-recessed);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.so-gate-row.is-blocker {
+  border-left-color: var(--verdict-fail);
+}
+
+.so-gate-row.is-warn {
+  border-left-color: var(--verdict-warn);
+}
+
+.so-gate-row.is-info {
+  border-left-color: var(--accent);
+}
+
+.so-gate-row:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control-hi);
+}
+
+.so-gate-row.selected {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+}
+
+.so-gate-row-detail {
+  margin-top: var(--sp-1);
+  padding-top: var(--sp-1);
+  border-top: 1px dashed var(--border-subtle);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* --- 3D Collision Categorized Breakdown Grid (Issue 19) --- */
+.so-c3d-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+@media (max-width: 1120px) {
+  .so-c3d-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.so-c3d-stat-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  border-left-width: 3px;
+  background: var(--bg-recessed);
+  text-align: left;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.so-c3d-stat-card:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control-hi);
+}
+
+.so-c3d-stat-card.active {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+}
+
+.so-c3d-stat-card.is-fail {
+  border-left-color: var(--verdict-fail);
+}
+
+.so-c3d-stat-card.is-warn {
+  border-left-color: var(--verdict-warn);
+}
+
+.so-c3d-stat-card.is-ok {
+  border-left-color: var(--verdict-pass);
+}
+
+.so-c3d-stat-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.so-c3d-stat-sub {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: var(--lh-body);
+}
+
+/* --- S6 Skipped Diagnostic Checklist Card (Issue 17) --- */
+.so-s6-diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-warn-border);
+  border-left: 4px solid var(--verdict-warn);
+  background: var(--bg-recessed);
+}
+
+.so-s6-diag-card.is-blocking {
+  border-color: var(--verdict-fail-border);
+  border-left-color: var(--verdict-fail);
+}
+
+.so-s6-diag-note {
+  padding: var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.so-s6-diag-list {
+  margin: 0;
+  padding-inline-start: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  line-height: var(--lh-body);
+}
+
+.so-s6-diag-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.so-caveat-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-body);
+}
+
+.so-root .btn-primary,
+[data-so-rerun-s6].btn-primary {
+  color: var(--accent-on);
+  background: var(--field-accent);
+  border-color: var(--field-pressed);
+}
+
+.so-root .btn-primary:hover:not(:disabled),
+[data-so-rerun-s6].btn-primary:hover:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--accent-active);
+  border-color: var(--accent);
+}
+
+.so-root .btn-primary:active:not(:disabled),
+[data-so-rerun-s6].btn-primary:active:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--field-pressed);
+  border-color: var(--field-pressed);
+}

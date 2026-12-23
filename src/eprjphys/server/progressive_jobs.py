@@ -62,6 +62,7 @@ class _FallbackTracker:
         self._end: float | None = None
         self._state = "running"
         self._frames: list[dict[str, Any]] = []
+        self._immutable_seqs: set[int] = set()
         self._percent = 0
         self._eta: float | None = None
         self._last_sample = self._start
@@ -138,11 +139,15 @@ class _FallbackTracker:
             self._end = time.monotonic()
             self._state = "error"
 
-    def emit_delta(self, item_key, patch, *, stage_id=None, mark_stage_done=False):
+    def emit_delta(
+        self, item_key, patch, *, stage_id=None, mark_stage_done=False, immutable=False
+    ):
         # Take ownership before locking: copying a large field must not stall cancellation.
-        owned = copy.deepcopy(patch)
+        owned = dict(patch) if immutable else copy.deepcopy(patch)
         with self._lock:
             seq = len(self._frames) + 1
+            if immutable:
+                self._immutable_seqs.add(seq)
             self._frames.append(
                 {
                     "seq": seq,
@@ -155,20 +160,36 @@ class _FallbackTracker:
                 self.finish_stage(stage_id)
             return seq
 
-    def deltas_since(self, since_seq=0):
+    def _clone_frames(self, frames, immutable_seqs, *, copy_frames):
+        if not frames:
+            return []
+        if not copy_frames or (
+            immutable_seqs and all(frame["seq"] in immutable_seqs for frame in frames)
+        ):
+            return [dict(frame) for frame in frames]
+        if not immutable_seqs:
+            return copy.deepcopy(frames)
+        return [
+            dict(frame) if frame["seq"] in immutable_seqs else copy.deepcopy(frame)
+            for frame in frames
+        ]
+
+    def deltas_since(self, since_seq=0, *, copy_frames=True):
         with self._lock:
             end = len(self._frames)
             frames = self._frames[max(0, since_seq) : end]
-        return end, copy.deepcopy(frames)
+            immutable_seqs = frozenset(self._immutable_seqs)
+        return end, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames)
 
-    def read_since(self, since_seq=0):
+    def read_since(self, since_seq=0, *, copy_frames=True):
         # The stage completion and its delta must describe the same instant.
         # Cloning the potentially large JSON arrays happens outside the lock.
         with self._lock:
             end = len(self._frames)
             frames = self._frames[max(0, since_seq) : end]
+            immutable_seqs = frozenset(self._immutable_seqs)
             progress = self.snapshot_progress()
-        return end, copy.deepcopy(frames), progress
+        return end, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames), progress
 
     def snapshot_progress(self):
         with self._lock:
@@ -363,13 +384,24 @@ class ProgressiveJob:
         if self.cancel_event.is_set():
             raise JobRejectedError("CANCELLED")
 
-    def read_since(self, since_seq):
+    def read_since(self, since_seq, *, copy_frames=True):
         read = getattr(self.tracker, "read_since", None)
         if read is not None:
+            if not copy_frames:
+                try:
+                    return read(since_seq, copy_frames=False)
+                except TypeError:
+                    pass
             return read(since_seq)
         # Older trackers expose two separate operations. Read the progress
         # first: it must never announce a result before delivering its patch.
         progress = self.tracker.snapshot_progress()
+        if not copy_frames:
+            try:
+                seq, frames = self.tracker.deltas_since(since_seq, copy_frames=False)
+                return seq, frames, progress
+            except TypeError:
+                pass
         seq, frames = self.tracker.deltas_since(since_seq)
         return seq, frames, progress
 
@@ -377,14 +409,25 @@ class ProgressiveJob:
         self.check()
         self.tracker.start_stage(stage_id, detail_zh)
 
-    def emit(self, item_key, patch, *, stage_id=None, mark_done=False):
+    def emit(self, item_key, patch, *, stage_id=None, mark_done=False, immutable=False):
         self.check()
+        if immutable:
+            try:
+                return self.tracker.emit_delta(
+                    item_key,
+                    patch,
+                    stage_id=stage_id,
+                    mark_stage_done=mark_done,
+                    immutable=True,
+                )
+            except TypeError:
+                pass
         return self.tracker.emit_delta(
             item_key, patch, stage_id=stage_id, mark_stage_done=mark_done
         )
 
-    def publish(self, item_key, patch):
-        return self.emit(item_key, patch, stage_id=item_key, mark_done=True)
+    def publish(self, item_key, patch, *, immutable=False):
+        return self.emit(item_key, patch, stage_id=item_key, mark_done=True, immutable=immutable)
 
 
 def _fingerprint(vault):
@@ -450,13 +493,17 @@ class ProgressiveJobRegistry:
             raise KeyError(job_id)
         return job
 
-    def emit_delta(self, job_id, item_key, patch, stage_id=None, mark_done=False):
+    def emit_delta(
+        self, job_id, item_key, patch, stage_id=None, mark_done=False, *, immutable=False
+    ):
         job = self._get(job_id)
         with job.lock:
             if job.ended is not None:
                 return None
             job.status = "running"
-            return job.emit(item_key, patch, stage_id=stage_id, mark_done=mark_done)
+            return job.emit(
+                item_key, patch, stage_id=stage_id, mark_done=mark_done, immutable=immutable
+            )
 
     def update_progress(self, job_id, stage_id, fraction, detail_zh=None, **units):
         job = self._get(job_id)
@@ -465,23 +512,33 @@ class ProgressiveJobRegistry:
                 job.status = "running"
                 job.tracker.update_subprogress(stage_id, fraction, detail_zh, **units)
 
-    def finish(self, job_id, final_meta):
+    def finish(self, job_id, final_meta, *, immutable=False):
         job = self._get(job_id)
         with job.lock:
             if job.ended is None:
                 job.check()
                 job.tracker.finish()
-                job.final_meta = copy.deepcopy(final_meta)
+                if immutable:
+                    job.final_meta = (
+                        dict(final_meta) if isinstance(final_meta, dict) else final_meta
+                    )
+                else:
+                    job.final_meta = copy.deepcopy(final_meta)
                 job.status = "done"
                 job.ended = self._clock()
 
-    def fail(self, job_id, error_payload):
+    def fail(self, job_id, error_payload, *, immutable=False):
         job = self._get(job_id)
         with job.lock:
             if job.ended is None:
                 job.tracker.fail()
                 job.status = "error"
-                job.error = copy.deepcopy(error_payload)
+                if immutable:
+                    job.error = (
+                        dict(error_payload) if isinstance(error_payload, dict) else error_payload
+                    )
+                else:
+                    job.error = copy.deepcopy(error_payload)
                 job.ended = self._clock()
 
     def cancel(self, job_id, vault):
@@ -528,7 +585,7 @@ class ProgressiveJobRegistry:
                 if job.ended is None
             ]
 
-    def poll(self, job_id, vault, since_seq=0):
+    def poll(self, job_id, vault, since_seq=0, *, copy_payload=True):
         if isinstance(since_seq, bool) or not isinstance(since_seq, int) or since_seq < 0:
             raise ValueError("since_seq must be a non-negative integer")
         job = self._owned(job_id, vault)
@@ -539,13 +596,19 @@ class ProgressiveJobRegistry:
         # Terminal state is published last. Capture it before reading the stream
         # so a poll can never report done while omitting the last frame.
         if cancelled is None:
-            seq, deltas, progress = job.read_since(since_seq)
+            seq, deltas, progress = job.read_since(since_seq, copy_frames=copy_payload)
         else:
             seq, frozen = cancelled
-            progress = copy.deepcopy(frozen)
+            progress = copy.deepcopy(frozen) if copy_payload else dict(frozen)
             deltas = []
             if since_seq < seq:
-                _, deltas = job.tracker.deltas_since(since_seq)
+                if not copy_payload:
+                    try:
+                        _, deltas = job.tracker.deltas_since(since_seq, copy_frames=False)
+                    except TypeError:
+                        _, deltas = job.tracker.deltas_since(since_seq)
+                else:
+                    _, deltas = job.tracker.deltas_since(since_seq)
                 deltas = deltas[: seq - since_seq]
         progress["state"] = status
         if status != "done":
@@ -562,6 +625,6 @@ class ProgressiveJobRegistry:
             seq=seq,
             deltas=deltas,
             progress=progress,
-            final_meta=copy.deepcopy(meta),
-            error=copy.deepcopy(error),
+            final_meta=copy.deepcopy(meta) if copy_payload else meta,
+            error=copy.deepcopy(error) if copy_payload else error,
         )

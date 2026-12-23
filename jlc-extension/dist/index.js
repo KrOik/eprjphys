@@ -341,8 +341,17 @@ var edaEsbuildExportName = (() => {
 
   // The host stays alive without an iframe. Only expose read-only review commands
   // on the local endpoint; the visible workbench owns interactive transactions.
+  const HOST_CLEANUP_KEY = '__eprjphysHostCleanup';
+  const HOST_POLL_IDLE_MS = 4500;
+  const HOST_POLL_SUSPENDED_MS = 5000;
+  const HOST_POLL_ERROR_BASE_MS = 2000;
+  const HOST_POLL_ERROR_MAX_MS = 6000;
+  const PANEL_PRESENCE_TTL_MS = 14000;
+  const LARGE_EDITOR_SOURCE_BYTES = 2 * 1024 * 1024;
   let active = false;
   let timer;
+  let pollGen = 0;
+  let consecutiveErrors = 0;
   let registered = '';
   let token = null;
   let binding = '';
@@ -351,11 +360,21 @@ var edaEsbuildExportName = (() => {
   const remotePanels = new Set();
   let subscription;
 
+  function runPriorHostCleanup() {
+    try {
+      if (typeof globalThis !== 'undefined' && typeof globalThis[HOST_CLEANUP_KEY] === 'function') {
+        const prior = globalThis[HOST_CLEANUP_KEY];
+        globalThis[HOST_CLEANUP_KEY] = null;
+        prior();
+      }
+    } catch (_) {}
+  }
+
   function hostEndpoint() {
     // Without the message bus we cannot distinguish a session-only remote
     // connection from a suspended local panel. Wait for the panel to close.
     if (!active || remotePanels.size ||
-        (panelOpenedOnce && (!presenceAvailable || Date.now() - panelSeen < 8000))) {
+        (panelOpenedOnce && (!presenceAvailable || Date.now() - panelSeen < PANEL_PRESENCE_TTL_MS))) {
       return null;
     }
     return getSavedBridgeUrl();
@@ -438,14 +457,69 @@ var edaEsbuildExportName = (() => {
       bytes = new Uint8Array(raw, 0, length);
     }
     const parts = [];
-    // A multiple of three keeps padding confined to the last chunk.
-    for (let i = 0; i < bytes.length; i += 24576) {
-      const slice = bytes.subarray(i, Math.min(i + 24576, bytes.length));
-      let s = '';
-      for (let j = 0; j < slice.length; j += 1) s += String.fromCharCode(slice[j]);
-      parts.push(btoa(s));
+    // Multiple of 3 keeps base64 padding confined to the final chunk while
+    // staying well under JS apply() argument limits for fast native conversion.
+    const CHUNK = 12288;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+      parts.push(btoa(String.fromCharCode.apply(null, slice)));
     }
     return parts.join('');
+  }
+
+  function fnv1aSliceHash(str, start, len) {
+    let h = 0x811c9dc5;
+    const end = Math.min(str.length, start + len);
+    for (let i = start; i < end; i += 1) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  function fastEditorFingerprint(str, len) {
+    const n = len == null ? str.length : Math.min(str.length, len);
+    const sample = 4096;
+    const head = fnv1aSliceHash(str, 0, Math.min(n, sample));
+    const midStart = n > sample ? Math.floor((n - sample) / 2) : 0;
+    const mid = fnv1aSliceHash(str, midStart, Math.min(n - midStart, sample));
+    const tailStart = n > sample ? n - sample : 0;
+    const tail = fnv1aSliceHash(str, tailStart, Math.min(n - tailStart, sample));
+    return n + ':' + head + ':' + mid + ':' + tail;
+  }
+
+  function trimTrailingWhitespaceEnd(str) {
+    let end = str.length;
+    while (end > 0) {
+      const c = str.charCodeAt(end - 1);
+      if (c === 32 || c === 9 || c === 10 || c === 13) end -= 1;
+      else break;
+    }
+    return end;
+  }
+
+  function sameEditorSource(a, b) {
+    if (a === b) return true;
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const aHasCr = a.indexOf('\r') >= 0;
+    const bHasCr = b.indexOf('\r') >= 0;
+    if (!aHasCr && !bHasCr) {
+      const ea = trimTrailingWhitespaceEnd(a);
+      const eb = trimTrailingWhitespaceEnd(b);
+      if (ea !== eb) return false;
+      if (ea === a.length && eb === b.length) return false;
+      if (ea > LARGE_EDITOR_SOURCE_BYTES && fastEditorFingerprint(a, ea) !== fastEditorFingerprint(b, eb)) {
+        return false;
+      }
+      return a.slice(0, ea) === b.slice(0, eb);
+    }
+    const na = aHasCr ? a.replace(/\r\n/g, '\n').trimEnd() : a.trimEnd();
+    const nb = bHasCr ? b.replace(/\r\n/g, '\n').trimEnd() : b.trimEnd();
+    if (na.length !== nb.length) return false;
+    if (na.length > LARGE_EDITOR_SOURCE_BYTES && fastEditorFingerprint(na, na.length) !== fastEditorFingerprint(nb, nb.length)) {
+      return false;
+    }
+    return na === nb;
   }
 
   async function review(command) {
@@ -477,7 +551,7 @@ var edaEsbuildExportName = (() => {
           // No stable native source on this host export. Preserve the archive
           // and let the engine recover the selected PCB section from it.
           try {
-            if (editor_source !== await eda.sys_FileManager.getDocumentSource()) editor_source = undefined;
+            if (!sameEditorSource(editor_source, await eda.sys_FileManager.getDocumentSource())) editor_source = undefined;
           } catch (_) { editor_source = undefined; }
         }
         if (editor_source && (content_base64.length + editor_source.length) > 80 * 1024 * 1024) {
@@ -515,18 +589,28 @@ var edaEsbuildExportName = (() => {
 
   async function pollHost() {
     if (!active) return;
-    let delay = 1500;
+    const myGen = pollGen;
+    let delay = HOST_POLL_IDLE_MS;
     try {
       const endpoint = hostEndpoint();
-      const board = endpoint && await activeBoard();
+      if (!endpoint) {
+        delay = HOST_POLL_SUSPENDED_MS;
+        await disconnectHost();
+        return;
+      }
+      const board = await activeBoard();
       if (!board || endpoint !== hostEndpoint()) {
+        delay = HOST_POLL_SUSPENDED_MS;
         await disconnectHost();
         return;
       }
       const origin = validateLoopbackOtaOrigin(endpoint);
       const key = JSON.stringify([origin, board.project_uuid, board.document_uuid]);
       if (binding !== key) await disconnectHost();
-      if (origin !== hostEndpoint()) return;
+      if (origin !== hostEndpoint()) {
+        delay = HOST_POLL_SUSPENDED_MS;
+        return;
+      }
       const identity = { document_uuid: board.document_uuid, project_uuid: board.project_uuid,
         client_id: CLIENT_ID, document_type: 'pcb',
         is_ready: true, build_stamp: BUILD_STAMP };
@@ -539,28 +623,64 @@ var edaEsbuildExportName = (() => {
         registered = origin;
         binding = key;
       }
-      if (origin !== hostEndpoint()) return await disconnectHost();
+      if (origin !== hostEndpoint()) {
+        delay = HOST_POLL_SUSPENDED_MS;
+        return await disconnectHost();
+      }
       const beat = reply => localRequest(origin, '/api/v1/sessions/heartbeat', {
         ...identity, board_token: token, workbench_protocol: 1, workbench_result: reply,
       });
       const response = await beat(null);
+      consecutiveErrors = 0;
       if (response.workbench_command && origin === hostEndpoint()) {
         const reply = await review(response.workbench_command);
         if (registered === origin && origin === hostEndpoint()) await beat(reply);
       }
     } catch (_) {
       await disconnectHost();
-      delay = 2000;
+      consecutiveErrors += 1;
+      delay = Math.min(HOST_POLL_ERROR_MAX_MS, HOST_POLL_ERROR_BASE_MS * consecutiveErrors);
     } finally {
-      if (active) timer = setTimeout(pollHost, delay);
-      else await disconnectHost();
+      if (active && myGen === pollGen) timer = setTimeout(pollHost, delay);
+      else if (myGen === pollGen) await disconnectHost();
     }
+  }
+
+  function stopLocalHost() {
+    active = false;
+    pollGen += 1;
+    if (timer !== undefined && typeof clearTimeout === 'function') {
+      clearTimeout(timer);
+    }
+    timer = undefined;
+    onWindowButton('close');
+    try { subscription?.cancel?.(); } catch (_) {}
+    subscription = undefined;
+    try {
+      if (typeof globalThis !== 'undefined' && globalThis[HOST_CLEANUP_KEY] === hostCleanup) {
+        globalThis[HOST_CLEANUP_KEY] = null;
+      }
+    } catch (_) {}
+  }
+
+  function hostCleanup() {
+    stopLocalHost();
+    try {
+      const pending = disconnectHost();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_) {}
   }
 
   function activate() {
     if (active || typeof eda === 'undefined') return;
+    runPriorHostCleanup();
     active = true;
+    pollGen += 1;
+    consecutiveErrors = 0;
     presenceAvailable = false;
+    try {
+      if (typeof globalThis !== 'undefined') globalThis[HOST_CLEANUP_KEY] = hostCleanup;
+    } catch (_) {}
     try {
       subscription = eda.sys_MessageBus?.subscribe('eprjphys.panel.presence', state => {
         presenceAvailable = true;
@@ -581,12 +701,12 @@ var edaEsbuildExportName = (() => {
   }
 
   function deactivate() {
-    active = false;
-    clearTimeout(timer);
-    onWindowButton('close');
-    try { subscription?.cancel?.(); } catch (_) {}
+    stopLocalHost();
     return disconnectHost();
   }
+
+  // Stop any stale host polling loop left over from hot-upgrade/re-import.
+  runPriorHostCleanup();
 
   let panelOpenedOnce = false;
 
@@ -647,5 +767,7 @@ var edaEsbuildExportName = (() => {
     unpackJsonEnvelope,
     validateLoopbackOtaOrigin,
     validateEngineEndpointUrl,
+    encodeBoard,
+    sameEditorSource,
   };
 })();

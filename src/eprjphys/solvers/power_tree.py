@@ -337,12 +337,33 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
             coords = grid.copper(p.net).copper_coords[p.cells]
             np.add.at(heat, tuple(coords.T), p.weights * watts)
 
+        tree_confirmed = (
+            all(x.confirmed for x in [*regs, *loads, *intent.series_links]) and not ideal_return
+        )
+        role_labels = {
+            "source": "外部输入端口",
+            "ldo": "线性稳压器 (LDO)",
+            "switcher": "开关稳压器",
+            "isolated": "隔离电源",
+        }
         sources = []
         failed = set()
         for r, _, ids, _, inp in devices:
             vin = -voltage[inp] if inp is not None else None
             pout = voltage[ids] @ x[ids]
             loss = vin * x[inp] - pout if vin is not None else 0
+            is_ext = r.kind == "source"
+            reg_confirmed = bool(r.confirmed and tree_confirmed)
+            has_reg_limits = bool(r.input_range_v or (r.kind == "ldo" and r.dropout_v > 0))
+            if is_ext or has_reg_limits:
+                missing_reg_params: list[str] = []
+                missing_reg_hint = ""
+            elif r.kind == "ldo":
+                missing_reg_params = ["dropout_v", "input_range_v"]
+                missing_reg_hint = "未配置 LDO 压差 (dropout_v) 或输入电压范围 (input_range_v)"
+            else:
+                missing_reg_params = ["input_range_v"]
+                missing_reg_hint = "未配置输入电压范围 (input_range_v)"
             if vin is not None:
                 if (r.input_range_v and not r.input_range_v[0] <= vin <= r.input_range_v[1]) or (
                     r.kind == "ldo" and abs(vin) < abs(r.voltage_v) + r.dropout_v
@@ -353,6 +374,15 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
                 dict(
                     refdes=r.refdes,
                     net=r.output_net,
+                    kind=r.kind,
+                    role="external_input" if is_ext else "regulator",
+                    role_label_zh=role_labels.get(r.kind, "稳压器"),
+                    confirmed=reg_confirmed,
+                    trial=not reg_confirmed,
+                    regulation_applicable=not is_ext,
+                    regulation_verified=bool(not is_ext and reg_confirmed and has_reg_limits),
+                    missing_regulation_params=missing_reg_params,
+                    missing_regulation_hint_zh=missing_reg_hint,
                     phase_currents_a=x[ids].tolist(),
                     input_voltage_v=vin,
                     input_current_a=x[inp] if vin is not None else None,
@@ -372,14 +402,27 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
                 r.output_net for r in [*regs, *intent.series_links] if r.input_net in failed
             )
         for row in sources:
-            row["status"] = "VRM_OUT_OF_REGULATION" if row["net"] in failed else "PASS"
+            if row["net"] in failed:
+                row["status"] = "VRM_OUT_OF_REGULATION"
+            elif row["kind"] == "source":
+                row["status"] = "EXTERNAL_INPUT"
+            elif not row["regulation_verified"]:
+                row["status"] = "UNVERIFIED"
+            else:
+                row["status"] = "PASS"
         rows = []
         for load, name, i, g, current in sinks:
             target = nominal[load.net]
             actual = v[i] - v[g]
             delta = (actual - target) * 1e3
             rail = intent.get_rail(load.net)
-            status = "FAIL" if abs(delta) > (rail.max_ir_drop_mv if rail else 50) else "PASS"
+            load_confirmed = bool(load.confirmed and tree_confirmed)
+            if abs(delta) > (rail.max_ir_drop_mv if rail else 50):
+                status = "FAIL"
+            elif not load_confirmed:
+                status = "UNVERIFIED"
+            else:
+                status = "PASS"
             rows.append(
                 dict(
                     net=load.net,
@@ -391,6 +434,8 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
                     delta_mv=delta,
                     drop_mv=max(0, -delta),
                     boost_mv=max(0, delta),
+                    confirmed=load_confirmed,
+                    trial=not load_confirmed,
                     status="VRM_OUT_OF_REGULATION" if load.net in failed else status,
                 )
             )
@@ -401,6 +446,7 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
             iterations=iteration + 1,
             copper_loss_w=sum(f.joule_power_map_w.sum() for f in fields.values()),
             ideal_return=ideal_return,
+            confirmed=tree_confirmed,
         )
         if not options.get("thermal"):
             break

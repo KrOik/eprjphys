@@ -195,6 +195,41 @@ class Collision3DResult:
     verdict_status: str  # "pass" | "conditional" | "fail"
     passed: bool
 
+    @property
+    def category_counts(self) -> dict[str, int]:
+        overlap = sum(1 for f in self.findings if f.code == "INTERSECTION")
+        touch = sum(1 for f in self.findings if f.code == "TOUCH")
+        height = sum(1 for f in self.findings if f.code == "HEIGHT")
+        oob = sum(1 for f in self.findings if f.code == "OUT_OF_BOARD")
+        contact = touch + height + oob
+        missing_model = sum(1 for f in self.findings if f.code == "NO_3D_MODEL")
+        unmapped = sum(1 for f in self.findings if f.code == "UNMAPPED")
+        cov_pct = round(self.coverage_ratio * 100)
+        return {
+            "overlap": overlap,
+            "contact": contact,
+            "touch": touch,
+            "height": height,
+            "out_of_board": oob,
+            "missing_model": missing_model,
+            "no_model": len(self.missing_model_refs),
+            "not_exported": len(self.not_exported_refs),
+            "unmapped": unmapped,
+            "coverage_pct": cov_pct,
+        }
+
+    @property
+    def summary_labels_zh(self) -> dict[str, str]:
+        cc = self.category_counts
+        return {
+            "overlap": f"实体交叠干涉 {cc['overlap']} 项",
+            "contact": f"安全间距/接触告警 {cc['contact']} 项",
+            "missing_model": (
+                f"3D 模型缺失/未绑定 {cc['missing_model']} 项（模型覆盖率 {cc['coverage_pct']}%）"
+            ),
+            "unmapped": f"未归属实体 {cc['unmapped']} 个",
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "passed": self.passed,
@@ -206,6 +241,8 @@ class Collision3DResult:
             "total_components": self.total_components,
             "covered_components": self.covered_components,
             "coverage_ratio": round(self.coverage_ratio, 4),
+            "category_counts": self.category_counts,
+            "summary_labels_zh": self.summary_labels_zh,
             "board": self.board.to_dict() if self.board is not None else None,
             "mapped_components": {
                 ref: list(sids) for ref, sids in sorted(self.mapped_components.items())
@@ -758,9 +795,7 @@ def _segments_intersect_triangles(
         # scaled by facet area. Reject it before dividing for barycentrics.
         normal_travel_mm = np.abs(seg_d @ tri_unit_normals.T)
         non_parallel = (
-            (np.abs(det) > 1e-14)
-            & (cos_tri <= COPLANAR_COS_THRESHOLD)
-            & (normal_travel_mm > 1e-9)
+            (np.abs(det) > 1e-14) & (cos_tri <= COPLANAR_COS_THRESHOLD) & (normal_travel_mm > 1e-9)
         )
     else:
         # |sin(angle_to_plane)| = |d_unit . n_unit|
@@ -1268,6 +1303,8 @@ def audit_collision_3d(
         anchor_by_ref[anchor.refdes] = anchor
         if anchor.refdes in mapped_solids:
             continue
+        side_norm = _normalize_side(anchor.layer)
+        side_zh = "顶层" if side_norm == "top" else "底层"
         if not anchor.has_model:
             reason = "no-model"
             missing_model_refs.append(anchor.refdes)
@@ -1276,6 +1313,11 @@ def audit_collision_3d(
                 "excluded from 3D collision coverage."
             )
             fix = f"Bind a 3D model UUID to {anchor.refdes} in the device metadata and re-export."
+            msg_zh = (
+                f"器件 {anchor.refdes}（{side_zh}，坐标 ({anchor.x_mm:.2f}, {anchor.y_mm:.2f} mm)）"
+                "未绑定 3D 模型，未纳入三维实体干涉覆盖范围。"
+            )
+            fix_zh = f"在嘉立创 EDA 器件属性中为 {anchor.refdes} 绑定匹配的 3D 模型后重新核验。"
         else:
             reason = "not-exported"
             not_exported_refs.append(anchor.refdes)
@@ -1287,10 +1329,16 @@ def audit_collision_3d(
                 f"Verify the 3D model for {anchor.refdes} loads in the EDA client "
                 "and re-export OBJ."
             )
+            msg_zh = (
+                f"器件 {anchor.refdes}（{side_zh}，坐标 ({anchor.x_mm:.2f}, {anchor.y_mm:.2f} mm)）"
+                f"已登记 3D 模型标识（{anchor.model_title or anchor.model_uuid}），"
+                "但导出网格中未找到对应实体。"
+            )
+            fix_zh = f"在嘉立创 EDA 3D 预览中确认 {anchor.refdes} 模型已正常加载并重新导出核验。"
 
         loc_z = (
             board_surface.top_z_mm
-            if board_surface is not None and _normalize_side(anchor.layer) == "top"
+            if board_surface is not None and side_norm == "top"
             else (board_surface.bottom_z_mm if board_surface is not None else 0.0)
         )
         findings.append(
@@ -1302,10 +1350,14 @@ def audit_collision_3d(
                 refs=(anchor.refdes,),
                 location_mm=(anchor.x_mm, anchor.y_mm, loc_z),
                 metrics={
+                    "category": "missing_model",
+                    "category_label_zh": "3D 模型缺失/未绑定",
                     "reason": reason,
                     "model_uuid": anchor.model_uuid,
                     "model_title": anchor.model_title,
-                    "layer": _normalize_side(anchor.layer),
+                    "layer": side_norm,
+                    "message_zh": msg_zh,
+                    "fix_zh": fix_zh,
                 },
             )
         )
@@ -1314,6 +1366,13 @@ def audit_collision_3d(
     unmapped_solid_ids: list[int] = []
     for solid, nearest_score in unmapped_entries:
         unmapped_solid_ids.append(solid.solid_id)
+        sc = solid.center_mm
+        near_zh = (
+            f"，距最近器件焊盘评分 {nearest_score:.2f} mm > "
+            f"归属阈值 {attribution_threshold_mm:.2f} mm"
+            if nearest_score is not None
+            else ""
+        )
         findings.append(
             Collision3DFinding(
                 code="UNMAPPED",
@@ -1327,13 +1386,23 @@ def audit_collision_3d(
                     "in the OBJ export."
                 ),
                 refs=(),
-                location_mm=solid.center_mm,
+                location_mm=sc,
                 metrics={
+                    "category": "unmapped",
+                    "category_label_zh": "未归属实体",
                     "solid_id": solid.solid_id,
                     "xy_area_mm2": round(solid.xy_area_mm2, 4),
                     "volume_mm3": round(solid.volume_mm3, 6),
                     "nearest_distance_mm": (
                         round(nearest_score, 4) if nearest_score is not None else None
+                    ),
+                    "message_zh": (
+                        f"独立 3D 实体网格 #{solid.solid_id}"
+                        f"（中心 ({sc[0]:.2f}, {sc[1]:.2f}, {sc[2]:.2f} mm)，"
+                        f"体积 {solid.volume_mm3:.3f} mm³）未能归属到任何已贴装器件{near_zh}。"
+                    ),
+                    "fix_zh": (
+                        "检查自由放置的结构件 3D 模型、器件封装原点偏移或导出的残留三维网格。"
                     ),
                 },
             )
@@ -1426,11 +1495,23 @@ def audit_collision_3d(
                         refs=(ref_a, ref_b),
                         location_mm=ov_center,
                         metrics={
+                            "category": "overlap",
+                            "category_label_zh": "实体交叠干涉",
                             "shared_volume_mm3": round(shared_vol, 6),
                             "surface_crossing": has_crossing,
                             "containment": has_containment,
                             "overlap_aabb_min": [round(v, 4) for v in ov_min],
                             "overlap_aabb_max": [round(v, 4) for v in ov_max],
+                            "message_zh": (
+                                f"器件 {ref_a} 与 {ref_b} 发生三维实体交叠穿透"
+                                f"（交叠中心 ({ov_center[0]:.2f}, {ov_center[1]:.2f}, "
+                                f"{ov_center[2]:.2f} mm)，"
+                                f"共享干涉体积约 {shared_vol:.4f} mm³）。"
+                            ),
+                            "fix_zh": (
+                                f"增大 {ref_a} 与 {ref_b} 的摆放间距，"
+                                "或调整旋转朝向与三维封装高度偏移。"
+                            ),
                         },
                     )
                 )
@@ -1448,11 +1529,21 @@ def audit_collision_3d(
                         refs=(ref_a, ref_b),
                         location_mm=ov_center,
                         metrics={
+                            "category": "contact",
+                            "category_label_zh": "安全间距/接触告警",
                             "shared_volume_mm3": round(shared_vol, 6),
                             "surface_crossing": has_crossing,
                             "containment": has_containment,
                             "overlap_aabb_min": [round(v, 4) for v in ov_min],
                             "overlap_aabb_max": [round(v, 4) for v in ov_max],
+                            "message_zh": (
+                                f"器件 {ref_a} 与 {ref_b} 三维外壳表面零间隙接触/擦碰"
+                                f"（接触位置 ({ov_center[0]:.2f}, {ov_center[1]:.2f}, "
+                                f"{ov_center[2]:.2f} mm)，"
+                                f"共享体积 {shared_vol:.6f} mm³ ≤ "
+                                f"{intersection_volume_threshold_mm3} mm³）。"
+                            ),
+                            "fix_zh": f"在 {ref_a} 与 {ref_b} 之间预留贴装与公差安全装配间隙。",
                         },
                     )
                 )
@@ -1471,6 +1562,7 @@ def audit_collision_3d(
             )
             anchor = anchor_by_ref.get(ref)
             side = _normalize_side(anchor.layer) if anchor is not None else "top"
+            side_zh = "顶层" if side == "top" else "底层"
             body = min(
                 mapped_solids[ref], key=lambda s: (-s.xy_area_mm2, -s.volume_mm3, s.solid_id)
             )
@@ -1498,11 +1590,22 @@ def audit_collision_3d(
                         refs=(ref,),
                         location_mm=c_center,
                         metrics={
+                            "category": "contact",
+                            "category_label_zh": "安全间距/接触告警",
                             "kind": "sink",
                             "clearance_mm": round(clearance_mm, 4),
                             "layer": side,
                             "board_surface_z_mm": round(surface_z, 4),
                             "body_solid_id": body.solid_id,
+                            "message_zh": (
+                                f"器件 {ref}（{side_zh}，"
+                                f"坐标 ({c_center[0]:.2f}, {c_center[1]:.2f} mm)）"
+                                f"三维本体下沉侵入板材 {abs(clearance_mm):.3f} mm"
+                                f"（板面间隙 {clearance_mm:.3f} mm < {height_sink_mm:.2f} mm）。"
+                            ),
+                            "fix_zh": (
+                                f"校准 {ref} 的 3D 模型 Z 轴贴装偏移，使器件底面与 PCB 板面平齐。"
+                            ),
                         },
                     )
                 )
@@ -1519,11 +1622,22 @@ def audit_collision_3d(
                         refs=(ref,),
                         location_mm=c_center,
                         metrics={
+                            "category": "contact",
+                            "category_label_zh": "安全间距/接触告警",
                             "kind": "float",
                             "clearance_mm": round(clearance_mm, 4),
                             "layer": side,
                             "board_surface_z_mm": round(surface_z, 4),
                             "body_solid_id": body.solid_id,
+                            "message_zh": (
+                                f"器件 {ref}（{side_zh}，"
+                                f"坐标 ({c_center[0]:.2f}, {c_center[1]:.2f} mm)）"
+                                f"三维本体悬空浮高 {clearance_mm:.3f} mm"
+                                f"（超过上限 {height_float_mm:.2f} mm）。"
+                            ),
+                            "fix_zh": (
+                                f"检查并下调 {ref} 的 3D 模型 Z 轴偏移高度，使其贴合 PCB 表面。"
+                            ),
                         },
                     )
                 )
@@ -1545,6 +1659,8 @@ def audit_collision_3d(
                         refs=(ref,),
                         location_mm=c_center,
                         metrics={
+                            "category": "contact",
+                            "category_label_zh": "安全间距/接触告警",
                             "overhang_mm": round(overhang_mm, 4),
                             "component_aabb_xy": [
                                 round(c_min[0], 4),
@@ -1558,6 +1674,16 @@ def audit_collision_3d(
                                 round(bx1, 4),
                                 round(by1, 4),
                             ],
+                            "message_zh": (
+                                f"器件 {ref}（{side_zh}，"
+                                f"坐标 ({c_center[0]:.2f}, {c_center[1]:.2f} mm)）"
+                                f"三维外壳超出板边 {overhang_mm:.3f} mm"
+                                f"（容差 {out_of_board_tolerance_mm:.2f} mm）。"
+                            ),
+                            "fix_zh": (
+                                f"确认 {ref} 是否为有意伸出板边的连接器结构，"
+                                "否则请移回板框范围内。"
+                            ),
                         },
                     )
                 )
@@ -1661,18 +1787,21 @@ def run_collision_3d(
 
     report = GateReport(GATE_NAME, scope=scope, strict=strict, strict_codes=STRICT_CODES)
     report.extend(_gate_finding(f) for f in result.findings)
-    intersections = sum(1 for f in result.findings if f.code == "INTERSECTION")
-    touches = sum(1 for f in result.findings if f.code == "TOUCH")
+    cc = result.category_counts
     report.summary(
         coverage_ratio=result.coverage_ratio,
         components=result.total_components,
         matched=result.covered_components,
         solids=max(0, result.solids_count - 1),
-        intersections=intersections,
-        touches=touches,
+        intersections=cc["overlap"],
+        touches=cc["touch"],
+        clearance_contacts=cc["contact"],
+        missing_models=cc["missing_model"],
         missing_no_model=len(result.missing_model_refs),
         missing_not_exported=len(result.not_exported_refs),
         unmapped_solids=len(result.unmapped_solid_ids),
+        category_counts=cc,
+        summary_labels_zh=result.summary_labels_zh,
     )
     report.set_extra(
         board_3d=result.board.to_dict(),

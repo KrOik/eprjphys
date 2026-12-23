@@ -117,3 +117,14 @@ def test_pareto_conflicts_and_direction():
     assert decision(**{"length/a": 3, "clearance/c": 0.2}) == "review_tradeoff"
     assert decision(**{"margin/b": 1}) == "keep_baseline"
     assert decision() == "equivalent"
+
+
+def test_rotation_is_not_a_netlist_change():
+    b = fixture()
+    b.pads[0] = replace(b.pads[0], width_mm=0.7)
+    baseline = audit(b)
+    b.pads[0] = replace(b.pads[0], width_mm=0.5000000000000001, height_mm=0.7)
+    assert audit(b, baseline=baseline)["comparison"]
+    b.pads[0] = replace(b.pads[0], net="changed")
+    with pytest.raises(ValueError, match="incompatible"):
+        audit(b, baseline=baseline)

@@ -303,16 +303,33 @@
     // Upsample the scalar before applying the nonlinear colour ramp. GPU filtering
     // handles the remaining fractional scale without allocating a board-sized bitmap.
     const textureBuffers = new WeakMap();
+    const MAX_MASK_READBACK_DIM = 512;
+    const MAX_MASK_SAMPLE_CACHE = 6;
+    const MAX_GRID_LINES = 4096;
     function fieldTexture(hm, values, min, max, ramp, vectorMask, reuse, maxCap) {
       const { nx, ny } = hm;
-      // While dragging or zoomed out use a smaller intermediate texture with exactly
-      // the same cell centres and bilinear weights. Rebuild at high zoom for sharp edges.
-      const defaultCap = hm.scrubbing ? 320 : 1536;
+      // While dragging, streaming, or zoomed out use a bounded intermediate texture with
+      // the same cell centres and bilinear weights so EasyEDA's main thread never stalls.
+      const defaultCap = hm.scrubbing ? 320 : (hm.streaming || hm.interactive ? 512 : 768);
       const cap = (Number.isFinite(maxCap) && maxCap > 0) ? Math.min(defaultCap, maxCap) : defaultCap;
-      const factor = Math.max(1, Math.min(cap <= 384 ? 4 : (cap <= 768 ? 8 : 12), Math.floor(cap / Math.max(nx, ny))));
+      const maxGrid = Math.max(1, nx, ny);
+      let outW;
+      let outH;
+      if (maxGrid > cap) {
+        const shrink = cap / maxGrid;
+        outW = Math.max(1, Math.round(nx * shrink));
+        outH = Math.max(1, Math.round(ny * shrink));
+      } else {
+        const maxFactor = cap <= 384 ? 4 : (maxGrid <= 32 ? 12 : 8);
+        const factor = Math.max(1, Math.min(maxFactor, Math.floor(cap / maxGrid)));
+        outW = nx * factor;
+        outH = ny * factor;
+      }
+      const stepX = nx / outW;
+      const stepY = ny / outH;
       const off = reuse || document.createElement('canvas');
-      if (off.width !== nx * factor) off.width = nx * factor;
-      if (off.height !== ny * factor) off.height = ny * factor;
+      if (off.width !== outW) off.width = outW;
+      if (off.height !== outH) off.height = outH;
       const ctx = off.getContext('2d');
       // The sweep changes values, not the ramp or the texture dimensions.
       let buffer = textureBuffers.get(off);
@@ -331,11 +348,13 @@
       const log = hm.logScale && min > 0;
       const scale = max > min ? 1024 / (log ? Math.log(max / min) : max - min) : 0;
       for (let py = 0; py < off.height; py++) {
-        const y = (py + 0.5) / factor - 0.5;
+        const y = (py + 0.5) * stepY - 0.5;
+        const ry = Math.max(0, Math.min(ny - 1, Math.round(y)));
         let k = (off.height - 1 - py) * off.width * 4;
         for (let px = 0; px < off.width; px++, k += 4) {
-          const x = (px + 0.5) / factor - 0.5;
-          if (!vectorMask && !Number.isFinite(values[Math.round(y) * nx + Math.round(x)])) continue;
+          const x = (px + 0.5) * stepX - 0.5;
+          const rx = Math.max(0, Math.min(nx - 1, Math.round(x)));
+          if (!vectorMask && !Number.isFinite(values[ry * nx + rx])) continue;
           const v = sampleScalar(values, nx, ny, x, y);
           if (!Number.isFinite(v)) continue;
           const t = Math.max(0, Math.min(1024, (log ? Math.log(Math.max(min, v) / min) : v - min) * scale));
@@ -510,6 +529,11 @@
         this._boardBaseMeta = null;
         this._fieldSurfaceMeta = null;
         this._overlayTexCap = 0;
+        this._maskSample = null;
+        this._maskSampleCache = new Map();
+        this._maskReadbackCanvas = null;
+        this._maskPixels = null;
+        this._maskPixelsKey = null;
         this._activeLod = {
           tier: 'overview',
           zoomRatio: 1,
@@ -602,6 +626,10 @@
 
       setScene(scene, opts) {
         this._maskKey = null;
+        this._maskSample = null;
+        this._maskPixels = null;
+        this._maskPixelsKey = null;
+        if (this._maskSampleCache) this._maskSampleCache.clear();
         this.overlay.offscreen = null;
         this._overlayTexCap = 0;
         this.scene = scene && typeof scene === 'object' ? scene : null;
@@ -1492,24 +1520,39 @@
       _rulerMetrics() {
         const unit = typeof getActiveDesignRules === 'function' && getActiveDesignRules().rulerUnit === 'mil' ? 'mil' : 'mm';
         const mmPerUnit = unit === 'mil' ? 0.0254 : 1;
+        const scale = Number.isFinite(this.cam.scale) && this.cam.scale > 0 ? this.cam.scale : 1;
         // Choose a 1/2/5 interval with room for a coordinate between major ticks.
-        const target = 64 / (this.cam.scale * mmPerUnit);
+        const target = 64 / (scale * mmPerUnit);
+        if (!Number.isFinite(target) || target <= 0) {
+          return { unit, step: 10, pitch: 6.4 };
+        }
         const decade = 10 ** Math.floor(Math.log10(target));
-        const step = [1, 2, 5, 10].find(n => n * decade >= target) * decade;
-        return { unit, step, pitch: step * mmPerUnit * this.cam.scale / 10 };
+        const mult = [1, 2, 5, 10].find(n => n * decade >= target) || 10;
+        const step = mult * decade;
+        const pitch = step * mmPerUnit * scale / 10;
+        if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(pitch) || pitch < 1) {
+          return { unit, step: 10, pitch: 6.4 };
+        }
+        return { unit, step, pitch };
       }
 
       _drawGrid(ctx, cw, ch, gridColor, ruler) {
-        const step = ruler.pitch * 2;
+        const step = ruler && Number.isFinite(ruler.pitch) ? ruler.pitch * 2 : NaN;
+        if (!Number.isFinite(step) || step < 2 || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) {
+          return;
+        }
         const [originX, originY] = this.worldToScreen(0, 0);
+        if (!Number.isFinite(originX) || !Number.isFinite(originY)) return;
         ctx.strokeStyle = gridColor || SUBSTRATE_STYLE.grid;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        for (let x = ((originX % step) + step) % step; x < cw; x += step) {
+        let xCount = 0;
+        for (let x = ((originX % step) + step) % step; x < cw && xCount < MAX_GRID_LINES; x += step, xCount += 1) {
           ctx.moveTo(Math.floor(x) + 0.5, 0);
           ctx.lineTo(Math.floor(x) + 0.5, ch);
         }
-        for (let y = ((originY % step) + step) % step; y < ch; y += step) {
+        let yCount = 0;
+        for (let y = ((originY % step) + step) % step; y < ch && yCount < MAX_GRID_LINES; y += step, yCount += 1) {
           ctx.moveTo(0, Math.floor(y) + 0.5);
           ctx.lineTo(cw, Math.floor(y) + 0.5);
         }
@@ -1570,7 +1613,11 @@
       _buildOverlayOffscreen() {
         const ov = this.overlay;
         if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
-        const targetCap = ov.hm.scrubbing ? 320 : (this._activeLod ? this._activeLod.heatmapCap : 1536);
+        const isStreaming = Boolean(ov.hm.streaming || ov.hm.interactive || this._interacting);
+        const lodCap = this._activeLod ? this._activeLod.heatmapCap : 768;
+        const targetCap = ov.hm.scrubbing
+          ? 320
+          : (isStreaming ? Math.min(lodCap, 512) : Math.min(lodCap, 768));
         if (!ov.offscreen || this._overlayTexCap !== targetCap) {
           const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
           const ramp = usePhysicsRamp
@@ -1745,18 +1792,137 @@
         if (drillCount > 0) ctx.fill();
 
         this._hmMaskCanvas = mask;
+        this._maskSample = null;
         this._maskPixels = null;
+        this._maskPixelsKey = null;
         this._maskKey = key;
         return mask;
       }
 
-      copperPixels() {
+      // Downsample the HiDPI copper mask onto a bounded software-backed (<= 512 px)
+      // canvas before calling getImageData so EasyEDA's Electron GPU process never
+      // stalls on full-HiDPI readbacks, and cache per board/layer/camera key.
+      copperMaskSample() {
         const mask = this.getCopperMask();
         if (!mask) return null;
-        if (!this._maskPixels) {
-          this._maskPixels = mask.getContext('2d').getImageData(0, 0, mask.width, mask.height).data;
+        const cacheKey = this._maskKey || (mask.width + 'x' + mask.height);
+        if (this._maskSample && this._maskSample.key === cacheKey) {
+          return this._maskSample;
         }
-        return this._maskPixels;
+        if (this._maskSampleCache && this._maskSampleCache.has(cacheKey)) {
+          const hit = this._maskSampleCache.get(cacheKey);
+          this._maskSampleCache.delete(cacheKey);
+          this._maskSampleCache.set(cacheKey, hit);
+          this._maskSample = hit;
+          return hit;
+        }
+        const mw = Math.max(1, Math.floor(mask.width || 1));
+        const mh = Math.max(1, Math.floor(mask.height || 1));
+        const maxDim = Math.max(mw, mh, 1);
+        const scale = maxDim > MAX_MASK_READBACK_DIM ? (MAX_MASK_READBACK_DIM / maxDim) : 1;
+        let rw = Math.max(1, Math.round(mw * scale));
+        let rh = Math.max(1, Math.round(mh * scale));
+        let data;
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+          const rb = this._maskReadbackCanvas || (this._maskReadbackCanvas = document.createElement('canvas'));
+          if (rb.width !== rw) rb.width = rw;
+          if (rb.height !== rh) rb.height = rh;
+          const rctx = rb.getContext('2d', { willReadFrequently: true });
+          if (rctx) {
+            rctx.setTransform(1, 0, 0, 1, 0, 0);
+            rctx.clearRect(0, 0, rw, rh);
+            rctx.imageSmoothingEnabled = false;
+            rctx.drawImage(mask, 0, 0, rw, rh);
+            data = rctx.getImageData(0, 0, rw, rh).data;
+          }
+        }
+        if (!data) {
+          const mctx = mask.getContext('2d', { willReadFrequently: true });
+          rw = Math.min(mw, MAX_MASK_READBACK_DIM);
+          rh = Math.min(mh, MAX_MASK_READBACK_DIM);
+          data = mctx.getImageData(0, 0, rw, rh).data;
+        }
+        const sample = {
+          data,
+          width: rw,
+          height: rh,
+          maskWidth: mw,
+          maskHeight: mh,
+          scaleX: rw / mw,
+          scaleY: rh / mh,
+          key: cacheKey,
+        };
+        this._maskSample = sample;
+        if (this._maskSampleCache) {
+          this._maskSampleCache.set(cacheKey, sample);
+          while (this._maskSampleCache.size > MAX_MASK_SAMPLE_CACHE) {
+            const oldestKey = this._maskSampleCache.keys().next().value;
+            this._maskSampleCache.delete(oldestKey);
+          }
+        }
+        return sample;
+      }
+
+      isCopperAt(cssX, cssY) {
+        const sample = this.copperMaskSample();
+        if (!sample) return true;
+        const { width, height } = this.viewport;
+        if (!(width > 0 && height > 0)) return false;
+        const sx = Math.floor((cssX / width) * sample.width);
+        const sy = Math.floor((cssY / height) * sample.height);
+        if (sx < 0 || sy < 0 || sx >= sample.width || sy >= sample.height) return false;
+        return sample.data[((sy * sample.width + sx) << 2) + 3] > 100;
+      }
+
+      copperPixels() {
+        const sample = this.copperMaskSample();
+        if (!sample) return null;
+        if (this._maskPixels && this._maskPixelsKey === sample.key) {
+          return this._maskPixels;
+        }
+        const { data, width: rw, height: rh, maskWidth: mw, maskHeight: mh, scaleX, scaleY } = sample;
+        if (rw === mw && rh === mh) {
+          this._maskPixels = data;
+          this._maskPixelsKey = sample.key;
+          return data;
+        }
+        // Preserve full-mask coordinate indexing for legacy callers (e.g. pcb_viewport.js)
+        // while keeping the underlying readback buffer strictly capped at <= 512x512.
+        const fullLen = mw * mh * 4;
+        const view = new Proxy(data, {
+          get(target, prop) {
+            if (prop === 'length' || prop === 'byteLength') return fullLen;
+            if (prop === 'width') return rw;
+            if (prop === 'height') return rh;
+            if (prop === 'maskWidth') return mw;
+            if (prop === 'maskHeight') return mh;
+            if (prop === 'scaleX') return scaleX;
+            if (prop === 'scaleY') return scaleY;
+            if (prop === 'raw') return target;
+            if (prop === 'downsampled') return true;
+            if (typeof prop === 'string' && prop.length > 0) {
+              const code = prop.charCodeAt(0);
+              if (code >= 48 && code <= 57) {
+                const idx = Number(prop);
+                if (Number.isInteger(idx) && idx >= 0) {
+                  const pix = idx >>> 2;
+                  const ch = idx & 3;
+                  const mx = pix % mw;
+                  const my = (pix / mw) | 0;
+                  if (my >= mh) return undefined;
+                  const sx = Math.min(rw - 1, Math.floor(mx * scaleX));
+                  const sy = Math.min(rh - 1, Math.floor(my * scaleY));
+                  return target[((sy * rw + sx) << 2) | ch];
+                }
+              }
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+        this._maskPixels = view;
+        this._maskPixelsKey = sample.key;
+        return view;
       }
 
       // Cache the parsed vector stack independently of the scalar field. The
@@ -3197,10 +3363,12 @@
       }
 
       _drawRulers(ctx, cw, ch, ruler = this._rulerMetrics()) {
-        if (cw < 120 || ch < 80) return;
+        if (cw < 120 || ch < 80 || !ruler) return;
         const band = 18;
         const { unit, step, pitch } = ruler;
+        if (!Number.isFinite(pitch) || pitch < 1 || !Number.isFinite(step) || step <= 0) return;
         const [originX, originY] = this.worldToScreen(0, 0);
+        if (!Number.isFinite(originX) || !Number.isFinite(originY)) return;
         const ink = this._isLightTheme ? 'rgb(38,55,70)' : 'rgb(237,242,247)';
         ctx.save();
         ctx.fillStyle = this._isLightTheme ? 'rgba(237,242,246,0.78)' : 'rgba(24,30,38,0.68)';
@@ -3219,8 +3387,9 @@
         const drawAxis = (start, end, origin) => {
           const first = Math.ceil((start - origin) / pitch);
           const last = Math.floor((end - origin) / pitch);
+          const count = Math.min(MAX_GRID_LINES, Math.max(0, last - first + 1));
           ctx.beginPath();
-          for (let offset = 0; offset <= last - first; offset++) {
+          for (let offset = 0; offset < count; offset++) {
             const i = first + offset;
             const pos = Math.floor(origin + i * pitch) + 0.5;
             const major = i % 10 === 0;

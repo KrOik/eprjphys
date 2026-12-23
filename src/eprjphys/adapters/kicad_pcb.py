@@ -18,7 +18,8 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from shapely.geometry import LineString
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 from eprjphys.adapters.base import DrcReport
@@ -194,7 +195,9 @@ def _xy(node: SExpr | None) -> Point2D | None:
     return (nums[0], _flip_y(nums[1]))
 
 
-def _arc_points(start: Point2D, mid: Point2D, end: Point2D) -> list[Point2D]:
+def _arc_points(
+    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = _ARC_CHORD_ERROR_MM
+) -> list[Point2D]:
     """Tessellate a 3-point arc (Y-up coords), returning points from `start` to `end`."""
     ax, ay = start
     bx, by = mid
@@ -212,7 +215,7 @@ def _arc_points(start: Point2D, mid: Point2D, end: Point2D) -> list[Point2D]:
     d_m = (math.atan2(by - uy, bx - ux) - a_s) % two_pi
     d_e = (math.atan2(cy - uy, cx - ux) - a_s) % two_pi
     sweep = d_e if d_m <= d_e else d_e - two_pi
-    return [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), _ARC_CHORD_ERROR_MM)]
+    return [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), error_mm)]
 
 
 def _pts_ring(node: SExpr | None) -> list[Point2D]:
@@ -241,6 +244,51 @@ def _close(ring: Sequence[Point2D]) -> tuple[Point2D, ...]:
     if ring and ring[0] != ring[-1]:
         return (*ring, ring[0])
     return tuple(ring)
+
+
+def _custom_land(node):
+    """Exact polygon primitives plus the KiCad anchor. Reject partial decoding."""
+    options = _child(node, "options")
+    mode = _child_str(options or [], "anchor")
+    size = _numbers(_child(node, "size"))
+    primitives = _child(node, "primitives")
+    if (
+        mode not in {"circle", "rect"}
+        or len(size) != 2
+        or min(size) <= 0
+        or not primitives
+        or len(primitives) < 2
+        or _child(node, "drill")
+    ):
+        return None
+    w, h = size
+    if mode == "circle" and w != h:
+        return None
+    pieces = [
+        Point(0, 0).buffer(w / 2, quad_segs=64)
+        if mode == "circle"
+        else box(-w / 2, -h / 2, w / 2, h / 2)
+    ]
+    for item in primitives[1:]:
+        if (
+            _head(item) != "gr_poly"
+            or _child_str(item, "fill") != "yes"
+            or _numbers(_child(item, "width")) != [0]
+        ):
+            return None
+        pts = _child(item, "pts")
+        if (
+            not pts
+            or len(pts) < 4
+            or any(_head(t) != "xy" or len(_numbers(t)) != 2 for t in pts[1:])
+        ):
+            return None
+        poly = Polygon(_pts_ring(item))
+        if not poly.is_valid or poly.area <= 0:
+            return None
+        pieces.append(poly)
+    land = unary_union(pieces)
+    return land if land.geom_type == "Polygon" and land.is_valid else None
 
 
 def _rotate_local(lx: float, ly_kicad: float, angle_deg: float) -> tuple[float, float]:
@@ -312,6 +360,7 @@ def _default_stackup(
                 index=index,
                 kind="copper",
                 thickness_m=DEFAULT_COPPER_THICKNESS_M,
+                assumed=("thickness_m",),
                 layer_id=layer_ids.get(name),
             )
         )
@@ -375,6 +424,7 @@ def _build_stackup(
                     index=index,
                     kind="copper",
                     thickness_m=mm_to_m(thick_mm) if thick_mm > 0.0 else DEFAULT_COPPER_THICKNESS_M,
+                    assumed=() if thick_mm > 0.0 else ("thickness_m",),
                     layer_id=layer_ids.get(name),
                 )
             )
@@ -417,7 +467,8 @@ def _net_name(node: SExpr | None, net_table: dict[str, str]) -> str:
     token = atoms[0]
     if token in net_table:
         return net_table[token]
-    return "" if _to_float(token) is not None else token
+    # In the name-only format a numeric name is just as valid as any other.
+    return "" if net_table and _to_float(token) is not None else token
 
 
 # --------------------------------------------------------------------------------------
@@ -559,7 +610,6 @@ def _project_data(board, root, path):
     ]
 
 
-
 def _schematic_fields(board: BoardGeometry, path: Path) -> None:
     """Read only the matched local sheet; never follow embedded paths or infer PCB nets."""
     from dataclasses import replace
@@ -691,7 +741,11 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
                 continue
             if head == "arc":
                 mid = _xy(_child(item, "mid"))
-                pts = _arc_points(start, mid, end) if mid is not None else [start, end]
+                pts = (
+                    _arc_points(start, mid, end, error_mm=0.001)
+                    if mid is not None
+                    else [start, end]
+                )
             else:
                 pts = [start, end]
             for a, b in zip(pts, pts[1:], strict=False):
@@ -788,6 +842,20 @@ def _footprint_text(fp: list[SExpr], kind: str) -> str:
     return ""
 
 
+def _land_outline(x, y, w, h, angle, radius):
+    """A rounded rectangle, including the limiting capsule and circle cases."""
+    a, b = max(0.0, w / 2 - radius), max(0.0, h / 2 - radius)
+    if not a and not b:
+        core = Point(0, 0)
+    elif not a or not b:
+        core = LineString([(-a, -b), (a, b)])
+    else:
+        core = box(-a, -b, a, b)
+    shape = core.buffer(radius, quad_segs=32) if radius else core
+    shape = affinity.rotate(shape, angle, origin=(0, 0))
+    return tuple(affinity.translate(shape, x, y).exterior.coords)
+
+
 def _parse_footprint(
     fp: list[SExpr],
     *,
@@ -856,7 +924,8 @@ def _parse_footprint(
         bw = abs(w * math.cos(rad)) + abs(h * math.sin(rad))
         bh = abs(w * math.sin(rad)) + abs(h * math.cos(rad))
 
-        drill_nums = _numbers(_child(pad_node, "drill"))
+        drill = _child(pad_node, "drill")
+        drill_nums = _numbers(drill)
         drill_mm = min(drill_nums[:2]) if drill_nums else 0.0
         pad_cu = _expand_layers(_atoms(_child(pad_node, "layers")), copper)
         plated = pad_type != "np_thru_hole"
@@ -868,6 +937,37 @@ def _parse_footprint(
             layer = side_cu
         net = note_net(_net_name(_child(pad_node, "net"), net_table))
 
+        # Keep the historical AABB fields for indexing. Geometry consumers use
+        # the actual absolute pad angle and outline, never a rotated AABB.
+        shape = atoms[2] if len(atoms) >= 3 else ""
+        land = ()
+        slot = ()
+        if w > 0 and h > 0 and shape in {"rect", "circle", "oval", "roundrect"}:
+            ratio = _first_number(_child(pad_node, "roundrect_rratio"), 0) or 0
+            if shape in {"circle", "oval"}:
+                ratio = 0.5
+            if shape == "rect":
+                ratio = 0
+            offset = _numbers(_child(drill or [], "offset"))
+            ox, oy = _rotate_local(*offset[:2], p_rot) if len(offset) >= 2 else (0, 0)
+            radius = min(w, h) * max(0, min(0.5, ratio))
+            if radius or ox or oy or p_rot % 90:
+                ring = _land_outline(x_mm + ox, y_mm - oy, w, h, p_rot, radius)
+                land = (CopperPolygon(net, layer, ring),)
+        if shape == "custom" and (local := _custom_land(pad_node)) is not None:
+            world = affinity.translate(affinity.rotate(local, p_rot, origin=(0, 0)), x_mm, y_mm)
+            land = (
+                CopperPolygon(
+                    net,
+                    layer,
+                    tuple(world.exterior.coords),
+                    tuple(tuple(r.coords) for r in world.interiors),
+                ),
+            )
+            x0, y0, x1, y1 = world.bounds
+            bw, bh = x1 - x0, y1 - y0
+        if len(drill_nums) >= 2 and drill_mm > 0:
+            slot = _land_outline(x_mm, y_mm, *drill_nums[:2], p_rot, drill_mm / 2)
         pads.append(
             Pad(
                 refdes=refdes,
@@ -880,6 +980,8 @@ def _parse_footprint(
                 height_mm=max(bh, 1.0e-3),
                 drill_mm=drill_mm,
                 plated=plated,
+                copper_polygons=land,
+                drill_outline_mm=slot,
             )
         )
         if pad_type == "thru_hole" and plated and net and len(copper) >= 2:

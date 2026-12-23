@@ -191,7 +191,8 @@ console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHT
     assert "PCB/1.epcb:99" in fail_html
     assert "签核检查项" not in fail_html
 
-    assert "完整性校验通过" in pass_html
+    assert "完整性校验通过" not in pass_html
+    assert "报告摘要哈希校验有效" in pass_html
 
 
 def test_versions_workdir_matches_active_branch_and_inspector_state() -> None:

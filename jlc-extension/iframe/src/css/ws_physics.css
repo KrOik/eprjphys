@@ -192,6 +192,10 @@
   font-weight: var(--fw-strong);
 }
 .dirty-tag.show { display: inline-flex; }
+.param-stale-tag[hidden] { display: none; }
+.ws-phy-kpis.is-param-stale .eds-metric-atom {
+  background: var(--verdict-warn-bg);
+}
 
 .cache-pill,
 .cache-pill.show {
@@ -477,7 +481,48 @@
 }
 .tabs-seg .tab:last-child { border-right: none; }
 .tabs-seg .tab:hover:not(.active) { color: var(--text-primary); background: var(--bg-control-hover); }
-.tabs-seg .tab.active { background: var(--accent); color: var(--accent-on); font-weight: var(--fw-strong); }
+.tabs-seg .tab.active {
+  background: var(--field-accent);
+  color: var(--accent-on);
+  font-weight: var(--fw-strong);
+}
+.tabs-seg .tab.active:hover:not(:disabled) {
+  background: var(--accent-active);
+  color: var(--accent-on);
+}
+.tabs-seg .tab.active:active:not(:disabled) {
+  background: var(--field-pressed);
+  color: var(--accent-on);
+}
+
+/* WCAG 2.1 AA (>= 4.5:1) primary CTA contrast in both Dark & Light themes */
+#btnPhysicsPrimary:not(:disabled),
+#edsWsPrimarySlot .btn-primary:not(:disabled),
+.ws-phy-root .btn-primary:not(:disabled),
+#edsInspectorBody .btn-primary:not(:disabled),
+#stdActions .btn-primary:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--field-accent);
+  border-color: var(--field-pressed);
+}
+#btnPhysicsPrimary:hover:not(:disabled),
+#edsWsPrimarySlot .btn-primary:hover:not(:disabled),
+.ws-phy-root .btn-primary:hover:not(:disabled),
+#edsInspectorBody .btn-primary:hover:not(:disabled),
+#stdActions .btn-primary:hover:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--accent-active);
+  border-color: var(--accent);
+}
+#btnPhysicsPrimary:active:not(:disabled),
+#edsWsPrimarySlot .btn-primary:active:not(:disabled),
+.ws-phy-root .btn-primary:active:not(:disabled),
+#edsInspectorBody .btn-primary:active:not(:disabled),
+#stdActions .btn-primary:active:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--field-pressed);
+  border-color: var(--field-pressed);
+}
 
 /* Hero PCB Heatmap Canvas (lighter neutral slate backdrop for crisp physics overlay visibility) */
 .canvas-wrap {
@@ -1326,7 +1371,7 @@
   gap: 4px;
 }
 .btn-eda-jump {
-  color: var(--accent);
+  color: var(--accent-fg);
   border-color: var(--accent);
 }
 .btn-eda-jump:hover:not(:disabled) {

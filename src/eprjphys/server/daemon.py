@@ -26,8 +26,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-import psutil
-
 from eprjphys import __version__
 from eprjphys.server.build_info import get_abi_fingerprint
 
@@ -40,8 +38,48 @@ CONTROL_DRAIN_VALUE: str = "drain"
 DEFAULT_DRAIN_TIMEOUT_S: float = 10.0
 
 _ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_DAEMON_BLAS_ENV_VARS: tuple[str, ...] = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
 
 DaemonState = Literal["running", "offline", "foreign_port", "error"]
+
+
+def default_daemon_blas_threads(cpu_count: int | None = None) -> int:
+    """Return a conservative default BLAS thread count for the daemon process."""
+    cores = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 4)))
+    return max(1, min(4, cores // 4))
+
+
+def configure_daemon_blas_env(
+    env: dict[str, str] | None = None,
+    *,
+    max_threads: int | None = None,
+) -> int:
+    """Cap default BLAS/OpenMP thread environment variables via setdefault."""
+    target = os.environ if env is None else env
+    cap = max(1, int(max_threads)) if max_threads is not None else default_daemon_blas_threads()
+    cap_str = str(cap)
+    for var in _DAEMON_BLAS_ENV_VARS:
+        target.setdefault(var, cap_str)
+    return cap
+
+
+def apply_daemon_blas_limits(*, max_threads: int | None = None) -> int:
+    """Cap daemon BLAS env vars and active runtime threadpools (best-effort)."""
+    cap = configure_daemon_blas_env(os.environ, max_threads=max_threads)
+    try:
+        from threadpoolctl import threadpool_limits
+
+        threadpool_limits(limits=cap, user_api="blas")
+    except Exception:
+        pass
+    return cap
 
 
 class DaemonError(RuntimeError):
@@ -491,6 +529,8 @@ def status(
 
 def verify_listener(st: DaemonStatus) -> None:
     """Verify the process advertising /status actually owns this user's loopback socket."""
+    import psutil
+
     expected_host = "127.0.0.1" if st.host == "localhost" else st.host
     try:
         if st.pid and st.pid > 0:
@@ -610,8 +650,9 @@ def _spawn_detached_process(
         "stdin": subprocess.DEVNULL,
         "close_fds": True,
     }
-    if env is not None:
-        kwargs["env"] = dict(env)
+    child_env = dict(os.environ if env is None else env)
+    configure_daemon_blas_env(child_env)
+    kwargs["env"] = child_env
 
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
@@ -1132,9 +1173,12 @@ __all__ = [
     "DaemonState",
     "DaemonStatus",
     "DaemonStopRefusedError",
+    "apply_daemon_blas_limits",
     "build_daemon_command",
     "build_status_payload",
     "can_bind_loopback",
+    "configure_daemon_blas_env",
+    "default_daemon_blas_threads",
     "drain",
     "ensure_daemon",
     "require_compatible",

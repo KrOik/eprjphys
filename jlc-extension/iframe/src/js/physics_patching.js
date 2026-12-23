@@ -8,6 +8,767 @@
     return eprjphysTaskModule.diffDrcInfo(beforeInfo, afterInfo).newErrors;
   }
 
+  const STITCH_STEP_ZH = {
+    pad: '焊盘扇出',
+    power: '电源缝合',
+    return: '换层回流',
+    ground: '地缝合',
+  };
+
+  const STITCH_SUB_REASON_ZH = {
+    missing_opposite_layer_copper: {
+      reason: '对侧参考层缺少重叠的同网铜皮，无法形成双层缝合落点',
+      remedy: '建议在对侧层补充同网铺铜并重铺铜，或适当放宽缝合间距',
+    },
+    board_edge_clearance: {
+      reason: '距板框或槽孔边界净空不足，无法放下缝合过孔焊盘',
+      remedy: '建议减小缝合过孔外径或放宽板边内缩间距',
+    },
+    narrow_copper_or_cutout: {
+      reason: '双层重叠铜皮过窄或位于挖空边缘，焊盘环宽不足',
+      remedy: '建议加宽局部双层重叠铺铜，或减小缝合过孔外径',
+    },
+    keepout_clearance: {
+      reason: '受禁布区安全间距约束阻挡',
+      remedy: '建议避开禁布区，或在 EDA 中核对禁布区边界',
+    },
+    pad_clearance: {
+      reason: '与邻近器件焊盘安全间距不足',
+      remedy: '建议减小缝合过孔外径，或适当增大缝合间距避开密集焊盘',
+    },
+    foreign_trace_clearance: {
+      reason: '与邻近异网信号走线净空不足',
+      remedy: '建议减小缝合过孔外径、微调邻近走线或放宽缝合间距',
+    },
+    via_spacing_deficit: {
+      reason: '与周围已有过孔或通孔焊盘孔距/环宽间距不足',
+      remedy: '该区域已有过孔覆盖，建议增大缝合间距或减小过孔外径',
+    },
+    foreign_pour_neck_split: {
+      reason: '打孔隔离反焊盘会割断异网铺铜细颈，已自动拦截防断路',
+      remedy: '建议加宽该层异网铺铜连接走廊，或减小过孔外径与安全间距',
+    },
+    clearance_or_spacing_blocked: {
+      reason: '搜索半径内所有双层铜皮重叠点均受安全间距约束阻挡',
+      remedy: '建议适当放宽缝合间距、减小过孔外径或清理邻近走线净空',
+    },
+    no_opposite_solid_copper: {
+      reason: '焊盘周边 1.2 mm 扇出范围内他层无足够宽度的同网实铜落点',
+      remedy: '建议在相邻内层或对侧层补充同网铺铜，或手动拉长扇出引线',
+    },
+    fanout_clearance_blocked: {
+      reason: '焊盘周围器件与走线密集，扇出短线及过孔净空不足',
+      remedy: '建议减小扇出过孔外径与线宽，或在 EDA 中微调邻近走线',
+    },
+    outside_reference_ground: {
+      reason: '信号换层过孔位于参考地铺铜覆盖范围外，无法就近建立回流地孔',
+      remedy: '建议扩展相邻参考层的地铺铜边界以覆盖该信号过孔区域',
+    },
+    return_distance_too_small: {
+      reason: '回流目标距离过小，小于信号过孔与回流过孔的最小中心距',
+      remedy: '建议适当增大回流覆盖距离或减小回流过孔焊盘外径',
+    },
+    missing_common_reference_overlap: {
+      reason: '待衔接的多层参考地在回流搜索半径内无公共重叠地铜',
+      remedy: '建议补齐对应参考层的重叠地铜，或适当放宽回流搜索距离',
+    },
+    return_geodesic_distance_exceeded: {
+      reason: '信号过孔旁地铜被反焊盘或槽隙隔开，回流绕行距离超出目标上限',
+      remedy: '建议适当放宽回流距离上限，或修补信号孔旁被割裂的地铺铜',
+    },
+  };
+
+  const STITCH_REASON_CODE_ZH = {
+    no_legal_stitch: {
+      reason: '覆盖盲区周边受对侧同网铜皮缺失、邻近走线/焊盘/过孔净空或板边约束阻挡，无合法缝合孔位',
+      remedy: '建议在对侧层补充同网地铜、减小缝合过孔外径或适当调整缝合间距',
+    },
+    no_clear_fanout_or_solid_landing: {
+      reason: '焊盘周边 1.2 mm 内受邻近对象净空阻挡，或对侧/内层缺少同网实铜落点',
+      remedy: '建议补充对侧/内层同网铺铜、减小扇出过孔外径或在 EDA 中微调周边走线',
+    },
+    OUTSIDE_GROUND: {
+      reason: '信号换层过孔超出参考地平面铺铜边界，无法就近布置回流地孔',
+      remedy: '建议扩大相邻参考层的 GND 铺铜覆盖范围后再重新规划',
+    },
+    outside_ground: {
+      reason: '信号换层过孔超出参考地平面铺铜边界，无法就近布置回流地孔',
+      remedy: '建议扩大相邻参考层的 GND 铺铜覆盖范围后再重新规划',
+    },
+    no_common_return_site: {
+      reason: '信号换层过孔周边回流搜索半径内未找到同时连通各参考地层且满足净空的共用回流孔位',
+      remedy: '建议适当增大回流搜索距离、减小过孔外径或补齐参考地层重叠铺铜',
+    },
+    outline_disjoint_from_copper: {
+      reason: '板框外形与铺铜区域不相交',
+      remedy: '请在 EDA 中核对板框层闭合轮廓与坐标原点',
+    },
+    disconnected_sinks: {
+      reason: '电源网络存在未与供电端连通的孤立负载焊盘',
+      remedy: '请先在 EDA 中检查未布通飞线或孤立铜皮',
+    },
+    duplicate_via: {
+      reason: '该位置已存在同网络过孔，已跳过重复打孔',
+      remedy: '无需重复添加，可适当增大缝合间距',
+    },
+    missing_coordinates: {
+      reason: '缺少有效坐标参数',
+      remedy: '请重新同步板卡并重新生成规划方案',
+    },
+    unknown_via_layer: {
+      reason: '过孔起止铜层与当前层叠不匹配',
+      remedy: '请重新同步当前 PCB 层叠信息后再规划',
+    },
+    invalid_via_size: {
+      reason: '过孔焊盘外径或钻孔尺寸不满足最小环宽约束',
+      remedy: '请在规则配置中确保过孔焊盘外径大于钻孔直径',
+    },
+    missing_strap_support: {
+      reason: '细颈两端缺少稳固的同网实铜搭接支撑区',
+      remedy: '请在 EDA 中先重铺铜并检查局部铜皮连接后再试',
+    },
+    short_pad_escape: {
+      reason: '焊盘引出短线受焊盘间距限制无法直接原位扩宽',
+      remedy: '建议使用泪滴补铜或在焊盘外侧走廊区再加宽走线',
+    },
+  };
+
+  function isRawInternalCode(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    if (/[\u4e00-\u9fff]/.test(s)) return false;
+    return /^[A-Za-z0-9_:-]+$/.test(s);
+  }
+
+  function buildStitchRuleHintSuffix(effectiveRules) {
+    if (!effectiveRules || typeof effectiveRules !== 'object') return '';
+    const parts = [];
+    const sizes = Array.isArray(effectiveRules.via_sizes_mm) ? effectiveRules.via_sizes_mm : [];
+    if (sizes.length > 0) {
+      const smallest = sizes[sizes.length - 1];
+      if (smallest && Number.isFinite(Number(smallest.pad_mm)) && Number.isFinite(Number(smallest.drill_mm))) {
+        parts.push('最小过孔 ' + fmtNum(smallest.pad_mm, 2) + '/' + fmtNum(smallest.drill_mm, 2) + ' mm');
+      }
+    }
+    if (Number.isFinite(Number(effectiveRules.clearance_mm))) {
+      parts.push('安全间距 ' + fmtNum(effectiveRules.clearance_mm, 2) + ' mm');
+    }
+    return parts.length ? '（当前规则：' + parts.join('，') + '）' : '';
+  }
+
+  function formatStitchBlockReason(spot, effectiveRules) {
+    if (spot == null) return '受设计规则或铺铜边界约束阻挡；建议调整缝合间距或减小过孔外径';
+    if (typeof spot === 'string') {
+      return formatStitchBlockReason({ reason: spot }, effectiveRules);
+    }
+    const p = (spot.params && typeof spot.params === 'object') ? spot.params : spot;
+    const rawCode = String(spot.reason_code || p.reason_code || spot.reason || p.reason || '').trim();
+    const subCode = String(spot.sub_reason || p.sub_reason || '').trim();
+    const detailZh = String(spot.conflict_detail || p.conflict_detail || '').trim();
+    const reasonZh = String(spot.reason_zh || p.reason_zh || '').trim();
+    const remedyZh = String(spot.remedy_zh || p.remedy_zh || '').trim();
+    const layerTxt = (spot.layer || p.layer) ? formatLayerDisplay(spot.layer || p.layer) : '';
+    const stepKey = String(spot.step || p.step || '').trim();
+    const stepTxt = STITCH_STEP_ZH[stepKey] || '';
+
+    if (reasonZh && !isRawInternalCode(reasonZh)) {
+      const head = detailZh && !isRawInternalCode(detailZh) && detailZh.length >= reasonZh.length
+        ? detailZh
+        : reasonZh;
+      return remedyZh && !isRawInternalCode(remedyZh)
+        ? (head + '；' + remedyZh)
+        : head;
+    }
+
+    const subEntry = subCode ? STITCH_SUB_REASON_ZH[subCode] : null;
+    if (subEntry) {
+      const head = (detailZh && !isRawInternalCode(detailZh))
+        ? detailZh
+        : ((layerTxt ? layerTxt + '：' : '') + subEntry.reason);
+      return head + '；' + subEntry.remedy + buildStitchRuleHintSuffix(effectiveRules);
+    }
+
+    if (rawCode && !isRawInternalCode(rawCode)) {
+      return rawCode;
+    }
+
+    const codeEntry = STITCH_REASON_CODE_ZH[rawCode] || STITCH_REASON_CODE_ZH[rawCode.toLowerCase()];
+    if (codeEntry) {
+      const prefix = [stepTxt, layerTxt].filter(Boolean).join(' · ');
+      return (prefix ? prefix + '：' : '') + codeEntry.reason + '；' + codeEntry.remedy + buildStitchRuleHintSuffix(effectiveRules);
+    }
+
+    const fallbackPrefix = [stepTxt, layerTxt].filter(Boolean).join(' · ');
+    return (fallbackPrefix ? fallbackPrefix + '：' : '') +
+      '当前位置受邻近铜皮净空、过孔环宽或对侧参考铜皮缺失约束阻挡；建议适当调整缝合间距、减小过孔外径或补充对侧同网铺铜' +
+      buildStitchRuleHintSuffix(effectiveRules);
+  }
+
+  function normalizeStitchPlanForUi(plan) {
+    if (!plan || typeof plan !== 'object') return plan;
+    const out = Object.assign({}, plan);
+    const rules = out.effective_rules || null;
+    if (Array.isArray(out.blocked)) {
+      out.blocked = out.blocked.map((item) => {
+        if (!item || typeof item !== 'object') {
+          return { reason_code: String(item || ''), reason: formatStitchBlockReason(item, rules) };
+        }
+        const rawCode = String(item.reason_code || item.reason || (item.params && item.params.reason) || '').trim();
+        const formatted = formatStitchBlockReason(item, rules);
+        const clone = Object.assign({}, item, {
+          reason_code: rawCode,
+          reason: formatted,
+        });
+        if (clone.params && typeof clone.params === 'object') {
+          clone.params = Object.assign({}, clone.params, {
+            reason_code: clone.params.reason_code || rawCode,
+            reason: formatted,
+          });
+        }
+        return clone;
+      });
+    }
+    return out;
+  }
+
+  function translateDcPreviewErrorText(rawErr) {
+    const s = String(rawErr || '').trim();
+    if (!s) return '需执行完整网格重算';
+    const low = s.toLowerCase();
+    if (low.includes('cannot bind widening') || low.includes('do not match a study trace')) {
+      return '细颈并联补铜或推挤扩线会改变网格铜皮拓扑，超出固定晶格增量预览范围';
+    }
+    if (low.includes('outside the existing mesh')) {
+      return '新增过孔连接了原网格外的铜皮或焊盘区域';
+    }
+    if (low.includes('active island set')) {
+      return '新增过孔桥接了原先独立的铜皮孤岛，连通域已改变';
+    }
+    if (low.includes('complete dc load case')) {
+      return '固定晶格压降预览要求全部负载焊盘均与供电端导通';
+    }
+    if (low.includes('circular contact projections')) {
+      return '圆形端口校准下修改铜皮几何需重建接触投影';
+    }
+    if (isRawInternalCode(s)) {
+      return formatStitchBlockReason(s, null);
+    }
+    return s;
+  }
+
+  function resolveWhatIfLocalBenefit(compObj, fallbackPatches) {
+    if (!compObj || typeof compObj !== 'object') return null;
+    if (compObj.local_roi && typeof compObj.local_roi === 'object') {
+      return compObj.local_roi;
+    }
+    const patches = Array.isArray(compObj._selectedPatches) && compObj._selectedPatches.length
+      ? compObj._selectedPatches
+      : (Array.isArray(fallbackPatches) ? fallbackPatches : []);
+    if (!patches.length) return null;
+    const p = patches[0];
+    const params = (p && p.params && typeof p.params === 'object') ? p.params : {};
+    const kind = String((p && p.kind) || '').toLowerCase();
+    const targetW = Number(p.target_width_mm ?? params.target_width_mm ?? NaN);
+    const neckW = Number(p.neck_width_mm ?? params.neck_width_mm ?? NaN);
+    const origW = Number(p.original_width_mm ?? p.current_width_mm ?? params.original_width_mm ?? NaN);
+    const lenMm = computeStrapLengthMm(p);
+    const before = compObj.before || {};
+    const after = compObj.after || {};
+    const bDrop = Number(before.max_drop_mv);
+    const aDrop = Number(after.max_drop_mv);
+    const lowGlobal = Number.isFinite(bDrop) && Number.isFinite(aDrop) &&
+      (Math.abs(aDrop - bDrop) < 0.1 || (bDrop > 1e-6 && Math.abs(aDrop - bDrop) / bDrop < 0.01));
+
+    const bPeakJ = Number(whatIfData.before && whatIfData.before.peak_j_a_per_mm2);
+    const aPeakJ = Number(whatIfData.after && whatIfData.after.peak_j_a_per_mm2);
+    const globalReduced =
+      (Number.isFinite(bDrop) && Number.isFinite(aDrop) && (aDrop - bDrop) < -1e-4) ||
+      (Number.isFinite(bPeakJ) && Number.isFinite(aPeakJ) && (aPeakJ - bPeakJ) < -0.01);
+
+    const out = {
+      patch_id: p.patch_id || '',
+      kind,
+      kind_label_zh: kind === 'add_copper_strap' ? '细颈并联补铜' : (typeof translatePatchKind === 'function' ? translatePatchKind(kind) : '局部补强'),
+      layer: p.layer || '',
+      layer_display: p.layer ? formatLayerDisplay(p.layer, p.layer_display) : '',
+      low_global_impact: lowGlobal,
+      global_bottleneck_elsewhere: false,
+      local_improved: globalReduced,
+    };
+    if (kind === 'add_copper_strap') {
+      if (Number.isFinite(targetW) && targetW > 0) out.added_strap_width_mm = targetW;
+      if (lenMm != null && Number.isFinite(lenMm)) out.strap_length_mm = lenMm;
+      if (Number.isFinite(neckW) && neckW > 0 && Number.isFinite(targetW) && targetW > 0) {
+        out.before_effective_width_mm = neckW;
+        out.after_effective_width_mm = neckW + targetW;
+        out.effective_width_gain_pct = ((targetW / neckW) * 100);
+        out.effective_conductance_gain_pct = out.effective_width_gain_pct;
+      }
+      out.why_suggested_zh = '检测到局部铺铜咽喉细颈，通过并联补铜拓宽局部过流截面。';
+    } else if (Number.isFinite(origW) && origW > 0 && Number.isFinite(targetW) && targetW > origW) {
+      out.before_effective_width_mm = origW;
+      out.after_effective_width_mm = targetW;
+      out.effective_width_gain_pct = (((targetW - origW) / origW) * 100);
+      out.effective_conductance_gain_pct = out.effective_width_gain_pct;
+      out.why_suggested_zh = '拓宽窄走线高阻段以降低该区段局部电流密度与压降。';
+    }
+    if (lowGlobal) {
+      out.diagnostic_note_zh = '当前修改对全网最大压降的整体影响较小，可结合热图核查主瓶颈位置。';
+    }
+    return out;
+  }
+
+  function formatWhatIfModelScopeText(compObj) {
+    const sc = compObj && compObj.model_scope;
+    if (sc && typeof sc === 'object' && sc.scope_note_zh) {
+      return String(sc.scope_note_zh);
+    }
+    const skipped = (sc && Array.isArray(sc.skipped_sinks_display_zh) && sc.skipped_sinks_display_zh.length)
+      ? sc.skipped_sinks_display_zh
+      : ((sc && Array.isArray(sc.skipped_sinks) && sc.skipped_sinks.length)
+        ? sc.skipped_sinks
+        : ((compObj && compObj.trial_conditions && Array.isArray(compObj.trial_conditions.skipped_sinks))
+          ? compObj.trial_conditions.skipped_sinks
+          : []));
+    if (skipped.length > 0) {
+      return '求解范围：已连通主铜区全量重算（已自动跳过未连通孤立焊盘 ' + skipped.slice(0, 4).join('、') + '，仅评估已导通主回路）。';
+    }
+    return '求解范围：已连通主铜区全量重算（改板前后网格重建，自动忽略孤立未连焊盘）。';
+  }
+
+  function buildDcPreviewFailureRecord(err, net, priorWhatIf) {
+    const rawMsg = String((err && (err.user_message || err.message || err.error)) || '压降预览未通过').trim();
+    const code = String((err && (err.error_code || err.code)) || '').trim();
+    const isDisconnect = code === 'DISCONNECTED_SINKS' || /不连通|未完全连通|disconnected/i.test(rawMsg);
+    const skippedList = (priorWhatIf && priorWhatIf.model_scope && Array.isArray(priorWhatIf.model_scope.skipped_sinks_display_zh) && priorWhatIf.model_scope.skipped_sinks_display_zh.length)
+      ? priorWhatIf.model_scope.skipped_sinks_display_zh
+      : ((priorWhatIf && priorWhatIf.model_scope && Array.isArray(priorWhatIf.model_scope.skipped_sinks))
+        ? priorWhatIf.model_scope.skipped_sinks
+        : []);
+    let scopeExplanation = '';
+    if (isDisconnect) {
+      const skippedHint = skippedList.length
+        ? ('（此前「先试算」已自动跳过孤立焊盘 ' + skippedList.slice(0, 4).join('、') + '）')
+        : '（此前「先试算」仅在已与供电端导通的主铜区求解，会自动跳过未布通孤立焊盘）';
+      scopeExplanation = '模型范围差异：「预览压降」采用全负载引脚严格连通校验，要求网络上每个负载焊盘均与供电端形成闭合通路，不掩盖开路孤岛；而「先试算」采用已连通主铜区重算模型' + skippedHint + '。';
+    } else if (code === 'REBUILD_REQUIRED') {
+      scopeExplanation = '模型范围差异：「预览压降」仅支持固定晶格内的原位线宽与过孔电导增量预览；跨网格补铜或拓扑变化需由「先试算」执行完整网格重建。';
+    } else {
+      scopeExplanation = '模型范围提示：最近一次「预览压降」（固定晶格全引脚严格连通模型）未通过，下方保留的是早先「先试算」记录。';
+    }
+    return {
+      kind: 'dc_via_study',
+      boardToken: state.boardToken,
+      net: net || '',
+      error_code: code,
+      isDisconnect,
+      title: isDisconnect ? '最近一次「预览压降」未通过（检测到未连通孤立负载焊盘）' : '最近一次「预览压降」未通过',
+      message: translateDcPreviewErrorText(rawMsg),
+      scopeExplanation,
+      previewScopeTag: '预览压降范围：全负载引脚严格连通校验',
+      whatIfScopeTag: '先试算范围：已连通主铜区全量重算',
+    };
+  }
+
+  function getActivePhysicsRailNet() {
+    const analysisNet = state.analysis && state.analysis.summary && state.analysis.summary.net;
+    if (analysisNet) return String(analysisNet);
+    const railEl = typeof $ === 'function' ? $('railSelect') : null;
+    return railEl && railEl.value ? String(railEl.value) : '';
+  }
+
+  function isPreviewFailureMatchingScope(failure, expectedNet) {
+    if (!failure || typeof failure !== 'object') return false;
+    if (failure.boardToken && state.boardToken && failure.boardToken !== state.boardToken) return false;
+    const currentNet = getActivePhysicsRailNet();
+    if (failure.net && currentNet && String(failure.net) !== String(currentNet)) return false;
+    if (failure.net && expectedNet && String(failure.net) !== String(expectedNet)) return false;
+    return true;
+  }
+
+  function markPriorWhatIfSuperseded(failureRecord) {
+    if (!failureRecord) return;
+    state.lastPreviewFailure = failureRecord;
+    if (state.whatIfResult && typeof state.whatIfResult === 'object') {
+      const wiNet = state.whatIfResult.net ? String(state.whatIfResult.net) : '';
+      const failNet = failureRecord.net ? String(failureRecord.net) : '';
+      const sameBoard = !state.whatIfResult.board_token || !failureRecord.boardToken ||
+        state.whatIfResult.board_token === failureRecord.boardToken;
+      if (sameBoard && (!wiNet || !failNet || wiNet === failNet)) {
+        state.whatIfResult._supersededByFailedPreview = failureRecord;
+      }
+    }
+    if (typeof PhysicsComparison !== 'undefined' && PhysicsComparison && typeof PhysicsComparison.syncHistoricalState === 'function') {
+      PhysicsComparison.syncHistoricalState();
+    }
+  }
+
+  function clearPreviewFailureState() {
+    state.lastPreviewFailure = null;
+    if (state.whatIfResult && typeof state.whatIfResult === 'object') {
+      delete state.whatIfResult._supersededByFailedPreview;
+    }
+    if (typeof PhysicsComparison !== 'undefined' && PhysicsComparison && typeof PhysicsComparison.syncHistoricalState === 'function') {
+      PhysicsComparison.syncHistoricalState();
+    }
+  }
+
+  function renderWhatIfLocalBenefitHtml(localInfo) {
+    if (!localInfo || typeof localInfo !== 'object') return '';
+    const cards = [];
+    const bJ = Number(localInfo.before_local_peak_j_a_per_mm2);
+    const aJ = Number(localInfo.after_local_peak_j_a_per_mm2);
+    if (Number.isFinite(bJ) && Number.isFinite(aJ)) {
+      const dJ = Number.isFinite(Number(localInfo.delta_local_peak_j_a_per_mm2))
+        ? Number(localInfo.delta_local_peak_j_a_per_mm2)
+        : (aJ - bJ);
+      const pctJ = Number.isFinite(Number(localInfo.local_peak_j_pct))
+        ? Number(localInfo.local_peak_j_pct)
+        : (bJ > 1e-9 ? (dJ / bJ) * 100 : 0);
+      const clsJ = dJ < -1e-4 ? 'good' : (dJ > 1e-4 ? 'bad' : 'muted');
+      const signJ = dJ > 0 ? '+' : '';
+      const digitsJ = (bJ < 10 || aJ < 10) ? 2 : 1;
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">局部细颈峰值电流密度</div>' +
+          '<div class="compare-metric-val">' + fmtNum(bJ, digitsJ) + ' → ' + fmtNum(aJ, digitsJ) + ' A/mm²</div>' +
+          '<div class="compare-delta ' + clsJ + '">' + escapeHtml(signJ + fmtNum(dJ, digitsJ) + ' A/mm²' + (bJ > 1e-9 ? ' (' + signJ + fmtNum(pctJ, 1) + '%)' : '')) + '</div>' +
+        '</div>'
+      );
+    }
+
+    const bV = Number(localInfo.before_local_drop_mv);
+    const aV = Number(localInfo.after_local_drop_mv);
+    if (Number.isFinite(bV) && Number.isFinite(aV)) {
+      const dV = Number.isFinite(Number(localInfo.delta_local_drop_mv))
+        ? Number(localInfo.delta_local_drop_mv)
+        : (aV - bV);
+      const pctV = Number.isFinite(Number(localInfo.local_drop_pct))
+        ? Number(localInfo.local_drop_pct)
+        : (bV > 1e-9 ? (dV / bV) * 100 : 0);
+      const clsV = dV < -1e-5 ? 'good' : (dV > 1e-5 ? 'bad' : 'muted');
+      const signV = dV > 0 ? '+' : '';
+      const digitsV = (bV < 1 || aV < 1) ? 3 : 2;
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">局部细颈跨距压差</div>' +
+          '<div class="compare-metric-val">' + fmtNum(bV, digitsV) + ' → ' + fmtNum(aV, digitsV) + ' mV</div>' +
+          '<div class="compare-delta ' + clsV + '">' + escapeHtml(signV + fmtNum(dV, digitsV) + ' mV' + (bV > 1e-9 ? ' (' + signV + fmtNum(pctV, 1) + '%)' : '')) + '</div>' +
+        '</div>'
+      );
+    }
+
+    const bW = Number(localInfo.before_effective_width_mm);
+    const aW = Number(localInfo.after_effective_width_mm);
+    const strapW = Number(localInfo.added_strap_width_mm);
+    const strapL = Number(localInfo.strap_length_mm);
+    const condGain = Number(localInfo.effective_conductance_gain_pct);
+    const nearZeroIdle = localInfo.local_improved === false &&
+      Number.isFinite(bJ) && Number.isFinite(aJ) && bJ < 0.05 && aJ < 0.05;
+    const geomDeltaCls = localInfo.local_improved === false ? 'muted' : 'good';
+    if (Number.isFinite(bW) && Number.isFinite(aW) && aW > bW) {
+      const gainPct = Number.isFinite(Number(localInfo.effective_width_gain_pct))
+        ? Number(localInfo.effective_width_gain_pct)
+        : (((aW - bW) / bW) * 100);
+      const gainSuffix = nearZeroIdle
+        ? ('几何截面 +' + fmtNum(gainPct, 1) + '%')
+        : ('+' + fmtNum(gainPct, 1) + '% 等效电导');
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">局部等效过流宽度</div>' +
+          '<div class="compare-metric-val">' + fmtNum(bW, 2) + ' → ' + fmtNum(aW, 2) + ' mm</div>' +
+          '<div class="compare-delta ' + geomDeltaCls + '">+' + fmtNum(aW - bW, 2) + ' mm (' + gainSuffix + ')</div>' +
+        '</div>'
+      );
+    } else if (Number.isFinite(strapW) && strapW > 0) {
+      const lenPart = Number.isFinite(strapL) && strapL > 0 ? (' · 长 ' + fmtNum(strapL, 2) + ' mm') : '';
+      const condPart = nearZeroIdle
+        ? '新增并联铜皮（支路近零电流）'
+        : (Number.isFinite(condGain) && condGain > 0.1
+          ? ('局部等效电导 +' + fmtNum(condGain, 1) + '%')
+          : '新增并联铜皮支路');
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">细颈并联补铜规格</div>' +
+          '<div class="compare-metric-val">补铜宽 ' + fmtNum(strapW, 2) + ' mm' + escapeHtml(lenPart) + '</div>' +
+          '<div class="compare-delta ' + geomDeltaCls + '">' + escapeHtml(condPart) + '</div>' +
+        '</div>'
+      );
+    } else if (Number.isFinite(condGain) && condGain > 0.1) {
+      cards.push(
+        '<div class="compare-metric">' +
+          '<div class="compare-metric-label">局部等效电导增益</div>' +
+          '<div class="compare-metric-val">+' + fmtNum(condGain, 1) + '%</div>' +
+          '<div class="compare-delta ' + geomDeltaCls + '">' + (nearZeroIdle ? '几何截面拓宽' : '局部咽喉阻抗降低') + '</div>' +
+        '</div>'
+      );
+    }
+
+    if (!cards.length) return '';
+    const locParts = [];
+    if (localInfo.kind_label_zh) locParts.push(localInfo.kind_label_zh);
+    if (localInfo.layer_display || localInfo.layer) locParts.push(localInfo.layer_display || localInfo.layer);
+    if (Array.isArray(localInfo.center_mm) && localInfo.center_mm.length >= 2) {
+      locParts.push('(' + fmtNum(localInfo.center_mm[0], 2) + ', ' + fmtNum(localInfo.center_mm[1], 2) + ') mm');
+    }
+    const whyHtml = localInfo.why_suggested_zh
+      ? '<div class="whatif-local-why" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);white-space:normal;overflow-wrap:anywhere;line-height:1.45;">建议原因：' + escapeHtml(localInfo.why_suggested_zh) + '</div>'
+      : '';
+
+    return '<div class="whatif-local-section" style="margin-top:6px;padding:6px 8px;background:var(--bg-recessed);border:1px solid var(--border-subtle);border-radius:var(--radius);">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">' +
+        '<strong style="font-size:var(--fs-meta);">局部细颈收益</strong>' +
+        (locParts.length ? '<span class="badge info mono">' + escapeHtml(locParts.join(' · ')) + '</span>' : '') +
+      '</div>' +
+      whyHtml +
+      '<div class="compare-metrics" style="margin-top:6px;">' + cards.join('') + '</div>' +
+    '</div>';
+  }
+
+  function renderFailedPreviewBannerCardHtml(failure) {
+    if (!failure || typeof failure !== 'object') return '';
+    return '<div class="compare-card" id="dcViaStudyFailedCard" style="margin-bottom:8px;border-left:3px solid var(--verdict-warn);background:var(--bg-recessed);">' +
+      '<div class="compare-card-head" style="flex-wrap:wrap;gap:6px;">' +
+        '<span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          '<strong>' + escapeHtml(failure.title || '最近一次「预览压降」未通过') + '</strong>' +
+          '<span class="badge warn">' + escapeHtml(failure.previewScopeTag || '预览压降范围：全负载引脚严格连通校验') + '</span>' +
+        '</span>' +
+        '<button type="button" class="btn btn-xs btn-ghost btn-clear-failed-preview">已知悉</button>' +
+      '</div>' +
+      '<div class="dc-failed-preview-msg" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-primary);white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' + escapeHtml(failure.message || '') + '</div>' +
+      (failure.scopeExplanation
+        ? '<div class="dc-failed-preview-scope" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' + escapeHtml(failure.scopeExplanation) + '</div>'
+        : '') +
+    '</div>';
+  }
+
+  function formatWhatIfGlobalImpactBadgeHtml(localInfo) {
+    if (!localInfo || typeof localInfo !== 'object') return '';
+    if (localInfo.global_bottleneck_elsewhere) {
+      return ' <span class="badge info">全局峰值受限于其他主瓶颈</span>';
+    }
+    if (localInfo.low_global_impact) {
+      return ' <span class="badge info">全局总压降变化较小</span>';
+    }
+    return '';
+  }
+
+  let syncingComparisonDom = false;
+  function syncPatchComparisonUi(targetRoot) {
+    if (syncingComparisonDom) return;
+    const root = targetRoot || (typeof $ === 'function' ? $('rightBody') : null);
+    if (!root) return;
+    const wi = state.whatIfResult;
+    const ds = state.dcViaStudyResult;
+    const currentNet = getActivePhysicsRailNet();
+    const wiMatchesNet = Boolean(wi && (!wi.net || !currentNet || String(wi.net) === String(currentNet)));
+    const wiSuperseded = (wiMatchesNet && wi._supersededByFailedPreview &&
+      isPreviewFailureMatchingScope(wi._supersededByFailedPreview, wi.net || currentNet))
+      ? wi._supersededByFailedPreview
+      : null;
+    const failure = wiSuperseded ||
+      (isPreviewFailureMatchingScope(state.lastPreviewFailure, currentNet) ? state.lastPreviewFailure : null);
+    const inPatchesView = state.activeRightTab === 'patches' || state.rightTab === 'patches';
+
+    syncingComparisonDom = true;
+    try {
+      const hasQuery = typeof root.querySelector === 'function';
+      const dcCard = hasQuery ? root.querySelector('#dcViaStudyCard') : null;
+      const wiCard = hasQuery ? root.querySelector('.compare-card.whatif') : null;
+      const patchToolbar = hasQuery ? root.querySelector('.patch-toolbar') : null;
+      const existingFailedCard = hasQuery ? root.querySelector('#dcViaStudyFailedCard') : null;
+      const hasRealDom = Boolean(wiCard || dcCard || patchToolbar || existingFailedCard);
+
+      if (hasRealDom) {
+        if (!failure && existingFailedCard) {
+          existingFailedCard.remove();
+        }
+        if (dcCard && !dcCard.getAttribute('data-scope-tagged')) {
+          dcCard.setAttribute('data-scope-tagged', '1');
+          const dcHead = dcCard.querySelector('.compare-card-head');
+          if (dcHead) {
+            const scopeSpan = document.createElement('div');
+            scopeSpan.className = 'dc-study-scope-tag';
+            scopeSpan.style.marginTop = '4px';
+            scopeSpan.style.fontSize = 'var(--fs-meta)';
+            scopeSpan.style.color = 'var(--text-secondary)';
+            scopeSpan.style.whiteSpace = 'normal';
+            scopeSpan.style.overflowWrap = 'anywhere';
+            scopeSpan.style.lineHeight = '1.45';
+            scopeSpan.innerHTML = '<span class="badge info">模型范围：固定晶格全引脚严格连通预览</span> ' +
+              escapeHtml((ds && ds.model_scope && ds.model_scope.scope_note_zh) || '要求网络上全部负载焊盘均与供电端导通，固定网格增量评估。');
+            dcHead.insertAdjacentElement('afterend', scopeSpan);
+          }
+        }
+
+        if (failure && !dcCard && !root.querySelector('#dcViaStudyFailedCard')) {
+          if (wiCard) {
+            wiCard.insertAdjacentHTML('beforebegin', renderFailedPreviewBannerCardHtml(failure));
+          } else if (patchToolbar || inPatchesView) {
+            const anchor = root.querySelector('#jointSynthCard') ||
+              root.querySelector('.patch-apply-confirm') ||
+              root.querySelector('#jointSynthDrawer') ||
+              patchToolbar;
+            if (anchor && typeof anchor.insertAdjacentHTML === 'function') {
+              anchor.insertAdjacentHTML('afterend', renderFailedPreviewBannerCardHtml(failure));
+            } else if (typeof root.insertAdjacentHTML === 'function') {
+              root.insertAdjacentHTML('afterbegin', renderFailedPreviewBannerCardHtml(failure));
+            }
+          }
+          const dismissBtn = root.querySelector('.btn-clear-failed-preview');
+          if (dismissBtn) {
+            dismissBtn.addEventListener('click', () => {
+              clearPreviewFailureState();
+              renderRightPane();
+              syncPatchComparisonUi();
+            });
+          }
+        }
+
+        if (wiCard && wi && !wiCard.getAttribute('data-whatif-enriched')) {
+          wiCard.setAttribute('data-whatif-enriched', '1');
+          const localInfo = resolveWhatIfLocalBenefit(wi);
+          const scopeText = formatWhatIfModelScopeText(wi);
+
+          if (failure) {
+            wiCard.setAttribute('data-historical-trial', '1');
+            wiCard.style.opacity = '0.78';
+            wiCard.style.background = 'var(--bg-recessed)';
+            wiCard.style.borderLeft = '3px solid var(--verdict-warn)';
+            const titleEl = wiCard.querySelector('.compare-card-title');
+            if (titleEl) {
+              const histLabel = failure.kind === 'dc_via_study'
+                ? '历史试算记录（最近一次预览压降未通过，仅作局部试算参考）'
+                : '历史试算记录（最近一次试算未通过，仅作局部试算参考）';
+              titleEl.innerHTML =
+                '<span class="badge warn">' + escapeHtml(histLabel) + '</span>' +
+                '<span>原试算 ' + escapeHtml(String(wi.applied_patches_count ?? wi.injected_vias_count ?? 0)) + ' 项建议</span>';
+            }
+          }
+
+          const headEl = wiCard.querySelector('.compare-card-head');
+          const globalMetricsEl = wiCard.querySelector('.compare-metrics');
+          if (headEl) {
+            const scopeHtml =
+              '<div class="whatif-scope-bar" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
+                '<span class="badge info">先试算范围：已连通主铜区全量重算</span>' +
+                '<span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + escapeHtml(scopeText) + '</span>' +
+              '</div>';
+            headEl.insertAdjacentHTML('afterend', scopeHtml);
+          }
+
+          if (globalMetricsEl) {
+            const lowImpactBadge = formatWhatIfGlobalImpactBadgeHtml(localInfo);
+            const globalHeaderHtml =
+              '<div class="whatif-global-head" style="margin-top:8px;margin-bottom:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<strong style="font-size:var(--fs-meta);">全局电源轨变化</strong>' +
+                lowImpactBadge +
+              '</div>';
+            globalMetricsEl.insertAdjacentHTML('beforebegin', globalHeaderHtml);
+
+            const localHtml = renderWhatIfLocalBenefitHtml(localInfo);
+            if (localHtml) {
+              const globalHeadEl = wiCard.querySelector('.whatif-global-head');
+              if (globalHeadEl) globalHeadEl.insertAdjacentHTML('beforebegin', localHtml);
+            }
+
+            if (localInfo && localInfo.diagnostic_note_zh) {
+              const noteHtml =
+                '<div class="whatif-bottleneck-note" style="margin-top:6px;padding:6px 8px;background:var(--bg-recessed);border-left:3px solid var(--accent);border-radius:var(--radius);font-size:var(--fs-meta);color:var(--text-secondary);white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
+                  '<strong>瓶颈诊断：</strong>' + escapeHtml(localInfo.diagnostic_note_zh) +
+                '</div>';
+              globalMetricsEl.insertAdjacentHTML('afterend', noteHtml);
+            }
+          }
+        }
+        return;
+      }
+
+      if (typeof root.innerHTML === 'string') {
+        if (root.innerHTML.includes('compare-card whatif') &&
+            !root.innerHTML.includes('data-whatif-enriched="1"') && wi) {
+          const localInfo = resolveWhatIfLocalBenefit(wi);
+          const scopeText = formatWhatIfModelScopeText(wi);
+          const localHtml = renderWhatIfLocalBenefitHtml(localInfo);
+          const lowImpactBadge = formatWhatIfGlobalImpactBadgeHtml(localInfo);
+          const globalHeadHtml =
+            '<div class="whatif-global-head" style="margin-top:8px;margin-bottom:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<strong style="font-size:var(--fs-meta);">全局电源轨变化</strong>' + lowImpactBadge +
+            '</div>';
+          const scopeBarHtml =
+            '<div class="whatif-scope-bar" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
+              '<span class="badge info">先试算范围：已连通主铜区全量重算</span>' +
+              '<span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + escapeHtml(scopeText) + '</span>' +
+            '</div>';
+          const noteHtml = (localInfo && localInfo.diagnostic_note_zh)
+            ? '<div class="whatif-bottleneck-note" style="margin-top:6px;padding:6px 8px;background:var(--bg-recessed);border-left:3px solid var(--accent);border-radius:var(--radius);font-size:var(--fs-meta);color:var(--text-secondary);white-space:normal;overflow-wrap:anywhere;line-height:1.45;"><strong>瓶颈诊断：</strong>' + escapeHtml(localInfo.diagnostic_note_zh) + '</div>'
+            : '';
+
+          let html = root.innerHTML;
+          if (failure) {
+            const histLabel = failure.kind === 'dc_via_study'
+              ? '历史试算记录（最近一次预览压降未通过，仅作局部试算参考）'
+              : '历史试算记录（最近一次试算未通过，仅作局部试算参考）';
+            const failedCard = !html.includes('id="dcViaStudyCard"') ? renderFailedPreviewBannerCardHtml(failure) : '';
+            html = html.replace(
+              '<div class="compare-card whatif">',
+              failedCard + '<div class="compare-card whatif" data-whatif-enriched="1" data-historical-trial="1" style="opacity:0.78;background:var(--bg-recessed);border-left:3px solid var(--verdict-warn);">'
+            );
+            html = html.replace(
+              '<span class="badge info">先试算</span>',
+              '<span class="badge warn">' + escapeHtml(histLabel) + '</span>'
+            );
+          } else {
+            html = html.replace(
+              '<div class="compare-card whatif">',
+              '<div class="compare-card whatif" data-whatif-enriched="1">'
+            );
+          }
+          html = html.replace(
+            '<div class="compare-metrics">',
+            scopeBarHtml + localHtml + globalHeadHtml + '<div class="compare-metrics">'
+          );
+          if (noteHtml) {
+            const marker = '<div class="compare-metrics">';
+            const mIdx = html.lastIndexOf(marker);
+            if (mIdx >= 0) {
+              const closeCardIdx = html.indexOf('</div></div>', mIdx);
+              if (closeCardIdx >= 0) {
+                html = html.slice(0, closeCardIdx + 6) + noteHtml + html.slice(closeCardIdx + 6);
+              }
+            }
+          }
+          root.innerHTML = html;
+        } else if (failure &&
+                   !root.innerHTML.includes('id="dcViaStudyFailedCard"') &&
+                   !root.innerHTML.includes('id="dcViaStudyCard"') &&
+                   (inPatchesView || root.innerHTML.includes('patch-toolbar'))) {
+          const failedCard = renderFailedPreviewBannerCardHtml(failure);
+          const html = root.innerHTML;
+          const tblIdx = html.indexOf('<table');
+          const wrapIdx = html.indexOf('<div class="table-wrap');
+          const patchWrapIdx = html.indexOf('<div class="patch-table');
+          const candidates = [patchWrapIdx, wrapIdx, tblIdx].filter((i) => i >= 0);
+          if (candidates.length > 0) {
+            const insertAt = Math.min(...candidates);
+            root.innerHTML = html.slice(0, insertAt) + failedCard + html.slice(insertAt);
+          } else if (html.includes('class="patch-toolbar"')) {
+            const tbStart = html.indexOf('class="patch-toolbar"');
+            const tbClose = html.indexOf('</div>', tbStart);
+            if (tbClose >= 0) {
+              root.innerHTML = html.slice(0, tbClose + 6) + failedCard + html.slice(tbClose + 6);
+            } else {
+              root.innerHTML = failedCard + html;
+            }
+          } else {
+            root.innerHTML = failedCard + html;
+          }
+        }
+      }
+    } finally {
+      syncingComparisonDom = false;
+    }
+  }
   function getSelectedCandidatePatches(opts) {
     return ((state.analysis && state.analysis.patches) || []).filter(
       (p) => (opts && opts.preview ? isPatchPreviewable(p) : isPatchSelectable(p)) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
@@ -296,8 +1057,11 @@
         showBanner('当前 PCB、检查结果或选中的建议已变化，请重新试算。', 'warn');
         return;
       }
+      data._selectedPatches = patches.map((p) => Object.assign({}, p));
+      clearPreviewFailureState();
       state.whatIfResult = data;
       state.whatIfStale = false;
+      const localInfo = resolveWhatIfLocalBenefit(data, patches);
       const paired = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.compare(data,patches);
       const bDrop = data.before && data.before.max_drop_mv;
       const aDrop = data.after && data.after.max_drop_mv;
@@ -306,13 +1070,51 @@
         ? ' (' + (Number(dPct) > 0 ? '+' : '') + Number(dPct).toFixed(1) + '%)'
         : '';
       if (paired) hideBanner();
-      else showBanner(
-        '试算完成，预计压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + '。',
-        'ok'
-      );
+      else {
+        let localBannerPart = '';
+        if (localInfo && Number.isFinite(Number(localInfo.before_local_peak_j_a_per_mm2)) &&
+            Number.isFinite(Number(localInfo.after_local_peak_j_a_per_mm2))) {
+          const bj = Number(localInfo.before_local_peak_j_a_per_mm2);
+          const aj = Number(localInfo.after_local_peak_j_a_per_mm2);
+          const djPct = Number(localInfo.local_peak_j_pct);
+          const djTxt = Number.isFinite(djPct) && Math.abs(djPct) >= 0.05
+            ? ' (' + (djPct > 0 ? '+' : '') + fmtNum(djPct, 1) + '%)'
+            : '';
+          localBannerPart = '局部细颈峰值电流密度 ' + fmtNum(bj, 1) + ' → ' + fmtNum(aj, 1) + ' A/mm²' + djTxt + '；';
+        } else if (localInfo && Number.isFinite(Number(localInfo.before_effective_width_mm)) &&
+                   Number.isFinite(Number(localInfo.after_effective_width_mm))) {
+          localBannerPart = '局部等效过流宽度 ' + fmtNum(localInfo.before_effective_width_mm, 2) + ' → ' + fmtNum(localInfo.after_effective_width_mm, 2) + ' mm；';
+        }
+        const bottleneckTail = (localInfo && localInfo.global_bottleneck_elsewhere)
+          ? '（全网峰值瓶颈位于其他位置，详见下方局部收益与全局对比）。'
+          : ((localInfo && localInfo.low_global_impact)
+            ? '（全网总压降变化较小，详见下方局部与全局对比）。'
+            : '。');
+        showBanner(
+          '试算完成：' + localBannerPart + '全局最大压降 ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctText + bottleneckTail,
+          'ok'
+        );
+      }
       renderRightPane();
+      syncPatchComparisonUi();
       scheduleHeatmapRender();
     } catch (err) {
+      if (state.analysis !== analysis || state.boardToken !== boardToken) return;
+      if (!err?.cancelled && err?.name !== 'AbortError' && state.whatIfResult) {
+        markPriorWhatIfSuperseded({
+          kind: 'what_if',
+          boardToken: state.boardToken,
+          net,
+          error_code: String(err?.error_code || err?.code || ''),
+          title: '最近一次「先试算」未通过',
+          message: String(err?.user_message || err?.message || '试算失败'),
+          scopeExplanation: '下方保留的是更早一次成功的试算记录，并非本次失败试算的输出。',
+          previewScopeTag: '先试算范围：已连通主铜区全量重算',
+          whatIfScopeTag: '先试算范围：已连通主铜区全量重算',
+        });
+        renderRightPane();
+        syncPatchComparisonUi();
+      }
       showErrorBanner(err, '试算失败');
     } finally {
       endPerfTask();
@@ -352,6 +1154,7 @@
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
 
     const analysis = state.analysis;
+    const boardToken = state.boardToken;
     state.dcViaStudyRunning = true;
     state.activeBusyTasks += 1;
     updatePatchSelectionToolbarInPlace();
@@ -383,13 +1186,26 @@
         if (selected.length !== patches.length || selected.some((p, i) => p.patch_id !== patches[i].patch_id)) return;
       }
       const needsRebuild = Boolean(data && (data.rebuild_required || data.error_code === 'REBUILD_REQUIRED'));
-      state.dcViaStudyResult = needsRebuild ? Object.assign({ rebuild_required: true }, data) : data;
       if (needsRebuild) {
+        const cleanRebuildMsg = data.user_message || translateDcPreviewErrorText(data.error) || '需完整重算';
+        state.dcViaStudyResult = Object.assign({ rebuild_required: true }, data, {
+          error: cleanRebuildMsg,
+          user_message: cleanRebuildMsg,
+        });
+        if (state.whatIfResult) {
+          markPriorWhatIfSuperseded(buildDcPreviewFailureRecord(
+            { error_code: 'REBUILD_REQUIRED', user_message: cleanRebuildMsg },
+            net,
+            state.whatIfResult
+          ));
+        }
         showBanner(
-          '当前修改超出固定晶格增量预览范围（' + (data.error || data.user_message || '需完整重算') + '），请使用「先试算」执行完整重建。',
+          '当前修改超出固定晶格增量预览范围（' + cleanRebuildMsg + '），请使用「先试算」执行完整重建。',
           'warn'
         );
       } else if (data && data.ok) {
+        clearPreviewFailureState();
+        state.dcViaStudyResult = data;
         const hitTag = data.study_cache_hit ? '复用分解' : '首次分解';
         showBanner(
           '压降预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
@@ -397,9 +1213,30 @@
             ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
           'ok'
         );
+      } else {
+        state.dcViaStudyResult = data;
       }
       renderRightPane();
+      syncPatchComparisonUi();
     } catch (err) {
+      if (analysis !== state.analysis || boardToken !== state.boardToken) return;
+      if (!err?.cancelled && err?.name !== 'AbortError') {
+        const failRecord = buildDcPreviewFailureRecord(err, net, state.whatIfResult);
+        state.dcViaStudyResult = null;
+        markPriorWhatIfSuperseded(failRecord);
+        if (failRecord.isDisconnect && err && typeof err === 'object' && !String(err.user_message || err.message || '').includes('范围差异')) {
+          const baseText = String(err.user_message || err.message || '电源网络存在孤立未连通焊盘');
+          err.user_message = baseText + ' —— ' + failRecord.scopeExplanation;
+          if (!Array.isArray(err.hints) || err.hints.length === 0) {
+            err.hints = [
+              '请在嘉立创 EDA 中检查报错焊盘是否存在未布通飞线、孤立铜皮或缺失换层过孔。',
+              '下方早先的「先试算」面板已标记为历史局部试算参考（仅针对已连通主铜区）。',
+            ];
+          }
+        }
+        renderRightPane();
+        syncPatchComparisonUi();
+      }
       showErrorBanner(err, '压降预览失败');
     } finally {
       endPerfTask();
@@ -784,6 +1621,7 @@
     state.jointSynthesisResult = null;
     state.whatIfResult = null;
     state.whatIfStale = false;
+    clearPreviewFailureState();
 
     applyAnalysisResult(rec.analysis, 'computed', beforeSnap.net, beforeSnap.coupled, {
       keepDrc: true,
@@ -903,6 +1741,7 @@
       t.classList.toggle('active', t.getAttribute('data-rtab') === tabName);
     });
     renderRightPane();
+    syncPatchComparisonUi();
   }
 
 
@@ -968,8 +1807,11 @@
       if (port.status==='compared') info.push(port.patch_id+' 回路电感减少 '+
         fmtNum(port.saved_loop_nh,3)+' nH，转移阻抗减少 '+fmtNum(port.saved_transfer_mohm,2)+' mΩ');
     }
-    const unavailable = Object.keys(ph.power_unavailable || {});
-    if (unavailable.length) info.push(unavailable.length+' 个电源缺少可比较的工况');
+    const unavailEntries = Object.entries(ph.power_unavailable || {});
+    if (unavailEntries.length) {
+      const hasDisc = unavailEntries.some(([, reason]) => String(reason || '').toLowerCase().includes('disconnected'));
+      info.push(unavailEntries.length + ' 个电源缺少可比较的完整工况' + (hasDisc ? '（含孤立未连负载焊盘）' : ''));
+    }
     return info.length ? info.join(' · ') : '缺少可比较的负载或参考端口';
   }
 
@@ -1026,6 +1868,7 @@
   }
 
   function showStitchReport(report, plan) {
+    plan = normalizeStitchPlanForUi(plan);
     const field = $('stitchField');
     if (report && report !== state.stitchReport) {
       const previous = field.value;

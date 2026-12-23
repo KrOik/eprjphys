@@ -207,7 +207,7 @@ def _receiver_batch(points, batch):
 
 
 def _channel_executor():
-    return ParallelSweepExecutor(max_workers=6, worker_memory_mb=384)
+    return ParallelSweepExecutor(max_workers=6, worker_memory_mb=384, max_blas_threads=1)
 
 
 def _prepare_workers(board, cfg):

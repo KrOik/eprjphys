@@ -85,6 +85,11 @@
       const inp = $(valId);
       const sel = $(unitId);
       if (!inp || !sel) return;
+      if (Number(rawVal) === 0) {
+        sel.value = kind === 'r' ? '1' : (kind === 'c' ? '1e-9' : '1e-6');
+        inp.value = '0';
+        return;
+      }
       const picked = pickBestUnit(rawVal, kind);
       sel.value = picked.unitKey;
       if (sel.selectedIndex < 0 && sel.options.length) {
@@ -218,13 +223,14 @@
 
       const pts = res.stepPoints;
       const tMax = Math.max(pts[pts.length - 1].tS, 1e-12);
-      let vMax = 1.1;
+      const ySs = Number.isFinite(res.steadyStateV) ? res.steadyStateV : 1.0;
+      let vMax = Math.max(0.2, ySs * 1.1);
       let vMin = 0;
       pts.forEach((p) => {
-        if (p.v > vMax) vMax = p.v * 1.08;
+        if (p.v * 1.08 > vMax) vMax = p.v * 1.08;
         if (p.v < vMin) vMin = p.v;
       });
-      vMax = Math.max(1.15, Math.ceil(vMax * 5) / 5);
+      vMax = Math.max(ySs > 0.5 ? 1.15 : 0.25, Math.ceil(vMax * 5) / 5);
       vMin = Math.min(0, Math.floor(vMin * 5) / 5);
 
       const xOf = (t) => padL + (t / tMax) * plotW;
@@ -247,11 +253,13 @@
         gridSvg += '<text x="' + (padL - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="var(--text-secondary)" font-size="11">' + v.toFixed(2) + '</text>';
       }
 
-      // Steady-state 1.0V reference
-      const y1 = yOf(1.0);
-      gridSvg += '<line x1="' + padL + '" y1="' + y1.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + y1.toFixed(1) + '" stroke="var(--series-3)" stroke-dasharray="3 3" stroke-width="1"/>';
+      // Steady-state reference line
+      if (ySs >= vMin && ySs <= vMax) {
+        const yRef = yOf(ySs);
+        gridSvg += '<line x1="' + padL + '" y1="' + yRef.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + yRef.toFixed(1) + '" stroke="var(--series-3)" stroke-dasharray="3 3" stroke-width="1"/>';
+      }
 
-      // tau marker
+      // tau & 12-bit settling markers
       let tauMarker = '';
       if (res.tauS > 0 && res.tauS <= tMax) {
         const tx = xOf(res.tauS);
@@ -260,9 +268,24 @@
         const tauAnchor = tauNearRight ? 'end' : 'start';
         const tauDx = tauNearRight ? -4 : 4;
         const tauY = tauNearLeft ? (padT + 26) : (padT + 13);
-        tauMarker =
+        tauMarker +=
           '<line x1="' + tx.toFixed(1) + '" y1="' + padT + '" x2="' + tx.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--series-3)" stroke-dasharray="3 2" stroke-width="1.2"/>' +
           '<text x="' + (tx + tauDx).toFixed(1) + '" y="' + tauY + '" text-anchor="' + tauAnchor + '" fill="var(--series-3)" font-size="11">τ=' + esc(FilterEsdCalc.formatSI(res.tauS, 's', 1)) + '</text>';
+      }
+      if (Number.isFinite(res.settle12BitS) && res.settle12BitS > 0) {
+        const s12Label = FilterEsdCalc.formatSI(res.settle12BitS, 's', 2);
+        if (res.settle12BitS <= tMax) {
+          const sx = xOf(res.settle12BitS);
+          const sNearRight = sx > padL + plotW - 84;
+          const sAnchor = sNearRight ? 'end' : 'start';
+          const sDx = sNearRight ? -4 : 4;
+          tauMarker +=
+            '<line x1="' + sx.toFixed(1) + '" y1="' + padT + '" x2="' + sx.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--chart-cursor)" stroke-dasharray="2 2" stroke-width="1.1"/>' +
+            '<text x="' + (sx + sDx).toFixed(1) + '" y="' + (padT + plotH - 6) + '" text-anchor="' + sAnchor + '" fill="var(--chart-cursor)" font-size="11">12b=' + esc(s12Label) + '</text>';
+        } else {
+          tauMarker +=
+            '<text x="' + (padL + plotW - 4) + '" y="' + (padT + 13) + '" text-anchor="end" fill="var(--chart-cursor)" font-size="11">12-bit 建立 ' + esc(s12Label) + ' →</text>';
+        }
       }
 
       const pathD = pts
@@ -616,8 +639,29 @@
 
       const fcText = FilterEsdCalc.formatSI(res.fcHz, 'Hz', 2);
       const tauText = FilterEsdCalc.formatSI(res.tauS, 's', 2);
-      const riseText = FilterEsdCalc.formatSI(res.riseTime10_90S, 's', 2);
-      const settle12Text = FilterEsdCalc.formatSI(res.settle12BitS, 's', 2);
+      const settle12Text = res.undamped ? '不收敛（无阻尼）' : FilterEsdCalc.formatSI(res.settle12BitS, 's', 2);
+      const settle16Text = res.undamped ? '不收敛（无阻尼）' : FilterEsdCalc.formatSI(res.settle16BitS, 's', 2);
+      const settle99Text = res.undamped ? '不收敛（无阻尼）' : FilterEsdCalc.formatSI(res.settle99S, 's', 2);
+
+      let riseLabelText = '10–90% 上升时间';
+      let riseLabelTitle = '单位阶跃响应从稳态值 10% 上升至 90% 的时间';
+      let riseValText = FilterEsdCalc.formatSI(res.riseTime10_90S, 's', 2);
+      let riseValTitle = '10–90% 上升时间 = ' + riseValText;
+      if (res.riseTimeMode === 'notch_recovery_90') {
+        riseLabelText = '陷波恢复时间 (至90%)';
+        riseLabelTitle = '带阻/陷波拓扑不适用常规 10–90% 上升时间（y(0+)=1 下陷后恢复至稳态）；此处显示下陷后恢复至 90% 稳态值的时刻';
+        riseValText = Number.isFinite(res.notchRecovery90S)
+          ? FilterEsdCalc.formatSI(res.notchRecovery90S, 's', 2)
+          : '不适用（带阻/陷波）';
+        riseValTitle = '常规 10–90% 上升时间不适用（带阻/陷波） · 陷波恢复至 90% 稳态值时刻 = ' + riseValText;
+      } else if (res.riseTimeMode === 'hp_decay_90_10') {
+        riseLabelText = '90–10% 衰减时间';
+        riseLabelTitle = '高通拓扑不适用常规 10–90% 上升时间（y(0+) 跃变后衰减回 0）；此处显示从 90% 衰减至 10% 的时间';
+        riseValText = Number.isFinite(res.decayTime90_10S)
+          ? FilterEsdCalc.formatSI(res.decayTime90_10S, 's', 2)
+          : '不适用（高通）';
+        riseValTitle = '常规 10–90% 上升时间不适用（高通） · 90–10% 衰减时间 = ' + riseValText;
+      }
 
       if ($('fltKpiFcLabel')) {
         $('fltKpiFcLabel').textContent = isNotch ? '陷波中心频率 f0' : '截止频率 (-3 dB)';
@@ -629,15 +673,21 @@
       }
       if ($('fltKpiTau')) {
         $('fltKpiTau').textContent = tauText;
-        $('fltKpiTau').title = '等效时间常数 τ = ' + tauText + '（99% 建立 ' + FilterEsdCalc.formatSI(res.settle99S, 's', 2) + '）';
+        $('fltKpiTau').title = '等效时间常数 τ = ' + tauText + '（99% 建立 ' + settle99Text + '）';
+      }
+      if ($('fltKpiRiseLabel')) {
+        $('fltKpiRiseLabel').textContent = riseLabelText;
+        $('fltKpiRiseLabel').title = riseLabelTitle;
       }
       if ($('fltKpiRise')) {
-        $('fltKpiRise').textContent = riseText;
-        $('fltKpiRise').title = '10–90% 上升时间 = ' + riseText;
+        $('fltKpiRise').textContent = riseValText;
+        $('fltKpiRise').title = riseValTitle;
       }
       if ($('fltKpiSettle12')) {
         $('fltKpiSettle12').textContent = settle12Text;
-        $('fltKpiSettle12').title = '12-bit 建立时间 = ' + settle12Text + ' · 16-bit 建立时间 = ' + FilterEsdCalc.formatSI(res.settle16BitS, 's', 2);
+        $('fltKpiSettle12').title =
+          '12-bit 建立时间（±1/4096 = ±0.0244%）= ' + settle12Text +
+          ' · 16-bit 建立时间（±1/65536 = ±0.00153%）= ' + settle16Text;
       }
       if ($('fltKpiSlope')) {
         let slopeShort;
@@ -647,7 +697,7 @@
           slopeShort = '深度 ' + depth + ' dB';
           slopeFull = '双 T 陷波中心衰减深度 ' + depth + ' dB（Q=0.25）';
         } else if (res.qFactor != null && res.peakingDb > 0.2) {
-          slopeShort = res.rolloffDbDec + ' dB/dec · +' + res.peakingDb.toFixed(1) + ' dB';
+          slopeShort = res.rolloffDbDec + 'dB/dec +' + res.peakingDb.toFixed(1) + 'dB';
           slopeFull = res.rolloffDbDec + ' dB/dec · Q=' + res.qFactor.toFixed(2) + ' · 谐振峰 +' + res.peakingDb.toFixed(1) + ' dB';
         } else {
           slopeShort = res.rolloffDbDec + ' dB/dec';
@@ -663,7 +713,23 @@
         $('fltContextSummary').title = ctxText + (res.e24Suggestion ? (' · ' + res.e24Suggestion.bomSummary) : '');
       }
       if ($('fltKpiMeta')) {
-        $('fltKpiMeta').textContent = '16-bit 建立 ' + FilterEsdCalc.formatSI(res.settle16BitS, 's', 2);
+        const metaParts = ['16-bit 建立 ' + settle16Text];
+        if (isNotch) {
+          metaParts.push('带阻/陷波不适用常规上升时间');
+        }
+        if (res.settle12BitBeyondPlot) {
+          metaParts.push('欠阻尼振荡超出当前绘图窗口');
+        }
+        $('fltKpiMeta').textContent = metaParts.join(' · ');
+      }
+      if ($('fltStepSubhead')) {
+        if (res.undamped) {
+          $('fltStepSubhead').textContent = '阶跃响应图（V vs t · 无阻尼持续等幅振荡）';
+        } else if (res.settle12BitBeyondPlot) {
+          $('fltStepSubhead').textContent = '阶跃响应图（V vs t · 12-bit 建立于 ' + settle12Text + '）';
+        } else {
+          $('fltStepSubhead').textContent = '阶跃响应图（V vs t）';
+        }
       }
 
       const warnEl = $('fltPeakWarn');
@@ -985,8 +1051,9 @@
       const fVal = Number(($('fltTargetFreqVal') && $('fltTargetFreqVal').value) || 0);
       const fUnit = Number(($('fltTargetFreqUnit') && $('fltTargetFreqUnit').value) || 1);
       const targetHz = fVal * fUnit;
-      const fixedC = fState.filterCfg.c1;
-      const solved = FilterEsdCalc.solveComponentFromTarget(fState.filterCfg.topology, targetHz, fixedC);
+      const topo = fState.filterCfg.topology;
+      const fixedC = (topo === 'pi_clc' || topo === 'pi_crc') ? fState.filterCfg.c2 : fState.filterCfg.c1;
+      const solved = FilterEsdCalc.solveComponentFromTarget(topo, targetHz, fixedC, fState.filterCfg);
       if (!solved) {
         showStatus('请输入有效的目标频率和电容值。', 'warn');
         return;
@@ -995,7 +1062,7 @@
         fState.filterCfg.l = solved.e24L_H;
       } else if (solved.e24R_Ohm) {
         fState.filterCfg.r1 = solved.e24R_Ohm;
-        if (fState.filterCfg.topology === 'rc2' || fState.filterCfg.topology === 'rc3') {
+        if (topo === 'rc2' || topo === 'rc3') {
           fState.filterCfg.r2 = solved.e24R_Ohm;
           fState.filterCfg.r3 = solved.e24R_Ohm;
         }
@@ -1003,11 +1070,7 @@
       fState.activeFilterPreset = '';
       syncFilterInputsFromState();
       renderFilterView();
-      // Only preset changes reset the inverse design target. Keep manual edits on redraw.
-      const hz = fState.lastFilterResult.fcHz;
-      const unit = hz >= 1e6 ? 1e6 : hz >= 1e3 ? 1e3 : 1;
-      if ($('fltTargetFreqUnit')) $('fltTargetFreqUnit').value = String(unit);
-      if ($('fltTargetFreqVal')) $('fltTargetFreqVal').value = String(Number((hz / unit).toPrecision(6)));
+      // Preserve the user's entered target frequency in #fltTargetFreqVal / #fltTargetFreqUnit untouched.
       if ($('fltSolveResult')) {
         $('fltSolveResult').textContent = solved.summary;
         $('fltSolveResult').title = solved.summary;
@@ -1542,6 +1605,11 @@
         fState.filterCfg = FilterEsdCalc.sanitizeConfigForTopology(fState.filterCfg, nextTopo);
         syncFilterInputsFromState();
         renderFilterView();
+        if ($('fltSolveResult')) {
+          const defHint = '基于当前 C1 反算推荐 E24 阻值/感值';
+          $('fltSolveResult').textContent = defHint;
+          $('fltSolveResult').title = defHint;
+        }
       };
 
       const onFilterParamChange = () => {

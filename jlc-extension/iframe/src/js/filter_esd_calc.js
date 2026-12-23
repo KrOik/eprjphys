@@ -130,7 +130,9 @@
     }
     function cDiv(a, b) {
       const d = b[0] * b[0] + b[1] * b[1];
-      if (d <= 1e-300) return [0, 0];
+      if (d <= 1e-300) {
+        return (a[0] * a[0] + a[1] * a[1]) <= 1e-300 ? [0, 0] : [1e6, 0];
+      }
       return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d];
     }
     function cAbs(a) {
@@ -258,25 +260,38 @@
     function normalizeCfg(raw) {
       const c = raw || {};
       const topo = TOPOLOGIES[c.topology] ? c.topology : 'rc1_lp';
+      const hasVal = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
       const num = (v, def) => {
+        if (!hasVal(v)) return def;
         const n = Number(v);
-        return Number.isFinite(n) && n >= 0 ? n : def;
+        return n >= 0 ? n : def;
       };
       const pos = (v, def) => {
+        if (!hasVal(v)) return def;
         const n = Number(v);
-        return Number.isFinite(n) && n > 0 ? n : def;
+        return n > 0 ? n : def;
       };
-      const r1 = pos(c.r1 != null ? c.r1 : c.R1, topo === 'lc' || topo === 'pi_clc' ? 0.08 : 1000);
-      const c1 = pos(c.c1 != null ? c.c1 : c.C1, topo === 'lc' || topo === 'pi_clc' || topo === 'pi_crc' ? 10e-6 : 100e-9);
-      const r2 = pos(c.r2 != null ? c.r2 : c.R2, r1);
-      const c2 = pos(c.c2 != null ? c.c2 : c.C2, c1);
-      const r3 = pos(c.r3 != null ? c.r3 : c.R3, r2);
-      const c3 = pos(c.c3 != null ? c.c3 : c.C3, c2);
-      const l = pos(c.l != null ? c.l : c.L, 10e-6);
-      const rLoad = c.rLoad != null && Number(c.rLoad) > 0
-        ? Number(c.rLoad)
-        : (c.rLoadOhm != null && Number(c.rLoadOhm) > 0 ? Number(c.rLoadOhm) : (topo === 'lc' || topo === 'pi_clc' || topo === 'rl_lp' ? 10 : 0));
-      const rSource = num(c.rSource != null ? c.rSource : c.rSourceOhm, topo === 'pi_clc' || topo === 'pi_crc' ? 0.5 : 0);
+      const rawR1 = hasVal(c.r1) ? c.r1 : (hasVal(c.R1) ? c.R1 : c.r1Ohm);
+      const allowZeroR1 = topo === 'lc' || topo === 'pi_clc' || topo === 'rl_lp';
+      const defR1 = topo === 'lc' || topo === 'pi_clc' ? 0.08 : (topo === 'rl_lp' ? 0.3 : 1000);
+      const r1 = allowZeroR1 ? num(rawR1, defR1) : pos(rawR1, defR1);
+      const rawC1 = hasVal(c.c1) ? c.c1 : (hasVal(c.C1) ? c.C1 : c.c1F);
+      const c1 = pos(rawC1, topo === 'lc' || topo === 'pi_clc' || topo === 'pi_crc' ? 10e-6 : 100e-9);
+      const rawR2 = hasVal(c.r2) ? c.r2 : (hasVal(c.R2) ? c.R2 : c.r2Ohm);
+      const r2 = pos(rawR2, r1 > 0 ? r1 : 1000);
+      const rawC2 = hasVal(c.c2) ? c.c2 : (hasVal(c.C2) ? c.C2 : c.c2F);
+      const c2 = pos(rawC2, c1);
+      const rawR3 = hasVal(c.r3) ? c.r3 : (hasVal(c.R3) ? c.R3 : c.r3Ohm);
+      const r3 = pos(rawR3, r2);
+      const rawC3 = hasVal(c.c3) ? c.c3 : (hasVal(c.C3) ? c.C3 : c.c3F);
+      const c3 = pos(rawC3, c2);
+      const rawL = hasVal(c.l) ? c.l : (hasVal(c.L) ? c.L : c.lH);
+      const l = pos(rawL, 10e-6);
+      const defRLoad = topo === 'lc' || topo === 'pi_clc' || topo === 'rl_lp' ? 10 : 0;
+      const rawRLoad = hasVal(c.rLoad) ? c.rLoad : c.rLoadOhm;
+      const rLoad = num(rawRLoad, defRLoad);
+      const rawRSource = hasVal(c.rSource) ? c.rSource : c.rSourceOhm;
+      const rSource = num(rawRSource, topo === 'pi_clc' || topo === 'pi_crc' ? 0.5 : 0);
       const cEsrMohm = num(c.cEsrMohm, 0);
       const cEslNh = num(c.cEslNh, 0);
       return { topology: topo, r1, c1, r2, c2, r3, c3, l, rLoad, rSource, cEsrMohm, cEslNh };
@@ -371,7 +386,7 @@
         const den = cAdd(cAdd(s2, [0, 4 * w0 * w]), [w0 * w0, 0]);
         let h = cDiv(num, den);
         if (cfg.rLoad > 0) {
-          const att = cfg.rLoad / (cfg.rLoad + cfg.r1 + (cfg.rSource || 0));
+          const att = cfg.rLoad / (cfg.rLoad + 2 * cfg.r1 + (cfg.rSource || 0));
           h = [h[0] * att, h[1] * att];
         }
         return h;
@@ -388,7 +403,7 @@
       return { fHz, mag, magDb, phaseDeg: cPhaseDeg(h) };
     }
 
-    // ---- Linear 3x3 solver for implicit trapezoidal step response ----
+    // ---- Linear solver & 2x2/3x3 matrix helpers for step response ----
     function solveLinearSystem(A, b) {
       const n = b.length;
       const M = A.map((row, idx) => row.concat([b[idx]]));
@@ -418,32 +433,42 @@
       return x;
     }
 
-    function simulateStepResponse(cfg, tEnd, numPoints) {
-      const pts = [];
-      const N = Math.max(40, numPoints || 120);
-      const dt = tEnd / N;
+    function computeExactSteadyState(cfg) {
       const topo = cfg.topology;
+      const rSrc = cfg.rSource || 0;
+      if (topo === 'rc1_hp') return 0;
+      if (topo === 'twin_t') {
+        return cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + 2 * cfg.r1 + rSrc) : 1;
+      }
+      if (topo === 'rc2') {
+        return cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + cfg.r1 + cfg.r2 + rSrc) : 1;
+      }
+      if (topo === 'rc3') {
+        return cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + cfg.r1 + cfg.r2 + cfg.r3 + rSrc) : 1;
+      }
+      return cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + cfg.r1 + rSrc) : 1;
+    }
 
-      // Analytical closed-form for 1st-order & Twin-T
+    function evalClosedFormStep(cfg, t) {
+      const topo = cfg.topology;
+      const rSrc = cfg.rSource || 0;
+      const rEsr = (cfg.cEsrMohm || 0) * 1e-3;
+
       if (topo === 'rc1_lp') {
-        const rEff = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
-        const dcGain = cfg.rLoad > 0 ? cfg.rLoad / (cfg.r1 + cfg.rLoad) : 1;
-        const tau = rEff * cfg.c1;
-        for (let i = 0; i <= N; i += 1) {
-          const t = i * dt;
-          pts.push({ tS: t, v: dcGain * (1 - Math.exp(-t / tau)) });
-        }
-        return pts;
+        const rSer = cfg.r1 + rSrc;
+        const rPar = cfg.rLoad > 0 ? (rSer * cfg.rLoad) / (rSer + cfg.rLoad) : rSer;
+        const dcGain = cfg.rLoad > 0 ? cfg.rLoad / (rSer + cfg.rLoad) : 1;
+        const rSh0 = cfg.rLoad > 0 ? (rEsr * cfg.rLoad) / (rEsr + cfg.rLoad) : rEsr;
+        const v0 = rSh0 > 0 ? rSh0 / (rSer + rSh0) : 0;
+        const tau = Math.max((rPar + rEsr) * cfg.c1, 1e-18);
+        return dcGain + (v0 - dcGain) * Math.exp(-t / tau);
       }
 
       if (topo === 'rc1_hp') {
         const rEff = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
-        const tau = rEff * cfg.c1;
-        for (let i = 0; i <= N; i += 1) {
-          const t = i * dt;
-          pts.push({ tS: t, v: Math.exp(-t / tau) });
-        }
-        return pts;
+        const v0 = rEff / Math.max(rEff + rSrc + rEsr, 1e-18);
+        const tau = Math.max((rEff + rSrc + rEsr) * cfg.c1, 1e-18);
+        return v0 * Math.exp(-t / tau);
       }
 
       if (topo === 'twin_t') {
@@ -452,100 +477,340 @@
         const p1 = (-2 + s3) * w0;
         const p2 = (-2 - s3) * w0;
         const k = 2 / s3;
+        const att = cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + 2 * cfg.r1 + rSrc) : 1;
+        return att * (1 - k * (Math.exp(p1 * t) - Math.exp(p2 * t)));
+      }
+
+      return null;
+    }
+
+    function applyCapacitorEsrToRcModel(D, M0, u0, rEsr) {
+      const dim = D.length;
+      if (!(rEsr > 0)) {
+        const outWeights = new Array(dim).fill(0);
+        outWeights[dim - 1] = 1;
+        return { D, M: M0, u: u0, outWeights, outDirect: 0 };
+      }
+      // Exact algebraic elimination for v = x + rEsr * i_C with i_C = M0 * v + u0:
+      // W = (I - rEsr * M0)^(-1), D * dx/dt = (M0 * W) * x + (W * u0), v = W * x + rEsr * (W * u0)
+      const H = Array.from({ length: dim }, (_, r) =>
+        Array.from({ length: dim }, (_, c) => (r === c ? 1 : 0) - rEsr * M0[r][c])
+      );
+      const W = Array.from({ length: dim }, () => new Array(dim).fill(0));
+      for (let col = 0; col < dim; col += 1) {
+        const eCol = new Array(dim).fill(0);
+        eCol[col] = 1;
+        const wCol = solveLinearSystem(H, eCol);
+        for (let r = 0; r < dim; r += 1) W[r][col] = wCol[r];
+      }
+      const M = Array.from({ length: dim }, (_, r) =>
+        Array.from({ length: dim }, (_, c) => {
+          let acc = 0;
+          for (let k = 0; k < dim; k += 1) acc += M0[r][k] * W[k][c];
+          return acc;
+        })
+      );
+      const u = solveLinearSystem(H, u0);
+      return {
+        D,
+        M,
+        u,
+        outWeights: W[dim - 1].slice(),
+        outDirect: rEsr * u[dim - 1],
+      };
+    }
+
+    function buildStateSpaceModel(cfg) {
+      const topo = cfg.topology;
+      const gLoad = cfg.rLoad > 0 ? 1 / cfg.rLoad : 0;
+      const rSrc = cfg.rSource || 0;
+      const rEsr = (cfg.cEsrMohm || 0) * 1e-3;
+
+      if (topo === 'rc2') {
+        const g1 = 1 / (cfg.r1 + rSrc);
+        const g2 = 1 / cfg.r2;
+        return applyCapacitorEsrToRcModel(
+          [cfg.c1, cfg.c2],
+          [
+            [-(g1 + g2), g2],
+            [g2, -(g2 + gLoad)],
+          ],
+          [g1, 0],
+          rEsr,
+        );
+      }
+
+      if (topo === 'rc3') {
+        const g1 = 1 / (cfg.r1 + rSrc);
+        const g2 = 1 / cfg.r2;
+        const g3 = 1 / cfg.r3;
+        return applyCapacitorEsrToRcModel(
+          [cfg.c1, cfg.c2, cfg.c3],
+          [
+            [-(g1 + g2), g2, 0],
+            [g2, -(g2 + g3), g3],
+            [0, g3, -(g3 + gLoad)],
+          ],
+          [g1, 0, 0],
+          rEsr,
+        );
+      }
+
+      if (topo === 'lc' || topo === 'rl_lp' || (topo === 'pi_clc' && !(rSrc > 0))) {
+        const cShunt = topo === 'pi_clc' ? cfg.c2 : cfg.c1;
+        const rSer = cfg.r1 + (topo === 'pi_clc' ? 0 : rSrc);
+        const d2 = 1 + gLoad * rEsr;
+        return {
+          D: [cfg.l, cShunt],
+          M: [
+            [-(rSer + rEsr / d2), -1 / d2],
+            [1 / d2, -gLoad / d2],
+          ],
+          u: [1, 0],
+          outWeights: [rEsr / d2, 1 / d2],
+          outDirect: 0,
+        };
+      }
+
+      if (topo === 'pi_clc') {
+        const gSrc = 1 / rSrc;
+        const d1 = 1 + gSrc * rEsr;
+        const d2 = 1 + gLoad * rEsr;
+        return {
+          D: [cfg.c1, cfg.l, cfg.c2],
+          M: [
+            [-gSrc / d1, -1 / d1, 0],
+            [1 / d1, -(cfg.r1 + rEsr / d1 + rEsr / d2), -1 / d2],
+            [0, 1 / d2, -gLoad / d2],
+          ],
+          u: [gSrc / d1, (gSrc * rEsr) / d1, 0],
+          outWeights: [0, rEsr / d2, 1 / d2],
+          outDirect: 0,
+        };
+      }
+
+      // pi_crc
+      if (!(rSrc > 0)) {
+        const g1 = 1 / cfg.r1;
+        return applyCapacitorEsrToRcModel([cfg.c2], [[-(g1 + gLoad)]], [g1], rEsr);
+      }
+      const gSrc = 1 / rSrc;
+      const g1 = 1 / cfg.r1;
+      return applyCapacitorEsrToRcModel(
+        [cfg.c1, cfg.c2],
+        [
+          [-(gSrc + g1), g1],
+          [g1, -(g1 + gLoad)],
+        ],
+        [gSrc, 0],
+        rEsr,
+      );
+    }
+
+    function analyzeStateSpaceModes(model) {
+      const dim = model.D.length;
+      const A = model.M.map((row, r) => row.map((val) => val / model.D[r]));
+
+      if (dim === 1) {
+        const rawRate = Math.max(0, -A[0][0]);
+        const rate = Math.max(1e-12, rawRate);
+        return { rawMinDecayRate: rawRate, minDecayRate: rate, tauEnv: 1 / rate, maxOscOmega: 0, maxModeMag: rate };
+      }
+
+      if (dim === 2) {
+        const tr = A[0][0] + A[1][1];
+        const det = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+        const disc = tr * tr - 4 * det;
+        if (disc >= 0) {
+          const root = Math.sqrt(disc);
+          const lFast = 0.5 * (tr - root);
+          const lSlow = Math.abs(lFast) > 1e-30 ? det / lFast : 0.5 * (tr + root);
+          const rawRate = Math.max(0, Math.min(-lSlow, -lFast));
+          const minDecayRate = Math.max(1e-12, rawRate);
+          return {
+            rawMinDecayRate: rawRate,
+            minDecayRate,
+            tauEnv: 1 / minDecayRate,
+            maxOscOmega: 0,
+            maxModeMag: Math.max(Math.abs(lFast), Math.abs(lSlow)),
+          };
+        }
+        const rawAlpha = Math.max(0, -0.5 * tr);
+        const alpha = Math.max(1e-12, rawAlpha);
+        const omegaD = 0.5 * Math.sqrt(-disc);
+        return {
+          rawMinDecayRate: rawAlpha,
+          minDecayRate: alpha,
+          tauEnv: 1 / alpha,
+          maxOscOmega: omegaD,
+          maxModeMag: Math.hypot(alpha, omegaD),
+        };
+      }
+
+      // dim === 3: exact Cardano eigenvalues of P(lambda) = lambda^3 + a2*lambda^2 + a1*lambda + a0 = 0
+      const a2 = -(A[0][0] + A[1][1] + A[2][2]);
+      const m01 = A[0][0] * A[1][1] - A[0][1] * A[1][0];
+      const m02 = A[0][0] * A[2][2] - A[0][2] * A[2][0];
+      const m12 = A[1][1] * A[2][2] - A[1][2] * A[2][1];
+      const a1 = m01 + m02 + m12;
+      const det3 =
+        A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+        A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+        A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+      const a0 = -det3;
+
+      const p = a1 - (a2 * a2) / 3;
+      const q = (2 * a2 * a2 * a2) / 27 - (a2 * a1) / 3 + a0;
+      const delta = (q * q) / 4 + (p * p * p) / 27;
+
+      let rawMinDecayRate = Infinity;
+      let minDecayRate = Infinity;
+      let maxOscOmega = 0;
+      let maxModeMag = 0;
+
+      if (delta > 0) {
+        const sqrtD = Math.sqrt(delta);
+        const uC = Math.cbrt(-0.5 * q + sqrtD);
+        const vC = Math.cbrt(-0.5 * q - sqrtD);
+        const real1 = uC + vC - a2 / 3;
+        const realPair = -0.5 * (uC + vC) - a2 / 3;
+        const imagPair = 0.5 * Math.sqrt(3) * Math.abs(uC - vC);
+        rawMinDecayRate = Math.max(0, Math.min(-real1, -realPair));
+        minDecayRate = Math.max(1e-12, rawMinDecayRate);
+        maxOscOmega = imagPair;
+        maxModeMag = Math.max(Math.abs(real1), Math.hypot(realPair, imagPair));
+      } else {
+        const r = Math.sqrt(Math.max(0, -p / 3));
+        const cosArg = r > 1e-30 ? Math.max(-1, Math.min(1, -q / (2 * r * r * r))) : 0;
+        const theta = Math.acos(cosArg);
+        for (let k = 0; k < 3; k += 1) {
+          const lam = 2 * r * Math.cos((theta + TWO_PI * k) / 3) - a2 / 3;
+          const rawDecay = Math.max(0, -lam);
+          if (rawDecay < rawMinDecayRate) rawMinDecayRate = rawDecay;
+          if (Math.abs(lam) > maxModeMag) maxModeMag = Math.abs(lam);
+        }
+        minDecayRate = Math.max(1e-12, rawMinDecayRate);
+      }
+
+      if (!Number.isFinite(minDecayRate) || minDecayRate <= 0) minDecayRate = 1e-6;
+      return {
+        rawMinDecayRate: Number.isFinite(rawMinDecayRate) ? rawMinDecayRate : minDecayRate,
+        minDecayRate,
+        tauEnv: 1 / minDecayRate,
+        maxOscOmega,
+        maxModeMag,
+      };
+    }
+
+    function simulateStepResponse(cfg, tEnd, numPoints, cachedModel) {
+      const pts = [];
+      const N = Math.max(40, numPoints || 120);
+      const dt = tEnd / N;
+      const topo = cfg.topology;
+
+      // Exact closed-form for 1st-order & Twin-T
+      if (topo === 'rc1_lp' || topo === 'rc1_hp' || topo === 'twin_t') {
         for (let i = 0; i <= N; i += 1) {
           const t = i * dt;
-          const v = 1 - k * (Math.exp(p1 * t) - Math.exp(p2 * t));
-          pts.push({ tS: t, v });
+          pts.push({ tS: t, v: evalClosedFormStep(cfg, t) });
         }
         return pts;
       }
 
-      // State-space Crank-Nicolson (unconditionally stable for any stiffness)
-      // System form: D * dx/dt = M * x + u
-      let D;
-      let M;
-      let u;
-      let outIdx = 0;
-      const gLoad = cfg.rLoad > 0 ? 1 / cfg.rLoad : 0;
-
-      if (topo === 'rc2') {
-        const g1 = 1 / cfg.r1;
-        const g2 = 1 / cfg.r2;
-        D = [[cfg.c1, 0], [0, cfg.c2]];
-        M = [
-          [-(g1 + g2), g2],
-          [g2, -(g2 + gLoad)],
-        ];
-        u = [g1, 0];
-        outIdx = 1;
-      } else if (topo === 'rc3') {
-        const g1 = 1 / cfg.r1;
-        const g2 = 1 / cfg.r2;
-        const g3 = 1 / cfg.r3;
-        D = [[cfg.c1, 0, 0], [0, cfg.c2, 0], [0, 0, cfg.c3]];
-        M = [
-          [-(g1 + g2), g2, 0],
-          [g2, -(g2 + g3), g3],
-          [0, g3, -(g3 + gLoad)],
-        ];
-        u = [g1, 0, 0];
-        outIdx = 2;
-      } else if (topo === 'lc' || topo === 'rl_lp') {
-        // State: [iL, vC]
-        D = [[cfg.l, 0], [0, cfg.c1]];
-        M = [
-          [-cfg.r1, -1],
-          [1, -gLoad],
-        ];
-        u = [1, 0];
-        outIdx = 1;
-      } else if (topo === 'pi_clc') {
-        // State: [vC1, iL, vC2]
-        const gSrc = cfg.rSource > 0 ? 1 / cfg.rSource : 1 / 0.05;
-        D = [[cfg.c1, 0, 0], [0, cfg.l, 0], [0, 0, cfg.c2]];
-        M = [
-          [-gSrc, -1, 0],
-          [1, -cfg.r1, -1],
-          [0, 1, -gLoad],
-        ];
-        u = [gSrc, 0, 0];
-        outIdx = 2;
-      } else {
-        // pi_crc: State: [vC1, vC2]
-        const gSrc = cfg.rSource > 0 ? 1 / cfg.rSource : 1 / 0.05;
-        const g1 = 1 / cfg.r1;
-        D = [[cfg.c1, 0], [0, cfg.c2]];
-        M = [
-          [-(gSrc + g1), g1],
-          [g1, -(g1 + gLoad)],
-        ];
-        u = [gSrc, 0];
-        outIdx = 1;
-      }
-
+      // State-space Crank-Nicolson with pre-inverted step transition x_{k+1} = P * x_k + q
+      const model = cachedModel || buildStateSpaceModel(cfg);
+      const { D, M, u, outWeights, outDirect } = model;
       const dim = u.length;
       const subSteps = 4;
       const h = dt / subSteps;
       const lhs = Array.from({ length: dim }, (_, r) =>
-        Array.from({ length: dim }, (_, c) => D[r][c] - 0.5 * h * M[r][c])
+        Array.from({ length: dim }, (_, c) => (r === c ? D[r] : 0) - 0.5 * h * M[r][c])
       );
+      const rhsMat = Array.from({ length: dim }, (_, r) =>
+        Array.from({ length: dim }, (_, c) => (r === c ? D[r] : 0) + 0.5 * h * M[r][c])
+      );
+
+      // Invert lhs once by solving lhs * col_j = e_j
+      const P = Array.from({ length: dim }, () => new Array(dim).fill(0));
+      for (let col = 0; col < dim; col += 1) {
+        const rhsCol = Array.from({ length: dim }, (_, r) => rhsMat[r][col]);
+        const pCol = solveLinearSystem(lhs, rhsCol);
+        for (let r = 0; r < dim; r += 1) P[r][col] = pCol[r];
+      }
+      const q = solveLinearSystem(
+        lhs,
+        u.map((uk) => h * uk),
+      );
+
       let x = new Array(dim).fill(0);
-      pts.push({ tS: 0, v: 0 });
+      pts.push({ tS: 0, v: outDirect || 0 });
       for (let i = 1; i <= N; i += 1) {
         for (let s = 0; s < subSteps; s += 1) {
-          const rhs = new Array(dim).fill(0);
-          for (let r = 0; r < dim; r += 1) {
-            let acc = h * u[r];
-            for (let c = 0; c < dim; c += 1) {
-              acc += (D[r][c] + 0.5 * h * M[r][c]) * x[c];
-            }
-            rhs[r] = acc;
+          if (dim === 2) {
+            const nx0 = P[0][0] * x[0] + P[0][1] * x[1] + q[0];
+            const nx1 = P[1][0] * x[0] + P[1][1] * x[1] + q[1];
+            x[0] = nx0;
+            x[1] = nx1;
+          } else if (dim === 3) {
+            const nx0 = P[0][0] * x[0] + P[0][1] * x[1] + P[0][2] * x[2] + q[0];
+            const nx1 = P[1][0] * x[0] + P[1][1] * x[1] + P[1][2] * x[2] + q[1];
+            const nx2 = P[2][0] * x[0] + P[2][1] * x[1] + P[2][2] * x[2] + q[2];
+            x[0] = nx0;
+            x[1] = nx1;
+            x[2] = nx2;
+          } else {
+            x[0] = P[0][0] * x[0] + q[0];
           }
-          x = solveLinearSystem(lhs, rhs);
         }
-        pts.push({ tS: i * dt, v: x[outIdx] });
+        let vOut = outDirect || 0;
+        for (let c = 0; c < dim; c += 1) vOut += outWeights[c] * x[c];
+        pts.push({ tS: i * dt, v: vOut });
       }
       return pts;
+    }
+
+    function findSettlingTimeFromPoints(pts, ySs, refAmp, relTol) {
+      if (!pts || pts.length < 2 || !(refAmp > 0) || !(relTol > 0)) return 0;
+      const band = relTol * refAmp;
+      const lastIdx = pts.length - 1;
+      if (Math.abs(pts[lastIdx].v - ySs) > band) {
+        return null; // Did not permanently settle within simulated horizon
+      }
+      let exitIdx = -1;
+      for (let i = lastIdx - 1; i >= 0; i -= 1) {
+        if (Math.abs(pts[i].v - ySs) > band) {
+          exitIdx = i;
+          break;
+        }
+      }
+      if (exitIdx < 0) return 0;
+      const p0 = pts[exitIdx];
+      const p1 = pts[exitIdx + 1];
+      const e0 = p0.v - ySs;
+      const e1 = p1.v - ySs;
+      let frac = 1;
+      if (e0 > band) {
+        frac = (e0 - band) / Math.max(e0 - e1, 1e-30);
+      } else if (e0 < -band) {
+        frac = (-e0 - band) / Math.max(e1 - e0, 1e-30);
+      }
+      frac = Math.max(0, Math.min(1, frac));
+      return p0.tS + frac * (p1.tS - p0.tS);
+    }
+
+    function solveMonotonicCrossing(evalFn, tLo, tHi, targetV, increasing) {
+      let lo = tLo;
+      let hi = tHi;
+      for (let iter = 0; iter < 56; iter += 1) {
+        const mid = 0.5 * (lo + hi);
+        const val = evalFn(mid);
+        if ((increasing && val < targetV) || (!increasing && val > targetV)) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return 0.5 * (lo + hi);
     }
 
     function findCutoffHz(cfg, fRef, passbandDb, isHighPass) {
@@ -663,37 +928,43 @@
       let qFactor = null;
       let rolloffDbDec = -20;
 
+      const rSrc = cfg.rSource || 0;
+      const rEsr = (cfg.cEsrMohm || 0) * 1e-3;
+
       if (topo === 'rc1_lp') {
-        const rEff = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
-        f0Hz = 1 / (TWO_PI * rEff * cfg.c1);
+        const rSer = cfg.r1 + rSrc;
+        const rPar = cfg.rLoad > 0 ? (rSer * cfg.rLoad) / (rSer + cfg.rLoad) : rSer;
+        f0Hz = 1 / (TWO_PI * Math.max((rPar + rEsr) * cfg.c1, 1e-18));
         rolloffDbDec = -20;
       } else if (topo === 'rc1_hp') {
         const rEff = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
-        f0Hz = 1 / (TWO_PI * rEff * cfg.c1);
+        f0Hz = 1 / (TWO_PI * Math.max((rEff + rSrc + rEsr) * cfg.c1, 1e-18));
         rolloffDbDec = 20;
       } else if (topo === 'rc2') {
-        const tauSum = cfg.r1 * cfg.c1 + cfg.r2 * cfg.c2 + cfg.r1 * cfg.c2;
-        f0Hz = 1 / (TWO_PI * tauSum);
+        const r1Ser = cfg.r1 + rSrc;
+        const tauSum = r1Ser * cfg.c1 + cfg.r2 * cfg.c2 + r1Ser * cfg.c2;
+        f0Hz = 1 / (TWO_PI * Math.max(tauSum, 1e-18));
         rolloffDbDec = -40;
       } else if (topo === 'rc3') {
-        const tauSum = cfg.r1 * (cfg.c1 + cfg.c2 + cfg.c3) + cfg.r2 * (cfg.c2 + cfg.c3) + cfg.r3 * cfg.c3;
-        f0Hz = 1 / (TWO_PI * tauSum);
+        const r1Ser = cfg.r1 + rSrc;
+        const tauSum = r1Ser * (cfg.c1 + cfg.c2 + cfg.c3) + cfg.r2 * (cfg.c2 + cfg.c3) + cfg.r3 * cfg.c3;
+        f0Hz = 1 / (TWO_PI * Math.max(tauSum, 1e-18));
         rolloffDbDec = -60;
       } else if (topo === 'lc' || topo === 'rl_lp') {
         f0Hz = 1 / (TWO_PI * Math.sqrt(cfg.l * cfg.c1));
         const z0 = Math.sqrt(cfg.l / cfg.c1);
-        const damping = (cfg.rLoad > 0 ? z0 / cfg.rLoad : 0) + cfg.r1 / z0;
-        qFactor = damping > 1e-9 ? 1 / damping : 100;
+        const damping = (cfg.rLoad > 0 ? z0 / cfg.rLoad : 0) + (cfg.r1 + rSrc + rEsr) / z0;
+        qFactor = damping > 1e-9 ? Math.min(1 / damping, 1e4) : 1e4;
         rolloffDbDec = -40;
       } else if (topo === 'pi_clc') {
         f0Hz = 1 / (TWO_PI * Math.sqrt(cfg.l * cfg.c2));
         const z0 = Math.sqrt(cfg.l / cfg.c2);
-        const damping = (cfg.rLoad > 0 ? z0 / cfg.rLoad : 0) + (cfg.r1 + cfg.rSource) / z0;
-        qFactor = damping > 1e-9 ? 1 / damping : 100;
-        rolloffDbDec = cfg.rSource > 0 ? -60 : -40;
+        const damping = (cfg.rLoad > 0 ? z0 / cfg.rLoad : 0) + (cfg.r1 + rSrc + rEsr) / z0;
+        qFactor = damping > 1e-9 ? Math.min(1 / damping, 1e4) : 1e4;
+        rolloffDbDec = rSrc > 0 ? -60 : -40;
       } else if (topo === 'pi_crc') {
-        f0Hz = 1 / (TWO_PI * cfg.r1 * cfg.c2);
-        rolloffDbDec = cfg.rSource > 0 ? -40 : -20;
+        f0Hz = 1 / (TWO_PI * Math.max((cfg.r1 + rEsr) * cfg.c2, 1e-18));
+        rolloffDbDec = rSrc > 0 ? -40 : -20;
       } else if (topo === 'twin_t') {
         f0Hz = 1 / (TWO_PI * cfg.r1 * cfg.c1);
         qFactor = 0.25;
@@ -707,10 +978,10 @@
       let fcHz = f0Hz;
       if (topo === 'twin_t') {
         fcHz = f0Hz;
-      } else if (topo === 'rc1_lp' || topo === 'rc1_hp') {
+      } else if ((topo === 'rc1_lp' || topo === 'rc1_hp') && !(cfg.cEsrMohm > 0) && !(cfg.cEslNh > 0)) {
         fcHz = f0Hz;
       } else {
-        fcHz = findCutoffHz(cfg, f0Hz, passbandDb, false);
+        fcHz = findCutoffHz(cfg, f0Hz, passbandDb, topo === 'rc1_hp');
       }
 
       // Logarithmic Bode sweep (160 base points + exact f0Hz/fcHz injection)
@@ -743,42 +1014,183 @@
       const peakingDb = Math.max(0, maxMagDb - passbandDb);
       const resonanceWarning = (topo === 'lc' || topo === 'pi_clc' || topo === 'rl_lp') && peakingDb > 3.0;
 
-      // Time-domain metrics & step response
+      // Time-domain metrics & step response (computed directly from true topology step response y(t))
       const tauS = 1 / (TWO_PI * Math.max(fcHz, 1e-6));
-      let tEnd = Math.max(tauS * 10, 1e-9);
-      if (topo === 'lc' || topo === 'pi_clc') {
-        const qClamp = Math.min(Math.max(qFactor || 0.7, 0.5), 12);
-        tEnd = Math.max(tauS * (6 + 2.5 * qClamp), 1e-9);
-      }
-      const stepPoints = simulateStepResponse(cfg, tEnd, 120);
+      const TOL_99 = 0.01;
+      const TOL_12BIT = 1 / 4096;
+      const TOL_16BIT = 1 / 65536;
 
-      // Compute 10%-90% rise time & settling times
-      const dcGain = topo === 'rc1_hp' ? 1 : Math.pow(10, dcEval.magDb / 20);
-      let riseTime10_90S = 2.1972 * tauS;
-      if (topo !== 'rc1_hp' && topo !== 'twin_t' && dcGain > 1e-4) {
-        let t10 = null;
-        let t90 = null;
-        for (let i = 1; i < stepPoints.length; i += 1) {
-          const prev = stepPoints[i - 1].v / dcGain;
-          const cur = stepPoints[i].v / dcGain;
-          if (t10 == null && prev < 0.1 && cur >= 0.1) {
-            const frac = (0.1 - prev) / Math.max(cur - prev, 1e-12);
-            t10 = stepPoints[i - 1].tS + frac * (stepPoints[i].tS - stepPoints[i - 1].tS);
-          }
-          if (t90 == null && prev < 0.9 && cur >= 0.9) {
-            const frac = (0.9 - prev) / Math.max(cur - prev, 1e-12);
-            t90 = stepPoints[i - 1].tS + frac * (stepPoints[i].tS - stepPoints[i - 1].tS);
-            break;
-          }
-        }
-        if (t10 != null && t90 != null && t90 > t10) {
-          riseTime10_90S = t90 - t10;
-        }
+      const steadyStateV = computeExactSteadyState(cfg);
+      let refAmp = Math.abs(steadyStateV);
+      if (topo === 'rc1_hp') {
+        const rEffHp = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
+        const rEsrHp = (cfg.cEsrMohm || 0) * 1e-3;
+        refAmp = rEffHp / Math.max(rEffHp + (cfg.rSource || 0) + rEsrHp, 1e-18);
       }
 
-      const settle99S = 4.6052 * tauS;
-      const settle12BitS = 8.3178 * tauS;
-      const settle16BitS = 11.0904 * tauS;
+      let tauEnv = tauS;
+      let maxOscOmega = 0;
+      let undamped = false;
+      let ssModel = null;
+      let settle99S = 0;
+      let settle12BitS = 0;
+      let settle16BitS = 0;
+      let riseTime10_90S = null;
+      let riseTimeApplicable = true;
+      let riseTimeMode = 'rise_10_90';
+      let notchRecovery90S = null;
+      let decayTime90_10S = null;
+
+      if (topo === 'rc1_lp') {
+        const rSer = cfg.r1 + rSrc;
+        const rPar = cfg.rLoad > 0 ? (rSer * cfg.rLoad) / (rSer + cfg.rLoad) : rSer;
+        tauEnv = Math.max((rPar + rEsr) * cfg.c1, 1e-18);
+        const fn = (t) => evalClosedFormStep(cfg, t);
+        const v0 = fn(0);
+        const frac0 = steadyStateV > 1e-12 ? Math.max(0, 1 - v0 / steadyStateV) : 1;
+        settle99S = frac0 <= TOL_99 ? 0 : solveMonotonicCrossing(fn, 0, 30 * tauEnv, steadyStateV * (1 - TOL_99), true);
+        settle12BitS = frac0 <= TOL_12BIT ? 0 : solveMonotonicCrossing(fn, 0, 30 * tauEnv, steadyStateV * (1 - TOL_12BIT), true);
+        settle16BitS = frac0 <= TOL_16BIT ? 0 : solveMonotonicCrossing(fn, 0, 30 * tauEnv, steadyStateV * (1 - TOL_16BIT), true);
+        const t10 = v0 >= 0.1 * steadyStateV ? 0 : solveMonotonicCrossing(fn, 0, 10 * tauEnv, 0.1 * steadyStateV, true);
+        const t90 = v0 >= 0.9 * steadyStateV ? 0 : solveMonotonicCrossing(fn, 0, 10 * tauEnv, 0.9 * steadyStateV, true);
+        riseTime10_90S = Math.max(0, t90 - t10);
+      } else if (topo === 'rc1_hp') {
+        const rEffHp = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
+        tauEnv = Math.max((rEffHp + rSrc + rEsr) * cfg.c1, 1e-18);
+        const fn = (t) => evalClosedFormStep(cfg, t);
+        settle99S = solveMonotonicCrossing(fn, 0, 30 * tauEnv, refAmp * TOL_99, false);
+        settle12BitS = solveMonotonicCrossing(fn, 0, 30 * tauEnv, refAmp * TOL_12BIT, false);
+        settle16BitS = solveMonotonicCrossing(fn, 0, 30 * tauEnv, refAmp * TOL_16BIT, false);
+        const t90d = solveMonotonicCrossing(fn, 0, 10 * tauEnv, 0.9 * refAmp, false);
+        const t10d = solveMonotonicCrossing(fn, 0, 10 * tauEnv, 0.1 * refAmp, false);
+        decayTime90_10S = Math.max(0, t10d - t90d);
+        riseTime10_90S = null;
+        riseTimeApplicable = false;
+        riseTimeMode = 'hp_decay_90_10';
+      } else if (topo === 'twin_t') {
+        // Band-stop Twin-T notch: y(0+) = y_ss, dips to ~0.134*y_ss at t_min, then recovers monotonically to y_ss
+        const w0 = 1 / (cfg.r1 * cfg.c1);
+        tauEnv = (2 + Math.sqrt(3)) / w0;
+        const tMin = Math.log(7 + 4 * Math.sqrt(3)) / (2 * Math.sqrt(3) * w0);
+        const fn = (t) => evalClosedFormStep(cfg, t);
+        settle99S = solveMonotonicCrossing(fn, tMin, 30 * tauEnv, steadyStateV * (1 - TOL_99), true);
+        settle12BitS = solveMonotonicCrossing(fn, tMin, 30 * tauEnv, steadyStateV * (1 - TOL_12BIT), true);
+        settle16BitS = solveMonotonicCrossing(fn, tMin, 30 * tauEnv, steadyStateV * (1 - TOL_16BIT), true);
+        notchRecovery90S = solveMonotonicCrossing(fn, tMin, 15 * tauEnv, steadyStateV * 0.9, true);
+        riseTime10_90S = null;
+        riseTimeApplicable = false;
+        riseTimeMode = 'notch_recovery_90';
+      } else {
+        ssModel = buildStateSpaceModel(cfg);
+        const modes = analyzeStateSpaceModes(ssModel);
+        tauEnv = modes.tauEnv;
+        maxOscOmega = modes.maxOscOmega;
+        undamped = maxOscOmega > 0 && modes.rawMinDecayRate <= 1e-10 * maxOscOmega;
+
+        const oscPeriod = maxOscOmega > 0 ? TWO_PI / maxOscOmega : 0;
+        if (undamped) {
+          settle99S = null;
+          settle12BitS = null;
+          settle16BitS = null;
+          const risePts = simulateStepResponse(cfg, oscPeriod * 1.5, 400, ssModel);
+          let t10 = null;
+          let t90 = null;
+          for (let i = 1; i < risePts.length; i += 1) {
+            const prev = risePts[i - 1].v / steadyStateV;
+            const cur = risePts[i].v / steadyStateV;
+            if (t10 == null && prev < 0.1 && cur >= 0.1) {
+              const frac = (0.1 - prev) / Math.max(cur - prev, 1e-12);
+              t10 = risePts[i - 1].tS + frac * (risePts[i].tS - risePts[i - 1].tS);
+            }
+            if (t90 == null && prev < 0.9 && cur >= 0.9) {
+              const frac = (0.9 - prev) / Math.max(cur - prev, 1e-12);
+              t90 = risePts[i - 1].tS + frac * (risePts[i].tS - risePts[i - 1].tS);
+              break;
+            }
+          }
+          riseTime10_90S = t10 != null && t90 != null && t90 >= t10 ? t90 - t10 : 2.1972 * tauS;
+        } else {
+          let tKpiEnd = Math.max(28 * tauEnv, 15 * tauS, 1e-9);
+          const MAX_KPI_STEPS = 120000;
+          let kpiSteps = 1200;
+          if (oscPeriod > 0) {
+            const desiredOscSteps = Math.ceil((tKpiEnd / oscPeriod) * 64);
+            if (desiredOscSteps <= MAX_KPI_STEPS) {
+              kpiSteps = Math.max(kpiSteps, desiredOscSteps);
+            } else {
+              // Ultra-high-Q nearly lossless tank: simulate 3,000 crisp cycles at 40 pts/cycle
+              tKpiEnd = (MAX_KPI_STEPS / 40) * oscPeriod;
+              kpiSteps = MAX_KPI_STEPS;
+            }
+          }
+          const fastTau = Math.max(Math.min(tauS, tauEnv), tKpiEnd / 20000);
+          kpiSteps = Math.min(MAX_KPI_STEPS, Math.max(kpiSteps, Math.ceil(tKpiEnd / (fastTau / 32))));
+
+          const kpiPts = simulateStepResponse(cfg, tKpiEnd, kpiSteps, ssModel);
+
+          const fallbackEnvSettle = (tol) => {
+            const wn = Math.hypot(modes.minDecayRate, maxOscOmega);
+            const sinPhi = wn > 0 && maxOscOmega > 0 ? Math.max(0.1, maxOscOmega / wn) : 1;
+            return Math.log(1 / (tol * sinPhi)) * tauEnv;
+          };
+
+          const s99 = findSettlingTimeFromPoints(kpiPts, steadyStateV, refAmp, TOL_99);
+          const s12 = findSettlingTimeFromPoints(kpiPts, steadyStateV, refAmp, TOL_12BIT);
+          const s16 = findSettlingTimeFromPoints(kpiPts, steadyStateV, refAmp, TOL_16BIT);
+          settle99S = s99 != null ? s99 : fallbackEnvSettle(TOL_99);
+          settle12BitS = s12 != null ? s12 : fallbackEnvSettle(TOL_12BIT);
+          settle16BitS = s16 != null ? s16 : fallbackEnvSettle(TOL_16BIT);
+
+          if (refAmp > 1e-6) {
+            const tRiseEnd = oscPeriod > 0 ? Math.min(tKpiEnd, oscPeriod * 1.5) : Math.min(tKpiEnd, Math.max(tauEnv * 6, tauS * 8));
+            const risePts = tKpiEnd > tRiseEnd * 40
+              ? simulateStepResponse(cfg, tRiseEnd, 600, ssModel)
+              : kpiPts;
+            let t10 = risePts[0].v / steadyStateV >= 0.1 ? 0 : null;
+            let t90 = risePts[0].v / steadyStateV >= 0.9 ? 0 : null;
+            for (let i = 1; i < risePts.length; i += 1) {
+              const prev = risePts[i - 1].v / steadyStateV;
+              const cur = risePts[i].v / steadyStateV;
+              if (t10 == null && prev < 0.1 && cur >= 0.1) {
+                const frac = (0.1 - prev) / Math.max(cur - prev, 1e-12);
+                t10 = risePts[i - 1].tS + frac * (risePts[i].tS - risePts[i - 1].tS);
+              }
+              if (t90 == null && prev < 0.9 && cur >= 0.9) {
+                const frac = (0.9 - prev) / Math.max(cur - prev, 1e-12);
+                t90 = risePts[i - 1].tS + frac * (risePts[i].tS - risePts[i - 1].tS);
+                break;
+              }
+            }
+            riseTime10_90S = t10 != null && t90 != null && t90 >= t10 ? t90 - t10 : 2.1972 * tauS;
+          } else {
+            riseTime10_90S = 2.1972 * tauS;
+          }
+        }
+      }
+
+      // Choose sensible plot horizon so plotted step response is visually crisp & consistent with KPIs
+      let tEnd;
+      if (undamped && maxOscOmega > 0) {
+        tEnd = Math.max(6 * (TWO_PI / maxOscOmega), 1e-9);
+      } else {
+        tEnd = Math.max((settle12BitS > 0 ? settle12BitS * 1.12 : tauEnv * 10), tauS * 10, 1e-9);
+        if (maxOscOmega > 0 && (qFactor || 0) > 0.8) {
+          const oscPeriod = TWO_PI / maxOscOmega;
+          const maxPlotWindow = Math.max(12 * oscPeriod, tauS * 10);
+          if (tEnd > maxPlotWindow) {
+            tEnd = maxPlotWindow;
+          }
+        }
+      }
+      let plotPointsCount = 240;
+      if (maxOscOmega > 0) {
+        const oscPeriod = TWO_PI / maxOscOmega;
+        plotPointsCount = Math.max(280, Math.min(600, Math.ceil((tEnd / oscPeriod) * 40)));
+      } else if (topo === 'twin_t') {
+        plotPointsCount = 360;
+      }
+      const stepPoints = simulateStepResponse(cfg, tEnd, plotPointsCount, ssModel);
+      const settle12BitBeyondPlot = Number.isFinite(settle12BitS) && settle12BitS > tEnd * 1.001;
 
       return {
         config: cfg,
@@ -789,7 +1201,16 @@
         passbandDb,
         notchDepthDb: topo === 'twin_t' ? evalAtFreq(cfg, f0Hz).magDb : null,
         tauS,
+        tauEnvelopeS: tauEnv,
+        undamped,
+        steadyStateV,
+        stepWindowS: tEnd,
+        settle12BitBeyondPlot,
         riseTime10_90S,
+        riseTimeApplicable,
+        riseTimeMode,
+        notchRecovery90S,
+        decayTime90_10S,
         settle99S,
         settle12BitS,
         settle16BitS,
@@ -803,21 +1224,50 @@
       };
     }
 
-    function solveComponentFromTarget(topology, targetFreqHz, fixedC_F) {
+    function candidateE24Around(val) {
+      if (!Number.isFinite(val) || val <= 0) return [];
+      const exp = Math.floor(Math.log10(val));
+      const cands = [];
+      for (let shift = -1; shift <= 1; shift += 1) {
+        const scale = Math.pow(10, exp + shift);
+        for (let i = 0; i < E24_MANTISSAS.length; i += 1) {
+          cands.push(Number((E24_MANTISSAS[i] * scale).toPrecision(3)));
+        }
+      }
+      cands.sort((a, b) => Math.abs(a - val) - Math.abs(b - val));
+      return cands.slice(0, 4);
+    }
+
+    function solveComponentFromTarget(topology, targetFreqHz, fixedC_F, rawCfg) {
       const topo = TOPOLOGIES[topology] ? topology : 'rc1_lp';
       const f = Number(targetFreqHz);
-      const c = Number(fixedC_F);
+      const baseCfg = rawCfg && typeof rawCfg === 'object'
+        ? normalizeCfg(Object.assign({}, rawCfg, { topology: topo }))
+        : null;
+      const cFromCfg = baseCfg
+        ? ((topo === 'pi_clc' || topo === 'pi_crc') ? baseCfg.c2 : baseCfg.c1)
+        : NaN;
+      const c = (topo === 'pi_clc' || topo === 'pi_crc') && Number.isFinite(cFromCfg) && cFromCfg > 0
+        ? cFromCfg
+        : (Number(fixedC_F) > 0 ? Number(fixedC_F) : cFromCfg);
       if (!Number.isFinite(f) || f <= 0 || !Number.isFinite(c) || c <= 0) {
         return null;
       }
+      const fmtSignedPct = (pct) => {
+        if (!Number.isFinite(pct)) return '0.0%';
+        const rounded = Math.abs(pct) < 0.05 ? 0 : pct;
+        return (rounded > 0 ? '+' : '') + rounded.toFixed(1) + '%';
+      };
 
       if (topo === 'lc' || topo === 'pi_clc' || topo === 'rl_lp') {
         const exactL_H = 1 / (Math.pow(TWO_PI * f, 2) * c);
         const e24L_H = nearestE24(exactL_H);
         const actualFreqHz = 1 / (TWO_PI * Math.sqrt(e24L_H * c));
         const errorPct = ((actualFreqHz - f) / f) * 100;
+        const cLabel = topo === 'pi_clc' && baseCfg ? 'C2=' : 'C=';
         return {
           topology: topo,
+          targetFreqHz: f,
           solvedParam: 'l',
           exactL_H,
           e24L_H,
@@ -825,12 +1275,142 @@
           e24R_Ohm: null,
           actualFreqHz,
           errorPct,
-          summary: '目标 ' + formatSI(f, 'Hz') + ' + C=' + formatSI(c, 'F') + ' → 推荐电感 L=' + formatSI(e24L_H, 'H') + '（实际 ' + formatSI(actualFreqHz, 'Hz') + '）',
+          summary:
+            '目标 ' + formatSI(f, 'Hz') + ' + ' + cLabel + formatSI(c, 'F') +
+            ' → 推荐电感 L=' + formatSI(e24L_H, 'H') +
+            '（E24，实际 f0=' + formatSI(actualFreqHz, 'Hz') +
+            '，偏差 ' + fmtSignedPct(errorPct) + '）',
         };
       }
 
-      // Coupled RC ladder -3 dB factors for equal R, C stages:
-      // rc1: 1.0, rc2: 0.37424, rc3: 0.19597, twin_t: 1.0 (notch f0)
+      // Twin-T notch center frequency is strictly f0 = 1 / (2*pi*R1*C1) regardless of loading
+      if (topo === 'twin_t') {
+        const c1Use = baseCfg ? baseCfg.c1 : c;
+        const exactR_Ohm = 1 / (TWO_PI * f * c1Use);
+        const e24R_Ohm = nearestE24(exactR_Ohm);
+        const actualFreqHz = 1 / (TWO_PI * e24R_Ohm * c1Use);
+        const errorPct = ((actualFreqHz - f) / f) * 100;
+        return {
+          topology: topo,
+          targetFreqHz: f,
+          solvedParam: 'r1',
+          exactR_Ohm,
+          e24R_Ohm,
+          exactL_H: null,
+          e24L_H: null,
+          actualFreqHz,
+          errorPct,
+          summary:
+            '目标 ' + formatSI(f, 'Hz') + ' + C=' + formatSI(c1Use, 'F') +
+            ' → 推荐电阻 R=' + formatSI(e24R_Ohm, 'Ω') +
+            '（E24，实际 f0=' + formatSI(actualFreqHz, 'Hz') +
+            '，偏差 ' + fmtSignedPct(errorPct) + '）',
+        };
+      }
+
+      // Check whether full-circuit -3 dB numerical inversion is needed (unequal C1/C2/C3, pi_crc, or non-zero R_source/R_load/ESR/ESL)
+      const needsFullSolve = Boolean(baseCfg) && (
+        topo === 'pi_crc' ||
+        baseCfg.rSource > 0 ||
+        baseCfg.rLoad > 0 ||
+        baseCfg.cEsrMohm > 0 ||
+        baseCfg.cEslNh > 0 ||
+        (topo === 'rc2' && Math.abs(baseCfg.c2 - baseCfg.c1) > 1e-18 * Math.max(baseCfg.c1, baseCfg.c2)) ||
+        (topo === 'rc3' && (
+          Math.abs(baseCfg.c2 - baseCfg.c1) > 1e-18 * Math.max(baseCfg.c1, baseCfg.c2) ||
+          Math.abs(baseCfg.c3 - baseCfg.c1) > 1e-18 * Math.max(baseCfg.c1, baseCfg.c3)
+        ))
+      );
+
+      if (needsFullSolve) {
+        const isHp = topo === 'rc1_hp';
+        const cfgWithR = (rVal) => {
+          if (topo === 'rc3') return Object.assign({}, baseCfg, { r1: rVal, r2: rVal, r3: rVal });
+          if (topo === 'rc2') return Object.assign({}, baseCfg, { r1: rVal, r2: rVal });
+          return Object.assign({}, baseCfg, { r1: rVal });
+        };
+        const evalFcOfR = (rVal) => {
+          const cTest = cfgWithR(rVal);
+          const fSeed = Math.max(1e-4, Math.min(1e10, 1 / (TWO_PI * Math.max(rVal, 1e-6) * c)));
+          const dc = evalAtFreq(cTest, Math.max(1e-5, Math.min(f, fSeed) * 1e-4));
+          const hf = evalAtFreq(cTest, Math.min(1e11, Math.max(f, fSeed) * 1e4));
+          const pb = isHp ? hf.magDb : dc.magDb;
+          return findCutoffHz(cTest, fSeed, pb, isHp);
+        };
+
+        const rMin = 1e-2;
+        const rMax = 1e9;
+        const fcHi = evalFcOfR(rMin);
+        const fcLo = evalFcOfR(rMax);
+        let exactR_Ohm;
+        let boundClamped = false;
+        if (f >= fcHi) {
+          exactR_Ohm = rMin;
+          boundClamped = f > fcHi * 1.03;
+        } else if (f <= fcLo) {
+          exactR_Ohm = rMax;
+          boundClamped = f < fcLo * 0.97;
+        } else {
+          let lo = Math.log10(rMin);
+          let hi = Math.log10(rMax);
+          for (let iter = 0; iter < 44; iter += 1) {
+            const mid = 0.5 * (lo + hi);
+            const fcMid = evalFcOfR(Math.pow(10, mid));
+            if (fcMid > f) {
+              lo = mid;
+            } else {
+              hi = mid;
+            }
+          }
+          exactR_Ohm = Math.pow(10, 0.5 * (lo + hi));
+        }
+
+        const cands = candidateE24Around(exactR_Ohm);
+        let e24R_Ohm = nearestE24(exactR_Ohm);
+        let actualFreqHz = evalFcOfR(e24R_Ohm);
+        let bestAbsErr = Math.abs(actualFreqHz - f);
+        for (let i = 0; i < cands.length; i += 1) {
+          const fcCand = evalFcOfR(cands[i]);
+          const errCand = Math.abs(fcCand - f);
+          if (errCand < bestAbsErr) {
+            bestAbsErr = errCand;
+            e24R_Ohm = cands[i];
+            actualFreqHz = fcCand;
+          }
+        }
+        const errorPct = ((actualFreqHz - f) / f) * 100;
+        let capTag = 'C=' + formatSI(c, 'F');
+        if (topo === 'pi_crc') {
+          capTag = Math.abs(baseCfg.c1 - baseCfg.c2) > 1e-18
+            ? ('C1=' + formatSI(baseCfg.c1, 'F') + '/C2=' + formatSI(baseCfg.c2, 'F'))
+            : ('C2=' + formatSI(baseCfg.c2, 'F'));
+        } else if (topo === 'rc2' && Math.abs(baseCfg.c1 - baseCfg.c2) > 1e-18) {
+          capTag = 'C1=' + formatSI(baseCfg.c1, 'F') + '/C2=' + formatSI(baseCfg.c2, 'F');
+        } else if (topo === 'rc3' && (Math.abs(baseCfg.c1 - baseCfg.c2) > 1e-18 || Math.abs(baseCfg.c1 - baseCfg.c3) > 1e-18)) {
+          capTag = 'C1..C3';
+        }
+        return {
+          topology: topo,
+          targetFreqHz: f,
+          solvedParam: 'r1',
+          exactR_Ohm,
+          e24R_Ohm,
+          exactL_H: null,
+          e24L_H: null,
+          actualFreqHz,
+          errorPct,
+          boundClamped,
+          summary:
+            '目标 ' + formatSI(f, 'Hz') + ' + ' + capTag +
+            ' → 推荐电阻 R=' + formatSI(e24R_Ohm, 'Ω') +
+            '（E24，实际 fc=' + formatSI(actualFreqHz, 'Hz') +
+            '，偏差 ' + fmtSignedPct(errorPct) +
+            (boundClamped ? '，受源内阻/负载限制' : '') + '）',
+        };
+      }
+
+      // Coupled RC ladder -3 dB factors for unloaded equal R, C stages:
+      // rc1: 1.0, rc2: 0.37424, rc3: 0.19597
       let factor = 1.0;
       if (topo === 'rc2') factor = 0.37424;
       else if (topo === 'rc3') factor = 0.19597;
@@ -842,6 +1422,7 @@
 
       return {
         topology: topo,
+        targetFreqHz: f,
         solvedParam: 'r1',
         exactR_Ohm,
         e24R_Ohm,
@@ -849,7 +1430,11 @@
         e24L_H: null,
         actualFreqHz,
         errorPct,
-        summary: '目标 ' + formatSI(f, 'Hz') + ' + C=' + formatSI(c, 'F') + ' → 推荐电阻 R=' + formatSI(e24R_Ohm, 'Ω') + '（E24，实际 ' + formatSI(actualFreqHz, 'Hz') + '，偏差 ' + errorPct.toFixed(1) + '%）',
+        summary:
+          '目标 ' + formatSI(f, 'Hz') + ' + C=' + formatSI(c, 'F') +
+          ' → 推荐电阻 R=' + formatSI(e24R_Ohm, 'Ω') +
+          '（E24，实际 fc=' + formatSI(actualFreqHz, 'Hz') +
+          '，偏差 ' + fmtSignedPct(errorPct) + '）',
       };
     }
 

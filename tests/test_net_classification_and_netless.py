@@ -104,7 +104,7 @@ def test_unassigned_primitives_never_get_same_net_clearance():
     assert not result.patches
 
 
-def test_named_rail_isolated_and_patch_blocked():
+def test_named_rail_isolated_and_patch_blocked(enable_trace_widening):
     rail = "VCC_33"
     board = board_with_tracks([])
     board.traces = [TraceSegment(rail, "Top", (0, 0), (10, 0), 1)]

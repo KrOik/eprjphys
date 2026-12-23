@@ -58,7 +58,10 @@ const PerformanceGuard = {
   applyPayload(body, guard) { body.performance_mode = guard.performanceMode; return body; },
   mergeRequestOptions: options => options,
 };
-const nextPoll = (fn, ms) => { assert.equal(ms, 280); queueMicrotask(fn); };
+const nextPoll = (fn, ms) => {
+  assert.ok(ms === 0 || (ms >= 320 && ms <= 750), 'unexpected poll/yield delay ' + ms);
+  queueMicrotask(fn);
+};
 global.setTimeout = nextPoll;
 const frame = (seq, item_key, patch) => ({seq, item_key, patch, at_ms: seq});
 """
@@ -749,7 +752,10 @@ def test_status_dotfield_animates_determinate_indeterminate_done_and_reduced_mot
     global.cancelAnimationFrame = id => { if (rafQueue.delete(id)) cancelled++; };
     const timers = [];
     global.setTimeout = (fn, ms) => {
-      if (ms === 280) { queueMicrotask(fn); return 0; }
+      if (ms === 0 || (ms >= 320 && ms <= 750 && ms !== 380)) {
+        queueMicrotask(fn);
+        return 0;
+      }
       const id = timers.length + 1;
       timers.push({ id, fn, ms, cleared: false });
       return id;

@@ -13,9 +13,28 @@
     const host = root.ownerDocument.defaultView;
     const dialog = body.parentElement;
     const box = root.querySelector('[id$="_dialog_box"]');
+    const BREAKER_WINDOW_MS = 1000;
+    const BREAKER_MAX_TRIGGERS = 12;
+    const BREAKER_COOLDOWN_MS = 2000;
     let previous = null;
     let maximizedBox = null;
     let startingDrag = false;
+    let syncing = false;
+    let disposed = false;
+    let breakerOpen = false;
+    let triggerTimestamps = [];
+    let cooldownTimer = 0;
+
+    function hostSetTimeout(fn, ms) {
+      return typeof host?.setTimeout === 'function' ? host.setTimeout(fn, ms) : setTimeout(fn, ms);
+    }
+
+    function hostClearTimeout(id) {
+      if (!id) return;
+      if (typeof host?.clearTimeout === 'function') host.clearTimeout(id);
+      else clearTimeout(id);
+    }
+
     function restore() {
       if (!previous) return;
       // The native restore button may already have restored the normal bounds.
@@ -29,22 +48,67 @@
       else root.setAttribute('esc', previous.esc);
       previous = null;
     }
-    function sync() {
-      if (startingDrag) return;
-      if (body.style.display !== 'none' && !body.hidden) return restore();
-      if (host.getComputedStyle(root).display !== 'flex') return;
-      if (!previous) previous = { display: root.style.display, esc: root.getAttribute('esc') };
-      // EDA folds the inner dialog but leaves its maximized hit area intact.
-      // Its right-edge calculation also treats "100%" as 100 pixels.
-      if (box && !maximizedBox && dialog.dataset.maximized === 'true') {
-        const { width, height, top } = box.style;
-        maximizedBox = { width, height, top, left: '0px' };
-        box.style.width = box.style.height = 'auto';
-        box.style.left = Math.max(0, host.innerWidth - dialog.offsetWidth) + 'px';
-      }
-      root.style.display = 'grid';
-      root.setAttribute('esc', 'false');
+
+    let observer = null;
+    function attachObservers() {
+      if (disposed || !observer) return;
+      observer.observe(body, { attributes: true, attributeFilter: ['style', 'hidden'] });
+      // showIFrame restores display:flex even if the body is still folded.
+      observer.observe(root, { attributes: true, attributeFilter: ['style'] });
     }
+
+    function sync() {
+      if (syncing || disposed || startingDrag) return;
+      syncing = true;
+      try {
+        if (body.style.display !== 'none' && !body.hidden) {
+          restore();
+          return;
+        }
+        if (host.getComputedStyle(root).display !== 'flex') return;
+        if (!previous) previous = { display: root.style.display, esc: root.getAttribute('esc') };
+        // EDA folds the inner dialog but leaves its maximized hit area intact.
+        // Its right-edge calculation also treats "100%" as 100 pixels.
+        if (box && !maximizedBox && dialog.dataset.maximized === 'true') {
+          const { width, height, top } = box.style;
+          maximizedBox = { width, height, top, left: '0px' };
+          box.style.width = box.style.height = 'auto';
+          box.style.left = Math.max(0, host.innerWidth - dialog.offsetWidth) + 'px';
+        }
+        root.style.display = 'grid';
+        root.setAttribute('esc', 'false');
+      } finally {
+        try { observer?.takeRecords?.(); } catch (_) {}
+        syncing = false;
+      }
+    }
+
+    function onObservedMutation() {
+      if (syncing || disposed || startingDrag || breakerOpen) return;
+      const now = Date.now();
+      const cutoff = now - BREAKER_WINDOW_MS;
+      while (triggerTimestamps.length > 0 && triggerTimestamps[0] < cutoff) {
+        triggerTimestamps.shift();
+      }
+      triggerTimestamps.push(now);
+      if (triggerTimestamps.length > BREAKER_MAX_TRIGGERS) {
+        // Break potential MutationObserver <-> parent React style.display thrash loops.
+        breakerOpen = true;
+        observer.disconnect();
+        triggerTimestamps = [];
+        hostClearTimeout(cooldownTimer);
+        cooldownTimer = hostSetTimeout(() => {
+          cooldownTimer = 0;
+          breakerOpen = false;
+          if (disposed) return;
+          attachObservers();
+          sync();
+        }, BREAKER_COOLDOWN_MS);
+        return;
+      }
+      sync();
+    }
+
     // The native mousedown handler looks up the top flex dialog and refuses
     // maximized windows. Only expose it for that lookup, never for keydown.
     function finishDragStart() {
@@ -58,14 +122,12 @@
       startingDrag = true;
       if (maximizedBox) dialog.dataset.maximized = 'false';
       root.style.display = 'flex';
-      host.setTimeout(finishDragStart, 0); // Fallback if propagation stops.
+      hostSetTimeout(finishDragStart, 0); // Fallback if propagation stops.
     }
     root.addEventListener('mousedown', prepareDrag, true);
     root.addEventListener('mousedown', finishDragStart);
-    const observer = new MutationObserver(sync);
-    observer.observe(body, { attributes: true, attributeFilter: ['style', 'hidden'] });
-    // showIFrame restores display:flex even if the body is still folded.
-    observer.observe(root, { attributes: true, attributeFilter: ['style'] });
+    observer = new MutationObserver(onObservedMutation);
+    attachObservers();
     let revealSubscription;
     try {
       revealSubscription = eda.sys_MessageBus?.subscribe('eprjphys.panel.reveal', id => {
@@ -76,6 +138,9 @@
       });
     } catch (_) { /* Standalone iframe without the EDA bus. */ }
     window.addEventListener('pagehide', () => {
+      disposed = true;
+      hostClearTimeout(cooldownTimer);
+      cooldownTimer = 0;
       try { revealSubscription?.cancel?.(); } catch (_) {}
       observer.disconnect();
       root.removeEventListener('mousedown', prepareDrag, true);

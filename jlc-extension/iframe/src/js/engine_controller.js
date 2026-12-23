@@ -63,6 +63,7 @@
     let activityTimer = null;
     const StatusDotField = (() => {
       const GAP = 6;
+      const MIN_FRAME_MS = 50; // <= 20 fps cap to spare EasyEDA's shared main thread
       let active = false,
         known = false,
         doneFade = false,
@@ -70,9 +71,16 @@
         shown = 0,
         rafId = 0,
         doneTimer = 0,
-        frame = 0;
+        frame = 0,
+        lastPaintMs = -Infinity;
       let W = 0,
         H = 0,
+        cachedW = 0,
+        cachedH = 0,
+        measuredThisRun = false,
+        resizeObserver = null,
+        observedCanvas = null,
+        visibilityBound = false,
         dpr = 1,
         dots = [];
       let ink = 'rgb(38, 38, 38)',
@@ -82,6 +90,64 @@
         return typeof window !== 'undefined' &&
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+
+      function isDocumentHidden() {
+        return typeof document !== 'undefined' && Boolean(document.hidden);
+      }
+
+      function scheduleNextFrame() {
+        if (rafId || (!active && !doneFade) || isDocumentHidden() || isReducedMotion()) return;
+        if (typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(tick);
+        }
+      }
+
+      function ensureVisibilityListener() {
+        if (visibilityBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+          return;
+        }
+        visibilityBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (isDocumentHidden()) {
+            if (rafId && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(rafId);
+            }
+            rafId = 0;
+            return;
+          }
+          if (active || doneFade) {
+            lastPaintMs = -Infinity;
+            if (isReducedMotion()) paint(0);
+            else scheduleNextFrame();
+          }
+        });
+      }
+
+      function ensureResizeObserver(cv) {
+        if (!cv || typeof ResizeObserver !== 'function') return;
+        if (resizeObserver && observedCanvas === cv) return;
+        try {
+          if (resizeObserver) resizeObserver.disconnect();
+          observedCanvas = cv;
+          resizeObserver = new ResizeObserver((entries) => {
+            const entry = entries && entries[entries.length - 1];
+            if (!entry || !entry.contentRect) return;
+            const nw = Number(entry.contentRect.width) || 0;
+            const nh = Number(entry.contentRect.height) || 0;
+            cachedW = nw;
+            cachedH = nh;
+            measuredThisRun = true;
+            if (nw >= 36 && nh >= 12 && (active || doneFade) && !isDocumentHidden()) {
+              if (isReducedMotion()) paint(0);
+              else scheduleNextFrame();
+            }
+          });
+          resizeObserver.observe(cv);
+        } catch (_) {
+          resizeObserver = null;
+          observedCanvas = null;
+        }
       }
 
       function colorWithAlpha(colorStr, alpha) {
@@ -111,11 +177,19 @@
 
       function ensureSize(cv) {
         dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-        const r = typeof cv.getBoundingClientRect === 'function' ? cv.getBoundingClientRect() : null;
-        if (!r || r.width < 36 || r.height < 12) return false;
-        if (r.width !== W || r.height !== H) {
-          W = r.width;
-          H = r.height;
+        ensureResizeObserver(cv);
+        // Never force synchronous layout on every rAF tick: rely on ResizeObserver
+        // and measure once per activation as a safe fallback.
+        if (!measuredThisRun) {
+          const r = typeof cv.getBoundingClientRect === 'function' ? cv.getBoundingClientRect() : null;
+          cachedW = r ? (Number(r.width) || 0) : 0;
+          cachedH = r ? (Number(r.height) || 0) : 0;
+          measuredThisRun = true;
+        }
+        if (cachedW < 36 || cachedH < 12) return false;
+        if (cachedW !== W || cachedH !== H) {
+          W = cachedW;
+          H = cachedH;
           cv.width = Math.round(W * dpr);
           cv.height = Math.round(H * dpr);
           const cols = Math.max(1, Math.floor((W - 4) / GAP));
@@ -143,18 +217,20 @@
       }
 
       function paint(now) {
+        if (isDocumentHidden()) return false;
         const field = $('edsStatusDotField');
         const cv = $('edsStatusDotCanvas');
         if (!field || !cv || typeof cv.getContext !== 'function') return false;
-        if (!ensureSize(cv)) return true;
+        if (!ensureSize(cv)) return false;
         const ctx = cv.getContext('2d');
         if (!ctx) return false;
-        if (frame++ % 30 === 0) readColors(field);
+        if (frame === 0) readColors(field);
+        frame += 1;
         const reduced = isReducedMotion();
         const T = now / 1000;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, W, H);
-        shown += (frac - shown) * (reduced ? 1 : 0.08);
+        shown += (frac - shown) * (reduced ? 1 : 0.24);
         const scan = ((T * 0.34) % 1.4) - 0.2;
         const gx = (known ? shown * 0.88 + 0.06 : scan) * W;
         const glowRadius = Math.max(28, H * 1.6);
@@ -202,10 +278,16 @@
 
       function tick(now) {
         rafId = 0;
-        if (!active && !doneFade) return;
-        const ok = paint(now);
-        if (ok && (active || doneFade) && !isReducedMotion() && typeof requestAnimationFrame === 'function') {
-          rafId = requestAnimationFrame(tick);
+        if ((!active && !doneFade) || isDocumentHidden()) return;
+        const ts = Number.isFinite(now) ? now : 0;
+        if (ts < lastPaintMs) lastPaintMs = -Infinity;
+        let ok = true;
+        if (ts - lastPaintMs >= MIN_FRAME_MS) {
+          lastPaintMs = ts;
+          ok = paint(ts);
+        }
+        if (ok && (active || doneFade) && !isDocumentHidden() && !isReducedMotion()) {
+          scheduleNextFrame();
         }
       }
 
@@ -219,6 +301,8 @@
         doneFade = false;
         frac = 0;
         shown = 0;
+        lastPaintMs = -Infinity;
+        if (!resizeObserver) measuredThisRun = false;
         const field = $('edsStatusDotField');
         if (field && field.classList) {
           field.classList.remove('is-active');
@@ -238,6 +322,8 @@
         const field = $('edsStatusDotField');
         const cv = $('edsStatusDotCanvas');
         if (!field || !cv || typeof cv.getContext !== 'function') return;
+        ensureVisibilityListener();
+        ensureResizeObserver(cv);
         if (isActive) {
           clearTimeout(doneTimer);
           doneTimer = 0;
@@ -245,6 +331,8 @@
             shown = 0;
             frac = 0;
             frame = 0;
+            lastPaintMs = -Infinity;
+            if (!resizeObserver) measuredThisRun = false;
           }
           active = true;
           doneFade = false;
@@ -254,10 +342,11 @@
             field.classList.add('is-active');
             field.classList.remove('is-done');
           }
+          if (isDocumentHidden()) return;
           if (isReducedMotion()) {
             paint(0);
-          } else if (!rafId && typeof requestAnimationFrame === 'function') {
-            rafId = requestAnimationFrame(tick);
+          } else {
+            scheduleNextFrame();
           }
           return;
         }
@@ -269,10 +358,12 @@
             field.classList.remove('is-active');
             field.classList.add('is-done');
           }
-          if (isReducedMotion()) {
-            paint(0);
-          } else if (!rafId && typeof requestAnimationFrame === 'function') {
-            rafId = requestAnimationFrame(tick);
+          if (!isDocumentHidden()) {
+            if (isReducedMotion()) {
+              paint(0);
+            } else {
+              scheduleNextFrame();
+            }
           }
           clearTimeout(doneTimer);
           doneTimer = setTimeout(stop, 380);
@@ -281,7 +372,16 @@
         }
       }
 
-      return { sync, stop };
+      function dispose() {
+        stop();
+        if (resizeObserver) {
+          try { resizeObserver.disconnect(); } catch (_) {}
+          resizeObserver = null;
+          observedCanvas = null;
+        }
+      }
+
+      return { sync, stop, dispose };
     })();
     function trackRequest(label, performanceMode) {
       const task = { label, performanceMode, started: Date.now() };
@@ -347,9 +447,10 @@
       hud.style.display = 'inline-flex';
       if (sep) sep.style.display = '';
     }
+    const BUSY_HEARTBEAT_MS = 6000;
     function observeTask() {
       syncComputeHud('BUSY');
-      if (current && !probe) schedule(300);
+      if (current && !probe) schedule(BUSY_HEARTBEAT_MS);
     }
     async function fetchAndRenderJobs() {
       if (!current) return;
@@ -808,7 +909,22 @@
             onEngineReady(current);
           }
         }
-        schedule(drawer.open || snap.jobs.running || phase === 'DRAINING' ? 2000 : 15000);
+        const activeSolve = Boolean(
+          snap.jobs.running ||
+          requests.size > 0 ||
+          (typeof state !== 'undefined' && state && (
+            state.busy || state.activeBusyTasks > 0 || state.activePerfModeTasks > 0 ||
+            state.analysisRun || state.railScanRunning
+          )) ||
+          (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner &&
+            typeof ProgressiveRunner.getActiveHudSummary === 'function' &&
+            ProgressiveRunner.getActiveHudSummary())
+        );
+        // Back off lifecycle heartbeats during active solves (>= 5000 ms) instead of accelerating them.
+        const nextDelay = activeSolve
+          ? BUSY_HEARTBEAT_MS
+          : (phase === 'DRAINING' ? 2500 : (drawer && drawer.open ? 4000 : 15000));
+        schedule(nextDelay);
       })()
         .catch((err) => {
           if (generation !== state.bridgeGeneration) return;
@@ -958,7 +1074,7 @@
       window.addEventListener('pagehide', () => {
         closed = true;
         clearTimeout(timer);
-        StatusDotField.stop();
+        StatusDotField.dispose();
         if (current) bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }).catch(() => {});
       });
       render('PROBING');

@@ -138,6 +138,24 @@ def regulator():
     return b
 
 
+def test_parallel_named_sources_keep_full_load_and_exclude_straps():
+    b = regulator()
+    b.components[0] = replace(
+        b.components[0], pin_functions={"1": "VIN", "2": "VOUT", "3": "GND", "4": "VIN", "5": "EN"}
+    )
+    b.pads.extend([pad("U7", 4, "raw", 2), pad("U7", 5, "raw", 4)])
+    result = screen_board(b, ratings={"U7": 0.2})
+    candidates = [row for row in result["paths"] if row["role"] == "input"]
+    assert {p["from"] for p in candidates} == {"U7.1", "U7.4"}
+    assert all(p["demand_a"] == 0.2 and len(p["parallel_terminals"]) == 2 for p in candidates)
+    b.components[0] = replace(
+        b.components[0], pin_functions={**b.components[0].pin_functions, "5": "UNKNOWN"}
+    )
+    assert any(
+        "ambiguous source" in issue for issue in screen_board(b, ratings={"U7": 0.2})["unresolved"]
+    )
+
+
 def test_missing_load_conditional_and_conflicting_evidence():
     b = regulator()
     assert screen_board(b)["status"] == "unknown"

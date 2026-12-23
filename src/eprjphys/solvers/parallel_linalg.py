@@ -7,10 +7,11 @@ The process-wide PyPardiso entry point is serialized (it owns one MKL handle).
 
 from __future__ import annotations
 
+import multiprocessing as mp
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from time import perf_counter
 from typing import Any
@@ -23,11 +24,22 @@ from eprjphys.core.observability import get_active_timing_collector
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 from eprjphys.solvers.field_operator import RebuildRequiredError, _solve_local
+from eprjphys.solvers.parallel_pool import sweep_threads
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 _PARDISO_LOCK = threading.Lock()
+_ACTIVE_SPD_LOCK = threading.Lock()
+_ACTIVE_SPD_SOLVES = 0
+_NESTED_THREAD_PREFIXES = ("ThreadPoolExecutor-", "spd_", "board-audit", "rail-")
 _METHODS = {"auto", "spsolve", "splu", "pardiso", "pyamg", "pcg"}
 _MIB = 1024**2
+
+
+def _is_nested_pool_context() -> bool:
+    """Detect when called inside an outer thread/process pool to prevent oversubscription."""
+    if threading.current_thread().name.startswith(_NESTED_THREAD_PREFIXES):
+        return True
+    return mp.current_process().name != "MainProcess"
 
 
 @contextmanager
@@ -802,7 +814,10 @@ class _BuiltinSchurStencilHierarchy:
         width = rhs.shape[1]
         if workers == 1:
             return result, *solve_chunk(range(width))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool:
+        with (
+            sweep_threads.limit(),
+            ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool,
+        ):
             chunks = np.array_split(np.arange(width), workers)
             futures = [pool.submit(copy_context().run, solve_chunk, c) for c in chunks]
             stats = [f.result() for f in futures]
@@ -1019,12 +1034,15 @@ def rhs_block_size(n: int) -> int:
 
 def _workers(n: int, columns: int) -> int:
     budget = current_performance_budget()
-    if budget is None or columns <= 1:
+    if budget is None or columns <= 1 or _is_nested_pool_context():
         return 1
+    with _ACTIVE_SPD_LOCK:
+        active = max(1, _ACTIVE_SPD_SOLVES)
+    cpu_allowance = max(1, budget.cpu_threads // active)
     # Reserve 3/4 of the host allowance for the graph, hierarchy, mesh and results.
     # Each active Krylov column needs residuals, search directions and V-cycle work.
     room = min(budget.available_ram_mb, budget.memory_limit_mb) * _MIB // 4
-    return max(1, min(columns, budget.cpu_threads, room // (16 * 8 * max(n, 1))))
+    return max(1, min(columns, cpu_allowance, room // (16 * 8 * max(n, 1))))
 
 
 def _relative_error(matrix, solution, rhs) -> float:
@@ -1097,7 +1115,10 @@ def _pcg_columns(matrix, rhs, preconditioner, x0, limit, rtol, workers):
     width = rhs.shape[1]
     if workers == 1:
         return result, *solve_chunk(range(width))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool:
+    with (
+        sweep_threads.limit(),
+        ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool,
+    ):
         chunks = np.array_split(np.arange(width), workers)
         futures = [pool.submit(copy_context().run, solve_chunk, c) for c in chunks]
         stats = [f.result() for f in futures]
@@ -1344,10 +1365,23 @@ class ParallelSpdSolver:
                 raise ValueError("Expected a real initial guess.")
             guess = np.asarray(x0, dtype=np.float64)
         event = "solver.parallel_spd" if rhs.ndim == 1 else "solver.parallel_rhs"
-        with _stage(event, n, 1 if rhs.ndim == 1 else rhs.shape[1], self._recorded):
-            self.last_method, (sol, self.last_iterations, self.last_residual) = self._dispatch(
-                matrix, rhs, method, threshold, guess, immutable_operator, width
-            )
+        global _ACTIVE_SPD_SOLVES
+        with _ACTIVE_SPD_LOCK:
+            _ACTIVE_SPD_SOLVES += 1
+            concurrent_solves = _ACTIVE_SPD_SOLVES
+        blas_guard = (
+            sweep_threads.limit()
+            if (concurrent_solves > 1 or _is_nested_pool_context())
+            else nullcontext()
+        )
+        try:
+            with blas_guard, _stage(event, n, 1 if rhs.ndim == 1 else rhs.shape[1], self._recorded):
+                self.last_method, (sol, self.last_iterations, self.last_residual) = self._dispatch(
+                    matrix, rhs, method, threshold, guess, immutable_operator, width
+                )
+        finally:
+            with _ACTIVE_SPD_LOCK:
+                _ACTIVE_SPD_SOLVES -= 1
         if rhs.ndim == 1:
             self._last_sol = None if immutable_operator else sol.copy()
         return sol

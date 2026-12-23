@@ -268,13 +268,38 @@
       (hiddenImp > 0 ? ' · 已隐藏 ' + hiddenImp + ' 项通过项' : '') +
       '（低速调试/控制线标「参考」为非强制；单击行在画布内预览最差点，点「跳转 EDA」定位到 PCB）</span></div>';
 
+    const buildImpedanceInspectPayload = (kind, r) => {
+      if (!r) return null;
+      const isDp = kind === 'dp';
+      const passed = impedanceRowPassed(r);
+      const refOnly = !isDp && !passed && isLowSpeedReferenceSe(r);
+      const wp = readWorstPointMm(r);
+      const pairNets = isDp
+        ? [r.pos_net, r.neg_net].filter(Boolean)
+        : [r.net].filter(Boolean);
+      const netDisplay = isDp
+        ? (pairNets.join(' / ') || r.pair_name || r.name || '')
+        : (r.net || '');
+      return Object.assign({}, r, {
+        _imp_kind: isDp ? 'dp' : 'se',
+        net_display: netDisplay,
+        passed,
+        is_reference_only: refOnly,
+        severity_level: passed ? 'ok' : (refOnly ? 'ok' : 'error'),
+        x_mm: wp ? wp.x : r.x_mm,
+        y_mm: wp ? wp.y : r.y_mm,
+      });
+    };
+
     const impEntityAt = (kind, idx) => {
       const isDp = kind === 'dp';
       const r = (isDp ? dpRows : seRows)[idx];
       if (!r || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
-      const wp = readWorstPointMm(r);
-      const itemWithWorst = wp ? Object.assign({}, r, { x_mm: wp.x, y_mm: wp.y }) : r;
-      return InspectableItems.from(isDp ? 'impedance_dp' : 'impedance_se', itemWithWorst, { index: idx });
+      const itemWithWorst = buildImpedanceInspectPayload(kind, r);
+      return InspectableItems.from(isDp ? 'impedance_dp' : 'impedance_se', itemWithWorst, {
+        index: idx,
+        netList: isDp ? [r.pos_net, r.neg_net].filter(Boolean) : [r.net].filter(Boolean),
+      });
     };
 
     const seHtml = seRows.length === 0
@@ -378,22 +403,30 @@
         const isDp = kind === 'dp';
         const r = (isDp ? dpRows : seRows)[idx];
         if (!r) return;
-        const wp = readWorstPointMm(r);
+        const itemPayload = buildImpedanceInspectPayload(kind, r);
         const net = isDp ? (r.pos_net || r.neg_net || '') : (r.net || '');
-        const name = isDp ? (r.pair_name || r.name || net) : net;
+        const name = isDp ? (r.pair_name || r.name || itemPayload.net_display || net) : net;
+        const label = (isDp ? '差分对 ' : '阻抗 ') + name;
+        const resolvedId = targetId || (isDp ? ('imp_dp_' + idx + '_' + name) : ('imp_se_' + idx + '_' + net));
         locateTarget(
-          Object.assign({}, r, {
-            x_mm: wp ? wp.x : r.x_mm,
-            y_mm: wp ? wp.y : r.y_mm,
-          }),
+          itemPayload,
           {
             mode: 'internal',
             net,
-            targetId,
+            targetId: resolvedId,
             layer: r.layer,
-            label: (isDp ? '差分对 ' : '阻抗 ') + name,
+            label,
           }
         );
+        if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.select === 'function') {
+          AppStore.select({
+            ws: 'physics',
+            kind: isDp ? 'impedance_dp' : 'impedance_se',
+            id: resolvedId,
+            item: itemPayload,
+            label,
+          });
+        }
       };
       body.querySelectorAll('.loc-imp').forEach((btn) => {
         btn.addEventListener('click', (ev) => {

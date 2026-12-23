@@ -468,10 +468,12 @@
         '<span>显示 ' + findings.length + ' / ' + grouped.length + ' 项</span>' +
         '</div>';
 
+      const paramStaleNotice = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
       const headHtml =
         safeEnvelopeHtml +
-        (standard && !progress ? '' : '<div class="overview-head">' +
+        (standard && !progress && !paramStaleNotice ? '' : '<div class="overview-head">' +
         '<div class="overview-head-row">' +
+        (paramStaleNotice ? '<span class="badge warn">' + escapeHtml(paramStaleNotice) + '</span>' : '') +
         (progress
           ? '<span class="badge info">部分结果</span>' + (progress.stopped ? '仅显示已完成的检查项。' : '正在补全其余检查项。')
           : severityBadgeHtml(health, healthLabel) + '<span>' + escapeHtml(overallText) + '</span>') +
@@ -749,7 +751,10 @@
       const totalVias = counts.vias && counts.vias.total != null ? counts.vias.total : allRows.length;
       const overloadCnt = summary.overloaded_vias_count != null ? summary.overloaded_vias_count : 0;
       const hiddenVias = allRows.length - rows.length;
-      const metaBar = '<div class="list-meta-bar"><span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
+      const metaBar = '<div class="list-meta-bar" style="flex-wrap:wrap;gap:4px 12px;">' +
+        '<span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span>' +
+        '<span>温升口径：单孔 IPC-2152 孤立绝热保守估算（未计铺铜横向导热散热，数值通常高于总览 2.5D 铜皮/走线场温升）</span>' +
+        '</div>';
 
       const viaEntityAt = (i) => {
         const v = rows[i];
@@ -767,8 +772,13 @@
           const u = Number(v.utilization || 0);
           const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
           const statusLabel = sev === 'error' ? '过载' : sev === 'warn' ? '偏高' : '正常';
-          const tempNote = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c))
-            ? ' · 估算温升 +' + EDS.reading(v.estimated_temp_rise_c, 1) + ' K'
+          const hasViaDt = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c));
+          const viaDtDigits = hasViaDt && Math.abs(Number(v.estimated_temp_rise_c)) < 1 ? 2 : 1;
+          const tempNote = hasViaDt
+            ? ' · 单孔 IPC-2152 估算温升 +' + EDS.reading(v.estimated_temp_rise_c, viaDtDigits) + ' K'
+            : '';
+          const viaModelSub = hasViaDt
+            ? '<div class="cell-sub">孤立单孔 IPC-2152 绝热保守估算（未计相邻多层铺铜热扩散，不同于总览 2.5D 铜皮场温升）</div>'
             : '';
           const addNote = v.recommended_additional_vias > 0
             ? '建议并联 +' + v.recommended_additional_vias + ' 个同规格过孔'
@@ -784,6 +794,7 @@
             '<td class="mono">' + EDS.currents([v.current_a, v.max_current_a]) + '</td>' +
             '<td class="mono">' + (u * 100).toFixed(0) + '%</td>' +
             '<td><div class="cell-main">孔 ' + fmtNum(v.drill_mm, 2) + ' / 盘 ' + fmtNum(v.pad_mm, 2) + ' mm' + escapeHtml(tempNote) + '</div>' +
+            viaModelSub +
             (v.explanation ? '<div class="cell-sub">' + escapeHtml(v.explanation) + '</div>' : '') +
             (fixText ? '<div class="cell-fix">建议：' + escapeHtml(fixText) + '</div>' : '') +
             '</td>' +

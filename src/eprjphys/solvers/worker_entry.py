@@ -26,6 +26,7 @@ import re
 import sys
 from typing import TYPE_CHECKING, Any
 
+from eprjphys.core.performance_mode import lower_current_process_priority
 from eprjphys.solvers.plugin_contract import (
     PluginError,
     SolverPluginRegistry,
@@ -218,6 +219,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint invoked by `python -m eprjphys.solvers.worker_entry`."""
+    lower_current_process_priority()
     args = _parse_args(argv)
     _apply_posix_memory_limit(args.memory_limit_mb)
 

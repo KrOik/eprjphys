@@ -27,7 +27,12 @@ from typing import Any
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from eprjphys.core.performance_mode import _detect_system_memory_mb, current_performance_budget
+from eprjphys.core.performance_mode import (
+    DEFAULT_UI_RAM_HEADROOM_MB,
+    _detect_system_memory_mb,
+    current_performance_budget,
+    lower_current_process_priority,
+)
 from eprjphys.core.telemetry import get_telemetry_tracker
 
 from .progressive_hooks import check_solver_cancelled
@@ -49,14 +54,13 @@ class _SweepThreads:
     def __init__(self):
         self.lock = threading.Lock()
         self.users = 0
+        self.limiter = None
 
     @contextlib.contextmanager
     def limit(self):
-        if not current_performance_budget():
-            yield
-            return
-        # BLAS limits are process-wide. Only the last overlapping sweep can
-        # restore them, even if the first one is cancelled out of order.
+        # BLAS limits are process-wide and apply in BOTH normal and performance
+        # modes. Only the last overlapping sweep restores them, even if an earlier
+        # sweep is cancelled out of order.
         with self.lock:
             if not self.users:
                 self.limiter = threadpool_limits(limits=1, user_api="blas")
@@ -67,7 +71,10 @@ class _SweepThreads:
             with self.lock:
                 self.users -= 1
                 if not self.users:
-                    self.limiter.restore_original_limits()
+                    limiter = self.limiter
+                    self.limiter = None
+                    if limiter is not None:
+                        limiter.restore_original_limits()
 
 
 sweep_threads = _SweepThreads()
@@ -251,15 +258,21 @@ def _run_shared(args, emit=None):
         return fn(shared.views, batch)
 
 
-def _init_worker(threads):
+def _set_thread_env(threads):
+    value = str(max(1, int(threads)))
     for key in _THREAD_ENV:
-        os.environ[key] = str(threads)
+        os.environ[key] = value
+
+
+def _init_worker(threads):
+    _set_thread_env(threads)
+    lower_current_process_priority()
 
 
 def _serve(pipe, threads):
     """Warm once, then execute exactly one contiguous band per lease."""
     _init_worker(threads)
-    with pipe:
+    with threadpool_limits(limits=max(1, int(threads)), user_api="blas"), pipe:
         pipe.send((True, None))
         while True:
             try:
@@ -280,19 +293,60 @@ def _serve(pipe, threads):
                 del args
 
 
+DEFAULT_POOL_IDLE_TIMEOUT_S: float = 45.0
+
+
 class _ResidentPool:
     """A single lease per host process. Abort only the current sweep.
 
     Parallel requests queue cancellably rather than independently allocating
-    the full machine budget. No stale jobs or shared mappings survive an abort.
+    the full machine budget. No stale jobs or shared mappings survive an abort,
+    and idle resident workers are automatically reaped after `idle_timeout_s`.
     """
 
-    def __init__(self):
+    def __init__(self, *, idle_timeout_s: float = DEFAULT_POOL_IDLE_TIMEOUT_S):
         self.lock = threading.Lock()
         self.plan = None
         self.workers = []
+        self.idle_timeout_s = max(0.0, float(idle_timeout_s))
+        self._reaper: threading.Timer | None = None
+        self._last_activity: float = 0.0
+        self._generation: int = 0
+
+    def _cancel_reaper_locked(self) -> None:
+        timer, self._reaper = self._reaper, None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_reaper_locked(self) -> None:
+        self._cancel_reaper_locked()
+        if self.idle_timeout_s <= 0.0 or not self.workers:
+            return
+        self._last_activity = time.monotonic()
+        gen = self._generation
+        timer = threading.Timer(self.idle_timeout_s, self._reap_if_idle, args=(gen,))
+        timer.daemon = True
+        timer.name = "eprjphys-pool-reaper"
+        self._reaper = timer
+        timer.start()
+
+    def _reap_if_idle(self, expected_gen: int) -> None:
+        # Non-blocking acquire: if a sweep holds self.lock, the pool is active
+        # and will arm a fresh timer upon completion.
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if self._generation != expected_gen or not self.workers:
+                return
+            if time.monotonic() - self._last_activity + 1e-3 < self.idle_timeout_s:
+                return
+            self._stop()
+        finally:
+            self.lock.release()
 
     def _stop(self):
+        self._cancel_reaper_locked()
+        self._generation += 1
         workers, self.workers = self.workers, []
         self.plan = None
         # Kill all first, before joining any. No uninterruptible pool feeder
@@ -311,12 +365,25 @@ class _ResidentPool:
 
     def _collect(self, deadline, on_result=None, on_progress=None, *, extra=None):
         pending = {pipe: i for i, (_, pipe) in enumerate(self.workers)}
+        pipe_to_proc = {pipe: proc for proc, pipe in self.workers}
         result = [None] * (len(pending) + (len(extra) if extra else 0))
         # Optional work queue. Only the leasing thread touches the pipes.
         next_batch = len(pending)
         while pending:
             _check(deadline)
-            for pipe in wait(pending, timeout=0.025):
+            watch: list[Any] = list(pending)
+            sentinel_set: set[Any] = set()
+            for pipe in pending:
+                proc = pipe_to_proc[pipe]
+                sentinel = getattr(proc, "sentinel", None)
+                if sentinel is not None:
+                    watch.append(sentinel)
+                    sentinel_set.add(sentinel)
+            ready = wait(watch, timeout=0.025)
+            for item in ready:
+                if item in sentinel_set or item not in pending:
+                    continue
+                pipe = item
                 idx = pending[pipe]
                 try:
                     ok, value = pipe.recv()
@@ -340,6 +407,20 @@ class _ResidentPool:
                     pending[pipe] = next_batch
                     pipe.send(extra[next_batch - len(self.workers)])
                     next_batch += 1
+            for pipe in list(pending):
+                proc = pipe_to_proc[pipe]
+                if not proc.is_alive():
+                    try:
+                        has_buffered = pipe.poll(0)
+                    except (EOFError, OSError):
+                        has_buffered = False
+                    if has_buffered:
+                        continue
+                    pending.pop(pipe, None)
+                    raise SolverWorkerError(
+                        f"Parallel sweep worker exited unexpectedly (exitcode={proc.exitcode})",
+                        error_code="SOLVER_WORKER_EXIT",
+                    )
         _check(deadline)
         return result
 
@@ -353,7 +434,7 @@ class _ResidentPool:
         ctx = mp.get_context("spawn")
         saved = {key: os.environ.get(key) for key in _THREAD_ENV}
         try:
-            _init_worker(plan.blas_threads)
+            _set_thread_env(plan.blas_threads)
             for _ in range(plan.workers):
                 _check(deadline)
                 parent, child = ctx.Pipe()
@@ -390,6 +471,8 @@ class _ResidentPool:
         while not self.lock.acquire(timeout=0.025):
             _check(deadline)
         try:
+            self._cancel_reaper_locked()
+            self._generation += 1
             _check(deadline)
             with SharedArrayBundle(state) as shared:
                 try:
@@ -409,6 +492,8 @@ class _ResidentPool:
                     self._stop()
                     raise
         finally:
+            if self.workers:
+                self._arm_reaper_locked()
             self.lock.release()
 
 
@@ -449,7 +534,17 @@ class ParallelSweepExecutor:
         self.timeout_s = timeout_s
         self.worker_memory_mb = max(1, int(worker_memory_mb))
         self.shared_memory_mb = max(0, int(shared_memory_mb))
-        cpu = self.budget.cpu_threads if self.budget else min(8, os.cpu_count() or 1)
+        cpu_total = max(1, os.cpu_count() or 1)
+        if self.budget:
+            budget_cap = (
+                max(1, self.budget.cpu_total_threads - 2)
+                if self.budget.cpu_total_threads >= 4
+                and self.budget.cpu_threads <= self.budget.cpu_total_threads
+                else self.budget.cpu_threads
+            )
+            cpu = max(1, min(self.budget.cpu_threads, budget_cap))
+        else:
+            cpu = max(1, min(6, cpu_total // 2 - 1)) if cpu_total >= 4 else 1
         self.cpu_threads = max(1, min(cpu, max_workers or cpu))
         self.max_blas_threads = max(1, max_blas_threads or self.cpu_threads)
         self.uniform_cost = uniform_cost
@@ -462,6 +557,8 @@ class ParallelSweepExecutor:
         ram = self.available_mb
         if self.budget:
             ram = min(ram, self.budget.memory_limit_mb, self.budget.available_ram_mb)
+        else:
+            ram = max(0, ram - DEFAULT_UI_RAM_HEADROOM_MB)
         # The operator snapshot and primary field output live once, not
         # once per worker. Reserve them before budgeting private LU fill.
         workers = min(workers, max(1, (ram - self.shared_memory_mb) // self.worker_memory_mb))
@@ -474,9 +571,13 @@ class ParallelSweepExecutor:
             or current_cancel.get() is not None
             or current_deadline.get() is not None
         )
-        if hard_stop or (self.budget and workers > 1 and work_size >= self.process_threshold):
-            threads = min(self.max_blas_threads, self.cpu_threads // workers)
+        if work_size >= self.process_threshold and (hard_stop or (self.budget and workers > 1)):
+            threads = max(1, min(self.max_blas_threads, self.cpu_threads // workers))
             return SweepPlan("process", workers, threads)
+        if self.timeout_s is not None:
+            # Explicit caller timeout needs a killable worker, never a multi-process storm.
+            threads = max(1, min(self.max_blas_threads, self.cpu_threads))
+            return SweepPlan("process", 1, threads)
         if workers > 1 and work_size >= self.thread_threshold:
             return SweepPlan("thread", workers, 1)
         return SweepPlan("serial", 1, 1)
@@ -496,12 +597,16 @@ class ParallelSweepExecutor:
 
             def warm():
                 try:
+                    _RESIDENT._cancel_reaper_locked()
+                    _RESIDENT._generation += 1
                     _RESIDENT._start(plan, time.monotonic() + timeout)
                 except Exception:
                     # A speculative start is optional. The ordinary lease
                     # retries, with its own deadline and error reporting.
                     _RESIDENT._stop()
                 finally:
+                    if _RESIDENT.workers:
+                        _RESIDENT._arm_reaper_locked()
                     _RESIDENT.lock.release()
 
             threading.Thread(
@@ -559,7 +664,7 @@ class ParallelSweepExecutor:
                     notify if on_batch_done is not None else None,
                 )
             else:
-                with ThreadPoolExecutor(max_workers=n) as pool:
+                with sweep_threads.limit(), ThreadPoolExecutor(max_workers=n) as pool:
                     jobs = [pool.submit(copy_context().run, fn, state, batch) for batch in batches]
                     if on_batch_done is None:
                         result = [job.result() for job in jobs]
@@ -609,7 +714,7 @@ class ParallelSweepExecutor:
         if inherited is not None:
             deadline = min(deadline, inherited)
         _check(deadline)
-        plan = SweepPlan("process", 1, self.cpu_threads)
+        plan = SweepPlan("process", 1, max(1, min(self.max_blas_threads, self.cpu_threads)))
         status = "error"
         try:
             notify = (lambda _idx, item: on_progress(item)) if on_progress is not None else None

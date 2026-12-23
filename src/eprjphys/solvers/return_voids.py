@@ -6,6 +6,7 @@ import math
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import shapely as sh
@@ -18,6 +19,7 @@ from eprjphys.core.net_classification import is_unassigned_net_name
 PlaneSources = dict[str, list[tuple[str, BaseGeometry]]]
 TraceGaps = tuple[TraceSegment, float, list[LineString]]
 _EPS = 1e-6  # mm, also used for endpoint identity
+_MIL_PER_MM = 1.0 / 0.0254
 _Edge = tuple[int, int]
 _Node = tuple[str, str, float, float]
 
@@ -35,6 +37,80 @@ class GapScreen:
     antipads: dict[_Edge, tuple[AntipadVia, ...]] = field(default_factory=dict)
     screened_via_escapes: int = 0
     contiguous_lengths: dict[_Edge, float] = field(default_factory=dict)
+    defect_rois: dict[_Edge, dict[str, Any]] = field(default_factory=dict)
+
+
+def compute_gap_defect_roi(
+    start_mm: Sequence[float],
+    end_mm: Sequence[float],
+    length_mm: float | None = None,
+    *,
+    extra_points_mm: Sequence[Sequence[float]] = (),
+    min_span_mm: float = 9.0,
+    max_span_mm: float = 24.0,
+    span_factor: float = 2.5,
+) -> dict[str, Any]:
+    """Build tight localized defect coordinates & padded zoom_box_mil around a return gap.
+
+    Ensures the viewport frames the specific return-plane discontinuity (e.g. a 4.57 mm
+    copper split -> ~11.4 mm viewport) instead of zooming out to the entire net bbox.
+    """
+    sx, sy = float(start_mm[0]), float(start_mm[1])
+    ex, ey = float(end_mm[0]), float(end_mm[1])
+    mx = 0.5 * (sx + ex)
+    my = 0.5 * (sy + ey)
+    chord_mm = math.hypot(ex - sx, ey - sy)
+    gap_span_mm = max(chord_mm, float(length_mm) if length_mm is not None else 0.0)
+
+    min_x, max_x = min(sx, ex), max(sx, ex)
+    min_y, max_y = min(sy, ey), max(sy, ey)
+    local_guard_mm = max(gap_span_mm * 0.75, 2.0)
+    seg_geom = LineString([(sx, sy), (ex, ey)]) if chord_mm > _EPS else Point(mx, my)
+    for pt in extra_points_mm:
+        if len(pt) < 2:
+            continue
+        px, py = float(pt[0]), float(pt[1])
+        if not (math.isfinite(px) and math.isfinite(py)):
+            continue
+        if seg_geom.distance(Point(px, py)) <= local_guard_mm:
+            min_x = min(min_x, px)
+            max_x = max(max_x, px)
+            min_y = min(min_y, py)
+            max_y = max(max_y, py)
+
+    focus_span_mm = min(max_span_mm, max(min_span_mm, gap_span_mm * span_factor))
+    raw_w = max_x - min_x
+    raw_h = max_y - min_y
+    pad_mm = max(2.0, 0.5 * (focus_span_mm - max(raw_w, raw_h)))
+    half_w_mm = min(0.5 * max_span_mm, max(0.5 * focus_span_mm, 0.5 * raw_w + pad_mm))
+    half_h_mm = min(0.5 * max_span_mm, max(0.5 * focus_span_mm, 0.5 * raw_h + pad_mm))
+
+    cx_mm = 0.5 * (min_x + max_x)
+    cy_mm = 0.5 * (min_y + max_y)
+    left_mil = (cx_mm - half_w_mm) * _MIL_PER_MM
+    right_mil = (cx_mm + half_w_mm) * _MIL_PER_MM
+    top_mil = (cy_mm + half_h_mm) * _MIL_PER_MM
+    bottom_mil = (cy_mm - half_h_mm) * _MIL_PER_MM
+
+    return {
+        "x_mm": round(mx, 4),
+        "y_mm": round(my, 4),
+        "x_mil": round(mx * _MIL_PER_MM, 2),
+        "y_mil": round(my * _MIL_PER_MM, 2),
+        "start_mm": [round(sx, 4), round(sy, 4)],
+        "end_mm": [round(ex, 4), round(ey, 4)],
+        "start_mil": [round(sx * _MIL_PER_MM, 2), round(sy * _MIL_PER_MM, 2)],
+        "end_mil": [round(ex * _MIL_PER_MM, 2), round(ey * _MIL_PER_MM, 2)],
+        "gap_span_mm": round(gap_span_mm, 4),
+        "bbox_mm": [round(min_x, 4), round(min_y, 4), round(max_x, 4), round(max_y, 4)],
+        "focus_span_mm": round(focus_span_mm, 3),
+        "zoom_box_mil": [
+            round(left_mil, 2),
+            round(right_mil, 2),
+            round(top_mil, 2),
+            round(bottom_mil, 2),
+        ],
+    }
 
 
 def _node(trace: TraceSegment, xy: Sequence[float]) -> _Node:
@@ -319,10 +395,22 @@ def screen_reference_gaps(
         keep = []
         for j, seg in enumerate(gaps):
             if (i, j) not in ignored:
+                slot = i, len(keep)
+                eff_len = lengths.get((i, j), float(seg.length))
                 if (i, j) in lengths:
-                    result.contiguous_lengths[i, len(keep)] = lengths[i, j]
+                    result.contiguous_lengths[slot] = lengths[i, j]
+                extra_pts = ()
                 if (i, j) in verified:
-                    result.antipads[i, len(keep)] = verified[i, j]
+                    result.antipads[slot] = verified[i, j]
+                    extra_pts = tuple((v.x_mm, v.y_mm) for v in verified[i, j])
+                coords = list(seg.coords)
+                if len(coords) >= 2:
+                    result.defect_rois[slot] = compute_gap_defect_roi(
+                        coords[0],
+                        coords[-1],
+                        eff_len,
+                        extra_points_mm=extra_pts,
+                    )
                 keep.append(seg)
         gaps[:] = keep
     return result

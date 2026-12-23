@@ -11,6 +11,28 @@
       custom: '自定义',
     };
 
+    const CONFIDENCE_LABELS = {
+      high: '高置信度',
+      medium: '中置信度',
+      low: '低置信度候选',
+    };
+
+    function resolveAggConfidenceLevel(a) {
+      if (!a || typeof a !== 'object') return 'low';
+      const lvl = String(a.confidence_level || '').trim().toLowerCase();
+      if (lvl === 'high' || lvl === 'medium' || lvl === 'low') return lvl;
+      const score = Number(a.confidence);
+      if (Number.isFinite(score) && score >= 0.85) return 'high';
+      if (Number.isFinite(score) && score >= 0.70) return 'medium';
+      return 'low';
+    }
+
+    function isAggWaveformAssumed(a) {
+      if (!a || typeof a !== 'object') return false;
+      if (typeof a.waveform_assumed === 'boolean') return a.waveform_assumed;
+      return a.waveform_source === 'heuristic_default';
+    }
+
     const LOCAL_RETURN_REASON_LABELS = {
       missing_reference_transition: '缺少参考层切换信息',
       no_local_reference: '局部无有效参考平面',
@@ -82,6 +104,7 @@
       group3Sub: 'time',
       waveIndex: 0,
       group4Sub: 'voltage', // 'voltage' | 'current'
+      group4Scale: 'log', // 'linear' | 'log' | 'norm'
       busy: false,
       identifiedToken: null,
       ident: null,
@@ -268,6 +291,7 @@
     function setBusy(isBusy, label) {
       gndState.busy = Boolean(isBusy);
       gndState.busyLabel = isBusy ? (label || gndState.busyLabel) : '';
+      if (gndState.busy) stopAnimation();
       const btnRun = $('btnGndRunScan');
       if (btnRun) {
         btnRun.disabled = gndState.busy || !state.boardToken;
@@ -459,15 +483,41 @@
           host.innerHTML = EDS.EmptyState({ title: '暂无噪声攻击源', description: '请点击上方「重新自动识别」或从下方选择 GND 焊盘手动添加。' });
           return;
         }
-        host.innerHTML = gndState.aggressors.map((a, idx) =>
-          '<div class="gnd-port-card' + (a.enabled ? '' : ' disabled-port') + '" data-agg-idx="' + idx + '">' +
+        const anyAssumedWf = gndState.aggressors.some(isAggWaveformAssumed);
+        const anyEnabledAgg = gndState.aggressors.some((a) => a && a.enabled);
+        const assumedBannerHtml = anyAssumedWf
+          ? '<div class="gnd-assumed-wf-banner" role="note">' +
+              '<div class="gnd-assumed-wf-title">默认假设波形（请核对确认）</div>' +
+              '<div class="gnd-assumed-wf-desc">自动识别的激励参数（如 0.8 A、1 MHz、t_r=5 ns）仅为经验默认假设值，并非从原理图实测读取；请按实际器件手册修改下方数值或点击「确认波形」。</div>' +
+            '</div>'
+          : '';
+        const noneCheckedBannerHtml = !anyEnabledAgg
+          ? '<div class="gnd-lowconf-notice" role="status">当前仅识别到低置信度候选源（默认未勾选），请核对原理图后手动勾选需要扫描的端口。</div>'
+          : '';
+        host.innerHTML = assumedBannerHtml + noneCheckedBannerHtml + gndState.aggressors.map((a, idx) => {
+          const confLvl = resolveAggConfidenceLevel(a);
+          const confText = CONFIDENCE_LABELS[confLvl] || CONFIDENCE_LABELS.low;
+          const confTip = confLvl === 'high'
+            ? '高置信度：已验证功率电感+开关芯片拓扑或显式高速信号驱动'
+            : (confLvl === 'medium'
+                ? '中置信度：按高速网络特征或功耗意图识别'
+                : '低置信度候选：未发现功率电感+开关芯片配对或显式功耗意图，默认不勾选');
+          const wfAssumed = isAggWaveformAssumed(a);
+          return '<div class="gnd-port-card' + (a.enabled ? '' : ' disabled-port') + (confLvl === 'low' ? ' is-low-conf' : '') + '" data-agg-idx="' + idx + '">' +
             '<div class="gnd-port-head">' +
               '<input type="checkbox" class="gnd-agg-chk" data-idx="' + idx + '"' + (a.enabled ? ' checked' : '') + ' title="参与本次噪声注入扫描" />' +
               '<span class="gnd-port-name" title="' + escapeHtml(a.label) + '">' + escapeHtml(a.label) + '</span>' +
+              '<span class="gnd-conf-badge is-' + confLvl + '" title="' + escapeHtml(confTip) + '">' + escapeHtml(confText) + '</span>' +
               '<span class="gnd-port-kind">' + escapeHtml(KIND_LABELS[a.kind] || a.kind) + '</span>' +
               '<button type="button" class="btn btn-xs btn-ghost gnd-agg-del" data-idx="' + idx + '" title="移除此注入源">✕</button>' +
             '</div>' +
             '<div class="gnd-port-meta mono">' + escapeHtml(a.layer + ' (' + fmtNum(a.x_mm, 1) + ', ' + fmtNum(a.y_mm, 1) + ' mm)') + (a.reason ? ' · ' + escapeHtml(a.reason) : '') + '</div>' +
+            (wfAssumed
+              ? '<div class="gnd-wf-assumed-bar">' +
+                  '<span class="gnd-wf-assumed-tag">默认假设波形（请核对确认）</span>' +
+                  '<button type="button" class="btn btn-xs btn-ghost gnd-agg-wf-ok" data-idx="' + idx + '" title="标记该端口波形参数已人工核对">确认波形</button>' +
+                '</div>'
+              : '') +
             '<div class="gnd-port-params">' +
               '<label class="gnd-mini-field"><span>波形</span><select class="gnd-agg-wf" data-idx="' + idx + '" title="选择注入激励波形">' +
                 '<option value="trapezoid" title="梯形开关脉冲"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>梯形开关脉冲</option>' +
@@ -478,8 +528,16 @@
               '<label class="gnd-mini-field"><span>f_sw(MHz)</span><input type="number" step="0.5" min="0.01" class="gnd-agg-fsw" data-idx="' + idx + '" value="' + escapeHtml(a.fundamental_mhz) + '" /></label>' +
               '<label class="gnd-mini-field"><span>t_r(ns)</span><input type="number" step="0.5" min="0.1" class="gnd-agg-tr" data-idx="' + idx + '" value="' + escapeHtml(a.rise_time_ns) + '" /></label>' +
             '</div>' +
-          '</div>'
-        ).join('');
+          '</div>';
+        }).join('');
+
+        const markWaveformConfirmed = (i, rerender) => {
+          if (!gndState.aggressors[i]) return;
+          const wasAssumed = isAggWaveformAssumed(gndState.aggressors[i]);
+          gndState.aggressors[i].waveform_assumed = false;
+          gndState.aggressors[i].waveform_source = 'user';
+          if (rerender && wasAssumed) renderPortList();
+        };
 
         host.querySelectorAll('.gnd-agg-chk').forEach((el) => {
           el.addEventListener('change', () => {
@@ -490,6 +548,12 @@
               renderPortList();
               scheduleField();
             }
+          });
+        });
+        host.querySelectorAll('.gnd-agg-wf-ok').forEach((el) => {
+          el.addEventListener('click', () => {
+            const i = Number(el.getAttribute('data-idx'));
+            markWaveformConfirmed(i, true);
           });
         });
         host.querySelectorAll('.gnd-agg-del').forEach((el) => {
@@ -509,28 +573,28 @@
         host.querySelectorAll('.gnd-agg-wf').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
-            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; gndState.portsDirty = true; }
+            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
           });
         });
         host.querySelectorAll('.gnd-agg-ipk').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; gndState.portsDirty = true; }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
           });
         });
         host.querySelectorAll('.gnd-agg-fsw').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; gndState.portsDirty = true; }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
           });
         });
         host.querySelectorAll('.gnd-agg-tr').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; gndState.portsDirty = true; }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
           });
         });
         return;
@@ -868,8 +932,8 @@
         include_plane_capacitance: Boolean(!$('chkGndPlaneCap') || $('chkGndPlaneCap').checked),
         include_decaps: Boolean(!$('chkGndDecaps') || $('chkGndDecaps').checked),
         include_trace_mutual: Boolean(!$('chkGndTraceMutual') || $('chkGndTraceMutual').checked),
-        aggressors: gndState.aggressors,
-        victims: gndState.victims,
+        aggressors: gndState.aggressors.length ? gndState.aggressors : undefined,
+        victims: gndState.victims.length ? gndState.victims : undefined,
       };
     }
 
@@ -908,6 +972,7 @@
       if (!guard.allowed) return null;
       const endPerfTask = PerformanceGuard.beginPerfTask(guard);
       gndState.returnStudyBusy = true;
+      stopAnimation();
       gndState.returnStudyResult = null;
       renderReturnPreviewStrip();
       scheduleField();
@@ -1086,6 +1151,245 @@
     let position = null;
     let playing = !window.matchMedia || !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    const MAX_LAZY_CACHED_FRAMES = 16;
+    const lazyFrameLru = new WeakMap();
+    const lazyFrameLoad = {
+      gen: 0,
+      controller: null,
+      fs: null,
+      key: '',
+      indices: [],
+      loading: false,
+      errorKey: '',
+      errorMessage: '',
+      errorPermanent: false,
+      promise: null,
+    };
+
+    function activeFieldSnapshots() {
+      const res = gndState.scanResult;
+      const preview = gndState.returnStudyResult;
+      const pair = preview && preview.ok && preview.field_snapshots;
+      return pair || (res && res.field_snapshots) || null;
+    }
+
+    function isLazyFrame(frame, fs) {
+      if (frame && typeof frame === 'object' && frame.lazy === true) return true;
+      if (!fs || !fs.lazy_frames || !fs.scan_id) return false;
+      if (!frame || typeof frame !== 'object') return true;
+      if (frame.lazy === false && frame.layers && typeof frame.layers === 'object') return false;
+      const hasLayers = Boolean(frame.layers && typeof frame.layers === 'object');
+      const hasFlat = frame.v_mv !== undefined || frame.jx_re !== undefined;
+      return !hasLayers && !hasFlat;
+    }
+
+    function getMissingLazyIndices(fs, pos) {
+      if (!fs || !fs.lazy_frames || !fs.scan_id) return [];
+      const frames = fs.before || fs.frames;
+      if (!Array.isArray(frames) || frames.length === 0) return [];
+      const clamped = Math.max(0, Math.min(frames.length - 1, Number(pos) || 0));
+      const lo = Math.floor(clamped);
+      const hi = Math.ceil(clamped);
+      const out = [];
+      if (isLazyFrame(frames[lo], fs)) out.push(lo);
+      if (hi !== lo && isLazyFrame(frames[hi], fs)) out.push(hi);
+      return out;
+    }
+
+    function touchLazyFrameCache(fs, idx, originalStub, protectedIndices) {
+      let lru = lazyFrameLru.get(fs);
+      if (!lru) {
+        lru = new Map();
+        lazyFrameLru.set(fs, lru);
+      }
+      const stub = lru.has(idx) ? lru.get(idx) : originalStub;
+      lru.delete(idx);
+      lru.set(idx, stub);
+      if (lru.size <= MAX_LAZY_CACHED_FRAMES) return;
+      const frames = fs.before || fs.frames;
+      const keep = new Set(protectedIndices || []);
+      for (const [evictIdx, evictStub] of lru.entries()) {
+        if (lru.size <= MAX_LAZY_CACHED_FRAMES) break;
+        if (keep.has(evictIdx)) continue;
+        if (Array.isArray(frames) && evictStub) {
+          frames[evictIdx] = Object.assign({}, evictStub, { lazy: true });
+        }
+        lru.delete(evictIdx);
+      }
+    }
+
+    function syncLazyLoadingUi(loading, errMsg) {
+      const pane = $('gndMapPane');
+      if (pane && pane.dataset) {
+        if (loading) pane.dataset.lazyLoading = 'true';
+        else delete pane.dataset.lazyLoading;
+      }
+      const readout = $('gndMapReadout');
+      if (readout && readout.dataset) {
+        if (loading) readout.dataset.lazyLoading = 'true';
+        else delete readout.dataset.lazyLoading;
+      }
+      if (loading) {
+        updateText('gndMapLegend', '正在按需加载该频点场图…');
+      } else if (errMsg) {
+        updateText('gndMapLegend', errMsg);
+      }
+    }
+
+    function abortLazyFrameLoad() {
+      lazyFrameLoad.gen += 1;
+      if (lazyFrameLoad.controller) {
+        try { lazyFrameLoad.controller.abort(); } catch (_e) { /* ignore */ }
+        lazyFrameLoad.controller = null;
+      }
+      lazyFrameLoad.fs = null;
+      lazyFrameLoad.key = '';
+      lazyFrameLoad.indices = [];
+      lazyFrameLoad.loading = false;
+      lazyFrameLoad.errorKey = '';
+      lazyFrameLoad.errorMessage = '';
+      lazyFrameLoad.errorPermanent = false;
+      lazyFrameLoad.promise = null;
+      syncLazyLoadingUi(false);
+    }
+
+    function ensureLazyFramesForPos(fs, pos, opts) {
+      if (!fs || !fs.lazy_frames || !fs.scan_id) return null;
+      const frames = fs.before || fs.frames;
+      if (!Array.isArray(frames) || frames.length === 0) return null;
+      const forceRetry = Boolean(opts && opts.forceRetry);
+      const clamped = Math.max(0, Math.min(frames.length - 1, Number(pos) || 0));
+      const lo = Math.floor(clamped);
+      const hi = Math.ceil(clamped);
+      const protectedIndices = lo === hi ? [lo] : [lo, hi];
+      const lru = lazyFrameLru.get(fs);
+      if (lru) {
+        if (lru.has(lo)) touchLazyFrameCache(fs, lo, lru.get(lo), protectedIndices);
+        if (hi !== lo && lru.has(hi)) touchLazyFrameCache(fs, hi, lru.get(hi), protectedIndices);
+      }
+      const missing = getMissingLazyIndices(fs, pos);
+      if (missing.length === 0) {
+        if (lazyFrameLoad.loading) abortLazyFrameLoad();
+        return null;
+      }
+      const reqKey = String(fs.scan_id) + ':' + missing.join(',');
+      if (forceRetry && lazyFrameLoad.errorKey === reqKey && !lazyFrameLoad.errorPermanent) {
+        lazyFrameLoad.errorKey = '';
+        lazyFrameLoad.errorMessage = '';
+      }
+      if (lazyFrameLoad.errorKey === reqKey && lazyFrameLoad.fs === fs) {
+        if (sweep) {
+          sweep = null;
+          position = null;
+          stopAnimation();
+          scheduleField();
+        }
+        syncLazyLoadingUi(false, lazyFrameLoad.errorMessage || '该频点场图缓存已过期，请重新扫描');
+        return null;
+      }
+      if (lazyFrameLoad.loading && lazyFrameLoad.fs === fs && lazyFrameLoad.key === reqKey) {
+        syncLazyLoadingUi(true);
+        return lazyFrameLoad.promise;
+      }
+      if (lazyFrameLoad.controller) {
+        try { lazyFrameLoad.controller.abort(); } catch (_e) { /* ignore */ }
+      }
+      const gen = ++lazyFrameLoad.gen;
+      const controller = new AbortController();
+      lazyFrameLoad.controller = controller;
+      lazyFrameLoad.fs = fs;
+      lazyFrameLoad.key = reqKey;
+      lazyFrameLoad.indices = missing.slice();
+      lazyFrameLoad.loading = true;
+      lazyFrameLoad.errorKey = '';
+      lazyFrameLoad.errorMessage = '';
+      lazyFrameLoad.errorPermanent = false;
+      syncLazyLoadingUi(true);
+
+      const endpoint = (fs.frame_endpoint && typeof fs.frame_endpoint === 'string')
+        ? fs.frame_endpoint
+        : '/api/v1/gnd-return/frame';
+      const scanId = String(fs.scan_id);
+
+      const promise = (async () => {
+        try {
+          for (let k = 0; k < missing.length; k += 1) {
+            const idx = missing[k];
+            if (gen !== lazyFrameLoad.gen || controller.signal.aborted) return false;
+            if (!isLazyFrame(frames[idx], fs)) continue;
+            const prevStub = frames[idx] && typeof frames[idx] === 'object'
+              ? Object.assign({}, frames[idx])
+              : { freq_index: idx, lazy: true };
+            const url = endpoint
+              + '?scan_id=' + encodeURIComponent(scanId)
+              + '&freq_index=' + encodeURIComponent(String(idx));
+            const resp = await bridgeRequest(url, 'GET', null, {
+              signal: controller.signal,
+              timeoutMs: 15000,
+            });
+            if (gen !== lazyFrameLoad.gen || controller.signal.aborted) return false;
+            const frameData = resp && resp.frame && typeof resp.frame === 'object' ? resp.frame : null;
+            if (!frameData) throw new Error('未收到该频点的场图数据');
+            const hydrated = Object.assign({}, prevStub, frameData);
+            delete hydrated.lazy;
+            frames[idx] = hydrated;
+            touchLazyFrameCache(fs, idx, prevStub, protectedIndices);
+          }
+          if (gen !== lazyFrameLoad.gen || controller.signal.aborted) return false;
+          lazyFrameLoad.loading = false;
+          lazyFrameLoad.controller = null;
+          lazyFrameLoad.key = '';
+          lazyFrameLoad.indices = [];
+          lazyFrameLoad.promise = null;
+          cachedField = null;
+          if (sweep && sweep.cache) sweep.cache = {};
+          syncLazyLoadingUi(false);
+          scheduleField();
+          return true;
+        } catch (err) {
+          if (gen !== lazyFrameLoad.gen || controller.signal.aborted
+              || (err && (err.cancelled || err.name === 'AbortError'))) {
+            return false;
+          }
+          lazyFrameLoad.loading = false;
+          lazyFrameLoad.controller = null;
+          lazyFrameLoad.key = '';
+          lazyFrameLoad.indices = [];
+          lazyFrameLoad.promise = null;
+          lazyFrameLoad.errorKey = reqKey;
+          lazyFrameLoad.errorPermanent = Boolean(err && err.httpStatus === 404);
+          lazyFrameLoad.errorMessage = lazyFrameLoad.errorPermanent
+            ? '该频点场图缓存已过期，请重新扫描'
+            : '按需加载频点场图失败，请重试';
+          if (sweep) {
+            sweep = null;
+            position = null;
+            stopAnimation();
+          }
+          syncLazyLoadingUi(false, lazyFrameLoad.errorMessage);
+          scheduleField();
+          return false;
+        }
+      })();
+      lazyFrameLoad.promise = promise;
+      return promise;
+    }
+
+    function isSolverJobRunning() {
+      if (gndState.busy || gndState.scanRun || gndState.returnStudyBusy) return true;
+      if (typeof state !== 'undefined' && state) {
+        if (Number(state.activeBusyTasks) > 0 || state.analysisRun || state.railScanRunning) return true;
+      }
+      if (
+        typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner
+        && typeof ProgressiveRunner.getActiveHudSummary === 'function'
+        && ProgressiveRunner.getActiveHudSummary()
+      ) {
+        return true;
+      }
+      return false;
+    }
+
     function stopAnimation() {
       cancelAnimationFrame(animationId);
       animationId = 0;
@@ -1147,10 +1451,19 @@
 
     function animate(time) {
       animationId = 0;
-      if (!flow || !isFieldActive()) return;
+      if (!flow || !isFieldActive() || isSolverJobRunning()) {
+        lastTime = 0;
+        return;
+      }
       const dt = lastTime ? Math.min(0.08, (time - lastTime) / 1000) : 1 / 60;
       lastTime = time;
       if (sweep) {
+        const fs = activeFieldSnapshots();
+        const curPos = position == null ? sweep.start : position;
+        if (fs && getMissingLazyIndices(fs, curPos).length > 0) {
+          ensureLazyFramesForPos(fs, curPos);
+          return;
+        }
         // Hold phase constant so the frequency response is directly comparable.
         sweep.elapsed += dt;
         const t = sweep.elapsed / sweep.duration;
@@ -1174,8 +1487,10 @@
 
     function setConsoleCollapsed(collapsed) {
       gndState.consoleCollapsed = collapsed;
-      $('gndWbBody').classList.toggle('left-collapsed', collapsed);
-      $('btnGndToggleConsole').textContent = collapsed ? '展开控制台' : '收起控制台';
+      const wbBody = $('gndWbBody');
+      if (wbBody && wbBody.classList) wbBody.classList.toggle('left-collapsed', collapsed);
+      const btnToggle = $('btnGndToggleConsole');
+      if (btnToggle) btnToggle.textContent = collapsed ? '展开控制台' : '收起控制台';
     }
 
     function leaveField() {
@@ -1188,16 +1503,28 @@
     function expandField(value) {
       expanded = value;
       const pane = $('gndMapPane');
-      $('gndWbBody').classList.toggle('field-expanded', expanded);
-      $('btnGndExpand').textContent = expanded ? '返回曲线' : '展开场图';
-      $('btnGndExpand').setAttribute('aria-expanded', String(expanded));
+      const wbBody = $('gndWbBody');
+      if (wbBody && wbBody.classList) wbBody.classList.toggle('field-expanded', expanded);
+      const btnExpand = $('btnGndExpand');
+      if (btnExpand) {
+        btnExpand.textContent = expanded ? '返回曲线' : '展开场图';
+        if (typeof btnExpand.setAttribute === 'function') {
+          btnExpand.setAttribute('aria-expanded', String(expanded));
+        }
+      }
       setConsoleCollapsed(expanded);
       if (expanded) {
         const host = $('gndChartsHost');
-        host.parentElement.insertBefore(pane, host);
-        $('gndFrequencyList').selectedIndex = -1;
+        if (pane && host && host.parentElement && typeof host.parentElement.insertBefore === 'function') {
+          host.parentElement.insertBefore(pane, host);
+        }
+        const freqList = $('gndFrequencyList');
+        if (freqList) freqList.selectedIndex = -1;
       } else {
-        $('gndWbLeft').appendChild(pane);
+        const wbLeft = $('gndWbLeft');
+        if (pane && wbLeft && typeof wbLeft.appendChild === 'function') {
+          wbLeft.appendChild(pane);
+        }
         if (sweep) setCursorIndex(Math.round(position));
         renderCurveCards();
       }
@@ -1209,7 +1536,8 @@
       scaleMode = mode;
       logScale = mode === 'j_a_mm2';
       lockedRange = null;
-      $('gndScaleError').hidden = true;
+      const scaleErr = $('gndScaleError');
+      if (scaleErr) scaleErr.hidden = true;
     }
 
     function syncScale(field, mode, refreshUi) {
@@ -1617,13 +1945,59 @@
       const layerReady = fs && fs.grid && fs.grid.cells[layer] && fs.grid.cells[layer].length;
       $('gndVectorMode').disabled = !layerReady;
       syncViaButton();
+      const missingLazy = fs && fs.grid && layerReady ? getMissingLazyIndices(fs, pos) : [];
+      if (missingLazy.length > 0) {
+        ensureLazyFramesForPos(fs, pos);
+        const f0 = freqs[Math.floor(pos)];
+        const f1 = freqs[Math.ceil(pos)];
+        const frac = pos - Math.floor(pos);
+        const hz = f0 > 0 ? f0 * Math.pow((f1 || f0) / f0, frac) : (f1 || 0) * frac;
+        const isStillLoading = Boolean(lazyFrameLoad.loading);
+        const statusShort = isStillLoading
+          ? '加载场图中…'
+          : (lazyFrameLoad.errorPermanent ? '缓存已过期' : '加载失败');
+        const statusLong = isStillLoading
+          ? '正在按需加载该频点场图…'
+          : (lazyFrameLoad.errorMessage || '该频点场图加载失败');
+        if (refreshUi) {
+          const readoutLabel = (freqs.length ? formatFreqFull(hz) + ' · ' : '') + statusShort;
+          slider.setAttribute('aria-valuetext', readoutLabel);
+          updateText('gndMapReadout', readoutLabel);
+          syncLazyLoadingUi(isStillLoading, lazyFrameLoad.errorMessage);
+        }
+        if (cachedField && currentSource === fs && cachedField.layer === layer
+            && cachedField.mode === mode && cachedField.view === view) {
+          const prevRange = syncScale(cachedField, mode, false);
+          return {
+            hm: cachedField.hm, net: res.gnd_net, fieldArr: cachedField.values, mode, opacity: 1,
+            vmin: prevRange.min, vmax: prevRange.max, colorRamp: cachedField.ramp,
+            unit: voltage ? 'mV' : 'A/mm²',
+            field: cachedField, hz, overlayMode,
+          };
+        }
+        if (refreshUi) {
+          updateText(
+            'gndResultName',
+            [focusNet, gndState.mapLayer ? formatLayerDisplay(gndState.mapLayer) : '', statusLong]
+              .filter(Boolean)
+              .join('  /  '),
+          );
+        }
+        return null;
+      }
+      if (fs && fs.lazy_frames && fs.scan_id) {
+        ensureLazyFramesForPos(fs, pos);
+      }
       const key = [pos, layer, mode, view, position != null].join('|');
       if (fs !== currentSource || !cachedField || cachedField.key !== key) {
         const field = fs && fs.grid
           ? (layerReady ? GndField.read(fs, layer, pos, mode, view, sweep?.cache) : null)
           : GndField.legacy(fs, layer, pos, mode);
-        if (field) field.hm.scrubbing = position != null;
-        cachedField = field && { ...field, key };
+        if (field) {
+          field.hm.scrubbing = position != null;
+          field.hm.streaming = Boolean(gndState.scanRun || res?.partial);
+        }
+        cachedField = field && { ...field, key, layer, mode, view };
         currentSource = fs;
       }
       const field = cachedField;
@@ -1715,11 +2089,12 @@
         showPhase();
         showViaInfo();
       }
-      const run = !sweep && playing && canPlay;
+      const solverBusy = isSolverJobRunning();
+      const run = !sweep && playing && canPlay && !solverBusy;
       // Keep the reference phase fixed during frequency playback, but advect
       // existing arrows through the interpolated current instead of reseeding.
       engine.paintMotion(overlayMode === 'none' ? null : ctx => flow.draw(ctx, dt), canvas);
-      if (sweep || run) {
+      if ((sweep || run) && !solverBusy) {
         if (!animationId) animationId = requestAnimationFrame(animate);
       } else stopAnimation();
     }
@@ -1849,6 +2224,10 @@
         }
         const start = $('gndSweepStart').selectedIndex, end = $('gndSweepEnd').selectedIndex;
         if (!flow || start === end) return;
+        if (!lazyFrameLoad.errorPermanent) {
+          lazyFrameLoad.errorKey = '';
+          lazyFrameLoad.errorMessage = '';
+        }
         sweep = { start, end, cache: {}, elapsed: 0, nextReadout: 0, duration: Math.max(2, Math.abs(end - start) * 0.3) };
         if (!flow.ac) flow.phase = 0;
         position = start;
@@ -1943,6 +2322,9 @@
       $('gndFrequency').addEventListener('input', ev => {
         sweep = null;
         position = Number(ev.target.value);
+        if (isFieldActive()) {
+          ensureLazyFramesForPos(activeFieldSnapshots(), position, { forceRetry: true });
+        }
         scheduleField();
       });
       $('gndFrequency').addEventListener('change', ev => setCursorIndex(Math.round(Number(ev.target.value))));
@@ -2262,9 +2644,68 @@
 
       // === Curve Group 4: Spatial Profile along Return Path (DC vs Crossover vs High-Freq) ===
       const sp = res.curves.spatial_profile || {};
-      const spSeries = gndState.group4Sub === 'current'
+      const spRawSeries = gndState.group4Sub === 'current'
         ? (sp.current_density_series || [])
         : (sp.voltage_mv_series || []);
+      const g4RawUnit = gndState.group4Sub === 'current' ? 'A/mm²' : 'mV';
+      const g4Scale = gndState.group4Scale || 'log';
+      const spAllKeys = spRawSeries.map((s, idx) =>
+        String(s && s.id != null && String(s.id) !== '' ? s.id : (s && s.label != null && String(s.label) !== '' ? s.label : idx))
+      );
+      const spSeries = spRawSeries.map((s, idx) => {
+        if (!s || !Array.isArray(s.values)) return s;
+        const stableKey = spAllKeys[idx];
+        if (g4Scale !== 'norm') {
+          return s.id != null && String(s.id) !== '' ? s : { ...s, id: stableKey };
+        }
+        let peak = 0;
+        for (let i = 0; i < s.values.length; i += 1) {
+          const v = Number(s.values[i]);
+          if (Number.isFinite(v) && Math.abs(v) > peak) peak = Math.abs(v);
+        }
+        const denom = peak > 0 ? peak : 1;
+        const normVals = s.values.map((v) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? (n / denom) * 100 : null;
+        });
+        const peakTxt = (typeof GndCharts.fmtValAuto === 'function' ? GndCharts.fmtValAuto(peak) : fmtNum(peak, 2)) + ' ' + g4RawUnit;
+        return {
+          ...s,
+          id: stableKey,
+          label: String(s.label || s.id || '') + ' [峰值 ' + peakTxt + ']',
+          values: normVals,
+          rawValues: s.values,
+          rawUnit: g4RawUnit,
+        };
+      });
+      const spLowFreqHiddenKeys = spRawSeries.length >= 2
+        ? spRawSeries
+            .map((s, idx) => ({ s, key: spAllKeys[idx], idx }))
+            .filter(({ s, idx }) => (spRawSeries.length > 2 ? idx >= 2 : idx === 1)
+              && (Number(s && s.freq_hz) > 0 || /谐振|高频/i.test(String((s && s.label) || ''))))
+            .map((x) => x.key)
+        : [];
+      const curHiddenG4 = typeof GndCharts.getHiddenSeries === 'function' ? GndCharts.getHiddenSeries('gnd_spatial_prof') : [];
+      const isG4AllVisible = curHiddenG4.length === 0;
+      const isG4LowOnly = spLowFreqHiddenKeys.length > 0
+        && curHiddenG4.length === spLowFreqHiddenKeys.length
+        && spLowFreqHiddenKeys.every((k) => curHiddenG4.includes(k));
+      const g4ScaleBarHtml =
+        '<div class="gnd-g4-toolbar" role="toolbar" aria-label="空间剖面纵轴尺度与频段筛选">' +
+          '<span class="gnd-g4-group">' +
+            '<span class="field-label">纵轴</span>' +
+            '<button type="button" class="gnd-subtab' + (g4Scale === 'linear' ? ' active' : '') + '" data-g4scale="linear" title="按统一线性物理量程绘制；可点击下方图例或「仅低频」隐藏高频曲线以自动放大低频轴">线性</button>' +
+            '<button type="button" class="gnd-subtab' + (g4Scale === 'log' ? ' active' : '') + '" data-g4scale="log" title="按对数纵轴同时展示微伏/毫伏级 DC、交越与伏级高频谐振剖面">对数 (Log)</button>' +
+            '<button type="button" class="gnd-subtab' + (g4Scale === 'norm' ? ' active' : '') + '" data-g4scale="norm" title="将每条频段曲线按各自空间峰值归一化为 0~100% 对比瓶颈形状，悬停与图例仍显示精确物理读数">峰值归一化 (%)</button>' +
+          '</span>' +
+          (spLowFreqHiddenKeys.length > 0
+            ? '<span class="gnd-g4-group">' +
+                '<span class="field-label">聚焦</span>' +
+                '<button type="button" class="gnd-subtab' + (isG4AllVisible ? ' active' : '') + '" data-g4focus="all" title="显示全部频段剖面曲线">全部</button>' +
+                '<button type="button" class="gnd-subtab' + (isG4LowOnly ? ' active' : '') + '" data-g4focus="low" title="仅显示 DC 与阻感交越低频曲线并自动重缩放纵轴">仅低频(DC+交越)</button>' +
+              '</span>'
+            : '') +
+        '</div>';
       const g4Title = '组4 · 1 A 注入剖面 (' + (sp.path_label || '源→敏感端') + ')';
       const card4 =
         '<article class="gnd-curve-card">' +
@@ -2277,21 +2718,26 @@
             '</div>' +
           '</div>' +
           '<div class="gnd-curve-body">' +
-            (waiting || GndCharts.render({
+            (waiting ? waiting : (g4ScaleBarHtml + GndCharts.render({
               chartId: 'gnd_spatial_prof',
               ariaLabel: '沿地回流路径空间电位与电流密度剖面曲线',
               xValues: sp.distances_mm || [],
               xScale: 'linear',
               xFormat: 'num',
               xUnit: '路径距离 (mm)',
-              yScale: 'linear',
-              yUnit: gndState.group4Sub === 'current' ? 'A/mm²' : 'mV',
-              yMin: 0,
+              yScale: g4Scale === 'log' ? 'log' : 'linear',
+              yUnit: g4Scale === 'norm' ? '%' : g4RawUnit,
+              yMin: g4Scale === 'log' ? undefined : 0,
+              yMax: g4Scale === 'norm' ? 100 : undefined,
+              yDigits: g4Scale === 'norm' ? 1 : undefined,
+              clampLogZero: g4Scale === 'log',
+              legendReadout: 'peak',
+              fitSignal: true,
               series: spSeries,
               width: chartW,
               height: chartH,
               interactiveFreq: false,
-            })) +
+            }))) +
           '</div>' +
         '</article>';
 
@@ -2317,7 +2763,34 @@
         b.addEventListener('click', () => { gndState.group3Sub = b.getAttribute('data-g3sub'); renderCurveCards(); });
       });
       host.querySelectorAll('[data-g4sub]').forEach((b) => {
-        b.addEventListener('click', () => { gndState.group4Sub = b.getAttribute('data-g4sub'); renderCurveCards(); });
+        b.addEventListener('click', () => {
+          const nextSub = b.getAttribute('data-g4sub');
+          if (nextSub && nextSub !== gndState.group4Sub) {
+            if (typeof GndCharts.setHiddenSeries === 'function') GndCharts.setHiddenSeries('gnd_spatial_prof', []);
+            gndState.group4Sub = nextSub;
+            renderCurveCards();
+          }
+        });
+      });
+      host.querySelectorAll('[data-g4scale]').forEach((b) => {
+        b.addEventListener('click', () => {
+          gndState.group4Scale = b.getAttribute('data-g4scale') || 'log';
+          renderCurveCards();
+        });
+      });
+      host.querySelectorAll('[data-g4focus]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const mode = b.getAttribute('data-g4focus');
+          if (typeof GndCharts.setHiddenSeries === 'function') {
+            if (mode === 'low' && spLowFreqHiddenKeys.length > 0) {
+              GndCharts.setHiddenSeries('gnd_spatial_prof', spLowFreqHiddenKeys);
+              if (gndState.group4Scale === 'log') gndState.group4Scale = 'linear';
+            } else {
+              GndCharts.setHiddenSeries('gnd_spatial_prof', []);
+            }
+          }
+          renderCurveCards();
+        });
       });
       host.querySelectorAll('[data-focus-view]').forEach((b) => {
         b.addEventListener('click', () => {
@@ -2339,6 +2812,9 @@
       position = null;
       gndState.cursorIndex = Math.max(0, Math.min(res.frequencies_hz.length - 1, Number(idx) || 0));
       if (gndState.scanRun) gndState.scanRun.pinnedHz = res.frequencies_hz[gndState.cursorIndex];
+      if (isFieldActive()) {
+        ensureLazyFramesForPos(activeFieldSnapshots(), gndState.cursorIndex, { forceRetry: true });
+      }
       renderReturnPreviewStrip();
       renderCurveCards();
       scheduleField();
@@ -2409,7 +2885,10 @@
         resetReturnStudyPreview();
         gndState.identifiedToken = state.boardToken;
         gndState.ident = data;
-        gndState.aggressors = Array.isArray(data.aggressors) ? data.aggressors.map((a) => Object.assign({}, a)) : [];
+        const aggMeta = (data && typeof data.aggressor_meta === 'object' && data.aggressor_meta) || {};
+        gndState.aggressors = Array.isArray(data.aggressors)
+          ? data.aggressors.map((a) => Object.assign({}, (a && a.port_id && aggMeta[a.port_id]) || {}, a))
+          : [];
         gndState.victims = Array.isArray(data.victims) ? data.victims.map((v) => Object.assign({}, v)) : [];
         gndState.decaps = Array.isArray(data.decaps) ? data.decaps.map((d) => Object.assign({}, d)) : [];
         gndState.portsDirty = false;
@@ -2447,26 +2926,31 @@
         ' 格 · 腔体 ' + grid.active_cavity_cells + ' 格' + (cacheHit ? ' (缓存)' : '');
     }
 
-    // Adaptive anchors and parallel bands may arrive in any order. Rebuild
-    // aligned, sorted columns from unique frequencies, not array offsets.
-    function mergeFrequencyBatch(run, batch) {
-      const fields = ['z_self_loop_mohm', 'r_eff_mohm', 'xl_mohm', 'xc_mohm', 'peak_transfer_mohm'];
+    // Adaptive anchors and parallel bands may arrive in any order. Accumulate
+    // numeric frequency rows cheaply during burst deltas, and build sorted
+    // columns once per batch before coalescing DOM/SVG rebuilds into a single rAF.
+    const FREQ_BATCH_FIELDS = ['z_self_loop_mohm', 'r_eff_mohm', 'xl_mohm', 'xc_mohm', 'peak_transfer_mohm'];
+
+    function accumulateFrequencyBatch(run, batch) {
       (batch.frequencies_hz || []).forEach((hz, i) => {
         if (!Number.isFinite(hz) || hz < 0) return;
         const row = run.points.get(hz) || {};
-        for (const key of fields) {
+        for (const key of FREQ_BATCH_FIELDS) {
           if (Array.isArray(batch[key])) row[key] = batch[key][i];
         }
         run.points.set(hz, row);
       });
+      run.done = Math.max(run.done, batch.completed_freqs || run.points.size);
+      run.total = Math.max(run.done, batch.total_freqs || run.total);
+    }
+
+    function buildPartialScanResult(run) {
       const hz = Array.from(run.points.keys()).sort((a, b) => a - b);
       const column = (key) => hz.map((f) => run.points.get(f)[key]);
       const zSelf = column('z_self_loop_mohm');
       const transfer = column('peak_transfer_mohm');
       const peak = (values) => values.reduce((best, n) =>
         Number.isFinite(n) && (best == null || n > best) ? n : best, null);
-      run.done = Math.max(run.done, batch.completed_freqs || hz.length);
-      run.total = Math.max(run.done, batch.total_freqs || run.total);
       return {
         partial: true, grid: run.grid, gnd_net: run.net, frequencies_hz: hz,
         summary: {
@@ -2487,6 +2971,42 @@
       };
     }
 
+    function cancelPendingDeltaRender(run) {
+      if (run && run.deltaRafId) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(run.deltaRafId);
+        run.deltaRafId = 0;
+      }
+    }
+
+    function flushScanDeltaUi(run) {
+      if (!run || gndState.scanRun !== run || state.boardToken !== run.boardToken) return;
+      run.deltaRafId = 0;
+      if (run.meshInfoDirty) {
+        run.meshInfoDirty = false;
+        renderMeshInfo(run.grid, false);
+      }
+      if (run.previewStripDirty) {
+        run.previewStripDirty = false;
+        renderReturnPreviewStrip();
+      }
+      if (run.latestProgress) showScanProgress(run, run.latestProgress);
+      renderKpis();
+      renderCurveCards();
+      updateRailState();
+      scheduleField();
+    }
+
+    function scheduleScanDeltaUi(run) {
+      if (typeof requestAnimationFrame !== 'function') {
+        flushScanDeltaUi(run);
+        return;
+      }
+      if (run.deltaRafId) return;
+      run.deltaRafId = requestAnimationFrame(() => {
+        flushScanDeltaUi(run);
+      });
+    }
+
     function showScanProgress(run, progress) {
       if (!run.grid && $('gndMeshInfo')) {
         $('gndMeshInfo').textContent = progress.current_detail_zh || progress.current_label_zh || '正在准备网格…';
@@ -2498,9 +3018,12 @@
       });
     }
 
-    function applyScanDelta(run, delta, progress) {
+    function applyScanDelta(run, delta, progress, batchMeta) {
       const patch = delta.patch || {};
+      const meta = batchMeta || progress || {};
+      const isLastInBatch = meta.isLastInBatch !== false;
       if (delta.item_key === 'gnd_scan_full') {
+        cancelPendingDeltaRender(run);
         run.result = patch;
         return;
       }
@@ -2508,22 +3031,24 @@
         run.grid = patch.grid || patch;
         run.net = patch.gnd_net || run.net;
         run.total = patch.frequencies_hz?.length || run.total;
-        renderMeshInfo(run.grid, false);
+        run.meshInfoDirty = true;
       } else if (delta.item_key !== 'freq_batch') return;
       if (!run.previewStarted) {
         run.previewStarted = true;
         sweep = position = null;
         gndState.returnStudyResult = null;
-        renderReturnPreviewStrip();
+        run.previewStripDirty = true;
       }
-      const partial = mergeFrequencyBatch(run, delta.item_key === 'freq_batch' ? patch : {});
+      if (delta.item_key === 'freq_batch') {
+        accumulateFrequencyBatch(run, patch);
+      }
+      run.latestProgress = progress;
+      // Coalesce burst freq_batch deltas: skip DOM/SVG rebuilds until the last delta in the batch.
+      if (!isLastInBatch) return;
+      const partial = buildPartialScanResult(run);
       gndState.scanResult = partial;
       gndState.cursorIndex = Math.max(0, partial.frequencies_hz.indexOf(run.pinnedHz));
-      showScanProgress(run, progress);
-      renderKpis();
-      renderCurveCards();
-      updateRailState();
-      scheduleField();
+      scheduleScanDeltaUi(run);
     }
 
     async function runScan(opts) {
@@ -2538,6 +3063,26 @@
         const identified = await runAutoIdentify({ resetNet: true, autoScan: false });
         if (!identified || board !== state.boardToken) return null;
       }
+      const hasIdentifiedAggs = Array.isArray(gndState.aggressors) && gndState.aggressors.length > 0;
+      const hasEnabledAgg = !hasIdentifiedAggs || gndState.aggressors.some((a) => a && a.enabled);
+      if (!hasEnabledAgg) {
+        expandField(false);
+        setConsoleCollapsed(false);
+        gndState.consoleTab = 'aggressors';
+        const cTabs = $('gndConsoleTabs');
+        if (cTabs) {
+          cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
+            const act = x.getAttribute('data-gtab') === 'aggressors';
+            x.classList.toggle('active', act);
+            x.setAttribute('aria-selected', act ? 'true' : 'false');
+          });
+        }
+        renderPortList();
+        if (o.triggerSource !== 'auto') {
+          showBanner('当前未勾选任何噪声攻击源（低置信度候选默认不勾选），请先在左侧「攻击源注入」中核对并勾选至少 1 个注入源。', 'warn');
+        }
+        return null;
+      }
       const guard = o.perfGuard || await PerformanceGuard.confirmBeforeSolve({
         taskLabel: '铜层 GND 频域与噪声扫描',
         dxMm: scanParams().dx_mm,
@@ -2546,10 +3091,12 @@
       });
       if (!guard.allowed || gndState.scanRun || board !== state.boardToken) return null;
       const endPerfTask = o.perfGuard ? () => {} : PerformanceGuard.beginPerfTask(guard);
+      abortLazyFrameLoad();
       const body = { ...scanParams(), force_refresh: Boolean(o.forceRefresh) };
       const run = {
         controller: new AbortController(), boardToken: body.board_token, net: body.gnd_net,
         points: new Map(), total: body.n_points, done: 0, result: null,
+        deltaRafId: 0, meshInfoDirty: false, previewStripDirty: false, latestProgress: null,
       };
       gndState.scanRun = run;
       const current = () => gndState.scanRun === run && state.boardToken === run.boardToken;
@@ -2562,11 +3109,14 @@
           onProgress(progress) {
             if (current()) showScanProgress(run, progress);
           },
-          onDelta(delta, progress) {
-            if (current()) applyScanDelta(run, delta, progress);
+          onDelta(delta, progress, meta) {
+            if (current()) applyScanDelta(run, delta, progress, meta);
           },
           onDone(result, { fromDirect }) {
-            if (current()) run.result = fromDirect ? result : { ...run.result, ...result };
+            if (current()) {
+              cancelPendingDeltaRender(run);
+              run.result = fromDirect ? result : { ...run.result, ...result };
+            }
           },
         });
         if (!current()) return null;
@@ -2589,12 +3139,14 @@
         gndState.waveIndex = waves.reduce((best, w, i) => w.peak_abs_mv > waves[best].peak_abs_mv ? i : best, 0);
         gndState.portsDirty = false;
         const pinned = data.frequencies_hz.indexOf(run.pinnedHz);
-        gndState.cursorIndex = pinned >= 0 ? pinned : Number(data.markers?.default_cursor_index || 0);
+        const defaultIdx = Number(data.markers?.default_cursor_index ?? data.field_snapshots?.default_frame_index ?? 0);
+        gndState.cursorIndex = pinned >= 0 ? pinned : defaultIdx;
         renderMeshInfo(data.grid, data.cache_hit);
         renderAll();
         return data;
       } catch (err) {
         if (!current()) return null;
+        cancelPendingDeltaRender(run);
         if (gndState.scanResult?.partial) {
           gndState.scanResult.stopped = true;
           renderKpis();
@@ -2610,6 +3162,7 @@
         return null;
       } finally {
         endPerfTask();
+        cancelPendingDeltaRender(run);
         if (gndState.scanRun === run) {
           gndState.scanRun = null;
           ProgressiveRunner.paint($('gndProgressiveBar'), null);
@@ -2695,7 +3248,10 @@
           rise_time_ns: 5.0,
           duty_cycle: 0.5,
           confidence: 1.0,
-          reason: '手动添加的 GND 注入端',
+          confidence_level: 'high',
+          waveform_assumed: true,
+          waveform_source: 'heuristic_default',
+          reason: '手动添加的 GND 注入端（请核对默认激励波形参数）',
         });
       } else if (gndState.consoleTab === 'victims') {
         gndState.victims.push({
@@ -2757,6 +3313,7 @@
       if (!gndState.open) return;
       if (typeof hideBanner === 'function') hideBanner();
       gndState.open = false;
+      abortLazyFrameLoad();
       leaveField();
       fieldViewport = null;
       updateRailState();
@@ -2886,6 +3443,10 @@
 
       // Close standalone GND workbench whenever the user switches back to any of the 5 workspaces.
       Bus.on('theme', scheduleField);
+      Bus.on('progressive-job-state', (ev) => {
+        if (ev && ev.active) stopAnimation();
+        else if (isFieldActive()) scheduleField();
+      });
       Bus.on('navigate', () => {
         if (gndState.open) close();
       });
@@ -2899,12 +3460,14 @@
           setBusy(false);
         }
         if (gndState.scanRun && gndState.scanRun.boardToken !== state.boardToken) {
+          cancelPendingDeltaRender(gndState.scanRun);
           gndState.scanRun.controller.abort();
           gndState.scanRun = null;
           ProgressiveRunner.paint($('gndProgressiveBar'), null);
           setBusy(false);
         }
         if (gndState.identifiedToken !== state.boardToken) {
+          abortLazyFrameLoad();
           gndState.ident = null;
           gndState.aggressors = [];
           gndState.victims = [];
@@ -2949,7 +3512,11 @@
     }
 
     function invalidate() {
-      if (gndState.scanRun) gndState.scanRun.controller.abort();
+      abortLazyFrameLoad();
+      if (gndState.scanRun) {
+        cancelPendingDeltaRender(gndState.scanRun);
+        gndState.scanRun.controller.abort();
+      }
       gndState.portsDirty = true;
       gndState.scanResult = null;
       resetReturnStudyPreview();

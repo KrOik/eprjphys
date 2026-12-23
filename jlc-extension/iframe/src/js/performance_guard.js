@@ -4,7 +4,7 @@
     const LARGE_COPPER_LAYERS_THRESHOLD = 6;
     const LARGE_PRIMITIVES_THRESHOLD = 15000;
     const LARGE_NETS_THRESHOLD = 300;
-    const PERF_BUDGET_RATIO = 0.95;
+    const PERF_BUDGET_RATIO = 0.75;
     // A synchronous response may include both admission and worker execution.
     const PERF_MIN_TIMEOUT_MS = 2 * 900000 + 30000;
 
@@ -290,10 +290,10 @@
           parts.push('约 ' + (memMb / 1024).toFixed(1) + ' GB 内存配额');
         }
         if (parts.length > 0) {
-          return '开启后将调动本机 ' + parts.join('、') + ' 执行全量求解。';
+          return '开启后将调动本机 ' + parts.join('、') + ' 执行全量求解（上限 75%，为 EasyEDA 保留系统余量）。';
         }
       }
-      return '开启后将充分调动多核与内存执行全量求解。';
+      return '开启后将调动多核与内存执行全量求解（上限 75%，为 EasyEDA 保留系统余量）。';
     }
 
     function renderDialogContent(taskLabel, assessment) {
@@ -520,7 +520,10 @@
     function applyPayload(payload, guardResult) {
       if (payload && typeof payload === 'object' && guardResult && guardResult.performanceMode) {
         payload.performance_mode = true;
-        payload.resource_budget_ratio = guardResult.budgetRatio || PERF_BUDGET_RATIO;
+        const requested = Number(guardResult.budgetRatio);
+        payload.resource_budget_ratio = Number.isFinite(requested) && requested > 0
+          ? Math.min(PERF_BUDGET_RATIO, requested)
+          : PERF_BUDGET_RATIO;
       }
       return payload;
     }

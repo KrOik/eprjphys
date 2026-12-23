@@ -13,6 +13,24 @@
 /* Top Scan Control Toolbar */
 .gnd-wb-toolbar { padding-block: var(--sp-1); }
 
+.gnd-wb-panel .btn-primary:enabled {
+  background: var(--field-accent);
+  border-color: var(--field-pressed);
+  color: var(--accent-on);
+}
+
+.gnd-wb-panel .btn-primary:hover:enabled {
+  background: var(--accent-active);
+  border-color: var(--field-pressed);
+  color: var(--accent-on);
+}
+
+.gnd-wb-panel .btn-primary:active:enabled {
+  background: var(--field-pressed);
+  border-color: var(--field-pressed);
+  color: var(--accent-on);
+}
+
 .gnd-wb-title {
   margin: 0;
   font-size: var(--fs-title);
@@ -174,6 +192,11 @@
   opacity: 0.65;
 }
 
+.gnd-port-card.disabled-port.is-low-conf {
+  opacity: 1;
+  background: var(--bg-recessed);
+}
+
 .gnd-port-head {
   display: flex;
   align-items: center;
@@ -199,6 +222,94 @@
   border: 1px solid var(--border-control);
   background: var(--bg-control);
   color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.gnd-conf-badge {
+  font-size: var(--fs-meta);
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gnd-conf-badge.is-high {
+  border-color: var(--verdict-pass);
+  background: var(--verdict-pass-bg);
+  color: var(--verdict-pass-fg);
+}
+
+.gnd-conf-badge.is-medium {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+}
+
+.gnd-conf-badge.is-low {
+  border-color: var(--verdict-warn);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+}
+
+.gnd-port-card.is-low-conf {
+  border-style: dashed;
+}
+
+.gnd-assumed-wf-banner {
+  border: 1px solid var(--verdict-warn);
+  border-left: 3px solid var(--verdict-warn);
+  border-radius: var(--radius);
+  background: var(--verdict-warn-bg);
+  color: var(--text-primary);
+  padding: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+}
+
+.gnd-assumed-wf-title {
+  font-weight: var(--fw-strong);
+  color: var(--verdict-warn-fg);
+  margin-bottom: 2px;
+}
+
+.gnd-assumed-wf-desc {
+  color: var(--text-secondary);
+}
+
+.gnd-lowconf-notice {
+  border: 1px dashed var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-dialog);
+  color: var(--text-secondary);
+  padding: var(--sp-1) var(--sp-2);
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-tight);
+}
+
+.gnd-wf-assumed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-1);
+  padding: 2px var(--sp-1);
+  border: 1px solid var(--verdict-warn);
+  border-radius: var(--radius);
+  background: var(--verdict-warn-bg);
+  font-size: var(--fs-meta);
+}
+
+.gnd-wf-assumed-tag {
+  color: var(--verdict-warn-fg);
+  font-weight: var(--fw-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1190,6 +1301,50 @@
   min-width: 0;
   white-space: nowrap;
   cursor: help;
+}
+
+.eds-mc-leg-item.is-toggleable {
+  cursor: pointer;
+  padding: 1px var(--sp-1);
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  user-select: none;
+  transition: opacity var(--dur-fast), background-color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.eds-mc-leg-item.is-toggleable:hover {
+  background: var(--int-hover-bg);
+  border-color: var(--border-control);
+}
+
+.eds-mc-leg-item.is-toggleable:focus-visible {
+  outline: none;
+  box-shadow: var(--int-focus-ring);
+}
+
+.eds-mc-leg-item.is-muted {
+  opacity: 0.44;
+}
+
+.eds-mc-leg-item.is-muted .eds-mc-leg-label {
+  text-decoration: line-through;
+}
+
+.gnd-g4-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.gnd-g4-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
 }
 
 .eds-mc-leg-item:hover {

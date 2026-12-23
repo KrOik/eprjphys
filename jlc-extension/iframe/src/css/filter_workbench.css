@@ -16,6 +16,24 @@
   box-sizing: border-box;
 }
 
+.flt-panel .btn-primary {
+  color: var(--accent-on);
+  background: var(--field-accent);
+  border-color: var(--field-pressed);
+}
+
+.flt-panel .btn-primary:hover:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--accent-active);
+  border-color: var(--accent);
+}
+
+.flt-panel .btn-primary:active:not(:disabled) {
+  color: var(--accent-on);
+  background: var(--field-pressed);
+  border-color: var(--field-pressed);
+}
+
 
 
 .flt-topbar h2 {
@@ -481,7 +499,7 @@
 }
 
 .flt-kpi-val {
-  font-size: var(--fs-title);
+  font-size: var(--fs-section);
   font-weight: var(--fw-strong);
   color: var(--text-primary);
   font-variant-numeric: var(--num-variant);
@@ -802,7 +820,13 @@
 }
 
 .flt-kw-chip[aria-pressed="true"] {
-  background: var(--accent);
+  background: var(--field-accent);
+  border-color: var(--field-pressed);
+  color: var(--accent-on);
+}
+
+.flt-kw-chip[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-active);
   border-color: var(--accent);
   color: var(--accent-on);
 }

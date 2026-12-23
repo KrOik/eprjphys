@@ -3,6 +3,40 @@
   const ProgressiveRunner = (() => {
     const active = new Map();
     const progressPath = '/api/v1/jobs/progress';
+    const POLL_INITIAL_MS = 360;
+    const POLL_ACTIVE_MS = 320;
+    const POLL_MAX_MS = 750;
+    const POLL_BACKOFF_FACTOR = 1.3;
+    const COALESCEABLE_DELTA_KEYS = new Set([
+      'mesh_ports', 'freq_batch', 'rails_init', 'rail_item', 'rail_skipped',
+    ]);
+    let lastActiveState = false;
+
+    function yieldToMainThread() {
+      return new Promise((resolve) => {
+        let settled = false;
+        let rafId = 0;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
+        if (!hidden && typeof requestAnimationFrame === 'function') {
+          const guardTimer = setTimeout(() => {
+            if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+            done();
+          }, 32);
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            clearTimeout(guardTimer);
+            done();
+          });
+        } else {
+          setTimeout(done, 0);
+        }
+      });
+    }
 
     function formatEta(ms, compact = false) {
       if (ms == null || !Number.isFinite(Number(ms))) return compact ? '估算中…' : '正在估算剩余时间…';
@@ -37,6 +71,13 @@
     }
 
     function syncHud() {
+      const isNowActive = active.size > 0;
+      if (isNowActive !== lastActiveState) {
+        lastActiveState = isNowActive;
+        if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+          Bus.emit('progressive-job-state', { active: isNowActive });
+        }
+      }
       if (typeof EngineController !== 'undefined' && EngineController.syncComputeHud) {
         EngineController.syncComputeHud();
       }
@@ -182,9 +223,10 @@
         sample(start.progress || {});
         publish();
         timer = setInterval(publish, 1000);
+        let pollDelayMs = POLL_INITIAL_MS;
         while (true) {
           ensureActive();
-          await new Promise((resolve) => { wake = resolve; delay = setTimeout(resolve, 280); });
+          await new Promise((resolve) => { wake = resolve; delay = setTimeout(resolve, pollDelayMs); });
           ensureActive();
           const path = progressPath + '?job_id=' + encodeURIComponent(jobId) + '&since_seq=' + seq;
           const page = await requestFn(path, 'GET', null, { signal });
@@ -192,13 +234,43 @@
           if (page && page.job_id && page.job_id !== jobId) throw new Error('求解任务编号不匹配');
           sample(page && page.progress);
           const before = seq;
-          const frames = (page && Array.isArray(page.deltas) ? page.deltas : []).slice().sort((a, b) => a.seq - b.seq);
-          for (const frame of frames) {
-            if (!Number.isSafeInteger(frame.seq) || frame.seq <= seq) continue;
+          const sortedFrames = (page && Array.isArray(page.deltas) ? page.deltas : [])
+            .slice()
+            .sort((a, b) => a.seq - b.seq);
+          const newFrames = [];
+          let expectedSeq = seq;
+          for (const frame of sortedFrames) {
+            if (!Number.isSafeInteger(frame.seq) || frame.seq <= expectedSeq) continue;
+            if (frame.seq !== expectedSeq + 1) throw new Error('求解进度缺少中间结果，请重试');
+            newFrames.push(frame);
+            expectedSeq = frame.seq;
+          }
+          const batchLength = newFrames.length;
+          let sliceStart = Date.now();
+          for (let batchIndex = 0; batchIndex < batchLength; batchIndex += 1) {
+            const frame = newFrames[batchIndex];
             ensureActive();
-            if (frame.seq !== seq + 1) throw new Error('求解进度缺少中间结果，请重试');
-            if (onDelta) await onDelta(frame, interpolate());
+            const isLastInBatch = batchIndex === batchLength - 1;
+            const batchMeta = { batchIndex, batchLength, isLastInBatch };
+            if (onDelta) {
+              const prog = Object.assign(interpolate(), batchMeta);
+              await onDelta(frame, prog, batchMeta);
+            }
             seq = frame.seq;
+            if (!isLastInBatch) {
+              const heavy = !COALESCEABLE_DELTA_KEYS.has(frame.item_key);
+              const spent = Date.now() - sliceStart;
+              if (heavy || spent >= 12) {
+                await yieldToMainThread();
+                ensureActive();
+                sliceStart = Date.now();
+              }
+            }
+          }
+          if (batchLength > 0) {
+            pollDelayMs = POLL_ACTIVE_MS;
+          } else {
+            pollDelayMs = Math.min(POLL_MAX_MS, Math.round(pollDelayMs * POLL_BACKOFF_FACTOR));
           }
           ensureActive();
           checkResponse(page);

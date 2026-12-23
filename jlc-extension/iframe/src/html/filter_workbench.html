@@ -191,11 +191,11 @@
               <div class="flt-kpi-val mono" id="fltKpiTau" title="等效时间常数">--</div>
             </div>
             <div class="flt-kpi">
-              <div class="flt-kpi-label" title="单位阶跃响应从 10% 上升至 90% 的时间">10–90% 上升时间</div>
+              <div class="flt-kpi-label" id="fltKpiRiseLabel" title="单位阶跃响应从 10% 上升至 90% 的时间">10–90% 上升时间</div>
               <div class="flt-kpi-val mono" id="fltKpiRise" title="10–90% 上升时间">--</div>
             </div>
             <div class="flt-kpi">
-              <div class="flt-kpi-label" title="建立至 12-bit 精度（1/2 LSB）所需时间">12-bit 建立时间</div>
+              <div class="flt-kpi-label" id="fltKpiSettle12Label" title="单位阶跃响应进入并保持在稳态值 ±1/4096（12-bit，±0.0244%）误差带内所需时间">12-bit 建立时间</div>
               <div class="flt-kpi-val mono" id="fltKpiSettle12" title="12-bit 建立时间">--</div>
             </div>
             <div class="flt-kpi">
@@ -221,7 +221,7 @@
               <div class="flt-svg-host" id="fltBodeChart" aria-label="幅频波特图"></div>
             </div>
             <div class="flt-chart-sub">
-              <div class="flt-chart-subhead">阶跃响应图（V vs t）</div>
+              <div class="flt-chart-subhead" id="fltStepSubhead">阶跃响应图（V vs t）</div>
               <div class="flt-svg-host" id="fltStepChart" aria-label="阶跃响应图"></div>
             </div>
           </div>

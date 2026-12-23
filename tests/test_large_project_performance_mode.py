@@ -1,4 +1,4 @@
-"""Unit and integration tests for large-project detection and Performance Mode (95%)."""
+"""Unit and integration tests for large-project detection and Performance Mode (75% cap)."""
 
 from __future__ import annotations
 
@@ -222,9 +222,11 @@ def test_compute_performance_budget_95_percent() -> None:
     budget = compute_performance_budget(PERFORMANCE_MODE_RATIO, enabled=True)
     total_cores = os.cpu_count() or 4
     expected_threads = max(1, math.floor(total_cores * PERFORMANCE_MODE_RATIO))
+    if total_cores >= 4:
+        expected_threads = min(expected_threads, max(1, total_cores - 2))
 
     assert budget.enabled is True
-    assert budget.ratio == pytest.approx(0.95)
+    assert budget.ratio == pytest.approx(0.75)
     assert budget.cpu_total_threads == total_cores
     assert budget.cpu_threads == expected_threads
     assert budget.memory_limit_mb >= 1024
@@ -237,7 +239,7 @@ def test_compute_performance_budget_95_percent() -> None:
     assert budget.max_output_bytes == DEFAULT_PERF_MAX_OUTPUT_BYTES
 
     pub = budget.to_public_dict()
-    assert pub["ratio"] == pytest.approx(0.95)
+    assert pub["ratio"] == pytest.approx(0.75)
     assert pub["cpu_threads"] == expected_threads
     assert pub["memory_limit_mb"] == budget.memory_limit_mb
 
@@ -552,7 +554,7 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
         assert "large_project" in board_summary
         assert "host_perf_profile" in board_summary
         assert board_summary["large_project"]["is_large"] is False
-        assert board_summary["host_perf_profile"]["ratio"] == pytest.approx(0.95)
+        assert board_summary["host_perf_profile"]["ratio"] == pytest.approx(0.75)
         assert board_summary["host_perf_profile"]["cpu_threads"] >= 1
         assert board_summary["host_perf_profile"]["memory_limit_mb"] >= 1024
 
@@ -579,14 +581,14 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
                 "skip_return_path": True,
                 "coupled": False,
                 "performance_mode": True,
-                "resource_budget_ratio": 0.95,
+                "resource_budget_ratio": 0.75,
             },
         )
         assert status_perf == 200
         assert res_perf["ok"] is True
         assert res_perf["performance_mode"] is True
         assert res_perf["summary"]["performance_mode"] is True
-        assert res_perf["performance_budget"]["ratio"] == pytest.approx(0.95)
+        assert res_perf["performance_budget"]["ratio"] == pytest.approx(0.75)
         assert res_perf["cache"]["hit"] is False
         assert res_perf["cache"]["cache_key"] != norm_cache_key
 
@@ -597,7 +599,7 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
                 "board_token": token,
                 "dx_mm": 1.0,
                 "performance_mode": True,
-                "resource_budget_ratio": 0.95,
+                "resource_budget_ratio": 0.75,
             },
         )
         assert status_scan == 200
@@ -619,7 +621,7 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
         assert res_409["ok"] is False
         assert res_409["error_code"] == "LARGE_PROJECT_CONFIRM_REQUIRED"
         assert res_409["large_project"]["is_large"] is True
-        assert res_409["host_perf_profile"]["ratio"] == pytest.approx(0.95)
+        assert res_409["host_perf_profile"]["ratio"] == pytest.approx(0.75)
 
         # Also verify 409 on /api/v1/scan-rails
         status_scan_409, res_scan_409 = _post_json(

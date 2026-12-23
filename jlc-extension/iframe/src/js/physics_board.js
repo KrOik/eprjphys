@@ -265,6 +265,8 @@
       ProgressiveRunner.paint($('phyProgressiveBar'), null);
     }
     state.analysis = null;
+    state.paramsEditedSinceSolve = false;
+    if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
     state.analyzeParseWarnings = [];
     renderParseWarningsBar();
     state.lastCacheOrigin = null;
@@ -298,6 +300,7 @@
     state.railSelectionVersion += 1;
     state.userPickedLayerNet = null;
     state.railScanReport = null;
+    state.railPeakJByNet = {};
     if (state.pcbSceneToken && !currentPcbScene()) {
       state.pcbScene = null;
       state.pcbSceneToken = null;
@@ -385,6 +388,7 @@
     abortRailAnalysis();
     state.railScanRun?.controller.abort();
     state.railScanReport = null;
+    state.railPeakJByNet = {};
     VaultSecurity.clearUpload();
     clearRailAnalysisState();
     TopologyWorkbench.invalidate();
@@ -934,6 +938,8 @@
     hintEl.title = text;
     hintEl.className = 'rail-hint' + (isDefault || !r.analyzable ? ' warn' : '');
     renderRoleEditor();
+    state.paramsEditedSinceSolve = false;
+    if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
     AppStore.refresh();
   }
 
