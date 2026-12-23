@@ -19,6 +19,7 @@ from .power_components import (
     diode_ends,
     ground_nets,
     identify_converter,
+    is_external_power_entry_ref,
     nets,
     normalized,
     output_voltage,
@@ -94,10 +95,17 @@ def _source(part, net, entry):
     pins = {normalized(p) for p in part.pins if p.net == net}
     desc = text(part)
     label = net.upper()
+    volts_guess = guess_voltage_from_net_name(net)
     usb = (
         "VBUS" in pins
         or "VBUS" in label
-        or (("USB" in desc or "TYPE-C" in desc) and label in {"+5V", "5V", "VBUS"})
+        or (
+            ("USB" in desc or "TYPE-C" in desc or part.ref.upper().startswith("USB"))
+            and (
+                label in {"+5V", "5V", "+5V0", "5V0", "VBUS"}
+                or ("USB" in label and (volts_guess is None or abs(volts_guess - 5.0) <= 0.5))
+            )
+        )
     )
     dc = bool(
         re.search(r"\bDC[-_ ]?(?:\d+|JACK|IN)|BARREL|电源插座|XT30|XT60|POWER[-_ ]?IN", desc)
@@ -106,11 +114,17 @@ def _source(part, net, entry):
     volts_field = voltage(part, "output_voltage") or voltage(part, "input_voltage")
     if not (usb or dc or power_pin or is_power_or_supply_net(net) or volts_field):
         return None
-    kind = "usb_vbus" if usb else "dc_jack" if dc else "connector"
+    kind = (
+        "usb_vbus"
+        if usb
+        else "dc_jack"
+        if dc
+        else ("entry_connector" if is_external_power_entry_ref(part.ref) else "connector")
+    )
     score = 0 if usb or dc else 2 if re.match(r"H\d", part.ref, re.I) else 1
     if volts_field:
         return score, volts_field, "high", kind + " voltage field"
-    volts = guess_voltage_from_net_name(net)
+    volts = volts_guess
     if usb:
         return (
             score,

@@ -510,10 +510,171 @@ class _Copper:
     pin: str
     geom: BaseGeometry
     layers: frozenset[str]
+    obj_id: str = ""
+    endpoints_mm: tuple[tuple[float, float], tuple[float, float]] | None = None
 
     @property
     def label(self) -> str:
         return f"pad {self.refdes}.{self.pin}" if self.kind == "pad" else self.kind
+
+
+_DFM_RULE_META_ZH: dict[str, tuple[str, str]] = {
+    "D001": (
+        "异网铜间距不足或同封装焊盘短路",
+        "异网铜距过小或同封装内异网焊盘重叠会在蚀刻或回流焊时发生桥连短路。",
+    ),
+    "D002": (
+        "走线宽度低于最小线宽",
+        "过细走线在蚀刻公差下易发生侧蚀断线，或因局部直流电阻过大导致压降与发热。",
+    ),
+    "D003": (
+        "铜皮或过孔距板边过近",
+        "走线、过孔或焊盘距板框/内槽边缘过近，在数控铣边或 V 割分板时易产生露铜毛刺或分层短路。",
+    ),
+    "D004": (
+        "多焊盘网络未完全连通",
+        "同一网络的多个焊盘之间缺少真实连通铜皮（未布通飞线或仅有空覆铜框未实际填充），制板后将开路。",
+    ),
+    "D005": (
+        "板框缺失或外轮廓退化",
+        "缺少闭合板框或外轮廓尺寸退化会导致板厂无法识别有效加工外形边界。",
+    ),
+    "D006": (
+        "参考地网络缺少覆铜平面",
+        "主参考地网络缺少覆铜平面会拉长高频回流路径，显著恶化地弹噪声与电磁辐射。",
+    ),
+    "D007": (
+        "金属化焊盘未分配网络",
+        "未声明悬空的金属化焊盘缺少网络归属，不会参与连通性与间距核验，可能掩盖漏连风险。",
+    ),
+    "D008": (
+        "过孔外径或钻孔超出工艺范围",
+        "过孔焊盘外径超出常规工艺范围或钻孔不小于外径，会导致孔环失效或触发板厂特种工艺拒单。",
+    ),
+    "D009": (
+        "金属化钻孔孔径低于制板下限",
+        "过小钻孔会显著增加断刀与孔壁电镀空洞风险，超出常规经济制板钻孔能力。",
+    ),
+    "D010": (
+        "过孔或焊盘孔环宽度不足",
+        "单侧孔环过窄在机械钻孔对位偏移时易发生破环断铜，造成层间或插件焊盘导通失效。",
+    ),
+    "D011": (
+        "丝印文字压盖露铜焊盘",
+        "丝印油墨印在露铜焊盘上会阻碍焊锡润湿导致虚焊，板厂裁切丝印后也会造成位号字符残缺。",
+    ),
+    "D012": (
+        "同网走线存在锐角折弯",
+        "同层同网走线夹角过小易在蚀刻时形成酸角积液过蚀，造成局部线宽变细甚至断线。",
+    ),
+    "D013": (
+        "同面器件封装体轮廓重叠",
+        "同面相邻器件封装体物理重叠会在 SMT 贴片或焊接时发生机械顶撞、立碑或无法贴装。",
+    ),
+    "D014": (
+        "器件封装体超出板框边界",
+        "非板边伸出型器件超出板框边界，在拼板分板或装入外壳时易发生机械碰撞损坏。",
+    ),
+}
+
+_LAYER_DISPLAY_ZH: dict[str, str] = {
+    "Top Layer": "顶层 (Top Layer)",
+    "Bottom Layer": "底层 (Bottom Layer)",
+    "Multi-Layer": "通孔多层 (Multi-Layer)",
+    "Top Silkscreen": "顶层丝印 (Top Silkscreen)",
+    "Bottom Silkscreen": "底层丝印 (Bottom Silkscreen)",
+    "Board Outline": "板框层 (Board Outline)",
+}
+
+
+def _layer_zh(layer: str | None) -> str:
+    if not layer:
+        return "未知层"
+    s = str(layer).strip()
+    if s in _LAYER_DISPLAY_ZH:
+        return _LAYER_DISPLAY_ZH[s]
+    if s.startswith("Inner"):
+        return f"内电/信号层 ({s})"
+    return s
+
+
+def _fmt_coord_zh(at_mm: tuple[float, float] | None) -> str:
+    if at_mm is None:
+        return "全板范围（无单一局部坐标）"
+    return f"({at_mm[0]:.2f}, {at_mm[1]:.2f} mm)"
+
+
+def _geom_bbox_mm(geom: BaseGeometry) -> list[float]:
+    x0, y0, x1, y1 = geom.bounds
+    return [float(x0), float(y0), float(x1), float(y1)]
+
+
+def _copper_id(item: _Copper) -> str:
+    if item.obj_id:
+        return item.obj_id
+    if item.kind == "pad":
+        return f"{item.refdes}.{item.pin}".strip(".") or "PAD"
+    return item.kind.upper()
+
+
+def _copper_subject_zh(item: _Copper, layer: str | None = None) -> str:
+    net_txt = f"网络 {item.net}" if _has_net(item.net) else "无网络"
+    eff_layer = layer or ("Multi-Layer" if "Multi-Layer" in item.layers else min(item.layers))
+    lay_txt = _layer_zh(eff_layer)
+    cid = _copper_id(item)
+    if item.kind == "pad":
+        return f"焊盘 {cid}（{net_txt}，{lay_txt}）"
+    if item.kind == "via":
+        return f"过孔 {cid}（{net_txt}，{lay_txt}）"
+    return f"走线 {cid}（{net_txt}，{lay_txt}）"
+
+
+def _dfm_meta(
+    code: str,
+    *,
+    object_id: str,
+    subject_zh: str,
+    message_zh: str,
+    fix_zh: str,
+    at_mm: tuple[float, float] | None = None,
+    measured_value: float | None = None,
+    threshold_value: float | None = None,
+    limit_op: str = "",
+    unit: str = "",
+    measured_text_zh: str = "",
+    bbox_mm: list[float] | None = None,
+    board_global_reason_zh: str = "",
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    rule_name_zh, why_zh = _DFM_RULE_META_ZH.get(code, (code, ""))
+    is_global = at_mm is None and bool(board_global_reason_zh)
+    out: dict[str, Any] = {
+        "rule_name_zh": rule_name_zh,
+        "why_zh": why_zh,
+        "object_id": object_id,
+        "subject_zh": subject_zh,
+        "coord_text_zh": _fmt_coord_zh(at_mm),
+        "location_scope": "board_global" if is_global else ("region" if bbox_mm else "point"),
+        "message_zh": message_zh,
+        "fix_zh": fix_zh,
+    }
+    if measured_value is not None:
+        out["measured_value"] = measured_value
+    if threshold_value is not None:
+        out["threshold_value"] = threshold_value
+    if limit_op:
+        out["limit_op"] = limit_op
+    if unit:
+        out["unit"] = unit
+    if measured_text_zh:
+        out["measured_text_zh"] = measured_text_zh
+    if bbox_mm is not None:
+        out["bbox_mm"] = bbox_mm
+    if board_global_reason_zh:
+        out["no_locate_reason_zh"] = board_global_reason_zh
+    if extra:
+        out.update(extra)
+    return out
 
 
 def _has_net(net: str) -> bool:
@@ -581,6 +742,13 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     if overlap <= _EPS:
                         continue
                     seen.add(pair)
+                    at_pt = _midpoint(a.geom, b.geom)
+                    pair_bbox = _geom_bbox_mm(a.geom.union(b.geom))
+                    obj_id = f"{a.refdes}.{a.pin} ↔ {b.refdes}.{b.pin}"
+                    subj_zh = (
+                        f"器件 {a.refdes} 同封装焊盘 {a.refdes}.{a.pin}({a.net}) "
+                        f"与 {b.refdes}.{b.pin}({b.net})"
+                    )
                     report.error(
                         "D001",
                         f"Pads {a.refdes}.{a.pin} ({a.net}) and {b.refdes}.{b.pin} ({b.net}) "
@@ -590,8 +758,29 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                         refdes=(a.refdes,),
                         nets=_nets(a.net, b.net),
                         layer=layer,
-                        at_mm=_midpoint(a.geom, b.geom),
-                        metrics={"overlap_area_mm2": overlap, "intra_footprint_short": True},
+                        at_mm=at_pt,
+                        metrics=_dfm_meta(
+                            "D001",
+                            object_id=obj_id,
+                            subject_zh=subj_zh,
+                            at_mm=at_pt,
+                            measured_value=overlap,
+                            threshold_value=0.0,
+                            limit_op="zero",
+                            unit="mm²",
+                            measured_text_zh=f"实测重叠 {overlap:.4f} mm² / 要求 = 0 mm²",
+                            bbox_mm=pair_bbox,
+                            message_zh=(
+                                f"{subj_zh} 在 {_layer_zh(layer)} "
+                                f"坐标 {_fmt_coord_zh(at_pt)} 处发生重叠"
+                                f"（重叠面积 {overlap:.4f} mm²），导致异网直接短路。"
+                            ),
+                            fix_zh=(
+                                f"检查并修正 {a.refdes} 封装焊盘图形或引脚网络分配，"
+                                "禁止同封装异网焊盘铜皮交叠。"
+                            ),
+                            extra={"overlap_area_mm2": overlap, "intra_footprint_short": True},
+                        ),
                     )
                     continue
                 gap = float(a.geom.distance(b.geom))
@@ -599,6 +788,12 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                 if gap >= threshold - _TOL_MM:
                     continue
                 seen.add(pair)
+                at_pt = _midpoint(a.geom, b.geom)
+                pair_bbox = _geom_bbox_mm(a.geom.union(b.geom))
+                obj_id = f"{_copper_id(a)} ↔ {_copper_id(b)}"
+                subj_a = _copper_subject_zh(a, layer)
+                subj_b = _copper_subject_zh(b, layer)
+                subj_zh = f"{subj_a} ↔ {subj_b}"
                 report.error(
                     "D001",
                     f"{a.label} ({a.net or 'no net'}) is {gap:.4f} mm from {b.label} "
@@ -608,32 +803,77 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     refdes=_refs(a.refdes, b.refdes),
                     nets=_nets(a.net, b.net),
                     layer=layer,
-                    at_mm=_midpoint(a.geom, b.geom),
-                    metrics={
-                        "gap_mm": gap,
-                        "threshold_mm": threshold,
-                        "pair_kind": f"{a.kind}_{b.kind}",
-                    },
+                    at_mm=at_pt,
+                    metrics=_dfm_meta(
+                        "D001",
+                        object_id=obj_id,
+                        subject_zh=subj_zh,
+                        at_mm=at_pt,
+                        measured_value=gap,
+                        threshold_value=threshold,
+                        limit_op="min",
+                        unit="mm",
+                        measured_text_zh=f"实测间距 {gap:.3f} mm / 阈值 ≥ {threshold:.3f} mm",
+                        bbox_mm=pair_bbox,
+                        message_zh=(
+                            f"{subj_a} 与 {subj_b} 在坐标 {_fmt_coord_zh(at_pt)} 处净距实测 "
+                            f"{gap:.3f} mm，低于最小安全铜距阈值 {threshold:.3f} mm。"
+                        ),
+                        fix_zh="拉开异网器件/走线/过孔间距并重建铺铜；若属高密细间距工艺，请在项目规则中核对最小安全间距。",
+                        extra={
+                            "gap_mm": gap,
+                            "threshold_mm": threshold,
+                            "pair_kind": f"{a.kind}_{b.kind}",
+                        },
+                    ),
                 )
 
 
 def _check_d002(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfmRules) -> None:
-    for trace in traces:
+    for ti, trace in enumerate(traces, 1):
         floor = max(cfg.track_width_mm, cfg.net_widths_mm.get(trace.net, 0.0))
         if trace.width_mm >= floor - _TOL_MM:
             continue
+        layer = canonical_layer(trace.layer)
+        at_pt = (
+            (trace.start_mm[0] + trace.end_mm[0]) / 2.0,
+            (trace.start_mm[1] + trace.end_mm[1]) / 2.0,
+        )
+        tid = f"T{ti}"
+        net_txt = f"网络 {trace.net}" if _has_net(trace.net) else "无网络"
+        subj_zh = f"走线 {tid}（{net_txt}，{_layer_zh(layer)}）"
+        seg_bbox = [
+            min(trace.start_mm[0], trace.end_mm[0]),
+            min(trace.start_mm[1], trace.end_mm[1]),
+            max(trace.start_mm[0], trace.end_mm[0]),
+            max(trace.start_mm[1], trace.end_mm[1]),
+        ]
         report.error(
             "D002",
             f"Track on net {trace.net or 'no net'} is {trace.width_mm:.3f} mm wide; "
             f"minimum {floor:.3f} mm.",
             fix="Widen the track to the net or board minimum.",
             nets=_nets(trace.net),
-            layer=canonical_layer(trace.layer),
-            at_mm=(
-                (trace.start_mm[0] + trace.end_mm[0]) / 2.0,
-                (trace.start_mm[1] + trace.end_mm[1]) / 2.0,
+            layer=layer,
+            at_mm=at_pt,
+            metrics=_dfm_meta(
+                "D002",
+                object_id=tid,
+                subject_zh=subj_zh,
+                at_mm=at_pt,
+                measured_value=trace.width_mm,
+                threshold_value=floor,
+                limit_op="min",
+                unit="mm",
+                measured_text_zh=f"实测线宽 {trace.width_mm:.3f} mm / 阈值 ≥ {floor:.3f} mm",
+                bbox_mm=seg_bbox,
+                message_zh=(
+                    f"{subj_zh} 中点位于 {_fmt_coord_zh(at_pt)}，实测线宽 {trace.width_mm:.3f} mm，"
+                    f"低于最小允许线宽阈值 {floor:.3f} mm。"
+                ),
+                fix_zh=f"将该段走线加宽至 ≥ {floor:.3f} mm，电源或大电流通路按载流余量进一步加宽。",
+                extra={"width_mm": trace.width_mm, "threshold_mm": floor},
             ),
-            metrics={"width_mm": trace.width_mm, "threshold_mm": floor},
         )
 
 
@@ -650,12 +890,17 @@ def _check_d003(
     for item in checked(copper):
         geom = item.geom
         c = geom.centroid
+        at_pt = (float(c.x), float(c.y))
+        eff_layer = "Multi-Layer" if "Multi-Layer" in item.layers else min(item.layers)
         common: dict[str, Any] = {
             "refdes": _refs(item.refdes),
             "nets": _nets(item.net),
-            "layer": "Multi-Layer" if "Multi-Layer" in item.layers else min(item.layers),
-            "at_mm": (float(c.x), float(c.y)),
+            "layer": eff_layer,
+            "at_mm": at_pt,
         }
+        cid = _copper_id(item)
+        subj_zh = _copper_subject_zh(item, eff_layer)
+        item_bbox = _geom_bbox_mm(geom)
         crosses = not inside.covers(geom) or any(
             float(geom.intersection(cp).area) > _EPS for cp in cutouts
         )
@@ -664,7 +909,24 @@ def _check_d003(
                 "D003",
                 f"{item.label} ({item.net or 'no net'}) crosses the board outline.",
                 fix="Move that copper inside the board outline, or enlarge the board.",
-                metrics={"edge_gap_mm": 0.0, "threshold_mm": cfg.edge_clearance_mm},
+                metrics=_dfm_meta(
+                    "D003",
+                    object_id=cid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=0.0,
+                    threshold_value=cfg.edge_clearance_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=f"越出板边 (0.000 mm) / 阈值 ≥ {cfg.edge_clearance_mm:.3f} mm",
+                    bbox_mm=item_bbox,
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，铜皮直接越出板框或内槽边界"
+                        f"（要求板边最小净距 ≥ {cfg.edge_clearance_mm:.3f} mm）。"
+                    ),
+                    fix_zh="将该铜图元移回有效板框内部并留足分板安全净空，或按结构需求调整板框轮廓。",
+                    extra={"edge_gap_mm": 0.0, "threshold_mm": cfg.edge_clearance_mm},
+                ),
                 **common,
             )
             continue
@@ -675,7 +937,29 @@ def _check_d003(
                 f"{item.label} ({item.net or 'no net'}) is {gap:.3f} mm from the board "
                 f"edge; minimum {cfg.edge_clearance_mm:.3f} mm.",
                 fix="Pull the copper back from the outline or cutout, or enlarge the board.",
-                metrics={"edge_gap_mm": gap, "threshold_mm": cfg.edge_clearance_mm},
+                metrics=_dfm_meta(
+                    "D003",
+                    object_id=cid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=gap,
+                    threshold_value=cfg.edge_clearance_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测距板边 {gap:.3f} mm / 阈值 ≥ {cfg.edge_clearance_mm:.3f} mm"
+                    ),
+                    bbox_mm=item_bbox,
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，距板框/内槽边缘实测 {gap:.3f} mm，"
+                        f"低于最小板边净距阈值 {cfg.edge_clearance_mm:.3f} mm。"
+                    ),
+                    fix_zh=(
+                        f"将该过孔/走线/焊盘向板内平移至距板边 ≥ {cfg.edge_clearance_mm:.3f} mm，"
+                        "避免铣边或 V 割分板时露铜毛刺。"
+                    ),
+                    extra={"edge_gap_mm": gap, "threshold_mm": cfg.edge_clearance_mm},
+                ),
                 **common,
             )
 
@@ -770,6 +1054,11 @@ def _check_d004(
         if len(groups) <= 1:
             continue
         first = items[pad_ids[0]].geom.centroid
+        at_pt = (float(first.x), float(first.y))
+        sample_pads = ", ".join(_copper_id(items[i]) for i in pad_ids[:4])
+        if len(pad_ids) > 4:
+            sample_pads += f" 等 {len(pad_ids)} 个焊盘"
+        subj_zh = f"网络 {net}（{sample_pads}）"
         report.error(
             "D004",
             f"Net {net} is not fully routed ({len(pad_ids)} pads in {len(groups)} "
@@ -778,12 +1067,34 @@ def _check_d004(
             "pour on the pads' layer that actually covers them.",
             refdes=_refs(*(items[i].refdes for i in pad_ids)),
             nets=(net,),
-            at_mm=(float(first.x), float(first.y)),
-            metrics={
-                "pad_count": len(pad_ids),
-                "group_count": len(groups),
-                "filled_pour_count": len(fills),
-            },
+            at_mm=at_pt,
+            metrics=_dfm_meta(
+                "D004",
+                object_id=f"NET:{net}",
+                subject_zh=subj_zh,
+                at_mm=at_pt,
+                measured_value=float(len(groups)),
+                threshold_value=1.0,
+                limit_op="max",
+                unit="组",
+                measured_text_zh=(
+                    f"实测分裂为 {len(groups)} 个孤立铜皮组"
+                    f"（共 {len(pad_ids)} 个焊盘）/ 要求 = 1 组连通"
+                ),
+                message_zh=(
+                    f"网络 {net} 未完全连通：共 {len(pad_ids)} 个焊盘（{sample_pads}）分裂为 "
+                    f"{len(groups)} 个互不导通的铜皮组，首个焊盘位于 {_fmt_coord_zh(at_pt)}。"
+                ),
+                fix_zh=(
+                    "使用走线或过孔连接孤立焊盘组；若依赖覆铜连接，"
+                    "请在焊盘所在铜层按 Shift+B 重新填充覆铜并确认真实覆盖焊盘。"
+                ),
+                extra={
+                    "pad_count": len(pad_ids),
+                    "group_count": len(groups),
+                    "filled_pour_count": len(fills),
+                },
+            ),
         )
     return pour_joined_pads
 
@@ -798,12 +1109,36 @@ def _check_d006(
         if net not in pad_nets:
             continue  # a board without the plane net is not asked for one
         if pour_nets and net not in pour_nets:
+            total_pours = len(board.pours) + len(board.polygons)
             report.warning(
                 "D006",
                 f"The board has copper pours, but none on net {net}.",
                 fix=f"Set the pour's net to {net}, or judge with the board's real plane net.",
                 nets=(net,),
-                metrics={"pour_count": len(board.pours) + len(board.polygons)},
+                metrics=_dfm_meta(
+                    "D006",
+                    object_id=f"POUR:{net}",
+                    subject_zh=f"全板覆铜平面（目标地网络 {net}）",
+                    measured_value=0.0,
+                    threshold_value=1.0,
+                    limit_op="min",
+                    unit="处",
+                    measured_text_zh=(
+                        f"{net} 覆铜 0 处（板上其他网络覆铜 {total_pours} 处）/ 要求 ≥ 1 处"
+                    ),
+                    board_global_reason_zh=(
+                        f"全板级覆铜平面检查项（板上未检出网络 {net} 的覆铜，无单一局部坐标）"
+                    ),
+                    message_zh=(
+                        f"板上已存在 {total_pours} 处覆铜，"
+                        f"但主参考地网络 {net} 没有任何覆铜平面（全板级检查）。"
+                    ),
+                    fix_zh=(
+                        f"将参考地覆铜区域的网络属性设为 {net} 并重建铺铜，"
+                        "或在规则中指定实际主参考地网络。"
+                    ),
+                    extra={"pour_count": total_pours},
+                ),
             )
         elif not pour_nets and not placed_only:
             report.warning(
@@ -811,7 +1146,24 @@ def _check_d006(
                 f"No copper pour on the board (expected a {net} plane).",
                 fix=f"Add and rebuild a {net} pour, or record why a plane is not required.",
                 nets=(net,),
-                metrics={"pour_count": 0},
+                metrics=_dfm_meta(
+                    "D006",
+                    object_id=f"POUR:{net}",
+                    subject_zh=f"全板覆铜平面（目标地网络 {net}）",
+                    measured_value=0.0,
+                    threshold_value=1.0,
+                    limit_op="min",
+                    unit="处",
+                    measured_text_zh=f"全板覆铜 0 处 / 要求 {net} 覆铜 ≥ 1 处",
+                    board_global_reason_zh=(
+                        "全板级覆铜平面检查项（全板尚无任何覆铜，无单一局部坐标）"
+                    ),
+                    message_zh=(
+                        f"全板未检出任何覆铜区域（预期至少包含网络 {net} 的参考地覆铜平面）。"
+                    ),
+                    fix_zh=f"在顶/底层或内电层为网络 {net} 绘制覆铜区域并执行重建铺铜。",
+                    extra={"pour_count": 0},
+                ),
             )
 
 
@@ -824,35 +1176,94 @@ def _check_d007(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules) -> N
     if not orphan:
         return
     names = " ".join(f"{p.refdes}.{p.pin}" for p in orphan[:6])
+    names_zh = "、".join(f"{p.refdes}.{p.pin}" for p in orphan[:6])
+    if len(orphan) > 6:
+        names_zh += f" 等共 {len(orphan)} 个焊盘"
+    real_orphan = next((p for p in orphan if not p.is_placeholder), None)
+    at_pt = None if orphan[0].is_placeholder else (orphan[0].x_mm, orphan[0].y_mm)
+    if at_pt is None and real_orphan is not None:
+        at_pt = (real_orphan.x_mm, real_orphan.y_mm)
     report.warning(
         "D007",
         f"{len(orphan)} pad(s) have no net: {names}",
         fix="Restore the pin-to-net mapping, or declare the pin as no-connect.",
         refdes=_refs(*(p.refdes for p in orphan)),
-        at_mm=None if orphan[0].is_placeholder else (orphan[0].x_mm, orphan[0].y_mm),
-        metrics={"pad_count": len(orphan)},
+        at_mm=at_pt,
+        metrics=_dfm_meta(
+            "D007",
+            object_id=", ".join(f"{p.refdes}.{p.pin}" for p in orphan[:4]),
+            subject_zh=f"无网络金属化焊盘（{names_zh}）",
+            at_mm=at_pt,
+            measured_value=float(len(orphan)),
+            threshold_value=0.0,
+            limit_op="zero",
+            unit="个",
+            measured_text_zh=f"无网络焊盘 {len(orphan)} 个 / 要求 = 0 个",
+            board_global_reason_zh=""
+            if at_pt is not None
+            else "占位焊盘缺少物理封装坐标，无法在画布单点定位",
+            message_zh=(
+                f"共 {len(orphan)} 个金属化焊盘未分配网络：{names_zh}"
+                + (f"（首个焊盘坐标 {_fmt_coord_zh(at_pt)}）。" if at_pt is not None else "。")
+            ),
+            fix_zh=(
+                "从原理图更新 PCB 恢复引脚网络映射；"
+                "若确为悬空空脚，请在原理图中放置不连接（NC）标记。"
+            ),
+            extra={"pad_count": len(orphan)},
+        ),
     )
 
 
 def _check_vias(report: GateReport, vias: list[Via], cfg: ResolvedDfmRules) -> None:
-    for via in vias:
+    for vi, via in enumerate(vias, 1):
+        vid = f"V{vi}"
+        at_pt = (via.x_mm, via.y_mm)
         common: dict[str, Any] = {
             "nets": _nets(via.net),
             "layer": "Multi-Layer",
-            "at_mm": (via.x_mm, via.y_mm),
+            "at_mm": at_pt,
         }
+        net_txt = f"网络 {via.net}" if _has_net(via.net) else "无网络"
+        subj_zh = f"过孔 {vid}（{net_txt}，{_layer_zh('Multi-Layer')}）"
         where = f"Via at ({via.x_mm:.3f}, {via.y_mm:.3f})"
         if (
             via.pad_mm < cfg.via_min_mm - _TOL_MM
             or via.pad_mm > cfg.via_max_mm + _TOL_MM
             or via.drill_mm >= via.pad_mm
         ):
+            range_txt = f"[{cfg.via_min_mm:.3f}, {cfg.via_max_mm:.3f}] mm 且外径 > 钻孔"
             report.warning(
                 "D008",
                 f"{where} has diameter {via.pad_mm:.3f} mm and drill {via.drill_mm:.3f} mm.",
                 fix=f"Keep the via diameter within {cfg.via_min_mm:.3f}-{cfg.via_max_mm:.3f} mm "
                 "with drill < diameter.",
-                metrics={"pad_mm": via.pad_mm, "drill_mm": via.drill_mm},
+                metrics=_dfm_meta(
+                    "D008",
+                    object_id=vid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=via.pad_mm,
+                    threshold_value=cfg.via_min_mm
+                    if via.pad_mm < cfg.via_min_mm
+                    else cfg.via_max_mm,
+                    limit_op="range",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测外径 {via.pad_mm:.3f} mm、钻孔 {via.drill_mm:.3f} mm "
+                        f"/ 要求外径 {range_txt}"
+                    ),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，实测外径 {via.pad_mm:.3f} mm、"
+                        f"钻孔 {via.drill_mm:.3f} mm，超出常规过孔外径范围 {range_txt}。"
+                    ),
+                    fix_zh=(
+                        f"将过孔 {vid} 外径调整至 "
+                        f"{cfg.via_min_mm:.3f}–{cfg.via_max_mm:.3f} mm 范围内，"
+                        "并保持外径显著大于钻孔直径。"
+                    ),
+                    extra={"pad_mm": via.pad_mm, "drill_mm": via.drill_mm, "via_id": vid},
+                ),
                 **common,
             )
         if via.drill_mm < cfg.min_drill_mm - _TOL_MM:
@@ -861,7 +1272,33 @@ def _check_vias(report: GateReport, vias: list[Via], cfg: ResolvedDfmRules) -> N
                 f"{where} on net {via.net or 'no net'} has a {via.drill_mm:.3f} mm drill; "
                 f"minimum {cfg.min_drill_mm:.3f} mm.",
                 fix=f"Raise the via drill to {cfg.min_drill_mm:.3f} mm or more.",
-                metrics={"drill_mm": via.drill_mm, "threshold_mm": cfg.min_drill_mm},
+                metrics=_dfm_meta(
+                    "D009",
+                    object_id=vid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=via.drill_mm,
+                    threshold_value=cfg.min_drill_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测钻孔 {via.drill_mm:.3f} mm / 阈值 ≥ {cfg.min_drill_mm:.3f} mm"
+                    ),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，"
+                        f"实测钻孔直径 {via.drill_mm:.3f} mm，"
+                        f"低于常规制板最小钻孔阈值 {cfg.min_drill_mm:.3f} mm。"
+                    ),
+                    fix_zh=(
+                        f"将过孔 {vid} 钻孔直径增大至 ≥ {cfg.min_drill_mm:.3f} mm"
+                        "（同时相应放大过孔外径）。"
+                    ),
+                    extra={
+                        "drill_mm": via.drill_mm,
+                        "threshold_mm": cfg.min_drill_mm,
+                        "via_id": vid,
+                    },
+                ),
                 **common,
             )
         ring = (via.pad_mm - via.drill_mm) / 2.0
@@ -871,7 +1308,37 @@ def _check_vias(report: GateReport, vias: list[Via], cfg: ResolvedDfmRules) -> N
                 f"{where} has a {ring:.3f} mm annular ring (diameter {via.pad_mm:.3f}, drill "
                 f"{via.drill_mm:.3f}); minimum {cfg.min_ring_mm:.3f} mm.",
                 fix="Enlarge the via diameter or shrink its drill so the ring reaches the minimum.",
-                metrics={"annular_ring_mm": ring, "threshold_mm": cfg.min_ring_mm},
+                metrics=_dfm_meta(
+                    "D010",
+                    object_id=vid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=ring,
+                    threshold_value=cfg.min_ring_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测孔环 {ring:.3f} mm"
+                        f"（外径 {via.pad_mm:.3f} / 钻孔 {via.drill_mm:.3f} mm）"
+                        f"/ 阈值 ≥ {cfg.min_ring_mm:.3f} mm"
+                    ),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，单侧孔环实测 {ring:.3f} mm"
+                        f"（外径 {via.pad_mm:.3f} mm，钻孔 {via.drill_mm:.3f} mm），"
+                        f"低于最小孔环阈值 {cfg.min_ring_mm:.3f} mm。"
+                    ),
+                    fix_zh=(
+                        f"增大过孔 {vid} 外径或减小钻孔，"
+                        f"使单侧孔环宽度达到 ≥ {cfg.min_ring_mm:.3f} mm。"
+                    ),
+                    extra={
+                        "annular_ring_mm": ring,
+                        "threshold_mm": cfg.min_ring_mm,
+                        "pad_mm": via.pad_mm,
+                        "drill_mm": via.drill_mm,
+                        "via_id": vid,
+                    },
+                ),
                 **common,
             )
 
@@ -880,11 +1347,15 @@ def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules)
     for pad in pads:
         if pad.is_placeholder or pad.drill_mm <= 0:
             continue
+        at_pt = (pad.x_mm, pad.y_mm)
+        pid = f"{pad.refdes}.{pad.pin}".strip(".") or "PAD"
+        net_txt = f"网络 {pad.net}" if _has_net(pad.net) else "无网络"
+        subj_zh = f"通孔焊盘 {pid}（{net_txt}，{_layer_zh('Multi-Layer')}）"
         common: dict[str, Any] = {
             "refdes": _refs(pad.refdes),
             "nets": _nets(pad.net),
             "layer": "Multi-Layer",
-            "at_mm": (pad.x_mm, pad.y_mm),
+            "at_mm": at_pt,
         }
         if pad.drill_mm < cfg.min_drill_mm - _TOL_MM:
             report.error(
@@ -893,7 +1364,26 @@ def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules)
                 f"{cfg.min_drill_mm:.3f} mm.",
                 fix="Use a footprint whose through-hole drills meet the minimum; smaller "
                 "drills need a special fab capability.",
-                metrics={"drill_mm": pad.drill_mm, "threshold_mm": cfg.min_drill_mm},
+                metrics=_dfm_meta(
+                    "D009",
+                    object_id=pid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=pad.drill_mm,
+                    threshold_value=cfg.min_drill_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测钻孔 {pad.drill_mm:.3f} mm / 阈值 ≥ {cfg.min_drill_mm:.3f} mm"
+                    ),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，"
+                        f"实测钻孔直径 {pad.drill_mm:.3f} mm，"
+                        f"低于最小钻孔阈值 {cfg.min_drill_mm:.3f} mm。"
+                    ),
+                    fix_zh=f"修改封装将焊盘 {pid} 的钻孔直径放大至 ≥ {cfg.min_drill_mm:.3f} mm。",
+                    extra={"drill_mm": pad.drill_mm, "threshold_mm": cfg.min_drill_mm},
+                ),
                 **common,
             )
         if not pad.plated:
@@ -910,7 +1400,34 @@ def _check_pad_holes(report: GateReport, pads: list[Pad], cfg: ResolvedDfmRules)
                 f"Pad {pad.refdes}.{pad.pin} has a {ring:.3f} mm annular ring (drill "
                 f"{pad.drill_mm:.3f} mm); minimum {cfg.min_ring_mm:.3f} mm.",
                 fix="Grow the pad copper in the footprint so the ring reaches the minimum.",
-                metrics={"annular_ring_mm": ring, "threshold_mm": cfg.min_ring_mm},
+                metrics=_dfm_meta(
+                    "D010",
+                    object_id=pid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=ring,
+                    threshold_value=cfg.min_ring_mm,
+                    limit_op="min",
+                    unit="mm",
+                    measured_text_zh=(
+                        f"实测孔环 {ring:.3f} mm（钻孔 {pad.drill_mm:.3f} mm）"
+                        f"/ 阈值 ≥ {cfg.min_ring_mm:.3f} mm"
+                    ),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，单侧孔环实测 {ring:.3f} mm"
+                        f"（钻孔 {pad.drill_mm:.3f} mm），"
+                        f"低于最小孔环阈值 {cfg.min_ring_mm:.3f} mm。"
+                    ),
+                    fix_zh=(
+                        f"在封装中增大焊盘 {pid} 的铜环尺寸，"
+                        f"使单侧孔环宽度 ≥ {cfg.min_ring_mm:.3f} mm。"
+                    ),
+                    extra={
+                        "annular_ring_mm": ring,
+                        "threshold_mm": cfg.min_ring_mm,
+                        "drill_mm": pad.drill_mm,
+                    },
+                ),
                 **common,
             )
 
@@ -955,6 +1472,10 @@ def _check_d011(
             if overlap <= _EPS:
                 continue
             label = st.text if len(st.text) <= 20 else f"{st.text[:20]}..."
+            at_pt = _midpoint(text_box, geom)
+            pid = f"{pad.refdes}.{pad.pin}".strip(".") or "PAD"
+            side_zh = "顶层丝印" if side == "top" else "底层丝印"
+            subj_zh = f'{side_zh} "{label}" ↔ 焊盘 {pid}'
             report.warning(
                 "D011",
                 f'Silkscreen "{label}" at ({st.x_mm:.3f}, {st.y_mm:.3f}) ({side} silk) '
@@ -964,8 +1485,25 @@ def _check_d011(
                 refdes=_refs(pad.refdes),
                 nets=_nets(pad.net),
                 layer=st.layer,
-                at_mm=_midpoint(text_box, geom),
-                metrics={"overlap_area_mm2": overlap},
+                at_mm=at_pt,
+                metrics=_dfm_meta(
+                    "D011",
+                    object_id=pid,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=overlap,
+                    threshold_value=0.0,
+                    limit_op="zero",
+                    unit="mm²",
+                    measured_text_zh=f"实测压盖面积 {overlap:.3f} mm² / 要求 = 0 mm²",
+                    bbox_mm=_geom_bbox_mm(text_box.union(geom)),
+                    message_zh=(
+                        f'{side_zh}文字 "{label}" 在坐标 {_fmt_coord_zh(at_pt)} 处压盖露铜焊盘 '
+                        f"{pid}（重叠面积 {overlap:.3f} mm²）。"
+                    ),
+                    fix_zh=f'将丝印文字 "{label}" 移至焊盘外的绿油安全区，避免油墨上焊盘影响焊接。',
+                    extra={"overlap_area_mm2": overlap, "silk_text": label},
+                ),
             )
             break  # one finding per text string
 
@@ -995,6 +1533,9 @@ def _check_d012(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfm
                     continue
                 seen.add(pair)
                 x, y = qx / 1e4, qy / 1e4
+                at_pt = (x, y)
+                obj_id = f"T{pair[0] + 1}∠T{pair[1] + 1}"
+                subj_zh = f"走线拐点 {obj_id}（网络 {net}，{_layer_zh(layer)}）"
                 report.warning(
                     "D012",
                     f"Net {net} bends {angle:.0f} deg at ({x:.3f}, {y:.3f}) on {layer}; "
@@ -1003,8 +1544,27 @@ def _check_d012(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfm
                     f"at >= {cfg.min_angle_deg:.0f} deg).",
                     nets=(net,),
                     layer=layer,
-                    at_mm=(x, y),
-                    metrics={"angle_deg": angle, "threshold_deg": cfg.min_angle_deg},
+                    at_mm=at_pt,
+                    metrics=_dfm_meta(
+                        "D012",
+                        object_id=obj_id,
+                        subject_zh=subj_zh,
+                        at_mm=at_pt,
+                        measured_value=angle,
+                        threshold_value=cfg.min_angle_deg,
+                        limit_op="min",
+                        unit="°",
+                        measured_text_zh=f"实测夹角 {angle:.1f}° / 阈值 ≥ {cfg.min_angle_deg:.0f}°",
+                        message_zh=(
+                            f"{subj_zh} 在坐标 {_fmt_coord_zh(at_pt)} 处呈 {angle:.1f}° 锐角折弯，"
+                            f"低于最小走线夹角阈值 {cfg.min_angle_deg:.0f}°。"
+                        ),
+                        fix_zh=(
+                            "将该锐角拐点改为 45° 斜角倒角或圆弧过渡"
+                            f"（使夹角 ≥ {cfg.min_angle_deg:.0f}°）。"
+                        ),
+                        extra={"angle_deg": angle, "threshold_deg": cfg.min_angle_deg},
+                    ),
                 )
 
 
@@ -1031,14 +1591,38 @@ def _check_bodies(
             overlap = float(ga.intersection(gb).area)
             if overlap <= _EPS:
                 continue
+            at_pt = _midpoint(ga, gb)
+            layer = canonical_layer(ca.layer)
+            obj_id = f"{ca.refdes} ↔ {cb.refdes}"
+            subj_zh = f"器件 {ca.refdes} 与 {cb.refdes}（{_layer_zh(layer)}）"
             report.error(
                 "D013",
                 f"Footprints {ca.refdes} and {cb.refdes} overlap ({overlap:.3f} mm^2).",
                 fix="Move one of them so the footprint bodies do not intersect.",
                 refdes=_refs(ca.refdes, cb.refdes),
-                layer=canonical_layer(ca.layer),
-                at_mm=_midpoint(ga, gb),
-                metrics={"overlap_area_mm2": overlap},
+                layer=layer,
+                at_mm=at_pt,
+                metrics=_dfm_meta(
+                    "D013",
+                    object_id=obj_id,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=overlap,
+                    threshold_value=0.0,
+                    limit_op="zero",
+                    unit="mm²",
+                    measured_text_zh=f"实测重叠面积 {overlap:.3f} mm² / 要求 = 0 mm²",
+                    bbox_mm=_geom_bbox_mm(ga.union(gb)),
+                    message_zh=(
+                        f"{subj_zh} 在坐标 {_fmt_coord_zh(at_pt)} 处封装体包围盒重叠"
+                        f"（重叠面积 {overlap:.3f} mm²）。"
+                    ),
+                    fix_zh=(
+                        f"调整 {ca.refdes} 或 {cb.refdes} 的摆放位置与旋转角度，"
+                        "消除同面器件本体交叠。"
+                    ),
+                    extra={"overlap_area_mm2": overlap},
+                ),
             )
 
     if outline is not None:
@@ -1046,14 +1630,38 @@ def _check_bodies(
         for comp, body, _ in bodies:
             if inside.covers(body):
                 continue
+            at_pt = (comp.x_mm, comp.y_mm)
+            layer = canonical_layer(comp.layer)
+            outside_area = float(body.difference(outline).area)
+            subj_zh = f"器件 {comp.refdes}（{_layer_zh(layer)}）"
             report.error(
                 "D014",
                 f"Footprint {comp.refdes} extends past the board outline.",
                 fix=f"Move {comp.refdes} inside the board outline, or enlarge the board.",
                 refdes=_refs(comp.refdes),
-                layer=canonical_layer(comp.layer),
-                at_mm=(comp.x_mm, comp.y_mm),
-                metrics={"outside_area_mm2": float(body.difference(outline).area)},
+                layer=layer,
+                at_mm=at_pt,
+                metrics=_dfm_meta(
+                    "D014",
+                    object_id=comp.refdes,
+                    subject_zh=subj_zh,
+                    at_mm=at_pt,
+                    measured_value=outside_area,
+                    threshold_value=0.0,
+                    limit_op="zero",
+                    unit="mm²",
+                    measured_text_zh=f"实测越界 {outside_area:.3f} mm² / 要求 = 0 mm²",
+                    bbox_mm=_geom_bbox_mm(body),
+                    message_zh=(
+                        f"{subj_zh} 位于 {_fmt_coord_zh(at_pt)}，封装体轮廓超出板框边界"
+                        f"（越界面积 {outside_area:.3f} mm²）。"
+                    ),
+                    fix_zh=(
+                        f"将器件 {comp.refdes} 移回有效板框内；"
+                        "若为板边接口伸出结构，请核对外壳装配余量。"
+                    ),
+                    extra={"outside_area_mm2": outside_area},
+                ),
             )
     return len(bodies)
 
@@ -1068,6 +1676,19 @@ def _resolve_outline(
             "No board outline in the PCB document.",
             fix="Draw a closed board outline.",
             layer="Board Outline",
+            metrics=_dfm_meta(
+                "D005",
+                object_id="BOARD_OUTLINE",
+                subject_zh="板框外轮廓 (Board Outline)",
+                measured_value=0.0,
+                threshold_value=MIN_OUTLINE_SIDE_MM,
+                limit_op="min",
+                unit="mm",
+                measured_text_zh=f"未检出闭合板框 / 要求长宽 ≥ {MIN_OUTLINE_SIDE_MM:.2f} mm",
+                board_global_reason_zh="板框缺失属于全板级外形问题，无单一局部违规坐标",
+                message_zh="当前 PCB 文档未检出有效闭合板框外轮廓（全板级检查）。",
+                fix_zh="在板框层（Board Outline）绘制完整、连续闭合的板外形边框。",
+            ),
         )
         return None, []
     xs = [p[0] for p in board.outline.exterior_mm]
@@ -1080,7 +1701,25 @@ def _resolve_outline(
             f"Board outline is degenerate ({w:.3f} x {h:.3f} mm).",
             fix="Draw a closed, non-self-intersecting board outline.",
             layer="Board Outline",
-            metrics={"width_mm": w, "height_mm": h},
+            metrics=_dfm_meta(
+                "D005",
+                object_id="BOARD_OUTLINE",
+                subject_zh="板框外轮廓 (Board Outline)",
+                measured_value=min(w, h),
+                threshold_value=MIN_OUTLINE_SIDE_MM,
+                limit_op="min",
+                unit="mm",
+                measured_text_zh=(
+                    f"实测板框 {w:.3f} × {h:.3f} mm / 要求各边 ≥ {MIN_OUTLINE_SIDE_MM:.2f} mm"
+                ),
+                board_global_reason_zh="板框尺寸退化属于全板级外形问题，无单一局部违规坐标",
+                message_zh=(
+                    f"板框外轮廓尺寸退化或自交无效（实测 {w:.3f} × {h:.3f} mm，"
+                    f"要求各边长 ≥ {MIN_OUTLINE_SIDE_MM:.2f} mm）。"
+                ),
+                fix_zh="清理板框层重复、自交或碎线段，重绘闭合有效的板外形轮廓。",
+                extra={"width_mm": w, "height_mm": h},
+            ),
         )
         return None, []
     cutouts = [g for ring in board.outline.cutouts_mm if (g := _valid_polygon(ring)) is not None]
@@ -1142,16 +1781,38 @@ def run_copper_dfm(
         pad_entries.append((pad, geom, layers))
         if pad.refdes:
             pad_geoms[pad.refdes].append(geom)
-        copper.append(_Copper("pad", pad.net, pad.refdes, pad.pin, geom, layers))
-    for via in checked(vias):
+        pid = f"{pad.refdes}.{pad.pin}".strip(".") or "PAD"
+        copper.append(_Copper("pad", pad.net, pad.refdes, pad.pin, geom, layers, obj_id=pid))
+    for vi, via in enumerate(checked(vias), 1):
         geom = via_copper_polygon(via)
         if geom is not None:
-            copper.append(_Copper("via", via.net, "", "", geom, _via_layers(via, all_layers)))
-    for trace in checked(board.traces):
+            copper.append(
+                _Copper(
+                    "via",
+                    via.net,
+                    "",
+                    "",
+                    geom,
+                    _via_layers(via, all_layers),
+                    obj_id=f"V{vi}",
+                )
+            )
+    for ti, trace in enumerate(checked(board.traces), 1):
         geom = trace_polygon(trace)
         if geom is not None:
             layer = canonical_layer(trace.layer)
-            copper.append(_Copper("track", trace.net, "", "", geom, frozenset({layer})))
+            copper.append(
+                _Copper(
+                    "track",
+                    trace.net,
+                    "",
+                    "",
+                    geom,
+                    frozenset({layer}),
+                    obj_id=f"T{ti}",
+                    endpoints_mm=(trace.start_mm, trace.end_mm),
+                )
+            )
 
     outline, cutouts = _resolve_outline(report, board)
     gate_step("model", "clearance")

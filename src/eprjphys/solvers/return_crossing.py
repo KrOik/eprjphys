@@ -13,9 +13,21 @@ from shapely.geometry import Point
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.solvers.mesh_25d import ViaSpec, _to_polygon_geom, via_stencils
 from eprjphys.solvers.return_geometry import BoardReturnPathCrossing, _ForeignObstacleIndex
+from eprjphys.solvers.return_voids import compute_gap_defect_roi
 
 if TYPE_CHECKING:
     from eprjphys.solvers.gnd_return import _GndMesh
+
+
+def crossing_defect_roi(crossing: BoardReturnPathCrossing) -> dict:
+    """Populate tight localized defect coordinates and padded zoom_box_mil for a crossing."""
+    extra_pts = [(v.x_mm, v.y_mm) for v in getattr(crossing, "antipad_vias", ()) or ()]
+    return compute_gap_defect_roi(
+        crossing.start_mm,
+        crossing.end_mm,
+        float(crossing.length_mm),
+        extra_points_mm=extra_pts,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +205,15 @@ def solve_image_ports(
 ) -> list[dict]:
     """Apply equal and opposite image currents to a pre-factored physical AC network."""
     mesh, gnd, freq = network.mesh, network.gnd, network.frequency_hz
-    out = [{"frequency_hz": freq, "status": "geometry_only"} for _ in crossings]
+    out = [
+        {
+            "frequency_hz": freq,
+            "status": "geometry_only",
+            **crossing_defect_roi(c),
+            "defect_roi": crossing_defect_roi(c),
+        }
+        for c in crossings
+    ]
     n = len(network.floating)
     pours = {}
     for poly in board.polygons:

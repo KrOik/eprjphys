@@ -2,7 +2,16 @@
   const IntegrityView = (() => {
     const esc = escapeHtml;
     const n = (v, d=2) => EDS.reading(v, d);
-    const label = {PASS:'通过', FAIL:'未通过', INCOMPLETE:'输入不完整', DISCONNECTED:'断连', VRM_OUT_OF_REGULATION:'稳压失效'};
+    const label = {
+      PASS:'通过',
+      FAIL:'未通过',
+      INCOMPLETE:'输入不完整',
+      DISCONNECTED:'断连',
+      VRM_OUT_OF_REGULATION:'稳压失效',
+      EXTERNAL_INPUT:'不适用（外部输入）',
+      UNVERIFIED:'未验证（试算/缺器件参数）',
+      STALE:'结果已过期（待重算）',
+    };
     const missingFieldLabels = {
       dc_accuracy_pct_or_v: '稳压精度',
       ripple_mv: '纹波峰值',
@@ -10,9 +19,19 @@
       dc_tolerance: '直流容差',
       ac_tolerance: '交流容差',
     };
-    const badge = s => EDS.VerdictBadge(s === 'PASS' ? 'pass' : s === 'INCOMPLETE' ? 'skipped' : 'fail', {label:label[s] || s});
-    const metric = (key, value, unit, digits=2) => EDS.MetricAtom({label:key,value,unit,digits,compact:true,conditionsLabel:''});
-    const panel = (title, html) => '<section class="pi-section"><h3>'+esc(title)+'</h3>'+html+'</section>';
+    const badge = (s, customLabel, customTitle) => {
+      const level = s === 'PASS' ? 'pass'
+        : (s === 'INCOMPLETE' || s === 'EXTERNAL_INPUT') ? 'skipped'
+        : (s === 'UNVERIFIED' || s === 'STALE') ? 'warn'
+        : 'fail';
+      return EDS.VerdictBadge(level, {label: customLabel || label[s] || s, title: customTitle || ''});
+    };
+    const metric = (key, value, unit, digits=2, staleInfo=null) => EDS.MetricAtom({
+      label:key,value,unit,digits,compact:true,
+      conditionsLabel:staleInfo?.label ? ('旧工况 '+staleInfo.label) : '',
+      stale:staleInfo?.message || null,
+    });
+    const panel = (title, html, extraTag='') => '<section class="pi-section"><h3>'+esc(title)+extraTag+'</h3>'+html+'</section>';
     const table = (heads,rows) => '<table><thead><tr>'+heads.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+
       rows.map((cells,i)=>'<tr data-row="'+i+'">'+cells.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
     const select = (key, text, choices, value) => '<label>'+esc(text)+'<select data-pick="'+key+'">'+choices.map(([id,t])=>
@@ -96,10 +115,26 @@
       else if (window.__epStampCanvas) window.__epStampCanvas(canvas);
       else window.addEventListener('load',()=>window.__epStampCanvas?.(canvas),{once:true});
     }
-    function mount(root,data,locate) {
+    function mount(root,data,locate,opts) {
       EDS.bindResultHover(root);
+      let stale = opts && opts.stale ? opts.stale : null;
+      const onRecalc = opts && typeof opts.onRecalc === 'function' ? opts.onRecalc : null;
       const ui={probe:0,source:0,victim:0,state:'high',bw:data.bandwidth,field:'e_v_m',segment:0};
+      const isExternalEntry = r => Boolean(
+        r && (
+          r.kind === 'source' ||
+          r.role === 'external_input' ||
+          r.status === 'EXTERNAL_INPUT' ||
+          (r.input_voltage_v == null && r.input_current_a == null &&
+            (r.kind == null || /^(?:(?:USB|P|J|CN|CON|DC|PWR|BAT|BT|FPC)\d+|XT(?:30|60|90)(?:[_-]?\d+)?)$/i.test(String(r.refdes || '').trim())))
+        )
+      );
+      const regRoleLabel = r => isExternalEntry(r) ? '外部输入端口'
+        : (r.role_label_zh || ({ldo:'线性稳压器 (LDO)',switcher:'开关稳压器',isolated:'隔离电源'})[r.kind] || '有源稳压器');
       const render=()=>{
+        root.classList.toggle('pi-results-stale', Boolean(stale));
+        root.dataset.stale = stale ? 'true' : 'false';
+        const staleTag = stale ? '<span class="pi-stale-tag">旧工况 '+esc(stale.label || '待重算')+'</span>' : '';
         const p=data.profiles[ui.probe],b=data.budgets[ui.probe]?.[ui.bw],dc=data.dc;
         const showNoise = data.action === 'crosstalk' || (!p && !b && !dc && Array.isArray(data.noise?.sources) && data.noise.sources.length > 0);
         const sources=showNoise ? (data.noise?.sources||[]) : [],source=sources[ui.source],victim=source?.victims[ui.victim];
@@ -114,7 +149,15 @@
         ];
         const verdict=b?.status || (data.action==='crosstalk' && wave && !data.noise.preview && victim.connected && data.status!=='INCOMPLETE' ?
           (wave.margin_pct>=0?'PASS':'FAIL') : p?.status||data.status);
-        const sections=['<div class="pi-bar">'+badge(verdict)+tools.join('')+'</div>'];
+        const sections=[];
+        if (stale) {
+          sections.push('<div class="pi-stale-banner" data-pi-stale-banner role="status" aria-live="polite">'+
+            '<span aria-hidden="true">⚠</span>'+
+            '<span class="pi-stale-banner-text">'+esc(stale.message)+'</span>'+
+            (onRecalc ? '<button type="button" class="pi-stale-recalc" data-pi-recalc>重新计算</button>' : '')+
+          '</div>');
+        }
+        sections.push('<div class="pi-bar">'+(stale ? EDS.VerdictBadge('warn',{label:'结果已过期（待重算）',title:stale.message}) : badge(verdict))+tools.join('')+'</div>');
         if (data.warnings.length) sections.push('<div class="pi-notes">'+data.warnings.map(esc).join('<br>')+'</div>');
         if (data.inference && typeof data.inference === 'object') {
           const inf = data.inference;
@@ -156,24 +199,85 @@
             '<span class="pi-missing-text">自动初筛未补齐以下容差输入：</span>'+
             '<span class="pi-missing-list">'+labelsZh+'</span></div>');
         }
+        const isSignoffIncomplete = Boolean(
+          data.status === 'INCOMPLETE' ||
+          (dc && (dc.confirmed === false || dc.ideal_return)) ||
+          missingList.length > 0 ||
+          p?.invalid_input ||
+          (Array.isArray(data.warnings) && data.warnings.some(w => /禁止用于签核|未确认|试算|仅供初筛|仅供预览/.test(String(w))))
+        );
+        const subTrialNotice = isSignoffIncomplete
+          ? '<div class="pi-subtable-notice">⚠ 当前含试算或未确认输入（禁止用于签核），局部子表仅作初筛参考，不代表签核通过。</div>'
+          : '';
         const nums=[];
-        if(p) nums.push(metric('最小阻抗裕量',p.margin_db,'dB'),metric('最差频点',p.worst_hz==null?null:p.worst_hz/1e6,'MHz',3));
-        if(t) nums.push(metric('阶跃跌落',t[ui.bw].undershoot_mv,'mV'),metric('释放过冲',t[ui.bw].overshoot_mv,'mV'));
-        if(b) nums.push(metric('纹波合成',b.ripple_rss_mv,'mV'),metric('最小容差裕量',b.worst_margin_mv,'mV'));
-        if(wave) nums.push(metric('接收峰值',wave.peak_mv,'mV'),metric('逻辑裕量',wave.margin_pct,'%'),metric('热回路电感',source.source.loop_nh,'nH'));
+        if(p) nums.push(metric('最小阻抗裕量',p.margin_db,'dB',2,stale),metric('最差频点',p.worst_hz==null?null:p.worst_hz/1e6,'MHz',3,stale));
+        if(t) nums.push(metric('阶跃跌落',t[ui.bw].undershoot_mv,'mV',2,stale),metric('释放过冲',t[ui.bw].overshoot_mv,'mV',2,stale));
+        if(b) nums.push(metric('纹波合成',b.ripple_rss_mv,'mV',2,stale),metric('最小容差裕量',b.worst_margin_mv,'mV',2,stale));
+        if(wave) nums.push(metric('接收峰值',wave.peak_mv,'mV',2,stale),metric('逻辑裕量',wave.margin_pct,'%',2,stale),metric('热回路电感',source.source.loop_nh,'nH',2,stale));
         if(nums.length) sections.push('<div class="pi-nums">'+nums.join('')+'</div>');
-        if(b) sections.push(panel('双侧电压容差 · mV',table(['分项','下侧偏差','上侧偏差','下限预算','上限预算','下侧裕量','上侧裕量','判定'],
-          b.rows.map(r=>[({dc:'直流',ac:'交流',total:'合计'})[r.kind],...[r.used_mv,r.limit_mv,r.margin_mv].flatMap(v=>[n(v?.[0]),n(v?.[1])]),badge(r.status)]))));
+        const budgetBadge = r => stale ? badge('STALE')
+          : (r.status === 'PASS' && isSignoffIncomplete) ? badge('UNVERIFIED')
+          : badge(r.status);
+        if(b) sections.push(panel('双侧电压容差 · mV',subTrialNotice+table(['分项','下侧偏差','上侧偏差','下限预算','上限预算','下侧裕量','上侧裕量','判定'],
+          b.rows.map(r=>[({dc:'直流',ac:'交流',total:'合计'})[r.kind],...[r.used_mv,r.limit_mv,r.margin_mv].flatMap(v=>[n(v?.[0]),n(v?.[1])]),budgetBadge(r)])),staleTag));
         if(p) sections.push(cursorBox('freq'));
         if(t) sections.push(cursorBox('time'));
         if(p?.capacitors.length) sections.push(panel('逐颗电容降额',table(['位号','偏压 V','温度 °C','有效容值 µF','自谐振频率','额定范围'],
-          p.capacitors.map(c=>[esc(c.refdes),n(c.voltage_v),n(c.temperature_c),n(c.effective_f*1e6,4),EDS.frequency(c.srf_hz),c.outside_rating?'超出':'范围内']))));
+          p.capacitors.map(c=>[esc(c.refdes),n(c.voltage_v),n(c.temperature_c),n(c.effective_f*1e6,4),EDS.frequency(c.srf_hz),c.outside_rating?'超出':'范围内'])),staleTag));
         if(dc) {
-          sections.push(panel('负载引脚',table(['引脚','网络','电流','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
-            [esc(r.pin||r.refdes),esc(r.net),EDS.currents([r.current_a]),n(r.voltage_v,5),n(r.drop_mv),n(r.boost_mv),badge(r.status)]))));
-          if(dc.regulators.length) sections.push(panel('稳压器与相间均流',table(['器件','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
-            dc.regulators.map(r=>[esc(r.refdes),esc(r.net),n(r.input_voltage_v,4),EDS.currents([r.input_current_a]),r.phase_currents_a.length ? EDS.currents(r.phase_currents_a) : '—',n(r.imbalance_mv),n(r.loss_w,4),badge(r.status)]))));
-          if(dc.thermal) sections.push(panel('热平衡', '<div class="pi-nums">'+metric('峰值温度',dc.thermal.peak_c,'°C')+metric('热平衡误差',dc.thermal.heat_balance_error_w,'W',6)+dc.thermal.clamp_heat_w.map((v,i)=>metric('夹持边 '+(i+1),v,'W',4)).join('')+'</div>'));
+          const loadBadge = r => stale ? badge('STALE')
+            : (r.status === 'VRM_OUT_OF_REGULATION' || r.status === 'FAIL' || r.status === 'DISCONNECTED') ? badge(r.status)
+            : (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial) ? badge('UNVERIFIED', '未验证（试算/待确认）')
+            : badge('PASS');
+          const regBadge = r => {
+            if (stale) return badge('STALE');
+            if (isExternalEntry(r)) return badge('EXTERNAL_INPUT');
+            if (r.status === 'VRM_OUT_OF_REGULATION' || r.status === 'FAIL' || r.status === 'DISCONNECTED') return badge(r.status);
+            if (!isSignoffIncomplete && r.confirmed === true && r.regulation_verified === false) {
+              const limLabel = r.kind === 'ldo' ? '未验证（缺压差/输入范围）' : '未验证（缺输入电压范围）';
+              return badge('UNVERIFIED', limLabel, r.missing_regulation_hint_zh || '请在器件表补充压差 V 或输入范围 V');
+            }
+            if (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial || r.regulation_verified === false) {
+              return badge('UNVERIFIED');
+            }
+            return badge('PASS', '稳压通过');
+          };
+          if (Array.isArray(dc.loads) && dc.loads.length) {
+            sections.push(panel('负载引脚',subTrialNotice+table(['引脚','网络','电流','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
+              [esc(r.pin||r.refdes),esc(r.net),EDS.currents([r.current_a]),n(r.voltage_v,5),n(r.drop_mv),n(r.boost_mv),loadBadge(r)])),staleTag));
+          }
+          const regs = Array.isArray(dc.regulators) ? dc.regulators : [];
+          const externalEntries = regs.filter(isExternalEntry);
+          const activeRegs = regs.filter(r => !isExternalEntry(r));
+          if (externalEntries.length) {
+            const noRegNote = activeRegs.length === 0
+              ? '<div class="pi-hint">当前供电支路直连外部输入端口（连接器 / USB），无板载有源稳压器，稳压与相间均流不适用。</div>'
+              : '';
+            sections.push(panel('外部供电输入边界',subTrialNotice+table(['端口位号','角色','供电网络','端口电压 V','注入电流','稳压判定'],
+              externalEntries.map(r=>[
+                esc(r.refdes),
+                '<span class="badge skipped">'+esc(regRoleLabel(r))+'</span>',
+                esc(r.net),
+                n(r.phase_voltages_v?.[0] ?? r.voltage_v,4),
+                Array.isArray(r.phase_currents_a) && r.phase_currents_a.length ? EDS.currents(r.phase_currents_a) : '—',
+                regBadge(r),
+              ]))+noRegNote,staleTag));
+          }
+          if (activeRegs.length) {
+            sections.push(panel('稳压器与相间均流',subTrialNotice+table(['器件','角色','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
+              activeRegs.map(r=>[
+                esc(r.refdes),
+                '<span class="badge info">'+esc(regRoleLabel(r))+'</span>',
+                esc(r.net),
+                n(r.input_voltage_v,4),
+                r.input_current_a != null ? EDS.currents([r.input_current_a]) : '—',
+                Array.isArray(r.phase_currents_a) && r.phase_currents_a.length ? EDS.currents(r.phase_currents_a) : '—',
+                n(r.imbalance_mv),
+                n(r.loss_w,4),
+                regBadge(r),
+              ])),staleTag));
+          }
+          if(dc.thermal) sections.push(panel('热平衡', '<div class="pi-nums">'+metric('峰值温度',dc.thermal.peak_c,'°C',2,stale)+metric('热平衡误差',dc.thermal.heat_balance_error_w,'W',6,stale)+dc.thermal.clamp_heat_w.map((v,i)=>metric('夹持边 '+(i+1),v,'W',4,stale)).join('')+'</div>',staleTag));
         }
         const hotLoops = Array.isArray(source?.hot_loops) && source.hot_loops.length
           ? source.hot_loops
@@ -192,17 +296,19 @@
                     ? (Number(leg.weight) * 100).toFixed(1) + '%' : '—';
                   return [branchPart, chain, n(leg.length_mm, 2), String(leg.via_count ?? 0), wt];
                 })
-              )+'</div><div class="pi-hint">双击任意热回路行可在 PCB 画布中定位并高亮。</div>'));
+              )+'</div><div class="pi-hint">双击任意热回路行可在 PCB 画布中定位并高亮。</div>',staleTag));
           }
           if(wave) sections.push('<div class="pi-grid">'+cursorBox('noise')+cursorBox('pulse')+'</div>');
           const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" width="800" height="240"></canvas><div class="pi-segments">'+
-              table(['段号','层','起点 mm','终点 mm','贡献 mV'],victim.segments.map((v,i)=>[i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)]))+'</div>'):'';
+              table(['段号','层','起点 mm','终点 mm','贡献 mV'],victim.segments.map((v,i)=>[i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)]))+'</div>',staleTag):'';
           const units=ui.field==='e_v_m'?' V/m':' A/m';
           sections.push('<div class="pi-grid">'+details+panel('近场切片 · '+n(source.field.height_mm)+' mm · '+EDS.frequency(source.field_hz),
-            '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>')+'</div>');
+            '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>',staleTag)+'</div>');
         }
         root.innerHTML=sections.join('');
         EDS.annotateTerms?.(root);
+        const recalcBtn = root.querySelector('[data-pi-recalc]');
+        if (recalcBtn && onRecalc) recalcBtn.onclick = () => onRecalc();
         root.querySelectorAll('[data-pick]').forEach(sel=>sel.onchange=()=>{
           const k=sel.dataset.pick;
           ui[k]=sel.value;
@@ -219,12 +325,12 @@
           p.capacitors.forEach(c=>lines.push([c.refdes,c.impedance_ohm]));
           const bw=f.findIndex(v=>v>=p.bandwidth_hz);
           cursor(box('freq'),f,true,Math.max(0,f.indexOf(p.worst_hz)),chart=>
-            panel(p.die_probe?'芯片内部阻抗':'焊盘驱动点阻抗',chart(lines,'Ω',true,bw>=0?[{xIndex:bw,label:'环路带宽'}]:[]))+
-            panel('电阻与电抗',chart([['R',p.resistance_ohm],['X',p.reactance_ohm]],'Ω')));
+            panel(p.die_probe?'芯片内部阻抗':'焊盘驱动点阻抗',chart(lines,'Ω',true,bw>=0?[{xIndex:bw,label:'环路带宽'}]:[]),staleTag)+
+            panel('电阻与电抗',chart([['R',p.resistance_ohm],['X',p.reactance_ohm]],'Ω'),staleTag));
         }
         if(t) cursor(box('time'),t.time_us,false,t[ui.bw].voltage_mv.indexOf(Math.min(...t[ui.bw].voltage_mv)),chart=>
-          panel('负载阶跃',chart([['电流',t.current_a]],'A'))+
-          panel('闭环电压偏移',chart([[ui.bw==='scope'?'20 MHz':'全带宽',t[ui.bw].voltage_mv]],'mV')));
+          panel('负载阶跃',chart([['电流',t.current_a]],'A'),staleTag)+
+          panel('闭环电压偏移',chart([[ui.bw==='scope'?'20 MHz':'全带宽',t[ui.bw].voltage_mv]],'mV'),staleTag));
         if(source) paint(root.querySelector('.pi-field'),null,null,source.field,ui.field);
         if(hotLoops.length) {
           const loopRows = root.querySelectorAll('.pi-hotloops [data-row]');
@@ -251,8 +357,8 @@
           const titles=['容性','感性','共享地','合计'];
           const ts=wave.waves_mv[0].map((_,j)=>1e6*j/source.frequency_hz[0]/wave.waves_mv[0].length);
           const curves=y=>y.map((values,j)=>[titles[j],values]);
-          cursor(box('noise'),source.frequency_hz,true,0,chart=>panel('接收端谐波',chart(curves(wave.spectrum_mv),'mV')));
-          cursor(box('pulse'),ts,false,wave.peak_index,chart=>panel('接收端噪声',chart(curves(wave.waves_mv),'mV')));
+          cursor(box('noise'),source.frequency_hz,true,0,chart=>panel('接收端谐波',chart(curves(wave.spectrum_mv),'mV'),staleTag));
+          cursor(box('pulse'),ts,false,wave.peak_index,chart=>panel('接收端噪声',chart(curves(wave.waves_mv),'mV'),staleTag));
           const rows=root.querySelectorAll('.pi-segments [data-row]');
           const choose=(i,jump)=>{
             ui.segment=i;
@@ -268,6 +374,15 @@
           choose(ui.segment,false);
         }
       };
+      render.setStale = nextStale => {
+        const nextObj = nextStale || null;
+        const same = Boolean(stale) === Boolean(nextObj) &&
+          (!stale || (stale.label === nextObj.label && stale.message === nextObj.message));
+        if (same) return;
+        stale = nextObj;
+        render();
+      };
+      render.isStale = () => Boolean(stale);
       render();
       return render;
     }

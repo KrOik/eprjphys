@@ -5,16 +5,157 @@
       return Number(summary.voltage_drop_pct);
     }
     const dropMv = summary.max_drop_mv;
-    const vNom = summary.voltage_v || summary.nominal_voltage_v || parseFloat($('inputVoltage').value);
+    const vNom = summary.voltage_v || summary.nominal_voltage_v || parseFloat($('inputVoltage')?.value);
     if (dropMv != null && Number.isFinite(Number(dropMv)) && Number.isFinite(Number(vNom)) && Number(vNom) > 0) {
       return (Number(dropMv) / (Number(vNom) * 1000.0)) * 100.0;
     }
     return null;
   }
 
+  function summarizeViaIpcTempRise(analysis) {
+    const list = (analysis && (analysis.overloaded_vias || analysis.vias)) || [];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    let best = null;
+    for (let i = 0; i < list.length; i += 1) {
+      const v = list[i];
+      if (!v || v.estimated_temp_rise_c == null || v.estimated_temp_rise_c === '') continue;
+      const dt = Number(v.estimated_temp_rise_c);
+      if (!Number.isFinite(dt)) continue;
+      if (!best || dt > best.rise) {
+        best = {
+          id: String(v.via_id || ('V' + (i + 1))),
+          rise: dt,
+        };
+      }
+    }
+    return best;
+  }
+
+  function getPhysicsParamsStaleReason() {
+    if (typeof state === 'undefined' || !state || !state.analysis) return null;
+    if (state.analysisRun || state.analysisProgress || state.boardDirty) return null;
+    const s = state.analysis.summary || {};
+    const provCond = (state.analysis.provenance && state.analysis.provenance.conditions) || {};
+    const snap = state.analysis.__solvedInputs || null;
+    const edited = Boolean(state.paramsEditedSinceSolve);
+    const numOf = (val) => (val != null && val !== '' && Number.isFinite(Number(val)) ? Number(val) : null);
+
+    const netSel = typeof $ === 'function' ? $('railSelect') : null;
+    if (snap && snap.net && netSel && netSel.value && String(netSel.value) !== String(snap.net)) {
+      return '参数已修改（未重新计算）';
+    }
+
+    const vEl = typeof $ === 'function' ? $('inputVoltage') : null;
+    if (vEl && vEl.value !== undefined) {
+      const rawV = String(vEl.value == null ? '' : vEl.value).trim();
+      const solvedV = snap && snap.voltageV != null
+        ? Number(snap.voltageV)
+        : (numOf(provCond.voltage_v) ?? numOf(s.voltage_v) ?? numOf(s.nominal_voltage_v));
+      if (solvedV != null) {
+        if (rawV === '') {
+          if (snap || edited) return '参数已修改（未重新计算）';
+        } else {
+          const curV = Number(rawV);
+          if (!Number.isFinite(curV) || Math.abs(curV - solvedV) > 1e-4) {
+            return '参数已修改（未重新计算）';
+          }
+        }
+      }
+    }
+
+    const iEl = typeof $ === 'function' ? $('inputCurrent') : null;
+    if (iEl && iEl.value !== undefined) {
+      const rawI = String(iEl.value == null ? '' : iEl.value).trim();
+      const curNorm = rawI === '';
+      const solvedNorm = snap
+        ? Boolean(snap.isNormalized)
+        : (s.health_basis === 'unit_current_trial' || (s.precheck && s.precheck.mode === 'normalized'));
+      const solvedI = snap && !snap.isNormalized && snap.currentA != null
+        ? Number(snap.currentA)
+        : (numOf(provCond.current_a) ?? numOf(s.current_a));
+      if (curNorm) {
+        if ((snap || edited) && !solvedNorm && solvedI != null) {
+          return '参数已修改（未重新计算）';
+        }
+      } else {
+        const curI = Number(rawI);
+        if (!Number.isFinite(curI)) {
+          return '参数已修改（未重新计算）';
+        }
+        if ((snap || edited) && solvedNorm) {
+          return '参数已修改（未重新计算）';
+        }
+        if (!solvedNorm && solvedI != null && Math.abs(curI - solvedI) > 1e-4) {
+          return '参数已修改（未重新计算）';
+        }
+      }
+    }
+
+    const ambEl = typeof $ === 'function' ? $('phyAdvAmbientTempC') : null;
+    if (ambEl && ambEl.value !== undefined) {
+      const rawAmb = String(ambEl.value == null ? '' : ambEl.value).trim();
+      const solvedAmb = snap && snap.ambientTempC != null
+        ? Number(snap.ambientTempC)
+        : (numOf(provCond.ambient_c) ?? numOf(s.ambient_temp_c));
+      if (solvedAmb != null) {
+        if (rawAmb === '') {
+          if ((snap && snap.rawAmbientStr) || (edited && Math.abs(25 - solvedAmb) > 1e-4)) {
+            return '参数已修改（未重新计算）';
+          }
+        } else {
+          const curAmb = Number(rawAmb);
+          if (!Number.isFinite(curAmb) || Math.abs(curAmb - solvedAmb) > 1e-4) {
+            return '参数已修改（未重新计算）';
+          }
+        }
+      }
+    }
+
+    if (snap) {
+      const dxEl = typeof $ === 'function' ? $('dxSelect') : null;
+      if (dxEl && dxEl.value && snap.dxMm != null) {
+        const curDx = Number(dxEl.value);
+        if (Number.isFinite(curDx) && Math.abs(curDx - Number(snap.dxMm)) > 1e-4) {
+          return '参数已修改（未重新计算）';
+        }
+      }
+      const cplEl = typeof $ === 'function' ? $('chkCoupled') : null;
+      if (cplEl && typeof cplEl.checked === 'boolean' && snap.coupled !== undefined && Boolean(cplEl.checked) !== Boolean(snap.coupled)) {
+        return '参数已修改（未重新计算）';
+      }
+      const loopEl = typeof $ === 'function' ? $('chkLoopGnd') : null;
+      if (loopEl && typeof loopEl.checked === 'boolean' && snap.includeLoopGnd !== undefined && Boolean(loopEl.checked) !== Boolean(snap.includeLoopGnd)) {
+        return '参数已修改（未重新计算）';
+      }
+      const roiEl = typeof $ === 'function' ? $('chkRoiZoom') : null;
+      if (roiEl && typeof roiEl.checked === 'boolean' && snap.roiZoom !== undefined && Boolean(roiEl.checked) !== Boolean(snap.roiZoom)) {
+        return '参数已修改（未重新计算）';
+      }
+    }
+    return null;
+  }
+
+  function syncPhysicsParamStaleTag() {
+    if (typeof $ !== 'function') return null;
+    const reason = getPhysicsParamsStaleReason();
+    const tag = $('paramStaleTag');
+    if (tag) {
+      tag.hidden = !reason;
+      if (tag.classList && typeof tag.classList.toggle === 'function') {
+        tag.classList.toggle('show', Boolean(reason));
+      }
+    }
+    const strip = $('phyKpiStrip');
+    if (strip && strip.classList && typeof strip.classList.toggle === 'function') {
+      strip.classList.toggle('is-param-stale', Boolean(reason));
+    }
+    return reason;
+  }
+
   function buildActiveProvenance(scopeOverride) {
     const ctx = AppStore.get();
     const prov = ctx.provenance && typeof ctx.provenance === 'object' ? Object.assign({}, ctx.provenance) : {};
+    const paramStale = scopeOverride === 'board' ? null : getPhysicsParamsStaleReason();
     return {
       scope: scopeOverride || prov.scope || ctx.freshness.scope || 'net',
       net: prov.net || ctx.freshness.net || '',
@@ -27,7 +168,7 @@
       conditions: prov.conditions || ctx.conditions,
       source: prov.source || ctx.freshness.source,
       computed_at: prov.computed_at || ctx.freshness.computedAt,
-      stale: ctx.freshness.stale,
+      stale: ctx.freshness.stale || paramStale,
     };
   }
 
@@ -50,6 +191,8 @@
   function renderKpis() {
     const hasAnalysis = Boolean(state.analysis);
     const s = (state.analysis && state.analysis.summary) || {};
+    const paramStale = syncPhysicsParamStaleTag();
+    const stalePrefix = paramStale ? (paramStale + ' · ') : '';
     const prov = buildActiveProvenance('net');
     const boardProv = buildActiveProvenance('board');
 
@@ -58,7 +201,7 @@
       mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查', missingReason: waiting });
+      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查 · 2.5D 电热场（不含单孔 IPC-2152 绝热估算）', missingReason: waiting });
       for (const bid of ['tabCntVias', 'tabCntSplits', 'tabCntPatches']) {
         const b = $(bid);
         if (b) b.style.display = 'none';
@@ -92,7 +235,8 @@
       digits: 1,
       value: drop,
       severity: dropSev,
-      subtext: drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart),
+      stale: paramStale,
+      subtext: stalePrefix + (drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart)),
       provenance: prov,
     });
 
@@ -108,7 +252,8 @@
       digits: 1,
       value: j,
       severity: jSev,
-      subtext: j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²',
+      stale: paramStale,
+      subtext: stalePrefix + (j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²'),
       provenance: prov,
     });
 
@@ -124,6 +269,12 @@
     const runaway = Boolean(s.thermal_runaway_risk);
     const tSev = t == null ? null : ((runaway || t >= tempFail) ? 'fail' : (t >= tempWarn ? 'warn' : 'pass'));
     const dtSev = rise == null ? null : ((runaway || rise >= riseFail) ? 'fail' : (rise >= riseWarn ? 'warn' : 'pass'));
+    const viaPeak = summarizeViaIpcTempRise(state.analysis);
+    const viaScopeNote = viaPeak && viaPeak.rise > 0
+      ? (' · 单孔 IPC-2152 估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + '，孤立绝热模型不含于场温升)')
+      : ' · 不含单孔 IPC-2152 绝热保守估算';
+    const dtTitle = '总览温升由 2.5D 板级铜皮/走线电热耦合场求解（含铺铜横向导热与自然对流散热），不含「过孔载流」中的单孔 IPC-2152 孤立绝热保守估算' +
+      (viaPeak && viaPeak.rise > 0 ? ('；当前网络单孔 IPC-2152 估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + ')') : '');
 
     mountMetricCard('kpiCardTmax', {
       metricKey: 'peak_temp_c', termKey: 'tmax',
@@ -133,21 +284,24 @@
       value: t,
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
-      subtext: t == null ? nullReason : (runaway ? '热失控风险' : '警告/错误 ' + tempWarn + '/' + tempFail + ' °C'),
+      stale: paramStale,
+      subtext: stalePrefix + (t == null ? nullReason : (runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C')),
       missingReason: nullReason,
       provenance: prov,
     });
 
     mountMetricCard('kpiCardDeltaT', {
       metricKey: 'peak_temp_rise_c', termKey: 'delta_t',
-      label: '最大温升 ΔT',
+      label: '铜皮/走线场最大温升 ΔT',
       unit: 'K',
       kind: 'delta',
       digits: 1,
       value: rise,
       displayValue: rise == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: dtSev,
-      subtext: rise == null ? nullReason : ('环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K'),
+      stale: paramStale,
+      title: dtTitle,
+      subtext: stalePrefix + (rise == null ? nullReason : ('2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K' + viaScopeNote)),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -734,7 +888,12 @@
       if (Array.isArray(selItem.components)) {
         for (const c of selItem.components) addComp(c);
       }
+      if (sel.entity && Array.isArray(sel.entity.netList)) {
+        for (const n of sel.entity.netList) addNet(n);
+      }
       if (sel.entity && sel.entity.net) addNet(sel.entity.net);
+      if (selItem.pos_net) addNet(selItem.pos_net);
+      if (selItem.neg_net) addNet(selItem.neg_net);
       if (selItem.net) addNet(selItem.net);
       if (sel.kind === 'via' || selItem.via_id || selItem.category === 'via') {
         const vx = sel.entity && sel.entity.xMm != null ? sel.entity.xMm : (selItem.x_mm != null ? Number(selItem.x_mm) : NaN);

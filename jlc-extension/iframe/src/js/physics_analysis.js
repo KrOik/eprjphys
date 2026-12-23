@@ -225,7 +225,10 @@
     // Render in place, never reset the PCB scene/camera or clear inspector
     // selection. Unrelated frames must not unmount an active patch editor.
     if (patch.heatmaps?.length) renderLayerTabs();
-    if (run.partial.heatmaps?.length || state.pcbScene) renderHeatmap();
+    if (run.partial.heatmaps?.length || state.pcbScene) {
+      if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+      else if (typeof renderHeatmap === 'function') renderHeatmap();
+    }
     renderKpis();
     const tab = state.activeRightTab;
     if (tab === 'overview' || analysisTabStages[tab] === key ||
@@ -278,7 +281,80 @@
       data.__edsReceivedAt = new Date().toISOString();
     }
     state.analysisProgress = null;
+    state.paramsEditedSinceSolve = false;
     filterAnalysisPatches(data);
+    if (data && typeof data === 'object') {
+      const ds = data.summary || {};
+      const dp = (data.provenance && data.provenance.conditions) || {};
+      const rawIStr = ($('inputCurrent') && $('inputCurrent').value != null)
+        ? String($('inputCurrent').value).trim()
+        : '';
+      const rawVVal = $('inputVoltage') ? parseFloat($('inputVoltage').value) : NaN;
+      const rawAmbStr = ($('phyAdvAmbientTempC') && $('phyAdvAmbientTempC').value != null)
+        ? String($('phyAdvAmbientTempC').value).trim()
+        : '';
+      const solvedIsNorm = ds.health_basis === 'unit_current_trial' ||
+        (ds.precheck && ds.precheck.mode === 'normalized') ||
+        (rawIStr === '' && ds.current_a == null);
+      data.__solvedGeomKey = String(state.geometryHash || state.boardToken || '');
+      data.__solvedInputs = {
+        net: String(ds.net || net || ''),
+        voltageV: Number.isFinite(Number(ds.voltage_v))
+          ? Number(ds.voltage_v)
+          : (Number.isFinite(Number(dp.voltage_v)) ? Number(dp.voltage_v) : (Number.isFinite(rawVVal) ? rawVVal : null)),
+        currentA: solvedIsNorm
+          ? null
+          : (Number.isFinite(Number(ds.current_a))
+              ? Number(ds.current_a)
+              : (Number.isFinite(Number(dp.current_a)) ? Number(dp.current_a) : (rawIStr ? parseFloat(rawIStr) : null))),
+        isNormalized: Boolean(solvedIsNorm && rawIStr === ''),
+        ambientTempC: Number.isFinite(Number(ds.ambient_temp_c))
+          ? Number(ds.ambient_temp_c)
+          : (Number.isFinite(Number(dp.ambient_c)) ? Number(dp.ambient_c) : (rawAmbStr ? parseFloat(rawAmbStr) : 25)),
+        rawAmbientStr: rawAmbStr,
+        dxMm: $('dxSelect') && Number.isFinite(parseFloat($('dxSelect').value))
+          ? parseFloat($('dxSelect').value)
+          : (Number.isFinite(Number(dp.dx_mm)) ? Number(dp.dx_mm) : null),
+        coupled: Boolean(coupled),
+        includeLoopGnd: $('chkLoopGnd') ? Boolean($('chkLoopGnd').checked) : undefined,
+        roiZoom: $('chkRoiZoom') ? Boolean($('chkRoiZoom').checked) : undefined,
+      };
+      if (ds.peak_j_a_per_mm2 != null && Number.isFinite(Number(ds.peak_j_a_per_mm2))) {
+        const solvedNet = String(ds.net || net || '');
+        if (solvedNet) {
+          if (!state.railPeakJByNet) state.railPeakJByNet = {};
+          const bKey = String(state.geometryHash || state.boardToken || '') + '|' + solvedNet;
+          state.railPeakJByNet[bKey] = {
+            peak_j_a_per_mm2: Number(ds.peak_j_a_per_mm2),
+            current_a: Number.isFinite(Number(ds.current_a)) ? Number(ds.current_a) : null,
+            dx_mm: data.__solvedInputs && Number.isFinite(Number(data.__solvedInputs.dxMm))
+              ? Number(data.__solvedInputs.dxMm)
+              : null,
+          };
+          if (state.railScanReport && Array.isArray(state.railScanReport.rails)) {
+            let changedRail = false;
+            for (const row of state.railScanReport.rails) {
+              if (!row || row.net !== solvedNet) continue;
+              const sameCurrent = row.current_a == null || ds.current_a == null ||
+                Math.abs(Number(row.current_a) - Number(ds.current_a)) <= 1e-3;
+              if (sameCurrent) {
+                row.peak_j_a_per_mm2 = Number(ds.peak_j_a_per_mm2);
+                if (typeof evaluateRailScanRow === 'function') {
+                  evaluateRailScanRow(row);
+                }
+                changedRail = true;
+              }
+            }
+            if (changedRail) {
+              if (typeof sortAndRankRailScanRows === 'function') {
+                sortAndRankRailScanRows(state.railScanReport.rails);
+              }
+              if (typeof updateRailsTabBadge === 'function') updateRailsTabBadge();
+            }
+          }
+        }
+      }
+    }
     state.analysis = data;
     state.lastCacheOrigin = origin;
     if (typeof savePanelSessionPointer === 'function') {

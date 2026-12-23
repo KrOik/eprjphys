@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import json
 import math
 import secrets
@@ -12,86 +13,192 @@ import time
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from eprjphys import __version__, naming
-from eprjphys.cli.live_commands import add_live_command_parsers, run_live_cli_command
-from eprjphys.cli.outcome import exception_exit_code, result_exit_code
-from eprjphys.cli.shared_engine import add_engine_args, run_shared, validate_distinct_outputs
-from eprjphys.core.dc_precheck import screening_options
-from eprjphys.core.intent import pick_default_rail
-from eprjphys.core.payload import dumps_canonical
-from eprjphys.core.telemetry import VALID_PROVIDERS, get_telemetry_tracker
-from eprjphys.core.watermark import EPWM_SEAL_PREFIX, SURFACE_CODES
-from eprjphys.mcp.arguments import UNSAFE_HELP, add_boolean_flag, add_stdio_options, resolve_dynamic
-from eprjphys.mcp.asgi_host import DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_STATIC_MCP_PATH
-from eprjphys.mcp.compact_views import model_view
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.server import create_mcp_server, run_standalone_stdio
-from eprjphys.mcp.session_binding import SESSION_HEADER
-from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel
-from eprjphys.pipeline import (
-    BoardAnalysisBundle,
-    build_html_report_data,
-    bundle_to_compact_dict,
-    generate_patches_for_bundle,
-    resolve_epcb2_file,
-    resolve_rail_inputs,
-    run_analyze,
-    run_bench,
-    run_board_analysis,
-    run_doctor,
-    run_draft_intent,
-    run_patch,
-    run_report,
-    run_validate,
-    scan_all_rails,
-)
-from eprjphys.report import timing_diff
 from eprjphys.server import daemon as daemon_mod
-from eprjphys.server.build_info import get_build_info
-from eprjphys.server.release_trust import get_runtime_build_trust
-from eprjphys.services import (
-    board_service,
-    gate_service,
-    kit_service,
-    macro_service,
-    power_service,
-    signal_service,
-    vcs_service,
-)
-from eprjphys.vcs import (
-    HardwareRepo,
-    emit_junit_xml,
-    emit_pr_comment_markdown,
-    emit_sarif_210,
-    generate_ci_workflow_templates,
-    generate_starter_manifest,
-    load_manifest,
-    run_ci_pipeline,
-)
 
-# Backward-compatible internal aliases (single source of truth lives in eprjphys.pipeline).
-_BoardAnalysisBundle = BoardAnalysisBundle
-_pick_default_rail = pick_default_rail
-_resolve_epcb2_file = resolve_epcb2_file
-_resolve_rail_inputs = resolve_rail_inputs
-_run_board_analysis = run_board_analysis
-_generate_patches_for_bundle = generate_patches_for_bundle
-_bundle_to_compact_dict = bundle_to_compact_dict
-_build_html_report_data = build_html_report_data
-_cmd_doctor = run_doctor
-_cmd_bench = run_bench
-_cmd_draft_intent = run_draft_intent
-_cmd_validate = run_validate
-_cmd_analyze = run_analyze
-_cmd_report = run_report
-_cmd_patch = run_patch
+_UNSAFE_HELP = "Expose the gated raw solver and EDA API policy check."
+
+
+def _boolean_flag(value: str) -> bool:
+    if value.lower() not in {"true", "false"}:
+        raise argparse.ArgumentTypeError("expected true or false")
+    return value.lower() == "true"
+
+
+def _add_boolean_flag(
+    parser: argparse.ArgumentParser,
+    flag: str,
+    description: str,
+    *,
+    default: bool | None = False,
+) -> None:
+    parser.add_argument(
+        flag,
+        type=_boolean_flag,
+        nargs="?",
+        const=True,
+        default=default,
+        metavar="true|false",
+        help=description,
+    )
+
+
+def _dumps_json_fast(payload: Any, *, pretty: bool = False) -> str:
+    if pretty:
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+_DAEMON_CONFIG_ERRORS = {
+    "INVALID_ARGUMENT",
+    "INVALID_ARGUMENTS",
+    "INVALID_PARAMS",
+    "INVALID_CONFIG",
+    "VALIDATION_ERROR",
+    "WORKSPACE_MISMATCH",
+}
+
+
+def _daemon_result_exit_code(
+    result: dict[str, Any], *, failure: str | None = None, pretty: bool = False
+) -> int:
+    if failure is None and result.get("ok", True) and not result.get("error"):
+        return 0
+    message = str(result.get("error") or result.get("message") or failure or "Command failed.")
+    err: dict[str, Any] = {
+        "ok": False,
+        "error": message,
+        "error_type": str(result.get("error_type") or "CommandError"),
+    }
+    if code := result.get("error_code"):
+        err["error_code"] = str(code)
+    if (hints := result.get("recovery_hints")) and isinstance(hints, (list, tuple)):
+        err["recovery_hints"] = [str(hint) for hint in hints]
+    print(_dumps_json_fast(err, pretty=pretty), file=sys.stderr)
+    return 2 if err.get("error_code") in _DAEMON_CONFIG_ERRORS else 1
+
+
+def _daemon_exception_exit_code(exc: Exception, *, pretty: bool = False) -> int:
+    err: dict[str, Any] = {
+        "ok": False,
+        "error": str(exc),
+        "error_type": type(exc).__name__,
+    }
+    code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        err["error_code"] = code
+    elif isinstance(exc, ValueError):
+        err["error_code"] = "INVALID_ARGUMENT"
+    hints = getattr(exc, "recovery_hints", None)
+    if hints:
+        err["recovery_hints"] = [str(hint) for hint in hints]
+    print(_dumps_json_fast(err, pretty=pretty), file=sys.stderr)
+    return 2 if err.get("error_code") in _DAEMON_CONFIG_ERRORS else 1
+
+
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "yaml": ("yaml", None),
+    "add_live_command_parsers": ("eprjphys.cli.live_commands", "add_live_command_parsers"),
+    "run_live_cli_command": ("eprjphys.cli.live_commands", "run_live_cli_command"),
+    "exception_exit_code": ("eprjphys.cli.outcome", "exception_exit_code"),
+    "result_exit_code": ("eprjphys.cli.outcome", "result_exit_code"),
+    "add_engine_args": ("eprjphys.cli.shared_engine", "add_engine_args"),
+    "run_shared": ("eprjphys.cli.shared_engine", "run_shared"),
+    "validate_distinct_outputs": ("eprjphys.cli.shared_engine", "validate_distinct_outputs"),
+    "screening_options": ("eprjphys.core.dc_precheck", "screening_options"),
+    "pick_default_rail": ("eprjphys.core.intent", "pick_default_rail"),
+    "_pick_default_rail": ("eprjphys.core.intent", "pick_default_rail"),
+    "dumps_canonical": ("eprjphys.core.payload", "dumps_canonical"),
+    "VALID_PROVIDERS": ("eprjphys.core.telemetry", "VALID_PROVIDERS"),
+    "get_telemetry_tracker": ("eprjphys.core.telemetry", "get_telemetry_tracker"),
+    "EPWM_SEAL_PREFIX": ("eprjphys.core.watermark", "EPWM_SEAL_PREFIX"),
+    "SURFACE_CODES": ("eprjphys.core.watermark", "SURFACE_CODES"),
+    "UNSAFE_HELP": ("eprjphys.mcp.arguments", "UNSAFE_HELP"),
+    "add_boolean_flag": ("eprjphys.mcp.arguments", "add_boolean_flag"),
+    "add_stdio_options": ("eprjphys.mcp.arguments", "add_stdio_options"),
+    "resolve_dynamic": ("eprjphys.mcp.arguments", "resolve_dynamic"),
+    "DEFAULT_DYNAMIC_MCP_PATH": ("eprjphys.mcp.asgi_host", "DEFAULT_DYNAMIC_MCP_PATH"),
+    "DEFAULT_STATIC_MCP_PATH": ("eprjphys.mcp.asgi_host", "DEFAULT_STATIC_MCP_PATH"),
+    "model_view": ("eprjphys.mcp.compact_views", "model_view"),
+    "McpRuntimeContext": ("eprjphys.mcp.context", "McpRuntimeContext"),
+    "create_mcp_server": ("eprjphys.mcp.server", "create_mcp_server"),
+    "run_standalone_stdio": ("eprjphys.mcp.server", "run_standalone_stdio"),
+    "SESSION_HEADER": ("eprjphys.mcp.session_binding", "SESSION_HEADER"),
+    "run_stdio_tunnel": ("eprjphys.mcp.stdio_tunnel", "run_stdio_tunnel"),
+    "BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
+    "_BoardAnalysisBundle": ("eprjphys.pipeline", "BoardAnalysisBundle"),
+    "build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
+    "_build_html_report_data": ("eprjphys.pipeline", "build_html_report_data"),
+    "bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
+    "_bundle_to_compact_dict": ("eprjphys.pipeline", "bundle_to_compact_dict"),
+    "generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
+    "_generate_patches_for_bundle": ("eprjphys.pipeline", "generate_patches_for_bundle"),
+    "resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
+    "_resolve_epcb2_file": ("eprjphys.pipeline", "resolve_epcb2_file"),
+    "resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
+    "_resolve_rail_inputs": ("eprjphys.pipeline", "resolve_rail_inputs"),
+    "run_analyze": ("eprjphys.pipeline", "run_analyze"),
+    "_cmd_analyze": ("eprjphys.pipeline", "run_analyze"),
+    "run_bench": ("eprjphys.pipeline", "run_bench"),
+    "_cmd_bench": ("eprjphys.pipeline", "run_bench"),
+    "run_board_analysis": ("eprjphys.pipeline", "run_board_analysis"),
+    "_run_board_analysis": ("eprjphys.pipeline", "run_board_analysis"),
+    "run_doctor": ("eprjphys.pipeline", "run_doctor"),
+    "_cmd_doctor": ("eprjphys.pipeline", "run_doctor"),
+    "run_draft_intent": ("eprjphys.pipeline", "run_draft_intent"),
+    "_cmd_draft_intent": ("eprjphys.pipeline", "run_draft_intent"),
+    "run_patch": ("eprjphys.pipeline", "run_patch"),
+    "_cmd_patch": ("eprjphys.pipeline", "run_patch"),
+    "run_report": ("eprjphys.pipeline", "run_report"),
+    "_cmd_report": ("eprjphys.pipeline", "run_report"),
+    "run_validate": ("eprjphys.pipeline", "run_validate"),
+    "_cmd_validate": ("eprjphys.pipeline", "run_validate"),
+    "scan_all_rails": ("eprjphys.pipeline", "scan_all_rails"),
+    "timing_diff": ("eprjphys.report.timing_diff", None),
+    "get_build_info": ("eprjphys.server.build_info", "get_build_info"),
+    "get_runtime_build_trust": ("eprjphys.server.release_trust", "get_runtime_build_trust"),
+    "board_service": ("eprjphys.services.board_service", None),
+    "gate_service": ("eprjphys.services.gate_service", None),
+    "kit_service": ("eprjphys.services.kit_service", None),
+    "macro_service": ("eprjphys.services.macro_service", None),
+    "power_service": ("eprjphys.services.power_service", None),
+    "signal_service": ("eprjphys.services.signal_service", None),
+    "vcs_service": ("eprjphys.services.vcs_service", None),
+    "HardwareRepo": ("eprjphys.vcs", "HardwareRepo"),
+    "emit_junit_xml": ("eprjphys.vcs", "emit_junit_xml"),
+    "emit_pr_comment_markdown": ("eprjphys.vcs", "emit_pr_comment_markdown"),
+    "emit_sarif_210": ("eprjphys.vcs", "emit_sarif_210"),
+    "generate_ci_workflow_templates": ("eprjphys.vcs", "generate_ci_workflow_templates"),
+    "generate_starter_manifest": ("eprjphys.vcs", "generate_starter_manifest"),
+    "load_manifest": ("eprjphys.vcs", "load_manifest"),
+    "run_ci_pipeline": ("eprjphys.vcs", "run_ci_pipeline"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        mod = importlib.import_module(module_name)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
 
 
 def _effective_cli_version() -> str:
-    info = get_build_info()
-    trust = get_runtime_build_trust(
+    info = _lazy("get_build_info")()
+    trust = _lazy("get_runtime_build_trust")(
         version=info.get("version") or __version__,
         build_stamp=info.get("build_stamp") or "source",
     )
@@ -123,15 +230,19 @@ def _probe_client_config(
     host, port = daemon_mod.validate_loopback_endpoint(host, port)
     profile = profile or naming.STANDARD_PROFILE
     explicit_static = dynamic_toolsets is False and profile == naming.STANDARD_PROFILE
-    dynamic_toolsets = resolve_dynamic(profile, dynamic_toolsets)
+    dynamic_toolsets = _lazy("resolve_dynamic")(profile, dynamic_toolsets)
     if transport == "http":
-        path = naming.PCB_MCP_PATH if profile == naming.PCB_PROFILE else DEFAULT_STATIC_MCP_PATH
+        path = (
+            naming.PCB_MCP_PATH
+            if profile == naming.PCB_PROFILE
+            else _lazy("DEFAULT_STATIC_MCP_PATH")
+        )
         if dynamic_toolsets:
-            path = DEFAULT_DYNAMIC_MCP_PATH
+            path = _lazy("DEFAULT_DYNAMIC_MCP_PATH")
         url = daemon_mod.DaemonConfig(host=host, port=port).base_url + path
         http_entry: dict[str, Any] = {"type": "streamable-http", "url": url}
         if dynamic_toolsets:
-            http_entry["headers"] = {SESSION_HEADER: secrets.token_hex(32)}
+            http_entry["headers"] = {_lazy("SESSION_HEADER"): secrets.token_hex(32)}
             print(
                 "Generate a separate HTTP configuration for each independent client. "
                 "Keep the session header private. Prefer stdio for automatic session isolation.",
@@ -225,6 +336,7 @@ def _cmd_serve(
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = True,
 ) -> int:
+    daemon_mod.apply_daemon_blas_limits()
     from eprjphys.server.http_bridge import run_bridge_server
 
     return int(
@@ -244,7 +356,7 @@ def _load_plan_file(plan_file: Path) -> Any:
         raise FileNotFoundError(f"Plan file not found: {plan_file}")
     raw_text = plan_file.read_text(encoding="utf-8-sig")
     if plan_file.suffix.lower() in {".yaml", ".yml"}:
-        loaded = yaml.safe_load(raw_text)
+        loaded = _lazy("yaml").safe_load(raw_text)
     else:
         loaded = json.loads(raw_text)
     if not isinstance(loaded, (dict, list)):
@@ -254,8 +366,8 @@ def _load_plan_file(plan_file: Path) -> Any:
 
 def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str, Any]:
     plan_data = _load_plan_file(plan_file)
-    app = create_mcp_server(dynamic_toolsets=False)
-    return macro_service.run_macro_launch(
+    app = _lazy("create_mcp_server")(dynamic_toolsets=False)
+    return _lazy("macro_service").run_macro_launch(
         plan_data,
         log_path=log_path,
         runtime=app.runtime,
@@ -264,8 +376,8 @@ def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str,
 
 
 def _cmd_plan_resume(log_file: Path) -> dict[str, Any]:
-    app = create_mcp_server(dynamic_toolsets=False)
-    return macro_service.run_macro_recover(
+    app = _lazy("create_mcp_server")(dynamic_toolsets=False)
+    return _lazy("macro_service").run_macro_recover(
         log_file,
         runtime=app.runtime,
         catalog=app.catalog,
@@ -317,13 +429,13 @@ def _cmd_mcp_stdio(
     auto_start: bool = True,
     profile: str = "standard",
 ) -> int:
-    dynamic_toolsets = resolve_dynamic(profile, dynamic_toolsets)
+    dynamic_toolsets = _lazy("resolve_dynamic")(profile, dynamic_toolsets)
     cfg = (
         daemon_mod.DaemonConfig(host=host, port=port)
         if profile == naming.PCB_PROFILE
         else _daemon_config(host, port, enable_unsafe, dynamic_toolsets)
     )
-    return run_stdio_tunnel(
+    return _lazy("run_stdio_tunnel")(
         host=host,
         port=port,
         profile=profile,
@@ -340,10 +452,10 @@ def _cmd_mcp_standalone(
     profile: str = "standard",
 ) -> int:
     """Launch the standalone in-process MCP v2 stdio server."""
-    return run_standalone_stdio(
+    return _lazy("run_standalone_stdio")(
         profile=profile,
         enable_unsafe=enable_unsafe,
-        dynamic_toolsets=resolve_dynamic(profile, dynamic_toolsets),
+        dynamic_toolsets=_lazy("resolve_dynamic")(profile, dynamic_toolsets),
     )
 
 
@@ -358,7 +470,7 @@ def _cmd_scan_rails(
     max_rails: int | None = None,
     **limits: float,
 ) -> dict[str, Any]:
-    report = scan_all_rails(
+    report = _lazy("scan_all_rails")(
         board_path,
         intent_path=intent_path,
         dx_mm=dx_mm,
@@ -389,7 +501,7 @@ def _cmd_impedance(
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
-    return signal_service.run_impedance(
+    return _lazy("signal_service").run_impedance(
         board_path,
         nets=nets,
         default_er=default_er,
@@ -427,7 +539,7 @@ def _cmd_diff(
     out_json: Path | None = None,
     pretty: bool = False,
 ) -> dict[str, Any]:
-    return board_service.run_board_diff(
+    return _lazy("board_service").run_board_diff(
         before_board_path,
         after_board_path,
         intent_path=intent_path,
@@ -462,7 +574,7 @@ def _cmd_timing_diff(
     if output is not None:
         forwarded.extend(["--output", str(output)])
     forwarded.extend(str(p) for p in files)
-    return timing_diff.main(forwarded)
+    return _lazy("timing_diff").main(forwarded)
 
 
 def _add_json_arg(parser: argparse.ArgumentParser) -> None:
@@ -605,7 +717,7 @@ def _format_vcs_human(action: str, payload: dict[str, Any]) -> str:
             f"status={e.get('status', '-')}"
             for e in entries
         )
-    return dumps_canonical(payload)
+    return _lazy("dumps_canonical")(payload)
 
 
 def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
@@ -660,15 +772,16 @@ def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
 
 def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.vcs_action)
-    repo = HardwareRepo(args.repo_root)
+    repo = _lazy("HardwareRepo")(args.repo_root)
     as_json = bool(getattr(args, "as_json", False)) or pretty
+    vcs_svc = _lazy("vcs_service")
 
     if action == "init":
         from eprjphys.vcs.lifecycle import initialize
 
         payload: dict[str, Any] = initialize(repo, args.branch)
     elif action == "status":
-        payload = vcs_service.run_vcs_status(repo_root=args.repo_root, board_path=args.board)
+        payload = vcs_svc.run_vcs_status(repo_root=args.repo_root, board_path=args.board)
     elif action == "commit":
         payload = repo.commit(
             args.board,
@@ -679,7 +792,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
             require_lock=bool(args.require_lock),
         )
     elif action == "log":
-        payload = vcs_service.run_vcs_log(
+        payload = vcs_svc.run_vcs_log(
             repo_root=args.repo_root,
             ref=args.ref,
             limit=args.limit,
@@ -759,7 +872,7 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         locks = repo.list_locks(include_expired=bool(args.include_expired))
         payload = {"count": len(locks), "locks": locks}
     elif action == "diff":
-        payload = vcs_service.run_vcs_diff(
+        payload = vcs_svc.run_vcs_diff(
             args.base,
             args.head,
             repo_root=args.repo_root,
@@ -783,23 +896,23 @@ def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
         return 1
 
     if as_json:
-        print(dumps_canonical(payload, pretty=pretty))
+        print(_lazy("dumps_canonical")(payload, pretty=pretty))
     else:
         print(_format_vcs_human(action, payload))
-    return result_exit_code(payload)
+    return _lazy("result_exit_code")(payload)
 
 
 def _cmd_ci_init(args: argparse.Namespace, *, pretty: bool) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files_to_write: dict[str, str] = {
-        "eprjphys.yaml": generate_starter_manifest(
+        "eprjphys.yaml": _lazy("generate_starter_manifest")(
             board_path=str(args.board),
             project_name=str(args.name),
         )
     }
     files_to_write.update(
-        generate_ci_workflow_templates(
+        _lazy("generate_ci_workflow_templates")(
             provider=str(args.provider),
             manifest_path="eprjphys.yaml",
             target=str(args.target),
@@ -826,7 +939,7 @@ def _cmd_ci_init(args: argparse.Namespace, *, pretty: bool) -> int:
     }
     as_json = bool(getattr(args, "as_json", False)) or pretty
     if as_json:
-        print(dumps_canonical(payload, pretty=pretty))
+        print(_lazy("dumps_canonical")(payload, pretty=pretty))
     else:
         print(_format_ci_human("init", payload))
     return 0
@@ -844,14 +957,14 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
         if manifest_path is None:
             raise ValueError("Provide a <board> path or --manifest <eprjphys.yaml>.")
         try:
-            loaded_manifest = load_manifest(manifest_path)
+            loaded_manifest = _lazy("load_manifest")(manifest_path)
             cand = Path(loaded_manifest.project.board)
             board_path = cand if cand.is_absolute() else (manifest_path.parent / cand)
         except Exception:
             # Delegate manifest parse/missing errors to run_ci_pipeline for canonical exit_code=2.
             board_path = Path("board.epro2")
 
-    result = run_ci_pipeline(
+    result = _lazy("run_ci_pipeline")(
         board_path,
         manifest_path=manifest_path,
         target=args.target,
@@ -871,23 +984,27 @@ def _cmd_ci_run(args: argparse.Namespace, *, pretty: bool) -> int:
     artifacts = dict(result.get("artifacts") or {})
     if args.sarif is not None:
         args.sarif.parent.mkdir(parents=True, exist_ok=True)
-        args.sarif.write_text(emit_sarif_210(result) + "\n", encoding="utf-8", newline="\n")
+        args.sarif.write_text(
+            _lazy("emit_sarif_210")(result) + "\n", encoding="utf-8", newline="\n"
+        )
         artifacts["sarif"] = str(args.sarif)
     if args.junit is not None:
         args.junit.parent.mkdir(parents=True, exist_ok=True)
-        args.junit.write_text(emit_junit_xml(result) + "\n", encoding="utf-8", newline="\n")
+        args.junit.write_text(
+            _lazy("emit_junit_xml")(result) + "\n", encoding="utf-8", newline="\n"
+        )
         artifacts["junit_xml"] = str(args.junit)
     if args.pr_comment is not None:
         args.pr_comment.parent.mkdir(parents=True, exist_ok=True)
         args.pr_comment.write_text(
-            emit_pr_comment_markdown(result) + "\n", encoding="utf-8", newline="\n"
+            _lazy("emit_pr_comment_markdown")(result) + "\n", encoding="utf-8", newline="\n"
         )
         artifacts["pr_comment_md"] = str(args.pr_comment)
     result["artifacts"] = artifacts
 
     as_json = bool(getattr(args, "as_json", False)) or pretty
     if as_json:
-        print(dumps_canonical(result, pretty=pretty))
+        print(_lazy("dumps_canonical")(result, pretty=pretty))
     else:
         print(_format_ci_human("run", result))
     return int(result.get("exit_code", 1))
@@ -931,6 +1048,7 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
     action = "padcheck" if args.cli_action == "pads" else args.cli_action
     board_path: Path = args.board
     strict = bool(getattr(args, "strict", False))
+    dumps_canonical = _lazy("dumps_canonical")
 
     if not board_path.exists():
         rep = _seal_cli_gate_json(
@@ -944,7 +1062,7 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
             from eprjphys.mcp.compact_views import compact_gate
 
             min_score = getattr(args, "min_score", None)
-            result = gate_service.run_pcb_gate(
+            result = _lazy("gate_service").run_pcb_gate(
                 action,
                 board_path,
                 pcb_index=args.pcb_index,
@@ -1010,7 +1128,7 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
 
             manifest_path: Path | None = getattr(args, "manifest", None)
             if manifest_path is not None:
-                manifest = load_manifest(manifest_path)
+                manifest = _lazy("load_manifest")(manifest_path)
                 constraints = manifest.constraints
                 if design is None and constraints.design_json:
                     cand = Path(constraints.design_json)
@@ -1122,8 +1240,11 @@ def _cmd_gate_local(args: argparse.Namespace, *, pretty: bool) -> int:
 
 def _cmd_watermark(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
+    dumps_canonical = _lazy("dumps_canonical")
+    result_exit_code = _lazy("result_exit_code")
+    vcs_svc = _lazy("vcs_service")
     if action == "embed":
-        result = vcs_service.run_watermark_embed(
+        result = vcs_svc.run_watermark_embed(
             src_path=args.src,
             dst_path=args.out,
             text=args.text,
@@ -1147,13 +1268,13 @@ def _cmd_watermark(args: argparse.Namespace, *, pretty: bool) -> int:
             cand = Path(raw_target)
             if cand.is_file():
                 path = cand
-            elif raw_target.strip().startswith(EPWM_SEAL_PREFIX):
+            elif raw_target.strip().startswith(_lazy("EPWM_SEAL_PREFIX")):
                 text = raw_target
             else:
                 raise FileNotFoundError(f"Watermark target file not found: {raw_target}")
         else:
             raise ValueError("Provide a file <target> or --text <text> to extract a watermark.")
-        result = vcs_service.run_watermark_extract(
+        result = vcs_svc.run_watermark_extract(
             path=path,
             text=text,
             require_valid_mac=not bool(args.allow_invalid_mac),
@@ -1168,12 +1289,15 @@ def _cmd_watermark(args: argparse.Namespace, *, pretty: bool) -> int:
 
 def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
     action = str(args.cli_action)
+    dumps_canonical = _lazy("dumps_canonical")
+    result_exit_code = _lazy("result_exit_code")
+    kit_svc = _lazy("kit_service")
     if action == "summary":
-        result = kit_service.run_telemetry_summary()
+        result = kit_svc.run_telemetry_summary()
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if action == "privacy":
-        result = kit_service.run_telemetry_privacy(
+        result = kit_svc.run_telemetry_privacy(
             enabled=args.enabled,
             provider=args.provider,
             endpoint=args.endpoint,
@@ -1184,7 +1308,7 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if action == "flush":
-        result = get_telemetry_tracker().flush(
+        result = _lazy("get_telemetry_tracker")().flush(
             timeout_s=float(args.timeout),
             max_batches=int(args.max_batches),
             force=bool(args.force),
@@ -1192,7 +1316,7 @@ def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if action == "export":
-        dossier = get_telemetry_tracker().export_dossier(
+        dossier = _lazy("get_telemetry_tracker")().export_dossier(
             out_path=args.out,
             include_recent_events=int(args.recent),
         )
@@ -1385,7 +1509,97 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, allow_abbrev=False, **kwargs)
 
 
+def _add_daemon_subparsers(daemon_sub: Any) -> None:
+    """Register `eprjphys daemon {run,start,status,stop,drain}` without heavy imports."""
+    daemon_run_p = daemon_sub.add_parser(
+        "run",
+        help="Run the local HTTP bridge and MCP v2 Streamable HTTP daemon in the foreground.",
+    )
+    _add_endpoint_args(daemon_run_p)
+    daemon_run_p.add_argument(
+        "--ota-root",
+        type=Path,
+        default=None,
+        help="Optional local OTA bundle store directory.",
+    )
+    _add_boolean_flag(
+        daemon_run_p,
+        "--dynamic-toolsets",
+        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
+        default=True,
+    )
+    _add_boolean_flag(daemon_run_p, "--enable-unsafe", _UNSAFE_HELP)
+    daemon_run_p.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress HTTP request access logs.",
+    )
+
+    daemon_start_p = daemon_sub.add_parser(
+        "start",
+        help="Start (or ABI-rollover) the detached local EprjPhys daemon.",
+    )
+    _add_endpoint_args(daemon_start_p)
+    _add_boolean_flag(
+        daemon_start_p,
+        "--dynamic-toolsets",
+        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
+        default=True,
+    )
+    _add_boolean_flag(
+        daemon_start_p,
+        "--enable-unsafe",
+        _UNSAFE_HELP,
+    )
+    _add_pretty_arg(daemon_start_p)
+
+    for action_name, help_text in (
+        ("status", "Probe local EprjPhys daemon status and ABI fingerprint via GET /status."),
+        ("stop", "Gracefully stop the local EprjPhys daemon via POST /control/stop."),
+        ("drain", "Enter draining mode on the local daemon via POST /control/drain."),
+    ):
+        act_p = daemon_sub.add_parser(action_name, help=help_text)
+        _add_endpoint_args(act_p)
+        _add_pretty_arg(act_p)
+
+
+def _build_daemon_parser() -> argparse.ArgumentParser:
+    """Fast-path parser for `eprjphys daemon ...` avoiding solver/MCP imports."""
+    parser = _ArgumentParser(
+        prog="eprjphys",
+        description="Deterministic board-level electro-thermal and return-path pre-check CLI.",
+        epilog="Exit codes are 0 for success, 1 for failed execution or checks, and 2 for "
+        "invalid arguments or configuration.",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        default=False,
+        help="Pretty-print indented JSON output (compact single-line by default).",
+    )
+    sub = parser.add_subparsers(dest="domain", required=True, metavar="<domain>")
+    daemon_desc = "Local single-instance daemon lifecycle and zero-skew ABI control."
+    daemon_p = sub.add_parser("daemon", help=daemon_desc, description=daemon_desc)
+    daemon_sub = daemon_p.add_subparsers(dest="cli_action", required=True, metavar="<action>")
+    _add_daemon_subparsers(daemon_sub)
+    return parser
+
+
+def _is_daemon_fast_argv(raw_argv: list[str]) -> bool:
+    idx = 0
+    while idx < len(raw_argv) and raw_argv[idx] == "--pretty":
+        idx += 1
+    return idx < len(raw_argv) and raw_argv[idx] == "daemon"
+
+
 def build_parser() -> argparse.ArgumentParser:
+    add_boolean_flag = _lazy("add_boolean_flag")
+    add_engine_args = _lazy("add_engine_args")
+    add_live_command_parsers = _lazy("add_live_command_parsers")
+    add_stdio_options = _lazy("add_stdio_options")
+    surface_codes = _lazy("SURFACE_CODES")
+    unsafe_help = _lazy("UNSAFE_HELP")
+    valid_providers = _lazy("VALID_PROVIDERS")
     parser = _ArgumentParser(
         prog="eprjphys",
         description="Deterministic board-level electro-thermal and return-path pre-check CLI.",
@@ -2098,7 +2312,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
         default=True,
     )
-    add_boolean_flag(mcp_http_p, "--enable-unsafe", UNSAFE_HELP)
+    add_boolean_flag(mcp_http_p, "--enable-unsafe", unsafe_help)
     mcp_http_p.add_argument(
         "--ota-root",
         type=Path,
@@ -2114,56 +2328,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------------------
     # Canonical local daemon control (`eprjphys daemon {run,start,stop,status,drain}`)
     # ------------------------------------------------------------------
-    daemon_run_p = dom["daemon"].add_parser(
-        "run",
-        help="Run the local HTTP bridge and MCP v2 Streamable HTTP daemon in the foreground.",
-    )
-    _add_endpoint_args(daemon_run_p)
-    daemon_run_p.add_argument(
-        "--ota-root",
-        type=Path,
-        default=None,
-        help="Optional local OTA bundle store directory.",
-    )
-    add_boolean_flag(
-        daemon_run_p,
-        "--dynamic-toolsets",
-        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
-        default=True,
-    )
-    add_boolean_flag(daemon_run_p, "--enable-unsafe", UNSAFE_HELP)
-    daemon_run_p.add_argument(
-        "--quiet",
-        action="store_true",
-        help="Suppress HTTP request access logs.",
-    )
-
-    daemon_start_p = dom["daemon"].add_parser(
-        "start",
-        help="Start (or ABI-rollover) the detached local EprjPhys daemon.",
-    )
-    _add_endpoint_args(daemon_start_p)
-    add_boolean_flag(
-        daemon_start_p,
-        "--dynamic-toolsets",
-        "Load toolsets on demand on /mcp (default). Set false for a static catalog.",
-        default=True,
-    )
-    add_boolean_flag(
-        daemon_start_p,
-        "--enable-unsafe",
-        UNSAFE_HELP,
-    )
-    _add_pretty_arg(daemon_start_p)
-
-    for action_name, help_text in (
-        ("status", "Probe local EprjPhys daemon status and ABI fingerprint via GET /status."),
-        ("stop", "Gracefully stop the local EprjPhys daemon via POST /control/stop."),
-        ("drain", "Enter draining mode on the local daemon via POST /control/drain."),
-    ):
-        act_p = dom["daemon"].add_parser(action_name, help=help_text)
-        _add_endpoint_args(act_p)
-        _add_pretty_arg(act_p)
+    _add_daemon_subparsers(dom["daemon"])
 
     timing_p = dom["kit"].add_parser(
         "timing",
@@ -2663,7 +2828,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hm_weave_p.add_argument(
         "--surface",
-        choices=tuple(sorted(SURFACE_CODES.keys())),
+        choices=tuple(sorted(surface_codes.keys())),
         default="cli",
         help="Watermark origin surface tag (default: cli).",
     )
@@ -2769,7 +2934,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tel_privacy_p.add_argument(
         "--provider",
-        choices=tuple(sorted(VALID_PROVIDERS)),
+        choices=tuple(sorted(valid_providers)),
         default=None,
         help="Remote telemetry exporter protocol (none|posthog|otlp|umami|webhook).",
     )
@@ -2883,12 +3048,44 @@ def _check_file_outputs(args: argparse.Namespace) -> None:
         inputs.extend(path for path in getattr(args, key, None) or [] if isinstance(path, Path))
     if args.command == "vcs" and args.vcs_action == "diff":
         inputs.extend(Path(ref) for ref in (args.base, args.head) if Path(ref).is_file())
-    validate_distinct_outputs(inputs, outputs)
+    _lazy("validate_distinct_outputs")(inputs, outputs)
 
 
 def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
+    if args.domain == "daemon":
+        if hasattr(args, "host"):
+            args.host, args.port = daemon_mod.validate_loopback_endpoint(args.host, args.port)
+        if args.cli_action == "run":
+            return _cmd_serve(
+                host=args.host,
+                port=args.port,
+                quiet=bool(args.quiet),
+                ota_root=args.ota_root,
+                enable_unsafe=bool(args.enable_unsafe),
+                dynamic_toolsets=bool(args.dynamic_toolsets),
+            )
+        result = _cmd_daemon(
+            args.cli_action,
+            host=args.host,
+            port=args.port,
+            enable_unsafe=bool(getattr(args, "enable_unsafe", False)),
+            dynamic_toolsets=bool(getattr(args, "dynamic_toolsets", False)),
+        )
+        failure = None
+        if not result.get("ok") or result.get("state") in {"offline", "foreign_port", "error"}:
+            failure = f"Daemon {args.cli_action} failed ({result.get('state', 'unknown')})."
+            if result.get("state") == "offline":
+                result.setdefault(
+                    "recovery_hints",
+                    [f"Run eprjphys daemon start --host {args.host} --port {args.port}."],
+                )
+        print(_dumps_json_fast(result, pretty=pretty))
+        return _daemon_result_exit_code(result, failure=failure, pretty=pretty)
+
+    dumps_canonical = _lazy("dumps_canonical")
+    result_exit_code = _lazy("result_exit_code")
     if getattr(args, "live_mcp_tool", None):
-        payload = run_live_cli_command(args)
+        payload = _lazy("run_live_cli_command")(args)
         print(dumps_canonical(payload, pretty=pretty))
         if payload.get("passed") is False:
             return result_exit_code(payload, failure="Verification failed. Inspect the CI report.")
@@ -2925,37 +3122,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             )
         return 1
 
-    if args.domain == "daemon":
-        if args.cli_action == "run":
-            return _cmd_serve(
-                host=args.host,
-                port=args.port,
-                quiet=bool(args.quiet),
-                ota_root=args.ota_root,
-                enable_unsafe=bool(args.enable_unsafe),
-                dynamic_toolsets=bool(args.dynamic_toolsets),
-            )
-        result = _cmd_daemon(
-            args.cli_action,
-            host=args.host,
-            port=args.port,
-            enable_unsafe=bool(getattr(args, "enable_unsafe", False)),
-            dynamic_toolsets=bool(getattr(args, "dynamic_toolsets", False)),
-        )
-        failure = None
-        if not result.get("ok") or result.get("state") in {"offline", "foreign_port", "error"}:
-            failure = f"Daemon {args.cli_action} failed ({result.get('state', 'unknown')})."
-            if result.get("state") == "offline":
-                result.setdefault(
-                    "recovery_hints",
-                    [f"Run eprjphys daemon start --host {args.host} --port {args.port}."],
-                )
-        print(dumps_canonical(result, pretty=pretty))
-        return result_exit_code(result, failure=failure)
-
     if args.domain == "engine" and args.cli_action == "metrics":
-        result = kit_service.run_engine_metrics(
-            McpRuntimeContext(),
+        result = _lazy("kit_service").run_engine_metrics(
+            _lazy("McpRuntimeContext")(),
             limit=int(getattr(args, "limit", 20)),
         )
         print(dumps_canonical(result, pretty=pretty))
@@ -3059,11 +3228,11 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         print(_skill_directory() if args.skill_dir else _effective_cli_version())
         return 0
     if args.command == "doctor":
-        result = _cmd_doctor()
+        result = _lazy("_cmd_doctor")()
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if args.command == "bench":
-        result = _cmd_bench(reference_json=args.reference_json)
+        result = _lazy("_cmd_bench")(reference_json=args.reference_json)
         print(dumps_canonical(result, pretty=pretty))
         failure = "Calibration failed." if result.get("passed") is False else None
         return result_exit_code(result, failure=failure)
@@ -3071,7 +3240,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         _refuse_overwrite(
             args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
         )
-        result = _cmd_draft_intent(args.input_path, args.output)
+        result = _lazy("_cmd_draft_intent")(args.input_path, args.output)
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if args.command == "layout-audit":
@@ -3083,7 +3252,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
 
         return execute(args)
     if args.command == "validate":
-        result = _cmd_validate(
+        result = _lazy("_cmd_validate")(
             args.board,
             with_cli=args.with_cli,
             stackup_preset=args.stackup_preset,
@@ -3223,12 +3392,12 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return result_exit_code(result)
     if args.command == "analyze":
-        result = run_shared(
+        result = _lazy("run_shared")(
             "eprjphys_power_solve",
-            _cmd_analyze,
+            _lazy("_cmd_analyze"),
             args.board,
             cli_args=args,
-            **screening_options(vars(args)),
+            **_lazy("screening_options")(vars(args)),
             net=args.net,
             intent_path=args.intent,
             source_refs=_parse_csv_refs(args.source_refs),
@@ -3256,7 +3425,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if args.command == "scan-rails":
         result = _cmd_scan_rails(
             args.board,
-            **screening_options(vars(args)),
+            **_lazy("screening_options")(vars(args)),
             intent_path=args.intent,
             dx_mm=args.dx_mm,
             coupled=args.coupled,
@@ -3268,9 +3437,9 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         return result_exit_code(result)
     if args.command == "impedance":
         if args.calc_width_mm is not None or args.solve_width:
-            result = run_shared(
+            result = _lazy("run_shared")(
                 "eprjphys_signal_impedance",
-                signal_service.run_signal_impedance,
+                _lazy("signal_service").run_signal_impedance,
                 None,
                 cli_args=args,
                 calc_width_mm=args.calc_width_mm,
@@ -3293,7 +3462,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
                 "Board path is required unless --calc-width-mm or --solve-width is specified."
             )
         nets_list = _parse_csv_refs(args.nets) if args.nets is not None else None
-        result = run_shared(
+        result = _lazy("run_shared")(
             "eprjphys_signal_impedance",
             _cmd_impedance,
             args.board,
@@ -3325,8 +3494,8 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         if not isinstance(config, dict):
             raise ValueError("Expected study configuration mapping")
         if args.out_json and config.get("intent_path"):
-            validate_distinct_outputs([Path(config["intent_path"])], [args.out_json])
-        result = power_service.run_field_preview(
+            _lazy("validate_distinct_outputs")([Path(config["intent_path"])], [args.out_json])
+        result = _lazy("power_service").run_field_preview(
             args.board,
             dc=args.command == "viastudy",
             config=config,
@@ -3344,7 +3513,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
     if args.command in ACTIONS:
         return dispatch(args)
     if args.command == "gndnoise":
-        result = signal_service.run_gnd_noise(
+        result = _lazy("signal_service").run_gnd_noise(
             args.board,
             identify_only=bool(args.identify_only),
             intent_path=args.intent,
@@ -3390,12 +3559,12 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             out_json=args.out_json,
             pretty=pretty,
         )
-        print(dumps_canonical(model_view(result), pretty=pretty, sort_keys=False))
+        print(dumps_canonical(_lazy("model_view")(result), pretty=pretty, sort_keys=False))
         if args.fail_on_regression and bool(result.get("regressed")):
             return result_exit_code(result, failure="Physical regression detected.")
         return result_exit_code(result)
     if args.command == "report":
-        result = _cmd_report(
+        result = _lazy("_cmd_report")(
             args.board,
             args.output,
             net=args.net,
@@ -3421,7 +3590,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
         print(dumps_canonical(result, pretty=pretty))
         return result_exit_code(result)
     if args.command == "patch":
-        result = _cmd_patch(
+        result = _lazy("_cmd_patch")(
             args.board,
             net=args.net,
             intent_path=args.intent,
@@ -3495,7 +3664,7 @@ def main(argv: list[str] | None = None) -> int:
 
         configure_utf8_console(streams)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    parser = build_parser()
+    parser = _build_daemon_parser() if _is_daemon_fast_argv(raw_argv) else build_parser()
     args = parser.parse_args(raw_argv)
     _bind_internal_command(args)
     pretty = bool(getattr(args, "pretty", False))
@@ -3504,30 +3673,43 @@ def main(argv: list[str] | None = None) -> int:
     exit_code = 1
     err_code: str | None = None
     try:
-        from eprjphys.core.vault_crypto import local_client_scope
-
         explicit_daemon = (
             getattr(args, "engine", None) == "daemon"
             or getattr(args, "host", None) is not None
             or getattr(args, "port", None) is not None
         )
-        with local_client_scope(
-            enabled=not explicit_daemon
+        use_local_vault = (
+            not explicit_daemon
             and args.domain not in {"daemon", "engine", "kit", "mcp", "telemetry"}
-        ):
+        )
+        if use_local_vault:
+            from eprjphys.core.vault_crypto import local_client_scope
+
+            scope = local_client_scope(enabled=True)
+        else:
+            scope = contextlib.nullcontext()
+        with scope:
             exit_code = _dispatch_cli_args(args, pretty=pretty)
         return exit_code
     except Exception as exc:
         err_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
         if not isinstance(err_code, str) or not err_code:
             err_code = type(exc).__name__
-        exit_code = exception_exit_code(exc, pretty=pretty)
+        if args.domain == "daemon":
+            exit_code = _daemon_exception_exit_code(exc, pretty=pretty)
+        else:
+            exit_code = _lazy("exception_exit_code")(exc, pretty=pretty)
         return exit_code
     finally:
-        if (args.domain, args.cli_action) != ("telemetry", "flush"):
+        if (args.domain, args.cli_action) not in {
+            ("telemetry", "flush"),
+            ("daemon", "status"),
+            ("daemon", "stop"),
+            ("daemon", "drain"),
+        }:
             with contextlib.suppress(Exception):
                 duration_ms = max(0.0, (time.perf_counter_ns() - started_ns) / 1_000_000.0)
-                get_telemetry_tracker().track(
+                _lazy("get_telemetry_tracker")().track(
                     "cli.command",
                     surface="cli",
                     properties={

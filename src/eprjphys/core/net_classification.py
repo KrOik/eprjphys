@@ -22,7 +22,8 @@ _INDICATOR = re.compile(
     re.I,
 )
 _SIDE = re.compile(
-    r"(?:^|[_./ -])(?:SCL|SDA|I2C|DDC|CEC|HPD(?:IN|OUT)?|UART|TXD|RXD|PWM|KEY|BTN|BOOT|"
+    r"(?:^|[_./ -])(?:SCL|SDA|I2C|DDC|CEC|HPD(?:IN|OUT)?|UART|TXD|RXD|PWM|KEY|BTN|"
+    r"SELF_?BOOT|N?BOOT|STRAP|"
     r"N?RST|RESET|POR|PERST|PDN|PWRDN|SHDN|STBY|INT|IRQ|ALERT|FAULT|PG(?:OOD)?|WP|DET|PRSNT)"
     r"\d*N?(?:$|[_./ -])",
     re.I,
@@ -57,6 +58,34 @@ _DEBUG_LOW_SPEED = re.compile(
     re.I,
 )
 _GPIO_PIN_SEG = re.compile(r"^(?:P[A-Z]\d{1,2}|P\d+[_.]\d+|GPIO\d+|IO\d+)$", re.I)
+_CONFIG_OR_CONTROL_SEG_RE = re.compile(
+    r"(?:"
+    r"(?:^|[_./ -])(?:SELF_?BOOT\w*|N?BOOT\d*\w*|STRAP\w*|CFG\w*)"
+    r"|\w*BOOT[01]\w*"
+    r"|(?:^|[_./ -])(?:N?RST\w*|RESET\w*|POR\w*|PERST\w*)"
+    r"|\w*(?:NRST|RESET|_RST|RST_N|RSTN)\w*"
+    r"|(?:^|[_./ -])(?:SWD?_?CLK|SWD?_?DIO|SWD?_?IO|SWO|SWD\d*"
+    r"|JTAG\w*|JTCK|JTMS|JTDI|JTDO|N?TRST)"
+    r"|(?:^|[_./ -])(?:EN|ENABLE|OE|CSN?|NSS|CLKREQ|PGOOD|PG|PWRGD|PWR_?OK"
+    r"|SHDN|STBY|PDN|PWRDN|FAULT|ALERT|INT|IRQ|WP|DET|PRSNT|SUSPEND|WAKE(?:UP)?)\d*N?"
+    r"|(?:^|[_./ -])(?:KEY|BTN|BUTTON)\w*"
+    r"|\w*[_.-](?:KEY|BTN|BUTTON|EN|RST|RESET|PGOOD)\d*N?"
+    r")(?:$|[_./ -])",
+    re.I,
+)
+_SWITCHING_NODE_NON_POWER_TOKENS_RE = re.compile(
+    r"(?:"
+    r"BOOT|RST|RESET|SWD|SWCLK|SWDIO|SWO|JTAG|KEY|BTN|BUTTON|LED|TEST|^TP\d+|_TP\d+|"
+    r"MODE|SEL|CFG|STRAP|PGOOD|PWRGD|PWR_?OK|FAULT|ALERT|SDA|SCL|UART|TXD|RXD|USB|PHY|"
+    r"(?:^|[_./ -])(?:EN|ENABLE|PG|OE|CSN?|NSS|INT|IRQ|DET|PRSNT"
+    r"|WAKE|SLEEP|USER|DIP|LIMIT)(?:$|[_./ -])"
+    r")",
+    re.I,
+)
+_SWITCHING_POWER_NODE_SEG_RE = re.compile(
+    r"(?:^|[_.-])(?:V?SW|LX|PH|PHASE)\d*(?:$|[_.-])",
+    re.I,
+)
 # USB is also a prefix for power, strap, indicator and port-control signals.
 # Require a lane/bus function, including compact labels like USB1DM and USB_N.
 _USB_LANE = re.compile(
@@ -195,6 +224,56 @@ def is_power_or_supply_net(name: str) -> bool:
         _SUPPLY.search(seg) or _match_any(ota_sup, seg)
         for seg in split_compound_net_segments(name)
     )
+
+
+def is_config_or_control_net(name: str) -> bool:
+    """Return True for boot/strap, reset, debug, enable/PGOOD, button, or control nets.
+
+    Checks control/boot/reset/PGOOD tokens before supply-rail patterns so rail-tagged
+    control signals like ``3V3_EN``, ``3V3_PGOOD``, ``5V_RST_N``, ``VBUS_DET``, and
+    ``VDD_BOOT0`` are properly recognized as control nets rather than DC supply rails.
+    """
+    if is_unassigned_net_name(name) or is_ground_like_net(name):
+        return False
+    leaf = _leaf(name).strip()
+    segs = split_compound_net_segments(name)
+    non_gpio_segs = tuple(s for s in segs if not is_gpio_pin_segment(s))
+    candidates = (leaf, *(non_gpio_segs or segs)) if len(segs) > 1 else (leaf,)
+    ota_ctrl = _ota_net_patterns("control")
+    ota_dbg = _ota_net_patterns("debug_low_speed")
+    for cand in candidates:
+        if (
+            _CONFIG_OR_CONTROL_SEG_RE.search(cand)
+            or _SIDE.search(cand)
+            or _CONTROL.search(cand)
+            or _DEBUG_LOW_SPEED.search(cand)
+            or _INDICATOR.search(cand)
+            or _match_any(ota_ctrl, cand)
+            or _match_any(ota_dbg, cand)
+        ):
+            return True
+    return False
+
+
+def is_switching_power_node_name(name: str) -> bool:
+    """Return True only for genuine high-di/dt switching converter phase nodes (SW/LX/PH).
+
+    Supports rail-tagged switching nodes such as ``SW_3V3``, ``VSW_3V3``, ``LX_5V``,
+    ``PH_1V8``, ``SW_5V0``, and ``BUCK_3V3_SW``, while excluding DC supply rails and
+    config/boot/reset/debug/button/control nets (``SELF_BOOT0``, ``3V3_EN``, ``SW_BTN``, etc.).
+    """
+    if (
+        is_unassigned_net_name(name)
+        or is_ground_like_net(name)
+        or is_config_or_control_net(name)
+    ):
+        return False
+    leaf = _leaf(name).strip()
+    segs = split_compound_net_segments(name)
+    candidates = tuple(s for s in segs if not is_gpio_pin_segment(s)) or (leaf,)
+    if any(_SWITCHING_NODE_NON_POWER_TOKENS_RE.search(c) for c in (leaf, *candidates)):
+        return False
+    return any(bool(_SWITCHING_POWER_NODE_SEG_RE.search(c.strip())) for c in candidates)
 
 
 def _is_debug_low_speed(name: str) -> bool:

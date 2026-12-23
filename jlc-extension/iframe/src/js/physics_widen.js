@@ -412,13 +412,19 @@
       if (!row.net) return;
       // Upsert by net. The source order is completion order, not risk order.
       report.rails = report.rails.filter((r) => r.net !== row.net);
-      report.rails.push({ ...row });
-      const grade = { error: 0, warn: 1, ok: 2 };
-      report.rails.sort((a, b) =>
-        grade[normalizeSeverity(a.health_level)] - grade[normalizeSeverity(b.health_level)] ||
-        b.severity_score - a.severity_score || b.max_drop_mv - a.max_drop_mv ||
-        (a.net < b.net ? -1 : a.net > b.net ? 1 : 0));
-      report.rails.forEach((r, i) => { r.rank = i + 1; });
+      const nextRow = { ...row };
+      if (typeof evaluateRailScanRow === 'function') evaluateRailScanRow(nextRow);
+      report.rails.push(nextRow);
+      if (typeof sortAndRankRailScanRows === 'function') {
+        sortAndRankRailScanRows(report.rails);
+      } else {
+        const grade = { error: 0, warn: 1, ok: 2 };
+        report.rails.sort((a, b) =>
+          grade[normalizeSeverity(a.health_level)] - grade[normalizeSeverity(b.health_level)] ||
+          b.severity_score - a.severity_score || b.max_drop_mv - a.max_drop_mv ||
+          (a.net < b.net ? -1 : a.net > b.net ? 1 : 0));
+        report.rails.forEach((r, i) => { r.rank = i + 1; });
+      }
     } else if (delta.item_key === 'rail_skipped') {
       const item = patch.skipped_envelope;
       if (item) report.skipped_envelopes.push(item);
@@ -491,10 +497,144 @@
         },
       });
       const data = state.railScanReport;
-      if (!data || state.railScanRun !== run) return;
+      if (!data || state.railScanRun !== run || board !== state.boardToken) return;
+      if (run.controller.signal.aborted) {
+        const abortErr = new Error('cancelled');
+        abortErr.cancelled = true;
+        throw abortErr;
+      }
       const railsList = Array.isArray(data.rails) ? data.rails : [];
-      const errCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'error').length;
-      const warnCnt = railsList.filter((r) => normalizeSeverity(r.health_level) === 'warn').length;
+      // Enrich rails lacking peak current density: reuse cached solves first, then bounded guarded DC solves
+      let enrichedAny = false;
+      const pendingEnrich = [];
+      for (let i = 0; i < railsList.length; i += 1) {
+        const r = railsList[i];
+        if (!r || !r.net) continue;
+        const existingJ = typeof resolveRailPeakCurrentDensity === 'function'
+          ? resolveRailPeakCurrentDensity(r, { dxMm })
+          : (r.peak_j_a_per_mm2 ?? r.max_current_density ?? null);
+        if (existingJ != null && Number.isFinite(Number(existingJ))) {
+          if (r.peak_j_a_per_mm2 == null) {
+            r.peak_j_a_per_mm2 = Number(existingJ);
+            enrichedAny = true;
+          }
+          continue;
+        }
+        if (
+          typeof bridgeRequest === 'function' &&
+          r.nominal_voltage_v != null && Number.isFinite(Number(r.nominal_voltage_v)) &&
+          r.current_a != null && Number.isFinite(Number(r.current_a)) && Number(r.current_a) > 0
+        ) {
+          pendingEnrich.push(r);
+        }
+      }
+      if (pendingEnrich.length > 0) {
+        const sevOrder = { error: 0, warn: 1, ok: 2 };
+        pendingEnrich.sort((a, b) =>
+          ((sevOrder[normalizeSeverity(a.health_level)] ?? 2) - (sevOrder[normalizeSeverity(b.health_level)] ?? 2)) ||
+          ((Number(b.current_a) || 0) - (Number(a.current_a) || 0)) ||
+          ((Number(b.max_drop_mv) || 0) - (Number(a.max_drop_mv) || 0)) ||
+          ((Number(b.severity_score) || 0) - (Number(a.severity_score) || 0))
+        );
+        const maxEnrich = Number.isFinite(Number(state.maxRailPeakJEnrich))
+          ? Math.max(0, Number(state.maxRailPeakJEnrich))
+          : 12;
+        const toEnrich = pendingEnrich.slice(0, maxEnrich);
+        const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+        for (let idx = 0; idx < toEnrich.length; idx += 1) {
+          if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
+          if (run.controller.signal.aborted) {
+            const abortErr = new Error('cancelled');
+            abortErr.cancelled = true;
+            throw abortErr;
+          }
+          const r = toEnrich[idx];
+          run.progress = {
+            percent: Math.round(85 + ((idx / Math.max(1, toEnrich.length)) * 14)),
+            current_label_zh: '复核峰值电流密度（' + r.net + ' · ' + (idx + 1) + '/' + toEnrich.length + '）',
+            current_detail_zh: '',
+          };
+          renderRailScanProgress();
+          // Yield a macrotask between sequential rail solves so EasyEDA's shared UI thread paints & processes clicks
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
+          if (run.controller.signal.aborted) {
+            const abortErr = new Error('cancelled');
+            abortErr.cancelled = true;
+            throw abortErr;
+          }
+          try {
+            const rawDcPayload = {
+              board_token: state.boardToken,
+              net: r.net,
+              voltage_v: Number(r.nominal_voltage_v),
+              current_a: Number(r.current_a),
+              dx_mm: dxMm,
+              coupled: false,
+              include_loop_gnd: false,
+              skip_return_path: true,
+              skip_board_audits: true,
+              top_n: 1,
+              rule_overrides: ruleOverrides || undefined,
+            };
+            const dcPayload = (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.applyPayload === 'function')
+              ? PerformanceGuard.applyPayload(rawDcPayload, guard)
+              : rawDcPayload;
+            const baseReqOpts = { signal: run.controller.signal, timeoutMs: 30000 };
+            const reqOpts = (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.mergeRequestOptions === 'function')
+              ? PerformanceGuard.mergeRequestOptions(baseReqOpts, guard)
+              : baseReqOpts;
+            const dcRes = await bridgeRequest('/api/v1/analyze', 'POST', dcPayload, reqOpts);
+            if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
+            if (run.controller.signal.aborted) {
+              const abortErr = new Error('cancelled');
+              abortErr.cancelled = true;
+              throw abortErr;
+            }
+            const pj = dcRes && dcRes.summary && dcRes.summary.peak_j_a_per_mm2;
+            if (pj != null && Number.isFinite(Number(pj))) {
+              r.peak_j_a_per_mm2 = Number(pj);
+              if (!state.railPeakJByNet) state.railPeakJByNet = {};
+              const bKey = String(state.geometryHash || state.boardToken || '') + '|' + r.net;
+              state.railPeakJByNet[bKey] = {
+                peak_j_a_per_mm2: Number(pj),
+                current_a: Number(r.current_a),
+                dx_mm: dxMm,
+              };
+              enrichedAny = true;
+              if (typeof evaluateRailScanRow === 'function') evaluateRailScanRow(r);
+              if (typeof sortAndRankRailScanRows === 'function') sortAndRankRailScanRows(railsList);
+              updateRailsTabBadge();
+              if (state.activeRightTab === 'rails') withInspectorScroll(renderRightPane);
+            }
+          } catch (eJ) {
+            if (run.controller.signal.aborted || (eJ && (eJ.cancelled || eJ.name === 'AbortError'))) {
+              throw eJ;
+            }
+            // Break gracefully if mock/legacy bridge lacks /api/v1/analyze so remaining rails are not retried futilely
+            if (eJ && /Unexpected path|404|not found/i.test(String(eJ.message || eJ))) {
+              break;
+            }
+          }
+        }
+      }
+      if (typeof evaluateRailScanRow === 'function') {
+        let changedAny = false;
+        for (const r of railsList) {
+          const prev = normalizeSeverity(r.health_level);
+          const evRes = evaluateRailScanRow(r);
+          if (evRes.sev !== prev) changedAny = true;
+        }
+        if ((enrichedAny || changedAny) && typeof sortAndRankRailScanRows === 'function') {
+          sortAndRankRailScanRows(railsList);
+        }
+      }
+      const errCnt = railsList.filter((r) => (
+        typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow(r).sev : normalizeSeverity(r.health_level)
+      ) === 'error').length;
+      const warnCnt = railsList.filter((r) => (
+        typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow(r).sev : normalizeSeverity(r.health_level)
+      ) === 'warn').length;
       const perfTag = (guard.performanceMode || data.performance_mode) ? '（性能模式 · 全量求解）' : '';
       if (state.activeRightTab === 'rails') {
         showBanner(

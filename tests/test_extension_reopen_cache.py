@@ -290,7 +290,7 @@ for (const p of [first, second]) {
   assert.equal(req.progressive, true);
   assert.equal(req.skip_return_path, false);
   assert.equal(req.performance_mode, true);
-  assert.equal(req.resource_budget_ratio, 0.95);
+  assert.equal(req.resource_budget_ratio, 0.75);
   assert.equal(req.force_refresh, false);
   assert.equal(p.s.activePerfModeTasks, 0);
   assert.equal(p.s.analysisCache.size, 1);

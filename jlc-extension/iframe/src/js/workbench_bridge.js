@@ -1,9 +1,32 @@
 // Only the local engine can request these actions. Never evaluate a supplied API path.
   const WorkbenchBridge = (() => {
+    const POLL_IDLE_MS = 1800;
+    const POLL_BUSY_MS = 5500;
+    const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     let running = false;
     let registeredAt = '';
     let reply = null;
     let stopped = false;
+    let lastCtx = null;
+
+    function isSolverActive() {
+      if (typeof state !== 'undefined' && state) {
+        if (state.busy || state.txRunning || state.analysisRun || state.railScanRunning ||
+            Number(state.activeBusyTasks) > 0 || Number(state.activePerfModeTasks) > 0) {
+          return true;
+        }
+      }
+      if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner &&
+          typeof ProgressiveRunner.getActiveHudSummary === 'function' &&
+          ProgressiveRunner.getActiveHudSummary()) {
+        return true;
+      }
+      if (typeof EngineController !== 'undefined' && EngineController &&
+          EngineController.phase === 'BUSY') {
+        return true;
+      }
+      return false;
+    }
 
     function assertBinding(request, ctx) {
       if (!ctx.hasOpenPcb || !ctx.documentUuid || !ctx.projectUuid ||
@@ -101,12 +124,122 @@
       return out.join('\n');
     }
 
+    const VOLATILE_NATIVE_TYPES = new Set([
+      'CANVAS', 'VIEWPORT', 'ACTIVE_LAYER', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO',
+    ]);
+
+    function canonicalizeSingleLine(line, isLastLine) {
+      if (!line || (line[0] !== '[' && line[0] !== '{')) return null;
+      if (line[0] === '{' && line.includes('||') && (line.endsWith('|') || isLastLine)) {
+        const sep = line.indexOf('||');
+        if (sep < 1) return null;
+        try {
+          const header = JSON.parse(line.slice(0, sep));
+          if (typeof header?.type !== 'string') return null;
+          const kind = header.type.toUpperCase();
+          if (VOLATILE_NATIVE_TYPES.has(kind)) return '';
+          const raw = line.slice(sep + 2).trim().replace(/\|$/, '');
+          const payload = raw ? JSON.parse(raw) : null;
+          delete header.ticket;
+          delete header.firstTicket;
+          const fills = kind === 'POURED' ? payload?.pourFill :
+            kind === 'LAYER_FILL' ? payload?.fill : null;
+          if (Array.isArray(fills)) for (const fill of fills) {
+            if (!Array.isArray(fill?.path)) continue;
+            if (/^[0-9a-f]{16}$/i.test(fill.id)) delete fill.id;
+            fill.path = fillCoordinate(fill.path);
+          }
+          if (kind === 'DOCHEAD' && payload && typeof payload === 'object') {
+            delete payload.client;
+            delete payload.version;
+            delete payload.editVersion;
+          }
+          for (const key of ['updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion']) {
+            delete header[key];
+            if (['DOCHEAD', 'META', 'HEAD'].includes(kind) && payload && typeof payload === 'object') {
+              delete payload[key];
+            }
+          }
+          return canonicalJsonValue([header, payload], true);
+        } catch (_) { return null; }
+      }
+      try {
+        const parsed = JSON.parse(line);
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && VOLATILE_EPCB_RECORDS.has(parsed[0].toUpperCase())) {
+          return '';
+        }
+        return canonicalJsonValue(parsed);
+      } catch (_) { return null; }
+    }
+
+    function nextNonVolatileLine(text, cursor) {
+      const len = text.length;
+      while (cursor < len) {
+        let nl = text.indexOf('\n', cursor);
+        const isLast = nl < 0;
+        if (nl < 0) nl = len;
+        let start = cursor;
+        let end = nl;
+        if (end > start && text.charCodeAt(end - 1) === 13) end -= 1;
+        while (start < end && (text.charCodeAt(start) === 32 || text.charCodeAt(start) === 9)) start += 1;
+        while (end > start && (text.charCodeAt(end - 1) === 32 || text.charCodeAt(end - 1) === 9)) end -= 1;
+        cursor = isLast ? len : nl + 1;
+        if (start >= end) continue;
+        const line = text.slice(start, end);
+        // Fast-skip known volatile records without full JSON.parse when obvious.
+        if (line[0] === '{' && line.indexOf('||') > 0) {
+          const m = /^\{\s*"type"\s*:\s*"([A-Za-z_]+)"/.exec(line);
+          if (m && VOLATILE_NATIVE_TYPES.has(m[1].toUpperCase())) continue;
+        } else if (line[0] === '[') {
+          const m = /^\[\s*"([A-Za-z_]+)"/.exec(line);
+          if (m && VOLATILE_EPCB_RECORDS.has(m[1].toUpperCase())) continue;
+        }
+        return { line, next: cursor, isLast };
+      }
+      return null;
+    }
+
+    function sameEditorSourceStreaming(a, b) {
+      let ca = 0;
+      let cb = 0;
+      let compared = 0;
+      while (true) {
+        const ra = nextNonVolatileLine(a, ca);
+        const rb = nextNonVolatileLine(b, cb);
+        if (!ra && !rb) return compared > 0;
+        if (!ra || !rb) return false;
+        ca = ra.next;
+        cb = rb.next;
+        compared += 1;
+        if (ra.line === rb.line) continue;
+        const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
+        const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
+        if (la === lb && ra.line[0] === '{' && ra.line.includes('||')) continue;
+        const fa = canonicalizeSingleLine(ra.line, ra.isLast);
+        if (fa === null) return false;
+        const fb = canonicalizeSingleLine(rb.line, rb.isLast);
+        if (fb === null) return false;
+        if (fa !== fb) return null;
+      }
+    }
+
     function sameEditorSource(a, b) {
       if (a === b) return true;
       if (typeof a !== 'string' || typeof b !== 'string') return false;
-      const na = a.replace(/\r\n/g, '\n').trimEnd();
-      const nb = b.replace(/\r\n/g, '\n').trimEnd();
+      const aHasCr = a.indexOf('\r') >= 0;
+      const bHasCr = b.indexOf('\r') >= 0;
+      const na = aHasCr ? a.replace(/\r\n/g, '\n').trimEnd() : a.trimEnd();
+      const nb = bHasCr ? b.replace(/\r\n/g, '\n').trimEnd() : b.trimEnd();
       if (na === nb) return true;
+      // Fast O(N) streaming check avoids JSON.parse on identical geometry lines
+      // and never allocates or sorts multi-MB arrays when lines match in order.
+      const streamMatch = sameEditorSourceStreaming(na, nb);
+      if (streamMatch === true) return true;
+      if (streamMatch === false) return false;
+      // Avoid synchronous multi-MB JSON.parse + full sort on the shared EasyEDA main thread.
+      if (Math.max(na.length, nb.length) > LARGE_CANONICAL_LIMIT_BYTES) {
+        return false;
+      }
       const ca = canonicalizeEditorJsonl(na);
       if (ca === null) return false;
       const cb = canonicalizeEditorJsonl(nb);
@@ -478,11 +611,13 @@
       }
       registeredAt = '';
       reply = null;
+      lastCtx = null;
     }
 
     async function poll() {
       if (stopped) return;
-      let delay = 1800;
+      const busy = isSolverActive();
+      let delay = busy ? POLL_BUSY_MS : POLL_IDLE_MS;
       try {
         const url = getValidatedBridgeBase();
         if (!hasEda() || !state.connected || !isLoopbackEndpointUrl(url)) {
@@ -490,7 +625,27 @@
           return;
         }
         const generation = state.bridgeGeneration;
-        const ctx = await readEdaProjectContext();
+        let ctx;
+        if (busy && registeredAt === url && lastCtx && lastCtx.hasOpenPcb && lastCtx.documentUuid && lastCtx.projectUuid) {
+          ctx = lastCtx;
+        } else if (busy && state && state.documentUuid && state.projectUuid) {
+          ctx = {
+            hasEda: true,
+            hasOpenPcb: true,
+            hasOpenProject: true,
+            documentUuid: state.documentUuid,
+            projectUuid: state.projectUuid,
+            boardName: state.boardName || '',
+            projectName: state.projectName || '',
+          };
+        } else {
+          ctx = await readEdaProjectContext();
+        }
+        if (ctx && ctx.hasOpenPcb && ctx.documentUuid && ctx.projectUuid) {
+          lastCtx = ctx;
+        } else if (!busy) {
+          lastCtx = null;
+        }
         if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
         const payload = {
           client_id: CLIENT_ID, document_uuid: ctx.documentUuid || '',
@@ -505,7 +660,7 @@
             await bridgeRequest('/api/v1/sessions/disconnect', 'POST', { client_id: CLIENT_ID });
           }
           registeredAt = '';
-          delay = 800;
+          delay = busy ? POLL_BUSY_MS : 800;
           return;
         }
         if (registeredAt !== url) {
@@ -526,11 +681,13 @@
           if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
           reply = result;
           delay = 0;
+        } else if (isSolverActive()) {
+          delay = POLL_BUSY_MS;
         }
       } catch (_err) {
         registeredAt = '';
         presence('offline');
-        delay = 2000;
+        delay = isSolverActive() ? POLL_BUSY_MS : 2500;
       } finally {
         if (!stopped) setTimeout(poll, delay);
       }

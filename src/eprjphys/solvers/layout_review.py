@@ -11,7 +11,10 @@ from types import SimpleNamespace
 
 from eprjphys.core.layout_limits import LAYOUT_LIMITS, use_layout_limits
 from eprjphys.core.ota_registry import get_active_ota_snapshot
-from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.performance_mode import (
+    current_performance_budget,
+    lower_current_process_priority,
+)
 
 from .layout_copper import CopperAtlas
 from .layout_model import LayoutAudit
@@ -125,6 +128,7 @@ class _ReviewCopper:
 def _worker_main(pipe):
     from .layout_necks import check_necks, check_spokes
 
+    lower_current_process_priority()
     with pipe:
         ctx, limits, workers = pipe.recv()
         with use_layout_limits(limits), ThreadPoolExecutor(max_workers=workers) as pool:

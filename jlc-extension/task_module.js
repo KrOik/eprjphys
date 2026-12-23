@@ -2897,6 +2897,1043 @@ var eprjphysTaskModule = (() => {
     return null;
   }
 
+  const projectSchematicCache = new Map();
+
+  function isGroundPourNetName(netName) {
+    const s = String(netName || '').trim();
+    if (!s) return false;
+    return /(?:^|[_-])(?:GND|AGND|DGND|PGND|VSS|GNDA|GNDD|GROUND)(?:$|[_-\d])/i.test(s);
+  }
+
+  function orient2d(ax, ay, bx, by, cx, cy) {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  }
+
+  function onSegment2d(ax, ay, bx, by, px, py) {
+    return (
+      px >= Math.min(ax, bx) - 1e-6 &&
+      px <= Math.max(ax, bx) + 1e-6 &&
+      py >= Math.min(ay, by) - 1e-6 &&
+      py <= Math.max(ay, by) + 1e-6
+    );
+  }
+
+  function segmentsIntersect2d(ax, ay, bx, by, cx, cy, dx, dy) {
+    const o1 = orient2d(ax, ay, bx, by, cx, cy);
+    const o2 = orient2d(ax, ay, bx, by, dx, dy);
+    const o3 = orient2d(cx, cy, dx, dy, ax, ay);
+    const o4 = orient2d(cx, cy, dx, dy, bx, by);
+    if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) {
+      return true;
+    }
+    if (Math.abs(o1) <= 1e-6 && onSegment2d(ax, ay, bx, by, cx, cy)) return true;
+    if (Math.abs(o2) <= 1e-6 && onSegment2d(ax, ay, bx, by, dx, dy)) return true;
+    if (Math.abs(o3) <= 1e-6 && onSegment2d(cx, cy, dx, dy, ax, ay)) return true;
+    if (Math.abs(o4) <= 1e-6 && onSegment2d(cx, cy, dx, dy, bx, by)) return true;
+    return false;
+  }
+
+  function segmentToSegmentDistanceMil(ax, ay, bx, by, cx, cy, dx, dy) {
+    if (segmentsIntersect2d(ax, ay, bx, by, cx, cy, dx, dy)) return 0;
+    const seg1 = { sx: ax, sy: ay, ex: bx, ey: by };
+    const seg2 = { sx: cx, sy: cy, ex: dx, ey: dy };
+    return Math.min(
+      pointSegmentDistance(cx, cy, seg1),
+      pointSegmentDistance(dx, dy, seg1),
+      pointSegmentDistance(ax, ay, seg2),
+      pointSegmentDistance(bx, by, seg2),
+    );
+  }
+
+  function resolveTargetLayerIds(rawLayer) {
+    if (rawLayer === undefined || rawLayer === null || rawLayer === '') return [];
+    if (typeof rawLayer === 'number' && Number.isFinite(rawLayer)) return [rawLayer];
+    const parts = String(rawLayer)
+      .split(/->|,|\||\//)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const ids = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const lid = resolveLayerId({ layer: parts[i] });
+      if (isFiniteNum(lid) && ids.indexOf(lid) < 0) ids.push(lid);
+    }
+    return ids;
+  }
+
+  function readPointAnyMil(rawMil, rawMm) {
+    const ptMil = readPoint(rawMil);
+    if (ptMil) return ptMil;
+    const ptMm = readPoint(rawMm);
+    if (ptMm) return { x: ptMm.x * MM_TO_MIL, y: ptMm.y * MM_TO_MIL };
+    return null;
+  }
+
+  function normalizeLocateViewport(req) {
+    const hasRawXMil = req.x_mil !== undefined && req.x_mil !== null && req.x_mil !== '';
+    const hasRawXMilCamel = req.xMil !== undefined && req.xMil !== null && req.xMil !== '';
+    const hasRawYMil = req.y_mil !== undefined && req.y_mil !== null && req.y_mil !== '';
+    const hasRawYMilCamel = req.yMil !== undefined && req.yMil !== null && req.yMil !== '';
+    const hasRawXMm = (req.x_mm !== undefined && req.x_mm !== null && req.x_mm !== '') ||
+      (req.xMm !== undefined && req.xMm !== null && req.xMm !== '');
+    const hasRawYMm = (req.y_mm !== undefined && req.y_mm !== null && req.y_mm !== '') ||
+      (req.yMm !== undefined && req.yMm !== null && req.yMm !== '');
+
+    let xMil = toFiniteNum(hasRawXMil ? req.x_mil : (hasRawXMilCamel ? req.xMil : NaN));
+    let yMil = toFiniteNum(hasRawYMil ? req.y_mil : (hasRawYMilCamel ? req.yMil : NaN));
+    const xMmIn = toFiniteNum(req.x_mm !== undefined ? req.x_mm : req.xMm);
+    const yMmIn = toFiniteNum(req.y_mm !== undefined ? req.y_mm : req.yMm);
+    if (!isFiniteNum(xMil) && isFiniteNum(xMmIn)) xMil = xMmIn * MM_TO_MIL;
+    if (!isFiniteNum(yMil) && isFiniteNum(yMmIn)) yMil = yMmIn * MM_TO_MIL;
+
+    const startPt = readPointAnyMil(
+      req.start_mil !== undefined ? req.start_mil : req.startMil,
+      req.start_mm !== undefined ? req.start_mm : req.startMm,
+    );
+    const endPt = readPointAnyMil(
+      req.end_mil !== undefined ? req.end_mil : req.endMil,
+      req.end_mm !== undefined ? req.end_mm : req.endMm,
+    );
+    if ((!isFiniteNum(xMil) || !isFiniteNum(yMil)) && startPt && endPt) {
+      xMil = 0.5 * (startPt.x + endPt.x);
+      yMil = 0.5 * (startPt.y + endPt.y);
+    }
+
+    const rawBox = Array.isArray(req.zoom_box_mil) && req.zoom_box_mil.length === 4
+      ? req.zoom_box_mil
+      : (Array.isArray(req.zoomBoxMil) && req.zoomBoxMil.length === 4 ? req.zoomBoxMil : null);
+    let parsedBox = null;
+    if (rawBox) {
+      const nums = rawBox.map(toFiniteNum);
+      if (nums.every(isFiniteNum)) {
+        parsedBox = [
+          Math.min(nums[0], nums[1]),
+          Math.max(nums[0], nums[1]),
+          Math.max(nums[2], nums[3]),
+          Math.min(nums[2], nums[3]),
+        ];
+      }
+    }
+
+    if ((!isFiniteNum(xMil) || !isFiniteNum(yMil)) && parsedBox) {
+      xMil = 0.5 * (parsedBox[0] + parsedBox[1]);
+      yMil = 0.5 * (parsedBox[2] + parsedBox[3]);
+    }
+
+    const hasExplicitCoords =
+      (hasRawXMil || hasRawXMilCamel || hasRawXMm) &&
+      (hasRawYMil || hasRawYMilCamel || hasRawYMm) &&
+      isFiniteNum(xMil) &&
+      isFiniteNum(yMil);
+    const hasSegmentCoords = Boolean(startPt && endPt);
+    const hasLocalRoi = Boolean(hasExplicitCoords || hasSegmentCoords || parsedBox);
+
+    const lengthMmRaw = toFiniteNum(req.length_mm !== undefined ? req.length_mm : req.lengthMm);
+    const segSpanMm = startPt && endPt
+      ? Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) * MIL_TO_MM
+      : NaN;
+    const lengthMm = isFiniteNum(lengthMmRaw) && lengthMmRaw > 0
+      ? lengthMmRaw
+      : (isFiniteNum(segSpanMm) && segSpanMm > 0 ? segSpanMm : NaN);
+
+    const kindLow = typeof req.kind === 'string' ? req.kind.trim().toLowerCase() : '';
+    const isReturnDefect =
+      kindLow === 'split' ||
+      kindLow === 'split_crossing' ||
+      kindLow === 'antipad_void' ||
+      kindLow === 'layer_transition' ||
+      (isFiniteNum(lengthMm) && lengthMm > 0);
+
+    const maxViewportMil = 960; // ~24.4 mm max local ROI; prevents whole-board net bbox zoom-out
+    let box = null;
+    if (parsedBox) {
+      const bw = parsedBox[1] - parsedBox[0];
+      const bh = parsedBox[2] - parsedBox[3];
+      if (bw <= maxViewportMil && bh <= maxViewportMil && bw >= 20 && bh >= 20) {
+        box = parsedBox;
+      }
+    }
+
+    const cx = isFiniteNum(xMil) ? xMil : 0;
+    const cy = isFiniteNum(yMil) ? yMil : 0;
+    if (isReturnDefect && isFiniteNum(xMil) && isFiniteNum(yMil)) {
+      const gapMm = isFiniteNum(lengthMm) && lengthMm > 0 ? lengthMm : 0;
+      const desiredSpanMm = Math.min(24.0, Math.max(9.5, gapMm * 2.5));
+      const desiredHalfMil = 0.5 * desiredSpanMm * MM_TO_MIL;
+      const segHalfX = startPt && endPt ? 0.5 * Math.abs(endPt.x - startPt.x) + 80 : 0;
+      const segHalfY = startPt && endPt ? 0.5 * Math.abs(endPt.y - startPt.y) + 80 : 0;
+      const halfX = Math.min(0.5 * maxViewportMil, Math.max(desiredHalfMil, segHalfX));
+      const halfY = Math.min(0.5 * maxViewportMil, Math.max(desiredHalfMil, segHalfY));
+      const curW = box ? box[1] - box[0] : 0;
+      const curH = box ? box[2] - box[3] : 0;
+      if (!box || Math.max(curW, curH) < desiredHalfMil * 1.6 || Math.max(curW, curH) > maxViewportMil) {
+        box = [cx - halfX, cx + halfX, cy + halfY, cy - halfY];
+      }
+    }
+
+    if (!box) {
+      box = [
+        cx - ZOOM_HALF_MIL,
+        cx + ZOOM_HALF_MIL,
+        cy + ZOOM_HALF_MIL,
+        cy - ZOOM_HALF_MIL,
+      ];
+    }
+
+    return {
+      xMil: cx,
+      yMil: cy,
+      xMm: isFiniteNum(xMil) ? Number((cx * MIL_TO_MM).toFixed(3)) : null,
+      yMm: isFiniteNum(yMil) ? Number((cy * MIL_TO_MM).toFixed(3)) : null,
+      hasCoords: isFiniteNum(xMil) && isFiniteNum(yMil),
+      hasLocalRoi,
+      startPt,
+      endPt,
+      lengthMm: isFiniteNum(lengthMm) ? lengthMm : null,
+      box,
+    };
+  }
+
+  async function queryPrimitivesForNetsSafe(apiObj, netSet, netList) {
+    if (!apiObj || typeof apiObj.getAll !== 'function') return [];
+    const collected = [];
+    const seenIds = new Set();
+    const pushFiltered = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i += 1) {
+        const item = arr[i];
+        if (!item) continue;
+        const rawNet = String(firstDefined(callState(item, 'getState_Net', ['net', 'netName']), '')).trim();
+        if (netSet.size > 0 && (!rawNet || !netSet.has(rawNet))) continue;
+        const id = callState(item, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (id === undefined || id === null || id === '') continue;
+        const key = String(id);
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        collected.push(item);
+      }
+    };
+
+    // Prefer unfiltered getAll() first (EasyEDA browser edition can miss items on filtered getAll),
+    // then fall back to per-net getAll(net) if unfiltered getAll() returned empty or threw.
+    try {
+      const allItems = await apiObj.getAll();
+      pushFiltered(allItems);
+    } catch (_eAll) {
+      // Fall back to net-filtered getAll below.
+    }
+    if (collected.length === 0 && netList.length > 0) {
+      for (let n = 0; n < netList.length; n += 1) {
+        try {
+          const byNet = await apiObj.getAll(netList[n]);
+          pushFiltered(byNet);
+        } catch (_eNet) {
+          // Ignore individual net query error.
+        }
+      }
+    }
+    return collected;
+  }
+
+  async function collectLocalPcbPrimitivesForLocate(probeNets, targetLayerIds, xMil, yMil, startPt, endPt, box) {
+    const netList = probeNets.filter((n) => typeof n === 'string' && n.trim() && !isGroundPourNetName(n));
+    if (netList.length === 0) {
+      return { selectedIds: [], totalNetPrimitives: 0, selectionMode: 'none', nearestDistMil: null };
+    }
+    const netSet = new Set(netList);
+    const hasTargetSeg = Boolean(
+      startPt &&
+      endPt &&
+      Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) > 1e-3,
+    );
+    const candidates = [];
+    const seenGlobalIds = new Set();
+
+    const distToPoint = (px, py) => {
+      if (hasTargetSeg) {
+        return pointSegmentDistance(px, py, { sx: startPt.x, sy: startPt.y, ex: endPt.x, ey: endPt.y });
+      }
+      return Math.hypot(px - xMil, py - yMil);
+    };
+    const distToSeg = (sx, sy, ex, ey) => {
+      if (hasTargetSeg) {
+        return segmentToSegmentDistanceMil(sx, sy, ex, ey, startPt.x, startPt.y, endPt.x, endPt.y);
+      }
+      return pointSegmentDistance(xMil, yMil, { sx, sy, ex, ey });
+    };
+    const matchesLayer = (layerVal, isMultiLayerObj) => {
+      if (!targetLayerIds || targetLayerIds.length === 0) return true;
+      if (isMultiLayerObj) return true;
+      if (!isFiniteNum(layerVal)) return true;
+      return targetLayerIds.indexOf(layerVal) >= 0;
+    };
+
+    const lines = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveLine, netSet, netList);
+    for (let i = 0; i < lines.length; i += 1) {
+      const g = readLineGeometry(lines[i]);
+      if (!g) continue;
+      const idKey = String(g.id);
+      if (seenGlobalIds.has(idKey)) continue;
+      seenGlobalIds.add(idKey);
+      const halfSize = isFiniteNum(g.width) && g.width > 0 ? 0.5 * g.width : 4;
+      candidates.push({
+        id: g.id,
+        kind: 'line',
+        kindRank: 0,
+        layerMatch: matchesLayer(g.layer, false),
+        halfSizeMil: halfSize,
+        distMil: distToSeg(g.sx, g.sy, g.ex, g.ey),
+      });
+    }
+
+    const arcs = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveArc, netSet, netList);
+    for (let i = 0; i < arcs.length; i += 1) {
+      const arc = arcs[i];
+      const id = callState(arc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (id === undefined || id === null || id === '') continue;
+      const idKey = String(id);
+      if (seenGlobalIds.has(idKey)) continue;
+      const sx = toFiniteNum(callState(arc, 'getState_StartX', ['startX', 'start_x', 'x']));
+      const sy = toFiniteNum(callState(arc, 'getState_StartY', ['startY', 'start_y', 'y']));
+      const ex = toFiniteNum(callState(arc, 'getState_EndX', ['endX', 'end_x']));
+      const ey = toFiniteNum(callState(arc, 'getState_EndY', ['endY', 'end_y']));
+      const layer = toFiniteNum(callState(arc, 'getState_Layer', ['layer', 'layerId']));
+      const width = toFiniteNum(callState(arc, 'getState_LineWidth', ['lineWidth', 'width']));
+      let d = Infinity;
+      if ([sx, sy, ex, ey].every(isFiniteNum)) {
+        d = distToSeg(sx, sy, ex, ey);
+      } else if (isFiniteNum(sx) && isFiniteNum(sy)) {
+        d = distToPoint(sx, sy);
+      }
+      if (!isFiniteNum(d)) continue;
+      seenGlobalIds.add(idKey);
+      candidates.push({
+        id,
+        kind: 'arc',
+        kindRank: 0,
+        layerMatch: matchesLayer(layer, false),
+        halfSizeMil: isFiniteNum(width) && width > 0 ? 0.5 * width : 4,
+        distMil: d,
+      });
+    }
+
+    const vias = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveVia, netSet, netList);
+    for (let i = 0; i < vias.length; i += 1) {
+      const via = vias[i];
+      const id = callState(via, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (id === undefined || id === null || id === '') continue;
+      const idKey = String(id);
+      if (seenGlobalIds.has(idKey)) continue;
+      const vx = toFiniteNum(callState(via, 'getState_X', ['x', 'x_mil']));
+      const vy = toFiniteNum(callState(via, 'getState_Y', ['y', 'y_mil']));
+      if (!isFiniteNum(vx) || !isFiniteNum(vy)) continue;
+      const dia = toFiniteNum(callState(via, 'getState_Diameter', ['diameter', 'diameter_mil']));
+      seenGlobalIds.add(idKey);
+      candidates.push({
+        id,
+        kind: 'via',
+        kindRank: 1,
+        layerMatch: matchesLayer(undefined, true),
+        halfSizeMil: isFiniteNum(dia) && dia > 0 ? 0.5 * dia : 12,
+        distMil: distToPoint(vx, vy),
+      });
+    }
+
+    const pads = await queryPrimitivesForNetsSafe(eda.pcb_PrimitivePad, netSet, netList);
+    for (let i = 0; i < pads.length; i += 1) {
+      const pad = pads[i];
+      const id = callState(pad, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (id === undefined || id === null || id === '') continue;
+      const idKey = String(id);
+      if (seenGlobalIds.has(idKey)) continue;
+      const px = toFiniteNum(callState(pad, 'getState_X', ['x', 'x_mil']));
+      const py = toFiniteNum(callState(pad, 'getState_Y', ['y', 'y_mil']));
+      if (!isFiniteNum(px) || !isFiniteNum(py)) continue;
+      const layer = toFiniteNum(callState(pad, 'getState_Layer', ['layer', 'layerId']));
+      const pw = toFiniteNum(callState(pad, 'getState_Width', ['width']));
+      const ph = toFiniteNum(callState(pad, 'getState_Height', ['height']));
+      const halfPad = Math.max(isFiniteNum(pw) ? 0.5 * pw : 10, isFiniteNum(ph) ? 0.5 * ph : 10);
+      seenGlobalIds.add(idKey);
+      candidates.push({
+        id,
+        kind: 'pad',
+        kindRank: 2,
+        layerMatch: matchesLayer(layer, layer === 12),
+        halfSizeMil: halfPad,
+        distMil: distToPoint(px, py),
+      });
+    }
+
+    const totalNetPrimitives = candidates.length;
+    if (totalNetPrimitives === 0) {
+      return { selectedIds: [], totalNetPrimitives: 0, selectionMode: 'no_net_primitives', nearestDistMil: null };
+    }
+
+    const boxW = box ? Math.abs(box[1] - box[0]) : ZOOM_HALF_MIL * 2;
+    const boxH = box ? Math.abs(box[2] - box[3]) : ZOOM_HALF_MIL * 2;
+    const maxLocalRadiusMil = Math.max(120, 0.72 * Math.max(boxW, boxH));
+
+    const layerMatchedLocal = candidates.filter((c) => c.layerMatch && c.distMil <= maxLocalRadiusMil);
+    const pool = (layerMatchedLocal.length > 0 ? layerMatchedLocal : candidates).slice();
+    pool.sort((a, b) => {
+      const effA = Math.max(0, a.distMil - Math.min(a.halfSizeMil, 24));
+      const effB = Math.max(0, b.distMil - Math.min(b.halfSizeMil, 24));
+      if (Math.abs(effA - effB) > 1.5) return effA - effB;
+      if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
+      return a.distMil - b.distMil;
+    });
+
+    const touchTolMil = 18;
+    const touching = pool.filter((c) => c.distMil <= c.halfSizeMil + touchTolMil);
+    let selectedIds = [];
+    let selectionMode = 'out_of_roi';
+    if (touching.length > 0) {
+      // Cap localized selection to at most 3 segments directly crossing/touching the defect
+      // so EasyEDA never selects all 18 objects of the net across the whole PCB.
+      const maxLocalSelect = Math.min(3, Math.max(1, totalNetPrimitives > 3 ? 2 : touching.length));
+      selectedIds = touching.slice(0, maxLocalSelect).map((c) => c.id);
+      selectionMode = 'defect_intersecting_primitives';
+    } else if (pool.length > 0 && pool[0].distMil <= maxLocalRadiusMil) {
+      selectedIds = [pool[0].id];
+      selectionMode = 'nearest_local_primitive';
+    }
+
+    return {
+      selectedIds,
+      totalNetPrimitives,
+      selectionMode,
+      nearestDistMil: pool.length > 0 ? Number(pool[0].distMil.toFixed(2)) : null,
+    };
+  }
+
+  function uint8ToBase64Safe(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (typeof btoa === 'function') {
+      const chunkSize = 0x8000;
+      const parts = [];
+      for (let i = 0; i < u8.length; i += chunkSize) {
+        const slice = u8.subarray(i, Math.min(i + chunkSize, u8.length));
+        let s = '';
+        for (let j = 0; j < slice.length; j += 1) {
+          s += String.fromCharCode(slice[j]);
+        }
+        parts.push(s);
+      }
+      return btoa(parts.join(''));
+    }
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      return Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString('base64');
+    }
+    throw new Error('BASE64_ENCODER_UNAVAILABLE');
+  }
+
+  async function readExportedBytesSafe(fileLike) {
+    if (!fileLike) return null;
+    const raw = typeof fileLike.arrayBuffer === 'function' ? await fileLike.arrayBuffer() : fileLike;
+    if (raw instanceof Uint8Array) return raw;
+    if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (typeof raw === 'string') {
+      if (typeof TextEncoder === 'function') return new TextEncoder().encode(raw);
+      const arr = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i += 1) arr[i] = raw.charCodeAt(i) & 0xff;
+      return arr;
+    }
+    try {
+      const desc = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength');
+      if (desc && typeof desc.get === 'function') {
+        const length = desc.get.call(raw);
+        return new Uint8Array(raw, 0, length);
+      }
+    } catch (_e) {
+      // Fall through
+    }
+    if (typeof fileLike.text === 'function') {
+      const txt = await fileLike.text();
+      if (typeof txt === 'string') {
+        return typeof TextEncoder === 'function' ? new TextEncoder().encode(txt) : null;
+      }
+    }
+    return null;
+  }
+
+  function bytesContainSchematicPayload(bytes) {
+    if (!bytes || !(bytes.length > 0)) return false;
+    // ZIP local/central directory headers in .epro2 keep entry filenames (.esch2, .esch, SHEET/)
+    // in uncompressed ASCII, while raw JSON/NDJSON exports contain SCH_PAGE / "SCHEMATIC".
+    const maxScan = Math.min(bytes.length, 4 * 1024 * 1024);
+    const chunk = 0x8000;
+    let carry = '';
+    const markers = ['.esch2', '.esch', 'SHEET/', 'SCH_PAGE', '"docType":"SCHEMATIC"', '"SCHEMATIC"'];
+    for (let offset = 0; offset < maxScan; offset += chunk) {
+      const slice = bytes.subarray(offset, Math.min(offset + chunk, maxScan));
+      let s = '';
+      for (let i = 0; i < slice.length; i += 1) {
+        s += String.fromCharCode(slice[i]);
+      }
+      const windowText = carry + s;
+      for (let m = 0; m < markers.length; m += 1) {
+        if (windowText.indexOf(markers[m]) >= 0) return true;
+      }
+      carry = s.slice(-32);
+    }
+    return false;
+  }
+
+  function isMeaningfulNetlistPayload(parsed) {
+    if (!parsed) return false;
+    if (typeof parsed === 'string') {
+      const trimmed = parsed.trim();
+      if (!trimmed) return false;
+      if (/^PROTEL\s+NETLIST\s+2\.0\s*$/i.test(trimmed)) return false;
+      return trimmed.indexOf('(') >= 0 || trimmed.indexOf('[') >= 0 || trimmed.indexOf('{') >= 0;
+    }
+    if (typeof parsed !== 'object') return false;
+    if (Array.isArray(parsed)) return parsed.length > 0;
+
+    if (typeof parsed.archive_base64 === 'string' && parsed.archive_base64.trim()) return true;
+    if (Array.isArray(parsed.sheets_source) && parsed.sheets_source.length > 0) return true;
+    if (typeof parsed.netlist_text === 'string') {
+      return isMeaningfulNetlistPayload(parsed.netlist_text);
+    }
+
+    const keys = Object.keys(parsed);
+    if (keys.length === 0) return false;
+
+    const hasPrimPins = Object.prototype.hasOwnProperty.call(parsed, 'primitive_pins');
+    const hasComponents = Object.prototype.hasOwnProperty.call(parsed, 'components');
+    const hasNets = Object.prototype.hasOwnProperty.call(parsed, 'nets');
+
+    if (hasPrimPins || hasComponents || hasNets) {
+      if (Array.isArray(parsed.primitive_pins) && parsed.primitive_pins.length > 0) return true;
+      if (Array.isArray(parsed.components) && parsed.components.length > 0) return true;
+      if (parsed.components && typeof parsed.components === 'object' && !Array.isArray(parsed.components)) {
+        if (Object.keys(parsed.components).length > 0) return true;
+      }
+      if (Array.isArray(parsed.nets) && parsed.nets.length > 0) return true;
+      if (parsed.nets && typeof parsed.nets === 'object' && !Array.isArray(parsed.nets)) {
+        if (Object.keys(parsed.nets).length > 0) return true;
+      }
+      const knownEmptyKeys = {
+        primitive_pins: true,
+        components: true,
+        nets: true,
+        version: true,
+        format: true,
+        meta: true,
+        sheet_names: true,
+      };
+      const extraNonEmpty = keys.some((k) => !knownEmptyKeys[k] && parsed[k] != null && parsed[k] !== '');
+      return extraNonEmpty;
+    }
+
+    return true;
+  }
+
+  async function parseNetlistCandidate(raw, sheetNames) {
+    if (!raw) return null;
+    let text = null;
+    if (typeof raw === 'string') {
+      text = raw;
+    } else if (typeof raw.text === 'function') {
+      text = await raw.text();
+    } else if (typeof raw.arrayBuffer === 'function' || raw instanceof Uint8Array || ArrayBuffer.isView(raw)) {
+      const bytes = await readExportedBytesSafe(raw);
+      if (bytes && bytes.length > 0 && typeof TextDecoder === 'function') {
+        text = new TextDecoder('utf-8').decode(bytes);
+      }
+    } else if (typeof raw === 'object') {
+      return isMeaningfulNetlistPayload(raw) ? raw : null;
+    }
+
+    if (typeof text !== 'string') return null;
+    const trimmed = text.replace(/^\uFEFF/, '').trim();
+    if (!trimmed) return null;
+    if (trimmed[0] === '{' || trimmed[0] === '[') {
+      try {
+        const obj = JSON.parse(trimmed);
+        return isMeaningfulNetlistPayload(obj) ? obj : null;
+      } catch (_eJson) {
+        // Might be Protel2 netlist starting with `[` component block!
+      }
+    }
+    if (isMeaningfulNetlistPayload(trimmed)) {
+      return {
+        netlist_text: trimmed,
+        format: 'Protel2',
+        sheet_names: Array.isArray(sheetNames) ? sheetNames : [],
+      };
+    }
+    return null;
+  }
+
+  function raceWithTimeout(promise, timeoutMs) {
+    if (typeof setTimeout !== 'function') return Promise.resolve(promise);
+    let timer = null;
+    const guard = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ __timedOut: true }), timeoutMs);
+    });
+    return Promise.race([Promise.resolve(promise), guard]).finally(() => {
+      if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+    });
+  }
+
+  async function probeSchematicProjectTree() {
+    const info = {
+      projectUuid: '',
+      projectName: '',
+      activeDocUuid: '',
+      activeTabId: '',
+      activeDocName: '',
+      activeDocType: '',
+      activeIsPcb: false,
+      activeIsSchematic: false,
+      schematicCount: 0,
+      pages: [],
+    };
+
+    try {
+      if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
+        const pInfo = await eda.dmt_Project.getCurrentProjectInfo();
+        if (pInfo && typeof pInfo === 'object') {
+          info.projectUuid = String(pInfo.uuid || pInfo.projectUuid || '').trim();
+          info.projectName = String(pInfo.friendlyName || pInfo.name || pInfo.title || '').trim();
+        }
+      }
+    } catch (_eProj) {
+      // Optional host metadata
+    }
+
+    try {
+      if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
+        const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+        if (doc && typeof doc === 'object') {
+          info.activeDocUuid = String(doc.uuid || doc.pageUuid || doc.documentUuid || '').trim();
+          info.activeTabId = String(doc.tabId || doc.id || '').trim();
+          info.activeDocName = String(doc.name || doc.title || doc.friendlyName || '').trim();
+          if (!info.projectUuid && doc.parentProjectUuid) {
+            info.projectUuid = String(doc.parentProjectUuid).trim();
+          }
+          const dtRaw = doc.documentType !== undefined ? doc.documentType : doc.docType;
+          info.activeDocType = dtRaw !== undefined && dtRaw !== null ? String(dtRaw) : '';
+          const dtLow = info.activeDocType.toLowerCase();
+          if (dtRaw === 3 || dtLow.indexOf('pcb') >= 0) {
+            info.activeIsPcb = true;
+          } else if (dtRaw === 1 || dtRaw === 2 || dtLow.indexOf('sch') >= 0 || dtLow.indexOf('page') >= 0) {
+            info.activeIsSchematic = true;
+          }
+        }
+      }
+    } catch (_eDoc) {
+      // Optional host metadata
+    }
+
+    if (!info.activeDocUuid && !info.activeIsSchematic) {
+      try {
+        if (eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function') {
+          const pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
+          if (pcb && typeof pcb === 'object' && pcb.uuid) {
+            info.activeDocUuid = String(pcb.uuid).trim();
+            info.activeIsPcb = true;
+            if (!info.activeDocType) info.activeDocType = 'PCB';
+            if (!info.projectUuid && pcb.parentProjectUuid) {
+              info.projectUuid = String(pcb.parentProjectUuid).trim();
+            }
+          }
+        }
+      } catch (_ePcb) {
+        // Optional host metadata
+      }
+    }
+
+    const seenPageUuids = new Set();
+    const pushPage = (rawPage, fallbackIdx) => {
+      if (!rawPage) return;
+      if (typeof rawPage === 'string') {
+        const u = rawPage.trim();
+        if (u && !seenPageUuids.has(u)) {
+          seenPageUuids.add(u);
+          info.pages.push({ uuid: u, name: 'Sheet' + fallbackIdx, parentUuid: '' });
+        }
+        return;
+      }
+      if (typeof rawPage !== 'object') return;
+      const uuid = String(rawPage.uuid || rawPage.pageUuid || rawPage.id || '').trim();
+      const name = String(
+        rawPage.name || rawPage.title || rawPage.friendlyName || rawPage.pageName || ('Sheet' + fallbackIdx),
+      ).trim();
+      const parentUuid = String(rawPage.parentSchematicUuid || rawPage.schematicUuid || rawPage.parentUuid || '').trim();
+      if (uuid && !seenPageUuids.has(uuid)) {
+        seenPageUuids.add(uuid);
+        info.pages.push({ uuid, name: name || uuid, parentUuid });
+      }
+    };
+
+    if (eda.dmt_Schematic && typeof eda.dmt_Schematic === 'object') {
+      try {
+        if (typeof eda.dmt_Schematic.getAllSchematicsInfo === 'function') {
+          const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
+          if (Array.isArray(schs)) {
+            info.schematicCount = schs.length;
+            for (let i = 0; i < schs.length; i += 1) {
+              const s = schs[i];
+              if (s && Array.isArray(s.pages)) {
+                for (let j = 0; j < s.pages.length; j += 1) {
+                  pushPage(s.pages[j], info.pages.length + 1);
+                }
+              } else if (s && Array.isArray(s.schematicPages)) {
+                for (let j = 0; j < s.schematicPages.length; j += 1) {
+                  pushPage(s.schematicPages[j], info.pages.length + 1);
+                }
+              }
+            }
+          }
+        }
+      } catch (_eSchs) {
+        // Optional in some EasyEDA versions
+      }
+
+      try {
+        if (typeof eda.dmt_Schematic.getAllSchematicPagesInfo === 'function') {
+          const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+          if (Array.isArray(pages)) {
+            for (let i = 0; i < pages.length; i += 1) {
+              pushPage(pages[i], info.pages.length + 1);
+            }
+          }
+        }
+      } catch (_ePages) {
+        // Optional
+      }
+
+      if (info.pages.length === 0) {
+        try {
+          if (typeof eda.dmt_Schematic.getCurrentSchematicAllSchematicPagesInfo === 'function') {
+            const curPages = await eda.dmt_Schematic.getCurrentSchematicAllSchematicPagesInfo();
+            if (Array.isArray(curPages)) {
+              for (let i = 0; i < curPages.length; i += 1) {
+                pushPage(curPages[i], info.pages.length + 1);
+              }
+            }
+          }
+        } catch (_eCurPages) {
+          // Optional
+        }
+      }
+    }
+
+    if (info.schematicCount === 0 && info.pages.length > 0) {
+      info.schematicCount = 1;
+    }
+    if (info.activeDocUuid && info.pages.some((p) => p.uuid === info.activeDocUuid)) {
+      info.activeIsSchematic = true;
+      info.activeIsPcb = false;
+    }
+    return info;
+  }
+
+  async function harvestCanvasPinsFromActiveContext(allPages, pageNameHint) {
+    if (
+      !eda.sch_PrimitiveComponent ||
+      typeof eda.sch_PrimitiveComponent.getAll !== 'function' ||
+      typeof eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId !== 'function'
+    ) {
+      return [];
+    }
+
+    let comps = await eda.sch_PrimitiveComponent.getAll(undefined, Boolean(allPages));
+    assertCanExecute();
+    if ((!Array.isArray(comps) || comps.length === 0) && allPages) {
+      comps = await eda.sch_PrimitiveComponent.getAll();
+      assertCanExecute();
+    }
+    if (!Array.isArray(comps) || comps.length === 0) return [];
+
+    // Optional wire endpoint coordinate -> net lookup for pins whose getState_Net is empty
+    const wireEndpointNets = new Map();
+    try {
+      if (eda.sch_PrimitiveWire && typeof eda.sch_PrimitiveWire.getAll === 'function') {
+        const wires = await eda.sch_PrimitiveWire.getAll();
+        if (Array.isArray(wires)) {
+          const addPtNet = (xVal, yVal, netVal) => {
+            const xn = toFiniteNum(xVal);
+            const yn = toFiniteNum(yVal);
+            if (!isFiniteNum(xn) || !isFiniteNum(yn) || !netVal) return;
+            wireEndpointNets.set(Math.round(xn * 10) + ',' + Math.round(yn * 10), netVal);
+          };
+          for (let w = 0; w < wires.length; w += 1) {
+            const wire = wires[w];
+            if (!wire) continue;
+            const wNet = String(firstDefined(callState(wire, 'getState_Net', ['net', 'netName']), '')).trim();
+            if (!wNet) continue;
+            const line = callState(wire, 'getState_Line', ['line', 'points', 'dots']);
+            if (Array.isArray(line)) {
+              for (let k = 0; k < line.length; k += 1) {
+                const seg = line[k];
+                if (Array.isArray(seg)) {
+                  if (seg.length >= 4 && typeof seg[0] === 'number') {
+                    addPtNet(seg[0], seg[1], wNet);
+                    addPtNet(seg[seg.length - 2], seg[seg.length - 1], wNet);
+                  } else if (seg.length >= 2 && typeof seg[0] === 'number') {
+                    addPtNet(seg[0], seg[1], wNet);
+                  }
+                } else if (seg && typeof seg === 'object') {
+                  addPtNet(seg.x, seg.y, wNet);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (_eWire) {
+      // Best-effort wire coordinate fallback
+    }
+
+    const primitivePins = [];
+    for (let i = 0; i < comps.length; i += 1) {
+      assertCanExecute();
+      const comp = comps[i];
+      const primId = callState(comp, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+      if (primId === undefined || primId === null || primId === '') continue;
+      const designator = String(
+        firstDefined(callState(comp, 'getState_Designator', ['designator', 'name']), ''),
+      ).trim();
+      if (!designator || designator.slice(-1) === '?') continue;
+      const compType = String(
+        firstDefined(callState(comp, 'getState_ComponentType', ['componentType', 'type']), ''),
+      ).trim().toLowerCase();
+      if (compType === 'netflag' || compType === 'netport' || compType === 'net_flag' || compType === 'sheet') {
+        continue;
+      }
+      const value = String(
+        firstDefined(callState(comp, 'getState_Name', ['value', 'name']), ''),
+      ).trim();
+      const pageFromComp = String(
+        firstDefined(callState(comp, 'getState_SchematicPageUuid', ['pageName', 'page', 'sheetName']), pageNameHint || ''),
+      ).trim();
+      const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
+      if (!Array.isArray(pins)) continue;
+      for (let j = 0; j < pins.length; j += 1) {
+        const pin = pins[j];
+        if (!pin) continue;
+        const pinNum = String(
+          firstDefined(callState(pin, 'getState_PinNumber', ['pinNumber', 'number', 'pin']), ''),
+        ).trim();
+        if (!pinNum) continue;
+        const pinName = String(
+          firstDefined(callState(pin, 'getState_PinName', ['pinName', 'name']), ''),
+        ).trim();
+        let net = String(
+          firstDefined(callState(pin, 'getState_Net', ['net', 'netName']), ''),
+        ).trim();
+        if (!net && wireEndpointNets.size > 0) {
+          const px = toFiniteNum(callState(pin, 'getState_X', ['x']));
+          const py = toFiniteNum(callState(pin, 'getState_Y', ['y']));
+          if (isFiniteNum(px) && isFiniteNum(py)) {
+            net = wireEndpointNets.get(Math.round(px * 10) + ',' + Math.round(py * 10)) || '';
+          }
+        }
+        const elec = firstDefined(
+          callState(pin, 'getState_ElectricalType', ['electricalType', 'electric']),
+          '',
+        );
+        const rawNc = callState(pin, 'getState_NoConnect', ['noConnect', 'no_connect', 'isNoConnect']);
+        const noConnect = Boolean(rawNc === true || rawNc === 1 || rawNc === 'true' || rawNc === '1');
+        primitivePins.push({
+          designator,
+          pin: pinNum,
+          pin_name: pinName,
+          net,
+          electrical_type: elec,
+          no_connect: noConnect,
+          value,
+          page: pageNameHint || pageFromComp || '',
+        });
+      }
+    }
+    return primitivePins;
+  }
+
+  function deduplicatePrimitivePins(pins) {
+    const byKey = new Map();
+    for (let i = 0; i < pins.length; i += 1) {
+      const p = pins[i];
+      if (!p || !p.designator || !p.pin) continue;
+      const key = String(p.designator).trim() + '::' + String(p.pin).trim();
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, p);
+      } else {
+        // Prefer non-empty net and preserve no_connect=true across multi-part or duplicate reads
+        byKey.set(key, {
+          designator: p.designator,
+          pin: p.pin,
+          pin_name: p.pin_name || prev.pin_name || '',
+          net: p.net || prev.net || '',
+          electrical_type: p.electrical_type || prev.electrical_type || '',
+          no_connect: Boolean(p.no_connect || prev.no_connect),
+          value: p.value || prev.value || '',
+          page: prev.page || p.page || '',
+        });
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  async function tryReadAuthoritativeNetlist(sheetNames, attempts) {
+    // 1a. sch_Netlist.getNetlist (supported across EasyEDA Pro v3.2 and v4.1+)
+    if (eda.sch_Netlist && typeof eda.sch_Netlist.getNetlist === 'function') {
+      const formats = ['JLCEDA_PRO', 'Protel2', undefined];
+      for (let i = 0; i < formats.length; i += 1) {
+        const fmt = formats[i];
+        const label = 'sch_Netlist.getNetlist(' + (fmt || 'default') + ')';
+        try {
+          const raw = fmt !== undefined
+            ? await eda.sch_Netlist.getNetlist(fmt)
+            : await eda.sch_Netlist.getNetlist();
+          assertCanExecute();
+          const parsed = await parseNetlistCandidate(raw, sheetNames);
+          if (parsed) {
+            attempts.push({ step: label, status: 'ok' });
+            return { source: 'sch_netlist', eda_netlist: parsed };
+          }
+          attempts.push({ step: label, status: 'empty' });
+        } catch (err) {
+          attempts.push({
+            step: label,
+            status: 'error',
+            detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+          });
+        }
+      }
+    }
+
+    // 1b. sch_ManufactureData.getNetlistFile(fileName?, netlistType?)
+    if (eda.sch_ManufactureData && typeof eda.sch_ManufactureData.getNetlistFile === 'function') {
+      const argSets = [
+        { args: [], label: 'sch_ManufactureData.getNetlistFile()' },
+        { args: ['eprjphys_netlist', 'JLCEDA_PRO'], label: 'sch_ManufactureData.getNetlistFile(JLCEDA_PRO)' },
+        { args: ['eprjphys_netlist', 'Protel2'], label: 'sch_ManufactureData.getNetlistFile(Protel2)' },
+      ];
+      for (let i = 0; i < argSets.length; i += 1) {
+        const entry = argSets[i];
+        try {
+          const raw = await eda.sch_ManufactureData.getNetlistFile.apply(eda.sch_ManufactureData, entry.args);
+          assertCanExecute();
+          const parsed = await parseNetlistCandidate(raw, sheetNames);
+          if (parsed) {
+            attempts.push({ step: entry.label, status: 'ok' });
+            return { source: 'sch_netlist_file', eda_netlist: parsed };
+          }
+          attempts.push({ step: entry.label, status: 'empty' });
+        } catch (err) {
+          attempts.push({
+            step: entry.label,
+            status: 'error',
+            detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+          });
+        }
+      }
+    }
+    return null;
+  }
+
+  async function saveSchematicCacheRecord(projectKey, record) {
+    if (!projectKey || !record) return;
+    const prev = projectSchematicCache.get(projectKey) || { sheetsByUuid: {} };
+    const mergedSheets = Object.assign({}, prev.sheetsByUuid || {}, record.sheetsByUuid || {});
+    const next = {
+      projectKey,
+      projectUuid: record.projectUuid || prev.projectUuid || '',
+      projectName: record.projectName || prev.projectName || '',
+      source: record.source || prev.source || 'cached_schematic',
+      sheetNames: Array.isArray(record.sheetNames) && record.sheetNames.length > 0
+        ? record.sheetNames
+        : (prev.sheetNames || []),
+      eda_netlist: record.eda_netlist || prev.eda_netlist || null,
+      sheetsByUuid: mergedSheets,
+      updatedAtMs: Date.now(),
+    };
+    projectSchematicCache.set(projectKey, next);
+
+    // Best-effort EasyEDA extension user config persistence (for lightweight pin payloads)
+    try {
+      if (
+        eda.sys_Storage &&
+        typeof eda.sys_Storage.setExtensionUserConfig === 'function' &&
+        next.eda_netlist &&
+        !next.eda_netlist.archive_base64
+      ) {
+        const key = 'eprjphys_sch_cache_' + String(projectKey).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 48);
+        const serialized = JSON.stringify(next);
+        if (serialized.length <= 512 * 1024) {
+          await eda.sys_Storage.setExtensionUserConfig(key, serialized);
+        }
+      }
+    } catch (_eStore) {
+      // Optional storage API
+    }
+  }
+
+  async function loadSchematicCacheRecord(projectKey, expectedPages) {
+    if (!projectKey) return null;
+    let rec = projectSchematicCache.get(projectKey) || null;
+    if (!rec) {
+      try {
+        if (eda.sys_Storage && typeof eda.sys_Storage.getExtensionUserConfig === 'function') {
+          const key = 'eprjphys_sch_cache_' + String(projectKey).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 48);
+          const raw = await eda.sys_Storage.getExtensionUserConfig(key);
+          if (typeof raw === 'string' && raw.trim()) {
+            rec = JSON.parse(raw);
+            if (rec && typeof rec === 'object') projectSchematicCache.set(projectKey, rec);
+          } else if (raw && typeof raw === 'object') {
+            rec = raw;
+            projectSchematicCache.set(projectKey, rec);
+          }
+        }
+      } catch (_eLoad) {
+        rec = null;
+      }
+    }
+    if (!rec || typeof rec !== 'object') return null;
+
+    // Merge per-sheet snapshots if multiple sheets were visited individually (e.g., 1.core then 2.interface)
+    const sheetEntries = rec.sheetsByUuid && typeof rec.sheetsByUuid === 'object'
+      ? Object.values(rec.sheetsByUuid)
+      : [];
+    if (sheetEntries.length > 0) {
+      const combinedPins = [];
+      const combinedNames = [];
+      for (let i = 0; i < sheetEntries.length; i += 1) {
+        const se = sheetEntries[i];
+        if (!se || !Array.isArray(se.pins)) continue;
+        if (se.name && combinedNames.indexOf(se.name) < 0) combinedNames.push(se.name);
+        for (let j = 0; j < se.pins.length; j += 1) combinedPins.push(se.pins[j]);
+      }
+      const deduped = deduplicatePrimitivePins(combinedPins);
+      if (
+        deduped.length > 0 &&
+        (!rec.eda_netlist ||
+          (Array.isArray(expectedPages) &&
+            expectedPages.length > 0 &&
+            sheetEntries.length >= expectedPages.length))
+      ) {
+        return {
+          source: 'cached_multi_sheet_pins',
+          sheetNames: combinedNames.length > 0 ? combinedNames : (rec.sheetNames || []),
+          eda_netlist: { primitive_pins: deduped, sheet_names: combinedNames },
+        };
+      }
+    }
+
+    if (rec.eda_netlist && isMeaningfulNetlistPayload(rec.eda_netlist)) {
+      return {
+        source: rec.source ? 'cached_' + rec.source : 'cached_schematic',
+        sheetNames: rec.sheetNames || [],
+        eda_netlist: rec.eda_netlist,
+      };
+    }
+    return null;
+  }
+
   const handlers = {
     '/bridge/eprjphys/ping': async function handlePing(params) {
       return await runGuarded(async () => {
@@ -2952,18 +3989,9 @@ var eprjphysTaskModule = (() => {
     '/bridge/eprjphys/locate': async function handleLocate(params) {
       return await runGuarded(async () => {
         const req = params && typeof params === 'object' ? params : {};
-        const net = typeof req.net === 'string' ? req.net : '';
-        const xMil = Number(req.x_mil != null ? req.x_mil : req.xMil || 0);
-        const yMil = Number(req.y_mil != null ? req.y_mil : req.yMil || 0);
-        const box =
-          Array.isArray(req.zoom_box_mil) && req.zoom_box_mil.length === 4
-            ? req.zoom_box_mil
-            : [
-                xMil - ZOOM_HALF_MIL,
-                xMil + ZOOM_HALF_MIL,
-                yMil + ZOOM_HALF_MIL,
-                yMil - ZOOM_HALF_MIL,
-              ];
+        const net = typeof req.net === 'string' ? req.net.trim() : '';
+        const vp = normalizeLocateViewport(req);
+        const box = vp.box;
 
         const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
         if (!hasEdaHost) {
@@ -2973,14 +4001,247 @@ var eprjphysTaskModule = (() => {
             false,
           );
         }
-        if (net && eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {
-          await eda.pcb_Net.highlightNet(net);
+
+        // Clear residual whole-net highlights, selections, and markers unless caller already cleared them.
+        if (req.clear_previous !== false) {
+          try {
+            if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
+              await eda.pcb_Net.unhighlightAllNets();
+            }
+          } catch (_e1) {
+            // Best-effort clear
+          }
+          try {
+            if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
+              await eda.pcb_SelectControl.clearSelected();
+            }
+          } catch (_e2) {
+            // Best-effort clear
+          }
+          try {
+            if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
+              await eda.pcb_Net.unselectAllNets();
+            }
+          } catch (_e3) {
+            // Best-effort clear
+          }
+          try {
+            if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
+              await eda.dmt_EditorControl.removeIndicatorMarkers();
+            }
+          } catch (_e4) {
+            // Best-effort clear
+          }
         }
+
+        const rawNetList = Array.isArray(req.net_list)
+          ? req.net_list
+          : (Array.isArray(req.netList) ? req.netList : (net ? [net] : []));
+        const probeNets = [];
+        for (let i = 0; i < rawNetList.length; i += 1) {
+          const n = typeof rawNetList[i] === 'string' ? rawNetList[i].trim() : '';
+          if (n && !isGroundPourNetName(n) && probeNets.indexOf(n) < 0) probeNets.push(n);
+        }
+        const rawRefdes = Array.isArray(req.refdes_list)
+          ? req.refdes_list
+          : (Array.isArray(req.refdesList) ? req.refdesList : (req.refdes ? [req.refdes] : []));
+        const refdesList = rawRefdes
+          .map((r) => String(r || '').trim())
+          .filter(Boolean);
+        const targetLayerIds = resolveTargetLayerIds(
+          req.layer !== undefined ? req.layer : (req.layer_id !== undefined ? req.layer_id : req.layerId),
+        );
+
+        let selectedPrimitiveIds = [];
+        let totalNetPrimitives = 0;
+        let selectionMode = 'none';
+
+        if (vp.hasLocalRoi) {
+          // Localized ROI / gap / hotspot jump: NEVER select or highlight every primitive of the whole net!
+          if (probeNets.length > 0) {
+            const localMatch = await collectLocalPcbPrimitivesForLocate(
+              probeNets,
+              targetLayerIds,
+              vp.xMil,
+              vp.yMil,
+              vp.startPt,
+              vp.endPt,
+              box,
+            );
+            selectedPrimitiveIds = localMatch.selectedIds;
+            totalNetPrimitives = localMatch.totalNetPrimitives;
+            selectionMode = localMatch.selectionMode;
+            assertCanExecute();
+            if (
+              selectedPrimitiveIds.length > 0 &&
+              eda.pcb_SelectControl &&
+              typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+            ) {
+              try {
+                await eda.pcb_SelectControl.doSelectPrimitives(selectedPrimitiveIds);
+              } catch (_eSel) {
+                // Keep selection non-fatal; viewport zoom still focuses the exact ROI.
+              }
+            }
+          }
+
+          if (selectedPrimitiveIds.length === 0 && refdesList.length > 0) {
+            const refSet = new Set(refdesList.map((r) => r.toUpperCase()));
+            if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
+              try {
+                const comps = await eda.pcb_PrimitiveComponent.getAll();
+                const compIds = [];
+                if (Array.isArray(comps)) {
+                  for (let i = 0; i < comps.length; i += 1) {
+                    const c = comps[i];
+                    const des = String(
+                      firstDefined(callState(c, 'getState_Designator', ['designator', 'refdes']), ''),
+                    ).trim().toUpperCase();
+                    if (!des || !refSet.has(des)) continue;
+                    const cid = callState(c, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+                    if (cid !== undefined && cid !== null && cid !== '') compIds.push(cid);
+                  }
+                }
+                if (
+                  compIds.length > 0 &&
+                  eda.pcb_SelectControl &&
+                  typeof eda.pcb_SelectControl.doSelectPrimitives === 'function'
+                ) {
+                  await eda.pcb_SelectControl.doSelectPrimitives(compIds);
+                  selectedPrimitiveIds = compIds;
+                  selectionMode = 'component_primitives';
+                }
+              } catch (_eComp) {
+                // Fallback below
+              }
+            }
+            if (
+              selectedPrimitiveIds.length === 0 &&
+              eda.pcb_SelectControl &&
+              typeof eda.pcb_SelectControl.doCrossProbeSelect === 'function'
+            ) {
+              try {
+                await eda.pcb_SelectControl.doCrossProbeSelect(refdesList, [], [], true, false);
+                selectionMode = 'component_cross_probe_no_zoom';
+              } catch (_eCp) {
+                // Ignore
+              }
+            }
+          }
+        } else {
+          // Non-localized net jump (no coordinates and no zoomBox given): legacy net highlight allowed.
+          if (net && !isGroundPourNetName(net) && eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {
+            await eda.pcb_Net.highlightNet(net);
+            selectionMode = 'whole_net_highlight';
+          }
+        }
+
         assertCanExecute();
-        if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.zoomToRegion === 'function') {
-          await eda.dmt_EditorControl.zoomToRegion(box[0], box[1], box[2], box[3]);
+        // Explicitly pan & zoom EasyEDA PCB viewport to the tight defect zoomBox AFTER selection
+        // so EasyEDA never stays zoomed out to the whole board.
+        // Skip zoomToRegion on pure net highlights without coordinates (!vp.hasLocalRoi) so the
+        // viewport never zooms to (0, 0).
+        let zoomed = false;
+        if (
+          vp.hasLocalRoi &&
+          box &&
+          eda.dmt_EditorControl &&
+          typeof eda.dmt_EditorControl.zoomToRegion === 'function'
+        ) {
+          try {
+            const zRes = await eda.dmt_EditorControl.zoomToRegion(box[0], box[1], box[2], box[3]);
+            zoomed = zRes !== false;
+          } catch (_eZoomReg) {
+            zoomed = false;
+          }
         }
-        return packEnvelope('eprjphysLocateJson', { ok: true, net, box }, false);
+        if (
+          !zoomed &&
+          vp.hasCoords &&
+          eda.dmt_EditorControl &&
+          typeof eda.dmt_EditorControl.zoomTo === 'function'
+        ) {
+          try {
+            const zRes2 = await eda.dmt_EditorControl.zoomTo(vp.xMil, vp.yMil, 8);
+            zoomed = zRes2 !== false;
+          } catch (_eZoomPt) {
+            zoomed = false;
+          }
+        }
+
+        let markerPlaced = false;
+        if (
+          vp.hasLocalRoi &&
+          vp.hasCoords &&
+          eda.dmt_EditorControl &&
+          typeof eda.dmt_EditorControl.generateIndicatorMarkers === 'function'
+        ) {
+          try {
+            const markerPt = [{ x: vp.xMil, y: vp.yMil }];
+            const mRes = await eda.dmt_EditorControl.generateIndicatorMarkers(markerPt);
+            markerPlaced = mRes !== false;
+          } catch (_eMarker1) {
+            try {
+              const mRes2 = await eda.dmt_EditorControl.generateIndicatorMarkers(vp.xMil, vp.yMil);
+              markerPlaced = mRes2 !== false;
+            } catch (_eMarker2) {
+              markerPlaced = false;
+            }
+          }
+        }
+
+        let toastShown = false;
+        if (
+          req.show_toast &&
+          vp.hasCoords &&
+          vp.xMm !== null &&
+          vp.yMm !== null &&
+          eda.sys_Message &&
+          typeof eda.sys_Message.showToastMessage === 'function'
+        ) {
+          try {
+            const layerText = typeof req.layer === 'string' && req.layer.trim() ? ' [' + req.layer.trim() + ']' : '';
+            const netText = net ? net : (probeNets[0] || (typeof req.label === 'string' ? req.label : '缺陷位置'));
+            const countText = selectedPrimitiveIds.length > 0 && totalNetPrimitives > selectedPrimitiveIds.length
+              ? ' · 局部图元 ' + selectedPrimitiveIds.length + '/' + totalNetPrimitives
+              : '';
+            const msg =
+              'EprjPhys 定位: ' +
+              netText +
+              layerText +
+              ' (' +
+              vp.xMm.toFixed(2) +
+              ', ' +
+              vp.yMm.toFixed(2) +
+              ' mm)' +
+              countText;
+            eda.sys_Message.showToastMessage(msg, 'info', 4);
+            toastShown = true;
+          } catch (_eToast) {
+            toastShown = false;
+          }
+        }
+
+        return packEnvelope(
+          'eprjphysLocateJson',
+          {
+            ok: true,
+            net,
+            box,
+            xMil: vp.xMil,
+            yMil: vp.yMil,
+            xMm: vp.xMm,
+            yMm: vp.yMm,
+            selectedPrimitiveIds,
+            selectedCount: selectedPrimitiveIds.length,
+            totalNetPrimitives,
+            selectionMode,
+            zoomed,
+            markerPlaced,
+            toastShown,
+          },
+          false,
+        );
       });
     },
 
@@ -3326,153 +4587,385 @@ var eprjphysTaskModule = (() => {
       });
     },
 
-    '/bridge/eprjphys/read-project-pinout': async function handleReadProjectPinout() {
+    '/bridge/eprjphys/read-project-pinout': async function handleReadProjectPinout(params) {
       return await runGuarded(async () => {
+        const req = params && typeof params === 'object' ? params : {};
         const hasEdaHost = typeof eda !== 'undefined' && eda !== null;
         if (!hasEdaHost) {
           return packEnvelope(
             'eprjphysPinoutJson',
-            { ok: false, error: 'EDA_HOST_UNAVAILABLE' },
+            {
+              ok: false,
+              error: 'EDA_HOST_UNAVAILABLE',
+              diag: {
+                reason_code: 'eda_host_unavailable',
+                reason_zh: '当前未连接到嘉立创 EDA 宿主环境。',
+                attempts: [],
+              },
+            },
             false,
           );
         }
 
-        let projectName = '';
-        try {
-          if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
-            const pInfo = await eda.dmt_Project.getCurrentProjectInfo();
-            if (pInfo && typeof pInfo === 'object') {
-              projectName = String(pInfo.friendlyName || pInfo.name || pInfo.title || '').trim();
-            }
-          }
-        } catch (_eProj) {
-          // Optional project metadata
+        const tree = await probeSchematicProjectTree();
+        const projectName = tree.projectName || (typeof req.projectName === 'string' ? req.projectName.trim() : '');
+        const projectUuid = tree.projectUuid || (typeof req.projectUuid === 'string' ? req.projectUuid.trim() : '');
+        const projectKey = projectUuid || projectName || 'default_project';
+        const sheetNames = tree.pages.map((p) => p.name);
+        const sheetUuids = tree.pages.map((p) => p.uuid);
+        const attempts = [];
+        const diag = {
+          project_uuid: projectUuid || null,
+          project_name: projectName || null,
+          active_doc_uuid: tree.activeDocUuid || null,
+          active_doc_type: tree.activeDocType || null,
+          active_is_pcb: Boolean(tree.activeIsPcb),
+          active_is_schematic: Boolean(tree.activeIsSchematic),
+          schematic_count: tree.schematicCount,
+          sheet_count: tree.pages.length,
+          sheet_names: sheetNames,
+          sheet_uuids: sheetUuids,
+          attempts,
+        };
+
+        const finalizeSuccess = async (source, edaNetlist, sheetsByUuidPatch) => {
+          await saveSchematicCacheRecord(projectKey, {
+            projectUuid,
+            projectName,
+            source,
+            sheetNames,
+            eda_netlist: edaNetlist,
+            sheetsByUuid: sheetsByUuidPatch || undefined,
+          });
+          diag.source = source;
+          diag.reason_code = 'ok';
+          return packEnvelope(
+            'eprjphysPinoutJson',
+            {
+              ok: true,
+              source,
+              projectName,
+              projectUuid,
+              sheet_names: sheetNames,
+              eda_netlist: edaNetlist,
+              diag,
+            },
+            false,
+          );
+        };
+
+        // Path 1: Authoritative EasyEDA schematic netlist APIs (sch_Netlist / sch_ManufactureData)
+        const directNetlist = await tryReadAuthoritativeNetlist(sheetNames, attempts);
+        if (directNetlist) {
+          return await finalizeSuccess(directNetlist.source, directNetlist.eda_netlist);
         }
 
-        // Path 1: Authoritative JLC EDA schematic netlist file
-        try {
-          if (
-            eda.sch_ManufactureData &&
-            typeof eda.sch_ManufactureData.getNetlistFile === 'function'
-          ) {
-            const netlistFile = await eda.sch_ManufactureData.getNetlistFile();
-            assertCanExecute();
-            if (netlistFile) {
-              let parsed = null;
-              if (typeof netlistFile === 'string') {
-                parsed = JSON.parse(netlistFile);
-              } else if (typeof netlistFile.text === 'function') {
-                const text = await netlistFile.text();
-                if (text && text.trim()) parsed = JSON.parse(text);
-              } else if (typeof netlistFile === 'object') {
-                parsed = netlistFile;
+        // Path 2: Project / Schematic Archive Export (.epro2 / .esch2) via sys_FileManager.
+        // Crucial when PCB tab is active: getDocumentFile() only exports the active PCB, whereas
+        // getSchematicFile / getProjectFile / getProjectFileByProjectUuid exports ALL schematic sheets!
+        if (req.allowProjectExport !== false && eda.sys_FileManager && typeof eda.sys_FileManager === 'object') {
+          const fm = eda.sys_FileManager;
+          const baseName = projectName ? projectName.replace(/[^\w.-]+/g, '_') : 'eprjphys_project';
+          const exportCandidates = [];
+          if (typeof fm.getSchematicFile === 'function') {
+            exportCandidates.push({
+              label: 'sys_FileManager.getSchematicFile',
+              filename: baseName + '.esch2',
+              call: () => fm.getSchematicFile(baseName, undefined, 'esch2'),
+              fallbackCall: () => fm.getSchematicFile(baseName),
+            });
+          }
+          if (typeof fm.getProjectFile === 'function') {
+            exportCandidates.push({
+              label: 'sys_FileManager.getProjectFile',
+              filename: baseName + '.epro2',
+              call: () => fm.getProjectFile(baseName, undefined, 'epro2'),
+              fallbackCall: () => fm.getProjectFile(baseName),
+            });
+          }
+          if (projectUuid && typeof fm.getProjectFileByProjectUuid === 'function') {
+            exportCandidates.push({
+              label: 'sys_FileManager.getProjectFileByProjectUuid',
+              filename: baseName + '.epro2',
+              call: () => fm.getProjectFileByProjectUuid(projectUuid, baseName),
+              fallbackCall: () => fm.getProjectFileByProjectUuid(projectUuid),
+            });
+          }
+
+          for (let i = 0; i < exportCandidates.length; i += 1) {
+            const cand = exportCandidates[i];
+            try {
+              let exported = await cand.call();
+              if (!exported && typeof cand.fallbackCall === 'function') {
+                exported = await cand.fallbackCall();
               }
-              if (parsed) {
-                return packEnvelope(
-                  'eprjphysPinoutJson',
-                  {
-                    ok: true,
-                    source: 'sch_netlist_file',
-                    projectName,
-                    eda_netlist: parsed,
-                  },
-                  false,
-                );
+              assertCanExecute();
+              const bytes = await readExportedBytesSafe(exported);
+              if (bytes && bytes.length > 0 && bytesContainSchematicPayload(bytes)) {
+                const archiveB64 = uint8ToBase64Safe(bytes);
+                attempts.push({ step: cand.label, status: 'ok', bytes: bytes.length });
+                return await finalizeSuccess('sys_project_archive', {
+                  archive_base64: archiveB64,
+                  archive_filename: (exported && exported.name) ? String(exported.name) : cand.filename,
+                  sheet_names: sheetNames,
+                });
               }
+              attempts.push({
+                step: cand.label,
+                status: bytes && bytes.length > 0 ? 'pcb_only_no_schematic_entries' : 'empty',
+              });
+            } catch (err) {
+              attempts.push({
+                step: cand.label,
+                status: 'error',
+                detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+              });
             }
           }
-        } catch (_eNetlist) {
-          // Fall through to live schematic primitive pin scan
         }
 
-        // Path 2: Live schematic component + pin fallback
+        // Path 3: Live schematic component + pin scan on current context (allPages=true)
+        let primitiveReadError = null;
         try {
-          if (
-            eda.sch_PrimitiveComponent &&
-            typeof eda.sch_PrimitiveComponent.getAll === 'function' &&
-            typeof eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId === 'function'
-          ) {
-            const comps = await eda.sch_PrimitiveComponent.getAll(undefined, true);
-            assertCanExecute();
-            if (Array.isArray(comps) && comps.length > 0) {
-              const primitivePins = [];
-              for (let i = 0; i < comps.length; i += 1) {
-                assertCanExecute();
-                const comp = comps[i];
-                const primId = callState(comp, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-                if (primId === undefined || primId === null || primId === '') continue;
-                const designator = String(
-                  firstDefined(
-                    callState(comp, 'getState_Designator', ['designator', 'name']),
-                    '',
-                  ),
-                ).trim();
-                if (!designator) continue;
-                const value = String(
-                  firstDefined(
-                    callState(comp, 'getState_Name', ['value', 'name']),
-                    '',
-                  ),
-                ).trim();
-                const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
-                if (!Array.isArray(pins)) continue;
-                for (let j = 0; j < pins.length; j += 1) {
-                  const pin = pins[j];
-                  if (!pin) continue;
-                  const pinNum = String(
-                    firstDefined(
-                      callState(pin, 'getState_PinNumber', ['pinNumber', 'number', 'pin']),
-                      '',
-                    ),
-                  ).trim();
-                  if (!pinNum) continue;
-                  const pinName = String(
-                    firstDefined(
-                      callState(pin, 'getState_PinName', ['pinName', 'name']),
-                      '',
-                    ),
-                  ).trim();
-                  const net = String(
-                    firstDefined(
-                      callState(pin, 'getState_Net', ['net', 'netName']),
-                      '',
-                    ),
-                  ).trim();
-                  const elec = firstDefined(
-                    callState(pin, 'getState_ElectricalType', ['electricalType', 'electric']),
-                    '',
+          const activePageEntry = tree.activeDocUuid
+            ? tree.pages.find((p) => p.uuid === tree.activeDocUuid)
+            : null;
+          const activePageHint = activePageEntry ? activePageEntry.name : (tree.activeIsSchematic ? tree.activeDocName : '');
+          const livePins = await harvestCanvasPinsFromActiveContext(true, activePageHint);
+          if (livePins.length > 0) {
+            const deduped = deduplicatePrimitivePins(livePins);
+            const sheetsPatch = {};
+            if (activePageEntry) {
+              // Also capture per-page pins when user is currently viewing one of a multi-sheet project's tabs
+              const singleSheetPins = tree.pages.length > 1
+                ? await harvestCanvasPinsFromActiveContext(false, activePageEntry.name)
+                : deduped;
+              sheetsPatch[activePageEntry.uuid] = {
+                uuid: activePageEntry.uuid,
+                name: activePageEntry.name,
+                pins: singleSheetPins.length > 0 ? singleSheetPins : deduped,
+              };
+            }
+            const distinctPages = new Set(deduped.map((p) => p.page).filter(Boolean));
+            attempts.push({
+              step: 'sch_PrimitiveComponent.getAll(allPages=true)',
+              status: 'ok',
+              pin_count: deduped.length,
+              distinct_pages: distinctPages.size,
+            });
+            // If project only has <=1 sheet, or allPages=true already captured multiple pages, return immediately!
+            // Otherwise (e.g. EasyEDA returned only the active sheet when sheet_count > 1), merge with remaining sheets below.
+            if (tree.pages.length <= 1 || distinctPages.size >= tree.pages.length || req.allowTabHarvest === false) {
+              if (tree.pages.length > 1 && req.allowTabHarvest === false) {
+                // Passive capture of currently active schematic sheet: merge with any already-cached sheets!
+                await saveSchematicCacheRecord(projectKey, {
+                  projectUuid,
+                  projectName,
+                  source: 'sch_primitive_pins',
+                  sheetNames,
+                  sheetsByUuid: sheetsPatch,
+                });
+                const mergedCached = await loadSchematicCacheRecord(projectKey, tree.pages);
+                if (mergedCached) {
+                  diag.source = mergedCached.source;
+                  diag.reason_code = 'ok';
+                  return packEnvelope(
+                    'eprjphysPinoutJson',
+                    {
+                      ok: true,
+                      source: mergedCached.source,
+                      projectName,
+                      projectUuid,
+                      sheet_names: mergedCached.sheetNames,
+                      eda_netlist: mergedCached.eda_netlist,
+                      diag,
+                    },
+                    false,
                   );
-                  primitivePins.push({
-                    designator,
-                    pin: pinNum,
-                    pin_name: pinName,
-                    net,
-                    electrical_type: elec,
-                    value,
-                  });
                 }
               }
-              if (primitivePins.length > 0) {
-                return packEnvelope(
-                  'eprjphysPinoutJson',
-                  {
-                    ok: true,
-                    source: 'sch_primitive_pins',
-                    projectName,
-                    eda_netlist: { primitive_pins: primitivePins },
-                  },
-                  false,
-                );
+              return await finalizeSuccess(
+                'sch_primitive_pins',
+                { primitive_pins: deduped, sheet_names: sheetNames },
+                sheetsPatch,
+              );
+            }
+          } else {
+            attempts.push({ step: 'sch_PrimitiveComponent.getAll(allPages=true)', status: 'empty' });
+          }
+        } catch (err) {
+          primitiveReadError = err;
+          attempts.push({
+            step: 'sch_PrimitiveComponent.getAll(allPages=true)',
+            status: 'error',
+            detail: err && err.message ? String(err.message).slice(0, 160) : String(err).slice(0, 160),
+          });
+        }
+
+        // Path 4: Multi-sheet page iteration via dmt_EditorControl.openDocument(pageUuid)
+        // When the PCB tab is active (or allPages=true only read 1 sheet), iterate each schematic sheet
+        // (e.g. `1.core` and `2.interface`), harvest pins/netlist across ALL sheets, and restore the PCB tab!
+        if (
+          req.allowTabHarvest !== false &&
+          !writing &&
+          tree.pages.length > 0 &&
+          eda.dmt_EditorControl &&
+          typeof eda.dmt_EditorControl.openDocument === 'function'
+        ) {
+          const origDocUuid = tree.activeDocUuid;
+          const origTabId = tree.activeTabId;
+          const harvestedPins = [];
+          const sheetsByUuid = {};
+          let netlistFromOpenedSheet = null;
+          let switchedTab = false;
+
+          try {
+            for (let i = 0; i < tree.pages.length; i += 1) {
+              assertCanExecute();
+              const page = tree.pages[i];
+              if (!page.uuid) continue;
+              try {
+                switchedTab = true;
+                const openedTabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+                if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
+                  await raceWithTimeout(
+                    eda.dmt_EditorControl.waitForDocumentReady(openedTabId || page.uuid),
+                    1200,
+                  );
+                }
+              } catch (openErr) {
+                attempts.push({
+                  step: 'openDocument(' + page.name + ')',
+                  status: 'error',
+                  detail: openErr && openErr.message ? String(openErr.message).slice(0, 120) : String(openErr).slice(0, 120),
+                });
+                continue;
+              }
+
+              // On the first opened schematic tab, retry project-wide authoritative netlist once
+              if (i === 0 && !netlistFromOpenedSheet) {
+                netlistFromOpenedSheet = await tryReadAuthoritativeNetlist(sheetNames, attempts);
+                if (netlistFromOpenedSheet) break;
+              }
+
+              try {
+                const sheetPins = await harvestCanvasPinsFromActiveContext(false, page.name);
+                attempts.push({
+                  step: 'harvestSheet(' + page.name + ')',
+                  status: sheetPins.length > 0 ? 'ok' : 'empty',
+                  pin_count: sheetPins.length,
+                });
+                if (sheetPins.length > 0) {
+                  sheetsByUuid[page.uuid] = { uuid: page.uuid, name: page.name, pins: sheetPins };
+                  for (let k = 0; k < sheetPins.length; k += 1) harvestedPins.push(sheetPins[k]);
+                }
+              } catch (sheetErr) {
+                attempts.push({
+                  step: 'harvestSheet(' + page.name + ')',
+                  status: 'error',
+                  detail: sheetErr && sheetErr.message ? String(sheetErr.message).slice(0, 120) : String(sheetErr).slice(0, 120),
+                });
+              }
+            }
+          } finally {
+            if (switchedTab) {
+              let restoredTabOk = false;
+              if (origTabId && typeof eda.dmt_EditorControl.activateDocument === 'function') {
+                try {
+                  const actRes = await eda.dmt_EditorControl.activateDocument(origTabId);
+                  restoredTabOk = actRes !== false;
+                } catch (_eRestoreAct) {
+                  restoredTabOk = false;
+                }
+              }
+              if (!restoredTabOk && origDocUuid) {
+                try {
+                  const restoredTab = await eda.dmt_EditorControl.openDocument(origDocUuid);
+                  if (typeof eda.dmt_EditorControl.waitForDocumentReady === 'function') {
+                    await raceWithTimeout(
+                      eda.dmt_EditorControl.waitForDocumentReady(restoredTab || origDocUuid),
+                      1200,
+                    );
+                  }
+                } catch (_eRestoreOpen) {
+                  // Best-effort restore of original PCB tab
+                }
               }
             }
           }
-        } catch (err) {
+
+          if (netlistFromOpenedSheet) {
+            return await finalizeSuccess(
+              netlistFromOpenedSheet.source + '_via_sheet_tab',
+              netlistFromOpenedSheet.eda_netlist,
+            );
+          }
+          const dedupedMulti = deduplicatePrimitivePins(harvestedPins);
+          if (dedupedMulti.length > 0) {
+            return await finalizeSuccess(
+              'sch_multi_sheet_pins',
+              { primitive_pins: dedupedMulti, sheet_names: sheetNames },
+              sheetsByUuid,
+            );
+          }
+        }
+
+        // Path 5: Persistent per-project cache fallback (populated when schematic tabs were previously visited)
+        const forceFresh = Boolean(req.force || req.forceRefresh);
+        const cached = forceFresh ? null : await loadSchematicCacheRecord(projectKey, tree.pages);
+        if (cached) {
+          attempts.push({ step: 'projectSchematicCache', status: 'hit', source: cached.source });
+          diag.source = cached.source;
+          diag.reason_code = 'ok';
+          return packEnvelope(
+            'eprjphysPinoutJson',
+            {
+              ok: true,
+              source: cached.source,
+              projectName,
+              projectUuid,
+              sheet_names: cached.sheetNames.length > 0 ? cached.sheetNames : sheetNames,
+              eda_netlist: cached.eda_netlist,
+              diag,
+            },
+            false,
+          );
+        }
+
+        // If none of the paths succeeded and Path 3 threw an explicit exception with no other APIs available,
+        // preserve structured error + diagnostic detail.
+        if (tree.pages.length === 0 && tree.schematicCount === 0 && (tree.activeIsPcb || projectUuid || projectName)) {
+          diag.reason_code = 'project_has_no_schematics';
+          diag.reason_zh = '当前嘉立创工程仅包含独立 PCB 文档，未检测到任何原理图图页。';
+        } else if (tree.activeIsPcb && tree.pages.length > 0) {
+          diag.reason_code = 'pcb_tab_active_schematic_api_inaccessible';
+          diag.reason_zh =
+            '检测到工程内含 ' +
+            tree.pages.length +
+            ' 张原理图图页（' +
+            sheetNames.join('、') +
+            '），但当前宿主在 PCB 标签页下未能读取原理图网表或图元引脚。';
+        } else if (tree.pages.length > 0) {
+          diag.reason_code = 'schematic_sheets_empty';
+          diag.reason_zh =
+            '工程包含原理图图页（' + sheetNames.join('、') + '），但未提取到任何带位号的有效器件引脚。';
+        } else {
+          diag.reason_code = 'schematic_api_unavailable';
+          diag.reason_zh = '当前嘉立创 EDA 宿主未返回原理图网表或器件引脚数据。';
+        }
+
+        if (primitiveReadError && attempts.length === 1) {
           return packEnvelope(
             'eprjphysPinoutJson',
             {
               ok: false,
               error: 'SCHEMATIC_PINOUT_READ_FAILED',
-              detail: err && err.message ? err.message : String(err),
+              detail: primitiveReadError && primitiveReadError.message
+                ? primitiveReadError.message
+                : String(primitiveReadError),
+              projectName,
+              projectUuid,
+              diag,
             },
             false,
           );
@@ -3480,7 +4973,13 @@ var eprjphysTaskModule = (() => {
 
         return packEnvelope(
           'eprjphysPinoutJson',
-          { ok: false, error: 'SCHEMATIC_PINOUT_UNAVAILABLE', projectName },
+          {
+            ok: false,
+            error: 'SCHEMATIC_PINOUT_UNAVAILABLE',
+            projectName,
+            projectUuid,
+            diag,
+          },
           false,
         );
       });

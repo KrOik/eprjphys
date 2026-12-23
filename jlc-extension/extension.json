@@ -2,13 +2,18 @@
   "name": "eprjphys",
   "uuid": "e7a4c910f2b84d3ea6158c3b90d72f14",
   "displayName": "EprjPhys",
-  "description": "电热物理仿真求解器",
+  "description": "PCB 拓扑解析、电热仿真、电源与信号完整性分析、改版审查与投板签核",
   "version": "0.4.0",
   "publisher": "EprjPhys",
   "engines": {
     "eda": "^4.1.0"
   },
   "license": "Apache-2.0",
+  "homepage": "https://eprjphys.netlify.app/getting-started/overview.html",
+  "repository": {
+    "type": "github",
+    "url": "https://github.com/KrOik/eprjphys"
+  },
   "categories": "PCB",
   "keywords": [
     "PI",

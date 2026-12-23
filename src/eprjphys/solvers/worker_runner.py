@@ -18,7 +18,13 @@ import time
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from eprjphys.core.performance_mode import PerformanceBudget, current_performance_budget
+from eprjphys.core.performance_mode import (
+    BELOW_NORMAL_PRIORITY_CLASS,
+    CREATE_NO_WINDOW,
+    PerformanceBudget,
+    current_performance_budget,
+    lower_current_process_priority,
+)
 from eprjphys.core.telemetry import (
     bucket_count,
     bucket_duration_ms,
@@ -511,13 +517,23 @@ class TerminableSolverRunner:
                             parts, input_len, allow_shared=self.worker_module == _WORKER_MODULE
                         )
                     )
+                    creationflags = 0
+                    if sys.platform == "win32":
+                        creationflags = (
+                            getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
+                            | getattr(
+                                subprocess,
+                                "BELOW_NORMAL_PRIORITY_CLASS",
+                                BELOW_NORMAL_PRIORITY_CLASS,
+                            )
+                        )
                     proc = subprocess.Popen(
                         self._build_command(
                             max_input_bytes=eff_max_input_bytes,
                             max_output_bytes=eff_max_output_bytes,
                             memory_limit_mb=eff_memory_limit_mb,
                         ) + flags,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        creationflags=creationflags,
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
@@ -664,5 +680,6 @@ __all__ = [
     "SolverWorkerError",
     "TerminableSolverRunner",
     "get_default_solver_runner",
+    "lower_current_process_priority",
     "validate_worker_timeout_ms",
 ]

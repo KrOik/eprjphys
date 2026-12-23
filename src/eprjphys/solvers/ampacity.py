@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import defaultdict
@@ -20,8 +21,10 @@ from eprjphys.core.power_components import (
     physical_parts,
     read_amps,
     series_model,
+    stage_contacts,
 )
 from eprjphys.core.topology_parts import fuse_parts
+from eprjphys.solvers import parallel_copper
 from eprjphys.solvers.analytical import ipc2152_approx_current_a
 from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
 from eprjphys.solvers.stitch_coverage import pad_shape
@@ -62,7 +65,7 @@ def _corridor(island, start, end):
     return lo, witness
 
 
-def _assessment(atlas, board, a, b, amps, rise, copper_um):
+def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
     layer = a.layer
     result = {
         "net": a.net,
@@ -97,31 +100,16 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um):
         if required > 10:
             return dict(result, reason="required width outside correlation range")
     start, end = pad_shape(a), pad_shape(b)
-    copper = atlas.solid(a.net, layer)
-    # Atlas models via lands as contacts. Remove the physical holes before erosion.
-    levels = {s.name: s.index for s in layers}
-    holes = []
-    for v in board.vias:
-        first, last = sorted((levels.get(v.start_layer, -1), levels.get(v.end_layer, math.inf)))
-        if v.drill_mm > 0 and first <= metal.index <= last:
-            holes.append(sh.Point(v.x_mm, v.y_mm).buffer(v.drill_mm / 2))
-    for p in board.pads:
-        if p.drill_mm > 0 and p.plated:
-            holes.append(
-                sh.Polygon(p.drill_outline_mm)
-                if p.drill_outline_mm
-                else sh.Point(p.x_mm, p.y_mm).buffer(p.drill_mm / 2)
-            )
-    if holes:
-        copper = copper.difference(sh.union_all([h for h in holes if copper.intersects(h)]))
     islands = [
         p
-        for p in sh.get_parts(copper)
+        for p in parallel_copper.drilled(atlas, board, a.net, layer)
         if p.intersection(start).area > 0 and p.intersection(end).area > 0
     ]
     if not islands:
         return dict(result, reason="no continuous single-layer copper; check opens and vias")
-    width, xy = max((_corridor(p, start, end) for p in islands), key=lambda pair: pair[0])
+    (width, xy), island = max(
+        ((_corridor(p, start, end), p) for p in islands), key=lambda pair: pair[0][0]
+    )
     capacity = unit * width**0.725
     result.update(
         width_mm=round(width, 5),
@@ -132,6 +120,12 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um):
     if amps is None:
         return dict(result, reason="missing current; capacity only")
     result["margin_a"] = round(capacity - amps, 4)
+    if heating:
+        from eprjphys.solvers.path_heating import local_heating
+
+        result["local_heating"] = local_heating(
+            island, start, end, demand_a=amps, copper_um=t, rise_c=rise
+        )
     if width >= required:
         if metal.assumed and copper_um is None:
             return dict(result, reason="confirm assumed stackup")
@@ -230,13 +224,24 @@ def screen_board(
     paths=(),
     rise_c=10.0,
     copper_um=None,
+    layer_um=None,
+    plating_um=None,
     pinout=None,
     descriptions=None,
+    heating=False,
 ):
     """Infer endpoints from converter topology or accept explicit same-net pad pairs."""
     rise = _positive(rise_c)
     if copper_um is not None:
         copper_um = _positive(copper_um)
+    thickness = {level.name: copper_um for level in board.copper_layers()} if copper_um else {}
+    for level, value in (layer_um or {}).items():
+        if level not in {s.name for s in board.copper_layers()}:
+            raise ValueError("unknown copper layer: " + level)
+        thickness[level] = _positive(value)
+    if plating_um is not None:
+        plating_um = _positive(plating_um)
+    islands = {}
     ratings = {ref: _positive(v) for ref, v in (ratings or {}).items()}
     loads = {ref: _positive(v) for ref, v in (loads or {}).items()}
     parts = physical_parts(board, fuse_parts(pinout or ProjectPinNetlist("", "pcb"), board))
@@ -256,7 +261,20 @@ def screen_board(
     used_loads = set()
 
     def add(role, a, b, current, source):
-        row = _assessment(atlas, board, a, b, current, rise, copper_um)
+        row = _assessment(
+            atlas, board, a, b, current, rise, thickness.get(a.layer), heating=heating
+        )
+        if (
+            a.plated
+            and a.drill_mm
+            or b.plated
+            and b.drill_mm
+            or a.layer != b.layer
+            or row.get("reason", "").startswith("no continuous")
+        ):
+            row["multilayer"] = parallel_copper.assess(
+                atlas, board, a, b, current, rise, thickness, plating_um, _corridor, islands
+            )
         rows.append(dict(row, role=role, source=source))
 
     for left, right, v in paths:
@@ -290,6 +308,7 @@ def screen_board(
             rating, field = _rating(
                 replace(part, placement=None, device={"Description": descriptions[ref]})
             )
+        documented_rating = rating
         if ref in ratings:
             rating, field = ratings[ref], "specified design rating"
         amps = max(declared, rating or 0) or None
@@ -299,6 +318,7 @@ def screen_board(
                 asdict(stage),
                 rating_a=rating,
                 rating_source=field,
+                documented_rating_a=documented_rating,
                 loads=targets,
                 scenarios_a=sorted(set(v for v in (declared, rating) if v)),
                 design_a=amps,
@@ -321,6 +341,14 @@ def screen_board(
 
         def pair(role, left, right, net, current, ref=ref, source=source):
             starts, ends = contacts[left, net], contacts[right, net]
+            if left == ref and role in {"input_return", "load"}:
+                starts = stage_contacts(
+                    parts[left], starts, "ground" if role == "input_return" else "output"
+                )
+                if starts and len(ends) == 1:
+                    for terminal in starts:
+                        add(role, terminal, ends[0], current, source)
+                    return
             if len(starts) != 1 or len(ends) != 1:
                 gaps.append(f"{ref} {role}: ambiguous or missing contacts on {net}")
                 return
@@ -336,27 +364,40 @@ def screen_board(
             if not candidates:
                 return None
             starts = contacts[terminal, net]
-            if len(starts) != 1:
+            if terminal == ref:
+                starts = stage_contacts(
+                    parts[terminal], starts, "input" if role == "input" else "output"
+                )
+            if not starts or (terminal != ref and len(starts) != 1):
                 gaps.append(f"{ref} {role}: ambiguous source on {net}")
                 return None
-            a = starts[0]
             choices = []
-            for b in candidates:
-                route = atlas.route_exact(a, b)
-                if route is None:
-                    gaps.append(f"{_terminal(b)}: no route from {_terminal(a)}")
-                else:
-                    choices.append((route.length, b))
+            for a in starts:
+                paths_to_caps = []
+                for b in candidates:
+                    route = atlas.route_exact(a, b)
+                    if route is None:
+                        gaps.append(f"{_terminal(b)}: no route from {_terminal(a)}")
+                    else:
+                        paths_to_caps.append((route.length, b))
+                if not paths_to_caps:
+                    continue
+                distance, b = min(paths_to_caps, key=lambda row: (row[0], _terminal(row[1])))
+                choices.append((distance, b))
+                add(role, a, b, current, source)
+                rows[-1].update(
+                    route_mm=round(distance, 4),
+                    selection="nearest routed reservoir",
+                    candidates=[_terminal(p) for p in candidates],
+                )
+                if len(starts) > 1:
+                    rows[-1]["parallel_terminals"] = [_terminal(p) for p in starts]
+                    rows[-1]["loading"] = (
+                        "full demand per contact, independent scenarios; no sharing credit"
+                    )
             if not choices:
                 return None
-            distance, b = min(choices, key=lambda row: (row[0], _terminal(row[1])))
-            add(role, a, b, current, source)
-            rows[-1].update(
-                route_mm=round(distance, 4),
-                selection="nearest routed reservoir",
-                candidates=[_terminal(p) for p in candidates],
-            )
-            return b.refdes
+            return min(choices, key=lambda row: (row[0], _terminal(row[1])))[1].refdes
 
         cap = reservoir("distribution_boundary", origin, stage.dst, stage.ground_out, amps)
         if not cap and not targets:
@@ -458,8 +499,26 @@ def screen_board(
         stages=stages,
         paths=rows,
         unresolved=gaps,
-        scope="Single-layer continuous copper screen only. "
-        "Ratings are conditional. No barrel, split-current, ripple or thermal certification.",
+        layer_um=thickness,
+        plating_um=plating_um,
+        scope="Status uses the single-layer screen. Multilayer estimates are conditional, "
+        "with no automatic waiver for current sharing, ripple or barrel heating.",
+    )
+
+
+def metal_arguments(parser):
+    parser.add_argument(
+        "--copper-um", type=float, help="Global copper thickness override, micrometres"
+    )
+    parser.add_argument(
+        "--layer-um",
+        action="append",
+        default=[],
+        metavar="LAYER=UM",
+        help="Measured or specified layer thickness; overrides the global value",
+    )
+    parser.add_argument(
+        "--plating-um", type=float, help="Conditional via wall thickness in micrometres"
     )
 
 
@@ -472,7 +531,12 @@ def add_arguments(parser):
         "--path", nargs=3, action="append", default=[], metavar=("FROM", "TO", "AMPS")
     )
     parser.add_argument("--rise-c", type=float, default=10.0)
-    parser.add_argument("--copper-um", type=float)
+    metal_arguments(parser)
+    parser.add_argument(
+        "--local-heating",
+        action="store_true",
+        help="Add a two-mesh, two-terminal incremental heating estimate without changing status.",
+    )
     parser.add_argument("--strict", action="store_true", help="Return 1 on fail, 2 on unknown.")
     parser.add_argument("--pretty", action="store_true")
 
@@ -492,6 +556,10 @@ def execute(args):
             result[ref] = _positive(val)
         return result
 
+    from eprjphys.adapters.kicad_pcb import _resolve_source_path
+
+    path = _resolve_source_path(args.board) if args.board.suffix == ".kicad_pro" else args.board
+    digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     board = load_board(args.board)
     descriptions = {}
     if args.sheet:
@@ -512,9 +580,16 @@ def execute(args):
         paths=args.path,
         rise_c=args.rise_c,
         copper_um=args.copper_um,
+        layer_um=mapping(args.layer_um),
+        plating_um=args.plating_um,
         pinout=pinout,
         descriptions=descriptions,
+        heating=args.local_heating,
     )
+    if digest is not None:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("board changed during ampacity screen")
+        report["board_sha256"] = digest
     print(
         json.dumps(report, ensure_ascii=False, indent=2 if args.pretty else None, allow_nan=False)
     )

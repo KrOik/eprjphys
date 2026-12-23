@@ -892,6 +892,13 @@ def solve_crosstalk(board, config):
         output.append(
             dict(
                 net=src.net,
+                fundamental_hz=float(src.frequency_hz),
+                topology=src.topology,
+                vin_v=float(src.vin_v),
+                vout_v=float(src.vout_v),
+                current_a=float(src.current_a),
+                rise_ns=float(src.rise_ns),
+                fall_ns=float(src.fall_ns),
                 frequency_hz=f.tolist(),
                 source=info,
                 hot_loops=src.hot_loops,

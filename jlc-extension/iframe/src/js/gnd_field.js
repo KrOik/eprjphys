@@ -38,12 +38,25 @@
       return { min, max, logScale };
     }
 
+    const IS_LITTLE_ENDIAN = (() => {
+      const probe = new ArrayBuffer(4);
+      new Uint32Array(probe)[0] = 0x01020304;
+      return new Uint8Array(probe)[0] === 0x04;
+    })();
+
     function unpack(str) {
+      if (!str) return new Float32Array(0);
       const binary = atob(str);
-      const view = new DataView(new ArrayBuffer(binary.length));
-      for (let i = 0; i < binary.length; i++) view.setUint8(i, binary.charCodeAt(i));
-      const floats = new Float32Array(binary.length / 4);
-      for (let i = 0; i < floats.length; i++) floats[i] = view.getFloat32(4 * i, true);
+      const count = binary.length >>> 2;
+      if (count === 0) return new Float32Array(0);
+      const alignedLen = count << 2;
+      const buf = new ArrayBuffer(alignedLen);
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < alignedLen; i++) bytes[i] = binary.charCodeAt(i);
+      if (IS_LITTLE_ENDIAN) return new Float32Array(buf);
+      const view = new DataView(buf);
+      const floats = new Float32Array(count);
+      for (let i = 0; i < count; i++) floats[i] = view.getFloat32(i << 2, true);
       return floats;
     }
 
@@ -51,21 +64,38 @@
     // Never interpolate in place on a decoded solver sample.
     function interpolate(frames, position, layer, cache) {
       const lo = Math.floor(position), f = position - lo;
-      const decode = frame => layer == null ? unpack(frame.via_a) : unpack(frame.layers[layer]);
+      const decode = frame => {
+        if (!frame || frame.lazy === true) return new Float32Array(0);
+        if (layer == null) return unpack(frame.via_a);
+        return unpack(frame.layers && frame.layers[layer]);
+      };
       if (cache.layer !== layer || cache.frames !== frames) {
         cache.layer = layer;
         cache.frames = frames;
         cache.index = -2;
+        cache.leftFrame = null;
+        cache.rightFrame = null;
       }
-      if (lo !== cache.index) {
-        const left = lo === cache.index + 1 && cache.right ? cache.right : decode(frames[lo]);
-        cache.right = lo === cache.index - 1 ? cache.left : null;
+      const leftFrame = frames[lo];
+      const rightFrame = f ? frames[lo + 1] : null;
+      if (lo !== cache.index || cache.leftFrame !== leftFrame) {
+        const left = lo === cache.index + 1 && cache.right && cache.rightFrame === leftFrame
+          ? cache.right
+          : decode(leftFrame);
+        cache.right = lo === cache.index - 1 && cache.leftFrame === frames[lo + 1] ? cache.left : null;
+        cache.rightFrame = cache.right ? frames[lo + 1] : null;
         cache.left = left;
+        cache.leftFrame = leftFrame;
         cache.index = lo;
       }
       const a = cache.left;
       if (!f) return a;
-      const b = cache.right || (cache.right = decode(frames[lo + 1]));
+      if (!cache.right || cache.rightFrame !== rightFrame) {
+        cache.right = decode(rightFrame);
+        cache.rightFrame = rightFrame;
+      }
+      const b = cache.right;
+      if (b.length !== a.length) return a.length ? a : b;
       if (cache.mix?.length !== a.length) cache.mix = new Float32Array(a.length);
       const mix = cache.mix;
       for (let i = 0; i < a.length; i++) mix[i] = a[i] + f * (b[i] - a[i]);
@@ -262,9 +292,14 @@
         // A static map only needs pixel readback when placing a trial via.
         if (this.mask === undefined) this.mask = this.engine.getCopperMask();
         if (!this.mask) return true;
+        if (typeof this.engine.isCopperAt === 'function') {
+          return this.engine.isCopperAt(x, y);
+        }
         if (!this.coverage) this.coverage = this.engine.copperPixels();
         const px = Math.floor(x * this.dpr), py = Math.floor(y * this.dpr);
-        return this.coverage[4 * (py * this.mask.width + px) + 3] > 100;
+        if (px < 0 || py < 0 || px >= this.mask.width) return false;
+        const offset = 4 * (py * this.mask.width + px) + 3;
+        return offset >= 0 && offset < this.coverage.length && this.coverage[offset] > 100;
       }
 
       seed(p) {
@@ -529,5 +564,5 @@
       return best;
     }
 
-    return { read, legacy, project, plotRange, placePortLabel, Flow, getFieldPalette };
+    return { read, legacy, project, plotRange, placePortLabel, Flow, getFieldPalette, unpack };
   })();

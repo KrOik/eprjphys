@@ -158,6 +158,7 @@ class Lifecycle:
     def touch(self, key, kind, peer=None, release=False):
         if kind not in {"eda", "mcp", "cli"} or not key or len(key) > 128:
             raise ValueError("Invalid lifecycle client")
+        need_host = False
         with self.lock:
             self._expire()
             self.expired.discard(key)
@@ -166,19 +167,40 @@ class Lifecycle:
                 return
             if self.stopping or len(self.clients) >= 512 and key not in self.clients:
                 raise ValueError("Engine unavailable")
-            pid = self.clients.get(key, (None, None, None))[2]
             if kind == "eda" and peer and key not in self.clients:
-                host = identify_host(*peer)
-                if host:
+                need_host = True
+            else:
+                pid = self.clients.get(key, (None, None, None))[2]
+                now = self.clock()
+                self.clients[key] = kind, now + 60, pid
+                self.idle = None
+                self.deadline = now + 60 if kind == "eda" and not pid else now
+                return
+
+        # Run psutil.net_connections("tcp4") outside self.lock so BridgeServer.service_actions()
+        # never stalls HTTP accepts waiting on a system-wide TCP table scan.
+        host = identify_host(*peer) if need_host else None
+        try:
+            with self.lock:
+                self._expire()
+                self.expired.discard(key)
+                if self.stopping or len(self.clients) >= 512 and key not in self.clients:
+                    raise ValueError("Engine unavailable")
+                pid = self.clients.get(key, (None, None, None))[2]
+                if host is not None:
                     pid = host.proc.pid
                     if pid in self.hosts:
                         host.close()
                     else:
                         self.hosts[pid] = host
-            now = self.clock()
-            self.clients[key] = kind, now + 60, pid
-            self.idle = None
-            self.deadline = now + 60 if kind == "eda" and not pid else now
+                    host = None
+                now = self.clock()
+                self.clients[key] = kind, now + 60, pid
+                self.idle = None
+                self.deadline = now + 60 if kind == "eda" and not pid else now
+        finally:
+            if host is not None:
+                host.close()
 
     def retire(self, busy):
         with self.lock:

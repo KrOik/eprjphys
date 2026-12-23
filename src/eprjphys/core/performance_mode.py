@@ -1,4 +1,4 @@
-"""Large-project detection and 95% full-volume Performance Mode budget engine.
+"""Large-project detection and host-calibrated Performance Mode budget engine.
 
 Clean-architecture layer: `core` (must NOT import `adapters`, `solvers`,
 `patching`, `report`, `vcs`, `server`, `mcp`, or `cli`).
@@ -7,6 +7,7 @@ Clean-architecture layer: `core` (must NOT import `adapters`, `solvers`,
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import math
 import os
 import sys
@@ -23,17 +24,42 @@ if TYPE_CHECKING:
 # Shared thresholds & Performance Mode defaults (aligned with frontend guard)
 # ---------------------------------------------------------------------------
 
+BELOW_NORMAL_PRIORITY_CLASS: int = 0x00004000
+CREATE_NO_WINDOW: int = 0x08000000
+
 LARGE_GRID_CELLS_THRESHOLD: int = 500_000
 LARGE_COPPER_LAYERS_THRESHOLD: int = 6
 LARGE_PRIMITIVES_THRESHOLD: int = 15_000
 LARGE_NETS_THRESHOLD: int = 300
 
-PERFORMANCE_MODE_RATIO: float = 0.95
-DEFAULT_PERF_MAX_AC_CELLS: int = 120_000
+PERFORMANCE_MODE_RATIO: float = 0.75
+DEFAULT_PERF_MAX_AC_CELLS: int = 60_000
+DEFAULT_UI_RAM_HEADROOM_MB: int = 2560
 DEFAULT_PERF_MAX_FIELD_CROSSINGS: int = 24
 DEFAULT_PERF_WORKER_TIMEOUT_MS: int = 900_000
 DEFAULT_PERF_MAX_INPUT_BYTES: int = 64_000_000
 DEFAULT_PERF_MAX_OUTPUT_BYTES: int = 32_000_000
+
+
+def lower_current_process_priority() -> bool:
+    """Lower the current process priority on Windows to BELOW_NORMAL_PRIORITY_CLASS.
+
+    Prevents compute-heavy solver child processes from starving interactive host UIs
+    (such as EasyEDA Pro / Electron) and Windows DWM. Best-effort on all platforms.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetPriorityClass.restype = ctypes.c_int
+        handle = kernel32.GetCurrentProcess()
+        if not handle:
+            return False
+        return bool(kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS))
+    except Exception:
+        return False
 
 
 def _estimate_grid_cells(
@@ -286,20 +312,27 @@ def compute_performance_budget(
     *,
     enabled: bool = True,
 ) -> PerformanceBudget:
-    """Compute host-calibrated 95% CPU/RAM and full-volume solver limits."""
+    """Compute host-calibrated CPU/RAM and solver limits with UI headroom."""
     try:
         resolved_ratio = float(ratio)
         if not math.isfinite(resolved_ratio):
             resolved_ratio = PERFORMANCE_MODE_RATIO
     except (TypeError, ValueError):
         resolved_ratio = PERFORMANCE_MODE_RATIO
-    resolved_ratio = min(0.99, max(0.1, resolved_ratio))
+    resolved_ratio = min(PERFORMANCE_MODE_RATIO, max(0.1, resolved_ratio))
 
     cpu_total = max(1, int(os.cpu_count() or 4))
     cpu_threads = max(1, math.floor(cpu_total * resolved_ratio))
+    if cpu_total >= 4:
+        cpu_threads = min(cpu_threads, max(1, cpu_total - 2))
 
     total_ram_mb, available_ram_mb = _detect_system_memory_mb()
-    memory_limit_mb = max(1024, int(total_ram_mb * resolved_ratio))
+    avail_after_headroom = max(0, available_ram_mb - DEFAULT_UI_RAM_HEADROOM_MB)
+    avail_ratio_mb = int(available_ram_mb * resolved_ratio)
+    memory_limit_mb = max(
+        1024,
+        min(int(total_ram_mb * resolved_ratio), avail_ratio_mb, avail_after_headroom),
+    )
     usable_ram_mb = max(available_ram_mb, total_ram_mb // 2)
     max_grid_cells = min(
         8_000_000,
@@ -361,11 +394,14 @@ def performance_budget_scope(
 
 
 __all__ = [
+    "BELOW_NORMAL_PRIORITY_CLASS",
+    "CREATE_NO_WINDOW",
     "DEFAULT_PERF_MAX_AC_CELLS",
     "DEFAULT_PERF_MAX_FIELD_CROSSINGS",
     "DEFAULT_PERF_MAX_INPUT_BYTES",
     "DEFAULT_PERF_MAX_OUTPUT_BYTES",
     "DEFAULT_PERF_WORKER_TIMEOUT_MS",
+    "DEFAULT_UI_RAM_HEADROOM_MB",
     "LARGE_COPPER_LAYERS_THRESHOLD",
     "LARGE_GRID_CELLS_THRESHOLD",
     "LARGE_NETS_THRESHOLD",
@@ -376,5 +412,6 @@ __all__ = [
     "assess_large_project",
     "compute_performance_budget",
     "current_performance_budget",
+    "lower_current_process_priority",
     "performance_budget_scope",
 ]

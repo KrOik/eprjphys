@@ -2221,6 +2221,8 @@ def run_ci_pipeline(
     require_full_signoff: bool = False,
     on_progress: Any | None = None,
     host_drc: Mapping[str, Any] | None = None,
+    host_schematic: Mapping[str, Any] | None = None,
+    schematic_fetch_diag: Mapping[str, Any] | None = None,
     intent_override: Any | None = None,
     rule_overrides: Mapping[str, Any] | None = None,
     layout_limit_overrides: Mapping[str, Any] | None = None,
@@ -2264,6 +2266,8 @@ def run_ci_pipeline(
             require_full_signoff=require_full_signoff,
             on_progress=on_progress,
             host_drc=host_drc,
+            host_schematic=host_schematic,
+            schematic_fetch_diag=schematic_fetch_diag,
             intent_override=intent_override,
             rule_overrides=rule_overrides,
             layout_limit_overrides=layout_limit_overrides,
@@ -2289,6 +2293,8 @@ def _run_ci_pipeline(
     require_full_signoff: bool = False,
     on_progress: Any | None = None,
     host_drc: Mapping[str, Any] | None = None,
+    host_schematic: Mapping[str, Any] | None = None,
+    schematic_fetch_diag: Mapping[str, Any] | None = None,
     intent_override: Any | None = None,
     rule_overrides: Mapping[str, Any] | None = None,
     layout_limit_overrides: Mapping[str, Any] | None = None,
@@ -2370,6 +2376,21 @@ def _run_ci_pipeline(
     eff_rules: dict[str, Any] = dict(active_manifest.rules or {})
     if isinstance(rule_overrides, Mapping):
         eff_rules.update(rule_overrides)
+    inband_host_sch = eff_rules.pop("_host_schematic", None)
+    inband_sch_diag = eff_rules.pop("_schematic_fetch_diag", None)
+    eff_host_schematic: Mapping[str, Any] | None = (
+        host_schematic
+        if isinstance(host_schematic, Mapping)
+        else (inband_host_sch if isinstance(inband_host_sch, Mapping) else None)
+    )
+    eff_schematic_diag: Mapping[str, Any] | None = (
+        schematic_fetch_diag
+        if isinstance(schematic_fetch_diag, Mapping)
+        else (inband_sch_diag if isinstance(inband_sch_diag, Mapping) else None)
+    )
+    report_schematic_diag: dict[str, Any] | None = (
+        dict(eff_schematic_diag) if eff_schematic_diag is not None else None
+    )
     eff_layout_limits: dict[str, Any] = dict(active_manifest.layout_limits or {})
     if isinstance(layout_limit_overrides, Mapping):
         eff_layout_limits.update(layout_limit_overrides)
@@ -2631,6 +2652,7 @@ def _run_ci_pipeline(
             stage_metrics: dict[str, Any] = {}
             stage_status = "pass"
             stage_note = ""
+            stage_extra: dict[str, Any] = {}
             _emit_progress()
 
             if stage_name == "integrity":
@@ -2701,23 +2723,98 @@ def _run_ci_pipeline(
 
             elif stage_name == "netcheck":
                 try:
-                    from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
+                    from eprjphys.adapters.jlc_schematic import (
+                        diagnose_archive_schematic_absence,
+                        extract_schematic_layout_snapshot,
+                        extract_schematic_snapshot_from_host_payload,
+                    )
                     from eprjphys.solvers.electrical_audit import run_netcheck
 
-                    schematic = (
-                        extract_schematic_layout_snapshot(board_p)
-                        if _is_jlc_container_path(board_p)
-                        else None
-                    )
+                    sch_diag: dict[str, Any] = {}
+                    if eff_host_schematic is not None:
+                        schematic, sch_diag = extract_schematic_snapshot_from_host_payload(
+                            eff_host_schematic,
+                            fallback_path=board_p if _is_jlc_container_path(board_p) else None,
+                            project_name=active_manifest.project.name,
+                            host_diag=eff_schematic_diag,
+                        )
+                    else:
+                        schematic = (
+                            extract_schematic_layout_snapshot(board_p)
+                            if _is_jlc_container_path(board_p)
+                            else None
+                        )
+                        if schematic is not None and getattr(schematic, "pins", None):
+                            sch_pages = list(getattr(schematic, "pages", ()) or ())
+                            sch_diag = {
+                                **(dict(eff_schematic_diag) if eff_schematic_diag else {}),
+                                "ok": True,
+                                "source": "board_archive",
+                                "sheet_count": len(sch_pages) or 1,
+                                "sheet_names": sch_pages,
+                                "pin_count": len(schematic.pins),
+                                "reason_code": "ok",
+                            }
+                        else:
+                            arc_diag = diagnose_archive_schematic_absence(
+                                board_p if _is_jlc_container_path(board_p) else None
+                            )
+                            sch_diag = {
+                                **arc_diag,
+                                **(dict(eff_schematic_diag) if eff_schematic_diag else {}),
+                                "ok": False,
+                                "pin_count": 0,
+                            }
+                            if not sch_diag.get("reason_code"):
+                                sch_diag["reason_code"] = arc_diag.get(
+                                    "reason_code", "no_schematic_pins"
+                                )
+                            if not sch_diag.get("reason_zh"):
+                                sch_diag["reason_zh"] = arc_diag.get(
+                                    "reason_zh", "未读取到原理图引脚。"
+                                )
+
+                    report_schematic_diag = sch_diag
                     if schematic is None or not schematic.pins:
                         stage_status = "skipped"
-                        stage_note = "未读取到原理图引脚，请连接包含原理图的嘉立创工程。"
+                        diag_reason_zh = str(sch_diag.get("reason_zh") or "").strip()
+                        base_skip_note = "未读取到原理图引脚，请连接包含原理图的嘉立创工程。"
+                        stage_note = (
+                            f"{base_skip_note}（诊断：{diag_reason_zh}）"
+                            if diag_reason_zh
+                            and diag_reason_zh != "未读取到原理图引脚。"
+                            and diag_reason_zh not in base_skip_note
+                            else base_skip_note
+                        )
+                        stage_metrics["schematic_fetch_diag"] = sch_diag
+                        stage_extra["schematic_fetch_diag"] = sch_diag
+                        stage_extra["reason"] = str(
+                            sch_diag.get("reason_code") or "no_schematic_pins"
+                        )
+                        if diag_reason_zh:
+                            stage_extra["diagnostic_detail"] = diag_reason_zh
                     else:
                         result = run_netcheck(schematic, _ensure_board_loaded())
                         if result.stats.get("runnable") is False:
                             raise ValueError("未读取到可比较的 PCB 网络")
                         errors = result.error_count
+                        sch_pages = list(getattr(schematic, "pages", ()) or ())
                         stage_metrics["electrical_netcheck_errors"] = errors
+                        stage_metrics["schematic_sheets_count"] = (
+                            len(sch_pages) or int(sch_diag.get("sheet_count") or 1)
+                        )
+                        if sch_pages:
+                            stage_metrics["schematic_sheet_names"] = sch_pages
+                        stage_metrics["schematic_pins_count"] = len(schematic.pins)
+                        if sch_diag.get("source"):
+                            stage_metrics["schematic_source"] = sch_diag["source"]
+                        stage_metrics["schematic_fetch_diag"] = sch_diag
+                        stage_extra["schematic_fetch_diag"] = sch_diag
+                        if sch_pages:
+                            stage_note = (
+                                f"已核对 {len(sch_pages)} 张原理图图页"
+                                f"（{', '.join(sch_pages[:6])}），共 {len(schematic.pins)} 个引脚。"
+                            )
                         metrics["electrical_errors"] = errors
                         for item in result.findings:
                             if item.severity in ("error", "warning", "warn"):
@@ -2862,21 +2959,38 @@ def _run_ci_pipeline(
                     metrics["floating_nets_count"] = len(floating_nets)
 
                     # Schematic ERC + sch<->pcb netcheck when schematic or design.json is present
-                    if _is_jlc_container_path(board_p) or design_obj is not None:
+                    if (
+                        _is_jlc_container_path(board_p)
+                        or design_obj is not None
+                        or eff_host_schematic is not None
+                    ):
                         with contextlib.suppress(Exception):
                             from eprjphys.adapters.jlc_schematic import (
                                 extract_schematic_layout_snapshot,
+                                extract_schematic_snapshot_from_host_payload,
                             )
                             from eprjphys.solvers.electrical_audit import (
                                 run_netcheck,
                                 run_schematic_erc,
                             )
 
-                            sch_snap = (
-                                extract_schematic_layout_snapshot(board_p)
-                                if _is_jlc_container_path(board_p)
-                                else None
-                            )
+                            if eff_host_schematic is not None:
+                                sch_snap, b_diag = extract_schematic_snapshot_from_host_payload(
+                                    eff_host_schematic,
+                                    fallback_path=(
+                                        board_p if _is_jlc_container_path(board_p) else None
+                                    ),
+                                    project_name=active_manifest.project.name,
+                                    host_diag=eff_schematic_diag,
+                                )
+                                if report_schematic_diag is None:
+                                    report_schematic_diag = b_diag
+                            else:
+                                sch_snap = (
+                                    extract_schematic_layout_snapshot(board_p)
+                                    if _is_jlc_container_path(board_p)
+                                    else None
+                                )
                             if sch_snap is not None and sch_snap.pins:
                                 erc_res = run_schematic_erc(sch_snap, design=design_obj)
                                 nc_res = run_netcheck(sch_snap, loaded)
@@ -3740,6 +3854,7 @@ def _run_ci_pipeline(
                     "finding_count": len(stage_findings),
                     "metrics": stage_metrics,
                     "note": stage_note,
+                    **stage_extra,
                 }
             )
             if stage_idx + 1 < total_stages:
@@ -3870,6 +3985,11 @@ def _run_ci_pipeline(
             **(
                 {"design_review": design_review, "settings_blob": settings_blob}
                 if review is not None
+                else {}
+            ),
+            **(
+                {"schematic_fetch_diag": report_schematic_diag}
+                if report_schematic_diag is not None
                 else {}
             ),
             "artifacts": artifacts,

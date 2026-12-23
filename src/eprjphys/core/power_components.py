@@ -131,6 +131,26 @@ def normalized(pin):
     return re.sub(r"[\s_()]", "", pin.pin_name.upper()).split("/")[0]
 
 
+def stage_contacts(part, pads, role):
+    """Resolve strapped controls separately from explicitly named parallel terminals."""
+    if len(pads) <= 1:
+        return list(pads)
+    pattern = {"input": _INPUT, "output": _OUTPUT, "ground": _GND}[role]
+    names = {pin.pin_number: normalized(pin) for pin in part.pins}
+    found = [p for p in pads if pattern.fullmatch(names.get(p.pin, ""))]
+    # Keep unlabelled terminal groups ambiguous instead of guessing the split.
+    if not found or len({p.pin for p in found}) != len(found):
+        return []
+    for p in pads:
+        label = names.get(p.pin, "")
+        if p not in found and not re.fullmatch(
+            r"(?:EN|ENABLE|CE|SS|SSCTRL|MODE|PG|SENSE|VSENSE|FB|EP|EPAD|PAD|DAP|EXPOSEDPAD|THERMALPAD)\d*",
+            label,
+        ):
+            return []
+    return sorted(found, key=lambda p: p.pin)
+
+
 def text(part):
     return " ".join((part.ref, part.model, part.value, part.symbol, *part.device.values())).upper()
 
@@ -275,6 +295,17 @@ def parse_fixed_ldo_voltage(desc: str) -> float | None:
     if m := re.search(r"\bLM78(05|06|08|09|12|15|18|24)(?!\d)", upper):
         return float(int(m[1]))
     return None
+
+
+_EXTERNAL_ENTRY_REF = re.compile(
+    r"^(?:(?:USB|P|J|CN|CON|DC|PWR|BAT|BT|FPC)\d+|XT(?:30|60|90)(?:[_-]?\d+)?)$",
+    re.I,
+)
+
+
+def is_external_power_entry_ref(refdes: str) -> bool:
+    """Return True when a reference designator denotes an external board power entry port."""
+    return bool(_EXTERNAL_ENTRY_REF.match(str(refdes or "").strip()))
 
 
 def is_power_switch_part(part) -> bool:

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
+_STDLIB_DEEPCOPY = deepcopy
+
 
 @dataclass(frozen=True, slots=True)
 class StageSpec:
@@ -129,6 +131,7 @@ class ProgressiveTracker:
         self._last_ms = 0.0
         self._last_percent = 0.0
         self._frames: list[dict[str, Any]] = []
+        self._immutable_seqs: set[int] = set()
         self._callbacks: dict[str, dict[object, Callable[[Any], None]]] = {}
         self._lock = threading.RLock()
         self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
@@ -255,11 +258,14 @@ class ProgressiveTracker:
         *,
         stage_id: str | None = None,
         mark_stage_done: bool = False,
+        immutable: bool = False,
     ) -> int:
         """Publish an immutable-by-ownership snapshot and optional completion atomically."""
-        data = deepcopy(dict(patch))
+        data = dict(patch) if immutable else deepcopy(dict(patch))
         with self._lock:
             seq = len(self._frames) + 1
+            if immutable:
+                self._immutable_seqs.add(seq)
             self._frames.append(
                 {
                     "seq": seq,
@@ -274,14 +280,39 @@ class ProgressiveTracker:
                 self.start_stage(stage_id)
             return seq
 
-    def deltas_since(self, since_seq: int) -> tuple[int, list[dict[str, Any]]]:
+    def _clone_frames(
+        self,
+        frames: list[dict[str, Any]],
+        immutable_seqs: frozenset[int],
+        *,
+        copy_frames: bool,
+    ) -> list[dict[str, Any]]:
+        if not frames:
+            return []
+        if not copy_frames:
+            return [dict(frame) for frame in frames]
+        if deepcopy is not _STDLIB_DEEPCOPY and not immutable_seqs:
+            return deepcopy(frames)
+        if immutable_seqs and all(frame["seq"] in immutable_seqs for frame in frames):
+            return [dict(frame) for frame in frames]
+        if not immutable_seqs:
+            return deepcopy(frames)
+        return [
+            dict(frame) if frame["seq"] in immutable_seqs else deepcopy(frame)
+            for frame in frames
+        ]
+
+    def deltas_since(
+        self, since_seq: int, *, copy_frames: bool = True
+    ) -> tuple[int, list[dict[str, Any]]]:
         with self._lock:
             latest = len(self._frames)
             frames = self._frames[max(0, since_seq) :]
-        return latest, deepcopy(frames)  # readers cannot mutate another client's replay
+            immutable_seqs = frozenset(self._immutable_seqs)
+        return latest, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames)
 
     def read_since(
-        self, since_seq: int
+        self, since_seq: int, *, copy_frames: bool = True
     ) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
         """Poll the frame cursor and progress at one instant, including a terminal frame.
 
@@ -292,8 +323,9 @@ class ProgressiveTracker:
         with self._lock:
             latest = len(self._frames)
             frames = self._frames[max(0, since_seq) :]
+            immutable_seqs = frozenset(self._immutable_seqs)
             progress = self.snapshot_progress()
-        return latest, deepcopy(frames), progress
+        return latest, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames), progress
 
     def _estimate(self, elapsed: float, progress: float, measured: float) -> float | None:
         if self._state == "done":

@@ -37,6 +37,7 @@ import os
 import pickle
 import queue
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -299,7 +300,11 @@ from eprjphys.solvers.decap_mounting import MountingCache
 from eprjphys.solvers.declarative_assertions import run_declarative_assertions
 from eprjphys.solvers.electrical_audit import run_electrical_audit
 from eprjphys.solvers.field_operator import RebuildRequiredError
-from eprjphys.solvers.field_whatif import DcViaStudy, ReturnStudy
+from eprjphys.solvers.field_whatif import (
+    DcViaStudy,
+    ReturnStudy,
+    evaluate_whatif_local_roi,
+)
 from eprjphys.solvers.gnd_return import GndPortCache, parse_gnd_scan_config
 from eprjphys.solvers.impedance import (
     BoardImpedanceReport,
@@ -2897,11 +2902,34 @@ def _subproc_extract_pinout(raw_bytes: bytes, safe_name: str, project_name=None)
     return None
 
 
+def _large_board_worker_blas_threads(cpu_count: int | None = None) -> int:
+    """Cap BLAS threads inside the isolated large-board helper subprocess."""
+    cores = os.cpu_count() if cpu_count is None else cpu_count
+    return min(2, max(1, (cores or 4) // 4))
+
+
+def _large_board_worker_creationflags() -> int:
+    """Spawn the large-board helper hidden and below-normal priority on Windows."""
+    if os.name != "nt":
+        return 0
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000
+    )
+
+
+def _outer_pool_max_workers(cpu_count: int | None = None) -> int:
+    """Conservatively cap outer ThreadPoolExecutor fan-out above nested solver pools."""
+    cores = os.cpu_count() if cpu_count is None else cpu_count
+    return min(4, max(1, (cores or 4) // 4))
+
+
 def _large_board_worker_loop() -> None:
     """Isolated single-worker subprocess loop for GIL-free large-board tasks."""
-    half = str(max(1, (os.cpu_count() or 4) // 2))
+    blas_cap = _large_board_worker_blas_threads()
     for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(env_key, half)
+        existing = os.environ.get(env_key, "").strip()
+        if not (existing.isdigit() and 1 <= int(existing) <= blas_cap):
+            os.environ[env_key] = str(blas_cap)
     proto_in = sys.stdin.buffer
     proto_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -2967,6 +2995,11 @@ class _LargeBoardWorker:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         env = dict(os.environ)
+        blas_cap = _large_board_worker_blas_threads()
+        for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            existing = env.get(env_key, "").strip()
+            if not (existing.isdigit() and 1 <= int(existing) <= blas_cap):
+                env[env_key] = str(blas_cap)
         py_path = os.pathsep.join(p for p in sys.path if p)
         if py_path:
             env["PYTHONPATH"] = (
@@ -2980,7 +3013,7 @@ class _LargeBoardWorker:
                 "from eprjphys.server.http_bridge import _large_board_worker_loop; "
                 "_large_board_worker_loop()",
             ],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=_large_board_worker_creationflags(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -5199,6 +5232,7 @@ def _scan_rails_compat(
             "total_rails": total,
             "skipped_envelopes": list(skipped_envelopes),
         },
+        immutable=True,
     )
     job.start("rail_scan")
     completed = {}
@@ -5209,9 +5243,9 @@ def _scan_rails_compat(
         kind, payload = result
         counts = {"done_rails": len(completed), "total_rails": total}
         if kind == "ok":
-            job.emit("rail_item", {"rail": payload.to_dict(), **counts})
+            job.emit("rail_item", {"rail": payload.to_dict(), **counts}, immutable=True)
         else:
-            job.emit("rail_skipped", {"skipped_envelope": payload[1], **counts})
+            job.emit("rail_skipped", {"skipped_envelope": payload[1], **counts}, immutable=True)
         job.tracker.update_subprogress(
             "rail_scan",
             len(completed) / total,
@@ -5220,8 +5254,13 @@ def _scan_rails_compat(
             total_units=total,
         )
 
-    if _perf_budget is not None and total > 1 and _perf_budget.cpu_threads > 1:
-        with ThreadPoolExecutor(max_workers=min(total, _perf_budget.cpu_threads)) as pool:
+    rail_workers = min(
+        total,
+        _perf_budget.cpu_threads if _perf_budget is not None else 1,
+        _outer_pool_max_workers(),
+    )
+    if _perf_budget is not None and total > 1 and rail_workers > 1:
+        with ThreadPoolExecutor(max_workers=rail_workers) as pool:
             futures = {
                 pool.submit(contextvars.copy_context().run, _scan_one_rail, net): i
                 for i, net in enumerate(targets)
@@ -5348,7 +5387,7 @@ class _AnalysisStream:
         if summary:
             patch["summary"] = summary
             self.summary.update(summary)
-        self.job.publish(name, patch)
+        self.job.publish(name, patch, immutable=True)
         self.finished.add(name)
 
     def finish(self, payload):
@@ -6127,7 +6166,14 @@ def _compute_full_analysis_payload(
         if audits:
             # Each audit needs a distinct context copy, in particular for the
             # vault-keyed cache and performance budget. Only this thread merges.
-            workers = min(len(audits), perf_budget.cpu_threads if perf_active else 3)
+            workers = max(
+                1,
+                min(
+                    len(audits),
+                    perf_budget.cpu_threads if perf_active else 3,
+                    _outer_pool_max_workers(),
+                ),
+            )
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="board-audit") as pool:
                 futures = {
                     pool.submit(contextvars.copy_context().run, _audit, stage, fn): stage
@@ -7496,11 +7542,59 @@ def _augment_peer_dict(peer_dict: dict[str, Any]) -> dict[str, Any]:
 _MCP_PATHS = frozenset(("/mcp", "/mcp/dynamic", "/mcp/static", PCB_MCP_PATH))
 
 
+_GND_LAZY_FRAME_STRIP_KEYS = frozenset(
+    {"layers", "via_a", "v_mv", "jx_re", "jx_im", "jy_re", "jy_im"}
+)
+_GND_FRAME_CACHE_MAX_SCANS = 6
+
+
+def _select_default_gnd_frame_index(
+    payload: Mapping[str, Any],
+    frequencies_hz: Sequence[float],
+    n_frames: int,
+    *,
+    cursor_freq_hz: float | None = None,
+) -> int:
+    """Pick the single GND frame kept inline so initial render needs zero extra round-trips."""
+    if n_frames <= 1:
+        return 0
+    if cursor_freq_hz is not None and math.isfinite(cursor_freq_hz) and frequencies_hz:
+        target = float(cursor_freq_hz)
+        limit = min(len(frequencies_hz), n_frames)
+        return min(range(limit), key=lambda i: abs(float(frequencies_hz[i]) - target))
+
+    markers = payload.get("markers")
+    if isinstance(markers, Mapping):
+        raw_idx = markers.get("default_cursor_index")
+        if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and 0 <= raw_idx < n_frames:
+            return raw_idx
+
+    target_hz: float | None = None
+    summary = payload.get("summary")
+    if isinstance(summary, Mapping):
+        cross_hz = summary.get("crossover_freq_hz")
+        if isinstance(cross_hz, (int, float)) and math.isfinite(cross_hz) and cross_hz > 0:
+            target_hz = float(cross_hz)
+        else:
+            cross_mhz = summary.get("gnd_rl_crossover_mhz")
+            if isinstance(cross_mhz, (int, float)) and math.isfinite(cross_mhz) and cross_mhz > 0:
+                target_hz = float(cross_mhz) * 1.0e6
+    if target_hz is None and isinstance(markers, Mapping):
+        rl_hz = markers.get("rl_crossover_hz")
+        if isinstance(rl_hz, (int, float)) and math.isfinite(rl_hz) and rl_hz > 0:
+            target_hz = float(rl_hz)
+    if target_hz is not None and frequencies_hz:
+        limit = min(len(frequencies_hz), n_frames)
+        return min(range(limit), key=lambda i: abs(float(frequencies_hz[i]) - target_hz))
+    return n_frames // 2
+
+
 class BridgeServer(ThreadingHTTPServer):
     """Multi-threaded HTTP bridge integrating caches, daemon, lease, OTA, MCP, and observability."""
 
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    request_queue_size = 64
 
     def server_bind(self) -> None:
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -7654,6 +7748,9 @@ class BridgeServer(ThreadingHTTPServer):
         self.life = Lifecycle(os.environ.get("EPRJPHYS_MANAGED")=="1")
         self.progressive_jobs = ProgressiveJobRegistry()
         self.result_pages = ResultPages()
+        self._gnd_frame_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._gnd_frame_cache_lock = threading.Lock()
+        self._gnd_frame_cache_max_scans: int = _GND_FRAME_CACHE_MAX_SCANS
         self._started_mono: float = time.monotonic()
         self._total_requests_handled: int = 0
         self._shutdown_event_emitted: bool = False
@@ -7779,6 +7876,8 @@ class BridgeServer(ThreadingHTTPServer):
     def clear_ota_affected_caches(self) -> None:
         with self.topology_lock:
             self.topology_cache.clear()
+        with self._gnd_frame_cache_lock:
+            self._gnd_frame_cache.clear()
         self.coordinator.clear_cache()
         with self.board_cache._lock:
             entries = list(self.board_cache._entries.values())
@@ -7789,6 +7888,140 @@ class BridgeServer(ThreadingHTTPServer):
         self.return_path_cache.clear()
         self.impedance_cache.clear()
         self.layout_audit_cache.clear()
+
+    def decouple_gnd_scan_payload(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        cursor_freq_hz: float | None = None,
+        vault_fp: str | None = None,
+    ) -> dict[str, Any]:
+        """Extract heavy GND frequency frames into bounded LRU cache and emit lazy stubs.
+
+        Keeps only the single default cursor frame inline for instant first paint,
+        replaces other ``field_snapshots["frames"]`` entries with lightweight metadata
+        stubs, and omits redundant legacy 2D ``snapshots`` grids whenever the packed
+        ``grid`` descriptor is present. Direct Python callers are unaffected.
+        """
+        fs = payload.get("field_snapshots")
+        if not isinstance(fs, Mapping):
+            return dict(payload)
+        raw_frames_seq = fs.get("frames")
+        if not isinstance(raw_frames_seq, Sequence) or isinstance(raw_frames_seq, (str, bytes)):
+            return dict(payload)
+        raw_frames = list(raw_frames_seq)
+        n_frames = len(raw_frames)
+        if n_frames == 0:
+            return dict(payload)
+
+        raw_freqs = payload.get("frequencies_hz")
+        freqs: tuple[float, ...] = (
+            tuple(float(f) for f in raw_freqs)
+            if isinstance(raw_freqs, Sequence) and not isinstance(raw_freqs, (str, bytes))
+            else ()
+        )
+        default_idx = _select_default_gnd_frame_index(
+            payload, freqs, n_frames, cursor_freq_hz=cursor_freq_hz
+        )
+        scan_id = uuid.uuid4().hex[:16]
+        owner_vault = vault_key_fingerprint() if vault_fp is None else str(vault_fp)
+        with self._gnd_frame_cache_lock:
+            self._gnd_frame_cache[scan_id] = {
+                "vault": owner_vault,
+                "frames": raw_frames,
+                "frequencies_hz": freqs,
+            }
+            self._gnd_frame_cache.move_to_end(scan_id)
+            while len(self._gnd_frame_cache) > self._gnd_frame_cache_max_scans:
+                self._gnd_frame_cache.popitem(last=False)
+
+        slim_frames: list[dict[str, Any]] = []
+        for idx, frame in enumerate(raw_frames):
+            freq_val = freqs[idx] if idx < len(freqs) else None
+            if idx == default_idx:
+                inline = dict(frame) if isinstance(frame, Mapping) else {}
+                inline["freq_index"] = idx
+                if freq_val is not None:
+                    inline.setdefault("freq_hz", freq_val)
+                inline["lazy"] = False
+                slim_frames.append(inline)
+            else:
+                stub: dict[str, Any] = {
+                    "freq_index": idx,
+                    "lazy": True,
+                }
+                if freq_val is not None:
+                    stub["freq_hz"] = freq_val
+                if isinstance(frame, Mapping):
+                    for key, val in frame.items():
+                        if key in _GND_LAZY_FRAME_STRIP_KEYS or key in stub:
+                            continue
+                        if val is None or isinstance(val, (int, float, bool)):
+                            stub[key] = val
+                slim_frames.append(stub)
+
+        new_fs = dict(fs)
+        new_fs["frames"] = slim_frames
+        if new_fs.get("grid"):
+            # Modern clients decode packed `grid` + `frames`; legacy 2D float `snapshots`
+            # add 440 KB–3 MB of redundant JSON arrays.
+            new_fs["snapshots"] = {}
+        new_fs["lazy_frames"] = True
+        new_fs["scan_id"] = scan_id
+        new_fs["frame_endpoint"] = "/api/v1/gnd-return/frame"
+        new_fs["total_frames"] = n_frames
+        new_fs["default_frame_index"] = default_idx
+
+        out = dict(payload)
+        out["field_snapshots"] = new_fs
+        return out
+
+    def get_gnd_frame(
+        self,
+        scan_id: str,
+        *,
+        freq_index: int | None = None,
+        freq_hz: float | None = None,
+        vault_fp: str | None = None,
+    ) -> tuple[int, float | None, dict[str, Any]] | None:
+        """Fetch one cached GND field frame by scan_id and freq_index (or nearest freq_hz)."""
+        owner_vault = vault_key_fingerprint() if vault_fp is None else str(vault_fp)
+        with self._gnd_frame_cache_lock:
+            entry = self._gnd_frame_cache.get(scan_id)
+            if entry is None or not secrets.compare_digest(entry["vault"], owner_vault):
+                return None
+            self._gnd_frame_cache.move_to_end(scan_id)
+            frames: list[Any] = entry["frames"]
+            freqs: tuple[float, ...] = entry["frequencies_hz"]
+
+        n_frames = len(frames)
+        if n_frames == 0:
+            return None
+        if freq_index is not None:
+            if not 0 <= freq_index < n_frames:
+                return None
+            idx = freq_index
+        elif freq_hz is not None:
+            if freqs:
+                limit = min(len(freqs), n_frames)
+                idx = min(range(limit), key=lambda i: abs(freqs[i] - freq_hz))
+            else:
+                idx = 0
+        else:
+            return None
+
+        raw_frame = frames[idx]
+        freq_val = freqs[idx] if idx < len(freqs) else (
+            float(raw_frame["freq_hz"])
+            if isinstance(raw_frame, Mapping) and raw_frame.get("freq_hz") is not None
+            else None
+        )
+        frame_out = dict(raw_frame) if isinstance(raw_frame, Mapping) else {}
+        frame_out["freq_index"] = idx
+        if freq_val is not None:
+            frame_out.setdefault("freq_hz", freq_val)
+        frame_out["lazy"] = False
+        return idx, freq_val, frame_out
 
     def ota_busy_count(self) -> int:
         with self._state_lock:
@@ -8059,8 +8292,12 @@ def _study_copper_edits(board, data, net, patches=()):
     for i, item in enumerate([*patches, *edits]):
         if not isinstance(item, Mapping) or not _is_widen_patch_dict(item):
             raise BridgeValidationError("Use candidate_vias for barrel edits.")
-        if widening_disabled(str(item.get("kind") or "widen_trace").strip().lower()):
+        raw_kind = str(item.get("kind") or "widen_trace").strip().lower()
+        if widening_disabled(raw_kind):
             continue
+        if raw_kind in {PatchKind.ADD_COPPER_STRAP.value, PatchKind.SHOVE_TRACE.value}:
+            _parse_candidate_patch_dict(item, default_net=net, default_layer="", index=i)
+            raise RebuildRequiredError("Cannot bind widening to an existing study trace.")
         nested = item.get("params")
         segments = item.get(
             "segments_mm", nested.get("segments_mm") if isinstance(nested, Mapping) else None
@@ -8096,6 +8333,191 @@ def _study_copper_edits(board, data, net, patches=()):
     return cells, widths
 
 
+def _translate_dc_preview_rebuild_zh(
+    raw_error: str,
+    patches: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    low = (raw_error or "").lower()
+    kinds = {
+        str(p.get("kind") or "").strip().lower()
+        for p in patches
+        if isinstance(p, Mapping)
+    }
+    if "add_copper_strap" in kinds and "cannot bind widening" in low:
+        return (
+            "细颈并联补铜会新增跨网格铜皮连接，超出固定晶格增量预览范围，"
+            "请使用「先试算」执行完整网格重算。"
+        )
+    if "shove_trace" in kinds and "cannot bind widening" in low:
+        return (
+            "推挤避让或泪滴补铜改变了走线中心线与铺铜轮廓，超出固定晶格增量预览范围，"
+            "请使用「先试算」执行完整网格重算。"
+        )
+    if "cannot bind widening" in low or "do not match a study trace" in low:
+        return "当前铜皮或走线改动无法绑定到固定晶格原走线段，请使用「先试算」执行完整网格重算。"
+    if "outside the existing mesh" in low:
+        return "新增过孔连接了原网格外的铜皮或焊盘区域，请使用「先试算」执行完整网格重算。"
+    if "active island set" in low:
+        return (
+            "新增过孔桥接了原先独立的铜皮孤岛，拓扑连通域已改变，"
+            "请使用「先试算」执行完整网格重算。"
+        )
+    if "complete dc load case" in low:
+        return (
+            "固定晶格压降预览要求全部负载焊盘均与供电端连通，"
+            "请先检查孤立焊盘或使用「先试算」评估已连通主铜区。"
+        )
+    if "circular contact projections" in low:
+        return (
+            "启用圆形端口接触校准时修改铜皮几何需重建接触投影，"
+            "请使用「先试算」执行完整网格重算。"
+        )
+    return raw_error or "当前修改超出固定晶格增量预览范围，请使用「先试算」执行完整重算。"
+
+
+def _format_pin_with_layer_zh(board: BoardGeometry, net: str, pin_name: str) -> str:
+    for pad in board.pads_on_net(net):
+        cand = f"{pad.refdes}.{pad.pin}" if pad.pin else pad.refdes
+        if cand == pin_name:
+            l_zh = layer_display_name(pad.layer)
+            return f"{l_zh} {pin_name}" if l_zh else pin_name
+    return pin_name
+
+
+def _raise_explained_dc_preview_disconnect(
+    exc: ValueError,
+    *,
+    board: BoardGeometry,
+    target_net: str,
+    srcs: list[str],
+    snks: list[str],
+    voltage_v: float,
+    current_a: float,
+    sink_currents: Mapping[str, float] | None,
+    sink_weights: Mapping[str, float] | None,
+    dx_mm: float,
+    grid_limit: int,
+    grid: Any,
+) -> None:
+    disconnected_pins: list[str] = []
+    connected_pins: list[str] = []
+    with contextlib.suppress(Exception):
+        probe = CachedDCIRModel.from_board(
+            board,
+            net=target_net,
+            source_refs=srcs,
+            sink_refs=snks,
+            v_source=voltage_v,
+            total_current_a=current_a,
+            sink_currents=sink_currents,
+            sink_weights=sink_weights,
+            dx_mm=dx_mm,
+            max_grid_cells=grid_limit,
+            discretization=grid,
+            ignore_disconnected_sinks=True,
+        )
+        disconnected_pins = list(probe.skipped_sinks)
+        connected_pins = [term.name for term, _, _ in probe.active_sink_entries]
+
+    if not disconnected_pins:
+        m = re.search(r"Sink terminal '([^']+)' on layer '([^']+)'", str(exc))
+        if m:
+            pin_tok, layer_tok = m.group(1), m.group(2)
+            l_zh = layer_display_name(layer_tok)
+            disc_zh = f"{l_zh} {pin_tok}" if l_zh else pin_tok
+            disconnected_pins = [pin_tok]
+        else:
+            disc_zh = "部分负载焊盘"
+    else:
+        shown = [_format_pin_with_layer_zh(board, target_net, p) for p in disconnected_pins[:4]]
+        more = f" 等 {len(disconnected_pins)} 个焊盘" if len(disconnected_pins) > 4 else ""
+        disc_zh = "、".join(shown) + more
+
+    src_txt = "、".join(srcs[:4]) if srcs else "供电端"
+    if connected_pins:
+        pin_short = "、".join(disconnected_pins[:4]) + (
+            f" 等 {len(disconnected_pins)} 处" if len(disconnected_pins) > 4 else ""
+        )
+        total_pins = len(connected_pins) + len(disconnected_pins)
+        msg = (
+            f"电源网络 {target_net} 存在未连通的孤立负载焊盘"
+            f"（{disc_zh} 与所有电压源 {src_txt} 不连通）。"
+            f"范围差异说明：「预览压降」采用全负载引脚严格连通模型"
+            f"（检查全部 {total_pins} 个负载焊盘），检测到开路孤岛时终止增量预览；"
+            f"而「先试算」仅在已连通主铜区（其余 {len(connected_pins)} 个已导通负载焊盘）"
+            f"上重算并自动跳过 {pin_short}。"
+        )
+        raise BridgeValidationError(
+            msg,
+            error_code="DISCONNECTED_SINKS",
+            user_title="电源网络存在孤立未连通焊盘（预览压降未通过）",
+            user_message=msg,
+            hints=[
+                (
+                    f"请在嘉立创 EDA 中检查 {disc_zh} 是否存在未布通飞线、"
+                    "孤立铜皮或缺失换层过孔（系统不会掩盖真实开路孤岛）。"
+                ),
+                (
+                    "若该引脚暂未布线、仅需评估当前已连通主铜区的局部补铜或加宽收益，"
+                    "请参考「先试算」（已连通主铜区模型）结果。"
+                ),
+            ],
+            recoverable=True,
+        ) from exc
+
+    msg_all = (
+        f"电源网络 {target_net} 未完全连通"
+        f"（{disc_zh} 等全部负载焊盘与供电端 {src_txt} 均无导电通路），"
+        "无法形成直流电流回路。"
+    )
+    raise BridgeValidationError(
+        msg_all,
+        error_code="DISCONNECTED_SINKS",
+        user_title="电源网络未完全连通",
+        user_message=msg_all,
+        hints=[
+            "在嘉立创 EDA 中检查该电源网络是否还有未布通的飞线或未重铺的铜皮。",
+            "确认多层板上下层电源铜皮之间已打过孔连接后，点击「同步并检查」重试。",
+        ],
+        recoverable=True,
+    ) from exc
+
+
+def _build_what_if_model_scope(
+    before_bundle: BoardAnalysisBundle,
+    after_bundle: BoardAnalysisBundle,
+) -> dict[str, Any]:
+    before_skipped = sorted(before_bundle.ir_result.skipped_sinks)
+    after_skipped = sorted(after_bundle.ir_result.skipped_sinks)
+    connected_pins = sorted(before_bundle.ir_result.sink_voltages_v.keys())
+    before_skipped_zh = [
+        _format_pin_with_layer_zh(before_bundle.board, before_bundle.target_net, p)
+        for p in before_skipped
+    ]
+    if before_skipped:
+        skipped_txt = "、".join(before_skipped_zh[:4]) + (
+            f" 等 {len(before_skipped_zh)} 个焊盘" if len(before_skipped_zh) > 4 else ""
+        )
+        note_zh = (
+            f"求解范围：已连通主铜区全量重算（已自动跳过未连通孤立焊盘 {skipped_txt}，"
+            f"按其余 {len(connected_pins)} 个已导通负载焊盘分摊总电流）。"
+        )
+    else:
+        note_zh = (
+            f"求解范围：全网已连通铜区全量重算（全部 {len(connected_pins)} 个负载焊盘均已导通）。"
+        )
+    return {
+        "mode": "connected_main_island_rebuild",
+        "label_zh": "已连通主铜区全量重算",
+        "ignores_disconnected_sinks": True,
+        "skipped_sinks": before_skipped,
+        "skipped_sinks_display_zh": before_skipped_zh,
+        "after_skipped_sinks": after_skipped,
+        "connected_sink_count": len(connected_pins),
+        "active_source_refs": list(before_bundle.source_refs),
+        "active_sink_refs": list(before_bundle.sink_refs),
+        "scope_note_zh": note_zh,
+    }
 def _study_board(entry: CachedBoardEntry) -> BoardGeometry:
     preset = entry.intent.stackup_preset if entry.intent else None
     if preset and entry.board.stackup_preset != preset:
@@ -8236,6 +8658,21 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     ).hexdigest()[:24]
 
     study_cache_hit = False
+    strict_scope = {
+        "mode": "strict_all_pins_fixed_lattice",
+        "label_zh": "固定晶格全引脚严格连通预览",
+        "ignores_disconnected_sinks": False,
+        "skipped_sinks": [],
+        "active_source_refs": list(srcs),
+        "active_sink_refs": list(snks),
+        "scope_note_zh": (
+            "求解范围：固定晶格全负载引脚严格连通校验（要求所有负载焊盘均与供电端导通）。"
+        ),
+    }
+    raw_edit_list = [
+        *widen_patches,
+        *(data.get("candidate_patches") if isinstance(data.get("candidate_patches"), list) else ()),
+    ]
     try:
         with entry.study_lock:
             study = entry.dc_via_studies.get(study_key)
@@ -8245,19 +8682,38 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 grid = entry.get_discretization(
                     dx_mm, grid_limit, preset=entry.intent.stackup_preset
                 )
-                model = CachedDCIRModel.from_board(
-                    board,
-                    net=target_net,
-                    source_refs=srcs,
-                    sink_refs=snks,
-                    v_source=voltage_v,
-                    total_current_a=current_a,
-                    sink_currents=options.get("sink_currents"),
-                    sink_weights=options.get("sink_weights"),
-                    dx_mm=dx_mm,
-                    max_grid_cells=grid_limit,
-                    discretization=grid,
-                )
+                try:
+                    model = CachedDCIRModel.from_board(
+                        board,
+                        net=target_net,
+                        source_refs=srcs,
+                        sink_refs=snks,
+                        v_source=voltage_v,
+                        total_current_a=current_a,
+                        sink_currents=options.get("sink_currents"),
+                        sink_weights=options.get("sink_weights"),
+                        dx_mm=dx_mm,
+                        max_grid_cells=grid_limit,
+                        discretization=grid,
+                    )
+                except ValueError as exc:
+                    err_low = str(exc).lower()
+                    if "electrically disconnected" in err_low or "all sink terminals" in err_low:
+                        _raise_explained_dc_preview_disconnect(
+                            exc,
+                            board=board,
+                            target_net=target_net,
+                            srcs=srcs,
+                            snks=snks,
+                            voltage_v=voltage_v,
+                            current_a=current_a,
+                            sink_currents=options.get("sink_currents"),
+                            sink_weights=options.get("sink_weights"),
+                            dx_mm=dx_mm,
+                            grid_limit=grid_limit,
+                            grid=grid,
+                        )
+                    raise
                 if not np.isclose(model.total_sink_current, current_a, atol=1e-12, rtol=1e-9):
                     raise BridgeValidationError("Sink currents must sum to the rail current.")
                 study = DcViaStudy(
@@ -8269,13 +8725,17 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             cells, widths = _study_copper_edits(entry.board, data, target_net, widen_patches)
             trial = study.preview(via_specs, copper_cells=cells, trace_widths_mm=widths)
     except RebuildRequiredError as exc:
+        raw_err = str(exc)
+        user_msg_zh = _translate_dc_preview_rebuild_zh(raw_err, raw_edit_list)
         payload = {
             "ok": False,
             "mode": "dc_via_study",
             "rebuild_required": True,
             **field_evidence(origins, dx_mm, conditions, rebuild=True),
             "error_code": "REBUILD_REQUIRED",
-            "error": str(exc),
+            "error": raw_err,
+            "user_message": user_msg_zh,
+            "model_scope": strict_scope,
             "board_token": entry.board_token,
             "net": target_net,
             "study_cache_hit": study_cache_hit,
@@ -8290,6 +8750,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         "ok": True,
         "mode": "dc_via_study",
         "rebuild_required": False,
+        "model_scope": strict_scope,
         **field_evidence(
             origins, dx_mm, conditions, residual=float(trial.residual),
             effective_dx_mm=study._model.dx_mm,
@@ -9030,6 +9491,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 obs_result = self._handle_job_progress(
                     query.get("job_id", [""])[0], since_seq=query.get("since_seq", ["0"])[0]
                 )
+                return
+
+            if path == "/api/v1/gnd-return/frame":
+                obs_result = self._handle_gnd_return_frame(query)
                 return
 
             if path == "/api/v1/jobs/list":
@@ -11306,7 +11771,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 job.status = "running"
             with progressive_tracker_scope(job.tracker):
                 final_meta = compute(job)
-                registry.finish(job.job_id, final_meta)
+                registry.finish(job.job_id, final_meta, immutable=True)
 
         def run():
             # The POST collector is finalized as soon as the acknowledgement goes out.
@@ -11338,7 +11803,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                             exc, error_code=code, user_message=getattr(exc, "user_message", None)
                         )
                         error["code"] = error["error_code"]
-                        registry.fail(job.job_id, error)
+                        registry.fail(job.job_id, error, immutable=True)
             finally:
                 reset_timing_collector(token)
 
@@ -11376,7 +11841,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     self.server.scheduler.cancel(job.owner, job.scheduler_id)
                 payload = {"ok": True, "job_id": job_id, "status": job.status}
             else:
-                payload = registry.poll(job_id, vault_key_fingerprint(), int(since_seq))
+                payload = registry.poll(
+                    job_id, vault_key_fingerprint(), int(since_seq), copy_payload=False
+                )
         except KeyError:
             self._send_json(404, {"ok": False, "error_code": "JOB_NOT_FOUND"})
             return {"ok": False}
@@ -12282,7 +12749,9 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             def _response(result):
                 payload = {"ok": True, "board_token": entry.board_token, **result}
                 _stamp_performance_metadata(payload, perf_budget)
-                return payload
+                return self.server.decouple_gnd_scan_payload(
+                    payload, cursor_freq_hz=cfg.cursor_freq_hz
+                )
 
             def _solve(job=None):
                 with self.server.solve_semaphore, entry.mountings.scope(entry.board):
@@ -12311,7 +12780,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     if not HAS_PROGRESSIVE_CORE:
                         job.tracker.finish_stage("freq_batch")
                     job.start("gnd_scan_full")
-                    job.publish("gnd_scan_full", payload)
+                    job.publish("gnd_scan_full", payload, immutable=True)
                     return {}
                 return payload
 
@@ -12355,6 +12824,55 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 )
         self._send_json(HTTPStatus.OK, payload)
         return payload
+
+    def _handle_gnd_return_frame(self, query: Mapping[str, list[str]]) -> dict[str, Any]:
+        scan_id = (query.get("scan_id") or [""])[0].strip()
+        if not scan_id:
+            raise BridgeValidationError("Missing scan_id.")
+
+        raw_idx = (query.get("freq_index") or [""])[0].strip()
+        raw_hz = (query.get("freq_hz") or [""])[0].strip()
+        freq_index: int | None = None
+        freq_hz: float | None = None
+        if raw_idx:
+            if not re.fullmatch(r"-?[0-9]{1,9}", raw_idx):
+                raise BridgeValidationError("Invalid freq_index.")
+            freq_index = int(raw_idx)
+        elif raw_hz:
+            try:
+                freq_hz = float(raw_hz)
+            except ValueError as exc:
+                raise BridgeValidationError("Invalid freq_hz.") from exc
+            if not math.isfinite(freq_hz) or freq_hz < 0.0:
+                raise BridgeValidationError("Invalid freq_hz.")
+        else:
+            raise BridgeValidationError("Provide freq_index or freq_hz.")
+
+        resolved = self.server.get_gnd_frame(
+            scan_id, freq_index=freq_index, freq_hz=freq_hz
+        )
+        if resolved is None:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {
+                    "ok": False,
+                    "error_code": "GND_FRAME_NOT_FOUND",
+                    "error": "Ground return frame not found or scan cache evicted.",
+                },
+            )
+            return {"ok": False, "scan_id": scan_id}
+
+        idx, freq_val, frame_out = resolved
+        resp: dict[str, Any] = {
+            "ok": True,
+            "scan_id": scan_id,
+            "freq_index": idx,
+            "frame": frame_out,
+        }
+        if freq_val is not None:
+            resp["freq_hz"] = freq_val
+        self._send_json(HTTPStatus.OK, resp)
+        return {"ok": True, "scan_id": scan_id, "freq_index": idx}
 
     def _handle_study_preview(self, body: bytes, *, dc: bool) -> dict[str, Any]:
         data = self._decode_json_object(body)
@@ -12551,6 +13069,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             after_patch_res = _generate_bridge_patches(entry, after_bundle, rule_overrides=wf_rules)
             after_patches, _ = _format_patches_payload(after_patch_res)
 
+            local_roi = evaluate_whatif_local_roi(
+                before_bundle.ir_result,
+                after_bundle.ir_result,
+                virtual_patches,
+                applied_patch_ids=vsummary.applied_patch_ids,
+                before_coupled=before_bundle.coupled_result,
+                after_coupled=after_bundle.coupled_result,
+            )
+            model_scope = _build_what_if_model_scope(before_bundle, after_bundle)
+
             payload: dict[str, Any] = {
                 "ok": True,
                 "board_token": entry.board_token,
@@ -12578,6 +13106,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "before": before_m,
                 "after": after_m,
                 "delta": delta_m,
+                "local_roi": local_roi,
+                "model_scope": model_scope,
                 "patches": after_patches,
             }
             if bool(data.get("include_heatmaps", False)):
@@ -12628,12 +13158,37 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         after_patch_res = _generate_bridge_patches(entry, wf.after_bundle, rule_overrides=wf_rules)
         after_patches, _ = _format_patches_payload(after_patch_res)
 
+        via_roi_inputs: list[ Any ] = []
+        if candidate_vias and len(candidate_vias) == len(wf.injected_vias):
+            for raw_cv, inj_v in zip(candidate_vias, wf.injected_vias, strict=False):
+                merged_cv = dict(raw_cv)
+                merged_cv.setdefault("x_mm", inj_v.x_mm)
+                merged_cv.setdefault("y_mm", inj_v.y_mm)
+                merged_cv.setdefault("drill_mm", inj_v.drill_mm)
+                merged_cv.setdefault("pad_mm", inj_v.pad_mm)
+                merged_cv.setdefault("start_layer", inj_v.start_layer)
+                merged_cv.setdefault("end_layer", inj_v.end_layer)
+                via_roi_inputs.append(merged_cv)
+        else:
+            via_roi_inputs = list(candidate_vias or wf.injected_vias)
+
+        local_roi_via = evaluate_whatif_local_roi(
+            wf.before_bundle.ir_result,
+            wf.after_bundle.ir_result,
+            via_roi_inputs,
+            before_coupled=wf.before_bundle.coupled_result,
+            after_coupled=wf.after_bundle.coupled_result,
+        )
+        model_scope_via = _build_what_if_model_scope(wf.before_bundle, wf.after_bundle)
+
         payload = {
             "ok": True,
             "board_token": entry.board_token,
             **wf.to_dict(),
             "applied_patches_count": len(wf.injected_vias),
             "widened_traces_count": 0,
+            "local_roi": local_roi_via,
+            "model_scope": model_scope_via,
             "patches": after_patches,
         }
         if bool(data.get("include_heatmaps", False)):
@@ -12996,7 +13551,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 result = report.to_dict()
                 payload = _response(result)
                 if job is not None:
-                    job.emit("rails_full", payload)
+                    job.emit("rails_full", payload, immutable=True)
                     job.check()
                 with entry._rail_cache_lock:
                     entry.rail_scan_cache[scan_key] = result

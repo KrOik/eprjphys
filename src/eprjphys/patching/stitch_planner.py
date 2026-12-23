@@ -38,6 +38,37 @@ class UnfixableSpot:
     y_mm: float
     reason: str
     layer: str = ""
+    sub_reason: str = ""
+    conflict_detail: str = ""
+    spacing_deficit_mm: float | None = None
+    reason_zh: str = ""
+    remedy_zh: str = ""
+
+
+_LAYER_ZH_MAP: dict[str, str] = {
+    "toplayer": "顶层",
+    "top": "顶层",
+    "top layer": "顶层",
+    "f.cu": "顶层",
+    "bottomlayer": "底层",
+    "bottom": "底层",
+    "bot": "底层",
+    "bottom layer": "底层",
+    "b.cu": "底层",
+}
+
+
+def _layer_zh(layer: str | None) -> str:
+    if not layer:
+        return ""
+    raw = str(layer).strip()
+    mapped = _LAYER_ZH_MAP.get(raw.lower())
+    if mapped:
+        return mapped
+    if raw.lower().startswith("innerlayer"):
+        suffix = raw[10:].strip()
+        return f"内层{suffix}" if suffix else "内层"
+    return raw
 
 
 @dataclass
@@ -235,12 +266,36 @@ class _Placement:
         self.voids = defaultdict(list)
         board = scene.board
         solids = [(pad_shape(p), p.net, p.layer, True) for p in board.pads]
+        solid_meta: list[tuple[str, str, str | None, str | None]] = [
+            (
+                "pad",
+                f"{p.refdes}.{p.pin}"
+                if (p.refdes and p.pin)
+                else (p.refdes or p.net or "焊盘"),
+                p.net,
+                p.layer,
+            )
+            for p in board.pads
+        ]
         solids += [
             (Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2), v.net, None, True) for v in scene.holes
+        ]
+        solid_meta += [
+            (
+                "via",
+                (f"通孔焊盘({v.net})" if getattr(v, "is_tht_pad", False) else f"过孔({v.net})")
+                if v.net
+                else ("通孔焊盘" if getattr(v, "is_tht_pad", False) else "过孔"),
+                v.net,
+                None,
+            )
+            for v in scene.holes
         ]
         # Virtual edits append only. Reuse the exact same GEOS buffers at later stages.
         if not hasattr(scene, "trace_obstacles"):
             scene.trace_obstacles = []
+        if not hasattr(scene, "trace_obstacle_meta"):
+            scene.trace_obstacle_meta = []
         for i in range(len(scene.trace_obstacles), len(board.traces)):
             if i % 512 == 0:
                 check_solver_cancelled()
@@ -248,13 +303,26 @@ class _Placement:
             scene.trace_obstacles.append(
                 (LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2), t.net, t.layer, False)
             )
+            scene.trace_obstacle_meta.append(
+                ("trace", f"走线({t.net})" if t.net else "走线", t.net, t.layer)
+            )
+        if len(scene.trace_obstacle_meta) < len(board.traces):
+            for i in range(len(scene.trace_obstacle_meta), len(board.traces)):
+                t = board.traces[i]
+                scene.trace_obstacle_meta.append(
+                    ("trace", f"走线({t.net})" if t.net else "走线", t.net, t.layer)
+                )
         solids.extend(scene.trace_obstacles[: len(board.traces)])
-        solids += [
+        solid_meta.extend(scene.trace_obstacle_meta[: len(board.traces)])
+        keepout_entries = [
             (Polygon(k.exterior_mm).buffer(0), None, None, True)
             for k in board.keepouts
             if len(k.exterior_mm) >= 3
         ]
+        solids += keepout_entries
+        solid_meta += [("keepout", "禁布区", None, None) for _ in keepout_entries]
         self.solids = solids
+        self.solid_meta = solid_meta
         self._owners = None
         self._trace_nets = np.asarray(
             [None if hard else owner for _, owner, _, hard in solids], dtype=object
@@ -406,8 +474,406 @@ class _Placement:
         self.plan.patches.append(patch)
         return Via(net, x, y, size[1], size[0], top, bottom)
 
-    def block(self, net, xy, reason, layer=""):
-        self.plan.blocked.append(UnfixableSpot(self.step, net, *xy, reason, layer))
+    def block(
+        self,
+        net,
+        xy,
+        reason,
+        layer="",
+        *,
+        sub_reason="",
+        conflict_detail="",
+        spacing_deficit_mm=None,
+        reason_zh="",
+        remedy_zh="",
+    ):
+        self.plan.blocked.append(
+            UnfixableSpot(
+                self.step,
+                net,
+                float(xy[0]),
+                float(xy[1]),
+                reason,
+                layer,
+                sub_reason=sub_reason,
+                conflict_detail=conflict_detail,
+                spacing_deficit_mm=(
+                    round(float(spacing_deficit_mm), 4)
+                    if spacing_deficit_mm is not None and math.isfinite(float(spacing_deficit_mm))
+                    else None
+                ),
+                reason_zh=reason_zh,
+                remedy_zh=remedy_zh,
+            )
+        )
+
+
+def _diagnose_site_conflict(place: _Placement, net: str, xy: tuple[float, float], size=None):
+    """Identify the tightest geometric constraint blocking a via placement at `xy`."""
+    min_size = size or place.sizes[-1]
+    pad_mm, drill_mm = float(min_size[0]), float(min_size[1])
+    req_r = place.via_keepout_radius(min_size)
+    pt = Point(xy)
+    disc = pt.buffer(req_r)
+    scene = place.scene
+
+    if scene.outline is not None and not scene.outline.covers(disc):
+        edge_dist = (
+            float(scene.outline.boundary.distance(pt))
+            if scene.outline.covers(pt)
+            else 0.0
+        )
+        deficit = max(0.005, req_r - edge_dist)
+        return (
+            "board_edge_clearance",
+            f"距板框或槽孔边界仅 {edge_dist:.2f} mm（焊盘半径+安全间距需 ≥{req_r:.2f} mm）",
+            deficit,
+            f"距板框边界净空不足（差 {deficit:.2f} mm）",
+            f"建议减小缝合过孔外径（当前最小 {pad_mm:.2f}/{drill_mm:.2f} mm）或放宽板边安全间距",
+        )
+
+    best_hit: tuple[float, str, str, str | None, str | None] | None = None
+    search_shape = pt.buffer(req_r + 0.05)
+    for idx in place.tree.query(search_shape, predicate="intersects"):
+        geom, other, on_layer, hard = place.solids[idx]
+        if other != net or hard:
+            dist = float(geom.distance(pt))
+            if dist < req_r + 1e-6:
+                kind, label, owner_net, obs_layer = place.solid_meta[idx]
+                cand = (dist, kind, label, owner_net, obs_layer)
+                if best_hit is None or cand[0] < best_hit[0]:
+                    best_hit = cand
+
+    i_b, j_b = place._bucket(xy)
+    neighbors = [(r, c) for r in range(i_b - 1, i_b + 2) for c in range(j_b - 1, j_b + 2)]
+    for cell in neighbors:
+        for g, owner, is_hole in place.extra.get(cell, ()):
+            if owner != net or is_hole:
+                dist = float(g.distance(pt))
+                if dist < req_r + 1e-6:
+                    kind = "via" if is_hole else "trace"
+                    label = f"已规划过孔({owner})" if is_hole else f"扇出短线({owner})"
+                    cand = (dist, kind, label, owner, None)
+                    if best_hit is None or cand[0] < best_hit[0]:
+                        best_hit = cand
+
+    if best_hit is not None:
+        dist, kind, label, owner_net, obs_layer = best_hit
+        deficit = max(0.005, req_r - dist)
+        layer_prefix = f"{_layer_zh(obs_layer)} " if obs_layer else ""
+        if kind == "keepout":
+            return (
+                "keepout_clearance",
+                f"落入或紧邻禁布区（安全间距差 {deficit:.2f} mm）",
+                deficit,
+                f"受禁布区阻挡（净空差 {deficit:.2f} mm）",
+                "建议避开禁布区，或在 EDA 中核对禁布区边界",
+            )
+        if kind == "pad":
+            same_tag = "同网" if owner_net == net else "邻近"
+            return (
+                "pad_clearance",
+                (
+                    f"距{layer_prefix}{same_tag}焊盘 {label} 净空不足"
+                    f"（需安全间距 ≥{place.clearance:.2f} mm，差 {deficit:.2f} mm）"
+                ),
+                deficit,
+                f"与{layer_prefix}焊盘 {label} 间距不足（差 {deficit:.2f} mm）",
+                f"建议减小过孔焊盘外径（当前 {pad_mm:.2f} mm）或适当增大缝合间距",
+            )
+        if kind == "trace":
+            return (
+                "foreign_trace_clearance",
+                (
+                    f"距{layer_prefix}{label} 净空不足"
+                    f"（需安全间距 ≥{place.clearance:.2f} mm，差 {deficit:.2f} mm）"
+                ),
+                deficit,
+                f"与{layer_prefix}{label} 净空不足（差 {deficit:.2f} mm）",
+                f"建议减小缝合过孔外径（当前 {pad_mm:.2f} mm）、微调邻近信号走线或放宽缝合间距",
+            )
+        return (
+            "via_spacing_deficit",
+            f"距邻近{label} 焊盘环宽/孔间距不足（需中心距 ≥{req_r:.2f}+r mm，差 {deficit:.2f} mm）",
+            deficit,
+            f"与邻近{label} 孔距不足（差 {deficit:.2f} mm）",
+            (
+                f"该处周围已有过孔，建议增大缝合孔距或减小过孔外径"
+                f"（当前 {pad_mm:.2f}/{drill_mm:.2f} mm）"
+            ),
+        )
+
+    for key, g in place._foreign(disc, net):
+        nearby = [
+            v
+            for cell in neighbors
+            for v in place.voids.get((key, cell), ())
+            if v.distance(pt) < 3 * req_r
+        ]
+        if nearby:
+            g = g.difference(shp.union_all(nearby))
+        if _cuts(g, disc, req_r):
+            fk_net, fk_layer = key
+            fk_layer_zh = _layer_zh(fk_layer)
+            return (
+                "foreign_pour_neck_split",
+                f"过孔反焊盘隔离圈会割断 {fk_layer_zh} 异网铺铜 ({fk_net}) 的狭窄连接走廊",
+                None,
+                f"打孔反焊盘会割断 {fk_layer_zh} 异网铺铜 ({fk_net}) 细颈",
+                f"建议加宽 {fk_layer_zh} 上的 {fk_net} 铺铜走廊，或减小缝合过孔外径与安全间距",
+            )
+
+    return None
+
+
+def _diagnose_pour_stitch_block(
+    place: _Placement,
+    fields: list,
+    field_idx: int,
+    xy: tuple[float, float],
+    sl: tuple[slice, slice],
+    reach: np.ndarray,
+    limit_mm: float,
+) -> dict:
+    """Explain why `no_legal_stitch` occurred for an uncovered pour region."""
+    f = fields[field_idx]
+    net = f.net
+    layer = f.layer
+    layer_zh = _layer_zh(layer)
+    scene = place.scene
+    grid = scene.grid
+    min_size = place.sizes[-1]
+    other_layers = [_layer_zh(other.layer) for other in fields if other.layer != layer]
+    other_desc = "/".join(other_layers) if other_layers else "对侧参考层"
+
+    eligible_in_reach = np.argwhere(f.eligible[sl] & np.isfinite(reach))
+    if eligible_in_reach.size == 0:
+        return dict(
+            sub_reason="missing_opposite_layer_copper",
+            conflict_detail=(
+                f"{layer_zh}该区域周边 {limit_mm:.1f} mm 测地范围内，"
+                f"{other_desc}缺少重叠的 {net} 铜皮"
+            ),
+            spacing_deficit_mm=None,
+            reason_zh=f"对侧层（{other_desc}）缺少重叠的 {net} 铺铜，无法形成双层缝合落点",
+            remedy_zh=(
+                f"建议在{other_desc}补充 {net} 铺铜并重铺铜，"
+                f"或适当放宽缝合间距（当前 {limit_mm:.1f} mm）"
+            ),
+        )
+
+    order = np.argsort(reach[tuple(eligible_in_reach.T)], kind="stable")
+    probe_rcs = [
+        tuple(eligible_in_reach[idx] + [s.start for s in sl]) for idx in order[:8]
+    ]
+
+    narrow_sliver = False
+    best_conflict = None
+    for cand_rc in probe_rcs:
+        snapped_xy = _snap(*grid.xy(*cand_rc))
+        pt = Point(snapped_xy)
+        touched = [
+            fld for fld in fields if fld.eligible[cand_rc] and scene.fill[net, fld.layer].covers(pt)
+        ]
+        conflict = _diagnose_site_conflict(place, net, snapped_xy, min_size)
+        if conflict is not None:
+            if best_conflict is None or (
+                conflict[2] is not None
+                and (best_conflict[2] is None or conflict[2] < best_conflict[2])
+            ):
+                best_conflict = conflict
+        elif len(touched) < 2:
+            narrow_sliver = True
+
+    if best_conflict is None:
+        best_conflict = _diagnose_site_conflict(place, net, _snap(*xy), min_size)
+
+    if best_conflict is not None:
+        sub_reason, detail, deficit, reason_zh, remedy_zh = best_conflict
+        return dict(
+            sub_reason=sub_reason,
+            conflict_detail=detail,
+            spacing_deficit_mm=deficit,
+            reason_zh=reason_zh,
+            remedy_zh=remedy_zh,
+        )
+
+    if narrow_sliver:
+        return dict(
+            sub_reason="narrow_copper_or_cutout",
+            conflict_detail=(
+                f"{layer_zh}与{other_desc}的 {net} 重叠铜皮过窄或紧邻挖空边缘，"
+                f"格点对齐后不足以容纳 {min_size[0]:.2f} mm 焊盘环宽"
+            ),
+            spacing_deficit_mm=None,
+            reason_zh=f"双层 {net} 重叠铜皮过窄或位于挖空边缘，焊盘环宽不足",
+            remedy_zh=(
+                f"建议扩大双层 {net} 铺铜重叠宽度，"
+                f"或减小缝合过孔外径（当前 {min_size[0]:.2f} mm）"
+            ),
+        )
+
+    return dict(
+        sub_reason="clearance_or_spacing_blocked",
+        conflict_detail=(
+            f"{layer_zh}周边 {limit_mm:.1f} mm 范围内所有双层重叠点均受安全间距约束阻挡"
+        ),
+        spacing_deficit_mm=None,
+        reason_zh=f"{layer_zh}周边 {limit_mm:.1f} mm 内无满足安全间距的合法缝合孔位",
+        remedy_zh=(
+            f"建议适当增大缝合间距、减小过孔外径（当前 {min_size[0]:.2f} mm）"
+            "或清理邻近走线净空"
+        ),
+    )
+
+
+def _diagnose_pad_fanout_block(place: _Placement, pad, domains: dict, width_mm: float) -> dict:
+    """Explain why `no_clear_fanout_or_solid_landing` occurred for an SMD pad."""
+    pad_label = f"{pad.refdes}.{pad.pin}" if (pad.refdes and pad.pin) else (pad.refdes or "焊盘")
+    layer_zh = _layer_zh(pad.layer)
+    min_size = place.sizes[-1]
+    landing = domains.get((pad.net, pad.layer, min_size)) or []
+    coords = np.rint((_FANOUT_OFFSETS + (pad.x_mm, pad.y_mm)) / 0.0254) * 254 / 10000
+    has_landing = False
+    for plane in landing:
+        if np.any(shp.intersects_xy(plane, *coords.T)):
+            has_landing = True
+            break
+    if not landing or not has_landing:
+        return dict(
+            sub_reason="no_opposite_solid_copper",
+            conflict_detail=(
+                f"{layer_zh}焊盘 {pad_label} 周边 1.2 mm 扇出半径内，其他铜层缺少可承载 "
+                f"{min_size[0]:.2f} mm 焊盘的 {pad.net} 实铜铺铜"
+            ),
+            spacing_deficit_mm=None,
+            reason_zh=f"焊盘 {pad_label} 周边 1.2 mm 内他层无可用的 {pad.net} 实铜落点",
+            remedy_zh=f"建议在相邻内层或对侧层补充 {pad.net} 铺铜，或在 EDA 中手动拉长扇出走线",
+        )
+
+    conflict = _diagnose_site_conflict(place, pad.net, (pad.x_mm, pad.y_mm), min_size)
+    if conflict is not None and conflict[0] != "pad_clearance":
+        sub_reason, detail, deficit, reason_zh, remedy_zh = conflict
+        return dict(
+            sub_reason=sub_reason,
+            conflict_detail=f"焊盘 {pad_label} 扇出受阻：{detail}",
+            spacing_deficit_mm=deficit,
+            reason_zh=f"焊盘 {pad_label} 扇出通道受阻（{reason_zh}）",
+            remedy_zh=remedy_zh,
+        )
+    return dict(
+        sub_reason="fanout_clearance_blocked",
+        conflict_detail=(
+            f"{layer_zh}焊盘 {pad_label} 周边 1.2 mm 内扇出过孔 "
+            f"({min_size[0]:.2f}/{min_size[1]:.2f} mm) "
+            f"与短线 (宽 {width_mm:.2f} mm) 受邻近焊盘/走线净空阻挡"
+        ),
+        spacing_deficit_mm=None,
+        reason_zh=f"焊盘 {pad_label} 周围器件/走线密集，扇出短线或过孔净空不足",
+        remedy_zh=(
+            f"建议减小扇出过孔外径（当前 {min_size[0]:.2f} mm）或线宽，"
+            "或在 EDA 中微调周边走线"
+        ),
+    )
+
+
+def _diagnose_outside_ground_block(target) -> dict:
+    v = target.via
+    uncovered = [_layer_zh(e.layer) for e in target.ends if e.ground_net is None]
+    layers_txt = "、".join(dict.fromkeys(uncovered)) if uncovered else "换层端点"
+    return dict(
+        sub_reason="outside_reference_ground",
+        conflict_detail=(
+            f"信号换层过孔 ({v.net}) 在 {layers_txt} 对应的相邻层未处于任何参考地铺铜区域内"
+        ),
+        spacing_deficit_mm=None,
+        reason_zh=f"信号孔 {v.net}（{layers_txt}）位于参考地铺铜范围外，无法就近建立回流地孔",
+        remedy_zh=(
+            "建议扩展相邻参考层的 GND 铺铜边界以覆盖该换层过孔区域，"
+            "或将信号过孔移入地平面覆盖区"
+        ),
+    )
+
+
+def _diagnose_return_via_block(
+    place: _Placement,
+    target,
+    gnd_net: str,
+    refs: list[tuple[str, str]],
+    target_distance_mm: float,
+) -> dict:
+    v = target.via
+    min_size = place.sizes[-1]
+    ref_layers_zh = "、".join(_layer_zh(r[1]) for r in refs)
+    sites = list(_return_sites(v, target_distance_mm, (min_size,)))
+    if not sites:
+        return dict(
+            sub_reason="return_distance_too_small",
+            conflict_detail=(
+                f"回流搜索半径 {target_distance_mm:.2f} mm 小于信号孔与回流孔最小中心距"
+            ),
+            spacing_deficit_mm=None,
+            reason_zh=f"回流目标距离 {target_distance_mm:.2f} mm 过小，无法容纳回流过孔焊盘间距",
+            remedy_zh=f"建议增大回流覆盖距离（当前 {target_distance_mm:.2f} mm）或减小过孔焊盘外径",
+        )
+    pts = np.asarray([xy for xy, _ in sites])
+    overlap = np.ones(len(pts), dtype=bool)
+    for key in refs:
+        overlap &= shp.intersects_xy(place.scene.fill[key], *pts.T)
+    if not np.any(overlap):
+        return dict(
+            sub_reason="missing_common_reference_overlap",
+            conflict_detail=(
+                f"信号孔 {v.net} 周边 {target_distance_mm:.2f} mm 内，参考地层（{ref_layers_zh}）"
+                f"无公共重叠的 {gnd_net} 实铜区"
+            ),
+            spacing_deficit_mm=None,
+            reason_zh=(
+                f"参考地层（{ref_layers_zh}）在 {target_distance_mm:.2f} mm 内"
+                f"无公共重叠 {gnd_net} 铜皮"
+            ),
+            remedy_zh=f"建议补齐 {ref_layers_zh} 的 {gnd_net} 重叠铺铜，或适当放宽回流搜索距离",
+        )
+
+    overlap_pts = [tuple(pts[idx].tolist()) for idx in np.flatnonzero(overlap)[:12]]
+    best_conflict = None
+    for cand_xy in overlap_pts:
+        min_center_dist = v.pad_mm / 2 + place.via_keepout_radius(min_size)
+        if math.dist((v.x_mm, v.y_mm), cand_xy) < min_center_dist:
+            continue
+        c = _diagnose_site_conflict(place, gnd_net, cand_xy, min_size)
+        if c is not None and (
+            best_conflict is None
+            or (c[2] is not None and (best_conflict[2] is None or c[2] < best_conflict[2]))
+        ):
+            best_conflict = c
+
+    if best_conflict is not None:
+        sub_reason, detail, deficit, reason_zh, remedy_zh = best_conflict
+        return dict(
+            sub_reason=sub_reason,
+            conflict_detail=f"信号孔 {v.net} 回流补孔受阻：{detail}",
+            spacing_deficit_mm=deficit,
+            reason_zh=f"信号孔 {v.net} 周边回流孔位受阻（{reason_zh}）",
+            remedy_zh=remedy_zh,
+        )
+
+    return dict(
+        sub_reason="return_geodesic_distance_exceeded",
+        conflict_detail=(
+            f"信号孔 {v.net} 周边虽有 {gnd_net} 铜皮，但受反焊盘槽隙绕行影响，"
+            f"实际回流测地距离超出上限 {target_distance_mm:.2f} mm"
+        ),
+        spacing_deficit_mm=None,
+        reason_zh=(
+            f"信号孔 {v.net} 周边地铜被槽隙/反焊盘隔开，"
+            f"回流绕行距离超过 {target_distance_mm:.2f} mm"
+        ),
+        remedy_zh=(
+            f"建议将回流距离上限适当调大（当前 {target_distance_mm:.2f} mm），"
+            "或修补信号孔旁被割裂的地铜"
+        ),
+    )
 
 
 def _doglegs(a, b):
@@ -633,7 +1099,13 @@ def plan_pad_vias(
             if landing and _fanout(p, comp, place, landing, size, width):
                 break
         else:
-            place.block(p.net, center, "no_clear_fanout_or_solid_landing", p.layer)
+            place.block(
+                p.net,
+                center,
+                "no_clear_fanout_or_solid_landing",
+                p.layer,
+                **_diagnose_pad_fanout_block(place, p, domains, width),
+            )
     return place.plan
 
 
@@ -790,7 +1262,13 @@ def _stitch_net(place, fields, index, hot, total=1):
             if attempt(candidate):
                 break
         else:
-            place.block(net, xy, "no_legal_stitch", f.layer)
+            place.block(
+                net,
+                xy,
+                "no_legal_stitch",
+                f.layer,
+                **_diagnose_pour_stitch_block(place, fields, i, xy, sl, reach, float(limit)),
+            )
             pending[i][rc] = False
             last_seeds[i] = f.eligible & usable
             checked_tiles[i] = set()
@@ -1033,7 +1511,12 @@ def plan_return_vias(
             if not end.served and end.ground_net:
                 groups[end.ground_net].append((end.ground_net, end.ref_layer))
         if any(e.ground_net is None for e in target.ends):
-            place.block(v.net, center, "OUTSIDE_GROUND")
+            place.block(
+                v.net,
+                center,
+                "OUTSIDE_GROUND",
+                **_diagnose_outside_ground_block(target),
+            )
         for net, missing in groups.items():
             refs = list(dict.fromkeys(missing))
             path = _return_distance(scene, v, refs, target_distance_mm)
@@ -1064,7 +1547,16 @@ def plan_return_vias(
                     placed[net].append((xy, size))
                     break
             else:
-                place.block(net, center, "no_common_return_site", refs[0][1])
+                ret_diag = _diagnose_return_via_block(
+                    place, target, net, refs, float(target_distance_mm)
+                )
+                place.block(
+                    net,
+                    center,
+                    "no_common_return_site",
+                    refs[0][1],
+                    **ret_diag,
+                )
     if max_patches_per_kind is not None:
         place.plan.patches = place.plan.patches[: max(0, int(max_patches_per_kind))]
     return place.plan

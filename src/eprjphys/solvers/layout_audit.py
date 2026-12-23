@@ -7,17 +7,31 @@ import heapq
 import json
 import math
 import re
+import subprocess
 from collections import defaultdict
 from itertools import pairwise
 from pathlib import Path
 
 import shapely as sh
-from shapely import affinity
-from shapely.ops import polygonize
 
 from eprjphys.core.layout_limits import LAYOUT_LIMITS
-from eprjphys.core.power_components import nets, other
-from eprjphys.solvers import ampacity
+from eprjphys.core.power_components import nets, other, stage_contacts
+from eprjphys.solvers import (
+    ampacity,
+    commutation,
+    functional_loops,
+    functional_space,
+    layout_choice,
+    layout_gate,
+    layout_repairs,
+    native_audit,
+    route_quality,
+    routing_search,
+    sense_pair,
+    thermal_escape,
+)
+from eprjphys.solvers.assembly_check import check_assembly, read_root
+from eprjphys.solvers.copper_loops import check_loops
 from eprjphys.solvers.layout_model import LayoutContext
 from eprjphys.solvers.stitch_coverage import pad_shape
 
@@ -28,71 +42,8 @@ _SENSITIVE = re.compile(
 
 
 def fab_bodies(path):
-    """Closed, stroked fabrication contours only. Never substitute a pad hull."""
-    from eprjphys.adapters.kicad_pcb import (
-        _arc_points,
-        _child,
-        _child_str,
-        _children,
-        _footprint_text,
-        _head,
-        _numbers,
-        _pts_ring,
-        _xy,
-        parse_sexpr,
-    )
-
-    root = next(
-        n for n in parse_sexpr(path.read_text(encoding="utf-8-sig")) if _head(n) == "kicad_pcb"
-    )
-    bodies = {}
-    for fp in (*_children(root, "footprint"), *_children(root, "module")):
-        ref = _footprint_text(fp, "reference")
-        at = _numbers(_child(fp, "at"))
-        if not ref or len(at) < 2:
-            continue
-        side = "B.Fab" if (_child_str(fp, "layer") or "").startswith("B.") else "F.Fab"
-        strokes = []
-        for g in fp[1:]:
-            kind = _head(g)
-            if (
-                kind not in {"fp_line", "fp_arc", "fp_rect", "fp_poly", "fp_circle"}
-                or _child_str(g, "layer") != side
-            ):
-                continue
-            a, m, b, c = (_xy(_child(g, k)) for k in ("start", "mid", "end", "center"))
-            if kind == "fp_poly":
-                pts = _pts_ring(g)
-                if len(pts) < 3:
-                    continue
-                geom = sh.Polygon(pts).boundary
-            elif kind == "fp_circle" and c and b:
-                geom = sh.Point(c).buffer(math.dist(c, b), quad_segs=48).boundary
-            elif a and b and kind == "fp_rect":
-                geom = sh.box(*a, *b).boundary
-            elif a and b and kind == "fp_line":
-                geom = sh.LineString([a, b])
-            elif a and m and b and kind == "fp_arc":
-                geom = sh.LineString(_arc_points(a, m, b))
-            else:
-                continue
-            width = _numbers(_child(_child(g, "stroke") or [], "width") or _child(g, "width"))
-            strokes.append((geom, width[0] if width else 0))
-        if not strokes:
-            continue
-        shell = sh.union_all(list(polygonize(sh.union_all([g for g, _ in strokes]))))
-        if shell.is_empty:
-            continue
-        # Ignore closed polarity symbols inside the outline, and detached legends.
-        if shell.geom_type == "MultiPolygon":
-            shell = max(shell.geoms, key=lambda poly: poly.area)
-        edge = shell.boundary
-        body = sh.union_all(
-            [shell] + [line.intersection(edge).buffer(w / 2) for line, w in strokes if w > 0]
-        )
-        body = affinity.rotate(body, at[2] if len(at) > 2 else 0, origin=(0, 0))
-        bodies[ref] = affinity.translate(body, at[0], -at[1])
-    return bodies
+    """Stroked projection model, distinct from nominal collision envelopes."""
+    return check_assembly(read_root(path))[1]
 
 
 def _id(p):
@@ -141,7 +92,12 @@ def _connections(ctx):
             (stage.high_side or stage.ref, stage.src, stage.ground_in, "input_bypass"),
             (stage.terminal, stage.dst, stage.ground_out, "output_filter"),
         ):
-            for a in ctx.pads_for(ref, net):
+            terminals = ctx.pads_for(ref, net)
+            if ref == stage.ref:
+                terminals = stage_contacts(
+                    ctx.parts[ref], terminals, "input" if role == "input_bypass" else "output"
+                )
+            for a in terminals:
                 for dev in ctx.attached[net]:
                     if dev.kind == "capacitor" and ground in nets(dev):
                         for b in ctx.pads_for(dev.ref, net):
@@ -341,7 +297,8 @@ def compare(baseline, current):
         decision = "prefer_candidate"
     else:
         decision = "equivalent"
-    return dict(decision=decision, **changes)
+    losses = layout_choice.safeguards(baseline, current)
+    return dict(decision="unsafe_regression" if losses else decision, lost_paths=losses, **changes)
 
 
 def audit(
@@ -355,6 +312,15 @@ def audit(
     rise_c=10.0,
     descriptions=None,
     baseline=None,
+    paths=(),
+    heating=False,
+    assembly=None,
+    copper_loops=None,
+    placement=None,
+    routing=None,
+    metal=None,
+    loop_options=None,
+    space_options=None,
 ):
     ctx = LayoutContext(board)
     pairs, signals, taps, aggressors = _connections(ctx)
@@ -402,7 +368,136 @@ def audit(
             span = max(a.width_mm, a.height_mm, b.width_mm, b.height_mm)
             if gap > span:
                 findings.append("review_spacing/" + k)
-    if not links and not signals:
+    switching = commutation.optimize(
+        ctx, pairs, placement or {}, (assembly or {}).get("required_gaps_mm", {})
+    )
+    for loop in switching["loops"]:
+        if not loop["complete"]:
+            findings.append("review_loop_scope/" + loop["stage"] + "/" + loop["device"])
+        for leg in loop["legs"]:
+            leg_id = "/".join([leg["role"], leg["start"], leg["end"]])
+            metric("stretch/" + leg_id, leg["stretch"])
+            if leg["status"] == "unchecked":
+                unknown.append("planar_loop/" + leg_id)
+            elif leg["status"] == "blocked":
+                findings.append("critical_loop/" + leg_id)
+    pickups = sense_pair.evaluate(ctx, _centerline)
+    for row in pickups:
+        key = "sense_pair/" + "/".join(row["inputs"])
+        if row["status"] == "unchecked":
+            unknown.append(key)
+            continue
+        for side in ("positive", "negative"):
+            signals.update(seg["net"] for seg in row[side]["segments"])
+            metric(key + "/" + side, row[side]["copper_mm"])
+        metric(key + "/skew", row["skew_mm"])
+        if row["projected_loop_mm2"] is not None:
+            metric(key + "/loop_area", row["projected_loop_mm2"])
+        for issue in row["issues"]:
+            findings.append(key + "/" + issue)
+    cooling = thermal_escape.evaluate(ctx)
+    for item in cooling:
+        key = "thermal_escape/" + item["ref"] + "." + item["pin"]
+        metric("unconnected/" + key, item["inside_count"] - item["connected_count"])
+        if item["status"] != "pass":
+            findings.append(key)
+    routing = routing or {}
+    quality = route_quality.evaluate(ctx, **routing)
+    if not quality["pairs"] and (
+        routing.get("balanced_vias")
+        or any(routing.get(k) is not None for k in ("max_vias", "max_skew", "gap", "unpaired"))
+    ):
+        unknown.append("unresolved_pair_scope")
+    if not quality["returns"] and routing.get("return_gap") is not None:
+        unknown.append("unresolved_return_scope")
+    if not quality["trunks"] and routing.get("stub") is not None:
+        unknown.append("unresolved_trunk_scope")
+    for row in quality["trunks"]:
+        key = "trunk/" + row["net"]
+        metric(key + "/stub", row.get("max_stub_mm"))
+        metric(key + "/length", row.get("length_mm"))
+        metric(key + "/vias", row.get("via_count"))
+        if row["status"] == "unchecked":
+            unknown.append(key)
+        for issue in row["issues"]:
+            critical = issue.startswith("stub/") and routing.get("stub") is not None
+            findings.append(("route_limit/" if critical else "") + key + "/" + issue)
+    for row in quality["pairs"]:
+        key = "differential/" + "/".join(row["nets"])
+        metric(key + "/skew", row.get("skew_mm"))
+        metric(key + "/via_imbalance", row.get("via_imbalance"))
+        metric(key + "/worst_stub", row.get("worst_stub_mm"))
+        if row["status"] == "unchecked":
+            unknown.append(key)
+            continue
+        for net, leg in zip(row["nets"], row["legs"], strict=True):
+            metric(key + "/break/" + net, leg["longest_uncoupled_mm"])
+            metric(key + "/uncoupled/" + net, leg["uncoupled_mm"])
+        for issue in row["issues"]:
+            critical = issue in row["hard_issues"]
+            findings.append(("route_limit/" if critical else "") + key + "/" + issue)
+    for row in quality["crossings"]:
+        key = "crossing/" + "/".join([row["net"], row["other"], *row["layers"]])
+        metric(key, row["uncovered_mm2"])
+        if row["status"] == "review":
+            findings.append(key)
+    for row in quality["returns"]:
+        key = "return_gap/" + "/".join(
+            [*row["signals"], row["reference"], row["switch"] or "specified"]
+        )
+        metric(key, row.get("max_gap_mm"))
+        if row["status"] == "unchecked":
+            unknown.append(key)
+        elif row["status"] == "review":
+            findings.append(
+                (
+                    "route_limit/"
+                    if routing.get("return_gap") is not None and row["gap_exceeded"]
+                    else ""
+                )
+                + key
+            )
+        if row.get("reference_components", 1) > 1:
+            unknown.append("split_reference/" + key)
+    space = functional_space.evaluate(ctx, quality, placement or {}, **(space_options or {}))
+    for zone in space["corridors"]:
+        key = "corridor/" + "/".join([*zone["refs"], zone.get("face", "unknown")])
+        if zone["status"] == "unchecked":
+            unknown.append(key)
+            continue
+        metric(key + "/intrusions", len(zone["intrusions"]))
+        metric(key + "/area", sum(i["area_mm2"] for i in zone["intrusions"]))
+        if zone["status"] != "pass":
+            findings.append(("space_limit/" if zone["status"] == "blocked" else "") + key)
+        if any(k != "fab" for k in zone["models"]):
+            unknown.append("corridor_model/" + key)
+    for check in space["isolation"]:
+        key = "isolation/" + "/".join(check["nets"])
+        metric("clearance/" + key, check["minimum_mm"])
+        if check["status"] == "unchecked":
+            unknown.append(key)
+        elif check["status"] != "pass":
+            findings.append(("space_limit/" if check["status"] == "blocked" else "") + key)
+    functional = functional_loops.evaluate(ctx, quality, **(loop_options or {}))
+    for loop in functional["loops"]:
+        key = "functional/" + loop["id"]
+        metric(key + "/copper", loop["total_copper_mm"])
+        metric(key + "/area", loop["projected_area_mm2"])
+        for i, leg in enumerate(loop["legs"]):
+            for field in ("route_mm", "gap_mm", "hops", "stretch"):
+                metric(f"{key}/{i}/{field}", leg[field])
+        for issue in loop["issues"]:
+            (unknown if issue.startswith("open/") else findings).append(key + "/" + issue)
+        findings.extend("loop_limit/" + key + "/" + v for v in loop["violations"])
+    if (
+        not functional["loops"]
+        and not links
+        and not signals
+        and not pickups
+        and not cooling
+        and not quality["trunks"]
+        and not quality["returns"]
+    ):
         unknown.append("no_functional_endpoints")
     domains = {}
     for net in sorted(signals):
@@ -422,22 +517,22 @@ def audit(
     for sw in sorted(ctx.switch):
         metric("area/" + sw, sum(ctx.copper.solid(sw, level).area for level in ctx.copper.layers))
     for signal, by_layer in domains.items():
-        for layer, metal in by_layer.items():
-            if metal.is_empty:
+        for layer, signal_copper in by_layer.items():
+            if signal_copper.is_empty:
                 continue
             for sw in sorted(ctx.switch):
                 noise = ctx.copper.solid(sw, layer)
                 if noise.is_empty:
                     continue
                 k = f"{signal}/{sw}/{layer}"
-                gap = metal.distance(noise)
+                gap = signal_copper.distance(noise)
                 metric("clearance/" + k, gap)
                 if LAYOUT_LIMITS["LAY_SENSITIVE_CLEARANCE"].tripped(gap):
                     findings.append("close/" + k)
             for ref in sorted(aggressors & bodies.keys() & ctx.parts.keys()):
                 body = bodies[ref]
                 face = ctx.layer(ref)
-                overlap = metal.intersection(body)
+                overlap = signal_copper.intersection(body)
                 shield = _shield(ctx, overlap, layer, face) if overlap.area > 1e-10 else None
                 key = f"{signal}/{ref}/{layer}"
                 metric("unshielded/" + key, 0 if shield else overlap.area)
@@ -456,33 +551,81 @@ def audit(
                         )
                     )
     power = None
-    if ctx.stages or ratings or loads:
+    if ctx.stages or ratings or loads or paths:
         power = ampacity.screen_board(
-            board, ratings=ratings, loads=loads, rise_c=rise_c, descriptions=descriptions
+            board,
+            ratings=ratings,
+            loads=loads,
+            rise_c=rise_c,
+            descriptions=descriptions,
+            paths=paths,
+            heating=heating,
+            **(metal or {}),
         )
         unknown.extend(power["unresolved"])
         for r in power["paths"]:
             k = "/".join([r["role"], r.get("from", r["source"]), r.get("to", "")])
             metric("margin/" + k, r.get("margin_a"))
+            metric("margin/available/" + k, layout_choice.current_reserve(r))
             if r["status"] == "fail":
                 findings.append("ampacity/" + k)
             elif r["status"] == "unknown":
                 unknown.append("ampacity/" + k)
-    signature = sorted((p.refdes, p.pin, p.net, p.width_mm, p.height_mm) for p in ctx.pads)
+    repair = layout_repairs.plan(
+        ctx,
+        quality,
+        functional,
+        power,
+        placement or {},
+        (assembly or {}).get("required_gaps_mm", {}),
+    )
+    repair.update(routing_search.search(ctx, quality, routing))
+    # The IR stores axis-aligned pad bounds. A placement rotation changes both
+    # dimensions (and even a half-turn introduces floating point noise).
+    signature = {
+        "connections": sorted((p.refdes, p.pin, p.net, round(p.drill_mm, 6)) for p in ctx.pads),
+        "parts": sorted((c.refdes, c.footprint, c.value, c.dnp) for c in board.components),
+    }
     conditions = dict(
+        routing=routing,
+        functional_limits=loop_options or {},
+        functional_space=space_options or {},
+        metal=metal or {},
         topology=hashlib.sha256(json.dumps(signature).encode()).hexdigest(),
         layers=[[level.name, level.thickness_m] for level in board.copper_layers()],
         rise_c=rise_c,
         ratings=ratings or {},
         loads=loads or {},
         stages=[[s["ref"], s["design_a"]] for s in power["stages"]] if power else [],
+        paths=[list(p) for p in paths],
+        local_heating=heating,
+        loop_stretch_limit=switching["max_stretch"],
+        assembly_gaps=assembly.get("required_gaps_mm") if assembly else None,
         signals=sorted(signals),
         emitters=sorted(aggressors),
     )
+    functional_findings = sorted(set(findings))
+    functional_unknown = sorted(set(unknown))
+    if assembly is not None and copper_loops is not None:
+        for name, state, detail in layout_gate.physical_issues(assembly, copper_loops):
+            key = name + "/" + layout_gate.fingerprint([state, detail])[:16]
+            (unknown if state == "unchecked" else findings).append(key)
     result = dict(
         schema=SCHEMA,
+        assembly=assembly,
+        copper_loops=copper_loops,
+        ampacity=power,
+        functional_findings=functional_findings,
+        functional_unknown=functional_unknown,
         conditions=conditions,
         links=links,
+        commutation=switching,
+        sense_pairs=pickups,
+        thermal_escape=cooling,
+        route_quality=quality,
+        functional_loops=functional,
+        functional_space=space,
+        repair_plan=repair,
         overlaps=checks,
         metrics=metrics,
         findings=sorted(set(findings)),
@@ -490,7 +633,7 @@ def audit(
         status="review" if findings else "unknown" if unknown else "clear",
         scope=(
             "Screening only. Millimetres Y-up. Route and planar trace centreline "
-            "are separate measurements. Run native DRC separately."
+            "are separate measurements. Only --gate includes native DRC."
         ),
     )
     if baseline is not None:
@@ -501,26 +644,141 @@ def audit(
 def add_arguments(parser):
     parser.add_argument("board", type=Path)
     parser.add_argument("--baseline", type=Path, help="Earlier layout-audit JSON for this circuit")
+    parser.add_argument(
+        "--candidate",
+        type=Path,
+        action="append",
+        default=[],
+        help="Comparable earlier report, repeatable",
+    )
+    parser.add_argument("--functional-loop", action="append", default=[], metavar="A.1,B.1,B.2,A.2")
+    parser.add_argument(
+        "--balanced-vias",
+        action="store_true",
+        help="Require equal physical via counts on paired main paths",
+    )
+    parser.add_argument("--pair-max-vias", type=int, help="Maximum physical vias per main path")
+    parser.add_argument("--pair-max-skew-mm", type=float)
+    parser.add_argument(
+        "--search-clearance-mm",
+        type=float,
+        help="Exploration clearance only. Does not edit or override native rules.",
+    )
+    parser.add_argument(
+        "--keep-clear", action="append", nargs=2, default=[], metavar=("REF", "REF")
+    )
+    parser.add_argument(
+        "--isolate", action="append", nargs=3, default=[], metavar=("NET", "NET", "MM")
+    )
+    parser.add_argument(
+        "--isolation-mm", type=float, help="Default separation for inferred shield domains"
+    )
+    for limit in ("stretch", "length-mm", "area-mm2"):
+        parser.add_argument("--loop-max-" + limit, type=float)
     parser.add_argument("--sensitive", action="append", default=[], metavar="NET")
     parser.add_argument("--emitter", action="append", default=[], metavar="REF")
     parser.add_argument("--sheet", help="Adjacent KiCad schematic basename with rating metadata")
     parser.add_argument("--rating", action="append", default=[], metavar="REF=AMPS")
     parser.add_argument("--load", action="append", default=[], metavar="REF=AMPS")
     parser.add_argument("--rise-c", type=float, default=10.0)
+    ampacity.metal_arguments(parser)
+    for flag, label in (
+        ("signal-pair", ("POS", "NEG")),
+        ("trunk", ("FROM", "TO")),
+        ("return-path", ("SIGNAL", "RETURN")),
+    ):
+        parser.add_argument("--" + flag, action="append", nargs=2, default=[], metavar=label)
+    for label in ("pair-gap", "unpaired", "stub", "return-gap"):
+        parser.add_argument(
+            "--" + label + "-mm", type=float, help="Optional route constraint in mm"
+        )
+    parser.add_argument(
+        "--path", nargs=3, action="append", default=[], metavar=("FROM", "TO", "AMPS")
+    )
+    parser.add_argument(
+        "--local-heating",
+        action="store_true",
+        help="Add conditional DC copper self-heating evidence for current paths.",
+    )
+    parser.add_argument("--fab-gap-mm", type=float, default=0.0)
+    parser.add_argument("--courtyard-gap-mm", type=float, default=0.0)
+    parser.add_argument(
+        "--gate",
+        action="store_true",
+        help="Require saved fills, native and strict DRC, physical and functional evidence.",
+    )
+    parser.add_argument(
+        "--resolutions", type=Path, help="Board-bound evidence manifest for --gate."
+    )
     parser.add_argument("--pretty", action="store_true")
     parser.add_argument("--strict", action="store_true")
 
 
-def execute(args):
+def _default_clearance(board_path):
+    pro = board_path.with_suffix(".kicad_pro")
+    if board_path.suffix.lower() != ".kicad_pcb" or not pro.is_file() or pro.is_symlink():
+        return None
+    try:
+        config = json.loads(pro.read_text(encoding="utf-8-sig"))
+        rules = config.get("board", {}).get("design_settings", {}).get("rules", {})
+        values = [
+            rules.get("min_clearance"),
+            *(
+                r.get("clearance")
+                for r in config.get("net_settings", {}).get("classes", [])
+                if r.get("name") == "Default"
+            ),
+        ]
+        return max(
+            (n for n in values if type(n) in (float, int) and math.isfinite(n) and n > 0),
+            default=None,
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _report(args):
     from eprjphys.adapters import load_board
     from eprjphys.adapters.kicad_pcb import _resolve_source_path
 
-    board = load_board(args.board)
-    bodies = {}
     path = args.board
-    if path.suffix.lower() in {".kicad_pcb", ".kicad_pro"}:
+    if args.resolutions and not args.gate:
+        raise ValueError("--resolutions requires --gate")
+    if path.suffix.lower() in {".kicad_pcb", ".kicad_pro"} or path.is_dir():
         path = _resolve_source_path(path)
-        bodies = fab_bodies(path)
+    is_kicad = path.suffix.lower() == ".kicad_pcb"
+    if args.sheet and Path(args.sheet).name != args.sheet:
+        raise ValueError("expected a local schematic basename")
+    inputs = layout_gate.project_hashes(path, args.sheet) if args.gate else {}
+    refs = ([args.baseline] if args.baseline else []) + args.candidate
+    if len(refs) > 32:
+        raise ValueError("at most 32 other candidates")
+
+    def reference_hashes():
+        return {f"candidate/{i}": native_audit.sha256(p) for i, p in enumerate(refs, 1)}
+
+    hashes = reference_hashes()
+    reports = [json.loads(p.read_text(encoding="utf-8-sig")) for p in refs]
+    digest = native_audit.sha256(path)
+    board = load_board(path)
+    bodies, root, placement = {}, None, {}
+    if is_kicad:
+        root = read_root(path)
+        assembly, bodies = check_assembly(
+            root,
+            board,
+            fab_gap=args.fab_gap_mm,
+            courtyard_gap=args.courtyard_gap_mm,
+            placement=placement,
+        )
+    else:
+        assembly = dict(
+            status="unchecked",
+            findings=[],
+            coverage={},
+            unknown=["no supported nominal fabrication and courtyard source"],
+        )
+    loops = check_loops(board, root)
     descriptions = {}
     if args.sheet:
         sheet = path.parent / args.sheet
@@ -542,6 +800,24 @@ def execute(args):
             out[ref] = ampacity._positive(value)
         return out
 
+    metal = dict(
+        copper_um=args.copper_um, layer_um=mapping(args.layer_um), plating_um=args.plating_um
+    )
+    routing = dict(
+        pairs=args.signal_pair,
+        trunks=args.trunk,
+        returns=args.return_path,
+        gap=args.pair_gap_mm,
+        unpaired=args.unpaired_mm,
+        stub=args.stub_mm,
+        return_gap=args.return_gap_mm,
+        balanced_vias=args.balanced_vias,
+        max_vias=args.pair_max_vias,
+        max_skew=args.pair_max_skew_mm,
+        search_clearance=args.search_clearance_mm
+        if args.search_clearance_mm is not None
+        else _default_clearance(path),
+    )
     result = audit(
         board,
         bodies=bodies,
@@ -551,17 +827,91 @@ def execute(args):
         loads=mapping(args.load),
         rise_c=ampacity._positive(args.rise_c),
         descriptions=descriptions,
-        baseline=json.loads(args.baseline.read_text(encoding="utf-8-sig"))
-        if args.baseline
-        else None,
+        assembly=assembly,
+        copper_loops=loops,
+        placement=placement,
+        heating=args.local_heating,
+        paths=[(a, b, ampacity._positive(i)) for a, b, i in args.path],
+        metal=metal,
+        routing=routing,
+        space_options=dict(
+            keep_clear=args.keep_clear,
+            isolate=[[a, b, ampacity._positive(n)] for a, b, n in args.isolate],
+            isolation_mm=args.isolation_mm,
+        ),
+        loop_options=dict(
+            loops=args.functional_loop,
+            max_length=args.loop_max_length_mm,
+            max_area=args.loop_max_area_mm2,
+            max_stretch=args.loop_max_stretch,
+        ),
+        baseline=reports[0] if args.baseline else None,
     )
-    result["board_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    result["board_sha256"] = digest
+    if args.gate:
+        if result["ampacity"] is None:
+            # Retain the same empty automatic current screen as the standalone
+            # CLI. A non-power fragment still requires a documented scope review.
+            result["ampacity"] = ampacity.screen_board(
+                board,
+                rise_c=args.rise_c,
+                heating=args.local_heating,
+                descriptions=descriptions,
+                **metal,
+            )
+        try:
+            if root is None:
+                raise ValueError("native cross-check requires KiCad PCB")
+            result["native_drc"] = native_audit.native_check(path, root, assembly)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            result["native_drc"] = dict(status="unchecked", failure=str(exc))
+    else:
+        result["native_drc"] = dict(status="unchecked")
+    if reports:
+        result["selection"] = layout_choice.select(result, reports)
+        if reference_hashes() != hashes:
+            raise ValueError("candidate changed during audit")
+    if args.gate:
+        result["gate"] = layout_gate.evaluate(result, inputs | hashes, resolutions=args.resolutions)
+        result["status"] = result["gate"]["status"]
+    else:
+        result["gate"] = dict(status="unchecked", reason="run --gate before handoff")
+    if native_audit.sha256(path) != digest or (
+        args.gate and inputs != layout_gate.project_hashes(path, args.sheet)
+    ):
+        raise ValueError("board or project changed during audit")
+    return result
+
+
+def execute(args):
+    try:
+        result = _report(args)
+    except Exception as exc:
+        if not args.gate:
+            raise
+        result = dict(
+            schema=SCHEMA,
+            status="unchecked",
+            gate=dict(
+                schema=layout_gate.SCHEMA,
+                status="unchecked",
+                exit_code=2,
+                failure=f"{type(exc).__name__}: {exc}",
+            ),
+        )
     print(
         json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None, allow_nan=False)
     )
+    if args.gate:
+        return result["gate"]["exit_code"]
     if args.strict:
         decision = result.get("comparison", {}).get("decision")
-        if result["findings"] or decision in {"keep_baseline", "review_tradeoff"}:
+        choice = result.get("selection", {})
+        if (
+            result["findings"]
+            or decision in {"keep_baseline", "review_tradeoff", "unsafe_regression"}
+            or (choice and (choice["recommended_index"] != 0 or choice["status"] != "selected"))
+        ):
             return 1
         if result["unknown"] or decision == "incomplete":
             return 2

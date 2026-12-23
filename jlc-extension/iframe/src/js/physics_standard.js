@@ -288,30 +288,40 @@
         host.textContent = state.analysisProgress?.stopped ? '检查中断 · 仅有部分结果' : s ? '正在补全检查结果…' : '等待检查';
         return;
       }
+      const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
+      const staleChip = paramStale ? badge(paramStale, 'warn') : '';
       const env = s.safe_current_envelope;
       if (env?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(env.decision)) {
         const failed = env.decision === 'exceeds';
         const summaryText = envelopeSummaryText(env);
-        host.innerHTML = row(EDS.VerdictBadge(failed ? 'fail' : 'warn',
+        host.innerHTML = row(staleChip + EDS.VerdictBadge(failed ? 'fail' : 'warn',
           {label:failed ? '电流超限' : '分流待核实'}) + '<span>' + esc(summaryText) + '</span>');
-        host.title = summaryText;
+        host.title = (paramStale ? paramStale + ' · ' : '') + summaryText;
         return;
       }
       if (!g && env?.summary_zh && !['warn','error'].includes(s.health_level)) {
-        host.textContent = host.title = envelopeSummaryText(env);
+        const summaryText = envelopeSummaryText(env);
+        if (staleChip) {
+          host.innerHTML = row(staleChip + '<span>' + esc(summaryText) + '</span>');
+        } else {
+          host.textContent = summaryText;
+        }
+        host.title = (paramStale ? paramStale + ' · ' : '') + summaryText;
         return;
       }
       if (!g && (s.health_basis === 'unit_current_trial' || !s.health_level)) {
-        host.textContent = s.health_basis === 'unit_current_trial' ? '请补充负载电流以判断供电能力' : s.overall_summary || '请核对检查范围';
+        const msg = s.health_basis === 'unit_current_trial' ? '请补充负载电流以判断供电能力' : s.overall_summary || '请核对检查范围';
+        if (staleChip) host.innerHTML = row(staleChip + '<span>' + esc(msg) + '</span>');
+        else host.textContent = msg;
         return;
       }
       const level = g?.error || s.health_level === 'error' ? 'fail' : g || s.health_level === 'warn' ? 'warn' : 'pass';
       const text = level === 'pass' ? (s.safe_current_envelope?.decision === 'unknown' ? '供电能力待核实' : '检查通过') : level === 'fail' ? '严重' : '警告';
       const title = g ? (g.tab === 'electrical' ? (s.net || '') + ' ' : '') + g.title : '检查结果';
-      host.innerHTML = row(EDS.VerdictBadge(level,{label:text}) + '<strong>' + esc(title) + '</strong>') +
+      host.innerHTML = row(staleChip + EDS.VerdictBadge(level,{label:text}) + '<strong>' + esc(title) + '</strong>') +
         row('<span class="eds-ws-subtitle">' + esc(g ? g.scope+' · '+g.count+' 项' : s.overall_summary || '请查看检查详情') +
         '</span>'+spacer+(g ? button(g.tab==='electrical' && g.count===1?'定位热点':'查看明细','data-open-group') : ''));
-      host.title = s.overall_summary || title;
+      host.title = (paramStale ? paramStale + ' · ' : '') + (s.overall_summary || title);
       if (g) host.querySelector('button').onclick = () => openGroup(g);
     }
     function beforeResults(body) {
@@ -375,9 +385,13 @@
       const cy = geom && geom.yMm != null ? geom.yMm : item.y_mm;
       const coords = cx != null && cy != null ? `(${fmtNum(cx,2)}, ${fmtNum(cy,2)}) mm` : '—';
       const resolvedId = targetId != null ? targetId : item.id;
+      const isViaItem = item.category === 'via' || item.rule_code === 'PHY_VIA_LOAD' || item.estimated_temp_rise_c != null;
+      const viaScopeNote = isViaItem
+        ? '<div class="cell-sub" style="margin-top:var(--sp-1);">温升口径说明：单孔 IPC-2152 孤立绝热保守估算（未计铺铜横向导热散热），与总览「铜皮/走线场最大温升」（2.5D 电热场）物理范围不同。</div>'
+        : '';
       return section('对象概要',row(severityBadgeHtml(item.severity_level)+'<strong>'+esc(item.rule || item.category || '检查项')+'</strong>')+
         row(esc([item.net,item.layer_display || item.layer,coords].filter(Boolean).join(' · '))))+
-        section('问题说明',findingGuidanceHtml(item))+
+        section('问题说明',findingGuidanceHtml(item)+viaScopeNote)+
         (fixes.length ? section('建议改动',fixes.map(p=>row(esc(p.layer_display || p.layer || '') + spacer + esc(p.target_width_mm != null ?
           fmtNum(p.current_width_mm,3)+' → '+fmtNum(p.target_width_mm,3)+' mm' : p.kind_label || translatePatchKind(p.kind)))).join('')) : '')+
         section('对象操作',findingActionsHtml(item,resolvedId)+(fixes.length ?
@@ -461,7 +475,15 @@
         const html = records.slice(offset,offset+80).map((r,i)=>{
           const rowIdx = i + offset;
           const p = r.params || r;
-          const info = showBlocked ? (p.reason === 'no_common_return_site' ? '未找到共用回流孔位' : p.reason) :
+          const blockedReason = typeof formatStitchBlockReason === 'function'
+            ? formatStitchBlockReason(r, plan && plan.effective_rules)
+            : (p.reason_zh ||
+                (p.reason === 'no_common_return_site' ? '未找到共用回流孔位'
+                  : p.reason === 'no_legal_stitch' ? '受净空或对侧铜皮缺失阻挡，无合法缝合孔位'
+                  : p.reason === 'no_clear_fanout_or_solid_landing' ? '焊盘周边净空或对侧实铜落点不足'
+                  : (p.reason === 'OUTSIDE_GROUND' || p.reason === 'outside_ground') ? '超出参考地铺铜边界'
+                  : '受设计规则或铺铜边界约束阻挡'));
+          const info = showBlocked ? blockedReason :
             p.signal_net || r.kind_label || translatePatchKind(r.kind);
           const ent = entityForStitch(rowIdx);
           const actHtml = ent && typeof InspectableController !== 'undefined' && InspectableController

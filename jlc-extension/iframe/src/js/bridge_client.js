@@ -6,6 +6,8 @@
   const warnedRemoteAutoUploadOrigins = new Set();
 
   const pendingBridgeCancels = new Set();
+  const LOOPBACK_FETCH_FALLBACK_TTL_MS = 60000;
+  const loopbackFetchFallbackUntil = new Map();
 
   function switchBridgeOrigin(origin) {
     if (origin === activeBridgeOrigin) return;
@@ -13,6 +15,7 @@
       throw new Error('正在执行画布任务，请等待任务完成再切换引擎。');
     }
     if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(origin);
+    loopbackFetchFallbackUntil.delete(origin);
     activeBridgeOrigin = origin;
     ++state.bridgeGeneration;
     state.requireManualBoardRead = true;
@@ -940,6 +943,17 @@
             if (doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) {
               ctx.hasOpenPcb = true;
               ctx.hasOpenProject = true;
+            } else if (
+              doc.documentType === 1 ||
+              doc.documentType === 2 ||
+              String(doc.documentType || '').toLowerCase().includes('sch')
+            ) {
+              ctx.hasOpenProject = true;
+              captureActiveSchematicSheetPassive(
+                ctx.projectUuid || state.projectUuid,
+                ctx.projectName || state.projectName,
+                doc
+              );
             }
           }
         }
@@ -950,6 +964,7 @@
     if (ctx.projectUuid) state.projectUuid = ctx.projectUuid;
     if (ctx.projectName) state.projectName = ctx.projectName;
     if (ctx.documentUuid) state.documentUuid = ctx.documentUuid;
+    ensureSchematicTabObserver();
     return ctx;
   }
 
@@ -980,19 +995,414 @@
     return state.documentUuid;
   }
 
+  async function invokeHostLocate(locatePayload) {
+    if (
+      typeof eprjphysTaskModule === 'undefined' ||
+      !eprjphysTaskModule ||
+      !eprjphysTaskModule.handlers ||
+      typeof eprjphysTaskModule.handlers['/bridge/eprjphys/locate'] !== 'function'
+    ) {
+      return null;
+    }
+    const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/locate'](locatePayload || {});
+    return unpackJsonEnvelope(raw, 'eprjphysLocateJson');
+  }
+
+  const PROJECT_SCHEMATIC_CACHE_PREFIX = 'eprjphys.sch_cache.v1.';
+  const MAX_LOCAL_SCH_CACHE_CHARS = 256 * 1024;
+  const MAX_MEMORY_SCH_CACHE_ENTRIES = 8;
+  const _memoryProjectSchematicCache = new Map();
+  let _schematicTabObserverBound = false;
+  let _passiveSchCaptureBusy = false;
+  let _queuedForcedSchematicHarvest = null;
+
+  function normalizeProjectSchematicCacheKey(projectUuid, projectName) {
+    const raw = String(projectUuid || projectName || '').trim();
+    if (!raw) return '';
+    return PROJECT_SCHEMATIC_CACHE_PREFIX + raw.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80);
+  }
+
+  function deduplicateCachedSchematicPins(pins) {
+    const byKey = new Map();
+    if (!Array.isArray(pins)) return [];
+    for (let i = 0; i < pins.length; i += 1) {
+      const p = pins[i];
+      if (!p || !p.designator || !p.pin) continue;
+      const key = String(p.designator).trim() + '::' + String(p.pin).trim();
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, p);
+      } else {
+        byKey.set(key, {
+          designator: p.designator,
+          pin: p.pin,
+          pin_name: p.pin_name || prev.pin_name || '',
+          net: p.net || prev.net || '',
+          electrical_type: p.electrical_type || prev.electrical_type || '',
+          no_connect: Boolean(p.no_connect || prev.no_connect),
+          value: p.value || prev.value || '',
+          page: prev.page || p.page || '',
+        });
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  function rememberProjectSchematicInMemory(storageKey, record) {
+    if (!storageKey || !record || typeof record !== 'object') return;
+    _memoryProjectSchematicCache.delete(storageKey);
+    _memoryProjectSchematicCache.set(storageKey, record);
+    while (_memoryProjectSchematicCache.size > MAX_MEMORY_SCH_CACHE_ENTRIES) {
+      const oldestKey = _memoryProjectSchematicCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      _memoryProjectSchematicCache.delete(oldestKey);
+    }
+  }
+
+  function readRawProjectSchematicCache(storageKey) {
+    if (!storageKey) return null;
+    if (_memoryProjectSchematicCache.has(storageKey)) {
+      return _memoryProjectSchematicCache.get(storageKey);
+    }
+    try {
+      if (typeof window === 'undefined' || !window || !window.localStorage) return null;
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw || typeof raw !== 'string') return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        rememberProjectSchematicInMemory(storageKey, parsed);
+        return parsed;
+      }
+      return null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function saveProjectSchematicCache(projectUuid, projectName, record) {
+    const storageKey = normalizeProjectSchematicCacheKey(projectUuid, projectName);
+    if (!storageKey || !record || typeof record !== 'object') return false;
+    const prev = readRawProjectSchematicCache(storageKey) || { sheetsByUuid: {} };
+    const mergedSheets = Object.assign({}, prev.sheetsByUuid || {});
+    if (record.sheetsByUuid && typeof record.sheetsByUuid === 'object') {
+      Object.assign(mergedSheets, record.sheetsByUuid);
+    }
+    if (record.sheetUuid && Array.isArray(record.sheetPins) && record.sheetPins.length > 0) {
+      mergedSheets[record.sheetUuid] = {
+        uuid: String(record.sheetUuid),
+        name: String(record.sheetName || record.sheetUuid),
+        pins: record.sheetPins,
+      };
+    }
+    const nextSheetNames = Array.isArray(record.sheetNames) && record.sheetNames.length > 0
+      ? record.sheetNames.slice()
+      : (Array.isArray(prev.sheetNames) ? prev.sheetNames.slice() : []);
+    for (const entry of Object.values(mergedSheets)) {
+      if (entry && entry.name && nextSheetNames.indexOf(entry.name) < 0) {
+        nextSheetNames.push(entry.name);
+      }
+    }
+    const next = {
+      projectUuid: String(projectUuid || prev.projectUuid || ''),
+      projectName: String(projectName || prev.projectName || ''),
+      source: String(record.source || prev.source || 'local_storage_cache'),
+      sheetNames: nextSheetNames,
+      eda_netlist: record.eda_netlist || prev.eda_netlist || null,
+      sheetsByUuid: mergedSheets,
+      updatedAtMs: Date.now(),
+    };
+    // Always retain the full schematic cache in memory so large boards never stall
+    // the main thread with a multi-hundred-KB synchronous localStorage.setItem write.
+    rememberProjectSchematicInMemory(storageKey, next);
+    try {
+      if (typeof window === 'undefined' || !window || !window.localStorage) return false;
+      let serialized = JSON.stringify(next);
+      if (serialized.length > MAX_LOCAL_SCH_CACHE_CHARS && next.eda_netlist && next.eda_netlist.archive_base64) {
+        // Keep per-sheet pins if full archive exceeds localStorage safety budget (256 KB)
+        const slim = Object.assign({}, next, { eda_netlist: prev.eda_netlist && !prev.eda_netlist.archive_base64 ? prev.eda_netlist : null });
+        serialized = JSON.stringify(slim);
+      }
+      if (serialized.length <= MAX_LOCAL_SCH_CACHE_CHARS) {
+        window.localStorage.setItem(storageKey, serialized);
+        return true;
+      }
+    } catch (_eStore) {
+      // Ignore storage quota or sandbox restrictions
+    }
+    return false;
+  }
+
+  function loadProjectSchematicCache(projectUuid, projectName, expectedSheetNames) {
+    const keysToTry = [];
+    const primaryKey = normalizeProjectSchematicCacheKey(projectUuid, projectName);
+    if (primaryKey) keysToTry.push(primaryKey);
+    const nameKey = projectUuid && projectName ? normalizeProjectSchematicCacheKey('', projectName) : '';
+    if (nameKey && keysToTry.indexOf(nameKey) < 0) keysToTry.push(nameKey);
+
+    for (let k = 0; k < keysToTry.length; k += 1) {
+      const rec = readRawProjectSchematicCache(keysToTry[k]);
+      if (!rec) continue;
+      const sheetEntries = rec.sheetsByUuid && typeof rec.sheetsByUuid === 'object'
+        ? Object.values(rec.sheetsByUuid)
+        : [];
+      if (sheetEntries.length > 0) {
+        const combinedPins = [];
+        const combinedNames = [];
+        for (let i = 0; i < sheetEntries.length; i += 1) {
+          const se = sheetEntries[i];
+          if (!se || !Array.isArray(se.pins)) continue;
+          if (se.name && combinedNames.indexOf(se.name) < 0) combinedNames.push(se.name);
+          for (let j = 0; j < se.pins.length; j += 1) combinedPins.push(se.pins[j]);
+        }
+        const deduped = deduplicateCachedSchematicPins(combinedPins);
+        const expectedCount = Array.isArray(expectedSheetNames) ? expectedSheetNames.length : 0;
+        if (deduped.length > 0 && (!rec.eda_netlist || (expectedCount > 0 && sheetEntries.length >= expectedCount))) {
+          return {
+            source: 'persistent_multi_sheet_cache',
+            sheetNames: combinedNames.length > 0 ? combinedNames : (rec.sheetNames || []),
+            eda_netlist: { primitive_pins: deduped, sheet_names: combinedNames },
+          };
+        }
+      }
+      if (rec.eda_netlist) {
+        return {
+          source: rec.source ? 'persistent_' + rec.source : 'persistent_schematic_cache',
+          sheetNames: Array.isArray(rec.sheetNames) ? rec.sheetNames : [],
+          eda_netlist: rec.eda_netlist,
+        };
+      }
+    }
+    return null;
+  }
+
+  function captureActiveSchematicSheetPassive(projectUuid, projectName, activeDocInfo) {
+    if (_passiveSchCaptureBusy || !hasEda() || (state && state.txRunning)) return;
+    if (
+      typeof eprjphysTaskModule === 'undefined' ||
+      !eprjphysTaskModule ||
+      !eprjphysTaskModule.handlers ||
+      typeof eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout'] !== 'function'
+    ) {
+      return;
+    }
+    _passiveSchCaptureBusy = true;
+    Promise.resolve()
+      .then(async () => {
+        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout']({
+          allowProjectExport: false,
+          allowTabHarvest: false,
+          projectUuid: projectUuid || (state && state.projectUuid) || '',
+          projectName: projectName || (state && state.projectName) || '',
+        });
+        const res = unpackJsonEnvelope(raw, 'eprjphysPinoutJson');
+        if (!res || !res.ok || !res.eda_netlist) return;
+        const pUuid = res.projectUuid || projectUuid || (state && state.projectUuid) || '';
+        const pName = res.projectName || projectName || (state && state.projectName) || '';
+        const docUuid = (activeDocInfo && activeDocInfo.uuid) || (res.diag && res.diag.active_doc_uuid) || '';
+        const docName = (activeDocInfo && (activeDocInfo.name || activeDocInfo.title)) || '';
+        let sheetPins = null;
+        if (docUuid && Array.isArray(res.eda_netlist.primitive_pins)) {
+          sheetPins = docName
+            ? res.eda_netlist.primitive_pins.filter((p) => !p.page || p.page === docName)
+            : res.eda_netlist.primitive_pins;
+        }
+        saveProjectSchematicCache(pUuid, pName, {
+          source: res.source || 'passive_tab_capture',
+          sheetNames: Array.isArray(res.sheet_names) ? res.sheet_names : [],
+          eda_netlist: res.eda_netlist,
+          sheetUuid: docUuid,
+          sheetName: docName,
+          sheetPins: sheetPins && sheetPins.length > 0 ? sheetPins : null,
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        _passiveSchCaptureBusy = false;
+      });
+  }
+
+  function ensureSchematicTabObserver() {
+    if (_schematicTabObserverBound || !hasEda()) return;
+    if (!eda.dmt_Event || typeof eda.dmt_Event.addEditorTabEventListener !== 'function') return;
+    try {
+      _schematicTabObserverBound = true;
+      eda.dmt_Event.addEditorTabEventListener('eprjphys-sch-cache-observer', async () => {
+        try {
+          if (!hasEda() || !eda.dmt_SelectControl || typeof eda.dmt_SelectControl.getCurrentDocumentInfo !== 'function') {
+            return;
+          }
+          const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+          if (!doc || typeof doc !== 'object') return;
+          const dt = doc.documentType !== undefined ? doc.documentType : doc.docType;
+          const dtLow = String(dt || '').toLowerCase();
+          if (dt === 1 || dt === 2 || dtLow.includes('sch')) {
+            captureActiveSchematicSheetPassive(
+              doc.parentProjectUuid || (state && state.projectUuid) || '',
+              (state && state.projectName) || '',
+              doc
+            );
+          }
+        } catch (_eTab) {
+          // Ignore tab observer errors
+        }
+      });
+    } catch (_eBind) {
+      _schematicTabObserverBound = false;
+    }
+  }
+
+  async function harvestHostProjectSchematicForSignoff(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const force = Boolean(o.force || o.forceRefresh);
+    let projectUuid = (state && state.projectUuid) || '';
+    let projectName = (state && state.projectName) || '';
+    const edaActive = typeof hasEda === 'function' && hasEda();
+
+    const finishHarvest = (payload, diag) => {
+      if (state && typeof state === 'object') {
+        state.lastSchematicFetchDiag = diag || null;
+      }
+      const out = { payload: payload || null, diag: diag || null };
+      if (force) {
+        _queuedForcedSchematicHarvest = { ts: Date.now(), result: out };
+      }
+      return out;
+    };
+
+    if (edaActive && !projectUuid && !projectName) {
+      try {
+        const ctx = await readEdaProjectContext();
+        projectUuid = ctx.projectUuid || projectUuid;
+        projectName = ctx.projectName || projectName;
+      } catch (_eCtx) {
+        // Optional context probe
+      }
+    }
+
+    if (
+      edaActive &&
+      typeof eprjphysTaskModule !== 'undefined' &&
+      eprjphysTaskModule &&
+      eprjphysTaskModule.handlers &&
+      typeof eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout'] === 'function'
+    ) {
+      try {
+        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout']({
+          allowProjectExport: true,
+          allowTabHarvest: true,
+          forceRefresh: force,
+          projectUuid,
+          projectName,
+        });
+        const res = unpackJsonEnvelope(raw, 'eprjphysPinoutJson');
+        if (res && typeof res === 'object') {
+          const pUuid = res.projectUuid || projectUuid;
+          const pName = res.projectName || projectName;
+          const expectedSheets = (res.diag && Array.isArray(res.diag.sheet_names))
+            ? res.diag.sheet_names
+            : (Array.isArray(res.sheet_names) ? res.sheet_names : []);
+
+          if (res.ok && res.eda_netlist) {
+            // Group per-sheet pins into persistent localStorage cache so multi-sheet state survives restarts
+            const sheetsByUuid = {};
+            if (Array.isArray(res.eda_netlist.primitive_pins) && res.diag && Array.isArray(res.diag.sheet_uuids)) {
+              for (let i = 0; i < expectedSheets.length; i += 1) {
+                const sName = expectedSheets[i];
+                const sUuid = res.diag.sheet_uuids[i] || sName;
+                const sPins = res.eda_netlist.primitive_pins.filter((p) => p && p.page === sName);
+                if (sUuid && sPins.length > 0) {
+                  sheetsByUuid[sUuid] = { uuid: sUuid, name: sName, pins: sPins };
+                }
+              }
+            }
+            saveProjectSchematicCache(pUuid, pName, {
+              source: res.source || 'host_pinout',
+              sheetNames: expectedSheets,
+              eda_netlist: res.eda_netlist,
+              sheetsByUuid,
+            });
+            return finishHarvest(
+              res.eda_netlist,
+              res.diag || {
+                source: res.source || 'host_pinout',
+                reason_code: 'ok',
+                sheet_names: expectedSheets,
+                sheet_count: expectedSheets.length,
+              },
+            );
+          }
+
+          // Live host read failed (e.g. PCB tab active and host restricted schematic APIs):
+          // check persistent localStorage per-project cache captured before extension restart
+          // unless caller explicitly requested `{ force: true }` fresh live verification!
+          if (!force || o.allowCacheFallback) {
+            const cached = loadProjectSchematicCache(pUuid, pName, expectedSheets);
+            if (cached && cached.eda_netlist) {
+              const mergedDiag = Object.assign({}, res.diag || {}, {
+                source: cached.source,
+                reason_code: 'ok_from_persistent_cache',
+                cache_fallback: true,
+                sheet_names: cached.sheetNames.length > 0 ? cached.sheetNames : expectedSheets,
+              });
+              return finishHarvest(cached.eda_netlist, mergedDiag);
+            }
+          }
+
+          return finishHarvest(
+            null,
+            res.diag || {
+              reason_code: res.error || 'schematic_pinout_unavailable',
+              detail: res.detail || '',
+            },
+          );
+        }
+      } catch (err) {
+        if (!force || o.allowCacheFallback) {
+          const cachedOnErr = loadProjectSchematicCache(projectUuid, projectName);
+          if (cachedOnErr && cachedOnErr.eda_netlist) {
+            return finishHarvest(cachedOnErr.eda_netlist, {
+              source: cachedOnErr.source,
+              reason_code: 'ok_from_persistent_cache',
+              cache_fallback: true,
+              sheet_names: cachedOnErr.sheetNames,
+            });
+          }
+        }
+        return finishHarvest(null, {
+          reason_code: 'host_pinout_exception',
+          reason_zh: '宿主原理图引脚读取接口调用异常。',
+          detail: err && err.message ? String(err.message).slice(0, 200) : String(err).slice(0, 200),
+        });
+      }
+    }
+
+    if (!force || o.allowCacheFallback) {
+      const offlineCached = loadProjectSchematicCache(projectUuid, projectName);
+      if (offlineCached && offlineCached.eda_netlist) {
+        return finishHarvest(offlineCached.eda_netlist, {
+          source: offlineCached.source,
+          reason_code: 'ok_from_persistent_cache',
+          cache_fallback: true,
+          sheet_names: offlineCached.sheetNames,
+        });
+      }
+    }
+    return finishHarvest(null, null);
+  }
+
   function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    const chunkSize = 0x8000;
+    const bytes = ArrayBuffer.isView(buffer)
+      ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+      : new Uint8Array(buffer);
+    // Multiple of 3 keeps base64 padding confined to the final chunk while
+    // avoiding O(N^2) byte-by-byte string concatenation.
+    const chunkSize = 12288;
     const parts = [];
     for (let i = 0; i < bytes.length; i += chunkSize) {
       const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-      let s = '';
-      for (let j = 0; j < slice.length; j++) {
-        s += String.fromCharCode(slice[j]);
-      }
-      parts.push(s);
+      parts.push(btoa(String.fromCharCode.apply(null, slice)));
     }
-    return btoa(parts.join(''));
+    return parts.join('');
   }
 
   // The editor and its iframe have different ArrayBuffer constructors.
@@ -1105,6 +1515,52 @@
         }
         options = guard.mergeRequestOptions(options, { performanceMode });
       }
+      if (
+        method === 'POST' &&
+        path.split('?')[0] === '/api/v1/ci/run' &&
+        bodyObj &&
+        typeof bodyObj === 'object'
+      ) {
+        const existingOverrides =
+          bodyObj.rule_overrides && typeof bodyObj.rule_overrides === 'object'
+            ? bodyObj.rule_overrides
+            : null;
+        const alreadyInjected =
+          existingOverrides &&
+          ('_host_schematic' in existingOverrides || '_schematic_fetch_diag' in existingOverrides);
+        if (!alreadyInjected) {
+          const forceReq = Boolean(
+            bodyObj.force_schematic_refresh ||
+              (existingOverrides && existingOverrides._force_schematic_refresh),
+          );
+          let schHarvest = null;
+          if (
+            !forceReq &&
+            _queuedForcedSchematicHarvest &&
+            Date.now() - _queuedForcedSchematicHarvest.ts < 8000
+          ) {
+            schHarvest = _queuedForcedSchematicHarvest.result;
+            _queuedForcedSchematicHarvest = null;
+          } else {
+            _queuedForcedSchematicHarvest = null;
+            schHarvest = await harvestHostProjectSchematicForSignoff({ force: forceReq });
+          }
+          const cleanedBody = Object.assign({}, bodyObj);
+          delete cleanedBody.force_schematic_refresh;
+          const nextOverrides = Object.assign({}, existingOverrides || {});
+          delete nextOverrides._force_schematic_refresh;
+          if (schHarvest && (schHarvest.payload || schHarvest.diag)) {
+            if (schHarvest.payload) nextOverrides._host_schematic = schHarvest.payload;
+            if (schHarvest.diag) nextOverrides._schematic_fetch_diag = schHarvest.diag;
+            cleanedBody.rule_overrides = nextOverrides;
+            bodyObj = cleanedBody;
+          } else if (forceReq) {
+            if (Object.keys(nextOverrides).length > 0) cleanedBody.rule_overrides = nextOverrides;
+            else delete cleanedBody.rule_overrides;
+            bodyObj = cleanedBody;
+          }
+        }
+      }
       return await sendBridgeRequest(path, method, bodyObj, options);
     } finally {
       if (end) end();
@@ -1116,8 +1572,7 @@
     const baseUrl = (opts.baseUrl && parseEngineEndpointUrl(opts.baseUrl)) || getValidatedBridgeBase();
     const requestGeneration = state.bridgeGeneration;
     const url = baseUrl + path;
-    const control = path === '/api/v1/sessions/disconnect' ||
-      /^\/(health|status|api\/v1\/(jobs|lifecycle)\/)/.test(path);
+    const control = /^\/(health|status|api\/v1\/(jobs|lifecycle|sessions)\/|api\/v1\/gnd-return\/frame(?:$|[/?]))/.test(path);
     if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
       const err = new Error('求解器引擎未连接，请先启动服务或检查求解器引擎端口。');
       err.code = 'CONNECTION_FAILED';
@@ -1127,7 +1582,11 @@
       err.copyCommand = engineSetupCommands(baseUrl)?.start;
       throw err;
     }
-    const docUuid = control ? null : await refreshDocumentUuid();
+    const docUuid = control
+      ? (bodyObj && typeof bodyObj === 'object' && typeof bodyObj.document_uuid === 'string' && bodyObj.document_uuid
+          ? bodyObj.document_uuid
+          : null)
+      : await refreshDocumentUuid();
     const signal = opts.signal;
     function cancellationError() {
       if (signal?.reason?.name === 'TimeoutError') return signal.reason;
@@ -1185,10 +1644,60 @@
         if (signal) signal.addEventListener('abort', onCancel, { once: true });
         timerId = setTimeout(() => stop(true), timeoutMs);
       });
-      const request = hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function'
-        ? eda.sys_ClientUrl.request(url, method, payload, { headers })
-        : window.fetch(url, { method, headers, cache: 'no-store', redirect: 'error', body: payload, signal: controller.signal });
-      resp = await Promise.race([request, interrupted]);
+      const hasEdaClientUrl = Boolean(
+        hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function'
+      );
+      const hasNativeFetch = typeof window !== 'undefined' && typeof window.fetch === 'function';
+      const fallbackUntil = loopbackFetchFallbackUntil.get(baseUrl) || 0;
+      const preferLoopbackFetch = Boolean(
+        hasNativeFetch &&
+        isLoopbackEndpointUrl(baseUrl) &&
+        (!hasEdaClientUrl || fallbackUntil <= Date.now())
+      );
+
+      async function executeTransport() {
+        const fetchOpts = {
+          method,
+          headers,
+          cache: 'no-store',
+          redirect: 'error',
+          body: payload,
+          signal: controller.signal,
+        };
+        if (preferLoopbackFetch) {
+          try {
+            const fetchResp = await window.fetch(url, fetchOpts);
+            if (fallbackUntil) loopbackFetchFallbackUntil.delete(baseUrl);
+            return fetchResp;
+          } catch (fetchErr) {
+            const isAbort = Boolean(
+              controller.signal.aborted ||
+              signal?.aborted ||
+              requestGeneration !== state.bridgeGeneration ||
+              (fetchErr && (fetchErr.name === 'AbortError' || fetchErr.name === 'TimeoutError'))
+            );
+            const isFetchTransportError = Boolean(
+              fetchErr && (
+                fetchErr.name === 'TypeError' ||
+                fetchErr instanceof TypeError ||
+                /failed to fetch|load failed|networkerror|cors|private network/i.test(String(fetchErr.message || fetchErr))
+              )
+            );
+            if (!isAbort && hasEdaClientUrl && isFetchTransportError) {
+              const edaResp = await eda.sys_ClientUrl.request(url, method, payload, { headers });
+              loopbackFetchFallbackUntil.set(baseUrl, Date.now() + LOOPBACK_FETCH_FALLBACK_TTL_MS);
+              return edaResp;
+            }
+            throw fetchErr;
+          }
+        }
+        if (hasEdaClientUrl) {
+          return await eda.sys_ClientUrl.request(url, method, payload, { headers });
+        }
+        return await window.fetch(url, fetchOpts);
+      }
+
+      resp = await Promise.race([executeTransport(), interrupted]);
       rawData = await Promise.race([parseHttpResponse(resp), interrupted]);
     } finally {
       clearTimeout(timerId);
