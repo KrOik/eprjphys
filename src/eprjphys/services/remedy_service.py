@@ -274,9 +274,7 @@ def _resolve_patch_refs_for_whatif(
         records.append((ref, rec))
 
     has_multi_net_si = any(
-        str(
-            (rec.payload.get("patch") or {}).get("kind") or rec.metadata.get("kind") or ""
-        )
+        str((rec.payload.get("patch") or {}).get("kind") or rec.metadata.get("kind") or "")
         in _MULTI_NET_SI_PATCH_KINDS
         for _, rec in records
     )
@@ -313,11 +311,7 @@ def _resolve_patch_refs_for_whatif(
                 )
             eff_board = p_path
 
-        p_net = (
-            rec.metadata.get("analysis_net")
-            or rec.metadata.get("net")
-            or patch_copy.get("net")
-        )
+        p_net = rec.metadata.get("analysis_net") or rec.metadata.get("net") or patch_copy.get("net")
         p_kind = str(patch_copy.get("kind") or rec.metadata.get("kind") or "")
         if not has_multi_net_si and isinstance(p_net, str) and p_net.strip():
             if eff_net is not None and eff_net != p_net:
@@ -808,11 +802,12 @@ def _extract_esd_pin_pairs_payload(board: Any) -> tuple[list[dict[str, Any]], li
     return mm_items, mil_items
 
 
-def _build_meander_config(
+def build_meander_config_from_args(
     args: Mapping[str, Any],
     *,
     extra_keepouts_mm: Sequence[tuple[float, float, float]] = (),
 ) -> Any:
+    """Build a `MeanderConfig` from MCP/workbench request arguments (single source of truth)."""
     from eprjphys.patching.meander_planner import MeanderConfig
 
     region_raw = args.get("preferred_region_mm")
@@ -826,6 +821,13 @@ def _build_meander_config(
         "pair": args.get("pair"),
         "mode": args.get("mode") or "intra_pair_bump",
         "style": args.get("style") or "arc",
+        "coupled_topology": args.get("coupled_topology") or "auto",
+        "preferred_side": (
+            int(args["preferred_side"])
+            if args.get("preferred_side") is not None
+            and not isinstance(args["preferred_side"], bool)
+            else None
+        ),
         "spacing_ratio": (
             float(args["spacing_ratio"]) if args.get("spacing_ratio") is not None else 3.5
         ),
@@ -873,6 +875,9 @@ def _build_meander_config(
     }
     accepted = set(inspect.signature(MeanderConfig).parameters)
     return MeanderConfig(**{k: v for k, v in cfg_kwargs.items() if k in accepted})
+
+
+_build_meander_config = build_meander_config_from_args
 
 
 def _plan_meander_with_optional_esd_xtal_fixes(
