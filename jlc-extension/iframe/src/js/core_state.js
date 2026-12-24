@@ -168,7 +168,7 @@
 
   // Build commands only from validated local addresses. Never put free-form URL input
   // or the user's PCB paths into shell commands or the text sent to an AI client.
-  function engineSetupCommands(rawUrl) {
+  function engineSetupCommands(rawUrl, bundledWheelName) {
     const endpoint = classifyEngineEndpoint(rawUrl);
     if (!endpoint || !endpoint.isLoopback || endpoint.isHttps) return null;
     const url = new URL(endpoint.origin);
@@ -176,8 +176,12 @@
     const port = url.port || '80';
     const args = ' --host ' + host + ' --port ' + port;
     const configArgs = endpoint.origin === DEFAULT_BRIDGE_URL ? '' : args;
-    const file = 'eprjphys-' + EXTENSION_BASE_VERSION + '-cp312-cp312-win_amd64.whl';
-    const wheel = EXT_IS_DEV_BUILD
+    const hasBundled = typeof bundledWheelName === 'string' &&
+      /^eprjphys-[0-9A-Za-z._+-]+\.whl$/.test(bundledWheelName);
+    const file = hasBundled
+      ? bundledWheelName
+      : ('eprjphys-' + EXTENSION_BASE_VERSION + '-cp312-cp312-win_amd64.whl');
+    const wheel = (EXT_IS_DEV_BUILD || hasBundled)
       ? '.\\' + file
       : 'https://github.com/KrOik/eprjphys/releases/download/v' + EXTENSION_BASE_VERSION + '/' + file;
     const start = 'eprjphys daemon start' + args;

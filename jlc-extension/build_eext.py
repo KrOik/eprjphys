@@ -82,6 +82,22 @@ BUILD_CHANNEL_PLACEHOLDER = "__EPRJPHYS_BUILD_CHANNEL__"
 ATTESTATION_FP_PLACEHOLDER = "__EPRJPHYS_ATTESTATION_FP__"
 WATERMARK_CHANNEL_ENV = "EPRJPHYS_WATERMARK_CHANNEL"
 DEFAULT_WATERMARK_CHANNEL = "community"
+MAX_EEXT_SIZE_BYTES = 5 * 1024 * 1024  # 5.00 MiB hard budget
+
+
+def _load_minify_module(ext_dir: Path) -> ModuleType | None:
+    """Load sibling `minify_bundle.py` without requiring package installation."""
+    minify_path = ext_dir / "minify_bundle.py"
+    if not minify_path.is_file():
+        return None
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_eprjphys_minify_bundle", minify_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def resolve_watermark_channel(watermark_channel: str | None = None) -> str:
@@ -332,6 +348,57 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
     return manifest
 
 
+def build_skills_mcp_zip_bytes(repo_root: Path, version: str) -> bytes | None:
+    """Build an in-memory ZIP containing EprjPhys Agent Skills and MCP client configurations."""
+    skill_dir = repo_root / "skills" / "eprjphys"
+    if not skill_dir.is_dir():
+        return None
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as szf:
+        agent_setup = skill_dir / "AGENT-SETUP.md"
+        if agent_setup.is_file():
+            szf.writestr("AGENT-SETUP.md", agent_setup.read_bytes())
+        for md_file in sorted(skill_dir.rglob("*.md")):
+            if not md_file.is_file():
+                continue
+            rel = md_file.relative_to(repo_root).as_posix()
+            szf.writestr(rel, md_file.read_bytes())
+        server_json_path = repo_root / "server.json"
+        if server_json_path.is_file():
+            szf.writestr("mcp/server.json", server_json_path.read_bytes())
+        stdio_cfg = {
+            "mcpServers": {
+                "eprjphys": {
+                    "command": "eprjphys",
+                    "args": ["mcp", "stdio", "--dynamic-toolsets"],
+                }
+            }
+        }
+        http_cfg = {
+            "mcpServers": {
+                "eprjphys": {
+                    "type": "streamable-http",
+                    "url": "http://127.0.0.1:49620/mcp",
+                }
+            }
+        }
+        codex_toml = (
+            "[mcp_servers.eprjphys]\n"
+            'command = "eprjphys"\n'
+            'args = ["mcp", "stdio", "--dynamic-toolsets"]\n'
+        )
+        szf.writestr(
+            "mcp/mcp-config.stdio.json",
+            (json.dumps(stdio_cfg, indent=2) + "\n").encode("utf-8"),
+        )
+        szf.writestr(
+            "mcp/mcp-config.http.json",
+            (json.dumps(http_cfg, indent=2) + "\n").encode("utf-8"),
+        )
+        szf.writestr("mcp/codex-mcp.stdio.toml", codex_toml.encode("utf-8"))
+    return buf.getvalue()
+
+
 def build_eext(
     ext_dir: Path,
     output_path: Path,
@@ -340,6 +407,10 @@ def build_eext(
     precheck: bool = False,
     watermark_channel: str | None = None,
     private_key_path: Path | None = None,
+    minify: bool = True,
+    embed_wheel: Path | None = None,
+    embed_skills_mcp: bool = True,
+    max_size_bytes: int | None = MAX_EEXT_SIZE_BYTES,
 ) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive.
 
@@ -373,6 +444,8 @@ def build_eext(
         )
         dist_seal = wm.encode_payload_seal(wm_payload)
 
+    minify_mod = _load_minify_module(ext_dir) if minify else None
+
     stamped_files: dict[str, Path] = {
         "dist/index.js": ext_dir / "dist" / "index.js",
         "iframe/index.html": ext_dir / "iframe" / "index.html",
@@ -380,10 +453,63 @@ def build_eext(
     raw_files: list[tuple[Path, str]] = [
         (ext_dir / "extension.json", "extension.json"),
     ]
+    extra_byte_members: dict[str, tuple[bytes, int]] = {}
     for opt_name in ("task_module.js", "hot_update.js", "README.md", "CHANGELOG.md"):
         opt_path = ext_dir / opt_name
-        if opt_path.is_file():
+        if not opt_path.is_file():
+            continue
+        if minify_mod is not None and opt_name.endswith(".js"):
+            min_js = minify_mod.minify_js(opt_path.read_text(encoding="utf-8"))
+            extra_byte_members[opt_name] = (min_js.encode("utf-8"), zipfile.ZIP_DEFLATED)
+        else:
             raw_files.append((opt_path, opt_name))
+
+    bundle_manifest: dict[str, object] = {"version": version}
+    if embed_wheel is not None:
+        import hashlib as _hashlib
+
+        wheel_path = Path(embed_wheel).resolve()
+        if not wheel_path.is_file():
+            raise FileNotFoundError(f"Embedded backend wheel not found: {wheel_path}")
+        if wheel_path.suffix.lower() != ".whl" or not re.fullmatch(
+            r"eprjphys-[0-9A-Za-z._+-]+\.whl", wheel_path.name
+        ):
+            raise ValueError(f"Invalid backend wheel filename: {wheel_path.name!r}")
+        wheel_bytes = wheel_path.read_bytes()
+        wheel_sha = _hashlib.sha256(wheel_bytes).hexdigest()
+        bundle_manifest.update(
+            {
+                "filename": wheel_path.name,
+                "sha256": wheel_sha,
+                "size_bytes": len(wheel_bytes),
+                "universal": wheel_path.name.endswith("-py3-none-any.whl"),
+            }
+        )
+        # .whl is already DEFLATE-compressed; store directly without double-compression overhead
+        extra_byte_members[f"bundle/{wheel_path.name}"] = (wheel_bytes, zipfile.ZIP_STORED)
+
+    if embed_skills_mcp:
+        import hashlib as _hashlib
+
+        skills_zip_bytes = build_skills_mcp_zip_bytes(repo_root, version)
+        if skills_zip_bytes is not None:
+            skills_zip_name = f"eprjphys-skills-mcp-{version}.zip"
+            skills_sha = _hashlib.sha256(skills_zip_bytes).hexdigest()
+            bundle_manifest["skills_mcp"] = {
+                "filename": skills_zip_name,
+                "sha256": skills_sha,
+                "size_bytes": len(skills_zip_bytes),
+            }
+            extra_byte_members[f"bundle/{skills_zip_name}"] = (
+                skills_zip_bytes,
+                zipfile.ZIP_STORED,
+            )
+
+    if "filename" in bundle_manifest or "skills_mcp" in bundle_manifest:
+        manifest_bytes = (
+            json.dumps(bundle_manifest, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
+        extra_byte_members["bundle/manifest.json"] = (manifest_bytes, zipfile.ZIP_DEFLATED)
 
     images_dir = ext_dir / "images"
     if images_dir.is_dir():
@@ -418,6 +544,11 @@ def build_eext(
     pre_rendered: dict[str, str] = {}
     for arcname, src_path in stamped_files.items():
         text = src_path.read_text(encoding="utf-8").replace("__EPRJPHYS_VERSION__", version)
+        if minify_mod is not None:
+            if arcname.endswith(".html"):
+                text = minify_mod.minify_html(text)
+            elif arcname.endswith(".js"):
+                text = minify_mod.minify_js(text)
         pre_rendered[arcname] = text.replace(BUILD_STAMP_PLACEHOLDER, stamp).replace(
             DIST_SEAL_PLACEHOLDER, dist_seal
         )
@@ -461,6 +592,10 @@ def build_eext(
                 sha, sz = rt.compute_file_sha256(src_path)
                 artifact_hashes[arcname] = {"sha256": sha, "size_bytes": sz}
                 expected_map[arcname] = (sha, sz)
+            for arcname, (member_bytes, _cmp_type) in sorted(extra_byte_members.items()):
+                sha, sz = rt.compute_bytes_sha256(member_bytes)
+                artifact_hashes[arcname] = {"sha256": sha, "size_bytes": sz}
+                expected_map[arcname] = (sha, sz)
             logo_sha, logo_sz = rt.compute_bytes_sha256(logo_bytes)
             artifact_hashes["images/logo.png"] = {"sha256": logo_sha, "size_bytes": logo_sz}
             expected_map["images/logo.png"] = (logo_sha, logo_sz)
@@ -499,6 +634,8 @@ def build_eext(
     def _write_archive(zf: zipfile.ZipFile) -> None:
         for src_path, arcname in raw_files:
             zf.write(src_path, arcname=arcname)
+        for arcname, (member_bytes, cmp_type) in sorted(extra_byte_members.items()):
+            zf.writestr(arcname, member_bytes, compress_type=cmp_type)
         zf.writestr("images/logo.png", logo_bytes)
         for arcname, final_text in final_rendered.items():
             zf.writestr(arcname, final_text.encode("utf-8"))
@@ -510,7 +647,7 @@ def build_eext(
 
     if wm is not None and wm_payload is not None:
         buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             _write_archive(zf)
         wm.embed_zip_watermark(
             buf.getvalue(),
@@ -520,8 +657,18 @@ def build_eext(
             replace_seal_token=None,
         )
     else:
-        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(
+            output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as zf:
             _write_archive(zf)
+
+    if max_size_bytes is not None and output_path.stat().st_size > max_size_bytes:
+        actual_mb = output_path.stat().st_size / (1024.0 * 1024.0)
+        limit_mb = max_size_bytes / (1024.0 * 1024.0)
+        raise ValueError(
+            f"Packaged .eext ({actual_mb:.2f} MiB) exceeds size budget ({limit_mb:.2f} MiB): "
+            f"{output_path}"
+        )
 
     return output_path
 
@@ -568,6 +715,27 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional local Ed25519 private key PEM for official release attestation.",
     )
+    parser.add_argument(
+        "--no-minify",
+        action="store_true",
+        help="Disable comment-stripping and whitespace minification during .eext packaging.",
+    )
+    parser.add_argument(
+        "--embed-wheel",
+        type=Path,
+        default=None,
+        help="Embed a backend Python wheel (.whl) inside bundle/ for inline panel download.",
+    )
+    parser.add_argument(
+        "--no-embed-wheel",
+        action="store_true",
+        help="Do not auto-embed the universal wheel when building default .local/runs/eprjphys.eext.",
+    )
+    parser.add_argument(
+        "--no-embed-skills",
+        action="store_true",
+        help="Do not embed the EprjPhys Agent Skills & MCP ZIP inside bundle/.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -586,6 +754,18 @@ def main(argv: list[str] | None = None) -> int:
                 f"v{manifest.get('version', '?')}{precheck_info}"
             )
             return 0
+
+        wheel_to_embed = args.embed_wheel
+        if (
+            wheel_to_embed is None
+            and not args.no_embed_wheel
+            and args.output.resolve() == default_out.resolve()
+        ):
+            ver = str(manifest.get("version") or "").strip()
+            auto_whl = default_out.parent / f"eprjphys-{ver}-py3-none-any.whl"
+            if auto_whl.is_file():
+                wheel_to_embed = auto_whl
+
         out = build_eext(
             ext_dir,
             args.output,
@@ -593,9 +773,18 @@ def main(argv: list[str] | None = None) -> int:
             precheck=False,  # already executed above when args.precheck is True
             watermark_channel=args.watermark_channel,
             private_key_path=args.sign_key,
+            minify=not args.no_minify,
+            embed_wheel=wheel_to_embed,
+            embed_skills_mcp=not args.no_embed_skills,
         )
         size_kb = out.stat().st_size / 1024.0
-        print(f"Built {out} ({size_kb:.1f} KiB){precheck_info} successfully.")
+        bundled_tags: list[str] = []
+        if wheel_to_embed is not None:
+            bundled_tags.append(wheel_to_embed.name)
+        if not args.no_embed_skills and (ext_dir.parent / "skills" / "eprjphys").is_dir():
+            bundled_tags.append(f"eprjphys-skills-mcp-{manifest.get('version', '?')}.zip")
+        wheel_note = f" [bundled {', '.join(bundled_tags)}]" if bundled_tags else ""
+        print(f"Built {out} ({size_kb:.1f} KiB){wheel_note}{precheck_info} successfully.")
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)

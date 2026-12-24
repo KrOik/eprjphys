@@ -3,7 +3,7 @@
   "uuid": "e7a4c910f2b84d3ea6158c3b90d72f14",
   "displayName": "EprjPhys",
   "description": "PCB 拓扑解析、电热仿真、电源与信号完整性分析、改版审查与投板签核",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "EprjPhys",
   "engines": {
     "eda": "^4.1.0"

@@ -26,17 +26,20 @@
     let lastGeneration;
     let lastInstance = '',
       closed = false,
-      bundle = null;
+      bundle = null,
+      wheelBundle = null,
+      skillsBundle = null,
+      bundleManifestLoaded = false;
     const later = [400, 900, 1800, 3500, 7000];
     function text(id, value) {
       $(id).textContent = value;
     }
     let setupOrigin = '';
-    function syncSetup() {
+    function syncSetup(force = false) {
       const origin = getValidatedBridgeBase();
-      if (origin === setupOrigin) return;
+      if (!force && origin === setupOrigin) return;
       setupOrigin = origin;
-      const commands = engineSetupCommands(origin);
+      const commands = engineSetupCommands(origin, wheelBundle ? wheelBundle.filename : undefined);
       $('engineSetupNotice').hidden = Boolean(commands);
       $('engineUpdates').hidden = !commands || !hasBootstrapper;
       $('engineSetup').hidden = $('engineAgentSetup').hidden = !commands;
@@ -45,16 +48,19 @@
       if (!commands) return;
       text('engineUvText', commands.uv);
       text('engineWheelText', commands.install);
-      text('engineWheelStep', EXT_IS_DEV_BUILD
-        ? '请先在配套 Wheel 所在文件夹打开 PowerShell，再执行安装命令。'
-        : '安装与扩展版本一致的后端引擎。');
+      text('engineWheelStep', wheelBundle
+        ? '点击下方「下载内置引擎包」保存到本地文件夹，在该目录打开 PowerShell 执行安装命令。'
+        : (EXT_IS_DEV_BUILD
+            ? '请先在配套 Wheel 所在文件夹打开 PowerShell，再执行安装命令。'
+            : '安装与扩展版本一致的后端引擎。'));
       text('engineCommandText', commands.start);
       text('engineConfigText', commands.config);
       text('engineCodexText', commands.codex);
     }
     async function copySetup(key, message, target = 'engineHint') {
       const origin = getValidatedBridgeBase();
-      const value = engineSetupCommands(origin)?.[key];
+      const bName = typeof wheelBundle !== 'undefined' && wheelBundle ? wheelBundle.filename : undefined;
+      const value = engineSetupCommands(origin, bName)?.[key];
       if (!value) return;
       const ok = await copyTextToClipboard(value, { skipWatermark: true, source: 'setup' });
       if (origin === getValidatedBridgeBase()) text(target, ok ? message : '请手动复制 ' + value);
@@ -704,6 +710,121 @@
       text('engineHint', (info && info.message) || truncateErrorText(err, 180));
     }
     let hasBootstrapper = false;
+    async function readBundledExtensionAsset(relPath) {
+      if (hasEda() && typeof eda.sys_FileSystem?.getExtensionFile === 'function') {
+        try {
+          const f = await eda.sys_FileSystem.getExtensionFile(relPath);
+          if (f) return f;
+        } catch (_) {}
+      }
+      if (typeof fetch === 'function') {
+        try {
+          const resp = await fetch('../' + relPath, { cache: 'no-store' });
+          if (resp && resp.ok) return await resp.blob();
+        } catch (_) {}
+      }
+      return null;
+    }
+    async function readBundledManifest() {
+      if (bundleManifestLoaded) return { wheel: wheelBundle, skills: skillsBundle };
+      const metaBlob = await readBundledExtensionAsset('bundle/manifest.json');
+      if (!metaBlob || typeof metaBlob.text !== 'function') return { wheel: null, skills: null };
+      const meta = JSON.parse(await metaBlob.text());
+      bundleManifestLoaded = true;
+      if (
+        meta &&
+        typeof meta.filename === 'string' &&
+        /^eprjphys-[0-9A-Za-z._+-]+\.whl$/.test(meta.filename) &&
+        typeof meta.sha256 === 'string' &&
+        /^[0-9a-f]{64}$/i.test(meta.sha256)
+      ) {
+        wheelBundle = {
+          filename: meta.filename,
+          version: String(meta.version || EXTENSION_BASE_VERSION),
+          sha256: meta.sha256.toLowerCase(),
+          size_bytes: Number(meta.size_bytes) || 0,
+        };
+      }
+      const sm = meta && meta.skills_mcp;
+      if (
+        sm &&
+        typeof sm.filename === 'string' &&
+        /^eprjphys-skills-mcp-[0-9A-Za-z._+-]+\.zip$/.test(sm.filename) &&
+        typeof sm.sha256 === 'string' &&
+        /^[0-9a-f]{64}$/i.test(sm.sha256)
+      ) {
+        skillsBundle = {
+          filename: sm.filename,
+          version: String(meta.version || EXTENSION_BASE_VERSION),
+          sha256: sm.sha256.toLowerCase(),
+          size_bytes: Number(sm.size_bytes) || 0,
+        };
+      }
+      return { wheel: wheelBundle, skills: skillsBundle };
+    }
+    async function exportVerifiedBundleItem(info, hintTarget, successSuffix) {
+      const assetFile = await readBundledExtensionAsset('bundle/' + info.filename);
+      if (!assetFile || typeof assetFile.arrayBuffer !== 'function') {
+        throw Error('无法读取内置资源文件 bundle/' + info.filename);
+      }
+      const buf = await assetFile.arrayBuffer();
+      if (window.crypto?.subtle) {
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+        if (hash !== info.sha256) {
+          throw Error('内置包 SHA-256 校验不一致，已中止保存。');
+        }
+      }
+      if (hasEda() && typeof eda.sys_FileSystem?.saveFile === 'function') {
+        const outBlob = assetFile instanceof Blob ? assetFile : new Blob([buf], { type: 'application/octet-stream' });
+        await eda.sys_FileSystem.saveFile(outBlob, info.filename);
+      } else {
+        const blob = new Blob([buf], { type: 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = info.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+      text(hintTarget, '已保存 ' + info.filename + '（SHA-256 校验通过）。' + successSuffix);
+    }
+    async function downloadBundledWheel() {
+      const btn = $('engineDownloadWheel');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      text('engineHint', '正在校验并导出内置引擎包…');
+      try {
+        const { wheel } = await readBundledManifest();
+        if (!wheel) throw Error('当前插件包未内嵌引擎 Wheel，请使用安装命令或前往发布页下载。');
+        await exportVerifiedBundleItem(
+          wheel,
+          'engineHint',
+          '请在该目录打开 PowerShell，依次复制执行安装与启动命令。',
+        );
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function downloadBundledSkills() {
+      const btn = $('engineDownloadSkills');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      text('engineAgentHint', '正在校验并导出内置 Skill 与 MCP 包…');
+      try {
+        const { skills } = await readBundledManifest();
+        if (!skills) throw Error('当前插件包未内嵌 Skill 与 MCP 压缩包。');
+        await exportVerifiedBundleItem(
+          skills,
+          'engineAgentHint',
+          '解压后包含完整 AGENT-SETUP.md、skills/eprjphys/ 与 MCP 配置模板。',
+        );
+      } finally {
+        btn.disabled = false;
+      }
+    }
     async function readPackage() {
       if (bundle) return bundle;
       const file = hasEda() && await eda.sys_FileSystem?.getExtensionFile?.('engine/package.json');
@@ -1030,9 +1151,11 @@
       }
       for (const [id, fn] of Object.entries({
         CopyUv: () => copySetup('uv', '已复制 uv 安装命令，安装后请重开终端。'),
+        DownloadWheel: downloadBundledWheel,
         CopyWheel: () => copySetup('install', '已复制引擎安装命令。'),
         CopyPip: () => copySetup('pip', '已复制 pip 安装命令，需要本机 Python 3.12。'),
         CopyCommand: () => copySetup('start', '已复制启动命令。'),
+        DownloadSkills: downloadBundledSkills,
         CopyAgent: () => copySetup('prompt', '已复制安装说明，可粘贴到 AI 对话中。', 'engineAgentHint'),
         CopyConfig: () => copySetup('config', '已复制 JSON 配置生成命令，请在终端运行。', 'engineAgentHint'),
         CopyCodex: () => copySetup('codex', '已复制 Codex 配置生成命令，请在终端运行。', 'engineAgentHint'),
@@ -1070,6 +1193,30 @@
         if (!hasBootstrapper) {
           text('enginePackage', 'Windows x64 · Python 3.12 · EprjPhys ' + EXT_EFFECTIVE_VERSION);
         }
+        readBundledManifest().then(({ wheel: wInfo, skills: sInfo }) => {
+          if (!hasBootstrapper && wInfo) {
+            const dlBtn = $('engineDownloadWheel');
+            const mb = wInfo.size_bytes > 0 ? (wInfo.size_bytes / 1048576).toFixed(1) + ' MB' : '.whl';
+            if (dlBtn) {
+              dlBtn.textContent = '下载内置引擎包 (' + mb + ')';
+              dlBtn.hidden = false;
+            }
+            const copyBtn = $('engineCopyWheel');
+            if (copyBtn) copyBtn.classList.remove('btn-primary');
+            text('enginePackage', '通用后端引擎已内置 (' + mb + ') · 一键导出本地安装 · EprjPhys ' + EXT_EFFECTIVE_VERSION);
+            syncSetup(true);
+          }
+          if (sInfo) {
+            const skBtn = $('engineDownloadSkills');
+            const kb = sInfo.size_bytes > 0 ? Math.max(1, Math.round(sInfo.size_bytes / 1024)) + ' KB' : '.zip';
+            if (skBtn) {
+              skBtn.textContent = '下载内置 Skill 与 MCP 包 (' + kb + ')';
+              skBtn.hidden = false;
+            }
+            const copyAgBtn = $('engineCopyAgent');
+            if (copyAgBtn) copyAgBtn.classList.remove('btn-primary');
+          }
+        }).catch(() => {});
       });
       window.addEventListener('pagehide', () => {
         closed = true;
