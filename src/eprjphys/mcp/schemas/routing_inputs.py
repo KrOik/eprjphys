@@ -10,6 +10,7 @@ Name = Annotated[str, Field(min_length=1)]
 Keepout = tuple[StrictFloat, StrictFloat, Annotated[StrictFloat, Field(ge=0)]]
 AnchorKeepout = tuple[StrictFloat, StrictFloat, Annotated[StrictFloat, Field(gt=0)]]
 MeanderMode = Literal["intra_pair_bump", "coupled_meander", "single_net"]
+CoupledTopology = Literal["auto", "single_sided", "bidirectional"]
 CornerStyle = Literal["arc", "45deg"]
 AnchorKind = Literal["portal", "junction", "via_pair"]
 SpanRole = Literal["trunk", "branch", "fanout"]
@@ -78,6 +79,18 @@ class MeanderOptions(RouteOptions):
     mode: MeanderMode | None = Field(
         default=None,
         description="Meander topology.",
+    )
+    coupled_topology: CoupledTopology | None = Field(
+        default=None,
+        description=(
+            "Coupled differential serpentine topology ('auto', 'single_sided', or 'bidirectional')."
+        ),
+    )
+    preferred_side: Literal[1, -1] | None = Field(
+        default=None,
+        description=(
+            "Preferred lateral protrusion side (+1 or -1) for single-sided or initial coupled wave."
+        ),
     )
     spacing_mm: StrictFloat | None = Field(
         default=None,

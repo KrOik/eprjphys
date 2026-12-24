@@ -14,7 +14,7 @@ import inspect
 import math
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -31,6 +31,60 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.patching.corridor import Scene, _on_layer, _region
+from eprjphys.patching.coupled_meander import (
+    _append_local_single_trace_bump as _append_local_single_trace_bump,
+)
+from eprjphys.patching.coupled_meander import (
+    _build_coupled_45deg_offset_vertices as _build_coupled_45deg_offset_vertices,
+)
+from eprjphys.patching.coupled_meander import (
+    _build_coupled_arc_centerline as _build_coupled_arc_centerline,
+)
+from eprjphys.patching.coupled_meander import (
+    _build_coupled_leg_meander as _build_coupled_leg_meander,
+)
+from eprjphys.patching.coupled_meander import (
+    _check_coupled_pair_clear as _check_coupled_pair_clear,
+)
+from eprjphys.patching.coupled_meander import (
+    _corridor_side_clearance_order as _corridor_side_clearance_order,
+)
+from eprjphys.patching.coupled_meander import (
+    _coupled_miter45_amp_for_delta as _coupled_miter45_amp_for_delta,
+)
+from eprjphys.patching.coupled_meander import (
+    _coupled_miter45_wave_metrics as _coupled_miter45_wave_metrics,
+)
+from eprjphys.patching.coupled_meander import (
+    _coupled_wave_candidates as _coupled_wave_candidates,
+)
+from eprjphys.patching.coupled_meander import (
+    _CoupledPairCandidate as _CoupledPairCandidate,
+)
+from eprjphys.patching.coupled_meander import (
+    _emit_coupled_pair_patches as _emit_coupled_pair_patches,
+)
+from eprjphys.patching.coupled_meander import (
+    _find_coupled_segment_pairs as _find_coupled_segment_pairs,
+)
+from eprjphys.patching.coupled_meander import (
+    _inline_skew_bump_specs as _inline_skew_bump_specs,
+)
+from eprjphys.patching.coupled_meander import (
+    _make_partner_filtered_board as _make_partner_filtered_board,
+)
+from eprjphys.patching.coupled_meander import (
+    _plan_coupled_concentric_meander as _plan_coupled_concentric_meander,
+)
+from eprjphys.patching.coupled_meander import (
+    _search_coupled_on_pair as _search_coupled_on_pair,
+)
+from eprjphys.patching.coupled_meander import (
+    _solve_reduced_arc_alpha as _solve_reduced_arc_alpha,
+)
+from eprjphys.patching.coupled_meander import (
+    _try_coupled_with_gnd_via_relocation as _try_coupled_with_gnd_via_relocation,
+)
 from eprjphys.patching.line_edits import line_values
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _discretize_arc_mm, apply_patches_to_geometry
@@ -45,6 +99,7 @@ from eprjphys.solvers.stitch_coverage import pad_shape
 
 MeanderStyle = Literal["arc", "45deg"]
 MeanderMode = Literal["intra_pair_bump", "coupled_meander", "single_net", "bus_group"]
+CoupledTopology = Literal["auto", "single_sided", "bidirectional"]
 MatchScope = Literal["path_cumulative", "per_span"]
 
 _MIN_LEAD_MM = 0.05
@@ -97,6 +152,8 @@ class MeanderConfig:
     match_scope: MatchScope = "path_cumulative"
     allowed_span_bboxes_mm: tuple[tuple[float, float, float, float], ...] = ()
     span_ledgers: tuple[dict[str, Any], ...] = ()
+    coupled_topology: CoupledTopology = "auto"
+    preferred_side: Literal[1, -1] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +333,15 @@ def _validate_config(config: MeanderConfig) -> None:
         raise ValueError(f"Unsupported meander style {config.style!r}; expected 'arc' or '45deg'.")
     if config.mode not in ("intra_pair_bump", "coupled_meander", "single_net", "bus_group"):
         raise ValueError(f"Unsupported meander mode {config.mode!r}.")
+    if config.coupled_topology not in ("auto", "single_sided", "bidirectional"):
+        raise ValueError(
+            f"Unsupported coupled_topology {config.coupled_topology!r}; "
+            "expected 'auto', 'single_sided', or 'bidirectional'."
+        )
+    if config.preferred_side is not None and (
+        isinstance(config.preferred_side, bool) or config.preferred_side not in (1, -1)
+    ):
+        raise ValueError(f"preferred_side must be 1, -1, or None, got {config.preferred_side!r}.")
     if config.match_scope not in ("path_cumulative", "per_span"):
         raise ValueError(
             f"Unsupported match_scope {config.match_scope!r}; "
@@ -1290,6 +1356,152 @@ def _build_arc_3pt_and_kicad_primitives(
     return arc_3pt_mm, kicad_primitives
 
 
+def _emit_single_trace_bumps(
+    to_world: Callable[[float, float], Point2D],
+    emit_line: Callable[[Point2D, Point2D], None],
+    emit_arc: Callable[[Point2D, Point2D, float], None],
+    *,
+    style: MeanderStyle,
+    t_start: float,
+    amplitude_mm: float,
+    arm_gap_mm: float,
+    nominal_w: float,
+    bumps: int,
+    side: int,
+    arc_angle_deg: float,
+) -> tuple[float, float]:
+    """Emit exact C1-tangent arc or 45-deg single-trace bumps starting at `t_start`.
+
+    Shared by `_build_meander_primitives` and coupled inline skew equalization.
+    Returns ``(t_end, representative_arc_angle_deg)``.
+    """
+    pitch_arm = arm_gap_mm + nominal_w
+    corner_deg, use_180_top = _effective_arc_corner_deg(arc_angle_deg)
+
+    if style == "arc":
+        r, h_s, flat_top, bump_span, _ = _arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
+        inter_gap = _bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
+        total_span = bumps * bump_span + (bumps - 1) * inter_gap
+        use_smooth_accordion = (
+            bumps >= 2
+            and flat_top <= 1.0e-7
+            and inter_gap <= 1.0e-7
+            and abs(corner_deg - 90.0) <= 1.0e-6
+        )
+        if use_smooth_accordion:
+            # C1-continuous single-sided accordion: +90deg entry, -180deg peaks,
+            # smooth +180deg reverse valley U-turns (zero dead baseline flat stalls),
+            # and +90deg exit.
+            emit_arc(to_world(t_start, 0.0), to_world(t_start + r, r), side * 90.0)
+            for b_idx in range(bumps):
+                t_up = t_start + (4.0 * b_idx + 1.0) * r
+                t_dn = t_up + 2.0 * r
+                if h_s > 1.0e-7:
+                    emit_line(to_world(t_up, r), to_world(t_up, r + h_s))
+                emit_arc(to_world(t_up, r + h_s), to_world(t_dn, r + h_s), -side * 180.0)
+                if h_s > 1.0e-7:
+                    emit_line(to_world(t_dn, r + h_s), to_world(t_dn, r))
+                if b_idx + 1 < bumps:
+                    emit_arc(to_world(t_dn, r), to_world(t_dn + 2.0 * r, r), side * 180.0)
+                else:
+                    emit_arc(to_world(t_dn, r), to_world(t_dn + r, 0.0), side * 90.0)
+            return t_start + total_span, 180.0
+
+        alpha = math.radians(corner_deg)
+        sin_a = math.sin(alpha)
+        cos_a = math.cos(alpha)
+        one_minus_cos = 1.0 - cos_a
+        cur_t = t_start
+
+        for b_idx in range(bumps):
+            t0 = cur_t
+            q0 = to_world(t0, 0.0)
+            q1 = to_world(t0 + r * sin_a, r * one_minus_cos)
+            emit_arc(q0, q1, side * corner_deg)
+
+            t_r_top = t0 + r * sin_a + h_s * cos_a
+            d_r_top = r * one_minus_cos + h_s * sin_a
+            q2 = to_world(t_r_top, d_r_top)
+            if h_s > 1.0e-7:
+                emit_line(q1, q2)
+
+            if use_180_top and flat_top <= 1.0e-7 and abs(corner_deg - 90.0) <= 1.0e-6:
+                q5 = to_world(t_r_top + 2.0 * r, d_r_top)
+                emit_arc(q2, q5, -side * 180.0)
+                t_f_top = t_r_top + 2.0 * r
+            else:
+                t_top_l = t_r_top + r * sin_a
+                q3 = to_world(t_top_l, amplitude_mm)
+                emit_arc(q2, q3, -side * corner_deg)
+
+                t_top_r = t_top_l + flat_top
+                q4 = to_world(t_top_r, amplitude_mm)
+                if flat_top > 1.0e-7:
+                    emit_line(q3, q4)
+
+                t_f_top = t_top_r + r * sin_a
+                q5 = to_world(t_f_top, d_r_top)
+                emit_arc(q4, q5, -side * corner_deg)
+
+            t_f_bot = t_f_top + h_s * cos_a
+            q6 = to_world(t_f_bot, r * one_minus_cos)
+            if h_s > 1.0e-7:
+                emit_line(q5, q6)
+
+            t_end = t0 + bump_span
+            q7 = to_world(t_end, 0.0)
+            emit_arc(q6, q7, side * corner_deg)
+
+            cur_t = t_end
+            if b_idx + 1 < bumps:
+                next_t = cur_t + inter_gap
+                if inter_gap > 1.0e-7:
+                    emit_line(q7, to_world(next_t, 0.0))
+                cur_t = next_t
+
+        rep_deg = 180.0 if (use_180_top and flat_top <= 1.0e-7) else corner_deg
+        return cur_t, rep_deg
+
+    c, h_s, flat_top, bump_span, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm)
+    inter_gap = _bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
+    cur_t = t_start
+    for b_idx in range(bumps):
+        t0 = cur_t
+        q0 = to_world(t0, 0.0)
+        q1 = to_world(t0 + c, c)
+        emit_line(q0, q1)
+
+        q2 = to_world(t0 + c, c + h_s)
+        if h_s > 1.0e-7:
+            emit_line(q1, q2)
+
+        q3 = to_world(t0 + 2.0 * c, amplitude_mm)
+        emit_line(q2, q3)
+
+        q4 = to_world(t0 + 2.0 * c + flat_top, amplitude_mm)
+        if flat_top > 1.0e-7:
+            emit_line(q3, q4)
+
+        q5 = to_world(t0 + 3.0 * c + flat_top, c + h_s)
+        emit_line(q4, q5)
+
+        q6 = to_world(t0 + 3.0 * c + flat_top, c)
+        if h_s > 1.0e-7:
+            emit_line(q5, q6)
+
+        t_end = t0 + bump_span
+        q7 = to_world(t_end, 0.0)
+        emit_line(q6, q7)
+
+        cur_t = t_end
+        if b_idx + 1 < bumps:
+            next_t = cur_t + inter_gap
+            if inter_gap > 1.0e-7:
+                emit_line(q7, to_world(next_t, 0.0))
+            cur_t = next_t
+    return cur_t, corner_deg
+
+
 def _build_meander_primitives(
     seg: TraceSegment,
     nominal_w: float,
@@ -1317,13 +1529,13 @@ def _build_meander_primitives(
         return (p0[0] + t * ux + d * nx, p0[1] + t * uy + d * ny)
 
     pitch_arm = arm_gap_mm + nominal_w
-    corner_deg, use_180_top = _effective_arc_corner_deg(arc_angle_deg)
+    corner_deg, _ = _effective_arc_corner_deg(arc_angle_deg)
 
     if style == "arc":
-        r, h_s, flat_top, bump_span, _ = _arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
+        _, _, _, bump_span, _ = _arc_bump_metrics(amplitude_mm, pitch_arm, corner_deg)
         inter_gap = _bump_gap_between("arc", amplitude_mm, pitch_arm, corner_deg)
     else:
-        c, h_s, flat_top, bump_span, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm)
+        _, _, _, bump_span, _ = _miter45_bump_metrics(amplitude_mm, pitch_arm)
         inter_gap = _bump_gap_between("45deg", amplitude_mm, pitch_arm, corner_deg)
 
     total_span = bumps * bump_span + (bumps - 1) * inter_gap
@@ -1345,97 +1557,22 @@ def _build_meander_primitives(
         if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-7:
             arcs_mm.append([a[0], a[1], b[0], b[1], sweep_deg, nominal_w])
 
-    cur_t = 0.0
     if t_start > 1.0e-7:
         add_line(p0, to_world(t_start, 0.0))
-    cur_t = t_start
 
-    if style == "arc":
-        alpha = math.radians(corner_deg)
-        sin_a = math.sin(alpha)
-        cos_a = math.cos(alpha)
-        one_minus_cos = 1.0 - cos_a
-
-        for b_idx in range(bumps):
-            t0 = cur_t
-            q0 = to_world(t0, 0.0)
-            q1 = to_world(t0 + r * sin_a, r * one_minus_cos)
-            add_arc(q0, q1, side * corner_deg)
-
-            t_r_top = t0 + r * sin_a + h_s * cos_a
-            d_r_top = r * one_minus_cos + h_s * sin_a
-            q2 = to_world(t_r_top, d_r_top)
-            if h_s > 1.0e-7:
-                add_line(q1, q2)
-
-            if use_180_top and flat_top <= 1.0e-7 and abs(corner_deg - 90.0) <= 1.0e-6:
-                q5 = to_world(t_r_top + 2.0 * r, d_r_top)
-                add_arc(q2, q5, -side * 180.0)
-                t_f_top = t_r_top + 2.0 * r
-            else:
-                t_top_l = t_r_top + r * sin_a
-                q3 = to_world(t_top_l, amplitude_mm)
-                add_arc(q2, q3, -side * corner_deg)
-
-                t_top_r = t_top_l + flat_top
-                q4 = to_world(t_top_r, amplitude_mm)
-                if flat_top > 1.0e-7:
-                    add_line(q3, q4)
-
-                t_f_top = t_top_r + r * sin_a
-                q5 = to_world(t_f_top, d_r_top)
-                add_arc(q4, q5, -side * corner_deg)
-
-            t_f_bot = t_f_top + h_s * cos_a
-            q6 = to_world(t_f_bot, r * one_minus_cos)
-            if h_s > 1.0e-7:
-                add_line(q5, q6)
-
-            t_end = t0 + bump_span
-            q7 = to_world(t_end, 0.0)
-            add_arc(q6, q7, side * corner_deg)
-
-            cur_t = t_end
-            if b_idx + 1 < bumps:
-                next_t = cur_t + inter_gap
-                if inter_gap > 1.0e-7:
-                    add_line(q7, to_world(next_t, 0.0))
-                cur_t = next_t
-    else:
-        for b_idx in range(bumps):
-            t0 = cur_t
-            q0 = to_world(t0, 0.0)
-            q1 = to_world(t0 + c, c)
-            add_line(q0, q1)
-
-            q2 = to_world(t0 + c, c + h_s)
-            if h_s > 1.0e-7:
-                add_line(q1, q2)
-
-            q3 = to_world(t0 + 2.0 * c, amplitude_mm)
-            add_line(q2, q3)
-
-            q4 = to_world(t0 + 2.0 * c + flat_top, amplitude_mm)
-            if flat_top > 1.0e-7:
-                add_line(q3, q4)
-
-            q5 = to_world(t0 + 3.0 * c + flat_top, c + h_s)
-            add_line(q4, q5)
-
-            q6 = to_world(t0 + 3.0 * c + flat_top, c)
-            if h_s > 1.0e-7:
-                add_line(q5, q6)
-
-            t_end = t0 + bump_span
-            q7 = to_world(t_end, 0.0)
-            add_line(q6, q7)
-
-            cur_t = t_end
-            if b_idx + 1 < bumps:
-                next_t = cur_t + inter_gap
-                if inter_gap > 1.0e-7:
-                    add_line(q7, to_world(next_t, 0.0))
-                cur_t = next_t
+    cur_t, rep_arc_deg = _emit_single_trace_bumps(
+        to_world,
+        add_line,
+        add_arc,
+        style=style,
+        t_start=t_start,
+        amplitude_mm=amplitude_mm,
+        arm_gap_mm=arm_gap_mm,
+        nominal_w=nominal_w,
+        bumps=bumps,
+        side=side,
+        arc_angle_deg=arc_angle_deg,
+    )
 
     if seg_len - cur_t > 1.0e-7:
         add_line(to_world(cur_t, 0.0), p1)
@@ -1452,22 +1589,71 @@ def _build_meander_primitives(
         amplitude_mm=amplitude_mm,
         spacing_mm=arm_gap_mm,
         bumps=bumps,
-        arc_angle_deg=180.0
-        if (style == "arc" and use_180_top and flat_top <= 1.0e-7)
-        else corner_deg,
+        arc_angle_deg=rep_arc_deg,
         side=side,
         center_mm=center_pt,
     )
 
 
+def _point_to_segment_dist(
+    px: float, py: float, ax: float, ay: float, bx: float, by: float
+) -> float:
+    dx = bx - ax
+    dy = by - ay
+    d2 = dx * dx + dy * dy
+    if d2 <= 1.0e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / d2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _arc_polyline(arc: Sequence[float], arc_segments: int) -> LineString | None:
+    chords = _discretize_arc_mm((arc[0], arc[1]), (arc[2], arc[3]), arc[4], arc_segments)
+    if not chords:
+        return None
+    pts = [chords[0][0], *(cb for _, cb in chords)]
+    return LineString(pts)
+
+
+def _meander_geometries_pair(
+    seg: TraceSegment,
+    built: _BuiltMeander,
+    arc_segments: int,
+) -> tuple[BaseGeometry, BaseGeometry]:
+    """Build `(full_geom, excursion_geom)` in ONE pass with 1 polyline per arc."""
+    all_parts: list[LineString] = []
+    exc_parts: list[LineString] = []
+    ax, ay = seg.start_mm
+    bx, by = seg.end_mm
+    for ln in built.lines_mm:
+        ls = LineString(((ln[0], ln[1]), (ln[2], ln[3])))
+        all_parts.append(ls)
+        if (
+            _point_to_segment_dist(ln[0], ln[1], ax, ay, bx, by) > 1.0e-5
+            or _point_to_segment_dist(ln[2], ln[3], ax, ay, bx, by) > 1.0e-5
+        ):
+            exc_parts.append(ls)
+    for arc in built.arcs_mm:
+        poly = _arc_polyline(arc, arc_segments)
+        if poly is not None:
+            all_parts.append(poly)
+            exc_parts.append(poly)
+    full_geom: BaseGeometry = MultiLineString(all_parts) if len(all_parts) > 1 else all_parts[0]
+    if not exc_parts:
+        return full_geom, full_geom
+    exc_geom: BaseGeometry = MultiLineString(exc_parts) if len(exc_parts) > 1 else exc_parts[0]
+    return full_geom, exc_geom
+
+
 def _meander_geometry(built: _BuiltMeander, arc_segments: int) -> BaseGeometry:
-    """Discretize a built meander into a Shapely MultiLineString for clearance checks."""
+    """Discretize a built meander into a Shapely geometry (1 polyline per arc) for clearance."""
     parts: list[LineString] = []
     for ln in built.lines_mm:
         parts.append(LineString(((ln[0], ln[1]), (ln[2], ln[3]))))
     for arc in built.arcs_mm:
-        for a, b in _discretize_arc_mm((arc[0], arc[1]), (arc[2], arc[3]), arc[4], arc_segments):
-            parts.append(LineString((a, b)))
+        poly = _arc_polyline(arc, arc_segments)
+        if poly is not None:
+            parts.append(poly)
     return MultiLineString(parts) if len(parts) > 1 else parts[0]
 
 
@@ -1513,19 +1699,8 @@ def _meander_excursion_geometry(
     seg: TraceSegment, built: _BuiltMeander, arc_segments: int
 ) -> BaseGeometry:
     """Return only the meander excursion primitives (excluding collinear trunk stubs)."""
-    orig_line = LineString((seg.start_mm, seg.end_mm))
-    parts: list[LineString] = []
-    for ln in built.lines_mm:
-        p_a = Point(ln[0], ln[1])
-        p_b = Point(ln[2], ln[3])
-        if orig_line.distance(p_a) > 1.0e-5 or orig_line.distance(p_b) > 1.0e-5:
-            parts.append(LineString(((ln[0], ln[1]), (ln[2], ln[3]))))
-    for arc in built.arcs_mm:
-        for a, b in _discretize_arc_mm((arc[0], arc[1]), (arc[2], arc[3]), arc[4], arc_segments):
-            parts.append(LineString((a, b)))
-    if not parts:
-        return _meander_geometry(built, arc_segments)
-    return MultiLineString(parts) if len(parts) > 1 else parts[0]
+    _, exc_geom = _meander_geometries_pair(seg, built, arc_segments)
+    return exc_geom
 
 
 def _avoid_node_min_margin(
@@ -1552,6 +1727,8 @@ def _check_meander_clear(
     si_keepouts: Sequence[_KeepoutZone],
     *,
     enforce_avoid_nodes: bool = True,
+    precomputed_geom: BaseGeometry | None = None,
+    precomputed_bump_geom: BaseGeometry | None = None,
 ) -> tuple[bool, str]:
     """Check analytic corridor clearance, return-ground pad buffer, self-collision, and keepouts."""
     if (
@@ -1561,9 +1738,39 @@ def _check_meander_clear(
     ):
         return False, "avoid_node_stagger"
 
-    geom = _meander_geometry(built, config.arc_segments)
-    bump_geom = _meander_excursion_geometry(seg, built, config.arc_segments)
+    eff_segs = _effective_patch_arc_segments(config, built.arcs_mm)
+    if precomputed_geom is not None and precomputed_bump_geom is not None:
+        geom = precomputed_geom
+        bump_geom = precomputed_bump_geom
+    elif precomputed_geom is None and precomputed_bump_geom is None:
+        geom, bump_geom = _meander_geometries_pair(seg, built, eff_segs)
+    else:
+        geom = (
+            precomputed_geom if precomputed_geom is not None else _meander_geometry(built, eff_segs)
+        )
+        bump_geom = (
+            precomputed_bump_geom
+            if precomputed_bump_geom is not None
+            else _meander_excursion_geometry(seg, built, eff_segs)
+        )
     half_w = 0.5 * nominal_w
+
+    # Fast-reject explicit circular keepouts & SI keepout zones before heavier scene queries.
+    for kx, ky, kr in config.extra_keepouts_mm:
+        if not (math.isfinite(kx) and math.isfinite(ky) and math.isfinite(kr)):
+            continue
+        dist = bump_geom.distance(Point(kx, ky)) - max(kr, 0.0) - half_w
+        if dist < config.clearance_margin_mm - 1.0e-9:
+            return False, "extra_keepout"
+
+    for kz in si_keepouts:
+        if kz.layer is not None and kz.layer != seg.layer:
+            continue
+        if seg.net in kz.exempt_nets:
+            continue
+        if bump_geom.distance(kz.geometry) - half_w < -1.0e-9:
+            return False, kz.reason
+
     reach = half_w + config.clearance_margin_mm + 0.05
     win = scene.window(seg.net, seg.layer, geom, reach)
 
@@ -1584,10 +1791,7 @@ def _check_meander_clear(
                 - win.limits.edge
                 - half_w
             )
-            if (
-                edge_gap < config.clearance_margin_mm - 1.0e-9
-                and edge_gap < orig_edge_gap - 1.0e-9
-            ):
+            if edge_gap < config.clearance_margin_mm - 1.0e-9 and edge_gap < orig_edge_gap - 1.0e-9:
                 return False, "board_edge_clearance"
         for feature, f_reach in win.obstacles:
             gap = geom.distance(feature.shape) - f_reach - half_w
@@ -1656,25 +1860,6 @@ def _check_meander_clear(
             continue
         if bump_geom.distance(pad_shape(pad)) - half_w < min_pad_return_gap - 1.0e-9:
             return False, "return_ground_pad_buffer"
-
-    # Extra circular keepouts (e.g., DRC rollback error coordinates): check the excursion
-    # so an untouched straight trunk stub doesn't falsely block sliding the bump elsewhere.
-    for kx, ky, kr in config.extra_keepouts_mm:
-        if not (math.isfinite(kx) and math.isfinite(ky) and math.isfinite(kr)):
-            continue
-        dist = bump_geom.distance(Point(kx, ky)) - max(kr, 0.0) - half_w
-        if dist < config.clearance_margin_mm - 1.0e-9:
-            return False, "extra_keepout"
-
-    # SI keepout zones from diff_geometry_rules (1.5mm crystal keepout, 3W HS path keepout):
-    # meander excursions must never enter SI keepout zones.
-    for kz in si_keepouts:
-        if kz.layer is not None and kz.layer != seg.layer:
-            continue
-        if seg.net in kz.exempt_nets:
-            continue
-        if bump_geom.distance(kz.geometry) - half_w < -1.0e-9:
-            return False, kz.reason
 
     return True, "ok"
 
@@ -1749,7 +1934,11 @@ def _search_segment_meander(
     if min_bump_span > usable_len + _EPS:
         return None, "segment_too_short_for_bump"
 
-    sides = _preferred_side_away_from_partner(board, seg, partner_net)
+    if config.preferred_side is not None:
+        ps = int(config.preferred_side)
+        sides: tuple[int, int] = (ps, -ps)
+    else:
+        sides = _preferred_side_away_from_partner(board, seg, partner_net)
     centers = _ordered_center_fractions(seg, config.avoid_nodes_mm)
 
     # Estimate maximum bump count that could possibly fit in usable_len.
@@ -1786,6 +1975,24 @@ def _search_segment_meander(
         if config.preferred_amplitude_mm is not None and len(exact_candidates) > 1:
             pref_a = float(config.preferred_amplitude_mm)
             exact_candidates.sort(key=lambda item: (abs(item[1] - pref_a), item[0]))
+        elif len(exact_candidates) > 1:
+            # Prefer balanced multi-wave aspect ratios (~1.4..2.0x arm pitch, >= ~1.38 mm)
+            # instead of stretching 1 single tall needle bump when multi-wave fits cleanly.
+            a_knee = (
+                pitch_arm * (1.0 - math.cos(math.radians(corner_deg)))
+                if config.style == "arc"
+                else 0.70 * pitch_arm
+            )
+            ideal_a = max(1.38, 1.42 * pitch_arm, config.min_amplitude_mm)
+            if config.max_amplitude_mm is not None:
+                ideal_a = min(ideal_a, float(config.max_amplitude_mm))
+            exact_candidates.sort(
+                key=lambda item: (
+                    1 if (item[0] > 1 and item[1] < a_knee - 1.0e-6) else 0,
+                    abs(item[1] - ideal_a),
+                    item[0],
+                )
+            )
 
         for n_bumps, amp in exact_candidates:
             for cf in centers:
@@ -2097,9 +2304,9 @@ def _find_gnd_via_relocation_or_delete(
         if ko_blocked:
             continue
         for kz in si_keepouts:
-            if (
-                "xtal" in kz.reason.lower() or "晶振" in kz.reason
-            ) and kz.geometry.distance(pt) < via_rad:
+            if ("xtal" in kz.reason.lower() or "晶振" in kz.reason) and kz.geometry.distance(
+                pt
+            ) < via_rad:
                 ko_blocked = True
                 break
         if ko_blocked:
@@ -2751,7 +2958,7 @@ def _plan_net_delta(
             "style": config.style,
             "mode": config.mode,
             "nominal_width_mm": nominal_w,
-            "arc_segments": config.arc_segments,
+            "arc_segments": _effective_patch_arc_segments(config, built.arcs_mm),
             "delta_length_mm": round(built.delta_length_mm, 6),
         }
         if span_meta:
@@ -2907,12 +3114,13 @@ def _plan_net_delta(
     for p_idx, (layer, layer_edits) in enumerate(sorted(edits_by_layer.items()), start=1):
         nw = nominal_by_layer[layer]
         layer_delta = sum(float(e["delta_length_mm"]) for e in layer_edits)
+        layer_arcs = [a for e in layer_edits for a in (e.get("arcs_mm") or ())]
         layer_params: dict[str, Any] = {
             "meander_edits": layer_edits,
             "style": config.style,
             "mode": config.mode,
             "nominal_width_mm": nw,
-            "arc_segments": config.arc_segments,
+            "arc_segments": _effective_patch_arc_segments(config, layer_arcs),
             "delta_length_mm": round(layer_delta, 6),
         }
         if span_meta:
@@ -3412,6 +3620,104 @@ def _plan_per_span_meanders(
         unit_blocked: list[str] = []
         unit_planned = False
 
+        # For per-span `coupled_meander` on a 2-net differential span, plan concentrically
+        # inside this span's bounding box before ever falling back to uncoupled per-net bumps.
+        if config.mode == "coupled_meander" and group_id is None and len(measured) == 2:
+            ld0, pos_n, bb0, _, d_pos_ps, _, _, ps_pos = measured[0]
+            ld1, neg_n, bb1, _, d_neg_ps, _, _, ps_neg = measured[1]
+            sid_c = str(ld0.get("span_id") or unit_label)
+            role_c = str(ld0.get("role") or "trunk")
+            raw_td = (
+                ld0.get("target_delta_mm")
+                if ld0.get("target_delta_mm") is not None
+                else config.target_delta_mm
+            )
+            base_delta_c = float(raw_td) if raw_td is not None else 0.0
+            if base_delta_c > config.length_tolerance_mm and pos_n != neg_n:
+                shorter_c, longer_c = (pos_n, neg_n) if d_pos_ps <= d_neg_ps else (neg_n, pos_n)
+                span_bb = bb0 if bb0 is not None else bb1
+                span_cfg = replace(
+                    config,
+                    allowed_span_bboxes_mm=((span_bb,) if span_bb is not None else ()),
+                    span_ledgers=(),
+                )
+                (
+                    has_cp,
+                    c_patches,
+                    c_edits,
+                    a_short_c,
+                    a_long_c,
+                    _,
+                    _,
+                    w_c,
+                    blk_c,
+                ) = _plan_coupled_concentric_meander(
+                    working_board,
+                    pos_n,
+                    neg_n,
+                    shorter_c,
+                    longer_c,
+                    base_delta_c,
+                    unit_before_delta_mm,
+                    span_cfg,
+                    si_keepouts,
+                    patch_prefix=f"meander-{sid_c}",
+                    span_meta={"span_id": sid_c, "role": role_c},
+                )
+                all_warnings.extend(w_c)
+                if has_cp:
+                    total_target_delta_mm += base_delta_c
+                    if blk_c:
+                        unit_blocked.append(f"{sid_c}/{pos_n},{neg_n}: {blk_c}")
+                        blocked_reasons.append(f"{sid_c}/{pos_n},{neg_n}: {blk_c}")
+                        max_after_skew_ps = max(max_after_skew_ps, unit_before_skew_ps)
+                        max_after_delta_mm = max(max_after_delta_mm, unit_before_delta_mm)
+                        span_results.append(
+                            {
+                                "span_id": unit_label,
+                                "role": role_c,
+                                "status": "blocked",
+                                "nets": list(unit_nets),
+                                "before_delta_mm": round(unit_before_delta_mm, 4),
+                                "after_delta_mm": round(unit_before_delta_mm, 4),
+                                "achieved_delta_mm": 0.0,
+                                "blocked_reason": "; ".join(unit_blocked),
+                            }
+                        )
+                        return
+                    all_patches.extend(c_patches)
+                    all_edits.extend(c_edits)
+                    ach_pos = a_short_c if shorter_c == pos_n else a_long_c
+                    ach_neg = a_long_c if shorter_c == pos_n else a_short_c
+                    unit_achieved = min(a_short_c, a_long_c)
+                    total_achieved_delta_mm += unit_achieved
+                    after_pos_ps = d_pos_ps + ach_pos * ps_pos
+                    after_neg_ps = d_neg_ps + ach_neg * ps_neg
+                    unit_after_skew_ps = abs(after_pos_ps - after_neg_ps)
+                    unit_after_delta_mm = (
+                        unit_after_skew_ps / unit_ps_pm if unit_ps_pm > _EPS else 0.0
+                    )
+                    max_after_skew_ps = max(max_after_skew_ps, unit_after_skew_ps)
+                    max_after_delta_mm = max(max_after_delta_mm, unit_after_delta_mm)
+                    working_board, _ = apply_patches_to_geometry(working_board, c_patches)
+                    span_results.append(
+                        {
+                            "span_id": unit_label,
+                            "role": role_c,
+                            "status": "planned",
+                            "nets": list(unit_nets),
+                            "before_delta_mm": round(unit_before_delta_mm, 4),
+                            "after_delta_mm": round(unit_after_delta_mm, 4),
+                            "achieved_delta_mm": round(unit_achieved, 4),
+                        }
+                    )
+                    return
+                all_warnings.append(
+                    f"Span {sid_c} ({pos_n}/{neg_n}): no parallel coupled segment pairs detected; "
+                    "falling back to independent single-trace meandering "
+                    "(differential coupling gap may diverge)."
+                )
+
         # Plan largest-deficit entries first
         order = sorted(range(len(measured)), key=lambda i: -(max_delay_ps - measured[i][4]))
         after_by_idx: dict[int, float] = {i: measured[i][4] for i in range(len(measured))}
@@ -3579,6 +3885,18 @@ def _plan_per_span_meanders(
         match_scope="per_span",
         span_results=tuple(span_results),
     )
+
+
+def _effective_patch_arc_segments(
+    config: MeanderConfig,
+    arcs_mm: Sequence[Sequence[float]],
+) -> int:
+    """Ensure 180-deg semicircle U-turns use at least 16 chords (~11.25 deg/chord)."""
+    if any(abs(float(a[4])) > 90.0 + 1.0e-6 for a in arcs_mm):
+        if config.arc_segments <= 12:
+            return max(config.arc_segments * 2, 16)
+        return config.arc_segments
+    return config.arc_segments
 
 
 # ---------------------------------------------------------------------------
@@ -3982,6 +4300,96 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             esd_pin_pairs=target_esd_meta,
         )
 
+    (
+        has_coupled_pairs,
+        c_patches,
+        c_edits,
+        a_short_c,
+        a_long_c,
+        w_c,
+        ly_c,
+        warns_c,
+        blk_c,
+    ) = _plan_coupled_concentric_meander(
+        board,
+        pos_net,
+        neg_net,
+        shorter_net,
+        longer_net,
+        base_delta,
+        before_delta_mm,
+        config,
+        si_keepouts,
+    )
+    if has_coupled_pairs:
+        if blk_c:
+            return MeanderPlan(
+                status="blocked",
+                mode=config.mode,
+                style=config.style,
+                target_nets=nets,
+                pair_name=pair_name,
+                layer=ly_c or ly,
+                nominal_width_mm=w_c or nw,
+                before_skew_ps=before_skew_ps,
+                after_skew_ps=before_skew_ps,
+                before_delta_mm=before_delta_mm,
+                after_delta_mm=before_delta_mm,
+                target_delta_mm=base_delta,
+                achieved_delta_mm=0.0,
+                target_skew_ps=eff_target_skew_ps,
+                delay_ps_per_mm=ps_per_mm,
+                warnings=tuple(warns_c),
+                blocked_reason=blk_c,
+                diff_pairs=diff_pair_meta,
+                equal_groups=equal_group_meta,
+                esd_pin_pairs=target_esd_meta,
+            )
+
+        via_first_c = [p for p in c_patches if p.kind == PatchKind.MOVE_STITCHING_VIA]
+        meander_rest_c = [p for p in c_patches if p.kind != PatchKind.MOVE_STITCHING_VIA]
+        all_patches_c = tuple((*via_first_c, *meander_rest_c))
+        after_delta_c = abs((before_delta_mm + a_long_c) - a_short_c)
+        after_skew_c = after_delta_c * ps_per_mm
+        rule_ok_c, rule_findings_c = _run_rule_self_check(
+            board,
+            all_patches_c,
+            nets,
+            require_arc_meander=(config.style == "arc"),
+            meander_spacing_ratio=config.spacing_ratio,
+        )
+        return MeanderPlan(
+            status="planned",
+            mode=config.mode,
+            style=config.style,
+            target_nets=nets,
+            pair_name=pair_name,
+            layer=ly_c or ly,
+            nominal_width_mm=w_c or nw,
+            before_skew_ps=before_skew_ps,
+            after_skew_ps=after_skew_c,
+            before_delta_mm=before_delta_mm,
+            after_delta_mm=after_delta_c,
+            target_delta_mm=base_delta,
+            achieved_delta_mm=min(a_short_c, a_long_c),
+            target_skew_ps=eff_target_skew_ps,
+            delay_ps_per_mm=ps_per_mm,
+            patches=all_patches_c,
+            edits=tuple(c_edits),
+            warnings=tuple(warns_c),
+            rule_check_passed=rule_ok_c,
+            rule_check_findings=rule_findings_c,
+            diff_pairs=diff_pair_meta,
+            equal_groups=equal_group_meta,
+            esd_pin_pairs=target_esd_meta,
+        )
+
+    # Fallback ONLY when the two pair traces have no parallel coupled segment pair at all.
+    uncoupled_fallback_warn = (
+        f"No parallel coupled segment pairs detected on {pos_net}/{neg_net}; "
+        "falling back to independent single-trace meandering "
+        "(differential coupling gap may diverge)."
+    )
     delta_shorter = base_delta + before_delta_mm
     delta_longer = base_delta
 
@@ -4011,7 +4419,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             achieved_delta_mm=0.0,
             target_skew_ps=eff_target_skew_ps,
             delay_ps_per_mm=ps_per_mm,
-            warnings=tuple(warns1),
+            warnings=tuple((uncoupled_fallback_warn, *warns1)),
             blocked_reason=f"{shorter_net}: {blk1}",
             diff_pairs=diff_pair_meta,
             equal_groups=equal_group_meta,
@@ -4045,7 +4453,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             achieved_delta_mm=0.0,
             target_skew_ps=eff_target_skew_ps,
             delay_ps_per_mm=ps_per_mm,
-            warnings=tuple((*warns1, *warns2)),
+            warnings=tuple((uncoupled_fallback_warn, *warns1, *warns2)),
             blocked_reason=f"{longer_net}: {blk2}",
             diff_pairs=diff_pair_meta,
             equal_groups=equal_group_meta,
@@ -4056,7 +4464,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     meander_rest = [p for p in (*p1, *p2) if p.kind != PatchKind.MOVE_STITCHING_VIA]
     all_patches = tuple((*via_first, *meander_rest))
     all_edits = tuple((*e1, *e2))
-    all_warns = tuple((*warns1, *warns2))
+    all_warns = tuple((uncoupled_fallback_warn, *warns1, *warns2))
     after_delta_mm = abs((before_delta_mm + a2) - a1)
     after_skew_ps = after_delta_mm * ps_per_mm
     rule_ok, rule_findings = _run_rule_self_check(
@@ -4122,9 +4530,13 @@ def plan_multi_pair_meanders(
         if plan.status == "planned" and plan.patches:
             working_board, _ = apply_patches_to_geometry(working_board, plan.patches)
             if stagger_distance_mm > 0.0:
+                seen_centers: set[tuple[float, float]] = set()
                 for edit in plan.edits:
                     cx, cy = edit.meander_center_mm
-                    occupied_nodes.append((cx, cy, float(stagger_distance_mm)))
+                    key = (round(cx, 4), round(cy, 4))
+                    if key not in seen_centers:
+                        seen_centers.add(key)
+                        occupied_nodes.append((cx, cy, float(stagger_distance_mm)))
     return plans
 
 

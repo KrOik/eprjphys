@@ -7,7 +7,6 @@ route through `runtime.bridge_server` (or active `current_bridge()` scope).
 """
 
 import contextlib
-import inspect
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -291,11 +290,15 @@ def run_workbench_savepoint(
                         "board_token": peers[0]["board_token"],
                         "transaction_id": fence["transaction_id"],
                         "expected_source": editor_source(
-                            repo, fence["from_sha"], document_uuid=document,
+                            repo,
+                            fence["from_sha"],
+                            document_uuid=document,
                             blob=fence.get("from_editor_blob"),
                         ),
                         "restore_source": editor_source(
-                            repo, fence["to_sha"], document_uuid=document,
+                            repo,
+                            fence["to_sha"],
+                            document_uuid=document,
                             blob=fence.get("to_editor_blob"),
                         ),
                     },
@@ -333,9 +336,7 @@ def run_workbench_peers(runtime: McpRuntimeContext | None) -> dict[str, Any]:
 
     mailbox = getattr(bridge, "panel_mailbox", None)
     peers = (
-        list(mailbox.peers(lease_mgr))
-        if mailbox is not None and hasattr(mailbox, "peers")
-        else []
+        list(mailbox.peers(lease_mgr)) if mailbox is not None and hasattr(mailbox, "peers") else []
     )
     board_cache = getattr(bridge, "board_cache", None)
     cached_boards = (
@@ -439,11 +440,7 @@ def run_workbench_mirror(
     if gateway_export is not None and gateway_export.strip():
         from eprjphys.server.http_bridge import _inspect_board_bytes
 
-        if (
-            not getattr(bridge, "is_loopback_bound", True)
-            or not project_uuid
-            or not document_uuid
-        ):
+        if not getattr(bridge, "is_loopback_bound", True) or not project_uuid or not document_uuid:
             raise McpToolError(
                 "Local gateway export requires `project_uuid` and `document_uuid` on a "
                 "loopback-bound bridge.",
@@ -765,66 +762,9 @@ def _resolve_patch_handles(
 
 
 def _build_meander_config(args: Mapping[str, Any], *, extra_keepouts_mm: Sequence[Any] = ()) -> Any:
-    from eprjphys.patching.meander_planner import MeanderConfig
+    from eprjphys.services.remedy_service import build_meander_config_from_args
 
-    region_raw = args.get("preferred_region_mm")
-    region = tuple(float(v) for v in region_raw) if region_raw is not None else None
-    nets_raw = args.get("nets")
-    nets = tuple(str(n) for n in nets_raw) if nets_raw else ()
-    avoid_raw = args.get("avoid_nodes_mm") or ()
-    avoid_nodes = tuple((float(n[0]), float(n[1]), float(n[2])) for n in avoid_raw)
-    cfg_kwargs: dict[str, Any] = {
-        "nets": nets,
-        "pair": args.get("pair"),
-        "mode": args.get("mode") or "intra_pair_bump",
-        "style": args.get("style") or "arc",
-        "spacing_ratio": (
-            float(args["spacing_ratio"]) if args.get("spacing_ratio") is not None else 3.5
-        ),
-        "spacing_mm": float(args["spacing_mm"]) if args.get("spacing_mm") is not None else None,
-        "min_amplitude_mm": (
-            float(args["min_amplitude_mm"]) if args.get("min_amplitude_mm") is not None else 0.127
-        ),
-        "max_amplitude_mm": (
-            float(args["max_amplitude_mm"]) if args.get("max_amplitude_mm") is not None else None
-        ),
-        "preferred_amplitude_mm": (
-            float(args["preferred_amplitude_mm"])
-            if args.get("preferred_amplitude_mm") is not None
-            else None
-        ),
-        "arc_angle_deg": (
-            float(args["arc_angle_deg"]) if args.get("arc_angle_deg") is not None else 90.0
-        ),
-        "arc_segments": int(args["arc_segments"]) if args.get("arc_segments") is not None else 8,
-        "target_skew_ps": (
-            float(args["target_skew_ps"]) if args.get("target_skew_ps") is not None else None
-        ),
-        "target_delta_mm": (
-            float(args["target_delta_mm"]) if args.get("target_delta_mm") is not None else None
-        ),
-        "acceptable_tolerance_mm": (
-            float(args["acceptable_tolerance_mm"])
-            if args.get("acceptable_tolerance_mm") is not None
-            else 0.254
-        ),
-        "preferred_region_mm": region,
-        "extra_keepouts_mm": tuple(extra_keepouts_mm),
-        "max_edits_per_net": (
-            int(args["max_edits_per_net"]) if args.get("max_edits_per_net") is not None else 1
-        ),
-        "relocate_gnd_vias": (
-            bool(args["relocate_gnd_vias"]) if args.get("relocate_gnd_vias") is not None else True
-        ),
-        "allow_via_between_pads": (
-            bool(args["allow_via_between_pads"])
-            if args.get("allow_via_between_pads") is not None
-            else True
-        ),
-        "avoid_nodes_mm": avoid_nodes,
-    }
-    accepted = set(inspect.signature(MeanderConfig).parameters)
-    return MeanderConfig(**{k: v for k, v in cfg_kwargs.items() if k in accepted})
+    return build_meander_config_from_args(args, extra_keepouts_mm=extra_keepouts_mm)
 
 
 def _meander_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str, Any]:
@@ -851,9 +791,7 @@ def _meander_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str, Any
             "net": patch_dict.get("net") or params.get("net") or "GND",
             "layer": patch_dict.get("layer"),
             "action": (
-                patch_dict.get("action")
-                or params.get("action")
-                or ("move" if to_mm else "delete")
+                patch_dict.get("action") or params.get("action") or ("move" if to_mm else "delete")
             ),
         }
         if patch_dict.get("from_mil") is not None:
@@ -965,8 +903,7 @@ def _meander_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str, Any
             lines_mil = [list(seg) for seg in edit["lines_mil"]]
         else:
             lines_mil = [
-                [round(float(v) * mm_to_mil, 4) for v in seg]
-                for seg in edit.get("lines_mm", [])
+                [round(float(v) * mm_to_mil, 4) for v in seg] for seg in edit.get("lines_mm", [])
             ]
         if "arcs_mil" in edit:
             arcs_mil = [list(arc) for arc in edit["arcs_mil"]]
