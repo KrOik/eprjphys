@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eprjphys"
-version = "0.4.0"
+version = "0.4.1"
 description = "Deterministic board-level electro-thermal, PDN, GND return-path, impedance, topology, and layout pre-check kernel for JLC EDA Pro (.eprj3 / .epro2)"
 readme = "README.md"
 license = { text = "Apache-2.0" }

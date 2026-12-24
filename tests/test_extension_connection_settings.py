@@ -227,7 +227,7 @@ Object.assign(context, {
     if (path === '/health' && target === 'http://127.0.0.1:49620') {
       return {
         ok: true, service: 'eprjphys-daemon', protocol_version: 1,
-        instance_id: 'inst-1', version: '0.4.0-dev',
+        instance_id: 'inst-1', version: '0.4.1-dev',
       };
     }
     if (path === '/api/v1/lifecycle/register' && target === 'http://127.0.0.1:49620') {

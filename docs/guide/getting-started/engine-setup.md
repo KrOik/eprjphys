@@ -26,14 +26,14 @@ EprjPhys 的板级物理计算由运行在本机用户态的求解器守护进�
 Windows 用户如尚未安装 uv，先在 PowerShell 运行 `winget install --id=astral-sh.uv -e`，再重新打开终端。进入 wheel 所在目录执行以下命令，将示例文件名替换为实际下载的文件名。引擎支持 Python 3.11 及以上版本，下面以 3.12 为例。
 
 ```powershell
-uv tool install --python 3.12 ".\eprjphys-0.4.0-py3-none-any.whl"
+uv tool install --python 3.12 ".\eprjphys-0.4.1-py3-none-any.whl"
 eprjphys daemon start --host 127.0.0.1 --port 49620
 eprjphys daemon status
 ```
 
 看到 `state` 为 `running` 后，本机插件可连接 `http://127.0.0.1:49620`。如需让其他电脑使用这台主机，请继续阅读[局域网接入与端口配置](daemon.md)。
 
-- 已有独立 Python 环境的用户也可在该环境中运行 `python -m pip install ".\eprjphys-0.4.0-py3-none-any.whl"`，再执行上述启动和状态查询命令。
+- 已有独立 Python 环境的用户也可在该环境中运行 `python -m pip install ".\eprjphys-0.4.1-py3-none-any.whl"`，再执行上述启动和状态查询命令。
 - 版本升级时，可先运行 `eprjphys daemon status` 核对当前在途任务状态，再通过 `uv tool install --force` 更新同名工具包。
 
 <details>

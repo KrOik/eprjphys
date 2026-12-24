@@ -1,6 +1,6 @@
 {
   "name": "eprjphys-guide",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "EprjPhys 扩展插件及配套工具用户指南 VitePress 静态文档站",
   "scripts": {

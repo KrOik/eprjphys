@@ -38,6 +38,7 @@
     </div>
     <div class="engineActions">
       <button class="btn btn-primary" id="engineInstall" hidden>安装并启动</button>
+      <button class="btn btn-primary" id="engineDownloadWheel" hidden>下载内置引擎包 (.whl)</button>
       <button class="btn btn-primary" id="engineCopyWheel" hidden>复制引擎安装命令</button>
       <button class="btn" id="engineCopyCommand" hidden>复制启动命令</button>
       <button class="btn" id="engineCopyUv" hidden>复制安装 uv</button>
@@ -48,8 +49,11 @@
   </details>
   <details id="engineAgentSetup">
     <summary>接入 AI 助手 · Skill 与 MCP</summary>
-    <p>把安装说明发给能操作本机的 AI 助手，并提供配套安装包。</p>
-    <button type="button" class="btn btn-primary" id="engineCopyAgent">复制给 AI 的安装说明</button>
+    <p>把安装说明发给能操作本机的 AI 助手，并直接导出内置的配套引擎、Skill 与 MCP 配置包。</p>
+    <div class="engineActions">
+      <button type="button" class="btn btn-primary" id="engineDownloadSkills" hidden>下载内置 Skill 与 MCP 包 (.zip)</button>
+      <button type="button" class="btn btn-primary" id="engineCopyAgent">复制给 AI 的安装说明</button>
+    </div>
     <p>手动配置时，在终端运行以下命令之一。将输出合并到客户端配置，重载后检查工具列表。</p>
     <div class="engineConfigRow">
       <span>MCP 客户端 · JSON</span>
