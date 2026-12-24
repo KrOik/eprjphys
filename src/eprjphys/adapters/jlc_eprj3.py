@@ -368,6 +368,36 @@ def _tessellate_arc_mm(
     return pts
 
 
+def _arc_midpoint_and_length_mm(
+    p1: Point2D,
+    p2: Point2D,
+    angle_deg: float,
+) -> tuple[Point2D, float]:
+    """Return ``(arc_mid_mm, exact_arc_length_mm)`` for a circular arc in Y-up mm."""
+    dx = p2[0] - p1[0]
+    dy = p2[1] - p1[1]
+    chord = math.hypot(dx, dy)
+    mid_chord = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]))
+    if chord < 1.0e-9 or abs(angle_deg) < 1.0e-6:
+        return mid_chord, chord
+
+    sweep_deg = max(-359.999, min(359.999, float(angle_deg)))
+    theta = math.radians(sweep_deg)
+    sin_half = math.sin(abs(theta) * 0.5)
+    if sin_half < 1.0e-9:
+        return mid_chord, chord
+
+    radius = chord / (2.0 * sin_half)
+    tan_half_signed = math.tan(theta * 0.5)
+    h = 0.0 if abs(tan_half_signed) > 1.0e12 else (chord * 0.5) / tan_half_signed
+    nx = -dy / chord
+    ny = dx / chord
+    cx = mid_chord[0] + h * nx
+    cy = mid_chord[1] + h * ny
+    a_mid = math.atan2(p1[1] - cy, p1[0] - cx) + 0.5 * theta
+    return (cx + radius * math.cos(a_mid), cy + radius * math.sin(a_mid)), radius * abs(theta)
+
+
 def _tessellate_circle_mm(
     cx: float,
     cy: float,
@@ -1710,6 +1740,7 @@ def _assemble_board(
         )
 
     # ARC -> tessellated TraceSegments (and Layer 11 board-outline arcs)
+    next_arc_id = 1
     for pl in state.records["ARC"].values():
         lid = int(pl.get("layerId", 0))
         if lid == 11:
@@ -1734,15 +1765,33 @@ def _assemble_board(
         angle = float(pl.get("angle", 0.0))
         width_mm = max(epcb2_units_to_mm(pl.get("width", 0.0)), 1.0e-4)
         pts = [p1, *_tessellate_arc_mm(p1, p2, angle, max_chord_error_mm)]
+        chords = [
+            (a, b)
+            for a, b in zip(pts, pts[1:], strict=False)
+            if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9
+        ]
+        if not chords:
+            continue
+        arc_mid, arc_len = _arc_midpoint_and_length_mm(p1, p2, angle)
+        aid = next_arc_id
+        next_arc_id += 1
+        per_chord_len = arc_len / len(chords)
         lname = layer_name(lid)
-        for a, b in zip(pts, pts[1:], strict=False):
-            if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9:
-                traces.append(
-                    TraceSegment(
-                        net=net, layer=lname, start_mm=a, end_mm=b,
-                        width_mm=width_mm, editable=False,
-                    )
+        for a, b in chords:
+            traces.append(
+                TraceSegment(
+                    net=net,
+                    layer=lname,
+                    start_mm=a,
+                    end_mm=b,
+                    width_mm=width_mm,
+                    editable=False,
+                    is_arc=True,
+                    arc_id=aid,
+                    arc_mid_mm=arc_mid,
+                    arc_length_mm=per_chord_len,
                 )
+            )
 
     # VIA -> Via
     for pl in state.records["VIA"].values():

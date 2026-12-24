@@ -114,6 +114,64 @@ def _read_report(data, pcb, strict):
     )
 
 
+def _footprint_meta(root):
+    by_uuid = {}
+    for fp in (*k._children(root, "footprint"), *k._children(root, "module")):
+        ref = k._footprint_text(fp, "reference")
+        lock = k._child(fp, "locked")
+        locked = "locked" in k._atoms(fp) or (
+            lock is not None and k._child_str(fp, "locked") not in ("no", "0")
+        )
+        pad_types = {
+            atoms[1] for pad in k._children(fp, "pad") if len(atoms := k._atoms(pad)) >= 2
+        }
+        meta = dict(
+            ref=ref or None,
+            locked=bool(locked),
+            mixed_smd_pth=("smd" in pad_types and "thru_hole" in pad_types),
+        )
+        uid = k._child_str(fp, "uuid") or k._child_str(fp, "tstamp")
+        if uid:
+            by_uuid[uid] = dict(meta, uuid=uid)
+        for pad in k._children(fp, "pad"):
+            puid = k._child_str(pad, "uuid") or k._child_str(pad, "tstamp")
+            if puid:
+                by_uuid[puid] = dict(meta, uuid=puid)
+    return by_uuid
+
+
+def _attribute_errors(reports, meta_by_uuid):
+    out = {}
+    for mode in ("original", "strict"):
+        entries = []
+        for row in reports[mode]["violations"]:
+            if row["severity"] != "error":
+                continue
+            items = []
+            for item in row.get("items", []):
+                uid = item.get("uuid") if isinstance(item, dict) else None
+                info = meta_by_uuid.get(uid) if uid else None
+                items.append(
+                    dict(
+                        uuid=uid,
+                        ref=info["ref"] if info else None,
+                        locked=info["locked"] if info else False,
+                        mixed_smd_pth=info["mixed_smd_pth"] if info else False,
+                    )
+                )
+            entries.append(
+                dict(
+                    type=row["type"],
+                    severity=row["severity"],
+                    items=items,
+                    all_locked_mixed_smd_pth=bool(items)
+                    and all(i["ref"] and i["locked"] and i["mixed_smd_pth"] for i in items),
+                )
+            )
+        out[mode] = entries
+    return out
+
+
 def native_check(path: Path, root, assembly):
     project = path.with_suffix(".kicad_pro")
     if not project.is_file() or project.is_symlink():
@@ -166,6 +224,7 @@ def native_check(path: Path, root, assembly):
     differences = sorted(set(map(tuple, calculated)) ^ set(map(tuple, native_pairs)))
     blocked = any(r["errors"] or r["unconnected"] for r in reports.values())
     warnings = any(r["warnings"] or r["excluded"] for r in reports.values())
+    error_attribution = _attribute_errors(reports, _footprint_meta(root))
     return dict(
         **reports,
         status="blocked"
@@ -179,6 +238,7 @@ def native_check(path: Path, root, assembly):
         strict_courtyards_overlap="error",
         native_pairs=sorted(native_pairs),
         disagreement=differences,
+        error_attribution=error_attribution,
         saved_fill_sha256=saved,
         refilled_sha256=refilled,
         fill_matches=saved == refilled,

@@ -16,6 +16,23 @@ from .stitch_coverage import pad_shape
 _GUARD = re.compile(
     r"(?:^|[^A-Z0-9])(?:SHIELD|SHLD|CHASSIS|CASE_GND|EARTH|PE|FGND|ISOGND|GND_ISO|PGND_ISO|SCREEN)(?:$|[^A-Z0-9])"
 )
+_CHASSIS_GUARD = re.compile(
+    r"(?:^|[^A-Z0-9])(?:SHIELD|SHLD|CHASSIS|CASE_GND|PE|FGND|SCREEN)(?:$|[^A-Z0-9])"
+)
+_BARRIER_PART = re.compile(
+    r"(?:^|[^A-Z0-9])(?:"
+    r"ISOLAT(?:ED|OR|ION)?|OPTO(?:COUPLER)?|PHOTOCOUPLER|"
+    r"TRANSFORMER|XFMR|FLYBACK|"
+    r"ADUM\d+|ISO\d{3,4}|SI8[246]\d*|CA-?IS\d+|NSI\d+|"
+    r"PC817|EL817|LTV-?8\d{2}|6N13\d|TLP\d{3,4}|HCPL-?\d+|ACPL-?\d+|"
+    r"UCC21\d{3}|UCC53\d{2}|[BF]\d{4}S"
+    r")(?:$|[^A-Z0-9])|隔离|光耦|变压器",
+    re.I,
+)
+_YCAP_DESC = re.compile(
+    r"(?:^|[^A-Z0-9])(?:(?:CLASS[_ -]?)?Y[12](?:[_ -]?CAP)?|Y[_ -]?CAP|SAFETY(?:[_ -]?CAP)?)(?:$|[^A-Z0-9])|安规",
+    re.I,
+)
 
 
 def _pair_sources(ctx, quality):
@@ -257,6 +274,194 @@ def _guard_nets(ctx):
             yield p.net
 
 
+def _is_chassis_guard(ctx, net):
+    if _CHASSIS_GUARD.search(net.upper()):
+        return True
+    return any(
+        p.net == net and _CHASSIS_GUARD.search(ctx.function(p).upper())
+        for p in ctx.pads
+    )
+
+
+def _is_barrier_part(ctx, part):
+    stage = ctx.stages.get(part.ref)
+    if stage is not None and stage.kind == "isolated":
+        return True
+    fields = [
+        part.model,
+        part.value,
+        part.symbol,
+        part.footprint,
+        *(str(v) for v in part.device.values()),
+    ]
+    if part.placement:
+        fields.append(part.placement.part_class)
+    desc = " ".join(f for f in fields if f)
+    if part.kind != "clock_source" and re.match(r"^CY\d", part.ref, re.I):
+        return True
+    if part.kind in {"capacitor", "passive_hub"} and _YCAP_DESC.search(desc):
+        return True
+    if _BARRIER_PART.search(desc):
+        return True
+    pin_names = {ctx.function(p) for p in ctx.pads_for(part.ref)} - {""}
+    return {"AN", "CAT"} <= pin_names and bool({"VO", "C", "E", "COL", "EMIT", "OUT"} & pin_names)
+
+
+def _galvanic_domains(ctx, nets):
+    """Partition board nets across isolation barriers using non-barrier netlist BFS."""
+    part_nets = {
+        ref: {p.net for p in ctx.pads_for(ref) if p.net in nets} for ref in ctx.parts
+    }
+    barriers = {ref for ref, part in ctx.parts.items() if _is_barrier_part(ctx, part)}
+    chassis_nets = {n for n in nets if _is_chassis_guard(ctx, n)}
+    guards = set(_guard_nets(ctx)) & nets
+
+    isolated_seeds = []
+    for stage in ctx.stages.values():
+        if stage.kind != "isolated":
+            continue
+        p_seed = {stage.src, stage.ground_in} & nets
+        s_seed = {stage.dst, stage.ground_out} & nets
+        if p_seed and s_seed and p_seed.isdisjoint(s_seed):
+            isolated_seeds.append((p_seed, s_seed))
+            for ref, pn in part_nets.items():
+                if (pn & p_seed) and (pn & s_seed):
+                    barriers.add(ref)
+
+    non_barriers = [
+        part
+        for ref, part in ctx.parts.items()
+        if ref not in barriers and part.kind != "mechanical" and len(part_nets[ref]) >= 2
+    ]
+
+    def traversable(part, current_dom):
+        pn = part_nets[part.ref]
+        if part.kind == "connector":
+            return {n for n in pn if n in current_dom or n not in chassis_nets}
+        return pn
+
+    stage_domains = []
+    for p_seed, s_seed in isolated_seeds:
+        p_dom = set(p_seed)
+        s_dom = set(s_seed)
+        while True:
+            p_next = set()
+            for part in non_barriers:
+                pn = traversable(part, p_dom)
+                if (pn & p_dom) and not (pn & s_dom):
+                    p_next.update(pn - p_dom)
+            s_next = set()
+            for part in non_barriers:
+                sn = traversable(part, s_dom)
+                if (sn & s_dom) and not (sn & p_dom):
+                    s_next.update(sn - s_dom)
+            conflict = p_next & s_next
+            p_next -= conflict
+            s_next -= conflict
+            if not p_next and not s_next:
+                break
+            p_dom |= p_next
+            s_dom |= s_next
+        stage_domains.append((frozenset(p_dom), frozenset(s_dom)))
+
+    adj = defaultdict(set)
+    for part in non_barriers:
+        pn = part_nets[part.ref]
+        if part.kind == "connector":
+            pn = pn - chassis_nets
+        if len(pn) < 2:
+            continue
+        if any((pn & p_dom) and (pn & s_dom) for p_dom, s_dom in stage_domains):
+            continue
+        ordered_pn = sorted(pn)
+        head = ordered_pn[0]
+        for other in ordered_pn[1:]:
+            adj[head].add(other)
+            adj[other].add(head)
+    for p_dom, s_dom in stage_domains:
+        for dom in (p_dom, s_dom):
+            ordered_dom = sorted(dom)
+            if len(ordered_dom) >= 2:
+                head = ordered_dom[0]
+                for other in ordered_dom[1:]:
+                    adj[head].add(other)
+                    adj[other].add(head)
+
+    comp_of = {}
+    for n in sorted(nets):
+        if n in comp_of:
+            continue
+        seen = {n}
+        stack = [n]
+        while stack:
+            u = stack.pop()
+            for v in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+        comp = frozenset(seen)
+        for member in comp:
+            comp_of[member] = comp
+
+    raw_domains = []
+    cross_pairs = set()
+
+    def record_cross(d1, d2):
+        if d1.isdisjoint(d2):
+            raw_domains.append(d1)
+            raw_domains.append(d2)
+            for a in d1:
+                for b in d2:
+                    cross_pairs.add(tuple(sorted((a, b))))
+
+    for p_dom, s_dom in stage_domains:
+        record_cross(p_dom, s_dom)
+
+    stage_refs = {ref for ref, s in ctx.stages.items() if s.kind == "isolated"}
+    for ref in sorted(barriers - stage_refs):
+        part = ctx.parts[ref]
+        pn = part_nets[ref]
+        if len(pn) < 2:
+            continue
+        comps = sorted({comp_of[n] for n in pn}, key=lambda c: sorted(c))
+        if len(comps) < 2:
+            continue
+        if len(comps) == 2:
+            record_cross(comps[0], comps[1])
+        else:
+            anchor_comps = [
+                c for c in comps if (c & ctx.grounds) or (c & guards) or (c & ctx.rails)
+            ]
+            for d1, d2 in combinations(anchor_comps, 2):
+                record_cross(d1, d2)
+
+    merged = []
+    for dom in raw_domains:
+        cur = set(dom)
+        kept = []
+        for existing in merged:
+            if existing & cur:
+                cur |= existing
+            else:
+                kept.append(existing)
+        kept.append(frozenset(cur))
+        merged = kept
+    domains = sorted(merged, key=lambda d: sorted(d))
+
+    for d1, d2 in combinations(domains, 2):
+        for a in d1:
+            for b in d2:
+                cross_pairs.add(tuple(sorted((a, b))))
+
+    same_domain = {
+        tuple(sorted((a, b)))
+        for dom in domains
+        for a, b in combinations(sorted(dom), 2)
+    }
+    cross_pairs.difference_update(same_domain)
+    return domains, cross_pairs, same_domain
+
+
 def copper_shapes(ctx, net, layer):
     """Keep actual plated-pad outlines. Synthetic drill vias have oversized discs."""
     stack = ctx.copper.layers
@@ -298,7 +503,15 @@ def isolation(ctx, requested, default):
             raise ValueError("expected one positive distance for each distinct isolation net pair")
         selected[k] = float(d)
     guards = set(_guard_nets(ctx)) & nets
-    auto = {tuple(sorted((a, b))) for a in guards for b in nets - {a}}
+    domains, cross_pairs, same_domain = _galvanic_domains(ctx, nets)
+    auto = set(cross_pairs)
+    for g in guards:
+        host = next((d for d in domains if g in d), None)
+        if host is not None:
+            auto.update(tuple(sorted((a, b))) for a in host for b in nets - host)
+        else:
+            auto.update(tuple(sorted((g, b))) for b in nets - {g})
+    auto.difference_update(same_domain)
     if default and not auto:
         raise ValueError("no automatic isolation pair, use --isolate NET NET MM")
     rows = []

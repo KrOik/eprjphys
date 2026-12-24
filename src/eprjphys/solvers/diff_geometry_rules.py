@@ -506,12 +506,13 @@ def _pair_nominal_gap_mm(
     neg_lines = [LineString([s.start_mm, s.end_mm]) for s in neg_segs]
     neg_widths = [s.width_mm for s in neg_segs]
     neg_tree = STRtree(neg_lines)
-    samples: list[float] = []
+    weighted_samples: list[tuple[float, float]] = []
     for seg in pos_segs:
         length = _seg_len(seg)
         if length <= 1e-6:
             continue
         steps = max(1, int(math.ceil(length / 0.5)))
+        sample_w = seg.path_length_mm / (steps + 1)
         for k in range(steps + 1):
             t = k / steps
             px = seg.start_mm[0] + t * (seg.end_mm[0] - seg.start_mm[0])
@@ -522,20 +523,32 @@ def _pair_nominal_gap_mm(
             idx = int(neg_tree.nearest(pt))
             dist = float(neg_lines[idx].distance(pt))
             gap = max(0.0, dist - 0.5 * (seg.width_mm + neg_widths[idx]))
-            samples.append(gap)
-    if not samples:
+            weighted_samples.append((gap, sample_w))
+    if not weighted_samples:
         # Fallback without fanout exclusion
         for seg in pos_segs:
+            length = _seg_len(seg)
+            if length <= 1e-6:
+                continue
             mid = Point(_seg_mid(seg))
             idx = int(neg_tree.nearest(mid))
             dist = float(neg_lines[idx].distance(mid))
-            samples.append(max(0.0, dist - 0.5 * (seg.width_mm + neg_widths[idx])))
-    if not samples:
+            weighted_samples.append(
+                (max(0.0, dist - 0.5 * (seg.width_mm + neg_widths[idx])), seg.path_length_mm)
+            )
+    if not weighted_samples:
         return max(w_nom, 0.15)
-    samples.sort()
-    # Use 30th percentile so wide belly splits don't bias the nominal coupling gap upward.
-    p30_idx = min(len(samples) - 1, max(0, int(0.30 * (len(samples) - 1))))
-    return max(samples[p30_idx], 0.05)
+    weighted_samples.sort(key=lambda kv: kv[0])
+    total_w = sum(w for _, w in weighted_samples)
+    # Length-weighted 25th percentile: invariant to arc chord tessellation density and
+    # unbiased by wide belly splits or multi-wave length-matching meanders.
+    target_w = 0.25 * total_w
+    acc = 0.0
+    for gap_val, w in weighted_samples:
+        acc += w
+        if acc >= target_w:
+            return max(gap_val, 0.05)
+    return max(weighted_samples[-1][0], 0.05)
 
 
 def _component_body_polygon(
@@ -720,6 +733,95 @@ def _chain_segments_into_polylines(
     return chains
 
 
+def _build_arc_centers(segs: Sequence[TraceSegment]) -> dict[int, tuple[float, float]]:
+    """Recover exact circle center ``(cx, cy)`` per ``arc_id`` from endpoints + ``arc_mid_mm``."""
+    by_arc: dict[int, list[TraceSegment]] = defaultdict(list)
+    for seg in segs:
+        if seg.is_arc and seg.arc_id is not None and seg.arc_mid_mm is not None:
+            by_arc[seg.arc_id].append(seg)
+    centers: dict[int, tuple[float, float]] = {}
+    for arc_id, arc_segs in by_arc.items():
+        mid = arc_segs[0].arc_mid_mm
+        if mid is None:
+            continue
+        deg: dict[tuple[float, float], int] = defaultdict(int)
+        pt_of: dict[tuple[float, float], tuple[float, float]] = {}
+        for s in arc_segs:
+            ks = _pt_key(s.start_mm)
+            ke = _pt_key(s.end_mm)
+            deg[ks] += 1
+            deg[ke] += 1
+            pt_of[ks] = s.start_mm
+            pt_of[ke] = s.end_mm
+        ends = [pt_of[k] for k, cnt in deg.items() if cnt == 1]
+        if len(ends) >= 2:
+            a, b = ends[0], ends[-1]
+        else:
+            all_pts = list(pt_of.values())
+            if len(all_pts) < 2:
+                continue
+            all_pts.sort(key=lambda p: -math.hypot(p[0] - mid[0], p[1] - mid[1]))
+            a, b = all_pts[0], all_pts[1]
+        ax, ay = a
+        bx, by = mid
+        cx, cy = b
+        d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+        if abs(d) <= 1.0e-12:
+            continue
+        a2 = ax * ax + ay * ay
+        b2 = bx * bx + by * by
+        c2 = cx * cx + cy * cy
+        ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+        uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+        if math.isfinite(ux) and math.isfinite(uy):
+            centers[arc_id] = (ux, uy)
+    return centers
+
+
+def _outgoing_unit_vec(
+    seg: TraceSegment,
+    vertex: tuple[float, float],
+    other_pt: tuple[float, float],
+    arc_centers: Mapping[int, tuple[float, float]],
+) -> tuple[float, float]:
+    """Return outgoing unit tangent of ``seg`` at ``vertex`` toward ``other_pt``."""
+    dx = other_pt[0] - vertex[0]
+    dy = other_pt[1] - vertex[1]
+    clen = math.hypot(dx, dy)
+    if clen <= 1.0e-12:
+        return (0.0, 0.0)
+    ux, uy = dx / clen, dy / clen
+    if seg.is_arc and seg.arc_id is not None and seg.arc_id in arc_centers:
+        cx, cy = arc_centers[seg.arc_id]
+        rx, ry = vertex[0] - cx, vertex[1] - cy
+        rn = math.hypot(rx, ry)
+        if rn > 1.0e-9:
+            tx, ty = -ry / rn, rx / rn
+            if tx * ux + ty * uy < 0.0:
+                tx, ty = -tx, -ty
+            return (tx, ty)
+    return (ux, uy)
+
+
+def _tangent_deflection_deg(
+    seg_a: TraceSegment,
+    other_a: tuple[float, float],
+    vertex: tuple[float, float],
+    seg_b: TraceSegment,
+    other_b: tuple[float, float],
+    arc_centers: Mapping[int, tuple[float, float]],
+) -> float:
+    """Analytical tangent deflection angle (deg) at ``vertex`` between ``seg_a`` and ``seg_b``."""
+    ra = _outgoing_unit_vec(seg_a, vertex, other_a, arc_centers)
+    rb = _outgoing_unit_vec(seg_b, vertex, other_b, arc_centers)
+    na = math.hypot(ra[0], ra[1])
+    nb = math.hypot(rb[0], rb[1])
+    if na <= 1.0e-9 or nb <= 1.0e-9:
+        return 0.0
+    cos_a = max(-1.0, min(1.0, ((-ra[0]) * rb[0] + (-ra[1]) * rb[1]) / (na * nb)))
+    return math.degrees(math.acos(cos_a))
+
+
 # ---------------------------------------------------------------------------
 # Rule 1: SI_DIFF_WIDTH_UNIFORMITY
 # ---------------------------------------------------------------------------
@@ -832,7 +934,7 @@ def _check_diff_width_uniformity(
 # ---------------------------------------------------------------------------
 # Rule 2: SI_DIFF_GAP_UNIFORMITY (with clean single-sided phase-bump exemption)
 # ---------------------------------------------------------------------------
-def _is_clean_single_sided_phase_bump(
+def _classify_single_sided_phase_bump(
     *,
     run_pts: Sequence[tuple[float, float]],
     coupled_before: bool,
@@ -846,21 +948,23 @@ def _is_clean_single_sided_phase_bump(
     width_abs_tol_mm: float,
     max_phase_bump_span_mm: float,
     meander_bad_pts: Sequence[tuple[float, float]],
-) -> bool:
-    """Return True if a widened-gap run is a valid local single-sided phase bump.
+    arc_max_phase_bump_span_mm: float = 25.0,
+) -> tuple[bool, bool]:
+    """Classify a widened-gap run, returning ``(is_clean_phase_bump, is_two_sided)``.
 
-    Exempts C1-tangent arc bumps or 45-deg trombones on ONE leg while the partner
-    leg runs straight, provided:
+    Exempts C1-tangent arc bumps (up to ``arc_max_phase_bump_span_mm``, default 25.0 mm
+    for multi-wave arc length matching) or non-arc 45-deg trombones (up to
+    ``max_phase_bump_span_mm``, default 4.5 mm) on ONE leg while the partner leg runs
+    straight, provided:
     1. It starts and ends on coupled differential trunk (closed local bump);
-    2. Axial chord span along the pair is ``<= max_phase_bump_span_mm`` (default 4.5 mm);
-    3. Strictly single-sided: one leg stays straight (lateral deviation <= 0.06 mm)
+    2. Strictly single-sided: one leg stays straight (lateral deviation <= 0.065 mm)
        while only the other leg detours (catches symmetric two-sided belly splits!);
-    4. Every segment in the bump window preserves uniform trunk width ``w_nom``
+    3. Every segment in the bump window preserves uniform trunk width ``w_nom``
        (catches wide-trace bloated bulges!);
-    5. Zero ``SI_MEANDER_GEOMETRY`` violations in the bump window.
+    4. Zero ``SI_MEANDER_GEOMETRY`` violations in the bump window.
     """
-    if not coupled_before or not coupled_after or len(run_pts) < 2:
-        return False
+    if len(run_pts) < 2:
+        return False, False
     start_pt = run_pts[0]
     end_pt = run_pts[-1]
     idx_s = int(neg_tree.nearest(Point(start_pt)))
@@ -873,19 +977,6 @@ def _is_clean_single_sided_phase_bump(
     span_pos = math.hypot(end_pt[0] - start_pt[0], end_pt[1] - start_pt[1])
     span_neg = math.hypot(q_end[0] - q_start[0], q_end[1] - q_start[1])
     axial_span = max(span_pos, span_neg)
-    if axial_span > max_phase_bump_span_mm + 1e-6:
-        return False
-
-    # Build local bounding box enclosing both legs across the bump
-    all_x = [p[0] for p in run_pts] + [q_start[0], q_end[0]]
-    all_y = [p[1] for p in run_pts] + [q_start[1], q_end[1]]
-    bump_box = box(min(all_x), min(all_y), max(all_x), max(all_y)).buffer(0.25)
-
-    # Must pass SI_MEANDER_GEOMETRY locally
-    check_box = bump_box.buffer(0.35)
-    for bx, by in meander_bad_pts:
-        if check_box.covers(Point(bx, by)):
-            return False
 
     # Check lateral deviation of pos_net from its straight chord [start_pt, end_pt]
     chord_pos = LineString([start_pt, end_pt]) if span_pos > 1e-6 else Point(start_pt)
@@ -895,7 +986,7 @@ def _is_clean_single_sided_phase_bump(
     chord_neg = LineString([q_start, q_end]) if span_neg > 1e-6 else Point(q_start)
     ux = (q_end[0] - q_start[0]) / span_neg if span_neg > 1e-6 else 0.0
     uy = (q_end[1] - q_start[1]) / span_neg if span_neg > 1e-6 else 0.0
-    search_lat = max(max_phase_bump_span_mm, 3.0)
+    search_lat = max(max_phase_bump_span_mm, 6.0)
     dev_neg = 0.0
     for nseg, nline in zip(neg_segs, neg_lines, strict=True):
         if float(nline.distance(chord_neg)) > search_lat:
@@ -916,37 +1007,135 @@ def _is_clean_single_sided_phase_bump(
             if d <= search_lat and d > dev_neg:
                 dev_neg = d
 
+    is_two_sided = dev_pos > 0.065 and dev_neg > 0.065
+    if not coupled_before or not coupled_after:
+        return False, is_two_sided
+
+    hard_span_cap = max(max_phase_bump_span_mm, arc_max_phase_bump_span_mm)
+    if axial_span > hard_span_cap + 1e-6:
+        return False, is_two_sided
+
+    # Build local bounding box enclosing both legs across the bump
+    all_x = [p[0] for p in run_pts] + [q_start[0], q_end[0]]
+    all_y = [p[1] for p in run_pts] + [q_start[1], q_end[1]]
+    bump_box = box(min(all_x), min(all_y), max(all_x), max(all_y)).buffer(0.25)
+
     # If neg_net bowed outward, expand bump_box to include neg_net's detoured segments
     if dev_neg > 0.06:
-        # Collect full neg detour window
-        neg_near = [
-            nl
-            for nl in neg_lines
-            if nl.distance(chord_neg) <= dev_neg + 1.0 and nl.distance(bump_box) <= 2.5
-        ]
+        neg_near: list[LineString] = []
+        for nseg, nl in zip(neg_segs, neg_lines, strict=True):
+            if float(nl.distance(chord_neg)) > dev_neg + 1.0 or float(nl.distance(bump_box)) > 2.5:
+                continue
+            if span_neg > 1e-6:
+                m_x, m_y = _seg_mid(nseg)
+                proj = (m_x - q_start[0]) * ux + (m_y - q_start[1]) * uy
+                if proj < -0.25 or proj > span_neg + 0.25:
+                    continue
+            neg_near.append(nl)
         if neg_near:
             u_geom = shapely.unary_union([bump_box, *neg_near])
             minx, miny, maxx, maxy = u_geom.bounds
             bump_box = box(minx, miny, maxx, maxy).buffer(0.25)
-            check_box = bump_box.buffer(0.35)
-            for bx, by in meander_bad_pts:
-                if check_box.covers(Point(bx, by)):
-                    return False
 
-    # Single-sided requirement: ONE leg stays straight (<= 0.06 mm), ONE leg detours (> 0.08 mm)
+    # Must pass SI_MEANDER_GEOMETRY locally
+    check_box = bump_box.buffer(0.35)
+    for bx, by in meander_bad_pts:
+        if check_box.covers(Point(bx, by)):
+            return False, is_two_sided
+
+    # Single-sided requirement: ONE leg stays straight (<= 0.065 mm), ONE leg detours (> 0.08 mm)
     if min(dev_pos, dev_neg) > 0.065:
-        return False  # Symmetric / two-sided belly split!
+        return False, True  # Symmetric / two-sided belly split!
     if max(dev_pos, dev_neg) <= 0.08:
-        return False
+        return False, False
 
     # Uniform trunk width requirement across all segments touching the bump window
     max_w_tol = max(width_abs_tol_mm, width_rel_tol * w_nom) + 1e-6
     for seg in (*pos_segs, *neg_segs):
         sline = LineString([seg.start_mm, seg.end_mm])
         if sline.intersects(bump_box) and abs(seg.width_mm - w_nom) > max_w_tol:
-            return False
+            return False, False
 
-    return True
+    if axial_span <= max_phase_bump_span_mm + 1e-6:
+        return True, False
+
+    # Extended span (> 4.5 mm up to 25.0 mm) is exclusively for clean single-sided
+    # multi-wave tangent circular arc meanders (is_arc=True, zero non-arc corners).
+    if dev_pos >= dev_neg:
+        detour_segs = pos_segs
+        d_start, d_end, d_span = start_pt, end_pt, span_pos
+    else:
+        detour_segs = neg_segs
+        d_start, d_end, d_span = q_start, q_end, span_neg
+    if d_span <= 1e-6:
+        return False, False
+    dux = (d_end[0] - d_start[0]) / d_span
+    duy = (d_end[1] - d_start[1]) / d_span
+    window_segs: list[TraceSegment] = []
+    for seg in detour_segs:
+        sline = LineString([seg.start_mm, seg.end_mm])
+        if not sline.intersects(bump_box):
+            continue
+        mx, my = _seg_mid(seg)
+        proj = (mx - d_start[0]) * dux + (my - d_start[1]) * duy
+        if -0.15 <= proj <= d_span + 0.15:
+            window_segs.append(seg)
+    if not any(seg.is_arc for seg in window_segs):
+        return False, False
+
+    # Reject any non-arc polyline corner (> 2.5 deg) inside the extended detour window.
+    w_adj: dict[tuple[float, float], list[tuple[tuple[float, float], TraceSegment]]] = defaultdict(
+        list
+    )
+    for seg in window_segs:
+        w_adj[_pt_key(seg.start_mm)].append((seg.end_mm, seg))
+        w_adj[_pt_key(seg.end_mm)].append((seg.start_mm, seg))
+    for vkey, inc in w_adj.items():
+        if len(inc) != 2:
+            continue
+        (other_a, seg_a), (other_b, seg_b) = inc
+        if seg_a.is_arc or seg_b.is_arc:
+            continue
+        proj_v = (vkey[0] - d_start[0]) * dux + (vkey[1] - d_start[1]) * duy
+        if -0.05 <= proj_v <= d_span + 0.05 and _angle_deflection_deg(other_a, vkey, other_b) > 2.5:
+            return False, False
+
+    return True, False
+
+
+def _is_clean_single_sided_phase_bump(
+    *,
+    run_pts: Sequence[tuple[float, float]],
+    coupled_before: bool,
+    coupled_after: bool,
+    pos_segs: Sequence[TraceSegment],
+    neg_segs: Sequence[TraceSegment],
+    neg_lines: Sequence[LineString],
+    neg_tree: STRtree,
+    w_nom: float,
+    width_rel_tol: float,
+    width_abs_tol_mm: float,
+    max_phase_bump_span_mm: float,
+    meander_bad_pts: Sequence[tuple[float, float]],
+    arc_max_phase_bump_span_mm: float = 25.0,
+) -> bool:
+    """Return True if a widened-gap run is a valid local single-sided phase bump."""
+    is_clean, _ = _classify_single_sided_phase_bump(
+        run_pts=run_pts,
+        coupled_before=coupled_before,
+        coupled_after=coupled_after,
+        pos_segs=pos_segs,
+        neg_segs=neg_segs,
+        neg_lines=neg_lines,
+        neg_tree=neg_tree,
+        w_nom=w_nom,
+        width_rel_tol=width_rel_tol,
+        width_abs_tol_mm=width_abs_tol_mm,
+        max_phase_bump_span_mm=max_phase_bump_span_mm,
+        meander_bad_pts=meander_bad_pts,
+        arc_max_phase_bump_span_mm=arc_max_phase_bump_span_mm,
+    )
+    return is_clean
 
 
 def _check_diff_gap_uniformity(
@@ -1048,10 +1237,8 @@ def _check_diff_gap_uniformity(
                     _s_nom: float = s_nom,
                 ) -> None:
                     nonlocal run_pts, run_gaps, run_len, prev_pt
-                    if (
-                        run_len > min_gap_span_mm
-                        and run_pts
-                        and not _is_clean_single_sided_phase_bump(
+                    if run_len > min_gap_span_mm and run_pts:
+                        is_clean_bump, is_two_sided = _classify_single_sided_phase_bump(
                             run_pts=run_pts,
                             coupled_before=coupled_before,
                             coupled_after=coupled_after,
@@ -1065,47 +1252,48 @@ def _check_diff_gap_uniformity(
                             max_phase_bump_span_mm=max_phase_bump_span_mm,
                             meander_bad_pts=_meander_bad_pts,
                         )
-                    ):
-                        max_gap = max(run_gaps)
-                        avg_gap = sum(run_gaps) / len(run_gaps)
-                        start_pt = run_pts[0]
-                        end_pt = run_pts[-1]
-                        mid_pt = run_pts[len(run_pts) // 2]
-                        _, _, z_diff_wide, _ = _geom.coupled(_w_nom, max_gap)
-                        delta_z = z_diff_wide - _z_diff_nom
-                        findings.append(
-                            DiffGeometryFinding(
-                                rule_id=SI_DIFF_GAP_UNIFORMITY,
-                                severity="warning",
-                                blocking=False,
-                                layer=_layer,
-                                net=_pos_net,
-                                nets=(_pos_net, _neg_net),
-                                pair=_pair_name,
-                                at_mm=mid_pt,
-                                start_mm=start_pt,
-                                end_mm=end_pt,
-                                measured=max_gap,
-                                limit=_gap_limit,
-                                unit="mm",
-                                message=(
-                                    f"差分对 {_pair_name} 在 {_layer} 层存在非必要间距外扩"
-                                    f"（鼓包/分叉）：持续长度 {run_len:.2f} mm，"
-                                    f"最大间距 {max_gap:.3f} mm "
-                                    f"(标称 {_s_nom:.3f} mm，上限 {_gap_limit:.3f} mm)，"
-                                    f"ΔZ_diff={delta_z:+.2f} Ω。"
-                                ),
-                                details={
-                                    "nominal_gap_mm": _r4(_s_nom),
-                                    "max_gap_mm": _r4(max_gap),
-                                    "avg_gap_mm": _r4(avg_gap),
-                                    "span_mm": _r4(run_len),
-                                    "z_diff_nom_ohm": _r4(_z_diff_nom),
-                                    "z_diff_wide_ohm": _r4(z_diff_wide),
-                                    "delta_z_diff_ohm": _r4(delta_z),
-                                },
+                        if not is_clean_bump:
+                            max_gap = max(run_gaps)
+                            avg_gap = sum(run_gaps) / len(run_gaps)
+                            start_pt = run_pts[0]
+                            end_pt = run_pts[-1]
+                            mid_pt = run_pts[len(run_pts) // 2]
+                            _, _, z_diff_wide, _ = _geom.coupled(_w_nom, max_gap)
+                            delta_z = z_diff_wide - _z_diff_nom
+                            findings.append(
+                                DiffGeometryFinding(
+                                    rule_id=SI_DIFF_GAP_UNIFORMITY,
+                                    severity="warning",
+                                    blocking=False,
+                                    layer=_layer,
+                                    net=_pos_net,
+                                    nets=(_pos_net, _neg_net),
+                                    pair=_pair_name,
+                                    at_mm=mid_pt,
+                                    start_mm=start_pt,
+                                    end_mm=end_pt,
+                                    measured=max_gap,
+                                    limit=_gap_limit,
+                                    unit="mm",
+                                    message=(
+                                        f"差分对 {_pair_name} 在 {_layer} 层存在非必要间距外扩"
+                                        f"（鼓包/分叉）：持续长度 {run_len:.2f} mm，"
+                                        f"最大间距 {max_gap:.3f} mm "
+                                        f"(标称 {_s_nom:.3f} mm，上限 {_gap_limit:.3f} mm)，"
+                                        f"ΔZ_diff={delta_z:+.2f} Ω。"
+                                    ),
+                                    details={
+                                        "nominal_gap_mm": _r4(_s_nom),
+                                        "max_gap_mm": _r4(max_gap),
+                                        "avg_gap_mm": _r4(avg_gap),
+                                        "span_mm": _r4(run_len),
+                                        "two_sided": is_two_sided,
+                                        "z_diff_nom_ohm": _r4(_z_diff_nom),
+                                        "z_diff_wide_ohm": _r4(z_diff_wide),
+                                        "delta_z_diff_ohm": _r4(delta_z),
+                                    },
+                                )
                             )
-                        )
                     run_pts = []
                     run_gaps = []
                     run_len = 0.0
@@ -1176,18 +1364,283 @@ def _angle_deflection_deg(
     return math.degrees(math.acos(cos_a))
 
 
+def _partner_lateral_deviation_mm(
+    a_pt: tuple[float, float],
+    b_pt: tuple[float, float],
+    partner_segs: Sequence[TraceSegment],
+    partner_lines: Sequence[LineString],
+    partner_tree: STRtree,
+    max_couple_dist_mm: float,
+) -> float | None:
+    """Measure max lateral deviation of ``partner_segs`` across the span opposite ``[a_pt, b_pt]``.
+
+    Returns ``None`` if ``a_pt`` or ``b_pt`` is not coupled near the partner leg.
+    """
+    if not partner_segs:
+        return None
+    idx_s = int(partner_tree.nearest(Point(a_pt)))
+    idx_e = int(partner_tree.nearest(Point(b_pt)))
+    if (
+        float(partner_lines[idx_s].distance(Point(a_pt))) > max_couple_dist_mm
+        or float(partner_lines[idx_e].distance(Point(b_pt))) > max_couple_dist_mm
+    ):
+        return None
+    np_s = shapely.shortest_line(Point(a_pt), partner_lines[idx_s])
+    np_e = shapely.shortest_line(Point(b_pt), partner_lines[idx_e])
+    q_start = (float(np_s.coords[-1][0]), float(np_s.coords[-1][1]))
+    q_end = (float(np_e.coords[-1][0]), float(np_e.coords[-1][1]))
+    span = math.hypot(q_end[0] - q_start[0], q_end[1] - q_start[1])
+    if span <= 1e-4:
+        return None
+    ux = (q_end[0] - q_start[0]) / span
+    uy = (q_end[1] - q_start[1]) / span
+    chord = LineString([q_start, q_end])
+    search_lat = max(max_couple_dist_mm, 4.0)
+    max_dev = 0.0
+    for pseg, pline in zip(partner_segs, partner_lines, strict=True):
+        if float(pline.distance(chord)) > search_lat:
+            continue
+        plen = _seg_len(pseg)
+        steps = max(1, int(math.ceil(plen / 0.20)))
+        for k in range(steps + 1):
+            t = k / steps
+            qx = pseg.start_mm[0] + t * (pseg.end_mm[0] - pseg.start_mm[0])
+            qy = pseg.start_mm[1] + t * (pseg.end_mm[1] - pseg.start_mm[1])
+            proj = (qx - q_start[0]) * ux + (qy - q_start[1]) * uy
+            if proj < -0.15 or proj > span + 0.15:
+                continue
+            d = abs((qx - q_start[0]) * (-uy) + (qy - q_start[1]) * ux)
+            if d <= search_lat and d > max_dev:
+                max_dev = d
+    return max_dev
+
+
+def _detect_non_arc_meanders_on_chain(
+    chain: Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]],
+    *,
+    w_nom: float,
+    h_diel: float,
+    net_pads: Sequence[Pad],
+    pad_exempt_mm: float,
+    partner_segs: Sequence[TraceSegment],
+    partner_lines: Sequence[LineString],
+    partner_tree: STRtree | None,
+) -> list[tuple[tuple[float, float], str, int]]:
+    """Detect non-arc polyline meanders on one chain.
+
+    Returns list of ``(at_mm, pattern_code, corner_count)`` for:
+    1. ``antiparallel_foldback``: non-adjacent antiparallel arms whose turnback lacks
+       ``is_arc=True`` and has ``>= 30 deg`` polyline corners;
+    2. ``single_sided_polyline_bump``: differential-pair one-sided detour leaving and
+       returning to the same trunk axis with ``>= 3`` non-arc corners (``30..100 deg``)
+       while the partner leg runs straight;
+    3. ``sawtooth_wave``: ``>= 3`` consecutive non-arc corners (``35..100 deg``) with
+       alternating turn signs (>= 2 reversals), oscillating laterally, and no ``is_arc=True``.
+    """
+    if len(chain) < 3:
+        return []
+
+    def _pt_in_pad_exempt(pt: tuple[float, float]) -> bool:
+        if not net_pads or pad_exempt_mm <= 0.0:
+            return False
+        return any(
+            math.hypot(pt[0] - p.x_mm, pt[1] - p.y_mm) - _pad_radius(p) <= pad_exempt_mm
+            for p in net_pads
+        )
+
+    # Collapse consecutive collinear non-arc straight segments so split trunks stay intact.
+    # Each logical entry: (start_pt, end_pt, is_arc, raw_segs)
+    logical: list[tuple[tuple[float, float], tuple[float, float], bool, list[TraceSegment]]] = []
+    for seg, p0, p1 in chain:
+        slen = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if slen <= 1e-6:
+            continue
+        if logical and not seg.is_arc and not logical[-1][2]:
+            lp0, lp1, _, lsegs = logical[-1]
+            if _angle_deflection_deg(lp0, lp1, p1) <= 2.5:
+                logical[-1] = (lp0, p1, False, [*lsegs, seg])
+                continue
+        logical.append((p0, p1, bool(seg.is_arc), [seg]))
+
+    n = len(logical)
+    if n < 3:
+        return []
+
+    unit_vecs: list[tuple[float, float]] = []
+    lengths: list[float] = []
+    lines: list[LineString] = []
+    for p0, p1, _, _ in logical:
+        ln = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        lengths.append(ln)
+        unit_vecs.append(((p1[0] - p0[0]) / ln, (p1[1] - p0[1]) / ln))
+        lines.append(LineString([p0, p1]))
+
+    # Vertex turn metadata at interior vertex k joining logical[k-1] -> logical[k]
+    # turns[k] = (vertex_pt, deflection_deg, turn_sign, is_non_arc_join)
+    turns: dict[int, tuple[tuple[float, float], float, int, bool]] = {}
+    for k in range(1, n):
+        p_prev0, v_pt, is_arc_prev, _ = logical[k - 1]
+        _, p_next1, is_arc_next, _ = logical[k]
+        defl = _angle_deflection_deg(p_prev0, v_pt, p_next1)
+        u1 = unit_vecs[k - 1]
+        u2 = unit_vecs[k]
+        cross = u1[0] * u2[1] - u1[1] * u2[0]
+        sign = 1 if cross > 1e-6 else (-1 if cross < -1e-6 else 0)
+        turns[k] = (v_pt, defl, sign, (not is_arc_prev and not is_arc_next))
+
+    hits: list[tuple[tuple[float, float], str, int]] = []
+
+    # Pattern 1: Antiparallel self-folding arms without arcs
+    max_arm_center_dist = max(10.0 * w_nom, 10.0 * h_diel, 2.5)
+    for i in range(n - 2):
+        if logical[i][2] or lengths[i] < 0.15:
+            continue
+        p0_i, p1_i, _, segs_i = logical[i]
+        ui = unit_vecs[i]
+        for j in range(i + 2, n):
+            if logical[j][2] or lengths[j] < 0.15:
+                continue
+            uj = unit_vecs[j]
+            if ui[0] * uj[0] + ui[1] * uj[1] > -0.90:
+                continue
+            p0_j, p1_j, _, segs_j = logical[j]
+            proj0 = (p0_j[0] - p0_i[0]) * ui[0] + (p0_j[1] - p0_i[1]) * ui[1]
+            proj1 = (p1_j[0] - p0_i[0]) * ui[0] + (p1_j[1] - p0_i[1]) * ui[1]
+            ov = min(lengths[i], max(proj0, proj1)) - max(0.0, min(proj0, proj1))
+            if ov < 0.15:
+                continue
+            cdist = float(lines[i].distance(lines[j]))
+            if cdist > max_arm_center_dist + 1e-6:
+                continue
+            bridge_len = sum(lengths[k] for k in range(i + 1, j))
+            if bridge_len > max(3.0 * cdist + 1.0, 6.0):
+                continue
+            if any(logical[k][2] for k in range(i + 1, j)):
+                continue
+            bridge_corners = [
+                k for k in range(i + 1, j + 1) if turns[k][3] and turns[k][1] >= 30.0
+            ]
+            if not bridge_corners:
+                continue
+            if all(_segment_in_pad_fanout(s, net_pads, pad_exempt_mm) for s in segs_i) and all(
+                _segment_in_pad_fanout(s, net_pads, pad_exempt_mm) for s in segs_j
+            ):
+                continue
+            mid_k = bridge_corners[len(bridge_corners) // 2]
+            hits.append((turns[mid_k][0], "antiparallel_foldback", len(bridge_corners)))
+            break
+
+    # Pattern 2: Differential pair single-sided polyline bump returning to same trunk axis
+    if partner_tree is not None and partner_segs:
+        max_couple_dist = max(8.0 * w_nom, 2.5)
+        i = 0
+        while i < n - 2:
+            if logical[i][2]:
+                i += 1
+                continue
+            ui = unit_vecs[i]
+            ni = (-ui[1], ui[0])
+            a_pt = logical[i][1]
+            matched_j: int | None = None
+            for j in range(i + 2, n):
+                if logical[j][2]:
+                    continue
+                uj = unit_vecs[j]
+                if ui[0] * uj[0] + ui[1] * uj[1] < 0.985:
+                    continue
+                b_pt = logical[j][0]
+                fwd = (b_pt[0] - a_pt[0]) * ui[0] + (b_pt[1] - a_pt[1]) * ui[1]
+                if fwd <= 0.10 or fwd > 25.0:
+                    continue
+                ret_dev = abs((b_pt[0] - a_pt[0]) * ni[0] + (b_pt[1] - a_pt[1]) * ni[1])
+                if ret_dev > 0.10:
+                    continue
+                if any(logical[k][2] for k in range(i + 1, j)):
+                    continue
+                interior_verts = [logical[k][0] for k in range(i + 1, j + 1)]
+                if all(_pt_in_pad_exempt(pt) for pt in interior_verts):
+                    continue
+                peak_lat = max(
+                    abs((pt[0] - a_pt[0]) * ni[0] + (pt[1] - a_pt[1]) * ni[1])
+                    for pt in interior_verts
+                )
+                if peak_lat < 0.12:
+                    continue
+                qual_corners = [
+                    k for k in range(i + 1, j + 1) if turns[k][3] and 30.0 <= turns[k][1] <= 100.0
+                ]
+                if len(qual_corners) < 3:
+                    continue
+                partner_dev = _partner_lateral_deviation_mm(
+                    a_pt, b_pt, partner_segs, partner_lines, partner_tree, max_couple_dist
+                )
+                if partner_dev is not None and partner_dev <= 0.065:
+                    mid_pt = interior_verts[len(interior_verts) // 2]
+                    hits.append((mid_pt, "single_sided_polyline_bump", len(qual_corners)))
+                    matched_j = j
+                    break
+            i = matched_j if matched_j is not None else (i + 1)
+
+    # Pattern 3: Continuous sawtooth wave \/\/\/ (>= 3 alternating non-arc turns 35..100 deg)
+    k = 1
+    while k < n:
+        v_pt, defl, sign, is_non_arc = turns[k]
+        if not (is_non_arc and 35.0 <= defl <= 100.0 and sign != 0):
+            k += 1
+            continue
+        run_end = k
+        while run_end + 1 < n:
+            _, n_defl, n_sign, n_non_arc = turns[run_end + 1]
+            if n_non_arc and 35.0 <= n_defl <= 100.0 and n_sign == -turns[run_end][2]:
+                run_end += 1
+            else:
+                break
+        run_len = run_end - k + 1
+        if run_len >= 3:
+            run_verts = [turns[idx][0] for idx in range(k, run_end + 1)]
+            if not all(_pt_in_pad_exempt(pt) for pt in run_verts):
+                # Require genuine lateral oscillation (excludes monotonic two-shift staircases)
+                u_entry = unit_vecs[k - 1]
+                u_exit = unit_vecs[run_end]
+                if u_entry[0] * u_exit[0] + u_entry[1] * u_exit[1] >= 0.96:
+                    ax_x, ax_y = u_entry
+                    check_segs = range(k, run_end)
+                else:
+                    p_first, p_last = run_verts[0], run_verts[-1]
+                    cd = math.hypot(p_last[0] - p_first[0], p_last[1] - p_first[1])
+                    if cd > 1e-4:
+                        ax_x, ax_y = (p_last[0] - p_first[0]) / cd, (p_last[1] - p_first[1]) / cd
+                    else:
+                        ax_x, ax_y = u_entry
+                    check_segs = range(k - 1, run_end + 1)
+                nx_ax, ny_ax = -ax_y, ax_x
+                lats = [
+                    unit_vecs[s_idx][0] * nx_ax + unit_vecs[s_idx][1] * ny_ax
+                    for s_idx in check_segs
+                ]
+                if lats and max(lats) > 0.15 and min(lats) < -0.15:
+                    mid_pt = run_verts[len(run_verts) // 2]
+                    hits.append((mid_pt, "sawtooth_wave", run_len))
+        k = run_end + 1
+
+    return hits
+
+
 def _check_meander_geometry(
     board: BoardGeometry,
     pairs: Sequence[tuple[str, str, str]],
     layer_geom: dict[str, LayerTransmissionGeometry],
     *,
     meander_spacing_ratio: float,
+    require_arc_meander: bool = False,
     pad_exempt_mm: float,
     net_filter: set[str] | None,
+    explicit_scope: bool = False,
 ) -> list[DiffGeometryFinding]:
     findings: list[DiffGeometryFinding] = []
     fast_nets = _fast_and_paired_nets(board, pairs)
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
+    mate_of = {a: b for _, p, q in pairs for a, b in ((p, q), (q, p))}
 
     pads_by_net: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
@@ -1198,24 +1651,35 @@ def _check_meander_geometry(
         if v.net:
             vias_by_net[v.net].append((v.x_mm, v.y_mm))
 
+    all_traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
         if not t.net or _seg_len(t) <= 1e-6:
             continue
+        all_traces_by_net_layer[(t.net, t.layer)].append(t)
         if net_filter is not None and t.net not in net_filter:
             continue
-        if t.net in fast_nets:
+        in_scope = t.net in fast_nets or (
+            explicit_scope
+            and net_filter is not None
+            and t.net in net_filter
+            and not is_ground_like_net(t.net)
+            and not is_power_or_supply_net(t.net)
+        )
+        if in_scope:
             traces_by_net_layer[(t.net, t.layer)].append(t)
 
-    for (net_name, layer), segs in sorted(traces_by_net_layer.items()):
+    for (net_name, layer), raw_segs in sorted(traces_by_net_layer.items()):
+        segs = _dedup_stroke_facets(raw_segs)
         if len(segs) < 2:
             continue
         if layer not in layer_geom:
             layer_geom[layer] = _resolve_layer_transmission_geometry(board, layer)
         geom = layer_geom[layer]
         h_diel = geom.h_mm
-        w_nom = _weighted_median([(s.width_mm, _seg_len(s)) for s in segs])
+        w_nom = _weighted_median([(s.width_mm, s.path_length_mm) for s in segs])
         min_self_gap = max(meander_spacing_ratio * w_nom, meander_spacing_ratio * h_diel)
+        arc_centers = _build_arc_centers(segs)
 
         # Build vertex incidence graph for this (net, layer)
         # Map vertex -> list of (seg_index, other_endpoint, seg)
@@ -1241,21 +1705,45 @@ def _check_meander_geometry(
             if any(math.hypot(vx - ux, vy - uy) <= 0.25 for ux, uy in net_vias):
                 continue
 
-            defl = _angle_deflection_deg(other_a, (vx, vy), other_b)
-            if defl <= 2.5:
-                continue  # Straight continuation
-
-            # Discretized tangent arc chords: editable=False or consecutive small smooth turns
-            if (not seg_a.editable and not seg_b.editable) and defl < 80.0:
-                continue
-            if (not seg_a.editable or not seg_b.editable) and defl <= 45.0:
-                continue
-            if defl <= 25.0 and min(_seg_len(seg_a), _seg_len(seg_b)) <= 0.6:
-                continue  # Smooth chord approximation of an arc
-
-            # Clean 45-degree miter
-            if 40.0 <= defl <= 50.0:
-                continue
+            if seg_a.is_arc and seg_b.is_arc:
+                if seg_a.arc_id is not None and seg_a.arc_id == seg_b.arc_id:
+                    continue  # Internal chord join of the same circular arc
+                defl = _tangent_deflection_deg(
+                    seg_a, other_a, (vx, vy), seg_b, other_b, arc_centers
+                )
+                both_exact = (
+                    seg_a.arc_id is not None
+                    and seg_a.arc_id in arc_centers
+                    and seg_b.arc_id is not None
+                    and seg_b.arc_id in arc_centers
+                )
+                if defl <= (10.0 if both_exact else 25.0):
+                    continue
+            elif seg_a.is_arc or seg_b.is_arc:
+                defl = _tangent_deflection_deg(
+                    seg_a, other_a, (vx, vy), seg_b, other_b, arc_centers
+                )
+                arc_seg = seg_a if seg_a.is_arc else seg_b
+                if arc_seg.arc_id is not None and arc_seg.arc_id in arc_centers:
+                    if defl <= 10.0:
+                        continue  # C1-tangent straight-to-arc junction
+                elif defl <= 25.0 and _seg_len(arc_seg) <= 0.6:
+                    continue
+            else:
+                defl = _angle_deflection_deg(other_a, (vx, vy), other_b)
+                if defl <= 2.5:
+                    continue  # Straight continuation
+                if not require_arc_meander:
+                    # Legacy compatibility for editable=False synthetic chords without is_arc
+                    if (not seg_a.editable and not seg_b.editable) and defl < 80.0:
+                        continue
+                    if (not seg_a.editable or not seg_b.editable) and defl <= 45.0:
+                        continue
+                    if defl <= 25.0 and min(_seg_len(seg_a), _seg_len(seg_b)) <= 0.6:
+                        continue
+                # Clean 45-degree miter
+                if 40.0 <= defl <= 50.0:
+                    continue
 
             # Classify bad corner
             if defl > 95.0:
@@ -1304,6 +1792,8 @@ def _check_meander_geometry(
         reported_pairs: set[tuple[int, int]] = set()
         meander_seg_indices: set[int] = set()
         for i, seg_a in enumerate(segs):
+            if seg_a.is_arc:
+                continue
             len_a = _seg_len(seg_a)
             if len_a < 0.15:
                 continue
@@ -1316,6 +1806,8 @@ def _check_meander_geometry(
                 if j <= i or (i, j) in reported_pairs:
                     continue
                 seg_b = segs[j]
+                if seg_b.is_arc:
+                    continue
                 b_keys = {_pt_key(seg_b.start_mm), _pt_key(seg_b.end_mm)}
                 if a_keys & b_keys:
                     continue  # Directly connected segments at a corner
@@ -1385,6 +1877,213 @@ def _check_meander_geometry(
                     )
                 )
 
+        # (B2) Pure-arc / arc-crest self-coupling spacing check by chain arc-length separation
+        polylines = _chain_segments_into_polylines(segs)
+        seg_idx_by_id = {id(s): idx for idx, s in enumerate(segs)}
+        for chain in polylines:
+            if not any(s.is_arc for s, _, _ in chain):
+                continue
+            # Sample points along the chain:
+            # (s_mm, pt, unit_tangent, width, is_arc, seg_idx, arc_geom=(cx, cy, radius) | None)
+            samples: list[
+                tuple[
+                    float,
+                    tuple[float, float],
+                    tuple[float, float],
+                    float,
+                    bool,
+                    int,
+                    tuple[float, float, float] | None,
+                ]
+            ] = []
+            s_acc = 0.0
+            for c_pos, (seg, p0, p1) in enumerate(chain):
+                chord = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                if chord <= 1e-6:
+                    continue
+                path_len = seg.path_length_mm
+                s_idx = seg_idx_by_id.get(id(seg), -1)
+                ux = (p1[0] - p0[0]) / chord
+                uy = (p1[1] - p0[1]) / chord
+                arc_geom: tuple[float, float, float] | None = None
+                if seg.is_arc and seg.arc_id is not None and seg.arc_id in arc_centers:
+                    cx, cy = arc_centers[seg.arc_id]
+                    r_arc = 0.5 * (
+                        math.hypot(p0[0] - cx, p0[1] - cy) + math.hypot(p1[0] - cx, p1[1] - cy)
+                    )
+                    if r_arc > 1.0e-9:
+                        arc_geom = (cx, cy, r_arc)
+                prev_same_arc = (
+                    c_pos > 0
+                    and seg.is_arc
+                    and chain[c_pos - 1][0].is_arc
+                    and seg.arc_id is not None
+                    and seg.arc_id == chain[c_pos - 1][0].arc_id
+                )
+                next_same_arc = (
+                    c_pos + 1 < len(chain)
+                    and seg.is_arc
+                    and chain[c_pos + 1][0].is_arc
+                    and seg.arc_id is not None
+                    and seg.arc_id == chain[c_pos + 1][0].arc_id
+                )
+                if seg.is_arc and not prev_same_arc:
+                    t0 = _outgoing_unit_vec(seg, p0, p1, arc_centers)
+                    samples.append((s_acc, p0, t0, seg.width_mm, True, s_idx, arc_geom))
+                if seg.is_arc or chord <= 0.15:
+                    mid = (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]))
+                    if arc_geom is not None:
+                        cx, cy, r_arc = arc_geom
+                        vx = mid[0] - cx
+                        vy = mid[1] - cy
+                        vn = math.hypot(vx, vy)
+                        if vn > 1.0e-6 * r_arc:
+                            mid = (cx + vx * (r_arc / vn), cy + vy * (r_arc / vn))
+                    samples.append(
+                        (
+                            s_acc + 0.5 * path_len,
+                            mid,
+                            (ux, uy),
+                            seg.width_mm,
+                            seg.is_arc,
+                            s_idx,
+                            arc_geom,
+                        )
+                    )
+                else:
+                    n_sub = max(1, int(math.ceil(chord / 0.15)))
+                    for k in range(n_sub):
+                        frac = (k + 0.5) / n_sub
+                        pt = (p0[0] + frac * (p1[0] - p0[0]), p0[1] + frac * (p1[1] - p0[1]))
+                        samples.append(
+                            (
+                                s_acc + frac * path_len,
+                                pt,
+                                (ux, uy),
+                                seg.width_mm,
+                                False,
+                                s_idx,
+                                None,
+                            )
+                        )
+                if seg.is_arc and not next_same_arc:
+                    t1_back = _outgoing_unit_vec(seg, p1, p0, arc_centers)
+                    samples.append(
+                        (
+                            s_acc + path_len,
+                            p1,
+                            (-t1_back[0], -t1_back[1]),
+                            seg.width_mm,
+                            True,
+                            s_idx,
+                            arc_geom,
+                        )
+                    )
+                s_acc += path_len
+
+            arc_clusters: list[tuple[tuple[float, float], float]] = []
+            max_search_d = min_self_gap + max(s.width_mm for s, _, _ in chain) + 0.05
+            for ia in range(len(samples)):
+                s_a, pt_a, u_a, w_a, arc_a, idx_a, geom_a = samples[ia]
+                for ib in range(ia + 1, len(samples)):
+                    s_b, pt_b, u_b, w_b, arc_b, idx_b, geom_b = samples[ib]
+                    if not (arc_a or arc_b):
+                        continue
+                    if s_b - s_a < max(1.5 * (w_a + w_b), 0.35):
+                        continue
+                    dot = u_a[0] * u_b[0] + u_a[1] * u_b[1]
+                    if dot > -0.92:
+                        continue
+                    dx = pt_b[0] - pt_a[0]
+                    dy = pt_b[1] - pt_a[1]
+                    dist = math.hypot(dx, dy)
+                    if dist >= max_search_d:
+                        continue
+                    axial_off = abs(dx * u_a[0] + dy * u_a[1])
+                    if axial_off > max(0.35 * dist, 0.25):
+                        continue
+                    if arc_a and arc_b:
+                        sin_half = math.sqrt(max(0.25, 0.5 * (1.0 - dot)))
+                        eff_dist = dist / sin_half
+                    else:
+                        # Straight-arm vs anti-parallel arc: when the arc is concave toward
+                        # the straight arm (e.g. opposite side of the same U-turn bending
+                        # inward), restore the true parallel-arm normal distance (d_c + R ==
+                        # 2*R for a tangent U-turn) instead of the foreshortened chord.
+                        str_pt, str_u, arc_pt, arc_g = (
+                            (pt_a, u_a, pt_b, geom_b) if arc_b else (pt_b, u_b, pt_a, geom_a)
+                        )
+                        if arc_g is not None:
+                            cx, cy, r_arc = arc_g
+                            nx, ny = -str_u[1], str_u[0]
+                            if (arc_pt[0] - str_pt[0]) * nx + (arc_pt[1] - str_pt[1]) * ny < 0.0:
+                                nx, ny = -nx, -ny
+                            d_c = (cx - str_pt[0]) * nx + (cy - str_pt[1]) * ny
+                            r_proj = (arc_pt[0] - cx) * nx + (arc_pt[1] - cy) * ny
+                            if r_proj > 0.0 and d_c >= r_arc - 0.02:
+                                eff_dist = max(dist, d_c + r_arc)
+                            else:
+                                eff_dist = dist
+                        else:
+                            sin_half = math.sqrt(max(0.25, 0.5 * (1.0 - dot)))
+                            eff_dist = dist / sin_half
+                    gap = max(0.0, eff_dist - 0.5 * (w_a + w_b))
+                    if idx_a >= 0:
+                        meander_seg_indices.add(idx_a)
+                    if idx_b >= 0:
+                        meander_seg_indices.add(idx_b)
+                    if gap + 1e-4 >= min_self_gap:
+                        continue
+                    if (
+                        idx_a >= 0
+                        and idx_b >= 0
+                        and _segment_in_pad_fanout(segs[idx_a], net_pads, pad_exempt_mm)
+                        and _segment_in_pad_fanout(segs[idx_b], net_pads, pad_exempt_mm)
+                    ):
+                        continue
+                    mid_ab = (0.5 * (pt_a[0] + pt_b[0]), 0.5 * (pt_a[1] + pt_b[1]))
+                    cluster_r = max(2.0 * min_self_gap, 1.0)
+                    merged = False
+                    for c_i, (c_pt, c_gap) in enumerate(arc_clusters):
+                        if math.hypot(mid_ab[0] - c_pt[0], mid_ab[1] - c_pt[1]) <= cluster_r:
+                            if gap < c_gap:
+                                arc_clusters[c_i] = (mid_ab, gap)
+                            merged = True
+                            break
+                    if not merged:
+                        arc_clusters.append((mid_ab, gap))
+
+            for at_pt, gap in arc_clusters:
+                findings.append(
+                    DiffGeometryFinding(
+                        rule_id=SI_MEANDER_GEOMETRY,
+                        severity="warning",
+                        blocking=False,
+                        layer=layer,
+                        net=net_name,
+                        nets=(net_name,),
+                        pair=pair_of.get(net_name),
+                        at_mm=at_pt,
+                        measured=gap,
+                        limit=min_self_gap,
+                        unit="mm",
+                        message=(
+                            f"圆弧蛇形绕线自耦合间距不足：{net_name} ({layer}) 相邻反相波峰/臂净距 "
+                            f"{gap:.3f} mm < 要求 {min_self_gap:.3f} mm "
+                            f"(max({meander_spacing_ratio:g}*W, "
+                            f"{meander_spacing_ratio:g}*h_diel))，会缩短有效延时并引入自耦合反射。"
+                        ),
+                        details={
+                            "subrule": "self_coupling_spacing",
+                            "arc_meander": True,
+                            "gap_mm": _r4(gap),
+                            "min_required_gap_mm": _r4(min_self_gap),
+                            "nominal_width_mm": _r4(w_nom),
+                            "h_diel_mm": _r4(h_diel),
+                        },
+                    )
+                )
+
         # (C) Uniform trunk width inside meander/tuning regions
         for idx in sorted(meander_seg_indices):
             seg = segs[idx]
@@ -1422,6 +2121,77 @@ def _check_meander_geometry(
                     },
                 )
             )
+
+        # (D) Non-arc polyline meander detection (active when require_arc_meander=True)
+        if require_arc_meander:
+            partner_net = mate_of.get(net_name)
+            partner_segs = (
+                _dedup_stroke_facets(all_traces_by_net_layer.get((partner_net, layer), ()))
+                if partner_net
+                else []
+            )
+            partner_lines = [LineString([s.start_mm, s.end_mm]) for s in partner_segs]
+            partner_tree = STRtree(partner_lines) if partner_lines else None
+
+            raw_non_arc_hits: list[tuple[tuple[float, float], str, int]] = []
+            for chain in polylines:
+                raw_non_arc_hits.extend(
+                    _detect_non_arc_meanders_on_chain(
+                        chain,
+                        w_nom=w_nom,
+                        h_diel=h_diel,
+                        net_pads=net_pads,
+                        pad_exempt_mm=pad_exempt_mm,
+                        partner_segs=partner_segs,
+                        partner_lines=partner_lines,
+                        partner_tree=partner_tree,
+                    )
+                )
+
+            # Cluster overlapping pattern hits within 2.5 mm into clean findings
+            clusters: list[tuple[tuple[float, float], set[str], int]] = []
+            for at_pt, pat, cnt in raw_non_arc_hits:
+                merged = False
+                for c_i, (c_pt, c_pats, c_cnt) in enumerate(clusters):
+                    if math.hypot(at_pt[0] - c_pt[0], at_pt[1] - c_pt[1]) <= 2.5:
+                        c_pats.add(pat)
+                        clusters[c_i] = (c_pt, c_pats, max(c_cnt, cnt))
+                        merged = True
+                        break
+                if not merged:
+                    clusters.append((at_pt, {pat}, cnt))
+
+            pat_labels = {
+                "antiparallel_foldback": "反平行折线自折叠臂",
+                "single_sided_polyline_bump": "单边折线鼓包",
+                "sawtooth_wave": "连续折线锯齿波",
+            }
+            for at_pt, pats, cnt in clusters:
+                desc = " / ".join(pat_labels.get(p, p) for p in sorted(pats))
+                findings.append(
+                    DiffGeometryFinding(
+                        rule_id=SI_MEANDER_GEOMETRY,
+                        severity="error",
+                        blocking=True,
+                        layer=layer,
+                        net=net_name,
+                        nets=(net_name,),
+                        pair=pair_of.get(net_name),
+                        at_mm=at_pt,
+                        measured=float(cnt),
+                        limit=0.0,
+                        unit="count",
+                        message=(
+                            f"非圆弧折线蛇形违规：{net_name} ({layer}) 存在{desc}"
+                            f"（含 {cnt} 处非圆弧折角），必须改用切线圆弧蛇形绕线。"
+                        ),
+                        details={
+                            "subrule": "non_arc_meander",
+                            "patterns": sorted(pats),
+                            "non_arc_corners": cnt,
+                        },
+                    )
+                )
 
     return findings
 
@@ -2109,16 +2879,94 @@ def _check_diff_asymmetric_fanout(
                     if not ch_p or not ch_n:
                         continue
 
+                    def _sample_chain_at_arclen(
+                        ch: Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]],
+                        dist_mm: float,
+                    ) -> tuple[float, float]:
+                        rem = dist_mm
+                        for _, a, b in ch:
+                            sl = math.hypot(b[0] - a[0], b[1] - a[1])
+                            if sl >= rem - 1e-6 and sl > 1e-6:
+                                t = max(0.0, min(1.0, rem / sl))
+                                return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+                            rem -= sl
+                        return ch[-1][2]
+
+                    def _initial_chain_polyline(
+                        ch: Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]],
+                        dist_mm: float,
+                    ) -> LineString:
+                        pts: list[tuple[float, float]] = [ch[0][1]]
+                        rem = dist_mm
+                        for _, a, b in ch:
+                            sl = math.hypot(b[0] - a[0], b[1] - a[1])
+                            if sl <= 1e-6:
+                                continue
+                            if sl >= rem - 1e-6:
+                                t = max(0.0, min(1.0, rem / sl))
+                                pts.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+                                break
+                            pts.append(b)
+                            rem -= sl
+                        return (
+                            LineString(pts) if len(pts) >= 2 else LineString([ch[0][1], ch[0][2]])
+                        )
+
+                    def _leading_straight_stub_len(
+                        ch: Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]],
+                    ) -> float:
+                        seg0, a0, b0 = ch[0]
+                        if seg0.is_arc:
+                            return 0.0
+                        total = math.hypot(b0[0] - a0[0], b0[1] - a0[1])
+                        prev_a, prev_b = a0, b0
+                        for seg, a, b in ch[1:]:
+                            if seg.is_arc or _angle_deflection_deg(prev_a, prev_b, b) > 2.5:
+                                break
+                            total += math.hypot(b[0] - a[0], b[1] - a[1])
+                            prev_a, prev_b = a, b
+                        return total
+
                     seg_p0, p0_s, p0_e = ch_p[0]
                     seg_n0, n0_s, n0_e = ch_n[0]
-                    len_p0 = math.hypot(p0_e[0] - p0_s[0], p0_e[1] - p0_s[1])
-                    len_n0 = math.hypot(n0_e[0] - n0_s[0], n0_e[1] - n0_s[1])
-                    if len_p0 <= 0.08 or len_n0 <= 0.08:
+                    chain_len_p = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for _, a, b in ch_p)
+                    chain_len_n = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for _, a, b in ch_n)
+                    if chain_len_p <= 0.08 or chain_len_n <= 0.08:
                         continue
 
+                    dir_d_p = min(0.4, chain_len_p)
+                    dir_d_n = min(0.4, chain_len_n)
+                    p_dir_end = _sample_chain_at_arclen(ch_p, dir_d_p)
+                    n_dir_end = _sample_chain_at_arclen(ch_n, dir_d_n)
+                    vp_x, vp_y = p_dir_end[0] - p0_s[0], p_dir_end[1] - p0_s[1]
+                    vn_x, vn_y = n_dir_end[0] - n0_s[0], n_dir_end[1] - n0_s[1]
+                    vp_norm = math.hypot(vp_x, vp_y)
+                    vn_norm = math.hypot(vn_x, vn_y)
+                    if vp_norm <= 1e-6 or vn_norm <= 1e-6:
+                        continue
+
+                    len_p0 = _leading_straight_stub_len(ch_p)
+                    len_n0 = _leading_straight_stub_len(ch_n)
+
                     # 1) Off-center pad exit check
-                    off_p = float(LineString([p0_s, p0_e]).distance(Point(pad_p.x_mm, pad_p.y_mm)))
-                    off_n = float(LineString([n0_s, n0_e]).distance(Point(pad_n.x_mm, pad_n.y_mm)))
+                    p_init_geom = (
+                        LineString([p0_s, p0_e])
+                        if (
+                            not seg_p0.is_arc
+                            and math.hypot(p0_e[0] - p0_s[0], p0_e[1] - p0_s[1]) > 0.08
+                        )
+                        else _initial_chain_polyline(ch_p, dir_d_p)
+                    )
+                    n_init_geom = (
+                        LineString([n0_s, n0_e])
+                        if (
+                            not seg_n0.is_arc
+                            and math.hypot(n0_e[0] - n0_s[0], n0_e[1] - n0_s[1]) > 0.08
+                        )
+                        else _initial_chain_polyline(ch_n, dir_d_n)
+                    )
+                    off_p = float(p_init_geom.distance(Point(pad_p.x_mm, pad_p.y_mm)))
+                    off_n = float(n_init_geom.distance(Point(pad_n.x_mm, pad_n.y_mm)))
                     p_min_dim = max(0.15, min(float(pad_p.width_mm), float(pad_p.height_mm)))
                     n_min_dim = max(0.15, min(float(pad_n.width_mm), float(pad_n.height_mm)))
                     off_tol_p = max(0.08, 0.22 * p_min_dim)
@@ -2131,8 +2979,8 @@ def _check_diff_asymmetric_fanout(
                     # 2) Exit axis & symmetric two-sided gathering check
                     e_lat_x = (pad_n.x_mm - pad_p.x_mm) / p_pitch
                     e_lat_y = (pad_n.y_mm - pad_p.y_mm) / p_pitch
-                    up_x, up_y = (p0_e[0] - p0_s[0]) / len_p0, (p0_e[1] - p0_s[1]) / len_p0
-                    un_x, un_y = (n0_e[0] - n0_s[0]) / len_n0, (n0_e[1] - n0_s[1]) / len_n0
+                    up_x, up_y = vp_x / vp_norm, vp_y / vp_norm
+                    un_x, un_y = vn_x / vn_norm, vn_y / vn_norm
 
                     # Candidate forward axis perpendicular to pad-to-pad vector
                     fwd_ax, fwd_ay = -e_lat_y, e_lat_x
@@ -2153,30 +3001,13 @@ def _check_diff_asymmetric_fanout(
 
                     # Estimate coupled pitch & lateral gathering share over fanout window
                     w_nom = _weighted_median(
-                        [(s.width_mm, _seg_len(s)) for s in (*pos_segs, *neg_segs)]
+                        [(s.width_mm, s.path_length_mm) for s in (*pos_segs, *neg_segs)]
                     )
                     s_nom = _pair_nominal_gap_mm(pos_segs, neg_segs, w_nom, [], 0.0)
                     p_diff = w_nom + s_nom
                     gather_needed = p_pitch - p_diff
 
-                    def _sample_chain_at_arclen(
-                        ch: Sequence[tuple[TraceSegment, tuple[float, float], tuple[float, float]]],
-                        dist_mm: float,
-                    ) -> tuple[float, float]:
-                        rem = dist_mm
-                        for _, a, b in ch:
-                            sl = math.hypot(b[0] - a[0], b[1] - a[1])
-                            if sl >= rem - 1e-6 and sl > 1e-6:
-                                t = max(0.0, min(1.0, rem / sl))
-                                return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
-                            rem -= sl
-                        return ch[-1][2]
-
-                    probe_d = min(
-                        max(1.4, 1.3 * p_pitch),
-                        sum(math.hypot(b[0] - a[0], b[1] - a[1]) for _, a, b in ch_p),
-                        sum(math.hypot(b[0] - a[0], b[1] - a[1]) for _, a, b in ch_n),
-                    )
+                    probe_d = min(max(1.4, 1.3 * p_pitch), chain_len_p, chain_len_n)
                     pt_p = _sample_chain_at_arclen(ch_p, probe_d)
                     pt_n = _sample_chain_at_arclen(ch_n, probe_d)
                     shift_p = (pt_p[0] - pad_p.x_mm) * e_lat_x + (pt_p[1] - pad_p.y_mm) * e_lat_y
@@ -2187,6 +3018,7 @@ def _check_diff_asymmetric_fanout(
 
                     one_sided_gather = False
                     stub_len_asym = False
+                    min_share = 0.5
                     if gather_needed >= 0.30 and actual_gather >= 0.22:
                         min_share = min(shift_p, shift_n) / max(actual_gather, 1e-6)
                         if min_share < 0.18:
@@ -2194,6 +3026,8 @@ def _check_diff_asymmetric_fanout(
                         if (
                             ang_p_deg <= 8.0
                             and ang_n_deg <= 8.0
+                            and len_p0 > 0.0
+                            and len_n0 > 0.0
                             and len(ch_p) >= 2
                             and len(ch_n) >= 2
                             and abs(len_p0 - len_n0) > max(0.35, 0.45 * max(len_p0, len_n0))
@@ -2210,6 +3044,7 @@ def _check_diff_asymmetric_fanout(
                         or fwd_n < 0.0
                         or (angle_asym_deg >= 38.0 and gather_needed >= 0.45)
                         or (one_sided_gather and angle_asym_deg >= 25.0 and gather_needed >= 0.50)
+                        or (one_sided_gather and gather_needed >= 0.50 and min_share < 0.10)
                     )
                     reasons: list[str] = []
                     if off_violation:
@@ -3272,7 +4107,10 @@ def _check_trace_right_or_acute_angle(
 
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
-        if not t.net or is_unassigned_net_name(t.net) or _seg_len(t) <= 0.05:
+        slen = _seg_len(t)
+        if not t.net or is_unassigned_net_name(t.net) or slen <= 1e-6:
+            continue
+        if not t.is_arc and slen <= 0.05:
             continue
         if net_filter is not None and t.net not in net_filter:
             continue
@@ -3282,6 +4120,7 @@ def _check_trace_right_or_acute_angle(
         segs = _dedup_stroke_facets(raw_segs)
         if len(segs) < 2:
             continue
+        arc_centers = _build_arc_centers(segs)
         net_pads = [p for p in pads_by_net.get(net_name, []) if _pad_on_layer(p, layer)]
         pad_geoms = [_pad_geom(p).buffer(0.08) for p in net_pads]
         net_vias = vias_by_net.get(net_name, [])
@@ -3312,6 +4151,10 @@ def _check_trace_right_or_acute_angle(
         # Collect outgoing ray unit vectors at every shared endpoint AND mid-segment T-junction
         vertex_rays: dict[tuple[float, float], list[tuple[float, float]]] = defaultdict(list)
         vertex_has_editable: dict[tuple[float, float], bool] = defaultdict(bool)
+        vertex_arc_meta: dict[tuple[float, float], list[tuple[bool, int | None]]] = defaultdict(
+            list
+        )
+        vertex_has_tjunction: dict[tuple[float, float], bool] = defaultdict(bool)
         endpoint_segs: dict[tuple[float, float], set[int]] = defaultdict(set)
         seg_lines = [LineString([s.start_mm, s.end_mm]) for s in segs]
         for idx, seg in enumerate(segs):
@@ -3321,13 +4164,14 @@ def _check_trace_right_or_acute_angle(
             endpoint_segs[ke].add(idx)
 
         for idx, seg in enumerate(segs):
-            slen = _seg_len(seg)
-            ux = (seg.end_mm[0] - seg.start_mm[0]) / slen
-            uy = (seg.end_mm[1] - seg.start_mm[1]) / slen
             ks = _pt_key(seg.start_mm)
             ke = _pt_key(seg.end_mm)
-            vertex_rays[ks].append((ux, uy))
-            vertex_rays[ke].append((-ux, -uy))
+            rs = _outgoing_unit_vec(seg, seg.start_mm, seg.end_mm, arc_centers)
+            re_vec = _outgoing_unit_vec(seg, seg.end_mm, seg.start_mm, arc_centers)
+            vertex_rays[ks].append(rs)
+            vertex_rays[ke].append(re_vec)
+            vertex_arc_meta[ks].append((seg.is_arc, seg.arc_id))
+            vertex_arc_meta[ke].append((seg.is_arc, seg.arc_id))
             if seg.editable:
                 vertex_has_editable[ks] = True
                 vertex_has_editable[ke] = True
@@ -3340,6 +4184,13 @@ def _check_trace_right_or_acute_angle(
                 pt = Point(ep)
                 for j, other in enumerate(segs):
                     if j == idx:
+                        continue
+                    if (
+                        seg.is_arc
+                        and other.is_arc
+                        and seg.arc_id is not None
+                        and seg.arc_id == other.arc_id
+                    ):
                         continue
                     oj_s = _pt_key(other.start_mm)
                     oj_e = _pt_key(other.end_mm)
@@ -3360,15 +4211,27 @@ def _check_trace_right_or_acute_angle(
                     ):
                         vertex_rays[ep_key].append((oux, ouy))
                         vertex_rays[ep_key].append((-oux, -ouy))
+                        vertex_has_tjunction[ep_key] = True
                         if other.editable:
                             vertex_has_editable[ep_key] = True
 
         for (vx, vy), rays in sorted(vertex_rays.items()):
             if len(rays) < 2 or _in_bulk_copper(vx, vy):
                 continue
+            # Skip internal chord vertices belonging exclusively to the same circular arc
+            arc_meta = vertex_arc_meta[(vx, vy)]
+            if (
+                not vertex_has_tjunction[(vx, vy)]
+                and arc_meta
+                and all(is_a and aid is not None for is_a, aid in arc_meta)
+                and len({aid for _, aid in arc_meta}) == 1
+            ):
+                continue
             # Deduplicate nearly identical ray directions
             unique_rays: list[tuple[float, float]] = []
             for rx, ry in rays:
+                if math.hypot(rx, ry) <= 1e-9:
+                    continue
                 if not any(rx * ux + ry * uy > 0.999 for ux, uy in unique_rays):
                     unique_rays.append((rx, ry))
             if len(unique_rays) < 2:
@@ -3457,7 +4320,10 @@ def _check_same_net_redundant_loop(
 
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
-        if not t.net or is_unassigned_net_name(t.net) or _seg_len(t) <= 0.05:
+        slen = _seg_len(t)
+        if not t.net or is_unassigned_net_name(t.net) or slen <= 1e-6:
+            continue
+        if not t.is_arc and slen <= 0.05:
             continue
         if net_filter is not None and t.net not in net_filter:
             continue
@@ -3506,6 +4372,13 @@ def _check_same_net_redundant_loop(
                 if j <= i:
                     continue
                 seg_b = segs[j]
+                if (
+                    seg_a.is_arc
+                    and seg_b.is_arc
+                    and seg_a.arc_id is not None
+                    and seg_a.arc_id == seg_b.arc_id
+                ):
+                    continue
                 lb = _seg_len(seg_b)
                 if lb < 0.20:
                     continue
@@ -3575,7 +4448,24 @@ def _check_same_net_redundant_loop(
             return ("pt", rk[0], rk[1])
 
         # Collect all split parameters along each segment where other endpoints touch it
-        all_endpoints = [pt for s in segs for pt in (s.start_mm, s.end_mm)]
+        # (exclude internal tessellation vertices of a single circular arc to prevent fake cuts).
+        arc_vert_meta: dict[tuple[float, float], list[tuple[bool, int | None]]] = defaultdict(list)
+        for s in segs:
+            arc_vert_meta[_pt_key(s.start_mm)].append((s.is_arc, s.arc_id))
+            arc_vert_meta[_pt_key(s.end_mm)].append((s.is_arc, s.arc_id))
+        internal_arc_keys = {
+            k
+            for k, meta in arc_vert_meta.items()
+            if len(meta) == 2
+            and all(is_a and aid is not None for is_a, aid in meta)
+            and meta[0][1] == meta[1][1]
+        }
+        all_endpoints = [
+            pt
+            for s in segs
+            for pt in (s.start_mm, s.end_mm)
+            if _pt_key(pt) not in internal_arc_keys
+        ]
         edges: list[
             tuple[tuple[str, float, float], tuple[str, float, float], float, tuple[float, float]]
         ] = []
@@ -3904,7 +4794,8 @@ def _check_return_ground_crowding(
         t
         for t in board.traces
         if t.net
-        and _seg_len(t) > 0.08
+        and _seg_len(t) > 1e-6
+        and (t.is_arc or _seg_len(t) > 0.08)
         and (net_filter is None or t.net in net_filter)
         and _is_hs_data_net(t.net, board, fast_nets)
     ]
@@ -4005,7 +4896,8 @@ def evaluate_diff_geometry_rules(
     gap_dev_ratio: float = 0.50,
     min_gap_span_mm: float = 1.0,
     max_phase_bump_span_mm: float = 4.5,
-    meander_spacing_ratio: float = 3.0,
+    meander_spacing_ratio: float | None = None,
+    require_arc_meander: bool = False,
     hs_spacing_ratio: float = 3.0,
     min_hs_overlap_mm: float = 1.0,
     xtalk_threshold_pct: float = 3.0,
@@ -4013,26 +4905,39 @@ def evaluate_diff_geometry_rules(
     max_pwr_neckdown_mm: float = 1.2,
     small_smd_pad_max_width_mm: float = 0.45,
     min_return_ground_mm: float = 0.45,
+    pairs: Sequence[tuple[str, str, str]] | None = None,
     nets: Sequence[str] | None = None,
     rules: Sequence[str] | None = None,
 ) -> DiffGeometryReport:
     """Run all physics-based SI, ESD, crystal & differential geometry rules on ``board``."""
     active_rules = set(rules) if rules is not None else set(DIFF_GEOMETRY_RULE_IDS)
     net_filter = set(nets) if nets is not None else None
-    pairs = _detect_all_diff_pairs(board)
-    fast_nets = _fast_and_paired_nets(board, pairs)
+    explicit_pairs = pairs is not None
+    resolved_pairs = (
+        [(str(name), str(pos), str(neg)) for name, pos, neg in pairs]
+        if pairs is not None
+        else _detect_all_diff_pairs(board)
+    )
+    effective_meander_ratio = (
+        3.0 if meander_spacing_ratio is None else float(meander_spacing_ratio)
+    )
+    fast_nets = _fast_and_paired_nets(board, resolved_pairs)
     layer_geom: dict[str, LayerTransmissionGeometry] = {}
 
     all_findings: list[DiffGeometryFinding] = []
     xtal_comps: tuple[str, ...] = ()
     xtal_nets: tuple[str, ...] = ()
-    esd_pairs = tuple(detect_flow_through_esd_pairs(board))
+    esd_pairs = (
+        tuple(detect_flow_through_esd_pairs(board))
+        if SI_ESD_BYPASS_TRACE in active_rules
+        else ()
+    )
 
     if SI_DIFF_WIDTH_UNIFORMITY in active_rules:
         all_findings.extend(
             _check_diff_width_uniformity(
                 board,
-                pairs,
+                resolved_pairs,
                 layer_geom,
                 width_rel_tol=width_rel_tol,
                 width_abs_tol_mm=width_abs_tol_mm,
@@ -4045,11 +4950,13 @@ def evaluate_diff_geometry_rules(
     if SI_MEANDER_GEOMETRY in active_rules or SI_DIFF_GAP_UNIFORMITY in active_rules:
         meander_findings = _check_meander_geometry(
             board,
-            pairs,
+            resolved_pairs,
             layer_geom,
-            meander_spacing_ratio=meander_spacing_ratio,
+            meander_spacing_ratio=effective_meander_ratio,
+            require_arc_meander=require_arc_meander,
             pad_exempt_mm=pad_exempt_mm,
             net_filter=net_filter,
+            explicit_scope=explicit_pairs,
         )
     if SI_MEANDER_GEOMETRY in active_rules:
         all_findings.extend(meander_findings)
@@ -4058,7 +4965,7 @@ def evaluate_diff_geometry_rules(
         all_findings.extend(
             _check_diff_gap_uniformity(
                 board,
-                pairs,
+                resolved_pairs,
                 layer_geom,
                 gap_dev_ratio=gap_dev_ratio,
                 min_gap_span_mm=min_gap_span_mm,
@@ -4075,7 +4982,7 @@ def evaluate_diff_geometry_rules(
         all_findings.extend(
             _check_diff_asymmetric_fanout(
                 board,
-                pairs,
+                resolved_pairs,
                 pad_exempt_mm=pad_exempt_mm,
                 net_filter=net_filter,
             )
@@ -4151,7 +5058,7 @@ def evaluate_diff_geometry_rules(
         all_findings.extend(
             _check_return_ground_crowding(
                 board,
-                pairs,
+                resolved_pairs,
                 min_return_ground_mm=min_return_ground_mm,
                 net_filter=net_filter,
             )
@@ -4161,7 +5068,7 @@ def evaluate_diff_geometry_rules(
         all_findings.extend(
             _check_hs_path_xtalk(
                 board,
-                pairs,
+                resolved_pairs,
                 hs_spacing_ratio=hs_spacing_ratio,
                 min_hs_overlap_mm=min_hs_overlap_mm,
                 xtalk_threshold_pct=xtalk_threshold_pct,
@@ -4183,7 +5090,7 @@ def evaluate_diff_geometry_rules(
 
     return DiffGeometryReport(
         findings=tuple(all_findings),
-        pairs_checked=len(pairs),
+        pairs_checked=len(resolved_pairs),
         xtal_components=xtal_comps,
         xtal_nets=xtal_nets,
         esd_pin_pairs=esd_pairs,

@@ -1894,7 +1894,7 @@ class BoardImpedanceReport:
 # Board scanner
 # ---------------------------------------------------------------------------
 def _seg_length(seg: TraceSegment) -> float:
-    return math.hypot(seg.end_mm[0] - seg.start_mm[0], seg.end_mm[1] - seg.start_mm[1])
+    return seg.path_length_mm
 
 
 def _midpoint(seg: TraceSegment) -> tuple[float, float]:
@@ -2413,12 +2413,13 @@ def _build_diff_check(
             # the sample to project onto the partner's actual segment.
             dx = seg.end_mm[0] - seg.start_mm[0]
             dy = seg.end_mm[1] - seg.start_mm[1]
+            seg_chord = math.hypot(dx, dy)
             for s_i, t_i in tree.query(pts, predicate="dwithin", distance=window).T.tolist():
                 candidate = partner[1][t_i]
                 x0, y0 = candidate.start_mm
                 vx, vy = candidate.end_mm[0] - x0, candidate.end_mm[1] - y0
                 run = math.hypot(vx, vy)
-                if not run or abs(dx * vx + dy * vy) < 0.96 * length * run:
+                if not run or not seg_chord or abs(dx * vx + dy * vy) < 0.96 * seg_chord * run:
                     continue
                 x, y, _ = samples[s_i]
                 if not 0 <= (x - x0) * vx + (y - y0) * vy <= run * run:

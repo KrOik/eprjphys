@@ -236,3 +236,125 @@ def test_barrel_witness_respects_span_and_plating():
     assert power(b, plating_um=8)["multilayer"]["witness_limit_a"] < v["witness_limit_a"]
     b.vias = [replace(b.vias[0], plating_m=0)]
     assert power(b)["multilayer"]["status"] == "unknown"
+
+
+def test_polar_power_rails_excluded_without_affecting_true_diff_pairs():
+    b = BoardGeometry(
+        "power_and_hs",
+        stackup=[StackupLayer(n, i, "copper", 35e-6) for i, n in enumerate(("A", "B", "C"))],
+    )
+    b.components = [Component(r, "ic", "A", x, 0) for r, x in [("U1", 0), ("U2", 12), ("U3", 6)]]
+    power_pairs = [("BAT+", "BAT-"), ("OUT+", "OUT-"), ("PACK+", "PACK-"), ("/pwr/DC+", "/pwr/DC-")]
+    hs_pairs = [
+        ("USB_D+", "USB_D-"),
+        ("CLK_OUT+", "CLK_OUT-"),
+        ("LVDS_OUT+", "LVDS_OUT-"),
+        ("SYS_CLK+", "SYS_CLK-"),
+        ("DATA_P", "DATA_N"),
+    ]
+    pin_idx = 1
+    y = 0.0
+    for pos, neg in power_pairs:
+        # Three non-shunt devices on a power rail would previously lock trunks as unchecked.
+        for ref, x in [("U1", 0), ("U2", 12), ("U3", 6)]:
+            b.pads.append(Pad(ref, str(pin_idx), pos, "A", x, y, 0.4, 0.4))
+            b.pads.append(Pad(ref, str(pin_idx + 1), neg, "A", x, y + 0.6, 0.4, 0.4))
+        b.traces.append(TraceSegment(pos, "A", (0, y), (12, y), 0.3))
+        b.traces.append(TraceSegment(neg, "A", (0, y + 0.6), (12, y + 0.6), 0.3))
+        pin_idx += 2
+        y += 2.0
+    for pos, neg in hs_pairs:
+        for ref, x in [("U1", 0), ("U2", 12)]:
+            b.pads.append(Pad(ref, str(pin_idx), pos, "A", x, y, 0.25, 0.25))
+            b.pads.append(Pad(ref, str(pin_idx + 1), neg, "A", x, y + 0.5, 0.25, 0.25))
+        b.traces.append(TraceSegment(pos, "A", (0, y), (12, y), 0.2))
+        b.traces.append(TraceSegment(neg, "A", (0, y + 0.5), (12, y + 0.5), 0.2))
+        pin_idx += 2
+        y += 2.0
+
+    report = quality(b)
+    found = {tuple(row["nets"]) for row in report["pairs"]}
+    assert found == set(hs_pairs)
+    assert all(row["status"] == "pass" for row in report["pairs"])
+
+    # Power-only board produces empty trunks/pairs and never deadlocks unchecked.
+    only_power = BoardGeometry("only_power", stackup=b.stackup)
+    only_power.components = list(b.components)
+    power_net_set = {n for pair in power_pairs for n in pair}
+    only_power.pads = [p for p in b.pads if p.net in power_net_set]
+    only_power.traces = [t for t in b.traces if t.net in power_net_set]
+    empty = quality(only_power)
+    assert empty["pairs"] == [] and empty["trunks"] == []
+
+    # Explicit --signal-pair must still be honored even on power-named nets.
+    explicit_pair = quality(only_power, pairs=[("BAT+", "BAT-")])
+    assert [row["nets"] for row in explicit_pair["pairs"]] == [["BAT+", "BAT-"]]
+
+
+def test_net_name_independent_power_filters_and_power_nets_contract():
+    b = BoardGeometry(
+        "neutral_filters",
+        stackup=[StackupLayer(n, i, "copper", 35e-6) for i, n in enumerate(("A", "B", "C"))],
+    )
+    b.components = [
+        Component("U1", "ic", "A", 0, 0, pin_types={"1": "power_out", "2": "power_out"}),
+        Component("U2", "ic", "A", 12, 0),
+        Component("Q1", "mos", "A", 0, 12),
+        Component("Q2", "mos", "A", 12, 12),
+        Component("R1", "shunt", "A", 6, 13, value="0.005"),
+    ]
+    # 1) CH_A+/-: excluded via power_out pin type
+    # 2) CH_B+/-: excluded only when passed via power_nets
+    # 3) CH_C+/-: excluded via significant copper pour >= 4.0 mm^2
+    # 4) SIG_E+/-: genuine high-speed pair passing all filters
+    shared_pairs = [
+        ("CH_A+", "CH_A-", 1, 0.0),
+        ("CH_B+", "CH_B-", 3, 2.0),
+        ("CH_C+", "CH_C-", 5, 4.0),
+        ("SIG_E+", "SIG_E-", 7, 8.0),
+    ]
+    for pos, neg, pin, y in shared_pairs:
+        for ref, x in [("U1", 0), ("U2", 12)]:
+            b.pads.append(Pad(ref, str(pin), pos, "A", x, y, 0.25, 0.25))
+            b.pads.append(Pad(ref, str(pin + 1), neg, "A", x, y + 0.5, 0.25, 0.25))
+        b.traces.append(TraceSegment(pos, "A", (0, y), (12, y), 0.2))
+        b.traces.append(TraceSegment(neg, "A", (0, y + 0.5), (12, y + 0.5), 0.2))
+    b.polygons = [
+        CopperPolygon("CH_C+", "A", ((0, 3.5), (5, 3.5), (5, 5.5), (0, 5.5)))  # 10 mm^2 >= 4 mm^2
+    ]
+    # 5) CH_D+/-: disjoint non-shunt topology (Q1 on +, Q2 + shunt R1 on -)
+    b.pads.extend(
+        [
+            Pad("Q1", "1", "CH_D+", "A", 0, 12, 0.4, 0.4),
+            Pad("Q1", "2", "GATE1", "A", 0, 11, 0.4, 0.4),
+            Pad("Q1", "3", "SW1", "A", 0, 10, 0.4, 0.4),
+            Pad("J1", "1", "CH_D+", "A", 12, 12, 0.4, 0.4),
+            Pad("Q2", "1", "CH_D-", "A", 12, 13, 0.4, 0.4),
+            Pad("Q2", "2", "GATE2", "A", 12, 14, 0.4, 0.4),
+            Pad("Q2", "3", "SW2", "A", 12, 15, 0.4, 0.4),
+            Pad("R1", "1", "CH_D-", "A", 6, 13, 0.4, 0.4),
+            Pad("R1", "2", "GND", "A", 6, 14, 0.4, 0.4),
+        ]
+    )
+    b.traces.extend(
+        [
+            TraceSegment("CH_D+", "A", (0, 12), (12, 12), 0.2),
+            TraceSegment("CH_D-", "A", (6, 13), (12, 13), 0.2),
+        ]
+    )
+
+    without_power_nets = quality(b)
+    assert {tuple(r["nets"]) for r in without_power_nets["pairs"]} == {
+        ("CH_B+", "CH_B-"),
+        ("SIG_E+", "SIG_E-"),
+    }
+
+    with_power_nets = quality(b, power_nets={"CH_B+", "CH_B-"})
+    assert {tuple(r["nets"]) for r in with_power_nets["pairs"]} == {("SIG_E+", "SIG_E-")}
+
+    # Explicit --signal-pair overrides power_nets exclusion.
+    explicit_override = quality(b, pairs=[("CH_B+", "CH_B-")], power_nets={"CH_B+", "CH_B-"})
+    assert {tuple(r["nets"]) for r in explicit_override["pairs"]} == {
+        ("CH_B+", "CH_B-"),
+        ("SIG_E+", "SIG_E-"),
+    }

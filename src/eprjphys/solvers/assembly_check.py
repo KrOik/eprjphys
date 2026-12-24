@@ -15,6 +15,13 @@ from eprjphys.adapters import kicad_pcb as k
 _GRID = 1e-6
 _ARC_ERROR = 0.0001
 _KINDS = {"fab": "Fab", "courtyard": "CrtYd"}
+_FALLBACK_REASONS = frozenset(
+    {
+        "missing contour",
+        "unclosed contour fragments",
+        "open or self-intersecting contour",
+    }
+)
 
 
 def read_root(path: Path):
@@ -204,6 +211,271 @@ def _penetrations(board, groups, fitted):
     return rows
 
 
+def _pad_union(fp, at, face):
+    """Exact same-face physical pad union (including THT/NPTH). None if empty or unsupported."""
+    fx = at[0]
+    fy_kicad = at[1]
+    f_rot = at[2] if len(at) >= 3 else 0.0
+    shapes = []
+    for pad_node in k._children(fp, "pad"):
+        atoms = k._atoms(pad_node)
+        pad_type = atoms[1] if len(atoms) >= 2 else "smd"
+        shape = atoms[2] if len(atoms) >= 3 else ""
+        pad_layers = set(k._atoms(k._child(pad_node, "layers")))
+        is_tht = pad_type in {"thru_hole", "np_thru_hole"}
+        if not is_tht and not (pad_layers & {f"{face}.Cu", "*.Cu", "F&B.Cu"}):
+            continue
+        p_at = k._numbers(k._child(pad_node, "at"))
+        px = p_at[0] if len(p_at) >= 1 else 0.0
+        py = p_at[1] if len(p_at) >= 2 else 0.0
+        p_rot = p_at[2] if len(p_at) >= 3 else 0.0
+        dx, dy = k._rotate_local(px, py, f_rot)
+        x_mm = fx + dx
+        y_mm = k._flip_y(fy_kicad + dy)
+        size = k._numbers(k._child(pad_node, "size"))
+        w = size[0] if size else 0.0
+        h = size[1] if len(size) >= 2 else w
+        drill = k._child(pad_node, "drill")
+        drill_nums = k._numbers(drill)
+        drill_mm = min(drill_nums[:2]) if drill_nums else 0.0
+        if shape in {"rect", "circle", "oval", "roundrect"} and w > 0 and h > 0:
+            ratio = k._first_number(k._child(pad_node, "roundrect_rratio"), 0) or 0
+            if shape in {"circle", "oval"}:
+                ratio = 0.5
+            elif shape == "rect":
+                ratio = 0.0
+            offset = k._numbers(k._child(drill or [], "offset"))
+            ox, oy = k._rotate_local(*offset[:2], p_rot) if len(offset) >= 2 else (0.0, 0.0)
+            radius = min(w, h) * max(0.0, min(0.5, ratio))
+            poly = sh.Polygon(k._land_outline(x_mm + ox, y_mm - oy, w, h, p_rot, radius))
+        elif shape == "trapezoid" and w > 0 and h > 0:
+            delta = k._numbers(k._child(pad_node, "rect_delta"))
+            ddx = delta[0] if len(delta) >= 1 else 0.0
+            ddy = delta[1] if len(delta) >= 2 else 0.0
+            local = sh.Polygon(
+                [
+                    (-w / 2 - ddy / 2, h / 2 + ddx / 2),
+                    (w / 2 + ddy / 2, h / 2 - ddx / 2),
+                    (w / 2 - ddy / 2, -h / 2 + ddx / 2),
+                    (-w / 2 + ddy / 2, -h / 2 - ddx / 2),
+                ]
+            )
+            if not local.is_valid or local.area <= 0:
+                return None
+            poly = affinity.translate(affinity.rotate(local, p_rot, origin=(0, 0)), x_mm, y_mm)
+        elif shape == "custom":
+            local = k._custom_land(pad_node)
+            if local is None:
+                return None
+            poly = affinity.translate(affinity.rotate(local, p_rot, origin=(0, 0)), x_mm, y_mm)
+        elif pad_type == "np_thru_hole" and drill_mm > 0:
+            if len(drill_nums) >= 2:
+                poly = sh.Polygon(
+                    k._land_outline(x_mm, y_mm, drill_nums[0], drill_nums[1], p_rot, drill_mm / 2)
+                )
+            else:
+                poly = sh.Point(x_mm, y_mm).buffer(drill_mm / 2, quad_segs=32)
+        else:
+            return None
+        if not poly.is_valid or poly.is_empty or poly.area <= 0:
+            return None
+        shapes.append(sh.set_precision(poly, _GRID))
+    if not shapes:
+        return None
+    union = sh.set_precision(sh.union_all(shapes), _GRID)
+    return union if (not union.is_empty and union.area > 0) else None
+
+
+def _layer_strokes(fp, at, layer_name):
+    strokes = []
+    for g in fp[1:]:
+        if (
+            k._child_str(g, "layer") != layer_name
+            or not (k._head(g) or "").startswith("fp_")
+            or k._head(g) in {"fp_text", "fp_text_box"}
+        ):
+            continue
+        try:
+            line = _outline(g)
+            if not line.is_empty and line.is_simple:
+                strokes.append(_placed(line, at))
+        except (ValueError, sh.errors.GEOSException):
+            continue
+    return strokes
+
+
+def _ordered_sources(ref, src_ref, other, src_other):
+    return [src_ref, src_other] if ref <= other else [src_other, src_ref]
+
+
+def _screen_fallbacks(valid_fps, groups, unknown, gaps):
+    """Conservative two-level screening for missing/unclosed legacy contours."""
+    nominal_by_ref = {key: dict(rows) for key, rows in groups.items()}
+    pad_unions = {"F": {}, "B": {}}
+    for ref, info in valid_fps.items():
+        for face in ("F", "B"):
+            pu = _pad_union(info["fp"], info["at"], face)
+            if pu is not None:
+                pad_unions[face][ref] = pu
+
+    candidates = defaultdict(list)
+    for row in unknown:
+        ref = row.get("ref")
+        face = row.get("face")
+        if (
+            ref in valid_fps
+            and face in ("F", "B")
+            and row.get("reason") in _FALLBACK_REASONS
+            and ref in pad_unions[face]
+        ):
+            candidates[face, ref].append(row)
+
+    proxy_info = {"F": {}, "B": {}}
+    for (face, ref), u_rows in sorted(candidates.items()):
+        info = valid_fps[ref]
+        pu = pad_unions[face][ref]
+        parts = [pu]
+        tags = ["pads"]
+        missing_kinds = {r["kind"] for r in u_rows}
+        if "fab" not in missing_kinds and ref in nominal_by_ref.get((face, "fab"), {}):
+            parts.append(nominal_by_ref[face, "fab"][ref])
+            tags.append(f"{face}.Fab")
+        if "courtyard" not in missing_kinds and ref in nominal_by_ref.get((face, "courtyard"), {}):
+            parts.append(nominal_by_ref[face, "courtyard"][ref])
+            tags.append(f"{face}.CrtYd")
+        for r in sorted(u_rows, key=lambda x: x["kind"]):
+            if r["reason"] != "missing contour":
+                strokes = _layer_strokes(info["fp"], info["at"], r["source"])
+                if strokes:
+                    parts.extend(strokes)
+                    tags.append(f"{r['source']}_strokes")
+        silk_layer = f"{face}.SilkS"
+        silk = _layer_strokes(info["fp"], info["at"], silk_layer)
+        if silk:
+            parts.extend(silk)
+            tags.append(silk_layer)
+        hull = sh.set_precision(sh.convex_hull(sh.GeometryCollection(parts)), _GRID)
+        if hull.is_empty or hull.area <= 0:
+            continue
+        proxy_info[face][ref] = dict(
+            pad_union=pu,
+            proxy_hull=hull,
+            proxy_source="+".join(tags),
+            bare_non_pnp=info["bare_non_pnp"],
+            rows=u_rows,
+        )
+
+    findings = []
+    seen = set()
+    rank_rel = {"overlap": 0, "touch": 1, "insufficient_clearance": 2}
+    for face in ("F", "B"):
+        if not proxy_info[face]:
+            continue
+        fab_map = nominal_by_ref.get((face, "fab"), {})
+        crt_map = nominal_by_ref.get((face, "courtyard"), {})
+        pad_map = pad_unions[face]
+        all_refs = sorted(set(fab_map) | set(crt_map) | set(pad_map) | set(proxy_info[face]))
+        for ref, entry in sorted(proxy_info[face].items()):
+            pu = entry["pad_union"]
+            hull = entry["proxy_hull"]
+            psrc = entry["proxy_source"]
+            pad_blocked = False
+            nearest_ref = None
+            nearest_gap = None
+            for other in all_refs:
+                if other == ref:
+                    continue
+                pair = sorted([ref, other])
+                # Level 1: physical pad_union vs other nominal Fab or pad_union -> blocked
+                best_hard = None
+                for t_src, t_geom in (
+                    (f"{face}.Fab", fab_map.get(other)),
+                    (f"{face}.pads", pad_map.get(other)),
+                ):
+                    if t_geom is None:
+                        continue
+                    shared = sh.intersection(pu, t_geom, grid_size=_GRID)
+                    if shared.area > 0:
+                        cand = (shared.area, t_src == f"{face}.Fab", t_src, shared)
+                        if best_hard is None or cand[:2] > best_hard[:2]:
+                            best_hard = cand
+                if best_hard is not None:
+                    pad_blocked = True
+                    key = (tuple(pair), face, "fallback_fab")
+                    if key not in seen:
+                        seen.add(key)
+                        _, _, t_src, shared = best_hard
+                        findings.append(
+                            dict(
+                                refs=pair,
+                                face=face,
+                                kind="fallback_fab",
+                                sources=_ordered_sources(ref, f"{face}.pads", other, t_src),
+                                relation="overlap",
+                                area_mm2=round(shared.area, 12),
+                                distance_mm=0.0,
+                                required_mm=gaps["fab"],
+                                region=_region(shared),
+                                status="blocked",
+                            )
+                        )
+                # Level 2: proxy_hull vs other Fab / CrtYd / proxy_hull -> review
+                targets = []
+                if other in crt_map:
+                    targets.append((f"{face}.CrtYd", crt_map[other], gaps["courtyard"]))
+                if other in fab_map:
+                    targets.append((f"{face}.Fab", fab_map[other], gaps["fab"]))
+                if other in proxy_info[face]:
+                    targets.append(
+                        (
+                            proxy_info[face][other]["proxy_source"],
+                            proxy_info[face][other]["proxy_hull"],
+                            max(gaps["fab"], gaps["courtyard"]),
+                        )
+                    )
+                if not targets and other in pad_map:
+                    targets.append((f"{face}.pads", pad_map[other], gaps["fab"]))
+                best_env = None
+                for t_src, t_geom, req_gap in targets:
+                    d = hull.distance(t_geom)
+                    if nearest_gap is None or d < nearest_gap:
+                        nearest_gap, nearest_ref = d, other
+                    row = _pair(
+                        pair,
+                        face,
+                        "fallback_courtyard",
+                        hull,
+                        t_geom,
+                        req_gap,
+                        _ordered_sources(ref, psrc, other, t_src),
+                    )
+                    if row is not None:
+                        row["status"] = "review"
+                        score = (
+                            rank_rel.get(row["relation"], 9),
+                            -row["area_mm2"],
+                            row["distance_mm"],
+                        )
+                        if best_env is None or score < best_env[0]:
+                            best_env = (score, row)
+                if best_env is not None:
+                    key = (tuple(pair), face, "fallback_courtyard")
+                    if key not in seen:
+                        seen.add(key)
+                        findings.append(best_env[1])
+            fb = dict(
+                status="blocked" if pad_blocked else "review",
+                proxy_source=psrc,
+                bounds_mm=list(hull.bounds),
+                nearest_ref=nearest_ref,
+                nearest_gap_mm=round(nearest_gap, 9) if nearest_gap is not None else None,
+                bare_non_pnp=entry["bare_non_pnp"],
+            )
+            for u in entry["rows"]:
+                u["fallback"] = dict(fb)
+    return findings
+
+
 def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placement=None):
     """Return auditable same-face collisions and the stroked projection model."""
     gaps = dict(fab=fab_gap, courtyard=courtyard_gap)
@@ -215,6 +487,7 @@ def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placemen
     dnp = {c.refdes for c in board.components if c.dnp} if board else set()
     groups, bodies = defaultdict(list), {}
     nonphysical = []
+    valid_fps = {}
     for i, fp in enumerate(fps):
         ref = k._footprint_text(fp, "reference")
         attrs = k._atoms(k._child(fp, "attr"))
@@ -231,10 +504,17 @@ def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placemen
             and not any("Paste" in s for s in k._atoms(k._child(lands[0], "layers")))
             and k._child(fp, "model") is None
         )
+        bare_non_pnp = (
+            "exclude_from_pos_files" in attrs
+            and len(lands) == 1
+            and "smd" in k._atoms(lands[0])
+            and k._child(fp, "model") is None
+        )
         layer = k._child_str(fp, "layer")
         valid = bool(ref and identity[ref] == 1 and len(at) >= 2 and layer in {"F.Cu", "B.Cu"})
         if valid:
             fitted.add(ref)
+            valid_fps[ref] = dict(fp=fp, at=at, layer=layer, bare_non_pnp=bare_non_pnp)
             if placement is not None:
                 lock = k._child(fp, "locked")
                 placement[ref] = dict(
@@ -282,6 +562,7 @@ def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placemen
                     bodies[ref] = _placed(ink, at)
     findings, minima = _compare(groups, gaps)
     findings.extend(_penetrations(board, groups, fitted))
+    findings.extend(_screen_fallbacks(valid_fps, groups, unknown, gaps))
     coverage = {}
     for kind in _KINDS:
         checked = sum(r["kind"] == kind for r in records)
@@ -293,13 +574,25 @@ def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placemen
         )
     if not fps:
         unknown.append(dict(reason="no footprint evidence"))
+    has_blocked = any(r["status"] == "blocked" for r in findings) or any(
+        isinstance(u, dict) and (u.get("fallback") or {}).get("status") == "blocked"
+        for u in unknown
+    )
+    has_unchecked = any(
+        not (isinstance(u, dict) and (u.get("fallback") or {}).get("status") == "review")
+        for u in unknown
+    )
+    has_review = any(r["status"] == "review" for r in findings) or any(
+        isinstance(u, dict) and (u.get("fallback") or {}).get("status") == "review"
+        for u in unknown
+    )
     status = (
         "blocked"
-        if any(r["status"] == "blocked" for r in findings)
+        if has_blocked
         else "unchecked"
-        if unknown
+        if has_unchecked
         else "review"
-        if findings
+        if has_review
         else "pass"
     )
     return dict(

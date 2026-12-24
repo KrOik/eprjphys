@@ -228,3 +228,153 @@ def test_sensitive_geometry_preserves_metal_inputs(last_has_copper):
     assert d["conditions"]["metal"] == metal
     assert d["ampacity"] == screen_board(b, paths=paths, **metal)
     assert d["ampacity"]["paths"][0]["thickness_source"] == "override"
+
+
+def _isolated_domain_board(*, include_shield=False):
+    b = base()
+    b.components = [
+        Component(
+            "U1",
+            "iso",
+            "F.Cu",
+            5,
+            0,
+            value="ISO_DCDC",
+            pin_functions={"1": "VIN", "2": "GND_IN", "3": "VOUT", "4": "GND_OUT"},
+        ),
+        Component("C1", "cap_p", "F.Cu", 1, 0, value="1u"),
+        Component("C2", "cap_s", "F.Cu", 9, 0, value="1u"),
+    ]
+    # Primary pins are only 0.6 mm apart; barrier gap to secondary is > 5 mm.
+    b.pads = [
+        Pad("U1", "1", "PRI_V", "F.Cu", 2.0, 0.0, 0.4, 0.4),
+        Pad("U1", "2", "EARTH", "F.Cu", 2.0, 1.0, 0.4, 0.4),
+        Pad("C1", "1", "PRI_V", "F.Cu", 0.5, 0.0, 0.4, 0.4),
+        Pad("C1", "2", "EARTH", "F.Cu", 0.5, 1.0, 0.4, 0.4),
+        Pad("U1", "3", "SEC_V", "F.Cu", 8.0, 0.0, 0.4, 0.4),
+        Pad("U1", "4", "GND", "F.Cu", 8.0, 1.0, 0.4, 0.4),
+        Pad("C2", "1", "SEC_V", "F.Cu", 9.5, 0.0, 0.4, 0.4),
+        Pad("C2", "2", "GND", "F.Cu", 9.5, 1.0, 0.4, 0.4),
+    ]
+    b.traces = [
+        TraceSegment("PRI_V", "F.Cu", (0.5, 0.0), (2.0, 0.0), 0.2),
+        TraceSegment("EARTH", "F.Cu", (0.5, 1.0), (2.0, 1.0), 0.2),
+        TraceSegment("SEC_V", "F.Cu", (8.0, 0.0), (9.5, 0.0), 0.2),
+        TraceSegment("GND", "F.Cu", (8.0, 1.0), (9.5, 1.0), 0.2),
+    ]
+    # Unattached isolated secondary copper island (e.g. sub-regulator rail with no fitted pads).
+    b.polygons = [CopperPolygon("AUX_V", "F.Cu", ((11.0, -0.5), (13.0, -0.5), (13.0, 1.5), (11.0, 1.5)))]
+    if include_shield:
+        b.components.append(Component("J2", "conn", "F.Cu", 9.5, 4.0, value="Conn_Shielded"))
+        b.pads.extend(
+            [
+                Pad("J2", "1", "SEC_V", "F.Cu", 9.5, 3.0, 0.4, 0.4),
+                Pad("J2", "2", "GND", "F.Cu", 9.5, 4.0, 0.4, 0.4),
+                Pad("J2", "3", "SHLD", "F.Cu", 9.5, 9.0, 0.4, 0.4),
+            ]
+        )
+        b.traces.append(TraceSegment("SHLD", "F.Cu", (8.0, 9.0), (11.0, 9.0), 0.2))
+    return b
+
+
+def test_isolated_converter_domains_exclude_same_side_and_cover_secondary():
+    b = _isolated_domain_board()
+    rows = audit(b)["functional_space"]["isolation"]
+    pairs = {tuple(r["nets"]) for r in rows}
+    expected = {
+        ("AUX_V", "EARTH"),
+        ("AUX_V", "PRI_V"),
+        ("EARTH", "GND"),
+        ("EARTH", "SEC_V"),
+        ("GND", "PRI_V"),
+        ("PRI_V", "SEC_V"),
+    }
+    assert pairs == expected
+    assert ("EARTH", "PRI_V") not in pairs
+    assert ("GND", "SEC_V") not in pairs
+
+    # --isolation-mm must pass cross-barrier pairs without falsely blocking 0.6 mm same-side pitch.
+    checked = audit(b, space_options={"isolation_mm": 4.0})["functional_space"]["isolation"]
+    assert all(r["status"] == "pass" and r["inferred"] for r in checked)
+
+    # Explicit --isolate overrides --isolation-mm and can also check a same-domain pair explicitly.
+    override = audit(
+        b,
+        space_options={
+            "isolation_mm": 4.0,
+            "isolate": [["PRI_V", "SEC_V", 8.0], ["EARTH", "PRI_V", 0.3]],
+        },
+    )["functional_space"]["isolation"]
+    by_pair = {tuple(r["nets"]): r for r in override}
+    assert by_pair[("PRI_V", "SEC_V")]["status"] == "blocked"
+    assert not by_pair[("PRI_V", "SEC_V")]["inferred"]
+    assert by_pair[("EARTH", "PRI_V")]["status"] == "pass"
+    assert not by_pair[("EARTH", "PRI_V")]["inferred"]
+    assert by_pair[("GND", "PRI_V")]["status"] == "pass"
+    assert by_pair[("GND", "PRI_V")]["inferred"]
+
+
+def test_three_domain_isolation_and_optocoupler_ycap_barriers():
+    # Three domains: Primary (PRI_V, EARTH) + Secondary (SEC_V, GND) + independent SHLD
+    # (even when SHLD sits on a shielded secondary connector J2).
+    b = _isolated_domain_board(include_shield=True)
+    b.polygons.clear()
+    rows = audit(b)["functional_space"]["isolation"]
+    pairs = {tuple(r["nets"]) for r in rows}
+    expected = {
+        ("EARTH", "GND"),
+        ("EARTH", "SEC_V"),
+        ("GND", "PRI_V"),
+        ("PRI_V", "SEC_V"),
+        ("EARTH", "SHLD"),
+        ("PRI_V", "SHLD"),
+        ("GND", "SHLD"),
+        ("SEC_V", "SHLD"),
+    }
+    assert pairs == expected
+
+    # Non-converter barrier: optocoupler + safety Y-capacitor separates two domains cleanly,
+    # while a crystal designator Y1 on side B is NOT misclassified as a safety Y1 barrier.
+    b2 = base()
+    b2.components = [
+        Component("U2", "opto", "F.Cu", 5, 0, value="PC817"),
+        Component("CY1", "ycap", "F.Cu", 5, 3, value="2.2nF Y1"),
+        Component("C10", "cap", "F.Cu", 1, 0, value="100nF"),
+        Component("C11", "cap", "F.Cu", 9, 0, value="100nF"),
+        Component("Y1", "xtal", "F.Cu", 11, 2, value="16MHz"),
+        Component("C12", "cap", "F.Cu", 11, 0, value="18pF"),
+    ]
+    b2.pads = [
+        Pad("U2", "1", "A_VDD", "F.Cu", 2.0, 0.0, 0.4, 0.4),
+        Pad("U2", "2", "ISOGND", "F.Cu", 2.0, 1.0, 0.4, 0.4),
+        Pad("U2", "3", "GND", "F.Cu", 8.0, 1.0, 0.4, 0.4),
+        Pad("U2", "4", "B_VDD", "F.Cu", 8.0, 0.0, 0.4, 0.4),
+        Pad("CY1", "1", "ISOGND", "F.Cu", 2.0, 3.0, 0.4, 0.4),
+        Pad("CY1", "2", "GND", "F.Cu", 8.0, 3.0, 0.4, 0.4),
+        Pad("C10", "1", "A_VDD", "F.Cu", 0.5, 0.0, 0.4, 0.4),
+        Pad("C10", "2", "ISOGND", "F.Cu", 0.5, 1.0, 0.4, 0.4),
+        Pad("C11", "1", "B_VDD", "F.Cu", 9.5, 0.0, 0.4, 0.4),
+        Pad("C11", "2", "GND", "F.Cu", 9.5, 1.0, 0.4, 0.4),
+        Pad("Y1", "1", "XTAL_P", "F.Cu", 11.0, 2.0, 0.4, 0.4),
+        Pad("Y1", "2", "XTAL_N", "F.Cu", 11.0, 3.0, 0.4, 0.4),
+        Pad("C12", "1", "XTAL_P", "F.Cu", 11.0, 0.0, 0.4, 0.4),
+        Pad("C12", "2", "GND", "F.Cu", 11.0, 1.0, 0.4, 0.4),
+    ]
+    b2.traces = [
+        TraceSegment("A_VDD", "F.Cu", (0.5, 0.0), (2.0, 0.0), 0.2),
+        TraceSegment("ISOGND", "F.Cu", (0.5, 1.0), (2.0, 1.0), 0.2),
+        TraceSegment("B_VDD", "F.Cu", (8.0, 0.0), (9.5, 0.0), 0.2),
+        TraceSegment("GND", "F.Cu", (8.0, 1.0), (11.0, 1.0), 0.2),
+        TraceSegment("XTAL_P", "F.Cu", (11.0, 0.0), (11.0, 2.0), 0.2),
+    ]
+    opto_pairs = {tuple(r["nets"]) for r in audit(b2)["functional_space"]["isolation"]}
+    assert opto_pairs == {
+        ("A_VDD", "B_VDD"),
+        ("A_VDD", "GND"),
+        ("A_VDD", "XTAL_N"),
+        ("A_VDD", "XTAL_P"),
+        ("B_VDD", "ISOGND"),
+        ("GND", "ISOGND"),
+        ("ISOGND", "XTAL_N"),
+        ("ISOGND", "XTAL_P"),
+    }

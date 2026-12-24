@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import inspect
 import json
 import math
 import re
@@ -15,10 +16,17 @@ from pathlib import Path
 import shapely as sh
 
 from eprjphys.core.layout_limits import LAYOUT_LIMITS
+from eprjphys.core.net_classification import (
+    is_ground_like_net,
+    is_power_or_supply_net,
+    is_unassigned_net_name,
+)
 from eprjphys.core.power_components import nets, other, stage_contacts
 from eprjphys.solvers import (
     ampacity,
     commutation,
+    decap_escape,
+    diff_geometry_rules,
     functional_loops,
     functional_space,
     layout_choice,
@@ -39,6 +47,45 @@ SCHEMA = "eprjphys.layout-audit.v1"
 _SENSITIVE = re.compile(
     r"(?:V?FB|FDBK|FEEDBACK|ADJ|COMP|V?SENSE[PN+-]?|V?REF[PN+-]?|XI|XO|XIN|XOUT|OSCIN|OSCOUT|XTAL|RESET|NRST|AIN[PN+-]?)\d*"
 )
+_DIFF_GEOMETRY_AUDIT_RULES = (
+    diff_geometry_rules.SI_MEANDER_GEOMETRY,
+    diff_geometry_rules.SI_DIFF_ASYMMETRIC_FANOUT,
+    diff_geometry_rules.SI_DIFF_WIDTH_UNIFORMITY,
+    diff_geometry_rules.SI_DIFF_GAP_UNIFORMITY,
+    diff_geometry_rules.SI_TRACE_RIGHT_OR_ACUTE_ANGLE,
+)
+
+
+def _is_diff_geometry_blocking(finding: diff_geometry_rules.DiffGeometryFinding) -> bool:
+    if finding.blocking:
+        return True
+    if finding.rule_id == diff_geometry_rules.SI_MEANDER_GEOMETRY:
+        return True
+    details = finding.details or {}
+    if finding.rule_id == diff_geometry_rules.SI_DIFF_WIDTH_UNIFORMITY:
+        rel_pct = float(details.get("rel_deviation_pct") or 0.0)
+        abs_dev = float(details.get("abs_deviation_mm") or 0.0)
+        delta_z = abs(float(details.get("delta_z_diff_ohm") or 0.0))
+        return rel_pct > 15.0 or abs_dev > 0.03 or delta_z >= 5.0
+    if finding.rule_id == diff_geometry_rules.SI_DIFF_GAP_UNIFORMITY:
+        span = float(details.get("span_mm") or 0.0)
+        max_gap = float(details.get("max_gap_mm") or 0.0)
+        s_nom = float(details.get("nominal_gap_mm") or 0.0)
+        two_sided = bool(details.get("two_sided"))
+        return span > 2.5 or (s_nom > 0.0 and max_gap > 2.5 * s_nom) or two_sided
+    return False
+
+
+def _diff_geometry_scope(finding: diff_geometry_rules.DiffGeometryFinding) -> str:
+    if finding.rule_id in {
+        diff_geometry_rules.SI_DIFF_GAP_UNIFORMITY,
+        diff_geometry_rules.SI_DIFF_ASYMMETRIC_FANOUT,
+    }:
+        primary = finding.pair or finding.net
+    else:
+        primary = finding.net or finding.pair
+    parts = [p for p in (primary, finding.refdes, finding.layer) if p]
+    return "/".join(parts) or "board"
 
 
 def fab_bodies(path):
@@ -321,6 +368,7 @@ def audit(
     metal=None,
     loop_options=None,
     space_options=None,
+    decap_escape_max_mm=None,
 ):
     ctx = LayoutContext(board)
     pairs, signals, taps, aggressors = _connections(ctx)
@@ -402,7 +450,20 @@ def audit(
         if item["status"] != "pass":
             findings.append(key)
     routing = routing or {}
-    quality = route_quality.evaluate(ctx, **routing)
+    by_pad_id = defaultdict(set)
+    for p in ctx.pads:
+        if p.net:
+            by_pad_id[_id(p)].add(p.net)
+    power_nets = set()
+    for left, right, amps in paths:
+        if amps >= 1.0:
+            left_nets = by_pad_id.get(left, set())
+            right_nets = by_pad_id.get(right, set())
+            power_nets.update((left_nets & right_nets) or (left_nets | right_nets))
+    rq_kwargs = dict(routing)
+    if "power_nets" in inspect.signature(route_quality.evaluate).parameters:
+        rq_kwargs["power_nets"] = set(rq_kwargs.get("power_nets") or ()) | power_nets
+    quality = route_quality.evaluate(ctx, **rq_kwargs)
     if not quality["pairs"] and (
         routing.get("balanced_vias")
         or any(routing.get(k) is not None for k in ("max_vias", "max_skew", "gap", "unpaired"))
@@ -459,6 +520,100 @@ def audit(
             )
         if row.get("reference_components", 1) > 1:
             unknown.append("split_reference/" + key)
+
+    validated_pairs = [
+        (f"{row['nets'][0]}/{row['nets'][1]}", row["nets"][0], row["nets"][1])
+        for row in quality["pairs"]
+        if len(row.get("nets") or ()) == 2
+    ]
+    diff_pair_nets = {n for _, pos_net, neg_net in validated_pairs for n in (pos_net, neg_net)}
+    explicit_hs_trunks: set[str] = set()
+    for a, b in routing.get("trunks") or ():
+        common = by_pad_id.get(a, set()) & by_pad_id.get(b, set())
+        if len(common) != 1:
+            continue
+        net = next(iter(common))
+        if (
+            not net
+            or is_unassigned_net_name(net)
+            or net in ctx.grounds
+            or net in ctx.rails
+            or net in power_nets
+            or is_ground_like_net(net)
+            or is_power_or_supply_net(net)
+        ):
+            continue
+        ref_a, _, _ = a.partition(".")
+        ref_b, _, _ = b.partition(".")
+        if any(getattr(ctx.parts.get(ref), "kind", "") == "capacitor" for ref in (ref_a, ref_b)):
+            continue
+        if any(
+            (pin := ctx.pin.get((p.refdes, p.pin))) is not None
+            and (pin.electrical_type or "").lower() in {"power_in", "power_out"}
+            for p in ctx.pads
+            if p.net == net
+        ):
+            continue
+        attached_parts = ctx.attached.get(net, ())
+        if attached_parts and all(part.kind == "capacitor" for part in attached_parts):
+            continue
+        explicit_hs_trunks.add(net)
+
+    scope_nets = diff_pair_nets | explicit_hs_trunks
+    if validated_pairs or explicit_hs_trunks:
+        dg_report = diff_geometry_rules.evaluate_diff_geometry_rules(
+            board,
+            pairs=validated_pairs,
+            nets=sorted(scope_nets),
+            rules=_DIFF_GEOMETRY_AUDIT_RULES,
+            require_arc_meander=True,
+            meander_spacing_ratio=3.5,
+        )
+        dg_findings_out = []
+        dg_counts = {rid: 0 for rid in _DIFF_GEOMETRY_AUDIT_RULES}
+        dg_blocking_count = 0
+        dg_warning_count = 0
+        for item in dg_report.findings:
+            is_blocking = _is_diff_geometry_blocking(item)
+            scope = _diff_geometry_scope(item)
+            finding_key = (
+                f"route_limit/diff_geometry/{item.rule_id}/{scope}"
+                if is_blocking
+                else f"diff_geometry/{item.rule_id}/{scope}"
+            )
+            findings.append(finding_key)
+            dg_counts[item.rule_id] = dg_counts.get(item.rule_id, 0) + 1
+            if is_blocking:
+                dg_blocking_count += 1
+            else:
+                dg_warning_count += 1
+            entry = item.to_dict()
+            entry["blocking"] = is_blocking
+            entry["severity"] = "error" if is_blocking else "warning"
+            entry["finding_key"] = finding_key
+            dg_findings_out.append(entry)
+        metric("diff_geometry/blocking", dg_blocking_count)
+        metric("diff_geometry/warnings", dg_warning_count)
+        diff_geometry = dict(
+            pairs_checked=len(validated_pairs),
+            passed=dg_blocking_count == 0,
+            blocking_count=dg_blocking_count,
+            error_count=dg_blocking_count,
+            warning_count=dg_warning_count,
+            counts_by_rule=dg_counts,
+            findings=dg_findings_out,
+        )
+    else:
+        diff_geometry = dict(
+            pairs_checked=0,
+            passed=True,
+            blocking_count=0,
+            error_count=0,
+            warning_count=0,
+            counts_by_rule={},
+            findings=[],
+        )
+
     space = functional_space.evaluate(ctx, quality, placement or {}, **(space_options or {}))
     for zone in space["corridors"]:
         key = "corridor/" + "/".join([*zone["refs"], zone.get("face", "unknown")])
@@ -489,12 +644,22 @@ def audit(
         for issue in loop["issues"]:
             (unknown if issue.startswith("open/") else findings).append(key + "/" + issue)
         findings.extend("loop_limit/" + key + "/" + v for v in loop["violations"])
+    decaps = decap_escape.evaluate(ctx, functional, max_escape_mm=decap_escape_max_mm)
+    for item in decaps["pads"]:
+        key = "decap_escape/" + item["pad"]
+        if item["connection_kind"] != "same_layer_direct":
+            metric(key, item["edge_to_via_mm"])
+        if item["status"] == "blocked":
+            findings.append("route_limit/" + key)
+        elif item["status"] == "review":
+            findings.append(key)
     if (
         not functional["loops"]
         and not links
         and not signals
         and not pickups
         and not cooling
+        and not decaps["capacitors"]
         and not quality["trunks"]
         and not quality["returns"]
     ):
@@ -567,6 +732,8 @@ def audit(
             k = "/".join([r["role"], r.get("from", r["source"]), r.get("to", "")])
             metric("margin/" + k, r.get("margin_a"))
             metric("margin/available/" + k, layout_choice.current_reserve(r))
+            if r.get("pad_gap_mm") is not None and "from" in r and "to" in r:
+                metric(f"ampacity_span/{r['from']}->{r['to']}", r["pad_gap_mm"])
             if r["status"] == "fail":
                 findings.append("ampacity/" + k)
             elif r["status"] == "unknown":
@@ -604,6 +771,8 @@ def audit(
         signals=sorted(signals),
         emitters=sorted(aggressors),
     )
+    if decap_escape_max_mm is not None:
+        conditions["decap_escape_max_mm"] = decap_escape_max_mm
     functional_findings = sorted(set(findings))
     functional_unknown = sorted(set(unknown))
     if assembly is not None and copper_loops is not None:
@@ -622,7 +791,9 @@ def audit(
         commutation=switching,
         sense_pairs=pickups,
         thermal_escape=cooling,
+        decap_escape=decaps,
         route_quality=quality,
+        diff_geometry=diff_geometry,
         functional_loops=functional,
         functional_space=space,
         repair_plan=repair,
@@ -692,6 +863,11 @@ def add_arguments(parser):
         parser.add_argument(
             "--" + label + "-mm", type=float, help="Optional route constraint in mm"
         )
+    parser.add_argument(
+        "--decap-escape-max-mm",
+        type=float,
+        help="Optional maximum decoupling pad-edge-to-via escape length in mm",
+    )
     parser.add_argument(
         "--path", nargs=3, action="append", default=[], metavar=("FROM", "TO", "AMPS")
     )
@@ -845,6 +1021,7 @@ def _report(args):
             max_area=args.loop_max_area_mm2,
             max_stretch=args.loop_max_stretch,
         ),
+        decap_escape_max_mm=args.decap_escape_max_mm,
         baseline=reports[0] if args.baseline else None,
     )
     result["board_sha256"] = digest

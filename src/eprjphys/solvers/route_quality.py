@@ -12,11 +12,17 @@ from statistics import median
 import shapely as sh
 from shapely.ops import nearest_points
 
+from eprjphys.core.net_classification import is_non_high_speed_net, is_polar_power_bus_net
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 _SHUNT = {"resistor", "capacitor", "diode_esd", "test_point", "inductor_bead"}
 _SWITCH = {"active_discrete", "power_switch"}
+_POWER_PIN_TYPES = frozenset({"power_in", "power_out"})
+_POWER_FILL_AREA_MM2 = 4.0
 _EPS = 1e-6
+_ARC_COS_MIN = 0.96
+_ARC_RADIAL_SIN_MAX = 0.28  # sqrt(1 - 0.96**2)
+_ARC_SUB_STEP_MM = 0.1
 
 
 def name(p):
@@ -27,9 +33,10 @@ def _point(layer, xy):
     return (layer, round(xy[0], 6), round(xy[1], 6))
 
 
-def _tree(ctx, net):
+def _tree_with_arcs(ctx, net):
     """Node centreline intersections including tees, contacts and plated transitions."""
     graph = defaultdict(dict)
+    arc_edges = set()
     tracks = [
         (t, sh.LineString([t.start_mm, t.end_mm]))
         for t in ctx.board.traces
@@ -39,9 +46,15 @@ def _tree(ctx, net):
     index = sh.STRtree(lines)
     cuts = [{0.0, g.length} for g in lines]
 
-    def join(a, b, length, width=None):
+    def join(a, b, length, width=None, is_arc=False):
         if a != b and (b not in graph[a] or length < graph[a][b][0]):
             graph[a][b] = graph[b][a] = (length, width)
+            if is_arc:
+                arc_edges.add((a, b))
+                arc_edges.add((b, a))
+            else:
+                arc_edges.discard((a, b))
+                arc_edges.discard((b, a))
 
     for i, (t, line) in enumerate(tracks):
         for j in index.query(line, predicate="intersects"):
@@ -96,9 +109,17 @@ def _tree(ctx, net):
             cuts[i].add(g.project(at))
             join(_point(t.layer, xy), _point(t.layer, at.coords[0]), sh.Point(xy).distance(at))
     for (t, g), cut in zip(tracks, cuts, strict=True):
+        chord_len = g.length
+        scale = (t.path_length_mm / chord_len) if chord_len > 0.0 else 1.0
         for start, end in pairwise(sorted(cut)):
             a, b = (_point(t.layer, g.interpolate(s).coords[0]) for s in (start, end))
-            join(a, b, end - start, t.width_mm)
+            join(a, b, (end - start) * scale, t.width_mm, t.is_arc)
+    return graph, pads, arc_edges
+
+
+def _tree(ctx, net):
+    """Node centreline intersections including tees, contacts and plated transitions."""
+    graph, pads, _ = _tree_with_arcs(ctx, net)
     return graph, pads
 
 
@@ -160,7 +181,7 @@ def _physical_vias(ctx, net, nodes):
 
 
 def _trunk(ctx, net, endpoints, stub_limit):
-    g, pads = _tree(ctx, net)
+    g, pads, arc_edges = _tree_with_arcs(ctx, net)
     row = dict(net=net, endpoints=list(endpoints or ()), issues=[], branches=[], status="unchecked")
     if not endpoints or any(sum(name(p) == k for p in pads) != 1 for k in endpoints):
         row["reason"] = "specify unique main terminals with --trunk FROM TO"
@@ -175,7 +196,11 @@ def _trunk(ctx, net, endpoints, stub_limit):
         row["reason"] = "no trace/via tree between terminals; check pours and contacts"
         return row, []
     main = _path(prev, b)
-    segments = [(u, v, g[u][v][1]) for u, v in pairwise(main) if g[u][v][1]]
+    segments = [
+        (u, v, g[u][v][1], g[u][v][0], (u, v) in arc_edges)
+        for u, v in pairwise(main)
+        if g[u][v][1]
+    ]
     if not segments:
         row["reason"] = "no measured main trace"
         return row, []
@@ -206,7 +231,7 @@ def _trunk(ctx, net, endpoints, stub_limit):
         if found and any(
             (x[0] == p.layer or p.plated and p.drill_mm)
             and sh.LineString([x[1:], y[1:]]).intersects(pad_shape(p))
-            for x, y, _ in segments
+            for x, y, *_ in segments
         ):
             length = 0.0
         split = branch[0] if found else None
@@ -247,12 +272,56 @@ def _trunk(ctx, net, endpoints, stub_limit):
     return row, segments
 
 
+def _seg_parts(seg):
+    u, v, w = seg[0], seg[1], seg[2]
+    chord = math.dist(u[1:], v[1:])
+    path_len = seg[3] if len(seg) > 3 else chord
+    is_arc = bool(seg[4]) if len(seg) > 4 else False
+    return u, v, w, chord, path_len, is_arc
+
+
 def _parallel(seg, others):
-    """Exact common tangential intervals of parallel straight elements on one layer."""
-    u, v, w = seg
-    length = math.dist(u[1:], v[1:])
+    """Tangential intervals of parallel straight segments or concentric arc chords on one layer."""
+    u, v, w, length, _, is_arc = _seg_parts(seg)
+    if length <= _EPS:
+        return
     dx, dy = (v[1] - u[1]) / length, (v[2] - u[2]) / length
-    for x, y, width in others:
+    if is_arc:
+        aligned = []
+        for other in others:
+            x, y, width, o_chord, _, _ = _seg_parts(other)
+            if x[0] != u[0] or o_chord <= _EPS:
+                continue
+            vx, vy = y[1] - x[1], y[2] - x[2]
+            if abs(dx * vx + dy * vy) < _ARC_COS_MIN * o_chord:
+                continue
+            aligned.append((x[1], x[2], vx, vy, o_chord * o_chord, width))
+        if not aligned:
+            return
+        n_sub = max(1, int(math.ceil(length / _ARC_SUB_STEP_MM - 1e-9)))
+        for k in range(n_sub):
+            lo = length * k / n_sub
+            hi = length * (k + 1) / n_sub
+            mid_t = 0.5 * (lo + hi)
+            px = u[1] + dx * mid_t
+            py = u[2] + dy * mid_t
+            best_by_width: dict[float, float] = {}
+            for x0, y0, vx, vy, len2, width in aligned:
+                s = max(0.0, min(1.0, ((px - x0) * vx + (py - y0) * vy) / len2))
+                rx = (x0 + s * vx) - px
+                ry = (y0 + s * vy) - py
+                dist = math.hypot(rx, ry)
+                if dist > _EPS and abs(rx * dx + ry * dy) > _ARC_RADIAL_SIN_MAX * dist:
+                    continue
+                prev = best_by_width.get(width)
+                if prev is None or dist < prev:
+                    best_by_width[width] = dist
+            for width, dist in sorted(best_by_width.items()):
+                yield lo, hi, dist - (w + width) / 2, width
+        return
+
+    for other in others:
+        x, y, width, _, _, _ = _seg_parts(other)
         if x[0] != u[0]:
             continue
         if abs((y[1] - x[1]) * dy - (y[2] - x[2]) * dx) > _EPS:
@@ -269,16 +338,21 @@ def _coupling(side, other, target):
     spans = [list(_parallel(s, other)) for s in side]
     nominal = median(s[2] for s in side)
     bins = defaultdict(float)
-    for rows in spans:
+    for seg, rows in zip(side, spans, strict=True):
+        _, _, _, chord, path_len, _ = _seg_parts(seg)
+        scale = (path_len / chord) if chord > _EPS else 1.0
         for a, b, gap, _ in rows:
             if -_EPS <= gap <= 4 * nominal:
-                bins[round(gap, 4)] += b - a
+                bins[round(gap, 4)] += (b - a) * scale
     gap = (
         target if target is not None else (min(bins, key=lambda k: (-bins[k], k)) if bins else None)
     )
     tolerance = max(_EPS, nominal * 0.1)
-    for (a, b, width), rows in zip(side, spans, strict=True):
-        length = math.dist(a[1:], b[1:])
+    for seg, rows in zip(side, spans, strict=True):
+        a, b, width, length, path_len, _ = _seg_parts(seg)
+        if length <= _EPS:
+            continue
+        scale = path_len / length
         matches = sorted(
             (lo, hi)
             for lo, hi, g, w in rows
@@ -289,14 +363,14 @@ def _coupling(side, other, target):
             if lo > pos + _EPS:
                 if not run:
                     start = _point(a[0], [a[i] + (b[i] - a[i]) * pos / length for i in [1, 2]])
-                run += lo - pos
+                run += (lo - pos) * scale
                 if run > worst:
                     worst, where = run, start
             if hi > max(lo, pos) + _EPS:
-                coupled += hi - max(lo, pos)
+                coupled += (hi - max(lo, pos)) * scale
                 run = 0.0
             pos = max(pos, hi)
-        total += length
+        total += path_len
     return dict(
         edge_gap_mm=gap,
         gap_tolerance_mm=tolerance,
@@ -355,9 +429,45 @@ def _crossings(ctx, signals):
     return rows
 
 
-def _pairs(ctx):
+def _power_pin_nets(ctx):
+    out = set()
+    for p in ctx.pads:
+        if not p.net:
+            continue
+        pin = ctx.pin.get((p.refdes, p.pin))
+        if pin and (pin.electrical_type or "").lower() in _POWER_PIN_TYPES:
+            out.add(p.net)
+    return out
+
+
+def _fill_area_mm2(ctx, net):
+    ub = sum(ctx.copper._raw_fill_area_ub.get((net, layer), 0.0) for layer in ctx.copper.layers)
+    if ub < _POWER_FILL_AREA_MM2:
+        return 0.0
+    return sum(
+        ctx.copper.plane(net, layer).area
+        for layer in ctx.copper.layers
+        if (net, layer) in ctx.copper._raw_fills
+    )
+
+
+def _non_shunt_refs(ctx, net):
+    return {
+        p.refdes
+        for p in ctx.pads
+        if p.net == net and p.refdes in ctx.parts and ctx.parts[p.refdes].kind not in _SHUNT
+    }
+
+
+def _pairs(ctx, power_nets=None):
     groups = defaultdict(lambda: defaultdict(set))
-    eligible = ctx.copper.nets - ctx.grounds - ctx.rails
+    excluded = ctx.grounds | ctx.rails | _power_pin_nets(ctx) | set(power_nets or ())
+    eligible = {
+        n
+        for n in ctx.copper.nets - excluded
+        if not is_non_high_speed_net(n, has_complementary_mate=True)
+        and not is_polar_power_bus_net(n)
+    }
 
     def add(prefix, n, net):
         m = re.fullmatch(r"(.+?)([+-]|[_./][PN])([0-9]*)", n, re.I)
@@ -375,11 +485,31 @@ def _pairs(ctx):
     for p in ctx.pads:
         if p.net in eligible:
             add(p.refdes, ctx.function(p), p.net)
-    return [
-        (next(iter(g[True])), next(iter(g[False])))
-        for g in groups.values()
-        if len(g) == 2 and len(g[True]) == len(g[False]) == 1 and g[True] != g[False]
-    ]
+    large_fills = {}
+    non_shunt = {}
+
+    def has_large_fill(net):
+        if net not in large_fills:
+            large_fills[net] = _fill_area_mm2(ctx, net) >= _POWER_FILL_AREA_MM2
+        return large_fills[net]
+
+    def refs_for(net):
+        if net not in non_shunt:
+            non_shunt[net] = _non_shunt_refs(ctx, net)
+        return non_shunt[net]
+
+    result = []
+    for g in groups.values():
+        if not (len(g) == 2 and len(g[True]) == len(g[False]) == 1 and g[True] != g[False]):
+            continue
+        pos, neg = next(iter(g[True])), next(iter(g[False]))
+        if has_large_fill(pos) or has_large_fill(neg):
+            continue
+        refs_pos, refs_neg = refs_for(pos), refs_for(neg)
+        if refs_pos and refs_neg and not (refs_pos & refs_neg):
+            continue
+        result.append((pos, neg))
+    return result
 
 
 def _drivers(ctx):
@@ -579,6 +709,7 @@ def evaluate(
     max_vias=None,
     max_skew=None,
     search_clearance=None,
+    power_nets=None,
 ):
     if max_vias is not None and (type(max_vias) is not int or max_vias < 0):
         raise ValueError("pair via budget must be a nonnegative integer")
@@ -600,7 +731,7 @@ def evaluate(
         if net in ends:
             raise ValueError("only one main path per net")
         ends[net] = (a, b)
-    auto = set(_pairs(ctx))
+    auto = set(_pairs(ctx, power_nets=power_nets))
     selected = {tuple(row) for row in pairs}
     if any(a == b or a not in ctx.copper.nets or b not in ctx.copper.nets for a, b in selected):
         raise ValueError("expected two distinct routed pair nets")

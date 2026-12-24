@@ -460,6 +460,26 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
         _feed_canonical_hash(h.update, (
             "via_clearance", rules.min_clearance_mm, rules.hole_clearance_mm
         ))
+    arc_traces = sorted(
+        (
+            t.layer,
+            t.net,
+            min(
+                (_iq(t.start_mm[0], 100_000.0), _iq(t.start_mm[1], 100_000.0)),
+                (_iq(t.end_mm[0], 100_000.0), _iq(t.end_mm[1], 100_000.0)),
+            ),
+            max(
+                (_iq(t.start_mm[0], 100_000.0), _iq(t.start_mm[1], 100_000.0)),
+                (_iq(t.end_mm[0], 100_000.0), _iq(t.end_mm[1], 100_000.0)),
+            ),
+            _iq(t.width_mm, 100_000.0),
+            _iq(t.arc_length_mm, 100_000.0) if t.arc_length_mm is not None else None,
+        )
+        for t in board.traces
+        if t.is_arc
+    )
+    if arc_traces:
+        _feed_canonical_hash(h.update, ("arc_traces", arc_traces))
     return h.hexdigest()
 
 
@@ -467,7 +487,8 @@ def _revision_parts(board: BoardGeometry) -> tuple[str, str]:
     """Include exact, ordered LINE anchors because public trace indexes are positional."""
     geometry = hashlib.sha256(compute_geometry_hash(board).encode("ascii"))
     _feed_canonical_hash(geometry.update, [
-        (t.net, t.layer, t.start_mm, t.end_mm, t.width_mm, t.editable) for t in board.traces
+        (t.net, t.layer, t.start_mm, t.end_mm, t.width_mm, t.editable, t.is_arc)
+        for t in board.traces
     ])
     _feed_canonical_hash(geometry.update, sorted(
         (c.refdes, c.component_id, c.layer, c.x_mm, c.y_mm, c.angle_deg) for c in board.components

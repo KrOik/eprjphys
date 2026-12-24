@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -11,6 +12,12 @@ from eprjphys.solvers.native_audit import sha256
 
 SCHEMA = "eprjphys.layout-gate.v1"
 EXIT = {"pass": 0, "blocked": 1, "unchecked": 2, "review": 3}
+_MECH_EVIDENCE_RE = re.compile(
+    r"(?:clearance|gap|mechanical|courtyard|outline|envelope|distance|pitch|interference|"
+    r"净距|间距|机械|轮廓|包络|干涉|间隙)",
+    re.I,
+)
+_MM_VALUE_RE = re.compile(r"\d+(?:\.\d+)?\s*mm(?![A-Za-z0-9_])", re.I)
 
 
 def fingerprint(value):
@@ -31,6 +38,11 @@ def project_hashes(pcb, sheet):
 def physical_issues(assembly, loops):
     for check, data in (("assembly", assembly), ("copper_loops", loops)):
         for row in data["unknown"]:
+            if check == "assembly" and isinstance(row, dict):
+                fb = row.get("fallback")
+                if isinstance(fb, dict) and fb.get("status") in {"review", "blocked"}:
+                    yield check, fb["status"], row
+                    continue
             yield check, "unchecked", row
         for row in data["findings"]:
             yield check, row["status"], row
@@ -104,6 +116,9 @@ def _issues(result):
     yield from _power_issues(result["ampacity"])
     for item in result["functional_findings"]:
         if not item.startswith("ampacity/"):
+            # `route_limit/` covers both route_quality limits and blocking
+            # `route_limit/diff_geometry/<rule_id>/<scope>` findings (non-waivable);
+            # mild `diff_geometry/<rule_id>/<scope>` findings route to `review`.
             yield (
                 "layout",
                 "blocked"
@@ -184,7 +199,37 @@ def _decisions(path: Path, gate):
                 or str(heat["rise_limit_c"]) not in text
             ):
                 raise ValueError("missing same-condition thermal boundary evidence")
-        verified.append({k: row[k] for k in (*fields, "boundary") if k in row})
+        if item["check"] == "assembly" and isinstance(item["detail"], dict):
+            detail = item["detail"]
+            fb = detail.get("fallback")
+            if isinstance(fb, dict):
+                env = row.get("fallback_envelope")
+                nearest_gap = fb.get("nearest_gap_mm")
+                has_quant = bool(_MM_VALUE_RE.search(text)) or (
+                    nearest_gap is not None and str(nearest_gap) in text
+                )
+                if (
+                    not isinstance(env, str)
+                    or not env.strip()
+                    or env != fb.get("proxy_source")
+                    or detail.get("ref", "") not in text
+                    or detail.get("source", "") not in text
+                    or env not in text
+                    or not _MECH_EVIDENCE_RE.search(text)
+                    or not has_quant
+                ):
+                    raise ValueError(
+                        "missing fallback envelope or quantitative mechanical clearance evidence"
+                    )
+            elif detail.get("kind") == "fallback_courtyard":
+                refs = detail.get("refs") or []
+                if not all(r in text for r in refs) or not _MECH_EVIDENCE_RE.search(text):
+                    raise ValueError(
+                        "missing component references or mechanical clearance evidence"
+                    )
+        verified.append(
+            {k: row[k] for k in (*fields, "boundary", "fallback_envelope") if k in row}
+        )
     return verified
 
 
