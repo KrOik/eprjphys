@@ -176,26 +176,14 @@ def _apply_widen_trace(board: BoardGeometry, patch: AdditivePatch) -> str | None
         if matched_indices:
             for seg_idx in matched_indices:
                 old = board.traces[seg_idx]
-                board.traces[seg_idx] = TraceSegment(
-                    net=old.net,
-                    layer=old.layer,
-                    start_mm=old.start_mm,
-                    end_mm=old.end_mm,
-                    width_mm=new_width,
-                )
+                board.traces[seg_idx] = replace(old, width_mm=new_width)
             return None
 
     idx = _find_trace_index(board.traces, patch.net, patch.layer, params)
     if idx is None:
         return "trace_not_found"
     old = board.traces[idx]
-    board.traces[idx] = TraceSegment(
-        net=old.net,
-        layer=old.layer,
-        start_mm=old.start_mm,
-        end_mm=old.end_mm,
-        width_mm=new_width,
-    )
+    board.traces[idx] = replace(old, width_mm=new_width)
     return None
 
 
@@ -324,28 +312,28 @@ def _apply_mlcc(board: BoardGeometry, patch: AdditivePatch) -> str | None:
     return None
 
 
-def _discretize_arc_mm(
+def _discretize_arc_with_meta_mm(
     start: Point2D,
     end: Point2D,
     arc_angle_deg: float,
     segments: int = 8,
-) -> list[tuple[Point2D, Point2D]]:
-    """Discretize a circular arc in Y-up mm (CCW positive angle) into chord segments."""
+) -> tuple[list[tuple[Point2D, Point2D]], Point2D, float]:
+    """Discretize a circular arc in Y-up mm, returning ``(chords, arc_mid_mm, arc_len_mm)``."""
     dx = end[0] - start[0]
     dy = end[1] - start[1]
     chord = math.hypot(dx, dy)
+    mid_chord = (0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1]))
     if chord <= 1.0e-9:
-        return []
+        return [], mid_chord, 0.0
     theta = math.radians(arc_angle_deg)
     sin_half = math.sin(abs(theta) * 0.5)
     if abs(theta) <= 1.0e-9 or sin_half <= 1.0e-9:
-        return [(start, end)]
+        return [(start, end)], mid_chord, chord
 
     radius = chord / (2.0 * sin_half)
     tan_half = math.tan(theta * 0.5)
     h = 0.0 if abs(tan_half) > 1.0e12 else (chord * 0.5) / tan_half
-    mx = 0.5 * (start[0] + end[0])
-    my = 0.5 * (start[1] + end[1])
+    mx, my = mid_chord
     nx = -dy / chord
     ny = dx / chord
     cx = mx + h * nx
@@ -353,16 +341,34 @@ def _discretize_arc_mm(
 
     n_segs = max(2, min(int(segments), 64))
     a1 = math.atan2(start[1] - cy, start[0] - cx)
+    a_mid = a1 + 0.5 * theta
+    arc_mid = (cx + radius * math.cos(a_mid), cy + radius * math.sin(a_mid))
+    arc_len = radius * abs(theta)
     pts: list[Point2D] = [start]
     for k in range(1, n_segs):
         ak = a1 + theta * (k / n_segs)
         pts.append((cx + radius * math.cos(ak), cy + radius * math.sin(ak)))
     pts.append(end)
-    return [
+    chords = [
         (a, b)
         for a, b in zip(pts, pts[1:], strict=False)
         if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.0e-9
     ]
+    return chords, arc_mid, arc_len
+
+
+def _discretize_arc_mm(
+    start: Point2D,
+    end: Point2D,
+    arc_angle_deg: float,
+    segments: int = 8,
+) -> list[tuple[Point2D, Point2D]]:
+    """Discretize a circular arc in Y-up mm (CCW positive angle) into chord segments."""
+    return _discretize_arc_with_meta_mm(start, end, arc_angle_deg, segments)[0]
+
+
+def _next_arc_id(traces: Sequence[TraceSegment]) -> int:
+    return max((t.arc_id for t in traces if t.arc_id is not None), default=0) + 1
 
 
 def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[str | None, int]:
@@ -377,6 +383,7 @@ def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[st
     remove_indices: list[int] = []
     seen_indices: set[int] = set()
     new_segments: list[TraceSegment] = []
+    next_arc_id = _next_arc_id(board.traces)
 
     for edit in raw_edits:
         if not isinstance(edit, Mapping):
@@ -454,7 +461,15 @@ def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[st
             asx, asy, aex, aey, angle_deg, aw = (float(v) for v in avals)  # type: ignore[arg-type]
             if aw <= 0.0 or abs(angle_deg) <= 1.0e-6 or abs(angle_deg) >= 360.0:
                 return "invalid_meander_arc", 0
-            for ca, cb in _discretize_arc_mm((asx, asy), (aex, aey), angle_deg, arc_segments):
+            chords, arc_mid, arc_len = _discretize_arc_with_meta_mm(
+                (asx, asy), (aex, aey), angle_deg, arc_segments
+            )
+            if not chords:
+                continue
+            aid = next_arc_id
+            next_arc_id += 1
+            per_chord_len = arc_len / len(chords)
+            for ca, cb in chords:
                 edit_segments.append(
                     TraceSegment(
                         net=patch.net,
@@ -463,6 +478,10 @@ def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[st
                         end_mm=cb,
                         width_mm=aw,
                         editable=False,
+                        is_arc=True,
+                        arc_id=aid,
+                        arc_mid_mm=arc_mid,
+                        arc_length_mm=per_chord_len,
                     )
                 )
 
@@ -835,6 +854,7 @@ def _apply_route_anchor_span(
     new_segments: list[TraceSegment] = []
     track_nets: set[str] = set()
     track_layers: set[str] = set()
+    next_arc_id = _next_arc_id(board.traces)
 
     for track in raw_tracks:
         if not isinstance(track, Mapping):
@@ -889,7 +909,15 @@ def _apply_route_anchor_span(
             aw = float(vals[5]) if len(vals) == 6 else t_width  # type: ignore[arg-type]
             if aw <= 0.0 or abs(angle_deg) <= 1.0e-6 or abs(angle_deg) >= 360.0:
                 return "invalid_anchor_span_arc", 0, 0
-            for ca, cb in _discretize_arc_mm((asx, asy), (aex, aey), angle_deg, arc_segments):
+            chords, arc_mid, arc_len = _discretize_arc_with_meta_mm(
+                (asx, asy), (aex, aey), angle_deg, arc_segments
+            )
+            if not chords:
+                continue
+            aid = next_arc_id
+            next_arc_id += 1
+            per_chord_len = arc_len / len(chords)
+            for ca, cb in chords:
                 new_segments.append(
                     TraceSegment(
                         net=t_net,
@@ -897,7 +925,11 @@ def _apply_route_anchor_span(
                         start_mm=ca,
                         end_mm=cb,
                         width_mm=aw,
-                        editable=not locked,
+                        editable=False,
+                        is_arc=True,
+                        arc_id=aid,
+                        arc_mid_mm=arc_mid,
+                        arc_length_mm=per_chord_len,
                     )
                 )
         track_nets.add(t_net)

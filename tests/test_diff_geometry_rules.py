@@ -1938,3 +1938,623 @@ def test_diff_asymmetric_fanout_flags_one_sided_diagonal_and_passes_symmetric_ga
     assert f.rule_id == SI_DIFF_ASYMMETRIC_FANOUT
     assert f.refdes == "J1"
     assert f.details["one_sided_gather"] is True
+
+
+# ---------------------------------------------------------------------------
+# Arc Meander Tightening & Small-Radius KiCad (arc ...) Compatibility
+# ---------------------------------------------------------------------------
+def _kicad_arc_sexpr(
+    cx: float,
+    cy_up: float,
+    radius: float,
+    start_deg_up: float,
+    end_deg_up: float,
+    *,
+    width: float = 0.15,
+    layer: str = "F.Cu",
+    net: str = "LANE_P",
+) -> str:
+    """Emit a KiCad ``(arc ...)`` from canonical Y-up geometry (flips Y for KiCad Y-down)."""
+    mid_deg = 0.5 * (start_deg_up + end_deg_up)
+
+    def _pt(deg: float) -> tuple[float, float]:
+        rad = math.radians(deg)
+        return (cx + radius * math.cos(rad), -(cy_up + radius * math.sin(rad)))
+
+    sx, sy = _pt(start_deg_up)
+    mx, my = _pt(mid_deg)
+    ex, ey = _pt(end_deg_up)
+    return (
+        f"(arc (start {sx:.10f} {sy:.10f}) (mid {mx:.10f} {my:.10f}) "
+        f'(end {ex:.10f} {ey:.10f}) (width {width:.6f}) (layer "{layer}") (net "{net}"))'
+    )
+
+
+def _kicad_seg_sexpr(
+    x0: float,
+    y0_up: float,
+    x1: float,
+    y1_up: float,
+    *,
+    width: float = 0.15,
+    layer: str = "F.Cu",
+    net: str = "LANE_P",
+) -> str:
+    return (
+        f"(segment (start {x0:.10f} {-y0_up:.10f}) (end {x1:.10f} {-y1_up:.10f}) "
+        f'(width {width:.6f}) (layer "{layer}") (net "{net}"))'
+    )
+
+
+def _tangent_arc_meander_sexprs(
+    *,
+    x_start: float,
+    y_base_up: float,
+    radius: float,
+    arm_h: float,
+    waves: int,
+    direction: int = 1,
+    width: float = 0.15,
+    net: str = "LANE_P",
+) -> tuple[list[str], float]:
+    """Build ``waves`` exact C1-tangent 90-180-90 circular arc waves in KiCad S-exprs."""
+    items: list[str] = []
+    x = x_start
+    d = float(direction)
+    for _ in range(waves):
+        if d > 0:
+            # Entry 90 deg arc: (x, y) -> (x+R, y+R), center (x, y+R), -90 -> 0 deg
+            items.append(
+                _kicad_arc_sexpr(x, y_base_up + radius, radius, -90.0, 0.0, width=width, net=net)
+            )
+            if arm_h > 1e-6:
+                items.append(
+                    _kicad_seg_sexpr(
+                        x + radius,
+                        y_base_up + radius,
+                        x + radius,
+                        y_base_up + radius + arm_h,
+                        width=width,
+                        net=net,
+                    )
+                )
+            # Crest 180 deg arc: (x+R, y+R+h) -> (x+3R, y+R+h), center (x+2R, y+R+h), 180 -> 0 deg
+            items.append(
+                _kicad_arc_sexpr(
+                    x + 2.0 * radius,
+                    y_base_up + radius + arm_h,
+                    radius,
+                    180.0,
+                    0.0,
+                    width=width,
+                    net=net,
+                )
+            )
+            if arm_h > 1e-6:
+                items.append(
+                    _kicad_seg_sexpr(
+                        x + 3.0 * radius,
+                        y_base_up + radius + arm_h,
+                        x + 3.0 * radius,
+                        y_base_up + radius,
+                        width=width,
+                        net=net,
+                    )
+                )
+            # Exit 90 deg arc: (x+3R, y+R) -> (x+4R, y), center (x+4R, y+R), 180 -> 270 deg
+            items.append(
+                _kicad_arc_sexpr(
+                    x + 4.0 * radius, y_base_up + radius, radius, 180.0, 270.0, width=width, net=net
+                )
+            )
+        else:
+            # Downward mirror: center (x, y-R), 90 -> 0 deg
+            items.append(
+                _kicad_arc_sexpr(x, y_base_up - radius, radius, 90.0, 0.0, width=width, net=net)
+            )
+            if arm_h > 1e-6:
+                items.append(
+                    _kicad_seg_sexpr(
+                        x + radius,
+                        y_base_up - radius,
+                        x + radius,
+                        y_base_up - radius - arm_h,
+                        width=width,
+                        net=net,
+                    )
+                )
+            items.append(
+                _kicad_arc_sexpr(
+                    x + 2.0 * radius,
+                    y_base_up - radius - arm_h,
+                    radius,
+                    180.0,
+                    360.0,
+                    width=width,
+                    net=net,
+                )
+            )
+            if arm_h > 1e-6:
+                items.append(
+                    _kicad_seg_sexpr(
+                        x + 3.0 * radius,
+                        y_base_up - radius - arm_h,
+                        x + 3.0 * radius,
+                        y_base_up - radius,
+                        width=width,
+                        net=net,
+                    )
+                )
+            items.append(
+                _kicad_arc_sexpr(
+                    x + 4.0 * radius, y_base_up - radius, radius, 180.0, 90.0, width=width, net=net
+                )
+            )
+        x += 4.0 * radius
+    return items, x
+
+
+def test_require_arc_meander_blocks_45deg_trapezoid_sawtooth_and_90deg_square() -> None:
+    # 1) 45-deg trapezoid trombone (passes under default require_arc_meander=False,
+    #    blocks under require_arc_meander=True with subrule="non_arc_meander")
+    trapezoid = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (10.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 10.0), (10.5, 10.5), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.5, 10.5), (10.5, 12.2), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.5, 12.2), (11.0, 12.7), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.0, 12.7), (12.2, 12.7), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.2, 12.7), (12.7, 12.2), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.7, 12.2), (12.7, 10.5), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.7, 10.5), (13.2, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (13.2, 10.0), (22.0, 10.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (22.0, 9.65), 0.20),
+    ]
+    b_trap = _make_board(traces=trapezoid)
+    assert evaluate_diff_geometry_rules(b_trap, rules=[SI_MEANDER_GEOMETRY]).findings == ()
+    rep_trap = evaluate_diff_geometry_rules(
+        b_trap, rules=[SI_MEANDER_GEOMETRY], require_arc_meander=True
+    )
+    assert rep_trap.passed is False
+    non_arc = [f for f in rep_trap.findings if f.details.get("subrule") == "non_arc_meander"]
+    assert non_arc and all(f.severity == "error" and f.blocking is True for f in non_arc)
+
+    # 2) 45-deg sawtooth \/\/\/ on diff pair leg
+    sawtooth = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (10.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 10.0), (10.6, 10.6), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.6, 10.6), (11.2, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.2, 10.0), (11.8, 10.6), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.8, 10.6), (12.4, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.4, 10.0), (22.0, 10.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (22.0, 9.65), 0.20),
+    ]
+    rep_saw = evaluate_diff_geometry_rules(
+        _make_board(traces=sawtooth), rules=[SI_MEANDER_GEOMETRY], require_arc_meander=True
+    )
+    assert rep_saw.passed is False
+    saw_hits = [f for f in rep_saw.findings if f.details.get("subrule") == "non_arc_meander"]
+    assert saw_hits and any("sawtooth_wave" in f.details.get("patterns", []) for f in saw_hits)
+
+    # 3) 90-deg square meander
+    square = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (10.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 10.0), (10.0, 11.8), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 11.8), (11.4, 11.8), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.4, 11.8), (11.4, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.4, 10.0), (22.0, 10.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (22.0, 9.65), 0.20),
+    ]
+    rep_sq = evaluate_diff_geometry_rules(
+        _make_board(traces=square), rules=[SI_MEANDER_GEOMETRY], require_arc_meander=True
+    )
+    assert rep_sq.passed is False
+    assert any(
+        f.details.get("subrule") == "non_arc_meander" and f.blocking for f in rep_sq.findings
+    )
+
+    # 4) Single-sided 45-deg flat-top polyline bump (no antiparallel arms, partner straight)
+    flat_bump = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (10.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 10.0), (10.6, 10.6), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.6, 10.6), (12.0, 10.6), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.0, 10.6), (12.6, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.6, 10.0), (22.0, 10.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (22.0, 9.65), 0.20),
+    ]
+    rep_bump = evaluate_diff_geometry_rules(
+        _make_board(traces=flat_bump), rules=[SI_MEANDER_GEOMETRY], require_arc_meander=True
+    )
+    assert rep_bump.passed is False
+    bump_hits = [f for f in rep_bump.findings if f.details.get("subrule") == "non_arc_meander"]
+    assert bump_hits and any(
+        "single_sided_polyline_bump" in f.details.get("patterns", []) for f in bump_hits
+    )
+
+
+def test_require_arc_meander_zero_false_positives_on_45deg_l_bend_shift_and_fanout() -> None:
+    # 1) Normal 45-deg L-bend on coupled differential pair
+    l_bend = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (12.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (12.0, 10.0), (13.0, 11.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (13.0, 11.0), (13.0, 20.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (12.15, 9.65), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (12.15, 9.65), (13.35, 10.85), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (13.35, 10.85), (13.35, 20.0), 0.20),
+    ]
+    rep_l = evaluate_diff_geometry_rules(
+        _make_board(traces=l_bend),
+        rules=[SI_MEANDER_GEOMETRY, SI_TRACE_RIGHT_OR_ACUTE_ANGLE],
+        require_arc_meander=True,
+    )
+    assert rep_l.findings == ()
+
+    # 2) Ordinary 45-deg lane shift AND monotonic double shift (staircase, not sawtooth)
+    double_shift = [
+        TraceSegment("LANE_P", "TopLayer", (4.0, 10.0), (10.0, 10.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (10.0, 10.0), (11.0, 11.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (11.0, 11.0), (18.0, 11.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (18.0, 11.0), (19.0, 12.0), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (19.0, 12.0), (26.0, 12.0), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (4.0, 9.65), (10.15, 9.65), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (10.15, 9.65), (11.15, 10.65), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (11.15, 10.65), (18.15, 10.65), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (18.15, 10.65), (19.15, 11.65), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (19.15, 11.65), (26.0, 11.65), 0.20),
+    ]
+    rep_shift = evaluate_diff_geometry_rules(
+        _make_board(traces=double_shift),
+        rules=[SI_MEANDER_GEOMETRY, SI_TRACE_RIGHT_OR_ACUTE_ANGLE],
+        require_arc_meander=True,
+    )
+    assert rep_shift.findings == ()
+
+    # 3) Symmetric 45-deg two-sided pad fanout at both ends of a differential pair
+    pads = [
+        Pad("U1", "1", "LANE_P", "TopLayer", 2.0, 9.50, 0.35, 0.35),
+        Pad("U1", "2", "LANE_N", "TopLayer", 2.0, 10.85, 0.35, 0.35),
+        Pad("U2", "1", "LANE_P", "TopLayer", 22.0, 9.50, 0.35, 0.35),
+        Pad("U2", "2", "LANE_N", "TopLayer", 22.0, 10.85, 0.35, 0.35),
+    ]
+    fanout = [
+        TraceSegment("LANE_P", "TopLayer", (2.0, 9.50), (2.5, 9.50), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (2.5, 9.50), (3.0, 10.00), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (3.0, 10.00), (21.0, 10.00), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (21.0, 10.00), (21.5, 9.50), 0.20),
+        TraceSegment("LANE_P", "TopLayer", (21.5, 9.50), (22.0, 9.50), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (2.0, 10.85), (2.5, 10.85), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (2.5, 10.85), (3.0, 10.35), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (3.0, 10.35), (21.0, 10.35), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (21.0, 10.35), (21.5, 10.85), 0.20),
+        TraceSegment("LANE_N", "TopLayer", (21.5, 10.85), (22.0, 10.85), 0.20),
+    ]
+    rep_fan = evaluate_diff_geometry_rules(
+        _make_board(traces=fanout, pads=pads),
+        rules=[
+            SI_MEANDER_GEOMETRY,
+            SI_DIFF_ASYMMETRIC_FANOUT,
+            SI_DIFF_GAP_UNIFORMITY,
+            SI_DIFF_WIDTH_UNIFORMITY,
+            SI_TRACE_RIGHT_OR_ACUTE_ANGLE,
+        ],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    assert rep_fan.findings == ()
+
+
+@pytest.mark.parametrize(
+    ("arm_h", "meander_leg"), [(0.0, "LANE_P"), (0.5, "LANE_P"), (0.0, "LANE_N")]
+)
+def test_kicad_real_tangent_arc_multiwave_meander_passes_rules(
+    tmp_path, arm_h: float, meander_leg: str
+) -> None:
+    from eprjphys.adapters import load_kicad_board
+
+    # 6-wave tangent circular arc meander with R=0.36 mm (4*R*6 = 8.64 mm > 4.5 mm!),
+    # W=0.15 mm, h_diel=0.15 mm, gap=2*R - W = 0.57 mm >= 3.5 * 0.15 = 0.525 mm.
+    w = 0.15
+    y_p, y_n = 10.0, 9.70  # edge gap = 0.15 mm
+    x0, x_m_start, x_end = 2.0, 8.0, 26.0
+    if meander_leg == "LANE_P":
+        meander_items, x_m_end = _tangent_arc_meander_sexprs(
+            x_start=x_m_start,
+            y_base_up=y_p,
+            radius=0.36,
+            arm_h=arm_h,
+            waves=6,
+            direction=1,
+            width=w,
+            net="LANE_P",
+        )
+        route_items = [
+            _kicad_seg_sexpr(x0, y_p, x_m_start, y_p, width=w, net="LANE_P"),
+            *meander_items,
+            _kicad_seg_sexpr(x_m_end, y_p, x_end, y_p, width=w, net="LANE_P"),
+            _kicad_seg_sexpr(x0, y_n, x_end, y_n, width=w, net="LANE_N"),
+        ]
+    else:
+        meander_items, x_m_end = _tangent_arc_meander_sexprs(
+            x_start=x_m_start,
+            y_base_up=y_n,
+            radius=0.36,
+            arm_h=arm_h,
+            waves=6,
+            direction=-1,
+            width=w,
+            net="LANE_N",
+        )
+        route_items = [
+            _kicad_seg_sexpr(x0, y_p, x_end, y_p, width=w, net="LANE_P"),
+            _kicad_seg_sexpr(x0, y_n, x_m_start, y_n, width=w, net="LANE_N"),
+            *meander_items,
+            _kicad_seg_sexpr(x_m_end, y_n, x_end, y_n, width=w, net="LANE_N"),
+        ]
+    assert x_m_end - x_m_start > 8.0
+
+    pcb_text = f"""(kicad_pcb (version 20260101) (generator "pcbnew") (generator_version "10.0")
+      (general (thickness 1.6))
+      (layers
+        (0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power) (31 "B.Cu" signal)
+        (44 "Edge.Cuts" user))
+      (setup (stackup
+        (layer "F.Cu" (type "copper") (thickness 0.035))
+        (layer "dielectric 1" (type "prepreg") (thickness 0.15) (epsilon_r 4.2))
+        (layer "In1.Cu" (type "copper") (thickness 0.0175))
+        (layer "dielectric 2" (type "core") (thickness 1.165) (epsilon_r 4.4))
+        (layer "In2.Cu" (type "copper") (thickness 0.0175))
+        (layer "dielectric 3" (type "prepreg") (thickness 0.15) (epsilon_r 4.2))
+        (layer "B.Cu" (type "copper") (thickness 0.035))))
+      (net 0 "") (net 1 "LANE_P") (net 2 "LANE_N") (net 3 "GND")
+      (footprint "Pkg:TX" (layer "F.Cu") (at {x0} {-0.5 * (y_p + y_n)})
+        (property "Reference" "U1") (property "Value" "TX")
+        (pad "1" smd rect (at 0 {-0.15}) (size 0.25 0.25) (layers "F.Cu") (net 1 "LANE_P"))
+        (pad "2" smd rect (at 0 {0.15}) (size 0.25 0.25) (layers "F.Cu") (net 2 "LANE_N")))
+      (footprint "Pkg:RX" (layer "F.Cu") (at {x_end} {-0.5 * (y_p + y_n)})
+        (property "Reference" "U2") (property "Value" "RX")
+        (pad "1" smd rect (at 0 {-0.15}) (size 0.25 0.25) (layers "F.Cu") (net 1 "LANE_P"))
+        (pad "2" smd rect (at 0 {0.15}) (size 0.25 0.25) (layers "F.Cu") (net 2 "LANE_N")))
+      {"".join(route_items)}
+      (zone (net 3) (net_name "GND") (layer "In1.Cu")
+        (polygon (pts (xy 0 -20) (xy 30 -20) (xy 30 0) (xy 0 0)))
+        (filled_polygon (layer "In1.Cu")
+          (pts (xy 0.5 -19.5) (xy 29.5 -19.5) (xy 29.5 -0.5) (xy 0.5 -0.5))))
+      (gr_rect (start 0 -20) (end 30 0) (layer "Edge.Cuts") (width 0.1)))"""
+    pcb_path = tmp_path / f"arc_multi_{arm_h}_{meander_leg}.kicad_pcb"
+    pcb_path.write_text(pcb_text, encoding="utf-8")
+    board = load_kicad_board(pcb_path)
+    assert any(t.is_arc for t in board.traces_on_net(meander_leg))
+
+    rep = evaluate_diff_geometry_rules(
+        board,
+        rules=[
+            SI_MEANDER_GEOMETRY,
+            SI_DIFF_GAP_UNIFORMITY,
+            SI_DIFF_WIDTH_UNIFORMITY,
+            SI_TRACE_RIGHT_OR_ACUTE_ANGLE,
+            SI_SAME_NET_REDUNDANT_LOOP,
+        ],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    assert rep.passed is True
+    assert rep.findings == ()
+
+
+def test_small_radius_kicad_arc_self_coupling_crowding_loop_and_fanout(tmp_path) -> None:
+    from eprjphys.adapters import load_kicad_board
+
+    # Small radius R=0.20 mm KiCad (arc ...) produces ~0.035 mm chords (< 0.05/0.08/0.15 mm).
+    # Verify:
+    # 1) Pure-arc (arm_h=0) self-coupling gap = 0.25 mm < 3.5*0.15 = 0.525 mm -> CAUGHT!
+    # 2) Arc crest hugging foreign pad R9.1 at gap ~0.125 mm < 0.45 mm -> CAUGHT!
+    # 3) Asymmetric small-arc pad exit on U1 (LANE_N curves, LANE_P straight) -> CAUGHT!
+    # 4) Redundant same-net parallel loop built with R=0.20 mm arcs -> CAUGHT!
+    w = 0.15
+    tight_wave, x_after = _tangent_arc_meander_sexprs(
+        x_start=10.0,
+        y_base_up=10.0,
+        radius=0.20,
+        arm_h=0.0,
+        waves=1,
+        direction=1,
+        width=w,
+        net="LANE_P",
+    )
+    # Foreign resistor R9 pad placed just above crest (peak at x=10.40, y=10.40;
+    # pad bottom edge at y=10.60 -> clearance = 10.60 - 10.475 = 0.125 mm).
+    # Asymmetric fanout at U1 (pitch 1.30 mm): LANE_P straight from (2.0, 10.0),
+    # LANE_N exits immediately via R=0.20 mm arc curving up to y=9.70.
+    fanout_arc_1 = _kicad_arc_sexpr(2.0, 8.90, 0.20, -90.0, 0.0, width=w, net="LANE_N")
+    fanout_vert = _kicad_seg_sexpr(2.20, 8.90, 2.20, 9.50, width=w, net="LANE_N")
+    fanout_arc_2 = _kicad_arc_sexpr(2.40, 9.50, 0.20, 180.0, 90.0, width=w, net="LANE_N")
+    # Small-radius redundant loop on LANE_P between x=15.0 and x=15.4 via 180-deg arc.
+    loop_arc = _kicad_arc_sexpr(15.20, 10.0, 0.20, 180.0, 0.0, width=w, net="LANE_P")
+
+    pcb_text = f"""(kicad_pcb (version 20260101) (generator "pcbnew") (generator_version "10.0")
+      (general (thickness 1.6))
+      (layers
+        (0 "F.Cu" signal) (1 "In1.Cu" power) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+      (setup (stackup
+        (layer "F.Cu" (type "copper") (thickness 0.035))
+        (layer "dielectric 1" (type "prepreg") (thickness 0.15) (epsilon_r 4.2))
+        (layer "In1.Cu" (type "copper") (thickness 0.0175))
+        (layer "dielectric 2" (type "core") (thickness 1.35) (epsilon_r 4.4))
+        (layer "B.Cu" (type "copper") (thickness 0.035))))
+      (net 0 "") (net 1 "LANE_P") (net 2 "LANE_N") (net 3 "GND") (net 4 "LED_SIG")
+      (footprint "Pkg:TX" (layer "F.Cu") (at 2.0 -9.35)
+        (property "Reference" "U1") (property "Value" "TX")
+        (pad "1" smd rect (at 0 -0.65) (size 0.30 0.30) (layers "F.Cu") (net 1 "LANE_P"))
+        (pad "2" smd rect (at 0 0.65) (size 0.30 0.30) (layers "F.Cu") (net 2 "LANE_N")))
+      (footprint "Pkg:R" (layer "F.Cu") (at 10.40 -10.85)
+        (property "Reference" "R9") (property "Value" "10k")
+        (pad "1" smd rect (at 0 0) (size 0.50 0.50) (layers "F.Cu") (net 4 "LED_SIG")))
+      {_kicad_seg_sexpr(2.0, 10.0, 10.0, 10.0, width=w, net="LANE_P")}
+      {"".join(tight_wave)}
+      {_kicad_seg_sexpr(x_after, 10.0, 15.0, 10.0, width=w, net="LANE_P")}
+      {_kicad_seg_sexpr(15.0, 10.0, 15.4, 10.0, width=w, net="LANE_P")}
+      {loop_arc}
+      {_kicad_seg_sexpr(15.4, 10.0, 22.0, 10.0, width=w, net="LANE_P")}
+      {fanout_arc_1}
+      {fanout_vert}
+      {fanout_arc_2}
+      {_kicad_seg_sexpr(2.40, 9.70, 22.0, 9.70, width=w, net="LANE_N")}
+      (zone (net 3) (net_name "GND") (layer "In1.Cu")
+        (polygon (pts (xy 0 -20) (xy 26 -20) (xy 26 0) (xy 0 0)))
+        (filled_polygon (layer "In1.Cu")
+          (pts (xy 0.5 -19.5) (xy 25.5 -19.5) (xy 25.5 -0.5) (xy 0.5 -0.5))))
+      (gr_rect (start 0 -20) (end 26 0) (layer "Edge.Cuts") (width 0.1)))"""
+    pcb_path = tmp_path / "small_radius_arc.kicad_pcb"
+    pcb_path.write_text(pcb_text, encoding="utf-8")
+    board = load_kicad_board(pcb_path)
+    # Confirm small-radius arc chords really are < 0.05 mm
+    arc_chords = [
+        math.dist(t.start_mm, t.end_mm) for t in board.traces if t.is_arc and t.net == "LANE_P"
+    ]
+    assert arc_chords and min(arc_chords) < 0.05
+
+    rep = evaluate_diff_geometry_rules(
+        board,
+        rules=[
+            SI_MEANDER_GEOMETRY,
+            SI_RETURN_GROUND_CROWDING,
+            SI_SAME_NET_REDUNDANT_LOOP,
+            SI_DIFF_ASYMMETRIC_FANOUT,
+        ],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    # 1) Tight pure-arc self-coupling caught
+    sc = [
+        f
+        for f in rep.findings
+        if f.rule_id == SI_MEANDER_GEOMETRY and f.details.get("subrule") == "self_coupling_spacing"
+    ]
+    assert sc and sc[0].details.get("arc_meander") is True
+    assert sc[0].measured == pytest.approx(0.25, abs=0.03)
+    # 2) Small-radius arc crowding foreign pad R9 caught
+    crowd = [f for f in rep.findings if f.rule_id == SI_RETURN_GROUND_CROWDING]
+    assert crowd and crowd[0].refdes == "R9" and (crowd[0].measured or 1.0) < 0.45
+    # 3) Same-net loop with small-radius arc caught
+    loops = [f for f in rep.findings if f.rule_id == SI_SAME_NET_REDUNDANT_LOOP]
+    assert loops and any(f.details.get("subrule") == "same_net_cycle" for f in loops)
+    # 4) Asymmetric small-arc pad exit caught (not skipped by <= 0.08 mm first chord!)
+    fan = [f for f in rep.findings if f.rule_id == SI_DIFF_ASYMMETRIC_FANOUT]
+    assert fan and fan[0].refdes == "U1" and fan[0].details.get("one_sided_gather") is True
+
+
+@pytest.mark.parametrize("arm_h", [0.0, 0.06876, 0.35])
+def test_exact_3_5w_arc_uturn_zero_false_positive_and_tight_blocked(
+    tmp_path, arm_h: float
+) -> None:
+    """Exact 3.5*W straight-arm + 90-deg arc U-turn passes; tighter U-turn still blocks."""
+    from eprjphys.adapters import load_kicad_board
+
+    w = 0.12
+    h_diel = 0.10
+
+    def _build_uturn_board(radius: float, tag: str) -> BoardGeometry:
+        y_p, y_n = 10.0, 9.76  # 0.12 mm edge gap
+        x0, xm, x_end = 2.0, 14.46, 25.0
+        # Build one bump on LANE_N going downward (-1) using four 90-deg tangent arcs
+        # + optional vertical straight arms (exact geometry emitted by meander_planner).
+        r = radius
+        items = [
+            _kicad_seg_sexpr(x0, y_p, x_end, y_p, width=w, net="LANE_P"),
+            _kicad_seg_sexpr(x0, y_n, xm, y_n, width=w, net="LANE_N"),
+            # Entry 90-deg arc: (xm, y_n) -> (xm + r, y_n - r), center (xm, y_n - r), 90 -> 0 deg
+            _kicad_arc_sexpr(xm, y_n - r, r, 90.0, 0.0, width=w, net="LANE_N"),
+        ]
+        if arm_h > 1e-6:
+            items.append(
+                _kicad_seg_sexpr(xm + r, y_n - r, xm + r, y_n - r - arm_h, width=w, net="LANE_N")
+            )
+        # Bottom U-turn split into two 90-deg arcs centered at (xm + 2r, y_n - r - arm_h)
+        cy_u = y_n - r - arm_h
+        items.append(_kicad_arc_sexpr(xm + 2.0 * r, cy_u, r, 180.0, 270.0, width=w, net="LANE_N"))
+        items.append(_kicad_arc_sexpr(xm + 2.0 * r, cy_u, r, 270.0, 360.0, width=w, net="LANE_N"))
+        if arm_h > 1e-6:
+            items.append(
+                _kicad_seg_sexpr(xm + 3.0 * r, cy_u, xm + 3.0 * r, y_n - r, width=w, net="LANE_N")
+            )
+        # Exit 90-deg arc: (xm + 3r, y_n - r) -> (xm + 4r, y_n), center (xm + 4r, y_n - r)
+        items.append(
+            _kicad_arc_sexpr(xm + 4.0 * r, y_n - r, r, 180.0, 90.0, width=w, net="LANE_N")
+        )
+        items.append(_kicad_seg_sexpr(xm + 4.0 * r, y_n, x_end, y_n, width=w, net="LANE_N"))
+
+        pcb_text = f"""(kicad_pcb (version 20260101) (generator "pcbnew") (generator_version "10.0")
+          (general (thickness 1.6))
+          (layers
+            (0 "F.Cu" signal) (1 "In1.Cu" power) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+          (setup (stackup
+            (layer "F.Cu" (type "copper") (thickness 0.035))
+            (layer "dielectric 1" (type "prepreg") (thickness {h_diel}) (epsilon_r 4.2))
+            (layer "In1.Cu" (type "copper") (thickness 0.0175))
+            (layer "dielectric 2" (type "core") (thickness 1.40) (epsilon_r 4.4))
+            (layer "B.Cu" (type "copper") (thickness 0.035))))
+          (net 0 "") (net 1 "LANE_P") (net 2 "LANE_N") (net 3 "GND")
+          (footprint "Pkg:TX" (layer "F.Cu") (at {x0} {-0.5 * (y_p + y_n)})
+            (property "Reference" "U1") (property "Value" "TX")
+            (pad "1" smd rect (at 0 -0.12) (size 0.18 0.12) (layers "F.Cu") (net 1 "LANE_P"))
+            (pad "2" smd rect (at 0 0.12) (size 0.18 0.12) (layers "F.Cu") (net 2 "LANE_N")))
+          (footprint "Pkg:RX" (layer "F.Cu") (at {x_end} {-0.5 * (y_p + y_n)})
+            (property "Reference" "U2") (property "Value" "RX")
+            (pad "1" smd rect (at 0 -0.12) (size 0.18 0.12) (layers "F.Cu") (net 1 "LANE_P"))
+            (pad "2" smd rect (at 0 0.12) (size 0.18 0.12) (layers "F.Cu") (net 2 "LANE_N")))
+          {"".join(items)}
+          (zone (net 3) (net_name "GND") (layer "In1.Cu")
+            (polygon (pts (xy 0 -20) (xy 30 -20) (xy 30 0) (xy 0 0)))
+            (filled_polygon (layer "In1.Cu")
+              (pts (xy 0.5 -19.5) (xy 29.5 -19.5) (xy 29.5 -0.5) (xy 0.5 -0.5))))
+          (gr_rect (start 0 -20) (end 30 0) (layer "Edge.Cuts") (width 0.1)))"""
+        pcb_path = tmp_path / f"uturn_{tag}_{arm_h:.5f}.kicad_pcb"
+        pcb_path.write_text(pcb_text, encoding="utf-8")
+        return load_kicad_board(pcb_path)
+
+    # 1) Exact 3.5*W: R=0.270 mm, W=0.120 mm -> 2*R - W = 0.420 mm == 3.5*W -> 0 false positives!
+    board_ok = _build_uturn_board(0.270, "exact_3_5w")
+    rep_ok = evaluate_diff_geometry_rules(
+        board_ok,
+        rules=[SI_MEANDER_GEOMETRY, SI_TRACE_RIGHT_OR_ACUTE_ANGLE],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    assert rep_ok.passed is True
+    assert rep_ok.findings == ()
+
+    # 2) Tight 3.0*W: R=0.240 mm, W=0.120 mm -> 2*R - W = 0.360 mm < 0.420 mm -> strictly caught!
+    board_tight = _build_uturn_board(0.240, "tight_3_0w")
+    rep_tight = evaluate_diff_geometry_rules(
+        board_tight,
+        rules=[SI_MEANDER_GEOMETRY],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    sc_tight = [
+        f
+        for f in rep_tight.findings
+        if f.rule_id == SI_MEANDER_GEOMETRY and f.details.get("subrule") == "self_coupling_spacing"
+    ]
+    assert sc_tight
+    assert min(f.measured for f in sc_tight if f.measured is not None) == pytest.approx(
+        0.36, abs=0.005
+    )
+    assert sc_tight[0].limit == pytest.approx(0.42, abs=1e-6)
+
+    # 3) Barely tight: R=0.268 mm -> 2*R - W = 0.416 mm < 0.420 mm -> still caught!
+    board_barely = _build_uturn_board(0.268, "barely_tight")
+    rep_barely = evaluate_diff_geometry_rules(
+        board_barely,
+        rules=[SI_MEANDER_GEOMETRY],
+        require_arc_meander=True,
+        meander_spacing_ratio=3.5,
+    )
+    sc_barely = [
+        f
+        for f in rep_barely.findings
+        if f.rule_id == SI_MEANDER_GEOMETRY and f.details.get("subrule") == "self_coupling_spacing"
+    ]
+    assert sc_barely
+    assert min(f.measured for f in sc_barely if f.measured is not None) == pytest.approx(
+        0.416, abs=0.002
+    )

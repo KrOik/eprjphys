@@ -2,6 +2,12 @@
 
 围绕当前同步的板卡句柄与[版本工作台与签核流程](workbench.md)，在基线评估或版图修改后系统采集全板信号完整性（SI）与铜皮几何风险证据。所有分析共享同一 `board_ref`，优先审阅全局摘要、风险计数与模型覆盖缺口，仅对发生变化或足以左右改板决策的对象按需展开明细。
 
+## 同网布线与装配的独立检查
+
+在版本筛选和交付前执行[全板装配与同网回环门禁](post-edit-review.md#全板装配与同网回环门禁)。`copper_loops` 同时检查有限线宽、段内交点、焊盘和过孔环，保留开窗、障碍物与近闭合证据。传统走线规则还会报告残桩和重合段，两者要交叉阅读。发现并联或环形结构先核对电气意图、分流与接地方式。未经证实不得删铜。按网络逐层复查换层闭环和铺铜热辐条。
+
+`assembly` 独立分析各面标称层和装配区，关注覆盖缺口、DNP、反面伸出、穿孔与真实占用。干扰投影使用含笔宽的保守轮廓，装配区与标称本体使用几何中心线围成的区域。焊盘外包框、丝印和 DRC 关闭状态均不能证明无碰撞。
+
 ## 能力定位与工程意义
 
 用于排查时钟与开关节点暴露、串扰、铺铜隐患、截面阻抗和端到端波形。根据变更范围与签核目标选取相关检查。
@@ -10,12 +16,13 @@
 
 1. **晶振双面禁区（`SI_XTAL_BODY_KEEPOUT` 与 `SI_XTAL_PROXIMITY`）及高速通路隔离**：晶振本体投影内部严禁保留任何过孔或铜皮，表层晶振本体下方与正对底层及相邻内层均禁止铺铜，必须双面放置禁止铺铜与禁过孔区域（Keepout）；晶振本体及振荡网络外围 1.5 mm 隔离带内严禁穿行高速或敏感信号线，同时结合全板暴露与串扰扫描核查高速数据通路跨网串扰（`SI_HS_PATH_XTALK`）。
 2. **多引脚直通式 ESD 严禁内部铜线直连（`SI_ESD_BYPASS_TRACE`）与未连接飞线豁免原则**：多引脚直通式静电保护器件必须遵循外部连接器进一侧引脚、主控负载出另一侧引脚的穿通拓扑，**绝不允许在 PCB 上将同网进出焊盘直接用铜线短接**（内部铜线直连会使静电浪涌电流旁路钳位节点直击后级芯片，使保护完全失效）。由此产生的宿主 EDA 原生网表“未连接飞线”属于物理正确的预期断路，严禁为消除原生未连接 DRC 而将直通式 ESD 同网进出脚直接短接；端到端等长按进出两段真实铜线长度之和核算，签核时配合可靠器件手册佐证的 `internal_links` 与直通式 ESD 未连接豁免（`waive_esd_unrouted=true`，仅豁免同网进出脚之间的预期未连接飞线，绝不豁免安全间距、异网短路或差分规则违例）。
-3. **嘉立创 EDA 专业版原生差分布线、柔性地孔与小焊盘渐变泪滴铺铜过渡**：
-   - **原生差分规则同步与定向布线**：严禁分别手工点选正负两线独立折线节点；必须用 `eprjphys_patch_plan_route` 规划。仅按[工作区的单通道约定](workbench.md)执行，禁止脚本偏移生成双线。Gateway 仅使用规划器输出的整批参数，规则须单独核实。
-   - **对称扇出（`SI_DIFF_ASYMMETRIC_FANOUT`）与全程恒定线宽间距（`SI_DIFF_WIDTH_UNIFORMITY` / `SI_DIFF_GAP_UNIFORMITY`）**：正负线必须从两焊盘中心沿同轴等长直出，当焊盘中心距大于差分耦合中心距时，以双侧对称 45° 折角或同心圆弧按单侧半差值同时向中心线汇合（进入终端焊盘及穿行直通式 ESD 引脚时同理对称散开），严禁一根直走而另一根单侧斜拉；换层过孔必须成对对称布置。汇合后全程维持恒定线宽与恒定间距紧密贴合（严禁局部加粗，除不大于 1.5 mm 的对称扇出段与单段圆弧等长段外不得无故分离），拐角采用同心圆弧或标准 45° 双折角。
-   - **零直角、零同网环路、单段错位圆弧蛇形等长、柔性地孔与泪滴过渡**：全板信号与电源走线严禁 90° 直角或锐角拐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`），严禁同网并联冗余环路或 T 型残桩（`SI_SAME_NET_REDUNDANT_LOOP`）。每对差分线优先仅取较短一线的单一连续区段集中完成圆弧蛇形等长（`SI_MEANDER_GEOMETRY`，`style="arc"`、`max_edits_per_net=1`、`spacing_ratio=3.5`、`min_amplitude_mm=0.127`、`acceptable_tolerance_mm=0.254`），多组差分对的蛇形绕线区必须错开节点位置（`avoid_nodes_mm`），并与邻近异网器件焊盘留足共面回流地通道（`SI_RETURN_GROUND_CROWDING`）。普通独立地缝合过孔属于柔性可移让对象（`relocate_gnd_vias=true`），阻挡通道时直接移位或删重；净距合规时允许在焊盘间或器件中心落孔（`allow_via_between_pads=true`）。严禁在密集信号通孔间穿行极细供电线（`SI_PWR_THIN_FEED`），应就近打孔换层走宽铜；电源过孔或宽线接入小尺寸贴片焊盘时须采用几何铺铜或渐变泪滴线扇（`add_teardrop_pour`）平滑过渡，严禁超焊盘宽度的粗圆头线直接悬出焊盘（`SI_PAD_BLOAT_WITHOUT_TAPER`）。
+3. **差分几何纪律与切线圆弧蛇形等长（KiCad / 嘉立创 EDA 通用）**：
+   - **对称扇出（`SI_DIFF_ASYMMETRIC_FANOUT`）与全程恒定线宽间距（`SI_DIFF_WIDTH_UNIFORMITY` / `SI_DIFF_GAP_UNIFORMITY`）**：正负线必须从两焊盘中心沿同轴等长直出，当焊盘中心距大于差分耦合中心距时，以双侧对称 45° 折角或同心圆弧按单侧半差值同时向中心线汇合（进入终端焊盘及穿行直通式 ESD 引脚时同理对称散开），严禁一根直走而另一根单侧斜拉；换层过孔必须成对对称布置。汇合后全程维持恒定线宽与恒定耦合间距紧密贴合（严禁局部加粗，除不大于 1.5 mm 的对称扇出段与合法单边切线圆弧等长段外不得无故分离），拐角采用同心圆弧或标准 45° 双折角。
+   - **零直角/锐角、强制切线圆弧蛇形等长、柔性地孔与泪滴过渡**：高速信号与受检主线严禁 90° 直角或锐角拐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`），避免无意的同网冗余环路或 T 型残桩（`SI_SAME_NET_REDUNDANT_LOOP`）。**严禁使用 45° 锯齿、45° 梯形或 90° 方形折线做蛇形等长**；每对差分线优先仅取较短一线的单一连续直段集中完成首尾切向连续的**切线圆弧蛇形等长**（`SI_MEANDER_GEOMETRY`，`style="arc"`、`max_edits_per_net=1`、`spacing_ratio >= 3.5`、`min_amplitude_mm=0.127`、`acceptable_tolerance_mm=0.254`），多组差分对的蛇形绕线区必须错开节点位置（`avoid_nodes_mm`），并与邻近异网器件焊盘留足共面回流地通道（`SI_RETURN_GROUND_CROWDING`）。普通独立地缝合过孔属于柔性可移让对象（`relocate_gnd_vias=true`），阻挡通道时直接移位或删重；净距合规时允许在焊盘间或器件中心落孔（`allow_via_between_pads=true`）。严禁在密集信号通孔间穿行极细供电线（`SI_PWR_THIN_FEED`），应就近打孔换层走宽铜；电源过孔或宽线接入小尺寸贴片焊盘时须采用几何铺铜或渐变泪滴过渡平滑衔接，严禁超焊盘宽度的粗圆头线直接悬出焊盘（`SI_PAD_BLOAT_WITHOUT_TAPER`）。
+   - **KiCad 离线规划与 `pcbnew.PCB_ARC` 写入链路**：先按上述几何纪律布通等宽主干并保存 `.kicad_pcb`（保留同名 `.kicad_pro` 规则），无需守护进程或联网直接运行 CLI `eprjphys patch plan-length-match --board-path BOARD.kicad_pcb --pair POS/NEG --style arc --spacing-ratio 3.5 --pretty`；核对 `rule_check_passed=true` 后读取 `patches[].params.meander_edits[].kicad_primitives`（Y-down 坐标，含 `replace_segment`、`segments` 与三点圆弧 `arcs: {start_mm, mid_mm, end_mm, width_mm}`），在 `pcbnew` 中移除原直段并直接写入 `pcbnew.PCB_TRACK` 与 `pcbnew.PCB_ARC`（严禁用多段折线替代圆弧）；重填铺铜保存后执行 `eprjphys board layout-audit BOARD.kicad_pcb --gate` 复验 `diff_geometry.passed=true` 且零 `route_limit/diff_geometry/` 阻断。详细步骤见[改后复测](post-edit-review.md#主线支路耦合与回流)。
+   - **嘉立创 EDA 在线定向布线与原子等长应用链路**：严禁分别手工点选正负两线独立折线节点或用脚本偏移生成双线；定向布线必须用 `eprjphys_patch_plan_route` 规划并仅按[工作区的单通道约定](workbench.md)交由唯一获授权写入方执行（Gateway 仅使用规划器输出的整批参数，规则须单独核实）。等长调整先用 `eprjphys_patch_plan_length_match` 规划单段错位圆弧蛇形，仅在面板写入获授权时通过 `eprjphys_workbench_apply_length_match` 同步差分规则、执行柔性地孔移让与泪滴铺铜过渡（`add_teardrop_pour`）并原子写入在线画布。
 4. 多焊盘网络的 `length_skew_mm` 是总铜长差。按 `section_stats.skew_scope` 识别范围，分别测量各源端到负载的路径，尤其是 Type-C 正反插。检查局部阻抗超差长度与未耦合长度，不能用规划截面代替写后实测。
-5. **等宽主干布通 → 规划单段错位圆弧蛇形 → 原生原子应用 → 镜像签核复验**：回读主干并确认剩余偏差超出工程容差后，先用 `eprjphys_patch_plan_length_match` 规划蛇形几何，仅在面板写入获授权时通过 `eprjphys_workbench_apply_length_match` 同步规则并原子写入宿主 EDA，最后执行 `eprjphys_workbench_sync` 与 `eprjphys_workbench_transaction` 完成闭环核验。
+5. **等宽主干布通 → 规划单段错位圆弧蛇形 → 分宿主落地写入 → 门禁/签核复验**：回读主干并确认剩余偏差超出工程容差后，先用 `eprjphys_patch_plan_length_match`（或离线 CLI `eprjphys patch plan-length-match --board-path BOARD.kicad_pcb`）规划切线圆弧蛇形几何。KiCad 离线板卡按 `kicad_primitives` 替换原直段并写入 `pcbnew.PCB_ARC`，重填保存后运行 `eprjphys board layout-audit BOARD.kicad_pcb --gate` 完成 `diff_geometry` 与全板门禁复验；嘉立创 EDA 在线板卡仅在面板写入获授权时通过 `eprjphys_workbench_apply_length_match` 同步规则并原子写入宿主 EDA，再执行 `eprjphys_workbench_sync` 与 `eprjphys_workbench_transaction` 完成闭环核验。
 
 ## 调用方式与结构化字段
 
@@ -29,7 +36,7 @@
 | 铺铜与通路隐患 | `eprjphys_board_hazards` | `eprjphys board hazards` | 检测铺铜细颈、狭长残铜、无连接悬空铜岛及同网器件跨接通路分类 |
 | 阻抗与偏斜扫描 | `eprjphys_signal_impedance` | `eprjphys signal impedance` | 提取全线准静态单端/差分阻抗统计 `section_stats`、制程公差带与对内时延差 |
 | 差分截面权衡 | `eprjphys_signal_tradeoff` | `eprjphys signal tradeoff` | 批量比较线宽与铜间距候选组合，`formula` 快速初筛后用 `field_2d` 截面场复核 |
-| 蛇形等长闭环 | `eprjphys_patch_plan_length_match` / `eprjphys_workbench_apply_length_match` | `eprjphys patch plan-length-match` / `eprjphys workbench apply-length-match` | 规划等宽单段错位圆弧蛇形并在在线 EDA 中同步规则、移让地孔与校验原生 DRC |
+| 蛇形等长闭环 | `eprjphys_patch_plan_length_match` / `eprjphys_workbench_apply_length_match` | `eprjphys patch plan-length-match` / `eprjphys workbench apply-length-match` | 规划等宽单段错位切线圆弧蛇形；离线 KiCad 板卡输出 `kicad_primitives` 供写入 `pcbnew.PCB_ARC`，在线 EDA 中同步规则、移让地孔并校验原生 DRC |
 | 端到端通道波形 | `eprjphys_signal_waveform` | `eprjphys signal waveform` | 级联传输线、过孔与端接模型，核对 TDR 阻抗反射、插损、模态转换与眼图张开度 |
 
 各工具的结构化输入参数按物理职责划分为以下六个字段域：
@@ -44,7 +51,7 @@
   - `eprjphys_signal_impedance` 顶层支持 `stackup_preset`、`auto_detect_stackup`、`default_er`、`include_soldermask`、`detect_cpwg`、`se_target_ohm`、`tolerance_pct`、`max_skew_ps`、`solver`、`include_fab_band`，以及单截面正反算参数 `calc_width_mm`、`solve_width`、`differential`、`spacing_mm`、`coplanar_gap_mm`、`signal_layer`、`topology`。
   - `eprjphys_signal_tradeoff` 在 `config` 中集中传入待评估差分对 `pair`（正负网络二元列表）、截面候选列表 `candidates`（每项含走线宽度 `width_mm` 与间距 `gap_mm`）、目标差分阻抗 `target_ohm`、制程下限 `min_width_mm` 与 `min_gap_mm`、最大允许总跨度 `max_span_mm`、已知蚀刻偏差 `etch_delta_mm` 以及求解器选择 `solver`（`formula` 用于大批量候选解析预筛，`field_2d` 用于关键候选二维横截面电磁场复核）。
 - **蛇形等长与端到端通道仿真域**：
-  - `eprjphys_patch_plan_length_match` 与 `eprjphys_workbench_apply_length_match` 接收目标差分对 `pair` 或单端网表 `nets`、绕线样式 `style`（默认圆弧 `"arc"`）、间距倍率 `spacing_ratio`、振幅上下限与偏好值 `min_amplitude_mm` / `max_amplitude_mm` / `preferred_amplitude_mm`、允许长度公差 `acceptable_tolerance_mm` 或目标时延差 `target_skew_ps`、单网最大修改段数 `max_edits_per_net`、避让节点 `avoid_nodes_mm`、柔性地孔移让 `relocate_gnd_vias`、焊盘间落孔许可 `allow_via_between_pads`、直通式 ESD 飞线豁免 `waive_esd_unrouted`、晶振与 ESD 附带修复开关 `include_esd_crystal_fixes` 及规则同步 `sync_rules`。
+  - `eprjphys_patch_plan_length_match`（支持传 `--board-path` 离线解析 `.kicad_pcb` 并输出 `kicad_primitives` 三点弧）与 `eprjphys_workbench_apply_length_match` 接收目标差分对 `pair` 或单端网表 `nets`、绕线样式 `style`（默认切线圆弧 `"arc"`）、间距倍率 `spacing_ratio`（不低于 3.5）、振幅上下限与偏好值 `min_amplitude_mm` / `max_amplitude_mm` / `preferred_amplitude_mm`、允许长度公差 `acceptable_tolerance_mm` 或目标时延差 `target_skew_ps`、单网最大修改段数 `max_edits_per_net`、避让节点 `avoid_nodes_mm`、柔性地孔移让 `relocate_gnd_vias`、焊盘间落孔许可 `allow_via_between_pads`、直通式 ESD 飞线豁免 `waive_esd_unrouted`、晶振与 ESD 附带修复开关 `include_esd_crystal_fixes` 及规则同步 `sync_rules`。
   - `eprjphys_signal_waveform` 在 `config` 中接收协议与收发端均衡抖动参数（`profile`、`rise_ps`、`equalization`、`ctle_max_db`、`dfe_taps`、`dfe_limit`、`rj_ps`、`dj_ps`、`eye_ber`、`max_scd21_db`、`max_sdc21_db`）及物理链路参数（铜箔粗糙度 `roughness`、背钻目标层 `backdrill_to_layer`、串阻覆盖字典 `series_resistance_overrides`、默认串阻 `default_series_resistance_ohm`、连接器端口开关 `connector_ends`、频点数 `points`、最高频率 `f_max_hz` 与频谱输出开关 `spectrum`）。
 
 ## 指标参数与可信边界解读

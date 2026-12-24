@@ -17,6 +17,17 @@ _SUPPLY = re.compile(
     r"|P\d+V\d*)|^USB\d*[_-]IN$",
     re.I,
 )
+_POLAR_POWER_STEM = re.compile(
+    r"^(?:V_?)?(?:BATT?|PACK|CELL|PWR|POWER|DC|HV|LV|BUS|LOAD|CHG|CHARGE|DISCHG|"
+    r"PV|SOLAR|SUPPLY|RAIL|MAIN|SYS|AC|MAINS|MOTOR|MOT|COIL|HEATER|FAN|"
+    r"IN|OUT|VIN|VOUT|VBUS|VBAT|VSYS)(?:\d+|_[A-Z0-9]+)?$",
+    re.I,
+)
+_POLAR_POWER_SIGNAL_GUARD = re.compile(
+    r"(?:^|[_.-])(?:CLK|CLOCK|DATA|DQS|DQ\d+|TX\d*|RX\d*|USB|LVDS|MIPI|PCIE|"
+    r"HDMI|ETH|SERDES|DIFF|LANE\d*|CSI|DSI|DP|DM)(?:$|[_.-])",
+    re.I,
+)
 _INDICATOR = re.compile(
     r"LED|(?:^|[_/-])BL\d*(?:[+-]|$|[_/-])|^P(?:ORT)?\d+[_-]L[_-][GYRO]\d*[+-]?$",
     re.I,
@@ -226,6 +237,27 @@ def is_power_or_supply_net(name: str) -> bool:
     )
 
 
+def is_polar_power_bus_net(name: str) -> bool:
+    """Return True for leaf-start-anchored polarity-suffixed power buses (e.g. BAT+, OUT-, PACK+)."""
+    leaf = _leaf((name or "").strip()).strip()
+    if not leaf:
+        return False
+    segs = split_compound_net_segments(name)
+    candidates = (
+        (leaf, *(seg for seg in segs if not is_gpio_pin_segment(seg)))
+        if len(segs) > 1
+        else (leaf,)
+    )
+    for cand in candidates:
+        match = re.fullmatch(r"(.+?)([+-])(\d*)", cand)
+        if not match:
+            continue
+        stem = match.group(1)
+        if _POLAR_POWER_STEM.fullmatch(stem) and not _POLAR_POWER_SIGNAL_GUARD.search(stem):
+            return True
+    return False
+
+
 def is_config_or_control_net(name: str) -> bool:
     """Return True for boot/strap, reset, debug, enable/PGOOD, button, or control nets.
 
@@ -289,7 +321,12 @@ def _is_debug_low_speed(name: str) -> bool:
 
 def _is_non_high_speed_core(name: str, *, has_complementary_mate: bool = False) -> bool:
     """Exclusion checks that apply even if a net carries a stale ``is_high_speed`` flag."""
-    if is_unassigned_net_name(name) or is_ground_like_net(name) or is_power_or_supply_net(name):
+    if (
+        is_unassigned_net_name(name)
+        or is_ground_like_net(name)
+        or is_power_or_supply_net(name)
+        or is_polar_power_bus_net(name)
+    ):
         return True
     leaf = _leaf(name)
     segs = split_compound_net_segments(name)

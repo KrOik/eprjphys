@@ -225,20 +225,139 @@ def test_nonconvex_notch_arc_and_multiple_contours():
 @pytest.mark.parametrize(
     "broken",
     [
-        "",
-        '(fp_line (start 0 0) (end 1 1) (layer "F.Fab"))',
         '(fp_arc (start 0 0) (mid 0 0) (end 1 1) (layer "F.Fab"))',
         '(fp_poly (pts (xy 0 0) (xy 1 1) (xy 0 1) (xy 1 0)) (layer "F.Fab"))',
-        _circle() + '(fp_line (start 6 1) (end 7 1) (layer "F.Fab"))',
         '(fp_curve (layer "F.Fab"))',
     ],
 )
-def test_missing_broken_and_incomplete_never_use_pad_hulls(broken):
+def test_corrupt_primitives_remain_unchecked_without_fallback(broken):
     result = _assembly(
         _fp("M", 0, fab=broken, other='(pad "1" smd rect (at 2 2) (size 2 2) (layers "F.Cu"))')
     )
     assert result["status"] == "unchecked" and result["coverage"]["fab"]["checked"] == 0
     assert result["coverage"]["courtyard"]["fraction"] == 1
+    assert "fallback" not in result["unknown"][0]
+
+
+def test_padless_and_duplicate_footprints_remain_unchecked():
+    empty = _assembly(_fp("M", 0, fab="", other=""))
+    assert empty["status"] == "unchecked" and empty["coverage"]["fab"]["checked"] == 0
+    assert "fallback" not in empty["unknown"][0]
+
+    dup = _assembly(
+        _fp("D", 0, fab="", other='(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))'),
+        _fp("D", 5, fab="", other='(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))'),
+    )
+    assert dup["status"] == "unchecked"
+    assert all("fallback" not in row for row in dup["unknown"])
+
+
+@pytest.mark.parametrize(
+    "legacy,expect_tag",
+    [
+        ("", "pads+F.CrtYd"),
+        ('(fp_line (start 0 0) (end 1 1) (layer "F.Fab"))', "F.Fab_strokes"),
+        (_circle() + '(fp_line (start 6 1) (end 7 1) (layer "F.Fab"))', "F.Fab_strokes"),
+    ],
+)
+def test_legacy_missing_or_unclosed_fab_uses_conservative_fallback_without_inflating_coverage(
+    legacy, expect_tag
+):
+    root, board = _parse(
+        _fp("M", 0, fab=legacy, other='(pad "1" smd rect (at 2 2) (size 2 2) (layers "F.Cu"))')
+    )
+    placement = {}
+    result, bodies = check_assembly(root, board, placement=placement)
+    assert result["status"] == "review"
+    assert result["coverage"]["fab"]["checked"] == 0
+    assert result["coverage"]["fab"]["expected"] == 1
+    assert result["coverage"]["courtyard"]["fraction"] == 1
+    assert "M" not in bodies
+    assert ("F", "fab") not in placement["M"]["shapes"]
+    fb = result["unknown"][0]["fallback"]
+    assert fb["status"] == "review" and expect_tag in fb["proxy_source"]
+
+
+def test_fallback_four_classes_and_strict_collision_screening():
+    pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))'
+    silk = '(fp_rect (start -1.2 -1.2) (end 1.2 1.2) (layer "F.SilkS"))'
+
+    # 1. Missing F.CrtYd (has F.Fab)
+    no_crt = _assembly(_fp("C1", 0, court="", other=pad))
+    assert no_crt["status"] == "review"
+    assert no_crt["coverage"]["fab"]["checked"] == 1
+    assert no_crt["coverage"]["courtyard"]["checked"] == 0
+    assert no_crt["unknown"][0]["fallback"]["proxy_source"] == "pads+F.Fab"
+
+    # 2. Missing F.Fab (has F.CrtYd), bare non-PnP pad with Paste
+    bare = _assembly(
+        _fp(
+            "TP1",
+            0,
+            fab="",
+            other=(
+                '(attr exclude_from_pos_files) '
+                '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste"))'
+            ),
+        )
+    )
+    assert bare["status"] == "review" and bare["coverage"]["fab"]["checked"] == 0
+    assert bare["unknown"][0]["fallback"]["bare_non_pnp"] is True
+    assert bare["unknown"][0]["fallback"]["proxy_source"] == "pads+F.CrtYd"
+
+    # 3. Missing both F.Fab and F.CrtYd, only F.SilkS + pads
+    both_missing = _assembly(_fp("L1", 0, fab="", court="", other=silk + pad))
+    assert both_missing["status"] == "review"
+    assert both_missing["coverage"]["fab"]["checked"] == 0
+    assert both_missing["coverage"]["courtyard"]["checked"] == 0
+    assert all(u["fallback"]["proxy_source"] == "pads+F.SilkS" for u in both_missing["unknown"])
+
+    # 4a. True pad-to-Fab overlap -> blocked (fallback_fab)
+    wide_pad = '(pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu"))'
+    blocked_fab = _assembly(
+        _fp("M1", 0, fab="", court="", other=wide_pad),
+        _fp("U1", 1.5, 0),
+    )
+    assert blocked_fab["status"] == "blocked"
+    assert any(
+        f["kind"] == "fallback_fab" and f["status"] == "blocked" for f in blocked_fab["findings"]
+    )
+    assert all(u["fallback"]["status"] == "blocked" for u in blocked_fab["unknown"])
+
+    # 4b. True pad-to-pad overlap between two fallback parts -> blocked (fallback_fab)
+    blocked_pads = _assembly(
+        _fp("M1", 0, fab="", court="", other=wide_pad),
+        _fp("M2", 1.5, 0, fab="", court="", other=wide_pad),
+    )
+    assert blocked_pads["status"] == "blocked"
+    assert any(
+        f["kind"] == "fallback_fab" and f["status"] == "blocked" for f in blocked_pads["findings"]
+    )
+
+    # 4c. Proxy-hull overlap without pad overlap -> fallback_courtyard (review)
+    hull_overlap = _assembly(
+        _fp("M1", 0, fab="", court="", other=silk + pad),
+        _fp("U1", 2.4, 0),
+    )
+    assert hull_overlap["status"] == "review"
+    assert any(
+        f["kind"] == "fallback_courtyard" and f["status"] == "review"
+        for f in hull_overlap["findings"]
+    )
+    assert hull_overlap["unknown"][0]["fallback"]["nearest_ref"] == "U1"
+    assert hull_overlap["unknown"][0]["fallback"]["nearest_gap_mm"] == 0.0
+
+    # 4d. Unsupported custom pad cannot fall back -> stays unchecked
+    bad_custom = _assembly(
+        _fp(
+            "K1",
+            0,
+            fab="",
+            other='(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu"))',
+        )
+    )
+    assert bad_custom["status"] == "unchecked"
+    assert "fallback" not in bad_custom["unknown"][0]
 
 
 def test_corrupt_or_unsupported_copper_cannot_be_reported_clean():

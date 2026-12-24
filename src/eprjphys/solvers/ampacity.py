@@ -41,6 +41,51 @@ def _terminal(p):
     return f"{p.refdes}.{p.pin}"
 
 
+def _as_pads(terminal):
+    return (terminal,) if hasattr(terminal, "refdes") else tuple(terminal)
+
+
+def _resolve_terminal(by_id, token):
+    pads = tuple(by_id.get(token, ()))
+    if not pads:
+        raise ValueError(f"unknown terminal {token}")
+    pad_nets = {p.net for p in pads}
+    if len(pad_nets) != 1 or not next(iter(pad_nets)):
+        raise ValueError(f"ambiguous terminal {token}")
+    return pads
+
+
+def _layer_pads(pads, layer):
+    return [p for p in pads if p.layer == layer or (p.plated and p.drill_mm > 0)]
+
+
+def _primary_layer(a_pads, b_pads, stack_names):
+    if not stack_names:
+        return a_pads[0].layer, []
+    a_layers = [level for level in stack_names if _layer_pads(a_pads, level)]
+    b_layers = [level for level in stack_names if _layer_pads(b_pads, level)]
+    common = [level for level in stack_names if level in a_layers and level in b_layers]
+    if not common:
+        return a_pads[0].layer, []
+    all_a = {p.layer for p in a_pads}
+    all_b = {p.layer for p in b_pads}
+    if len(all_a) == 1 and all_a == all_b and next(iter(all_a)) in common:
+        return next(iter(all_a)), common
+    a_native = {p.layer for p in a_pads if p.layer in common}
+    b_native = {p.layer for p in b_pads if p.layer in common}
+    common_native = [level for level in common if level in a_native and level in b_native]
+    outer = {stack_names[0], stack_names[-1]}
+    for pool in (
+        [level for level in common_native if level in outer],
+        common_native,
+        [level for level in common if level in outer],
+        common,
+    ):
+        if pool:
+            return pool[0], common
+    return common[0], common
+
+
 def _corridor(island, start, end):
     """Largest round probe that can travel continuously between terminal surfaces.
 
@@ -66,20 +111,35 @@ def _corridor(island, start, end):
 
 
 def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
-    layer = a.layer
+    a_pads, b_pads = _as_pads(a), _as_pads(b)
+    layers = board.copper_layers()
+    stack_names = [s.name for s in layers]
+    layer, common_layers = _primary_layer(a_pads, b_pads, stack_names)
+    start_union = sh.union_all([pad_shape(p) for p in a_pads])
+    end_union = sh.union_all([pad_shape(p) for p in b_pads])
     result = {
-        "net": a.net,
-        "from": _terminal(a),
-        "to": _terminal(b),
+        "net": a_pads[0].net,
+        "from": _terminal(a_pads[0]),
+        "to": _terminal(b_pads[0]),
         "layer": layer,
         "demand_a": amps,
         "status": "unknown",
     }
-    if layer != b.layer:
+    if not start_union.is_empty and not end_union.is_empty:
+        pad_gap = float(start_union.distance(end_union))
+        if math.isfinite(pad_gap):
+            result["pad_gap_mm"] = round(pad_gap, 3)
+    is_multi_pad = len(a_pads) > 1 or len(b_pads) > 1
+    if is_multi_pad:
+        result["terminal_pads"] = [len(a_pads), len(b_pads)]
+    a_layers = [level for level in stack_names if _layer_pads(a_pads, level)]
+    b_layers = [level for level in stack_names if _layer_pads(b_pads, level)]
+    if len(layers) < 2 or not a_layers or not b_layers:
+        return dict(result, reason="unknown stackup or layer order")
+    if not common_layers:
         return dict(result, reason="layer change: check barrel plating and current sharing")
-    layers = board.copper_layers()
     metal = next((s for s in layers if s.name == layer), None)
-    if not metal or len(layers) < 2:
+    if not metal:
         return dict(result, reason="unknown stackup or layer order")
     inner = metal not in (layers[0], layers[-1])
     t = copper_um or metal.thickness_m * 1e6
@@ -99,17 +159,26 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
         result["required_mm"] = math.ceil(required * 1000) / 1000
         if required > 10:
             return dict(result, reason="required width outside correlation range")
-    start, end = pad_shape(a), pad_shape(b)
+    a_layer_pads = _layer_pads(a_pads, layer)
+    b_layer_pads = _layer_pads(b_pads, layer)
+    start = sh.union_all([pad_shape(p) for p in a_layer_pads])
+    end = sh.union_all([pad_shape(p) for p in b_layer_pads])
     islands = [
         p
-        for p in parallel_copper.drilled(atlas, board, a.net, layer)
+        for p in parallel_copper.drilled(atlas, board, a_pads[0].net, layer)
         if p.intersection(start).area > 0 and p.intersection(end).area > 0
     ]
     if not islands:
+        if is_multi_pad:
+            result["connected_pads"] = [0, 0]
         return dict(result, reason="no continuous single-layer copper; check opens and vias")
     (width, xy), island = max(
         ((_corridor(p, start, end), p) for p in islands), key=lambda pair: pair[0][0]
     )
+    if is_multi_pad:
+        n_a = sum(1 for p in a_layer_pads if island.intersection(pad_shape(p)).area > 0)
+        n_b = sum(1 for p in b_layer_pads if island.intersection(pad_shape(p)).area > 0)
+        result["connected_pads"] = [n_a, n_b]
     capacity = unit * width**0.725
     result.update(
         width_mm=round(width, 5),
@@ -260,30 +329,60 @@ def screen_board(
     rows, stages, gaps = [], [], []
     used_loads = set()
 
+    stack_names = [s.name for s in board.copper_layers()]
+    explicit_paths = []
+
+    def _unique_terminal_reps(pad_list):
+        grouped = defaultdict(list)
+        for p in pad_list:
+            tok = _terminal(p)
+            if len({q.net for q in by_id[tok]}) != 1:
+                return []
+            grouped[tok].append(p)
+        return [grouped[tok][0] for tok in sorted(grouped)]
+
     def add(role, a, b, current, source):
+        a_pads, b_pads = _as_pads(a), _as_pads(b)
+        layer, common_layers = _primary_layer(a_pads, b_pads, stack_names)
         row = _assessment(
-            atlas, board, a, b, current, rise, thickness.get(a.layer), heating=heating
+            atlas, board, a_pads, b_pads, current, rise, thickness.get(layer), heating=heating
         )
+        has_pth = any(p.plated and p.drill_mm for p in (*a_pads, *b_pads))
         if (
-            a.plated
-            and a.drill_mm
-            or b.plated
-            and b.drill_mm
-            or a.layer != b.layer
+            has_pth
+            or (len(stack_names) >= 2 and len(common_layers) != 1)
             or row.get("reason", "").startswith("no continuous")
         ):
             row["multilayer"] = parallel_copper.assess(
-                atlas, board, a, b, current, rise, thickness, plating_um, _corridor, islands
+                atlas,
+                board,
+                a_pads,
+                b_pads,
+                current,
+                rise,
+                thickness,
+                plating_um,
+                _corridor,
+                islands,
             )
         rows.append(dict(row, role=role, source=source))
 
     for left, right, v in paths:
-        if len(by_id[left]) != 1 or len(by_id[right]) != 1:
-            raise ValueError(f"unknown or ambiguous pad pair {left}, {right}")
-        a, b = by_id[left][0], by_id[right][0]
-        if a.net != b.net or left == right:
+        a_pads = _resolve_terminal(by_id, left)
+        b_pads = _resolve_terminal(by_id, right)
+        if a_pads[0].net != b_pads[0].net or left == right:
             raise ValueError("explicit paths require distinct pads on one net")
-        add("explicit", a, b, _positive(v), "specified path")
+        add("explicit", a_pads, b_pads, _positive(v), "specified path")
+        explicit_paths.append(
+            (
+                a_pads[0].net,
+                frozenset({left, right}),
+                left,
+                right,
+                a_pads[0].refdes,
+                b_pads[0].refdes,
+            )
+        )
 
     converters = [identify_converter(part, attached, grounds) for part in parts.values()]
     coils = {s.coil for s in converters if s and s.coil}
@@ -340,30 +439,32 @@ def screen_board(
             )
 
         def pair(role, left, right, net, current, ref=ref, source=source):
-            starts, ends = contacts[left, net], contacts[right, net]
+            starts = _unique_terminal_reps(contacts[left, net])
+            ends = _unique_terminal_reps(contacts[right, net])
             if left == ref and role in {"input_return", "load"}:
                 starts = stage_contacts(
                     parts[left], starts, "ground" if role == "input_return" else "output"
                 )
                 if starts and len(ends) == 1:
+                    end_pads = by_id[_terminal(ends[0])]
                     for terminal in starts:
-                        add(role, terminal, ends[0], current, source)
+                        add(role, by_id[_terminal(terminal)], end_pads, current, source)
                     return
             if len(starts) != 1 or len(ends) != 1:
                 gaps.append(f"{ref} {role}: ambiguous or missing contacts on {net}")
                 return
-            add(role, starts[0], ends[0], current, source)
+            add(role, by_id[_terminal(starts[0])], by_id[_terminal(ends[0])], current, source)
 
         def reservoir(role, terminal, net, ground, current, ref=ref, source=source):
             candidates = [
                 p
                 for dev in attached[net]
                 if dev.kind == "capacitor" and ground in nets(dev)
-                for p in contacts[dev.ref, net]
+                for p in _unique_terminal_reps(contacts[dev.ref, net])
             ]
             if not candidates:
                 return None
-            starts = contacts[terminal, net]
+            starts = _unique_terminal_reps(contacts[terminal, net])
             if terminal == ref:
                 starts = stage_contacts(
                     parts[terminal], starts, "input" if role == "input" else "output"
@@ -373,18 +474,25 @@ def screen_board(
                 return None
             choices = []
             for a in starts:
+                a_pads = by_id[_terminal(a)]
                 paths_to_caps = []
                 for b in candidates:
-                    route = atlas.route_exact(a, b)
-                    if route is None:
+                    b_pads = by_id[_terminal(b)]
+                    routes = [
+                        r.length
+                        for pa in a_pads
+                        for pb in b_pads
+                        if (r := atlas.route_exact(pa, pb)) is not None
+                    ]
+                    if not routes:
                         gaps.append(f"{_terminal(b)}: no route from {_terminal(a)}")
                     else:
-                        paths_to_caps.append((route.length, b))
+                        paths_to_caps.append((min(routes), b))
                 if not paths_to_caps:
                     continue
                 distance, b = min(paths_to_caps, key=lambda row: (row[0], _terminal(row[1])))
                 choices.append((distance, b))
-                add(role, a, b, current, source)
+                add(role, a_pads, by_id[_terminal(b)], current, source)
                 rows[-1].update(
                     route_mm=round(distance, 4),
                     selection="nearest routed reservoir",
@@ -412,9 +520,108 @@ def screen_board(
             gaps.append(f"{ref}: verify simultaneous sharing of common feeder and return sections")
         # Full output current is a conditional conduction envelope, not a waveform estimate.
         if stage.kind not in {"buck", "power_switch", "ldo"}:
-            gaps.append(
-                f"{ref}: input current needs conversion ratio and efficiency; use explicit paths"
+            supply_ref = (
+                stage.coil if stage.kind == "boost" and stage.coil else (stage.high_side or ref)
             )
+            in_reps = _unique_terminal_reps(contacts[supply_ref, stage.src])
+            if supply_ref == ref:
+                in_reps = stage_contacts(parts[ref], in_reps, "input")
+            in_terms = [_terminal(p) for p in in_reps]
+
+            rtn_ref = stage.low_side or ref
+            ret_reps = _unique_terminal_reps(contacts[rtn_ref, stage.ground_in])
+            if rtn_ref == ref:
+                ret_reps = stage_contacts(parts[ref], ret_reps, "ground")
+            ret_terms = [_terminal(p) for p in ret_reps]
+
+            matched = []
+            seen_matched = set()
+            missing_nets = []
+
+            def _record_match(
+                ep_net, ep_left, ep_right, _seen=seen_matched, _out=matched
+            ):
+                key = (ep_net, ep_left, ep_right)
+                if key not in _seen:
+                    _seen.add(key)
+                    _out.append({"net": ep_net, "from": ep_left, "to": ep_right})
+
+            if not in_terms:
+                missing_nets.append(stage.src)
+            else:
+                for term in in_terms:
+                    hits = [
+                        (ep_net, ep_left, ep_right)
+                        for ep_net, endpoints, ep_left, ep_right, ra, rb in explicit_paths
+                        if ep_net == stage.src and term in endpoints and ra != rb
+                    ]
+                    if hits:
+                        for hit in hits:
+                            _record_match(*hit)
+                    else:
+                        missing_nets.append(stage.src)
+
+            if not ret_terms:
+                missing_nets.append(stage.ground_in)
+            else:
+                for term in ret_terms:
+                    hits = [
+                        (ep_net, ep_left, ep_right)
+                        for ep_net, endpoints, ep_left, ep_right, ra, rb in explicit_paths
+                        if ep_net == stage.ground_in and term in endpoints and ra != rb
+                    ]
+                    if hits:
+                        for hit in hits:
+                            _record_match(*hit)
+                    else:
+                        missing_nets.append(stage.ground_in)
+
+            if stage.switch and stage.coil:
+                coil_sw_terms = {
+                    _terminal(p)
+                    for p in _unique_terminal_reps(contacts[stage.coil, stage.switch])
+                }
+                sw_peers = [
+                    peer
+                    for peer in dict.fromkeys(
+                        (supply_ref, stage.low_side or (ref if stage.kind == "boost" else ""))
+                    )
+                    if peer and peer != stage.coil
+                ]
+                for peer_ref in sw_peers:
+                    peer_terms = {
+                        _terminal(p)
+                        for p in _unique_terminal_reps(contacts[peer_ref, stage.switch])
+                    }
+                    hits = [
+                        (ep_net, ep_left, ep_right)
+                        for ep_net, endpoints, ep_left, ep_right, _, _ in explicit_paths
+                        if ep_net == stage.switch
+                        and (endpoints & coil_sw_terms)
+                        and (endpoints & peer_terms)
+                    ]
+                    if coil_sw_terms and peer_terms and hits:
+                        for hit in hits:
+                            _record_match(*hit)
+                    else:
+                        missing_nets.append(stage.switch)
+
+            if in_terms and ret_terms and not missing_nets:
+                stages[-1]["input_coverage"] = "explicit_paths"
+                stages[-1]["explicit_input_paths"] = sorted(
+                    matched, key=lambda r: (r["net"], r["from"], r["to"])
+                )
+            elif matched:
+                missing_label = ", ".join(sorted(set(missing_nets)))
+                gaps.append(
+                    f"{ref}: input current needs conversion ratio and efficiency; "
+                    f"missing explicit paths on {missing_label}"
+                )
+            else:
+                gaps.append(
+                    f"{ref}: input current needs conversion ratio and efficiency; "
+                    "use explicit paths"
+                )
             continue
         supply = stage.high_side or ref
         bypass = reservoir("input", supply, stage.src, stage.ground_in, amps)
@@ -476,9 +683,16 @@ def screen_board(
                             )
                         )
                 for src, dst, n, role in legs:
-                    a, b = contacts[src, n], contacts[dst, n]
+                    a = _unique_terminal_reps(contacts[src, n])
+                    b = _unique_terminal_reps(contacts[dst, n])
                     if len(a) == len(b) == 1:
-                        add(role, a[0], b[0], demand, f"{ref}: specified feeder envelope")
+                        add(
+                            role,
+                            by_id[_terminal(a[0])],
+                            by_id[_terminal(b[0])],
+                            demand,
+                            f"{ref}: specified feeder envelope",
+                        )
                     else:
                         gaps.append(f"{src} to {dst}: ambiguous contacts on {n}")
             if count != 1:

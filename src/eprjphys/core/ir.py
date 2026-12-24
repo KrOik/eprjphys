@@ -7,6 +7,7 @@ of JLC EDA or KiCad file quirks.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,6 +71,16 @@ class TraceSegment:
     width_mm: float
     # ARC facets and poured strokes are copper, never addressable LINE primitives.
     editable: bool = field(default=True, compare=False, repr=False)
+    is_arc: bool = field(default=False, compare=False, repr=False)
+    arc_id: int | None = field(default=None, compare=False, repr=False)
+    arc_mid_mm: Point2D | None = field(default=None, compare=False, repr=False)
+    arc_length_mm: float | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def path_length_mm(self) -> float:
+        if self.arc_length_mm is not None:
+            return float(self.arc_length_mm)
+        return math.hypot(self.end_mm[0] - self.start_mm[0], self.end_mm[1] - self.start_mm[1])
 
 
 @dataclass(frozen=True, slots=True)

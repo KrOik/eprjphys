@@ -30,6 +30,7 @@ from eprjphys.adapters.jlc_eprj3 import (
     _tessellate_circle_mm,
 )
 from eprjphys.core.ir import (
+    BoardDesignRules,
     BoardGeometry,
     BoardOutline,
     Component,
@@ -195,27 +196,36 @@ def _xy(node: SExpr | None) -> Point2D | None:
     return (nums[0], _flip_y(nums[1]))
 
 
-def _arc_points(
+def _arc_geometry(
     start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = _ARC_CHORD_ERROR_MM
-) -> list[Point2D]:
-    """Tessellate a 3-point arc (Y-up coords), returning points from `start` to `end`."""
+) -> tuple[list[Point2D], float]:
+    """Tessellate a 3-point arc (Y-up coords), returning ``(points, exact_arc_length_mm)``."""
     ax, ay = start
     bx, by = mid
     cx, cy = end
     d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
     if abs(d) < 1.0e-12:
-        return [start, end]
+        return [start, end], math.dist(start, end)
     a2 = ax * ax + ay * ay
     b2 = bx * bx + by * by
     c2 = cx * cx + cy * cy
     ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
     uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+    radius = math.hypot(ax - ux, ay - uy)
     a_s = math.atan2(ay - uy, ax - ux)
     two_pi = 2.0 * math.pi
     d_m = (math.atan2(by - uy, bx - ux) - a_s) % two_pi
     d_e = (math.atan2(cy - uy, cx - ux) - a_s) % two_pi
     sweep = d_e if d_m <= d_e else d_e - two_pi
-    return [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), error_mm)]
+    pts = [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), error_mm)]
+    return pts, radius * abs(sweep)
+
+
+def _arc_points(
+    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = _ARC_CHORD_ERROR_MM
+) -> list[Point2D]:
+    """Tessellate a 3-point arc (Y-up coords), returning points from `start` to `end`."""
+    return _arc_geometry(start, mid, end, error_mm=error_mm)[0]
 
 
 def _pts_ring(node: SExpr | None) -> list[Point2D]:
@@ -551,6 +561,13 @@ def _resolve_source_path(path: Path) -> Path:
     return path
 
 
+def _pos_rule_mm(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    return val if math.isfinite(val) and val > 0.0 else None
+
+
 def _project_data(board, root, path):
     import json
     from fnmatch import fnmatchcase
@@ -558,13 +575,21 @@ def _project_data(board, root, path):
     from eprjphys.core.interface_profiles import parse_net_class
     from eprjphys.core.ir import AssemblyVariantSpec
 
-    settings = {}
+    project_data: dict = {}
     if path.is_file():
         try:
-            settings = json.loads(path.read_text(encoding="utf-8-sig")).get("net_settings", {})
+            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                project_data = loaded
         except (ValueError, OSError) as exc:
             board.parse_warnings.append(f"Invalid KiCad net settings: {exc}")
-    classes = {c["name"]: c for c in settings.get("classes") or [] if c.get("name")}
+    raw_settings = project_data.get("net_settings")
+    settings = raw_settings if isinstance(raw_settings, dict) else {}
+    classes = {
+        c["name"]: c
+        for c in (settings.get("classes") or [])
+        if isinstance(c, dict) and c.get("name")
+    }
     assigned = settings.get("netclass_assignments") or {}
     patterns = settings.get("netclass_patterns") or []
     members = {n: set(c.get("nets") or []) for n, c in classes.items()}
@@ -576,7 +601,9 @@ def _project_data(board, root, path):
             names = [
                 p["netclass"]
                 for p in patterns
-                if p.get("netclass") and fnmatchcase(net, p.get("pattern", ""))
+                if isinstance(p, dict)
+                and p.get("netclass")
+                and fnmatchcase(net, p.get("pattern", ""))
             ]
         for n in names:
             members.setdefault(n, set()).add(net)
@@ -584,6 +611,60 @@ def _project_data(board, root, path):
         if n == "Default":
             ns.update(set(board.nets) - set().union(*members.values()))
         board.net_classes.append(parse_net_class(n, ns, classes.get(n)))
+
+    board_cfg = project_data.get("board")
+    design_cfg = board_cfg.get("design_settings") if isinstance(board_cfg, dict) else None
+    rules_cfg = design_cfg.get("rules") if isinstance(design_cfg, dict) else None
+    if not isinstance(rules_cfg, dict):
+        rules_cfg = {}
+    default_cls = classes.get("Default") if isinstance(classes.get("Default"), dict) else {}
+    default_clearance_mm = _pos_rule_mm(default_cls.get("clearance"))
+    default_trace_width_mm = _pos_rule_mm(default_cls.get("track_width"))
+    default_via_pad_mm = _pos_rule_mm(default_cls.get("via_diameter"))
+    default_via_drill_mm = _pos_rule_mm(default_cls.get("via_drill"))
+    min_clearance_mm = _pos_rule_mm(rules_cfg.get("min_clearance"))
+    if min_clearance_mm is None:
+        min_clearance_mm = default_clearance_mm
+    min_trace_width_mm = _pos_rule_mm(rules_cfg.get("min_track_width"))
+    if min_trace_width_mm is None:
+        min_trace_width_mm = default_trace_width_mm
+    min_via_pad_mm = _pos_rule_mm(rules_cfg.get("min_via_diameter"))
+    if min_via_pad_mm is None:
+        min_via_pad_mm = default_via_pad_mm
+    min_via_drill_mm = _pos_rule_mm(rules_cfg.get("min_through_hole_diameter"))
+    if min_via_drill_mm is None:
+        min_via_drill_mm = default_via_drill_mm
+    edge_clearance_mm = _pos_rule_mm(rules_cfg.get("min_copper_edge_clearance"))
+    hole_clearance_mm = _pos_rule_mm(rules_cfg.get("min_hole_clearance"))
+    min_annular_ring_mm = _pos_rule_mm(rules_cfg.get("min_via_annular_width"))
+    if any(
+        val is not None
+        for val in (
+            min_via_drill_mm,
+            default_via_drill_mm,
+            min_via_pad_mm,
+            default_via_pad_mm,
+            min_clearance_mm,
+            hole_clearance_mm,
+            min_trace_width_mm,
+            default_trace_width_mm,
+            edge_clearance_mm,
+            min_annular_ring_mm,
+        )
+    ):
+        board.design_rules = BoardDesignRules(
+            min_via_drill_mm=min_via_drill_mm,
+            default_via_drill_mm=default_via_drill_mm,
+            min_via_pad_mm=min_via_pad_mm,
+            default_via_pad_mm=default_via_pad_mm,
+            min_clearance_mm=min_clearance_mm,
+            hole_clearance_mm=hole_clearance_mm,
+            min_trace_width_mm=min_trace_width_mm,
+            default_trace_width_mm=default_trace_width_mm,
+            source="kicad_pro",
+            edge_clearance_mm=edge_clearance_mm,
+            min_annular_ring_mm=min_annular_ring_mm,
+        )
     variants = {}
     for node in [root, *_children(root, "footprint")]:
         ref = _footprint_text(node, "reference")
@@ -724,6 +805,7 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
     polygons: list[CopperPolygon] = []
     pours: list[PourRegion] = []
     keepouts: list[KeepoutRegion] = []
+    next_arc_id = 1
 
     for item in root[1:]:
         if not isinstance(item, list):
@@ -739,24 +821,49 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
             end = _xy(_child(item, "end"))
             if start is None or end is None:
                 continue
+            seg_width = max(width, 1.0e-4)
             if head == "arc":
                 mid = _xy(_child(item, "mid"))
-                pts = (
-                    _arc_points(start, mid, end, error_mm=0.001)
-                    if mid is not None
-                    else [start, end]
-                )
+                if mid is None:
+                    warnings.append(
+                        f"KiCad arc on layer {layer!r} (net {net!r}) missing 'mid'; "
+                        "falling back to straight chord."
+                    )
+                    pts = [start, end]
+                    arc_len: float | None = None
+                else:
+                    pts, arc_len = _arc_geometry(start, mid, end, error_mm=0.001)
+                chords = [
+                    (a, b) for a, b in zip(pts, pts[1:], strict=False) if math.dist(a, b) > 1.0e-9
+                ]
+                if chords:
+                    aid = next_arc_id
+                    next_arc_id += 1
+                    per_chord_len = (arc_len / len(chords)) if arc_len is not None else None
+                    for a, b in chords:
+                        traces.append(
+                            TraceSegment(
+                                net=net,
+                                layer=layer,
+                                start_mm=a,
+                                end_mm=b,
+                                width_mm=seg_width,
+                                editable=False,
+                                is_arc=True,
+                                arc_id=aid,
+                                arc_mid_mm=mid,
+                                arc_length_mm=per_chord_len,
+                            )
+                        )
             else:
-                pts = [start, end]
-            for a, b in zip(pts, pts[1:], strict=False):
-                if math.dist(a, b) > 1.0e-9:
+                if math.dist(start, end) > 1.0e-9:
                     traces.append(
                         TraceSegment(
                             net=net,
                             layer=layer,
-                            start_mm=a,
-                            end_mm=b,
-                            width_mm=max(width, 1.0e-4),
+                            start_mm=start,
+                            end_mm=end,
+                            width_mm=seg_width,
                         )
                     )
         elif head == "via":

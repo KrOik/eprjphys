@@ -31,19 +31,33 @@ def drilled(atlas, board, net, layer):
     return [g for g in sh.get_parts(copper) if g.area > 0]
 
 
+def _as_pads(terminal):
+    return (terminal,) if hasattr(terminal, "refdes") else tuple(terminal)
+
+
+def _layer_pads(pads, layer):
+    return [p for p in pads if p.layer == layer or (p.plated and p.drill_mm > 0)]
+
+
+def _terminal_shape(pads, layer):
+    shapes = [pad_shape(p) for p in _layer_pads(pads, layer)]
+    return sh.union_all(shapes) if shapes else sh.GeometryCollection()
+
+
 def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
     """Parallel only for independent layer paths between both terminal lands.
     For series transfers retain one connected witness and account for its barrels.
     """
-    net = a.net
+    a_pads, b_pads = _as_pads(a), _as_pads(b)
     stack = board.copper_layers()
     names = [s.name for s in stack]
-    if len(names) < 2 or rise > 100 or not amps:
+    if not a_pads or not b_pads or len(names) < 2 or rise > 100 or not amps:
         return dict(status="unknown", reason="missing demand or unsupported stack/rise")
-    start, end = pad_shape(a), pad_shape(b)
+    net = a_pads[0].net
     links = defaultdict(set)
     sections = {}
-    ports = {"a": start, "b": end}
+    via_ports = {}
+    terminal_ports = {}
     vias = {}
     for i, v in enumerate(board.vias):
         if v.net != net or v.drill_mm <= 0 or v.plating_m <= 0 or v.pad_mm <= v.drill_mm:
@@ -53,20 +67,26 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
         lo, hi = sorted((names.index(v.start_layer), names.index(v.end_layer)))
         key = f"v{i}"
         vias[key] = (v, lo, hi)
-        ports[key] = sh.Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2)
+        via_ports[key] = sh.Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2)
 
     def link(x, y):
         links[x].add(y)
         links[y].add(x)
+
+    def port_geom(port, layer):
+        if port in ("a", "b"):
+            return terminal_ports.get((port, layer), sh.GeometryCollection())
+        return via_ports[port]
 
     def measure(key, x, y):
         i, shape = sections[key]
         metal = stack[i]
         inner = 0 < i < len(stack) - 1
         t = thickness.get(metal.name, metal.thickness_m * 1e6)
-        if not math.isfinite(t) or t <= 0 or ports[x].intersects(ports[y]):
+        px, py = port_geom(x, metal.name), port_geom(y, metal.name)
+        if not math.isfinite(t) or t <= 0 or px.is_empty or py.is_empty or px.intersects(py):
             return None
-        width, hint = probe(shape, ports[x], ports[y])
+        width, hint = probe(shape, px, py)
         unit = ipc2152_approx_current_a(t / 25.4 / 0.0254, rise, inner)
         capacity = min(17.5 if inner else 35, unit * width**0.725)
         return dict(
@@ -87,13 +107,16 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
     for i, layer in enumerate(names):
         if (net, layer) not in cache:
             cache[net, layer] = drilled(atlas, board, net, layer)
+        for port, pads in (("a", a_pads), ("b", b_pads)):
+            geom = _terminal_shape(pads, layer)
+            if not geom.is_empty:
+                terminal_ports[port, layer] = geom
         for k, shape in enumerate(cache[net, layer]):
             key = f"l{i}.{k}"
             sections[key] = i, shape
-            for port, pad in [("a", a), ("b", b)]:
-                if (layer == pad.layer or pad.drill_mm and pad.plated) and shape.intersection(
-                    ports[port]
-                ).area > 0:
+            for port in ("a", "b"):
+                geom = terminal_ports.get((port, layer))
+                if geom is not None and shape.intersection(geom).area > 0:
                     link(key, port)
     direct = sorted(links["a"] & links["b"])
     branches = {}
@@ -134,7 +157,7 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
     # multiplying one route by the via count. Find a single route through islands.
     for key, (i, shape) in sections.items():
         for port, (_, lo, hi) in vias.items():
-            if lo <= i <= hi and shape.intersection(ports[port]).area > 0:
+            if lo <= i <= hi and shape.intersection(via_ports[port]).area > 0:
                 link(key, port)
     prev = {"a": None}
     todo = deque(["a"])
