@@ -110,6 +110,8 @@ class DaemonStartTimeoutError(DaemonError):
 class DaemonStopRefusedError(DaemonError):
     """Raised when POST /control/stop returns 403 (CSRF) or 409 (busy/uncertain)."""
 
+    recovery_hints: list[str]
+
 
 @dataclass(frozen=True, slots=True)
 class DaemonConfig:
@@ -383,6 +385,23 @@ def _is_connection_refused(exc: BaseException) -> bool:
     return False
 
 
+def _legacy_status(data: Mapping[str, Any]) -> bool:
+    """Recognize the pre-ABI 0.4.0 lifecycle contract only for migration."""
+    return (
+        "abi_fingerprint" not in data
+        and data.get("version") in ("0.4.0", "0.4.0-dev")
+        and data.get("base_version") == "0.4.0"
+        and data.get("protocol_version") == 1
+        and isinstance(data.get("instance_id"), str)
+        and bool(data["instance_id"].strip())
+        and data.get("lifecycle_state") in ("READY", "DRAINING")
+        and isinstance(data.get("jobs"), dict)
+        and type(data.get("pending_requests")) is int
+        and type(data.get("active_plans")) is int
+        and type(data.get("has_uncertain")) is bool
+    )
+
+
 def status(
     config: DaemonConfig | None = None,
     *,
@@ -499,8 +518,13 @@ def status(
         or payload.get("host") not in (cfg.host, expected_host)
         or type(payload.get("port")) is not int
         or payload["port"] != cfg.port
-        or not isinstance(payload.get("abi_fingerprint"), str)
-        or not payload["abi_fingerprint"].strip()
+        or (
+            not _legacy_status(payload)
+            and (
+                not isinstance(payload.get("abi_fingerprint"), str)
+                or not payload["abi_fingerprint"].strip()
+            )
+        )
     ):
         return DaemonStatus(
             state="foreign_port",
@@ -563,6 +587,7 @@ def require_compatible(
     *,
     expected_abi: str | None = None,
     check_mcp: bool = True,
+    for_rollover: bool = False,
 ) -> None:
     """Reject a missing, replaced, draining or incompatible daemon before handing it work."""
     data = st.payload or {}
@@ -586,6 +611,14 @@ def require_compatible(
             code="DAEMON_IDENTITY_UNVERIFIED",
         )
     verify_listener(st)
+    if _legacy_status(data):
+        if for_rollover and cfg.mcp_profile is None:
+            # No MCP configuration flags or drain endpoint on this generation.
+            return
+        raise DaemonError(
+            "Legacy daemon requires an upgrade. Run eprjphys daemon start.",
+            code="DAEMON_ABI_MISMATCH",
+        )
     if not _abi_matches(st, expected_abi):
         raise DaemonError(
             f"Daemon ABI mismatch at {cfg.base_url}. Expected {expected_abi!r}, "
@@ -593,7 +626,9 @@ def require_compatible(
             "Use an unused --port or restart your own daemon when idle.",
             code="DAEMON_ABI_MISMATCH",
         )
-    if data.get("draining") or data.get("lifecycle_state") != "READY":
+    if (data.get("draining") or data.get("lifecycle_state") != "READY") and not (
+        for_rollover and data.get("lifecycle_state") == "DRAINING" and data.get("draining")
+    ):
         raise DaemonError(
             f"Daemon at {cfg.base_url} is draining or not ready. Retry after restart.",
             code="DAEMON_DRAINING",
@@ -697,7 +732,18 @@ def _abi_matches(st: DaemonStatus, expected_abi: str | None) -> bool:
         return True
     payload = st.payload or {}
     found = payload.get("abi_fingerprint")
-    return isinstance(found, str) and found == expected_abi
+    return (
+        isinstance(found, str)
+        and found == expected_abi
+        and (not st.version or st.version.removesuffix("-dev") == __version__.removesuffix("-dev"))
+    )
+
+
+def _needs_rollover(st: DaemonStatus, target_abi: str | None) -> bool:
+    if target_abi is None:
+        return False
+    data = st.payload or {}
+    return not _abi_matches(st, target_abi) or bool(data.get("draining"))
 
 
 def _start_locked(
@@ -1020,7 +1066,153 @@ def _is_daemon_quiescent(probe: DaemonStatus) -> bool:
     pending_req = int(payload.get("pending_requests", 0) or 0)
     active_plans = int(payload.get("active_plans", 0) or 0)
     has_uncertain = bool(payload.get("has_uncertain", False))
-    return active_req == 0 and pending_req == 0 and active_plans == 0 and not has_uncertain
+    jobs = payload.get("jobs") or {}
+    return not (
+        active_req
+        or pending_req
+        or active_plans
+        or has_uncertain
+        or jobs.get("running")
+        or jobs.get("queued")
+    )
+
+
+def _orphaned_reads(probe: DaemonStatus) -> list[str]:
+    """Only consider isolated computations after their clients have detached."""
+    data = probe.payload or {}
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    items = jobs.get("items")
+    clients = data.get("clients")
+    if (
+        not isinstance(items, list)
+        or not items
+        or not isinstance(clients, dict)
+        or any(clients.get(kind) for kind in ("eda", "cli", "mcp"))
+        or data.get("active_plans") != 0
+        or data.get("has_uncertain") is not False
+        or data.get("peer_count") != 0
+        or data.get("pending_requests") not in range(len(items) + 1)
+        or type(jobs.get("running")) is not int
+        or type(jobs.get("queued")) is not int
+        or jobs["running"] + jobs["queued"] != len(items)
+    ):
+        return []
+    ids = []
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or item.get("lane") not in ("interactive", "normal")
+            or item.get("subscribers") not in (0, 1)
+            or not isinstance(item.get("id"), str)
+            or not item["id"]
+        ):
+            return []
+        ids.append(item["id"])
+    return ids
+
+
+def _cancel_orphaned_reads(cfg: DaemonConfig, probe: DaemonStatus, instance: str) -> None:
+    ids = _orphaned_reads(probe)
+    if not ids or _legacy_status(probe.payload or {}):
+        # The pre-ABI scheduler only accepts cancellation from the original client.
+        return
+    verify_listener(probe)
+    opener = _loopback_opener()
+    deadline = time.monotonic() + cfg.stop_timeout_s
+    for jid in ids:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        request = urllib.request.Request(
+            f"{cfg.base_url}/api/v1/jobs/cancel",
+            data=json.dumps({"id": jid}).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "X-EprjPhys-Client-Id": "daemon-rollover",
+                "X-EprjPhys-Instance-Id": instance,
+            },
+        )
+        try:
+            with opener.open(request, timeout=min(cfg.status_timeout_s, remaining)) as resp:
+                resp.read(4096)
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            # The instance-bound stop below is authoritative, including a lost cancel reply.
+            return
+
+
+def _engine_process(st: DaemonStatus):
+    """Identify a dedicated Python engine, excluding embedded servers and test hosts."""
+    import psutil
+
+    if not st.pid or st.pid == os.getpid():
+        return None
+    try:
+        proc = psutil.Process(st.pid)
+        argv = proc.cmdline()
+    except (psutil.Error, OSError):
+        return None
+    if "-m" not in argv:
+        return None
+    start = argv.index("-m") + 1
+    if argv[start:start + 3] not in (
+        ["eprjphys", "daemon", "run"],
+        ["eprjphys", "engine", "foreground"],
+    ):
+        return None
+    return proc
+
+
+def _wait_for_exit(proc: Any, timeout: float) -> None:
+    import psutil
+
+    try:
+        proc.wait(timeout=timeout)
+    except psutil.TimeoutExpired as exc:
+        raise DaemonError("Engine did not exit.", code="DAEMON_STOP_TIMEOUT") from exc
+
+
+def recover_stuck(cfg: DaemonConfig, instance: str) -> dict[str, Any]:
+    """Explicit last resort for an old daemon whose abandoned solver ignores cancellation."""
+    from .lifecycle import startup_lock
+
+    with startup_lock(cfg.port):
+        before = status(cfg)
+        _require_instance(before, instance)
+        if before.state == "offline":
+            return {"ok": True, "already_offline": True}
+        require_compatible(before, cfg, check_mcp=False, for_rollover=True)
+        ids = _orphaned_reads(before)
+        if not ids or not _needs_rollover(before, get_abi_fingerprint()):
+            raise DaemonStopRefusedError(
+                "Recovery requires an outdated or draining daemon with only detached reads.",
+                code="DAEMON_BUSY",
+            )
+        proc = _engine_process(before)
+        if proc is None:
+            raise DaemonError("Not a standalone engine process.", code="DAEMON_IDENTITY_UNVERIFIED")
+        _cancel_orphaned_reads(cfg, before, instance)
+        time.sleep(min(1.0, cfg.stop_timeout_s))
+        try:
+            return stop(cfg, expected_instance=instance)
+        except DaemonStopRefusedError as exc:
+            if (
+                exc.code != "DAEMON_BUSY"
+                or exc.details.get("has_uncertain") is not False
+                or exc.details.get("active_plans") != 0
+            ):
+                raise
+        current = status(cfg)
+        _require_instance(current, instance)
+        if current.pid != before.pid or ids != _orphaned_reads(current):
+            raise DaemonError("Daemon work changed. Check status again.", code="DAEMON_BUSY")
+        verify_listener(current)
+        proc.terminate()
+        _wait_for_exit(proc, cfg.stop_timeout_s)
+        if status(cfg).state != "offline":
+            raise DaemonError("Endpoint is still occupied.", code="PORT_OCCUPIED")
+        return {"ok": True, "stopped": True, "offline_confirmed": True, "pid": proc.pid}
 
 
 def _drain_and_rollover_locked(
@@ -1035,7 +1227,7 @@ def _drain_and_rollover_locked(
 ) -> DaemonStatus:
     """Gracefully drain an older-ABI daemon, wait for port release, and spawn updated ABI."""
     current = status(cfg)
-    if current.state == "running" and _abi_matches(current, expected_abi):
+    if current.state == "running" and not _needs_rollover(current, expected_abi):
         require_compatible(current, cfg, expected_abi=expected_abi)
         return current
     if current.state == "foreign_port":
@@ -1048,12 +1240,15 @@ def _drain_and_rollover_locked(
 
     if current.state == "running":
         _require_instance(current, expected_instance)
-        require_compatible(current, cfg)
-        result = drain(cfg, expected_instance=expected_instance)
-        if not result["ok"]:
-            raise DaemonError(
-                "Daemon did not accept drain. Stop it manually when idle.", code="DRAIN_FAILED"
-            )
+        require_compatible(current, cfg, for_rollover=True)
+        previous_process = _engine_process(current)
+        data = current.payload or {}
+        if not data.get("draining") and not _legacy_status(data):
+            result = drain(cfg, expected_instance=expected_instance)
+            if not result["ok"]:
+                raise DaemonError(
+                    "Daemon did not accept drain. Stop it manually when idle.", code="DRAIN_FAILED"
+                )
         drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
         while True:
             probe = status(cfg)
@@ -1062,6 +1257,7 @@ def _drain_and_rollover_locked(
                 break
             remaining = drain_deadline - time.monotonic()
             if remaining <= 0:
+                _cancel_orphaned_reads(cfg, probe, expected_instance)
                 break
             time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
 
@@ -1077,8 +1273,22 @@ def _drain_and_rollover_locked(
                 if exc.code == "DAEMON_BUSY" and time.monotonic() < stop_retry_deadline:
                     time.sleep(min(cfg.poll_interval_s, 0.1))
                     continue
+                if exc.code == "DAEMON_BUSY":
+                    exc.recovery_hints = [
+                        "Wait for active work or cancel it in the panel, then retry daemon start."
+                    ]
+                    if _orphaned_reads(probe) and len(expected_instance) == 32 and all(
+                        char in "0123456789abcdef" for char in expected_instance
+                    ):
+                        exc.recovery_hints.append(
+                            "If detached reads are stuck, explicitly terminate this engine with "
+                            f"eprjphys daemon stop --host {cfg.host} --port {cfg.port} "
+                            f"--recover-stuck {expected_instance}"
+                        )
                 raise
 
+        if previous_process is not None:
+            _wait_for_exit(previous_process, cfg.stop_timeout_s)
         port_deadline = time.monotonic() + cfg.stop_timeout_s
         while not can_bind_loopback(cfg.host, cfg.port):
             remaining = port_deadline - time.monotonic()
@@ -1127,7 +1337,7 @@ def ensure_daemon(
         current = status(cfg)
         if current.state == "running":
             # Tunnel clients verify ABI and configuration without taking lifecycle ownership.
-            if cfg.mcp_profile is not None or _abi_matches(current, target_abi):
+            if cfg.mcp_profile is not None or not _needs_rollover(current, target_abi):
                 if (
                     target_abi is not None
                     or cfg.extra_args
@@ -1136,8 +1346,8 @@ def ensure_daemon(
                     require_compatible(current, cfg, expected_abi=target_abi)
                 return current
             assert target_abi is not None
-            # ABI drift permits a rollover only of this verified, compatible instance.
-            require_compatible(current, cfg)
+            # A prior attempt may have drained the daemon and timed out on a busy job.
+            require_compatible(current, cfg, for_rollover=True)
             assert current.payload is not None
             with startup_lock(cfg.port):
                 return _drain_and_rollover_locked(
@@ -1181,6 +1391,7 @@ __all__ = [
     "default_daemon_blas_threads",
     "drain",
     "ensure_daemon",
+    "recover_stuck",
     "require_compatible",
     "verify_listener",
     "start",

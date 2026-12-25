@@ -407,6 +407,7 @@ def _cmd_daemon(
     port: int,
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = True,
+    recover_stuck: str | None = None,
 ) -> dict[str, Any]:
     cfg = _daemon_config(host, port, enable_unsafe, dynamic_toolsets)
     if action == "start":
@@ -414,6 +415,8 @@ def _cmd_daemon(
     if action == "status":
         return daemon_mod.status(cfg).to_dict()
     if action == "stop":
+        if recover_stuck is not None:
+            return daemon_mod.recover_stuck(cfg, recover_stuck)
         return daemon_mod.stop(cfg)
     if action == "drain":
         return daemon_mod.drain(cfg)
@@ -1560,6 +1563,12 @@ def _add_daemon_subparsers(daemon_sub: Any) -> None:
     ):
         act_p = daemon_sub.add_parser(action_name, help=help_text)
         _add_endpoint_args(act_p)
+        if action_name == "stop":
+            act_p.add_argument(
+                "--recover-stuck",
+                metavar="INSTANCE_ID",
+                help="Terminate this outdated or draining engine only if detached reads are stuck.",
+            )
         _add_pretty_arg(act_p)
 
 
@@ -3070,6 +3079,7 @@ def _dispatch_cli_args(args: argparse.Namespace, *, pretty: bool) -> int:
             port=args.port,
             enable_unsafe=bool(getattr(args, "enable_unsafe", False)),
             dynamic_toolsets=bool(getattr(args, "dynamic_toolsets", False)),
+            recover_stuck=getattr(args, "recover_stuck", None),
         )
         failure = None
         if not result.get("ok") or result.get("state") in {"offline", "foreign_port", "error"}:

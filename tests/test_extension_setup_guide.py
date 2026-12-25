@@ -70,7 +70,9 @@ console.log(JSON.stringify(['', 'http://localhost:51515/', 'http://[::1]:51515']
     )
     for command, host in zip(commands, ["127.0.0.1", "localhost", "::1"], strict=True):
         port = "49620" if host == "127.0.0.1" else "51515"
-        assert command["install"] == f'uv tool install --python 3.12 "{wheel}"'
+        assert command["install"] == (
+            f'uv tool install --python 3.12 --reinstall-package eprjphys "{wheel}"'
+        )
         assert command["pip"] == f'py -3.12 -m pip install "{wheel}"'
         assert command["start"] == f"eprjphys daemon start --host {host} --port {port}"
         assert "AGENT-SETUP.md" in command["prompt"]

@@ -113,6 +113,118 @@ def test_daemon_and_health_share_identity_and_drain_admission(bridge):
     assert bridge.life.stopping
 
 
+def test_retry_after_interrupted_rollover_cancels_detached_read(bridge, monkeypatch):
+    from eprjphys.core.vault_crypto import vault_key_scope
+    from eprjphys.server.jobs import JobRejectedError
+    from eprjphys.solvers.worker_runner import current_cancel
+
+    cfg = daemon.DaemonConfig(port=bridge.port, poll_interval_s=0.02)
+    entered = threading.Event()
+    cancelled = threading.Event()
+
+    def solve():
+        entered.set()
+        if current_cancel.get().wait(8):
+            cancelled.set()
+
+    def run():
+        with (
+            vault_key_scope(bridge.ephemeral_vault_key),
+            pytest.raises(JobRejectedError, match="CANCELLED"),
+        ):
+            bridge.scheduler.run("old-panel", "analysis", solve)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert entered.wait(2)
+    assert daemon.drain(cfg)["draining"]
+    assert daemon._needs_rollover(daemon.status(cfg), bridge.abi_fingerprint)
+    monkeypatch.setattr(daemon, "can_bind_loopback", lambda *_: bridge.life.stopping)
+    started = []
+    monkeypatch.setattr(daemon, "_start_locked", lambda *_a, **_kw: started.append(True))
+    daemon.ensure_daemon(cfg, expected_abi="fresh", drain_timeout_s=0.1)
+    worker.join(2)
+    assert cancelled.is_set() and not worker.is_alive()
+    assert bridge.life.stopping and started == [True]
+
+
+def test_orphan_recovery_protects_writes_and_live_clients(bridge):
+    st = daemon.status(port=bridge.port)
+    item = {"id": "read", "lane": "interactive", "subscribers": 1}
+    jobs = {"running": 1, "queued": 0, "items": [item]}
+    data = {**st.payload, "jobs": jobs, "pending_requests": 1}
+    assert daemon._orphaned_reads(replace(st, payload=data)) == ["read"]
+    for fields in (
+        {"active_plans": 1}, {"has_uncertain": True}, {"peer_count": 1},
+        {"pending_requests": 2}, {"clients": {"eda": 1}}, {"clients": {"mcp": 1}},
+        {"jobs": {**jobs, "items": [{**item, "lane": "write"}]}},
+        {"jobs": {**jobs, "items": [{**item, "subscribers": 2}]}},
+    ):
+        assert not daemon._orphaned_reads(replace(st, payload={**data, **fields}))
+
+
+@pytest.mark.parametrize("change", ["none", "instance", "write", "subscriber", "pid"])
+def test_explicit_recovery_rechecks_target_and_work(bridge, monkeypatch, change):
+    from unittest.mock import Mock
+
+    cfg = daemon.DaemonConfig(port=bridge.port, stop_timeout_s=0.01)
+    initial = daemon.status(cfg)
+    item = {"id": "stuck", "lane": "normal", "subscribers": 0}
+    jobs = {"running": 1, "queued": 0, "items": [item]}
+    data = {**initial.payload, "jobs": jobs, "draining": True, "lifecycle_state": "DRAINING"}
+    old = replace(initial, payload=data)
+    updated = {**data}
+    if change == "instance":
+        updated["instance_id"] = "other"
+    if change == "write":
+        updated["jobs"] = {**jobs, "items": [{**item, "lane": "write"}]}
+    if change == "subscriber":
+        updated["clients"] = {"eda": 1}
+    new = replace(old, payload=updated, pid=123 if change == "pid" else old.pid)
+    probes = iter([old, new, replace(old, state="offline")])
+    proc = Mock(pid=old.pid)
+    monkeypatch.setattr(daemon, "_engine_process", lambda _: proc)
+    monkeypatch.setattr(daemon, "status", lambda _: next(probes))
+    monkeypatch.setattr(daemon, "_cancel_orphaned_reads", Mock())
+    busy = daemon.DaemonStopRefusedError(
+        "busy", code="DAEMON_BUSY", details={"has_uncertain": False, "active_plans": 0}
+    )
+    monkeypatch.setattr(daemon, "stop", Mock(side_effect=busy))
+    if change == "none":
+        assert daemon.recover_stuck(cfg, data["instance_id"])["offline_confirmed"]
+        proc.terminate.assert_called_once()
+    else:
+        with pytest.raises(daemon.DaemonError):
+            daemon.recover_stuck(cfg, data["instance_id"])
+        proc.terminate.assert_not_called()
+
+
+def test_pre_abi_daemon_can_be_replaced_but_never_reused(bridge, monkeypatch):
+    from eprjphys.server.http_bridge import _BridgeRequestHandler
+
+    cfg = daemon.DaemonConfig(port=bridge.port, poll_interval_s=0.02)
+    original = _BridgeRequestHandler._build_daemon_status_payload
+
+    def legacy(handler):
+        payload = original(handler)
+        for key in ("abi_fingerprint", "enable_unsafe", "dynamic_toolsets", "draining"):
+            del payload[key]
+        return {**payload, "version": "0.4.0-dev", "base_version": "0.4.0"}
+
+    monkeypatch.setattr(_BridgeRequestHandler, "_build_daemon_status_payload", legacy)
+    old = daemon.status(cfg)
+    assert old.state == "running"
+    with pytest.raises(daemon.DaemonError, match="Legacy"):
+        daemon.require_compatible(old, cfg)
+    assert not daemon._legacy_status({**old.payload, "instance_id": ""})
+    assert not daemon._legacy_status({**old.payload, "version": "0.4.1"})
+    monkeypatch.setattr(daemon, "drain", lambda *_a, **_kw: pytest.fail("legacy has no drain"))
+    monkeypatch.setattr(daemon, "can_bind_loopback", lambda *_: bridge.life.stopping)
+    monkeypatch.setattr(daemon, "_start_locked", lambda *_a, **_kw: "new")
+    assert daemon.ensure_daemon(cfg) == "new"
+    assert bridge.life.stopping
+
+
 def test_configuration_source_and_mcp_agent_checks(bridge):
     cfg = daemon.DaemonConfig(port=bridge.port)
     status = daemon.status(cfg)
