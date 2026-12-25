@@ -899,3 +899,62 @@ def test_kicad_patched_board_whatif_roundtrip(enable_trace_widening, tmp_path: P
     assert patched.traces_on_net("+5V")[0].width_mm == 2.0
     assert patched.vias[-1].end_layer == "In1.Cu"
     assert board.traces_on_net("+5V")[0].width_mm == 1.0
+
+
+def test_kicad_graceful_degradation_diagnostics_and_sexpr_error_location(tmp_path: Path) -> None:
+    from eprjphys.adapters.kicad_pcb import _land_outline, parse_sexpr
+
+    # 1. S-expr syntax errors carry actionable line/col diagnostics.
+    with pytest.raises(ValueError, match=r"Unbalanced '\('"):
+        parse_sexpr("(kicad_pcb\n  (segment (start 0 0))")
+    with pytest.raises(ValueError, match=r"line 2, col 15"):
+        parse_sexpr("(kicad_pcb\n  (segment 1)))")
+    with pytest.raises(ValueError, match=r"line 1, col 12"):
+        parse_sexpr("(kicad_pcb))")
+
+    # 2. Pure-math pad outline supports rect / roundrect / oval / circle with rotation.
+    for w, h, radius in ((2.0, 1.0, 0.0), (2.0, 1.0, 0.25), (2.0, 1.0, 0.5), (1.0, 1.0, 0.5)):
+        ring = _land_outline(x=10.0, y=-5.0, w=w, h=h, angle=35.0, radius=radius)
+        assert ring is not None and len(ring) >= 4
+        assert all(math.isfinite(px) and math.isfinite(py) for px, py in ring)
+
+    # 3. Malformed / future-version primitives degrade gracefully with actionable warnings
+    #    naming layer / component / primitive context without dropping valid geometry.
+    noisy_pcb = """
+(kicad_pcb (version 20270101) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "VDD")
+  (gr_rect (start 0 0) (end 20 10) (layer "Edge.Cuts"))
+  (segment (start 1 2) (end 9 2) (width 0.3) (layer "F.Cu") (net 1))
+  (segment (start bad 2) (end 9 2) (width 0.3) (layer "F.Cu") (net 1))
+  (via (at bad 5) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))
+  (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (at 5 5 0)
+    (property "Reference" "R_PARTIAL")
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu") (net 1 "VDD"))
+    (pad "2" smd rect (at bad 0) (size 0.8 0.9) (layers "F.Cu") (net 1 "VDD"))
+  )
+)
+""".strip()
+    board = load_kicad_board(_write(tmp_path, "noisy_future.kicad_pcb", noisy_pcb))
+    assert len(board.traces_on_net("VDD")) == 1
+    assert any(p.refdes == "R_PARTIAL" and p.pin == "1" for p in board.pads)
+    joined_warnings = "\n".join(board.parse_warnings)
+    assert "segment" in joined_warnings and "F.Cu" in joined_warnings
+    assert "R_PARTIAL" in joined_warnings
+
+    # 4. UTF-8 BOM on .kicad_pcb must not emit a stray '\ufeff' atom or break loading.
+    bom_text = "\ufeff" + noisy_pcb
+    parsed = parse_sexpr(bom_text)
+    assert len(parsed) == 1 and isinstance(parsed[0], list) and parsed[0][0] == "kicad_pcb"
+    bom_path = tmp_path / "bom_board.kicad_pcb"
+    bom_path.write_bytes(b"\xef\xbb\xbf" + noisy_pcb.encode("utf-8"))
+    bom_board = load_kicad_board(bom_path)
+    assert len(bom_board.traces_on_net("VDD")) == 1
+
+
