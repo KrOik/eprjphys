@@ -11,6 +11,9 @@
     let compareTargetRef = '';
     let forceUnlockPending = false;
     let busBound = false;
+    let lockDetailsExpanded = null; // null = auto (compact when unlocked, expanded when locked/conflict)
+    let commitComposerCollapsed = false;
+    let sidebarCollapsed = false;
 
     const LOCK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true">' +
       '<rect x="3" y="7" width="10" height="7" rx="1.5"/>' +
@@ -338,6 +341,7 @@
       let actionsHtml = '';
 
       if (lock.status !== 'conflict') forceUnlockPending = false;
+      const lockExpanded = lockDetailsExpanded !== null ? Boolean(lockDetailsExpanded) : (lock.status !== 'unlocked');
       if (lock.status === 'unlocked') {
         const ttlCur = Number(v.lockTtlSeconds || 3600);
         const ttlOpts = [
@@ -350,10 +354,12 @@
           '<option value="' + sec + '"' + (ttlCur === sec ? ' selected' : '') + '>' + lbl + '</option>'
         ).join('');
         actionsHtml =
-          '<label class="check-wrap" style="margin-right:var(--sp-1);">' +
-            '<span>锁定时长</span>' +
-            '<select id="wsvLockTtlSelect" class="jlc-rules-unit-select" aria-label="锁定时长">' + ttlOpts + '</select>' +
-          '</label>' +
+          '<span class="wsv-lock-extra">' +
+            '<label class="check-wrap" style="margin-right:var(--sp-1);">' +
+              '<span>锁定时长</span>' +
+              '<select id="wsvLockTtlSelect" class="jlc-rules-unit-select" aria-label="锁定时长">' + ttlOpts + '</select>' +
+            '</label>' +
+          '</span>' +
           '<button type="button" class="btn btn-xs" id="btnWsvAcquireLock"' + (v.lockBusy ? ' disabled' : '') + '>' +
           (v.lockBusy ? '锁定中…' : '锁定当前板卡') + '</button>';
       } else if (lock.status === 'mine') {
@@ -375,8 +381,10 @@
           : '<button type="button" class="btn btn-xs" id="btnWsvForceUnlock"' + (v.lockBusy ? ' disabled' : '') + '>强制解除锁定</button>';
       }
 
+      actionsHtml += '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvToggleLockDetails" aria-expanded="' + String(lockExpanded) + '" title="' + (lockExpanded ? '收起协作锁详情' : '展开协作锁详情与时长设置') + '">' + (lockExpanded ? '收起 ▴' : '展开 ▾') + '</button>';
+
       const titleAttr = hoverId ? (' title="' + escapeHtml(hoverId + (lock.reason ? (' · ' + lock.reason) : '')) + '"') : '';
-      return '<div class="wsv-lock-card ' + cls + (isSelected ? ' selected' : '') + '" id="wsvLockCard" tabindex="0" role="button"' + titleAttr + '>' +
+      return '<div class="wsv-lock-card ' + cls + (!lockExpanded ? ' is-compact' : '') + (isSelected ? ' selected' : '') + '" id="wsvLockCard" tabindex="0" role="button"' + titleAttr + '>' +
         '<div class="wsv-lock-main">' +
           '<span class="wsv-lock-icon">' + icon + '</span>' +
           '<div class="wsv-lock-text">' +
@@ -435,12 +443,20 @@
       const conflictTitle = isConflict
         ? (' title="' + escapeHtml('当前板卡由 ' + EDS.formatOwnerShort(ctx.lock.owner) + ' 锁定，解除锁定后可提交') + '"')
         : '';
-      return '<div class="wsv-composer wsv-commit-composer" id="wsvCommitComposer">' +
+      const draft = String(v.commitMsg || '').trim();
+      const summaryText = draft ? ('草稿：' + draft) : '已收起，展开填写提交说明';
+      return '<div class="wsv-composer wsv-commit-composer' + (commitComposerCollapsed ? ' is-collapsed' : '') + '" id="wsvCommitComposer">' +
         '<div class="wsv-composer-row">' +
           '<label class="wsv-composer-title" for="wsvCommitMsgInput">提交当前改动 (Git Commit)</label>' +
-          '<input type="text" id="wsvCommitMsgInput" class="wsv-composer-input" value="' + escapeHtml(v.commitMsg || '') + '" placeholder="输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区" />' +
-          '<button type="button" class="btn btn-xs btn-primary" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + (conflictTitle || ' title="使用当前输入的提交说明保存版本 (Git Commit)"') + '>' +
-            (v.commitBusy ? '提交中…' : '立即提交') +
+          '<span class="wsv-composer-summary">' + escapeHtml(summaryText) + '</span>' +
+          '<div class="wsv-composer-body">' +
+            '<input type="text" id="wsvCommitMsgInput" class="wsv-composer-input" value="' + escapeHtml(v.commitMsg || '') + '" placeholder="输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区" />' +
+            '<button type="button" class="btn btn-xs btn-primary" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + (conflictTitle || ' title="使用当前输入的提交说明保存版本 (Git Commit)"') + '>' +
+              (v.commitBusy ? '提交中…' : '立即提交') +
+            '</button>' +
+          '</div>' +
+          '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvToggleCommitComposer" aria-expanded="' + String(!commitComposerCollapsed) + '" title="' + (commitComposerCollapsed ? '展开提交说明输入栏' : '收起提交说明输入栏') + '">' +
+            (commitComposerCollapsed ? '展开 ▾' : '收起 ▴') +
           '</button>' +
         '</div>' +
       '</div>';
@@ -526,11 +542,14 @@
             '</div>';
           }).join('');
 
-      return '<aside class="wsv-sidebar" aria-label="分支与发布版本">' +
+      return '<aside class="wsv-sidebar' + (sidebarCollapsed ? ' is-collapsed' : '') + '" aria-label="分支与发布版本">' +
         '<div class="wsv-side-sec">' +
           '<div class="wsv-side-head">' +
             '<span class="wsv-side-title">分支 (' + branches.length + ')</span>' +
-            '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvNewBranch" title="从当前 HEAD 新建分支 (Git Branch)">+ 新建</button>' +
+            '<span style="display:inline-flex;align-items:center;gap:var(--sp-1);">' +
+              '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvNewBranch" title="从当前 HEAD 新建分支 (Git Branch)">+ 新建</button>' +
+              '<button type="button" class="btn btn-xs btn-ghost wsv-adv-only" id="btnWsvHideSidebar" title="收起左侧分支与标签栏" aria-label="收起左侧分支与标签栏">收起 ◂</button>' +
+            '</span>' +
           '</div>' +
           '<div class="wsv-side-list">' + branchItems + '</div>' +
         '</div>' +
@@ -662,6 +681,10 @@
     }
 
     function focusCommitInput() {
+      if (commitComposerCollapsed) {
+        commitComposerCollapsed = false;
+        Router.refreshActive();
+      }
       setTimeout(() => {
         const el = typeof $ === 'function' ? $('wsvCommitMsgInput') : (document && document.getElementById ? document.getElementById('wsvCommitMsgInput') : null);
         if (el && typeof el.focus === 'function') el.focus();
@@ -931,6 +954,13 @@
           }
         });
       }
+      const btnToggleCommit = panel.querySelector('#btnWsvToggleCommitComposer');
+      if (btnToggleCommit) {
+        btnToggleCommit.addEventListener('click', () => {
+          commitComposerCollapsed = !commitComposerCollapsed;
+          Router.refreshActive();
+        });
+      }
       const btnSubCommit = panel.querySelector('#btnWsvSubmitCommit');
       if (btnSubCommit) {
         btnSubCommit.addEventListener('click', async () => {
@@ -1085,7 +1115,10 @@
               renderSidebarHtml(model) +
               '<div class="wsv-graph-pane">' +
                 '<div class="wsv-graph-header">' +
-                  '<span>提交记录 (Git Log) · 分支 <strong class="mono">' + escapeHtml(v.branch || 'HEAD') + '</strong></span>' +
+                  '<span class="wsv-graph-header-left">' +
+                    '<button type="button" class="btn btn-xs wsv-adv-only' + (!sidebarCollapsed ? ' active' : '') + '" id="btnWsvToggleSidebar" aria-expanded="' + String(!sidebarCollapsed) + '" title="收起或展开左侧分支与发布版本栏">' + (sidebarCollapsed ? '展开分支与标签 ▸' : '分支与标签 ◂') + '</button>' +
+                    '<span>提交记录 (Git Log) · 分支 <strong class="mono">' + escapeHtml(v.branch || 'HEAD') + '</strong></span>' +
+                  '</span>' +
                   '<span class="num">' + commitsCount + ' 条提交 · ' + (v.tags ? v.tags.length : 0) + ' 个发布版本</span>' +
                 '</div>' +
                 '<div class="wsv-graph-scroll">' + graphBodyHtml + '</div>' +
@@ -1123,6 +1156,29 @@
           lockCard.addEventListener('click', (ev) => {
             if (ev.target && ev.target.closest('button, select, label')) return;
             AppStore.select({ ws: 'versions', kind: 'lock', id: 'active-lock', label: '板卡协作锁' });
+            Router.refreshActive();
+          });
+        }
+        const btnToggleLock = panel.querySelector('#btnWsvToggleLockDetails');
+        if (btnToggleLock) {
+          btnToggleLock.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const curExpanded = lockDetailsExpanded !== null ? Boolean(lockDetailsExpanded) : (ctx.lock && ctx.lock.status !== 'unlocked');
+            lockDetailsExpanded = !curExpanded;
+            Router.refreshActive();
+          });
+        }
+        const btnToggleSidebar = panel.querySelector('#btnWsvToggleSidebar');
+        if (btnToggleSidebar) {
+          btnToggleSidebar.addEventListener('click', () => {
+            sidebarCollapsed = !sidebarCollapsed;
+            Router.refreshActive();
+          });
+        }
+        const btnHideSidebar = panel.querySelector('#btnWsvHideSidebar');
+        if (btnHideSidebar) {
+          btnHideSidebar.addEventListener('click', () => {
+            sidebarCollapsed = true;
             Router.refreshActive();
           });
         }

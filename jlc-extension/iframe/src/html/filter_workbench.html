@@ -9,6 +9,7 @@
       <span>快捷预设</span>
       <select id="fltQuickPreset" aria-label="选择常用预设"></select>
     </label>
+    <button type="button" class="btn btn-xs" id="btnFltToggleLeft" aria-expanded="true" title="收起或展开左侧参数配置栏">收起参数栏 ◂</button>
     <div class="flt-top-meta" id="fltTopMeta"></div>
   </header>
 
@@ -39,7 +40,10 @@
         <section class="flt-card">
           <div class="flt-card-head">
             <h3>常用滤波预设</h3>
-            <span class="flt-muted" id="fltCustomCount"></span>
+            <span class="flt-card-head-actions">
+              <span class="flt-muted" id="fltCustomCount"></span>
+              <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
+            </span>
           </div>
           <div class="flt-preset-grid" id="fltPresetGrid" role="list" aria-label="常用滤波预设列表"></div>
         </section>
@@ -252,7 +256,11 @@
   <!-- Tab 2: Port & ESD Protection Selector -->
   <div id="fltViewEsd" class="flt-tab-wrap" hidden>
     <div class="flt-context-bar" id="fltDetectedPortsBar">
-      <span class="flt-context-title">当前 PCB 识别到的外部接口：</span>
+      <div class="flt-detected-head">
+        <span class="flt-context-title">当前 PCB 识别到的外部接口：</span>
+        <span class="flt-muted mono" id="fltDetectedPortsCount"></span>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnFltTogglePortsBar" aria-controls="fltDetectedPortsList" aria-expanded="true" title="收起或展开外部接口列表">收起 ▴</button>
+      </div>
       <div class="flt-detected-list" id="fltDetectedPortsList">
         <span class="flt-muted">未同步 PCB 工程，可直接选择下方端口预设配置 ESD 防护方案。</span>
       </div>
@@ -263,6 +271,7 @@
         <section class="flt-card">
           <div class="flt-card-head">
             <h3>端口类型预设</h3>
+            <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
           </div>
           <div class="flt-preset-grid" id="fltPortPresetGrid" role="list" aria-label="端口预设列表"></div>
         </section>

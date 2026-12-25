@@ -181,6 +181,21 @@
   overflow: hidden;
 }
 
+.flt-workarea.is-left-collapsed,
+.wb-standard .flt-workarea.is-left-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.flt-workarea.is-left-collapsed > .flt-left {
+  display: none;
+}
+
+.flt-card-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
 .flt-left {
   display: flex;
   flex-direction: column;
@@ -627,11 +642,35 @@
 }
 
 /* Tab 2: ESD Workbench */
+#fltDetectedPortsBar {
+  max-height: 68px;
+  overflow-y: auto;
+  align-items: flex-start;
+}
+
+.flt-detected-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
+
 .flt-detected-list {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   flex-wrap: wrap;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+#fltDetectedPortsBar.is-collapsed {
+  align-items: center;
+  overflow-y: hidden;
+}
+
+#fltDetectedPortsBar.is-collapsed #fltDetectedPortsList {
+  display: none;
 }
 
 .flt-port-pill {

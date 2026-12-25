@@ -25,6 +25,10 @@
     <input type="search" id="topoSearchInput" aria-label="筛选器件、厂商、立创编号、网络或总线" placeholder="型号、位号、网络或编号">
   </div>
   <form class="topo-bar" id="topoQuery" hidden>
+    <div class="topo-query-summary" id="topoQuerySummary">
+      <span class="topo-query-pill mono" id="topoQuerySummaryText">通路寻路</span>
+      <button type="button" class="btn btn-xs" id="btnTopoQueryExpand" aria-expanded="false" aria-controls="topoQuery">展开寻路条件 ▾</button>
+    </div>
     <label>起点 <input id="topoFromSelect" list="topoStarts" placeholder="器件或网络" required></label>
     <datalist id="topoStarts"></datalist>
     <span aria-hidden="true">→</span>
@@ -32,6 +36,7 @@
     <label>最多 <select id="topoHops" aria-label="最大跳数"></select> 跳</label>
     <label><input type="checkbox" id="topoPowerQuery"> 包含电源</label>
     <button class="btn" type="submit" data-ep-track="topology_query">查找通路</button>
+    <button type="button" class="btn btn-xs btn-ghost topo-query-collapse-btn" id="btnTopoQueryCollapse" aria-expanded="true" aria-controls="topoQuery" title="收起寻路条件栏">收起 ▴</button>
   </form>
   <div class="topo-workarea">
     <div class="topo-graph">
@@ -89,9 +94,12 @@
     <aside id="topoInspector" class="topo-inspector" aria-label="通路与端口">
       <div class="topo-bar"><h3 id="topoListTitle">级联通路</h3><span id="topoListCount"></span>
         <button type="button" class="btn btn-xs" id="btnTopoDirectory" data-ep-track="topology_directory" aria-pressed="false">器件目录</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btnTopoTogglePaths" aria-expanded="true" aria-controls="topoPaths" title="收起或展开通路列表">收起 ▴</button>
         <button type="button" class="btn btn-xs" id="btnTopoHideInspector" title="收起检查器" aria-label="收起检查器">›</button></div>
       <div id="topoPaths"></div>
-      <div class="topo-bar"><h3>选择详情</h3>
+      <div class="topo-bar topo-details-bar">
+        <div id="topoPathsSplitHandle" class="eds-splitter eds-splitter-v topo-paths-splitter" title="拖动调整通路列表高度（双击恢复默认）"></div>
+        <h3>选择详情</h3>
         <button type="button" class="btn btn-xs" id="btnTopoCenter" hidden>设为中心</button>
         <button type="button" class="btn btn-xs" id="btnTopoLocate" data-ep-track="topology_locate" title="选择器件或通路并同步当前 EDA 工程后可定位" disabled>在 EDA 定位</button></div>
       <div id="topoDetails"></div>

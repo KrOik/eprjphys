@@ -1579,11 +1579,17 @@
       }
     }
 
+    let prevVecMode = null;
     function syncVecParamsUi() {
       const isCustom = sState.mode === 'custom';
       if ($('silkLossyVecWrap')) $('silkLossyVecWrap').hidden = !isCustom;
       if ($('silkVecLockedNote')) $('silkVecLockedNote').hidden = isCustom;
       if ($('btnSilkBackToLib')) $('btnSilkBackToLib').hidden = !isCustom;
+      if (prevVecMode !== sState.mode) {
+        const vecDetails = $('silkVecDetails');
+        if (vecDetails) vecDetails.open = isCustom;
+        prevVecMode = sState.mode;
+      }
     }
 
     function exitCustomMode() {
@@ -2096,10 +2102,13 @@
             ? 'topology'
             : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
                 ? 'filter'
-                : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics')));
+                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
+                    ? 'about'
+                    : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics'))));
       if (typeof GndWorkbench !== 'undefined' && GndWorkbench) GndWorkbench.close();
       if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) TopologyWorkbench.close();
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
+      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
       const rail = $('edsRail');
       if (rail) {
@@ -2259,6 +2268,47 @@
         $('btnSilkCompare').addEventListener('click', () => {
           sState.compareMode = !sState.compareMode;
           renderPreview();
+        });
+      }
+
+      const refreshPreviewAfterLayout = () => {
+        const run = () => {
+          if (sState.opened && shouldShowBoardPreview()) renderBoardPreview();
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+        else run();
+      };
+
+      const workareaEl = panel ? panel.querySelector('.silk-workarea') : null;
+      if ($('btnSilkToggleLib') && workareaEl) {
+        $('btnSilkToggleLib').addEventListener('click', () => {
+          const collapsed = workareaEl.classList.toggle('lib-collapsed');
+          const btn = $('btnSilkToggleLib');
+          btn.textContent = collapsed ? '展开标识库' : '收起标识库';
+          btn.setAttribute('aria-expanded', String(!collapsed));
+          refreshPreviewAfterLayout();
+        });
+      }
+      if ($('btnSilkToggleInsp') && workareaEl) {
+        $('btnSilkToggleInsp').addEventListener('click', () => {
+          const collapsed = workareaEl.classList.toggle('insp-collapsed');
+          const btn = $('btnSilkToggleInsp');
+          btn.textContent = collapsed ? '展开检查器' : '收起检查器';
+          btn.setAttribute('aria-expanded', String(!collapsed));
+          refreshPreviewAfterLayout();
+        });
+      }
+      if (panel) {
+        panel.querySelectorAll('[data-silk-subtoggle]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const targetId = btn.getAttribute('data-silk-subtoggle');
+            const sec = targetId ? $(targetId) : btn.closest('.silk-subpanel');
+            if (!sec) return;
+            const collapsed = sec.classList.toggle('is-collapsed');
+            btn.textContent = collapsed ? '展开' : '收起';
+            btn.setAttribute('aria-expanded', String(!collapsed));
+            refreshPreviewAfterLayout();
+          });
         });
       }
 

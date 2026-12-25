@@ -142,8 +142,8 @@
       const fail = matchingFailureForResult(result);
       if (!fail) return '';
       const label = fail.kind === 'dc_via_study'
-        ? '历史试算记录（最近一次预览压降未通过，仅作局部试算参考）'
-        : '历史试算记录（最近一次试算未通过，仅作局部试算参考）';
+        ? '历史试算记录（最近一次预览压降未通过）'
+        : '历史试算记录（最近一次试算未通过）';
       return '<div class="std-whatif-historical" data-historical-trial="1" style="margin-bottom:6px;padding:6px 8px;background:var(--bg-recessed);border-left:3px solid var(--verdict-warn);border-radius:var(--radius);font-size:var(--fs-meta);white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
           '<span class="badge warn">' + esc(label) + '</span>' +
@@ -199,7 +199,7 @@
         .map(esc).join(' · ')+'</li>').join('');
       const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>改板试算对比</title>'+
         '<style>body{font:14px/1.6 sans-serif;margin:2rem}table{border-collapse:collapse}td,th{padding:4px 14px;border:1px solid currentColor;text-align:left}</style>'+
-        '<body><h1>改板试算对比</h1><p>本次试算未修改 PCB。</p><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+'</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
+        '<body><h1>改板试算对比</h1><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+'</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
       downloadTextBlob(html,'eprjphys_what_if.html','text/html;charset=utf-8');
     }
     function results(body,result) {

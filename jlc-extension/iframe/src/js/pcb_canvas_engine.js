@@ -195,6 +195,9 @@
       const showReferenceTraces = Boolean(src && src.showReferenceTraces);
       const showComponentOutlines = Boolean(src && src.showComponentOutlines);
       const suppressBaseVias = Boolean(src && src.suppressBaseVias);
+      const hideCopper = Boolean(src && src.hideCopper);
+      const suppressRefText = Boolean(src && src.suppressRefText);
+      const rightInsetPx = Math.max(0, finiteOr(src && src.rightInsetPx, 0));
       let focusComponentRefs = null;
       let focusRefSet = null;
       let focusRefUpperSet = null;
@@ -209,7 +212,7 @@
         focusRefSet = new Set(cleaned);
         focusRefUpperSet = new Set(cleaned.map((r) => r.toUpperCase()));
       }
-      const _key = [
+      const baseKey = [
         profile,
         focusNet,
         showReferenceTraces ? '1' : '0',
@@ -217,6 +220,9 @@
         suppressBaseVias ? '1' : '0',
         focusComponentRefs ? focusComponentRefs.join(',') : '',
       ].join('|');
+      const _key = (hideCopper || suppressRefText || rightInsetPx > 0)
+        ? baseKey + '|' + (hideCopper ? '1' : '0') + '|' + (suppressRefText ? '1' : '0') + '|' + Math.round(rightInsetPx)
+        : baseKey;
       return {
         profile,
         focusNet,
@@ -227,6 +233,9 @@
         focusRefSet,
         focusRefUpperSet,
         suppressBaseVias,
+        hideCopper,
+        suppressRefText,
+        rightInsetPx,
         _key,
       };
     }
@@ -258,7 +267,18 @@
             .map((c) => {
               if (typeof c === 'string') return { ref: c.trim(), label: c.trim() };
               if (c && typeof c === 'object' && c.ref) {
-                return { ref: String(c.ref).trim(), label: String(c.label || c.ref).trim(), color: c.color || null };
+                return {
+                  ref: String(c.ref).trim(),
+                  label: String(c.label || c.ref).trim(),
+                  color: c.color || null,
+                  fillColor: c.fillColor || null,
+                  textColor: c.textColor || null,
+                  active: Boolean(c.active),
+                  priority: finiteOr(c.priority, 0),
+                  wMm: c.wMm != null ? finiteOr(c.wMm, null) : null,
+                  hMm: c.hMm != null ? finiteOr(c.hMm, null) : null,
+                  heatsink: c.heatsink && typeof c.heatsink === 'object' ? c.heatsink : null,
+                };
               }
               return null;
             })
@@ -496,6 +516,7 @@
           hm: null,
           net: '',
           mode: 'drop_mv',
+          maskMode: 'copper',
           fieldArr: null,
           vmin: 0,
           vmax: 1,
@@ -515,6 +536,7 @@
         };
         this.activeTarget = null;
         this.patchHitboxes = [];
+        this.componentHitboxes = [];
         this._recentDragUntil = 0;
         this._pulsePhase = 0;
         this.edaLayerColors = { byName: {}, byId: {} };
@@ -686,6 +708,9 @@
           showComponentOutlines: vo.showComponentOutlines,
           focusComponentRefs: vo.focusComponentRefs ? vo.focusComponentRefs.slice() : null,
           suppressBaseVias: vo.suppressBaseVias,
+          hideCopper: Boolean(vo.hideCopper),
+          suppressRefText: Boolean(vo.suppressRefText),
+          rightInsetPx: finiteOr(vo.rightInsetPx, 0),
         };
       }
 
@@ -966,6 +991,7 @@
         if (!overlayOpts || !overlayOpts.hm) {
           this.overlay.hm = null;
           this.overlay.net = '';
+          this.overlay.maskMode = 'copper';
           this.overlay.fieldArr = null;
           this.overlay.cacheKey = '';
           this.overlay.offscreen = null;
@@ -973,6 +999,7 @@
         }
         const hm = overlayOpts.hm;
         const mode = overlayOpts.mode || 'drop_mv';
+        const maskMode = overlayOpts.maskMode === 'outline' ? 'outline' : 'copper';
         const fieldArr = (Array.isArray(overlayOpts.fieldArr) || ArrayBuffer.isView(overlayOpts.fieldArr)) ? overlayOpts.fieldArr : null;
         const vmin = finiteOr(overlayOpts.vmin, 0);
         const vmax = finiteOr(overlayOpts.vmax, 1);
@@ -984,6 +1011,7 @@
           hm.ny || 0,
           vmin, vmax, !!hm.logScale,
           fieldArr ? fieldArr.length : 0,
+          maskMode,
         ].join('|');
         if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr
             || overlayOpts.colorRamp !== this.overlay.colorRamp) {
@@ -993,6 +1021,7 @@
         this.overlay.hm = hm;
         this.overlay.net = overlayOpts.net || '';
         this.overlay.mode = mode;
+        this.overlay.maskMode = maskMode;
         this.overlay.fieldArr = fieldArr;
         this.overlay.contours = Boolean(overlayOpts.contours);
         this.overlay.vmin = vmin;
@@ -1091,13 +1120,89 @@
         return DEFAULT_BBOX.slice();
       }
 
+      _getVisualBoardBbox() {
+        const base = this.getBoardBbox();
+        if (!this.scene || !Array.isArray(this.scene.components)) return base;
+        if (this._visualBboxScene === this.scene && this._visualBbox) return this._visualBbox;
+        let [minX, minY, maxX, maxY] = base;
+        const maxOverhang = 18;
+        const loX = minX - maxOverhang;
+        const hiX = maxX + maxOverhang;
+        const loY = minY - maxOverhang;
+        const hiY = maxY + maxOverhang;
+        const expandPt = (px, py) => {
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+          if (px < loX || px > hiX || py < loY || py > hiY) return;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        };
+        for (let i = 0; i < this.scene.components.length; i += 1) {
+          const c = this.scene.components[i];
+          if (!c) continue;
+          if (Number.isFinite(c.x) && Number.isFinite(c.y)) {
+            const w = Number.isFinite(c.w) ? Math.abs(c.w) : 0;
+            const h = Number.isFinite(c.h) ? Math.abs(c.h) : 0;
+            const rad = c.angle ? (-c.angle * Math.PI) / 180 : 0;
+            const cosA = Math.abs(Math.cos(rad));
+            const sinA = Math.abs(Math.sin(rad));
+            const hw = (w * cosA + h * sinA) * 0.5;
+            const hh = (w * sinA + h * cosA) * 0.5;
+            expandPt(c.x - hw, c.y - hh);
+            expandPt(c.x + hw, c.y + hh);
+          }
+          if (Array.isArray(c.graphics)) {
+            for (let g = 0; g < c.graphics.length; g += 1) {
+              const paths = c.graphics[g] && c.graphics[g].paths;
+              if (!Array.isArray(paths)) continue;
+              for (let p = 0; p < paths.length; p += 1) {
+                const ring = paths[p];
+                if (!Array.isArray(ring)) continue;
+                for (let k = 0; k < ring.length; k += 1) {
+                  const pt = ring[k];
+                  if (pt) expandPt(pt[0], pt[1]);
+                }
+              }
+            }
+          }
+        }
+        this._visualBboxScene = this.scene;
+        this._visualBbox = [minX, minY, maxX, maxY];
+        return this._visualBbox;
+      }
+
       fitToBoard(width, height, padPx) {
         const cw = Math.max(80, finiteOr(width, this.viewport.width));
         const ch = Math.max(80, finiteOr(height, this.viewport.height));
         this.viewport.width = cw;
         this.viewport.height = ch;
         const pad = finiteOr(padPx, 22);
+        const rightInset = (this.viewOptions && this.viewOptions.rightInsetPx) || 0;
         const [minX, minY, maxX, maxY] = this.getBoardBbox();
+        if (rightInset > 0) {
+          const rulerBand = (cw >= 120 && ch >= 80) ? 18 : 0;
+          const leftPad = rulerBand + 20;
+          const topPad = rulerBand + 20;
+          const rightPad = Math.max(pad, rightInset);
+          const bottomPad = pad;
+          const [vMinX, vMinY, vMaxX, vMaxY] = this._getVisualBoardBbox();
+          const bw = Math.max(1e-3, vMaxX - vMinX);
+          const bh = Math.max(1e-3, vMaxY - vMinY);
+          const availW = Math.max(60, cw - leftPad - rightPad);
+          const availH = Math.max(60, ch - topPad - bottomPad);
+          const scale = Math.max(
+            this.cam.minScale,
+            Math.min(this.cam.maxScale, Math.min(availW / bw, availH / bh)),
+          );
+          const targetLeft = leftPad + (availW - bw * scale) * 0.5;
+          const targetTop = topPad + (availH - bh * scale) * 0.5;
+          this.cam.scale = scale;
+          this.cam.offsetX = targetLeft - (vMinX - minX) * scale;
+          this.cam.offsetY = targetTop - (maxY - vMaxY) * scale;
+          this.cam.isFitted = true;
+          return this.cam;
+        }
         const bw = Math.max(1e-3, maxX - minX);
         const bh = Math.max(1e-3, maxY - minY);
         const scale = Math.max(
@@ -1177,6 +1282,10 @@
         return this.patchHitboxes;
       }
 
+      getComponentHitboxes() {
+        return this.componentHitboxes;
+      }
+
       hitTestPatch(px, py) {
         let best = null;
         let bestDist = Infinity;
@@ -1249,6 +1358,22 @@
           && c.y + halfR + badgeExtraMm >= frustum.minY
           && c.y - halfR <= frustum.maxY
         );
+      }
+
+      isPointOnBoard(xMm, yMm) {
+        if (!this.scene || !Number.isFinite(xMm) || !Number.isFinite(yMm)) return false;
+        const outline = this.scene.outline;
+        if (outline && Array.isArray(outline.exterior) && outline.exterior.length >= 3) {
+          let inside = pointInRing(xMm, yMm, outline.exterior);
+          if (Array.isArray(outline.cutouts)) {
+            for (let i = 0; i < outline.cutouts.length; i += 1) {
+              if (pointInRing(xMm, yMm, outline.cutouts[i])) inside = !inside;
+            }
+          }
+          return inside;
+        }
+        const [x0, y0, x1, y1] = this.getBoardBbox();
+        return xMm >= x0 && xMm <= x1 && yMm >= y0 && yMm <= y1;
       }
 
       hitTestFeature(px, py) {
@@ -1932,17 +2057,22 @@
       _drawBoardBase(ctx, theme, copper, components) {
         const effLayer = this._effectiveLayer();
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         const anyOverlayActive = this._isHeatmapOverlayActive();
         const overlayActive = !theme.paper && anyOverlayActive;
+        const outlineField = Boolean(overlayActive && this.overlay && this.overlay.maskMode === 'outline');
         const substratePalette = theme.paper
           ? theme
           : (overlayActive ? { bg: SUBSTRATE_STYLE.fr4OverlayFill, edge: SUBSTRATE_STYLE.fr4Edge } : null);
         const draw = target => {
           this._drawSubstrate(target, substratePalette);
+          if (hideCopper) return;
           target.save();
           if (!isGndProfile) {
             if (theme.paper) {
               target.globalAlpha = 0.22;
+            } else if (outlineField) {
+              target.globalAlpha = 0.72;
             } else if (overlayActive) {
               // Soften underlying copper layers while physics heatmap overlay is active
               // so voltage-drop / current-density / thermal fields stand out clearly.
@@ -1960,7 +2090,7 @@
         const baseDpr = lod ? lod.baseDpr : dpr;
         const lodTier = lod ? lod.tier : 'detail';
         const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
-        const staticKey = JSON.stringify([effLayer, anyOverlayActive, Boolean(theme.paper),
+        const staticKey = JSON.stringify([effLayer, anyOverlayActive, outlineField, Boolean(theme.paper),
           theme.bg, theme.edge, voKey, [...copper], [...components]]);
 
         // Fast-path during active wheel-zoom / pan: GPU-reproject cached board bitmap in <1ms
@@ -2029,12 +2159,15 @@
         const ov = this.overlay, hm = ov.hm;
         const effLayer = this._effectiveLayer();
         if (!ov.visible || !hm || !ov.fieldArr || !this.scene || !this._matchLayer(hm.layer, effLayer)) return;
-        const overlayStaticKey = JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer]);
+        const isOutlineMask = ov.maskMode === 'outline';
+        const overlayStaticKey = isOutlineMask
+          ? JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer, 'outline', finiteOr(ov.opacity, 0.78)])
+          : JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer]);
         if (this._interacting && this._fieldSurface && this._fieldSurfaceMeta && this._fieldSurfaceMeta.staticKey === overlayStaticKey) {
           const rect = this._computeReprojectRect(this._fieldSurfaceMeta);
           if (rect) {
             ctx.save();
-            ctx.globalAlpha = Math.max(0.92, finiteOr(ov.opacity, 0.92));
+            ctx.globalAlpha = isOutlineMask ? 1 : Math.max(0.92, finiteOr(ov.opacity, 0.92));
             ctx.imageSmoothingEnabled = true;
             ctx.drawImage(this._fieldSurface, rect[0], rect[1], rect[2], rect[3]);
             ctx.restore();
@@ -2057,6 +2190,77 @@
         if (surface.height !== sh) surface.height = sh;
         const field = surface.getContext('2d');
         field.clearRect(0, 0, surface.width, surface.height);
+        if (isOutlineMask) {
+          const outline = this.scene.outline;
+          const fieldAlpha = Math.max(0.05, Math.min(1.0, finiteOr(ov.opacity, 0.78)));
+          field.save();
+          field.scale(dpr, dpr);
+          field.beginPath();
+          if (outline && Array.isArray(outline.exterior) && outline.exterior.length >= 3) {
+            this._tracePolygonRing(field, outline.exterior);
+            if (Array.isArray(outline.cutouts)) {
+              for (let i = 0; i < outline.cutouts.length; i += 1) {
+                this._tracePolygonRing(field, outline.cutouts[i]);
+              }
+            }
+            field.clip('evenodd');
+          } else {
+            const bbox = this.getBoardBbox();
+            const [bx0, by0] = this.worldToScreen(bbox[0], bbox[3]);
+            const [bx1, by1] = this.worldToScreen(bbox[2], bbox[1]);
+            field.rect(bx0, by0, bx1 - bx0, by1 - by0);
+            field.clip();
+          }
+          field.imageSmoothingEnabled = true;
+          field.globalAlpha = fieldAlpha;
+          field.drawImage(off, x, bottom - h, w, h);
+          if (ov.contours) {
+            field.globalAlpha = 0.88;
+            drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+          }
+          field.restore();
+
+          field.save();
+          field.scale(dpr, dpr);
+          if (outline && Array.isArray(outline.exterior) && outline.exterior.length >= 3) {
+            field.beginPath();
+            this._tracePolygonRing(field, outline.exterior);
+            field.strokeStyle = SUBSTRATE_STYLE.fr4Edge;
+            field.lineWidth = 1.4;
+            field.stroke();
+            if (Array.isArray(outline.cutouts) && outline.cutouts.length > 0) {
+              field.beginPath();
+              for (let i = 0; i < outline.cutouts.length; i += 1) {
+                this._tracePolygonRing(field, outline.cutouts[i]);
+              }
+              field.strokeStyle = SUBSTRATE_STYLE.cutoutEdge;
+              field.lineWidth = 1.0;
+              field.stroke();
+            }
+          } else {
+            const bbox = this.getBoardBbox();
+            const [bx0, by0] = this.worldToScreen(bbox[0], bbox[3]);
+            const [bx1, by1] = this.worldToScreen(bbox[2], bbox[1]);
+            field.strokeStyle = SUBSTRATE_STYLE.fr4Edge;
+            field.lineWidth = 1.25;
+            field.strokeRect(bx0, by0, bx1 - bx0, by1 - by0);
+          }
+          field.restore();
+
+          this._fieldSurfaceMeta = {
+            staticKey: overlayStaticKey,
+            scale: this.cam.scale,
+            offsetX: this.cam.offsetX,
+            offsetY: this.cam.offsetY,
+            width,
+            height,
+          };
+          ctx.save();
+          ctx.globalAlpha = 1;
+          ctx.drawImage(surface, 0, 0, width, height);
+          ctx.restore();
+          return;
+        }
         field.save();
         field.scale(dpr, dpr);
         field.beginPath();
@@ -2695,7 +2899,139 @@
         ctx.restore();
       }
 
+      _placeAndDrawComponentTags(ctx, hiTagItems) {
+        if (!hiTagItems || hiTagItems.length === 0) return;
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+        const rBand = (cw >= 120 && ch >= 80) ? 18 : 0;
+        const rightInset = (this.viewOptions && this.viewOptions.rightInsetPx) || 0;
+        const minBx = rBand + 3;
+        const minBy = rBand + 3;
+        const maxBx = Math.max(minBx + 36, cw - rightInset - 4);
+        const maxBy = Math.max(minBy + 18, ch - 4);
+        const th = 15;
+
+        const overlaps = (a, b, pad) => (
+          a[0] < b[0] + b[2] + pad &&
+          a[0] + a[2] + pad > b[0] &&
+          a[1] < b[1] + b[3] + pad &&
+          a[1] + a[3] + pad > b[1]
+        );
+
+        const courtyardBoxes = hiTagItems.map((it) => [
+          it.cx - it.hw, it.cy - it.hh, it.hw * 2, it.hh * 2, it.c.ref,
+        ]);
+
+        const order = hiTagItems.slice().sort((a, b) =>
+          Number(Boolean(b.hi.active)) - Number(Boolean(a.hi.active))
+          || ((b.hi.priority || 0) - (a.hi.priority || 0)),
+        );
+
+        ctx.font = 'bold 11px Consolas, monospace';
+        const placed = [];
+        for (let idx = 0; idx < order.length; idx += 1) {
+          const it = order[idx];
+          const tag = it.hi.label || it.c.ref;
+          const tw = Math.ceil(ctx.measureText(tag).width) + 8;
+          it.tag = tag;
+          it.tw = tw;
+          it.th = th;
+          const { cx, cy, hw, hh } = it;
+          const candidates = [
+            [cx - tw * 0.5, cy - hh - th - 2],
+            [cx - tw * 0.5, cy + hh + 3],
+            [cx + hw + 5, cy - th * 0.5],
+            [cx - hw - tw - 5, cy - th * 0.5],
+            [cx + hw + 4, cy - hh - th - 2],
+            [cx - hw - tw - 4, cy - hh - th - 2],
+            [cx + hw + 4, cy + hh + 2],
+            [cx - hw - tw - 4, cy + hh + 2],
+            [cx - tw * 0.5, cy - hh - th - 20],
+            [cx - tw * 0.5, cy + hh + 20],
+          ];
+          let bestRect = null;
+          let bestScore = Infinity;
+          const clampX = (v) => Math.max(minBx, Math.min(Math.max(minBx, maxBx - tw), Math.round(v)));
+          const clampY = (v) => Math.max(minBy, Math.min(Math.max(minBy, maxBy - th), Math.round(v)));
+          for (let k = 0; k < candidates.length; k += 1) {
+            const rawX = candidates[k][0];
+            const rawY = candidates[k][1];
+            const bx = clampX(rawX);
+            const by = clampY(rawY);
+            const cand = [bx, by, tw, th];
+            let collidesTag = false;
+            for (let p = 0; p < placed.length; p += 1) {
+              if (overlaps(cand, placed[p], 3)) {
+                collidesTag = true;
+                break;
+              }
+            }
+            if (collidesTag) continue;
+            let score = k * 2.0 + Math.hypot(bx - rawX, by - rawY) * 0.35;
+            for (let j = 0; j < courtyardBoxes.length; j += 1) {
+              const cb = courtyardBoxes[j];
+              if (overlaps(cand, cb, 1)) {
+                score += cb[4] === it.c.ref ? 50 : 95;
+              }
+            }
+            if (score < bestScore) {
+              bestScore = score;
+              bestRect = cand;
+              if (score < 0.5) break;
+            }
+          }
+          if (!bestRect) {
+            bestRect = [clampX(cx - tw * 0.5), clampY(cy - hh - th - 2), tw, th];
+          }
+          placed.push(bestRect);
+          it.badgeRect = bestRect;
+        }
+
+        const paintOrder = hiTagItems.slice().sort((a, b) =>
+          Number(Boolean(a.hi.active)) - Number(Boolean(b.hi.active)),
+        );
+        ctx.font = 'bold 11px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let idx = 0; idx < paintOrder.length; idx += 1) {
+          const it = paintOrder[idx];
+          const [bx, by, tw, bh] = it.badgeRect;
+          const strokeCol = it.hi.color || SUBSTRATE_STYLE.compHi;
+          const textCol = it.hi.textColor || strokeCol;
+          const nearFx = Math.max(it.cx - it.hw, Math.min(it.cx + it.hw, bx + tw * 0.5));
+          const nearFy = Math.max(it.cy - it.hh, Math.min(it.cy + it.hh, by + bh * 0.5));
+          const nearBx = Math.max(bx, Math.min(bx + tw, nearFx));
+          const nearBy = Math.max(by, Math.min(by + bh, nearFy));
+          if (Math.hypot(nearBx - nearFx, nearBy - nearFy) > 6) {
+            ctx.beginPath();
+            ctx.moveTo(nearFx, nearFy);
+            ctx.lineTo(nearBx, nearBy);
+            ctx.strokeStyle = strokeCol;
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+          }
+          ctx.fillStyle = SUBSTRATE_STYLE.badgeBgDark;
+          ctx.fillRect(bx, by, tw, bh);
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = it.hi.active ? 1.5 : 1.0;
+          ctx.strokeRect(bx, by, tw, bh);
+          ctx.fillStyle = textCol;
+          ctx.fillText(it.tag, bx + tw * 0.5, by + bh * 0.5 + 0.5);
+
+          this.componentHitboxes.push({
+            ref: it.c.ref,
+            cx: it.cx,
+            cy: it.cy,
+            hw: it.hw,
+            hh: it.hh,
+            courtyardRect: [it.cx - it.hw, it.cy - it.hh, it.hw * 2, it.hh * 2],
+            badgeRect: [bx, by, tw, bh],
+          });
+        }
+      }
+
       _drawComponents(ctx, hiCompMap) {
+        this.componentHitboxes = [];
         const effLayer = this._effectiveLayer();
         const bucket = this._getLayerBucket(effLayer);
         const scale = this.cam.scale;
@@ -2800,20 +3136,24 @@
         const pal = this._getLayerPalette(effLayer);
         const lod = this._activeLod;
         const compGraphicMinPx = lod ? lod.compGraphicMinPx : 0;
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        const suppressRefText = Boolean(this.viewOptions && this.viewOptions.suppressRefText);
         const batchedGraphics = new Map();
+        const hiTagItems = [];
 
         ctx.save();
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
           if (!this._compInFrustum(c, frustum)) continue;
           const hi = hiCompMap.get(c.ref);
+          if (hideCopper && !hi) continue;
           const isActive = this._matchLayer(c.layer, effLayer);
-          const rawBw = finiteOr(c.w, 0) * scale;
-          const rawBh = finiteOr(c.h, 0) * scale;
+          const rawBw = finiteOr(c.w || (hi && hi.wMm), 0) * scale;
+          const rawBh = finiteOr(c.h || (hi && hi.hMm), 0) * scale;
           const maxDim = Math.max(rawBw, rawBh);
           const skipTinyGraphics = !hi && compGraphicMinPx > 0 && maxDim < compGraphicMinPx;
           let hasGraphics = false;
-          if (!skipTinyGraphics && Array.isArray(c.graphics) && c.graphics.length > 0) {
+          if (!hideCopper && !skipTinyGraphics && Array.isArray(c.graphics) && c.graphics.length > 0) {
             for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
               const graphic = c.graphics[gIdx];
               if (!graphic || !this._matchLayer(graphic.layer, effLayer)) continue;
@@ -2856,11 +3196,42 @@
             }
             if (hi) {
               // Glowing highlighted component courtyard
-              ctx.fillStyle = SUBSTRATE_STYLE.compHiFill;
+              ctx.fillStyle = hi.fillColor || SUBSTRATE_STYLE.compHiFill;
               ctx.fillRect(-bw * 0.5 - 2, -bh * 0.5 - 2, bw + 4, bh + 4);
+              if (this._isHeatmapOverlayActive()) {
+                ctx.strokeStyle = 'rgba(12, 18, 28, 0.62)';
+                ctx.lineWidth = hi.active ? 3.2 : 2.6;
+                ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
+              }
               ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
-              ctx.lineWidth = 2.0;
+              ctx.lineWidth = hi.active ? 2.2 : 2.0;
               ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
+              if (hi.heatsink) {
+                // Draw metallic heatsink fin ribs over the package footprint
+                const hsW = Math.max(bw, 10);
+                const hsH = Math.max(bh, 10);
+                const finDensity = finiteOr(hi.heatsink.finDensity, 4);
+                const spanMm = Math.max(finiteOr(c.w || hi.wMm, 6), 6);
+                const finCount = Math.max(3, Math.min(11, Math.round(spanMm * finDensity / 10) + 1));
+                const inset = 2;
+                ctx.fillStyle = hi.active ? 'rgba(214, 228, 244, 0.30)' : 'rgba(196, 210, 226, 0.24)';
+                ctx.fillRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
+                ctx.strokeStyle = 'rgba(20, 26, 34, 0.72)';
+                ctx.lineWidth = 2.2;
+                ctx.beginPath();
+                for (let f = 1; f < finCount; f += 1) {
+                  const fx = -hsW * 0.5 + (hsW * f) / finCount;
+                  ctx.moveTo(fx, -hsH * 0.5 + inset);
+                  ctx.lineTo(fx, hsH * 0.5 - inset);
+                }
+                ctx.stroke();
+                ctx.strokeStyle = hi.active ? 'rgba(240, 248, 255, 0.96)' : 'rgba(220, 232, 246, 0.88)';
+                ctx.lineWidth = 1.1;
+                ctx.stroke();
+                ctx.strokeStyle = hi.active ? SUBSTRATE_STYLE.modFocus : 'rgba(210, 224, 240, 0.85)';
+                ctx.lineWidth = 1.25;
+                ctx.strokeRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
+              }
             } else {
               ctx.strokeStyle = pal.courtyard;
               ctx.lineWidth = 0.9;
@@ -2871,21 +3242,13 @@
 
           // Refdes label (always >= 11px font; draw if component is large enough or highlighted)
           if (hi) {
-            const tag = hi.label || c.ref;
-            ctx.font = 'bold 11px Consolas, monospace';
-            const tw = ctx.measureText(tag).width + 8;
-            const bx = cx - tw * 0.5;
-            const by = cy - bh * 0.5 - 17;
-            ctx.fillStyle = SUBSTRATE_STYLE.badgeBgDark;
-            ctx.fillRect(bx, by, tw, 15);
-            ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
-            ctx.lineWidth = 1.0;
-            ctx.strokeRect(bx, by, tw, 15);
-            ctx.fillStyle = hi.color || SUBSTRATE_STYLE.compHi;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(tag, cx, by + 8);
-          } else if (bw >= 26 && bh >= 14 && c.ref) {
+            const rad = c.angle && Math.abs(c.angle) > 0.1 ? (-c.angle * Math.PI) / 180 : 0;
+            const cosA = Math.abs(Math.cos(rad));
+            const sinA = Math.abs(Math.sin(rad));
+            const aabbHw = Math.max(3, (bw * cosA + bh * sinA) * 0.5 + 1);
+            const aabbHh = Math.max(3, (bw * sinA + bh * cosA) * 0.5 + 1);
+            hiTagItems.push({ c, hi, cx, cy, hw: aabbHw, hh: aabbHh });
+          } else if (!suppressRefText && bw >= 26 && bh >= 14 && c.ref) {
             ctx.font = '11px Consolas, monospace';
             ctx.fillStyle = SUBSTRATE_STYLE.refText;
             ctx.textAlign = 'center';
@@ -2905,6 +3268,9 @@
             }
             ctx.stroke();
           }
+        }
+        if (hiTagItems.length > 0) {
+          this._placeAndDrawComponentTags(ctx, hiTagItems);
         }
         ctx.restore();
       }
@@ -3491,6 +3857,7 @@
         const bgRgb = parseAnyRgb(theme && theme.bg);
         this._isLightTheme = Boolean(bgRgb && (bgRgb[0] + bgRgb[1] + bgRgb[2]) / 3 > 128);
 
+        this.componentHitboxes = [];
         if (!this.scene) return { width: cw, height: ch, hasScene: false };
 
         const copper = new Set(this.highlightEnabled.copper ? this.highlights.copperNets : []);
@@ -3498,11 +3865,16 @@
         if (this.highlightEnabled.components) {
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         this._drawBoardBase(ctx, theme, copper, new Set(components.keys()));
         this._drawHeatmapOverlay(ctx);
-        this._drawPadDrills(ctx);
-        this._drawVias(ctx, copper, copper.size > 0);
-        this._drawComponents(ctx, components);
+        if (!hideCopper) {
+          this._drawPadDrills(ctx);
+          this._drawVias(ctx, copper, copper.size > 0);
+        }
+        if (!hideCopper || components.size > 0) {
+          this._drawComponents(ctx, components);
+        }
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
@@ -3880,6 +4252,9 @@
     Engine.fieldTexture = fieldTexture;
     Engine.isoSegments = isoSegments;
     Engine.drawContours = drawContours;
+    Engine.PHYSICS_HEAT_STOPS = PHYSICS_HEAT_STOPS;
+    Engine.samplePhysicsHeatRamp = samplePhysicsHeatRamp;
+    Engine.SUBSTRATE_STYLE = SUBSTRATE_STYLE;
     Engine.create = function create(opts) {
       return new Engine(opts);
     };

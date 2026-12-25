@@ -54,13 +54,16 @@
 #stdMenu .so-menu-item:focus-visible { outline:1px solid var(--accent); }
 .std-physics:has(#stdSide:not([hidden])) #edsInspectorBody { display:none; }
 .std-physics #stdSide { padding:0; }
-#stdSide :is(.adv-bar,.intent-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); }
+#stdSide :is(.adv-bar,.intent-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); gap:var(--sp-2); }
+#stdSide .phy-drawer-head { display:none; }
+#stdSide .intent-toolbar { position:static; padding:0; border-bottom:0; background:transparent; }
+#stdSide .intent-drawer > :is(.intent-grid,.apt-summary) { margin:0; }
 #stdSide .adv-bar { flex-direction:column; flex-wrap:nowrap; align-items:stretch; }
 #stdSide #stitchDrawer .stitch-row { flex:0 0 auto; width:100%; min-width:0; box-sizing:border-box; flex-wrap:wrap; gap:var(--sp-1) var(--sp-2); padding:var(--sp-2) 0; border-bottom:1px solid var(--border-subtle); }
 #stdSide #stitchDrawer .stitch-row label { display:inline-flex; align-items:center; gap:4px; max-width:100%; flex-wrap:wrap; }
 #stdSide #stitchDrawer .stitch-row .dx-select { max-width:100%; min-width:0; }
 #stdSide .stitch-row strong { width:100%; font-size:var(--fs-section); }
-#stdSide .stitch-row:first-child label { width:100%; }
+#stdSide .stitch-row-scope label { width:100%; }
 #stdSide .stitch-row input[type="number"] { width:64px; }
 .std-physics.std-planning .eds-inspector:not(.collapsed) { width:var(--inspector-w-custom, min(360px, calc(100% - 48px))); flex:0 0 var(--inspector-w-custom, min(360px, calc(100% - 48px))); }
 #stdSide :is(.role-row,.dev-row,.intent-toolbar,.intent-toolbar .field-group) { flex-wrap:wrap; }
@@ -81,7 +84,7 @@
 #stdComparison .std-half { display:flex; flex-direction:column; flex:1; min-width:0; }
 @media (max-width: 959px) {
   .std-physics #phyKpiStrip { grid-template-columns:repeat(4,minmax(0,1fr)); }
-  .std-physics #stdVerdict { grid-column:1/-1; flex-direction:row; align-items:center; justify-content:space-between; }
+  .std-physics #stdVerdict { grid-column:1/-1; flex-direction:row; align-items:center; justify-content:space-between; padding-right:58px; }
   .std-physics .std-summary th:nth-child(3) { width:64px; }
 }
 @media (max-width: 600px) {
