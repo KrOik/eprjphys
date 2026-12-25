@@ -30,7 +30,8 @@
       wheelBundle = null,
       skillsBundle = null,
       bundleManifestLoaded = false;
-    const later = [400, 900, 1800, 3500, 7000];
+    // A cold daemon start can take up to 45 seconds after the old listener exits.
+    const later = [400, 900, 1800, 3500, 7000, 8000, 10000, 10000, 10000];
     function text(id, value) {
       $(id).textContent = value;
     }
@@ -519,29 +520,56 @@
       const epInfo = typeof classifyEngineEndpoint === 'function'
         ? classifyEngineEndpoint(getValidatedBridgeBase())
         : null;
-      if (epInfo && !epInfo.isLoopback) {
+      if (!epInfo?.isLoopback || epInfo.isHttps || !current?.instance_id ||
+          lastGeneration !== state.bridgeGeneration || lastAddress !== epInfo.origin) {
         text('engineHint', '仅支持对本机回环引擎执行停止或重启操作。');
         return;
       }
+      const instance = current.instance_id;
+      const generation = state.bridgeGeneration;
+      const commands = engineSetupCommands(epInfo.origin);
+      const manual = restartAfter ? commands.start : commands.start.replace('daemon start', 'daemon stop');
       text('engineHint', restartAfter ? '正在重启本地引擎…' : '正在停止本地引擎…');
       try {
-        await bridgeRequest('/control/stop', 'POST', {}, { timeoutMs: 4000 });
-      } catch (_e) {
-        // Server may close socket immediately on /control/stop
+        const ack = await bridgeRequest('/control/stop', 'POST', {}, {
+          timeoutMs: 4000,
+          headers: { 'X-EprjPhys-Control': 'stop', 'X-EprjPhys-Instance-Id': instance },
+        });
+        if (ack?.service !== 'eprjphys-daemon' || !ack.stopping) throw Error('停止请求未获确认');
+      } catch (err) {
+        if (generation !== state.bridgeGeneration) return;
+        const busy = err?.error_code === 'DAEMON_BUSY';
+        await retryNow();
+        if (generation !== state.bridgeGeneration || current?.instance_id !== instance) return;
+        text('engineHint', busy
+          ? '引擎仍有任务或待确认的操作。请在下方取消卡住的计算，等待写入结束后重试。'
+          : '未能确认引擎停止。请检查连接或在终端执行 ' + manual);
+        return;
       }
+      if (generation !== state.bridgeGeneration || current?.instance_id !== instance) return;
+      clearTimeout(timer);
+      wakeTried = true;
       current = null;
-      render('UNAVAILABLE', restartAfter ? '本地引擎已停止，正在重新唤起…' : '本地引擎已停止。');
-      if (restartAfter) {
-        setTimeout(() => {
-          if (hasBootstrapper) {
-            launch('start').catch(failure);
-          } else {
-            const start = engineSetupCommands(getValidatedBridgeBase())?.start;
-            text('engineHint', start ? '引擎已停止，请在终端运行 ' + start : '请在服务端检查引擎状态。');
-            retryNow();
-          }
-        }, 800);
+      state.engineBlockReason = '引擎正在停止，请稍后重试。';
+      render('DRAINING', state.engineBlockReason);
+      for (let i = 0; i < 10; ++i) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        if (generation !== state.bridgeGeneration) return;
+        try {
+          const live = await bridgeRequest('/status', 'GET', null, { timeoutMs: 1500 });
+          if (live.instance_id !== instance) return retryNow();
+        } catch (err) {
+          if (generation !== state.bridgeGeneration) return;
+          if (err?.httpStatus || err?.name === 'TimeoutError') break;
+          state.engineBlockReason = '本地引擎已停止，请重新启动。';
+          render('UNAVAILABLE', '本地引擎已停止。');
+          text('engineHint', '');
+          if (restartAfter) await launch('start');
+          return;
+        }
       }
+      text('engineHint', '引擎已收到停止请求，尚未确认退出。请稍后重新连接。');
+      await retryNow();
     }
 
     function isBackdropOpen(id) {
@@ -636,7 +664,7 @@
         (ready ? ' · v' + d.version + ' · ' + (j.running || 0) + ' 运行 / ' + (j.queued || 0) + ' 等待' : '') +
         (update ? ' · 可更新' : d.update_state === 'DOWNLOADING' ? ' · 正在下载' : '') +
         ' · 点击查看引擎详情';
-      const mismatch = ready && typeof engineVersionMismatch === 'function' && engineVersionMismatch(d.version);
+      const mismatch = phase === 'INCOMPATIBLE';
       const conciseLabel = mismatch ? '版本不匹配' : phase === 'READY'
         ? (isRemote
             ? (isPlainHttpRemote ? '远程(明文)' : '远程就绪')
@@ -655,7 +683,7 @@
         if (pillEl.dataset) delete pillEl.dataset.restLabel;
         const showPillBars = phase === 'PROBING' || phase === 'STARTING';
         pillEl.classList.toggle('is-busy', isBusy);
-        pillEl.classList.toggle('warn', ready && (isRemote || mismatch));
+        pillEl.classList.toggle('warn', mismatch || (ready && isRemote));
         pillEl.classList.toggle('ok', ready && !isRemote && !mismatch);
         pillEl.title = fullTooltip;
         if (showPillBars) {
@@ -670,8 +698,7 @@
       syncComputeHud(phase, j);
       text(
         'engineMessage',
-        (mismatch ? '扩展 ' + EXT_EFFECTIVE_VERSION + ' 与引擎 ' + d.version + ' 版本不匹配，建议使用配套版本。' : '') +
-          (msg ||
+        (msg ||
           (ready
             ? (isRemote && epInfo
                 ? '注意：当前已连接远程求解器（' + epInfo.origin + '），PCB 工程数据将发送至该外部地址处理。' +
@@ -701,8 +728,9 @@
         !canBootstrap || !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING';
       $('engineRepair').hidden = !hasBootstrapper || !hasEda() || !eda.sys_Window?.open;
       $('engineApply').hidden = isRemote || epInfo?.isHttps || !update || phase === 'DRAINING';
-      if ($('engineRestart')) $('engineRestart').hidden = !ready || isRemote;
-      if ($('engineStop')) $('engineStop').hidden = !ready || isRemote;
+      const canStop = epInfo?.isLoopback && !epInfo.isHttps && d.instance_id && d.protocol_version === 1;
+      if ($('engineRestart')) $('engineRestart').hidden = !canStop;
+      if ($('engineStop')) $('engineStop').hidden = !canStop;
       renderJobsList(j.items || [], j.recent || []);
     }
     function failure(err) {
@@ -772,7 +800,7 @@
         const digest = await crypto.subtle.digest('SHA-256', buf);
         const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
         if (hash !== info.sha256) {
-          throw Error('内置包 SHA-256 校验不一致，已中止保存。');
+          throw Error('内置包完整性校验失败，已中止保存。');
         }
       }
       if (hasEda() && typeof eda.sys_FileSystem?.saveFile === 'function') {
@@ -789,7 +817,7 @@
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
       }
-      text(hintTarget, '已保存 ' + info.filename + '（SHA-256 校验通过）。' + successSuffix);
+      text(hintTarget, '已保存 ' + info.filename + '（完整性校验通过）。' + successSuffix);
     }
     async function downloadBundledWheel() {
       const btn = $('engineDownloadWheel');
@@ -933,9 +961,10 @@
           lastGeneration = generation;
         }
         lastAddress = addr;
-        const first = !current;
+        const first = !current || phase === 'INCOMPATIBLE' || phase === 'DRAINING';
         let d;
         if (first) {
+          if (!state.engineBlockReason) state.engineBlockReason = '正在检查引擎版本，请稍后重试。';
           try {
             d = await bridgeRequest('/health', 'GET', null, { timeoutMs: 5000 });
           } catch (primaryErr) {
@@ -974,10 +1003,39 @@
           d = current;
         }
         if (generation !== state.bridgeGeneration) return;
+        // 0.4.0 used a different health service name. Confirm the daemon via /status.
+        if (d?.service === 'eprjphys' && d.instance_id) {
+          const legacy = await bridgeRequest('/status', 'GET', null, { timeoutMs: 4000 });
+          if (generation !== state.bridgeGeneration) return;
+          if (legacy.instance_id !== d.instance_id) throw Error('引擎已切换，请重新连接。');
+          d = legacy;
+        }
         if (!d.ok || d.service !== 'eprjphys-daemon') throw Error('端口已被其他服务占用，未连接。');
         if (d.protocol_version !== 1 || !d.instance_id) {
           current = null;
-          render('INCOMPATIBLE', '当前引擎与插件协议不匹配，请结束旧版引擎后修复。');
+          state.engineBlockReason = '当前引擎与插件协议不匹配，请结束旧版引擎后修复。';
+          render('INCOMPATIBLE', state.engineBlockReason);
+          schedule(3000);
+          return;
+        }
+        const mismatch = typeof engineVersionMismatch === 'function' && engineVersionMismatch(d.version);
+        if (mismatch || d.draining || d.lifecycle_state === 'DRAINING') {
+          // Keep controls and job cancellation available, but never register or auto-load a PCB.
+          const release = mismatch && current?.instance_id !== d.instance_id &&
+            typeof isLoopbackEndpointUrl === 'function' && isLoopbackEndpointUrl(lastAddress);
+          current = d;
+          state.engineVersion = d.version || '';
+          state.engineBlockReason = mismatch
+            ? '扩展 ' + EXT_EFFECTIVE_VERSION + ' 与引擎 ' + d.version +
+              ' 版本不匹配，已暂停新任务。请安装配套引擎并重新启动。'
+            : '引擎正在等待任务结束，已暂停新任务。可取消卡住的计算后重新启动。';
+          render(mismatch ? 'INCOMPATIBLE' : 'DRAINING', state.engineBlockReason);
+          $('engineSetup').open = true;
+          if (release) {
+            bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 3000 })
+              .catch(() => {});
+          }
+          schedule(2500);
           return;
         }
         const snap = await bridgeRequest(
@@ -989,6 +1047,8 @@
         if (generation !== state.bridgeGeneration) return;
         if (snap.instance_id !== d.instance_id) {
           current = null;
+          state.engineBlockReason = '引擎已切换，正在重新连接。';
+          render('RECOVERING', state.engineBlockReason);
           schedule(100);
           return;
         }
@@ -1018,8 +1078,12 @@
           localStorage.setItem('eprjphys.wasManaged', String(current.ownership === 'managed'));
         } catch (_) {}
         const drained = phase === 'DRAINING';
-        if (snap.lifecycle_state === 'DRAINING') render('DRAINING', '暂停新任务，等待计算与其他客户端释放。');
-        else {
+        if (snap.lifecycle_state === 'DRAINING') {
+          state.engineBlockReason = '暂停新任务，等待计算与其他客户端释放。';
+          render('DRAINING', state.engineBlockReason);
+        } else {
+          state.engineBlockReason = '';
+          state.engineInstanceId = current.instance_binding ? current.instance_id : '';
           render(snap.jobs.running ? 'BUSY' : 'READY');
           if (typeof syncTaskOta === 'function') {
             syncTaskOta(current).catch((err) => showErrorBanner(err, '任务模块更新失败'));
@@ -1051,6 +1115,7 @@
           if (generation !== state.bridgeGeneration) return;
           const wasOnline = !!current;
           current = null;
+          state.engineBlockReason = '求解器引擎未连接，请先启动服务或检查端口。';
           const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎连接异常') : null;
           const rawReason = typeof truncateErrorText === 'function'
             ? truncateErrorText((err && err.message) || err, 400)

@@ -25,6 +25,15 @@ def _load_module(name: str, path: Path):
     return mod
 
 
+def test_minify_preserves_physics_page_descendant_selectors() -> None:
+    mb = _load_module("_test_minify_bundle", EXT_DIR / "minify_bundle.py")
+    css = (EXT_DIR / "iframe/src/css/physics_thermal.css").read_text(encoding="utf-8")
+    packed = mb.minify_css(css)
+    assert ".thermal-open :is(" in packed
+    assert ".thermal-open .ws-phy-params :is(" in packed
+    assert mb.minify_css(".tab:is(.active) { color: red; }") == ".tab:is(.active){color:red}"
+
+
 def test_minify_js_preserves_strings_templates_and_regexes_while_stripping_comments() -> None:
     mb = _load_module("_test_minify_bundle", EXT_DIR / "minify_bundle.py")
     sample = r"""
@@ -185,7 +194,7 @@ def test_panel_bundled_wheel_commands_and_ui_hook() -> None:
     js += """
 const assert = require('node:assert/strict');
 const cmd = engineSetupCommands('http://127.0.0.1:49620', 'eprjphys-0.4.1-py3-none-any.whl');
-assert.equal(cmd.install, 'uv tool install --python 3.12 ".\\\\eprjphys-0.4.1-py3-none-any.whl"');
+assert.equal(cmd.install, 'uv tool install --python 3.12 --reinstall-package eprjphys ".\\\\eprjphys-0.4.1-py3-none-any.whl"');
 assert.equal(cmd.pip, 'py -3.12 -m pip install ".\\\\eprjphys-0.4.1-py3-none-any.whl"');
 """
     subprocess.run([node, "-"], input=js, encoding="utf-8", check=True, timeout=10)

@@ -293,6 +293,10 @@
       if (signal) signal.addEventListener('abort', abort, { once: true });
       try {
         return await Promise.race([dispatch(), stop]);
+      } catch (err) {
+        // A failed poll (including an unsupported endpoint) must release the server job.
+        cancelJob();
+        throw err;
       } finally {
         stopped = true;
         clearTimeout(delay);

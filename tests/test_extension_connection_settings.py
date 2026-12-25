@@ -9,6 +9,71 @@ import pytest
 SRC = Path(__file__).resolve().parents[1] / "jlc-extension" / "iframe" / "src"
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
+def test_old_engine_blocks_work_but_keeps_stop_and_reconnect() -> None:
+    script = r"""
+const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const js = name => fs.readFileSync('js/' + name + '.js','utf8');
+const nodes = {}, calls = [];
+const node = id => id === 'edsComputeHud' ? null : (nodes[id] ||= Object.assign(new EventTarget(), {
+  dataset:{}, style:{}, classList:{toggle(){},contains(){return false}},
+  setAttribute(){}, replaceChildren(){},
+}));
+let ready = 0;
+let health = {ok:true, service:'eprjphys', version:'0.4.0-dev', protocol_version:1,
+              instance_id:'old', jobs:{running:0,queued:0}, lifecycle_state:'READY'};
+const ctx = vm.createContext({
+  URL, AbortController, console, setTimeout:()=>0, clearTimeout(){},
+  document:{getElementById:node, addEventListener(){}}, window:{addEventListener(){}},
+  localStorage:{getItem(){},setItem(){}}, onEngineReady:()=>ready++,
+  eda:{sys_ClientUrl:{request: async (url, method, body, {headers}) => {
+    const path = new URL(url).pathname;
+    calls.push({path,headers});
+    if (path === '/control/stop') return {status:409,data:{ok:false,error_code:'DAEMON_BUSY'}};
+    return {data:path === '/status' ? {...health,service:'eprjphys-daemon'} : health};
+  }}},
+});
+const boot = js('boot');
+const engine = vm.runInContext([
+  js('core_state').replaceAll('__EPRJPHYS_VERSION__','0.4.1'), js('bridge_client'),
+  boot.slice(boot.indexOf('  function engineVersionMismatch('),
+    boot.indexOf('  function renderBuildTrustUi(')),
+  'setConnStatus = ok => {state.connected = ok}; globalThis.s = state;',
+  js('engine_controller'), 'EngineController',
+].join('\n'),ctx);
+(async()=>{
+  engine.init();
+  await engine.retryNow();
+  assert.equal(engine.phase,'INCOMPATIBLE');
+  assert.equal(ctx.s.connected,false);
+  assert.equal(ready,0);
+  assert.equal(node('engineStop').hidden,false);
+  await assert.rejects(ctx.bridgeRequest('/api/v1/analyze','POST',{}), /版本不匹配/);
+  await assert.rejects(ctx.bridgeRequest('/api/v1/thermal/trial','POST',{}), /版本不匹配/);
+  assert.deepEqual(calls.map(c=>c.path),['/health','/status','/api/v1/lifecycle/release']);
+  await node('engineRestart').onclick();
+  const stop = calls.find(c=>c.path==='/control/stop');
+  assert.equal(stop.headers['X-EprjPhys-Control'],'stop');
+  assert.equal(stop.headers['X-EprjPhys-Instance-Id'],'old');
+  assert.match(node('engineHint').textContent,/取消卡住/);
+  assert.equal(engine.phase,'INCOMPATIBLE');
+  health = {...health, service:'eprjphys-daemon',version:'0.4.1',lifecycle_state:'DRAINING'};
+  await engine.retryNow();
+  assert.equal(engine.phase,'DRAINING');
+  assert.equal(node('engineStop').hidden,false);
+  await ctx.bridgeRequest('/api/v1/jobs/cancel','POST',{id:'test'});
+  assert.equal(ready,0);
+  health = {...health, instance_id:'new', instance_binding:true, lifecycle_state:'READY'};
+  await engine.retryNow();
+  assert.equal(engine.phase,'READY');
+  assert.equal(ready,1);
+  await ctx.bridgeRequest('/api/v1/thermal/trial','POST',{});
+  assert.equal(calls.at(-1).headers['X-EprjPhys-Instance-Id'],'new');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    subprocess.run(["node", "-"], input=script, encoding="utf-8", cwd=SRC, check=True)
+
+
 def test_connection_settings() -> None:
     node = shutil.which("node")
     if not node:

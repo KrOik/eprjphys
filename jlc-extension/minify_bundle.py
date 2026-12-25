@@ -87,8 +87,9 @@ def minify_css(css: str) -> str:
             pending_space = True
             i += 1
             continue
-        # Punctuation around which spaces are unnecessary in CSS
-        if ch in "{}:;,":
+        # A space before a pseudo-class can be a descendant combinator.
+        # Keep ".thermal-open :is(...)" distinct from ".thermal-open:is(...)".
+        if ch in "{};,":
             pending_space = False
             if ch == "}" and out and out[-1] == ";":
                 out.pop()
