@@ -1,5 +1,7 @@
 """Shared project loading for the CLI, bridge and MCP topology surfaces."""
 
+from __future__ import annotations
+
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +16,40 @@ from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import ProjectPinNetlist
 from eprjphys.core.topology import BoardTopology, extract_board_topology
+
+_JLC_CONTAINER_SUFFIXES: frozenset[str] = frozenset({".epro2", ".eprj3", ".zip", ".epru", ".epcb2"})
+_SCHEMATIC_ONLY_SUFFIXES: frozenset[str] = frozenset({".json", ".esch2", ".esch"})
+
+
+def _enrich_board_from_pinout(board: BoardGeometry, pinout: ProjectPinNetlist) -> None:
+    """Enrich PCB components from an already-parsed schematic pinout without re-reading disk."""
+    if not board.components or pinout.source_kind != "jlc_epro2_schematic":
+        return
+    devices: dict[str, dict[str, str]] = {}
+    names: dict[str, dict[str, str]] = {}
+    types: dict[str, dict[str, str]] = {}
+    for comp in pinout.components:
+        if comp.device:
+            devices[comp.designator] = dict(comp.device)
+        for pin in comp.pins:
+            if pin.no_connect:
+                continue
+            if pin.pin_name:
+                names.setdefault(comp.designator, {})[pin.pin_number] = pin.pin_name
+            if pin.electrical_type != "unspecified":
+                types.setdefault(comp.designator, {})[pin.pin_number] = pin.electrical_type
+    if not (devices or names or types):
+        return
+    board.components = [
+        replace(
+            part,
+            attributes=devices.get(part.refdes, {}) | part.attributes,
+            pin_functions=names.get(part.refdes, {}) | part.pin_functions,
+            pin_types=types.get(part.refdes, {}) | part.pin_types,
+            value=part.value or devices.get(part.refdes, {}).get("value", ""),
+        )
+        for part in board.components
+    ]
 
 
 def draft_project_intent(board: BoardGeometry, path: Path | None = None) -> PowerIntent:
@@ -60,7 +96,8 @@ def topology_sources(
     if path.is_file() and path.suffix.lower() == ".eprj3" and not _is_jlc_zip_file(path):
         path = path.parent
     board = cached_board
-    if path.is_dir() or path.suffix.lower() in {".epro2", ".eprj3", ".zip", ".epru", ".epcb2"}:
+    suffix = path.suffix.lower()
+    if path.is_dir() or suffix in _JLC_CONTAINER_SUFFIXES:
         documents = pcb_documents(path)
         if len(documents) > 1 and not documents[0].kicad:
             selected = next(
@@ -76,10 +113,23 @@ def topology_sources(
             pins = extract_project_pinout(
                 path, board=board, include_pcb_parity=False, schematic_board=schematic_board
             )
+            _enrich_board_from_pinout(board, pins)
             mode = "当前" if selected else "按器件数自动选择"
             note = f"工程包含 {len(documents)} 张 PCB，{mode} {doc.title or board.name}。"
             return replace(pins, parse_warnings=(*pins.parse_warnings, note)), board
-    if board is None and path.suffix.lower() not in {".json", ".esch2", ".esch"}:
+        if len(documents) == 1 and not documents[0].kicad and board is None:
+            # Load the PCB directly and parse the schematic once instead of letting
+            # `load_board` + `extract_project_pinout` parse the schematic archive twice.
+            board = load_document(path, documents[0])
+            pins = extract_project_pinout(path, include_pcb_parity=False, board=board)
+            _enrich_board_from_pinout(board, pins)
+            return pins, board
+        if not documents and board is None:
+            # Schematic-only container: avoid a doomed `load_board` archive scan first.
+            pinout = extract_project_pinout(path, include_pcb_parity=False)
+            if pinout.components:
+                return pinout, None
+    if board is None and suffix not in _SCHEMATIC_ONLY_SUFFIXES:
         try:
             board = load_board(path)
         except (ValueError, FileNotFoundError):

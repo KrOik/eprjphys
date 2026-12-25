@@ -1,0 +1,1151 @@
+"""Streaming JLC EDA Pro schematic record parser and per-page Union-Find connectivity solver."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import zipfile
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+from eprjphys.adapters.device_fields import _device_attributes
+from eprjphys.adapters.format_errors import describe_error
+from eprjphys.adapters.jlc_eprj3 import (
+    _check_zip_archive_metadata,
+    _is_jlc_zip_file,
+    _iter_guarded_zip_lines,
+    _validate_zip_member,
+    _ZipByteBudget,
+)
+from eprjphys.adapters.jlc_records import parse_record
+from eprjphys.adapters.jlc_schematic_geom import (
+    _LAYOUT_RECORDS_BY_DOCUMENT,
+    _RECORDS_BY_DOCUMENT,
+    _SNAP_TOLERANCE,
+    _compute_symbol_bbox,
+    _estimate_text_bbox,
+    _extract_device_uuid_from_attrs,
+    _extract_dots_points,
+    _extract_text_scalar,
+    _extract_wire_polylines,
+    _norm_bbox,
+    _normalize_electrical_type,
+    _PageComp,
+    _rect_record_bbox,
+    _safe_float,
+    _strip_multipart_suffix,
+    _SymbolDef,
+    _SymbolPinDef,
+    _transform_pin_tip,
+    _UnionFind,
+)
+from eprjphys.core.device_fields import display_field
+from eprjphys.core.pinout import PinRecord, natural_sort_key
+from eprjphys.core.schematic_ir import (
+    SchematicLayoutSnapshot,
+    SheetFrameBox,
+    SheetLabelBox,
+    SheetPinTip,
+    SheetSymbolBox,
+    SheetTextBox,
+    SheetWireSegment,
+)
+
+_SKIP_ARCHIVE_SUFFIXES: tuple[str, ...] = (
+    ".epcb2",
+    ".epcb",
+    ".efoo2",
+    ".efoo",
+    ".obj",
+    ".mtl",
+    ".step",
+    ".stp",
+    ".wrl",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".svg",
+    ".pdf",
+    ".bin",
+)
+_SCHEMATIC_ARCHIVE_SUFFIXES: tuple[str, ...] = (
+    ".epru",
+    ".esch2",
+    ".esch",
+    ".esym2",
+    ".esym",
+    ".edev2",
+    ".edev",
+    ".einst2",
+    ".ecfg",
+    "project.json",
+)
+_SCHEMATIC_DIR_PREFIXES: tuple[str, ...] = ("sheet/", "symbol/", "device/", "instance/")
+_HEX_UUID_RE = re.compile(r"(?i)([a-f\d]{16}){1,2}")
+_SKIP_DOC_TYPES: frozenset[str] = frozenset({"PCB", "FOOTPRINT", "3DMODEL", "MODEL3D"})
+
+
+def _select_schematic_zip_members(
+    infos: list[zipfile.ZipInfo], *, from_bytes: bool = False
+) -> list[zipfile.ZipInfo]:
+    """Select only schematic/library/project members; skip heavy PCB/footprint/3D payloads."""
+    selected: list[zipfile.ZipInfo] = []
+    for info in infos:
+        low = info.filename.lower()
+        if low.endswith(_SKIP_ARCHIVE_SUFFIXES):
+            continue
+        if (
+            low.endswith(_SCHEMATIC_ARCHIVE_SUFFIXES)
+            or low.startswith(_SCHEMATIC_DIR_PREFIXES)
+            or (from_bytes and (low.endswith(".json") or "/" in low))
+        ):
+            selected.append(info)
+    if not selected and not from_bytes:
+        selected = [i for i in infos if not i.filename.lower().endswith(_SKIP_ARCHIVE_SUFFIXES)]
+    return selected
+
+
+def _iter_archive_record_streams(
+    source: Path | bytes,
+    *,
+    filename: str | None = None,
+) -> Iterator[tuple[str, Iterator[bytes]]]:
+    """Yield ``(member_name, line_iter)`` for ``.epro2``/``.zip`` archives, dirs, or files."""
+    if isinstance(source, bytes):
+        if zipfile.is_zipfile(io.BytesIO(source)):
+            with zipfile.ZipFile(io.BytesIO(source), "r") as zf:
+                infos = [i for i in zf.infolist() if not i.is_dir()]
+                for info in infos:
+                    _validate_zip_member(info.filename)
+                selected = _select_schematic_zip_members(infos, from_bytes=True)
+                _check_zip_archive_metadata(selected)
+                budget = _ZipByteBudget()
+                for info in selected:
+                    yield info.filename, _iter_guarded_zip_lines(zf, info, budget)
+        else:
+            yield (filename or "schematic.esch2"), io.BytesIO(source)
+        return
+
+    path = Path(source)
+    if path.is_dir():
+        for child in sorted(path.rglob("*")):
+            if child.is_file() and (
+                child.suffix.lower()
+                in {
+                    ".epru",
+                    ".esch2",
+                    ".esch",
+                    ".esym2",
+                    ".esym",
+                    ".edev2",
+                    ".edev",
+                    ".einst2",
+                    ".ecfg",
+                    ".eprj3",
+                }
+                or child.name.lower() == "project.json"
+            ):
+                with child.open("rb") as stream:
+                    yield str(child.relative_to(path)), stream
+        return
+
+    if _is_jlc_zip_file(path):
+        from eprjphys.core.vault_crypto import board_zip_source
+
+        with zipfile.ZipFile(board_zip_source(path), "r") as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            for info in infos:
+                _validate_zip_member(info.filename)
+            selected = _select_schematic_zip_members(infos, from_bytes=False)
+            _check_zip_archive_metadata(selected)
+            budget = _ZipByteBudget()
+            for info in selected:
+                yield info.filename, _iter_guarded_zip_lines(zf, info, budget)
+    else:
+        from eprjphys.core.vault_crypto import open_board_stream
+
+        with open_board_stream(path) as stream:
+            yield path.name, stream
+
+
+def _page_labels(pages: list[dict[str, Any]]) -> Iterator[str]:
+    """Readable, case-insensitively unique selectors in stable source order."""
+    titles = [
+        display_field(str(p["title"]).strip()) or f"Page {i}"
+        for i, p in enumerate(pages, 1)
+    ]
+    reserved = Counter(name.casefold() for name in titles)
+    sequence: Counter[str] = Counter()
+    for name in titles:
+        key = name.casefold()
+        if reserved[key] == 1:
+            yield name
+            continue
+        while True:
+            sequence[key] += 1
+            label = f"{name} [{sequence[key]}]"
+            if label.casefold() not in reserved:
+                reserved[label.casefold()] = 1
+                yield label
+                break
+
+
+def _text_of(source: Any, *keys: str) -> str:
+    """First non-empty value of `keys` as stripped text."""
+    if isinstance(source, Mapping):
+        for key in keys:
+            if source.get(key):
+                return str(source[key]).strip()
+    return ""
+
+
+def _read_project_index(
+    raw: bytes,
+    *,
+    library: dict[str, dict[str, str]],
+    device_symbols: dict[str, str],
+    device_footprints: dict[str, str],
+    sheet_titles: dict[str, str],
+    warnings: list[str] | None = None,
+) -> None:
+    """Collect device bindings and sheet titles from `project.json`, if it is readable."""
+    try:
+        project = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError) as exc:
+        if warnings is not None:
+            warnings.append(f"Skipped unreadable project.json index: {describe_error(exc)}")
+        return
+    if not isinstance(project, Mapping):
+        return
+
+    def bind(uid: str, symbol: str, footprint: str) -> None:
+        if symbol:
+            device_symbols[uid] = symbol
+        if footprint:
+            device_footprints[uid] = footprint
+
+    def entries(container: Mapping[str, Any], key: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
+        group = container.get(key)
+        if isinstance(group, Mapping):
+            for uid, entry in group.items():
+                if isinstance(entry, Mapping):
+                    yield str(uid).strip(), entry
+
+    for uid, entry in entries(project, "devices"):
+        attrs = entry.get("attributes")
+        if isinstance(attrs, Mapping):
+            library.setdefault(uid, {}).update(_device_attributes(attrs))
+            bind(
+                uid,
+                _text_of(attrs, "Symbol") or _text_of(entry, "symbol"),
+                _text_of(attrs, "Footprint") or _text_of(entry, "footprint"),
+            )
+    for container in (project, project.get("profile")):
+        if not isinstance(container, Mapping):
+            continue
+        for uid, entry in entries(container, "sheets"):
+            if title := _text_of(entry, "title", "name"):
+                sheet_titles[uid] = title
+        for uid, entry in entries(container, "devices"):
+            if uid:
+                attrs = entry.get("attributes")
+                bind(
+                    uid,
+                    _text_of(entry, "symbol", "symbolUuid") or _text_of(attrs, "Symbol"),
+                    _text_of(entry, "footprint", "footprintUuid") or _text_of(attrs, "Footprint"),
+                )
+        for _, schematic in entries(container, "schematics"):
+            sheets = schematic.get("sheets") or schematic.get("pages")
+            if isinstance(sheets, Mapping):
+                pages = [(str(uid).strip(), sheet) for uid, sheet in sheets.items()]
+            elif isinstance(sheets, list):
+                pages = [(_text_of(sheet, "uuid"), sheet) for sheet in sheets]
+            else:
+                continue
+            for uid, sheet in pages:
+                title = _text_of(sheet, "title", "name")
+                if title and (uid or isinstance(sheets, Mapping)):
+                    sheet_titles[uid] = title
+
+
+def _wanted_records(doc_type: str, *, with_layout: bool) -> frozenset[str]:
+    """Record types worth decoding in one sub-document; the rest is skipped unread."""
+    wanted = _RECORDS_BY_DOCUMENT.get(doc_type, frozenset())
+    if with_layout:
+        wanted |= _LAYOUT_RECORDS_BY_DOCUMENT.get(doc_type, frozenset())
+    # DEVICE records are accepted in any document.
+    return wanted | {"DOCHEAD", "DEVICE"}
+
+
+def _lookup_symbol_pin(
+    parent_id: str,
+    target_sym: _SymbolDef,
+    cur_sym: _SymbolDef,
+) -> _SymbolPinDef | None:
+    """Resolve pin target for a symbol ATTR in O(1) via exact/suffix keys before linear scan."""
+    pin = target_sym.pins.get(parent_id) or cur_sym.pins.get(parent_id)
+    if pin is not None or not parent_id:
+        return pin
+    for sep in ("-", "."):
+        if sep in parent_id:
+            tail = parent_id.rsplit(sep, 1)[-1]
+            pin = target_sym.pins.get(tail) or cur_sym.pins.get(tail)
+            if pin is not None:
+                return pin
+    for p_cand in target_sym.pins.values():
+        if parent_id.endswith((f"-{p_cand.pin_id}", f".{p_cand.pin_id}")):
+            return p_cand
+    return None
+
+
+def _ingest_symbol_record(
+    rtype: str,
+    rid: str,
+    body: dict[str, Any],
+    *,
+    doc_uuid: str,
+    cur_sym: _SymbolDef,
+    symbols: dict[str, _SymbolDef],
+    symbol_parts: dict[str, list[str]],
+) -> None:
+    if rtype == "PART" and rid:
+        part_sym = symbols.setdefault(rid, _SymbolDef(uuid=rid))
+        part_sym.doc_uuid = doc_uuid
+        part_sym.title = str(body.get("title") or cur_sym.title or rid)
+        part_sym.symbol_type = cur_sym.symbol_type
+        raw_pbbox = body.get("BBOX") or body.get("bbox")
+        if isinstance(raw_pbbox, list) and len(raw_pbbox) >= 4:
+            part_sym.bbox = _norm_bbox(
+                _safe_float(raw_pbbox[0]),
+                _safe_float(raw_pbbox[1]),
+                _safe_float(raw_pbbox[2]),
+                _safe_float(raw_pbbox[3]),
+            )
+            if cur_sym.bbox is None:
+                cur_sym.bbox = part_sym.bbox
+        parts_list = symbol_parts.setdefault(doc_uuid, [])
+        if rid not in parts_list:
+            parts_list.append(rid)
+    elif rtype == "META":
+        meta_title = str(body.get("title") or "")
+        if meta_title:
+            cur_sym.title = meta_title
+        sym_doc_type = body.get("docType") or body.get("symbolType")
+        if sym_doc_type in (17, 18, 19, 20, "NET_FLAG", "NET_PORT", "POWER", "GND"):
+            cur_sym.symbol_type = "NET_FLAG"
+        for p_rid in symbol_parts.get(doc_uuid, ()):
+            if p_rid in symbols:
+                if not symbols[p_rid].title or symbols[p_rid].title == p_rid:
+                    symbols[p_rid].title = cur_sym.title
+                if cur_sym.symbol_type and not symbols[p_rid].symbol_type:
+                    symbols[p_rid].symbol_type = cur_sym.symbol_type
+    elif rtype == "PIN":
+        part_key = str(body.get("partId") or "")
+        target_sym = (
+            symbols.setdefault(part_key, _SymbolDef(uuid=part_key, doc_uuid=doc_uuid))
+            if part_key
+            else cur_sym
+        )
+        if part_key:
+            parts_list = symbol_parts.setdefault(doc_uuid, [])
+            if part_key not in parts_list:
+                parts_list.append(part_key)
+        pin_x = body.get("x")
+        pin_y = body.get("y")
+        if pin_x is None or pin_y is None:
+            p_pts = _extract_dots_points(body.get("dots") or body.get("line"))
+            if p_pts:
+                pin_x, pin_y = p_pts[0][0], p_pts[0][1]
+        raw_num = (
+            body.get("number")
+            if body.get("number") is not None
+            else (body.get("num") if body.get("num") is not None else body.get("pinNumber"))
+        )
+        direct_num = _extract_text_scalar(raw_num)
+        direct_name = _extract_text_scalar(
+            body.get("name") if body.get("name") is not None else body.get("pinName")
+        )
+        pdef = _SymbolPinDef(
+            pin_id=rid,
+            x=_safe_float(pin_x),
+            y=_safe_float(pin_y),
+            length=_safe_float(body.get("length")),
+            rotation_deg=_safe_float(body.get("rotation")),
+            electrical_type=_normalize_electrical_type(
+                body.get("electric") or body.get("electricalType") or body.get("pinType")
+            ),
+            number=direct_num,
+            name=direct_name,
+        )
+        target_sym.pins[rid] = pdef
+        if target_sym is not cur_sym:
+            cur_sym.pins[rid] = pdef
+    elif rtype == "ATTR":
+        part_key = str(body.get("partId") or "")
+        target_sym = symbols.get(part_key) if part_key else cur_sym
+        if target_sym is None:
+            target_sym = cur_sym
+        parent_id = str(body.get("parentId") or "")
+        key = str(body.get("key") or "")
+        val = str(body.get("value") or "")
+        key_u = key.upper()
+        pin_target = _lookup_symbol_pin(parent_id, target_sym, cur_sym)
+        if pin_target is not None:
+            if key_u in {"NUMBER", "PIN NUMBER", "PIN_NUMBER", "NUM"}:
+                pin_target.number = val
+            elif key_u in {"NAME", "PIN NAME", "PIN_NAME"}:
+                pin_target.name = val
+            elif key_u in {"PIN TYPE", "PIN_TYPE", "ELECTRIC", "ELECTRICAL TYPE"}:
+                pin_target.electrical_type = _normalize_electrical_type(val)
+        elif key:
+            target_sym.default_attrs[key] = val
+            if target_sym is not cur_sym:
+                cur_sym.default_attrs[key] = val
+    elif rtype in {"RECT", "LINE", "POLY", "CIRCLE", "ARC"}:
+        part_key = str(body.get("partId") or "")
+        target_sym = symbols.get(part_key) if part_key else cur_sym
+        if target_sym is None:
+            target_sym = cur_sym
+        sym_pts: list[tuple[float, float]] = []
+        if rtype == "RECT":
+            rb = _rect_record_bbox(body)
+            if rb is not None:
+                sym_pts.extend([(rb[0], rb[1]), (rb[2], rb[3])])
+        elif rtype in {"LINE", "ARC"}:
+            if "startX" in body or "endX" in body:
+                sym_pts.extend(
+                    [
+                        (_safe_float(body.get("startX")), _safe_float(body.get("startY"))),
+                        (_safe_float(body.get("endX")), _safe_float(body.get("endY"))),
+                    ]
+                )
+            else:
+                sym_pts.extend(_extract_dots_points(body.get("line") or body.get("dots")))
+        elif rtype == "POLY":
+            sym_pts.extend(
+                _extract_dots_points(body.get("dots") or body.get("points") or body.get("line"))
+            )
+        elif rtype == "CIRCLE":
+            cx = _safe_float(body.get("cx", body.get("x")))
+            cy = _safe_float(body.get("cy", body.get("y")))
+            cr = abs(_safe_float(body.get("r", body.get("radius"))))
+            sym_pts.extend([(cx - cr, cy - cr), (cx + cr, cy + cr)])
+        if sym_pts:
+            target_sym.local_points.extend(sym_pts)
+            if target_sym is not cur_sym:
+                cur_sym.local_points.extend(sym_pts)
+
+
+def _ingest_page_record(
+    rtype: str,
+    rid: str,
+    body: dict[str, Any],
+    cur_page: dict[str, Any],
+) -> None:
+    if rtype == "META":
+        cur_page["schematic"] = str(body.get("schematic") or "")
+        if body.get("title") or body.get("name"):
+            cur_page["title"] = str(body.get("title") or body.get("name"))
+            cur_page["has_meta_title"] = True
+    elif rtype == "COMPONENT":
+        sym_uuid = str(
+            body.get("symbol") or body.get("symbolUuid") or body.get("symbolId") or ""
+        ).strip()
+        dev_uuid = str(body.get("device") or body.get("deviceUuid") or "").strip()
+        sub_part = str(
+            body.get("subPartName") or body.get("partName") or body.get("subPart") or ""
+        ).strip()
+        part_id = str(body.get("partId") or sym_uuid or body.get("uuid") or "").strip()
+        comp = _PageComp(
+            comp_id=rid,
+            part_id=part_id,
+            x=_safe_float(body.get("x")),
+            y=_safe_float(body.get("y")),
+            rotation_deg=_safe_float(body.get("rotation") or body.get("angle")),
+            is_mirror=bool(body.get("isMirror") or body.get("mirror")),
+            comp_type=str(
+                body.get("componentType") or body.get("symbolType") or body.get("type") or ""
+            ),
+            symbol_uuid=sym_uuid,
+            device_uuid=dev_uuid,
+            sub_part=sub_part,
+        )
+        raw_attrs = body.get("attrs")
+        if isinstance(raw_attrs, Mapping):
+            for ak, av in raw_attrs.items():
+                if av is not None:
+                    comp.attrs[str(ak)] = (
+                        json.dumps(av) if isinstance(av, (Mapping, list)) else str(av)
+                    )
+        for direct_k, attr_k in (
+            ("designator", "Designator"),
+            ("name", "Name"),
+            ("value", "Value"),
+            ("footprint", "Footprint"),
+            ("net", "Net"),
+            ("netName", "Net"),
+        ):
+            dv = body.get(direct_k)
+            if isinstance(dv, str) and dv.strip() and attr_k not in comp.attrs:
+                comp.attrs[attr_k] = dv.strip()
+        cur_page["components"][rid] = comp
+    elif rtype == "WIRE":
+        segs = _extract_wire_polylines(body)
+        if segs:
+            cur_page["wire_segments_by_id"].setdefault(rid, []).extend(segs)
+        w_net = str(body.get("net") or body.get("netName") or "").strip()
+        if w_net:
+            cur_page["wire_nets"][rid] = w_net
+    elif rtype == "LINE":
+        wg = str(body.get("lineGroup") or rid)
+        bucket = cur_page["wire_segments_by_id"].setdefault(wg, [])
+        if "startX" in body or "endX" in body:
+            bucket.append(
+                (
+                    _safe_float(body.get("startX")),
+                    _safe_float(body.get("startY")),
+                    _safe_float(body.get("endX")),
+                    _safe_float(body.get("endY")),
+                )
+            )
+        else:
+            bucket.extend(_extract_wire_polylines(body))
+        l_net = str(body.get("net") or body.get("netName") or "").strip()
+        if l_net:
+            cur_page["wire_nets"][wg] = l_net
+    elif rtype in {"NO_CONNECT", "NC", "NOT_CONNECT"}:
+        cur_page["no_connects"].append((_safe_float(body.get("x")), _safe_float(body.get("y"))))
+    elif rtype in {"NET_LABEL", "LABEL", "NET_PORT"}:
+        ltext = str(
+            body.get("net") or body.get("netName") or body.get("text") or body.get("name") or ""
+        ).strip()
+        if ltext:
+            cur_page["net_labels"].append(
+                (_safe_float(body.get("x")), _safe_float(body.get("y")), ltext)
+            )
+    elif rtype in {"TEXT", "STRING"}:
+        tval = str(body.get("text") or body.get("content") or body.get("value") or "").strip()
+        if tval:
+            cur_page["texts"].append(
+                (
+                    tval,
+                    _safe_float(body.get("x")),
+                    _safe_float(body.get("y")),
+                    _safe_float(body.get("fontSize", body.get("size", 10.0)), 10.0),
+                )
+            )
+    elif rtype in {"RECT", "FRAME", "BORDER"}:
+        rb = _rect_record_bbox(body)
+        if rb is not None and (rb[2] - rb[0]) > 1.0 and (rb[3] - rb[1]) > 1.0:
+            is_frame = rtype in {"FRAME", "BORDER"} or (rb[2] - rb[0]) >= 400.0
+            fkind = "frame" if is_frame else "block"
+            ftitle = str(body.get("title") or body.get("name") or "").strip()
+            cur_page["frames"].append((fkind, ftitle, rb))
+    elif rtype == "ATTR":
+        cur_page["pending_attrs"].append((rid, body))
+
+
+def _resolve_comp_symbol(
+    comp: _PageComp,
+    symbols: dict[str, _SymbolDef],
+    symbol_parts: dict[str, list[str]],
+    device_symbols: dict[str, str],
+) -> _SymbolDef | None:
+    sub = comp.sub_part.strip()
+    sub_tail = sub.rsplit(".", 1)[-1] if sub and "." in sub else sub
+
+    sym_candidates: list[str] = []
+
+    def _push_sym_keys(base_key: str) -> None:
+        bk = base_key.strip()
+        if not bk:
+            return
+        if sub:
+            if sub not in sym_candidates:
+                sym_candidates.append(sub)
+            comb = f"{bk}.{sub_tail}" if sub_tail else bk
+            if comb not in sym_candidates:
+                sym_candidates.append(comb)
+        if bk not in sym_candidates:
+            sym_candidates.append(bk)
+        dot1 = f"{bk}.1"
+        if dot1 not in sym_candidates:
+            sym_candidates.append(dot1)
+        for child_part in symbol_parts.get(bk, ()):
+            if child_part not in sym_candidates:
+                sym_candidates.append(child_part)
+
+    _push_sym_keys(comp.part_id)
+    _push_sym_keys(comp.symbol_uuid)
+    _push_sym_keys(comp.attrs.get("Symbol", ""))
+    _push_sym_keys(comp.attrs.get("SymbolUuid", ""))
+
+    dev_uid = comp.device_uuid or _extract_device_uuid_from_attrs(comp.attrs)
+    if dev_uid:
+        if dev_uid in device_symbols:
+            _push_sym_keys(device_symbols[dev_uid])
+        _push_sym_keys(dev_uid)
+
+    fallback_empty: _SymbolDef | None = None
+    for cand in sym_candidates:
+        hit = symbols.get(cand)
+        if hit is not None:
+            if hit.pins or hit.symbol_type:
+                return hit
+            if fallback_empty is None:
+                fallback_empty = hit
+    return fallback_empty
+
+
+def _apply_page_attrs(page: dict[str, Any]) -> None:
+    deleted_attrs: set[str] = page.pop("deleted_attr_ids", set())
+    components: dict[str, _PageComp] = page["components"]
+    max_comp_len = max((len(cid) for cid in components), default=0)
+    for attr_rid, body in page.pop("pending_attrs", ()):
+        if attr_rid and attr_rid in deleted_attrs:
+            continue
+        parent_id = str(body.get("parentId") or "")
+        key = str(body.get("key") or "")
+        val = str(body.get("value") or "")
+        if not key:
+            continue
+        key_norm = key.upper().replace(" ", "_")
+        if parent_id in components:
+            components[parent_id].attrs[key] = val
+        elif key_norm in {"NET", "NETNAME", "NET_NAME"} and parent_id:
+            page["wire_nets"][parent_id] = val.strip()
+            if "x" in body and "y" in body:
+                page["net_labels"].append(
+                    (_safe_float(body.get("x")), _safe_float(body.get("y")), val.strip())
+                )
+        elif max_comp_len > 0 and parent_id:
+            # Composite parent IDs can use a dot, hyphen, instance-path (`e100-ie12`), or none.
+            # The longest component id that starts the parent id owns the pin.
+            for size in range(min(len(parent_id), max_comp_len), 0, -1):
+                comp = components.get(parent_id[:size])
+                if comp is None:
+                    continue
+                suffix = parent_id[size:].lstrip(".-")
+                if not suffix:
+                    continue
+                pin_keys = [suffix]
+                if suffix.startswith("i") and len(suffix) > 1:
+                    pin_keys.append(suffix[1:])
+                if "-" in suffix:
+                    tail = suffix.rsplit("-", 1)[-1]
+                    pin_keys.append(tail)
+                    if tail.startswith("i") and len(tail) > 1:
+                        pin_keys.append(tail[1:])
+                if key_norm in {"NUMBER", "PIN_NUMBER", "NUM"}:
+                    for pk in pin_keys:
+                        comp.pin_num_overrides[pk] = val
+                elif key_norm in {"NAME", "PIN_NAME"}:
+                    for pk in pin_keys:
+                        comp.pin_name_overrides[pk] = val
+                elif key_norm in {"NO_CONNECT", "NOCONNECT"}:
+                    is_true = val.strip().lower() in {"1", "true", "yes"}
+                    for pk in pin_keys:
+                        if is_true:
+                            comp.no_connect_pins.add(pk)
+                        else:
+                            comp.no_connect_pins.discard(pk)
+                break
+
+
+def _solve_page_connectivity(
+    page: dict[str, Any],
+    title: str,
+    *,
+    symbols: dict[str, _SymbolDef],
+    symbol_parts: dict[str, list[str]],
+    device_symbols: dict[str, str],
+    device_footprints: dict[str, str],
+    library: dict[str, dict[str, str]],
+    devices: dict[str, dict[str, str]],
+    all_pins: list[PinRecord],
+    layout_out: SchematicLayoutSnapshot | None,
+) -> None:
+    uf = _UnionFind()
+    buckets: dict[tuple[int, int], int] = {}
+    node_to_net: dict[int, str] = {}
+    next_node = 1
+
+    def _point_node(x: float, y: float) -> int:
+        nonlocal next_node
+        bx = round(x / _SNAP_TOLERANCE)
+        by = round(y / _SNAP_TOLERANCE)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                existing = buckets.get((bx + dx, by + dy))
+                if existing is not None:
+                    return existing
+        nid = next_node
+        next_node += 1
+        uf.add(nid)
+        buckets[(bx, by)] = nid
+        return nid
+
+    def _attach_net(nid: int, net_name: str) -> None:
+        clean = net_name.strip()
+        if not clean:
+            return
+        root = uf.find(nid)
+        prev = node_to_net.get(root)
+        if not prev or (prev.startswith("$") and not clean.startswith("$")):
+            node_to_net[root] = clean
+
+    # 1. Wire segments (stored per wire_id for O(1) tombstone removal during ingest)
+    wire_rep: dict[str, int] = {}
+    wire_segments_by_id: dict[str, list[tuple[float, float, float, float]]] = page[
+        "wire_segments_by_id"
+    ]
+    for wid, segs in wire_segments_by_id.items():
+        prev_w = wire_rep.get(wid)
+        for x1, y1, x2, y2 in segs:
+            n1 = _point_node(x1, y1)
+            n2 = _point_node(x2, y2)
+            uf.union(n1, n2)
+            if prev_w is not None:
+                uf.union(prev_w, n1)
+            else:
+                prev_w = n1
+                wire_rep[wid] = n1
+
+    # 2. Wire net labels & floating net labels
+    for wid, net_name in page["wire_nets"].items():
+        rep = wire_rep.get(wid)
+        if rep is not None:
+            _attach_net(rep, net_name)
+    for lx, ly, net_name in page["net_labels"]:
+        _attach_net(_point_node(lx, ly), net_name)
+
+    # 3. No-connect markers
+    nc_nodes: set[int] = {_point_node(nx, ny) for nx, ny in page["no_connects"]}
+
+    # 4. Component pins (separate power/net-port flags from real components)
+    page_pin_entries: list[tuple[int, float, float, PinRecord]] = []
+    for comp in page["components"].values():
+        sym = _resolve_comp_symbol(comp, symbols, symbol_parts, device_symbols)
+        if sym is None:
+            continue
+        merged_attrs = {**sym.default_attrs, **comp.attrs}
+        raw_des = (merged_attrs.get("Designator") or merged_attrs.get("Name") or "").strip()
+        net_attr = (merged_attrs.get("Net") or merged_attrs.get("NET") or "").strip()
+        sym_type_u = (sym.symbol_type or comp.comp_type).upper()
+        is_net_flag = sym_type_u in {"NET_FLAG", "NET_PORT", "POWER", "GND", "FLAG"} or (
+            bool(net_attr)
+            and len(sym.pins) == 1
+            and not merged_attrs.get("Footprint")
+            and not comp.device_uuid
+            and not _extract_device_uuid_from_attrs(merged_attrs)
+        )
+
+        if is_net_flag:
+            flag_net = net_attr or raw_des or sym.title
+            for pdef in sym.pins.values():
+                px, py = _transform_pin_tip(pdef, comp)
+                _attach_net(_point_node(px, py), flag_net)
+            if layout_out is not None:
+                bbox = _compute_symbol_bbox(sym, comp)
+                is_port = sym_type_u in {"NET_PORT", "PORT"}
+                is_power = not is_port
+                layout_out.symbols.append(
+                    SheetSymbolBox(
+                        refdes=raw_des or flag_net or comp.comp_id,
+                        page_name=title,
+                        origin_x=comp.x,
+                        origin_y=comp.y,
+                        bbox_sheet=bbox,
+                        rotation_deg=comp.rotation_deg,
+                        is_power_flag=is_power,
+                        is_net_port=is_port,
+                        device_title=sym.title,
+                        value=flag_net,
+                    )
+                )
+                if flag_net:
+                    layout_out.labels.append(
+                        SheetLabelBox(
+                            page_name=title,
+                            text=flag_net,
+                            x_sheet=comp.x,
+                            y_sheet=comp.y,
+                            bbox_sheet=bbox,
+                            kind="port" if is_port else "power",
+                            net=flag_net,
+                        )
+                    )
+            continue
+
+        if not raw_des:
+            continue
+        designator, part_id = _strip_multipart_suffix(raw_des)
+        dev_lookup_uid = comp.device_uuid or _extract_device_uuid_from_attrs(merged_attrs)
+        # Resolve after reading every member. DEVICE documents can follow the page.
+        info = {**library.get(dev_lookup_uid, {}), **_device_attributes(merged_attrs)}
+        if info:
+            devices[designator] = info
+        footprint = merged_attrs.get("Footprint", "").strip() or device_footprints.get(
+            dev_lookup_uid, ""
+        )
+        value = (merged_attrs.get("Value") or merged_attrs.get("Device") or "").strip()
+        symbol_name = (merged_attrs.get("Symbol") or sym.title or "").strip()
+
+        if layout_out is not None:
+            layout_out.symbols.append(
+                SheetSymbolBox(
+                    refdes=designator,
+                    page_name=title,
+                    origin_x=comp.x,
+                    origin_y=comp.y,
+                    bbox_sheet=_compute_symbol_bbox(sym, comp),
+                    rotation_deg=comp.rotation_deg,
+                    is_power_flag=False,
+                    is_net_port=False,
+                    device_title=info.get("title") or symbol_name,
+                    value=value,
+                )
+            )
+
+        for pid, pdef in sym.pins.items():
+            pin_num = (comp.pin_num_overrides.get(pid) or pdef.number or pid).strip()
+            pin_name = (comp.pin_name_overrides.get(pid) or pdef.name or "").strip()
+            px, py = _transform_pin_tip(pdef, comp)
+            pnode = _point_node(px, py)
+            page_pin_entries.append(
+                (
+                    pnode,
+                    px,
+                    py,
+                    PinRecord(
+                        designator=designator,
+                        pin_number=pin_num,
+                        pin_name=pin_name,
+                        electrical_type=pdef.electrical_type,
+                        net="",
+                        page_title=title,
+                        symbol=symbol_name,
+                        footprint=footprint,
+                        value=value,
+                        part_id=part_id,
+                        no_connect=(
+                            pdef.electrical_type == "not_connected"
+                            or pid in comp.no_connect_pins
+                        ),
+                    ),
+                )
+            )
+
+    # Propagate net names to final Union-Find roots
+    final_root_net: dict[int, str] = {}
+    for nid, net_name in node_to_net.items():
+        root = uf.find(nid)
+        prev = final_root_net.get(root)
+        if not prev or (prev.startswith("$") and not net_name.startswith("$")):
+            final_root_net[root] = net_name
+
+    nc_roots = {uf.find(n) for n in nc_nodes}
+
+    # Group unnamed connected islands that link >= 2 pins into deterministic auto-nets
+    island_pins: dict[int, list[PinRecord]] = {}
+    for pnode, _px, _py, prec in page_pin_entries:
+        root = uf.find(pnode)
+        if root not in final_root_net:
+            island_pins.setdefault(root, []).append(prec)
+
+    for root, members in island_pins.items():
+        if len(members) >= 2:
+            anchor = min(
+                members,
+                key=lambda m: (natural_sort_key(m.designator), natural_sort_key(m.pin_number)),
+            )
+            final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
+
+    for pnode, px, py, prec in page_pin_entries:
+        root = uf.find(pnode)
+        resolved_net = final_root_net.get(root, "")
+        is_nc = prec.no_connect or (root in nc_roots)
+        all_pins.append(
+            PinRecord(
+                designator=prec.designator,
+                pin_number=prec.pin_number,
+                pin_name=prec.pin_name,
+                electrical_type=prec.electrical_type,
+                net=resolved_net,
+                page_title=prec.page_title,
+                symbol=prec.symbol,
+                footprint=prec.footprint,
+                value=prec.value,
+                part_id=prec.part_id,
+                no_connect=is_nc,
+            )
+        )
+        if layout_out is not None:
+            layout_out.pins.append(
+                SheetPinTip(
+                    refdes=prec.designator,
+                    pin_number=prec.pin_number,
+                    x_sheet=px,
+                    y_sheet=py,
+                    pin_name=prec.pin_name,
+                    electrical_type=prec.electrical_type,
+                    no_connect=is_nc,
+                    net=resolved_net,
+                    page_name=title,
+                )
+            )
+
+    if layout_out is not None:
+        layout_out.pages.append(title)
+        for wid, segs in wire_segments_by_id.items():
+            for x1, y1, x2, y2 in segs:
+                w_root = uf.find(_point_node(x1, y1))
+                w_net = final_root_net.get(w_root) or page["wire_nets"].get(wid, "")
+                layout_out.wires.append(
+                    SheetWireSegment(
+                        page_name=title,
+                        start=(x1, y1),
+                        end=(x2, y2),
+                        net=w_net,
+                        wire_id=wid,
+                    )
+                )
+        for lx, ly, net_name in page["net_labels"]:
+            layout_out.labels.append(
+                SheetLabelBox(
+                    page_name=title,
+                    text=net_name,
+                    x_sheet=lx,
+                    y_sheet=ly,
+                    bbox_sheet=_estimate_text_bbox(lx, ly, net_name),
+                    kind="label",
+                    net=net_name,
+                )
+            )
+        for tval, tx, ty, fsize in page["texts"]:
+            layout_out.texts.append(
+                SheetTextBox(
+                    page_name=title,
+                    text=tval,
+                    bbox_sheet=_estimate_text_bbox(tx, ty, tval, fsize),
+                )
+            )
+        for fkind, ftitle, fbbox in page["frames"]:
+            layout_out.frames.append(
+                SheetFrameBox(
+                    page_name=title,
+                    bbox_sheet=fbbox,
+                    kind=fkind,
+                    title=ftitle,
+                )
+            )
+
+
+def _parse_jlc_schematic_documents(
+    streams: Iterable[tuple[str, Iterator[bytes]]],
+    devices: dict[str, dict[str, str]],
+    *,
+    layout_out: SchematicLayoutSnapshot | None = None,
+    unique_labels: bool = False,
+    schematic_board: str | None = None,
+) -> tuple[list[PinRecord], list[str], list[str]]:
+    """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
+    symbols: dict[str, _SymbolDef] = {}
+    symbol_parts: dict[str, list[str]] = {}
+    device_symbols: dict[str, str] = {}
+    device_footprints: dict[str, str] = {}
+    sheet_title_overrides: dict[str, str] = {}
+    library: dict[str, dict[str, str]] = {}
+    pages_data: list[dict[str, Any]] = []
+    pages_by_uuid: dict[str, dict[str, Any]] = {}
+    schematic_owners: dict[str, str] = {}
+    warnings: list[str] = []
+    with_layout = layout_out is not None
+    skipped_first: dict[str, str] = {}
+    skipped_counts: dict[str, int] = {}
+
+    for member_name, lines in streams:
+        if Path(member_name).name.lower() == "project.json":
+            _read_project_index(
+                b"\n".join(lines),
+                library=library,
+                device_symbols=device_symbols,
+                device_footprints=device_footprints,
+                sheet_titles=sheet_title_overrides,
+                warnings=warnings,
+            )
+            continue
+
+        doc_type: str = ""
+        doc_uuid: str = ""
+        cur_sym: _SymbolDef | None = None
+        cur_page: dict[str, Any] | None = None
+        wanted = _wanted_records(doc_type, with_layout=with_layout)
+
+        for line_no, raw_line in enumerate(lines, 1):
+            if doc_type in _SKIP_DOC_TYPES and b'"DOCHEAD"' not in raw_line:
+                continue
+            record = parse_record(raw_line, wanted)
+            if record is None:
+                continue
+            rtype, rid, body = record
+
+            if body is None:
+                if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None and rid:
+                    if rtype == "COMPONENT":
+                        cur_page["components"].pop(rid, None)
+                    elif rtype in {"WIRE", "LINE"}:
+                        cur_page["wire_segments_by_id"].pop(rid, None)
+                        cur_page["wire_nets"].pop(rid, None)
+                    elif rtype == "ATTR":
+                        cur_page["deleted_attr_ids"].add(rid)
+                elif doc_type == "SYMBOL" and cur_sym is not None and rid and rtype == "PIN":
+                    cur_sym.pins.pop(rid, None)
+                continue
+
+            if rtype == "DOCHEAD":
+                doc_type = str(body.get("docType") or "").upper()
+                wanted = _wanted_records(doc_type, with_layout=with_layout)
+                raw_doc_uuid = str(body.get("uuid") or "").strip()
+                doc_uuid = raw_doc_uuid or str(member_name)
+                cur_sym = None
+                cur_page = None
+                if doc_type == "SYMBOL":
+                    cur_sym = symbols.setdefault(doc_uuid, _SymbolDef(uuid=doc_uuid))
+                    cur_sym.doc_uuid = doc_uuid
+                    cur_sym.symbol_type = str(body.get("symbolType") or cur_sym.symbol_type or "")
+                elif doc_type in {"SCH_PAGE", "SCHEMATIC"}:
+                    if raw_doc_uuid and raw_doc_uuid in pages_by_uuid:
+                        cur_page = pages_by_uuid[raw_doc_uuid]
+                    else:
+                        cur_page = {
+                            "uuid": doc_uuid,
+                            "title": sheet_title_overrides.get(doc_uuid) or Path(member_name).stem,
+                            "components": {},
+                            "wire_segments_by_id": {},
+                            "wire_nets": {},
+                            "net_labels": [],
+                            "no_connects": [],
+                            "texts": [],
+                            "frames": [],
+                            "pending_attrs": [],
+                            "deleted_attr_ids": set(),
+                        }
+                        pages_data.append(cur_page)
+                        if raw_doc_uuid:
+                            pages_by_uuid[raw_doc_uuid] = cur_page
+                continue
+
+            try:
+                if doc_type == "SCH" and rtype == "META":
+                    if body.get("board"):
+                        schematic_owners[doc_uuid] = str(body.get("board") or "")
+                elif doc_type == "DEVICE" or rtype == "DEVICE":
+                    eff_dev_uuid = (
+                        doc_uuid
+                        if doc_type == "DEVICE" and doc_uuid
+                        else str(body.get("uuid") or rid or Path(member_name).stem).strip()
+                    )
+                    if rtype in {"META", "DEVICE"} and eff_dev_uuid:
+                        attrs = body.get("attributes")
+                        info = _device_attributes(attrs) if isinstance(attrs, Mapping) else {}
+                        title = str(body.get("title") or "").strip()
+                        if title and not _HEX_UUID_RE.fullmatch(title):
+                            info["title"] = title[:160]
+                        library.setdefault(eff_dev_uuid, {}).update(info)
+                        s_ref = str(
+                            body.get("symbol")
+                            or body.get("symbolUuid")
+                            or (attrs.get("Symbol") if isinstance(attrs, Mapping) else "")
+                            or ""
+                        ).strip()
+                        fp_ref = str(
+                            body.get("footprint")
+                            or body.get("footprintUuid")
+                            or (attrs.get("Footprint") if isinstance(attrs, Mapping) else "")
+                            or ""
+                        ).strip()
+                        if s_ref:
+                            device_symbols[eff_dev_uuid] = s_ref
+                        if fp_ref:
+                            device_footprints[eff_dev_uuid] = fp_ref
+                    elif rtype == "ATTR" and eff_dev_uuid:
+                        k_dev = str(body.get("key") or "").strip()
+                        v_dev = str(body.get("value") or "").strip()
+                        if k_dev.upper() == "SYMBOL" and v_dev:
+                            device_symbols[eff_dev_uuid] = v_dev
+                        elif k_dev.upper() in {"FOOTPRINT", "PACKAGE"} and v_dev:
+                            device_footprints[eff_dev_uuid] = v_dev
+                elif doc_type == "SYMBOL" and cur_sym is not None:
+                    _ingest_symbol_record(
+                        rtype,
+                        rid,
+                        body,
+                        doc_uuid=doc_uuid,
+                        cur_sym=cur_sym,
+                        symbols=symbols,
+                        symbol_parts=symbol_parts,
+                    )
+                elif doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None:
+                    _ingest_page_record(rtype, rid, body, cur_page)
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+                label = f"{doc_type or 'SCH'} {rtype}"
+                skipped_first.setdefault(
+                    label, f"{member_name} line {line_no} ({rtype} {rid!r}): {describe_error(exc)}"
+                )
+                skipped_counts[label] = skipped_counts.get(label, 0) + 1
+
+    for label, first in skipped_first.items():
+        warnings.append(
+            f"Skipped {skipped_counts[label]} unreadable schematic {label} record(s); "
+            f"first at {first}"
+        )
+
+    for pg in pages_data:
+        if pg["uuid"] in sheet_title_overrides and not pg.get("has_meta_title"):
+            pg["title"] = sheet_title_overrides[pg["uuid"]]
+
+    # Resolve ownership after the stream: SCH metadata can follow SCH_PAGE.
+    if schematic_board is not None and schematic_owners:
+        pages_data = [
+            page
+            for page in pages_data
+            if schematic_board and schematic_owners.get(page.get("schematic")) == schematic_board
+        ]
+
+    all_pins: list[PinRecord] = []
+    page_titles: list[str] = []
+    titles = _page_labels(pages_data) if unique_labels else (str(p["title"]) for p in pages_data)
+    for page, title in zip(pages_data, titles, strict=True):
+        _apply_page_attrs(page)
+        page_titles.append(title)
+        _solve_page_connectivity(
+            page,
+            title,
+            symbols=symbols,
+            symbol_parts=symbol_parts,
+            device_symbols=device_symbols,
+            device_footprints=device_footprints,
+            library=library,
+            devices=devices,
+            all_pins=all_pins,
+            layout_out=layout_out,
+        )
+
+    if layout_out is not None and warnings:
+        layout_out.parse_warnings.extend(warnings)
+    return all_pins, page_titles, warnings
+
+
+__all__ = [
+    "_iter_archive_record_streams",
+    "_page_labels",
+    "_parse_jlc_schematic_documents",
+    "_read_project_index",
+    "_text_of",
+    "_wanted_records",
+]

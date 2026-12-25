@@ -334,3 +334,120 @@ def test_draft_power_intent_from_board() -> None:
     assert rails2["VCCA_1V8_S0"].decoupling_cap_refs == ["C1"]
     assert rails2["VDD_CPU_BIG1_S0"].nominal_voltage_v is None
     assert all(not r.confirmed for r in intent2.rails)
+
+
+def test_jlc_schematic_wire_tombstone_and_malformed_record_degradation(tmp_path: Path) -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    # Build a minimal .epro2 with 1 symbol (2 pins), 1 SCH_PAGE sheet, 2 wires (one later
+    # deleted via null-payload tombstone), and 1 malformed JSON record line.
+    lines = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"sym_u1"}|',
+        '{"type":"PART","ticket":2,"id":"U1_PART.1"}||{"title":"U1_SYM"}|',
+        '{"type":"PIN","ticket":3,"id":"p1"}||'
+        '{"partId":"U1_PART.1","x":0,"y":0,"length":10,"rotation":0}|',
+        '{"type":"ATTR","ticket":4,"id":"a1"}||'
+        '{"partId":"U1_PART.1","parentId":"p1","key":"Pin Number","value":"1"}|',
+        '{"type":"ATTR","ticket":5,"id":"a2"}||'
+        '{"partId":"U1_PART.1","parentId":"p1","key":"Pin Name","value":"VCC"}|',
+        '{"type":"PIN","ticket":6,"id":"p2"}||'
+        '{"partId":"U1_PART.1","x":0,"y":20,"length":10,"rotation":0}|',
+        '{"type":"ATTR","ticket":7,"id":"a3"}||'
+        '{"partId":"U1_PART.1","parentId":"p2","key":"Pin Number","value":"2"}|',
+        '{"type":"ATTR","ticket":8,"id":"a4"}||'
+        '{"partId":"U1_PART.1","parentId":"p2","key":"Pin Name","value":"SIG"}|',
+        '{"type":"DOCHEAD","ticket":9}||{"docType":"SCH_PAGE","uuid":"sch_1"}|',
+        '{"type":"META","ticket":10,"id":"m1"}||{"title":"Main"}|',
+        '{"type":"COMPONENT","ticket":11,"id":"c1"}||{"partId":"U1_PART.1","x":100,"y":100,"rotation":0}|',
+        '{"type":"ATTR","ticket":12,"id":"ca1"}||{"parentId":"c1","key":"Designator","value":"U1"}|',
+        '{"type":"WIRE","ticket":13,"id":"w_keep"}||{"dots":[100,100,150,100],"net":"VDD_3V3"}|',
+        # Wire bridging pin 1 (100,100) to pin 2 (100,120) — then tombstoned!
+        '{"type":"WIRE","ticket":14,"id":"w_deleted"}||{"dots":[100,100,100,120]}|',
+        '{"type":"WIRE","ticket":15,"id":"w_deleted"}|||',
+        # Malformed future record should degrade gracefully with warning, not crash.
+        '{"type":"WIRE","ticket":16,"id":"w_bad"}||{not-valid-json|',
+    ]
+    archive = tmp_path / "tombstone_sch.epro2"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("project.json", "{corrupt-project-index")
+        zf.writestr("proj.epru", "\n".join(lines) + "\n")
+
+    pinout = extract_project_pinout(archive)
+    by_pin = {
+        (comp.designator, pin.pin_number): pin.net
+        for comp in pinout.components
+        for pin in comp.pins
+    }
+    assert by_pin[("U1", "1")] == "VDD_3V3"
+    # Pin 2 must NOT be shorted onto VDD_3V3 because w_deleted was tombstoned.
+    assert by_pin.get(("U1", "2")) != "VDD_3V3"
+    assert any("project.json" in w for w in pinout.parse_warnings)
+
+
+def test_jlc_bom_crlf_snapped_arc_outline_and_protel2_footprint_key(tmp_path: Path) -> None:
+    from eprjphys.adapters.jlc_schematic import (
+        extract_pinout_from_eda_netlist,
+        extract_project_pinout,
+        parse_protel2_netlist_pins,
+    )
+    from eprjphys.adapters.pcb_documents import pcb_documents
+
+    # 1. UTF-8 BOM + CRLF .epcb2 with a rounded corner outline whose arc start point
+    #    drifts by ~0.2 mil (~5 um) so `_recover_snapped_outline` must preserve `(sx, sy)`.
+    rows = [
+        '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"pcb-bom-1"}|',
+        '{"type":"META","ticket":2,"id":"m1"}||{"title":"BomBoard"}|',
+        '{"type":"LINE","ticket":3,"id":"o1"}||'
+        '{"layerId":11,"startX":0,"startY":0,"endX":900,"endY":0,"width":5}|',
+        # 100-mil radius quarter-circle arc from (900.2, 0) to (1000, 100) (+90 deg CCW)
+        '{"type":"ARC","ticket":4,"id":"o2"}||'
+        '{"layerId":11,"startX":900.2,"startY":0,"endX":1000,"endY":100,"angle":90,"width":5}|',
+        '{"type":"LINE","ticket":5,"id":"o3"}||'
+        '{"layerId":11,"startX":1000,"startY":100,"endX":1000,"endY":500,"width":5}|',
+        '{"type":"LINE","ticket":6,"id":"o4"}||'
+        '{"layerId":11,"startX":1000,"startY":500,"endX":0,"endY":500,"width":5}|',
+        '{"type":"LINE","ticket":7,"id":"o5"}||'
+        '{"layerId":11,"startX":0,"startY":500,"endX":0,"endY":0,"width":5}|',
+        '{"type":"LINE","ticket":8,"id":"t1"}||'
+        '{"layerId":1,"netName":"VDD","startX":100,"startY":100,"endX":400,"endY":100,"width":10}|',
+    ]
+    bom_epcb = tmp_path / "bom_arc.epcb2"
+    bom_epcb.write_bytes(b"\xef\xbb\xbf" + ("\r\n".join(rows) + "\r\n").encode("utf-8"))
+
+    docs = pcb_documents(bom_epcb)
+    assert len(docs) == 1
+    assert docs[0].document_uuid == "pcb-bom-1"
+    assert docs[0].title == "BomBoard"
+
+    board = load_jlc_board(bom_epcb)
+    assert board.name == "BomBoard"
+    assert board.outline is not None
+    outline_poly = Polygon(board.outline.exterior_mm)
+    # 1000 x 500 mil minus one 100-mil corner fillet: (500000 - (10000 - pi*2500)) * MIL_TO_MM^2
+    expected_area_mm2 = (500_000.0 - (10_000.0 - 0.25 * math.pi * 10_000.0)) * (MIL_TO_MM**2)
+    assert math.isclose(outline_poly.area, expected_area_mm2, rel_tol=0.02)
+
+    # 2. NaN arc angle must not turn into a bogus 360-deg sweep.
+    assert _tessellate_arc_mm((0.0, 0.0), (10.0, 0.0), float("nan")) == [(10.0, 0.0)]
+
+    # 3. Protel2 block starting with FOOTPRINT key (previously broken by `" FOOTPRINT"` typo).
+    protel = (
+        "PROTEL NETLIST 2.0\n[\nFOOTPRINT\nC0402\nDESIGNATOR\nC7\n"
+        "PARTTYPE\n100nF\n]\n(\nGND\nC7-1\n)\n"
+    )
+    pins, meta = parse_protel2_netlist_pins(protel)
+    assert len(pins) == 1
+    assert pins[0].designator == "C7"
+    assert pins[0].footprint == "C0402"
+    assert pins[0].value == "100nF"
+    assert meta["C7"]["footprint"] == "C0402"
+
+    # 4. UTF-8 BOM on EDA JSON netlist string, bytes, and .json file.
+    nl_json = json.dumps({"primitive_pins": [{"designator": "R1", "pin": "1", "net": "VCC"}]})
+    assert len(extract_pinout_from_eda_netlist("\ufeff" + nl_json).components) == 1
+    assert len(extract_project_pinout(b"\xef\xbb\xbf" + nl_json.encode("utf-8")).components) == 1
+    nl_file = tmp_path / "bom_netlist.json"
+    nl_file.write_bytes(b"\xef\xbb\xbf" + nl_json.encode("utf-8"))
+    assert len(extract_project_pinout(nl_file).components) == 1
+
+
