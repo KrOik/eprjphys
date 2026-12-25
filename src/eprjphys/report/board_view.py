@@ -23,6 +23,7 @@ _MAX_POINTS_PER_RING = 8000
 _CONNECTIVITY_TOL_MM = 0.015
 _MAX_POURS_PER_NET = 256
 _MAX_POUR_REFINE_VERTS = 25000
+_RING_VECTORIZE_THRESHOLD = 48
 
 
 def _r3(val: float) -> float:
@@ -33,10 +34,18 @@ def _rdp_simplify(
     pts: list[tuple[float, float]],
     eps: float,
 ) -> list[tuple[float, float]]:
-    """Iterative Ramer-Douglas-Peucker simplification preserving sharp copper corners."""
+    """Corner-preserving simplification using GEOS C implementation (with Python fallback)."""
     n = len(pts)
     if n <= 3 or eps <= 0.0:
         return pts
+    try:
+        line = sh.LineString(pts)
+        simp = sh.simplify(line, eps, preserve_topology=False)
+        coords = list(simp.coords)
+        if len(coords) >= 2:
+            return [(float(x), float(y)) for x, y in coords]
+    except Exception:
+        pass
     keep = [False] * n
     keep[0] = True
     keep[-1] = True
@@ -73,28 +82,45 @@ def _rdp_simplify(
     return [pts[i] for i in range(n) if keep[i]]
 
 
+def _copper_ring(
+    pts: tuple[tuple[float, float], ...] | list[tuple[float, float]],
+) -> list[list[float]]:
+    """Serialize 2D ring points to 3-decimal rounded `[x, y]` pairs (fast path for large rings)."""
+    n = len(pts)
+    if n == 0:
+        return []
+    if n >= _RING_VECTORIZE_THRESHOLD:
+        arr = np.asarray(pts, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[1] == 2:
+            if not np.all(np.isfinite(arr)):
+                arr = np.where(np.isfinite(arr), arr, 0.0)
+            return np.round(arr, 3).tolist()
+    _isfinite = math.isfinite
+    _round = round
+    return [
+        [
+            _round(float(x), 3) if _isfinite(x) else 0.0,
+            _round(float(y), 3) if _isfinite(y) else 0.0,
+        ]
+        for x, y in pts
+    ]
+
+
 def _simplify_ring(
     pts: tuple[tuple[float, float], ...],
     max_pts: int = _MAX_POINTS_PER_RING,
 ) -> list[list[float]]:
     if not pts:
         return []
-    n = len(pts)
-    if n <= max_pts:
-        return [[_r3(x), _r3(y)] for x, y in pts]
-    # Preserve corners with progressive RDP tolerance instead of naive stride decimation
+    if len(pts) <= max_pts:
+        return _copper_ring(pts)
     raw = [(float(x), float(y)) for x, y in pts]
     simplified = raw
     for eps in (0.008, 0.015, 0.025, 0.04):
         simplified = _rdp_simplify(raw, eps)
         if len(simplified) <= max_pts:
             break
-    return [[_r3(x), _r3(y)] for x, y in simplified]
-
-
-def _copper_ring(pts: tuple[tuple[float, float], ...]) -> list[list[float]]:
-    # These rings also clip the physics overlay. A decimated edge can close a slot.
-    return [[_r3(x), _r3(y)] for x, y in pts]
+    return _copper_ring(simplified)
 
 
 def _seg_seg_dist_sq(
@@ -231,35 +257,106 @@ def _build_pad_polygon(pad: Any, tol: float) -> sh.Geometry | None:
     return geom.buffer(tol, quad_segs=1) if tol > 0.0 else geom
 
 
-def _prims_touch(pa: tuple[Any, ...], pb: tuple[Any, ...]) -> bool:
+def _get_pad_geom(
+    pid: int,
+    pad_obj: Any,
+    cache: dict[int, sh.Geometry | None],
+    tol: float,
+) -> sh.Geometry | None:
+    if pad_obj is None:
+        return None
+    if pid not in cache:
+        cache[pid] = _build_pad_polygon(pad_obj, tol)
+    return cache[pid]
+
+
+def _is_axis_aligned_rect(
+    pts: tuple[tuple[float, float], ...],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    eps: float = 1e-4,
+) -> bool:
+    """Return True if a closed or open ring is an exact axis-aligned rectangle."""
+    n = len(pts)
+    if n not in (4, 5):
+        return False
+    if n == 5 and (abs(pts[0][0] - pts[4][0]) > eps or abs(pts[0][1] - pts[4][1]) > eps):
+        return False
+    corners = set()
+    for px, py in pts[:4]:
+        bx = 0 if abs(px - x0) <= eps else (1 if abs(px - x1) <= eps else -1)
+        by = 0 if abs(py - y0) <= eps else (1 if abs(py - y1) <= eps else -1)
+        if bx == -1 or by == -1:
+            return False
+        corners.add((bx, by))
+    return len(corners) == 4
+
+
+def _prims_touch(
+    ia: int,
+    pa: tuple[Any, ...],
+    ib: int,
+    pb: tuple[Any, ...],
+    pad_cache: dict[int, sh.Geometry | None],
+    tol: float,
+) -> bool:
     ka, kb = pa[0], pb[0]
     if ka > kb:
+        ia, ib = ib, ia
         pa, pb = pb, pa
         ka, kb = kb, ka
     if ka == 0 and kb == 0:
-        ga, gb = pa[8], pb[8]
+        ga = _get_pad_geom(ia, pa[8], pad_cache, tol)
+        gb = _get_pad_geom(ib, pb[8], pad_cache, tol)
         if ga is None and gb is None:
             return True
         sa = ga if ga is not None else sh.box(pa[2], pa[3], pa[4], pa[5])
         sb = gb if gb is not None else sh.box(pb[2], pb[3], pb[4], pb[5])
         return bool(sa.intersects(sb))
     if ka == 0 and kb == 1:
-        ga = pa[8]
+        pad_ref = pa[8]
         hw = pb[10]
-        if ga is None:
+        if pad_ref is None:
             return _seg_box_intersects(
                 pb[6], pb[7], pb[8], pb[9], pa[2] - hw, pa[3] - hw, pa[4] + hw, pa[5] + hw
             )
+        # Fast reject when segment doesn't even intersect the pad's buffered bbox.
+        if not _seg_box_intersects(
+            pb[6], pb[7], pb[8], pb[9], pa[2] - hw, pa[3] - hw, pa[4] + hw, pa[5] + hw
+        ):
+            return False
+        # Fast accept for simple single-polygon hole-free pads when segment crosses near center.
+        cx, cy = pa[6], pa[7]
+        if (
+            len(pad_ref.copper_polygons) == 1
+            and not pad_ref.copper_polygons[0].holes_mm
+            and _seg_seg_dist_sq(pb[6], pb[7], pb[8], pb[9], cx, cy, cx, cy) <= hw * hw
+        ):
+            return True
+        ga = _get_pad_geom(ia, pad_ref, pad_cache, tol)
+        if ga is None:
+            return True
         seg = sh.LineString([(pb[6], pb[7]), (pb[8], pb[9])]).buffer(hw, quad_segs=1)
         return bool(ga.intersects(seg))
     if ka == 0 and kb == 2:
-        ga = pa[8]
+        pad_ref = pa[8]
         vx, vy, vr = pb[6], pb[7], pb[8]
-        if ga is None:
+        if pad_ref is None:
             cx = pa[2] if vx < pa[2] else (pa[4] if vx > pa[4] else vx)
             cy = pa[3] if vy < pa[3] else (pa[5] if vy > pa[5] else vy)
             dx, dy = vx - cx, vy - cy
             return (dx * dx + dy * dy) <= vr * vr
+        if (
+            len(pad_ref.copper_polygons) == 1
+            and not pad_ref.copper_polygons[0].holes_mm
+            and (vx - pa[6]) ** 2 + (vy - pa[7]) ** 2 <= vr * vr
+        ):
+            return True
+        ga = _get_pad_geom(ia, pad_ref, pad_cache, tol)
+        if ga is None:
+            return True
         return bool(ga.intersects(sh.Point(vx, vy).buffer(vr, quad_segs=2)))
     if ka == 1 and kb == 1:
         r_sum = pa[10] + pb[10]
@@ -288,6 +385,11 @@ def _uf_union(parent: list[int], a: int, b: int) -> None:
         parent[ra] = rb
 
 
+def _all_pads_connected(parent: list[int], k: int) -> bool:
+    r0 = _uf_find(parent, 0)
+    return all(_uf_find(parent, i) == r0 for i in range(1, k))
+
+
 def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
     """Compute ``(ratlines_total, ratlines_unconnected)`` across all multi-pad nets.
 
@@ -300,17 +402,24 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
     tol = _CONNECTIVITY_TOL_MM
     copper_layers = [layer.name for layer in board.copper_layers()]
     layer_to_idx: dict[str, int] = {name: idx for idx, name in enumerate(copper_layers)}
+    _layer_bit_cache: dict[str, int] = {}
 
     def get_layer_bit(lname: str) -> int:
+        cached = _layer_bit_cache.get(lname)
+        if cached is not None:
+            return cached
         s = (lname or "").strip()
         low = s.lower()
         if not s or low in {"multi-layer", "multilayer", "multi", "all", "*.cu"}:
+            _layer_bit_cache[lname] = -1
             return -1
         idx = layer_to_idx.get(s)
         if idx is None:
             idx = len(layer_to_idx)
             layer_to_idx[s] = idx
-        return 1 << idx
+        bit = 1 << idx
+        _layer_bit_cache[lname] = bit
+        return bit
 
     def via_layer_mask(start_l: str, end_l: str) -> int:
         b0 = get_layer_bit(start_l)
@@ -355,6 +464,7 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
 
     ratlines_total = 0
     ratlines_unconnected = 0
+    _floor = math.floor
 
     for net in multi_nets:
         npads = pads_by_net[net]
@@ -367,32 +477,70 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
 
         n_ptv = k + len(ntraces) + len(nvias)
         parent = list(range(n_ptv))
+        pad_poly_cache: dict[int, sh.Geometry | None] = {}
 
         prims: list[tuple[Any, ...]] = []
-        for p in npads:
-            pmask = (
-                -1
-                if ((p.drill_mm > 0 and p.plated) or get_layer_bit(p.layer) == -1)
-                else get_layer_bit(p.layer)
-            )
-            pad_poly: sh.Geometry | None = None
+        snap_buckets: dict[tuple[int, int], list[int]] = {}
+
+        for pid, p in enumerate(npads):
+            lbit = get_layer_bit(p.layer)
+            pmask = -1 if ((p.drill_mm > 0 and p.plated) or lbit == -1) else lbit
+            pad_ref: Any = None
+            can_snap_center = False
             if p.copper_polygons:
                 xs = [pt[0] for cp in p.copper_polygons for pt in cp.exterior_mm]
                 ys = [pt[1] for cp in p.copper_polygons for pt in cp.exterior_mm]
                 if xs:
-                    x0, y0, x1, y1 = min(xs) - tol, min(ys) - tol, max(xs) + tol, max(ys) + tol
-                    pad_poly = _build_pad_polygon(p, tol)
+                    rx0, ry0, rx1, ry1 = min(xs), min(ys), max(xs), max(ys)
+                    x0, y0, x1, y1 = rx0 - tol, ry0 - tol, rx1 + tol, ry1 + tol
+                    if (
+                        len(p.copper_polygons) == 1
+                        and not p.copper_polygons[0].holes_mm
+                        and _is_axis_aligned_rect(
+                            p.copper_polygons[0].exterior_mm, rx0, ry0, rx1, ry1
+                        )
+                    ):
+                        # Exact axis-aligned rectangle pad: no Shapely polygon needed!
+                        pad_ref = None
+                        can_snap_center = (
+                            (rx1 - rx0) >= 0.04
+                            and (ry1 - ry0) >= 0.04
+                            and rx0 + 0.02 <= p.x_mm <= rx1 - 0.02
+                            and ry0 + 0.02 <= p.y_mm <= ry1 - 0.02
+                        )
+                    else:
+                        pad_ref = p  # Build Shapely polygon lazily only if needed.
+                        can_snap_center = (
+                            len(p.copper_polygons) == 1
+                            and not p.copper_polygons[0].holes_mm
+                            and (rx1 - rx0) >= 0.08
+                            and (ry1 - ry0) >= 0.08
+                            and rx0 + 0.04 <= p.x_mm <= rx1 - 0.04
+                            and ry0 + 0.04 <= p.y_mm <= ry1 - 0.04
+                        )
                 else:
                     hw = max(p.width_mm * 0.5, 0.01) + tol
                     hh = max(p.height_mm * 0.5, 0.01) + tol
                     x0, y0, x1, y1 = p.x_mm - hw, p.y_mm - hh, p.x_mm + hw, p.y_mm + hh
+                    can_snap_center = p.width_mm >= 0.04 and p.height_mm >= 0.04
             else:
                 hw = max(p.width_mm * 0.5, 0.01) + tol
                 hh = max(p.height_mm * 0.5, 0.01) + tol
                 x0, y0, x1, y1 = p.x_mm - hw, p.y_mm - hh, p.x_mm + hw, p.y_mm + hh
-            prims.append((0, pmask, x0, y0, x1, y1, p.x_mm, p.y_mm, pad_poly))
+                can_snap_center = p.width_mm >= 0.04 and p.height_mm >= 0.04
 
-        snap_buckets: dict[tuple[int, int], list[int]] = {}
+            prims.append((0, pmask, x0, y0, x1, y1, p.x_mm, p.y_mm, pad_ref))
+            if can_snap_center:
+                pkey = (round(p.x_mm * 50.0), round(p.y_mm * 50.0))
+                prev = snap_buckets.get(pkey)
+                if prev is None:
+                    snap_buckets[pkey] = [pid]
+                else:
+                    for other_id in prev:
+                        if prims[other_id][1] & pmask:
+                            _uf_union(parent, pid, other_id)
+                    prev.append(pid)
+
         for idx_t, tr in enumerate(ntraces):
             nid = k + idx_t
             tmask = get_layer_bit(tr.layer)
@@ -442,19 +590,24 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
                         _uf_union(parent, nid, other_id)
                 prev.append(nid)
 
+        # Fast path: most routed 2/3-pad signal nets unify completely during snap hashing.
+        if _all_pads_connected(parent, k):
+            continue
+
         if n_ptv > 1:
             inv_cell = 0.4  # 2.5 mm spatial hash grid
             grid: dict[tuple[int, int], list[int]] = {}
+            grid_get = grid.get
             long_ids: list[int] = []
             for nid, pr in enumerate(prims):
                 mask_a = pr[1]
                 bx0, by0, bx1, by1 = pr[2], pr[3], pr[4], pr[5]
-                gx0, gy0 = int(math.floor(bx0 * inv_cell)), int(math.floor(by0 * inv_cell))
-                gx1, gy1 = int(math.floor(bx1 * inv_cell)), int(math.floor(by1 * inv_cell))
+                gx0, gy0 = _floor(bx0 * inv_cell), _floor(by0 * inv_cell)
+                gx1, gy1 = _floor(bx1 * inv_cell), _floor(by1 * inv_cell)
                 if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 64:
                     for gx in range(gx0, gx1 + 1):
                         for gy in range(gy0, gy1 + 1):
-                            cell = grid.get((gx, gy))
+                            cell = grid_get((gx, gy))
                             if cell is None:
                                 grid[(gx, gy)] = [nid]
                             else:
@@ -466,7 +619,7 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
                                         continue
                                     if bx1 < po[2] or po[4] < bx0 or by1 < po[3] or po[5] < by0:
                                         continue
-                                    if _prims_touch(pr, po):
+                                    if _prims_touch(nid, pr, oid, po, pad_poly_cache, tol):
                                         _uf_union(parent, nid, oid)
                                 cell.append(nid)
                 else:
@@ -483,7 +636,7 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
                         continue
                     if bx1 < po[2] or po[4] < bx0 or by1 < po[3] or po[5] < by0:
                         continue
-                    if _prims_touch(pr, po):
+                    if _prims_touch(nid, pr, oid, po, pad_poly_cache, tol):
                         _uf_union(parent, nid, oid)
 
         pad_clusters = {_uf_find(parent, i) for i in range(k)}
@@ -499,12 +652,25 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
         for pid, pr in enumerate(prims):
             kind, pmask = pr[0], pr[1]
             if kind == 0:
-                x0, y0, x1, y1, cx, cy, pad_poly = pr[2], pr[3], pr[4], pr[5], pr[6], pr[7], pr[8]
-                if pad_poly is not None:
+                x0, y0, x1, y1, cx, cy, pad_ref = pr[2], pr[3], pr[4], pr[5], pr[6], pr[7], pr[8]
+                if pad_ref is not None:
+                    # Probe center plus up to 4 exterior vertices of the custom copper polygon
+                    # so pours touching the pad periphery unify immediately in Phase 2A.
                     pt_xs.append(cx)
                     pt_ys.append(cy)
                     pt_nids.append(pid)
                     pt_masks.append(pmask)
+                    for cp in pad_ref.copper_polygons:
+                        ext = cp.exterior_mm
+                        n_ext = len(ext)
+                        if n_ext >= 3:
+                            step = max(1, n_ext // 4)
+                            for v_idx in range(0, n_ext, step):
+                                vx, vy = ext[v_idx]
+                                pt_xs.append(vx)
+                                pt_ys.append(vy)
+                                pt_nids.append(pid)
+                                pt_masks.append(pmask)
                 else:
                     for px, py in ((cx, cy), (x0, y0), (x1, y0), (x1, y1), (x0, y1)):
                         pt_xs.append(px)
@@ -520,14 +686,13 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
                     pt_masks.append(pmask)
             else:
                 vx, vy, vr = pr[6], pr[7], pr[8]
-                via_probes = (
+                for px, py in (
                     (vx, vy),
                     (vx - vr, vy),
                     (vx + vr, vy),
                     (vx, vy - vr),
                     (vx, vy + vr),
-                )
-                for px, py in via_probes:
+                ):
                     pt_xs.append(px)
                     pt_ys.append(py)
                     pt_nids.append(pid)
@@ -563,35 +728,43 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
 
         poly_offset = n_ptv
         parent.extend(range(n_ptv, n_ptv + len(poly_infos)))
-        built_poly_geoms: list[tuple[int, int, sh.Geometry]] = []
+        # Cache layer-filtered point subsets to avoid rescanning arr_mask per pour.
+        layer_pt_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        built_poly_geoms: list[tuple[int, int, sh.Geometry | None, Any]] = []
         total_poly_verts = 0
 
         for idx_p, (_, px0, py0, px1, py1, lbit, poly) in enumerate(poly_infos):
             p_node = poly_offset + idx_p
-            cand_mask = (
-                (arr_x >= px0)
-                & (arr_x <= px1)
-                & (arr_y >= py0)
-                & (arr_y <= py1)
-                & ((arr_mask & lbit) != 0)
-            )
             holes = [h for h in poly.holes_mm if len(h) >= 3]
-            g = sh.Polygon(poly.exterior_mm, holes)
             total_poly_verts += len(poly.exterior_mm) + sum(len(h) for h in holes)
-            built_poly_geoms.append((p_node, lbit, g))
 
-            if not np.any(cand_mask):
+            layer_slice = layer_pt_cache.get(lbit)
+            if layer_slice is None:
+                l_idx = np.nonzero((arr_mask & lbit) != 0)[0]
+                layer_slice = (arr_x[l_idx], arr_y[l_idx], arr_nid[l_idx])
+                layer_pt_cache[lbit] = layer_slice
+            lx, ly, lnid = layer_slice
+            if len(lx) == 0:
+                built_poly_geoms.append((p_node, lbit, None, (poly.exterior_mm, holes)))
                 continue
+
+            cand_mask = (lx >= px0) & (lx <= px1) & (ly >= py0) & (ly <= py1)
+            if not np.any(cand_mask):
+                built_poly_geoms.append((p_node, lbit, None, (poly.exterior_mm, holes)))
+                continue
+
+            g = sh.Polygon(poly.exterior_mm, holes)
+            built_poly_geoms.append((p_node, lbit, g, None))
             cand_indices = np.nonzero(cand_mask)[0]
-            hits = sh.contains_xy(g, arr_x[cand_indices], arr_y[cand_indices])
-            hit_nids = arr_nid[cand_indices[hits]]
+            hits = sh.contains_xy(g, lx[cand_indices], ly[cand_indices])
+            hit_nids = lnid[cand_indices[hits]]
             if len(hit_nids) > 0:
                 first_nid = int(hit_nids[0])
                 _uf_union(parent, p_node, first_nid)
                 for h_nid in hit_nids[1:]:
                     _uf_union(parent, first_nid, int(h_nid))
                 should_check = idx_p < 8 or (idx_p & 7) == 7
-                if should_check and len({_uf_find(parent, i) for i in range(k)}) <= 1:
+                if should_check and _all_pads_connected(parent, k):
                     break
 
         pad_clusters = {_uf_find(parent, i) for i in range(k)}
@@ -603,41 +776,77 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
             clean_polys: list[sh.Geometry] = []
             clean_nodes: list[int] = []
             clean_masks: list[int] = []
-            for p_node, lbit, g in built_poly_geoms:
+            union_x0 = math.inf
+            union_y0 = math.inf
+            union_x1 = -math.inf
+            union_y1 = -math.inf
+            combined_pour_mask = 0
+            for p_node, lbit, g, raw_spec in built_poly_geoms:
+                if g is None and raw_spec is not None:
+                    g = sh.Polygon(raw_spec[0], raw_spec[1])
+                if g is None:
+                    continue
                 cg = g if g.is_valid else g.buffer(0)
+                bx0, by0, bx1, by1 = cg.bounds
+                if bx0 < union_x0:
+                    union_x0 = bx0
+                if by0 < union_y0:
+                    union_y0 = by0
+                if bx1 > union_x1:
+                    union_x1 = bx1
+                if by1 > union_y1:
+                    union_y1 = by1
+                combined_pour_mask |= lbit
                 clean_polys.append(cg)
                 clean_nodes.append(p_node)
                 clean_masks.append(lbit)
 
-            q_geoms: list[sh.Geometry] = []
-            q_nodes: list[int] = []
-            q_masks: list[int] = []
+            # Bbox-first STRtree query: reject different-layer, self, and already-unified
+            # pairs in Python BEFORE building buffered traces or running GEOS intersects.
+            q_boxes: list[sh.Geometry] = []
+            q_specs: list[tuple[int, int, int, Any]] = []  # (node, mask, kind, payload)
             for pid, pr in enumerate(prims):
-                kind = pr[0]
-                if kind == 0 and pr[8] is not None:
-                    q_geoms.append(pr[8])
-                elif kind == 1:
-                    q_geoms.append(
-                        sh.LineString([(pr[6], pr[7]), (pr[8], pr[9])]).buffer(pr[10], quad_segs=1)
-                    )
-                else:
-                    q_geoms.append(sh.box(pr[2], pr[3], pr[4], pr[5]))
-                q_nodes.append(pid)
-                q_masks.append(pr[1])
+                if (pr[1] & combined_pour_mask) == 0:
+                    continue
+                if pr[4] < union_x0 or pr[2] > union_x1 or pr[5] < union_y0 or pr[3] > union_y1:
+                    continue
+                q_boxes.append(sh.box(pr[2], pr[3], pr[4], pr[5]))
+                q_specs.append((pid, pr[1], pr[0], pr))
             if len(clean_polys) <= 64:
                 for cg, cn, cm in zip(clean_polys, clean_nodes, clean_masks, strict=True):
-                    q_geoms.append(cg)
-                    q_nodes.append(cn)
-                    q_masks.append(cm)
+                    bx0, by0, bx1, by1 = cg.bounds
+                    q_boxes.append(sh.box(bx0, by0, bx1, by1))
+                    q_specs.append((cn, cm, 3, cg))
 
-            tree = STRtree(clean_polys)
-            pairs = tree.query(q_geoms, predicate="intersects")
-            for qi, pi in zip(pairs[0].tolist(), pairs[1].tolist(), strict=True):
-                if q_nodes[qi] == clean_nodes[pi]:
-                    continue
-                if (q_masks[qi] & clean_masks[pi]) == 0:
-                    continue
-                _uf_union(parent, q_nodes[qi], clean_nodes[pi])
+            if clean_polys and q_boxes:
+                tree = STRtree(clean_polys)
+                pairs = tree.query(q_boxes)
+                q_geom_cache: dict[int, sh.Geometry] = {}
+                for qi, pi in zip(pairs[0].tolist(), pairs[1].tolist(), strict=True):
+                    q_node, q_mask, q_kind, q_payload = q_specs[qi]
+                    c_node = clean_nodes[pi]
+                    if q_node == c_node:
+                        continue
+                    if (q_mask & clean_masks[pi]) == 0:
+                        continue
+                    if _uf_find(parent, q_node) == _uf_find(parent, c_node):
+                        continue
+                    qg = q_geom_cache.get(qi)
+                    if qg is None:
+                        if q_kind == 3:
+                            qg = q_payload
+                        elif q_kind == 0 and q_payload[8] is not None:
+                            g_pad = _get_pad_geom(q_node, q_payload[8], pad_poly_cache, tol)
+                            qg = g_pad if g_pad is not None else q_boxes[qi]
+                        elif q_kind == 1:
+                            qg = sh.LineString(
+                                [(q_payload[6], q_payload[7]), (q_payload[8], q_payload[9])]
+                            ).buffer(q_payload[10], quad_segs=1)
+                        else:
+                            qg = q_boxes[qi]
+                        q_geom_cache[qi] = qg
+                    if qg.intersects(clean_polys[pi]):
+                        _uf_union(parent, q_node, c_node)
 
             pad_clusters = {_uf_find(parent, i) for i in range(k)}
 
@@ -648,13 +857,19 @@ def _compute_ratline_counts(board: BoardGeometry) -> tuple[int, int]:
 
 def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
     """Build a deterministic, compact 2D vector PCB scene dictionary from ``BoardGeometry``."""
+    _isfinite = math.isfinite
+    _round = round
+
+    def _fast_r3(val: float) -> float:
+        return _round(float(val), 3) if _isfinite(val) else 0.0
+
     bbox = board.bounding_box_mm() or (0.0, 0.0, 100.0, 80.0)
     copper_layers = [
         {
             "name": layer.name,
             "index": layer.index,
             "layer_id": layer.layer_id,
-            "thickness_um": round(layer.thickness_m * 1e6, 1),
+            "thickness_um": _round(layer.thickness_m * 1e6, 1),
             "color": layer.color,
         }
         for layer in board.copper_layers()
@@ -686,11 +901,11 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
             "id": f"T{idx}",
             "net": tr.net,
             "layer": tr.layer,
-            "x1": _r3(tr.start_mm[0]),
-            "y1": _r3(tr.start_mm[1]),
-            "x2": _r3(tr.end_mm[0]),
-            "y2": _r3(tr.end_mm[1]),
-            "w": round(tr.width_mm, 5),
+            "x1": _fast_r3(tr.start_mm[0]),
+            "y1": _fast_r3(tr.start_mm[1]),
+            "x2": _fast_r3(tr.end_mm[0]),
+            "y2": _fast_r3(tr.end_mm[1]),
+            "w": _round(tr.width_mm, 5),
         }
         for idx, tr in sorted(enumerate(board.traces), key=lambda item: item[1].layer)
     ]
@@ -701,29 +916,34 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
     for pad in board.pads:
         w = pad.width_mm
         h = pad.height_mm
-        pads.append(
-            {
-                "ref": pad.refdes,
-                "pin": pad.pin,
-                "net": pad.net,
-                "layer": pad.layer,
-                "x": _r3(pad.x_mm),
-                "y": _r3(pad.y_mm),
-                "w": _r3(w),
-                "h": _r3(h),
-                "drill": _r3(pad.drill_mm),
-                **({"copper": [
-                    {"ext": _copper_ring(poly.exterior_mm),
-                     "holes": [_copper_ring(hole) for hole in poly.holes_mm]}
-                    for poly in pad.copper_polygons
-                ]} if pad.copper_polygons else {}),
-                **({"drill_outline": _copper_ring(pad.drill_outline_mm)}
-                   if pad.drill_outline_mm else {}),
-            }
-        )
+        pad_dict: dict[str, Any] = {
+            "ref": pad.refdes,
+            "pin": pad.pin,
+            "net": pad.net,
+            "layer": pad.layer,
+            "x": _fast_r3(pad.x_mm),
+            "y": _fast_r3(pad.y_mm),
+            "w": _fast_r3(w),
+            "h": _fast_r3(h),
+            "drill": _fast_r3(pad.drill_mm),
+        }
+        if pad.copper_polygons:
+            pad_dict["copper"] = [
+                {
+                    "ext": _copper_ring(poly.exterior_mm),
+                    "holes": [_copper_ring(hole) for hole in poly.holes_mm],
+                }
+                for poly in pad.copper_polygons
+            ]
+        if pad.drill_outline_mm:
+            pad_dict["drill_outline"] = _copper_ring(pad.drill_outline_mm)
+        pads.append(pad_dict)
         if pad.refdes:
             b = comp_pad_bounds.get(pad.refdes)
-            if pad.copper_polygons:
+            pad_bbox_ok = (
+                pad.copper_polygons is not None and len(pad.copper_polygons) > 0
+            )
+            if pad_bbox_ok:
                 points = [point for poly in pad.copper_polygons for point in poly.exterior_mm]
                 xs, ys = zip(*points, strict=True)
                 x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
@@ -733,20 +953,24 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
             if b is None:
                 comp_pad_bounds[pad.refdes] = [x0, y0, x1, y1]
             else:
-                b[0] = min(b[0], x0)
-                b[1] = min(b[1], y0)
-                b[2] = max(b[2], x1)
-                b[3] = max(b[3], y1)
+                if x0 < b[0]:
+                    b[0] = x0
+                if y0 < b[1]:
+                    b[1] = y0
+                if x1 > b[2]:
+                    b[2] = x1
+                if y1 > b[3]:
+                    b[3] = y1
 
     # Vias
     vias: list[dict[str, Any]] = [
         {
             "id": f"V{idx}",
             "net": via.net,
-            "x": _r3(via.x_mm),
-            "y": _r3(via.y_mm),
-            "pad": _r3(via.pad_mm),
-            "drill": _r3(via.drill_mm),
+            "x": _fast_r3(via.x_mm),
+            "y": _fast_r3(via.y_mm),
+            "pad": _fast_r3(via.pad_mm),
+            "drill": _fast_r3(via.drill_mm),
             "start_layer": via.start_layer,
             "end_layer": via.end_layer,
         }
@@ -761,15 +985,26 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
         for graphic in comp.footprint_graphics:
             if graphic.layer != comp.layer:
                 continue
+            stroke = graphic.width_mm * 0.5
             for path in graphic.paths_mm:
                 xs, ys = zip(*path, strict=True)
-                stroke = graphic.width_mm * 0.5
-                box = [min(xs) - stroke, min(ys) - stroke, max(xs) + stroke, max(ys) + stroke]
+                gx0, gy0, gx1, gy1 = (
+                    min(xs) - stroke,
+                    min(ys) - stroke,
+                    max(xs) + stroke,
+                    max(ys) + stroke,
+                )
                 if bounds:
-                    bounds = [min(bounds[0], box[0]), min(bounds[1], box[1]),
-                              max(bounds[2], box[2]), max(bounds[3], box[3])]
+                    if gx0 < bounds[0]:
+                        bounds[0] = gx0
+                    if gy0 < bounds[1]:
+                        bounds[1] = gy0
+                    if gx1 > bounds[2]:
+                        bounds[2] = gx1
+                    if gy1 > bounds[3]:
+                        bounds[3] = gy1
                 else:
-                    bounds = box
+                    bounds = [gx0, gy0, gx1, gy1]
         if bounds:
             pad_margin = 0.25
             cx = (bounds[0] + bounds[2]) * 0.5
@@ -786,16 +1021,20 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
             {
                 "ref": comp.refdes,
                 "layer": comp.layer,
-                "x": _r3(cx),
-                "y": _r3(cy),
-                "w": _r3(cw),
-                "h": _r3(ch),
-                "angle": _r3(comp_angle),
+                "x": _fast_r3(cx),
+                "y": _fast_r3(cy),
+                "w": _fast_r3(cw),
+                "h": _fast_r3(ch),
+                "angle": _fast_r3(comp_angle),
                 "footprint": comp.footprint,
                 "footprint_name": comp.footprint_name,
                 "graphics": [
-                    {"layer": graphic.layer, "paths": [_simplify_ring(p) for p in graphic.paths_mm],
-                     "w": _r3(graphic.width_mm), "fill": graphic.filled}
+                    {
+                        "layer": graphic.layer,
+                        "paths": [_simplify_ring(p) for p in graphic.paths_mm],
+                        "w": _fast_r3(graphic.width_mm),
+                        "fill": graphic.filled,
+                    }
                     for graphic in comp.footprint_graphics
                 ],
                 "value": comp.value,
@@ -806,7 +1045,12 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
 
     return {
         "board_name": board.name,
-        "bbox_mm": [_r3(bbox[0]), _r3(bbox[1]), _r3(bbox[2]), _r3(bbox[3])],
+        "bbox_mm": [
+            _fast_r3(bbox[0]),
+            _fast_r3(bbox[1]),
+            _fast_r3(bbox[2]),
+            _fast_r3(bbox[3]),
+        ],
         "layers": copper_layers,
         "outline": outline_obj,
         "pours": pours,

@@ -1347,70 +1347,325 @@ class HotspotSummary:
         return payload
 
 
-def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path:
-    """Write a self-contained offline HTML report with zero external CDN dependencies."""
-    items = "".join(f"<li>{html.escape(f)}</li>" for f in summary.top_findings) or (
-        "<li>未发现明显压降、过孔载流或地平面跨分割风险。</li>"
+def build_executive_summary(
+    *,
+    board_name: str,
+    hotspot_count: int = 0,
+    overloaded_via_count: int = 0,
+    warning_via_count: int = 0,
+    return_path_count: int = 0,
+    si_fail_count: int = 0,
+    si_total_count: int = 0,
+    diff_fail_count: int = 0,
+    diff_total_count: int = 0,
+    over_temp_junction_count: int = 0,
+    junction_total_count: int = 0,
+    parse_warning_count: int = 0,
+    max_ir_drop_mv: float | None = None,
+    peak_temp_c: float | None = None,
+    **_extra: Any,
+) -> dict[str, Any]:
+    """Build a 3-tier executive summary model (tolerates unknown forward fields)."""
+    critical_count = (
+        int(overloaded_via_count)
+        + int(si_fail_count)
+        + int(diff_fail_count)
+        + int(over_temp_junction_count)
     )
-    temp_str = f"{summary.steady_temp_c:.2f} °C" if summary.steady_temp_c is not None else "未启用"
+    attention_count = (
+        int(warning_via_count) + int(return_path_count) + int(parse_warning_count)
+    )
+    if critical_count > 0:
+        verdict = "error"
+        verdict_label = "ACTION REQUIRED"
+    elif attention_count > 0 or hotspot_count > 0:
+        verdict = "warn"
+        verdict_label = "REVIEW RECOMMENDED"
+    else:
+        verdict = "ok"
+        verdict_label = "SCREENING CLEAR"
+
+    highlights: list[str] = []
+    if max_ir_drop_mv is not None:
+        highlights.append(f"Peak IR-Drop {max_ir_drop_mv:.2f} mV")
+    if peak_temp_c is not None:
+        highlights.append(f"Peak Temp {peak_temp_c:.1f} °C")
+    if overloaded_via_count > 0:
+        highlights.append(f"{overloaded_via_count} high-load via(s)")
+    if over_temp_junction_count > 0:
+        highlights.append(f"{over_temp_junction_count} over-temp junction(s)")
+    if return_path_count > 0:
+        highlights.append(f"{return_path_count} return-path split(s)")
+    if si_fail_count > 0 or diff_fail_count > 0:
+        highlights.append(f"{si_fail_count + diff_fail_count} SI/skew violation(s)")
+
+    return {
+        "board_name": board_name,
+        "verdict": verdict,
+        "verdict_label": verdict_label,
+        "critical_count": critical_count,
+        "attention_count": attention_count,
+        "highlights": highlights,
+        "counts": {
+            "hotspots": int(hotspot_count),
+            "overloaded_vias": int(overloaded_via_count),
+            "warning_vias": int(warning_via_count),
+            "return_path_splits": int(return_path_count),
+            "si_failed": int(si_fail_count),
+            "si_total": int(si_total_count),
+            "diff_failed": int(diff_fail_count),
+            "diff_total": int(diff_total_count),
+            "over_temp_junctions": int(over_temp_junction_count),
+            "junctions_total": int(junction_total_count),
+            "parse_warnings": int(parse_warning_count),
+        },
+    }
+
+
+def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path:
+    """Write a self-contained offline HTML report with clear executive hierarchy."""
+    drop_sev = "ok"
     drop_extra = ""
     if summary.nominal_voltage_v and summary.nominal_voltage_v > 0:
-        _, pct = grade_ir_drop(summary.max_ir_drop_mv, summary.nominal_voltage_v)
+        drop_sev, pct = grade_ir_drop(summary.max_ir_drop_mv, summary.nominal_voltage_v)
         drop_extra = f"（占 {summary.nominal_voltage_v:.2f}V 的 {pct:.2f}%）"
+    temp_sev = grade_temperature(summary.steady_temp_c)
+    rp_sev = "warn" if summary.return_path_crossings > 0 else "ok"
+    junc_over = sum(
+        1
+        for dj in summary.device_junctions
+        if isinstance(dj, Mapping) and bool(dj.get("over_temp"))
+    )
+    junc_sev = "error" if junc_over > 0 else "ok"
+    overall_sev = max_severity(drop_sev, temp_sev, rp_sev, junc_sev)
+    verdict_map = {
+        "error": ("高风险 · 建议整改", "bad"),
+        "warn": ("需关注 · 建议复核", "warn"),
+        "ok": ("预检通过", "good"),
+    }
+    verdict_text, verdict_cls = verdict_map[overall_sev]
+
+    items = "".join(
+        f'<li><span class="finding-idx">#{idx}</span><span>{html.escape(f)}</span></li>'
+        for idx, f in enumerate(summary.top_findings, start=1)
+    ) or '<li class="empty">未发现明显压降、过孔载流或地平面跨分割风险。</li>'
+
+    temp_str = f"{summary.steady_temp_c:.2f} °C" if summary.steady_temp_c is not None else "未启用"
     overview_html = (
-        f"<p class='overview'>{html.escape(summary.overall_summary)}</p>"
+        f'<div class="overview sev-{verdict_cls}">{html.escape(summary.overall_summary)}</div>'
         if summary.overall_summary
         else ""
     )
+
+    junction_section = ""
+    if summary.device_junctions:
+        j_rows = []
+        for dj in summary.device_junctions:
+            if not isinstance(dj, Mapping):
+                continue
+            ref = html.escape(str(dj.get("refdes") or "-"))
+            lyr = html.escape(layer_display_name(str(dj.get("layer") or "")))
+            pwr = dj.get("power_w")
+            pwr_s = f"{float(pwr):.2f} W" if isinstance(pwr, (int, float)) else "—"
+            tj = dj.get("junction_temp_c")
+            tj_s = f"{float(tj):.1f} °C" if isinstance(tj, (int, float)) else "—"
+            over = bool(dj.get("over_temp"))
+            badge = (
+                '<span class="pill bad">超温</span>'
+                if over
+                else '<span class="pill good">正常</span>'
+            )
+            j_rows.append(
+                f"<tr><td><code>{ref}</code></td><td>{lyr}</td>"
+                f"<td>{pwr_s}</td><td><strong>{tj_s}</strong></td><td>{badge}</td></tr>"
+            )
+        if j_rows:
+            junction_section = (
+                '<section class="panel">'
+                "<h2>芯片结温明细 (2R 热阻模型)</h2>"
+                '<div class="table-wrap"><table>'
+                "<thead><tr><th>位号</th><th>铜层</th><th>功耗</th>"
+                "<th>结温 Tj</th><th>状态</th></tr></thead>"
+                f'<tbody>{"".join(j_rows)}</tbody></table></div></section>'
+            )
+
+    drop_card_cls = "bad" if drop_sev == "error" else ("warn" if drop_sev == "warn" else "good")
+    temp_card_cls = "bad" if temp_sev == "error" else ("warn" if temp_sev == "warn" else "muted")
+    rp_card_cls = "warn" if summary.return_path_crossings > 0 else "good"
+
     doc = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>EprjPhys PCB 预检摘要 - {html.escape(summary.board_name)}</title>
   <style>
+    :root {{
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --good: #15803d;
+      --good-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --bad: #b91c1c;
+      --bad-bg: #fee2e2;
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        --bg: #0f172a;
+        --surface: #1e293b;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --good: #4ade80;
+        --good-bg: rgba(34, 197, 94, 0.16);
+        --warn: #fbbf24;
+        --warn-bg: rgba(245, 158, 11, 0.18);
+        --bad: #f87171;
+        --bad-bg: rgba(239, 68, 68, 0.18);
+      }}
+    }}
+    * {{ box-sizing: border-box; }}
     body {{
       font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-      margin: 2rem;
-      color: #1f2937;
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 24px 20px 40px;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }}
+    header {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }}
+    h1 {{ margin: 0; font-size: 1.35rem; }}
+    h2 {{ margin: 0 0 12px; font-size: 1.05rem; }}
+    .pill {{
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }}
+    .pill.good {{ background: var(--good-bg); color: var(--good); }}
+    .pill.warn {{ background: var(--warn-bg); color: var(--warn); }}
+    .pill.bad {{ background: var(--bad-bg); color: var(--bad); }}
+    .panel {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
     }}
     .grid {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 1rem;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
     }}
-    .card {{ border: 1px solid #d1d5db; border-radius: 8px; padding: 1rem; background: #f9fafb; }}
-    .val {{ font-size: 1.4rem; font-weight: 700; margin-top: 0.25rem; }}
-    .sub {{ font-size: 0.85rem; color: #6b7280; margin-top: 0.2rem; }}
+    .card {{
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }}
+    .card.good {{ border-top-color: var(--good); }}
+    .card.warn {{ border-top-color: var(--warn); }}
+    .card.bad {{ border-top-color: var(--bad); }}
+    .label {{ font-size: 0.82rem; color: var(--muted); }}
+    .val {{ font-size: 1.45rem; font-weight: 700; margin-top: 4px; }}
+    .sub {{ font-size: 0.82rem; color: var(--muted); margin-top: 4px; }}
     .overview {{
-      padding: 0.75rem 1rem;
-      background: #eff6ff;
-      border-left: 4px solid #2563eb;
-      border-radius: 4px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      margin-bottom: 16px;
     }}
-    .note {{ margin-top: 1.5rem; font-size: 0.9rem; color: #4b5563; }}
+    .overview.sev-bad {{ border-left-color: var(--bad); }}
+    .overview.sev-warn {{ border-left-color: var(--warn); }}
+    .overview.sev-good {{ border-left-color: var(--good); }}
+    ul.findings {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }}
+    ul.findings li {{
+      display: flex;
+      gap: 10px;
+      align-items: baseline;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }}
+    ul.findings li.empty {{ color: var(--muted); }}
+    .finding-idx {{
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--accent);
+      min-width: 24px;
+    }}
+    .table-wrap {{ overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; }}
+    th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }}
+    th {{ color: var(--muted); font-weight: 600; }}
+    code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+    .note {{
+      margin-top: 16px;
+      padding: 10px 14px;
+      border-left: 3px solid var(--warn);
+      background: var(--warn-bg);
+      border-radius: 6px;
+      font-size: 0.85rem;
+      color: var(--text);
+    }}
+    @media print {{
+      body {{ background: #fff; color: #000; padding: 0; }}
+      .panel, .card {{ break-inside: avoid; }}
+    }}
   </style>
 </head>
 <body>
-  <h1>EprjPhys 板级预检摘要：{html.escape(summary.board_name)}</h1>
+  <header>
+    <h1>EprjPhys 板级预检摘要：{html.escape(summary.board_name)}</h1>
+    <span class="pill {verdict_cls}">{verdict_text}</span>
+  </header>
   {overview_html}
   <div class="grid">
-    <div class="card">
-      <div>最大压降 (IR-Drop)</div>
+    <div class="card {drop_card_cls}">
+      <div class="label">最大压降 (IR-Drop)</div>
       <div class="val">{summary.max_ir_drop_mv:.2f} mV</div>
       <div class="sub">{html.escape(drop_extra)}</div>
     </div>
-    <div class="card">
-      <div>稳态峰值温度</div><div class="val">{temp_str}</div>
+    <div class="card {temp_card_cls}">
+      <div class="label">稳态峰值温度</div>
+      <div class="val">{temp_str}</div>
     </div>
     <div class="card">
-      <div>孤立铜皮网格数</div><div class="val">{summary.island_cell_count}</div>
+      <div class="label">孤立铜皮网格数</div>
+      <div class="val">{summary.island_cell_count}</div>
     </div>
-    <div class="card">
-      <div>高速线跨分割数</div><div class="val">{summary.return_path_crossings}</div>
+    <div class="card {rp_card_cls}">
+      <div class="label">高速线跨分割数</div>
+      <div class="val">{summary.return_path_crossings}</div>
     </div>
   </div>
-  <h2>重点问题与改板建议</h2>
-  <ul>{items}</ul>
+  <section class="panel">
+    <h2>重点问题与改板建议</h2>
+    <ul class="findings">{items}</ul>
+  </section>
+  {junction_section}
   <p class="note">{html.escape(summary.modeling_scope_note)}</p>
 </body>
 </html>

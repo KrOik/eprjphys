@@ -1,0 +1,26 @@
+"""Modular HTTP bridge implementation decomposed by domain."""
+
+from __future__ import annotations
+
+BRIDGE_SUBMODULES: tuple[str, ...] = (
+    "common",
+    "cache",
+    "workspace",
+    "heatmaps",
+    "findings",
+    "worker",
+    "inspect",
+    "analysis",
+    "worker_analysis",
+    "studies",
+    "vcs_helpers",
+    "handlers_system",
+    "handlers_board",
+    "handlers_whatif",
+    "handlers_gates",
+    "handlers_vcs",
+    "handler",
+    "server",
+)
+
+__all__ = ["BRIDGE_SUBMODULES"]

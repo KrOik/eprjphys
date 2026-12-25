@@ -1,24 +1,56 @@
 """CLI arguments and local-only exports for electrical integrity studies."""
 
+from __future__ import annotations
+
+import argparse
 import csv
+import importlib
 import io
 import json
 from pathlib import Path
-
-import numpy as np
-import yaml
+from typing import Any
 
 from eprjphys import naming
 from eprjphys.cli.outcome import result_exit_code
-from eprjphys.core.result_archive import open_result, save_result
-from eprjphys.core.touchstone import write_one_port
-from eprjphys.core.watermark import build_payload, encode_payload_seal, weave_csv_watermark
-from eprjphys.pipeline import run_hydrate, run_integrity
 
 ACTIONS = {"zprofile", "crosstalk", "margins", "hydrate"}
 
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "np": ("numpy", None),
+    "yaml": ("yaml", None),
+    "open_result": ("eprjphys.core.result_archive", "open_result"),
+    "save_result": ("eprjphys.core.result_archive", "save_result"),
+    "write_one_port": ("eprjphys.core.touchstone", "write_one_port"),
+    "build_payload": ("eprjphys.core.watermark", "build_payload"),
+    "encode_payload_seal": ("eprjphys.core.watermark", "encode_payload_seal"),
+    "weave_csv_watermark": ("eprjphys.core.watermark", "weave_csv_watermark"),
+    "run_hydrate": ("eprjphys.pipeline", "run_hydrate"),
+    "run_integrity": ("eprjphys.pipeline", "run_integrity"),
+}
 
-def register(dom):
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        mod = importlib.import_module(module_name)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
+
+
+def register(dom: Any) -> None:
     for cmd in naming.iter_cli_commands():
         if cmd.cli_path not in {
             ("power", "pdn-impedance"),
@@ -27,8 +59,10 @@ def register(dom):
             ("intent", "import"),
         }:
             continue
+        if cmd.domain not in dom:
+            continue
         p = dom[cmd.domain].add_parser(cmd.action, help=cmd.summary)
-        p.add_argument("--pretty", action="store_true", default=False)
+        p.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS)
         p.add_argument("--intent", type=Path)
         if cmd.action == "import":
             p.add_argument("inputs", type=Path, nargs="+")
@@ -66,12 +100,12 @@ def register(dom):
             p.add_argument("--out-tolerance", type=Path)
 
 
-def _csv(result):
+def _csv(result: dict[str, Any]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["series", "sample", "value", "unit"])
 
-    def series(key, x, y, unit):
+    def series(key: str, x: Any, y: Any, unit: str) -> None:
         writer.writerows([key, a, b, unit] for a, b in zip(x, y, strict=True))
 
     for p in result["profiles"]:
@@ -94,23 +128,25 @@ def _csv(result):
                 row["margin_mv"] or ["", ""],
                 "mV",
             )
-    return weave_csv_watermark(buf.getvalue(), build_payload())
+    return _lazy("weave_csv_watermark")(buf.getvalue(), _lazy("build_payload")())
 
 
-def dispatch(args):
+def dispatch(args: Any) -> int:
     if args.command == "hydrate":
-        result = run_hydrate(
+        result = _lazy("run_hydrate")(
             args.inputs, args.out, intent_path=args.intent, trust_imported=args.trust_imported
         )
     else:
         outputs = {k: v for k, v in vars(args).items() if k.startswith("out_") and v}
         if args.board.name.endswith(".eprjphys-result.zip"):
-            result = open_result(args.board)
+            result = _lazy("open_result")(args.board)
             if args.command != result["action"]:
                 raise ValueError("Use the original study command to reopen this snapshot")
         else:
             config = (
-                yaml.safe_load(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+                _lazy("yaml").safe_load(args.config.read_text(encoding="utf-8-sig"))
+                if args.config
+                else {}
             )
             if not isinstance(config, dict):
                 raise ValueError("Expected study configuration mapping")
@@ -142,18 +178,24 @@ def dispatch(args):
                     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
                         raise ValueError("limit must be a positive integer")
                     config["top_k"] = limit
-            result = run_integrity(args.board, args.command, config=config, intent_path=args.intent)
+            result = _lazy("run_integrity")(
+                args.board, args.command, config=config, intent_path=args.intent
+            )
         for key, path in outputs.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             if key == "out_snapshot":
-                save_result(path, result)
+                _lazy("save_result")(path, result)
             elif key == "out_html":
                 from eprjphys.report.integrity import render_html
 
                 path.write_text(render_html(result), encoding="utf-8")
             elif key == "out_json":
                 path.write_text(
-                    json.dumps(result, allow_nan=False, indent=2 if args.pretty else None),
+                    json.dumps(
+                        result,
+                        allow_nan=False,
+                        indent=2 if bool(getattr(args, "pretty", False)) else None,
+                    ),
                     encoding="utf-8",
                 )
             elif key == "out_csv":
@@ -162,16 +204,23 @@ def dispatch(args):
                 data = json.loads(json.dumps(result["budgets"]))
                 path.write_text(
                     "# "
-                    + encode_payload_seal(build_payload())
+                    + _lazy("encode_payload_seal")(_lazy("build_payload")())
                     + "\n"
-                    + yaml.safe_dump(data, allow_unicode=True),
+                    + _lazy("yaml").safe_dump(data, allow_unicode=True),
                     encoding="utf-8",
                 )
             else:
                 if len(result["profiles"]) != 1:
                     raise ValueError("Select one connected --net and --load-ref for export")
                 p = result["profiles"][0]
-                z = np.array(p["resistance_ohm"]) + 1j * np.array(p["reactance_ohm"])
-                write_one_port(path, p["frequency_hz"], z)
-    print(json.dumps(result, allow_nan=False, indent=2 if args.pretty else None))
+                np_mod = _lazy("np")
+                z = np_mod.array(p["resistance_ohm"]) + 1j * np_mod.array(p["reactance_ohm"])
+                _lazy("write_one_port")(path, p["frequency_hz"], z)
+    print(
+        json.dumps(
+            result,
+            allow_nan=False,
+            indent=2 if bool(getattr(args, "pretty", False)) else None,
+        )
+    )
     return result_exit_code(result)

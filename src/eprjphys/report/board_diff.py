@@ -717,7 +717,9 @@ def _metric_decimals(m: MetricDelta) -> int:
         return PREC_MV
     if m.unit == "C":
         return PREC_TEMP_C
-    return 0
+    if not m.unit or m.unit == "count":
+        return 0
+    return 3
 
 
 def _fmt_transition(before: Any, after: Any) -> str:

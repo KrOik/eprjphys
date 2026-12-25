@@ -108,3 +108,47 @@ def test_preview_keeps_token_after_workspace_refresh(tmp_path):
     assert workbench_service._resolve_patch_handles(runtime, fresh, "new")[0]
     with pytest.raises(McpToolError, match="Synchronize and replan"):
         workbench_service._resolve_patch_handles(runtime, patches, "new")
+
+
+@pytest.mark.parametrize(
+    ("deliver_first", "expected_code", "expected_executed"),
+    [
+        (False, "BRIDGE_OFFLINE", False),
+        (True, "EXECUTION_UNCERTAIN", None),
+    ],
+)
+def test_disconnect_unblocks_waiting_panel_request_immediately(
+    panel, deliver_first, expected_code, expected_executed
+):
+    mailbox, peer = panel
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(mailbox.ask, peer, "current", {}, timeout=30)
+        deadline = time.monotonic() + 2.0
+        while not mailbox._pending and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert mailbox._pending
+        if deliver_first:
+            cmd = mailbox.poll(peer, {"project_uuid": "project", "board_token": "token"})
+            assert cmd is not None and cmd["action"] == "current"
+        t0 = time.monotonic()
+        assert mailbox.disconnect(peer.client_id) == 1
+        reply = future.result(timeout=2.0)
+        elapsed = time.monotonic() - t0
+    assert elapsed < 1.0
+    assert reply["ok"] is False
+    assert reply["error_code"] == expected_code
+    assert reply["executed"] is expected_executed
+
+
+def test_close_unblocks_all_pending_panel_waiters(panel):
+    mailbox, peer = panel
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(mailbox.ask, peer, "current", {}, timeout=30)
+        deadline = time.monotonic() + 2.0
+        while not mailbox._pending and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert mailbox.close() == 1
+        reply = future.result(timeout=2.0)
+    assert reply["ok"] is False
+    assert reply["error_code"] == "BRIDGE_OFFLINE"
+    assert reply["executed"] is False

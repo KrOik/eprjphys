@@ -325,16 +325,18 @@ class RequestCoordinator:
         for k in expired:
             del self._cache[k]
 
-    def _cache_get_locked(self, key: str, now: float) -> tuple[bool, Any]:
+    def _cache_get_raw_locked(self, key: str, now: float) -> tuple[bool, Any]:
         entry = self._cache.get(key)
         if entry is None:
             return False, None
         if now >= entry.expires_at:
             del self._cache[key]
             return False, None
-        return True, copy.deepcopy(entry.value)
+        return True, entry.value
 
-    def _cache_put_locked(self, key: str, value: Any, ttl_ms: int, now: float) -> None:
+    def _cache_put_snapshot_locked(
+        self, key: str, snapshot: Any, ttl_ms: int, now: float
+    ) -> None:
         if ttl_ms <= 0:
             return
         self._sweep_expired_locked(now)
@@ -344,7 +346,7 @@ class RequestCoordinator:
             self._cache.popitem(last=False)
         self._cache[key] = _CacheEntry(
             expires_at=now + (ttl_ms / 1000.0),
-            value=copy.deepcopy(value),
+            value=snapshot,
         )
 
     def _record_pressure_locked(
@@ -419,46 +421,50 @@ class RequestCoordinator:
 
         slot: _InFlightSlot | None = None
         is_leader = False
+        cached_raw: Any = None
+        cache_hit = False
 
         with self._queue_cond:
             now = self._clock()
-            # 1. Cache hit -> return deep copy immediately (even during cooldown).
+            # 1. Cache hit -> copy outside lock to avoid stalling concurrent callers.
             if key is not None and use_cache:
-                hit, cached_val = self._cache_get_locked(key, now)
-                if hit:
-                    return cached_val  # type: ignore[no-any-return]
+                cache_hit, cached_raw = self._cache_get_raw_locked(key, now)
 
-            # 2. Single-flight coalescing: join active leader for identical key.
-            if key is not None and key in self._in_flight:
-                slot = self._in_flight[key]
-            else:
-                # 3. Active upstream pressure cooldown -> fail fast without invoking.
-                remaining_cd = self._cooldown_remaining_ms_locked(now)
-                if remaining_cd > 0:
-                    raise CoordinatorError(
-                        f"Upstream pressure cooldown active; retry after {remaining_cd} ms.",
-                        error_code="RATE_LIMITED",
-                        retry_after_ms=remaining_cd,
-                        invoked=False,
-                        retry_safe=True,
-                    )
+            if not cache_hit:
+                # 2. Single-flight coalescing: join active leader for identical key.
+                if key is not None and key in self._in_flight:
+                    slot = self._in_flight[key]
+                else:
+                    # 3. Active upstream pressure cooldown -> fail fast without invoking.
+                    remaining_cd = self._cooldown_remaining_ms_locked(now)
+                    if remaining_cd > 0:
+                        raise CoordinatorError(
+                            f"Upstream pressure cooldown active; retry after {remaining_cd} ms.",
+                            error_code="RATE_LIMITED",
+                            retry_after_ms=remaining_cd,
+                            invoked=False,
+                            retry_safe=True,
+                        )
 
-                # 4. Pending queue capacity check.
-                if self._pending_count >= self.max_pending:
-                    retry_hint = max(1, step_interval_ms * self.max_pending)
-                    raise CoordinatorError(
-                        f"Request coordinator queue is full ({self.max_pending} pending).",
-                        error_code="QUEUE_FULL",
-                        retry_after_ms=retry_hint,
-                        invoked=False,
-                        retry_safe=True,
-                    )
+                    # 4. Pending queue capacity check.
+                    if self._pending_count >= self.max_pending:
+                        retry_hint = max(1, step_interval_ms * self.max_pending)
+                        raise CoordinatorError(
+                            f"Request coordinator queue is full ({self.max_pending} pending).",
+                            error_code="QUEUE_FULL",
+                            retry_after_ms=retry_hint,
+                            invoked=False,
+                            retry_safe=True,
+                        )
 
-                self._pending_count += 1
-                is_leader = True
-                if key is not None:
-                    slot = _InFlightSlot()
-                    self._in_flight[key] = slot
+                    self._pending_count += 1
+                    is_leader = True
+                    if key is not None:
+                        slot = _InFlightSlot()
+                        self._in_flight[key] = slot
+
+        if cache_hit:
+            return copy.deepcopy(cached_raw)  # type: ignore[no-any-return]
 
         if not is_leader:
             assert slot is not None
@@ -557,16 +563,23 @@ class RequestCoordinator:
                     retry_safe=False,
                 )
 
+            # Make immutable snapshot outside the lock so deepcopy never holds _queue_cond.
+            eff_ttl = (
+                self._resolve_result_ttl_ms(raw_result, ttl_ms)
+                if (key is not None and use_cache)
+                else 0
+            )
+            snapshot = copy.deepcopy(raw_result) if key is not None else None
             with self._queue_cond:
                 self._strikes = 0
-                if key is not None and use_cache:
-                    eff_ttl = self._resolve_result_ttl_ms(raw_result, ttl_ms)
-                    if eff_ttl > 0:
-                        self._cache_put_locked(key, raw_result, eff_ttl, self._clock())
+                if key is not None and use_cache and eff_ttl > 0:
+                    self._cache_put_snapshot_locked(key, snapshot, eff_ttl, self._clock())
 
-            leader_value = copy.deepcopy(raw_result)
-            has_leader_value = True
-            return copy.deepcopy(leader_value)  # type: ignore[no-any-return]
+            if key is not None:
+                leader_value = snapshot
+                has_leader_value = True
+                return copy.deepcopy(snapshot)  # type: ignore[no-any-return]
+            return copy.deepcopy(raw_result)  # type: ignore[no-any-return]
         except BaseException as exc:
             leader_error = exc
             raise

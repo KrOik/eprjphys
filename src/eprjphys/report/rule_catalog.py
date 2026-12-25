@@ -109,13 +109,16 @@ class RuleThresholds:
         cls,
         mapping: Mapping[str, Any] | RuleThresholds | None = None,
     ) -> RuleThresholds:
-        """Build RuleThresholds from OTA defaults plus snake_case/camelCase overrides."""
+        """Build RuleThresholds from OTA defaults plus snake_case/camelCase overrides.
+
+        Tolerates unknown keys and non-numeric forward-compatible override values.
+        """
         if isinstance(mapping, cls):
             return mapping
         kwargs: dict[str, float] = {}
         ota_thresholds = get_ota_domain("numeric_rules").get("rule_thresholds")
         for layer in (ota_thresholds, mapping):
-            if not layer:
+            if not isinstance(layer, Mapping):
                 continue
             for field_name, aliases in _THRESHOLD_KEY_ALIASES.items():
                 for alias in aliases:
@@ -123,7 +126,10 @@ class RuleThresholds:
                         raw = layer[alias]
                         if isinstance(raw, bool):
                             continue
-                        val = float(raw)
+                        try:
+                            val = float(raw)
+                        except (TypeError, ValueError):
+                            continue
                         if math.isfinite(val) and val > 0.0:
                             kwargs[field_name] = val
                         break
@@ -1775,9 +1781,10 @@ def get_rule(code: str | None) -> RuleInfo | None:
     if not code:
         return None
     key = str(code).strip().upper()
-    if key in RULES:
-        return RULES[key]
-    canonical = _ALIASES.get(key) or _ALIASES.get(str(code).strip().lower().upper())
+    rule = RULES.get(key)
+    if rule is not None:
+        return rule
+    canonical = _ALIASES.get(key)
     return RULES.get(canonical) if canonical else None
 
 
@@ -1838,6 +1845,16 @@ def rule_limit_text(
     return rule.limit_text
 
 
+_SORTED_RULE_CODES: tuple[str, ...] = tuple(sorted(RULES))
+_BASE_RULE_DICTS: tuple[dict[str, Any], ...] = tuple(
+    RULES[code].to_dict() for code in _SORTED_RULE_CODES
+)
+_SORTED_ALIASES_DICT: dict[str, str] = dict(sorted(_ALIASES.items()))
+_THRESHOLD_RULE_CODES: frozenset[str] = frozenset(
+    {"PHY_IR_DROP", "PHY_CURRENT_DENSITY", "PHY_VIA_LOAD", "PHY_TEMP", "GND_NOISE_BOUNCE"}
+)
+
+
 def rule_catalog_as_dict(
     *,
     thresholds: RuleThresholds | None = None,
@@ -1847,9 +1864,14 @@ def rule_catalog_as_dict(
     if thresholds is None and get_ota_domain("numeric_rules").get("rule_thresholds"):
         thresholds = RuleThresholds.from_overrides(None)
     rows: list[dict[str, Any]] = []
-    for code in sorted(RULES):
-        row = RULES[code].to_dict()
-        if thresholds is not None or layout_limits is not None:
+    has_overrides = thresholds is not None or layout_limits is not None
+    for code, base_row in zip(_SORTED_RULE_CODES, _BASE_RULE_DICTS, strict=True):
+        row = dict(base_row)
+        row["aliases"] = list(base_row["aliases"])
+        if has_overrides and (
+            (thresholds is not None and code in _THRESHOLD_RULE_CODES)
+            or (layout_limits is not None and code in layout_limits)
+        ):
             row["limit_text"] = rule_limit_text(
                 code, thresholds=thresholds, layout_limits=layout_limits
             )
@@ -1874,8 +1896,44 @@ def rule_catalog_as_dict(
         rows.append(row)
     return {
         "rules": rows,
-        "aliases": dict(sorted(_ALIASES.items())),
+        "aliases": dict(_SORTED_ALIASES_DICT),
     }
+
+
+def rule_catalog_grouped(
+    *,
+    thresholds: RuleThresholds | None = None,
+    layout_limits: Mapping[str, LayoutLimit] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Return catalog rules grouped by domain (``物理``, ``信号``, ``签核``)."""
+    catalog = rule_catalog_as_dict(thresholds=thresholds, layout_limits=layout_limits)
+    grouped: dict[str, list[dict[str, Any]]] = {"物理": [], "信号": [], "签核": []}
+    for row in catalog["rules"]:
+        grouped.setdefault(str(row.get("group") or "签核"), []).append(row)
+    return grouped
+
+
+def summarize_findings_by_group(
+    findings: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+) -> dict[str, dict[str, int]]:
+    """Aggregate arbitrary finding dicts by catalog group and severity (tolerates unknown keys)."""
+    summary: dict[str, dict[str, int]] = {}
+    for item in findings:
+        if not isinstance(item, Mapping):
+            continue
+        code = item.get("rule_code") or item.get("rule_id") or item.get("code")
+        rule = get_rule(str(code)) if code else None
+        group = rule.group if rule is not None else "其他"
+        bucket = summary.setdefault(group, {"total": 0, "error": 0, "warn": 0, "ok": 0})
+        bucket["total"] += 1
+        sev = str(item.get("severity_level") or item.get("severity") or "").strip().lower()
+        if sev in {"error", "critical", "high", "fail"}:
+            bucket["error"] += 1
+        elif sev in {"warn", "warning", "medium"}:
+            bucket["warn"] += 1
+        else:
+            bucket["ok"] += 1
+    return summary
 
 
 __all__ = [
@@ -1903,7 +1961,9 @@ __all__ = [
     "VIA_TARGET_TEMP_RISE_C",
     "get_rule",
     "rule_catalog_as_dict",
+    "rule_catalog_grouped",
     "rule_limit_text",
     "rule_name",
     "rule_why",
+    "summarize_findings_by_group",
 ]

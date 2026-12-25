@@ -3,26 +3,48 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import anyio
-
 from eprjphys import naming
-from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
-from eprjphys.mcp.router_base import RegisteredTool
-from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
-from eprjphys.mcp.toolsets import ToolsetCatalog
 
-from .shared_engine import (
-    add_engine_args,
-    engine_target,
-    run_daemon,
-    tool_payload,
-    validate_distinct_outputs,
-)
+from .common import add_engine_args, validate_distinct_outputs
+
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "anyio": ("anyio", None),
+    "STANDARD_PROFILE": ("eprjphys.mcp.context", "STANDARD_PROFILE"),
+    "McpRuntimeContext": ("eprjphys.mcp.context", "McpRuntimeContext"),
+    "RegisteredTool": ("eprjphys.mcp.router_base", "RegisteredTool"),
+    "ALL_DOMAIN_ROUTERS": ("eprjphys.mcp.routers", "ALL_DOMAIN_ROUTERS"),
+    "ToolsetCatalog": ("eprjphys.mcp.toolsets", "ToolsetCatalog"),
+    "engine_target": ("eprjphys.cli.shared_engine", "engine_target"),
+    "run_daemon": ("eprjphys.cli.shared_engine", "run_daemon"),
+    "tool_payload": ("eprjphys.cli.shared_engine", "tool_payload"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        mod = importlib.import_module(module_name)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
 
 
 def _unwrap_nullable_schema(prop_schema: Mapping[str, Any]) -> dict[str, Any]:
@@ -95,17 +117,32 @@ def _parse_cli_array(item_schema: Mapping[str, Any], defs: Mapping[str, Any]) ->
     return _parse
 
 
-def _live_catalog() -> ToolsetCatalog:
-    catalog = ToolsetCatalog()
-    for router in ALL_DOMAIN_ROUTERS:
+def _live_catalog() -> Any:
+    catalog = _lazy("ToolsetCatalog")()
+    for router in _lazy("ALL_DOMAIN_ROUTERS"):
         catalog.register_router(router)
     return catalog
 
 
-def add_live_command_parsers(groups: Mapping[str, Any]) -> None:
+def add_live_command_parsers(
+    groups: Mapping[str, Any],
+    *,
+    domain_filter: str | None = None,
+    action_filter: str | None = None,
+) -> None:
     """Register CLI parsers for `naming.LIVE_COMMANDS` from canonical MCP v2 tool schemas."""
+    matching = [
+        cmd
+        for cmd in naming.LIVE_COMMANDS
+        if cmd.domain in groups
+        and (domain_filter is None or cmd.domain == domain_filter)
+        and (action_filter is None or cmd.action == action_filter)
+    ]
+    if not matching:
+        return
+
     catalog = _live_catalog()
-    for cmd in naming.LIVE_COMMANDS:
+    for cmd in matching:
         reg = catalog.get(cmd.mcp)
         if reg is None:
             continue
@@ -165,10 +202,10 @@ def add_live_command_parsers(groups: Mapping[str, Any]) -> None:
         )
 
 
-async def _call_inproc_tool(reg: RegisteredTool, arguments: dict[str, Any]) -> dict[str, Any]:
-    runtime = McpRuntimeContext(profile=STANDARD_PROFILE)
+async def _call_inproc_tool(reg: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    runtime = _lazy("McpRuntimeContext")(profile=_lazy("STANDARD_PROFILE"))
     res = await reg.invoke(runtime, None, arguments)
-    data = tool_payload(res)
+    data = _lazy("tool_payload")(res)
     if data.get("ok") is not False and data.get("truncated") is True:
         artifact = data.get("artifact_id")
         if not isinstance(artifact, str):
@@ -177,7 +214,7 @@ async def _call_inproc_tool(reg: RegisteredTool, arguments: dict[str, Any]) -> d
     return data
 
 
-def _requires_daemon(reg: RegisteredTool, fields: Mapping[str, Any]) -> bool:
+def _requires_daemon(reg: Any, fields: Mapping[str, Any]) -> bool:
     # Even without a connected EDA, cached workspaces and handles belong to the daemon.
     if reg.domain == "workbench" and reg.action == "transaction" and fields.get("action") == "sync":
         return True
@@ -233,11 +270,11 @@ def run_live_cli_command(args: argparse.Namespace) -> dict[str, Any]:
             ],
             [Path(fields["dsn_output_path"])],
         )
-    cfg, _ = engine_target(
+    cfg, _ = _lazy("engine_target")(
         args,
         prefer_local=True,
         live_required=_requires_daemon(args.live_registration, fields),
     )
     if cfg is not None:
-        return run_daemon(cfg, tool_name, fields)
-    return anyio.run(_call_inproc_tool, args.live_registration, fields)
+        return _lazy("run_daemon")(cfg, tool_name, fields)
+    return _lazy("anyio").run(_call_inproc_tool, args.live_registration, fields)
