@@ -346,6 +346,9 @@ class KrylovSweep:
         self._shifts = []
         self.fallbacks = []
         self.reduced = 0
+        # Switch off projection once it keeps failing: every miss pays for the
+        # Galerkin enrichment and a fresh LU anyway. Exact direct solves remain.
+        self.direct_only = False
 
     def _allocate(self, n):
         grounded = self.pattern.modes is None
@@ -424,6 +427,12 @@ class KrylovSweep:
             x = ScaledLU(a).solve(b)
             self.fallbacks.append(freq)
             voltage, local = p.recover(x)
+            return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
+        if self.direct_only:
+            check_solver_cancelled()
+            exact = ScaledLU(a).solve(b)
+            self.fallbacks.append(freq)
+            voltage, local = p.recover(exact)
             return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
         if p.modes is not None:
             # The caller visits low, middle and high AC samples first. A real
@@ -516,6 +525,8 @@ class KrylovSweep:
         factor = ScaledLU(a)
         exact = factor.solve(b)
         self.fallbacks.append(freq)
+        if len(self.fallbacks) >= 4 and len(self.fallbacks) > 2 * self.reduced:
+            self.direct_only = True
         if len(self.anchors) < 4:
             self.anchors.append(freq)
             self.seed, self.real_seed = factor, False

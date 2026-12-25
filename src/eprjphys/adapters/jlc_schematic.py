@@ -949,6 +949,7 @@ def _parse_jlc_schematic_documents(
     sheet_title_overrides: dict[str, str] = {}
     library: dict[str, dict[str, str]] = {}
     pages_data: list[dict[str, Any]] = []
+    pages_by_uuid: dict[str, dict[str, Any]] = {}
     schematic_owners: dict[str, str] = {}
     warnings: list[str] = []
 
@@ -1072,6 +1073,8 @@ def _parse_jlc_schematic_documents(
         cur_page: dict[str, Any] | None = None
 
         for raw_line in lines:
+            if doc_type in {"PCB", "FOOTPRINT"} and b'"DOCHEAD"' not in raw_line:
+                continue
             parsed_ex = _parse_json_record_line_ex(raw_line)
             if parsed_ex is None:
                 continue
@@ -1098,7 +1101,8 @@ def _parse_jlc_schematic_documents(
 
             if rtype == "DOCHEAD":
                 doc_type = str(body.get("docType") or "").upper()
-                doc_uuid = str(body.get("uuid") or member_name)
+                raw_doc_uuid = str(body.get("uuid") or "").strip()
+                doc_uuid = raw_doc_uuid or str(member_name)
                 cur_sym = None
                 cur_page = None
                 if doc_type == "SYMBOL":
@@ -1106,20 +1110,25 @@ def _parse_jlc_schematic_documents(
                     cur_sym.doc_uuid = doc_uuid
                     cur_sym.symbol_type = str(body.get("symbolType") or cur_sym.symbol_type or "")
                 elif doc_type in {"SCH_PAGE", "SCHEMATIC"}:
-                    cur_page = {
-                        "uuid": doc_uuid,
-                        "title": sheet_title_overrides.get(doc_uuid) or Path(member_name).stem,
-                        "components": {},
-                        "wire_segments": [],  # (wire_id, x1, y1, x2, y2)
-                        "wire_nets": {},  # wire_id -> net_name
-                        "net_labels": [],  # (x, y, net_name)
-                        "no_connects": [],  # (x, y)
-                        "texts": [],  # (text, x, y, font_size)
-                        "frames": [],  # (kind, title, bbox)
-                        "pending_attrs": [],  # (attr_id, body)
-                        "deleted_attr_ids": set(),
-                    }
-                    pages_data.append(cur_page)
+                    if raw_doc_uuid and raw_doc_uuid in pages_by_uuid:
+                        cur_page = pages_by_uuid[raw_doc_uuid]
+                    else:
+                        cur_page = {
+                            "uuid": doc_uuid,
+                            "title": sheet_title_overrides.get(doc_uuid) or Path(member_name).stem,
+                            "components": {},
+                            "wire_segments": [],  # (wire_id, x1, y1, x2, y2)
+                            "wire_nets": {},  # wire_id -> net_name
+                            "net_labels": [],  # (x, y, net_name)
+                            "no_connects": [],  # (x, y)
+                            "texts": [],  # (text, x, y, font_size)
+                            "frames": [],  # (kind, title, bbox)
+                            "pending_attrs": [],  # (attr_id, body)
+                            "deleted_attr_ids": set(),
+                        }
+                        pages_data.append(cur_page)
+                        if raw_doc_uuid:
+                            pages_by_uuid[raw_doc_uuid] = cur_page
                 continue
 
             if doc_type == "SCH" and rtype == "META":
