@@ -41,6 +41,7 @@ from .power_components import (
     read_amps,
     resistor,
     series_model_with_provenance,
+    signed_voltage_from_net_name,
     supply_pin,
     text,
     voltage,
@@ -86,25 +87,39 @@ _RF_WIFI_BLE_RE = re.compile(
     r"ESP32|ESP8266|CH592|CH582|NRF5[23]|RTL872\d|AP62\d\d|BL602|CC26\d\d|WI-?FI|\bBLE\b"
 )
 _ETH_PHY_RE = re.compile(
-    r"RTL8211|RTL8201|LAN8720|YT85[123]1|DP83848|KSZ8081|W5500|ETHERNET.*PHY"
+    r"RTL8211|RTL8201|LAN8720|YT85[123]1|DP83848|KSZ8081|W5500|JL1111|ETHERNET.*PHY"
 )
 _AUDIO_RE = re.compile(
-    r"ES83(?:88|11)|WM8978|TLV320|MAX98357|HT6872|NS4150|PAM8403|TPA311\d|"
+    r"ES83(?:88|11)|WM8978|TLV320|MAX98357|HT6872|NS4150|PAM8403|TPA311\d|TPA6120|AK4490|AK4118|PCM2706|ES9023|"
     r"AUDIO.*(?:CODEC|AMP)|音频功放|音频编解码"
 )
 _MCU_RE = re.compile(
-    r"STM32|GD32|CH32|ATMEGA|STC(?:89|15|32)|RP2040|MM32|HC32|APM32|N32G|LPC\d|MSP430|SAMD\d"
+    r"STM32|GD32|CH32|AT32|CW32|R7FA\d|ATMEGA|STC(?:89|15|32)|RP2040|MM32|HC32|APM32|N32G|LPC\d|MSP430|SAMD\d"
 )
 _USB_HUB_RE = re.compile(
     r"FE1\.1S|FE2\.1|SL2\.1A|GL85[02]|VL81\d|USB251\d|TUSB20\d\d|CH33[45]|USB[-_ ]?HUB|集线器"
 )
 _USB_UART_RE = re.compile(
-    r"CH34[013]|CP210\d|FT232|PL2303|USB[-_ ]?UART|USB转串口"
+    r"CH34[01347]|CP210\d|FT232|FT2232|FT4232|CH9102|PL2303|USB[-_ ]?UART|USB转串口"
 )
 _FLASH_MEM_RE = re.compile(r"W25Q|GD25Q|MX25L|AT24C|EMMC|SPI[-_ ]?FLASH")
 _LOGIC_SENSOR_RE = re.compile(
-    r"74LVC|74HC|SN74|GS8558|LM358|OPA\d|TL07\d|INA2(?:26|19|40)|"
-    r"SHT[34]\d|MPU6050|ICM[-_ ]?\d|BMP280|BME[26]80|FUSB302|CH224"
+    r"74LVC|74HC|SN74|SGM3157|GS855[28]|LMV?358|LMV321|LM393|HGV8052|OPA\d|TL07\d|INA[12](?:80|99|26|19|40)|"
+    r"SHT[34]\d|MPU6050|MPU6500|ICM[-_ ]?\d|BMP280|BME[26]80|FUSB302|CH224|RS8552|RS6334|TP181"
+)
+_SMALL_SIGNAL_BJT_RE = re.compile(
+    r"(?<![A-Z0-9])(?:SS?8050|SS?8550|2N7002|MMBT\d+|PMBT\d+|BC8[14]7|DTC1\d+|AO340[012]A?|BSS138)(?![A-Z0-9])",
+    re.I,
+)
+_NON_CONVERTER_BACKFILL_RE = re.compile(
+    r"(?<![A-Z0-9])(?:STM32|GD32|CH32|AT32|CW32|R7FA|RP2040|ESP32|STC8|HPM5E|"
+    r"OPA\d+|NE5532|LMV321|LMV358|LM358|LM393|HGV8052|AD8429|AD8510|AD8011|AD8317|GS855\d|RS855\d|"
+    r"TPA6120|AK4490|AK4118|PCM2706|ES9023|DAC8562|ADS8329|GP8630|REF3[05]\d\d|TL43[12]|"
+    r"DRV870\d|EG213\d|FD6288|MP1907|MP1918|TMC220\d|LM74[78]00|AN3034|QCC30\d\d|"
+    r"FT2232|FE2\.1|SL2\.1A|RTL83\d\d|RTL815\d|JL1111|LAN8720|"
+    r"SIT102\d|SIT104\d|TCAN\d+|TJA10\d\d|SP3485|SP3232|"
+    r"SSD1306|ICSRC\d+|MY-PBZ|PLT133|QG2439|IND[-_]SMD|R0805测试)",
+    re.I,
 )
 _PIN_HEADER_RE = re.compile(
     r"(?:^|[^A-Z0-9])(?:HDR|PIN[-_ ]?HEADER|HEADER|1X\d+P|2X\d+P)(?:$|[^A-Z0-9])|排针|排母|方针",
@@ -1249,6 +1264,16 @@ def infer_power(board, fused):
                     other not in source and other != dst for other, *_ in graph.get(dst, ())
                 ):
                     continue
+                dst_v_hint = signed_voltage_from_net_name(dst, set(attached.keys()))
+                src_v_cur = volts[src]
+                if dst_v_hint is not None and (
+                    dst_v_hint * src_v_cur < 0.0
+                    or abs(dst_v_hint - src_v_cur)
+                    > max(1.8, 0.35 * max(abs(dst_v_hint), abs(src_v_cur)))
+                ):
+                    # Never let a passive inductor/diode path across an unrecognized boost or
+                    # inverting converter overwrite an explicitly labelled higher/negative rail.
+                    continue
                 _estimate_link(draft, part, src, dst, kind, ohm, esl, link_prov)
                 link_v_prov = make_provenance(
                     volts[src],
@@ -1936,7 +1961,13 @@ def _estimate_component_load_for_rail(
     if p_kind == "clock_source" or re.match(r"^(?:OSC|Y|X)\d", ref, re.I):
         return 0.008, 0.02, "heuristic_default", "Active crystal oscillator default 8 mA"
     if re.match(r"^(?:Q|M|VT)\d", ref, re.I):
+        if _SMALL_SIGNAL_BJT_RE.search(desc):
+            return 0.002, 0.02, "heuristic_default", "Small-signal BJT/MOSFET switch prior 2 mA"
         return 0.02, 0.1, "heuristic_default", "Discrete transistor/MOSFET stage default 20 mA"
+    if re.search(r"SGM3157|LMV358|LMV321|74HC4052", desc, re.I):
+        return 0.001, 0.01, "heuristic_default", "Low-power CMOS analog switch / op-amp prior 1 mA"
+    if re.search(r"R7FA2E\d|STM32G0\d\d|CW32F0\d\d", desc, re.I):
+        return 0.012, 0.05, "heuristic_default", "Low-power Cortex-M0/M23 MCU active prior 12 mA"
     if p_kind == "connector" or re.match(r"^(?:J|H|HDR|CN|CON|P|FPC|USB)\d", ref, re.I):
         if net.upper().endswith("VBAT"):
             return 0.001, 0.02, "heuristic_default", "Backup battery header default 1 mA"
@@ -2370,6 +2401,23 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
             s_comp = comp_by_ref.get(s_ref)
             if s_part is not None and _is_explicitly_non_converter(s_part):
                 continue
+            s_meta = " ".join(
+                x
+                for x in (
+                    s_part.value if s_part else "",
+                    s_part.model if s_part else "",
+                    s_part.footprint if s_part else "",
+                    s_comp.value if s_comp else "",
+                    (s_comp.footprint_name or s_comp.footprint) if s_comp else "",
+                )
+                if x
+            )
+            if _NON_CONVERTER_BACKFILL_RE.search(s_meta) or re.match(
+                r"^\d+(?:\.\d+)?\s*[nuµm]H$",
+                (s_comp.value or "").strip() if s_comp else "",
+                re.I,
+            ):
+                continue
             if s_comp is not None and lookup_regulator_spec(component=s_comp) is None:
                 c_spec = match_component_spec(
                     refdes=s_comp.refdes,
@@ -2386,7 +2434,17 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
             elif re.match(r"^(?:U|VR|LDO|REG|IC)\d", s_ref, re.I):
                 s_lbl = source_roles.get(s_ref, {}).get("label_zh", "")
                 if "LDO" in s_lbl or "线性" in s_lbl:
-                    v_drop = 1.7 if v_rail <= 3.6 else 2.0
+                    s_nets = (
+                        {p.net.upper() for p in board.pads if p.refdes == s_ref and p.net}
+                        if board is not None
+                        else set()
+                    )
+                    is_1s_bat = bool(
+                        v_rail <= 3.6
+                        and any(re.match(r"^(?:V?BAT\+?)$", sn) for sn in s_nets)
+                        and not any("5V" in sn or "12V" in sn or "VBUS" in sn for sn in s_nets)
+                    )
+                    v_drop = 0.7 if is_1s_bat else (1.7 if v_rail <= 3.6 else 2.0)
                     p_w = round(max(0.002, v_drop * total_sink_i), 6)
                     diss_map[s_ref] = p_w
                     basis_map[s_ref] = f"ldo_est_loss: {v_drop:g}V * {total_sink_i:g}A"

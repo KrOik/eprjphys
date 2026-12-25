@@ -34,6 +34,7 @@ from typing import Any, Literal
 
 import numpy as np
 from scipy.sparse import csc_matrix, csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import LinearOperator, gmres
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
@@ -115,7 +116,7 @@ from eprjphys.solvers.return_waveform import (
     frequency_derating_sweep,
     reconstruct_bounce,
 )
-from eprjphys.solvers.worker_runner import current_cancel
+from eprjphys.solvers.worker_runner import current_cancel, current_deadline
 
 DEFAULT_ER: float = 4.4
 DEFAULT_TAN_DELTA: float = 0.02
@@ -170,7 +171,7 @@ _CLOCK_PLL_RE = re.compile(
 )
 _CONNECTOR_REF_RE = re.compile(
     r"^(?:J|CN|CON|CONN|P|USB(?:[-_]?[A-Z])?|TYPE[-_]?C|FPC|FFC|HDR|X|CARD|TF|SD|AUDIO|JK|RF|LCD|IPSLCD|ANT|"
-    r"RJ|LAN|ETH|SFP|HDMI|DCJ|DC|PWR|XT|BAT|BT|TB|TERM)(?:\d+|\?|$)",
+    r"RJ|LAN|ETH|SFP|HDMI|DCJ|DC|PWR|XT|BAT|BT|TB|TERM|RCA|BNC|SMA|XLR)(?:\d+|\?|$)",
     re.I,
 )
 # Active silicon (ICs, regulators, transistors) that can draw switched current or drive edges.
@@ -193,10 +194,15 @@ _LOAD_SWITCH_HINT_RE = re.compile(
 )
 _POWER_INDUCTOR_REF_RE = re.compile(r"^L(?:\d+|\?|$)", re.I)
 _FERRITE_BEAD_REF_RE = re.compile(r"^(?:FB|BL|BEAD)(?:\d+|\?|$)", re.I)
-_TACTILE_SWITCH_REF_RE = re.compile(r"^(?:SW|KEY|BTN|K|S)(?:\d+|\?|$)", re.I)
+_TACTILE_SWITCH_REF_RE = re.compile(r"^(?:SW|KEY|BTN|K|S|RLY|RELAY)(?:\d+|\?|$)", re.I)
 _LED_REF_RE = re.compile(r"^(?:LED|DS)(?:\d+|\?|$)", re.I)
 _INDUCTOR_REF_RE = re.compile(r"^(?:L|FB|BL)(?:\d+|\?)", re.I)
 _MOSFET_REF_RE = re.compile(r"^(?:Q|M)(?:\d+|\?)", re.I)
+_LETTERED_MOSFET_REF_RE = re.compile(r"^Q[A-Z]{1,4}\d*$", re.I)
+_MOSFET_FP_RE = re.compile(
+    r"(?:PDFN|DFN-?5|SO-?8FL|TO-?252|TO-?263|TO-?220|TOLL|DIRECTFET|SOT-?23|MOS|POWERPAK|LFPAK|D2?PAK)",
+    re.I,
+)
 _IC_REF_RE = re.compile(r"^(?:U|IC|VR|REG)(?:\d+|\?)", re.I)
 _LDO_REF_RE = re.compile(r"^LDO(?:\d+|\?|$)", re.I)
 _LDO_HINT_RE = re.compile(
@@ -206,11 +212,56 @@ _LDO_HINT_RE = re.compile(
 )
 _SWITCHER_PART_HINT_RE = re.compile(
     r"(?:(?:^|[^A-Z0-9])(?:BUCK|BOOST|SWITCHER)(?:$|[^A-Z0-9]|\d)|DC[-_/]?DC|TPS5\d+|TPS6\d+|"
-    r"LM2596|LM2576|LM267\d|MP1\d{3}|MP2\d{3}|SY8\d{3}|JW5\d{3}|MT2492|TLV62\d+|AOZ\d+|XL1509|XL40\d+|ETA\d+|SCT2\d+)",
+    r"LM2596|LM2576|LM267\d|MP1\d{3}|MP2\d{3}|SY8\d{3}|JW5\d{3}|MT2492|MT3608|TLV62\d+|AOZ\d+|"
+    r"XL1509|XL40\d+|ETA\d+|SCT2\d+|RT82\d+|SX1308|IP2368|降压|升压|升降压|开关稳压|开关电源)",
     re.I,
 )
 _XTAL_REF_RE = re.compile(r"^(?:Y|X)(?:\d+|\?)", re.I)
 _CAP_REF_RE = re.compile(r"^C(?:X)?(?:\d+|\?)", re.I)
+_LETTERED_CAP_REF_RE = re.compile(r"^C[A-Z]{1,4}\d+$", re.I)
+_CAP_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:C_?(?:0201|0402|0603|0805|1206|1210|1812|2220)|CAP-(?:TH|SMD|D\d)|"
+    r"SMD-?D\d|CASE-[A-E]|EIA-\d{4})(?:$|[_.\-])",
+    re.I,
+)
+_PASSIVE_RES_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:R_?(?:0201|0402|0603|0805|1206|1210|2010|2512)|RES-ADJ|RK097\w*|POT(?:ENTIOMETER)?)(?:$|[_.\-])",
+    re.I,
+)
+_PASSIVE_DIODE_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:SOD-?(?:123|323|523|882|923)(?:F|FL|W|HE|X)?|DO-?214(?:A[ABC]?|B|C)?|"
+    r"SM[ABCF](?:F|FL|FJ)?|SMAJ\d+(?:\.\d+)?[A-Z]*|SMBJ\d+(?:\.\d+)?[A-Z]*|"
+    r"SMCJ\d+(?:\.\d+)?[A-Z]*|SMF\d+(?:\.\d+)?[A-Z]*|TVS|ESD)(?:$|[_.\-])",
+    re.I,
+)
+_PASSIVE_LED_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:LED(?:0402|0603|0805|1206|-SMD|-TH)\w*|WS2812\w*)(?:$|[_.\-])",
+    re.I,
+)
+_PASSIVE_SWITCH_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:SW-(?:SMD|TH)|KEY-(?:SMD|TH)|TACT|BUTTON|RELAY|继电器)(?:$|[_.\-])",
+    re.I,
+)
+_PASSIVE_SHIELD_MECH_FP_RE = re.compile(
+    r"(?:ICSRC6508|MY-PBZ|SHIELD|屏蔽罩|弹片|螺钉孔|螺丝|M\d+(?:\.\d+)?螺丝)",
+    re.I,
+)
+_CONNECTOR_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:CONN-(?:TH|SMD)|HDR-(?:TH|SMD|F|M)|PIN-?HDR|USB-[AC]-?(?:TH|SMD)|"
+    r"TYPE-?C-(?:SMD|TH|\d+P)|XT30\w*|XT60\w*|DC-IN-(?:TH|SMD)|WAFER|KF128\w*|KF301\w*|"
+    r"2EDG\w*|PZ254\w*|XH-?\d|XH2\.54|GH1\.25|RJ45-(?:TH|SMD)|FPC-(?:SMD|TH)|ANT-(?:TH|SMD)|"
+    r"SMA-(?:SMD|TH)|BNC\d*|RCA|XLR|IDC-(?:TH|SMD)|TF-SMD|BAT-SMD|AUDIO-(?:SMD|TH)|"
+    r"SSD1306|OLED|\d+\.\d+寸?TFT|TFT-?LCD)(?:$|[_.\-])",
+    re.I,
+)
+_IND_FP_RE = re.compile(r"(?:^|[_.\-])(?:IND-(?:SMD|TH)|L(?:0402|0603|0805|1206))(?:$|[_.\-])", re.I)
+_IND_VAL_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*[nuµμm]H\b", re.I)
+_MAGNETICS_HINT_RE = re.compile(r"(?:QG2439|HR911105|H1102|HX1188|XFMR|MAGNETIC|变压器|网络变压器)", re.I)
+_ANALOG_DIFF_NET_RE = re.compile(
+    r"(?:^|[_.\-])(?:ADC_?IN|DAC[LR]|AIN\d*|AOUT\d*|ISNS\d*|VSNS\d*|MIC\d*|SPK\d*|"
+    r"LINE_?[LR]|OUT_?[LR]|TS\d*|BAD|BT|VREF|AREF|SHUNT)(?:[_.\-]?[PN\d]|[+-])?$",
+    re.I,
+)
 _NET_TIE_REF_RE = re.compile(r"^(?:NT|JP|R)(?:\d+|\?)", re.I)
 _JUMPER_FUSE_REF_RE = re.compile(r"^(?:NT|JP|F|PTC)(?:\d+|\?|$)", re.I)
 _RES_VALUE_RE = re.compile(
@@ -224,12 +275,122 @@ _MECHANICAL_REF_RE = re.compile(
     re.I,
 )
 _MECHANICAL_DESC_RE = re.compile(
-    r"铜柱|安装孔|螺柱|STANDOFF|MOUNT(?:ING)?[_\- ]?HOLE|FIDUCIAL|M\d+\*\d+",
+    r"铜柱|安装孔|螺柱|STANDOFF|MOUNT(?:ING)?[_\- ]?HOLE|FIDUCIAL|M\d+\*\d+|螺钉孔|螺丝|屏蔽罩|ICSRC6508",
     re.I,
 )
 # Four-switch buck-boost (SWA/SWB, LXA/LXB) and lettered three-phase nodes (PHA/PHB/PHC).
 # SWC/SWD are debug clock/data, never phase nodes.
-_LETTERED_PHASE_RE = re.compile(r"(?:^|[_.\-])(?:V?SW[AB]|LX[AB]|PH[ABC])\d*(?:$|[_.\-])", re.I)
+_LETTERED_PHASE_RE = re.compile(
+    r"(?:^|[_.\-])(?:V?SW[AB]|LX[AB]|PH[ABC]|PHASE[_.\-]?[ABCUVW0-9]+|"
+    r"M\d*_[UVW]OUT|MOT(?:OR)?[_.\-]?[ABCUVW0-9]+|SH[_.\-]?[ABC12]\w*)\d*(?:$|[_.\-])|"
+    r"^(?:OUT[12]|[UVW])(?:$|[_.\-])",
+    re.I,
+)
+
+
+def _comp_fp_val_text(comp: Component | None) -> str:
+    if comp is None:
+        return ""
+    attrs = getattr(comp, "attributes", None) or {}
+    return " ".join(
+        str(x)
+        for x in (
+            comp.value,
+            comp.footprint_name or comp.footprint,
+            comp.part_class,
+            attrs.get("model"),
+            attrs.get("title"),
+            attrs.get("part_name"),
+        )
+        if x
+    )
+
+
+def _is_passive_by_footprint(ref: str, comp: Component | None) -> bool:
+    """Return True when a component's footprint/value proves it is a passive/diode/LED/switch/shield/magnetics."""
+    if comp is None:
+        return False
+    fp = str(comp.footprint_name or comp.footprint or "").strip()
+    val = str(comp.value or "").strip()
+    desc = _comp_fp_val_text(comp)
+    if fp and (
+        _PASSIVE_RES_FP_RE.search(fp)
+        or _PASSIVE_DIODE_FP_RE.search(fp)
+        or _PASSIVE_LED_FP_RE.search(fp)
+        or _PASSIVE_SWITCH_FP_RE.search(fp)
+        or _PASSIVE_SHIELD_MECH_FP_RE.search(fp)
+        or _IND_FP_RE.search(fp)
+    ):
+        return True
+    if desc and (_PASSIVE_SHIELD_MECH_FP_RE.search(desc) or _MAGNETICS_HINT_RE.search(desc)):
+        return True
+    if val and _IND_VAL_RE.match(val) and not _MOSFET_REF_RE.match(ref):
+        return True
+    return False
+
+
+def _is_connector_component(ref: str, comp: Component | None = None) -> bool:
+    """Return True for external connectors/jacks/headers/displays, even when named ``U*``."""
+    if _is_passive_by_footprint(ref, comp):
+        return False
+    if _CONNECTOR_REF_RE.match(ref.strip()):
+        return True
+    if comp is None:
+        return False
+    fp = str(comp.footprint_name or comp.footprint or "").strip()
+    return bool(fp and _CONNECTOR_FP_RE.search(fp))
+
+
+def _is_mosfet_component(ref: str, comp: Component | None = None) -> bool:
+    """Return True for numbered (Q1/M1) or lettered (QLB/QLT/QRB/QRT) power transistors."""
+    r = ref.strip()
+    if _MOSFET_REF_RE.match(r):
+        return True
+    if _LETTERED_MOSFET_REF_RE.match(r) and comp is not None:
+        fp = str(comp.footprint_name or comp.footprint or "").strip()
+        return bool(fp and _MOSFET_FP_RE.search(fp))
+    return False
+
+
+_RES_VAL_RE = re.compile(
+    r"^\s*\d+(?:\.\d+)?\s*(?:[kKmM]?[Ω]|OHM|K|M|R)\s*$",
+    re.I,
+)
+_CAP_VAL_RE = re.compile(
+    r"^\s*\d+(?:\.\d+)?\s*(?:[pnuµμm]F?)\b",
+    re.I,
+)
+
+
+def _is_capacitor_component(ref: str, comp: Component | None = None) -> bool:
+    """Return True for decoupling capacitor refdes (C1, CX1, CL1, CR1, CVC4) excluding resistors/connectors."""
+    r = ref.strip()
+    if _CONNECTOR_REF_RE.match(r):
+        return False
+    fp = str(comp.footprint_name or comp.footprint or "").strip() if comp is not None else ""
+    val = str(comp.value or "").strip() if comp is not None else ""
+    if comp is not None:
+        # Reject unambiguous non-capacitor footprints (allow R0402/R0603 on numbered C* since
+        # many EDA libraries reuse 2-pad SMD resistor footprints for MLCC capacitors).
+        if fp and (
+            _PASSIVE_DIODE_FP_RE.search(fp)
+            or _PASSIVE_LED_FP_RE.search(fp)
+            or _PASSIVE_SWITCH_FP_RE.search(fp)
+            or _PASSIVE_SHIELD_MECH_FP_RE.search(fp)
+            or _IND_FP_RE.search(fp)
+            or _CONNECTOR_FP_RE.search(fp)
+        ):
+            return False
+        if val and (_RES_VAL_RE.match(val) or _IND_VAL_RE.match(val)):
+            return False
+    if _CAP_REF_RE.match(r):
+        return True
+    if _LETTERED_CAP_REF_RE.match(r) and comp is not None:
+        if fp and _CAP_FP_RE.search(fp):
+            return True
+        if val and _CAP_VAL_RE.match(val) and not (fp and _PASSIVE_RES_FP_RE.search(fp)):
+            return True
+    return False
 
 
 def _is_phase_node_name(name: str) -> bool:
@@ -270,7 +431,12 @@ def _is_testpoint_component(ref: str, comp: Component | None = None) -> bool:
 
 
 def _is_ldo_component(
-    ref: str, comp: Component | None = None, ldo_refs: set[str] | None = None
+    ref: str,
+    comp: Component | None = None,
+    ldo_refs: set[str] | None = None,
+    spec: ComponentSpecMatch | None = None,
+    *,
+    spec_resolved: bool = False,
 ) -> bool:
     """Return True for linear regulators (LDOs) which do not inject high-di/dt inductor ripple."""
     if ldo_refs and ref in ldo_refs:
@@ -279,15 +445,15 @@ def _is_ldo_component(
         return True
     if comp is None:
         return False
-    spec = match_component_spec(component=comp)
-    if spec is not None:
-        if spec.category == "ldo" or (spec.topology or "").lower() in {
+    eff_spec = spec if spec_resolved else match_component_spec(component=comp)
+    if eff_spec is not None:
+        if eff_spec.category == "ldo" or (eff_spec.topology or "").lower() in {
             "ldo",
             "ldo_negative",
             "linear_charger",
         }:
             return True
-        if spec.category in {"power_regulator", "motor_gate_driver", "charger_pmic"}:
+        if eff_spec.category in {"power_regulator", "motor_gate_driver", "charger_pmic"}:
             return False
     desc = " ".join(
         str(getattr(comp, attr, "") or "")
@@ -296,19 +462,34 @@ def _is_ldo_component(
     return bool(desc and _LDO_HINT_RE.search(desc))
 
 
+# Bootstrap (BOOT/BST/VB_A/HO/LO) and AC-coupled high-speed serial nets (USB3/PCIe/SGMII/MDI)
+# must never be treated as DC supply rails for decap detection or cavity planes.
+_NON_SUPPLY_CAP_NET_RE = re.compile(
+    r"(?:^|[_.\-])(?:"
+    r"V?BOOT\d*|V?BST\d*|CBOOT\d*|CBST\d*|BS|"
+    r"VB[_.\-]?[ABC123]|VS[_.\-]?[ABC123]|HO[_.\-]?[ABC123]?|LO[_.\-]?[ABC123]?|"
+    r"GH[_.\-]?[ABC123]?|GL[_.\-]?[ABC123]?|"
+    r"U3[TR]X\w*|SSTX\w*|SSRX\w*|SGMII\w*|PCIE\w*|MDI\w*|"
+    r"(?:TX|RX)\d*[_]?[PN]|(?:TX|RX)\d*[+-]"
+    r")(?:$|[_.\-\d+-])",
+    re.I,
+)
+
+
 def _is_dc_supply_rail_net(
     board: BoardGeometry,
     net: str | None,
     intent: PowerIntent | None = None,
 ) -> bool:
-    """Return True if *net* is a genuine DC supply rail (excluding control & switching nodes)."""
+    """Return True if *net* is a genuine DC supply rail (excluding control, phase, boot & serial)."""
     if (
         not net
         or is_unassigned_net_name(net)
         or is_ground_like_net(net)
         or is_ground_net_name(net)
         or is_config_or_control_net(net)
-        or is_switching_power_node_name(net)
+        or _is_phase_node_name(net)
+        or _NON_SUPPLY_CAP_NET_RE.search(net)
     ):
         return False
     return bool(
@@ -1235,7 +1416,9 @@ def _auto_detect_decaps(
     if intent is not None:
         intent = intent.with_declared_loads()
     for ref in sorted(pads_by_ref, key=natural_sort_key):
-        if _is_mechanical_component(ref, comp_map.get(ref)) or not _CAP_REF_RE.match(ref):
+        if _is_mechanical_component(ref, comp_map.get(ref)) or not _is_capacitor_component(
+            ref, comp_map.get(ref)
+        ):
             continue
         ref_pads = pads_by_ref[ref]
         gnd_pads = [p for p in ref_pads if p.net == gnd_net]
@@ -1311,6 +1494,9 @@ def _auto_detect_decaps(
             and not getattr(intent, "auto_inferred", False)
         )
         if isinstance(model_spec, dict):
+            spec_nom = model_spec.get("nominal_f") or model_spec.get("capacitance_f")
+            if isinstance(spec_nom, (int, float)) and spec_nom > 0:
+                nominal_f = float(spec_nom)
             body_esl_h = float(model_spec.get("esl_h", body_esl_h))
             esr_ohm = float(model_spec.get("esr_ohm", esr_ohm))
             if is_user_model_spec:
@@ -1318,6 +1504,11 @@ def _auto_detect_decaps(
                 decap_conf = "high"
                 decap_basis = f"explicit capacitor model override ({ref})"
         elif model_spec is not None:
+            spec_nom = getattr(model_spec, "nominal_f", None) or getattr(
+                model_spec, "capacitance_f", None
+            )
+            if isinstance(spec_nom, (int, float)) and spec_nom > 0:
+                nominal_f = float(spec_nom)
             body_esl_h = float(getattr(model_spec, "esl_h", body_esl_h))
             esr_ohm = float(getattr(model_spec, "esr_ohm", esr_ohm))
             if is_user_model_spec:
@@ -1338,11 +1529,17 @@ def _auto_detect_decaps(
             )
             if derating.get("dielectric") and dielectric == "unknown":
                 dielectric = str(derating["dielectric"])
-            if is_non_mlcc_dielectric(dielectric):
-                # Bulk/Class-I caps (AL_ELEC/TANTALUM/POLYMER/C0G/FILM) have 1.0 DC-bias factor.
-                c_eff = float(derating["effective_f"])
-            else:
-                c_eff = float(derating["effective_f"])
+            der_nom = derating.get("nominal_f")
+            if isinstance(der_nom, (int, float)) and der_nom > 0:
+                nominal_f = float(der_nom)
+            c_eff = float(derating["effective_f"])
+            # DC bias & temperature derating never increases effective capacitance above nominal.
+            if c_eff > nominal_f + 1.0e-15:
+                factor = derating.get("factor")
+                if isinstance(factor, (int, float)) and 0.0 < float(factor) <= 1.0:
+                    nominal_f = max(nominal_f, c_eff / float(factor))
+                else:
+                    nominal_f = max(nominal_f, c_eff)
 
         pad_pairs.append((pwr_pads[0], gpad))
         decaps.append(
@@ -1754,16 +1951,46 @@ def auto_identify_gnd_noise_setup(
                     return cand
         return fallback
 
-    ref_anchor_pad: Pad | None = _pick_pour_pad(
-        [sr for sr in source_refs_ordered if _CONNECTOR_REF_RE.match(sr) and sr in gnd_pads_by_ref]
+    # Detect split ground domains (AGND / PGND / DGND / SGND) & bridges before choosing ref_anchor
+    # so secondary domains (e.g. AGND bridged via 0-ohm R3 or bead L7) anchor at their star-ground bridge!
+    split_ground_domains = _detect_split_ground_domains(
+        board, primary_gnd, gnd_nets, pads_by_ref, comp_map
     )
+    primary_bridge_refs: list[str] = []
+    for dom in split_ground_domains:
+        if not dom.get("is_primary"):
+            for br in dom.get("bridge_refs", ()):
+                if br in gnd_pads_by_ref and br not in primary_bridge_refs:
+                    primary_bridge_refs.append(br)
+    is_secondary_gnd_domain = bool(len(gnd_nets) > 1 and primary_gnd != gnd_nets[0])
+
+    ref_anchor_pad: Pad | None = _pick_pour_pad(
+        [
+            sr
+            for sr in source_refs_ordered
+            if _is_connector_component(sr, comp_map.get(sr)) and sr in gnd_pads_by_ref
+        ]
+    )
+    if ref_anchor_pad is None and is_secondary_gnd_domain and primary_bridge_refs:
+        ref_anchor_pad = _pick_pour_pad(primary_bridge_refs)
     if ref_anchor_pad is None:
-        ref_anchor_pad = _pick_pour_pad([sr for sr in source_refs_ordered if sr in gnd_pads_by_ref])
+        ref_anchor_pad = _pick_pour_pad(
+            [
+                sr
+                for sr in source_refs_ordered
+                if sr in gnd_pads_by_ref
+                and not _is_passive_by_footprint(sr, comp_map.get(sr))
+            ]
+        )
     if ref_anchor_pad is None:
         conn_refs = [
-            r for r in sorted(gnd_pads_by_ref, key=natural_sort_key) if _CONNECTOR_REF_RE.match(r)
+            r
+            for r in sorted(gnd_pads_by_ref, key=natural_sort_key)
+            if _is_connector_component(r, comp_map.get(r))
         ]
         ref_anchor_pad = _pick_pour_pad(conn_refs)
+    if ref_anchor_pad is None and primary_bridge_refs:
+        ref_anchor_pad = _pick_pour_pad(primary_bridge_refs)
     if ref_anchor_pad is None and gnd_pads_by_ref:
         ref_anchor_pad = _pick_pour_pad(sorted(gnd_pads_by_ref, key=natural_sort_key))
 
@@ -1851,15 +2078,21 @@ def auto_identify_gnd_noise_setup(
         comp = comp_map.get(ref)
         if comp is not None and comp.dnp:
             return True
-        if _is_mechanical_component(ref, comp) or _is_testpoint_component(ref, comp):
+        if (
+            _is_mechanical_component(ref, comp)
+            or _is_testpoint_component(ref, comp)
+            or _is_passive_by_footprint(ref, comp)
+        ):
             return True
         if (
-            _CAP_REF_RE.match(ref)
+            _is_capacitor_component(ref, comp)
+            or _CAP_REF_RE.match(ref)
             or _DIODE_ESD_REF_RE.match(ref)
             or _TACTILE_SWITCH_REF_RE.match(ref)
             or _LED_REF_RE.match(ref)
             or _FERRITE_BEAD_REF_RE.match(ref)
             or _JUMPER_FUSE_REF_RE.match(ref)
+            or _THERMISTOR_REF_RE.match(ref)
         ):
             return True
         # Pull-up / pull-down / series damping / config resistors (e.g. R1 = 10 kOhm on
@@ -1881,18 +2114,73 @@ def auto_identify_gnd_noise_setup(
                 return True
         return False
 
-    # Detect split ground domains (AGND / PGND / DGND / SGND) & bridges.
-    split_ground_domains = _detect_split_ground_domains(
-        board, primary_gnd, gnd_nets, pads_by_ref, comp_map
+    # Pre-cache component catalog matches ONCE per candidate active/clock component
+    # (skip obvious passive R/C/L/FB/D/J/CN/TP/H/SW/LED to avoid 5x redundant regex scans).
+    _REG_CATS = frozenset({"power_regulator", "ldo", "charger_pmic", "load_switch", "usb_pd"})
+    _AGG_CATS = frozenset(
+        {
+            "power_regulator",
+            "motor_gate_driver",
+            "eth_phy",
+            "usb_bridge",
+            "transceiver",
+            "clock_osc",
+            "diode_mosfet",
+            "charger_pmic",
+        }
     )
+    _VIC_CATS = frozenset(
+        {"analog_adc_dac", "opamp_vref", "sensor", "audio", "rf_wireless", "clock_osc"}
+    )
+    _LOAD_CATS = frozenset(
+        {
+            "mcu_soc",
+            "fpga",
+            "memory",
+            "eth_phy",
+            "rf_wireless",
+            "usb_bridge",
+            "transceiver",
+            "analog_adc_dac",
+            "opamp_vref",
+            "sensor",
+            "audio",
+            "motor_gate_driver",
+        }
+    )
+    catalog_spec_by_ref: dict[str, ComponentSpecMatch | None] = {}
+    for ref, comp in comp_map.items():
+        if comp.dnp or _is_excluded_passive_or_probe(ref) or _is_connector_component(ref, comp):
+            continue
+        catalog_spec_by_ref[ref] = match_component_spec(component=comp)
 
-    # Pre-cache component catalog matches for all placed components.
-    catalog_spec_by_ref: dict[str, ComponentSpecMatch | None] = {
-        ref: match_component_spec(component=comp) for ref, comp in comp_map.items() if not comp.dnp
-    }
+    def _cached_reg_spec(ref: str) -> ComponentSpecMatch | None:
+        s = catalog_spec_by_ref.get(ref)
+        if s is not None and (s.category in _REG_CATS or "source" in s.roles):
+            return s
+        return None
 
-    # Map power inductors (L*) and their connected non-ground nets for topology verification.
-    # Pin names from the schematic (SW/LX/PH/SW1/SWA) mark phase nodes on auto-named nets.
+    def _cached_agg_spec(ref: str) -> ComponentSpecMatch | None:
+        s = catalog_spec_by_ref.get(ref)
+        if s is not None and ("aggressor" in s.roles or "clock" in s.roles or s.category in _AGG_CATS):
+            return s
+        return None
+
+    def _cached_vic_spec(ref: str) -> ComponentSpecMatch | None:
+        s = catalog_spec_by_ref.get(ref)
+        if s is not None and ("victim" in s.roles or s.category in _VIC_CATS):
+            return s
+        return None
+
+    def _cached_load_spec(ref: str) -> ComponentSpecMatch | None:
+        s = catalog_spec_by_ref.get(ref)
+        if s is not None and ("load" in s.roles or s.category in _LOAD_CATS):
+            return s
+        return None
+
+    # Map 2-terminal power inductors (L* or IND-SMD U* inductors like U2=4.7uH) and their connected
+    # non-ground nets for topology verification. Exclude multi-pin Ethernet magnetics / transformers
+    # (e.g. 350 uH PoE magnetics carrying 8+ TX/RX/MDI nets).
     sw_pin_nets: set[str] = set()
     if pinout is not None:
         for cp in pinout.components:
@@ -1906,6 +2194,20 @@ def auto_identify_gnd_noise_setup(
         if pad.refdes and pad.net:
             refs_by_net.setdefault(pad.net, set()).add(pad.refdes)
 
+    def _is_power_inductor_part(l_ref: str, l_comp: Component | None) -> bool:
+        if (l_comp is not None and l_comp.dnp) or _is_mechanical_component(l_ref, l_comp):
+            return False
+        if _POWER_INDUCTOR_REF_RE.match(l_ref):
+            return True
+        if l_comp is None:
+            return False
+        fp = str(l_comp.footprint_name or l_comp.footprint or "").strip()
+        val = str(l_comp.value or "").strip()
+        return bool(
+            (_IND_FP_RE.search(fp) or (val and _IND_VAL_RE.match(val)))
+            and not _MAGNETICS_HINT_RE.search(_comp_fp_val_text(l_comp))
+        )
+
     def _has_switch_evidence(net: str) -> bool:
         # A real phase node is driven by a switch: a named SW/LX/PH node, a switcher pin,
         # a MOSFET drain/source, or an IC with its asynchronous catch diode. An RF matching
@@ -1913,29 +2215,33 @@ def auto_identify_gnd_noise_setup(
         if _is_phase_node_name(net) or net in sw_pin_nets:
             return True
         on_net = refs_by_net.get(net, set())
-        if any(_MOSFET_REF_RE.match(r) for r in on_net):
+        if any(_is_mosfet_component(r, comp_map.get(r)) for r in on_net):
             return True
         has_diode = any(_DIODE_ESD_REF_RE.match(r) for r in on_net)
         return has_diode and any(_IC_REF_RE.match(r) for r in on_net)
 
+    _MAGNETIC_SIG_NET_RE = re.compile(r"(?:^|[_.\-])(?:MDI|TX\d|RX\d|RJ45|ETH)", re.I)
     inductor_refs_by_net: dict[str, list[str]] = {}
     inductor_other_nets: dict[str, set[str]] = {}
     inductor_bridges_supply: set[str] = set()
     for l_ref in sorted(pads_by_ref, key=natural_sort_key):
         l_comp = comp_map.get(l_ref)
-        if (
-            not _POWER_INDUCTOR_REF_RE.match(l_ref)
-            or (l_comp is not None and l_comp.dnp)
-            or _is_mechanical_component(l_ref, l_comp)
-        ):
+        if not _is_power_inductor_part(l_ref, l_comp):
+            continue
+        l_pads = pads_by_ref[l_ref]
+        # Power switching inductors have 2 terminals (at most 4 mechanical/parallel pads & <=2 non-GND nets).
+        # Multi-winding Ethernet/PoE magnetics (8-24 pins carrying TX/RX/MDI pairs) are NOT buck inductors!
+        if len(l_pads) > 4:
             continue
         l_nets = [
             p.net
-            for p in pads_by_ref[l_ref]
+            for p in l_pads
             if p.net and not is_unassigned_net_name(p.net) and p.net not in gnd_nets
         ]
-        touches_gnd = any(p.net in gnd_nets for p in pads_by_ref[l_ref])
         uniq_l_nets = sorted(set(l_nets))
+        if len(uniq_l_nets) > 2 or any(_MAGNETIC_SIG_NET_RE.search(n) for n in uniq_l_nets):
+            continue
+        touches_gnd = any(p.net in gnd_nets for p in l_pads)
         has_supply_side = any(_is_dc_supply_rail_net(board, n, eff_intent) for n in uniq_l_nets)
         switched_sides = [
             n
@@ -1960,34 +2266,94 @@ def auto_identify_gnd_noise_setup(
         if not has_supply_side and switched_sides and (touches_gnd or len(uniq_l_nets) >= 2):
             inductor_bridges_supply.update(switched_sides)
 
-    def _find_nearest_gnd_pad(rpads: Sequence[Pad]) -> Pad | None:
+    other_gnd_set = set(gnd_nets) - {primary_gnd}
+
+    def _belongs_to_other_gnd_domain(rpads: Sequence[Pad]) -> bool:
+        """True when a part is referenced to a different ground domain (e.g. isolated GND_H/AGND)."""
+        rnets = {p.net for p in rpads if p.net}
+        return bool((rnets & other_gnd_set) and primary_gnd not in rnets)
+
+    # Low-ohm current-sense shunts bridging a switcher / low-side MOSFET source to primary_gnd.
+    primary_shunt_nets: set[str] = set()
+    shunt_gnd_pads_by_net: dict[str, list[Pad]] = {}
+    for r_ref, r_pads in pads_by_ref.items():
+        if not _RESISTOR_REF_RE.match(r_ref) or len(r_pads) != 2:
+            continue
+        r_comp = comp_map.get(r_ref)
+        ohms = parse_resistance_ohms(r_comp.value) if r_comp is not None else None
+        if ohms is not None and ohms > 0.2:
+            continue
+        pg_pads = [p for p in r_pads if p.net == primary_gnd]
+        if len(pg_pads) != 1:
+            continue
+        other_n = next((p.net for p in r_pads if p.net != primary_gnd), "")
+        if not other_n or other_n in gnd_nets or is_unassigned_net_name(other_n):
+            continue
+        if ohms is not None or sum(
+            1 for r in refs_by_net.get(other_n, ()) if _is_mosfet_component(r, comp_map.get(r))
+        ) >= 2:
+            primary_shunt_nets.add(other_n)
+            shunt_gnd_pads_by_net.setdefault(other_n, []).append(pg_pads[0])
+
+    def _find_nearest_gnd_pad(
+        rpads: Sequence[Pad],
+        *,
+        preferred_nets: Sequence[str] = (),
+        exclude_anchor: bool = True,
+    ) -> Pad | None:
         cx = float(np.mean([p.x_mm for p in rpads]))
         cy = float(np.mean([p.y_mm for p in rpads]))
+        anchor_ref = ref_anchor.get("refdes") if exclude_anchor else None
+        anchor_pin = ref_anchor.get("pin") if exclude_anchor else None
+
+        def _is_anchor(p: Pad) -> bool:
+            return bool(anchor_ref and p.refdes == anchor_ref and p.pin == anchor_pin)
+
+        # Prefer a connected low-ohm shunt resistor's primary_gnd pad first.
+        shunt_cands = [
+            p
+            for n in preferred_nets
+            for p in shunt_gnd_pads_by_net.get(n, ())
+            if not _is_anchor(p)
+        ]
+        if shunt_cands:
+            return min(shunt_cands, key=lambda p: (p.x_mm - cx) ** 2 + (p.y_mm - cy) ** 2)
+
         all_gpads = [
             p
             for r_key, plist in gnd_pads_by_ref.items()
             if not _is_testpoint_component(r_key, comp_map.get(r_key))
+            and not _is_mechanical_component(r_key, comp_map.get(r_key))
             for p in plist
+            if not _is_anchor(p)
         ]
+        if not all_gpads:
+            all_gpads = [
+                p
+                for r_key, plist in gnd_pads_by_ref.items()
+                if not _is_testpoint_component(r_key, comp_map.get(r_key))
+                for p in plist
+            ]
         if not all_gpads:
             return None
         return min(all_gpads, key=lambda p: (p.x_mm - cx) ** 2 + (p.y_mm - cy) ** 2)
 
     # 1. Switching power aggressors (verified SW/LX/PH or catalog switcher + power inductor L*).
     low_conf_sw_candidates: list[NoiseAggressorSpec] = []
+    verified_sw_candidates: list[tuple[tuple[int, int, str], NoiseAggressorSpec]] = []
     for ref in sorted(pads_by_ref, key=natural_sort_key):
         comp = comp_map.get(ref)
+        full_spec = catalog_spec_by_ref.get(ref)
         if (
             _is_excluded_passive_or_probe(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
             or _XTAL_REF_RE.match(ref)
             or _POWER_INDUCTOR_REF_RE.match(ref)
-            or _is_ldo_component(ref, comp, ldo_intent_refs)
+            or _is_ldo_component(ref, comp, ldo_intent_refs, full_spec, spec_resolved=True)
         ):
             continue
-        reg_spec = lookup_regulator_spec(component=comp) if comp is not None else None
-        agg_spec = lookup_aggressor_spec(component=comp) if comp is not None else None
-        full_spec = catalog_spec_by_ref.get(ref)
+        reg_spec = _cached_reg_spec(ref)
+        agg_spec = _cached_agg_spec(ref)
         if full_spec is not None and (
             full_spec.category in {"ldo", "load_switch", "motor_gate_driver", "passive_inductor"}
             or (full_spec.topology or "").lower()
@@ -2008,8 +2374,9 @@ def auto_identify_gnd_noise_setup(
             and (reg_spec.topology or "buck").lower()
             in {"buck", "boost", "buck_boost", "isolated", "boost_charger", "switch_charger_boost"}
         )
+        is_mosfet_here = _is_mosfet_component(ref, comp)
         is_active_sw_candidate_part = bool(
-            _MOSFET_REF_RE.match(ref) or _IC_REF_RE.match(ref) or is_catalog_switcher
+            is_mosfet_here or _IC_REF_RE.match(ref) or is_catalog_switcher
         )
         if not is_active_sw_candidate_part and ref not in switcher_intent_refs:
             continue
@@ -2031,14 +2398,25 @@ def auto_identify_gnd_noise_setup(
             and not is_config_or_control_net(n)
         ]
         meta = _component_meta_text(ref)
+        comp_attrs = (getattr(comp, "attributes", None) or {}) if comp is not None else {}
+        attr_fsw_raw = str(comp_attrs.get("switching_frequency") or "")
         has_switcher_part_hint = bool(
-            ref in switcher_intent_refs or is_catalog_switcher or _SWITCHER_PART_HINT_RE.search(meta)
+            ref in switcher_intent_refs
+            or is_catalog_switcher
+            or _SWITCHER_PART_HINT_RE.search(meta)
+            or bool(_parse_freq_hz_from_text(attr_fsw_raw))
         )
         # Pinout pin names (e.g. pin named SW / LX / PH on an auto-named $1N... net with L*).
         has_sw_pin_name = any(
             _is_phase_node_name(tok)
             for entry in pin_names_by_ref.get(ref, ())
             for tok in entry.split()
+        )
+        # SOT-23-6 / ESOP / QFN buck IC bridging a supply rail and an auto-named inductor node with FB pin.
+        has_fb_and_ind = bool(
+            _IC_REF_RE.match(ref)
+            and any(re.search(r"(?:^|[_.\-])FB(?:$|[_.\-\d])", n, re.I) for n in ref_nets)
+            and any(n in inductor_bridges_supply for n in ref_nets)
         )
         verified_phase_nets = [
             n
@@ -2049,7 +2427,8 @@ def auto_identify_gnd_noise_setup(
                     n in sw_named_nets
                     or has_switcher_part_hint
                     or has_sw_pin_name
-                    or bool(_MOSFET_REF_RE.match(ref))
+                    or has_fb_and_ind
+                    or is_mosfet_here
                 )
             )
             or (n in sw_named_nets and (has_switcher_part_hint or ref in switcher_intent_refs))
@@ -2064,10 +2443,26 @@ def auto_identify_gnd_noise_setup(
             continue
 
         gpad = _best_gnd_pad(ref)
+        has_direct_gnd = gpad is not None
+        has_shunt_gnd = bool(set(ref_nets) & primary_shunt_nets)
         if gpad is None:
-            if not is_verified_switcher:
+            if not is_verified_switcher or _belongs_to_other_gnd_domain(rpads):
                 continue
-            gpad = _find_nearest_gnd_pad(rpads)
+            # Do not cross galvanic isolation when the paired inductor's nets only sit on another GND.
+            ind_refs_here = {
+                lr
+                for n in (verified_phase_nets or sw_named_nets)
+                for lr in inductor_refs_by_net.get(n, ())
+            }
+            ind_gnd_nets = {
+                p.net
+                for lr in ind_refs_here
+                for p in pads_by_ref.get(lr, ())
+                if p.net in gnd_nets
+            }
+            if ind_gnd_nets and primary_gnd not in ind_gnd_nets:
+                continue
+            gpad = _find_nearest_gnd_pad(rpads, preferred_nets=ref_nets)
             if gpad is None:
                 continue
         if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 1:
@@ -2171,11 +2566,18 @@ def auto_identify_gnd_noise_setup(
         fsw_hz = 1.0e6
         fsw_note = ""
         fsw_from_catalog = False
+        attr_fsw_hz = _parse_freq_hz_from_text(attr_fsw_raw)
         if sw_spec is not None and "fsw_khz" in sw_spec.params:
             parsed_f, fsw_note = _parse_fsw_hz(sw_spec.params["fsw_khz"])
             if parsed_f is not None:
                 fsw_hz = parsed_f
                 fsw_from_catalog = True
+        elif attr_fsw_hz is not None and 1.0e4 <= attr_fsw_hz <= 1.0e7:
+            fsw_hz = attr_fsw_hz
+            fsw_note = f"{fsw_hz * 1e-3:g} kHz (board_attribute)"
+        elif re.search(r"\bIP2368\b", meta, re.I):
+            fsw_hz = 250.0e3
+            fsw_note = "250 kHz (IP2368 4-switch buck-boost)"
         elif draft_sw is not None and getattr(draft_sw, "frequency_hz", None):
             fsw_hz = float(draft_sw.frequency_hz)
             fsw_note = f"{fsw_hz * 1e-3:g} kHz (power_draft)"
@@ -2238,39 +2640,55 @@ def auto_identify_gnd_noise_setup(
         if is_verified_switcher:
             paired_l = inductor_refs_by_net.get(assoc_net, ())
             l_note = f"（配对电感 {'/'.join(paired_l)}）" if paired_l else ""
-            aggressors.append(
-                NoiseAggressorSpec(
-                    port_id=f"agg_sw_{ref}",
-                    label=f"{ref} 开关电源地回路",
-                    kind="switching_power",
-                    layer=_pad_copper_layer(gpad, layer_names),
-                    x_mm=float(gpad.x_mm),
-                    y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
-                    associated_net=assoc_net,
-                    enabled=True,
-                    waveform="trapezoid",
-                    current_peak_a=round(i_est, 3),
-                    fundamental_hz=round(fsw_hz, 1),
-                    rise_time_ns=round(tr_ns, 3),
-                    duty_cycle=round(duty, 3),
-                    confidence=0.94 if (paired_l or sw_spec is not None) else 0.88,
-                    confidence_level="high",
-                    waveform_assumed=wf_assumed,
-                    waveform_source=wf_source,
-                    waveform_confidence=wf_conf,
-                    waveform_basis=wf_basis,
-                    part_family=sw_spec.canonical_name if sw_spec is not None else "",
-                    datasheet_ref=sw_spec.datasheet_ref if sw_spec is not None else "",
-                    aggressor_class="dc_dc_switcher",
-                    reason=f"默认识别 · {assoc_net}{l_note}",
-                    trace_path_mm=t_path,
-                    trace_layer=t_layer,
+            port_pin = gpad.pin if gpad.refdes == ref else f"{gpad.refdes}.{gpad.pin}"
+            is_fet = is_mosfet_here
+            # Rank best representative per switching phase net:
+            # 0: IC with direct GND pad, 1: low-side FET with direct/shunt GND,
+            # 2: IC with borrowed GND pad (e.g. inverting buck-boost), 3: high-side FET.
+            if not is_fet and has_direct_gnd:
+                sw_prio = 0
+            elif is_fet and (has_direct_gnd or has_shunt_gnd):
+                sw_prio = 1
+            elif not is_fet:
+                sw_prio = 2
+            else:
+                sw_prio = 3
+            verified_sw_candidates.append(
+                (
+                    (sw_prio, 0 if sw_spec is not None else 1, ref),
+                    NoiseAggressorSpec(
+                        port_id=f"agg_sw_{ref}",
+                        label=f"{ref} 开关电源地回路",
+                        kind="switching_power",
+                        layer=_pad_copper_layer(gpad, layer_names),
+                        x_mm=float(gpad.x_mm),
+                        y_mm=float(gpad.y_mm),
+                        refdes=ref,
+                        pin=port_pin,
+                        associated_net=assoc_net,
+                        enabled=True,
+                        waveform="trapezoid",
+                        current_peak_a=round(i_est, 3),
+                        fundamental_hz=round(fsw_hz, 1),
+                        rise_time_ns=round(tr_ns, 3),
+                        duty_cycle=round(duty, 3),
+                        confidence=0.94 if (paired_l or sw_spec is not None) else 0.88,
+                        confidence_level="high",
+                        waveform_assumed=wf_assumed,
+                        waveform_source=wf_source,
+                        waveform_confidence=wf_conf,
+                        waveform_basis=wf_basis,
+                        part_family=sw_spec.canonical_name if sw_spec is not None else "",
+                        datasheet_ref=sw_spec.datasheet_ref if sw_spec is not None else "",
+                        aggressor_class="dc_dc_switcher",
+                        reason=f"默认识别 · {assoc_net}{l_note}",
+                        trace_path_mm=t_path,
+                        trace_layer=t_layer,
+                    ),
                 )
             )
-            used_agg_refs.add(ref)
         else:
+            port_pin = gpad.pin if gpad.refdes == ref else f"{gpad.refdes}.{gpad.pin}"
             low_conf_sw_candidates.append(
                 NoiseAggressorSpec(
                     port_id=f"agg_cand_sw_{ref}",
@@ -2279,8 +2697,8 @@ def auto_identify_gnd_noise_setup(
                     layer=_pad_copper_layer(gpad, layer_names),
                     x_mm=float(gpad.x_mm),
                     y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
+                    refdes=ref,
+                    pin=port_pin,
                     associated_net=assoc_net,
                     enabled=False,
                     waveform="trapezoid",
@@ -2300,6 +2718,18 @@ def auto_identify_gnd_noise_setup(
                 )
             )
 
+    # Deduplicate verified switchers per switching phase node (e.g. Q1/Q2 on SWA and Q3/Q5/U1
+    # on SWB of a 4-switch buck-boost) and cap default-enabled switchers at <= 3.
+    best_by_phase: dict[str, tuple[tuple[int, int, str], NoiseAggressorSpec]] = {}
+    for rank_key, spec in verified_sw_candidates:
+        prev = best_by_phase.get(spec.associated_net)
+        if prev is None or rank_key < prev[0]:
+            best_by_phase[spec.associated_net] = (rank_key, spec)
+    for rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
+        spec.enabled = sum(1 for a in aggressors if a.enabled) < 3
+        aggressors.append(spec)
+        used_agg_refs.add(spec.refdes)
+
     # 1b. New aggressor classes: motor/H-bridge/gate drivers, Class-D audio, relay/solenoid drivers,
     #     and active clock oscillators/buffers (passive quartz crystals stay victims!).
     for ref in sorted(pads_by_ref, key=natural_sort_key):
@@ -2307,7 +2737,7 @@ def auto_identify_gnd_noise_setup(
         if (
             ref in used_agg_refs
             or _is_excluded_passive_or_probe(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
             or _POWER_INDUCTOR_REF_RE.match(ref)
         ):
             continue
@@ -2315,11 +2745,15 @@ def auto_identify_gnd_noise_setup(
             continue
         rpads = pads_by_ref[ref]
         ref_nets = [p.net for p in rpads if p.net and not is_unassigned_net_name(p.net)]
-        agg_spec = lookup_aggressor_spec(component=comp) if comp is not None else None
+        agg_spec = _cached_agg_spec(ref)
         meta = _component_meta_text(ref)
 
         if agg_spec is not None and agg_spec.category == "motor_gate_driver":
-            gpad = _best_gnd_pad(ref) or _find_nearest_gnd_pad(rpads)
+            gpad = _best_gnd_pad(ref)
+            if gpad is None:
+                if _belongs_to_other_gnd_domain(rpads):
+                    continue
+                gpad = _find_nearest_gnd_pad(rpads, preferred_nets=ref_nets)
             if gpad is None:
                 continue
             topo = (agg_spec.topology or "").lower()
@@ -2352,8 +2786,8 @@ def auto_identify_gnd_noise_setup(
                     layer=_pad_copper_layer(gpad, layer_names),
                     x_mm=float(gpad.x_mm),
                     y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
+                    refdes=ref,
+                    pin=gpad.pin if gpad.refdes == ref else f"{gpad.refdes}.{gpad.pin}",
                     associated_net=assoc,
                     enabled=sum(1 for a in aggressors if a.enabled) < 3,
                     waveform="trapezoid",
@@ -2400,8 +2834,8 @@ def auto_identify_gnd_noise_setup(
                     layer=_pad_copper_layer(gpad, layer_names),
                     x_mm=float(gpad.x_mm),
                     y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
+                    refdes=ref,
+                    pin=gpad.pin if gpad.refdes == ref else f"{gpad.refdes}.{gpad.pin}",
                     associated_net=assoc,
                     enabled=sum(1 for a in aggressors if a.enabled) < 3,
                     waveform="trapezoid",
@@ -2440,8 +2874,8 @@ def auto_identify_gnd_noise_setup(
                     layer=_pad_copper_layer(gpad, layer_names),
                     x_mm=float(gpad.x_mm),
                     y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
+                    refdes=ref,
+                    pin=gpad.pin if gpad.refdes == ref else f"{gpad.refdes}.{gpad.pin}",
                     associated_net=assoc,
                     enabled=sum(1 for a in aggressors if a.enabled) < 3,
                     waveform="trapezoid",
@@ -2539,24 +2973,10 @@ def auto_identify_gnd_noise_setup(
             used_agg_refs.add(ref)
 
     # 1c. Discrete half-bridge phase nodes (3-phase FOC / H-bridge / GaN inverters). Two
-    #     transistors share an unloaded midpoint: one also reaches a DC rail, the other GND
-    #     or a low-ohm shunt to GND. The commutated load current returns through GND.
-    shunt_nets: set[str] = set()
-    for r_ref, r_pads in pads_by_ref.items():
-        if not _RESISTOR_REF_RE.match(r_ref) or len(r_pads) != 2:
-            continue
-        r_comp = comp_map.get(r_ref)
-        ohms = parse_resistance_ohms(r_comp.value) if r_comp is not None else None
-        if ohms is not None and ohms > 0.2:
-            continue
-        r_nets = [p.net for p in r_pads]
-        if sum(n in gnd_nets for n in r_nets) == 1:
-            other = next(n for n in r_nets if n not in gnd_nets)
-            # Unknown resistor values qualify only when several switches share the node.
-            if ohms is not None or sum(
-                1 for r in refs_by_net.get(other, ()) if _MOSFET_REF_RE.match(r)
-            ) >= 2:
-                shunt_nets.add(other)
+    #     transistors share an unloaded midpoint: one also reaches a DC rail, the other
+    #     primary_gnd or a low-ohm shunt to primary_gnd. The commutated load current returns
+    #     through primary_gnd (never teleporting a half-bridge on another ground domain).
+    shunt_nets: set[str] = set(primary_shunt_nets)
     driver_fsw_hz: float | None = None
     for d_ref, d_comp in comp_map.items():
         d_spec = catalog_spec_by_ref.get(d_ref)
@@ -2568,7 +2988,7 @@ def auto_identify_gnd_noise_setup(
     fet_nets: dict[str, set[str]] = {}
     for q_ref, q_pads in pads_by_ref.items():
         q_comp = comp_map.get(q_ref)
-        if not _MOSFET_REF_RE.match(q_ref) or (q_comp is not None and q_comp.dnp):
+        if not _is_mosfet_component(q_ref, q_comp) or (q_comp is not None and q_comp.dnp):
             continue
         fet_nets[q_ref] = {p.net for p in q_pads if p.net and not is_unassigned_net_name(p.net)}
     used_phase_nets = {a.associated_net for a in aggressors if a.kind == "switching_power"}
@@ -2577,7 +2997,7 @@ def auto_identify_gnd_noise_setup(
         if not any(_is_dc_supply_rail_net(board, n, eff_intent) for n in nets_hi):
             continue
         for q_lo, nets_lo in fet_nets.items():
-            if q_lo == q_hi or not (nets_lo & (set(gnd_nets) | shunt_nets)):
+            if q_lo == q_hi or not (nets_lo & ({primary_gnd} | shunt_nets)):
                 continue
             if any(_is_dc_supply_rail_net(board, n, eff_intent) for n in nets_lo):
                 continue
@@ -2594,23 +3014,14 @@ def auto_identify_gnd_noise_setup(
                 phase_candidates.setdefault(mid, (q_hi, q_lo))
     for mid, (q_hi, q_lo) in sorted(phase_candidates.items()):
         lo_pads = pads_by_ref.get(q_lo, ())
+        if _belongs_to_other_gnd_domain(lo_pads):
+            continue
         gpad = _best_gnd_pad(q_lo)
         if gpad is None:
-            lo_shunts = fet_nets[q_lo] & shunt_nets
-            shunt_gnd = [
-                p
-                for s_ref, s_pads in pads_by_ref.items()
-                if _RESISTOR_REF_RE.match(s_ref) and any(sp.net in lo_shunts for sp in s_pads)
-                for p in s_pads
-                if p.net == primary_gnd
-            ]
             gpad = (
-                min(
-                    shunt_gnd,
-                    key=lambda p: min((p.x_mm - lp.x_mm) ** 2 + (p.y_mm - lp.y_mm) ** 2 for lp in lo_pads),
-                )
-                if shunt_gnd and lo_pads
-                else _find_nearest_gnd_pad(lo_pads) if lo_pads else None
+                _find_nearest_gnd_pad(lo_pads, preferred_nets=sorted(fet_nets[q_lo] & shunt_nets))
+                if lo_pads
+                else None
             )
         if gpad is None:
             continue
@@ -2627,8 +3038,8 @@ def auto_identify_gnd_noise_setup(
                 layer=_pad_copper_layer(gpad, layer_names),
                 x_mm=float(gpad.x_mm),
                 y_mm=float(gpad.y_mm),
-                refdes=gpad.refdes,
-                pin=gpad.pin,
+                refdes=q_lo,
+                pin=gpad.pin if gpad.refdes == q_lo else f"{gpad.refdes}.{gpad.pin}",
                 associated_net=mid,
                 enabled=sum(1 for a in aggressors if a.enabled) < 3,
                 waveform="trapezoid",
@@ -2659,21 +3070,24 @@ def auto_identify_gnd_noise_setup(
         board, {p.net for p in board.pads if p.net and not is_config_or_control_net(p.net)}
     )
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        comp = comp_map.get(ref)
         if (
             ref in used_agg_refs
             or _is_excluded_passive_or_probe(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
+            or _is_mosfet_component(ref, comp)
             or _POWER_INDUCTOR_REF_RE.match(ref)
         ):
             continue
-        comp = comp_map.get(ref)
         comp_spec = catalog_spec_by_ref.get(ref)
         rpads = pads_by_ref.get(ref, ())
         hs_nets = sorted(
             {
                 p.net
                 for p in rpads
-                if p.net in fast_nets and not is_config_or_control_net(p.net)
+                if p.net in fast_nets
+                and not is_config_or_control_net(p.net)
+                and not _ANALOG_DIFF_NET_RE.search(p.net)
             }
         )
         is_catalog_phy = bool(
@@ -2790,30 +3204,32 @@ def auto_identify_gnd_noise_setup(
     # 3. Digital / active load transient aggressors.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
         comp = comp_map.get(ref)
+        full_spec = catalog_spec_by_ref.get(ref)
         if (
             ref in used_agg_refs
             or _is_excluded_passive_or_probe(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
             or _XTAL_REF_RE.match(ref)
             or _POWER_INDUCTOR_REF_RE.match(ref)
-            or _is_ldo_component(ref, comp, ldo_intent_refs)
+            or _is_ldo_component(ref, comp, ldo_intent_refs, full_spec, spec_resolved=True)
             or _is_passive_load_switch(ref, comp)
         ):
             continue
         if ref not in load_refs_set and not _IC_REF_RE.match(ref):
             continue
+        load_spec = _cached_load_spec(ref)
         # Jumpers, headers and passive parts listed as rail loads draw no switched current.
         if not (
             _ACTIVE_REF_RE.match(ref)
             or ref in confirmed_load_refs
             or ref in load_steps_by_ref
-            or (comp is not None and lookup_load_spec(component=comp) is not None)
+            or load_spec is not None
         ):
             continue
         if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 1:
             continue
         meta = _component_meta_text(ref)
-        vic_spec = lookup_victim_spec(component=comp) if comp is not None else None
+        vic_spec = _cached_vic_spec(ref)
         if (_is_true_catalog_victim(vic_spec) or _ANALOG_HINT_RE.search(meta)) and (
             len(aggressors) > 0 or len(gnd_pads_by_ref) > 2
         ):
@@ -2823,7 +3239,6 @@ def auto_identify_gnd_noise_setup(
         if gpad is None:
             continue
         load_step = load_steps_by_ref.get(ref)
-        load_spec = lookup_load_spec(component=comp) if comp is not None else None
         user_backed = ref in confirmed_load_refs or load_step is not None
         ld_part_family = ""
         ld_datasheet_ref = ""
@@ -2954,71 +3369,126 @@ def auto_identify_gnd_noise_setup(
         )
         used_agg_refs.add(ref)
 
-    # Fallback low-confidence candidate if none detected (prefer non-TP pad away from anchor).
+    # Fallback low-confidence candidate if none detected (prefer non-TP pad on the same
+    # copper polygon as ref_anchor so fragmented shield/chassis domains stay KCL-connected).
     if not aggressors:
         ax, ay = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
-        non_tp_gpads = [
+        anchor_pt = Point(ax, ay).buffer(0.35)
+        ref_polys = [g for g in gnd_polys if g.intersects(anchor_pt)]
+        # Expand ref_polys across any gnd_vias that physically stitch layers of this island,
+        # so multi-layer planes stay connected while isolated corner islands (e.g. chassis
+        # mounting rings) never jump to an unconnected corner.
+        connected_ref_polys = list(ref_polys)
+        if connected_ref_polys and gnd_vias and len(gnd_polys) > len(connected_ref_polys):
+            via_pts = [Point(v.x_mm, v.y_mm).buffer(max(0.25, 0.5 * v.pad_mm)) for v in gnd_vias]
+            changed = True
+            while changed:
+                changed = False
+                for g in gnd_polys:
+                    if any(g is cur for cur in connected_ref_polys):
+                        continue
+                    if any(
+                        g.intersects(vp) and any(cur.intersects(vp) for cur in connected_ref_polys)
+                        for vp in via_pts
+                    ):
+                        connected_ref_polys.append(g)
+                        changed = True
+        # Prefer an active IC (even analog/LDO on analog-only boards like LCR/milliohm meters)
+        # before falling back to a synthetic copper injection point; NEVER pick a passive C*/R*/L*/D*!
+        active_ic_gpads = [
             p
             for r_key, plist in gnd_pads_by_ref.items()
-            if not _is_testpoint_component(r_key, comp_map.get(r_key))
-            and not _is_mechanical_component(r_key, comp_map.get(r_key))
+            if _ACTIVE_REF_RE.match(r_key)
+            and not _is_excluded_passive_or_probe(r_key)
+            and not _is_connector_component(r_key, comp_map.get(r_key))
             for p in plist
             if math.hypot(p.x_mm - ax, p.y_mm - ay) > 1.5
+            and (
+                not connected_ref_polys
+                or any(
+                    g.intersects(
+                        Point(p.x_mm, p.y_mm).buffer(max(0.25, 0.5 * min(p.width_mm, p.height_mm)))
+                    )
+                    for g in connected_ref_polys
+                )
+            )
         ]
-        all_gpads = non_tp_gpads or [
-            p
-            for plist in gnd_pads_by_ref.values()
-            for p in plist
-            if math.hypot(p.x_mm - ax, p.y_mm - ay) > 1.5
-        ]
-        if all_gpads:
-            far_pad = max(all_gpads, key=lambda p: (p.x_mm - ax) ** 2 + (p.y_mm - ay) ** 2)
+        if active_ic_gpads:
+            far_pad = max(active_ic_gpads, key=lambda p: (p.x_mm - ax) ** 2 + (p.y_mm - ay) ** 2)
+            pwr_net_fb = next(
+                (
+                    p.net
+                    for p in pads_by_ref.get(far_pad.refdes, ())
+                    if _is_dc_supply_rail_net(board, p.net, eff_intent)
+                ),
+                primary_gnd,
+            )
             aggressors.append(
                 NoiseAggressorSpec(
-                    port_id=f"agg_auto_{far_pad.refdes}_{far_pad.pin}",
-                    label=f"{far_pad.refdes}.{far_pad.pin} 远端注入点",
+                    port_id=f"agg_ld_{far_pad.refdes}",
+                    label=f"{far_pad.refdes} 负载瞬态地回流",
                     kind="transient_load",
                     layer=_pad_copper_layer(far_pad, layer_names),
                     x_mm=float(far_pad.x_mm),
                     y_mm=float(far_pad.y_mm),
                     refdes=far_pad.refdes,
                     pin=far_pad.pin,
-                    associated_net=primary_gnd,
+                    associated_net=pwr_net_fb,
                     enabled=False,
                     waveform="trapezoid",
-                    current_peak_a=0.5,
+                    current_peak_a=0.15,
                     fundamental_hz=1.0e6,
                     rise_time_ns=5.0,
                     duty_cycle=0.5,
-                    confidence=0.45,
+                    confidence=0.52,
                     confidence_level="low",
                     waveform_assumed=True,
                     waveform_source="heuristic_default",
-                    reason="候选 · 远端焊盘",
+                    waveform_basis="fallback active IC load transient (0.15 A, 1 MHz, 5 ns)",
+                    aggressor_class="transient_load",
+                    reason=f"候选 · 远端芯片 ({pwr_net_fb})",
                 )
             )
+            used_agg_refs.add(far_pad.refdes)
         else:
-            dom_layer = max(layer_summaries, key=lambda s: float(s["copper_area_mm2"]))["layer"]
-            # Pick far corner of GND copper bounding box opposite the 0V reference anchor.
-            cand_pts = [
-                (
-                    gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
-                    gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
-                ),
-                (
-                    gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
-                    gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
-                ),
-                (
-                    gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
-                    gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
-                ),
-                (
-                    gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
-                    gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
-                ),
-            ]
-            fx, fy = max(cand_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)
+            dom_layer = (
+                str(ref_anchor.get("layer") or "")
+                if ref_polys
+                else max(layer_summaries, key=lambda s: float(s["copper_area_mm2"]))["layer"]
+            )
+            if ref_polys:
+                target_poly = max(ref_polys, key=lambda g: g.area)
+                rp_bb = target_poly.bounds
+                ext_pts = list(getattr(target_poly, "exterior", target_poly).coords) if hasattr(target_poly, "exterior") else []
+                if ext_pts:
+                    cx_p, cy_p = target_poly.centroid.x, target_poly.centroid.y
+                    far_v = max(ext_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)
+                    # Step slightly inward toward centroid so the point sits inside the copper pour.
+                    fx = float(far_v[0] * 0.8 + cx_p * 0.2)
+                    fy = float(far_v[1] * 0.8 + cy_p * 0.2)
+                else:
+                    fx, fy = float(rp_bb[2]), float(rp_bb[3])
+            else:
+                # Pick far corner of GND copper bounding box opposite the 0V reference anchor.
+                cand_pts = [
+                    (
+                        gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
+                        gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
+                    ),
+                    (
+                        gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
+                        gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
+                    ),
+                    (
+                        gnd_bb[0] + 0.85 * (gnd_bb[2] - gnd_bb[0]),
+                        gnd_bb[1] + 0.25 * (gnd_bb[3] - gnd_bb[1]),
+                    ),
+                    (
+                        gnd_bb[0] + 0.15 * (gnd_bb[2] - gnd_bb[0]),
+                        gnd_bb[1] + 0.75 * (gnd_bb[3] - gnd_bb[1]),
+                    ),
+                ]
+                fx, fy = max(cand_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)
             aggressors.append(
                 NoiseAggressorSpec(
                     port_id="agg_auto_pt",
@@ -3062,12 +3532,20 @@ def auto_identify_gnd_noise_setup(
     # from the fixed 0 V node. Resolve the reference before placing probes.
     active_refs = {a.refdes for a in aggressors if a.enabled}
     if ref_anchor_pad is not None and any(
-        a.enabled and a.refdes == ref_anchor_pad.refdes and a.pin == ref_anchor_pad.pin
+        a.enabled
+        and (
+            (a.refdes == ref_anchor_pad.refdes and a.pin == ref_anchor_pad.pin)
+            or math.hypot(a.x_mm - ref_anchor["x_mm"], a.y_mm - ref_anchor["y_mm"]) < 0.8
+        )
         for a in aggressors
     ):
         driven_nets = {a.associated_net for a in aggressors if a.enabled and a.associated_net}
         connectors = sorted(
-            (ref for ref in gnd_pads_by_ref if _CONNECTOR_REF_RE.match(ref)),
+            (
+                ref
+                for ref in gnd_pads_by_ref
+                if _is_connector_component(ref, comp_map.get(ref))
+            ),
             key=lambda ref: (
                 not any(p.net in driven_nets for p in pads_by_ref[ref]),
                 not any(
@@ -3078,15 +3556,49 @@ def auto_identify_gnd_noise_setup(
                 natural_sort_key(ref),
             ),
         )
-        for ref in [*source_refs_ordered, *connectors]:
+        rebound_ref = False
+        for ref in [*primary_bridge_refs, *source_refs_ordered, *connectors]:
             if ref in active_refs or ref not in gnd_pads_by_ref:
                 continue
-            ref_anchor = _pad_anchor(gnd_pads_by_ref[ref][0])
+            cand_pad = _pick_pour_pad([ref]) or gnd_pads_by_ref[ref][0]
+            if any(
+                a.enabled and math.hypot(a.x_mm - cand_pad.x_mm, a.y_mm - cand_pad.y_mm) < 0.8
+                for a in aggressors
+            ):
+                continue
+            ref_anchor = _pad_anchor(cand_pad)
             notes.append(
                 f"{ref_anchor_pad.refdes}.{ref_anchor_pad.pin} 与注入源重合，"
                 f"自动参考地改用 {ref_anchor['label']}。"
             )
+            rebound_ref = True
             break
+        if not rebound_ref:
+            # Secondary ground domains (e.g. AGND with only one IC + bypass caps + star bridge)
+            # fall back to the farthest distinct GND pad on the same ground net.
+            active_xy = [(a.x_mm, a.y_mm) for a in aggressors if a.enabled]
+            other_gpads = [
+                p
+                for r_key, plist in gnd_pads_by_ref.items()
+                if r_key not in active_refs
+                and not _is_mechanical_component(r_key, comp_map.get(r_key))
+                for p in plist
+                if min((math.hypot(p.x_mm - x, p.y_mm - y) for x, y in active_xy), default=99.0)
+                > 1.0
+            ]
+            if other_gpads:
+                far_ref = max(
+                    other_gpads,
+                    key=lambda p: (
+                        _pad_on_gnd_pour(p),
+                        min((math.hypot(p.x_mm - x, p.y_mm - y) for x, y in active_xy), default=0.0),
+                    ),
+                )
+                ref_anchor = _pad_anchor(far_ref)
+                notes.append(
+                    f"{ref_anchor_pad.refdes}.{ref_anchor_pad.pin} 与注入源重合，"
+                    f"自动参考地改用 {ref_anchor['label']}。"
+                )
 
     # --- Victims / Sensitive Probes ---
     # 0. Datasheet-catalog verified sensitive victims (precision ADC/DAC, Audio, CSA/OpAmp, VREF, RF, Sensor, Xtal).
@@ -3095,11 +3607,11 @@ def auto_identify_gnd_noise_setup(
         if (
             _is_excluded_passive_or_probe(ref)
             or _POWER_INDUCTOR_REF_RE.match(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
             or comp is None
         ):
             continue
-        vic_spec = lookup_victim_spec(component=comp)
+        vic_spec = _cached_vic_spec(ref)
         if not _is_true_catalog_victim(vic_spec):
             continue
         assert vic_spec is not None
@@ -3138,19 +3650,18 @@ def auto_identify_gnd_noise_setup(
         )
         used_vic_refs.add(ref)
 
-    # 1. Analog / VREF / ADC / Sensor references.
+    # 1. Analog / VREF / ADC / Sensor references (active silicon only; passive NTC thermistors excluded).
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        comp = comp_map.get(ref)
         if (
             ref in used_vic_refs
             or _is_excluded_passive_or_probe(ref)
             or _POWER_INDUCTOR_REF_RE.match(ref)
-            or _CONNECTOR_REF_RE.match(ref)
+            or _is_connector_component(ref, comp)
         ):
             continue
         meta = _component_meta_text(ref)
-        if _ANALOG_HINT_RE.search(meta) and (
-            _VICTIM_ACTIVE_RE.match(ref) or _THERMISTOR_REF_RE.match(ref)
-        ):
+        if _ANALOG_HINT_RE.search(meta) and _VICTIM_ACTIVE_RE.match(ref):
             gpad = _best_gnd_pad(ref)
             if gpad is None:
                 continue
@@ -3178,10 +3689,12 @@ def auto_identify_gnd_noise_setup(
 
     # 2. Clock / Crystal / PLL references.
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        comp = comp_map.get(ref)
         if (
             ref in used_vic_refs
             or _is_excluded_passive_or_probe(ref)
             or _POWER_INDUCTOR_REF_RE.match(ref)
+            or (_is_connector_component(ref, comp) and not _XTAL_REF_RE.match(ref))
         ):
             continue
         meta = _component_meta_text(ref)
@@ -3211,12 +3724,15 @@ def auto_identify_gnd_noise_setup(
             )
             used_vic_refs.add(ref)
 
-    # 3. Board-edge IO / Connector common-mode reference pins & secondary ICs.
+    # 3. Secondary active ICs first, then board-edge IO / connector common-mode reference pins.
+    ic_victim_refs = []
+    conn_victim_refs = []
     for ref in sorted(gnd_pads_by_ref, key=natural_sort_key):
+        comp = comp_map.get(ref)
         if (
             ref in used_vic_refs
-            or _CAP_REF_RE.match(ref)
-            or _is_mechanical_component(ref, comp_map.get(ref))
+            or _is_excluded_passive_or_probe(ref)
+            or _POWER_INDUCTOR_REF_RE.match(ref)
         ):
             continue
         if ref == ref_anchor.get("refdes") and len(gnd_pads_by_ref) > 2:
@@ -3224,55 +3740,64 @@ def auto_identify_gnd_noise_setup(
         # Prefer distinct components from active aggressors as victims when others exist.
         if ref in used_agg_refs and len(gnd_pads_by_ref) > len(used_agg_refs) + 1:
             continue
+        if _is_connector_component(ref, comp):
+            conn_victim_refs.append(ref)
+        elif _IC_REF_RE.match(ref):
+            ic_victim_refs.append(ref)
+
+    for ref in ic_victim_refs:
         gpad = _best_gnd_pad(ref)
         if gpad is None:
             continue
-        if _CONNECTOR_REF_RE.match(ref):
-            victims.append(
-                NoiseVictimSpec(
-                    port_id=f"vic_io_{ref}",
-                    label=f"{ref} 接口共模参考地",
-                    kind="connector_cm",
-                    layer=_pad_copper_layer(gpad, layer_names),
-                    x_mm=float(gpad.x_mm),
-                    y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
-                    associated_net=primary_gnd,
-                    enabled=len(victims) < 4,
-                    noise_budget_mv=20.0,
-                    confidence=0.80,
-                    reason=(
-                        f"外部接口连接器 {ref} 参考地电位抬升会直接驱动线缆共模辐射（预算 20 mV）。"
-                    ),
-                    victim_source="heuristic_default",
-                    victim_confidence="medium",
-                    victim_basis=f"external connector {ref} common-mode budget 20 mV",
-                )
+        victims.append(
+            NoiseVictimSpec(
+                port_id=f"vic_ic_{ref}",
+                label=f"{ref} 芯片参考地",
+                kind="digital_ref",
+                layer=_pad_copper_layer(gpad, layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                refdes=gpad.refdes,
+                pin=gpad.pin,
+                associated_net=primary_gnd,
+                enabled=len(victims) < 3,
+                noise_budget_mv=30.0,
+                confidence=0.72,
+                reason=f"芯片 {ref} 参考地引脚观测点（数字噪声容限 30 mV）。",
+                victim_source="heuristic_default",
+                victim_confidence="low",
+                victim_basis=f"digital IC {ref} reference ground budget 30 mV",
             )
-            used_vic_refs.add(ref)
-        elif _IC_REF_RE.match(ref):
-            victims.append(
-                NoiseVictimSpec(
-                    port_id=f"vic_ic_{ref}",
-                    label=f"{ref} 芯片参考地",
-                    kind="digital_ref",
-                    layer=_pad_copper_layer(gpad, layer_names),
-                    x_mm=float(gpad.x_mm),
-                    y_mm=float(gpad.y_mm),
-                    refdes=gpad.refdes,
-                    pin=gpad.pin,
-                    associated_net=primary_gnd,
-                    enabled=len(victims) < 3,
-                    noise_budget_mv=30.0,
-                    confidence=0.72,
-                    reason=f"芯片 {ref} 参考地引脚观测点（数字噪声容限 30 mV）。",
-                    victim_source="heuristic_default",
-                    victim_confidence="low",
-                    victim_basis=f"digital IC {ref} reference ground budget 30 mV",
-                )
+        )
+        used_vic_refs.add(ref)
+
+    for ref in conn_victim_refs:
+        gpad = _best_gnd_pad(ref)
+        if gpad is None:
+            continue
+        victims.append(
+            NoiseVictimSpec(
+                port_id=f"vic_io_{ref}",
+                label=f"{ref} 接口共模参考地",
+                kind="connector_cm",
+                layer=_pad_copper_layer(gpad, layer_names),
+                x_mm=float(gpad.x_mm),
+                y_mm=float(gpad.y_mm),
+                refdes=gpad.refdes,
+                pin=gpad.pin,
+                associated_net=primary_gnd,
+                enabled=len(victims) < 4,
+                noise_budget_mv=20.0,
+                confidence=0.80,
+                reason=(
+                    f"外部接口连接器 {ref} 参考地电位抬升会直接驱动线缆共模辐射（预算 20 mV）。"
+                ),
+                victim_source="heuristic_default",
+                victim_confidence="medium",
+                victim_basis=f"external connector {ref} common-mode budget 20 mV",
             )
-            used_vic_refs.add(ref)
+        )
+        used_vic_refs.add(ref)
 
     # Prefer independent probes to measuring the injection pad itself.
     victims = [
@@ -3288,21 +3813,19 @@ def auto_identify_gnd_noise_setup(
     ax_ref, ay_ref = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
     victims = [v for v in victims if math.hypot(v.x_mm - ax_ref, v.y_mm - ay_ref) > 0.8]
 
-    # Ensure at least one victim exists (pick a distinct GND pad or board midpoint).
+    # Ensure at least one victim exists (pick a distinct non-passive GND pad or board midpoint).
     if not victims:
         primary_agg = aggressors[0]
         ax, ay = float(ref_anchor["x_mm"]), float(ref_anchor["y_mm"])
 
         def _fallback_rank(p: Pad) -> tuple[int, float]:
-            # Prefer an independent IC reference, then a cable connector, never a passive
-            # bypass capacitor pad that only reports its own mounting via.
+            # Prefer an independent IC reference, then a cable connector; passives are excluded.
             ref_p = p.refdes or ""
-            if _VICTIM_ACTIVE_RE.match(ref_p):
+            comp_p = comp_map.get(ref_p)
+            if _VICTIM_ACTIVE_RE.match(ref_p) and not _is_connector_component(ref_p, comp_p):
                 tier = 0
-            elif _CONNECTOR_REF_RE.match(ref_p):
+            elif _is_connector_component(ref_p, comp_p):
                 tier = 1
-            elif _is_excluded_passive_or_probe(ref_p):
-                tier = 3
             else:
                 tier = 2
             return tier, -math.hypot(p.x_mm - primary_agg.x_mm, p.y_mm - primary_agg.y_mm)
@@ -3315,7 +3838,8 @@ def auto_identify_gnd_noise_setup(
                 if math.hypot(p.x_mm - primary_agg.x_mm, p.y_mm - primary_agg.y_mm) > 1.0
                 and math.hypot(p.x_mm - ax, p.y_mm - ay) > 0.5
                 and p.refdes != primary_agg.refdes
-                and not _is_mechanical_component(p.refdes, comp_map.get(p.refdes))
+                and not _is_excluded_passive_or_probe(p.refdes)
+                and not _POWER_INDUCTOR_REF_RE.match(p.refdes)
             ),
             key=_fallback_rank,
         )
@@ -3960,12 +4484,49 @@ def _build_gnd_mesh(
     ac_geom = np.r_[h_geom, planes.h_geom]
     coupling = SheetCoupling.build(coords, ac_u, ac_v, ac_geom, [h for h, _, _ in gaps])
     bound_decaps, du, dv = [], [], []
-    ideal = {}
+    ideal: dict[str, int] = {}
+    ideal_frozen = False
     rail_nodes = {}
 
     # Bound the displacement introduced by rasterization. A missing contact
     # is preferable to a jumper across a split to a distant, same-net island.
     contact_radius_sq = (math.hypot(dx, dy) + 0.3) ** 2
+    gnd_layer_rc = {li: np.nonzero(active_mask[li]) for li in range(len(layer_names))}
+
+    # Lazily verify whether a power contact that lost its coarse-grid cell to co-planar GND
+    # actually lands on real power-net copper (trace or pour) on that layer.
+    rail_copper_cache: dict[tuple[str, str], list[BaseGeometry]] = {}
+
+    def _has_real_rail_copper_at(net: str, layer_name: str, px: float, py: float) -> bool:
+        key = (net, layer_name)
+        geoms = rail_copper_cache.get(key)
+        if geoms is None:
+            geoms = []
+            for p in board.polygons:
+                if p.net == net and p.layer == layer_name:
+                    g = _to_polygon_geom(p)
+                    if not g.is_empty:
+                        geoms.append(g)
+            for t in board.traces:
+                if t.net == net and t.layer == layer_name:
+                    geoms.append(
+                        LineString([t.start_mm, t.end_mm]).buffer(
+                            max(0.5 * float(t.width_mm), 0.1), cap_style=1, quad_segs=4
+                        )
+                    )
+            rail_copper_cache[key] = geoms
+        if not geoms:
+            return False
+        pt = Point(px, py).buffer(0.25, quad_segs=4)
+        return any(g.intersects(pt) for g in geoms)
+
+    def _occluded_by_coplanar_gnd(layer_name: str, px: float, py: float) -> bool:
+        if layer_name not in layer_names:
+            return False
+        li = layer_names.index(layer_name)
+        c_idx = int(np.clip(np.argmin(np.abs(x_coords - px)), 0, len(x_coords) - 1))
+        r_idx = int(np.clip(np.argmin(np.abs(y_coords - py)), 0, len(y_coords) - 1))
+        return bool(copper_mask[li, r_idx, c_idx])
 
     def ground_port(cap, contact):
         if contact is None:
@@ -3975,7 +4536,7 @@ def _build_gnd_mesh(
         if strict and gl in layer_names:
             layer = layer_names.index(gl)
             # A hit at the same XY on a different layer is not a contact.
-            rr, cc = np.nonzero(active_mask[layer])
+            rr, cc = gnd_layer_rc[layer]
             if len(rr):
                 d2 = (x_coords[cc] - gx) ** 2 + (y_coords[rr] - gy) ** 2
                 nearest = np.argmin(d2)
@@ -3999,6 +4560,8 @@ def _build_gnd_mesh(
                 return None
             # No exported plane for this rail. Keep an explicit ideal supply
             # terminal without inventing a sheet or parallel plate capacitance.
+            if ideal_frozen:
+                return ideal.get(cap.power_net)
             return ideal.setdefault(cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal))
         if contact is None:
             return None
@@ -4017,6 +4580,23 @@ def _build_gnd_mesh(
         if not math.isfinite(distance[nearest]) or (
             strict and distance[nearest] > contact_radius_sq
         ):
+            # On 2-layer / co-planar split boards, a narrow power trace or pour island can share a
+            # coarse raster cell with adjacent GND copper (~copper_mask wipes out planes.rail_id).
+            # When mounting verified continuity (not disconnected_copper/no_landing) AND real
+            # power-net copper exists at (pl, px, py) under a GND-occluded cell, bind to the
+            # rail's AC supply terminal instead of silently deleting the decoupling capacitor.
+            mt = cap.mounting or {}
+            p_stat = mt.get("power_status")
+            if (
+                p_stat in {"ok", "limited", "outside_search", "unsupported_pad_layer"}
+                and _occluded_by_coplanar_gnd(pl, px, py)
+                and _has_real_rail_copper_at(cap.power_net, pl, px, py)
+            ):
+                if ideal_frozen:
+                    return ideal.get(cap.power_net)
+                return ideal.setdefault(
+                    cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal)
+                )
             return None
         return int(planes.nodes[li[nearest], rr[nearest], cc[nearest]])
 
@@ -4082,6 +4662,7 @@ def _build_gnd_mesh(
             du.append(ground)
             dv.append(port)
             bound_decaps.append(cap)
+    ideal_frozen = True
     n_cav_nodes = len(planes.coords) + len(ideal)
     decap_ports = DecapPorts.build(
         bound_decaps, du, dv, copper, planes, n_gnd_nodes + n_cav_nodes, ground_port, power_port
@@ -5118,6 +5699,37 @@ def _bilinear_copper_sample(
     return val_n if np.isfinite(val_n) else None
 
 
+def _trace_path_has_gnd_span(
+    mesh: _GndMesh,
+    path_pts_mm: Sequence[tuple[float, float]],
+    trace_layer: str | None,
+) -> bool:
+    """True when *path_pts_mm* spans >= 2 distinct active GND cells and >= 2 grid pitches."""
+    if len(path_pts_mm) < 2:
+        return False
+    line = LineString(path_pts_mm)
+    min_len = max(2.0 * min(mesh.dx_mm, mesh.dy_mm), 1.5)
+    if float(line.length) < min_len:
+        return False
+    ref_li = (
+        _resolve_reference_gnd_layer(mesh, trace_layer)
+        if trace_layer and trace_layer in mesh.layer_names
+        else -1
+    )
+    mask_2d = mesh.active_mask[ref_li] if ref_li >= 0 else np.any(mesh.active_mask, axis=0)
+    ny, nx = mask_2d.shape
+    cells: set[tuple[int, int]] = set()
+    for k in range(16):
+        pt = line.interpolate(k / 15.0, normalized=True)
+        c = int(np.clip(np.argmin(np.abs(mesh.x_coords_mm - pt.x)), 0, nx - 1))
+        r = int(np.clip(np.argmin(np.abs(mesh.y_coords_mm - pt.y)), 0, ny - 1))
+        if mask_2d[r, c]:
+            cells.add((r, c))
+            if len(cells) >= 2:
+                return True
+    return False
+
+
 def _sample_spatial_profile(
     mesh: _GndMesh,
     v_mag_mv: np.ndarray,
@@ -5150,10 +5762,18 @@ def _sample_spatial_profile(
     dists: list[float] = []
     raw_v: list[complex | float | None] = []
     js: list[float] = []
+    env_raw_v: list[float | None] = []
+    env_js: list[float] = []
     for k in range(n_samples):
         frac = k / float(max(n_samples - 1, 1))
         pt = line.interpolate(frac, normalized=True)
         dists.append(round(frac * total_len, 3))
+        c = int(np.clip(np.argmin(np.abs(mesh.x_coords_mm - pt.x)), 0, nx - 1))
+        r = int(np.clip(np.argmin(np.abs(mesh.y_coords_mm - pt.y)), 0, ny - 1))
+        vv_env = float(v_env[r, c])
+        jv_env = float(j_env[r, c])
+        env_raw_v.append(vv_env if vv_env >= 0.0 else None)
+        env_js.append(round(max(jv_env, 0.0), 4))
         if ref_li >= 0:
             if v_complex_3d is not None:
                 sv = _bilinear_copper_sample(
@@ -5185,26 +5805,22 @@ def _sample_spatial_profile(
             # Zero current density on the missing reference plane inside a split/antipad gap.
             js.append(round(max(float(sj), 0.0), 4) if sj is not None else 0.0)
         else:
-            c = int(np.clip(np.argmin(np.abs(mesh.x_coords_mm - pt.x)), 0, nx - 1))
-            r = int(np.clip(np.argmin(np.abs(mesh.y_coords_mm - pt.y)), 0, ny - 1))
-            vv = float(v_env[r, c])
-            jv = float(j_env[r, c])
-            raw_v.append(max(vv, 0.0))
-            js.append(round(max(jv, 0.0), 4))
+            raw_v.append(vv_env if vv_env >= 0.0 else None)
+            js.append(round(max(jv_env, 0.0), 4))
 
     if v_complex_3d is not None and ref_li >= 0:
-        # Reference ground-bounce potential along route to driver local GND (first copper sample).
-        ref_v = driver_ref_v
-        if ref_v is None:
-            first_valid = next((x for x in raw_v if x is not None), 0.0j)
-            ref_v = complex(first_valid)
-        # Across any split/void gap on ref_li, bridge electric scalar potential linearly between
-        # the two split lips (preserving the true slot-dipole voltage step instead of fake 0 mV!).
         valid_idx = [i for i, x in enumerate(raw_v) if x is not None]
-        vs: list[float] = []
-        if not valid_idx:
-            vs = [0.0] * len(raw_v)
-        else:
+        distinct_vals = {
+            (round(complex(raw_v[i]).real, 9), round(complex(raw_v[i]).imag, 9))
+            for i in valid_idx
+        }
+        if len(valid_idx) >= 2 and len(distinct_vals) >= 2:
+            # Reference ground-bounce potential along route to driver local GND (first copper sample).
+            ref_v = driver_ref_v
+            if ref_v is None:
+                ref_v = complex(raw_v[valid_idx[0]])  # type: ignore[arg-type]
+            # Across any split/void gap on ref_li, bridge electric scalar potential linearly between
+            # the two split lips (preserving the true slot-dipole voltage step instead of fake 0 mV!).
             filled: list[complex] = [0.0j] * len(raw_v)
             for i in valid_idx:
                 filled[i] = complex(raw_v[i])  # type: ignore[arg-type]
@@ -5220,10 +5836,17 @@ def _sample_spatial_profile(
                         alpha = (dists[m_i] - s_a) / span
                         filled[m_i] = (1.0 - alpha) * filled[a_i] + alpha * filled[b_i]
             vs = [round(float(abs(val - ref_v) * 1.0e3), 4) for val in filled]
-        return dists, vs, js
+            return dists, vs, js
+        # Adjacent layer had zero/single-cell copper along this path; fall back to active GND envelope.
+        raw_v = list(env_raw_v)
+        js = env_js
 
     # Real magnitude fallback (interpolate across interior None gaps instead of clamping to 0).
     valid_idx_f = [i for i, x in enumerate(raw_v) if x is not None]
+    if not valid_idx_f:
+        raw_v = list(env_raw_v)
+        js = env_js
+        valid_idx_f = [i for i, x in enumerate(raw_v) if x is not None]
     if not valid_idx_f:
         return dists, [0.0] * len(raw_v), js
     filled_f = [0.0] * len(raw_v)
@@ -5329,22 +5952,32 @@ def _prepare_scan(
     pinout: ProjectPinNetlist | None = None,
     discretization: BoardDiscretization | None = None,
     port_cache: GndPortCache | None = None,
+    precomputed_ident: GndNoiseIdentification | None = None,
 ) -> _ScanSetup:
     cfg = deepcopy(config) if config is not None else GndReturnScanConfig()
-    identify = port_cache.identify if port_cache else auto_identify_gnd_noise_setup
-    ident = identify(
-        board,
-        gnd_net=cfg.gnd_net,
-        intent=intent,
-        pinout=pinout,
-        default_board_thickness_mm=cfg.default_board_thickness_mm,
-    )
+    if precomputed_ident is not None:
+        ident = replace(precomputed_ident, notes=list(precomputed_ident.notes))
+    else:
+        identify = port_cache.identify if port_cache else auto_identify_gnd_noise_setup
+        ident = identify(
+            board,
+            gnd_net=cfg.gnd_net,
+            intent=intent,
+            pinout=pinout,
+            default_board_thickness_mm=cfg.default_board_thickness_mm,
+        )
     if tracker := current_progressive_tracker():
         tracker.update_subprogress("mesh_ports", 0.5, "构建地回流网格与过孔连接")
     gnd_net = ident.primary_gnd_net
 
-    aggressors = list(cfg.aggressors) if cfg.aggressors is not None else list(ident.aggressors)
-    victims = list(cfg.victims) if cfg.victims is not None else list(ident.victims)
+    aggressors = [
+        replace(a)
+        for a in (cfg.aggressors if cfg.aggressors is not None else ident.aggressors)
+    ]
+    victims = [
+        replace(v)
+        for v in (cfg.victims if cfg.victims is not None else ident.victims)
+    ]
     decaps = list(cfg.decaps) if cfg.decaps is not None else list(ident.decaps)
 
     active_aggs = [a for a in aggressors if a.enabled]
@@ -5372,22 +6005,192 @@ def _prepare_scan(
         }
 
     mesh = _build_gnd_mesh(board, gnd_net, decaps, ref_anchor, cfg, discretization)
+    antipad_radius_cells = max(1, int(math.ceil(1.15 / max(min(mesh.dx_mm, mesh.dy_mm), 0.1))))
+
+    port_gnd_pads: dict[str, list[Pad]] = {}
+    for pad in board.pads:
+        if pad.refdes and pad.net == gnd_net:
+            port_gnd_pads.setdefault(pad.refdes, []).append(pad)
+
+    # If the auto-selected 0V reference pad happened to land on a tiny disconnected pour
+    # stub at the current raster pitch while the dominant ground plane holds the enabled
+    # aggressors, re-anchor onto a GND pad on the dominant component so the entire board
+    # does not unnecessarily remesh or lose DC reference.
+    if cfg.reference_point is None and len(mesh.dc_labels) > 0:
+        dc_counts = np.bincount(mesh.dc_labels)
+        cur_ref_label = int(mesh.dc_labels[mesh.ref_gnd_nodes[0]])
+        dom_label = int(np.argmax(dc_counts))
+        if (
+            len(dc_counts) > 1
+            and cur_ref_label != dom_label
+            and dc_counts[cur_ref_label] < 0.25 * dc_counts[dom_label]
+            and dc_counts[dom_label] >= 0.5 * mesh.n_gnd_nodes
+        ):
+            raw_agg_hits = [
+                _nearest_active_node(
+                    mesh.active_mask,
+                    mesh.node_id,
+                    mesh.layer_names,
+                    mesh.x_coords_mm,
+                    mesh.y_coords_mm,
+                    a.layer,
+                    a.x_mm,
+                    a.y_mm,
+                )
+                for a in active_aggs
+            ]
+            agg_node_set = {h[0] for h in raw_agg_hits if h is not None}
+            agg_on_dom = sum(
+                1 for h in raw_agg_hits if h is not None and int(mesh.dc_labels[h[0]]) == dom_label
+            )
+            agg_on_cur = sum(
+                1
+                for h in raw_agg_hits
+                if h is not None and int(mesh.dc_labels[h[0]]) == cur_ref_label
+            )
+            if agg_on_dom > agg_on_cur:
+                agg_ref_set = {a.refdes for a in active_aggs if a.refdes}
+                comp_by_ref = {c.refdes: c for c in board.components if c.refdes}
+                orig_refdes = str(ref_anchor.get("refdes", "") or "").strip()
+                ax0, ay0 = active_aggs[0].x_mm, active_aggs[0].y_mm
+                best_reanchor: tuple[int, float, Pad, tuple[int, int, int, int], str] | None = None
+                for pad in board.pads:
+                    if pad.net != gnd_net or not pad.refdes:
+                        continue
+                    pl_name = _pad_copper_layer(pad, mesh.layer_names)
+                    cand = _nearest_active_node(
+                        mesh.active_mask,
+                        mesh.node_id,
+                        mesh.layer_names,
+                        mesh.x_coords_mm,
+                        mesh.y_coords_mm,
+                        pl_name,
+                        pad.x_mm,
+                        pad.y_mm,
+                    )
+                    if (
+                        cand is None
+                        or int(mesh.dc_labels[cand[0]]) != dom_label
+                        or cand[0] in agg_node_set
+                    ):
+                        continue
+                    c_obj = comp_by_ref.get(pad.refdes)
+                    if pad.refdes == orig_refdes:
+                        tier = 0
+                    elif _is_connector_component(pad.refdes, c_obj) and pad.refdes not in agg_ref_set:
+                        tier = 1
+                    elif pad.refdes not in agg_ref_set:
+                        tier = 2
+                    else:
+                        tier = 3
+                    # Prefer same refdes / connector, then farthest from primary aggressor for clean 0V ref
+                    dist = math.hypot(pad.x_mm - ax0, pad.y_mm - ay0)
+                    score = (tier, -dist)
+                    if best_reanchor is None or score < (best_reanchor[0], best_reanchor[1]):
+                        best_reanchor = (tier, -dist, pad, cand, pl_name)
+                if best_reanchor is not None:
+                    _, _, r_pad, (new_ref_idx, new_ref_li, new_ref_r, new_ref_c), new_pl = best_reanchor
+                    mesh.ref_gnd_nodes = np.array([new_ref_idx], dtype=np.int32)
+                    ref_anchor = {
+                        "label": f"{r_pad.refdes}.{r_pad.pin} ({gnd_net} 0V 参考)",
+                        "refdes": r_pad.refdes,
+                        "pin": r_pad.pin,
+                        "layer": new_pl,
+                        "x_mm": round(float(r_pad.x_mm), 3),
+                        "y_mm": round(float(r_pad.y_mm), 3),
+                    }
+                    # Recompute cavity rail anchors around the updated 0V reference node.
+                    n_ideal_start = mesh.n_gnd_nodes + len(mesh.planes.coords)
+                    new_anchors = list(
+                        range(n_ideal_start, n_ideal_start + len(mesh.ideal_rails))
+                    )
+                    for rail in mesh.planes.rails:
+                        if not _is_dc_supply_rail_net(board, rail) or _is_phase_node_name(rail):
+                            continue
+                        port = mesh.planes.port(
+                            new_ref_li,
+                            new_ref_r,
+                            new_ref_c,
+                            rail,
+                            max_radius_cells=antipad_radius_cells,
+                        )
+                        if port < 0 and r_pad.refdes:
+                            for p in board.pads:
+                                if p.refdes == r_pad.refdes and p.net == rail:
+                                    p_ln = _pad_copper_layer(p, mesh.layer_names)
+                                    p_li = (
+                                        mesh.layer_names.index(p_ln)
+                                        if p_ln in mesh.layer_names
+                                        else new_ref_li
+                                    )
+                                    p_c = int(
+                                        np.clip(
+                                            np.argmin(np.abs(mesh.x_coords_mm - p.x_mm)),
+                                            0,
+                                            len(mesh.x_coords_mm) - 1,
+                                        )
+                                    )
+                                    p_r = int(
+                                        np.clip(
+                                            np.argmin(np.abs(mesh.y_coords_mm - p.y_mm)),
+                                            0,
+                                            len(mesh.y_coords_mm) - 1,
+                                        )
+                                    )
+                                    port = mesh.planes.port(
+                                        p_li, p_r, p_c, rail, max_radius_cells=antipad_radius_cells
+                                    )
+                                    if port >= 0:
+                                        break
+                        if port >= 0:
+                            new_anchors.append(port)
+                    mesh.ref_cav_nodes = np.array(sorted(set(new_anchors)), dtype=np.int32)
 
     # Map aggressor & victim ports onto active GND (and cavity) mesh nodes.
-    antipad_radius_cells = max(1, int(math.ceil(1.15 / max(min(mesh.dx_mm, mesh.dy_mm), 0.1))))
-    decap_rails = {c.power_net for c in mesh.decap_specs}
-    cap_pf_by_rail: dict[str, float] = {}
-    for pair in mesh.planes.pairs:
-        for r_net in pair.get("nets", ()):
-            if r_net in mesh.planes.rails:
-                cap_pf_by_rail[r_net] = cap_pf_by_rail.get(r_net, 0.0) + float(
-                    pair.get("capacitance_pf", 0.0)
+    # Validate power-cavity binding per electrical CONNECTED COMPONENT of mesh.planes (not just
+    # by rail name), so an unanchored 1-cell raster fragment with ~0.05 pF and zero decaps never
+    # receives -1 A and produces a 300 GOhm 1/(omega*C) open-circuit artifact.
+    n_plane = len(mesh.planes.coords)
+    cav_comp_labels: np.ndarray | None = None
+    valid_cav_comps: set[int] = set()
+    if n_plane > 0:
+        pu = np.r_[mesh.planes.h_u, mesh.planes.via_u] - mesh.n_gnd_nodes
+        pv = np.r_[mesh.planes.h_v, mesh.planes.via_v] - mesh.n_gnd_nodes
+        p_graph = csr_matrix(
+            (np.ones(len(pu), dtype=np.int8), (pu, pv)), shape=(n_plane, n_plane)
+        )
+        _, cav_comp_labels = connected_components(p_graph, directed=False, return_labels=True)
+        for cid in mesh.ref_cav_nodes:
+            local = int(cid) - mesh.n_gnd_nodes
+            if 0 <= local < n_plane:
+                valid_cav_comps.add(int(cav_comp_labels[local]))
+        for dv_node in mesh.decap_v:
+            local = int(dv_node) - mesh.n_gnd_nodes
+            if 0 <= local < n_plane:
+                valid_cav_comps.add(int(cav_comp_labels[local]))
+        if len(mesh.planes.cap_f) > 0:
+            lu = mesh.planes.cap_u - mesh.n_gnd_nodes
+            lv = mesh.planes.cap_v - mesh.n_gnd_nodes
+            pf = mesh.planes.cap_f * 1.0e12
+            n_comp = int(np.max(cav_comp_labels)) + 1
+            cap_pf_comp = np.zeros(n_comp, dtype=np.float64)
+            mu = (lu >= 0) & (lu < n_plane)
+            if np.any(mu):
+                np.add.at(cap_pf_comp, cav_comp_labels[lu[mu]], pf[mu])
+            mv = (lv >= 0) & (lv < n_plane)
+            if np.any(mv):
+                same = (
+                    mu
+                    & mv
+                    & (
+                        cav_comp_labels[np.clip(lu, 0, n_plane - 1)]
+                        == cav_comp_labels[np.clip(lv, 0, n_plane - 1)]
+                    )
                 )
-    anchored_rails = {
-        mesh.planes.rails[int(mesh.planes.rail_id[tuple(mesh.planes.coords[cid - mesh.n_gnd_nodes])]) - 1]
-        for cid in mesh.ref_cav_nodes
-        if mesh.n_gnd_nodes <= int(cid) < mesh.n_gnd_nodes + len(mesh.planes.coords)
-    } | set(mesh.ideal_rails)
+                mv_add = mv & ~same
+                if np.any(mv_add):
+                    np.add.at(cap_pf_comp, cav_comp_labels[lv[mv_add]], pf[mv_add])
+            valid_cav_comps.update(int(c) for c in np.flatnonzero(cap_pf_comp >= 20.0))
 
     agg_gnd_nodes_l: list[int] = []
     agg_cav_nodes_l: list[int] = []
@@ -5399,10 +6202,6 @@ def _prepare_scan(
     # instead of the copper return path. Prefer another GND pin of the same part on the
     # referenced copper, then referenced copper on the same layer touching the pad outline.
     ref_label = int(mesh.dc_labels[mesh.ref_gnd_nodes[0]])
-    port_gnd_pads: dict[str, list[Pad]] = {}
-    for pad in board.pads:
-        if pad.refdes and pad.net == gnd_net:
-            port_gnd_pads.setdefault(pad.refdes, []).append(pad)
     cell_diag_mm = math.hypot(mesh.dx_mm, mesh.dy_mm)
 
     def _referenced_hit(port, hit):
@@ -5430,9 +6229,12 @@ def _prepare_scan(
                 float(pad.x_mm), float(pad.y_mm), pad.pin, p_layer
             )
             return cand
+        pad_ref = port.refdes or ""
+        if pad_ref not in port_gnd_pads and port.pin and "." in str(port.pin):
+            pad_ref = str(port.pin).split(".", 1)[0]
         own = [
             p
-            for p in port_gnd_pads.get(port.refdes or "", ())
+            for p in port_gnd_pads.get(pad_ref, ())
             if math.hypot(p.x_mm - port.x_mm, p.y_mm - port.y_mm) < 1e-3
         ]
         if not own:
@@ -5454,6 +6256,35 @@ def _prepare_scan(
             if d2[k] <= snap_radius_mm**2:
                 return int(ids[k]), int(ll[k]), int(rr[k]), int(cc[k])
         return hit
+
+    def _find_valid_same_rail_cav(layer_i: int, row_i: int, col_i: int, r_id: int) -> int:
+        if cav_comp_labels is None or r_id <= 0 or not valid_cav_comps:
+            return -1
+        ny_p, nx_p = mesh.planes.rail_id.shape[1:]
+        r0 = max(0, row_i - antipad_radius_cells)
+        r1 = min(ny_p, row_i + antipad_radius_cells + 1)
+        c0 = max(0, col_i - antipad_radius_cells)
+        c1 = min(nx_p, col_i + antipad_radius_cells + 1)
+        sub_rid = mesh.planes.rail_id[:, r0:r1, c0:c1]
+        sub_nodes = mesh.planes.nodes[:, r0:r1, c0:c1]
+        ll, rr, cc = np.nonzero(sub_rid == r_id)
+        if not len(ll):
+            return -1
+        best_score: tuple[int, int] | None = None
+        best_node = -1
+        for k in range(len(ll)):
+            node = int(sub_nodes[ll[k], rr[k], cc[k]])
+            local = node - mesh.n_gnd_nodes
+            if 0 <= local < n_plane and int(cav_comp_labels[local]) in valid_cav_comps:
+                dr = int(r0 + rr[k]) - row_i
+                dc = int(c0 + cc[k]) - col_i
+                dist2 = dr * dr + dc * dc
+                if dist2 <= antipad_radius_cells * antipad_radius_cells:
+                    sc = (dist2, abs(int(ll[k]) - layer_i))
+                    if best_score is None or sc < best_score:
+                        best_score = sc
+                        best_node = node
+        return best_node
 
     for agg in active_aggs:
         hit = _nearest_active_node(
@@ -5488,17 +6319,15 @@ def _prepare_scan(
             cav_idx = mesh.planes.port(
                 li, r_a, c_a, power, max_radius_cells=antipad_radius_cells
             )
-            if cav_idx >= mesh.n_gnd_nodes and cav_idx < mesh.n_gnd_nodes + len(mesh.planes.coords):
-                c_pos = tuple(mesh.planes.coords[cav_idx - mesh.n_gnd_nodes])
-                r_id = int(mesh.planes.rail_id[c_pos])
-                r_name = mesh.planes.rails[r_id - 1] if 1 <= r_id <= len(mesh.planes.rails) else ""
-                if (
-                    r_name
-                    and r_name not in anchored_rails
-                    and r_name not in decap_rails
-                    and cap_pf_by_rail.get(r_name, 0.0) < 20.0
-                ):
-                    cav_idx = -1
+            if (
+                cav_comp_labels is not None
+                and mesh.n_gnd_nodes <= cav_idx < mesh.n_gnd_nodes + n_plane
+            ):
+                local = cav_idx - mesh.n_gnd_nodes
+                if int(cav_comp_labels[local]) not in valid_cav_comps:
+                    c_pos = tuple(mesh.planes.coords[local])
+                    r_id = int(mesh.planes.rail_id[c_pos])
+                    cav_idx = _find_valid_same_rail_cav(li, r_a, c_a, r_id)
         agg_cav_nodes_l.append(cav_idx)
 
         # Resolve balanced signal-loop receiver GND node for routed high-speed signals.
@@ -6076,7 +6905,12 @@ def solve_gnd_return_noise_scan(
             finer_cfg = replace(base_cfg, dx_mm=max(0.5, 0.5 * setup.cfg.dx_mm))
             try:
                 finer = _prepare_scan(
-                    board, finer_cfg, intent=intent, pinout=pinout, port_cache=port_cache,
+                    board,
+                    finer_cfg,
+                    intent=intent,
+                    pinout=pinout,
+                    port_cache=port_cache,
+                    precomputed_ident=setup.ident,
                 )
             except ValueError:
                 finer = None
@@ -6089,6 +6923,37 @@ def solve_gnd_return_noise_scan(
                         f"{m1.dx_mm:g} mm 以解析焊盘连接。"
                     )
                     setup = finer
+    # If an auto-identified secondary aggressor still sits on an unresolved coarse-grid island
+    # while primary aggressor(s) are referenced, deactivate the floating secondary source rather
+    # than discarding DC metrics for the entire board (explicit user aggressors are never dropped).
+    if config is None or config.aggressors is None:
+        m_cur = setup.mesh
+        ref_cur = m_cur.dc_labels[m_cur.ref_gnd_nodes[0]]
+        enabled_aggs = [a for a in setup.aggressors if a.enabled]
+        float_flags = [int(m_cur.dc_labels[n]) != int(ref_cur) for n in setup.agg_gnd_nodes]
+        if any(float_flags) and not all(float_flags):
+            keep_idx = [i for i, fl in enumerate(float_flags) if not fl]
+            dropped_ids = [
+                a.port_id for a, fl in zip(enabled_aggs, float_flags, strict=True) if fl
+            ]
+            for a, fl in zip(enabled_aggs, float_flags, strict=True):
+                if fl:
+                    a.enabled = False
+            setup = replace(
+                setup,
+                agg_gnd_nodes=setup.agg_gnd_nodes[keep_idx],
+                agg_cav_nodes=setup.agg_cav_nodes[keep_idx],
+                trace_stencils=[setup.trace_stencils[i] for i in keep_idx],
+            )
+            m_cur.agg_port_gnd_nodes = m_cur.agg_port_gnd_nodes[keep_idx]
+            m_cur.agg_ret_gnd_nodes = m_cur.agg_ret_gnd_nodes[keep_idx]
+            if m_cur.vic_ref_gnd_nodes.ndim == 2 and m_cur.vic_ref_gnd_nodes.shape[1] == len(
+                float_flags
+            ):
+                m_cur.vic_ref_gnd_nodes = m_cur.vic_ref_gnd_nodes[:, keep_idx]
+            setup.ident.notes.append(
+                f"已自动跳过在当前网格下与参考地不连通的次级注入端：{', '.join(dropped_ids)}。"
+            )
     cfg, ident, mesh = setup.cfg, setup.ident, setup.mesh
     ref_anchor, gnd_net = setup.ref_anchor, ident.primary_gnd_net
     aggressors, victims = setup.aggressors, setup.victims
@@ -6177,13 +7042,29 @@ def solve_gnd_return_noise_scan(
     # when independent workers are available. Keep narrow-band LU reuse.
     ac_min = min((f for f in frequencies_hz if f > 0), default=0)
     narrow_band = ac_min > 0 and max(frequencies_hz) <= 1.25 * ac_min
+    n_modes = (
+        ac_pattern.modes.shape[1]
+        if (ac_pattern is not None and ac_pattern.modes is not None)
+        else 0
+    )
+    hard_stop = (
+        executor.timeout_s is not None
+        or current_cancel.get() is not None
+        or current_deadline.get() is not None
+    )
     parallel_direct = (
         cfg.sweep_solver == "auto"
         and not narrow_band
-        and n_agg >= 4
         and unknowns >= 2_000
-        and plan.backend == "process"
         and plan.workers > 1
+        and (
+            (plan.backend == "process" and n_agg >= 4)
+            or (
+                unknowns >= 2_500
+                and (n_agg >= 3 or n_modes >= 8)
+                and (plan.backend == "process" or (plan.backend == "thread" and not hard_stop))
+            )
+        )
     )
     prefer_krylov = (
         ac_pattern is not None
@@ -6203,7 +7084,7 @@ def solve_gnd_return_noise_scan(
     parallel = (
         not prefer_krylov
         and cfg.sweep_solver != "krylov"
-        and (executor.budget is not None or plan.backend == "process")
+        and (parallel_direct or executor.budget is not None or plan.backend == "process")
         and plan.backend != "serial"
     )
     use_krylov = (
@@ -6591,6 +7472,8 @@ def solve_gnd_return_noise_scan(
         else None
     )
     profile_trace_layer: str | None = None
+    trace_pts_candidate: list[tuple[float, float]] | None = None
+    trace_layer_candidate: str | None = None
     if len(active_aggs[0].trace_path_mm) >= 2:
         pts_prof = list(active_aggs[0].trace_path_mm)
         if math.hypot(
@@ -6599,8 +7482,14 @@ def solve_gnd_return_noise_scan(
             pts_prof[0][0] - active_aggs[0].x_mm, pts_prof[0][1] - active_aggs[0].y_mm
         ):
             pts_prof = pts_prof[::-1]
-        profile_path = pts_prof
-        profile_trace_layer = active_aggs[0].trace_layer or active_aggs[0].layer
+        cand_layer = active_aggs[0].trace_layer or active_aggs[0].layer
+        if _trace_path_has_gnd_span(mesh, pts_prof, cand_layer):
+            trace_pts_candidate = pts_prof
+            trace_layer_candidate = cand_layer
+
+    if trace_pts_candidate is not None:
+        profile_path = trace_pts_candidate
+        profile_trace_layer = trace_layer_candidate
         profile_label = f"沿高速/开关走线 {active_aggs[0].associated_net} 投影路径"
     elif (
         worst_vic is not None

@@ -96,7 +96,8 @@ _NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _TOL = {"B": 1, "C": 1, "D": 1, "F": 1, "G": 2, "J": 5, "K": 10, "M": 20, "Z": 20}
 _MATERIAL = re.compile(
     r"C[0O]G|NP[0O]|X[57]R|X6S|Y5V|AL[_-]?ELEC|TANTAL(?:UM)?|POLYMER|ELECTROLYTIC|"
-    r"FILM|SOLID[_-]?POLYMER|POSCAP|OS-?CON|CBB|MKP|聚合物|固态|钽|铝电解|电解|薄膜",
+    r"FILM|SOLID[_-]?POLYMER|POSCAP|OS-?CON|CBB|MKP|MKS\d?|FKP\d?|WIMA|"
+    r"NICHICON|ELNA|RUBYCON|SILMIC|聚合物|固态|钽|铝电解|电解|薄膜|聚丙烯|涤纶|云母",
     re.I,
 )
 
@@ -279,9 +280,9 @@ def _normalize_dielectric_token(raw: str) -> str:
         return "POLYMER"
     if any(k in tok for k in ("TANT", "钽")):
         return "TANTALUM"
-    if any(k in tok for k in ("ELEC", "AL_ELEC", "铝电解", "电解")):
+    if any(k in tok for k in ("ELEC", "AL_ELEC", "NICHICON", "ELNA", "RUBYCON", "SILMIC", "铝电解", "电解")):
         return "AL_ELEC"
-    if any(k in tok for k in ("FILM", "CBB", "MKP", "薄膜")):
+    if any(k in tok for k in ("FILM", "CBB", "MKP", "MKS", "FKP", "WIMA", "薄膜", "聚丙烯", "涤纶", "云母")):
         return "FILM"
     return tok or "unknown"
 
@@ -830,6 +831,7 @@ def capacitor_fields(comp: Component) -> CapFields:
         cat_match.params if (cat_match is not None and cat_match.category == "passive_mlcc") else {}
     )
 
+    title_text = get("title", "name")
     product_no_tol = re.sub(
         r"(?:±|\+/-)\s*\d+(?:\.\d+)?\s*[pnuµμ]?F\b", " ", product, flags=re.I
     )
@@ -844,6 +846,16 @@ def capacitor_fields(comp: Component) -> CapFields:
         eia_m := re.match(r"^\s*([1-9]\d[0-7])\s*(?:[/, ]\s*\d+(?:\.\d+)?\s*V|$)", primary, re.I)
     ):
         nominal = reactive(eia_m[1])
+    if not nominal and title_text:
+        # EasyEDA Pro libraries frequently store capacitance in device `title` (e.g. '4.7uF_C0805', '0.1u', '220uF').
+        nominal = reactive(title_text)
+        if not nominal:
+            for tok in re.split(r"[\s_,/]+", title_text):
+                if re.search(r"[pnuµμm]f?$|\d[pnuµμ]\d", tok, re.I):
+                    cand = reactive(tok)
+                    if cand is not None:
+                        nominal = cand
+                        break
     if nominal and coded[0] and not math.isclose(nominal, coded[0], rel_tol=1e-6):
         coded = (None,) * 5
         evidence = "conflicting_part_ignored"
@@ -854,7 +866,7 @@ def capacitor_fields(comp: Component) -> CapFields:
 
     explicit = get("ratedvoltage", "ratedvoltagev", "voltagerating", "voltage", "额定电压", "耐压")
     rated = quantity(explicit, "V(?:DC)?", bare=True)
-    text = " ".join((primary, product))
+    text = " ".join((primary, product, title_text))
     if not rated:
         matched = re.search(
             r"(?:额定电压|耐压|rated voltage)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*V", text, re.I

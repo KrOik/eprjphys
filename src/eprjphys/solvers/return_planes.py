@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -11,6 +12,11 @@ from shapely.ops import unary_union
 
 from eprjphys.core.intent import is_power_net_name
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.net_classification import (
+    is_config_or_control_net,
+    is_switching_power_node_name,
+    is_unassigned_net_name,
+)
 from eprjphys.solvers.mesh_25d import (
     CopperMesh,
     ViaClearances,
@@ -24,10 +30,30 @@ from eprjphys.solvers.mesh_25d import (
 MU_0 = 4e-7 * math.pi
 EPS_0 = 8.854_187_812_8e-12
 
+_NON_DC_PLANE_RE = re.compile(
+    r"(?:^|[_.\-])(?:"
+    r"V?SW[AB]|LX[AB]|PH[ABC]|PHASE[_.\-]?[ABCUVW0-9]+|"
+    r"M\d*_[UVW]OUT|MOT(?:OR)?[_.\-]?[ABCUVW0-9]+|SH[_.\-]?[ABC12]\w*|"
+    r"V?BOOT\d*|V?BST\d*|CBOOT\d*|CBST\d*|BS|"
+    r"VB[_.\-]?[ABC123]|VS[_.\-]?[ABC123]|HO[_.\-]?[ABC123]?|LO[_.\-]?[ABC123]?|"
+    r"GH[_.\-]?[ABC123]?|GL[_.\-]?[ABC123]?|"
+    r"U3[TR]X\w*|SSTX\w*|SSRX\w*|SGMII\w*|PCIE\w*|MDI\w*"
+    r")(?:$|[_.\-\d+-])|^(?:OUT[12]|[UVW])(?:$|[_.\-])",
+    re.I,
+)
+
 
 def is_power(board: BoardGeometry, net: str) -> bool:
+    if (
+        not net
+        or is_unassigned_net_name(net)
+        or is_config_or_control_net(net)
+        or is_switching_power_node_name(net)
+        or _NON_DC_PLANE_RE.search(net)
+    ):
+        return False
     return bool(
-        net and ((net in board.nets and board.nets[net].is_power) or is_power_net_name(net))
+        (net in board.nets and board.nets[net].is_power) or is_power_net_name(net)
     )
 
 
@@ -142,7 +168,7 @@ def build_planes(
                     <= max(names.index(v.start_layer), names.index(v.end_layer))
                 ]
                 clearances[li] = ViaClearances(vias, clearance_mm)
-            geom = clearances[li].subtract(geom, net, quad_segs=16)
+            geom = clearances[li].subtract(geom, net, quad_segs=8)
         mask = _rasterize_geometry(geom, x, y, dx, dy)
         rail[li, mask & ~copper.copper_mask[li] & (rail[li] == 0)] = rails.index(net) + 1
     coords = np.argwhere(rail)
