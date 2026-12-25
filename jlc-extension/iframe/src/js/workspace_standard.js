@@ -51,16 +51,35 @@
       });
       function show(value) {
         views.set(id,value);
+        // A section shared by two views (e.g. the signoff guide) stays in one DOM location.
+        const visible = new Set(tabs.find(([name])=>name===value)?.slice(2));
         tabs.forEach(([name,,...parts],i)=>{
           const match = name === value;
           buttons[i].classList.toggle('active',match);
           buttons[i].setAttribute('aria-pressed',String(match));
-          parts.forEach(el=>el?.classList.toggle('wb-inactive',!match));
+          parts.forEach(el=>el?.classList.toggle('wb-inactive',!visible.has(el)));
         });
       }
       const wanted = views.get(id);
       if (tabs.length) show(tabs.some(([key])=>key===wanted) ? wanted : tabs[0][0]);
       return bar;
+    }
+
+    function notifyLayoutChange(ws, source) {
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+        Bus.emit('layout:change', { ws, source });
+      }
+      if (ws === 'gnd' && typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.redraw === 'function') {
+        GndWorkbench.redraw();
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (ws === 'gnd' && typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.redraw === 'function') {
+            GndWorkbench.redraw();
+          }
+          try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+        });
+      }
     }
 
     function review(root) {
@@ -69,7 +88,9 @@
       const filters = root.querySelector('.ws-rev-filters');
       const tolerance = $('wsRevMoveTol').closest('label');
       const layerChecks = filters.querySelector('.ws-rev-chk-group');
-      const opts = toggle('wbReviewOptions','对比设置',[tolerance,layerChecks]);
+      const opts = toggle('wbReviewOptions','对比设置',[tolerance,layerChecks],()=>{
+        notifyLayoutChange('review','wbReviewOptions');
+      });
       $('wsRevLabels').after(opts);
       // Surface change counts beside the drawing, even with filters closed.
       if (state.vcs.diffData) {
@@ -144,7 +165,7 @@
       const issues = root.querySelector('.so-findings-controls')?.closest('section');
       const empty = root.querySelector(':scope > .eds-empty');
       const bar = sections('wbSignoff','硬件签核视图',[
-        ['overview','签核总览',empty,stages,issues],
+        ['overview','签核总览',empty,stages,issues,guide],
         ['metrics','关键指标',kpis],
         ['checks','单项检查',actions,gates,collision],
         ['guide','流程说明',guide],
@@ -152,7 +173,6 @@
       root.prepend(bar);
       if (guide?.tagName==='DETAILS') {
         bar.querySelector('#wbSignoff-guide').addEventListener('click',()=>{guide.open=true;});
-        if (standard() && views.get('wbSignoff') === 'guide') guide.open = true;
       }
     }
     const panels = { review, signoff, versions, analytics };
@@ -218,12 +238,15 @@
       const options = toggle('wbGndOptions','求解设置',[
         ...controls.querySelectorAll('.v-sep,.check-wrap'),
         $('gndDxSelect').closest('.field-group'),$('gndMeshInfo'),$('gndAdvSolverDrawer'),
-      ]);
+      ],()=>{
+        notifyLayoutChange('gnd','wbGndOptions');
+      });
       $('gndFmaxSelect').closest('.field-group').after(options);
       const map = $('gndMapPane');
       const dock = map.querySelector('.gnd-result-dock');
       const dockButton = toggle('wbGndDock','场图设置',[],()=>{
         map.classList.toggle('wb-show-dock',views.get('wbGndDock'));
+        notifyLayoutChange('gnd','wbGndDock');
       });
       $('btnGndFit').before(dockButton);
       const tabs = sections('wbField','场图控制',[

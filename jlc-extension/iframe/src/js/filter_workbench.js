@@ -42,6 +42,9 @@
       chipOverrides: {}, // { [chipId]: boolean }
       lastEsdResult: null,
       detectedPorts: [],
+      detectedFilters: [],
+      leftCollapsed: false,
+      detectedPortsCollapsed: false,
     };
 
     let statusTimer = null;
@@ -1167,6 +1170,31 @@
             if (t && t.net) pushNet(t.net);
           });
         }
+        if (state.pcbScene && Array.isArray(state.pcbScene.components)) {
+          const padNetsByRef = new Map();
+          (Array.isArray(state.pcbScene.pads) ? state.pcbScene.pads : []).forEach((pad) => {
+            if (!pad || !pad.ref || !pad.net) return;
+            if (!padNetsByRef.has(pad.ref)) padNetsByRef.set(pad.ref, new Set());
+            padNetsByRef.get(pad.ref).add(pad.net);
+          });
+          state.pcbScene.components.forEach((c) => {
+            if (!c) return;
+            const ref = String(c.refdes || c.ref || '').trim();
+            const nets = ref && padNetsByRef.has(ref) ? Array.from(padNetsByRef.get(ref)) : (Array.isArray(c.nets) ? c.nets : []);
+            pushComp(Object.assign({}, c, { refdes: ref, nets }));
+          });
+        }
+        if (state.intentData && typeof state.intentData === 'object') {
+          if (Array.isArray(state.intentData.series_links)) {
+            summary.series_links = state.intentData.series_links.slice();
+          }
+          if (state.intentData.models && state.intentData.models.capacitors) {
+            summary.capModels = state.intentData.models.capacitors;
+          }
+          if (Array.isArray(state.intentData.rails)) {
+            summary.rails = (summary.rails || []).concat(state.intentData.rails);
+          }
+        }
         if (state.railRolesByNet && typeof state.railRolesByNet === 'object') {
           Object.entries(state.railRolesByNet).forEach(([netName, comps]) => {
             pushNet(netName);
@@ -1183,12 +1211,78 @@
       return summary;
     }
 
+    function refreshDetectedFilters() {
+      const viewEl = $('fltViewFilter');
+      if (!viewEl || typeof FilterEsdCalc.detectBoardFilterNetworks !== 'function') return;
+      let bar = $('fltDetectedFiltersBar');
+      if (!bar) {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+        bar = document.createElement('div');
+        bar.id = 'fltDetectedFiltersBar';
+        bar.className = 'flt-context-bar flt-detected-filters-bar';
+        bar.innerHTML =
+          '<span class="flt-context-title">当前 PCB 识别到的滤波网络：</span>' +
+          '<div class="flt-detected-list" id="fltDetectedFiltersList"></div>';
+        const ctxBar = $('fltFilterContextBar');
+        if (ctxBar && ctxBar.parentNode === viewEl) {
+          if (typeof ctxBar.insertAdjacentElement === 'function') ctxBar.insertAdjacentElement('afterend', bar);
+          else if (typeof viewEl.insertBefore === 'function') viewEl.insertBefore(bar, ctxBar.nextSibling || null);
+        } else if (typeof viewEl.prepend === 'function') {
+          viewEl.prepend(bar);
+        } else if (typeof viewEl.appendChild === 'function') {
+          viewEl.appendChild(bar);
+        }
+        bar.addEventListener('click', (ev) => {
+          const btn = ev.target.closest('[data-detected-flt-idx]');
+          if (!btn) return;
+          const item = fState.detectedFilters[Number(btn.dataset.detectedFltIdx)];
+          if (!item) return;
+          fState.activeFilterPreset = '';
+          fState.filterCfg = Object.assign(
+            FilterEsdCalc.sanitizeConfigForTopology(fState.filterCfg, item.topology),
+            item.params,
+            { topology: item.topology },
+          );
+          syncFilterInputsFromState();
+          renderFilterView();
+          showStatus('已从当前 PCB 载入滤波网络「' + item.label + '」。', 'ok');
+        });
+      }
+      const summary = buildMergedBoardSummary();
+      const filters = FilterEsdCalc.detectBoardFilterNetworks(summary);
+      fState.detectedFilters = filters;
+      const listEl = $('fltDetectedFiltersList');
+      if (!listEl) return;
+      if (!filters.length) {
+        bar.hidden = true;
+        return;
+      }
+      bar.hidden = false;
+      const provPill = (typeof EpProvenance !== 'undefined' && EpProvenance)
+        ? EpProvenance.pillHtml({ source: 'board_attribute', basis: '从当前 PCB 拓扑与器件值自动识别' })
+        : '';
+      listEl.innerHTML = filters
+        .map((flt, idx) =>
+          '<button type="button" class="flt-port-pill" data-detected-flt-idx="' + idx + '" title="' + esc(flt.detail) + '">' +
+          '<strong>' + esc(flt.label) + '</strong>' +
+          '<span>载入参数</span>' +
+          provPill +
+          '</button>'
+        )
+        .join('');
+    }
+
     function refreshDetectedPorts() {
+      refreshDetectedFilters();
       const listEl = $('fltDetectedPortsList');
       if (!listEl) return;
       const summary = buildMergedBoardSummary();
       const ports = FilterEsdCalc.detectBoardExternalPorts(summary);
       fState.detectedPorts = ports;
+      const countEl = $('fltDetectedPortsCount');
+      if (countEl) {
+        countEl.textContent = ports.length ? '(' + ports.length + ')' : '';
+      }
       if (!ports.length) {
         const hasBoard = typeof state !== 'undefined' && state && Boolean(state.boardToken || state.filename);
         listEl.innerHTML = hasBoard
@@ -1197,12 +1291,17 @@
         return;
       }
       listEl.innerHTML = ports
-        .map((p, idx) =>
-          '<button type="button" class="flt-port-pill" data-detected-idx="' + idx + '" title="' + esc(p.detail) + '">' +
-          '<strong>' + esc(p.sourceLabel) + '</strong>' +
-          '<span>' + esc(p.presetName) + ' · 载入参数</span>' +
-          '</button>'
-        )
+        .map((p, idx) => {
+          const stCls = p.protectionStatus === 'protected' ? 'flt-port-status-ok' : 'flt-port-status-miss';
+          const stHtml = p.protectionSummary
+            ? '<span class="' + stCls + '">' + esc(p.protectionSummary) + '</span>'
+            : '';
+          return '<button type="button" class="flt-port-pill" data-detected-idx="' + idx + '" title="' + esc(p.detail) + '">' +
+            '<strong>' + esc(p.sourceLabel) + '</strong>' +
+            '<span>' + esc(p.presetName) + ' · 载入</span>' +
+            stHtml +
+            '</button>';
+        })
         .join('');
     }
 
@@ -1316,9 +1415,11 @@
             '<div class="flt-rec-specs">' +
             '<span class="flt-spec-tag" title="反向截止工作电压">V_RWM ' + esc(rec.vrwm) + '</span>' +
             '<span class="flt-spec-tag" title="单线寄生结电容">Cj ' + esc(rec.cjPf) + '</span>' +
+            (rec.vcClamp ? '<span class="flt-spec-tag" title="钳位电压 Vc">Vc ' + esc(rec.vcClamp) + '</span>' : '') +
             '<span class="flt-spec-tag" title="通道数与极性">' + esc(rec.channels) + '</span>' +
             '<span class="flt-spec-tag" title="推荐常用标准封装">常用封装：' + esc(rec.pkg) + '</span>' +
             '<span class="flt-spec-tag" title="静电防护等级">' + esc(rec.esdKv) + '</span>' +
+            (rec.datasheetRef && typeof EpProvenance !== 'undefined' && EpProvenance ? EpProvenance.pillHtml({ source: 'datasheet_catalog', basis: rec.datasheetRef }) : '') +
             '</div>' +
             '<div class="flt-rec-reason">' + esc(rec.reason) + '</div>' +
             '</article>'
@@ -1453,10 +1554,13 @@
             ? 'topology'
             : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
                 ? 'silkscreen'
-                : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics')));
+                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
+                    ? 'about'
+                    : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics'))));
       if (typeof GndWorkbench !== 'undefined' && GndWorkbench) GndWorkbench.close();
       if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) TopologyWorkbench.close();
       if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
+      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
       const rail = $('edsRail');
       if (rail) {
@@ -1507,6 +1611,35 @@
       }
     }
 
+    function syncLeftCollapsed() {
+      if (panel && typeof panel.querySelectorAll === 'function') {
+        panel.querySelectorAll('.flt-workarea').forEach((wa) => {
+          wa.classList.toggle('is-left-collapsed', fState.leftCollapsed);
+        });
+      }
+      const btn = $('btnFltToggleLeft');
+      if (btn) {
+        btn.setAttribute('aria-expanded', String(!fState.leftCollapsed));
+        btn.classList.toggle('active', !fState.leftCollapsed);
+        btn.textContent = fState.leftCollapsed ? '展开参数栏 ▸' : '收起参数栏 ◂';
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => redraw());
+      } else {
+        redraw();
+      }
+    }
+
+    function syncDetectedPortsBarCollapsed() {
+      const bar = $('fltDetectedPortsBar');
+      if (bar) bar.classList.toggle('is-collapsed', fState.detectedPortsCollapsed);
+      const btn = $('btnFltTogglePortsBar');
+      if (btn) {
+        btn.setAttribute('aria-expanded', String(!fState.detectedPortsCollapsed));
+        btn.textContent = fState.detectedPortsCollapsed ? '展开 ▾' : '收起 ▴';
+      }
+    }
+
     function bind() {
       if (!panel || typeof FilterEsdCalc === 'undefined') return;
       fState.customFilterPresets = loadCustomPresets();
@@ -1519,6 +1652,29 @@
       renderFilterView();
       renderEsdView();
       refreshDetectedPorts();
+
+      if ($('btnFltToggleLeft')) {
+        $('btnFltToggleLeft').addEventListener('click', () => {
+          fState.leftCollapsed = !fState.leftCollapsed;
+          syncLeftCollapsed();
+        });
+      }
+      if (panel && typeof panel.querySelectorAll === 'function') {
+        panel.querySelectorAll('[data-flt-hide-left]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            fState.leftCollapsed = true;
+            syncLeftCollapsed();
+          });
+        });
+      }
+      if ($('btnFltTogglePortsBar')) {
+        $('btnFltTogglePortsBar').addEventListener('click', () => {
+          fState.detectedPortsCollapsed = !fState.detectedPortsCollapsed;
+          syncDetectedPortsBarCollapsed();
+        });
+      }
+      syncLeftCollapsed();
+      syncDetectedPortsBarCollapsed();
 
       if ($('btnRailFilter')) {
         $('btnRailFilter').addEventListener('click', () => open('rail'));

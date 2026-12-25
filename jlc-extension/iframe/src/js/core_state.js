@@ -189,7 +189,7 @@
     const codex = 'eprjphys kit info --codex-config stdio' + configArgs;
     return {
       uv: 'winget install --id=astral-sh.uv -e',
-      install: 'uv tool install --python 3.12 "' + wheel + '"',
+      install: 'uv tool install --python 3.12 --reinstall-package eprjphys "' + wheel + '"',
       pip: 'py -3.12 -m pip install "' + wheel + '"',
       start, config, codex,
       prompt: '请帮我安装并验证 EprjPhys ' + EXTENSION_BASE_VERSION + '。优先用同版本本地 Wheel 和 eprjphys.eext，' +
@@ -227,6 +227,8 @@
     bridgeGeneration: 0,
     requireManualBoardRead: false,
     engineVersion: '',
+    engineBlockReason: '',
+    engineInstanceId: '',
     engineBuildStamp: '',
     engineBuildTrust: null,
     boardToken: null,
@@ -509,5 +511,26 @@
     const cls = sev === 'error' ? 'err' : sev === 'warn' ? 'warn' : 'ok';
     const label = customLabel || (sev === 'error' ? '严重' : sev === 'warn' ? '警告' : '通过');
     return '<span class="badge ' + cls + '">' + escapeHtml(label) + '</span>';
+  }
+
+  function stripStandardCitations(rawText) {
+    if (rawText == null) return '';
+    let s = String(rawText);
+    if (!s) return s;
+    s = s
+      .replace(/依据(?:《[^》]*(?:华为|Huawei|IPC|国标|GB|GJB|SJ\/T)[^》]*》|(?:IPC|GB\/T|GJB|SJ\/T)[-\sA-Z0-9.]+)[^，。；\n]*[，,]\s*/gi, '')
+      .replace(/单孔\s*IPC-2152\s*孤立绝热/gi, '单孔孤立绝热')
+      .replace(/孤立单孔\s*IPC-2152\s*绝热/gi, '孤立单孔绝热')
+      .replace(/单孔\s*IPC-2152\s*估算/gi, '单孔绝热估算')
+      .replace(/不含单孔\s*IPC-2152\s*/gi, '不含单孔')
+      .replace(/IPC-2152\s*保守估算/gi, '单孔绝热保守估算')
+      .replace(/按\s*IPC-2152\s*孤立/gi, '按孤立')
+      .replace(/不是\s*IPC-2152\s*实板认证/gi, '不替代实板温升测试')
+      .replace(/《[^》]*华为[^》]*》/g, '')
+      .replace(/华为(?:单板)?\s*PCB\s*(?:工艺)?设计规范/gi, '')
+      .replace(/\bIPC-(?:[0-9]{3,4}[A-Z]?|A-[0-9]{3})(?:\s*(?:§\s*[0-9.]+|Type\s+[IVX]+))?\b/gi, '')
+      .replace(/\b(?:GB\/T|GJB|SJ\/T)\s*[0-9]+(?:[-—.][0-9]+)*\b/gi, '')
+      .replace(/^\s*(?:依据|按照|参照|根据)\s*(?:与|及|和)?\s*[，,]\s*/g, '');
+    return s;
   }
 

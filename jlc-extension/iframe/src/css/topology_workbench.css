@@ -53,6 +53,35 @@
   column-gap: var(--sp-2);
   overflow-x: visible;
 }
+.topo-query-summary {
+  display: none;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+}
+.topo-query-pill {
+  padding: 2px var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--accent-fg);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.topo-query-collapse-btn {
+  margin-left: auto;
+}
+#topoQuery.is-collapsed > :not(.topo-query-summary) {
+  display: none;
+}
+#topoQuery.is-collapsed > .topo-query-summary {
+  display: flex;
+}
 .topo-query-extra {
   display: flex;
   flex-wrap: wrap;
@@ -272,13 +301,40 @@
   overflow-wrap: anywhere;
 }
 #topoPaths {
-  flex: 0 1 46%;
-  min-height: 120px;
+  flex: 0 1 var(--topo-paths-h, 46%);
+  min-height: 80px;
   padding-bottom: var(--sp-1);
   scroll-padding-bottom: var(--sp-2);
 }
+#topoPaths.is-resized {
+  flex: 0 0 var(--topo-paths-h, 46%);
+}
+#topoPaths.is-collapsed {
+  display: none;
+}
+.wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) #topoPaths.is-resized {
+  flex: 1 1 auto;
+}
+.wb-standard #topologyWorkbenchPanel:not(.wb-has-selection) #btnTopoTogglePaths {
+  display: none;
+}
 #topoPaths + .topo-bar {
   border-top: 1px solid var(--border-seam);
+}
+.topo-details-bar {
+  position: relative;
+  overflow: visible;
+}
+.topo-paths-splitter {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 5px;
+  z-index: 4;
+}
+.topo-inspector.paths-collapsed .topo-paths-splitter {
+  display: none;
 }
 #topoDetails { flex: 1; }
 .topo-inspector details {
@@ -362,6 +418,7 @@
 .topo-product dd { margin: 0; }
 #topoDetails details {
   max-height: none;
+  overflow: visible;
   padding: var(--sp-1) 0;
 }
 #topoCategory { max-width: 18ch; }

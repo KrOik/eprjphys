@@ -22,7 +22,7 @@ def test_rail_strip_and_guide_contract() -> None:
     boot = (SRC / "js/boot.js").read_text(encoding="utf8")
     for name in ("railQuickBar", "railSelect", "railHint", "btnQuickScanRails"):
         assert html.count(f'id="{name}"') == 1
-    assert "全板体检" in html
+    assert "电源检查" in html
     assert "railPart" not in html + board and "· 6轨" not in html + board
     for selector in (".phy-canvas-guide", ".layer-role-pill", ".tab.is-net-empty"):
         assert selector in css

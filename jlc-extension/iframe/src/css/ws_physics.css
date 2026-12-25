@@ -67,6 +67,12 @@
   border-top: 4px solid currentColor;
   transition: transform var(--dur-fast) ease;
 }
+.ws-phy-params .btn[aria-expanded="true"] {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
 .ws-phy-params .btn[aria-expanded="true"]::after { transform: rotate(180deg); }
 
 .rail-hint {
@@ -212,15 +218,47 @@
   color: var(--verdict-pass-fg);
 }
 
+/* Shared Sticky Drawer Header & Collapse Control */
+.phy-drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex: 1 0 100%;
+  width: 100%;
+  margin: 0;
+  padding: var(--sp-1) 0;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.phy-drawer-title {
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+.phy-drawer-collapse {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.phy-drawer-collapse:hover {
+  color: var(--text-primary);
+}
+
 /* Collapsible Advanced Options Bar */
 .adv-bar {
   display: none;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--sp-2) var(--sp-3);
-  padding: var(--sp-1) var(--sp-2);
+  padding: 0 var(--sp-2) var(--sp-2);
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-seam);
+  max-height: clamp(140px, 26vh, 250px);
+  overflow-y: auto;
   flex-shrink: 0;
 }
 .adv-bar.show { display: flex; }
@@ -230,19 +268,37 @@
 .intent-drawer {
   display: none;
   flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-2);
+  gap: 0;
+  padding: 0;
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-seam);
-  /* Allow more rows on tall screens while leaving room for the heatmap and results. */
-  max-height: clamp(240px, 100vh - 500px, 50vh);
+  /* Cap height so the main PCB heatmap viewport always stays clearly visible. */
+  max-height: clamp(150px, 26vh, 250px);
   overflow-y: auto;
   flex-shrink: 0;
 }
 .intent-drawer.show { display: flex; }
 /* Scroll the whole drawer instead of shrinking and clipping the power tree. */
 .intent-drawer > * { flex: none; }
-.intent-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); }
+.intent-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.intent-drawer > .apt-summary,
+.intent-drawer > .intent-grid {
+  margin: var(--sp-2) var(--sp-2) 0;
+}
+.intent-drawer > :last-child {
+  margin-bottom: var(--sp-2);
+}
 .intent-path-input { width: 180px; font-family: var(--font-mono); }
 .intent-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--sp-2); }
 .intent-sec {
@@ -261,6 +317,17 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-strong);
   cursor: pointer;
+  list-style: none;
+}
+.intent-sec summary::-webkit-details-marker { display: none; }
+.intent-sec > summary > span:first-child::before {
+  content: "▸ ";
+  display: inline-block;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.intent-sec[open] > summary > span:first-child::before {
+  content: "▾ ";
 }
 .intent-sec-body { padding: var(--sp-2); font-size: var(--fs-meta); }
 .intent-sec .field-label { white-space: normal; overflow-wrap: anywhere; }
@@ -284,8 +351,9 @@
 .role-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); padding: 2px 0; }
 .role-ref { min-width: 44px; font-family: var(--font-mono); font-size: var(--fs-meta); }
 
-/* Single-Row MetricAtom KPI Strip (Tmax & dT separated) */
+/* Single-Row MetricAtom KPI Strip (Tmax & dT separated; collapsible & auto-compact with open drawer) */
 .ws-phy-kpis {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
@@ -305,6 +373,78 @@
   overflow: hidden;
 }
 
+#kpiCardDeltaT .eds-ma-head {
+  padding-right: 54px;
+}
+
+.phy-kpi-fold-btn {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  z-index: 2;
+  height: 18px;
+  padding: 0 5px;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  background: var(--bg-toolbar);
+  border-color: var(--border-control);
+}
+.phy-kpi-fold-btn:hover {
+  color: var(--text-primary);
+}
+
+.phy-kpi-compact-row {
+  display: none;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-header);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+}
+.phy-kpi-compact-row[hidden] { display: none; }
+.phy-kpi-compact-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phy-kpi-compact-summary strong {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+.phy-kpi-compact-summary strong.sev-pass { color: var(--verdict-pass-fg); }
+.phy-kpi-compact-summary strong.sev-warn { color: var(--verdict-warn-fg); }
+.phy-kpi-compact-summary strong.sev-fail { color: var(--verdict-fail-fg); }
+
+.ws-phy-kpis.is-collapsed {
+  display: flex;
+  align-items: center;
+  background: var(--bg-header);
+}
+.ws-phy-kpis.is-collapsed > .eds-metric-atom,
+.ws-phy-kpis.is-collapsed > .phy-kpi-fold-btn {
+  display: none;
+}
+.ws-phy-kpis.is-collapsed > .phy-kpi-compact-row {
+  display: flex;
+}
+
+/* Auto-compact KPI cards while a top config drawer is open so the heatmap stays generous */
+.ws-phy-root.has-open-drawer .ws-phy-kpis:not(.is-collapsed) .eds-metric-atom {
+  padding: 3px var(--sp-2);
+  gap: 0;
+}
+.ws-phy-root.has-open-drawer .ws-phy-kpis:not(.is-collapsed) .eds-ma-sub,
+.ws-phy-root.has-open-drawer .ws-phy-kpis:not(.is-collapsed) .eds-ma-chips {
+  display: none;
+}
+
 /* Main Physics Vertical Split: Hero Heatmap Canvas + Issue Sub-Nav Drawer */
 .ws-phy-split {
   flex: 1 1 auto;
@@ -319,8 +459,8 @@
 }
 
 .ws-phy-hero {
-  flex: 1.55 1 0;
-  min-height: min(160px, 55%);
+  flex: 1.6 1 0;
+  min-height: min(190px, 56%);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -328,14 +468,63 @@
   overflow: hidden;
 }
 
+.ws-phy-root.has-open-drawer .ws-phy-hero {
+  min-height: min(200px, 60%);
+}
+
 .ws-phy-issues {
   flex: 0.95 1 0;
-  min-height: min(120px, 42%);
+  min-height: min(120px, 40%);
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-recessed);
   overflow: hidden;
+}
+
+.ws-phy-root.has-open-drawer .ws-phy-issues {
+  min-height: min(100px, 34%);
+}
+
+/* In the advanced layout the configuration tools live above the plot. When
+   space runs out, scroll the workspace before the plot turns into a strip. */
+body:not(.wb-standard) .ws-phy-root { overflow-y:auto; }
+body:not(.wb-standard) .ws-phy-split { min-height:384px; }
+body:not(.wb-standard) .ws-phy-split.is-issues-folded { min-height:280px; }
+@media (max-height:640px) {
+  .ws-phy-root.has-open-drawer > :is(#intentDrawer,#advBar,#stitchDrawer) {
+    max-height:none;
+    overflow:visible;
+  }
+}
+
+/* Give an explicitly opened study priority while respecting a dragged split. */
+.ws-phy-split:not(.has-custom-split):not(.is-issues-folded):has(.si-study[open]) > .ws-phy-hero {
+  flex:0 0 36%;
+  min-height:160px;
+}
+
+.ws-phy-split.is-issues-folded > .ws-phy-hero {
+  flex: 1 1 0;
+}
+.ws-phy-split.is-issues-folded > #phySplitHandle {
+  display: none;
+}
+.ws-phy-split.is-issues-folded > .ws-phy-issues {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.ws-phy-split.is-issues-folded > .ws-phy-issues > :not(.pane-head) {
+  display: none !important;
+}
+
+.phy-issues-fold-btn {
+  margin-right: var(--sp-1);
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.phy-issues-fold-btn:hover {
+  color: var(--text-primary);
 }
 
 .ws-phy-split.has-custom-split > .ws-phy-hero {
@@ -346,6 +535,12 @@
 
 .ws-phy-split.has-custom-split > .ws-phy-issues {
   flex: 1 1 0;
+}
+.ws-phy-split.has-custom-split.is-issues-folded > .ws-phy-hero {
+  flex: 1 1 0;
+}
+.ws-phy-split.has-custom-split.is-issues-folded > .ws-phy-issues {
+  flex: 0 0 auto;
 }
 
 .pane-head {
@@ -365,6 +560,9 @@
 
 .pane-head-right { padding: 0; }
 .pane-head-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); flex: 0 1 auto; min-width: 0; max-width: 100%; }
+body:not(.wb-standard) .ws-phy-hero .pane-head { height:auto; min-height:28px; flex-wrap:wrap; }
+body:not(.wb-standard) #layerTabs { flex:1 1 112px; }
+body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
 
 .canvas-toolbar {
   display: flex;
@@ -720,6 +918,16 @@
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-seam);
 }
+.patch-toolbar .btn[aria-expanded="true"] {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+  font-weight: var(--fw-strong);
+}
+#jointSynthDrawer {
+  max-height: 240px;
+  overflow-y: auto;
+}
 
 .drc-box {
   display: none;
@@ -833,6 +1041,7 @@
 
 @media (max-width: 720px) {
   .ws-phy-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #kpiCardJ .eds-ma-head { padding-right: 54px; }
 }
 
 @media (max-width: 480px) {
@@ -1058,9 +1267,9 @@
   gap: var(--sp-2);
   margin-top: var(--sp-2);
 }
-.si-results { overflow:auto; max-height:55vh; isolation:isolate; }
+/* Let #rightBody / #topoDetails scroll through inputs and results together. */
+.si-results { min-width:0; isolation:isolate; }
 #rightBody { container: physics-results / size; }
-#rightBody .si-results { max-height: max(160px, 100cqh - 102px); }
 #rightBody .si-results .eds-mc-stage {
   --study-plot-height: clamp(108px, 100cqh - 182px, 214px);
 }
@@ -1111,7 +1320,7 @@
 .si-section canvas { width:100%; display:block; margin-top:var(--sp-1); }
 
 #stitchDrawer {
-  max-height: 32vh;
+  max-height: clamp(140px, 26vh, 250px);
   overflow-y: auto;
 }
 
