@@ -78,7 +78,7 @@
 
 ![嵌入式回流场对比条与画布补偿地回流过孔联动特写](../assets/gnd-return/gnd-tab-vias-decoupling-step-result.png)
 
-- **试算对比 CSV 联动导出**：处于有效试算预览状态时，点击工作台顶栏 **「导出曲线 CSV」**，生成的 `eprjphys_gnd_return_curves.csv` 将自动追加 `试算前回路阻抗(mOhm)`、`试算后回路阻抗(mOhm)` 与 `试算后最大转移阻抗(mOhm)` 三列定量对比数据（详见 [地回流曲线数据导出](curve-csv-export.md)）。
+- **试算对比 CSV 联动导出**：处于有效试算预览状态时，点击工作台顶栏 **「导出曲线」**，生成的 `eprjphys_gnd_return_curves.csv` 将自动追加 `试算前回路阻抗(mOhm)`、`试算后回路阻抗(mOhm)` 与 `试算后最大转移阻抗(mOhm)` 三列定量对比数据（详见 [地回流曲线数据导出](curve-csv-export.md)）。
 
 ## 23.2.6 常见问题 {#注意事项与常见问题}
 
