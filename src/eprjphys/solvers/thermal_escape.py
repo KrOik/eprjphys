@@ -13,9 +13,15 @@ from .stitch_coverage import pad_shape
 def _barrel(drill_mm, plating_m, span_mm):
     if not all(math.isfinite(x) and x > 0 for x in (drill_mm, plating_m, span_mm)):
         return None
-    area = math.pi * plating_m * (drill_mm * 1e-3 + plating_m)
+    outer_r = 0.5 * drill_mm * 1e-3
+    inner_r = max(outer_r - plating_m, 0.0)
+    area = math.pi * (outer_r * outer_r - inner_r * inner_r)
+    if area <= 0.0:
+        return None
     return dict(
-        area_mm2=area * 1e6, r_mohm=2.3e-8 * span_mm / area, theta_k_w=span_mm * 1e-3 / (380 * area)
+        area_mm2=area * 1e6,
+        r_mohm=2.3e-8 * span_mm / area,
+        theta_k_w=span_mm * 1e-3 / (385.0 * area),
     )
 
 
@@ -126,7 +132,7 @@ def evaluate(ctx):
                     or any(not x["drill_inside"] for x in vias)
                     else "pass",
                     scope="Grounded exposed lands; via centres in pad. Independent isothermal sink "
-                    "per connected layer/island. Assumed plating and stackup, copper 380 W/m/K, "
+                    "per connected layer/island. Assumed plating and stackup, copper 385 W/m/K, "
                     "2.3e-8 ohm m. Barrel only. No solder, spreading, package or ambient model. "
                     "Verify via-in-pad fill, cap and paste process separately.",
                 )
