@@ -8,7 +8,6 @@ and the JLC zip-bomb/zip-slip guards without duplicating archive security logic.
 from __future__ import annotations
 
 import hashlib
-import json
 import tempfile
 import zipfile
 from collections.abc import Iterable
@@ -19,12 +18,11 @@ from typing import Any
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import (
     _check_zip_archive_metadata,
-    _decode_payload,
     _iter_guarded_zip_lines,
-    _iter_record_lines,
     _validate_zip_member,
     _ZipByteBudget,
 )
+from eprjphys.adapters.jlc_records import RecordReader, decode_payload, record_place
 from eprjphys.core.envelope import canonical_json
 from eprjphys.core.ir import BoardGeometry, Point2D
 from eprjphys.core.payload import PREC_MM, quantize_float
@@ -225,7 +223,6 @@ class _JlcMetadataScanner:
     """Lightweight read-only scanner for JLC DOCHEAD inventory & extended BOM ATTRs."""
 
     def __init__(self) -> None:
-        self.decoder = json.JSONDecoder()
         self.section_inventory: dict[str, int] = {
             "FOOTPRINT": 0,
             "PCB": 0,
@@ -240,22 +237,14 @@ class _JlcMetadataScanner:
         stream: Iterable[bytes],
         *,
         default_doc_type: str | None,
+        member: str = "",
     ) -> None:
         current_doc_type = default_doc_type
-        dec = self.decoder
 
-        for h_str, p_str in _iter_record_lines(stream):
-            try:
-                hdr = json.loads(h_str)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(hdr, dict):
-                continue
-
-            rec_type = hdr.get("type")
+        for line_no, rec_type, rec_id, raw in RecordReader(stream, member=member):
             if rec_type == "DOCHEAD":
-                is_tomb, payload = _decode_payload(dec, p_str)
-                if not is_tomb and isinstance(payload, dict):
+                _, payload = decode_payload(raw, place=record_place(member, line_no, rec_type))
+                if isinstance(payload, dict):
                     doc_type = str(payload.get("docType") or "").strip().upper()
                     current_doc_type = doc_type or current_doc_type
                     if current_doc_type:
@@ -269,12 +258,13 @@ class _JlcMetadataScanner:
                     self.section_inventory.get(current_doc_type, 0) + 1
                 )
 
-            if current_doc_type != "PCB":
+            if current_doc_type != "PCB" or rec_type not in ("COMPONENT", "ATTR"):
                 continue
 
+            place = record_place(member, line_no, rec_type, rec_id)
+            is_tomb, payload = decode_payload(raw, place=place)
             if rec_type == "COMPONENT":
-                comp_id = str(hdr.get("id", ""))
-                is_tomb, payload = _decode_payload(dec, p_str)
+                comp_id = str(rec_id)
                 if is_tomb:
                     self._comp_inline_attrs.pop(comp_id, None)
                 elif isinstance(payload, dict) and comp_id:
@@ -285,9 +275,8 @@ class _JlcMetadataScanner:
                         }
                     else:
                         self._comp_inline_attrs.setdefault(comp_id, {})
-            elif rec_type == "ATTR":
-                rid = str(hdr.get("id", ""))
-                is_tomb, payload = _decode_payload(dec, p_str)
+            else:
+                rid = str(rec_id)
                 if is_tomb:
                     self._attr_records.pop(rid, None)
                 elif isinstance(payload, dict) and rid:
@@ -328,7 +317,7 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
             if epru_files:
                 primary = max(epru_files, key=lambda p: p.stat().st_size)
                 with primary.open("rb") as fh:
-                    scanner.ingest_stream(fh, default_doc_type=None)
+                    scanner.ingest_stream(fh, default_doc_type=None, member=primary.name)
         else:
             for pattern, doc_type in (
                 ("*.esym2", "SYMBOL"),
@@ -337,10 +326,12 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
             ):
                 for member_file in sorted(target.rglob(pattern)):
                     with member_file.open("rb") as fh:
-                        scanner.ingest_stream(fh, default_doc_type=doc_type)
+                        scanner.ingest_stream(
+                            fh, default_doc_type=doc_type, member=member_file.name
+                        )
             primary = max(epcb_files, key=lambda p: p.stat().st_size)
             with primary.open("rb") as fh:
-                scanner.ingest_stream(fh, default_doc_type="PCB")
+                scanner.ingest_stream(fh, default_doc_type="PCB", member=primary.name)
     elif target.suffix.lower() in (".epro2", ".zip"):
         with zipfile.ZipFile(target, "r") as zf:
             infos = zf.infolist()
@@ -356,6 +347,7 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
                 scanner.ingest_stream(
                     _iter_guarded_zip_lines(zf, primary_info, budget),
                     default_doc_type=None,
+                    member=primary_info.filename,
                 )
             elif epcb_members:
                 primary_info = max(epcb_members, key=lambda i: i.file_size)
@@ -373,15 +365,17 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
                         scanner.ingest_stream(
                             _iter_guarded_zip_lines(zf, info, budget),
                             default_doc_type=doc_type,
+                            member=info.filename,
                         )
                 scanner.ingest_stream(
                     _iter_guarded_zip_lines(zf, primary_info, budget),
                     default_doc_type="PCB",
+                    member=primary_info.filename,
                 )
     else:
         default_doc = None if target.suffix.lower() == ".epru" else "PCB"
         with target.open("rb") as fh:
-            scanner.ingest_stream(fh, default_doc_type=default_doc)
+            scanner.ingest_stream(fh, default_doc_type=default_doc, member=target.name)
 
     ordered_inventory = {k: scanner.section_inventory[k] for k in sorted(scanner.section_inventory)}
     return scanner.build_component_extensions(), ordered_inventory

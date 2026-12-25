@@ -693,3 +693,369 @@ def test_visual_diff_condition_breaks_suppression_and_integer_ticks() -> None:
     assert "差分几何错误" in cards["diff_geometry_errors"]
     assert "差分几何警告" in cards["diff_geometry_warnings"]
 
+
+def test_semantic_diff_noise_suppression_ring_rotation_and_summary() -> None:
+    base_board = _make_sample_board()
+    base_board.pours.append(
+        PourRegion(
+            net="GND",
+            layer="BottomLayer",
+            pour_id="pour_gnd_1",
+            exterior_mm=((0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)),
+        )
+    )
+    base_board.keepouts.append(
+        KeepoutRegion(
+            layer="TopLayer",
+            exterior_mm=((5.0, 5.0), (10.0, 5.0), (10.0, 10.0), (5.0, 10.0)),
+        )
+    )
+
+    # Rotate pour vertices cyclically + reverse keepout winding + add sub-0.0002mm jitter
+    head_board = copy.deepcopy(base_board)
+    head_board.pours[-1] = PourRegion(
+        net="GND",
+        layer="BottomLayer",
+        pour_id="pour_gnd_1",
+        exterior_mm=((40.0, 30.0), (0.0, 30.0), (0.0, 0.0), (40.0, 0.0)),
+    )
+    head_board.keepouts[-1] = KeepoutRegion(
+        layer="TopLayer",
+        exterior_mm=tuple(reversed(base_board.keepouts[-1].exterior_mm)),
+    )
+    if head_board.traces:
+        t0 = head_board.traces[0]
+        head_board.traces[0] = TraceSegment(
+            net=t0.net,
+            layer=t0.layer,
+            start_mm=(t0.start_mm[0] + 0.0001, t0.start_mm[1]),
+            end_mm=t0.end_mm,
+            width_mm=t0.width_mm,
+        )
+
+    diff_noop = compute_semantic_diff(
+        snapshot_from_board_geometry(base_board),
+        snapshot_from_board_geometry(head_board),
+    )
+    assert diff_noop["summary"]["total_changes"] == 0
+    ai_noop = to_ai_summary(diff_noop)
+    assert ai_noop["headline"].startswith("No engineering changes detected")
+    assert ai_noop["category_counts"] == {}
+
+    # Add a real trace change and verify headline + category_counts + markdown summary line.
+    head_changed = copy.deepcopy(base_board)
+    head_changed.traces.append(
+        TraceSegment("SIG_TX", "TopLayer", (2.0, 2.0), (12.0, 2.0), 0.25)
+    )
+    diff_real = compute_semantic_diff(
+        snapshot_from_board_geometry(base_board),
+        snapshot_from_board_geometry(head_changed),
+    )
+    ai_real = to_ai_summary(diff_real)
+    assert ai_real["category_counts"]["routing"] >= 1
+    assert "geometry +1" in ai_real["headline"]
+    md = render_ecn_markdown(diff_real)
+    assert "**Summary:**" in md
+
+
+def test_semantic_diff_large_board_spatial_matching_and_visual_culling() -> None:
+    base = _make_sample_board()
+    base.traces = [
+        TraceSegment(
+            f"NET_{i % 20}",
+            "TopLayer" if i % 2 == 0 else "BottomLayer",
+            (float((i % 30) * 3.0), float((i // 30) * 2.0)),
+            (float((i % 30) * 3.0 + 2.0), float((i // 30) * 2.0)),
+            0.2,
+        )
+        for i in range(600)
+    ]
+    base.vias = [
+        Via(
+            f"NET_{i % 20}",
+            float((i % 20) * 4.0 + 0.5),
+            float((i // 20) * 4.0 + 0.5),
+            0.3,
+            0.6,
+            "TopLayer",
+            "BottomLayer",
+        )
+        for i in range(200)
+    ]
+
+    head = copy.deepcopy(base)
+    # Modify 4 traces in-place (width change), remove 1, add 2
+    for idx in (10, 120, 333, 555):
+        t = head.traces[idx]
+        head.traces[idx] = TraceSegment(t.net, t.layer, t.start_mm, t.end_mm, 0.35)
+    head.traces.pop(50)
+    head.traces.append(
+        TraceSegment("SIG_NEW_A", "TopLayer", (150.0, 150.0), (160.0, 150.0), 0.2)
+    )
+    head.traces.append(
+        TraceSegment("SIG_NEW_B", "BottomLayer", (165.0, 150.0), (175.0, 150.0), 0.2)
+    )
+    # Move 2 vias slightly (within spatial near-match window)
+    head.vias[15] = Via(
+        head.vias[15].net,
+        head.vias[15].x_mm + 0.15,
+        head.vias[15].y_mm,
+        0.3,
+        0.6,
+        "TopLayer",
+        "BottomLayer",
+    )
+    head.vias[99] = Via(
+        head.vias[99].net,
+        head.vias[99].x_mm,
+        head.vias[99].y_mm + 0.15,
+        0.3,
+        0.6,
+        "TopLayer",
+        "BottomLayer",
+    )
+
+    base_snap = snapshot_from_board_geometry(base)
+    head_snap = snapshot_from_board_geometry(head)
+    diff = compute_semantic_diff(base_snap, head_snap)
+    total_tr_mod = sum(len(ld["traces"]["modified"]) for ld in diff["layer_diff"].values())
+    total_tr_rem = sum(len(ld["traces"]["removed"]) for ld in diff["layer_diff"].values())
+    total_tr_add = sum(len(ld["traces"]["added"]) for ld in diff["layer_diff"].values())
+    total_via_mod = sum(len(ld["vias"]["modified"]) for ld in diff["layer_diff"].values())
+    assert (total_tr_mod, total_tr_rem, total_tr_add, total_via_mod) == (4, 1, 2, 2)
+    assert sum(1 for e in diff["ecn_items"] if e["category"] == "routing") == 7
+    assert sum(1 for e in diff["ecn_items"] if e["category"] == "via") == 2
+
+    html_doc = render_visual_diff_html(diff, base_label="rev1", head_label="rev2")
+    assert "scheduleDraw" in html_doc
+    assert "bboxInView" in html_doc
+    assert "http://" not in html_doc and "https://" not in html_doc
+
+
+def test_semantic_diff_ring_key_spatial_boundaries_and_multipad_tiebreak() -> None:
+    from eprjphys.vcs.semantic_diff_match import (
+        _canonical_ring_key,
+        _match_geometry_category,
+    )
+
+    # 1. `_canonical_ring_key` collapses consecutive duplicates, seam duplicates, -0.0,
+    #    and degenerate all-identical rings cleanly.
+    rect = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0)]
+    dup_rect = [
+        (-0.0, 0.0),
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 5.0),
+        (0.0, 5.0),
+        (0.0, 0.0),
+    ]
+    assert _canonical_ring_key(rect) == _canonical_ring_key(dup_rect)
+    assert _canonical_ring_key([(1.0, 2.0)] * 20) == ((1.0, 2.0),)
+    assert _canonical_ring_key([]) == ()
+
+    # 2. Exact spatial grid boundary stress: via at x = -1e-17 vs x = 0.5 (dist == 0.5).
+    base_vias = [
+        {
+            "id": "v1",
+            "net": "GND",
+            "x_mm": -1e-17,
+            "y_mm": 0.0,
+            "drill_mm": 0.3,
+            "outer_mm": 0.6,
+            "layers": ["TopLayer", "BottomLayer"],
+            "layer": "Multi-Layer",
+            "bbox_mm": [-0.3, -0.3, 0.3, 0.3],
+        }
+    ]
+    head_vias = [
+        {
+            "id": "v1",
+            "net": "GND",
+            "x_mm": 0.5,
+            "y_mm": 0.0,
+            "drill_mm": 0.3,
+            "outer_mm": 0.6,
+            "layers": ["TopLayer", "BottomLayer"],
+            "layer": "Multi-Layer",
+            "bbox_mm": [0.2, -0.3, 0.8, 0.3],
+        }
+    ]
+    via_match = _match_geometry_category(base_vias, head_vias, kind="vias")
+    assert len(via_match["modified"]) == 1
+    assert via_match["added"] == [] and via_match["removed"] == []
+
+    # 3. Multi-pad pins sharing `(refdes, pin)` (e.g. U1.EP split pads) must pair with
+    #    their nearest shifted counterpart even when head list order is reversed.
+    base_pads = [
+        {
+            "id": "p1", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
+            "x_mm": 10.0, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "bbox_mm": [9.5, 9.5, 10.5, 10.5],
+        },
+        {
+            "id": "p2", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
+            "x_mm": 20.0, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "bbox_mm": [19.5, 9.5, 20.5, 10.5],
+        },
+    ]
+    head_pads_reversed = [
+        {
+            "id": "p2h", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
+            "x_mm": 20.1, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "bbox_mm": [19.6, 9.5, 20.6, 10.5],
+        },
+        {
+            "id": "p1h", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
+            "x_mm": 10.1, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "bbox_mm": [9.6, 9.5, 10.6, 10.5],
+        },
+    ]
+    pad_match = _match_geometry_category(base_pads, head_pads_reversed, kind="pads")
+    assert len(pad_match["modified"]) == 2
+    for mod in pad_match["modified"]:
+        assert abs(mod["head"]["x_mm"] - mod["base"]["x_mm"]) < 0.2
+
+
+def test_visual_diff_js_empty_single_point_zoom_extremes_in_node() -> None:
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    harness = r"""
+const vm = require("vm");
+const workbenchJs = process.env.WORKBENCH_JS;
+
+function runCase(payload, rectW, rectH, afterHook) {
+  const listeners = {};
+  const drawn = { gridLines: 0, strokes: 0 };
+  const fakeCtx = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, closePath() {},
+    moveTo() { drawn.gridLines += 1; }, lineTo() {}, stroke() { drawn.strokes += 1; },
+    fill() {}, fillRect() {}, strokeRect() {}, arc() {}, fillText() {},
+    rect() {}, clip() {}, fillText() {}, setTransform() {},
+  };
+  function makeEl(id) {
+    const el = {
+      id, textContent: id === "eprjphys-diff-data" ? JSON.stringify(payload) : "",
+      innerHTML: "", style: {}, dataset: {}, width: rectW, height: rectH,
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, appendChild() {}, removeChild() {}, click() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: rectW, height: rectH }),
+      getContext: () => fakeCtx,
+      querySelector: () => makeEl(""),
+      querySelectorAll: () => [],
+      addEventListener(ev, fn) { (listeners[id + ":" + ev] ||= []).push(fn); },
+    };
+    return el;
+  }
+  const els = new Map();
+  const doc = {
+    documentElement: { dataset: { theme: "light" } },
+    body: makeEl("body"),
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeEl(id));
+      return els.get(id);
+    },
+    createElement: (tag) => makeEl(tag),
+    createDocumentFragment: () => makeEl("frag"),
+    querySelectorAll: () => [],
+  };
+  const rafQueue = [];
+  const sandbox = {
+    document: doc,
+    window: {
+      devicePixelRatio: 1,
+      addEventListener(ev, fn) { (listeners["window:" + ev] ||= []).push(fn); },
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+    setInterval: () => 1,
+    setTimeout: (fn) => { fn(); return 1; },
+    performance: { now: () => 0 },
+    Math, Number, Object, Array, Set, Map, JSON, String, Boolean, isFinite, parseFloat,
+  };
+  vm.runInNewContext(workbenchJs, sandbox);
+  while (rafQueue.length) rafQueue.shift()();
+  if (afterHook) afterHook({ els, listeners, rafQueue, drawn });
+  return { els, drawn };
+}
+
+// 1. Empty board
+const emptyRes = runCase({
+  base_meta: { bbox_mm: [0, 0, 0, 0] },
+  head_meta: { bbox_mm: [0, 0, 0, 0] },
+  base_geometry: {},
+  head_geometry: {},
+  layer_diff: { TopLayer: { traces: { added: [], removed: [], modified: [] } } },
+  ecn_items: [],
+}, 800, 600);
+if (!emptyRes.els.get("status-zoom").textContent.includes("%")) {
+  throw new Error("Empty board failed to render zoom status");
+}
+
+// 2. Single-point board at (100, 200) -> clamped fitBbox still centers on (100, 200)
+const singleRes = runCase({
+  base_meta: { bbox_mm: [0, 0, 0, 0] },
+  head_meta: { bbox_mm: [100, 200, 100, 200] },
+  base_geometry: {},
+  head_geometry: {
+    vias: [{
+      id: "v1", net: "GND", layer: "Multi-Layer",
+      x_mm: 100, y_mm: 200, bbox_mm: [100, 200, 100, 200],
+    }],
+  },
+  layer_diff: {},
+  ecn_items: [],
+}, 4000, 3000, ({ els, listeners, rafQueue }) => {
+  // Move cursor to canvas center (2000, 1500): must map right back to X=100, Y=200
+  // even when scale was clamped to 180!
+  for (const fn of (listeners["cv-main:mousemove"] || [])) {
+    fn({ clientX: 2000, clientY: 1500 });
+  }
+  while (rafQueue.length) rafQueue.shift()();
+});
+const coordText = singleRes.els.get("status-coord").textContent;
+if (!coordText.includes("100.000") || !coordText.includes("200.000")) {
+  throw new Error("Single-point clamped fitBbox off-center: " + coordText);
+}
+
+// 3. Extreme zoom out on huge 4K canvas -> drawGrid stays bounded (< 2000 lines)
+const hugeRes = runCase({
+  base_meta: { bbox_mm: [-5000, -5000, 5000, 5000] },
+  head_meta: { bbox_mm: [-5000, -5000, 5000, 5000] },
+  base_geometry: {},
+  head_geometry: {},
+  layer_diff: {},
+  ecn_items: [],
+}, 3840, 2160, ({ listeners, rafQueue }) => {
+  // Zero-width swipe drag guard (must not produce NaN)
+  for (const fn of (listeners["swipe-handle:mousedown"] || [])) fn({ stopPropagation() {} });
+  for (const fn of (listeners["window:mousemove"] || [])) fn({ clientX: 50 });
+  while (rafQueue.length) rafQueue.shift()();
+});
+if (hugeRes.drawn.gridLines > 2000) {
+  throw new Error("drawGrid exceeded safe line bound: " + hugeRes.drawn.gridLines);
+}
+console.log("JS_EDGE_OK");
+"""
+    import os
+
+    proc = subprocess.run(
+        [node, "-e", harness],
+        env={**os.environ, "WORKBENCH_JS": _WORKBENCH_JS},
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node harness failed: {proc.stderr}\n{proc.stdout}"
+    assert "JS_EDGE_OK" in proc.stdout
+
+
+
