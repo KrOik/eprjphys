@@ -119,6 +119,28 @@
   overflow: hidden;
 }
 
+.silk-workarea.lib-collapsed {
+  grid-template-columns: minmax(0, 1fr) 5px var(--silk-right-w, 268px);
+}
+
+.silk-workarea.lib-collapsed > .silk-library,
+.silk-workarea.lib-collapsed > #silkSplitLeft {
+  display: none;
+}
+
+.silk-workarea.insp-collapsed {
+  grid-template-columns: var(--silk-left-w, 236px) 5px minmax(0, 1fr);
+}
+
+.silk-workarea.insp-collapsed > .silk-inspector,
+.silk-workarea.insp-collapsed > #silkSplitRight {
+  display: none;
+}
+
+.silk-workarea.lib-collapsed.insp-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .silk-splitter {
   cursor: col-resize;
   background: var(--border-seam);
@@ -337,7 +359,7 @@
 /* Center Pane: Preview & Composer */
 .silk-center {
   background: var(--bg-dialog);
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .silk-stage-bar {
@@ -646,7 +668,10 @@
 
 /* Center Subpanels (Strip, Params, Custom Image) */
 .silk-subpanel {
-  flex: none;
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--bg-recessed);
   border-bottom: 1px solid var(--border-seam);
   padding: var(--sp-2) var(--sp-3);
@@ -657,6 +682,25 @@
   align-items: center;
   gap: var(--sp-2);
   margin-bottom: var(--sp-2);
+  flex-shrink: 0;
+}
+
+.silk-subbody {
+  max-height: 28vh;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.silk-subpanel.is-collapsed {
+  padding-block: var(--sp-1);
+}
+
+.silk-subpanel.is-collapsed > .silk-subhead {
+  margin-bottom: 0;
+}
+
+.silk-subpanel.is-collapsed > .silk-subbody {
+  display: none;
 }
 
 .silk-subhead h3 {
@@ -1318,10 +1362,22 @@
   .silk-workarea {
     grid-template-columns: var(--silk-left-w, 296px) 5px minmax(0, 1fr) 5px var(--silk-right-w, 304px);
   }
+  .silk-workarea.lib-collapsed {
+    grid-template-columns: minmax(0, 1fr) 5px var(--silk-right-w, 304px);
+  }
+  .silk-workarea.insp-collapsed {
+    grid-template-columns: var(--silk-left-w, 296px) 5px minmax(0, 1fr);
+  }
+  .silk-workarea.lib-collapsed.insp-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 960px) {
-  .silk-workarea {
+  .silk-workarea,
+  .silk-workarea.lib-collapsed,
+  .silk-workarea.insp-collapsed,
+  .silk-workarea.lib-collapsed.insp-collapsed {
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }

@@ -113,11 +113,11 @@
     return state.pcbSceneToken === boardSceneKey(state.boardToken) ? state.pcbScene : null;
   }
 
-  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target, viewOptions }) {
+  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target, viewOptions, scene: sceneOverride }) {
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return null;
     const engine = getPcbCanvasEngine();
-    const scene = currentPcbScene();
+    const scene = sceneOverride !== undefined ? sceneOverride : currentPcbScene();
     const key = boardSceneKey(state.boardToken);
     if (state.boardToken && !scene) ensureBoardScene(state.boardToken);
     // Solver bounds can stand in for a missing outline, with exactly the same

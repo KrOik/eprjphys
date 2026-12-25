@@ -984,7 +984,7 @@ select:disabled {
 /* ===== Global Banner & Parse Warnings ===== */
 .banner {
   grid-area: feedback;
-  max-height: 28vh;
+  max-height: 18vh;
   overflow: auto;
   display: none;
   align-items: flex-start;

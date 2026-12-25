@@ -135,6 +135,12 @@
   flex-shrink: 0;
   flex-wrap: wrap;
 }
+.ws-rev-filters.collapsed {
+  display: none;
+}
+body.wb-standard .ws-rev-adv-only {
+  display: none;
+}
 
 .ws-rev-chk-group {
   display: inline-flex;
@@ -352,12 +358,14 @@
 }
 
 .ws-rev-drawer-body {
-  height: 204px;
+  height: var(--ws-rev-drawer-h, clamp(120px, 26vh, 220px));
+  min-height: 96px;
   overflow-y: auto;
   padding: var(--sp-2);
   background: var(--bg-dialog);
 }
 .ws-rev-drawer.collapsed .ws-rev-drawer-body { display: none; }
+#wsRevDrawerSplitter.is-hidden { display: none; }
 
 .ws-rev-filter-row {
   display: flex;
@@ -522,5 +530,5 @@
 }
 
 @media (min-width: 1440px) {
-  .ws-rev-drawer-body { height: 248px; }
+  .ws-rev-drawer-body { height: var(--ws-rev-drawer-h, clamp(120px, 26vh, 248px)); }
 }

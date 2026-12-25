@@ -6,8 +6,13 @@
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: var(--bg-dialog);
+}
+
+body.wb-standard .wsv-adv-only {
+  display: none;
 }
 
 /* Conflict / Gate Alert Banner */
@@ -155,6 +160,27 @@
   max-width: 100%;
 }
 
+.wsv-lock-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.wsv-lock-card.is-compact {
+  padding: var(--sp-1) var(--sp-3);
+  flex-wrap: nowrap;
+}
+
+.wsv-lock-card.is-compact .wsv-lock-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.wsv-lock-card.is-compact .wsv-lock-sub,
+.wsv-lock-card.is-compact .wsv-lock-extra {
+  display: none;
+}
+
 /* Inline Composer Bar (Commit Snapshot / Release Tag / New Branch) */
 .wsv-composer {
   display: flex;
@@ -164,6 +190,38 @@
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-seam);
   flex-shrink: 0;
+}
+
+.wsv-composer.is-collapsed {
+  padding: var(--sp-1) var(--sp-3);
+}
+
+.wsv-composer-body {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wsv-composer.is-collapsed .wsv-composer-body {
+  display: none;
+}
+
+.wsv-composer-summary {
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsv-composer.is-collapsed .wsv-composer-summary {
+  display: block;
 }
 
 .wsv-composer-row {
@@ -189,7 +247,7 @@
 .wsv-split {
   display: flex;
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 180px;
   min-width: 0;
   overflow: hidden;
 }
@@ -206,6 +264,10 @@
   overflow-y: auto;
   padding: var(--sp-2);
   gap: var(--sp-3);
+}
+
+.wsv-sidebar.is-collapsed {
+  display: none;
 }
 
 @media (min-width: 1440px) {
@@ -355,7 +417,7 @@
 .wsv-graph-pane {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   background: var(--bg-recessed);
@@ -366,6 +428,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-3);
   background: var(--bg-header);
@@ -373,6 +436,13 @@
   font-size: var(--fs-meta);
   color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+.wsv-graph-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
 }
 
 .wsv-graph-scroll {

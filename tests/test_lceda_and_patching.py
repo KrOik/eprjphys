@@ -1234,3 +1234,173 @@ def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_p
     assert embedded["origin"] == "lower"
     assert len(embedded["layers"]) == 2
     assert embedded["layers"][0]["fields"]["ir_drop_mv"][0][3] is None
+
+
+def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
+    """Regression: thermal vias near board edges must never drift outside the outline or onto bare FR4."""
+    from eprjphys.core.ir import BoardOutline
+    from eprjphys.report.summary import describe_downgraded
+    from eprjphys.solvers.thermal_25d import _extract_thermal_hotspots
+
+    stackup = [
+        StackupLayer(name="Top Layer", index=1, kind="copper", thickness_m=35.0e-6),
+        StackupLayer(name="Dielectric", index=2, kind="dielectric", thickness_m=1.5e-3, material="FR4"),
+        StackupLayer(name="Bottom Layer", index=3, kind="copper", thickness_m=35.0e-6),
+    ]
+    outline = BoardOutline(
+        exterior_mm=((0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0), (0.0, 0.0)),
+        cutouts_mm=(((28.0, 6.0), (34.0, 6.0), (34.0, 12.0), (28.0, 12.0), (28.0, 6.0)),),
+    )
+
+    # 1) Poured foreign GND plane on Bottom Layer under an LDO +3V3 tab near y=0:
+    #    previously candidates stepped past y=0 into empty space outside the board.
+    board_blocked = BoardGeometry(
+        name="edge_ldo_blocked",
+        stackup=stackup,
+        outline=outline,
+        nets={
+            "+3V3": NetInfo(name="+3V3", is_power=True),
+            "GND": NetInfo(name="GND", is_ground=True),
+        },
+        pads=[
+            Pad("U4", "2", "+3V3", "Top Layer", 14.05, 3.22, 1.90, 5.38),
+            Pad("U4", "1", "GND", "Top Layer", 15.56, 5.93, 0.67, 1.58),
+        ],
+        polygons=[
+            CopperPolygon(
+                net="GND",
+                layer="Bottom Layer",
+                exterior_mm=((0.4, 0.4), (39.6, 0.4), (39.6, 19.6), (0.4, 19.6), (0.4, 0.4)),
+            )
+        ],
+    )
+    hotspots = [
+        ThermalHotspot(layer="Top Layer", x_mm=14.05, y_mm=1.2, temp_c=88.0, temp_rise_c=63.0, net="+3V3"),
+        ThermalHotspot(layer="Top Layer", x_mm=13.0, y_mm=1.0, temp_c=82.0, temp_rise_c=57.0, net="+3V3"),
+        ThermalHotspot(layer="Top Layer", x_mm=15.0, y_mm=1.0, temp_c=79.0, temp_rise_c=54.0, net="+3V3"),
+    ]
+    res_blocked = generate_additive_patches(board_blocked, thermal_hotspots=hotspots)
+    assert res_blocked.patches == []
+    assert len(res_blocked.downgrade_advice) == 3
+
+    # Independent clearance verification must reject out-of-board, edge-grazing, and cutout vias,
+    # even when edge_clearance_mm == 0.0.
+    for x_bad, y_bad in [(14.0, -0.2), (14.0, 0.2), (31.0, 9.0)]:
+        bad_patch = AdditivePatch(
+            patch_id="p_bad_edge",
+            kind=PatchKind.ADD_THERMAL_VIA,
+            net="+3V3",
+            layer="Top Layer",
+            params={
+                "x_mm": x_bad,
+                "y_mm": y_bad,
+                "drill_mm": 0.3,
+                "pad_mm": 0.6,
+                "start_layer": "Top Layer",
+                "end_layer": "Bottom Layer",
+            },
+        )
+        ok, reason = verify_patch_clearance(board_blocked, bad_patch)
+        assert ok is False and reason == "board_edge_clearance"
+    ok_zero_edge, reason_zero_edge = verify_patch_clearance(
+        board_blocked,
+        AdditivePatch(
+            patch_id="p_out_zero_clr",
+            kind=PatchKind.ADD_THERMAL_VIA,
+            net="+3V3",
+            layer="Top Layer",
+            params={
+                "x_mm": 14.0,
+                "y_mm": -0.5,
+                "drill_mm": 0.3,
+                "pad_mm": 0.6,
+                "start_layer": "Top Layer",
+                "end_layer": "Bottom Layer",
+            },
+        ),
+        constraints=PatchConstraints(board_edge_clearance_mm=0.0),
+    )
+    assert ok_zero_edge is False and reason_zero_edge == "board_edge_clearance"
+
+    # 2) Unpoured bottom layer: thermal vias must ONLY land on real +3V3 copper on Top Layer,
+    #    never floating on bare FR4 outside the +3V3 pad (x in [13.10, 15.00], y in [0.53, 5.91]).
+    board_open = BoardGeometry(
+        name="edge_ldo_open",
+        stackup=stackup,
+        outline=outline,
+        nets={
+            "+3V3": NetInfo(name="+3V3", is_power=True),
+            "GND": NetInfo(name="GND", is_ground=True),
+        },
+        pads=[
+            Pad("U4", "2", "+3V3", "Top Layer", 14.05, 3.22, 1.90, 5.38),
+        ],
+    )
+    res_open = generate_additive_patches(
+        board_open,
+        thermal_hotspots=[
+            ThermalHotspot(layer="Top Layer", x_mm=14.05, y_mm=2.5, temp_c=88.0, temp_rise_c=63.0, net="+3V3"),
+            # Far from +3V3 copper (in bare FR4): must NOT produce a floating orphan via
+            ThermalHotspot(layer="Top Layer", x_mm=8.0, y_mm=8.0, temp_c=70.0, temp_rise_c=45.0, net="+3V3"),
+        ],
+    )
+    assert len(res_open.patches) == 1
+    p0 = res_open.patches[0]
+    assert 13.10 <= float(p0.params["x_mm"]) <= 15.00
+    assert 0.55 <= float(p0.params["y_mm"]) <= 5.91
+    assert p0.params["dual_layer_copper"] is False
+    assert len(res_open.downgrade_advice) == 1
+    assert res_open.downgrade_advice[0].blocking_reason == "no_same_net_copper"
+
+    # 3) Overloaded current via near the board edge must also respect board outline & edge clearance.
+    res_cvia = generate_additive_patches(
+        board_open,
+        overloaded_vias=[
+            OverloadedViaSpec(
+                net="+3V3",
+                x_mm=14.0,
+                y_mm=0.6,
+                start_layer="Top Layer",
+                end_layer="Bottom Layer",
+                current_a=2.5,
+                utilization_ratio=1.5,
+            )
+        ],
+    )
+    for p in res_cvia.patches:
+        ok, reason = verify_patch_clearance(board_open, p)
+        assert ok is True, reason
+        assert float(p.params["y_mm"]) >= 0.25 + float(p.params["pad_mm"]) / 2.0 - 1e-6
+
+    # 4) Thermal hotspot extraction must ignore cells outside board_area_fraction > 0.
+    temp_grid = np.array([[[99.0, 50.0], [45.0, 40.0]]], dtype=float)
+    power_grid = np.zeros_like(temp_grid)
+    area_frac = np.array([[0.0, 1.0], [1.0, 1.0]], dtype=float)
+    extracted = _extract_thermal_hotspots(
+        layer_names=("Top Layer",),
+        x_coords_mm=np.array([1.0, 5.0]),
+        y_coords_mm=np.array([1.0, 5.0]),
+        dx_mm=4.0,
+        dy_mm=4.0,
+        temperature_c=temp_grid,
+        ambient_temp_c=25.0,
+        power_map_w=power_grid,
+        top_n=4,
+        min_separation_mm=1.0,
+        board_area_fraction=area_frac,
+    )
+    assert len(extracted) == 3
+    assert all((h.x_mm, h.y_mm) != (1.0, 1.0) for h in extracted)
+
+    # 5) Blocking reasons map to clear Chinese explanations for downgraded advice.
+    for reason_code in ("board_edge_clearance", "no_same_net_copper"):
+        desc = describe_downgraded(
+            kind="add_thermal_via",
+            net="+3V3",
+            layer="Top Layer",
+            x_mm=14.05,
+            y_mm=1.2,
+            blocking_reason=reason_code,
+        )
+        assert reason_code not in desc["blocking_reason_label"]
+        assert len(desc["blocking_reason_label"]) >= 4

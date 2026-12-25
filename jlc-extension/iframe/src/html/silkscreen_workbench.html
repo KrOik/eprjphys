@@ -13,6 +13,8 @@
       </select>
     </label>
     <div class="silk-actions">
+      <button type="button" class="btn btn-xs eds-collapse-btn" id="btnSilkToggleLib" aria-controls="silkLibraryPane" aria-expanded="true" title="收起或展开左侧丝印标识库，释放预览画布宽度">收起标识库</button>
+      <button type="button" class="btn btn-xs eds-collapse-btn" id="btnSilkToggleInsp" aria-controls="silkInspectorPane" aria-expanded="true" title="收起或展开右侧放置参数检查器，释放预览画布宽度">收起检查器</button>
       <button type="button" class="btn" id="btnSilkCompare" aria-pressed="false" title="原图与丝印二值化对比预览">对比预览</button>
       <button type="button" class="btn" id="btnSilkExportSvg">导出 SVG</button>
       <button type="button" class="btn" id="btnSilkExportPng">导出 PNG</button>
@@ -24,7 +26,7 @@
 
   <div class="silk-workarea">
     <!-- Left Pane: Mark Library -->
-    <aside class="silk-library" aria-label="丝印标识库">
+    <aside class="silk-library" id="silkLibraryPane" aria-label="丝印标识库">
       <div class="silk-pane-head">
         <input type="search" id="silkSearchInput" aria-label="搜索丝印标识" placeholder="搜索 CE / RoHS / ESD / 二维码 / 条形码…" />
       </div>
@@ -113,23 +115,26 @@
           <h3>组合丝印条</h3>
           <span id="silkStripCount" class="silk-muted mono">0 项</span>
           <button type="button" class="btn btn-xs" id="btnSilkStripClear">清空</button>
+          <button type="button" class="btn btn-xs btn-ghost eds-collapse-btn" data-silk-subtoggle="silkStripPanel" aria-controls="silkStripBody" aria-expanded="true" title="收起或展开组合丝印条编排面板">收起</button>
         </div>
-        <div class="silk-strip-chips" id="silkStripChips"></div>
-        <div class="silk-strip-opts">
-          <label>方向
-            <select id="silkStripOrient">
-              <option value="horizontal">水平横排</option>
-              <option value="vertical">垂直竖排</option>
-              <option value="grid_2x2">矩形四角 (2×2)</option>
-            </select>
-          </label>
-          <label>间距 (mm)
-            <input type="number" id="silkStripGap" min="0" max="20" step="0.25" value="1.5" />
-          </label>
-          <label>内边距 (mm)
-            <input type="number" id="silkStripPadding" min="0" max="10" step="0.2" value="0.8" />
-          </label>
-          <label class="silk-inline-check"><input type="checkbox" id="chkSilkStripBorder" /> 外框</label>
+        <div class="silk-subbody" id="silkStripBody">
+          <div class="silk-strip-chips" id="silkStripChips"></div>
+          <div class="silk-strip-opts">
+            <label>方向
+              <select id="silkStripOrient">
+                <option value="horizontal">水平横排</option>
+                <option value="vertical">垂直竖排</option>
+                <option value="grid_2x2">矩形四角 (2×2)</option>
+              </select>
+            </label>
+            <label>间距 (mm)
+              <input type="number" id="silkStripGap" min="0" max="20" step="0.25" value="1.5" />
+            </label>
+            <label>内边距 (mm)
+              <input type="number" id="silkStripPadding" min="0" max="10" step="0.2" value="0.8" />
+            </label>
+            <label class="silk-inline-check"><input type="checkbox" id="chkSilkStripBorder" /> 外框</label>
+          </div>
         </div>
       </section>
 
@@ -138,32 +143,38 @@
         <div class="silk-subhead">
           <h3 id="silkParamTitle">标识参数</h3>
           <button type="button" class="btn btn-xs" id="btnSilkReadProject" hidden>从当前工程读取</button>
+          <button type="button" class="btn btn-xs btn-ghost eds-collapse-btn" data-silk-subtoggle="silkParamCard" aria-controls="silkParamBody" aria-expanded="true" title="收起或展开标识参数编辑面板">收起</button>
         </div>
-        <div class="silk-param-summary" id="silkParamSummary" hidden></div>
-        <div class="silk-param-form" id="silkParamForm"></div>
+        <div class="silk-subbody" id="silkParamBody">
+          <div class="silk-param-summary" id="silkParamSummary" hidden></div>
+          <div class="silk-param-form" id="silkParamForm"></div>
+        </div>
       </section>
 
       <!-- Custom Image Controls (Custom mode only) -->
       <section class="silk-subpanel" id="silkCustomPanel" aria-label="自定义图片转丝印" hidden>
         <div class="silk-subhead">
           <h3>自定义图片转单色丝印</h3>
+          <button type="button" class="btn btn-xs btn-ghost eds-collapse-btn" data-silk-subtoggle="silkCustomPanel" aria-controls="silkCustomBody" aria-expanded="true" title="收起或展开自定义图片转换参数面板">收起</button>
         </div>
-        <div class="silk-custom-controls">
-          <label class="silk-file-row">
-            <span>选择图片</span>
-            <input type="file" id="silkCustomFile" accept="image/png,image/jpeg,image/svg+xml" />
-          </label>
-          <label>转换算法
-            <select id="silkCustomMode">
-              <option value="threshold">阈值二值化</option>
-              <option value="floyd">Floyd-Steinberg 抖动</option>
-              <option value="atkinson">Atkinson 抖动</option>
-            </select>
-          </label>
-          <label class="silk-slider-row">
-            <span>黑白阈值 <b id="silkCustomThresholdVal" class="mono">128</b></span>
-            <input type="range" id="silkCustomThreshold" min="0" max="255" step="1" value="128" />
-          </label>
+        <div class="silk-subbody" id="silkCustomBody">
+          <div class="silk-custom-controls">
+            <label class="silk-file-row">
+              <span>选择图片</span>
+              <input type="file" id="silkCustomFile" accept="image/png,image/jpeg,image/svg+xml" />
+            </label>
+            <label>转换算法
+              <select id="silkCustomMode">
+                <option value="threshold">阈值二值化</option>
+                <option value="floyd">Floyd-Steinberg 抖动</option>
+                <option value="atkinson">Atkinson 抖动</option>
+              </select>
+            </label>
+            <label class="silk-slider-row">
+              <span>黑白阈值 <b id="silkCustomThresholdVal" class="mono">128</b></span>
+              <input type="range" id="silkCustomThreshold" min="0" max="255" step="1" value="128" />
+            </label>
+          </div>
         </div>
       </section>
     </section>
@@ -171,7 +182,7 @@
     <div class="silk-splitter" id="silkSplitRight" role="separator" aria-orientation="vertical" aria-label="调整检查器宽度"></div>
 
     <!-- Right Pane: Placement & Line-Width Inspector -->
-    <aside class="silk-inspector" aria-label="放置参数与线宽估算">
+    <aside class="silk-inspector" id="silkInspectorPane" aria-label="放置参数与线宽估算">
       <div class="silk-insp-section">
         <div class="silk-insp-head">
           <h3>放置参数</h3>
@@ -239,7 +250,7 @@
         </div>
       </div>
 
-      <details class="silk-insp-section silk-vec-details" id="silkVecDetails" open>
+      <details class="silk-insp-section silk-vec-details" id="silkVecDetails">
         <summary class="silk-insp-head silk-insp-summary">
           <span>矢量转换参数</span>
         </summary>
@@ -301,7 +312,7 @@
           <h3>标识使用说明</h3>
         </div>
         <div class="silk-insp-body">
-          <div id="silkLegalDisclaimer" class="silk-hint">标识图元仅供丝印排版参考；涉及法规认证或注册商标的标识（如 CE、FCC、UL、CCC、ISO 等），须在产品依法取得对应认证或书面授权后方可印制。</div>
+          <div id="silkLegalDisclaimer" class="silk-hint">涉及法规认证或注册商标的标识（如 CE、FCC、UL、CCC、ISO 等），须在产品取得对应认证或书面授权后方可印制。</div>
         </div>
       </div>
 
@@ -347,7 +358,7 @@
           <div id="silkExtUrl" class="silk-ext-url mono"></div>
         </div>
         <div class="silk-ext-disclaimer">
-          您即将离开 EprjPhys 本地环境前往第三方外部网站。本插件仅提供参考链接，不对外部网站的内容准确性、时效性、安全性或可用性作任何担保或承担任何责任；实际产品合规与认证要求请以现行法规及主管机构规定为准。
+          即将前往第三方外部网站，插件不对外部内容承担责任；合规与认证要求请以现行法规为准。
         </div>
       </div>
       <div class="silk-modal-foot">

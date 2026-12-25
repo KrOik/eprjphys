@@ -6,6 +6,8 @@
       panel: null,
       activeTab: 'ecn', // 'ecn' | 'physics' | 'bom'
       drawerCollapsed: false,
+      filtersCollapsed: false,
+      drawerSplitter: null,
       showLabels: true,
       ecnQuery: '',
       lastDiffBase: null,
@@ -629,6 +631,15 @@
       }
     }
 
+    function refitAndDrawCanvas() {
+      requestAnimationFrame(() => {
+        if (state.vcs.diffData && !state.vcs.diffFocusBox && state.vcs.diffBoardBbox) {
+          fitBbox(state.vcs.diffBoardBbox, false);
+        }
+        scheduleDraw();
+      });
+    }
+
     function startBlinkLoop() {
       if (revUi.blinkTimerId != null) return;
       revUi.blinkTimerId = setInterval(() => {
@@ -1181,6 +1192,8 @@
 
     // ===== Workspace Main Render & Event Binding =====
     function renderReviewWorkspace(panel, ctx, opts) {
+      revUi.drawerSplitter?.destroy?.();
+      revUi.drawerSplitter = null;
       revUi.panel = panel;
       revUi.tokens = readReviewTokens();
 
@@ -1315,10 +1328,11 @@
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
               '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
               '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
+              '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
 
-          '<div class="ws-rev-filters">' +
+          '<div id="wsRevFilters" class="ws-rev-filters' + (revUi.filtersCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-chk-group">' +
               '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="top"' + (f.top ? ' checked' : '') + '><span class="ws-rev-swatch sw-top"></span>顶层</label>' +
               '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="bottom"' + (f.bottom ? ' checked' : '') + '><span class="ws-rev-swatch sw-bottom"></span>底层</label>' +
@@ -1331,6 +1345,7 @@
               EDS.ChangeChip('added', String(counts.add)) +
               EDS.ChangeChip('removed', String(counts.rem)) +
               EDS.ChangeChip('modified', String(counts.mod)) +
+              '<button type="button" class="btn btn-xs btn-ghost ws-rev-adv-only" id="wsRevHideFilters" title="收起图层筛选条" aria-label="收起图层筛选条">收起 ▴</button>' +
             '</div>' +
           '</div>' +
 
@@ -1353,6 +1368,7 @@
             '<span id="wsRevZoom">缩放 100%</span>' +
           '</div>' +
 
+          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist">' +
@@ -1361,7 +1377,7 @@
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
-                '<button type="button" class="btn btn-xs" id="wsRevToggleDrawer">' + (revUi.drawerCollapsed ? '展开' : '收起') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevToggleDrawer" aria-controls="wsRevDrawerBody" aria-expanded="' + String(!revUi.drawerCollapsed) + '">' + (revUi.drawerCollapsed ? '展开 ▴' : '收起 ▾') + '</button>' +
               '</div>' +
             '</div>' +
             '<div class="ws-rev-drawer-body" id="wsRevDrawerBody">' + drawerBodyHtml + '</div>' +
@@ -1452,7 +1468,37 @@
         });
       });
 
-      // Drawer tabs & collapse
+      // Filters collapse (Advanced mode) & Standard mode options toggle canvas refit
+      const setFiltersCollapsed = (collapsed) => {
+        revUi.filtersCollapsed = Boolean(collapsed);
+        const fBar = panel.querySelector('#wsRevFilters');
+        if (fBar) fBar.classList.toggle('collapsed', revUi.filtersCollapsed);
+        const fBtn = panel.querySelector('#wsRevToggleFilters');
+        if (fBtn) {
+          fBtn.classList.toggle('active', !revUi.filtersCollapsed);
+          fBtn.setAttribute('aria-expanded', String(!revUi.filtersCollapsed));
+          fBtn.textContent = revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴';
+        }
+        refitAndDrawCanvas();
+      };
+      const toggleFiltersBtn = panel.querySelector('#wsRevToggleFilters');
+      if (toggleFiltersBtn) {
+        toggleFiltersBtn.addEventListener('click', () => setFiltersCollapsed(!revUi.filtersCollapsed));
+      }
+      const hideFiltersBtn = panel.querySelector('#wsRevHideFilters');
+      if (hideFiltersBtn) {
+        hideFiltersBtn.addEventListener('click', () => setFiltersCollapsed(true));
+      }
+      const rootEl = panel.querySelector('.ws-rev-root');
+      if (rootEl) {
+        rootEl.addEventListener('click', (ev) => {
+          if (ev.target && ev.target.closest('#wbReviewOptions')) {
+            refitAndDrawCanvas();
+          }
+        });
+      }
+
+      // Drawer tabs, vertical splitter & collapse
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
           revUi.activeTab = btn.getAttribute('data-rev-tab');
@@ -1460,17 +1506,31 @@
           Router.refreshActive();
         });
       });
+      const drawerSplitterEl = panel.querySelector('#wsRevDrawerSplitter');
+      const drawerBodyEl = panel.querySelector('#wsRevDrawerBody');
+      if (drawerSplitterEl && drawerBodyEl && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+        revUi.drawerSplitter = EDS.attachSplitter(drawerSplitterEl, {
+          direction: 'vertical',
+          targetEl: drawerBodyEl,
+          sizeEl: drawerBodyEl,
+          cssVar: '--ws-rev-drawer-h',
+          invert: true,
+          min: 96,
+          max: () => Math.max(200, Math.floor(((rootEl && rootEl.clientHeight) || 600) * 0.55)),
+          storageKey: 'eds.split.reviewDrawer',
+          onResize: () => scheduleDraw(),
+        });
+      }
       const toggleDrawer = panel.querySelector('#wsRevToggleDrawer');
       if (toggleDrawer) {
         toggleDrawer.addEventListener('click', () => {
           revUi.drawerCollapsed = !revUi.drawerCollapsed;
           const dr = panel.querySelector('#wsRevDrawer');
           if (dr) dr.classList.toggle('collapsed', revUi.drawerCollapsed);
-          toggleDrawer.textContent = revUi.drawerCollapsed ? '展开' : '收起';
-          setTimeout(() => {
-            if (!state.vcs.diffFocusBox) fitBbox(state.vcs.diffBoardBbox, false);
-            scheduleDraw();
-          }, 0);
+          if (drawerSplitterEl) drawerSplitterEl.classList.toggle('is-hidden', revUi.drawerCollapsed);
+          toggleDrawer.setAttribute('aria-expanded', String(!revUi.drawerCollapsed));
+          toggleDrawer.textContent = revUi.drawerCollapsed ? '展开 ▴' : '收起 ▾';
+          refitAndDrawCanvas();
         });
       }
 
@@ -1848,6 +1908,8 @@
       renderInspector: renderReviewInspector,
       bindInspector: bindReviewInspector,
       unmount() {
+        revUi.drawerSplitter?.destroy?.();
+        revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();
         if (revUi.rafId != null) {
           cancelAnimationFrame(revUi.rafId);

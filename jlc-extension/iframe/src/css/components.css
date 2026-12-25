@@ -824,3 +824,49 @@
   color: var(--accent-fg);
   border-color: var(--accent);
 }
+
+/* --- 12. Reusable Collapsible Panel / Drawer Controls --- */
+.eds-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.eds-collapse-btn[aria-expanded]::after {
+  content: "";
+  display: inline-block;
+  border-inline: 3px solid transparent;
+  border-top: 4px solid currentColor;
+  transition: transform var(--dur-fast) ease;
+}
+
+.eds-collapse-btn[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+
+.eds-collapsible-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--row-h-compact);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.eds-collapsible-panel.is-collapsed > .eds-collapsible-head {
+  border-bottom: none;
+}
+
+.eds-collapsible-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.eds-collapsible-panel.is-collapsed > .eds-collapsible-body {
+  display: none;
+}

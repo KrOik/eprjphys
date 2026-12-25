@@ -493,6 +493,8 @@ class _BoardSpatialIndex:
         self._shrunk_outline_cache: dict[float, BaseGeometry] = {}
         if board.outline is not None and len(board.outline.exterior_mm) >= 3:
             self._outline_poly = _clean_poly(board.outline.exterior_mm, board.outline.cutouts_mm)
+            if self._outline_poly is not None and not self._outline_poly.is_empty:
+                prepare(self._outline_poly)
 
     def collect_trace_chain(
         self,
@@ -551,7 +553,11 @@ class _BoardSpatialIndex:
         geom: BaseGeometry,
         edge_clearance_mm: float,
     ) -> bool:
-        if self._outline_poly is None or edge_clearance_mm <= 0.0:
+        if self._outline_poly is None:
+            return False
+        if not self._outline_poly.covers(geom):
+            return True
+        if edge_clearance_mm <= 0.0:
             return False
         key = round(float(edge_clearance_mm), 6)
         shrunk = self._shrunk_outline_cache.get(key)
@@ -561,8 +567,8 @@ class _BoardSpatialIndex:
                 prepare(shrunk)
             self._shrunk_outline_cache[key] = shrunk
         if shrunk.is_empty:
-            return False
-        return not shrunk.contains(geom)
+            return True
+        return not shrunk.covers(geom)
 
     def _get_poly_geom(self, layer: str, idx: int) -> BaseGeometry | None:
         cache = self._poly_cache[layer]
@@ -1000,7 +1006,12 @@ def _check_via_free_space(
     drill_mm: float = 0.0,
     extra_lines_by_layer: dict[str, list[tuple[LineString, str, float]]] | None = None,
 ) -> tuple[bool, str]:
-    """Verify snapped via against keepouts, foreign copper, inner antipads, and via spacing."""
+    """Verify snapped via against board outline, keepouts, foreign copper, antipads, and spacing."""
+    pt = Point(x_mm, y_mm)
+    via_pad_geom = pt.buffer(max(pad_mm, drill_mm, 1.0e-4) / 2.0)
+    if index.violates_board_edge_clearance(via_pad_geom, constraints.board_edge_clearance_mm):
+        return False, "board_edge_clearance"
+
     outer_layers = index.outer_layers if len(index.ordered_layers) >= 2 else set(layers)
     hole_clr = constraints.hole_clearance_mm if constraints.hole_clearance_mm > 0.0 else None
 
@@ -1023,7 +1034,6 @@ def _check_via_free_space(
         if math.hypot(px - x_mm, py - y_mm) < min_center_dist - 1.0e-6:
             return False, "candidate_via_overlap"
 
-    pt = Point(x_mm, y_mm)
     keepout_r = pad_mm / 2.0 + constraints.clearance_mm
     if hole_clr is not None and drill_mm > 0.0:
         keepout_r = max(keepout_r, drill_mm / 2.0 + hole_clr)
@@ -1169,11 +1179,10 @@ def _score_via_candidate(
     3. Spreading resistance for thermal and current vias.
     """
     pt = Point(x_mm, y_mm)
-    # Preserve the legacy scoring of unmodelled power/thermal layers. A
-    # stitching contact, however, must have evidence on each distinct layer.
     stitching = kind == PatchKind.ADD_STITCHING_VIA
+    unique_connect_layers = tuple(dict.fromkeys(connect_layers))
     copper_hits = 0
-    for layer in dict.fromkeys(connect_layers) if stitching else connect_layers:
+    for layer in unique_connect_layers:
         on_extra = bool(
             extra_lines_by_layer
             and any(
@@ -1182,11 +1191,11 @@ def _score_via_candidate(
             )
         )
         if on_extra or index.point_on_same_net_copper(
-            net, layer, pt, allow_unmodelled=not stitching
+            net, layer, pt, allow_unmodelled=False
         ):
             copper_hits += 1
-    needed = 2 if stitching else min(2, len(connect_layers))
-    dual_copper = bool(connect_layers) and copper_hits >= needed
+    needed = 2 if stitching else min(2, len(unique_connect_layers))
+    dual_copper = bool(unique_connect_layers) and copper_hits >= needed
 
     # Check extra 0.25 mm margin beyond minimum DRC clearance to reduce parasitic coupling C_p.
     margin_geom = pt.buffer(pad_mm / 2.0 + constraints.clearance_mm + 0.25)
@@ -1270,6 +1279,7 @@ def _select_best_via_candidate(
     ideal_radius_mm: float = 0.0,
     drill_mm: float = 0.0,
     extra_lines_by_layer: dict[str, list[tuple[LineString, str, float]]] | None = None,
+    anchor_layer: str | None = None,
 ) -> tuple[Point2D | None, dict[str, Any], str]:
     """Filter all candidates by Shapely DRC clearance and choose the optimal R/L/C site."""
     seen: set[Point2D] = set()
@@ -1277,6 +1287,38 @@ def _select_best_via_candidate(
     best_score = -math.inf
     best_meta: dict[str, Any] = {}
     last_reason = "no_free_space"
+
+    def _layer_has_modeled_copper(layer: str) -> bool:
+        if (net, layer) in index._same_net_layers:
+            return True
+        return bool(
+            extra_lines_by_layer
+            and any(
+                are_same_assigned_net(e_net, net)
+                for _, e_net, _ in extra_lines_by_layer.get(layer, ())
+            )
+        )
+
+    def _pt_hits_real_copper(pt: Point, layer: str) -> bool:
+        on_extra = bool(
+            extra_lines_by_layer
+            and any(
+                are_same_assigned_net(e_net, net) and pt.distance(e_ln) <= e_hw + 1.0e-9
+                for e_ln, e_net, e_hw in extra_lines_by_layer.get(layer, ())
+            )
+        )
+        return on_extra or index.point_on_same_net_copper(net, layer, pt, allow_unmodelled=False)
+
+    require_anchor_copper = (
+        kind == PatchKind.ADD_THERMAL_VIA
+        and anchor_layer is not None
+        and _layer_has_modeled_copper(anchor_layer)
+    )
+    require_any_copper = (
+        kind == PatchKind.ADD_THERMAL_VIA
+        and not require_anchor_copper
+        and any(_layer_has_modeled_copper(ly) for ly in check_layers)
+    )
 
     for raw_pt in candidates:
         snapped = snap_point_to_mil_grid(raw_pt, constraints.grid_snap_mil)
@@ -1298,6 +1340,17 @@ def _select_best_via_candidate(
         if not ok:
             last_reason = reason
             continue
+
+        if require_anchor_copper or require_any_copper:
+            pt = Point(snapped[0], snapped[1])
+            has_landing = (
+                _pt_hits_real_copper(pt, anchor_layer)
+                if require_anchor_copper and anchor_layer is not None
+                else any(_pt_hits_real_copper(pt, ly) for ly in check_layers)
+            )
+            if not has_landing:
+                last_reason = "no_same_net_copper"
+                continue
 
         score, meta = _score_via_candidate(
             index,
@@ -1587,12 +1640,13 @@ def generate_additive_patches(
             net=net,
             pad_mm=cfg.thermal_via_pad_mm,
             check_layers=all_copper_layers,
-            connect_layers=[all_copper_layers[0], all_copper_layers[-1]],
+            connect_layers=all_copper_layers,
             constraints=cfg,
             placed_vias=placed_vias,
             kind=PatchKind.ADD_THERMAL_VIA,
             drill_mm=cfg.thermal_via_drill_mm,
             extra_lines_by_layer=extra_lines_by_layer or None,
+            anchor_layer=hs.layer,
         )
 
         if chosen is not None:
