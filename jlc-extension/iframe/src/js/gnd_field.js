@@ -105,9 +105,33 @@
     function viaFlows(grid, frames, position, layer, before, cache) {
       const amps = interpolate(frames, position, null, cache.amps ??= {});
       const base = before === frames ? amps : before && interpolate(before, position, null, cache.base ??= {});
+      const barrelPeak = new Map();
+      grid.via_segments.forEach((seg, i) => {
+        const segRe = amps[2 * i] || 0;
+        const segIm = amps[2 * i + 1] || 0;
+        const segMag = Math.hypot(segRe, segIm);
+        const bRe = base ? (base[2 * i] || 0) : 0;
+        const bIm = base ? (base[2 * i + 1] || 0) : 0;
+        const bMag = Math.hypot(bRe, bIm);
+        const prev = barrelPeak.get(seg.id);
+        if (!prev) {
+          barrelPeak.set(seg.id, { mag: segMag, re: segRe, im: segIm, baseMag: bMag });
+        } else {
+          if (segMag > prev.mag) {
+            prev.mag = segMag;
+            prev.re = segRe;
+            prev.im = segIm;
+          }
+          if (bMag > prev.baseMag) prev.baseMag = bMag;
+        }
+      });
+      let totalBarrelMag = 0;
+      for (const pk of barrelPeak.values()) totalBarrelMag += pk.mag;
+
       const byBarrel = new Map();
       // Positive is leaving the displayed sheet. On an inner plane subtract
-      // incoming barrel current from outgoing, including the relative phase.
+      // incoming barrel current from outgoing, including the relative phase,
+      // while also preserving physical through-barrel magnitude & share %.
       grid.via_segments.forEach((seg, i) => {
         const sign = seg.from_layer === layer ? 1 : seg.to_layer === layer ? -1 : 0;
         if (!sign) return;
@@ -123,9 +147,22 @@
           v.baseIm += sign * base[2 * i + 1];
         }
       });
-      return Array.from(byBarrel.values(), v => ({
-        ...v, abs: Math.hypot(v.re, v.im), baseline: Math.hypot(v.baseRe, v.baseIm),
-      }));
+      return Array.from(byBarrel.values(), v => {
+        const tapAbs = Math.hypot(v.re, v.im);
+        const pk = barrelPeak.get(v.id) || { mag: tapAbs, re: v.re, im: v.im, baseMag: 0 };
+        const barrelAbs = Math.max(tapAbs, pk.mag);
+        const barrelBase = Math.max(Math.hypot(v.baseRe, v.baseIm), pk.baseMag);
+        return {
+          ...v,
+          abs: tapAbs,
+          baseline: Math.hypot(v.baseRe, v.baseIm),
+          barrelAbs,
+          barrelBase,
+          barrelRe: pk.re,
+          barrelIm: pk.im,
+          barrelSharePct: totalBarrelMag > 1e-12 ? (100 * barrelAbs / totalBarrelMag) : 0,
+        };
+      });
     }
 
     function read(fs, layer, position, mode, view, cache = {}) {
@@ -479,6 +516,7 @@
         if (!v) return '';
         const phase = this.ac ? this.phase : 0;
         const current = v.re * Math.cos(phase) - v.im * Math.sin(phase);
+        if (Math.abs(current) <= 1e-6 && (v.barrelAbs || 0) > 1e-5) return '穿层直通';
         return current > 1e-10 ? '入孔' : current < -1e-10 ? '出孔' : '近零';
       }
 

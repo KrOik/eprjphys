@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from .component_catalog import ComponentSpecMatch, match_component_spec
 from .ir import NetClassSpec
 from .net_classification import split_compound_net_segments
 from .ota_registry import get_ota_compiled, get_ota_domain
@@ -59,6 +60,7 @@ _DATA = [
         90,
         "USB|^U?D[MP+-]\\d*$|^UD[+-](?:UP|DOWN)$|(?:HOST|HUB|OTG|TYPEC|BT|IN)\\d*D[MP+-]",
     ),
+    ("usb2fs", "USB-IF 2.0 FS", 0.012, 4000, 90, "USBFS|USB11|USB2FS"),
     ("10gbasekr", "IEEE 802.3 cl.72", 10.3125, 32, 100, "10GBASEKR|10GKR"),
     ("sgmii", "Cisco SGMII 1.8", 1.25, 150, 100, "SGMII"),
     (
@@ -135,6 +137,15 @@ _DATA = [
         "(?<!SP)I2S|SAI\\d*(?:MCLK|SCLK|BCLK|LRCLK|SDI|SDO)|PCM-?(?:CLK|SYNC|IN|OUT|DIN|DOUT)",
     ),
     ("spi", "Standard SPI", 0.025, 2000, None, "SPI|SDO-?CLK"),
+    ("rs485", "TIA/EIA-485 Differential Bus", 0.01, 15000, 120, "RS485|EIA485|^485[AB]$"),
+    (
+        "can",
+        "ISO 11898 CAN / CAN-FD",
+        0.005,
+        30000,
+        120,
+        "^CAN\\d*[HL]$|^CAN\\d*(?:HI|LO|TX|RX)$|^CANFD",
+    ),
 ]
 # Maximum asymptotic shelf boost (dB), postcursor tap count.
 _RX_SEARCH = {
@@ -194,6 +205,90 @@ def _build_profile_from_ota(entry: dict, rx_search: dict) -> InterfaceProfile:
     )
 
 
+# Datasheet-catalog entry / category -> standard interface profile mapping.
+_CATALOG_ENTRY_PROFILE: dict[str, str] = {
+    # Ethernet PHYs & Switches (IEEE 802.3 1000BASE-T / 100BASE-TX 100-ohm MDI)
+    "eth_rtl8370n": "1000baset",
+    "eth_rtl8367s": "1000baset",
+    "eth_rtl8305nb": "1000baset",
+    "eth_rtl8211f_e": "1000baset",
+    "eth_rtl8153b": "1000baset",
+    "eth_rtl8156bg": "1000baset",
+    "eth_jl1111": "1000baset",
+    "eth_w5500": "1000baset",
+    # USB Hubs / Bridges / Muxes
+    "usb_vl822": "usb32gen1",
+    "usb_vl160": "usb32gen1",
+    "usb_ch634x": "usb32gen1",
+    "usb_sl21a": "usb2hs",
+    "usb_ch334": "usb2hs",
+    "usb_fsusb42_ch484m": "usb2hs",
+    "usb_ch340_ch341": "usb2fs",
+    # Industrial differential transceivers
+    "xcvr_max3485": "rs485",
+    "xcvr_tja1042_1051": "can",
+    "xcvr_sn65hvd230": "can",
+    # Serial NOR Flash & Audio DAC / Receiver
+    "mem_w25q": "qspi",
+    "dac_cs4398": "i2s",
+    "dac_cs4344": "i2s",
+    "aud_ms8416": "i2s",
+}
+
+
+def _profile_name_for_catalog_match(spec: ComponentSpecMatch | None) -> str | None:
+    if spec is None:
+        return None
+    if spec.entry_id in _CATALOG_ENTRY_PROFILE:
+        return _CATALOG_ENTRY_PROFILE[spec.entry_id]
+    cat = spec.category
+    if cat == "eth_phy":
+        return "1000baset"
+    if cat == "usb_bridge":
+        return "usb2hs"
+    if cat == "audio":
+        return "i2s"
+    if cat == "memory":
+        text = f"{spec.canonical_name} {spec.notes}".upper()
+        if "DDR4" in text:
+            return "ddr4dq"
+        if "DDR" in text:
+            return "ddr3dq"
+        if "QSPI" in text or "QUAD" in text or "25Q" in text:
+            return "qspi"
+        return "spi"
+    if cat == "transceiver":
+        text = f"{spec.canonical_name} {spec.notes}".upper()
+        if "485" in text:
+            return "rs485"
+        if "CAN" in text:
+            return "can"
+    return None
+
+
+def _resolve_profile_by_name(
+    name: str,
+    ota_by_name: dict[str, InterfaceProfile],
+    ota_rx: dict,
+) -> InterfaceProfile | None:
+    if name in ota_by_name:
+        return ota_by_name[name]
+    base = PROFILES.get(name)
+    if base is None:
+        return None
+    if ota_rx and name in ota_rx:
+        ctle, dfe = ota_rx[name]
+        return InterfaceProfile(
+            **{
+                **{f: getattr(base, f) for f in base.__dataclass_fields__},
+                "equalization": "auto",
+                "ctle_max_db": ctle,
+                "dfe_taps": int(dfe),
+            }
+        )
+    return base
+
+
 def match_interface_profile(net="", net_class="", device=""):
     ota = get_ota_domain("interfaces_and_nets")
     ota_profiles = ota.get("interface_profiles") or ()
@@ -220,21 +315,46 @@ def match_interface_profile(net="", net_class="", device=""):
                     return ota_by_name[name]
             for name, *_, pattern in _DATA:
                 if normalized == name.upper() or re.search(pattern, normalized):
-                    if name in ota_by_name:
-                        return ota_by_name[name]
-                    if ota_rx and name in ota_rx:
-                        base = PROFILES[name]
-                        ctle, dfe = ota_rx[name]
-                        return InterfaceProfile(
-                            **{
-                                **{f: getattr(base, f) for f in base.__dataclass_fields__},
-                                "equalization": "auto",
-                                "ctle_max_db": ctle,
-                                "dfe_taps": int(dfe),
-                            }
-                        )
-                    return PROFILES[name]
+                    return _resolve_profile_by_name(name, ota_by_name, ota_rx)
+
+    if device:
+        spec = match_component_spec(mpn=device, value=device, description=device)
+        prof_name = _profile_name_for_catalog_match(spec)
+        if prof_name:
+            return _resolve_profile_by_name(prof_name, ota_by_name, ota_rx)
     return None
+
+
+def match_interface_profile_for_component(
+    comp,
+    *,
+    net: str = "",
+    net_class: str = "",
+) -> InterfaceProfile | None:
+    """Match an :class:`InterfaceProfile` from net/class first, then component catalog."""
+    if net or net_class:
+        by_net = match_interface_profile(net=net, net_class=net_class)
+        if by_net is not None:
+            return by_net
+    if comp is None:
+        return None
+    if isinstance(comp, str):
+        spec = match_component_spec(mpn=comp, value=comp, description=comp)
+    else:
+        spec = match_component_spec(component=comp)
+    prof_name = _profile_name_for_catalog_match(spec)
+    if not prof_name:
+        return None
+    ota = get_ota_domain("interfaces_and_nets")
+    ota_profiles = ota.get("interface_profiles") or ()
+    ota_rx = ota.get("rx_search") or {}
+    merged_rx = {**_RX_SEARCH, **{k: tuple(v) for k, v in ota_rx.items()}} if ota_rx else _RX_SEARCH
+    ota_by_name = (
+        {p["name"]: _build_profile_from_ota(p, merged_rx) for p in ota_profiles}
+        if ota_profiles
+        else {}
+    )
+    return _resolve_profile_by_name(prof_name, ota_by_name, ota_rx)
 
 
 def parse_net_class(name, nets, values=None):

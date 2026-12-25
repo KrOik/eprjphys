@@ -1,13 +1,22 @@
 """Periodic converter spectra and reciprocal lossy-line receiver analysis."""
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, fields
+from typing import Any
 
 import numpy as np
 from scipy.spatial.distance import cdist
 from shapely import prepare, union_all
 from shapely.geometry import LineString, MultiPoint
 
+from eprjphys.core.component_catalog import (
+    lookup_victim_spec,
+    make_provenance,
+    match_component_spec,
+)
 from eprjphys.core.intent import is_ground_net_name, is_power_net_name
+from eprjphys.core.net_classification import guess_voltage_from_net_name, is_power_or_supply_net
+from eprjphys.core.passive_fields import resistance
 
 from .mesh_25d import (
     BoardDiscretization,
@@ -115,11 +124,408 @@ class Switcher:
     ripple_net: str = ""
     ripple_ref: str = ""
     plane_images: bool = True
+    field_provenance: dict = field(default_factory=dict)
+
+
+_SWITCHER_FIELD_NAMES: frozenset[str] = frozenset(f.name for f in fields(Switcher))
+_ANALOG_NET_RE = re.compile(
+    r"(?:^|[_./-])(?:ADC\d*|AIN\d*|AOUT\d*|VREF\w*|AREF\w*|MIC\w*|AUD(?:IO)?\w*|"
+    r"LINE[_]?[LR]|AMP\w*|DAC\d*|ISNS\w*|VSNS\w*|SENSE\w*|NTC\d*|TEMP\d*|OPA\w*|PGA\w*|VCM)(?:$|[_./-])",
+    re.I,
+)
+_OPEN_DRAIN_NET_RE = re.compile(
+    r"(?:^|[_./-])(?:I2C\d*[_]?(?:SCL|SDA)|SCL\d*|SDA\d*|SMBUS\w*|SMCLK|SMDAT|"
+    r"INT\d*_?N?|IRQ\d*_?N?|ALERT_?N?|PG|PGOOD|OD_\w*|1WIRE|DQ|NRST|RESET_?N?|RST_?N?)(?:$|[_./-])",
+    re.I,
+)
+_LVDS_DIFF_NET_RE = re.compile(
+    r"(?:^|[_./-])(?:LVDS\w*|HDMI\w*|TMDS\w*|MIPI\w*|DSI\w*|CSI\w*|PCIE\w*|SATA\w*|"
+    r"USB\d*[_]?D[PM]|D[+-]|DP\d*|DM\d*|ETH[_]?[RT]X\w*|MDI\w*|CAN[HL]\d*|RS485\w*|"
+    r"(?:TX|RX|CLK|DATA)\d*[_]?[PN])(?:$|[_./-])",
+    re.I,
+)
+_SCHOTTKY_DIODE_RE = re.compile(
+    r"SCHOTTKY|肖特基|\bSS[12345][0-9]\w*|\b1N58\d\d\w*|\bB5819\w*|\bMBR\w*|\bSK[1235]\d\w*|\bSR[1235]\d\w*|\bB[1235][246]0\w*",
+    re.I,
+)
+_FAST_REC_DIODE_RE = re.compile(
+    r"FAST|RECOVERY|\bUF\d+|\bES[123]\w*|\bUS[123]\w*|\bFR\d+|\bM7\b|\bS1M\b|\b1N400\d|\b1N4148|\bBAV\d+",
+    re.I,
+)
+_EXCLUDE_DIODE_RE = re.compile(r"TVS|ESD|ZENER|LED|稳压二极管|静电|发光", re.I)
+_IC_REF_RE = re.compile(r"^(?:U|IC|MCU)\d+", re.I)
+_CORE_RAIL_HINT_RE = re.compile(r"VCORE|VDD_?(?:CORE|CPU|INT|LOG|DIG)|0V\d|1V[012]", re.I)
+
+
+def estimate_catch_diode_qrr_nc(
+    board,
+    switch_net: str,
+    ground_nets: set[str] | None = None,
+) -> tuple[float, dict[str, Any]] | None:
+    """Estimate external async-buck catch-diode reverse recovery charge ``qrr_nc``."""
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    sw_refs = {p.refdes for p in board.pads_on_net(switch_net) if p.refdes}
+    gnds = set(ground_nets or ())
+    if not gnds:
+        gnds = {
+            n
+            for n in board.nets
+            if is_ground_net_name(n) or board.nets[n].is_ground
+        }
+        gnds.update(p.net for p in board.pads if p.net and is_ground_net_name(p.net))
+    for ref in sorted(sw_refs):
+        if not ref.upper().startswith("D"):
+            continue
+        comp = comp_by_ref.get(ref)
+        if comp is None:
+            continue
+        ref_nets = {p.net for p in board.pads if p.refdes == ref and p.net}
+        if not (ref_nets & gnds):
+            continue
+        desc = " ".join(
+            str(x)
+            for x in (
+                comp.value,
+                comp.part_class,
+                comp.footprint_name,
+                *(comp.attributes.values() if comp.attributes else ()),
+            )
+            if x
+        )
+        if _EXCLUDE_DIODE_RE.search(desc):
+            continue
+        cat = match_component_spec(component=comp)
+        if _SCHOTTKY_DIODE_RE.search(desc) or (
+            cat is not None and "schottky" in (cat.notes or "").lower()
+        ):
+            qrr = 3.0
+            return qrr, make_provenance(
+                qrr,
+                "power_tree_derived",
+                "medium",
+                f"Catch diode {ref} ({comp.value or 'Schottky'}): "
+                "Schottky capacitive charge (~3 nC)",
+            )
+        if _FAST_REC_DIODE_RE.search(desc) or cat is not None:
+            qrr = 25.0
+            return qrr, make_provenance(
+                qrr,
+                "power_tree_derived",
+                "medium",
+                f"Catch diode {ref} ({comp.value or 'PN'}): PN/fast-recovery diode Qrr (~25 nC)",
+            )
+        # Generic unlabelled catch diode between SW and GND: conservative Schottky/fast midpoint.
+        qrr = 10.0
+        return qrr, make_provenance(
+            qrr,
+            "heuristic_default",
+            "low",
+            f"External catch diode {ref} on {switch_net}: conservative Qrr estimate (10 nC)",
+        )
+    return None
+
+
+def _infer_victim_rail_vdd(
+    board,
+    net: str,
+    *,
+    rail_voltages: dict[str, float] | None = None,
+    pads_by_ref: dict[str, list] | None = None,
+    pads_by_net: dict[str, list] | None = None,
+) -> tuple[float, str, str, str]:
+    """Infer actual IO supply ``vdd_v`` for ICs attached to *net* instead of hardcoding 3.3 V."""
+    net_pads = (
+        pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
+    )
+    attached_ics = sorted({p.refdes for p in net_pads if p.refdes and _IC_REF_RE.match(p.refdes)})
+    if not attached_ics:
+        return 3.3, "heuristic_default", "low", "No attached IC supply rail found; default 3.3 V IO"
+
+    rv = rail_voltages or {}
+    candidates: list[tuple[int, float, str, str]] = []
+    for ref in attached_ics:
+        ref_pads = (
+            pads_by_ref.get(ref, [])
+            if pads_by_ref is not None
+            else [p for p in board.pads if p.refdes == ref]
+        )
+        ref_nets = {p.net for p in ref_pads if p.net and p.net != net}
+        for pnet in sorted(ref_nets):
+            if is_ground_net_name(pnet) or (pnet in board.nets and board.nets[pnet].is_ground):
+                continue
+            v = rv.get(pnet)
+            if v is None and (is_power_net_name(pnet) or is_power_or_supply_net(pnet)):
+                v = guess_voltage_from_net_name(pnet)
+            if v is None or abs(float(v)) < 0.7 or abs(float(v)) > 15.0:
+                continue
+            v_abs = round(abs(float(v)), 3)
+            # Prefer IO rails (1.8-5V) over low core rails (<1.5V) or >5.5V bus rails.
+            is_core = bool(_CORE_RAIL_HINT_RE.search(pnet)) or v_abs < 1.5
+            is_io_band = 1.5 <= v_abs <= 5.5
+            priority = 0 if (is_io_band and not is_core) else (1 if is_io_band else 2)
+            candidates.append((priority, v_abs, pnet, ref))
+    if not candidates:
+        return (
+            3.3,
+            "heuristic_default",
+            "low",
+            "Connected IC has no resolved IO supply voltage; default 3.3 V",
+        )
+    candidates.sort(key=lambda item: (item[0], -item[1], item[2]))
+    _, vdd, pnet, ref = candidates[0]
+    return (
+        vdd,
+        "power_tree_derived",
+        "high" if pnet in rv else "medium",
+        f"Inferred IO supply {vdd:g} V from {ref} rail {pnet}",
+    )
+
+
+def classify_victim_receiver(
+    board,
+    net: str,
+    *,
+    rail_voltages: dict[str, float] | None = None,
+    comp_by_ref: dict[str, Any] | None = None,
+    pads_by_ref: dict[str, list] | None = None,
+    pads_by_net: dict[str, list] | None = None,
+) -> dict[str, Any]:
+    """Classify a victim trace's receiver ``family``, IO ``vdd_v``, and realistic margins."""
+    if comp_by_ref is None:
+        comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    net_pads = (
+        pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
+    )
+    attached_refs = sorted({p.refdes for p in net_pads if p.refdes})
+    vdd_v, vdd_src, vdd_conf, vdd_basis = _infer_victim_rail_vdd(
+        board,
+        net,
+        rail_voltages=rail_voltages,
+        pads_by_ref=pads_by_ref,
+        pads_by_net=pads_by_net,
+    )
+
+    # Check catalog sensitive victims attached to this net.
+    victim_match = None
+    for ref in attached_refs:
+        comp = comp_by_ref.get(ref)
+        if comp is None:
+            continue
+        vm = lookup_victim_spec(component=comp)
+        if vm is not None and vm.category in {
+            "analog_adc_dac",
+            "opamp_vref",
+            "audio",
+            "rf_wireless",
+        }:
+            victim_match = (ref, vm)
+            break
+
+    # Check series termination resistors (10..100 Ohm) or pull-up resistors (1k..100k to power).
+    has_series_r = False
+    has_pullup_r = False
+    for ref in attached_refs:
+        if not ref.upper().startswith("R"):
+            continue
+        comp = comp_by_ref.get(ref)
+        if comp is None:
+            continue
+        ohm = resistance(comp.value)
+        if ohm is None:
+            continue
+        r_pads = (
+            pads_by_ref.get(ref, [])
+            if pads_by_ref is not None
+            else [p for p in board.pads if p.refdes == ref]
+        )
+        other_nets = {p.net for p in r_pads if p.net and p.net != net}
+        if len(other_nets) == 1:
+            other_net = next(iter(other_nets))
+            if (
+                (is_power_net_name(other_net) or is_power_or_supply_net(other_net))
+                and 500 <= ohm <= 200e3
+            ):
+                has_pullup_r = True
+            elif (
+                not is_ground_net_name(other_net)
+                and not is_power_net_name(other_net)
+                and 10.0 <= ohm <= 120.0
+            ):
+                has_series_r = True
+
+    family = "cmos"
+    fam_src = "heuristic_default"
+    fam_conf = "low"
+    fam_basis = f"Default CMOS receiver on {vdd_v:g} V rail"
+
+    if _ANALOG_NET_RE.search(net) or victim_match is not None:
+        family = "analog"
+        if victim_match is not None:
+            vref, vm = victim_match
+            fam_src = "datasheet_catalog"
+            fam_conf = vm.confidence
+            fam_basis = f"Analog victim {vref} ({vm.canonical_name}, {vm.datasheet_ref})"
+        else:
+            fam_src = "power_tree_derived"
+            fam_conf = "medium"
+            fam_basis = f"Analog/reference net name ({net})"
+    elif _LVDS_DIFF_NET_RE.search(net):
+        family = "lvds"
+        fam_src = "interface_profile"
+        fam_conf = "medium"
+        fam_basis = f"Differential/LVDS net naming ({net})"
+    elif _OPEN_DRAIN_NET_RE.search(net) or has_pullup_r:
+        family = "open_drain"
+        fam_src = "power_tree_derived"
+        fam_conf = "medium"
+        fam_basis = (
+            f"Pull-up resistor detected on {net}"
+            if has_pullup_r
+            else f"Open-drain bus/control net ({net})"
+        )
+    elif has_series_r:
+        family = "series"
+        fam_src = "power_tree_derived"
+        fam_conf = "medium"
+        fam_basis = f"Series damping resistor (10-120 ohm) detected on {net}"
+    elif vdd_src == "power_tree_derived":
+        fam_src = "power_tree_derived"
+        fam_conf = vdd_conf
+        fam_basis = f"CMOS logic receiver; {vdd_basis}"
+
+    if family == "analog":
+        margin_mv = 5.0 if victim_match is not None else 10.0
+        high_mv = low_mv = margin_mv
+        m_basis = (
+            f"Precision analog victim budget (±{margin_mv:g} mV)"
+            if victim_match is not None
+            else "General analog sensitivity budget (±10 mV)"
+        )
+    elif family == "lvds":
+        high_mv = low_mv = 100.0
+        m_basis = "Differential/LVDS receiver threshold margin (±100 mV)"
+    elif family == "open_drain":
+        high_mv = round(0.25 * vdd_v * 1000.0, 1)
+        low_mv = round(0.15 * vdd_v * 1000.0, 1)
+        m_basis = f"Open-drain margins on {vdd_v:g} V rail (high=25% Vdd, low=15% Vdd)"
+    else:
+        high_mv = low_mv = round(0.2 * vdd_v * 1000.0, 1)
+        m_basis = f"CMOS noise margin 0.2 * {vdd_v:g} V = {high_mv:g} mV ({vdd_basis})"
+
+    overall_src = fam_src if fam_src != "heuristic_default" else vdd_src
+    overall_conf = fam_conf if fam_src != "heuristic_default" else vdd_conf
+    overall_basis = fam_basis if fam_src != "heuristic_default" else vdd_basis
+    f_prov = {
+        "family": make_provenance(family, fam_src, fam_conf, fam_basis),
+        "vdd_v": make_provenance(vdd_v, vdd_src, vdd_conf, vdd_basis),
+        "high_margin_mv": make_provenance(high_mv, overall_src, overall_conf, m_basis),
+        "low_margin_mv": make_provenance(low_mv, overall_src, overall_conf, m_basis),
+    }
+    return {
+        "net": net,
+        "family": family,
+        "vdd_v": vdd_v,
+        "high_margin_mv": high_mv,
+        "low_margin_mv": low_mv,
+        "source": overall_src,
+        "confidence": overall_conf,
+        "basis": overall_basis,
+        "field_provenance": f_prov,
+    }
+
+
+def suggest_victim_receivers(
+    board,
+    switch_nets: list[str] | tuple[str, ...] | None = None,
+    *,
+    scan_radius_mm: float = 25.0,
+    top_k: int = 5,
+    supply_nets: tuple[str, ...] | list[str] | set[str] = (),
+    rail_voltages: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    """Return pre-classified sensitive victim receiver candidates for the PI secondary panel."""
+    z = _board_layer_z_positions_mm(board)
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    pads_by_ref: dict[str, list] = {}
+    pads_by_net: dict[str, list] = {}
+    for pad in board.pads:
+        if pad.refdes:
+            pads_by_ref.setdefault(pad.refdes, []).append(pad)
+        if pad.net:
+            pads_by_net.setdefault(pad.net, []).append(pad)
+
+    supplies = set(supply_nets or ())
+    sw_list = [n for n in (switch_nets or ()) if n]
+    ranked_nets: list[str] = []
+
+    if sw_list:
+        scores: dict[str, float] = {}
+        for sw_net in sw_list:
+            traces = board.traces_on_net(sw_net)
+            lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
+            lines.extend(
+                (_to_polygon_geom(p), z[p.layer], max(0.01, np.sqrt(_to_polygon_geom(p).area)))
+                for p in board.polygons
+                if p.net == sw_net
+            )
+            if not lines:
+                continue
+            dummy_src = Switcher(net=sw_net)
+            _, net_scores = _scan(board, dummy_src, lines, scan_radius_mm, z, supplies)
+            for vnet, sc in net_scores.items():
+                scores[vnet] = max(scores.get(vnet, 0.0), float(sc))
+        ranked_nets = sorted(scores, key=scores.get, reverse=True)
+
+    if not ranked_nets:
+        # Fallback: rank routed non-power/non-ground signal nets prioritizing sensitive families.
+        routed_nets = sorted(
+            {
+                t.net
+                for t in board.traces
+                if t.net
+                and t.net not in supplies
+                and t.net not in sw_list
+                and not is_ground_net_name(t.net)
+                and not is_power_net_name(t.net)
+            }
+        )
+        priority_rank = {"analog": 0, "lvds": 1, "open_drain": 2, "series": 3, "cmos": 4}
+        classified_all = [
+            classify_victim_receiver(
+                board,
+                vnet,
+                rail_voltages=rail_voltages,
+                comp_by_ref=comp_by_ref,
+                pads_by_ref=pads_by_ref,
+                pads_by_net=pads_by_net,
+            )
+            for vnet in routed_nets
+        ]
+        classified_all.sort(
+            key=lambda item: (
+                priority_rank.get(item["family"], 9),
+                item["high_margin_mv"],
+                item["net"],
+            )
+        )
+        return classified_all[: max(0, int(top_k))]
+
+    return [
+        classify_victim_receiver(
+            board,
+            vnet,
+            rail_voltages=rail_voltages,
+            comp_by_ref=comp_by_ref,
+            pads_by_ref=pads_by_ref,
+            pads_by_net=pads_by_net,
+        )
+        for vnet in ranked_nets[: max(0, int(top_k))]
+    ]
 
 
 def spectrum(src, harmonics):
     if (
-        src.topology not in ("buck", "boost")
+        src.topology not in ("buck", "boost", "buck_boost")
         or not 1 <= src.phases <= 128
         or min(
             src.rise_ns,
@@ -134,7 +540,13 @@ def spectrum(src, harmonics):
     ):
         raise ValueError("Invalid switcher parameters")
     buck = src.topology == "buck"
-    duty = src.vout_v / src.vin_v if buck else 1 - src.vin_v / src.vout_v
+    buck_boost = src.topology == "buck_boost"
+    if buck:
+        duty = src.vout_v / src.vin_v
+    elif buck_boost:
+        duty = src.vout_v / (src.vin_v + src.vout_v)
+    else:
+        duty = 1 - src.vin_v / src.vout_v
     if not 0 < duty < 1:
         raise ValueError("Check buck/boost conversion ratio")
     n = np.arange(1, harmonics + 1)
@@ -142,7 +554,7 @@ def spectrum(src, harmonics):
     s = 2j * np.pi * f
     interleave = np.where(n % src.phases == 0, src.phases, 0)
     shift = np.exp(-2j * np.pi * n * duty)
-    dv = max(src.vin_v, src.vout_v)
+    dv = (src.vin_v + src.vout_v) if buck_boost else max(src.vin_v, src.vout_v)
     cap = (src.coss_pf + src.copper_pf) * 1e-12
     inductance = src.loop_nh * 1e-9
     if cap <= 0:
@@ -829,8 +1241,23 @@ def solve_crosstalk(board, config):
     output = []
     z = _board_layer_z_positions_mm(board)
     planes = _ground_planes(board, z)
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    pads_by_ref: dict[str, list] = {}
+    pads_by_net: dict[str, list] = {}
+    for pad in board.pads:
+        if pad.refdes:
+            pads_by_ref.setdefault(pad.refdes, []).append(pad)
+        if pad.net:
+            pads_by_net.setdefault(pad.net, []).append(pad)
+    raw_rv = config.get("rail_voltages")
+    rail_voltages = raw_rv if isinstance(raw_rv, dict) else None
     for data in opts:
-        src = Switcher(**data)
+        clean_data = {k: v for k, v in data.items() if k in _SWITCHER_FIELD_NAMES}
+        src = Switcher(**clean_data)
+        if "qrr_nc" not in data and src.topology == "buck":
+            qrr_est = estimate_catch_diode_qrr_nc(board, src.net)
+            if qrr_est is not None:
+                src.qrr_nc = qrr_est[0]
         traces = board.traces_on_net(src.net)
         lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
         lines.extend(
@@ -857,7 +1284,34 @@ def solve_crosstalk(board, config):
         s = 2j * np.pi * f
         victims = []
         for net in config.get("victims") or ranking[: config.get("top_k", 3)]:
-            opt = config.get("receivers", {}).get(net, {})
+            user_opt = dict(config.get("receivers", {}).get(net, {}))
+            auto_rx = classify_victim_receiver(
+                board,
+                net,
+                rail_voltages=rail_voltages,
+                comp_by_ref=comp_by_ref,
+                pads_by_ref=pads_by_ref,
+                pads_by_net=pads_by_net,
+            )
+            opt = dict(user_opt)
+            if "family" not in opt:
+                opt["family"] = auto_rx["family"]
+            if "vdd_v" not in opt:
+                opt["vdd_v"] = auto_rx["vdd_v"]
+            if (
+                "high_margin_mv" not in opt
+                and "voh_v" not in opt
+                and "vih_v" not in opt
+                and opt["family"] in {"analog", "lvds", "open_drain"}
+            ):
+                opt["high_margin_mv"] = auto_rx["high_margin_mv"]
+            if (
+                "low_margin_mv" not in opt
+                and "vil_v" not in opt
+                and "vol_v" not in opt
+                and opt["family"] in {"analog", "lvds", "open_drain"}
+            ):
+                opt["low_margin_mv"] = auto_rx["low_margin_mv"]
             segments = board.traces_on_net(net)
             if not segments:
                 raise ValueError(f"No traces on {net}")
@@ -872,6 +1326,9 @@ def solve_crosstalk(board, config):
             victims.append(
                 dict(
                     net=net,
+                    family=opt["family"],
+                    vdd_v=float(opt["vdd_v"]),
+                    receiver_classification=auto_rx,
                     segments=[
                         dict(start=t.start_mm, end=t.end_mm, layer=t.layer) for t in segments
                     ],

@@ -5,6 +5,12 @@ from copy import deepcopy
 
 import numpy as np
 
+from eprjphys.core.component_catalog import (
+    lookup_load_spec,
+    lookup_regulator_spec,
+    make_provenance,
+)
+from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.intent import (
     _ACTIVE_DEVICE_REF_RE,
     UNIT_CURRENT_A,
@@ -21,7 +27,7 @@ from .mesh_25d import BoardDiscretization
 from .pdn_ac import mask_verdict, smith_target, sweep
 from .pdn_transient import scope_filter
 from .power_tree import apply_materials, solve_power_tree, tree_entries
-from .switcher_noise import solve_crosstalk
+from .switcher_noise import solve_crosstalk, suggest_victim_receivers
 from .tolerance_stack import limits, stack
 
 
@@ -189,6 +195,337 @@ def _input_probe(intent, cfg, inference, warnings):
     warnings.append("输入探针使用草稿折算的下游电流及 50% 阶跃，未重复加载后级。")
 
 
+def _estimate_rail_ripple_mv(board, intent, net, reg, switchers):
+    """Physics-derived output voltage ripple estimate (mV peak-to-peak) with provenance."""
+    if reg is None:
+        return None, None
+    vout = abs(float(reg.voltage_v or 3.3))
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    reg_comp = comp_by_ref.get(reg.refdes)
+    reg_spec = lookup_regulator_spec(component=reg_comp) if reg_comp is not None else None
+
+    if reg.kind == "ldo":
+        noise_uv = reg_spec.params.get("noise_uv_rms") if reg_spec is not None else None
+        if noise_uv is not None and float(noise_uv) > 0:
+            ripple_mv = round(max(0.1, 6.6 * float(noise_uv) * 1e-3), 3)
+            return ripple_mv, reg_spec.provenance(
+                "noise_uv_rms",
+                value=ripple_mv,
+                basis=f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): "
+                f"6.6 * {float(noise_uv):g} uVrms = {ripple_mv:g} mVpp",
+            )
+        ripple_mv = round(max(1.0, vout * 1.0), 3)
+        return ripple_mv, make_provenance(
+            ripple_mv,
+            "power_tree_derived",
+            "medium",
+            f"LDO low-ripple estimate (~0.1% of {vout:g} V = {ripple_mv:g} mVpp)",
+        )
+
+    if reg.kind == "switcher":
+        sw = next(
+            (
+                s
+                for s in (switchers or ())
+                if s.get("ripple_net") == net
+                or (
+                    s.get("vout_v") is not None
+                    and abs(abs(float(s["vout_v"])) - vout) <= max(0.05 * vout, 0.1)
+                )
+            ),
+            None,
+        )
+        vin_rail = intent.get_rail(reg.input_net) if reg.input_net else None
+        vin = abs(
+            float(
+                (sw.get("vin_v") if sw else None)
+                or (vin_rail.nominal_voltage_v if vin_rail and vin_rail.nominal_voltage_v else 0.0)
+                or (2.0 * vout)
+            )
+        )
+        raw_cat_fsw = reg_spec.params.get("fsw_khz") if reg_spec is not None else None
+        if isinstance(raw_cat_fsw, (int, float)):
+            cat_fsw_hz = float(raw_cat_fsw) * 1e3
+        elif isinstance(raw_cat_fsw, (list, tuple)) and len(raw_cat_fsw) == 2:
+            cat_fsw_hz = min(max(500.0, float(raw_cat_fsw[0])), float(raw_cat_fsw[1])) * 1e3
+        else:
+            cat_fsw_hz = None
+        fsw = float((sw.get("frequency_hz") if sw else None) or cat_fsw_hz or 500e3)
+        ind_h = float((sw.get("inductance_h") if sw else None) or 2.2e-6)
+        topo = str((sw.get("topology") if sw else None) or ("boost" if vout > vin else "buck"))
+        if vin <= 0 or vout <= 0 or fsw <= 0 or ind_h <= 0:
+            return None, None
+        if topo == "buck" and vin > vout:
+            duty = vout / vin
+            di_l = (vin - vout) * duty / (fsw * ind_h)
+        elif topo == "boost" and vout > vin:
+            duty = 1.0 - vin / vout
+            di_l = vin * duty / (fsw * ind_h)
+        else:
+            duty = vout / (vin + vout)
+            di_l = vin * duty / (fsw * ind_h)
+
+        # Aggregate effective output capacitance and parallel ESR on the output rail.
+        rail = intent.get_rail(net)
+        cap_refs = set(rail.decoupling_cap_refs) if rail else set()
+        if not cap_refs:
+            cap_refs = {
+                p.refdes
+                for p in board.pads_on_net(net)
+                if p.refdes and p.refdes.upper().startswith("C")
+            }
+        cap_models = intent.models.get("capacitors", {}) if isinstance(intent.models, dict) else {}
+        c_eff_total = 0.0
+        inv_esr_total = 0.0
+        for cref in sorted(cap_refs):
+            raw_spec = cap_models.get(cref)
+            if not isinstance(raw_spec, dict):
+                continue
+            try:
+                cspec = CapacitorModelSpec.from_dict(raw_spec)
+                c_eff = float(cspec.derate(vout)["effective_f"])
+            except Exception:
+                c_eff = float(raw_spec.get("nominal_f") or 0.0)
+            esr = max(float(raw_spec.get("esr_ohm") or 0.02), 1e-4)
+            if c_eff > 0:
+                c_eff_total += c_eff
+                inv_esr_total += 1.0 / esr
+        if c_eff_total <= 0:
+            c_eff_total = 22e-6
+            esr_eff = 0.02
+            cap_note = "assumed 22 uF / 20 mOhm"
+        else:
+            esr_eff = 1.0 / max(inv_esr_total, 1e-6)
+            cap_note = f"C_eff={c_eff_total * 1e6:.2g} uF, ESR={esr_eff * 1e3:.2g} mOhm"
+        ripple_v = di_l * (esr_eff + 1.0 / (8.0 * fsw * c_eff_total))
+        ripple_mv = round(max(0.5, ripple_v * 1000.0), 3)
+        return ripple_mv, make_provenance(
+            ripple_mv,
+            "power_tree_derived",
+            "medium" if cap_refs and sw else "low",
+            f"ΔI_L={di_l:.3g} A * (ESR + 1/(8*fsw*C_eff)) @ fsw={fsw / 1e3:g} kHz, "
+            f"L={ind_h * 1e6:g} uH, {cap_note}",
+        )
+    return None, None
+
+
+def build_autofill_context(board, intent, cfg=None):
+    """Build per-field ``autofill_provenance`` and pre-classified ``victim_candidates``."""
+    cfg = cfg or {}
+    inference = (
+        intent.analysis.get("inference", {})
+        if isinstance(intent.analysis, dict) and isinstance(intent.analysis.get("inference"), dict)
+        else {}
+    )
+    switchers = list(cfg.get("switchers") or intent.analysis.get("switchers") or [])
+    load_prov_map = inference.get("load_provenance") or {}
+    reg_prov_map = inference.get("regulator_provenance") or {}
+
+    target_net = cfg.get("net")
+    target_ref = cfg.get("load_ref")
+    if not target_net and isinstance(inference.get("primary_probe"), (list, tuple)):
+        probe = inference["primary_probe"]
+        if len(probe) == 2:
+            target_net, target_ref = probe[0], probe[1]
+    if not target_net and intent.loads:
+        target_net, target_ref = intent.loads[0].net, intent.loads[0].refdes
+    elif not target_net and intent.rails:
+        target_net = intent.rails[0].net
+
+    load = next(
+        (
+            item
+            for item in intent.loads
+            if item.net == target_net and (not target_ref or item.refdes == target_ref)
+        ),
+        intent.loads[0] if intent.loads else None,
+    )
+    reg = next((r for r in intent.regulators if r.output_net == target_net), None)
+    if reg is None and intent.regulators:
+        reg = next((r for r in intent.regulators if r.kind != "source"), intent.regulators[0])
+
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    load_spec = (
+        lookup_load_spec(component=comp_by_ref[load.refdes])
+        if load is not None and load.refdes in comp_by_ref
+        else None
+    )
+
+    af: dict[str, dict] = {}
+    lp = load_prov_map.get(f"{load.refdes}.{load.net}", {}) if load is not None else {}
+    rp = (
+        (reg.field_provenance if reg is not None and reg.field_provenance else None)
+        or (reg_prov_map.get(reg.refdes, {}) if reg is not None else {})
+    )
+
+    # Step & slew
+    if load is not None and load.load_step is not None:
+        af["step_a"] = lp.get("step_a") or make_provenance(
+            load.load_step.step_a,
+            "power_tree_derived",
+            "medium",
+            f"Load {load.refdes} step current ({load.load_step.step_a:g} A)",
+        )
+        af["slew_a_per_us"] = lp.get("slew_a_per_us") or make_provenance(
+            load.load_step.slew_a_per_us,
+            "power_tree_derived",
+            "medium",
+            f"Load {load.refdes} slew rate ({load.load_step.slew_a_per_us:g} A/us)",
+        )
+
+    # Loop bandwidth & DC accuracy
+    if reg is not None:
+        if "loop_bandwidth_hz" in rp:
+            af["loop_bandwidth_hz"] = rp["loop_bandwidth_hz"]
+        elif reg.loop_bandwidth_hz:
+            af["loop_bandwidth_hz"] = make_provenance(
+                reg.loop_bandwidth_hz,
+                "power_tree_derived" if reg.loop_bandwidth_hz != 1e5 else "heuristic_default",
+                "medium" if reg.loop_bandwidth_hz != 1e5 else "low",
+                f"Regulator {reg.refdes} loop bandwidth ({reg.loop_bandwidth_hz / 1e3:g} kHz)",
+            )
+        if "dc_accuracy_pct_or_v" in rp:
+            af["dc_accuracy_pct_or_v"] = rp["dc_accuracy_pct_or_v"]
+        elif reg.dc_accuracy_pct_or_v is not None:
+            af["dc_accuracy_pct_or_v"] = make_provenance(
+                reg.dc_accuracy_pct_or_v,
+                "user" if reg.confirmed else "datasheet_catalog",
+                "high",
+                f"Regulator {reg.refdes} DC setpoint accuracy ({reg.dc_accuracy_pct_or_v})",
+            )
+
+    # Voltage tolerance budget (mV) from datasheet load vtol_pct or rail-voltage class
+    rail = intent.get_rail(target_net) if target_net else None
+    v_nom = abs(
+        float(
+            (reg.voltage_v if reg is not None and reg.voltage_v else 0.0)
+            or (rail.nominal_voltage_v if rail and rail.nominal_voltage_v else 0.0)
+            or 3.3
+        )
+    )
+    vtol_pct = None
+    vtol_prov = None
+    if "vtol_pct" in lp and lp["vtol_pct"].get("value") is not None:
+        vtol_pct = float(lp["vtol_pct"]["value"])
+        vtol_prov = lp["vtol_pct"]
+    elif load_spec is not None and load_spec.params.get("vtol_pct") is not None:
+        vtol_pct = float(load_spec.params["vtol_pct"])
+        vtol_prov = load_spec.provenance(
+            "vtol_pct",
+            value=vtol_pct,
+            basis=f"{load_spec.canonical_name} ({load_spec.datasheet_ref}): Vtol=±{vtol_pct:g}%",
+        )
+    if vtol_pct is not None and vtol_pct > 0:
+        tot_mv = round(v_nom * 1000.0 * vtol_pct / 100.0, 3)
+        dc_mv = round(tot_mv * 0.6, 3)
+        ac_mv = round(tot_mv * 0.4, 3)
+        af["total_tolerance_pct"] = vtol_prov
+        af["total_tolerance"] = make_provenance(
+            tot_mv,
+            vtol_prov["source"],
+            vtol_prov["confidence"],
+            f"{vtol_prov['basis']} -> ±{tot_mv:g} mV @ {v_nom:g} V",
+        )
+        af["dc_tolerance"] = make_provenance(
+            dc_mv,
+            "power_tree_derived",
+            vtol_prov["confidence"],
+            f"60% DC allocation of ±{vtol_pct:g}% total budget ({dc_mv:g} mV)",
+        )
+        af["ac_tolerance"] = make_provenance(
+            ac_mv,
+            "power_tree_derived",
+            vtol_prov["confidence"],
+            f"40% AC allocation of ±{vtol_pct:g}% total budget ({ac_mv:g} mV)",
+        )
+    else:
+        default_pct = 3.0 if v_nom <= 1.5 else 5.0
+        tot_mv = round(v_nom * 1000.0 * default_pct / 100.0, 3)
+        dc_mv = round(tot_mv * 0.6, 3)
+        ac_mv = round(tot_mv * 0.4, 3)
+        af["total_tolerance_pct"] = make_provenance(
+            default_pct,
+            "heuristic_default",
+            "low",
+            f"Default rail tolerance class ±{default_pct:g}% for {v_nom:g} V rail",
+        )
+        af["total_tolerance"] = make_provenance(
+            tot_mv, "heuristic_default", "low", f"±{default_pct:g}% of {v_nom:g} V ({tot_mv:g} mV)"
+        )
+        af["dc_tolerance"] = make_provenance(
+            dc_mv, "heuristic_default", "low", f"60% DC budget ({dc_mv:g} mV)"
+        )
+        af["ac_tolerance"] = make_provenance(
+            ac_mv, "heuristic_default", "low", f"40% AC budget ({ac_mv:g} mV)"
+        )
+
+    # Physics-derived ripple estimate
+    ripple_mv, ripple_prov = _estimate_rail_ripple_mv(board, intent, target_net, reg, switchers)
+    if ripple_mv is not None and ripple_prov is not None:
+        af["ripple_mv"] = ripple_prov
+
+    # Primary switcher provenance
+    if switchers:
+        sw0 = switchers[0]
+        sw_fp = sw0.get("field_provenance") if isinstance(sw0, dict) else None
+        if isinstance(sw_fp, dict):
+            for k in (
+                "frequency_hz",
+                "rise_ns",
+                "fall_ns",
+                "inductance_h",
+                "qrr_nc",
+                "dead_ns",
+                "topology",
+            ):
+                if k in sw_fp:
+                    af[k] = sw_fp[k]
+
+    rail_voltages = {
+        r.net: float(r.nominal_voltage_v)
+        for r in intent.rails
+        if r.nominal_voltage_v is not None
+    }
+    for r in intent.regulators:
+        if r.output_net and r.voltage_v:
+            rail_voltages.setdefault(r.output_net, float(r.voltage_v))
+    sw_nets = [s["net"] for s in switchers if isinstance(s, dict) and s.get("net")]
+    if cfg.get("switch_net") and cfg["switch_net"] not in sw_nets:
+        sw_nets.insert(0, cfg["switch_net"])
+    supply_nets = tuple(
+        sorted(
+            set(cfg.get("supply_nets") or ())
+            | {r.net for r in intent.rails}
+            | {r.output_net for r in intent.regulators if r.output_net}
+        )
+    )
+    victim_candidates = suggest_victim_receivers(
+        board,
+        sw_nets or None,
+        scan_radius_mm=float(cfg.get("scan_radius_mm", 25.0)),
+        top_k=int(cfg.get("top_k", 5)),
+        supply_nets=supply_nets,
+        rail_voltages=rail_voltages,
+    )
+    return af, victim_candidates
+
+
+def autofill_preview(board, intent=None, config=None):
+    """Return calibrated PI secondary panel auto-fill preview without running full EM solves."""
+    if intent is None:
+        intent = draft_power_intent_from_board(board)
+    af_prov, victim_candidates = build_autofill_context(board, intent, config)
+    compact = intent.to_compact_dict()
+    return {
+        "autofill_provenance": af_prov,
+        "victim_candidates": victim_candidates,
+        "regulators": compact.get("regulators", []),
+        "loads": compact.get("loads", []),
+        "series_links": compact.get("series_links", []),
+        "switchers": list((intent.analysis or {}).get("switchers", [])),
+    }
+
+
 def analyze(board, action, intent=None, config=None):
     if intent is None:
         auto = draft_power_intent_from_board(board)
@@ -214,7 +551,16 @@ def analyze(board, action, intent=None, config=None):
     board = apply_materials(board, cfg)
     metrics = {}
     warnings = []
-    result = dict(action=action, metrics=metrics, warnings=warnings, profiles=[], budgets=[])
+    autofill_prov, victim_candidates = build_autofill_context(board, intent, cfg)
+    result = dict(
+        action=action,
+        metrics=metrics,
+        warnings=warnings,
+        profiles=[],
+        budgets=[],
+        autofill_provenance=autofill_prov,
+        victim_candidates=victim_candidates,
+    )
     mode = "scope" if cfg.get("scope_20mhz") else "full"
     result["bandwidth"] = mode
     noise = {}
@@ -249,7 +595,16 @@ def analyze(board, action, intent=None, config=None):
                 reg.voltage_v = float(cfg["voltage_v"])
     if action == "crosstalk" or (action == "margins" and cfg.get("switchers")):
         _track("switcher_noise")
-        noise = result["noise"] = solve_crosstalk(board, cfg)
+        rail_voltages = {
+            r.net: float(r.nominal_voltage_v)
+            for r in intent.rails
+            if r.nominal_voltage_v is not None
+        }
+        for r in intent.regulators:
+            if r.output_net and r.voltage_v:
+                rail_voltages.setdefault(r.output_net, float(r.voltage_v))
+        noise_cfg = {**cfg, "rail_voltages": rail_voltages} if rail_voltages else cfg
+        noise = result["noise"] = solve_crosstalk(board, noise_cfg)
         if inferred and not explicit_switch:
             noise["preview"] = True
             if any(not source.get("hot_loops") for source in noise["sources"]):
