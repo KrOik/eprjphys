@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any
 
 from .component_catalog import (
@@ -117,9 +118,9 @@ _ISOLATED = re.compile(
 )
 _LDO = re.compile(
     r"LDO|1117|(?:LM|L|CJ|UA|MC)?78(?:M|L)?\d\d|(?:LM|L|CJ|UA|MC)?79(?:M|L)?\d\d|"
-    r"LM317|LM337|TPS7A\d\d|TPS763\d\d|MP2005[16]|MG6145|ME621[127]|ME620[69]|"
-    r"XC6206|XC6210|AP2112|TP5108|TPRT9013|RT9013|RT9193|LP5907|LP2985|"
-    r"SGM2019|SGM2036|HE9073|BL9198|TLV757|TLV7\d\d|MIC52\d\d|K78\d\d|"
+    r"LM317|LM337|TPS7A\d\d|TPS763\d\d|MP2005[16]|MG6145|ME621[127]|ME620[369]|ME623\d|"
+    r"XC6206|XC6210|HX6206|662K|HT78\d\d|LD3985|AP2210|AP2112|TP5108|TPRT9013|RT9013|RT9193|"
+    r"SSP9193|MD7218|LP5907|LP2985|SGM2019|SGM2036|HE9073|BL9198|TLV757|TLV7\d\d|MIC52\d\d|K78\d\d|"
     r"线性稳压|低压差"
 )
 _POWER_SWITCH = re.compile(
@@ -345,15 +346,68 @@ _SIGNAL_LIKE_NOT_GND_RE = re.compile(
 )
 
 
+_PLAUSIBLE_RETURN_NET_RE = re.compile(
+    r"^(?:[APSDIO]?GND\w*|GND\w*|VSS\w*|VEE|AVSS|DVSS|COM\d*|RTN\d*|RET\w*|RETURN\w*|"
+    r"PB-|PBM|BAT-|B-|0V|NEG_?GND|ISO_?(?:GND|RET|RTN)\w*|PGND\w*|AGND\w*|DGND\w*|SGND\w*|CGND\w*)$",
+    re.I,
+)
+
+
+_NEG_SUPPLY_STEM_RE = re.compile(
+    r"^(?:[ADPS]?V(?:SS|EE))[-_]?(\d+(?:\.\d+)?)V?$",
+    re.I,
+)
+_HYPHEN_VOLT_SPLIT_RE = re.compile(r"^([A-Z][A-Z0-9_]*)-(\d+(?:\.\d+)?V\d*)$", re.I)
+
+
+def signed_voltage_from_net_name(
+    net: str,
+    peer_nets: set[str] | frozenset[str] | tuple[str, ...] = (),
+) -> float | None:
+    """Wrapper over ``guess_voltage_from_net_name`` preserving negative supply signs.
+
+    Correctly signs negative supply names such as ``AVSS-12.0V``, ``VEE-15V``, and
+    ``VCC-15.0V`` (when paired with a ``VCC+15.0V`` positive twin) without mis-signing
+    hyphenated positive rail names like ``VDD-3.3V`` or ``VBUS-5V``.
+    """
+    raw = (net or "").strip()
+    if not raw:
+        return None
+    leaf = raw.rsplit("/", 1)[-1].strip()
+    v = guess_voltage_from_net_name(leaf)
+    if v is None:
+        return None
+    if v < 0.0:
+        return v
+    if _NEG_SUPPLY_STEM_RE.match(leaf):
+        return -abs(v)
+    m = _HYPHEN_VOLT_SPLIT_RE.match(leaf)
+    if m and peer_nets:
+        plus_twin = f"{m.group(1)}+{m.group(2)}".upper()
+        if any((p or "").rsplit("/", 1)[-1].strip().upper() == plus_twin for p in peer_nets):
+            return -abs(v)
+    return v
+
+
 def ground_nets(parts, board):
+    all_net_names = {n for part in parts.values() for n in nets(part)}
+    if board is not None:
+        all_net_names.update(board.nets.keys())
     named_grounds = {
         n
         for part in parts.values()
         for n in nets(part)
-        if is_ground_like_net(n) or re.search(r"(?:^|[_/])(?:[APD]?GND|VSS)\d*$", n, re.I)
+        if (
+            is_ground_like_net(n) or re.search(r"(?:^|[_/])(?:[APD]?GND|VSS)\d*$", n, re.I)
+        )
+        and signed_voltage_from_net_name(n, all_net_names) is None
     }
     if board is not None:
-        named_grounds.update(n for n, v in board.nets.items() if v.is_ground)
+        named_grounds.update(
+            n
+            for n, v in board.nets.items()
+            if v.is_ground and signed_voltage_from_net_name(n, all_net_names) is None
+        )
     grounds = set(named_grounds)
     has_real_gnd = bool(named_grounds)
     for part in parts.values():
@@ -363,12 +417,12 @@ def ground_nets(parts, board):
                 continue
             if not _GND.fullmatch(normalized(pin)):
                 continue
-            if guess_voltage_from_net_name(net) is not None:
+            if signed_voltage_from_net_name(net, all_net_names) is not None:
                 continue
             if not is_ground_like_net(net):
                 if is_power_or_supply_net(net) or _SIGNAL_LIKE_NOT_GND_RE.search(net):
                     continue
-                if has_real_gnd and net.startswith("$"):
+                if has_real_gnd and not _PLAUSIBLE_RETURN_NET_RE.match(net.strip()):
                     continue
             grounds.add(net)
     return grounds
@@ -466,33 +520,83 @@ def _part_to_component(part) -> Component:
     )
 
 
-def match_part_catalog_spec(part) -> ComponentSpecMatch | None:
-    """Match a fused ``Part`` against ``component_catalog``."""
+_REGULATOR_CATALOG_CATS: frozenset[str] = frozenset(
+    {"ldo", "power_regulator", "load_switch", "charger_pmic", "usb_pd"}
+)
+_REF_TAIL_DIGITS_RE = re.compile(r"\d+$")
+_CONVERTER_ALLOWED_KINDS: frozenset[str] = frozenset(
+    {"power_converter", "power_switch", "transceiver_ic", "mcu_soc", "active_discrete"}
+)
+
+
+def _part_device_cache_tuple(device: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    if not device:
+        return ()
+    items: list[tuple[str, str]] = []
+    for k, v in device.items():
+        if v is None or isinstance(v, (dict, list, tuple)):
+            continue
+        sv = str(v).strip()
+        if sv:
+            items.append((str(k), sv))
+    items.sort()
+    return tuple(items)
+
+
+@lru_cache(maxsize=4096)
+def _match_part_catalog_cached(
+    ref_shape: str,
+    value: str,
+    model: str,
+    symbol: str,
+    footprint: str,
+    device_items: tuple[tuple[str, str], ...],
+) -> ComponentSpecMatch | None:
     return match_component_spec(
-        refdes=part.ref,
-        value=part.value,
-        mpn=part.model,
-        name=part.symbol,
-        footprint=part.footprint,
-        attributes=part.device,
+        refdes=ref_shape,
+        value=value,
+        mpn=model,
+        name=symbol,
+        footprint=footprint,
+        attributes=dict(device_items) if device_items else None,
     )
 
 
-def lookup_part_regulator_spec(part) -> ComponentSpecMatch | None:
+def match_part_catalog_spec(part) -> ComponentSpecMatch | None:
+    """Match a fused ``Part`` against ``component_catalog`` (memoized by part signature)."""
+    ref = str(part.ref or "").strip()
+    ref_shape = _REF_TAIL_DIGITS_RE.sub("1", ref) if ref else ""
+    return _match_part_catalog_cached(
+        ref_shape,
+        str(part.value or ""),
+        str(part.model or ""),
+        str(part.symbol or ""),
+        str(part.footprint or ""),
+        _part_device_cache_tuple(part.device),
+    )
+
+
+def lookup_part_regulator_spec(
+    part, *, spec: ComponentSpecMatch | None = None
+) -> ComponentSpecMatch | None:
     """Return a datasheet-verified regulator / power-switch / charger / PoE spec if matched."""
-    return lookup_regulator_spec(
-        refdes=part.ref,
-        value=part.value,
-        mpn=part.model,
-        name=part.symbol,
-        footprint=part.footprint,
-        attributes=part.device,
-    )
+    matched = spec if spec is not None else match_part_catalog_spec(part)
+    if matched is None:
+        return None
+    if matched.category in _REGULATOR_CATALOG_CATS or "source" in matched.roles:
+        return matched
+    return None
 
 
 _CONTROLLER_ONLY_RE = re.compile(
-    r"(?<![A-Z0-9])(?:LM506[09]|LTC4412|TPS249\d|ADM127\d|MP2980|CH211C?|CH224[KQ]?|"
-    r"XPD9\d\d|HUSB238|IP2721|HY2120|HY2213|IP3005)",
+    r"(?<![A-Z0-9])(?:LM506[09]|LTC4412|TPS249\d|ADM127\d|MP2980|IP236[689]|CH211C?|CH224[AKQ]?|"
+    r"XPD9\d\d|HUSB238|IP2721|HY2120|HY2213|IP3005|"
+    r"FT2232\w*|FT4232\w*|FT232H\w*|FE2\.1|FE1\.1|RTL83\d\d\w*|RTL815\d\w*|GL35\d\d|VL81\d|"
+    r"CH334\w*|CH634\w*|USB7206\w*|SL2\.1A|"
+    r"DRV870\d\w*|EG213\d\w*|FD6288\w*|MP1907\w*|MP1918\w*|MP6539\w*|TMC220\d\w*|"
+    r"TPA6120\w*|OPA\d+\w*|NE5532\w*|LMV321\w*|LMV358\w*|AD8429\w*|AD8510\w*|AD8011\w*|AD8317\w*|"
+    r"AK4490\w*|AK4118\w*|PCM2706\w*|ES9023\w*|DAC8562\w*|ADS8329\w*|GP8630\w*|REF3[05]\d\d\w*|TL43[12]\w*|"
+    r"AN3034|QCC30\d\d|STM32\w*|GD32\w*|CH32\w*|AT32\w*|CW32\w*|RP2040|ESP32\w*|HPM5E\w*|R7FA\w*)",
     re.I,
 )
 
@@ -792,6 +896,7 @@ class Converter:
     rectifier: str = ""
     high_side: str = ""
     low_side: str = ""
+    inverting: bool = False
 
     @property
     def terminal(self):
@@ -846,14 +951,13 @@ def _primary_ground(grounds: set[str]) -> str:
 
 def identify_converter(part, attached, grounds):
     """Distinguish a buck's output inductor from a boost's *input* inductor."""
+    if part.kind not in _CONVERTER_ALLOWED_KINDS:
+        return None
     raw_spec = match_part_catalog_spec(part)
     if _is_explicitly_non_converter(part, raw_spec):
         return None
-    reg_spec = lookup_part_regulator_spec(part)
-    allowed_kinds = {"power_converter", "power_switch", "transceiver_ic", "mcu_soc"}
-    if reg_spec is not None:
-        allowed_kinds = allowed_kinds | {"active_discrete"}
-    if part.kind not in allowed_kinds:
+    reg_spec = lookup_part_regulator_spec(part, spec=raw_spec)
+    if part.kind == "active_discrete" and reg_spec is None:
         return None
     # USB-PD sink protocol controllers (e.g. CH224Q) negotiate VBUS on the USB port
     # rather than forming a series voltage conversion stage.
@@ -1108,6 +1212,7 @@ def identify_converter(part, attached, grounds):
                 rect or (
                     "" if (chip in _effective_async_buck_chips() or spec_is_async) else part.ref
                 ),
+                inverting=True,
             )
 
     # 3-terminal floating linear regulators (LM317 / LM337): INPUT, OUTPUT, ADJ, no GND pin.
@@ -1269,17 +1374,16 @@ def identify_converter(part, attached, grounds):
 
 def identify_converters(part, attached, grounds) -> list[Converter]:
     """Identify one or multiple converter/mux channels on a single IC package."""
+    if part.kind not in _CONVERTER_ALLOWED_KINDS:
+        return []
     single = identify_converter(part, attached, grounds)
     if single is not None:
         return [single]
     raw_spec = match_part_catalog_spec(part)
     if _is_explicitly_non_converter(part, raw_spec):
         return []
-    reg_spec = lookup_part_regulator_spec(part)
-    allowed_kinds = {"power_converter", "power_switch", "transceiver_ic", "mcu_soc"}
-    if reg_spec is not None:
-        allowed_kinds = allowed_kinds | {"active_discrete"}
-    if part.kind not in allowed_kinds:
+    reg_spec = lookup_part_regulator_spec(part, spec=raw_spec)
+    if part.kind == "active_discrete" and reg_spec is None:
         return []
     if reg_spec is not None and reg_spec.topology in {"usb_pd_sink", "bms_protection"}:
         return []
@@ -1543,18 +1647,28 @@ def output_voltage(part, stage, attached):
         if any((p.pin_name or "").strip().endswith("-") for p in out_pins):
             ref = -1.22
     sensed_targets = _sensed_output_targets(stage, attached)
-    by_name = guess_voltage_from_net_name(stage.dst)
+    peer_nets = set(attached.keys())
+    by_name = signed_voltage_from_net_name(stage.dst, peer_nets)
     if by_name is None:
         named_post = [
-            guess_voltage_from_net_name(t)
+            signed_voltage_from_net_name(t, peer_nets)
             for t in sorted(sensed_targets - {stage.dst})
-            if guess_voltage_from_net_name(t) is not None
+            if signed_voltage_from_net_name(t, peer_nets) is not None
         ]
         if len(named_post) == 1:
             by_name = named_post[0]
+    desc = text(part)
+    fixed_ldo = parse_fixed_ldo_voltage(desc)
+    is_neg_stage = bool(
+        stage.inverting
+        or (reg_spec is not None and reg_spec.topology == "ldo_negative")
+        or (fixed_ldo is not None and fixed_ldo < 0.0)
+        or (by_name is not None and by_name < 0.0)
+    )
     divider = _divider(part, stage, attached)
     if explicit:
-        return explicit, "high", "output_voltage field"
+        v_exp = -abs(explicit) if is_neg_stage else explicit
+        return v_exp, "high", "output_voltage field"
     if not by_name and (anyout := _tps7a47_anyout_voltage(part, stage, attached)):
         return anyout
     if ref and divider:
@@ -1565,7 +1679,7 @@ def output_voltage(part, stage, attached):
             and (
                 (reg_spec is not None and reg_spec.entry_id in {"ldo_lm317", "ldo_lm337"})
                 or (
-                    re.search(r"LM317|LM337|1117", text(part), re.I)
+                    re.search(r"LM317|LM337|1117", desc, re.I)
                     and bool(fb_pin_names & {"ADJ", "ADJUST"})
                 )
             )
@@ -1574,7 +1688,8 @@ def output_voltage(part, stage, attached):
             stage.kind == "buck_boost"
             and ref > 0
             and (
-                (by_name is not None and by_name < 0)
+                stage.inverting
+                or (by_name is not None and by_name < 0)
                 or stage.dst.strip().startswith("-")
             )
         )
@@ -1596,21 +1711,22 @@ def output_voltage(part, stage, attached):
             if by_name and abs(value - by_name) > abs(by_name) * 0.07:
                 return value, "low", f"{note}; conflicting net label {by_name:g} V"
             return value, "high", note
-    desc = text(part)
     if stage.kind == "isolated" and (iso := parse_isolated_module_voltages(desc)):
         return iso[1], "medium", f"isolated module code ({iso[0]:g}V -> {iso[1]:g}V)"
-    if fixed := parse_fixed_ldo_voltage(desc):
-        return fixed, "medium", "fixed-output part suffix"
+    if fixed_ldo is not None:
+        return fixed_ldo, "medium", "fixed-output part suffix"
     if reg_spec is not None and isinstance(reg_spec.params.get("vout_v"), (int, float)):
         v_cat = float(reg_spec.params["vout_v"])
         if 0.1 <= abs(v_cat) <= 500:
+            v_cat = -abs(v_cat) if is_neg_stage else v_cat
             return (
                 v_cat,
                 reg_spec.confidence,
                 f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): fixed Vout={v_cat:g} V",
             )
     if by_name:
-        return by_name, "medium", "output rail label"
+        v_out = -abs(by_name) if is_neg_stage else by_name
+        return v_out, "medium", "output rail label"
     if divider:
         return None, "low", "unknown feedback reference; check divider"
     return None, "low", "missing VOUT or unambiguous feedback divider"

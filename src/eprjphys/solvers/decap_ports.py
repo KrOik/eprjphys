@@ -33,12 +33,20 @@ def contacts(cap, side):
 
 
 def _map(cap, side, primary, labels, bind):
+    n_labels = len(labels)
     result = defaultdict(float)
     for contact, weight in contacts(cap, side):
         index = bind(cap, contact)
-        # Do not let a coarse mesh or a disconnected fill create a fictitious
-        # gradient between independent floating conductors. Preserve total weight.
-        if index is None or labels[index] != labels[primary]:
+        # Do not let a coarse mesh, disconnected fill, or lazily allocated ideal node
+        # create a fictitious gradient or index outside the pre-sized label array.
+        if (
+            index is None
+            or index < 0
+            or index >= n_labels
+            or primary < 0
+            or primary >= n_labels
+            or labels[index] != labels[primary]
+        ):
             index = primary
         result[index] += weight
     if not result:
@@ -74,9 +82,12 @@ class DecapPorts:
             labels[n_gnd:] = connected_components(graph, directed=False, return_labels=True)[1]
         rows, cols, values = [], [], []
         u, v, owner, scale = [], [], [], []
+        n_plane_end = n_gnd + len(planes.coords)
         for k, (cap, i, j) in enumerate(zip(caps, du, dv, strict=True)):
             weights = _map(cap, "ground", i, copper.labels, ground)
-            output = _map(cap, "power", j, labels, power)
+            # Ideal supply-rail nodes (>= n_plane_end) are singletons; avoid re-querying
+            # `power` on their secondary mounting contacts (which can mutate `ideal`).
+            output = {j: 1.0} if j >= n_plane_end else _map(cap, "power", j, labels, power)
             weights.update({key: -w for key, w in output.items()})
             for node, w in weights.items():
                 rows.append(k)

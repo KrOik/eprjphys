@@ -7,13 +7,14 @@ import math
 import re
 
 import numpy as np
-from scipy.sparse import coo_matrix, diags
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, diags
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
 from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
 from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.passive_fields import capacitor_fields
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
@@ -37,7 +38,32 @@ from .return_planes import SheetCoupling
 _MU0 = 1.25663706212e-6
 _EPS0 = 8.8541878128e-12
 _CAP_REF_RE = re.compile(r"^C\d+[A-Z]?$", re.I)
+_NON_CAP_C_REF_RE = re.compile(
+    r"^(?:CN|CON|CONN|CARD|CH|CLK|COM|CPU|CRYS|CAP)\d*$", re.I
+)
+_NON_CAP_FP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:CONN|HDR|HEADER|WAFER|AUDIO|JACK|USB|RJ45|TF-|FPC|FFC|"
+    r"R0201|R0402|R0603|R0805|R1206|R2512|RES|IND|SOD|SOT|QFN|QFP|SOIC|SOP|DIP)(?:$|[\s_./\d-])",
+    re.I,
+)
 _AC_GRID_CACHE: OrderedDict[tuple[int, float], tuple[object, BoardDiscretization]] = OrderedDict()
+_RAIL_CU_CACHE: OrderedDict[tuple, tuple[object, object, dict[str, int], int, np.ndarray, dict]] = (
+    OrderedDict()
+)
+
+
+def _is_capacitor_component(ref: str, comp) -> bool:
+    """Return True for standard `C1` and named capacitors (`CL1`, `CR2`, `CE1`), excluding connectors/resistors."""
+    if comp is None or comp.dnp or _NON_CAP_C_REF_RE.match(ref):
+        return False
+    if _CAP_REF_RE.match(ref):
+        return True
+    if not ref.upper().startswith("C"):
+        return False
+    fp_txt = (comp.footprint_name or comp.footprint or "").strip()
+    if fp_txt and _NON_CAP_FP_RE.search(fp_txt):
+        return False
+    return capacitor_fields(comp).nominal is not None
 
 
 def _get_ac_discretization(
@@ -204,6 +230,104 @@ def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarr
     return cand_ids.astype(np.int64), w_new
 
 
+def _build_ac_assembly_pattern(
+    n_free: int,
+    uf: np.ndarray,
+    vf: np.ndarray,
+    coupling_i: np.ndarray,
+    coupling_j: np.ndarray,
+    base_total: csc_matrix | None,
+) -> tuple[csr_matrix, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Precompute canonical CSC sparsity + linear gather map for AC nodal admittance.
+
+    Maps the concatenated weight vector ``w = [y, y_via, y_cap, mutual]`` directly to
+    ``csc.data`` in one compiled CSR SpMV (``gather @ w + base_data``), avoiding
+    per-frequency ``diags + coo_matrix`` and triple sparse ``diff.T @ C @ diff`` products.
+    """
+    n_2node = len(uf)
+    n_mut = len(coupling_i)
+    n_w = n_2node + n_mut
+    r_parts: list[np.ndarray] = []
+    c_parts: list[np.ndarray] = []
+    w_parts: list[np.ndarray] = []
+    s_parts: list[np.ndarray] = []
+
+    e_idx = np.arange(n_2node, dtype=np.int64)
+    u_ok = uf >= 0
+    v_ok = vf >= 0
+    both = u_ok & v_ok
+    if np.any(u_ok):
+        r_parts.append(uf[u_ok])
+        c_parts.append(uf[u_ok])
+        w_parts.append(e_idx[u_ok])
+        s_parts.append(np.ones(int(u_ok.sum()), dtype=np.float64))
+    if np.any(v_ok):
+        r_parts.append(vf[v_ok])
+        c_parts.append(vf[v_ok])
+        w_parts.append(e_idx[v_ok])
+        s_parts.append(np.ones(int(v_ok.sum()), dtype=np.float64))
+    if np.any(both):
+        bu, bv, be = uf[both], vf[both], e_idx[both]
+        n_b = len(bu)
+        r_parts.extend((bu, bv))
+        c_parts.extend((bv, bu))
+        w_parts.extend((be, be))
+        s_parts.extend((-np.ones(n_b, dtype=np.float64), -np.ones(n_b, dtype=np.float64)))
+
+    if n_mut:
+        ui, vi = uf[coupling_i], vf[coupling_i]
+        uk, vk = uf[coupling_j], vf[coupling_j]
+        m_w = n_2node + np.arange(n_mut, dtype=np.int64)
+        for p, q, sign in ((ui, uk, 1.0), (vi, vk, 1.0), (ui, vk, -1.0), (vi, uk, -1.0)):
+            ok = (p >= 0) & (q >= 0)
+            if np.any(ok):
+                pp, qq, ww = p[ok], q[ok], m_w[ok]
+                sv = np.full(len(pp), sign, dtype=np.float64)
+                r_parts.extend((pp, qq))
+                c_parts.extend((qq, pp))
+                w_parts.extend((ww, ww))
+                s_parts.extend((sv, sv))
+
+    rows = np.concatenate(r_parts) if r_parts else np.empty(0, dtype=np.int64)
+    cols = np.concatenate(c_parts) if c_parts else np.empty(0, dtype=np.int64)
+    wcols = np.concatenate(w_parts) if w_parts else np.empty(0, dtype=np.int64)
+    signs = np.concatenate(s_parts) if s_parts else np.empty(0, dtype=np.float64)
+
+    tmpl_r = rows
+    tmpl_c = cols
+    base_coo = base_total.tocoo() if base_total is not None and base_total.nnz else None
+    if base_coo is not None:
+        tmpl_r = np.r_[tmpl_r, base_coo.row.astype(np.int64)]
+        tmpl_c = np.r_[tmpl_c, base_coo.col.astype(np.int64)]
+
+    template = csc_matrix(
+        (np.ones(len(tmpl_r), dtype=np.int8), (tmpl_r, tmpl_c)),
+        shape=(n_free, n_free),
+    )
+    template.sum_duplicates()
+    template.sort_indices()
+    indptr = template.indptr
+    indices = template.indices
+    nnz = int(len(indices))
+
+    csc_cols = np.repeat(np.arange(n_free, dtype=np.int64), np.diff(indptr))
+    csc_keys = csc_cols * n_free + indices.astype(np.int64)
+    slots = np.searchsorted(csc_keys, cols * n_free + rows) if len(rows) else np.empty(0, dtype=np.int64)
+    gather = csr_matrix((signs, (slots, wcols)), shape=(nnz, n_w))
+    gather.sum_duplicates()
+
+    base_data: np.ndarray | None = None
+    if base_coo is not None:
+        base_data = np.zeros(nnz, dtype=np.complex128)
+        b_slots = np.searchsorted(
+            csc_keys,
+            base_coo.col.astype(np.int64) * n_free + base_coo.row.astype(np.int64),
+        )
+        np.add.at(base_data, b_slots, base_coo.data)
+
+    return gather, indices, indptr, base_data
+
+
 def _solve_anchor(model, f: float) -> np.ndarray:
     """One sparse factorization and a block triangular solve for *all* ports."""
     (
@@ -220,8 +344,11 @@ def _solve_anchor(model, f: float) -> np.ndarray:
         cap_td_arr,
         contact_layers,
         contact_squares,
-        diff,
-        base_total,
+        gather,
+        csc_indices,
+        csc_indptr,
+        base_data,
+        diff_aux,
         inc,
         inc_complex,
     ) = model
@@ -234,26 +361,18 @@ def _solve_anchor(model, f: float) -> np.ndarray:
     via_mult = _via_skin_multiplier(via_p_arr, f, temp)
     y_via = 1.0 / (via_r_arr * via_mult + 1j * w * via_l_arr) if len(via_r_arr) else np.empty(0, dtype=complex)
     y_cap = w * caps_arr * (cap_td_arr + 1j) if len(caps_arr) else np.empty(0, dtype=complex)
-    if len(contact_squares):
+    weights = np.r_[y, y_via, y_cap, mutual]
+    data = gather @ weights
+    if base_data is not None:
+        data = data + base_data
+    n_free = inc.shape[0]
+    matrix = csc_matrix((data, csc_indices, csc_indptr), shape=(n_free, n_free), copy=False)
+    matrix.has_canonical_format = True
+    if diff_aux is not None and len(contact_squares):
         z_sheet_contact = internal[contact_layers] + 1j * w * _MU0 * h_eff[contact_layers]
-        y_contact = 1.0 / np.maximum(contact_squares * z_sheet_contact.real, 1.0e-12)
         valid_c = np.abs(contact_squares * z_sheet_contact) > 1.0e-15
         y_contact = np.where(valid_c, 1.0 / (contact_squares * z_sheet_contact), 1.0e12 + 0j)
-    else:
-        y_contact = np.empty(0, dtype=complex)
-
-    conductance = diags(
-        np.r_[y, y_via, y_cap, y_contact],
-        format="csr",
-    )
-    if len(mutual):
-        i, k = coupling.i, coupling.j
-        conductance += coo_matrix(
-            (np.tile(mutual, 2), (np.r_[i, k], np.r_[k, i])), shape=conductance.shape
-        )
-    matrix = (diff.T @ conductance @ diff).tocsc()
-    if base_total is not None:
-        matrix = matrix + base_total
+        matrix = (matrix + (diff_aux.T @ diags(y_contact, format="csr") @ diff_aux).tocsc()).tocsc()
     try:
         lu = splu(
             matrix,
@@ -518,20 +637,15 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                     cap_tds.extend([td_cell] * n_ov)
     src, dst = np.r_[u, a, cap_u].astype(int), np.r_[v, b, cap_v].astype(int)
     keep = active[src] & active[dst]
-    rows = np.arange(len(src))
-    diff = (
-        coo_matrix(
-            (np.r_[keep * 1.0, -1.0 * keep], (np.r_[rows, rows], np.r_[src, dst])),
-            shape=(len(src), total),
-        ).tocsr()
-        @ project
-    )
+    live_of_global = np.full(total, -1, dtype=np.int64)
+    live_of_global[active] = idx
+    n_base_live = len(live)
 
     n_aux = len(aux_contacts)
     contact_layers = np.empty(n_aux, dtype=np.int64)
     contact_squares = np.empty(n_aux, dtype=float)
+    diff_aux: csr_matrix | None = None
     if n_aux:
-        n_base_live = inc.shape[0]
         inc_ext = np.zeros((n_base_live + n_aux, inc.shape[1]), dtype=float)
         inc_ext[:n_base_live] = inc
         c_rows, c_cols, c_vals = [], [], []
@@ -552,30 +666,16 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                 c_rows.append(k_aux)
                 c_cols.append(int(col_i))
                 c_vals.append(-float(proj_vec[col_i]))
-        diff_top = coo_matrix(
-            (diff.data, diff.nonzero()),
-            shape=(diff.shape[0], n_base_live + n_aux),
-        ).tocsr()
-        diff_bot = coo_matrix(
+        diff_aux = coo_matrix(
             (c_vals, (c_rows, c_cols)),
             shape=(n_aux, n_base_live + n_aux),
         ).tocsr()
-        diff = coo_matrix(
-            (
-                np.r_[diff_top.tocoo().data, diff_bot.tocoo().data],
-                (
-                    np.r_[diff_top.tocoo().row, diff_bot.tocoo().row + diff_top.shape[0]],
-                    np.r_[diff_top.tocoo().col, diff_bot.tocoo().col],
-                ),
-            ),
-            shape=(diff_top.shape[0] + n_aux, n_base_live + n_aux),
-        ).tocsr()
         inc = inc_ext
 
+    free_map = np.arange(n_base_live, dtype=np.int64)
     if ground in meshes:
         # Fix gauge on an actual copper node (never an auxiliary contact node).
-        base_live_limit = len(live)
-        cand_fixed = np.flatnonzero(inc[:base_live_limit, 0] < 0)
+        cand_fixed = np.flatnonzero(inc[:n_base_live, 0] < 0)
         if not len(cand_fixed):
             g_slice = active[offset[ground] : offset[ground] + len(meshes[ground].labels)]
             g_global = offset[ground] + np.flatnonzero(g_slice)[0]
@@ -583,7 +683,18 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         fixed = int(cand_fixed[0])
         free = np.arange(inc.shape[0]) != fixed
         inc = inc[free]
-        diff = diff[:, free]
+        if diff_aux is not None:
+            diff_aux = diff_aux[:, free].tocsr()
+        free_map = np.full(n_base_live, -1, dtype=np.int64)
+        free_map[:fixed] = np.arange(fixed, dtype=np.int64)
+        free_map[fixed + 1 :] = np.arange(fixed, n_base_live - 1, dtype=np.int64)
+
+    uf = np.where(keep, free_map[np.maximum(live_of_global[src], 0)], -1)
+    vf = np.where(keep, free_map[np.maximum(live_of_global[dst], 0)], -1)
+    same_end = uf == vf
+    if np.any(same_end):
+        uf = np.where(same_end, -1, uf)
+        vf = np.where(same_end, -1, vf)
 
     inc_complex = inc.astype(complex)
     via_r_arr = np.asarray(via_r, dtype=float)
@@ -607,6 +718,10 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         )
     base_total = sum(base_mats[1:], base_mats[0]) if base_mats else None
 
+    gather, csc_indices, csc_indptr, base_data = _build_ac_assembly_pattern(
+        inc.shape[0], uf, vf, coupling.i, coupling.j, base_total
+    )
+
     model = (
         m.thicknesses_m,
         temp,
@@ -621,15 +736,20 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         cap_td_arr,
         contact_layers,
         contact_squares,
-        diff,
-        base_total,
+        gather,
+        csc_indices,
+        csc_indptr,
+        base_data,
+        diff_aux,
         inc,
         inc_complex,
     )
     # Coupled multilayer SuperLU factors can take ~1.6 GiB per 225k unknowns,
-    # in addition to the port block and interpreter. Share the operator only.
-    worker_mb = 192 + (8192 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
-    shared_mb = (inc.nbytes + inc_complex.nbytes + 32 * diff.nnz) // (1024 * 1024)
+    # in addition to the port block and interpreter. Thread workers share one
+    # interpreter, so only reserve per-process interpreter RAM under process budgets.
+    base_worker_mb = 192 if current_performance_budget() is not None else 64
+    worker_mb = base_worker_mb + (8192 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
+    shared_mb = (inc.nbytes + inc_complex.nbytes + 16 * gather.nnz) // (1024 * 1024)
     executor = ParallelSweepExecutor(
         thread_threshold=500 * len(frequencies),
         worker_memory_mb=worker_mb,
@@ -691,7 +811,9 @@ def _interpolate_copper_response(
         l0 = im0 / anchors[k]
         l1 = im1 / anchors[k + 1]
         # Parallel plane capacitance causes apparent series L = Im(Z)/w = L0 / (1 - (w/w0)^2) to rise.
-        if np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
+        # Below 5 MHz skin-effect current redistribution can slightly shift L on narrow ports while
+        # Z(f) = R(f) + j*w*L(f) remains smooth; only switch to Y-space above 5 MHz (or on sign flip).
+        if anchors[k + 1] >= 5.0e6 and np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
             use_y_interval[k] = True
 
     n_f = len(f)
@@ -719,7 +841,22 @@ def _interpolate_copper_response(
         f0 = anchors[iv]
         f1 = anchors[iv + 1]
         alpha = np.where(f1 > f0, (fy - f0) / np.maximum(f1 - f0, 1.0e-30), 0.0)[:, None, None]
-        dense_y = (1.0 - alpha) * y_cu[iv] + alpha * y_cu[iv + 1]
+        # Exact parallel-LC/RLC imaginary interpolation: for Y = G + j*(w*C - 1/(w*L)),
+        # f * Im(Y) = 2*pi*C*f^2 - 1/(2*pi*L) is strictly affine in f^2, eliminating
+        # hyperbolic 1/f midpoint sag while keeping Re(Y) a convex passive combination.
+        f0_sq = f0 * f0
+        f1_sq = f1 * f1
+        beta = np.where(
+            f1_sq > f0_sq, (fy * fy - f0_sq) / np.maximum(f1_sq - f0_sq, 1.0e-30), 0.0
+        )[:, None, None]
+        y0 = y_cu[iv]
+        y1 = y_cu[iv + 1]
+        re_y = (1.0 - alpha) * y0.real + alpha * y1.real
+        im_y = (
+            (1.0 - beta) * (f0[:, None, None] * y0.imag)
+            + beta * (f1[:, None, None] * y1.imag)
+        ) / fy[:, None, None]
+        dense_y = re_y + 1j * im_y
         sys_y = dense_y.copy()
         sys_y[:, diag_idx, diag_idx] += delta[y_mask]
         out[y_mask] = np.linalg.solve(sys_y, np.broadcast_to(eye, sys_y.shape))
@@ -748,12 +885,39 @@ def sweep(
             apd = min(apd, 3)
         elif est_cells > 5_000:
             apd = min(apd, 4)
-    anchors = np.geomspace(lo, hi, int(np.ceil(decades * apd)) + 1)
-    if not explicit_apd and hi > 3.0e7 and est_cells <= 25_000:
-        hf_lo = max(lo, 3.0e7)
-        hf_dec = np.log10(hi / hf_lo)
-        hf_anchors = np.geomspace(hf_lo, hi, max(2, int(np.ceil(hf_dec * 12)) + 1))
-        anchors = np.unique(np.r_[anchors, hf_anchors])
+        # Below skin-effect onset (t / delta <= 0.17 => skin correction < 2e-5), bare
+        # copper Z_cu(f) = R_dc + j*w*L_0 is linear in f; two endpoints capture it exactly
+        # without spending 10+ full-return sparse factorizations in the flat LF band.
+        t_max = max((ly.thickness_m for ly in board.copper_layers()), default=35.0e-6)
+        f_skin_flat = min(1.0e5, 0.03 / (math.pi * _MU0 * 5.8e7 * max(t_max, 1.0e-6) ** 2))
+        if lo < f_skin_flat * 0.5 and hi > f_skin_flat:
+            hi_dec = np.log10(hi / f_skin_flat)
+            mid_anchors = np.geomspace(f_skin_flat, hi, max(2, int(np.ceil(hi_dec * apd)) + 1))
+            anchors = np.r_[lo, mid_anchors]
+        else:
+            anchors = np.geomspace(lo, hi, int(np.ceil(decades * apd)) + 1)
+        if hi > 3.0e7 and est_cells <= 25_000:
+            bbox = board.bounding_box_mm()
+            max_dim_m = (
+                max(bbox[2] - bbox[0], bbox[3] - bbox[1]) * 1.0e-3 if bbox is not None else 0.15
+            )
+            er_max = max(
+                (
+                    float(ly.permittivity)
+                    for ly in board.stackup
+                    if ly.kind == "dielectric" and ly.permittivity
+                ),
+                default=4.5,
+            )
+            f_cav1 = 299_792_458.0 / (2.0 * max(max_dim_m, 1.0e-3) * math.sqrt(max(er_max, 1.0)))
+            hf_lo = max(lo, 3.0e7, min(0.25 * f_cav1, 3.0e8))
+            if hi > hf_lo * 1.05:
+                hf_apd = 8 if est_cells > 5_000 else 12
+                hf_dec = np.log10(hi / hf_lo)
+                hf_anchors = np.geomspace(hf_lo, hi, max(2, int(np.ceil(hf_dec * hf_apd)) + 1))
+                anchors = np.unique(np.r_[anchors, hf_anchors])
+    else:
+        anchors = np.geomspace(lo, hi, int(np.ceil(decades * apd)) + 1)
     s = 2j * np.pi * f
     gnd = load.ground_net
     ideal = dc["ideal_return"]
@@ -828,7 +992,7 @@ def sweep(
             if comp is not None and comp.dnp:
                 continue
             if spec is None:
-                if not _CAP_REF_RE.match(ref) or comp is None:
+                if not _is_capacitor_component(ref, comp):
                     continue
                 cap_f = capacitor_fields(comp)
                 if cap_f.evidence == "dnp":
@@ -917,9 +1081,23 @@ def sweep(
 
     ac_grid = grid
     ac_ports = ports
-    if "dx_mm" not in config and est_cells > 12_000:
-        cand_dx = min(1.2, max(grid.dx_mm, round(grid.dx_mm * math.sqrt(est_cells / 10_000.0), 3)))
-        if cand_dx > grid.dx_mm * 1.15:
+    all_est_cells = sum(len(grid.copper(n).copper_coords) for n in nets)
+    n_cu_layers = max(1, len(board.copper_layers()))
+    # Coupled 6L+ slabs have quadratically higher SuperLU fill-in per cell; scale target budget.
+    ac_trigger = 6_500 if n_cu_layers >= 6 else 12_000
+    ac_target = 5_200.0 if n_cu_layers >= 6 else 10_000.0
+    max_ac_dx = 1.25 if n_cu_layers >= 6 else 1.2
+    if "dx_mm" not in config and all_est_cells > ac_trigger:
+        target_dx = min(
+            max_ac_dx,
+            max(grid.dx_mm, round(grid.dx_mm * math.sqrt(all_est_cells / ac_target), 3)),
+        )
+        cand_dxs: list[float] = []
+        for frac in (1.0, 0.65, 0.32):
+            d = round(grid.dx_mm + frac * (target_dx - grid.dx_mm), 3)
+            if d > grid.dx_mm * 1.15 and d not in cand_dxs:
+                cand_dxs.append(d)
+        for cand_dx in cand_dxs:
             try:
                 cand_grid = _get_ac_discretization(board, grid, cand_dx)
                 cand_ports = []
@@ -935,31 +1113,134 @@ def sweep(
                     cand_ports.append((pe, qe))
                 ac_grid = cand_grid
                 ac_ports = cand_ports
+                break
             except ValueError:
-                ac_grid = grid
-                ac_ports = ports
+                continue
 
     # Use the uncontracted return below the VRM crossover, including the
     # first anchor above it so interpolation cannot alter the low-frequency path.
     depth = min(len(anchors), int(np.searchsorted(anchors, reg.loop_bandwidth_hz)) + 1)
+    ac_est_cells = (
+        all_est_cells
+        if ac_grid is grid
+        else sum(len(ac_grid.copper(n).copper_coords) for n in nets)
+    )
     coarse = (
         config.get("near_rail", True)
         and not ideal
         and depth < len(anchors)
-        and ac_grid is grid
+        and (ac_grid is grid or ac_est_cells > 12_000)
     )
     temp = float(temperature.mean())
-    cu, stats = _copper(
-        ac_grid, board, nets, gnd, ac_ports, anchors, base, coarse, temp, full_prefix=depth
+    n_base_ports = len(ports)
+    # Multi-load rail reuse: all sibling loads on the same rail share the exact same
+    # copper admittance matrix Y(f) (probe ports have base=0). Solve them in one
+    # multi-RHS factorization pass and slice per load on subsequent calls.
+    can_share_rail = (
+        not package
+        and not config.get("probe_pins")
+        and not config.get("probe_ground_pins")
+        and not config.get("load_ref")
     )
-    stats["dx_mm"] = ac_grid.dx_mm
-    stats["full_return_anchors"] = len(anchors)
-    if stats["coarse_anchors"]:
-        low, full = _copper(ac_grid, board, nets, gnd, ac_ports, anchors[:depth], base, False, temp)
-        cu = np.concatenate((low, cu))
-        stats["full_return_anchors"] = depth
-        stats["full_return_workers"] = full["sweep_workers"]
-        stats["full_return_unknowns"] = full["unknowns"]
+    sibling_refs: list[str] = []
+    if can_share_rail:
+        seen_sibs = {load.refdes}
+        for row in dc.get("loads") or ():
+            if row.get("net") == load.net:
+                sref = row.get("refdes")
+                if sref and sref not in seen_sibs:
+                    seen_sibs.add(sref)
+                    sibling_refs.append(sref)
+    shared_key = None
+    if can_share_rail and sibling_refs:
+        shared_key = (
+            id(grid),
+            id(dc),
+            load.net,
+            gnd,
+            ideal,
+            reg.refdes,
+            round(float(reg.loop_bandwidth_hz), 3),
+            tuple((lk.refdes, lk.input_net, lk.output_net) for lk in links),
+            tuple(c["refdes"] for c in capacitors),
+            tuple(np.round(anchors, 4).tolist()),
+            bool(config.get("near_rail", True)),
+            round(temp, 3),
+            config.get("dx_mm"),
+        )
+    hit = _RAIL_CU_CACHE.get(shared_key) if shared_key is not None else None
+    if hit is not None and hit[0] is grid and hit[1] is dc and load.refdes in hit[2]:
+        _RAIL_CU_CACHE.move_to_end(shared_key)
+        probe_idx = hit[2][load.refdes]
+        m_shared = hit[3]
+        cu_shared = hit[4]
+        keep_cols = [probe_idx, *range(1, m_shared)]
+        cu = cu_shared[:, keep_cols, :][:, :, keep_cols]
+        stats = dict(hit[5], shared_rail_cache_hit=True)
+    else:
+        probe_map: dict[str, int] = {load.refdes: 0}
+        solve_ports = list(ac_ports)
+        solve_base = base
+        if shared_key is not None:
+            ac_islands: dict[str, tuple[str, int]] = {}
+            for pair_item in ac_ports:
+                for end in pair_item:
+                    if end is not None and end.net not in ac_islands:
+                        ac_islands[end.net] = end.island
+            extra_ports = []
+            for sref in sibling_refs:
+                if len(solve_ports) + len(extra_ports) >= 192:
+                    break
+                try:
+                    pe = contact(load.net, sref, (), use_grid=ac_grid)
+                    qe = None if ideal else contact(gnd, sref, (), use_grid=ac_grid)
+                except ValueError:
+                    continue
+                if any(
+                    end is not None and end.net in ac_islands and ac_islands[end.net] != end.island
+                    for end in (pe, qe)
+                ):
+                    continue
+                probe_map[sref] = len(solve_ports) + len(extra_ports)
+                extra_ports.append((pe, qe))
+            if extra_ports:
+                solve_ports.extend(extra_ports)
+                solve_base = np.r_[base, np.zeros(len(extra_ports), dtype=base.dtype)]
+
+        cu_all, stats = _copper(
+            ac_grid,
+            board,
+            nets,
+            gnd,
+            solve_ports,
+            anchors,
+            solve_base,
+            coarse,
+            temp,
+            full_prefix=depth,
+        )
+        stats["dx_mm"] = ac_grid.dx_mm
+        stats["full_return_anchors"] = len(anchors)
+        if stats["coarse_anchors"]:
+            low, full = _copper(
+                ac_grid, board, nets, gnd, solve_ports, anchors[:depth], solve_base, False, temp
+            )
+            cu_all = np.concatenate((low, cu_all))
+            stats["full_return_anchors"] = depth
+            stats["full_return_workers"] = full["sweep_workers"]
+            stats["full_return_unknowns"] = full["unknowns"]
+        if shared_key is not None and len(probe_map) > 1:
+            _RAIL_CU_CACHE[shared_key] = (
+                grid,
+                dc,
+                probe_map,
+                n_base_ports,
+                cu_all,
+                dict(stats),
+            )
+            while len(_RAIL_CU_CACHE) > 4:
+                _RAIL_CU_CACHE.popitem(last=False)
+        cu = cu_all[:, :n_base_ports, :n_base_ports]
 
     delta = np.array(admittance).T - base
     balls = len(package.get("ball_pins", [])) if package else 0

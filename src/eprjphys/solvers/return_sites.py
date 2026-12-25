@@ -3,6 +3,7 @@
 import numpy as np
 import shapely as shp
 
+from eprjphys.solvers.layout_copper import get_clean_board_polygons
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 
@@ -24,8 +25,16 @@ def trial_sites(board, mesh, net):
     points = shp.points(mesh.x_coords_mm[cols], mesh.y_coords_mm[rows])
     ids = np.flatnonzero(mask)
 
+    clean_wkb = get_clean_board_polygons(board)
+
     def polygon(region):
-        return shp.Polygon(region.exterior_mm, getattr(region, "holes_mm", ())).buffer(0)
+        if clean_wkb is not None:
+            raw_wkb = clean_wkb.get(id(region))
+            if raw_wkb is not None:
+                return shp.from_wkb(raw_wkb)
+        holes = getattr(region, "holes_mm", ())
+        poly = shp.Polygon(region.exterior_mm, holes)
+        return poly if poly.is_valid else poly.buffer(0)
 
     copper = {layer: [] for layer in ends}
     obstacles = []
@@ -41,42 +50,89 @@ def trial_sites(board, mesh, net):
     for p in board.pours:
         if p.net != net and (p.layer, p.net) not in filled and len(p.exterior_mm) >= 3:
             obstacles.append(polygon(p))
-    for t in board.traces:
-        if t.net != net or t.layer in copper:
-            target = obstacles if t.net != net else copper[t.layer]
-            target.append(
-                shp.LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2, quad_segs=32)
-            )
+
+    obs_traces = [t for t in board.traces if t.net != net]
+    if obs_traces:
+        lines = shp.linestrings([(t.start_mm, t.end_mm) for t in obs_traces])
+        radii = np.asarray([max(float(t.width_mm), 0.0) * 0.5 for t in obs_traces], dtype=float)
+        obstacles.extend(shp.buffer(lines, radii, quad_segs=12).tolist())
+    for layer in ends:
+        cu_traces = [t for t in board.traces if t.net == net and t.layer == layer]
+        if cu_traces:
+            lines = shp.linestrings([(t.start_mm, t.end_mm) for t in cu_traces])
+            radii = np.asarray([max(float(t.width_mm), 0.0) * 0.5 for t in cu_traces], dtype=float)
+            copper[layer].extend(shp.buffer(lines, radii, quad_segs=12).tolist())
+
     obstacles.extend(polygon(k) for k in board.keepouts if len(k.exterior_mm) >= 3)
     obstacles.extend(pad_shape(p) for p in board.pads if not p.is_placeholder)
+
+    drill_pads = [p for p in board.pads if p.drill_mm > 0]
+    if drill_pads:
+        dpts = shp.points(
+            [p.x_mm for p in drill_pads],
+            [p.y_mm for p in drill_pads],
+        )
+        drad = np.asarray([float(p.drill_mm) * 0.5 for p in drill_pads], dtype=float)
+        obstacles.extend(shp.buffer(dpts, drad, quad_segs=12).tolist())
     for p in board.pads:
-        if p.drill_mm > 0:
-            obstacles.append(shp.Point(p.x_mm, p.y_mm).buffer(p.drill_mm / 2, quad_segs=32))
         if len(p.drill_outline_mm) >= 3:
-            obstacles.append(shp.Polygon(p.drill_outline_mm).buffer(0))
-    obstacles.extend(
-        shp.Point(v.x_mm, v.y_mm).buffer(max(v.pad_mm, v.drill_mm) / 2, quad_segs=32)
-        for v in board.vias
-    )
+            poly = shp.Polygon(p.drill_outline_mm)
+            obstacles.append(poly if poly.is_valid else poly.buffer(0))
+    if board.vias:
+        vpts = shp.points([v.x_mm for v in board.vias], [v.y_mm for v in board.vias])
+        vrad = np.asarray(
+            [max(float(v.pad_mm), float(v.drill_mm)) * 0.5 for v in board.vias], dtype=float
+        )
+        obstacles.extend(shp.buffer(vpts, vrad, quad_segs=12).tolist())
 
     def distance(shapes):
-        tree = shp.STRtree([g for g in shapes if not g.is_empty])
-        if not len(tree):
+        valid_shapes = [g for g in shapes if not g.is_empty]
+        if not valid_shapes:
             return np.full(len(ids), 1000.0)
+        tree = shp.STRtree(valid_shapes)
         return shp.distance(points, tree.geometries.take(tree.nearest(points)))
 
     def inside_radius(shape):
+        if shape.is_empty:
+            return np.zeros(len(ids), dtype=float)
         shp.prepare(shape)
-        return np.where(shp.contains(shape, points), distance(shp.get_parts(shape.boundary)), 0)
+        inside = shp.contains(shape, points)
+        out = np.zeros(len(ids), dtype=float)
+        if np.any(inside):
+            boundary_parts = shp.get_parts(shape.boundary)
+            tree = shp.STRtree([g for g in boundary_parts if not g.is_empty])
+            if len(tree):
+                in_pts = points[inside]
+                out[inside] = shp.distance(in_pts, tree.geometries.take(tree.nearest(in_pts)))
+            else:
+                out[inside] = 1000.0
+        return out
 
-    radius = np.minimum(*(inside_radius(shp.union_all(copper[layer])) for layer in ends))
+    radius = np.minimum(
+        *(
+            inside_radius(
+                copper[layer][0] if len(copper[layer]) == 1 else shp.union_all(copper[layer])
+            )
+            for layer in ends
+        )
+    )
     edge = np.full(len(ids), 1000.0)
     if board.outline and len(board.outline.exterior_mm) >= 3:
-        edge = inside_radius(
-            shp.Polygon(board.outline.exterior_mm, board.outline.cutouts_mm).buffer(0)
-        )
+        out_poly = shp.Polygon(board.outline.exterior_mm, board.outline.cutouts_mm)
+        edge = inside_radius(out_poly if out_poly.is_valid else out_poly.buffer(0))
+    # Only query obstacle distances for cells that actually lie inside copper and board outline.
+    alive = (radius > 0.0) & (edge > 0.0)
+    obs_dist = np.zeros(len(ids), dtype=float)
+    if np.any(alive):
+        valid_obs = [g for g in obstacles if not g.is_empty]
+        if not valid_obs:
+            obs_dist[alive] = 1000.0
+        else:
+            tree = shp.STRtree(valid_obs)
+            alive_pts = points[alive]
+            obs_dist[alive] = shp.distance(alive_pts, tree.geometries.take(tree.nearest(alive_pts)))
     data = np.column_stack(
-        [ids, np.floor(radius * 1000), np.floor(distance(obstacles) * 1000), np.floor(edge * 1000)]
+        [ids, np.floor(radius * 1000), np.floor(obs_dist * 1000), np.floor(edge * 1000)]
     ).astype(int)
     result["sites"] = data[np.all(data[:, 1:] > 0, axis=1)].tolist()
     return result

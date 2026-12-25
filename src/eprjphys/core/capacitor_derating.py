@@ -196,6 +196,7 @@ def _derate_non_mlcc_spec(spec, voltage_v: float, temperature_c: float) -> dict:
         overvoltage=overvolt,
         dielectric=spec.dielectric,
         rated_voltage_v=spec.rated_v,
+        rating_source="board" if spec.rated_v is not None else "assumption",
         srf_hz=srf_hz,
         source="model",
     )
@@ -221,27 +222,37 @@ def resolve_capacitor_derating(
         from .component_models import CapacitorModelSpec
 
         spec = CapacitorModelSpec.from_dict(model_spec)
-        if comp is not None and abs(float(voltage_v)) > 0.0 and spec.rated_v is not None:
+        explicit_rating = None
+        if comp is not None:
             _, explicit_rating, pkg = capacitor_properties(comp)
-            if explicit_rating is None and math.isclose(
-                spec.rated_v,
-                assumed_mlcc_rating(0.0, float(spec.nominal_f), pkg),
-                rel_tol=1e-6,
-            ):
-                upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
-                if upgraded > spec.rated_v:
-                    spec = replace(spec, rated_v=upgraded)
+            if abs(float(voltage_v)) > 0.0 and spec.rated_v is not None:
+                if explicit_rating is None and math.isclose(
+                    spec.rated_v,
+                    assumed_mlcc_rating(0.0, float(spec.nominal_f), pkg),
+                    rel_tol=1e-6,
+                ):
+                    upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
+                    if upgraded > spec.rated_v:
+                        spec = replace(spec, rated_v=upgraded)
+        rating_src = (
+            "board"
+            if (explicit_rating is not None or (comp is None and spec.rated_v is not None))
+            else "assumption"
+        )
         if is_non_mlcc_dielectric(spec.dielectric) and spec.dielectric.upper() not in {
             "C0G",
             "NP0",
         }:
-            return _derate_non_mlcc_spec(spec, voltage_v, temperature_c)
+            out = _derate_non_mlcc_spec(spec, voltage_v, temperature_c)
+            out["rating_source"] = rating_src
+            return out
         out = spec.derate(voltage_v, temperature_c)
         out.setdefault("nominal_f", float(spec.nominal_f))
         out.setdefault("source", "model")
         out.setdefault("overvoltage", bool(out.get("outside_rating")))
         out.setdefault("dielectric", spec.dielectric)
         out.setdefault("rated_voltage_v", spec.rated_v)
+        out.setdefault("rating_source", rating_src)
         return out
     if comp is not None:
         out = derate_capacitor(

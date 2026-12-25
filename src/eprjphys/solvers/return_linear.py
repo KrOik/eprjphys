@@ -63,6 +63,7 @@ class ReturnPattern(AdmittancePattern):
         self.incidence = csr_matrix(
             (signs * ~fixed[ends], (np.tile(rows, 2), ends)), shape=(len(live), n)
         )
+        self._local_incidence_T = self.incidence[:, self.local].T.tocsr()
         self.cross = self.incidence @ self.modes
 
     @staticmethod
@@ -80,8 +81,7 @@ class ReturnPattern(AdmittancePattern):
         if not self.modes.shape[1]:
             return block
         weighted = self.cross.multiply(weights[self.live, None])
-        side = self.incidence.T @ weighted
-        mixed = side.tocsr()[self.local]
+        mixed = self._local_incidence_T @ weighted
         return bmat([[block, mixed], [mixed.T, self.cross.T @ weighted]], format="csc")
 
     def restrict(self, rhs):
@@ -346,6 +346,7 @@ class KrylovSweep:
         self._shifts = []
         self.fallbacks = []
         self.reduced = 0
+        self._consecutive_fallbacks = 0
         # Switch off projection once it keeps failing: every miss pays for the
         # Galerkin enrichment and a fresh LU anyway. Exact direct solves remain.
         self.direct_only = False
@@ -502,6 +503,7 @@ class KrylovSweep:
                     )
                     if err <= self.tolerance:
                         self.reduced += 1
+                        self._consecutive_fallbacks = 0
                         return voltage, local, err
                     break
                 if iteration == 2 and factors is not None:
@@ -525,13 +527,25 @@ class KrylovSweep:
         factor = ScaledLU(a)
         exact = factor.solve(b)
         self.fallbacks.append(freq)
-        if len(self.fallbacks) >= 4 and len(self.fallbacks) > 2 * self.reduced:
+        self._consecutive_fallbacks += 1
+        if self._consecutive_fallbacks >= 4 or (
+            len(self.fallbacks) >= 4 and len(self.fallbacks) > 2 * self.reduced
+        ):
             self.direct_only = True
         if len(self.anchors) < 4:
             self.anchors.append(freq)
-            self.seed, self.real_seed = factor, False
-            if p.modes is not None:
+        self.seed, self.real_seed = factor, False
+        if p.modes is not None:
+            if len(self._shifts) < 6:
                 self._shifts.append((freq, factor))
+            else:
+                # Replace the non-endpoint shift closest in log-frequency so mid-band
+                # preconditioning stays accurate without growing memory unboundedly.
+                mid_idx = min(
+                    range(3, len(self._shifts)),
+                    key=lambda idx: abs(np.log(self._shifts[idx][0] / freq)),
+                )
+                self._shifts[mid_idx] = (freq, factor)
         if self.rank + 2 * b.shape[1] > self.basis.shape[1]:
             # Restart at a verified solution, not a full basis that can never grow.
             self.rank = 0

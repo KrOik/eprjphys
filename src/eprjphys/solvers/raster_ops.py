@@ -221,9 +221,15 @@ def small_parts(geometries: np.ndarray, dx: float, dy: float) -> np.ndarray:
     if not len(geometries):
         return geometries
     xmin, ymin, xmax, ymax = shapely.bounds(geometries).T
+    w = xmax - xmin
+    h = ymax - ymin
+    area = shapely.area(geometries)
+    # Include skinny/rotated SMD pads (e.g. 45°-rotated LQFP leads) whose
+    # axis-aligned bbox exceeds 2*dx while their true cross-section < 2*min(dx,dy).
+    thin_rotated = area < (2.0 * min(dx, dy) * (1.0 - 1.0e-9)) * np.maximum(w, h)
     return geometries[
         ~shapely.is_empty(geometries)
-        & ((xmax - xmin < 2 * dx) | (ymax - ymin < 2 * dy) | (shapely.area(geometries) == 0))
+        & ((w < 2 * dx) | (h < 2 * dy) | (area == 0) | thin_rotated)
     ]
 
 
@@ -264,7 +270,10 @@ def rasterize_layers_parallel(
         cols = (c1 - c0 + tile_size - 1) // tile_size
         tiles = rows * cols
         count = min(shards, tiles)
-        buffered = geom.buffer(1.0e-9)
+        # Avoid multi-second GEOS buffer(1e-9) on huge Swiss-cheese pours (>8k vertices);
+        # direct prepared contains_xy + boundary-edge intersects_xy matches exactly.
+        exact_boundary = int(shapely.get_num_coordinates(geom)) > 8192
+        buffered = geom if exact_boundary else geom.buffer(1.0e-9)
         if count > 1 and budget is not None:
             # Leave space for the board, masks and graph. Estimate 128 bytes
             # per vertex for native coordinates, indexes and the WKB snapshot.
@@ -275,10 +284,13 @@ def rasterize_layers_parallel(
         # The byte snapshot is exact and shared. Never clip a polygon at a
         # tile seam, or build one duplicate geometry per individual tile.
         source = shapely.to_wkb(buffered) if count > 1 else buffered
-        return [(i, source, r0, r1, c0, c1, cols, range(j, tiles, count)) for j in range(count)]
+        return [
+            (i, source, r0, r1, c0, c1, cols, range(j, tiles, count), exact_boundary)
+            for j in range(count)
+        ]
 
     def sample(job) -> None:
-        i, source, r0, r1, c0, c1, ncols, tiles = job
+        i, source, r0, r1, c0, c1, ncols, tiles, exact_boundary = job
         buffered = shapely.from_wkb(source) if isinstance(source, bytes) else source
         prep(buffered)
         for tile in tiles:
@@ -286,6 +298,16 @@ def rasterize_layers_parallel(
             r, c = r0 + row * tile_size, c0 + col * tile_size
             rows, cols = slice(r, min(r1, r + tile_size)), slice(c, min(c1, c + tile_size))
             shapely.contains_xy(buffered, x[None, cols], y[rows, None], out=masks[i, rows, cols])
+            if exact_boundary:
+                sub = masks[i, rows, cols]
+                # Catch points lying exactly on the polygon boundary (or within 1e-9 mm).
+                rr, cc = np.nonzero(~sub)
+                if len(rr):
+                    px = x[c + cc]
+                    py = y[r + rr]
+                    on_b = shapely.intersects_xy(buffered, px, py)
+                    if np.any(on_b):
+                        sub[rr[on_b], cc[on_b]] = True
 
     def recover(i: int) -> None:
         parts = shapely.get_parts(layer_geoms[i])

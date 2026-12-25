@@ -157,13 +157,23 @@ def _route(poly, start, ends, guides):
             if poly.geom_type == "Polygon"
             else sum(len(g.interiors) for g in shapely.get_parts(poly) if g.geom_type == "Polygon")
         )
-        if n_holes > 24 and limit < _SEARCH_MM - 0.5:
-            r_clip = limit + 0.05
-            active_poly = poly.intersection(
-                box(start[0] - r_clip, start[1] - r_clip, start[0] + r_clip, start[1] + r_clip)
-            )
-            shapely.prepare(active_poly)
-            clipped_limit = limit
+        if n_holes > 24:
+            # Every chord between kept nodes lies inside their convex bounding box.
+            bminx, bminy, bmaxx, bmaxy = poly.bounds
+            nx0, ny0 = float(xy[:, 0].min()) - 0.02, float(xy[:, 1].min()) - 0.02
+            nx1, ny1 = float(xy[:, 0].max()) + 0.02, float(xy[:, 1].max()) + 0.02
+            if limit < _SEARCH_MM - 0.5:
+                r_clip = limit + 0.05
+                nx0 = max(nx0, start[0] - r_clip)
+                ny0 = max(ny0, start[1] - r_clip)
+                nx1 = min(nx1, start[0] + r_clip)
+                ny1 = min(ny1, start[1] + r_clip)
+                clipped_limit = limit
+            poly_area = max((bmaxx - bminx) * (bmaxy - bminy), 1e-12)
+            box_area = max((nx1 - nx0) * (ny1 - ny0), 0.0)
+            if box_area < 0.85 * poly_area:
+                active_poly = poly.intersection(box(nx0, ny0, nx1, ny1))
+                shapely.prepare(active_poly)
 
         dist = np.full(len(nodes), np.inf)
         dist[0] = 0.0
@@ -210,12 +220,28 @@ def _route(poly, start, ends, guides):
             idx = np.flatnonzero((trial < dist - 1e-10) & (trial <= min(limit, _SEARCH_MM)))
             if d_to_pend is not None and len(idx):
                 idx = idx[trial[idx] + remaining[idx] <= limit + 1e-9]
-            if len(idx) > 128 and len(nodes) > 512:
+            if len(idx) > 128 and len(nodes) > 256:
                 # Bound work on dense exports without relaxing copper containment.
                 score = trial[idx] + (remaining[idx] if d_to_pend is not None else 0.0)
-                idx = np.union1d(
-                    idx[np.argsort(score)[:128]], [k for k in idx if nodes[k] in pending]
-                ).astype(int)
+                top = idx[np.argpartition(score, 128)[:128]]
+                pend_in_idx = [k for k in idx if nodes[k] in pending]
+                idx = np.union1d(top, pend_in_idx).astype(int) if pend_in_idx else top
+            if len(idx) and n_holes > 8 and len(idx) >= 8:
+                # Exact necessary condition: every interior point of a covered chord
+                # must intersect active_poly. Vectorized C intersects_xy eliminates
+                # ~95% of blocked chords on hatched pours before building LineStrings.
+                p0 = xy[i]
+                p1 = xy[idx]
+                mid = 0.5 * (p0 + p1)
+                idx = idx[shapely.intersects_xy(active_poly, mid[:, 0], mid[:, 1])]
+                if len(idx) >= 8:
+                    p1 = xy[idx]
+                    q1 = 0.75 * p0 + 0.25 * p1
+                    idx = idx[shapely.intersects_xy(active_poly, q1[:, 0], q1[:, 1])]
+                if len(idx) >= 8:
+                    p1 = xy[idx]
+                    q3 = 0.25 * p0 + 0.75 * p1
+                    idx = idx[shapely.intersects_xy(active_poly, q3[:, 0], q3[:, 1])]
             if len(idx):
                 edges = shapely.linestrings(
                     np.stack([np.broadcast_to(xy[i], (len(idx), 2)), xy[idx]], axis=1)

@@ -142,26 +142,25 @@ def _contact(mesh: CopperMesh, net: str, terms: list[TerminalSpec]) -> _Port:
     cells = np.concatenate(ids)
     labels = np.unique(mesh.labels[cells])
     if len(labels) != 1:
-        if len(terms) > 1:
-            # Multi-pin IC/regulator ports can have one auxiliary pin (e.g. VDDA) land on a
-            # small sub-island at coarse dx while the remaining supply pins sit on the main plane.
-            # Bind the port to the largest connected copper island spanned by its pins.
-            dominant = max(labels, key=lambda lbl: int(np.count_nonzero(mesh.labels == lbl)))
-            kept_ids, kept_weights, kept_entries = [], [], []
-            for c_arr, w_arr, entry in zip(ids, weights, entries, strict=True):
-                sel = mesh.labels[c_arr] == dominant
-                if np.any(sel):
-                    c_keep = c_arr[sel]
-                    w_keep = w_arr[sel]
-                    w_sum = float(np.sum(w_keep))
-                    kept_ids.append(c_keep)
-                    kept_weights.append(w_keep / w_sum if w_sum > 0 else w_keep)
-                    kept_entries.append(entry)
-            if kept_ids:
-                n_kept = float(len(kept_ids))
-                cells = np.concatenate(kept_ids)
-                weights_out = np.concatenate([w / n_kept for w in kept_weights])
-                return _Port(net, cells, weights_out, (net, int(dominant)), kept_entries)
+        # Multi-pin IC/regulator ports (or a single large pad at coarse dx) can graze a tiny
+        # disconnected copper island while sitting primarily on the main plane. Bind the port
+        # to the largest connected copper island spanned by its pads.
+        dominant = max(labels, key=lambda lbl: int(np.count_nonzero(mesh.labels == lbl)))
+        kept_ids, kept_weights, kept_entries = [], [], []
+        for c_arr, w_arr, entry in zip(ids, weights, entries, strict=True):
+            sel = mesh.labels[c_arr] == dominant
+            if np.any(sel):
+                c_keep = c_arr[sel]
+                w_keep = w_arr[sel]
+                w_sum = float(np.sum(w_keep))
+                kept_ids.append(c_keep)
+                kept_weights.append(w_keep / w_sum if w_sum > 0 else w_keep)
+                kept_entries.append(entry)
+        if kept_ids:
+            n_kept = float(len(kept_ids))
+            cells = np.concatenate(kept_ids)
+            weights_out = np.concatenate([w / n_kept for w in kept_weights])
+            return _Port(net, cells, weights_out, (net, int(dominant)), kept_entries)
         raise ValueError(f"Port {terms[0].name!r} spans disconnected copper on {net!r}.")
     return _Port(net, cells, np.concatenate(weights), (net, int(labels[0])), entries)
 
@@ -209,13 +208,17 @@ class _CopperBlock:
         # within their own footprint, but must not be shorted to one another.
         reduced = np.arange(model.n_unknown)
         bound = np.zeros(model.n_copper, dtype=bool)
+        clean_tied: list[np.ndarray] = []
         for group in self.tied:
-            if bound[group].any():
-                raise ValueError("Distinct supply contacts overlap. Check refs or refine the grid.")
-            bound[group] = True
-            indices = model.unknown_idx[group]
+            free_group = group[~bound[group]]
+            if free_group.size == 0:
+                continue
+            bound[free_group] = True
+            clean_tied.append(free_group)
+            indices = model.unknown_idx[free_group]
             if np.all(indices >= 0):
                 reduced[indices] = indices[0]
+        self.tied = clean_tied
         _, indices = np.unique(reduced, return_inverse=True)
         self.projection = None
         if not np.array_equal(indices, np.arange(model.n_unknown)):
@@ -448,19 +451,20 @@ class PdnNetwork:
                     seen.add(item)
             return seen
 
-        def ground_port(refs: tuple[str, ...]) -> int | None:
-            if not include_gnd or not ground_net:
+        def ground_port(refs: tuple[str, ...], ret_net: str | None = None) -> int | None:
+            g_net = ret_net or ground_net
+            if not include_gnd or not g_net:
                 return None
-            if not any(p.net == ground_net and p.refdes in refs for p in board.pads):
+            if not any(p.net == g_net and p.refdes in refs for p in board.pads):
                 return None
-            return port(ground_net, refs)
+            return port(g_net, refs)
 
         for rail in rails:
             try:
                 if rail.source_refs:
                     supply = port(rail.net, rail.source_refs)
                     tied.add(supply)
-                    negative = ground_port(rail.source_refs)
+                    negative = ground_port(rail.source_refs, rail.return_net)
                     if negative is not None:
                         tied.add(negative)
                         self.ground_sources[rail.net] = negative
@@ -581,18 +585,20 @@ class PdnNetwork:
         self.injection = inj = np.zeros((len(self.ports), k + b))
         for j, rail in enumerate(self.rails, 1):
             net = rail.net
+            sgn = -1.0 if rail.voltage_v < 0 else 1.0
             for ref, (i, amps) in self.loads[net].items():
-                inj[i, j] -= amps
+                inj[i, j] -= sgn * amps
                 ret = self.returns[net].get(ref, self.missing.get(net))
                 if ret is not None:
-                    inj[ret, j] += amps
+                    inj[ret, j] += sgn * amps
         for j, branch in enumerate(self.branches, k):
             inj[branch.out, j] += 1
             if branch.inp is not None:
                 inj[branch.inp, j] -= 1
             if isinstance(branch.spec, LdoSpec):
-                inj[branch.inp, 0] -= branch.spec.quiescent_current_a
-                inj[branch.sense, 0] += branch.spec.quiescent_current_a
+                sgn = -1.0 if branch.spec.voltage_v < 0 else 1.0
+                inj[branch.inp, 0] -= sgn * branch.spec.quiescent_current_a
+                inj[branch.sense, 0] += sgn * branch.spec.quiescent_current_a
         self.offset = np.array(
             [[p.island == key for key in self.floating] for p in self.ports], dtype=float
         ).reshape(len(self.ports), len(self.floating))
@@ -663,12 +669,13 @@ class PdnNetwork:
             sense, headroom = None, None
             input_current = current
             if isinstance(spec, LdoSpec):
+                sgn = -1.0 if spec.voltage_v < 0 else 1.0
                 sense = float(operating[branch.sense])
-                headroom = vin - vout - spec.dropout_v
-                if headroom < -1e-9 or current < -1e-9:
+                headroom = sgn * (vin - vout) - spec.dropout_v
+                if headroom < -1e-9 or sgn * current < -1e-9:
                     raise ValueError(f"LDO {spec.refdes!r} outside regulation (dropout/reverse).")
-                input_current += spec.quiescent_current_a
-                loss = (vin - vout) * current + (vin - sense) * spec.quiescent_current_a
+                input_current += sgn * spec.quiescent_current_a
+                loss = (vin - vout) * current + sgn * (vin - sense) * spec.quiescent_current_a
             else:
                 loss = current**2 * spec.resistance_ohm
             loss = max(float(loss), 0.0)
@@ -723,9 +730,10 @@ class PdnNetwork:
                 continue
             device = dc.bridges[spec.refdes]
             if isinstance(spec, LdoSpec):
+                sgn = -1.0 if spec.voltage_v < 0 else 1.0
                 derivative = (device.input_voltage_v - device.output_voltage_v) * update[j]
                 derivative += device.output_current_a * (dv[branch.inp] - dv[branch.out])
-                derivative += spec.quiescent_current_a * (dv[branch.inp] - dv[branch.sense])
+                derivative += sgn * spec.quiescent_current_a * (dv[branch.inp] - dv[branch.sense])
             else:
                 derivative = 2 * spec.resistance_ohm * device.output_current_a * update[j]
             self._deposit(heat, branch, derivative)
@@ -757,7 +765,7 @@ def validate_specs(rails: Sequence[RailSolveSpec], bridges: Sequence[Bridge]) ->
             if not math.isfinite(device.resistance_ohm) or device.resistance_ohm < 0:
                 raise ValueError("Bridge resistance_ohm must be finite and non-negative.")
         elif isinstance(device, LdoSpec):
-            if not (math.isfinite(device.voltage_v) and device.voltage_v > 0) or any(
+            if not (math.isfinite(device.voltage_v) and device.voltage_v != 0.0) or any(
                 not math.isfinite(x) or x < 0
                 for x in (device.quiescent_current_a, device.dropout_v)
             ):
