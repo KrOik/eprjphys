@@ -210,6 +210,7 @@ class BrokerLeaseManager:
         self._active_client_id: str | None = None
         self._lease_term: int = 0
         self._pending: dict[str, PendingLeaseRequest] = {}
+        self._pending_by_client: dict[str, set[str]] = {}
         self._uncertain_terms: dict[str, tuple[str, int]] = {}
 
     @property
@@ -376,10 +377,12 @@ class BrokerLeaseManager:
             if peer is None:
                 return [], None
 
-            for req_id in [
-                rid for rid, req in self._pending.items() if req.client_id == client_id
-            ]:
-                cancelled.append(self._pending.pop(req_id))
+            pending_ids = self._pending_by_client.pop(client_id, None)
+            if pending_ids:
+                for req_id in pending_ids:
+                    req = self._pending.pop(req_id, None)
+                    if req is not None:
+                        cancelled.append(req)
 
             if peer.uncertain_request_id is not None:
                 self._uncertain_terms.pop(peer.uncertain_request_id, None)
@@ -514,6 +517,146 @@ class BrokerLeaseManager:
             details={"online_clients": sorted(panels)},
         )
 
+    def _resolve_target_locked(
+        self,
+        *,
+        eff_client_id: str | None,
+        eff_doc_uuid: str | None,
+        require_ready: bool = True,
+        promote_if_standby: bool = True,
+        panel_rows: list[dict[str, Any]] | None = None,
+        panel_action: str = "current",
+    ) -> tuple[PeerRecord, int, bool, RoleBroadcast | None]:
+        promoted = False
+        broadcast: RoleBroadcast | None = None
+
+        peer_count = len(self._peers)
+        if peer_count == 0:
+            raise LeaseRoutingError(
+                "BRIDGE_OFFLINE",
+                "No EDA page is currently connected to the broker.",
+                status=self._status_locked(),
+            )
+
+        if panel_rows is not None:
+            eff_client_id, eff_doc_uuid = self._panel_target_locked(
+                panel_rows, panel_action, eff_client_id, eff_doc_uuid
+            )
+
+        if peer_count > 1:
+            if eff_client_id is None:
+                raise LeaseRoutingError(
+                    "TARGET_CLIENT_REQUIRED",
+                    (
+                        f"{peer_count} EDA pages are online. Never guess the active window: "
+                        "specify both target_client_id and target_document_uuid."
+                    ),
+                    details={
+                        "online_clients": sorted(self._peers.keys()),
+                        "missing_fields": (
+                            ["target_client_id", "target_document_uuid"]
+                            if eff_doc_uuid is None
+                            else ["target_client_id"]
+                        ),
+                    },
+                    status=self._status_locked(),
+                )
+            peer = self._peers.get(eff_client_id)
+            if peer is None:
+                raise LeaseRoutingError(
+                    "TARGET_CLIENT_NOT_FOUND",
+                    (
+                        f"Target client '{eff_client_id}' is not connected. "
+                        f"Online clients: {sorted(self._peers.keys())}."
+                    ),
+                    details={
+                        "target_client_id": eff_client_id,
+                        "online_clients": sorted(self._peers.keys()),
+                    },
+                    status=self._status_locked(),
+                )
+            if eff_doc_uuid is None:
+                raise LeaseRoutingError(
+                    "TARGET_CLIENT_REQUIRED",
+                    (
+                        f"{peer_count} EDA pages are online. Explicit target_document_uuid "
+                        f"is required alongside target_client_id='{eff_client_id}'."
+                    ),
+                    details={
+                        "target_client_id": eff_client_id,
+                        "missing_fields": ["target_document_uuid"],
+                        "peer_document_uuid": peer.document_uuid,
+                    },
+                    status=self._status_locked(),
+                )
+        else:
+            if eff_client_id is not None:
+                peer = self._peers.get(eff_client_id)
+                if peer is None:
+                    raise LeaseRoutingError(
+                        "TARGET_CLIENT_NOT_FOUND",
+                        (
+                            f"Target client '{eff_client_id}' is not connected. "
+                            f"Online clients: {sorted(self._peers.keys())}."
+                        ),
+                        details={
+                            "target_client_id": eff_client_id,
+                            "online_clients": sorted(self._peers.keys()),
+                        },
+                        status=self._status_locked(),
+                    )
+            else:
+                if self._active_client_id is None or self._active_client_id not in self._peers:
+                    broadcast = self._elect_active_locked(reason="route_recovery")
+                assert self._active_client_id is not None
+                peer = self._peers[self._active_client_id]
+
+        if require_ready and not peer.is_ready:
+            raise LeaseRoutingError(
+                "TARGET_NOT_READY",
+                f"Peer '{peer.client_id}' has not completed readiness handshake.",
+                details={"client_id": peer.client_id},
+                status=self._status_locked(),
+            )
+
+        if peer.uncertain_request_id is not None:
+            raise LeaseRoutingError(
+                "EXECUTION_UNCERTAIN",
+                (
+                    f"Peer '{peer.client_id}' is quarantined due to uncertain request "
+                    f"'{peer.uncertain_request_id}'. Wait for late completion or reconcile."
+                ),
+                retry_safe=False,
+                details={
+                    "client_id": peer.client_id,
+                    "uncertain_request_id": peer.uncertain_request_id,
+                },
+                status=self._status_locked(),
+            )
+
+        if eff_doc_uuid is not None and peer.document_uuid != eff_doc_uuid:
+            raise LeaseRoutingError(
+                "TARGET_DOCUMENT_MISMATCH",
+                (
+                    f"Target document '{eff_doc_uuid}' does not match peer "
+                    f"'{peer.client_id}' active document '{peer.document_uuid}'."
+                ),
+                details={
+                    "target_client_id": peer.client_id,
+                    "target_document_uuid": eff_doc_uuid,
+                    "actual_document_uuid": peer.document_uuid,
+                },
+                status=self._status_locked(),
+            )
+
+        if promote_if_standby and peer.role != "active":
+            broadcast = self._assign_active_locked(
+                peer.client_id, reason="explicit_target_promotion"
+            )
+            promoted = True
+
+        return peer, self._lease_term, promoted, broadcast
+
     def resolve_target(
         self,
         *,
@@ -537,136 +680,15 @@ class BrokerLeaseManager:
         if eff_doc_uuid is None and ctx is not None:
             eff_doc_uuid = ctx.target_document_uuid
 
-        promoted = False
-        broadcast: RoleBroadcast | None = None
-
         with self._lock:
-            peer_count = len(self._peers)
-            if peer_count == 0:
-                raise LeaseRoutingError(
-                    "BRIDGE_OFFLINE",
-                    "No EDA page is currently connected to the broker.",
-                    status=self._status_locked(),
-                )
-
-            if panel_rows is not None:
-                eff_client_id, eff_doc_uuid = self._panel_target_locked(
-                    panel_rows, panel_action, eff_client_id, eff_doc_uuid
-                )
-
-            if peer_count > 1:
-                if eff_client_id is None:
-                    raise LeaseRoutingError(
-                        "TARGET_CLIENT_REQUIRED",
-                        (
-                            f"{peer_count} EDA pages are online. Never guess the active window: "
-                            "specify both target_client_id and target_document_uuid."
-                        ),
-                        details={
-                            "online_clients": sorted(self._peers.keys()),
-                            "missing_fields": (
-                                ["target_client_id", "target_document_uuid"]
-                                if eff_doc_uuid is None
-                                else ["target_client_id"]
-                            ),
-                        },
-                        status=self._status_locked(),
-                    )
-                peer = self._peers.get(eff_client_id)
-                if peer is None:
-                    raise LeaseRoutingError(
-                        "TARGET_CLIENT_NOT_FOUND",
-                        (
-                            f"Target client '{eff_client_id}' is not connected. "
-                            f"Online clients: {sorted(self._peers.keys())}."
-                        ),
-                        details={
-                            "target_client_id": eff_client_id,
-                            "online_clients": sorted(self._peers.keys()),
-                        },
-                        status=self._status_locked(),
-                    )
-                if eff_doc_uuid is None:
-                    raise LeaseRoutingError(
-                        "TARGET_CLIENT_REQUIRED",
-                        (
-                            f"{peer_count} EDA pages are online. Explicit target_document_uuid "
-                            f"is required alongside target_client_id='{eff_client_id}'."
-                        ),
-                        details={
-                            "target_client_id": eff_client_id,
-                            "missing_fields": ["target_document_uuid"],
-                            "peer_document_uuid": peer.document_uuid,
-                        },
-                        status=self._status_locked(),
-                    )
-            else:
-                if eff_client_id is not None:
-                    peer = self._peers.get(eff_client_id)
-                    if peer is None:
-                        raise LeaseRoutingError(
-                            "TARGET_CLIENT_NOT_FOUND",
-                            (
-                                f"Target client '{eff_client_id}' is not connected. "
-                                f"Online clients: {sorted(self._peers.keys())}."
-                            ),
-                            details={
-                                "target_client_id": eff_client_id,
-                                "online_clients": sorted(self._peers.keys()),
-                            },
-                            status=self._status_locked(),
-                        )
-                else:
-                    if self._active_client_id is None or self._active_client_id not in self._peers:
-                        broadcast = self._elect_active_locked(reason="route_recovery")
-                    assert self._active_client_id is not None
-                    peer = self._peers[self._active_client_id]
-
-            if require_ready and not peer.is_ready:
-                raise LeaseRoutingError(
-                    "TARGET_NOT_READY",
-                    f"Peer '{peer.client_id}' has not completed readiness handshake.",
-                    details={"client_id": peer.client_id},
-                    status=self._status_locked(),
-                )
-
-            if peer.uncertain_request_id is not None:
-                raise LeaseRoutingError(
-                    "EXECUTION_UNCERTAIN",
-                    (
-                        f"Peer '{peer.client_id}' is quarantined due to uncertain request "
-                        f"'{peer.uncertain_request_id}'. Wait for late completion or reconcile."
-                    ),
-                    retry_safe=False,
-                    details={
-                        "client_id": peer.client_id,
-                        "uncertain_request_id": peer.uncertain_request_id,
-                    },
-                    status=self._status_locked(),
-                )
-
-            if eff_doc_uuid is not None and peer.document_uuid != eff_doc_uuid:
-                raise LeaseRoutingError(
-                    "TARGET_DOCUMENT_MISMATCH",
-                    (
-                        f"Target document '{eff_doc_uuid}' does not match peer "
-                        f"'{peer.client_id}' active document '{peer.document_uuid}'."
-                    ),
-                    details={
-                        "target_client_id": peer.client_id,
-                        "target_document_uuid": eff_doc_uuid,
-                        "actual_document_uuid": peer.document_uuid,
-                    },
-                    status=self._status_locked(),
-                )
-
-            if promote_if_standby and peer.role != "active":
-                broadcast = self._assign_active_locked(
-                    peer.client_id, reason="explicit_target_promotion"
-                )
-                promoted = True
-
-            lease_term = self._lease_term
+            peer, lease_term, promoted, broadcast = self._resolve_target_locked(
+                eff_client_id=eff_client_id,
+                eff_doc_uuid=eff_doc_uuid,
+                require_ready=require_ready,
+                promote_if_standby=promote_if_standby,
+                panel_rows=panel_rows,
+                panel_action=panel_action,
+            )
 
         if broadcast is not None and self._on_role_change is not None:
             self._on_role_change(broadcast)
@@ -687,6 +709,14 @@ class BrokerLeaseManager:
         if rid is None:
             raise ValueError("request_id must be a non-empty string.")
 
+        ctx = _CURRENT_ROUTING_TARGET.get()
+        eff_client_id = _normalize_optional_str(target_client_id)
+        eff_doc_uuid = _normalize_optional_str(target_document_uuid)
+        if eff_client_id is None and ctx is not None:
+            eff_client_id = ctx.target_client_id
+        if eff_doc_uuid is None and ctx is not None:
+            eff_doc_uuid = ctx.target_document_uuid
+
         ts = float(self._clock() if now is None else now)
 
         with self._lock:
@@ -697,9 +727,9 @@ class BrokerLeaseManager:
                     retry_safe=False,
                     status=self._status_locked(),
                 )
-            peer, lease_term, promoted = self.resolve_target(
-                target_client_id=target_client_id,
-                target_document_uuid=target_document_uuid,
+            peer, lease_term, promoted, broadcast = self._resolve_target_locked(
+                eff_client_id=eff_client_id,
+                eff_doc_uuid=eff_doc_uuid,
                 require_ready=require_ready,
                 promote_if_standby=True,
             )
@@ -719,7 +749,8 @@ class BrokerLeaseManager:
                 document_uuid=peer.document_uuid,
                 started_at=ts,
             )
-            return LeaseDispatch(
+            self._pending_by_client.setdefault(peer.client_id, set()).add(rid)
+            dispatch = LeaseDispatch(
                 request_id=rid,
                 client_id=peer.client_id,
                 lease_term=lease_term,
@@ -727,6 +758,10 @@ class BrokerLeaseManager:
                 document_uuid=peer.document_uuid,
                 promoted=promoted,
             )
+
+        if broadcast is not None and self._on_role_change is not None:
+            self._on_role_change(broadcast)
+        return dispatch
 
     def complete_request(
         self,
@@ -752,7 +787,7 @@ class BrokerLeaseManager:
                         lease_term=lease_term,
                         reason="STALE_LEASE_FENCE",
                     )
-                self._pending.pop(request_id, None)
+                self._pop_pending_locked(request_id)
                 peer = self._peers.get(client_id)
                 cleared_uncertain = False
                 if peer is not None:
@@ -808,7 +843,7 @@ class BrokerLeaseManager:
     def mark_uncertain(self, request_id: str) -> bool:
         """Quarantine the owning peer when a write request times out with unknown outcome."""
         with self._lock:
-            pending = self._pending.pop(request_id, None)
+            pending = self._pop_pending_locked(request_id)
             if pending is None:
                 return False
             peer = self._peers.get(pending.client_id)
@@ -856,19 +891,35 @@ class BrokerLeaseManager:
         """Expose suspended tabs for diagnostics without advertising them as ready."""
         with self._lock:
             now = self._clock()
-            rows = self._status_locked()["peers"]
-            for row in rows:
-                peer = self._peers[row["client_id"]]
+            ordered = sorted(
+                self._peers.values(),
+                key=lambda p: (p.connected_at, p.client_id),
+            )
+            rows: list[dict[str, Any]] = []
+            for peer in ordered:
+                row = peer.to_dict()
                 if now - peer.last_activity_at() > PANEL_FRESH_SECONDS:
-                    row.update(is_ready=False, stale=True)
+                    row["is_ready"] = False
+                    row["stale"] = True
+                rows.append(row)
             return rows
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             return self._status_locked()
 
+    def _pop_pending_locked(self, request_id: str) -> PendingLeaseRequest | None:
+        pending = self._pending.pop(request_id, None)
+        if pending is not None:
+            bucket = self._pending_by_client.get(pending.client_id)
+            if bucket is not None:
+                bucket.discard(request_id)
+                if not bucket:
+                    self._pending_by_client.pop(pending.client_id, None)
+        return pending
+
     def _has_pending_locked(self, client_id: str) -> bool:
-        return any(req.client_id == client_id for req in self._pending.values())
+        return bool(self._pending_by_client.get(client_id))
 
     def _elect_active_locked(self, *, reason: str) -> RoleBroadcast | None:
         if not self._peers:

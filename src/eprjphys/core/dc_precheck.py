@@ -334,6 +334,9 @@ def envelope_spec(
         for r, i in (nominal_currents or {}).items()
         if r in loads and math.isfinite(float(i)) and float(i) > 0.0
     }
+    supply_limit = rail.supply_limit_a if rail else None
+    if rail is not None and plan.operating_current_a is None and not rail.load_limits_a:
+        supply_limit = rail.declared_supply_limit_a
     return EnvelopeSpec(
         net,
         sources,
@@ -350,7 +353,7 @@ def envelope_spec(
         gnd_net or (rail.return_gnd_net if rail else None),
         role_conflict,
         nominal,
-        rail.supply_limit_a if rail else None,
+        supply_limit,
         dict(rail.load_limits_a) if rail else {},
     )
 

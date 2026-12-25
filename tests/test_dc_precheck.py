@@ -402,3 +402,62 @@ def test_envelope_scan_analyze_worker_and_cache(bridge):
         with pytest.raises(urllib.error.HTTPError) as error:
             bridge("analyze", dict(params, **bad))
         assert error.value.code == 400
+
+
+def test_calibrated_draft_provenance_distinguished_from_explicit_intent():
+    derived_drop = PowerRailIntent(
+        "3V3",
+        max_ir_drop_mv=82.5,
+        field_provenance={
+            "max_ir_drop_mv": {
+                "value": 82.5,
+                "source": "power_tree_derived",
+                "confidence": "low",
+                "basis": "Voltage-class 2.5% of 3.3 V",
+            },
+            "supply_limit_a": {
+                "value": 0.5,
+                "source": "datasheet_catalog",
+                "confidence": "high",
+                "basis": "ME6211 Iout_max=0.5 A",
+            },
+        },
+        supply_limit_a=0.5,
+    )
+    assert not derived_drop.has_drop_budget
+    assert derived_drop.declared_supply_limit_a is None
+
+    # User editing the value away from the auto-draft provenance marks it active.
+    derived_drop.max_ir_drop_mv = 30.0
+    derived_drop.supply_limit_a = 0.8
+    assert derived_drop.has_drop_budget
+    assert derived_drop.declared_supply_limit_a == pytest.approx(0.8)
+
+    # Confirming an auto-drafted rail promotes its supply limit; datasheet drop budget is active.
+    datasheet_rail = PowerRailIntent(
+        "3V3",
+        max_ir_drop_mv=82.5,
+        supply_limit_a=0.5,
+        confirmed=True,
+        field_provenance={
+            "max_ir_drop_mv": {
+                "value": 82.5,
+                "source": "datasheet_catalog",
+                "confidence": "high",
+                "basis": "50% DC IR share of Vtol",
+            },
+            "supply_limit_a": {
+                "value": 0.5,
+                "source": "datasheet_catalog",
+                "confidence": "high",
+                "basis": "ME6211",
+            },
+        },
+    )
+    assert datasheet_rail.has_drop_budget
+    assert datasheet_rail.declared_supply_limit_a == pytest.approx(0.5)
+
+    # Explicit user-supplied limits without auto-draft provenance remain active unconfirmed.
+    manual = PowerRailIntent("5V", max_ir_drop_mv=50.0, budget_explicit=True, supply_limit_a=1.2)
+    assert manual.has_drop_budget
+    assert manual.declared_supply_limit_a == pytest.approx(1.2)

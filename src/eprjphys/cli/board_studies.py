@@ -1,19 +1,50 @@
 """CLI options and explicit local writes for board study commands."""
 
-import base64
-from pathlib import Path
+from __future__ import annotations
 
-import yaml
+import argparse
+import base64
+import importlib
+from pathlib import Path
+from typing import Any
 
 from eprjphys.naming import BOARD_STUDIES
-from eprjphys.server.board_studies import file_study
 
+from .common import add_engine_args, validate_distinct_outputs
 from .outcome import result_exit_code
-from .shared_engine import add_engine_args, run_shared, validate_distinct_outputs
+
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "yaml": ("yaml", None),
+    "file_study": ("eprjphys.server.board_studies", "file_study"),
+    "run_shared": ("eprjphys.cli.shared_engine", "run_shared"),
+}
 
 
-def register_studies(dom):
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        mod = importlib.import_module(module_name)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
+
+
+def register_studies(dom: Any) -> None:
     for cmd in BOARD_STUDIES:
+        if cmd.domain not in dom:
+            continue
         p = dom[cmd.domain].add_parser(cmd.action, help=cmd.summary, description=cmd.summary)
         p.add_argument("board", type=Path, metavar="BOARD_PATH")
         add_engine_args(p)
@@ -21,7 +52,7 @@ def register_studies(dom):
         p.add_argument("--intent", type=Path)
         p.add_argument("--variant")
         p.add_argument("--out-json", type=Path)
-        p.add_argument("--pretty", action="store_true")
+        p.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS)
         if cmd.domain == "signal":
             p.add_argument("--nets", "--net", help="Comma-separated routed nets")
         if cmd.study != "pdntarget":
@@ -70,8 +101,10 @@ def register_studies(dom):
             p.add_argument("--ripple-pct", type=float)
 
 
-def run(args, cmd, dumps, pretty):
-    config = yaml.safe_load(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+def run(args: Any, cmd: Any, dumps: Any, pretty: bool) -> int:
+    config = (
+        _lazy("yaml").safe_load(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+    )
     if not isinstance(config, dict):
         raise ValueError("Expected study configuration mapping")
     if {"top_n", "top_k"}.intersection(config):
@@ -115,7 +148,7 @@ def run(args, cmd, dumps, pretty):
     ):
         if getattr(args, key, None) is not None:
             config[key] = getattr(args, key)
-    selectors = {}
+    selectors: dict[str, Any] = {}
     if cmd.domain == "signal":
         nets = config.pop("nets", None)
         if args.nets is not None:
@@ -139,11 +172,11 @@ def run(args, cmd, dumps, pretty):
         [p for p in (args.out_json, archive) if p],
     )
 
-    def local(board, *, config, intent_path, **sources):
+    def local(board: Any, *, config: dict[str, Any], intent_path: Any, **sources: Any) -> Any:
         options = {**config, **sources}
         if "limit" in options:
             options["top_n"] = options.pop("limit")
-        return file_study(
+        return _lazy("file_study")(
             board,
             action=cmd.study,
             surface="cli",
@@ -151,7 +184,7 @@ def run(args, cmd, dumps, pretty):
             intent_path=intent_path,
         )
 
-    result = run_shared(
+    result = _lazy("run_shared")(
         cmd.mcp,
         local,
         args.board,

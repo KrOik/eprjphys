@@ -56,6 +56,7 @@ class _Directory:
         self.condition = threading.Condition()
         self.caches: weakref.WeakSet[SolverDiskCache] = weakref.WeakSet()
         self.pending: dict[str, tuple[SolverDiskCache, bytes, _Record]] = {}
+        self.generation: int = 0
 
 
 _DIRECTORIES: weakref.WeakValueDictionary[Path, _Directory] = weakref.WeakValueDictionary()
@@ -218,8 +219,16 @@ class SolverDiskCache:
             self._entries.popitem(last=False)
 
     def get(self, cache_key: str, *, record_miss: bool = True) -> tuple[dict[str, Any] | None, str]:
+        if not self._ttl:
+            if record_miss:
+                with self._group.condition:
+                    self._misses += 1
+            return None, "computed"
         key = current_vault_key()
         stem = self._stem(key, cache_key)
+        disk_path: Path | None = None
+        read_gen = 0
+        mem_raw: bytes | None = None
         with self._group.condition:
             # A second instance opened immediately after put must see the new
             # file, but unrelated misses never wait for the entire write queue.
@@ -230,18 +239,33 @@ class SolverDiskCache:
             if record is not None and time.time() - record.created_at < self._ttl:
                 self._entries.move_to_end(stem)
                 self._memory_hits += 1
+                mem_raw = record.raw
             else:
                 self._entries.pop(stem, None)
                 if self._cache_dir is not None:
-                    loaded = self._read(self._cache_dir / (stem + ".enc"), key)
-                    if loaded is not None:
-                        self._remember(stem, loaded[0])
-                        self._disk_hits += 1
-                        return loaded[1], "disk"
-                if record_miss:
-                    self._misses += 1
-                return None, "computed"
-        return json.loads(record.raw)["entry"], "memory"
+                    disk_path = self._cache_dir / (stem + ".enc")
+                    read_gen = self._group.generation
+                else:
+                    if record_miss:
+                        self._misses += 1
+                    return None, "computed"
+
+        if mem_raw is not None:
+            return json.loads(mem_raw)["entry"], "memory"
+
+        assert disk_path is not None
+        # Decrypt and parse disk cache outside the directory lock so concurrent
+        # hits and writes are not stalled by filesystem I/O or JSON decoding.
+        loaded = self._read(disk_path, key)
+        with self._group.condition:
+            if loaded is not None:
+                if self._group.generation == read_gen:
+                    self._remember(stem, loaded[0])
+                self._disk_hits += 1
+                return loaded[1], "disk"
+            if record_miss:
+                self._misses += 1
+            return None, "computed"
 
     def put(
         self,
@@ -280,6 +304,7 @@ class SolverDiskCache:
             group.condition.wait_for(
                 lambda: stem in group.pending or len(group.pending) < _MAX_PENDING
             )
+            group.generation += 1
             for peer in group.caches:
                 peer._entries.pop(stem, None)
             self._remember(stem, record)
@@ -317,6 +342,7 @@ class SolverDiskCache:
             # Maintenance and new puts share this lock. A previously enqueued
             # writer cannot repopulate the disk after clear has returned.
             group.condition.wait_for(lambda: not any(k.startswith(prefix) for k in group.pending))
+            group.generation += 1
             for peer in group.caches:
                 for stem, record in list(peer._entries.items()):
                     if stem.startswith(prefix) and matches(record):

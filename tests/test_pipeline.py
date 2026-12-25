@@ -537,7 +537,9 @@ class _MockBoardAdapter:
         return DrcReport(passed=True, issues=[])
 
 
-def test_transactional_patch_apply_and_rollback_never_preview_only(enable_trace_widening, tmp_path: Path) -> None:
+def test_transactional_patch_apply_and_rollback_never_preview_only(
+    enable_trace_widening, tmp_path: Path
+) -> None:
     epcb2 = _write_minimal_epcb2(tmp_path / "tx_board.epcb2")
 
     # 1. Dry-run returns dry_run_only.
@@ -665,3 +667,59 @@ def test_transactional_patch_apply_and_rollback_never_preview_only(enable_trace_
     assert tx["applied_count"] == 1
     assert any("open" in c for c in calls)
     assert any("format" in c for c in calls)
+
+
+def test_invalidate_board_cache_evicts_eprj3_file_in_geometry_and_draft_caches(
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    from eprjphys.orchestration import board_cache as bc
+
+    proj_dir = tmp_path / "proj_eprj3"
+    shutil.copytree(MINI_4LAYER.parent, proj_dir)
+    eprj3_file = proj_dir / MINI_4LAYER.name
+
+    invalidate_board_cache()
+    b1 = load_board_cached(eprj3_file)
+    assert load_board_cached(eprj3_file) is b1
+    draft_calls = 0
+
+    def fake_draft(board, path):
+        nonlocal draft_calls
+        draft_calls += 1
+        return {"calls": draft_calls}
+
+    assert bc._INTENT_DRAFT_CACHE.get_or_draft(b1, eprj3_file, fake_draft) == {"calls": 1}
+    assert bc._INTENT_DRAFT_CACHE.get_or_draft(b1, eprj3_file, fake_draft) == {"calls": 1}
+
+    # Invalidating by the .eprj3 file path must evict both geometry & draft caches
+    # even though _path_signature keys unsealed .eprj3 files by their parent directory.
+    assert invalidate_board_cache(eprj3_file) == 1
+    b2 = load_board_cached(eprj3_file)
+    assert b2 is not b1
+    assert bc._INTENT_DRAFT_CACHE.get_or_draft(b2, eprj3_file, fake_draft) == {"calls": 2}
+
+
+def test_run_integrity_discovers_power_intent_inside_directory_input(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from eprjphys.orchestration import integrity as integ
+
+    proj_dir = tmp_path / "board_dir"
+    proj_dir.mkdir()
+    intent_file = proj_dir / "power-intent.yaml"
+    intent_file.write_text("schema_version: '0.1'\nambient_temp_c: 42.0\n", encoding="utf-8")
+
+    seen: dict[str, Any] = {}
+    board = _make_two_rail_board()
+    monkeypatch.setattr(integ, "_ensure_board", lambda _p: board)
+
+    def fake_analyze(_board, _action, intent, _config):
+        seen["ambient"] = intent.ambient_temp_c if intent is not None else None
+        return {"profiles": []}
+
+    monkeypatch.setattr("eprjphys.solvers.integrity.analyze", fake_analyze)
+    res = integ.run_integrity(proj_dir, "zprofile")
+    assert res["ok"] is True
+    assert seen["ambient"] == 42.0

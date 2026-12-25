@@ -108,12 +108,39 @@ class PanelMailbox:
         with self._lock:
             for key in list(self._panels):
                 if key[1] not in live:
-                    self._panels.pop(key)
+                    self._panels.pop(key, None)
+                    req = self._pending.pop(key, None)
+                    if req is not None:
+                        req.event.set()
             return [
                 {**row, **self._panels[(owner, row["client_id"])]}
                 for row in rows
                 if (owner, row["client_id"]) in self._panels
             ]
+
+    def disconnect(self, client_id: str) -> int:
+        """Drop a disconnected panel and unblock any in-flight command waiter immediately."""
+        woken = 0
+        with self._lock:
+            for key in [k for k in self._panels if k[1] == client_id]:
+                self._panels.pop(key, None)
+            for key in [k for k in self._pending if k[1] == client_id]:
+                req = self._pending.pop(key, None)
+                if req is not None:
+                    req.event.set()
+                    woken += 1
+        return woken
+
+    def close(self) -> int:
+        """Unblock all pending panel requests on server shutdown."""
+        woken = 0
+        with self._lock:
+            self._panels.clear()
+            for req in self._pending.values():
+                req.event.set()
+                woken += 1
+            self._pending.clear()
+        return woken
 
     def poll(self, peer, data):
         key = vault_key_fingerprint(), peer.client_id
@@ -206,15 +233,17 @@ class PanelMailbox:
             request.event.wait(timeout)
         finally:
             with self._lock:
-                self._pending.pop(key, None)
-        if not request.result:
+                if self._pending.get(key) is request:
+                    self._pending.pop(key, None)
+                reply = request.result
+                sent = request.sent
+        if not reply:
             return {
                 "ok": False,
-                "executed": None if request.sent else False,
-                "error_code": "EXECUTION_UNCERTAIN" if request.sent else "BRIDGE_OFFLINE",
+                "executed": None if sent else False,
+                "error_code": "EXECUTION_UNCERTAIN" if sent else "BRIDGE_OFFLINE",
                 "error": "Panel did not acknowledge. Check current board before retrying.",
             }
-        reply = request.result
         if reply.get("ok") is not True:
             return {
                 "ok": False,

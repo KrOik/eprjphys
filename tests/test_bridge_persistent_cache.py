@@ -387,3 +387,190 @@ def test_optional_study_gnd_and_clear_contract(tmp_path, monkeypatch):
         ("clear", root, board["geometry_hash"]),
         ("clear", root, board["geometry_hash"]),
     ]
+
+
+def test_analysis_cache_stale_disk_read_does_not_overwrite_newer_put(tmp_path, monkeypatch):
+    key = "cd" * 32
+    old_entry = {
+        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+        "cache_key": key,
+        "payload": {"rev": 1},
+    }
+    new_entry = {
+        "schema_version": bridge.CACHE_SCHEMA_VERSION,
+        "cache_key": key,
+        "payload": {"rev": 2},
+    }
+    seed = bridge.AnalysisCache(cache_dir=tmp_path)
+    seed.put(key, old_entry)
+    assert seed.flush()
+
+    reader = bridge.AnalysisCache(cache_dir=tmp_path)
+    orig_read = reader._read_disk
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_read(path, expected_key=None):
+        stale = orig_read(path, expected_key)
+        entered.set()
+        assert release.wait(timeout=5)
+        return stale
+
+    monkeypatch.setattr(reader, "_read_disk", slow_read)
+    out: list[tuple] = []
+    t = threading.Thread(target=lambda: out.append(reader.get(key)))
+    t.start()
+    try:
+        assert entered.wait(timeout=5)
+        reader.put(key, new_entry)
+    finally:
+        release.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert out == [(old_entry, "disk")]
+    # Newer memory entry must not be clobbered by the stale disk read.
+    got, source = reader.get(key)
+    assert source == "memory" and got["payload"] == {"rev": 2}
+
+
+def test_clear_operators_evicts_stitch_caches_and_saved_intents_is_bounded():
+    from eprjphys.core.ir import BoardGeometry
+
+    entry = bridge.CachedBoardEntry(
+        board_token="tok",
+        filename="b.epro2",
+        board=BoardGeometry(name="b"),
+        intent=bridge.PowerIntent(),
+    )
+    entry.stitch_previews["p1"] = object()
+    entry.stitch_fields["m1"] = [b"compressed"]
+    entry.clear_operators()
+    assert not entry.stitch_previews
+    assert not entry.stitch_fields
+
+    cache = bridge.BoardCache(max_entries=2, max_saved_intents=2)
+    cache.remember_saved_intent("s1", bridge.PowerIntent(), {}, "p1")
+    cache.remember_saved_intent("s2", bridge.PowerIntent(), {}, "p2")
+    assert cache.get_saved_intent("s1") is not None  # refresh s1 as MRU
+    cache.remember_saved_intent("s3", bridge.PowerIntent(), {}, "p3")
+    assert cache.get_saved_intent("s2") is None
+    assert cache.get_saved_intent("s1") is not None
+    assert cache.get_saved_intent("s3") is not None
+
+
+def test_solver_disk_cache_zero_ttl_ignores_future_mtime_file(tmp_path):
+    from eprjphys.server.solver_disk_cache import SolverDiskCache
+
+    writer = SolverDiskCache("zero_ttl", cache_dir=tmp_path, ttl_seconds=3600)
+    writer.put("k", {"v": 1})
+    assert writer.flush()
+    (enc,) = (tmp_path / "zero_ttl").glob("*.enc")
+    future = time.time() + 3600
+    os.utime(enc, (future, future))
+
+    disabled = SolverDiskCache("zero_ttl", cache_dir=tmp_path, ttl_seconds=0)
+    assert disabled.get("k") == (None, "computed")
+
+
+def test_large_board_worker_shutdown_does_not_deadlock_inflight_call():
+    import subprocess as sp
+    import sys
+
+    from eprjphys.server.bridge.worker import _LargeBoardWorker
+
+    worker = _LargeBoardWorker()
+    started = threading.Event()
+
+    def _spawn_sleeper():
+        proc = sp.Popen(
+            [sys.executable, "-u", "-c", "import time; time.sleep(30)"],
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            stderr=sp.DEVNULL,
+        )
+        worker._proc = proc
+        started.set()
+        return proc
+
+    worker._ensure_proc_locked = _spawn_sleeper  # type: ignore[method-assign]
+    fut = worker.submit("pinout", b"", "x.epro2", None)
+    assert started.wait(timeout=5)
+    t0 = time.monotonic()
+    worker.shutdown()
+    assert time.monotonic() - t0 < 3.0
+    with pytest.raises((EOFError, OSError, RuntimeError)):
+        fut.result(timeout=3.0)
+
+
+def test_scheduler_cancelled_mid_run_raises_even_if_fn_returns():
+    from eprjphys.server.jobs import JobRejectedError, Scheduler
+
+    sched = Scheduler()
+
+    # 1. Individually cancellable job (external cancel_event set mid-run).
+    cancel = threading.Event()
+    entered, release = threading.Event(), threading.Event()
+
+    def work():
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"ok": True}
+
+    errors: list[BaseException] = []
+
+    def run_single():
+        try:
+            sched.run("peer-1", "task", work, "interactive", cancel_event=cancel)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_single)
+    t1.start()
+    assert entered.wait(timeout=5)
+    cancel.set()
+    release.set()
+    t1.join(timeout=5)
+    assert len(errors) == 1
+    assert isinstance(errors[0], JobRejectedError) and str(errors[0]) == "CANCELLED"
+
+    # 2. Coalesced job force-cancelled mid-run: both leader and follower raise CANCELLED.
+    entered.clear()
+    release.clear()
+    errors.clear()
+
+    def run_coalesced(owner: str):
+        try:
+            sched.run(owner, "task", work, "interactive", key="same")
+        except BaseException as exc:
+            errors.append(exc)
+
+    tl = threading.Thread(target=run_coalesced, args=("peer-1",))
+    tl.start()
+    assert entered.wait(timeout=5)
+    tf = threading.Thread(target=run_coalesced, args=("peer-2",))
+    tf.start()
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        running = sched.running
+        if running is not None and running.subscribers.get("peer-2", 0) > 0:
+            break
+        time.sleep(0.01)
+    assert sched.running is not None
+    assert sched.cancel("peer-1", job_id=sched.running.id, force=True) is True
+    release.set()
+    tl.join(timeout=5)
+    tf.join(timeout=5)
+    assert len(errors) == 2
+    assert all(isinstance(e, JobRejectedError) and str(e) == "CANCELLED" for e in errors)
+
+
+def test_stamp_performance_metadata_does_not_mutate_shared_summary():
+    from eprjphys.core.performance_mode import compute_performance_budget
+    from eprjphys.server.bridge.common import _stamp_performance_metadata
+
+    shared_summary = {"max_drop_mv": 12.3}
+    payload = {"summary": shared_summary}
+    budget = compute_performance_budget(enabled=True)
+    _stamp_performance_metadata(payload, budget)
+    assert "performance_mode" not in shared_summary
+    assert payload["summary"]["performance_mode"] is True
+    assert payload["performance_mode"] is True

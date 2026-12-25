@@ -1,0 +1,1721 @@
+"""HTTP mixin for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import contextvars
+import copy
+import hashlib
+import json
+import threading
+import uuid
+import zipfile
+from collections.abc import Mapping
+from http import HTTPStatus
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from eprjphys.core.envelope import EnvelopeError, sanitize_error_details
+from eprjphys.core.intent import PowerIntent
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.observability import TimingCollector
+from eprjphys.core.payload import sanitize_error_text
+from eprjphys.core.performance_mode import performance_budget_scope
+from eprjphys.core.vault_crypto import VaultDecryptionError, vault_key_fingerprint
+from eprjphys.pipeline import intent_from_dict
+from eprjphys.server.build_info import detect_git_revision
+from eprjphys.server.jobs import JobRejectedError
+from eprjphys.server.ota import is_loopback_host
+from eprjphys.vcs.archive import read_board_bytes
+from eprjphys.vcs.ci_runner import (
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    run_ci_pipeline,
+)
+from eprjphys.vcs.lifecycle import (
+    editor_source,
+    read_fence,
+    rebuilt_copper_summary,
+    workspace_lock,
+)
+from eprjphys.vcs.manifest import (
+    default_manifest,
+    generate_ci_workflow_templates,
+    generate_starter_manifest,
+    load_manifest,
+    parse_manifest_dict,
+    save_manifest,
+    validate_manifest,
+)
+from eprjphys.vcs.store import (
+    HardwareRepo,
+    IntegrityError,
+    LockConflictError,
+    ProtectedBranchError,
+    RefNotFoundError,
+    RepoNotInitializedError,
+    StaleBaseError,
+    TagGateError,
+    VcsError,
+)
+from eprjphys.vcs.visual_diff import render_visual_diff_html
+
+from .analysis import _build_provenance, _working_revision
+from .common import (
+    VAULT_ACCESS_HINT,
+    BridgeValidationError,
+    LargeProjectConfirmRequiredError,
+    VaultAccessDeniedError,
+    _parse_bounded_int,
+    _stamp_performance_metadata,
+    _vcs_opt_dict,
+    _vcs_opt_str,
+    _vcs_opt_str_list,
+    _vcs_require_str,
+    _vcs_resolve_path,
+)
+from .findings import _get_layout_limits_catalog
+from .vcs_helpers import (
+    _vcs_compute_diff_bundle,
+    _vcs_diff_provenance,
+    _vcs_discover_manifest_path,
+)
+from .workspace import (
+    _canonical_upload_digest,
+    _ensure_managed_baseline,
+    _managed_project_key,
+    _managed_workspaces_root,
+    _matches_managed_upload,
+    _sync_managed_workspace,
+    _workspace_seed,
+)
+
+if TYPE_CHECKING:
+    from .server import BridgeServer
+
+
+class _VcsHandlersMixin:
+    """HTTP mixin for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
+
+    if TYPE_CHECKING:
+        server: BridgeServer
+
+    def _handle_ci_progress_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        if not self._check_vcs_loopback():
+            return {"ok": False}
+        job_id = (query.get("job_id", [None])[0] or "").strip()
+        if not job_id:
+            raise BridgeValidationError("Missing required query parameter 'job_id'.")
+        with self.server._ci_jobs_lock:
+            job = self.server.ci_jobs.get(job_id)
+            if job is None or job.get("vault") != vault_key_fingerprint():
+                found = False
+                progress_ref = None
+                snapshot = {}
+            else:
+                found = True
+                progress_ref = job["progress"]
+                snapshot = {
+                    "ok": True,
+                    "job_id": job["job_id"],
+                    "status": job["status"],
+                    "report": job["report"],
+                    "provenance": job["provenance"],
+                    "error": job["error"],
+                }
+                if job.get("emitters") is not None:
+                    snapshot["emitters"] = job["emitters"]
+        if not found:
+            self._send_error_json(
+                HTTPStatus.NOT_FOUND,
+                f"Unknown or expired CI job_id: {job_id}",
+                "NotFound",
+            )
+            return {"ok": False, "job_id": job_id}
+        # Deep-copy progress tree outside _ci_jobs_lock so progress callbacks never stall.
+        snapshot["progress"] = copy.deepcopy(progress_ref)
+        self._send_json(HTTPStatus.OK, snapshot)
+        return {"ok": True, "job_id": job_id, "status": snapshot["status"]}
+
+    def _send_vcs_error(
+        self,
+        status: int,
+        *,
+        code: str,
+        message: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        safe_message = sanitize_error_text(message)
+        safe_details = sanitize_error_details(details) if isinstance(details, Mapping) else {}
+        payload: dict[str, Any] = {
+            "ok": False,
+            "error": {
+                "code": code,
+                "message": safe_message,
+                "details": safe_details,
+            },
+            "error_code": code,
+            "message": safe_message,
+        }
+        self._send_json(status, payload)
+
+    def _check_vcs_loopback(self) -> bool:
+        client_host = self.client_address[0] if self.client_address else None
+        host_values = self.headers.get_all("Host")
+        host_invalid = bool(
+            host_values and (len(host_values) != 1 or not is_loopback_host(host_values[0]))
+        )
+        if (client_host is not None and not is_loopback_host(client_host)) or host_invalid:
+            self._send_vcs_error(
+                HTTPStatus.FORBIDDEN,
+                code="loopback_required",
+                message="VCS and CI endpoints are restricted to loopback clients.",
+            )
+            return False
+        return True
+
+    def _dispatch_vcs_or_ci(
+        self,
+        path: str,
+        body: bytes,
+        collector: TimingCollector,
+    ) -> tuple[str, Any, BaseException | None, str | None]:
+        if not self._check_vcs_loopback():
+            return "failed", {"ok": False}, None, "loopback_required"
+
+        try:
+            with self.server.track_active_request(), collector.span(path.lstrip("/")):
+                if body:
+                    with contextlib.suppress(Exception):
+                        peek = self._decode_json_object(body, allow_empty=True)
+                        peek_root = _vcs_opt_str(peek, "repo_root")
+                        peek_board = _vcs_opt_str(peek, "board_path")
+                        if peek_root:
+                            _ensure_managed_baseline(peek_root, board_path=peek_board)
+                        else:
+                            self._resolve_board_token_fallback(peek)
+                if path == "/api/v1/vcs/init":
+                    return "completed", self._handle_vcs_init(body), None, None
+                if path == "/api/v1/vcs/status":
+                    return "completed", self._handle_vcs_status(body), None, None
+                if path == "/api/v1/vcs/log":
+                    return "completed", self._handle_vcs_log(body), None, None
+                if path == "/api/v1/vcs/commit":
+                    return "completed", self._handle_vcs_commit(body), None, None
+                if path == "/api/v1/vcs/branches":
+                    return "completed", self._handle_vcs_branches(body), None, None
+                if path == "/api/v1/vcs/tags":
+                    return "completed", self._handle_vcs_tags(body), None, None
+                if path == "/api/v1/vcs/revision":
+                    return "completed", self._handle_vcs_revision(body), None, None
+                if path == "/api/v1/vcs/checkout":
+                    return "completed", self._handle_vcs_checkout(body), None, None
+                if path == "/api/v1/vcs/locks":
+                    return "completed", self._handle_vcs_locks(body), None, None
+                if path == "/api/v1/vcs/diff":
+                    return "completed", self._handle_vcs_diff(body), None, None
+                if path == "/api/v1/vcs/visual-diff":
+                    return "completed", self._handle_vcs_visual_diff(body), None, None
+                if path == "/api/v1/vcs/ledger":
+                    return "completed", self._handle_vcs_ledger(body), None, None
+                if path == "/api/v1/ci/run":
+                    return "completed", self._handle_ci_run(body), None, None
+                if path == "/api/v1/ci/templates":
+                    return "completed", self._handle_ci_templates(body), None, None
+                if path == "/api/v1/ci/manifest/read":
+                    return "completed", self._handle_ci_manifest_read(body), None, None
+                if path == "/api/v1/ci/manifest/save":
+                    return "completed", self._handle_ci_manifest_save(body), None, None
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="not_found",
+                message=f"Unknown endpoint: {path}",
+            )
+            return "failed", None, None, "not_found"
+        except LockConflictError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="lock_conflict",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "lock_conflict"
+        except LargeProjectConfirmRequiredError as exc:
+            self._send_large_project_confirm_required(exc)
+            return "failed", None, exc, "LARGE_PROJECT_CONFIRM_REQUIRED"
+        except StaleBaseError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="stale_base",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "stale_base"
+        except TagGateError as exc:
+            self._send_vcs_error(
+                HTTPStatus.CONFLICT,
+                code="tag_gate_failed",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "tag_gate_failed"
+        except ProtectedBranchError as exc:
+            self._send_vcs_error(
+                HTTPStatus.FORBIDDEN,
+                code="VCS_PROTECTED_BRANCH",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "VCS_PROTECTED_BRANCH"
+        except RepoNotInitializedError as exc:
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code="not_initialized",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "not_initialized"
+        except RefNotFoundError as exc:
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="ref_not_found",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "ref_not_found"
+        except IntegrityError as exc:
+            self._send_vcs_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                code="integrity_error",
+                message=str(exc),
+                details=exc.details,
+            )
+            return "failed", None, exc, "integrity_error"
+        except VaultAccessDeniedError as exc:
+            self._send_vcs_error(403, code="VAULT_ACCESS_DENIED", message=VAULT_ACCESS_HINT)
+            return "failed", None, exc, "VAULT_ACCESS_DENIED"
+        except VaultDecryptionError as exc:
+            self._send_vcs_error(403, code="VCS_VAULT_LOCKED", message="Vault locked")
+            return "failed", None, exc, "VCS_VAULT_LOCKED"
+        except VcsError as exc:
+            if exc.error_code == "VCS_VAULT_LOCKED":
+                self._send_vcs_error(403, code=exc.error_code, message=str(exc))
+                return "failed", None, exc, exc.error_code
+            raw_code = exc.error_code.lower()
+            if exc.error_code in {"VCS_BRANCH_EXISTS", "VCS_TAG_EXISTS"}:
+                code = raw_code.removeprefix("vcs_")
+                status = HTTPStatus.CONFLICT
+            elif exc.error_code == "VCS_EXP_NOT_FOUND":
+                code = "exp_not_found"
+                status = HTTPStatus.NOT_FOUND
+            else:
+                code = raw_code
+                status = HTTPStatus.BAD_REQUEST
+            self._send_vcs_error(status, code=code, message=str(exc), details=exc.details)
+            return "failed", None, exc, code
+        except FileNotFoundError as exc:
+            self._send_vcs_error(
+                HTTPStatus.NOT_FOUND,
+                code="file_not_found",
+                message=str(exc),
+            )
+            return "failed", None, exc, "file_not_found"
+        except EnvelopeError as exc:
+            code = exc.error_code.lower()
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code=code,
+                message=exc.detail_message,
+            )
+            return "failed", None, exc, code
+        except (
+            BridgeValidationError,
+            ValueError,
+            TypeError,
+            json.JSONDecodeError,
+            zipfile.BadZipFile,
+        ) as exc:
+            self._send_vcs_error(
+                HTTPStatus.BAD_REQUEST,
+                code="bad_request",
+                message=str(exc),
+            )
+            return "failed", None, exc, "bad_request"
+        except Exception as exc:
+            self._send_vcs_error(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                code="internal_error",
+                message=str(exc),
+            )
+            return "failed", None, exc, "internal_error"
+
+    def _resolve_board_token_fallback(
+        self, data: Mapping[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """Resolve (managed_workspace_root, managed_board_path) from an optional board_token."""
+        token = _vcs_opt_str(data, "board_token")
+        if not token:
+            return None, None
+        entry = self.server.board_cache.get(token)
+        if entry is None:
+            return None, None
+        if entry.workspace_error:
+            # Status, log and diff requests must not replay a rejected upload.
+            return None, None
+        if entry.managed_board_path and Path(entry.managed_board_path).is_file():
+            _ensure_managed_baseline(
+                entry.managed_workspace_root, board_path=entry.managed_board_path
+            )
+            return entry.managed_workspace_root, entry.managed_board_path
+        if entry._sealed_raw:
+            ws = _sync_managed_workspace(
+                entry.raw_bytes,
+                entry.filename,
+                project_uuid=entry.project_uuid,
+                document_uuid=entry.document_uuid,
+                project_name=entry.project_name,
+            )
+            if "workspace_error" not in ws:
+                entry.managed_workspace_root = ws["repo_root"]
+                entry.managed_board_path = ws["board_path"]
+                _ensure_managed_baseline(
+                    entry.managed_workspace_root, board_path=entry.managed_board_path
+                )
+                return entry.managed_workspace_root, entry.managed_board_path
+        return entry.managed_workspace_root, entry.managed_board_path
+
+    def _apply_diff_board_token_fallback(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Fill missing repo_root / workdir board path from board_token when present."""
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        if fb_root is None and fb_board is None:
+            return data
+        out = dict(data)
+        if not _vcs_opt_str(out, "repo_root") and fb_root:
+            out["repo_root"] = fb_root
+        base_root = Path(out["repo_root"]).resolve() if _vcs_opt_str(out, "repo_root") else None
+        if fb_board:
+            for ref_key, path_key in (("base_ref", "base_path"), ("head_ref", "head_path")):
+                if _vcs_opt_str(out, ref_key):
+                    continue
+                raw_p = _vcs_opt_str(out, path_key)
+                if raw_p is None:
+                    out[path_key] = fb_board
+                else:
+                    resolved = _vcs_resolve_path(raw_p, base_root)
+                    if not resolved.is_file():
+                        out[path_key] = fb_board
+        return out
+
+    def _handle_vcs_init(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        fb_root, _ = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
+        default_branch = _vcs_opt_str(data, "default_branch", "main") or "main"
+        repo = HardwareRepo(repo_root)
+        info = repo.init(default_branch=default_branch)
+        payload = {
+            "ok": True,
+            "repo": {**info, "repo_root": str(repo.root_dir)},
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "created": info.get("created"), "branch": info.get("branch")}
+
+    def _build_manifest_summary(
+        self,
+        repo_root: str | Path | None,
+        *,
+        board_path: str | Path | None = None,
+        manifest_path: str | None = None,
+    ) -> dict[str, Any]:
+        base_root = Path(repo_root).resolve() if repo_root else None
+        cand = _vcs_discover_manifest_path(manifest_path, base_root)
+        if cand is None and board_path:
+            bp = Path(board_path).resolve()
+            for name in ("eprjphys.yaml", "eprjphys.yml"):
+                c = bp.parent / name
+                if c.is_file():
+                    cand = c
+                    break
+        if cand is not None and cand.is_file():
+            with contextlib.suppress(Exception):
+                m = load_manifest(cand)
+                return {
+                    "exists": True,
+                    "path": str(cand),
+                    "targets": {name: cfg.to_dict() for name, cfg in m.targets.items()},
+                    "gates": m.gates.to_dict(),
+                    "protected_branches": list(m.project.protected_branches),
+                }
+        dm = default_manifest()
+        return {
+            "exists": False,
+            "path": str(cand) if cand is not None else None,
+            "targets": {name: cfg.to_dict() for name, cfg in dm.targets.items()},
+            "gates": dm.gates.to_dict(),
+            "protected_branches": list(dm.project.protected_branches),
+        }
+
+    def _handle_vcs_status(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
+        board_path_raw = _vcs_opt_str(data, "board_path")
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        include_git = bool(data.get("include_git", False))
+        repo = HardwareRepo(repo_root)
+        manifest_summary = self._build_manifest_summary(
+            repo.root_dir,
+            board_path=board_path_raw or fb_board,
+            manifest_path=manifest_path_raw,
+        )
+
+        if not repo.is_initialized():
+            payload: dict[str, Any] = {
+                "ok": True,
+                "initialized": False,
+                "branch": None,
+                "head_commit": None,
+                "board_status": None,
+                "locks": [],
+                "branches": [],
+                "tags": [],
+            }
+            if manifest_summary.get("exists"):
+                payload["manifest_summary"] = manifest_summary
+            if include_git:
+                payload["git_revision"] = detect_git_revision(repo_root)
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "initialized": False}
+
+        branch = repo.current_branch()
+        head_commit: dict[str, Any] | None = None
+        with contextlib.suppress(RefNotFoundError):
+            head_commit = repo.get_commit("HEAD")
+
+        board_status: dict[str, Any] | None = None
+        if board_path_raw is not None:
+            board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+            if not board_p.exists() and fb_board and Path(fb_board).is_file():
+                board_p = Path(fb_board)
+            if not board_p.exists():
+                raise FileNotFoundError(f"Board path does not exist: {board_path_raw}")
+            board_status = repo.status(board_p)
+        elif fb_board and Path(fb_board).is_file():
+            board_status = repo.status(Path(fb_board))
+
+        locks = repo.list_locks(include_expired=False)
+        branches = repo.list_branches()
+        tags = repo.list_tags()
+
+        pending_fence = read_fence(repo)
+        payload = {
+            "ok": True,
+            "initialized": True,
+            "branch": branch,
+            "head_commit": head_commit,
+            "board_status": board_status,
+            "editor_pending": bool(pending_fence),
+            "locks": locks,
+            "branches": branches,
+            "tags": tags,
+            "manifest_summary": manifest_summary,
+        }
+        if pending_fence:
+            payload["pending_fence"] = {
+                "board": pending_fence.get("board"),
+                "transaction_id": pending_fence.get("transaction_id"),
+                "from_sha": pending_fence.get("from_sha"),
+                "to_sha": pending_fence.get("to_sha"),
+            }
+        if include_git:
+            payload["git_revision"] = detect_git_revision(repo_root)
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "initialized": True,
+            "branch": branch,
+            "lock_count": len(locks),
+        }
+
+    def _handle_vcs_log(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        ref = _vcs_opt_str(data, "ref")
+        limit = (
+            _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=500)
+            if data.get("limit") is not None
+            else 50
+        )
+        repo = HardwareRepo(repo_root)
+        commits = repo.log(ref=ref, limit=limit)
+        branch = repo.current_branch()
+        payload = {
+            "ok": True,
+            "branch": branch,
+            "commits": commits,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "branch": branch, "commit_count": len(commits)}
+
+    def _handle_vcs_commit(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        if not repo_root:
+            repo_root = _vcs_require_str(data, "repo_root")
+        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
+        if not board_path_raw:
+            board_path_raw = _vcs_require_str(data, "board_path")
+        message = _vcs_require_str(data, "message")
+        author = _vcs_opt_str(data, "author", "engineer") or "engineer"
+        owner = _vcs_opt_str(data, "owner")
+        lock_token = _vcs_opt_str(data, "lock_token")
+        require_lock = bool(data.get("require_lock", False))
+        metadata = _vcs_opt_dict(data, "metadata")
+
+        repo = HardwareRepo(repo_root)
+        board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
+        if not board_p.exists() and fb_board and Path(fb_board).is_file():
+            board_p = Path(fb_board)
+        token = _vcs_opt_str(data, "board_token")
+        expected = _vcs_opt_str(data, "expected_source")
+        with workspace_lock:
+            if read_fence(repo):
+                raise VcsError(
+                    "工作区已恢复，请先完成画布同步再提交。",
+                    error_code="EDITOR_SYNC_PENDING",
+                )
+            if token and repo.is_initialized() and repo._encryption_key():
+                entry = self.server.board_cache.get(token)
+                if (not entry or not entry.managed_board_path
+                        or Path(entry.managed_board_path).resolve() != board_p.resolve()
+                        or not _matches_managed_upload(entry, read_board_bytes(board_p))):
+                    raise ValueError("画布或工作区已变化，请重新同步后提交。")
+                expected = expected or entry.managed_source_sha256
+            commit = repo.commit(
+                board_p,
+                message,
+                author=author,
+                owner=owner,
+                lock_token=lock_token,
+                require_lock=require_lock,
+                metadata=metadata,
+                expected_source=expected,
+            )
+        payload = {"ok": True, "commit": commit}
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "commit_id": commit.get("commit_id")}
+
+    def _handle_vcs_branches(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        result: dict[str, Any] | None = None
+        if action == "list":
+            pass
+        elif action == "create":
+            name = _vcs_require_str(data, "name")
+            start_ref = _vcs_opt_str(data, "start_ref")
+            force = bool(data.get("force", False))
+            result = repo.create_branch(name, start_ref=start_ref, force=force)
+        elif action == "switch":
+            name = _vcs_require_str(data, "name")
+            result = repo.switch_branch(name)
+        elif action == "delete":
+            name = _vcs_require_str(data, "name")
+            result = repo.delete_branch(name)
+        else:
+            raise BridgeValidationError(
+                f"Invalid branch action '{action}'; "
+                "expected 'list', 'create', 'switch', or 'delete'."
+            )
+
+        branches = repo.list_branches()
+        current_branch = repo.current_branch()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "current_branch": current_branch,
+            "branches": branches,
+        }
+        if result is not None:
+            payload["result"] = result
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "current_branch": current_branch}
+
+    def _handle_vcs_tags(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        tag: dict[str, Any] | None = None
+        if action == "list":
+            pass
+        elif action == "create":
+            name = _vcs_require_str(data, "name")
+            ref = _vcs_opt_str(data, "ref", "HEAD") or "HEAD"
+            require_checks_passed = bool(data.get("require_checks_passed", False))
+            required_checks = _vcs_opt_str_list(data, "required_checks")
+            waiver = _vcs_opt_dict(data, "waiver")
+            tag = repo.create_tag(
+                name,
+                ref=ref,
+                require_checks_passed=require_checks_passed,
+                required_checks=required_checks,
+                waiver=waiver,
+            )
+        else:
+            raise BridgeValidationError(
+                f"Invalid tag action '{action}'; expected 'list' or 'create'."
+            )
+
+        tags = repo.list_tags()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "tags": tags,
+        }
+        if tag is not None:
+            payload["tag"] = tag
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "tag_count": len(tags)}
+
+    def _handle_vcs_revision(self, body: bytes) -> dict[str, Any]:
+        """Export a verified copy or restore the same tracked PCB via the transaction gate."""
+        from eprjphys.vcs.savepoint import savepoint
+
+        data = self._decode_json_object(body)
+        repo = HardwareRepo(_vcs_require_str(data, "repo_root"))
+        action = _vcs_require_str(data, "action")
+        target = repo.get_commit(_vcs_require_str(data, "ref"))
+        cid = target["commit_id"]
+        name = Path(target["board_relpath"]).name
+        if action == "copy":
+            raw = repo.get_blob(target["raw_blob"])
+            if target["summary"]["raw_kind"] == "directory_zip":
+                name += ".zip"
+            elif hashlib.sha256(raw).hexdigest() != target["source_sha256"]:
+                raise ValueError("历史文件校验失败。")
+            self._send_json(HTTPStatus.OK, {
+                "ok": True, "filename": f"{Path(name).stem}-{cid[:8]}{Path(name).suffix}",
+                "content_base64": base64.b64encode(raw).decode("ascii"),
+            })
+            return {"ok": True, "commit_id": cid}
+
+        preview = action == "preview_copper"
+        if not preview and (action not in ("restore", "overwrite", "resume")
+                            or data.get("confirmed") is not True):
+            raise ValueError("请确认要恢复的版本。")
+        force_editor_sync = action == "resume" and data.get("force_editor_sync") is True
+        if ((action == "overwrite" or force_editor_sync)
+                and data.get("overwrite_confirmed") is not True):
+            raise ValueError("覆盖工作区需要再次确认。")
+        board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
+        if (board.is_symlink() or not board.is_file()
+                or not board.resolve().is_relative_to(repo.root_dir)
+                or repo.config_file.parent in board.resolve().parents):
+            raise ValueError("请选择仓库内的 PCB 文件。")
+        board = board.resolve()
+        status = repo.status(board)
+        head = _vcs_require_str(data, "expected_head")
+        if head != status["head_commit_id"] or status["branch"] != _vcs_require_str(data, "branch"):
+            raise ValueError("分支或最新版本已变化，请刷新后重试。")
+        if (target["summary"]["raw_kind"] != "file"
+                or target["board_relpath"] != status["board_relpath"]
+                or repo.get_commit(head)["board_relpath"] != status["board_relpath"]):
+            raise ValueError("只能恢复同一 PCB 文件的历史版本。")
+        managed = bool(repo._encryption_key())
+        pending = read_fence(repo)
+        if pending and action != "resume" and not preview:
+            raise ValueError("上次恢复尚未同步至编辑器，请先继续同步。")
+        if (action == "resume" or preview) and (
+            not pending or cid != head or pending["board"] != name
+            or pending["to_sha"] != target["source_sha256"]
+            or status["source_sha256"] != pending["to_sha"]
+        ):
+            raise ValueError("待同步的版本已变化，请刷新。")
+
+        response = {"ok": True, "commit_id": cid}
+        if preview:
+            project = _vcs_require_str(data, "project_uuid")
+            document = _vcs_require_str(data, "document_uuid")
+            seed = _workspace_seed(name, project, document, None)
+            key = _managed_project_key(seed, name, document)
+            tx = _vcs_require_str(data, "restore_transaction_id")
+            if (not managed or board != _managed_workspaces_root() / key / name
+                    or tx != pending["transaction_id"] or not pending.get("to_editor_blob")):
+                raise ValueError("覆铜核对的工程或恢复目标已变化。")
+            summary = rebuilt_copper_summary(
+                repo.get_blob(pending["to_editor_blob"]).decode(),
+                _vcs_require_str(data, "editor_source"),
+            )
+            self._send_json(HTTPStatus.OK, {**response, "transaction_id": tx, "copper": summary})
+            return response
+        if managed:
+            token = (_vcs_opt_str(data, "board_token") if force_editor_sync
+                     else _vcs_require_str(data, "board_token"))
+            entry = self.server.board_cache.get(token) if token else None
+            if entry is None:
+                if not force_editor_sync or not pending:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                req_proj = _vcs_opt_str(data, "project_uuid")
+                req_doc = _vcs_opt_str(data, "document_uuid")
+                if not req_proj or not req_doc:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                entry = self.server.board_cache.latest(
+                    project_uuid=req_proj,
+                    document_uuid=req_doc,
+                )
+                token = entry.board_token if entry else None
+            if entry is None:
+                # A restart drops board tokens, but not the verified pending revision.
+                # Re-bind only a confirmed resume to its exact vault/project/document.
+                seed = _workspace_seed(name, req_proj, req_doc, None)
+                key = _managed_project_key(seed, name, req_doc)
+                if board != _managed_workspaces_root() / key / name:
+                    raise ValueError("当前编辑器与目标板卡不匹配。")
+                project_uuid, document_uuid = req_proj, req_doc
+            else:
+                bound = entry.managed_board_path or (entry.pending_board_path if pending else None)
+                if not bound or Path(bound).resolve() != board:
+                    raise ValueError("请先同步当前板卡并确认工作区。")
+                if not pending and not _matches_managed_upload(entry, read_board_bytes(board)):
+                    raise ValueError("画布与工作区内容不一致，请重新同步。")
+                project_uuid, document_uuid = entry.project_uuid, entry.document_uuid
+            if document_uuid:
+                if (not project_uuid or project_uuid != data.get("project_uuid")
+                        or document_uuid != data.get("document_uuid")):
+                    raise ValueError("当前编辑器与目标板卡不匹配。")
+                try:
+                    board_bytes = read_board_bytes(board)
+                    target_raw = repo.get_blob(target["raw_blob"])
+                    expected_sha = pending["from_sha"] if pending else status["source_sha256"]
+                    expected_raw = (
+                        repo.get_blob(expected_sha)
+                        if pending and repo.has_blob(expected_sha)
+                        else (None if pending else board_bytes)
+                    )
+                    expected_digest = (
+                        _canonical_upload_digest(expected_raw) if expected_raw is not None else None
+                    )
+                    target_digest = _canonical_upload_digest(target_raw)
+                    expected_blob = (
+                        pending.get("from_editor_blob") if pending
+                        else repo.editor_blob(expected_sha, working=True)
+                    )
+                    try:
+                        resolved_expected_source = editor_source(
+                            repo,
+                            expected_sha,
+                            canonical_digest=expected_digest,
+                            raw_bytes=expected_raw,
+                            document_uuid=document_uuid,
+                            blob=expected_blob,
+                        )
+                    except (FileNotFoundError, ValueError):
+                        if not force_editor_sync:
+                            raise
+                        resolved_expected_source = ""
+                    editor_payload = dict(
+                        action="restore", board_token=token, project_uuid=project_uuid,
+                        document_uuid=document_uuid,
+                        expected_source=resolved_expected_source,
+                        restore_source=editor_source(
+                            repo,
+                            target["source_sha256"],
+                            canonical_digest=target_digest,
+                            raw_bytes=target_raw,
+                            document_uuid=document_uuid,
+                            blob=target.get("editor_source_blob"),
+                        ),
+                    )
+                    if force_editor_sync:
+                        editor_payload["force"] = True
+                    response["editor"] = editor_payload
+                except (FileNotFoundError, ValueError) as exc:
+                    raise ValueError("缺少编辑器源码，请先同步当前 PCB 或另存历史副本。") from exc
+            else:
+                response.update(filename=name, content_base64=base64.b64encode(
+                    repo.get_blob(target["raw_blob"])
+                ).decode("ascii"))
+
+        if pending and "editor" in response:
+            response["editor"]["transaction_id"] = pending["transaction_id"]
+        if action != "resume":
+            if status["source_sha256"] != _vcs_require_str(data, "expected_source"):
+                raise ValueError("工作区内容已变化，请刷新后重试。")
+
+            def stage_editor_request(repo, board, fence):
+                # The panel writes only after this response. Keep the fence until re-export.
+                if (fence["from_sha"] != status["source_sha256"]
+                        or fence["to_sha"] != target["source_sha256"]):
+                    raise ValueError("恢复内容已变化。")
+                response["editor"]["transaction_id"] = fence["transaction_id"]
+
+            req_owner = _vcs_opt_str(data, "owner") or "human:engineer"
+            result = savepoint(dict(
+                action="revert", repo_root=repo.root_dir, board_path=board, ref=cid,
+                expected_head=head, expected_branch=status["branch"],
+                expected_source=status["source_sha256"],
+                snapshot_before_restore=action == "overwrite",
+                document_uuid=data.get("document_uuid"),
+                author=req_owner,
+                owner=req_owner,
+                revalidate=bool(data.get("revalidate", False)),
+                editor_restore=stage_editor_request if "editor" in response else None,
+            ))
+            if not result.get("commit_id") or result.get("restored_from") != cid:
+                raise ValueError(result.get("error") or "恢复失败，请刷新版本记录。")
+            if result.get("editor_error"):
+                raise ValueError(result["editor_error"])
+            response.update(commit_id=result["commit_id"], backup_id=result.get("backup_id"),
+                            revalidation=result.get("revalidation"))
+        self._send_json(HTTPStatus.OK, response)
+        return {"ok": True, "commit_id": response["commit_id"]}
+
+    def _handle_vcs_checkout(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        ref = _vcs_require_str(data, "ref")
+        output_path_raw = _vcs_require_str(data, "output_path")
+        repo = HardwareRepo(repo_root)
+
+        raw_out = Path(output_path_raw)
+        if ".." in raw_out.parts:
+            raise BridgeValidationError(
+                f"Path traversal ('..') is forbidden in checkout 'output_path': {output_path_raw!r}"
+            )
+        if not raw_out.is_absolute():
+            out_p = (repo.root_dir / raw_out).resolve()
+            if not out_p.is_relative_to(repo.root_dir):
+                raise BridgeValidationError(
+                    "Relative checkout 'output_path' must stay inside 'repo_root'."
+                )
+        else:
+            out_p = raw_out.resolve()
+        if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
+            raise BridgeValidationError(
+                "Checkout 'output_path' cannot target .git or .eprjphys metadata directories."
+            )
+
+        checkout = repo.checkout(ref, out_p)
+        payload = {"ok": True, "checkout": checkout}
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "commit_id": checkout.get("commit_id")}
+
+    def _handle_vcs_locks(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "list") or "list").lower()
+        repo = HardwareRepo(repo_root)
+
+        lock_result: dict[str, Any] | None = None
+        include_lock = False
+        if action == "list":
+            include_expired = bool(data.get("include_expired", False))
+            locks = repo.list_locks(include_expired=include_expired)
+        elif action == "acquire":
+            target = _vcs_require_str(data, "target")
+            owner = _vcs_require_str(data, "owner")
+            scope = _vcs_opt_str(data, "scope", "board") or "board"
+            base_sha256 = _vcs_opt_str(data, "base_sha256")
+            reason = _vcs_opt_str(data, "reason", "") or ""
+            ttl_seconds = (
+                _parse_bounded_int(
+                    data["ttl_seconds"], "ttl_seconds", min_val=1, max_val=86400 * 30
+                )
+                if data.get("ttl_seconds") is not None
+                else 3600
+            )
+            force = bool(data.get("force", False))
+            lock_result = repo.acquire_lock(
+                target,
+                owner,
+                scope=scope,
+                base_sha256=base_sha256,
+                reason=reason,
+                ttl_seconds=ttl_seconds,
+                force=force,
+            )
+            include_lock = True
+            locks = repo.list_locks(include_expired=False)
+        elif action == "release":
+            target = _vcs_opt_str(data, "target")
+            owner = _vcs_opt_str(data, "owner")
+            lock_id = _vcs_opt_str(data, "lock_id")
+            force = bool(data.get("force", False))
+            if target is None and lock_id is not None:
+                matched = next(
+                    (
+                        item
+                        for item in repo.list_locks(include_expired=True)
+                        if item.get("lock_id") == lock_id
+                    ),
+                    None,
+                )
+                if matched is not None and matched.get("target"):
+                    lock_result = repo.release_lock(
+                        str(matched["target"]),
+                        owner=owner,
+                        lock_id=lock_id,
+                        force=force,
+                    )
+                else:
+                    lock_result = None
+            else:
+                req_target = _vcs_require_str(data, "target")
+                lock_result = repo.release_lock(
+                    req_target,
+                    owner=owner,
+                    lock_id=lock_id,
+                    force=force,
+                )
+            include_lock = True
+            locks = repo.list_locks(include_expired=False)
+        else:
+            raise BridgeValidationError(
+                f"Invalid lock action '{action}'; expected 'list', 'acquire', or 'release'."
+            )
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "locks": locks,
+        }
+        if include_lock:
+            payload["lock"] = lock_result
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "action": action, "lock_count": len(locks)}
+
+    def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
+        data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
+        include_geometry = bool(data.get("include_geometry", False))
+        top_k: int | None = None
+        if data.get("top_k") is not None:
+            top_k = _parse_bounded_int(data["top_k"], "top_k", min_val=1, max_val=5000)
+
+        active_intent_obj: PowerIntent | None = None
+        if isinstance(data.get("intent"), Mapping):
+            active_intent_obj, _ = intent_from_dict(data["intent"])
+        else:
+            tok = _vcs_opt_str(data, "board_token")
+            if tok:
+                cached_entry = self.server.board_cache.get(tok)
+                if cached_entry is not None:
+                    active_intent_obj = cached_entry.intent
+
+        diff_conditions: dict[str, Any] = {}
+        diff_result, _ = _vcs_compute_diff_bundle(
+            data,
+            solve_semaphore=self.server.solve_semaphore,
+            conditions_out=diff_conditions,
+            intent_override=active_intent_obj,
+        )
+
+        ecn_items = list(diff_result.get("ecn_items") or [])
+        physics_attr = list(diff_result.get("physics_attribution") or [])
+        if top_k is not None:
+            ecn_items = ecn_items[:top_k]
+            physics_attr = physics_attr[:top_k]
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "summary": diff_result["summary"],
+            "ecn_items": ecn_items,
+            "bom_diff": diff_result["bom_diff"],
+            "placement_diff": diff_result["placement_diff"],
+            "netlist_diff": diff_result["netlist_diff"],
+            "stackup_diff": diff_result["stackup_diff"],
+            "layer_diff": diff_result["layer_diff"],
+            "physics_attribution": physics_attr,
+            "base_meta": diff_result["base_meta"],
+            "head_meta": diff_result["head_meta"],
+        }
+        if diff_result.get("physics_verdict") is not None:
+            payload["physics_verdict"] = diff_result["physics_verdict"]
+        if include_geometry:
+            payload["base_geometry"] = diff_result["base_geometry"]
+            payload["head_geometry"] = diff_result["head_geometry"]
+        payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
+
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "total_changes": diff_result["summary"].get("total_changes"),
+            "include_geometry": include_geometry,
+        }
+
+    def _handle_vcs_visual_diff(self, body: bytes) -> dict[str, Any]:
+        data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
+        repo_root = _vcs_opt_str(data, "repo_root")
+        base_ref = _vcs_opt_str(data, "base_ref")
+        head_ref = _vcs_opt_str(data, "head_ref")
+        base_path = _vcs_opt_str(data, "base_path")
+        head_path = _vcs_opt_str(data, "head_path")
+
+        vdiff_conditions: dict[str, Any] = {}
+        diff_result, history_ledger = _vcs_compute_diff_bundle(
+            data,
+            solve_semaphore=self.server.solve_semaphore,
+            conditions_out=vdiff_conditions,
+        )
+
+        base_label = (
+            _vcs_opt_str(data, "base_label")
+            or base_ref
+            or (Path(base_path).name if base_path else "Base")
+        )
+        head_label = (
+            _vcs_opt_str(data, "head_label")
+            or head_ref
+            or (Path(head_path).name if head_path else "Head")
+        )
+        title = (
+            _vcs_opt_str(data, "title")
+            or f"EprjPhys Visual PCB Diff ({base_label} -> {head_label})"
+        )
+
+        html_text = render_visual_diff_html(
+            diff_result,
+            title=title,
+            base_label=base_label,
+            head_label=head_label,
+            history_ledger=history_ledger,
+        )
+        html_bytes = len(html_text.encode("utf-8"))
+
+        out_path_raw = _vcs_opt_str(data, "out_path")
+        written_out_path: str | None = None
+        if out_path_raw is not None:
+            raw_out = Path(out_path_raw)
+            if ".." in raw_out.parts:
+                raise BridgeValidationError(
+                    "Path traversal ('..') is forbidden in visual-diff 'out_path': "
+                    f"{out_path_raw!r}"
+                )
+            if not raw_out.is_absolute():
+                if repo_root is None:
+                    raise BridgeValidationError(
+                        "Relative visual-diff 'out_path' requires 'repo_root'."
+                    )
+                base_dir = Path(repo_root).resolve()
+                out_p = (base_dir / raw_out).resolve()
+                if not out_p.is_relative_to(base_dir):
+                    raise BridgeValidationError(
+                        "Relative visual-diff 'out_path' must stay inside 'repo_root'."
+                    )
+            else:
+                out_p = raw_out.resolve()
+            if out_p.suffix.lower() not in {".html", ".htm"}:
+                raise BridgeValidationError(
+                    "Visual-diff 'out_path' must use a '.html' or '.htm' extension."
+                )
+            if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
+                raise BridgeValidationError(
+                    "Visual-diff 'out_path' cannot target .git or .eprjphys metadata directories."
+                )
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(html_text, encoding="utf-8", newline="\n")
+            written_out_path = str(out_p)
+
+        if data.get("return_html") is not None:
+            return_html = bool(data["return_html"])
+        else:
+            return_html = out_path_raw is None
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "summary": diff_result["summary"],
+            "out_path": written_out_path,
+            "html_bytes": html_bytes,
+            "provenance": _vcs_diff_provenance(data, diff_result, vdiff_conditions),
+        }
+        if return_html:
+            payload["html"] = html_text
+
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "html_bytes": html_bytes,
+            "wrote_file": written_out_path is not None,
+        }
+
+    def _handle_vcs_ledger(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "ledger") or "ledger").lower()
+        repo = HardwareRepo(repo_root)
+
+        if action == "ledger":
+            branch = _vcs_opt_str(data, "branch")
+            commit_id = _vcs_opt_str(data, "commit_id")
+            limit = (
+                _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=1000)
+                if data.get("limit") is not None
+                else 100
+            )
+            ledger = repo.read_ledger(branch=branch, commit_id=commit_id, limit=limit)
+            payload: dict[str, Any] = {"ok": True, "ledger": ledger}
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "count": len(ledger)}
+
+        if action == "experiments":
+            experiments = repo.list_experiments()
+            payload = {"ok": True, "experiments": experiments}
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "count": len(experiments)}
+
+        if action == "record_experiment":
+            name = _vcs_require_str(data, "name")
+            base_ref = _vcs_opt_str(data, "base_ref", "HEAD") or "HEAD"
+            params = _vcs_opt_dict(data, "params") or {}
+            metrics = _vcs_opt_dict(data, "metrics") or {}
+            notes = _vcs_opt_str(data, "notes", "") or ""
+            experiment = repo.record_experiment(
+                name,
+                base_ref,
+                params,
+                metrics,
+                notes=notes,
+            )
+            experiments = repo.list_experiments()
+            payload = {
+                "ok": True,
+                "experiment": experiment,
+                "experiments": experiments,
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "action": action, "exp_id": experiment.get("exp_id")}
+
+        raise BridgeValidationError(
+            f"Invalid ledger action '{action}'; expected 'ledger', 'experiments', or "
+            "'record_experiment'."
+        )
+
+    def _handle_ci_run(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
+        if not board_path_raw:
+            board_path_raw = _vcs_require_str(data, "board_path")
+        repo_root = _vcs_opt_str(data, "repo_root") or fb_root
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        intent_override: Any | None = None
+        raw_intent_field = data.get("intent")
+        if isinstance(raw_intent_field, Mapping):
+            intent_override = raw_intent_field
+            intent_raw = _vcs_opt_str(data, "power_intent") or _vcs_opt_str(data, "intent_path")
+        else:
+            intent_raw = (
+                _vcs_opt_str(data, "intent")
+                or _vcs_opt_str(data, "power_intent")
+                or _vcs_opt_str(data, "intent_path")
+            )
+            if intent_raw is None:
+                tok = _vcs_opt_str(data, "board_token")
+                if tok:
+                    cached_entry = self.server.board_cache.get(tok)
+                    if cached_entry is not None:
+                        intent_override = cached_entry.intent
+        rule_overrides = _vcs_opt_dict(data, "rule_overrides")
+        layout_limit_overrides = _vcs_opt_dict(data, "layout_limits")
+        if layout_limit_overrides is None and isinstance(rule_overrides, Mapping):
+            nested_ll = rule_overrides.get("layout_limits")
+            if isinstance(nested_ll, Mapping):
+                layout_limit_overrides = dict(nested_ll)
+        target = _vcs_opt_str(data, "target", "pr-fast") or "pr-fast"
+        base_board_raw = _vcs_opt_str(data, "base_board")
+        base_ref = _vcs_opt_str(data, "base_ref")
+        commit_id = _vcs_opt_str(data, "commit_id")
+        out_dir_raw = _vcs_opt_str(data, "out_dir")
+        write_visual_diff = bool(data.get("write_visual_diff", False))
+        include_emitters = bool(data.get("include_emitters", False))
+        require_full_signoff = bool(data.get("require_full_signoff", False))
+        async_job = bool(data.get("async_job", False))
+        host_drc = _vcs_opt_dict(data, "host_drc")
+
+        base_root = Path(repo_root).resolve() if repo_root is not None else None
+        board_p = _vcs_resolve_path(board_path_raw, base_root)
+        if not board_p.exists() and fb_board and Path(fb_board).is_file():
+            board_p = Path(fb_board)
+        manifest_p = _vcs_discover_manifest_path(manifest_path_raw, base_root)
+        manifest_obj = None
+        if intent_raw is not None:
+            resolved_intent = _vcs_resolve_path(intent_raw, base_root)
+            if manifest_p is not None and manifest_p.is_file():
+                with contextlib.suppress(Exception):
+                    manifest_obj = load_manifest(manifest_p)
+                    manifest_obj.project.intent = str(resolved_intent)
+            elif manifest_p is None:
+                manifest_obj = default_manifest(board_path=board_p.name)
+                manifest_obj.project.intent = str(resolved_intent)
+        elif base_root is not None:
+            fallback_intent = base_root / "power-intent.yaml"
+            if fallback_intent.is_file():
+                if manifest_p is None:
+                    manifest_obj = default_manifest(board_path=board_p.name)
+                    manifest_obj.project.intent = str(fallback_intent)
+                elif manifest_p.is_file():
+                    with contextlib.suppress(Exception):
+                        loaded_m = load_manifest(manifest_p)
+                        if not loaded_m.project.intent:
+                            loaded_m.project.intent = str(fallback_intent)
+                            manifest_obj = loaded_m
+
+        base_p = (
+            _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
+        )
+        out_p: Path | None = (
+            _vcs_resolve_path(out_dir_raw, base_root) if out_dir_raw is not None else None
+        )
+
+        ci_board_for_gate: BoardGeometry | None = None
+        inspected_board = None
+        ci_tok = _vcs_opt_str(data, "board_token")
+        if ci_tok:
+            ci_cached = self.server.board_cache.get(ci_tok)
+            if ci_cached is not None:
+                ci_board_for_gate = ci_cached.board
+                if (
+                    ci_cached.source_sha256
+                    and board_p.suffix.lower() in {".epro2", ".eprj3"}
+                    and board_p.suffix.lower() == Path(ci_cached.filename).suffix.lower()
+                ):
+                    inspected_board = ci_cached.source_sha256, ci_cached.board
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, ci_board_for_gate)
+
+        if async_job:
+            job_id = f"ci_{uuid.uuid4().hex[:12]}"
+            initial_progress: dict[str, Any] = {
+                "state": "queued",
+                "current_stage_index": 0,
+                "total_stages": 0,
+                "current_stage": "",
+                "current_stage_id": "",
+                "completed_stages": 0,
+                "percent": 0,
+                "stages": [],
+            }
+            job_entry: dict[str, Any] = {
+                "vault": vault_key_fingerprint(),
+                "job_id": job_id,
+                "status": "running",
+                "progress": dict(initial_progress),
+                "report": None,
+                "provenance": None,
+                "emitters": None,
+                "error": None,
+            }
+            server_ref = self.server
+            with server_ref._ci_jobs_lock:
+                server_ref.ci_jobs[job_id] = job_entry
+                server_ref.ci_jobs.move_to_end(job_id)
+                while len(server_ref.ci_jobs) > 64:
+                    server_ref.ci_jobs.popitem(last=False)
+
+            def _on_progress(prog: dict[str, Any]) -> None:
+                cloned_prog = copy.deepcopy(prog)
+                with server_ref._ci_jobs_lock:
+                    job_entry["progress"] = cloned_prog
+
+            def _run_async_ci() -> None:
+                try:
+                    with server_ref.solve_semaphore:
+                        report_async = run_ci_pipeline(
+                            board_p,
+                            _inspected_board=inspected_board,
+                            manifest_path=manifest_p,
+                            manifest=manifest_obj,
+                            target=target,
+                            base_board=base_p,
+                            repo_root=repo_root,
+                            base_ref=base_ref,
+                            out_dir=out_p,
+                            write_visual_diff=write_visual_diff,
+                            commit_id=commit_id,
+                            require_full_signoff=require_full_signoff,
+                            on_progress=_on_progress,
+                            host_drc=host_drc,
+                            intent_override=intent_override,
+                            rule_overrides=rule_overrides,
+                            layout_limit_overrides=layout_limit_overrides,
+                        )
+                    if commit_id is not None:
+                        ci_rev_async: dict[str, Any] = {
+                            "kind": "commit",
+                            "sha": commit_id,
+                            "dirty": None,
+                        }
+                    else:
+                        ci_rev_async = _working_revision(repo_root, str(board_p))
+                    prov_async = _build_provenance(
+                        scope="board",
+                        net=None,
+                        revision=ci_rev_async,
+                        conditions=dict(report_async.get("conditions") or {}),
+                        geometry_hash=str(report_async.get("source_sha256") or "") or None,
+                        computed_at=None,
+                        source="solved",
+                        geometry_hash_kind="source_sha256",
+                    )
+                    emitters_async = (
+                        {
+                            "sarif_json": emit_sarif_210(report_async),
+                            "junit_xml": emit_junit_xml(report_async),
+                            "pr_comment_md": emit_pr_comment_markdown(report_async),
+                        }
+                        if include_emitters
+                        else None
+                    )
+                    with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "done"
+                        job_entry["report"] = report_async
+                        job_entry["provenance"] = prov_async
+                        job_entry["emitters"] = emitters_async
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "done",
+                                "percent": 100,
+                            }
+                except Exception as exc:
+                    with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "error"
+                        job_entry["error"] = sanitize_error_text(str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "error",
+                            }
+
+            async_owner = self._request_session_id()
+
+            def _queued_ci() -> None:
+                try:
+                    lane = "write" if out_p or write_visual_diff else "background"
+                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, lane)
+                except JobRejectedError as exc:
+                    with server_ref._ci_jobs_lock:
+                        job_entry.update(status="error", error=str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "error",
+                            }
+
+            with performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget:
+                worker = threading.Thread(
+                    target=contextvars.copy_context().run,
+                    args=(_queued_ci,),
+                    name=f"eprjphys-{job_id}",
+                    daemon=True,
+                )
+                worker.start()
+            async_payload: dict[str, Any] = {
+                "ok": True,
+                "job_id": job_id,
+                "status": "running",
+                "progress": initial_progress,
+            }
+            _stamp_performance_metadata(async_payload, perf_budget)
+            self._send_json(HTTPStatus.OK, async_payload)
+            return {
+                "ok": True,
+                "target": target,
+                "job_id": job_id,
+                "status": "running",
+            }
+
+        with (
+            self.server.solve_semaphore,
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+        ):
+            report = run_ci_pipeline(
+                board_p,
+                _inspected_board=inspected_board,
+                manifest_path=manifest_p,
+                manifest=manifest_obj,
+                target=target,
+                base_board=base_p,
+                repo_root=repo_root,
+                base_ref=base_ref,
+                out_dir=out_p,
+                write_visual_diff=write_visual_diff,
+                commit_id=commit_id,
+                require_full_signoff=require_full_signoff,
+                host_drc=host_drc,
+                intent_override=intent_override,
+                rule_overrides=rule_overrides,
+                layout_limit_overrides=layout_limit_overrides,
+            )
+
+        if commit_id is not None:
+            ci_revision: dict[str, Any] = {"kind": "commit", "sha": commit_id, "dirty": None}
+        else:
+            ci_revision = _working_revision(repo_root, str(board_p))
+        payload: dict[str, Any] = {
+            "ok": True,
+            "report": report,
+            "provenance": _build_provenance(
+                scope="board",
+                net=None,
+                revision=ci_revision,
+                conditions=dict(report.get("conditions") or {}),
+                geometry_hash=str(report.get("source_sha256") or "") or None,
+                computed_at=None,
+                source="solved",
+                geometry_hash_kind="source_sha256",
+            ),
+        }
+        _stamp_performance_metadata(payload, perf_budget)
+        if include_emitters:
+            payload["emitters"] = {
+                "sarif_json": emit_sarif_210(report),
+                "junit_xml": emit_junit_xml(report),
+                "pr_comment_md": emit_pr_comment_markdown(report),
+            }
+        self._send_json(HTTPStatus.OK, payload)
+        return {
+            "ok": True,
+            "target": target,
+            "status": report.get("status"),
+            "exit_code": report.get("exit_code"),
+        }
+
+    def _resolve_manifest_io_path(
+        self,
+        data: Mapping[str, Any],
+        *,
+        for_save: bool,
+    ) -> tuple[Path | None, Path | None, str]:
+        fb_root, fb_board = self._resolve_board_token_fallback(data)
+        repo_root_raw = _vcs_opt_str(data, "repo_root") or fb_root
+        board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
+        manifest_path_raw = _vcs_opt_str(data, "manifest_path")
+        base_root = Path(repo_root_raw).resolve() if repo_root_raw else None
+        board_name = Path(board_path_raw).name if board_path_raw else "board.epro2"
+
+        if manifest_path_raw is not None:
+            raw_p = Path(manifest_path_raw)
+            resolved = (
+                (base_root / raw_p).resolve()
+                if (not raw_p.is_absolute() and base_root is not None)
+                else raw_p.resolve()
+            )
+            if for_save:
+                if resolved.suffix.lower() not in {".yaml", ".yml"}:
+                    raise BridgeValidationError(
+                        "Manifest path must end with .yaml or .yml.",
+                        error_code="MANIFEST_INVALID",
+                    )
+                if base_root is not None and not resolved.is_relative_to(base_root):
+                    raise BridgeValidationError(
+                        "Manifest path must not escape repo_root.",
+                        error_code="MANIFEST_INVALID",
+                    )
+            return resolved, base_root, board_name
+
+        if base_root is not None:
+            for fname in ("eprjphys.yaml", "eprjphys.yml"):
+                cand = base_root / fname
+                if cand.is_file():
+                    return cand, base_root, board_name
+            return base_root / "eprjphys.yaml", base_root, board_name
+
+        if board_path_raw:
+            bp_parent = Path(board_path_raw).resolve().parent
+            for fname in ("eprjphys.yaml", "eprjphys.yml"):
+                cand = bp_parent / fname
+                if cand.is_file():
+                    return cand, base_root, board_name
+            return bp_parent / "eprjphys.yaml", base_root, board_name
+
+        return None, base_root, board_name
+
+    def _handle_ci_manifest_read(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        target_path, _, board_name = self._resolve_manifest_io_path(data, for_save=False)
+        catalog = _get_layout_limits_catalog()
+
+        if target_path is not None and target_path.is_file():
+            raw_text = target_path.read_text(encoding="utf-8")
+            manifest_dict: dict[str, Any] | None = None
+            val_errors: list[str] = []
+            try:
+                loaded = yaml.safe_load(raw_text)
+                if not isinstance(loaded, Mapping):
+                    val_errors = ["Manifest root document must be a YAML mapping."]
+                else:
+                    parsed = parse_manifest_dict(loaded)
+                    val_errors = validate_manifest(parsed)
+                    manifest_dict = parsed.to_dict()
+            except Exception as exc:
+                val_errors = [str(exc)]
+            payload: dict[str, Any] = {
+                "ok": True,
+                "exists": True,
+                "path": str(target_path),
+                "manifest": manifest_dict,
+                "yaml_text": raw_text,
+                "validation_errors": val_errors,
+                "layout_limits_catalog": catalog,
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "exists": True, "valid": not val_errors}
+
+        project_name = _vcs_opt_str(data, "project_name") or Path(board_name).stem
+        dm = default_manifest(board_path=board_name, project_name=project_name)
+        starter_yaml = generate_starter_manifest(
+            board_path=board_name, project_name=dm.project.name
+        )
+        payload = {
+            "ok": True,
+            "exists": False,
+            "path": str(target_path) if target_path is not None else None,
+            "manifest": dm.to_dict(),
+            "yaml_text": starter_yaml,
+            "validation_errors": [],
+            "layout_limits_catalog": catalog,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "exists": False, "valid": True}
+
+    def _handle_ci_manifest_save(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        try:
+            target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
+        except BridgeValidationError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "MANIFEST_INVALID",
+                        "message": sanitize_error_text(str(exc)),
+                        "details": {"validation_errors": [sanitize_error_text(str(exc))]},
+                    },
+                    "error_code": "MANIFEST_INVALID",
+                    "message": sanitize_error_text(str(exc)),
+                    "validation_errors": [sanitize_error_text(str(exc))],
+                },
+            )
+            return {"ok": False, "error_code": "MANIFEST_INVALID"}
+
+        if target_path is None:
+            msg = "Unable to resolve target path for eprjphys.yaml."
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "MANIFEST_INVALID",
+                        "message": msg,
+                        "details": {"validation_errors": [msg]},
+                    },
+                    "error_code": "MANIFEST_INVALID",
+                    "message": msg,
+                    "validation_errors": [msg],
+                },
+            )
+            return {"ok": False, "error_code": "MANIFEST_INVALID"}
+
+        mode = str(
+            data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")
+        ).strip().lower()
+        val_errors: list[str] = []
+        parsed_manifest = None
+        raw_yaml_to_save: str | None = None
+
+        if mode == "yaml":
+            yaml_text = data.get("yaml_text")
+            if not isinstance(yaml_text, str) or not yaml_text.strip():
+                val_errors = ["Missing required string field 'yaml_text' for yaml mode."]
+            else:
+                try:
+                    loaded = yaml.safe_load(yaml_text)
+                    if not isinstance(loaded, Mapping):
+                        val_errors = ["Manifest root document must be a YAML mapping."]
+                    else:
+                        parsed_manifest = parse_manifest_dict(loaded)
+                        val_errors = validate_manifest(parsed_manifest)
+                        raw_yaml_to_save = yaml_text
+                except Exception as exc:
+                    val_errors = [str(exc)]
+        elif mode == "structured":
+            manifest_raw = data.get("manifest")
+            if not isinstance(manifest_raw, Mapping):
+                val_errors = ["Missing required mapping field 'manifest' for structured mode."]
+            else:
+                try:
+                    parsed_manifest = parse_manifest_dict(manifest_raw)
+                    val_errors = validate_manifest(parsed_manifest)
+                except Exception as exc:
+                    val_errors = [str(exc)]
+        else:
+            val_errors = [f"Invalid mode '{mode}'; expected 'structured' or 'yaml'."]
+
+        if val_errors or parsed_manifest is None:
+            safe_errors = [sanitize_error_text(e) for e in val_errors]
+            err_msg = "; ".join(safe_errors) or "Invalid manifest."
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "MANIFEST_INVALID",
+                        "message": err_msg,
+                        "details": {"validation_errors": safe_errors},
+                    },
+                    "error_code": "MANIFEST_INVALID",
+                    "message": err_msg,
+                    "validation_errors": safe_errors,
+                },
+            )
+            return {"ok": False, "error_code": "MANIFEST_INVALID"}
+
+        created = not target_path.exists()
+        written_yaml = save_manifest(target_path, parsed_manifest, raw_yaml=raw_yaml_to_save)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "exists": True,
+            "created": created,
+            "path": str(target_path),
+            "manifest": parsed_manifest.to_dict(),
+            "yaml_text": written_yaml,
+            "validation_errors": [],
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "created": created, "mode": mode}
+
+    def _handle_ci_templates(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body, allow_empty=True)
+        board_path = _vcs_opt_str(data, "board_path", "board.epro2") or "board.epro2"
+        project_name = _vcs_opt_str(data, "project_name") or Path(board_path).stem
+        provider = _vcs_opt_str(data, "provider", "all") or "all"
+        target = _vcs_opt_str(data, "target", "physics-full") or "physics-full"
+        manifest_path = _vcs_opt_str(data, "manifest_path", "eprjphys.yaml") or "eprjphys.yaml"
+
+        manifest_yaml = generate_starter_manifest(
+            board_path=board_path,
+            project_name=project_name,
+        )
+        workflows = generate_ci_workflow_templates(
+            provider=provider,
+            manifest_path=manifest_path,
+            target=target,
+        )
+        payload = {
+            "ok": True,
+            "manifest_yaml": manifest_yaml,
+            "workflows": workflows,
+        }
+        self._send_json(HTTPStatus.OK, payload)
+        return {"ok": True, "provider": provider, "workflow_count": len(workflows)}
