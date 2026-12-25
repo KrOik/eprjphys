@@ -1,22 +1,62 @@
 """Two-stage differential PDN sweep. Only the reduced port system is dense."""
 
+from __future__ import annotations
+
+from collections import OrderedDict
+import math
+import re
+
 import numpy as np
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
-from eprjphys.core.capacitor_derating import resolve_capacitor_derating
+from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
 from eprjphys.core.component_models import CapacitorModelSpec
+from eprjphys.core.passive_fields import capacitor_fields
 from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
-from .gnd_return import parse_capacitance_farads, sheet_impedance_ohm_per_sq
+from .dc_contacts import effective_radius_mm
+from .gnd_return import (
+    _dielectric_between_layers,
+    _layer_effective_return_heights_m,
+    parse_capacitance_farads,
+    sheet_impedance_ohm_per_sq,
+    skin_depth_m,
+    via_partial_inductance_h,
+)
+from .mesh_25d import BoardDiscretization, NodeSet, _terminal_geometry
 from .parallel_pool import ParallelSweepExecutor
 from .pdn_network import _contact
 from .pdn_transient import step_response
 from .power_tree import diode_for, terminals
 from .return_planes import SheetCoupling
+
+_MU0 = 1.25663706212e-6
+_EPS0 = 8.8541878128e-12
+_CAP_REF_RE = re.compile(r"^C\d+[A-Z]?$", re.I)
+_AC_GRID_CACHE: OrderedDict[tuple[int, float], tuple[object, BoardDiscretization]] = OrderedDict()
+
+
+def _get_ac_discretization(
+    board, dc_grid: BoardDiscretization, dx_mm: float
+) -> BoardDiscretization:
+    key = (id(dc_grid), dx_mm)
+    hit = _AC_GRID_CACHE.get(key)
+    if hit is not None and hit[0] is dc_grid:
+        try:
+            hit[1].check_board(board)
+            _AC_GRID_CACHE.move_to_end(key)
+            return hit[1]
+        except ValueError:
+            _AC_GRID_CACHE.pop(key, None)
+    ac_grid = BoardDiscretization(board, dx_mm=dx_mm)
+    _AC_GRID_CACHE[key] = (dc_grid, ac_grid)
+    while len(_AC_GRID_CACHE) > 4:
+        _AC_GRID_CACHE.popitem(last=False)
+    return ac_grid
 
 
 def smith_target(total_mv, delta_mv, accuracy_mv, step_a, slew_a_per_us):
@@ -74,20 +114,137 @@ def _node_voltage(field):
     return field.node_voltage_v if field.node_voltage_v is not None else field.voltage_v
 
 
+def _via_skin_multiplier(plating_arr: np.ndarray, f: float, temp: float) -> np.ndarray:
+    if f <= 0.0 or not len(plating_arr):
+        return np.ones_like(plating_arr)
+    delta = skin_depth_m(f, temp_c=temp)
+    u = plating_arr / max(delta, 1.0e-12)
+    mult = np.ones_like(u)
+    hi = u > 25.0
+    mid = (u >= 1.0e-3) & ~hi
+    mult[hi] = u[hi]
+    if np.any(mid):
+        gt = u[mid] * (1.0 + 1.0j)
+        mult[mid] = np.real(gt / np.tanh(gt))
+    return mult
+
+
+def _target_pad_self_radius_mm(region) -> float | None:
+    if isinstance(region, NodeSet):
+        return None
+    geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
+    if geom is not None and not geom.is_empty and geom.area > 1.0e-9:
+        # Uniform-current self-radius of a filled 2D pad of area A (exact to <0.5% for squares/disks).
+        return max(0.02, math.sqrt(float(geom.area) / math.pi) * math.exp(-0.25) * 1.0210)
+    # Point terminal regularization floor (0.3 mm drill equivalent radius = 0.15 mm).
+    return 0.15
+
+
+def _has_surrounding_plane(mesh, layer_idx: int, x_mm: float, y_mm: float, inner_r_mm: float) -> bool:
+    """True if *layer_idx* has continuous plane copper in the annulus outside a via antipad."""
+    outer_r = max(inner_r_mm + 1.2 * max(mesh.dx_mm, mesh.dy_mm), inner_r_mm + 0.6)
+    rr = np.flatnonzero(np.abs(mesh.y_coords_mm - y_mm) <= outer_r)
+    cc = np.flatnonzero(np.abs(mesh.x_coords_mm - x_mm) <= outer_r)
+    if len(rr) < 2 or len(cc) < 2:
+        return False
+    dist = np.hypot(mesh.y_coords_mm[rr, None] - y_mm, mesh.x_coords_mm[None, cc] - x_mm)
+    ring = (dist >= inner_r_mm) & (dist <= outer_r)
+    if int(np.count_nonzero(ring)) < 4:
+        return False
+    sub = mesh.copper_mask[layer_idx][np.ix_(rr, cc)]
+    return float(np.mean(sub[ring])) >= 0.75
+def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
+    """True only when the stencil sits inside a continuous 2D copper sheet (not an isolated SMD pad/trace)."""
+    ny, nx = mesh.copper_mask.shape[1:]
+    r_min, c_min = int(rc[:, 0].min()) - 1, int(rc[:, 1].min()) - 1
+    r_max, c_max = int(rc[:, 0].max()) + 1, int(rc[:, 1].max()) + 1
+    if r_min < 0 or c_min < 0 or r_max >= ny or c_max >= nx:
+        return False
+    sub_mask = mesh.copper_mask[layer_idx, r_min : r_max + 1, c_min : c_max + 1]
+    if not bool(np.all(sub_mask)):
+        return False
+    if mesh.cut_cells:
+        cut_map = mesh.cut_cells if isinstance(mesh.cut_cells, dict) else getattr(mesh.cut_cells, "cells", {})
+        for rr in range(r_min, r_max + 1):
+            for cc in range(c_min, c_max + 1):
+                if (layer_idx, rr, cc) in cut_map:
+                    return False
+    return True
+
+
+def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
+    """Distribute a point/sub-cell contact over an intact disk of radius >= r_target so r_eff >= r_target."""
+    geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
+    if geom is not None and not geom.is_empty:
+        c_pt = geom.centroid
+        cx, cy = float(c_pt.x), float(c_pt.y)
+    else:
+        rc0 = mesh.copper_coords[cells, 1:]
+        cx = float(weights @ mesh.x_coords_mm[rc0[:, 1]])
+        cy = float(weights @ mesh.y_coords_mm[rc0[:, 0]])
+    h = max(float(mesh.dx_mm), float(mesh.dy_mm))
+    reach = r_target / 0.75 + 0.5 * h
+    rr = np.flatnonzero(np.abs(mesh.y_coords_mm - cy) <= reach + 1.0e-9)
+    cc = np.flatnonzero(np.abs(mesh.x_coords_mm - cx) <= reach + 1.0e-9)
+    if not len(rr) or not len(cc) or len(rr) * len(cc) > 2048:
+        return cells, weights
+    sub = mesh.copper_mask[layer_idx][np.ix_(rr, cc)]
+    if not bool(np.all(sub)):
+        return cells, weights
+    dist = np.hypot(mesh.y_coords_mm[rr, None] - cy, mesh.x_coords_mm[None, cc] - cx)
+    sel = dist <= reach + 1.0e-9
+    if not np.any(sel):
+        return cells, weights
+    cand_ids = mesh.cell_id[layer_idx][np.ix_(rr, cc)][sel]
+    if np.any(cand_ids < 0) or len(np.unique(mesh.labels[cand_ids])) != 1:
+        return cells, weights
+    if mesh.labels[cand_ids[0]] != mesh.labels[cells[0]]:
+        return cells, weights
+    w_new = np.full(len(cand_ids), 1.0 / len(cand_ids), dtype=float)
+    return cand_ids.astype(np.int64), w_new
+
+
 def _solve_anchor(model, f: float) -> np.ndarray:
     """One sparse factorization and a block triangular solve for *all* ports."""
     (
-        thicknesses, temp, geom, level, gaps, coupling, via_r_arr, via_l,
-        caps_arr, diff, base_total, inc, inc_complex,
+        thicknesses,
+        temp,
+        geom,
+        level,
+        h_eff,
+        coupling,
+        via_r_arr,
+        via_l_arr,
+        via_p_arr,
+        caps_arr,
+        cap_td_arr,
+        contact_layers,
+        contact_squares,
+        diff,
+        base_total,
+        inc,
+        inc_complex,
     ) = model
-    w = 2 * np.pi * f
+    w = 2.0 * np.pi * f
     internal = np.array(
-        [sheet_impedance_ohm_per_sq(f, t / 2, 0, temp_c=temp) / 2 for t in thicknesses]
+        [sheet_impedance_ohm_per_sq(f, t, 0, temp_c=temp) for t in thicknesses]
     )
-    y = geom / (internal[level] + 1j * w * 1.25663706e-6 * max(gaps.sum() / 2, 1e-4))
+    y = geom / (internal[level] + 1j * w * _MU0 * h_eff[level])
     mutual = coupling.admittance(w, internal, level, y)
+    via_mult = _via_skin_multiplier(via_p_arr, f, temp)
+    y_via = 1.0 / (via_r_arr * via_mult + 1j * w * via_l_arr) if len(via_r_arr) else np.empty(0, dtype=complex)
+    y_cap = w * caps_arr * (cap_td_arr + 1j) if len(caps_arr) else np.empty(0, dtype=complex)
+    if len(contact_squares):
+        z_sheet_contact = internal[contact_layers] + 1j * w * _MU0 * h_eff[contact_layers]
+        y_contact = 1.0 / np.maximum(contact_squares * z_sheet_contact.real, 1.0e-12)
+        valid_c = np.abs(contact_squares * z_sheet_contact) > 1.0e-15
+        y_contact = np.where(valid_c, 1.0 / (contact_squares * z_sheet_contact), 1.0e12 + 0j)
+    else:
+        y_contact = np.empty(0, dtype=complex)
+
     conductance = diags(
-        np.r_[y, 1 / (via_r_arr + 1j * w * via_l), 1j * w * caps_arr], format="csr"
+        np.r_[y, y_via, y_cap, y_contact],
+        format="csr",
     )
     if len(mutual):
         i, k = coupling.i, coupling.j
@@ -115,15 +272,33 @@ def _solve_anchor_band(model, band):
 
 def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *, full_prefix=0):
     meshes = {net: grid.copper(net) for net in nets}
+    m_first = next(iter(meshes.values()))
+    z_map = dict(zip(m_first.layer_names, m_first.layer_z_mm, strict=False))
+    n_cu = len(m_first.layer_names)
+    gaps = np.empty(max(0, n_cu - 1), dtype=float)
+    gap_ers = np.empty(max(0, n_cu - 1), dtype=float)
+    gap_tds = np.empty(max(0, n_cu - 1), dtype=float)
+    for i in range(n_cu - 1):
+        h_m, eff_er, eff_td = _dielectric_between_layers(
+            board, m_first.layer_names[i], m_first.layer_names[i + 1], z_map
+        )
+        gaps[i] = h_m
+        gap_ers[i] = eff_er
+        gap_tds[i] = eff_td
+
     coords = []
     edges = []
     widths = []
     vertical = []
     via_r = []
+    via_l = []
+    via_p = []
     offset = {}
     labels = {}
     total = 0
+    m_any = None
     for net, m in meshes.items():
+        m_any = m
         offset[net] = total
         total += len(m.copper_coords)
         coords.append(m.copper_coords)
@@ -131,17 +306,112 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         edges.append(np.array([u, v]) + offset[net])
         widths.append(np.r_[m.geom_x, m.geom_y] / m.thicknesses_m[m.copper_coords[u, 0]])
         vertical.append(np.array([m.u_via, m.v_via]) + offset[net])
-        via_r.extend(1 / m.conductances(np.full_like(m.copper_mask, temp, dtype=float))[3])
+        via_r_net = 1.0 / m.conductances(np.full_like(m.copper_mask, temp, dtype=float))[3]
+
+        z_mm_arr = np.asarray(m.layer_z_mm, dtype=float)
+        if len(m.u_via):
+            hu_net = m.copper_coords[m.u_via, 0]
+            hv_net = m.copper_coords[m.v_via, 0]
+            via_l_net = 2.0e-10 * np.abs(z_mm_arr[hu_net] - z_mm_arr[hv_net])
+            via_p_net = np.full(len(m.u_via), 20.0e-6, dtype=float)
+            for meta in m.via_meta:
+                plating_m = max(
+                    float(getattr(meta.via, "plating_thickness_m", None) or 20.0e-6),
+                    1.0e-6,
+                )
+                drill_mm = max(float(meta.via.drill_mm), 0.05)
+                pad_mm = max(float(getattr(meta.via, "pad_mm", drill_mm) or drill_mm), drill_mm)
+                r_drill_mm = 0.5 * drill_mm
+                antipad_r_mm = 0.5 * pad_mm + 0.25
+                vx_mm, vy_mm = float(meta.via.x_mm), float(meta.via.y_mm)
+                for seg in meta.segments:
+                    k_cells = max(1, len(seg.u_cells))
+                    lo_ly, hi_ly = min(seg.l_a, seg.l_b), max(seg.l_a, seg.l_b)
+                    if not len(gaps) or hi_ly <= lo_ly:
+                        l_seg_eff = via_partial_inductance_h(drill_mm, seg.seg_len_m)
+                        delta_r = 0.0
+                    else:
+                        l_seg_eff = 0.0
+                        delta_r = 0.0
+                        rc_lo = m.copper_coords[seg.u_cells if seg.l_a == lo_ly else seg.v_cells, 1:]
+                        rc_hi = m.copper_coords[seg.v_cells if seg.l_b == hi_ly else seg.u_cells, 1:]
+                        for g_idx in range(lo_ly, hi_ly):
+                            h_g = gaps[g_idx]
+                            in_cavity = False
+                            r_eff_cav = None
+                            for own_ly, own_rc, opp_ly in (
+                                (g_idx, rc_lo if g_idx == lo_ly else None, g_idx + 1),
+                                (g_idx + 1, rc_hi if g_idx + 1 == hi_ly else None, g_idx),
+                            ):
+                                own_intact = (
+                                    own_rc is not None
+                                    and _is_intact_2d_sheet(m, own_ly, own_rc)
+                                ) or _has_surrounding_plane(m, own_ly, vx_mm, vy_mm, antipad_r_mm)
+                                if not own_intact:
+                                    continue
+                                opp_intact = any(
+                                    opp_net != net
+                                    and _has_surrounding_plane(
+                                        opp_m, opp_ly, vx_mm, vy_mm, antipad_r_mm
+                                    )
+                                    for opp_net, opp_m in meshes.items()
+                                )
+                                if opp_intact:
+                                    in_cavity = True
+                                    if own_rc is not None:
+                                        r_eff_cav = effective_radius_mm(own_rc, m.dx_mm, m.dy_mm)
+                                    else:
+                                        r_eff_cav = antipad_r_mm
+                                    if own_rc is not None and r_eff_cav > r_drill_mm:
+                                        sq_r = math.log(r_eff_cav / r_drill_mm) / (2.0 * math.pi)
+                                        r_sq = sheet_impedance_ohm_per_sq(
+                                            0.0, float(m.thicknesses_m[own_ly]), 0, temp_c=temp
+                                        ).real
+                                        delta_r += sq_r * r_sq
+                                    break
+                            if in_cavity and r_eff_cav is not None:
+                                # Sub-cell coaxial core complement to the 2.5D SheetCoupling cavity mesh:
+                                # L_mesh(d/r_eff) + L_sub(r_eff/r_drill) = mu0*h/(2*pi) * ln(d/r_drill).
+                                sq_cav = math.log(max(r_eff_cav, 0.35 * r_drill_mm) / r_drill_mm) / (
+                                    2.0 * math.pi
+                                )
+                                l_gap = max(2.0e-12, sq_cav * (_MU0 * h_g) + _MU0 * h_g / (8.0 * math.pi))
+                            else:
+                                l_gap = via_partial_inductance_h(drill_mm, h_g)
+                            l_seg_eff += l_gap
+                    via_l_net[seg.edge_start : seg.edge_end] = k_cells * max(2.0e-12, l_seg_eff)
+                    via_p_net[seg.edge_start : seg.edge_end] = plating_m
+                    if delta_r > 0.0:
+                        via_r_net[seg.edge_start : seg.edge_end] += k_cells * delta_r
+            via_l.extend(via_l_net)
+            via_p.extend(via_p_net)
+        via_r.extend(via_r_net)
+
+    m = m_any
     xyz = np.vstack(coords)
     u, v = np.hstack(edges)
     a, b = np.hstack(vertical)
     geom = np.concatenate(widths)
-    gaps = np.diff(m.layer_z_mm) * 0.001
+
+    cu_stack = board.copper_layers()
+    if len(cu_stack) == n_cu:
+        heights_map = _layer_effective_return_heights_m(board, cu_stack, z_map)
+        h_eff = np.array(
+            [heights_map.get(name, max(float(gaps.sum()) * 0.5, 1.0e-4)) for name in m.layer_names],
+            dtype=float,
+        )
+    else:
+        fallback_h = max(float(gaps.sum()) * 0.5, 1.0e-4)
+        h_eff = np.full(n_cu, fallback_h, dtype=float)
+
     coupling = SheetCoupling.build(*_edge_sites(xyz, u, v), geom, gaps)
     level = xyz[u, 0]
     # Each incidence column is a differential (power, return) pad pair.
     if total * len(ports) > 20_000_000:
         raise ValueError("PDN port system too large. Increase dx_mm or reduce ports")
+
+    # Build Peaceman contact projections/sub-cell spreading branches on intact 2D sheets.
+    aux_contacts: list[tuple[int, float, np.ndarray, np.ndarray, int, float]] = []
     injection = np.zeros((total, len(ports)))
     for j, pair in enumerate(ports):
         for sign, p in zip((1, -1), pair, strict=True):
@@ -150,7 +420,47 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
             if p.net in labels and labels[p.net] != p.island:
                 raise ValueError(f"DISCONNECTED AC port on {p.net}")
             labels[p.net] = p.island
-            np.add.at(injection[:, j], p.cells + offset[p.net], p.weights * sign)
+            mp = meshes[p.net]
+            entries = getattr(p, "entries", None)
+            if not entries:
+                np.add.at(injection[:, j], p.cells + offset[p.net], p.weights * sign)
+                continue
+            n_terms = float(len(entries))
+            for term, layer_idx, _mask in entries:
+                c_term, w_term = mp.resolve_terminal_nodes(layer_idx, term.region)
+                sel = mp.labels[c_term] == p.island[1]
+                if not np.any(sel):
+                    continue
+                c_term = c_term[sel]
+                w_term = w_term[sel]
+                w_sum = float(w_term.sum())
+                if w_sum > 0:
+                    w_term = w_term / w_sum
+                r_target = _target_pad_self_radius_mm(term.region)
+                rc = mp.copper_coords[c_term, 1:]
+                if r_target is not None and _is_intact_2d_sheet(mp, layer_idx, rc):
+                    r_eff = effective_radius_mm(rc, mp.dx_mm, mp.dy_mm, w_term)
+                    if r_eff < r_target * (1.0 - 1.0e-6):
+                        c_term, w_term = _expand_small_stencil_on_plane(
+                            mp, layer_idx, term.region, c_term, w_term, r_target
+                        )
+                        rc = mp.copper_coords[c_term, 1:]
+                        r_eff = effective_radius_mm(rc, mp.dx_mm, mp.dy_mm, w_term)
+                    if r_eff > r_target * (1.0 + 1.0e-6):
+                        squares = math.log(r_eff / r_target) / (2.0 * math.pi)
+                        aux_contacts.append(
+                            (
+                                j,
+                                sign / n_terms,
+                                c_term + offset[p.net],
+                                w_term,
+                                int(layer_idx),
+                                squares,
+                            )
+                        )
+                        continue
+                np.add.at(injection[:, j], c_term + offset[p.net], (w_term / n_terms) * sign)
+
     active = np.zeros(total, bool)
     for net, (_, island) in labels.items():
         active[offset[net] : offset[net] + len(meshes[net].labels)] = meshes[net].labels == island
@@ -158,7 +468,12 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     parent = np.arange(total)
     if ground in meshes and near_rail:
         ids = np.arange(offset[ground], offset[ground] + len(meshes[ground].labels))
-        near = np.r_[np.arange(offset[ground]), np.flatnonzero(np.any(injection, axis=1))]
+        pinned = np.flatnonzero(np.any(injection, axis=1))
+        if aux_contacts:
+            pinned = np.unique(
+                np.r_[pinned, np.concatenate([c_ids for _, _, c_ids, _, _, _ in aux_contacts])]
+            )
+        near = np.r_[np.arange(offset[ground]), pinned]
         distances = cKDTree(xyz[near, 1:]).query(xyz[ids, 1:])[0] * grid.dx_mm
         far = ids[(distances > max(5.0, gaps.sum() * 5000)) & active[ids]]
         if far.size:
@@ -175,13 +490,14 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         (np.ones(len(idx)), (np.flatnonzero(active), idx)), shape=(total, len(live))
     ).tocsr()
     inc = project.T @ injection
-    # Overlap capacitance between successive unlike sheets.
-    er = np.mean([s.permittivity or 4.2 for s in board.stackup if s.kind == "dielectric"] or [4.2])
+    # Overlap capacitance + dielectric loss tangent between successive unlike sheets.
     cap_u = []
     cap_v = []
     caps = []
-    if ground in meshes:
+    cap_tds = []
+    if ground in meshes and len(gaps):
         g = meshes[ground]
+        cell_area_m2 = (g.dx_mm * 0.001) * (g.dy_mm * 0.001)
         for net, h in meshes.items():
             if net == ground:
                 continue
@@ -190,12 +506,16 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                     if not 0 <= k <= len(gaps):
                         continue
                     mask = g.copper_mask[i] & h.copper_mask[k]
+                    n_ov = int(mask.sum())
+                    if not n_ov:
+                        continue
+                    g_idx = min(i, k)
+                    c_cell = _EPS0 * gap_ers[g_idx] * cell_area_m2 / gaps[g_idx]
+                    td_cell = gap_tds[g_idx]
                     cap_u.extend(g.cell_id[i][mask] + offset[ground])
                     cap_v.extend(h.cell_id[k][mask] + offset[net])
-                    caps.extend(
-                        [8.8541878128e-12 * er * (grid.dx_mm * 0.001) ** 2 / gaps[min(i, k)]]
-                        * int(mask.sum())
-                    )
+                    caps.extend([c_cell] * n_ov)
+                    cap_tds.extend([td_cell] * n_ov)
     src, dst = np.r_[u, a, cap_u].astype(int), np.r_[v, b, cap_v].astype(int)
     keep = active[src] & active[dst]
     rows = np.arange(len(src))
@@ -206,16 +526,71 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         ).tocsr()
         @ project
     )
+
+    n_aux = len(aux_contacts)
+    contact_layers = np.empty(n_aux, dtype=np.int64)
+    contact_squares = np.empty(n_aux, dtype=float)
+    if n_aux:
+        n_base_live = inc.shape[0]
+        inc_ext = np.zeros((n_base_live + n_aux, inc.shape[1]), dtype=float)
+        inc_ext[:n_base_live] = inc
+        c_rows, c_cols, c_vals = [], [], []
+        for k_aux, (port_j, inj_val, c_ids, w_term, layer_idx, squares) in enumerate(aux_contacts):
+            aux_col = n_base_live + k_aux
+            inc_ext[aux_col, port_j] += inj_val
+            contact_layers[k_aux] = layer_idx
+            contact_squares[k_aux] = squares
+            c_rows.append(k_aux)
+            c_cols.append(aux_col)
+            c_vals.append(1.0)
+            proj_vec = project.T @ coo_matrix(
+                (w_term, (c_ids, np.zeros(len(c_ids), dtype=int))),
+                shape=(total, 1),
+            ).toarray().ravel()
+            nz = np.flatnonzero(proj_vec)
+            for col_i in nz:
+                c_rows.append(k_aux)
+                c_cols.append(int(col_i))
+                c_vals.append(-float(proj_vec[col_i]))
+        diff_top = coo_matrix(
+            (diff.data, diff.nonzero()),
+            shape=(diff.shape[0], n_base_live + n_aux),
+        ).tocsr()
+        diff_bot = coo_matrix(
+            (c_vals, (c_rows, c_cols)),
+            shape=(n_aux, n_base_live + n_aux),
+        ).tocsr()
+        diff = coo_matrix(
+            (
+                np.r_[diff_top.tocoo().data, diff_bot.tocoo().data],
+                (
+                    np.r_[diff_top.tocoo().row, diff_bot.tocoo().row + diff_top.shape[0]],
+                    np.r_[diff_top.tocoo().col, diff_bot.tocoo().col],
+                ),
+            ),
+            shape=(diff_top.shape[0] + n_aux, n_base_live + n_aux),
+        ).tocsr()
+        inc = inc_ext
+
     if ground in meshes:
-        fixed = np.flatnonzero(inc[:, 0] < 0)[0]
-        free = np.arange(len(live)) != fixed
+        # Fix gauge on an actual copper node (never an auxiliary contact node).
+        base_live_limit = len(live)
+        cand_fixed = np.flatnonzero(inc[:base_live_limit, 0] < 0)
+        if not len(cand_fixed):
+            g_slice = active[offset[ground] : offset[ground] + len(meshes[ground].labels)]
+            g_global = offset[ground] + np.flatnonzero(g_slice)[0]
+            cand_fixed = np.flatnonzero(project.getrow(g_global).toarray().ravel())
+        fixed = int(cand_fixed[0])
+        free = np.arange(inc.shape[0]) != fixed
         inc = inc[free]
         diff = diff[:, free]
-    hu, hv = xyz[a, 0], xyz[b, 0]
-    via_l = 2e-10 * np.abs(np.array(m.layer_z_mm)[hu] - np.array(m.layer_z_mm)[hv])
+
     inc_complex = inc.astype(complex)
     via_r_arr = np.asarray(via_r, dtype=float)
+    via_l_arr = np.asarray(via_l, dtype=float)
+    via_p_arr = np.asarray(via_p, dtype=float)
     caps_arr = np.asarray(caps, dtype=float)
+    cap_td_arr = np.asarray(cap_tds, dtype=float)
     base_idx = np.flatnonzero(base)
     base_mats = []
     for j in base_idx:
@@ -233,8 +608,23 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     base_total = sum(base_mats[1:], base_mats[0]) if base_mats else None
 
     model = (
-        m.thicknesses_m, temp, geom, level, gaps, coupling, via_r_arr, via_l,
-        caps_arr, diff, base_total, inc, inc_complex,
+        m.thicknesses_m,
+        temp,
+        geom,
+        level,
+        h_eff,
+        coupling,
+        via_r_arr,
+        via_l_arr,
+        via_p_arr,
+        caps_arr,
+        cap_td_arr,
+        contact_layers,
+        contact_squares,
+        diff,
+        base_total,
+        inc,
+        inc_complex,
     )
     # Coupled multilayer SuperLU factors can take ~1.6 GiB per 225k unknowns,
     # in addition to the port block and interpreter. Share the operator only.
@@ -252,10 +642,89 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     bands = executor.map_batches(_solve_anchor_band, model, frequencies, work_size=work_size)
     result = [z for band in bands for z in band]
     return np.array(result), dict(
-        cells=int(active.sum()), unknowns=inc.shape[0], anchors=len(anchors),
-        sweep_backend=plan.backend, sweep_workers=plan.workers,
+        cells=int(active.sum()),
+        unknowns=inc.shape[0],
+        anchors=len(anchors),
+        sweep_backend=plan.backend,
+        sweep_workers=plan.workers,
         coarse_anchors=len(frequencies) if len(live) < len(idx) else 0,
     )
+
+
+def _interpolate_copper_response(
+    f: np.ndarray,
+    anchors: np.ndarray,
+    cu: np.ndarray,
+    delta: np.ndarray,
+) -> np.ndarray:
+    """Hybrid RL-impedance (LF) / Schur-admittance (HF cavity) interpolation.
+
+    Below cavity resonance where ``Z_cu(f) ~ R(f) + j*w*L(f)`` has non-increasing
+    skin-effect inductance, interpolating ``Re(Z)`` and ``Im(Z)/f`` preserves exact
+    RL crossovers. Near and across parallel plane-cavity anti-resonances where ``Z_cu``
+    has poles, ``Y_cu = Z_cu^{-1}`` varies smoothly (`G + j*w*C + 1/(R+j*w*L)`), so
+    interpolating ``Y_cu`` and solving ``(Y_cu + diag(delta))^{-1}`` eliminates artificial
+    pole spikes and captures physical Lorentzian cavity damping.
+    """
+    n_anchors, count, _ = cu.shape
+    y_cu = np.empty_like(cu)
+    y_valid = np.zeros(n_anchors, dtype=bool)
+    for k in range(n_anchors):
+        try:
+            if np.linalg.cond(cu[k]) < 1.0e11:
+                y_cu[k] = np.linalg.inv(cu[k])
+                y_valid[k] = True
+        except np.linalg.LinAlgError:
+            y_valid[k] = False
+
+    # Classify each anchor interval [k, k+1]: use Y-space when approaching/crossing a cavity pole.
+    use_y_interval = np.zeros(max(1, n_anchors - 1), dtype=bool)
+    diag_idx = np.arange(count)
+    for k in range(n_anchors - 1):
+        if not (y_valid[k] and y_valid[k + 1]):
+            continue
+        im0 = cu[k, diag_idx, diag_idx].imag
+        im1 = cu[k + 1, diag_idx, diag_idx].imag
+        if np.any(im0 <= 0.0) or np.any(im1 <= 0.0):
+            use_y_interval[k] = True
+            continue
+        l0 = im0 / anchors[k]
+        l1 = im1 / anchors[k + 1]
+        # Parallel plane capacitance causes apparent series L = Im(Z)/w = L0 / (1 - (w/w0)^2) to rise.
+        if np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
+            use_y_interval[k] = True
+
+    n_f = len(f)
+    out = np.empty((n_f, count, count), dtype=np.complex128)
+    interval_idx = np.clip(np.searchsorted(anchors, f, side="right") - 1, 0, max(0, n_anchors - 2))
+    y_mask = use_y_interval[interval_idx]
+    z_mask = ~y_mask
+
+    eye = np.eye(count, dtype=np.complex128)
+    if np.any(z_mask):
+        fz = f[z_mask]
+        cu_flat = cu.reshape(n_anchors, -1)
+        dense_z = np.array(
+            [
+                np.interp(fz, anchors, col.real)
+                + 1j * fz * np.interp(fz, anchors, col.imag / anchors)
+                for col in cu_flat.T
+            ]
+        ).T.reshape(-1, count, count)
+        out[z_mask] = np.linalg.solve(eye + dense_z * delta[z_mask, None, :], dense_z)
+
+    if np.any(y_mask):
+        fy = f[y_mask]
+        iv = interval_idx[y_mask]
+        f0 = anchors[iv]
+        f1 = anchors[iv + 1]
+        alpha = np.where(f1 > f0, (fy - f0) / np.maximum(f1 - f0, 1.0e-30), 0.0)[:, None, None]
+        dense_y = (1.0 - alpha) * y_cu[iv] + alpha * y_cu[iv + 1]
+        sys_y = dense_y.copy()
+        sys_y[:, diag_idx, diag_idx] += delta[y_mask]
+        out[y_mask] = np.linalg.solve(sys_y, np.broadcast_to(eye, sys_y.shape))
+
+    return out
 
 
 def sweep(
@@ -271,41 +740,58 @@ def sweep(
     f = np.geomspace(lo, hi, int(np.ceil(decades * density)) + 1)
     explicit_apd = "anchors_per_decade" in config
     apd = min(24, config.get("anchors_per_decade", 8))
+    est_cells = len(grid.copper(load.net).copper_coords)
+    if not dc["ideal_return"] and load.ground_net:
+        est_cells += len(grid.copper(load.ground_net).copper_coords)
     if not explicit_apd:
-        est_cells = len(grid.copper(load.net).copper_coords)
-        if not dc["ideal_return"] and load.ground_net:
-            est_cells += len(grid.copper(load.ground_net).copper_coords)
         if est_cells > 15_000:
             apd = min(apd, 3)
         elif est_cells > 5_000:
             apd = min(apd, 4)
     anchors = np.geomspace(lo, hi, int(np.ceil(decades * apd)) + 1)
+    if not explicit_apd and hi > 3.0e7 and est_cells <= 25_000:
+        hf_lo = max(lo, 3.0e7)
+        hf_dec = np.log10(hi / hf_lo)
+        hf_anchors = np.geomspace(hf_lo, hi, max(2, int(np.ceil(hf_dec * 12)) + 1))
+        anchors = np.unique(np.r_[anchors, hf_anchors])
     s = 2j * np.pi * f
     gnd = load.ground_net
     ideal = dc["ideal_return"]
     contacts = supply_contacts(board) if config.get("infer_supply_pins") else {}
 
-    def contact(net, ref, pins=()):
+    def contact(net, ref, pins=(), *, use_grid=grid):
         if ideal and net == gnd:
             return None
         pins = pins or contacts.get((ref, net), ())
-        return _contact(grid.copper(net), net, terminals(board, net, ref, pins))
+        return _contact(use_grid.copper(net), net, terminals(board, net, ref, pins))
 
-    def pair(net, ref, pins=(), negative=()):
-        return contact(net, ref, pins), contact(gnd, ref, negative)
-
-    ports = [
-        pair(
-            load.net, load.refdes, config.get("probe_pins", []), config.get("probe_ground_pins", [])
+    def pair(net, ref, pins=(), negative=(), *, use_grid=grid):
+        return (
+            contact(net, ref, pins, use_grid=use_grid),
+            contact(gnd, ref, negative, use_grid=use_grid),
         )
-    ]
+
+    port_specs: list[tuple[tuple, tuple]] = []
+
+    def add_port_pair(pos_spec, neg_spec):
+        p_end = contact(*pos_spec) if pos_spec is not None else None
+        q_end = contact(*neg_spec) if neg_spec is not None else None
+        ports.append((p_end, q_end))
+        port_specs.append((pos_spec, neg_spec))
+
+    ports = []
+    add_port_pair(
+        (load.net, load.refdes, config.get("probe_pins", [])),
+        None if ideal else (gnd, load.refdes, config.get("probe_ground_pins", [])),
+    )
     base = [0]
     admittance = [np.zeros_like(s)]
     nets = list(dict.fromkeys([reg.output_net, load.net, *[x.output_net for x in links]]))
     for phase in reg.phases or [None]:
         ref = phase.refdes if phase else reg.refdes
-        ports.append(
-            (contact(reg.output_net, ref, phase.pins if phase else []), contact(gnd, reg.refdes))
+        add_port_pair(
+            (reg.output_net, ref, phase.pins if phase else []),
+            None if ideal else (gnd, reg.refdes, ()),
         )
         base.append(100)
         admittance.append(
@@ -316,7 +802,10 @@ def sweep(
             )
         )
     for link in links:
-        ports.append((contact(link.input_net, link.refdes), contact(link.output_net, link.refdes)))
+        add_port_pair(
+            (link.input_net, link.refdes, ()),
+            (link.output_net, link.refdes, ()),
+        )
         base.append(100)
         z = link.resistance_ohm + s * link.esl_h
         if link.spice:
@@ -339,9 +828,21 @@ def sweep(
             if comp is not None and comp.dnp:
                 continue
             if spec is None:
-                if not ref.upper().startswith("C") or comp is None:
+                if not _CAP_REF_RE.match(ref) or comp is None:
                     continue
-                c, inductance, r = parse_capacitance_farads(comp.value, comp.footprint)
+                cap_f = capacitor_fields(comp)
+                if cap_f.evidence == "dnp":
+                    continue
+                fp_txt = comp.footprint_name or comp.footprint
+                c, inductance, r = parse_capacitance_farads(comp.value, fp_txt)
+                if cap_f.nominal is not None and cap_f.nominal > 0:
+                    c = float(cap_f.nominal)
+                cap_m = cap_f.model()
+                if cap_m is not None:
+                    if cap_f.esl is not None or is_non_mlcc_dielectric(cap_m.get("dielectric")):
+                        inductance = float(cap_m["esl_h"])
+                    if cap_f.esr is not None or is_non_mlcc_dielectric(cap_m.get("dielectric")):
+                        r = float(cap_m["esr_ohm"])
                 cap = None
                 esr_ohm, esl_h, spice_key, nominal_f = r, inductance, None, c
             else:
@@ -363,8 +864,8 @@ def sweep(
 
             def sample(port, array):
                 m = grid.copper(port.net)
-                values = array if np.ndim(array) == 1 else m.node_values(array)
-                return float(port.weights @ values[port.cells])
+                vals = array if np.ndim(array) == 1 else m.node_values(array)
+                return float(port.weights @ vals[port.cells])
 
             bias = sample(p, _node_voltage(fields[net])) - (
                 sample(q, _node_voltage(fields[gnd])) if q else 0.0
@@ -389,6 +890,9 @@ def sweep(
                     + (1 / derated["effective_f"] - 1 / nominal_f) / s
                 )
             ports.append((p, q))
+            port_specs.append(
+                ((net, ref, ()), None if ideal else (gnd, ref, ()))
+            )
             base.append(0)
             admittance.append(1 / z)
             capacitors.append(dict(refdes=ref, impedance_ohm=abs(z).tolist(), **derated))
@@ -399,7 +903,10 @@ def sweep(
         if package.get("ball_pins") and len(package["ball_pins"]) != roles.count("pcb_balls"):
             raise ValueError("ball_pins must match the ordered pcb_balls ports")
         for pins in package.get("ball_pins", []):
-            ports.append(pair(load.net, load.refdes, [pins]))
+            add_port_pair(
+                (load.net, load.refdes, [pins]),
+                None if ideal else (gnd, load.refdes, ()),
+            )
             base.append(0)
             admittance.append(np.zeros_like(s))
     if len(ports) > 192:
@@ -408,39 +915,56 @@ def sweep(
     if not ideal:
         nets.append(gnd)
 
+    ac_grid = grid
+    ac_ports = ports
+    if "dx_mm" not in config and est_cells > 12_000:
+        cand_dx = min(1.2, max(grid.dx_mm, round(grid.dx_mm * math.sqrt(est_cells / 10_000.0), 3)))
+        if cand_dx > grid.dx_mm * 1.15:
+            try:
+                cand_grid = _get_ac_discretization(board, grid, cand_dx)
+                cand_ports = []
+                cand_islands: dict[str, tuple[str, int]] = {}
+                for pos_s, neg_s in port_specs:
+                    pe = contact(*pos_s, use_grid=cand_grid) if pos_s is not None else None
+                    qe = contact(*neg_s, use_grid=cand_grid) if neg_s is not None else None
+                    for end in (pe, qe):
+                        if end is not None:
+                            if end.net in cand_islands and cand_islands[end.net] != end.island:
+                                raise ValueError("AC coarsened port split across islands")
+                            cand_islands[end.net] = end.island
+                    cand_ports.append((pe, qe))
+                ac_grid = cand_grid
+                ac_ports = cand_ports
+            except ValueError:
+                ac_grid = grid
+                ac_ports = ports
+
     # Use the uncontracted return below the VRM crossover, including the
     # first anchor above it so interpolation cannot alter the low-frequency path.
     depth = min(len(anchors), int(np.searchsorted(anchors, reg.loop_bandwidth_hz)) + 1)
-    coarse = config.get("near_rail", True) and not ideal and depth < len(anchors)
+    coarse = (
+        config.get("near_rail", True)
+        and not ideal
+        and depth < len(anchors)
+        and ac_grid is grid
+    )
     temp = float(temperature.mean())
     cu, stats = _copper(
-        grid, board, nets, gnd, ports, anchors, base, coarse, temp, full_prefix=depth
+        ac_grid, board, nets, gnd, ac_ports, anchors, base, coarse, temp, full_prefix=depth
     )
+    stats["dx_mm"] = ac_grid.dx_mm
     stats["full_return_anchors"] = len(anchors)
     if stats["coarse_anchors"]:
-        low, full = _copper(grid, board, nets, gnd, ports, anchors[:depth], base, False, temp)
+        low, full = _copper(ac_grid, board, nets, gnd, ac_ports, anchors[:depth], base, False, temp)
         cu = np.concatenate((low, cu))
         stats["full_return_anchors"] = depth
         stats["full_return_workers"] = full["sweep_workers"]
         stats["full_return_unknowns"] = full["unknowns"]
-    # Interpolate real part and effective inductance separately to preserve R+jwL.
-    result = []
+
     delta = np.array(admittance).T - base
-    count = len(ports)
     balls = len(package.get("ball_pins", [])) if package else 0
-    for index in range(0, len(f), 64):
-        sub = slice(index, index + 64)
-        freq = f[sub]
-        dense = np.array(
-            [
-                np.interp(freq, anchors, a.real)
-                + 1j * freq * np.interp(freq, anchors, a.imag / anchors)
-                for a in cu.reshape(len(cu), -1).T
-            ]
-        ).T.reshape(-1, count, count)
-        response = np.linalg.solve(np.eye(count) + dense * delta[sub, None, :], dense)
-        result.extend(response[:, -balls:, -balls:] if balls else response[:, 0, 0])
-    z = np.array(result)
+    response = _interpolate_copper_response(f, anchors, cu, delta)
+    z = response[:, -balls:, -balls:] if balls else response[:, 0, 0]
     if package:
         z = pkg.die_impedance(f, z, roles)
     w = s.imag

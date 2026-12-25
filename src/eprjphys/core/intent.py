@@ -10,6 +10,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
+from eprjphys.core.component_catalog import (
+    lookup_regulator_spec,
+    lookup_thermal_spec,
+    make_provenance,
+    match_component_spec,
+)
 from eprjphys.core.component_models import (
     LoadGroupIntent as LoadGroupIntent,
 )
@@ -24,6 +30,7 @@ from eprjphys.core.component_models import (
 )
 from eprjphys.core.net_classification import (
     guess_voltage_from_net_name as _guess_voltage_from_net_name,
+    is_power_or_supply_net as _is_power_or_supply_net,
 )
 from eprjphys.core.payload import (
     PREC_A,
@@ -38,7 +45,7 @@ from eprjphys.core.payload import (
 )
 from eprjphys.core.thermal_packages import (
     estimate_power_dissipation_note,
-    match_package_template,
+    resolve_component_thermal_spec,
 )
 
 if TYPE_CHECKING:
@@ -61,15 +68,28 @@ _POWER_NET_RE = re.compile(
 )
 _CONNECTOR_REF_PREFIX = r"(?:J|CN|CON|P|USB|FPC|DC|PWR|BAT|BT|XT)"
 _INDUCTOR_FET_REF_PREFIX = r"(?:L|FB|Q)"
-_REGULATOR_IC_REF_PREFIX = r"(?:U|VR|REG|IC)"
+_REGULATOR_IC_REF_PREFIX = r"(?:U|VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC|IC)"
 _SOURCE_REF_RE = re.compile(
     rf"^(?:{_CONNECTOR_REF_PREFIX}|{_INDUCTOR_FET_REF_PREFIX}|{_REGULATOR_IC_REF_PREFIX})\d+",
     re.I,
 )
 _CAP_REF_RE = re.compile(r"^C\d+", re.I)
-_ACTIVE_DEVICE_REF_RE = re.compile(r"^(?:U|VR|REG|IC|Q)\d+", re.I)
-_MOSFET_REF_RE = re.compile(r"^Q\d+", re.I)
-_REGULATOR_ONLY_REF_RE = re.compile(r"^(?:VR|REG)\d+", re.I)
+_ACTIVE_DEVICE_REF_RE = re.compile(
+    r"^(?:U|VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC|IC|Q|MOS|VT)\d+",
+    re.I,
+)
+_MOSFET_REF_RE = re.compile(r"^(?:Q|MOS|VT)\d+", re.I)
+_REGULATOR_ONLY_REF_RE = re.compile(
+    r"^(?:VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC)\d+",
+    re.I,
+)
+_NON_THERMAL_IC_FP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:HDR|PIN[-_ ]?HEADER|CONN|USB|TYPE-?C|RJ45|FPC|FFC|B2B|SW-?SMD|KEY-?SMD|"
+    r"TACT|LED\d*|BUZZER|ANTENNA|CRYSTAL|XTAL|TEST-?POINT|FIDUCIAL)(?:$|[\s_./\d-])|"
+    r"排针|排母|连接器|按键|轻触开关|发光二极管|蜂鸣器|天线|晶振",
+    re.I,
+)
+_JLC_FOOTPRINT_UUID_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
 # Mechanical / test / fiducial / net-tie designators never carry a DC load.
 _MECHANICAL_OR_TEST_REF_RE = re.compile(r"^(?:TP|MH|FID|PAD|MP|NT)\d*$|^H\d+$", re.I)
 
@@ -115,6 +135,8 @@ class PowerRailIntent:
 
     supply_limit_a: float | None = None
     load_limits_a: dict[str, float] = field(default_factory=dict)
+    suggested_current_a: float | None = None
+    field_provenance: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         def limit(value):
@@ -124,9 +146,21 @@ class PowerRailIntent:
 
         if self.supply_limit_a is not None:
             self.supply_limit_a = limit(self.supply_limit_a)
+        if self.suggested_current_a is not None:
+            if (
+                isinstance(self.suggested_current_a, bool)
+                or not math.isfinite(float(self.suggested_current_a))
+                or float(self.suggested_current_a) < 0
+            ):
+                raise ValueError("Expected a nonnegative finite suggested current")
+            self.suggested_current_a = float(self.suggested_current_a)
         if not isinstance(self.load_limits_a, Mapping):
             raise ValueError("Expected load_limits_a keyed by load reference")
         self.load_limits_a = {str(k): limit(v) for k, v in self.load_limits_a.items()}
+        if self.field_provenance is None:
+            self.field_provenance = {}
+        elif isinstance(self.field_provenance, Mapping):
+            self.field_provenance = dict(self.field_provenance)
 
     @property
     def has_drop_budget(self) -> bool:
@@ -147,6 +181,12 @@ class PowerRailIntent:
             i = quantize_float(self.max_current_a, PREC_A)
             if i is not None:
                 out["max_current_a"] = i
+        if self.suggested_current_a is not None and self.suggested_current_a > 0:
+            si = quantize_float(self.suggested_current_a, PREC_A)
+            if si is not None:
+                out["suggested_current_a"] = si
+        if self.field_provenance:
+            out["field_provenance"] = dict(self.field_provenance)
         if self.source_refs:
             out["source_refs"] = sorted(dict.fromkeys(self.source_refs), key=_source_sort_key)
         if self.load_refs:
@@ -202,6 +242,13 @@ class DevicePowerIntent:
     theta_jc_c_per_w: float | None = None
     heatsink_rth_c_per_w: float | None = None
     tj_max_c: float | None = None
+    estimated_dissipation_w: float | None = None
+    power_source: str | None = None
+    power_confidence: str | None = None
+    power_basis: str | None = None
+    thermal_source: str | None = None
+    thermal_basis: str | None = None
+    field_provenance: dict[str, Any] = field(default_factory=dict)
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -210,6 +257,16 @@ class DevicePowerIntent:
             p = quantize_float(self.dissipation_w, PREC_W)
             if p is not None:
                 out["dissipation_w"] = p
+        if self.estimated_dissipation_w is not None:
+            ep = quantize_float(self.estimated_dissipation_w, PREC_W)
+            if ep is not None:
+                out["estimated_dissipation_w"] = ep
+        if self.power_source and self.power_source.strip():
+            out["power_source"] = self.power_source.strip()
+        if self.power_confidence and self.power_confidence.strip():
+            out["power_confidence"] = self.power_confidence.strip()
+        if self.power_basis and self.power_basis.strip():
+            out["power_basis"] = self.power_basis.strip()
         if self.theta_ja_c_per_w is not None:
             rth = quantize_float(self.theta_ja_c_per_w, PREC_TEMP_C)
             if rth is not None:
@@ -232,6 +289,10 @@ class DevicePowerIntent:
             tjm = quantize_float(self.tj_max_c, PREC_TEMP_C)
             if tjm is not None:
                 out["tj_max_c"] = tjm
+        if self.thermal_source and self.thermal_source.strip():
+            out["thermal_source"] = self.thermal_source.strip()
+        if self.thermal_basis and self.thermal_basis.strip():
+            out["thermal_basis"] = self.thermal_basis.strip()
         if self.layer and self.layer.strip():
             out["layer"] = self.layer.strip()
         if self.footprint_size_mm is not None and len(self.footprint_size_mm) == 2:
@@ -239,6 +300,8 @@ class DevicePowerIntent:
             fh = quantize_float(self.footprint_size_mm[1], PREC_MM)
             if fw is not None and fh is not None and fw > 0.0 and fh > 0.0:
                 out["footprint_size_mm"] = [fw, fh]
+        if self.field_provenance:
+            out["field_provenance"] = dict(self.field_provenance)
         if self.confirmed:
             out["confirmed"] = True
         note_clean = self.note.strip()
@@ -295,11 +358,25 @@ class RegulatorIntent:
     ground_sense_pins: list[str] = field(default_factory=list)
     mesh_sense_points: list[list[str]] = field(default_factory=list)
     phases: list[PhasePinSpec] = field(default_factory=list)
+    iout_max_a: float | None = None
+    field_provenance: dict[str, Any] = field(default_factory=dict)
     confirmed: bool = False
 
     def __post_init__(self):
         self.kind = normalize_regulator_kind(self.kind)  # type: ignore[assignment]
         self.phases = [PhasePinSpec(**p) if isinstance(p, dict) else p for p in self.phases]
+        if self.iout_max_a is not None:
+            if (
+                isinstance(self.iout_max_a, bool)
+                or not math.isfinite(float(self.iout_max_a))
+                or float(self.iout_max_a) <= 0
+            ):
+                raise ValueError("Expected a positive finite iout_max_a")
+            self.iout_max_a = float(self.iout_max_a)
+        if self.field_provenance is None:
+            self.field_provenance = {}
+        elif isinstance(self.field_provenance, Mapping):
+            self.field_provenance = dict(self.field_provenance)
         if self.kind not in ("source", "ldo", "switcher", "isolated") or not self.voltage_v:
             raise ValueError("Invalid regulator kind or voltage")
         if self.kind != "source" and not self.input_net:
@@ -368,11 +445,16 @@ class SeriesLinkIntent:
     esl_h: float = 0
     spice: str | None = None
     diode: str | None = None
+    field_provenance: dict[str, Any] = field(default_factory=dict)
     confirmed: bool = False
 
     def __post_init__(self):
         if self.input_net == self.output_net or min(self.resistance_ohm, self.esl_h) < 0:
             raise ValueError("A series link needs distinct nets and passive impedances")
+        if self.field_provenance is None:
+            self.field_provenance = {}
+        elif isinstance(self.field_provenance, Mapping):
+            self.field_provenance = dict(self.field_provenance)
 
     @classmethod
     def from_dict(cls, raw: SeriesLinkIntent | Mapping[str, Any]) -> SeriesLinkIntent:
@@ -406,6 +488,7 @@ class SeriesLinkIntent:
         else:
             esl_h = 0.0
 
+        raw_fp = raw.get("field_provenance")
         return cls(
             refdes=refdes,
             input_net=input_net,
@@ -414,6 +497,7 @@ class SeriesLinkIntent:
             esl_h=esl_h,
             spice=raw.get("spice"),
             diode=raw.get("diode"),
+            field_provenance=dict(raw_fp) if isinstance(raw_fp, Mapping) else {},
             confirmed=bool(raw.get("confirmed", False)),
         )
 
@@ -594,16 +678,37 @@ class PowerIntent:
                 d.to_compact_dict(include_notes=include_notes)
                 for d in sorted(self.devices, key=lambda item: item.refdes)
             ]
+        load_prov_map = (
+            self.analysis.get("inference", {}).get("load_provenance", {})
+            if isinstance(self.analysis, Mapping)
+            and isinstance(self.analysis.get("inference"), Mapping)
+            else {}
+        )
         for key in ("regulators", "loads", "series_links", "bucks", "boosts"):
             if entries := getattr(self, key):
-                out[key] = [
-                    {k: v for k, v in asdict(e).items() if v is not None and v != []}
-                    for e in entries
-                ]
+                rows = []
+                for e in entries:
+                    row_d = {
+                        k: v for k, v in asdict(e).items() if v is not None and v != [] and v != {}
+                    }
+                    if key == "loads" and isinstance(load_prov_map, Mapping):
+                        lp = load_prov_map.get(f"{e.refdes}.{e.net}")
+                        if lp:
+                            row_d["field_provenance"] = dict(lp)
+                    rows.append(row_d)
+                out[key] = rows
         for key in ("models", "analysis", "provenance", "dismissed_items", "c_at_bias"):
             if data := getattr(self, key):
                 out[key] = data
         return out
+
+
+_POWER_CONTROL_SIGNAL_RE = re.compile(
+    r"(?:^|[_/-])(?:EN|ENABLE|ENB|PWREN|DET|SENSE|SEN|PG|PGOOD|POK|FAULT|NFAULT|"
+    r"OC|OCB|OVCUR|FLAG|RST|RESET|STAT|CHRG|STDBY|BOOT|BST|SW|LX|PH|FB|ADJ|COMP|"
+    r"SS|ILIM|UVLO|OVLO|ISET|TRIM)\d*#?$",
+    re.I,
+)
 
 
 def is_ground_net_name(net: str) -> bool:
@@ -614,9 +719,13 @@ def is_ground_net_name(net: str) -> bool:
 def is_power_net_name(net: str) -> bool:
     """Return True if a net name matches common DC power rail conventions."""
     cleaned = net.strip()
-    if not cleaned or is_ground_net_name(cleaned):
+    if not cleaned or cleaned.startswith("$") or is_ground_net_name(cleaned):
         return False
-    return bool(_POWER_NET_RE.match(cleaned))
+    if _POWER_CONTROL_SIGNAL_RE.search(cleaned):
+        return False
+    if _POWER_NET_RE.match(cleaned) or _is_power_or_supply_net(cleaned):
+        return True
+    return bool(re.match(r"^(?:[AD]?VEE\w*|-V(?:OUT|IN|CC|DD|EE)?\w*)$", cleaned, re.I))
 
 
 def _is_passive_or_mechanical_ref(ref: str) -> bool:
@@ -713,8 +822,105 @@ def draft_power_intent_from_netlist(
     )
 
 
+def _parse_load_intent(item: Mapping[str, Any]) -> LoadGroupIntent:
+    data = {k: v for k, v in item.items() if k != "field_provenance"}
+    return LoadGroupIntent(**data)
+
+
+def _derive_rail_ir_budget_mv(
+    rail: PowerRailIntent,
+    load_prov_map: Mapping[str, Any] | None = None,
+) -> tuple[float, dict[str, Any]] | None:
+    """Derive a calibrated DC IR-drop budget (mV) from rail voltage and catalog load ``vtol_pct``.
+
+    Returns ``(budget_mv, provenance)`` or ``None`` when ``nominal_voltage_v`` is unknown.
+    Never overrides an explicit user budget (``rail.budget_explicit``).
+    """
+    if rail.budget_explicit or rail.nominal_voltage_v is None:
+        return None
+    v = abs(float(rail.nominal_voltage_v))
+    if not math.isfinite(v) or v <= 0.0:
+        return None
+
+    # 1. Datasheet-calibrated budget from tightest connected load's vtol_pct (50% DC IR share).
+    best_vtol: tuple[float, dict[str, Any]] | None = None
+    if isinstance(load_prov_map, Mapping):
+        prefix_suffix = f".{rail.net}"
+        for key, prov_row in load_prov_map.items():
+            if not isinstance(key, str) or not key.endswith(prefix_suffix):
+                continue
+            if not isinstance(prov_row, Mapping):
+                continue
+            vt_entry = prov_row.get("vtol_pct")
+            if isinstance(vt_entry, Mapping) and vt_entry.get("value") is not None:
+                vt = float(vt_entry["value"])
+                if 0.1 <= vt <= 50.0 and (best_vtol is None or vt < best_vtol[0]):
+                    best_vtol = (vt, dict(vt_entry))
+    if best_vtol is not None:
+        vtol_pct, vt_prov = best_vtol
+        dc_pct = 0.5 * vtol_pct
+        budget_mv = round(max(5.0, min(500.0, v * 1000.0 * dc_pct / 100.0)), 1)
+        return budget_mv, make_provenance(
+            budget_mv,
+            "datasheet_catalog",
+            str(vt_prov.get("confidence") or "medium"),
+            f"50% DC IR share of {vt_prov.get('basis', f'Vtol ±{vtol_pct:g}%')} "
+            f"-> {budget_mv:g} mV @ {v:g} V",
+        )
+
+    # 2. Voltage-class PDN DC IR budget (2.0% <2.5V, 2.5% 2.5..6V, 3.0% >6V, clamped 5..500 mV).
+    if v < 2.5:
+        pct = 2.0
+    elif v <= 6.0:
+        pct = 2.5
+    else:
+        pct = 3.0
+    budget_mv = round(max(5.0, min(500.0, v * 1000.0 * pct / 100.0)), 1)
+    return budget_mv, make_provenance(
+        budget_mv,
+        "power_tree_derived",
+        "medium" if not rail.voltage_inferred else "low",
+        f"Voltage-class DC IR drop budget ({pct:g}% of {v:g} V = {budget_mv:g} mV)",
+    )
+
+
+def _apply_calibrated_rail_ir_budgets(intent: PowerIntent) -> None:
+    """Populate calibrated ``max_ir_drop_mv`` and provenance on unconfirmed drafted rails."""
+    inference = intent.analysis.get("inference", {}) if isinstance(intent.analysis, Mapping) else {}
+    load_prov_map = (
+        inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
+    )
+    for rail in intent.rails:
+        if rail.confirmed or rail.budget_explicit:
+            continue
+        derived = _derive_rail_ir_budget_mv(rail, load_prov_map)
+        if derived is None:
+            continue
+        budget_mv, prov = derived
+        rail.max_ir_drop_mv = budget_mv
+        rail.field_provenance["max_ir_drop_mv"] = prov
+
+
+_PURE_LOAD_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "mcu_soc",
+        "fpga",
+        "memory",
+        "eth_phy",
+        "rf_wireless",
+        "usb_bridge",
+        "transceiver",
+        "analog_adc_dac",
+        "opamp_vref",
+        "sensor",
+        "audio",
+        "motor_gate_driver",
+    }
+)
+
+
 def _attach_power_tree(intent, board, parts):
-    from .power_draft import infer_power
+    from .power_draft import infer_power, populate_rail_role_defaults
 
     plan = infer_power(board, parts)
     existing = {r.net: r for r in intent.rails}
@@ -724,14 +930,52 @@ def _attach_power_tree(intent, board, parts):
         if previous and previous.role_source in {"schematic", "pcb_topology"}:
             row["role_source"] = previous.role_source
         existing[net] = PowerRailIntent(**row)
+
+    comp_by_ref = (
+        {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+        if board is not None
+        else {}
+    )
+    for net, rail in list(existing.items()):
+        if rail.role_source == "heuristic" and len(rail.source_refs) > 1 and comp_by_ref:
+            kept_sources: list[str] = []
+            demoted_loads: list[str] = []
+            for s_ref in rail.source_refs:
+                comp = comp_by_ref.get(s_ref)
+                spec = (
+                    match_component_spec(
+                        refdes=comp.refdes,
+                        value=comp.value,
+                        footprint=comp.footprint_name or comp.footprint,
+                        attributes=comp.attributes,
+                    )
+                    if comp is not None
+                    else None
+                )
+                if (
+                    spec is not None
+                    and spec.category in _PURE_LOAD_CATEGORIES
+                    and lookup_regulator_spec(component=comp) is None
+                ):
+                    demoted_loads.append(s_ref)
+                else:
+                    kept_sources.append(s_ref)
+            if kept_sources and demoted_loads:
+                existing[net] = replace(
+                    rail,
+                    source_refs=kept_sources,
+                    load_refs=sorted(set(rail.load_refs) | set(demoted_loads)),
+                )
+
     intent.rails = [existing[n] for n in sorted(existing)]
     intent.ground_nets = sorted(set(intent.ground_nets) | set(plan.ground_nets))
     intent.regulators = [RegulatorIntent(**r) for r in plan.regulators]
-    intent.loads = [LoadGroupIntent(**r) for r in plan.loads]
+    intent.loads = [_parse_load_intent(r) for r in plan.loads]
     intent.series_links = [SeriesLinkIntent.from_dict(r) for r in plan.series_links]
     intent.analysis = plan.analysis
     intent.models = plan.models
     intent.provenance = plan.provenance
+    populate_rail_role_defaults(intent, board, parts)
     return intent
 
 
@@ -778,9 +1022,25 @@ def draft_power_intent_from_board(
 
         parts = refine_draft_boundaries(board, intent, pinout)
         _attach_power_tree(intent, board, parts)
+    else:
+        from .power_draft import populate_rail_role_defaults
+
+        populate_rail_role_defaults(intent, board, None)
+    _apply_calibrated_rail_ir_budgets(intent)
 
     # Auto-draft candidate power/active devices attached to power rails with matched 2R templates.
-    power_attached_refs: set[str] = set()
+    inference = intent.analysis.get("inference", {}) if isinstance(intent.analysis, dict) else {}
+    inferred_diss: dict[str, float] = (
+        inference.get("device_dissipation_w", {}) if isinstance(inference, dict) else {}
+    )
+    inferred_basis: dict[str, str] = (
+        inference.get("device_power_basis", {}) if isinstance(inference, dict) else {}
+    )
+    reg_kinds_by_ref = {
+        r.refdes: r.kind for r in intent.regulators if r.refdes and r.kind != "source"
+    }
+
+    power_attached_refs: set[str] = set(inferred_diss.keys())
     for rail in intent.rails:
         power_attached_refs.update(rail.source_refs)
         power_attached_refs.update(rail.load_refs)
@@ -793,13 +1053,45 @@ def draft_power_intent_from_board(
                 (float(pad.width_mm), float(pad.height_mm))
             )
 
-    comp_by_ref = {c.refdes: c for c in board.components if c.refdes}
+    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+    load_prov_map = (
+        inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
+    )
     drafted_devices: list[DevicePowerIntent] = []
     for ref in sorted(power_attached_refs):
-        if not _ACTIVE_DEVICE_REF_RE.match(ref):
+        if not (_ACTIVE_DEVICE_REF_RE.match(ref) or ref in inferred_diss):
             continue
         comp = comp_by_ref.get(ref)
-        if comp is None or not comp.footprint.strip():
+        if comp is None:
+            continue
+        # Never pass a raw 32-char JLC hex UUID as footprint name (Bug #2 fix).
+        raw_fp_candidates = (
+            comp.footprint_name,
+            comp.footprint,
+            comp.attributes.get("package", ""),
+            comp.attributes.get("Package", ""),
+        )
+        fp_str = ""
+        for cand in raw_fp_candidates:
+            s = str(cand or "").strip()
+            if s and not _JLC_FOOTPRINT_UUID_RE.fullmatch(s):
+                fp_str = s
+                break
+        spec_match = lookup_thermal_spec(component=comp)
+        if not fp_str and spec_match is None:
+            continue
+        comp_meta = " ".join(
+            s
+            for s in (
+                comp.value,
+                fp_str,
+                comp.attributes.get("model", ""),
+                comp.attributes.get("part_name", ""),
+                comp.attributes.get("title", ""),
+            )
+            if s
+        )
+        if _NON_THERMAL_IC_FP_RE.search(comp_meta) and ref not in inferred_diss:
             continue
         ref_pads = pads_by_ref.get(ref, [])
         pad_count = len(ref_pads) if ref_pads else None
@@ -809,32 +1101,77 @@ def draft_power_intent_from_board(
             median_area = areas[len(areas) // 2]
             if median_area > 0.0 and areas[-1] >= max(1.0, 2.5 * median_area):
                 has_large_center = True
-        tmpl = match_package_template(
-            comp.footprint,
+        resolved_th = resolve_component_thermal_spec(
+            fp_str,
             pad_count=pad_count,
+            spec_match=spec_match,
             has_large_center_pad=has_large_center,
         )
-        if tmpl is None:
+        if resolved_th is None:
             continue
-        if _MOSFET_REF_RE.match(ref):
+        reg_kind = reg_kinds_by_ref.get(ref)
+        if reg_kind == "ldo":
+            role = "ldo"
+        elif reg_kind in {"switcher", "isolated"}:
+            role = "buck"
+        elif _MOSFET_REF_RE.match(ref):
             role = "mosfet"
         elif _REGULATOR_ONLY_REF_RE.match(ref):
-            role = "ldo"
+            role = "buck" if re.match(r"^(?:BUCK|BOOST|DCDC|PMU|PMIC)", ref, re.I) else "ldo"
         else:
             role = "generic"
+        raw_diss = inferred_diss.get(ref)
+        diss_w = (
+            float(raw_diss)
+            if (raw_diss is not None and math.isfinite(float(raw_diss)) and float(raw_diss) > 0.0)
+            else None
+        )
+        pkg_family = resolved_th.package_family or "custom"
+        base_note = estimate_power_dissipation_note(role=role, package_family=pkg_family)
+        basis_str = inferred_basis.get(ref)
+        note = f"Auto-estimated ({basis_str}); {base_note}" if basis_str else base_note
+        dev_prov: dict[str, Any] = {}
+        if resolved_th.theta_ja_provenance is not None:
+            dev_prov["theta_ja_c_per_w"] = resolved_th.theta_ja_provenance
+        if resolved_th.tj_max_provenance is not None:
+            dev_prov["tj_max_c"] = resolved_th.tj_max_provenance
+        power_src: str | None = None
+        power_conf: str | None = None
+        if diss_w is not None:
+            has_cat_load = any(
+                k.startswith(f"{ref}.")
+                and isinstance(v, Mapping)
+                and v.get("current_a", {}).get("source") in {"datasheet_catalog", "board_attribute"}
+                for k, v in load_prov_map.items()
+            )
+            power_src = "power_tree_derived"
+            power_conf = "medium" if (has_cat_load or reg_kind in {"ldo", "switcher"}) else "low"
+            dev_prov["estimated_dissipation_w"] = make_provenance(
+                diss_w,
+                power_src,
+                power_conf,
+                basis_str or f"Power-tree physics dissipation estimate ({diss_w:g} W)",
+            )
         drafted_devices.append(
             DevicePowerIntent(
                 refdes=ref,
-                dissipation_w=None,
-                theta_ja_c_per_w=tmpl.theta_ja_ref_c_per_w,
+                dissipation_w=diss_w,
+                estimated_dissipation_w=diss_w,
+                power_source=power_src,
+                power_confidence=power_conf,
+                power_basis=basis_str,
+                theta_ja_c_per_w=resolved_th.theta_ja_c_per_w,
+                thermal_source=resolved_th.source,
+                thermal_basis=resolved_th.basis,
                 confirmed=False,
-                note=estimate_power_dissipation_note(role=role, package_family=tmpl.package_family),
+                note=note,
                 layer=comp.layer or None,
-                footprint_size_mm=tmpl.body_size_mm,
-                package_family=tmpl.package_family,
-                theta_jb_c_per_w=tmpl.theta_jb_c_per_w,
-                theta_jc_c_per_w=tmpl.theta_jc_top_c_per_w,
-                tj_max_c=tmpl.default_tj_max_c,
+                footprint_size_mm=resolved_th.body_size_mm,
+                package_family=resolved_th.package_family,
+                theta_jb_c_per_w=resolved_th.theta_jb_c_per_w,
+                theta_jc_c_per_w=resolved_th.theta_jc_top_c_per_w,
+                tj_max_c=resolved_th.tj_max_c,
+                field_provenance=dev_prov,
             )
         )
     intent.devices = drafted_devices
@@ -920,6 +1257,7 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
         data["package_family"] = raw_pkg.strip() or None
     for float_key in (
         "dissipation_w",
+        "estimated_dissipation_w",
         "theta_ja_c_per_w",
         "theta_jb_c_per_w",
         "theta_jc_c_per_w",
@@ -929,6 +1267,8 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
         val = data.get(float_key)
         if val is not None:
             data[float_key] = float(val)
+    if "field_provenance" in data and not isinstance(data["field_provenance"], Mapping):
+        data["field_provenance"] = {}
     return DevicePowerIntent(**data)
 
 
@@ -948,9 +1288,12 @@ def _parse_regulator_intent(item: dict[str, Any]) -> RegulatorIntent:
         "dropout_v",
         "load_line_ohm",
         "loop_bandwidth_hz",
+        "iout_max_a",
     ):
         if float_key in data and data[float_key] is not None:
             data[float_key] = float(data[float_key])
+    if "field_provenance" in data and not isinstance(data["field_provenance"], Mapping):
+        data["field_provenance"] = {}
     return RegulatorIntent(**data)
 
 
@@ -988,7 +1331,7 @@ def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
         devices=devices,
         stackup_preset=stackup_preset,
         regulators=[_parse_regulator_intent(i) for i in (raw.get("regulators") or [])],
-        loads=[LoadGroupIntent(**i) for i in (raw.get("loads") or [])],
+        loads=[_parse_load_intent(i) for i in (raw.get("loads") or [])],
         series_links=[SeriesLinkIntent.from_dict(i) for i in (raw.get("series_links") or [])],
         models=raw_models,
         analysis=dict(raw.get("analysis") or {}),

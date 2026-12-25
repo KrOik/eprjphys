@@ -23,6 +23,8 @@ from scipy.spatial.distance import cdist
 from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import nearest_points, unary_union
 
+from eprjphys.core.units import CU_ALPHA_20C, CU_RHO_20C
+
 from eprjphys.core.performance_mode import current_performance_budget
 
 from .copper_inputs import CopperInputs
@@ -129,23 +131,52 @@ def _route(poly, start, ends, guides):
         limit = distance_limit()
         if min(lower_bound[end] for end in pending) > limit:
             return
-        nodes = [start, *sorted(set(vertices).union(pending) - {start})]
-        xy = np.asarray(nodes)
-        # Lower bound from each vertex to any outstanding terminal. Keep
-        # dense searches unmodified because their ordered edge cap matters.
-        remaining = None
-        if 12 <= len(nodes) <= 512:
-            remaining = cdist(xy, np.asarray(list(pending))).min(axis=1)
+        pend_list = sorted(pending)
+        p_xy = np.asarray(pend_list, dtype=float)
+        start_xy = np.asarray(start, dtype=float)
+        cand_list = list(set(vertices) - {start} - pending)
+        if len(cand_list) >= 16:
+            c_xy = np.asarray(cand_list, dtype=float)
+            keep_mask = (
+                np.linalg.norm(c_xy - start_xy, axis=1) + cdist(c_xy, p_xy).min(axis=1)
+            ) <= limit + 1e-9
+            kept = [cand_list[k] for k in np.flatnonzero(keep_mask)]
+        else:
+            kept = cand_list
+        nodes = [start, *sorted(set(kept).union(pending) - {start})]
+        xy = np.asarray(nodes, dtype=float)
+        d_to_pend = cdist(xy, p_xy) if len(nodes) >= 8 else None
+        active_pend = np.ones(len(pend_list), dtype=bool)
+        pend_col = {pt: k for k, pt in enumerate(pend_list)}
+        remaining = d_to_pend.min(axis=1) if d_to_pend is not None else np.zeros(len(nodes))
+
+        active_poly = poly
+        clipped_limit = _SEARCH_MM + 1.0
+        n_holes = (
+            len(poly.interiors)
+            if poly.geom_type == "Polygon"
+            else sum(len(g.interiors) for g in shapely.get_parts(poly) if g.geom_type == "Polygon")
+        )
+        if n_holes > 24 and limit < _SEARCH_MM - 0.5:
+            r_clip = limit + 0.05
+            active_poly = poly.intersection(
+                box(start[0] - r_clip, start[1] - r_clip, start[0] + r_clip, start[1] + r_clip)
+            )
+            shapely.prepare(active_poly)
+            clipped_limit = limit
+
         dist = np.full(len(nodes), np.inf)
-        dist[0] = 0
+        dist[0] = 0.0
         prev = np.zeros(len(nodes), int)
-        queue = [(0.0, 0)]
+        queue = [(float(remaining[0]), 0.0, 0)]
         while queue and pending:
             check_solver_cancelled()
-            d, i = heapq.heappop(queue)
-            if d > limit:
+            f_est, d, i = heapq.heappop(queue)
+            if d > limit or f_est > limit + 1e-9:
                 break
             if d > dist[i]:
+                continue
+            if d_to_pend is not None and d + remaining[i] > limit + 1e-9:
                 continue
             if nodes[i] in pending:
                 chain = [nodes[i]]
@@ -160,23 +191,40 @@ def _route(poly, start, ends, guides):
                 limit = distance_limit()
                 if not pending or min(lower_bound[end] for end in pending) > limit:
                     break
+                if d_to_pend is not None:
+                    active_pend[pend_col[nodes[i]]] = False
+                    remaining = d_to_pend[:, active_pend].min(axis=1)
+                if n_holes > 24 and limit < clipped_limit - 0.75:
+                    r_clip = limit + 0.05
+                    active_poly = poly.intersection(
+                        box(
+                            start[0] - r_clip,
+                            start[1] - r_clip,
+                            start[0] + r_clip,
+                            start[1] + r_clip,
+                        )
+                    )
+                    shapely.prepare(active_poly)
+                    clipped_limit = limit
             trial = d + np.linalg.norm(xy - xy[i], axis=1)
             idx = np.flatnonzero((trial < dist - 1e-10) & (trial <= min(limit, _SEARCH_MM)))
-            if remaining is not None:
+            if d_to_pend is not None and len(idx):
                 idx = idx[trial[idx] + remaining[idx] <= limit + 1e-9]
             if len(idx) > 128 and len(nodes) > 512:
                 # Bound work on dense exports without relaxing copper containment.
+                score = trial[idx] + (remaining[idx] if d_to_pend is not None else 0.0)
                 idx = np.union1d(
-                    idx[np.argsort(trial[idx])[:128]], [k for k in idx if nodes[k] in pending]
+                    idx[np.argsort(score)[:128]], [k for k in idx if nodes[k] in pending]
                 ).astype(int)
             if len(idx):
                 edges = shapely.linestrings(
                     np.stack([np.broadcast_to(xy[i], (len(idx), 2)), xy[idx]], axis=1)
                 )
-                for j in idx[shapely.covers(poly, edges)]:
+                for j in idx[shapely.covers(active_poly, edges)]:
                     prev[j] = i
                     dist[j] = trial[j]
-                    heapq.heappush(queue, (float(dist[j]), int(j)))
+                    h_j = float(remaining[j]) if d_to_pend is not None else 0.0
+                    heapq.heappush(queue, (float(dist[j]) + h_j, float(dist[j]), int(j)))
 
     # Trace endpoints include actual bends. Do not route along the inside edge
     # of a narrow elbow when an unambiguous centerline path is available.
@@ -260,8 +308,9 @@ class MountingIndex:
                 plane = self._via_points[layer].subtract(plane, net, quad_segs=8)
             traces = self.traces[key]
             lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in traces]) if traces else []
+            t_quad_segs = 4 if len(traces) > 400 else 6
             strips = (
-                shapely.buffer(lines, [t.width_mm / 2 for t in traces], quad_segs=6)
+                shapely.buffer(lines, [t.width_mm / 2 for t in traces], quad_segs=t_quad_segs)
                 if traces
                 else []
             )
@@ -302,8 +351,10 @@ class MountingIndex:
                 plane, traces, _, _ = self._layer(net, target)
                 # Real exports often remove the drill disk from a copper fill.
                 # An overlap with the annulus counts, a tangent does not.
-                if (plane.covers(annulus) and annulus.area > 1e-10) or (
-                    plane.intersects(annulus) and plane.intersection(annulus).area > 1e-10
+                if (
+                    annulus.area > 1e-10
+                    and plane.intersects(annulus)
+                    and (plane.covers(annulus) or plane.intersection(annulus).area > 1e-10)
                 ):
                     kind = "pour"
                 elif traces.intersects(annulus) and traces.intersection(annulus).area > 1e-10:
@@ -626,6 +677,139 @@ def split_currents(inductance, count):
             if min(loop @ w + constraints.T @ sol[-2:]) >= -1e-9:
                 return energy, w
     return best
+
+
+def _copper_skin_multiplier(thickness_m: float, freq_hz: float, rho: float) -> float:
+    if freq_hz <= 0.0 or thickness_m <= 0.0:
+        return 1.0
+    mu0 = 4.0e-7 * math.pi
+    delta = math.sqrt(rho / (math.pi * freq_hz * mu0))
+    u = thickness_m / max(delta, 1.0e-12)
+    if u > 25.0:
+        return u
+    if u < 1.0e-3:
+        return 1.0
+    # Re((1+j)u / tanh((1+j)u)) = u * (sinh(2u) + sin(2u)) / (cosh(2u) - cos(2u))
+    u2 = 2.0 * u
+    denom = math.cosh(u2) - math.cos(u2)
+    if denom <= 1.0e-30:
+        return 1.0
+    return u * (math.sinh(u2) + math.sin(u2)) / denom
+
+
+def path_resistances_ohm(
+    paths,
+    freq_hz: float = 0.0,
+    *,
+    cu_thickness_m: float = 35.0e-6,
+    plating_m: float = 20.0e-6,
+    temp_c: float = 25.0,
+) -> np.ndarray:
+    """Per-path fanout trace + cylindrical via barrel AC/DC resistance (Ohm)."""
+    rho = CU_RHO_20C * (1.0 + CU_ALPHA_20C * (float(temp_c) - 20.0))
+    t_cu = max(float(cu_thickness_m), 1.0e-6)
+    t_pl = max(float(plating_m), 1.0e-6)
+    mult_trace = _copper_skin_multiplier(t_cu, float(freq_hz), rho)
+    mult_via = _copper_skin_multiplier(t_pl, float(freq_hz), rho)
+    out = np.empty(len(paths), dtype=float)
+    for idx, path in enumerate(paths):
+        r_trace = 0.0
+        for (a, b), w_mm in zip(
+            zip(path.points, path.points[1:], strict=False), path.widths, strict=False
+        ):
+            seg_len_mm = math.dist(a, b)
+            if seg_len_mm > 0.0:
+                squares = seg_len_mm / max(float(w_mm), 0.02)
+                r_trace += squares * (rho / t_cu) * mult_trace
+        r_via = 0.0
+        if path.depth > 0.0:
+            d_m = max(float(path.drill) * 1.0e-3, 5.0e-5)
+            r_outer = 0.5 * d_m
+            r_inner = max(r_outer - t_pl, 0.0)
+            area_m2 = max(math.pi * (r_outer * r_outer - r_inner * r_inner), 1.0e-12)
+            r_via = (rho * float(path.depth) * 1.0e-3 / area_m2) * mult_via
+        out[idx] = max(r_trace + r_via, 1.0e-7)
+    return out
+
+
+def split_currents_complex(
+    inductance_nh,
+    resistance_ohm,
+    count: int,
+    freq_hz: float,
+) -> tuple[complex, np.ndarray, np.ndarray]:
+    """Frequency-dependent complex RL+M multi-via current sharing with exact KCL.
+
+    Solves the parallel branch KKT system with ``Z_loop(f) = diag(R(f)) + j*w*L_loop``
+    subject to unit total supply current (``sum(i[:count]) == 1``) and unit total
+    return current (``sum(i[count:]) == 1``).
+
+    - At ``freq_hz == 0``: recovers exact resistive parallel-conductance sharing.
+    - As ``freq_hz -> inf``: converges to ``split_currents`` mutual-inductive ``q^T L q``.
+    Returns ``(z_mount_ohm, complex_branch_currents, magnitude_normalized_shares)``.
+    """
+    l_mat = np.asarray(inductance_nh, dtype=float)
+    r_vec = np.asarray(resistance_ohm, dtype=float)
+    n = len(l_mat)
+    if r_vec.shape != (n,) or not (0 < count < n) or freq_hz < 0.0:
+        raise ValueError("Invalid RL+M multi-via branch dimensions or frequency")
+    port = np.arange(n) < count
+    constraints = np.stack([port, ~port]).astype(float)
+    signed = np.where(port, 1.0, -1.0)
+    l_loop_h = (l_mat * 1.0e-9) * np.outer(signed, signed)
+    w = 2.0 * math.pi * float(freq_hz)
+    z_loop = np.diag(np.maximum(r_vec, 1.0e-9)).astype(np.complex128) + 1j * w * l_loop_h
+
+    if freq_hz == 0.0:
+        gp = 1.0 / np.maximum(r_vec[:count], 1.0e-9)
+        gg = 1.0 / np.maximum(r_vec[count:], 1.0e-9)
+        ip = gp / gp.sum()
+        ig = gg / gg.sum()
+        ic = np.r_[ip, ig].astype(np.complex128)
+        z_eq = complex(float(1.0 / gp.sum() + 1.0 / gg.sum()), 0.0)
+        return z_eq, ic, np.r_[ip, ig]
+
+    # Solve full complex KKT; prune reverse-real-current branches only if extreme HF
+    # proximity effect drives Re(i_k) < 0 so HF limit matches active-set split_currents.
+    active_mask = np.ones(n, dtype=bool)
+    ic = np.zeros(n, dtype=np.complex128)
+    for _ in range(n):
+        idx = np.flatnonzero(active_mask)
+        c = constraints[:, idx]
+        kkt = np.block(
+            [
+                [z_loop[np.ix_(idx, idx)], c.T.astype(np.complex128)],
+                [c.astype(np.complex128), np.zeros((2, 2), dtype=np.complex128)],
+            ]
+        )
+        rhs = np.r_[np.zeros(len(idx), dtype=np.complex128), 1.0 + 0.0j, 1.0 + 0.0j]
+        sol = np.linalg.lstsq(kkt, rhs, rcond=1.0e-13)[0]
+        cur = sol[: len(idx)]
+        ic = np.zeros(n, dtype=np.complex128)
+        ic[idx] = cur
+        # Check if any side with >1 active path has genuine real backflow
+        bad_idx = -1
+        bad_val = -1.0e-9
+        for side_mask in (port & active_mask, (~port) & active_mask):
+            if int(np.count_nonzero(side_mask)) <= 1:
+                continue
+            for k in np.flatnonzero(side_mask):
+                if ic[k].real < bad_val:
+                    bad_val = float(ic[k].real)
+                    bad_idx = int(k)
+        if bad_idx < 0:
+            break
+        active_mask[bad_idx] = False
+
+    # Enforce exact KCL normalization on complex currents
+    ic[:count] /= ic[:count].sum()
+    ic[count:] /= ic[count:].sum()
+    z_eq = complex(np.vdot(ic, z_loop @ ic))
+    mag = np.abs(ic)
+    shares = np.empty(n, dtype=float)
+    shares[:count] = mag[:count] / max(float(mag[:count].sum()), 1.0e-18)
+    shares[count:] = mag[count:] / max(float(mag[count:].sum()), 1.0e-18)
+    return z_eq, ic, shares
 
 
 def _area(p, g):

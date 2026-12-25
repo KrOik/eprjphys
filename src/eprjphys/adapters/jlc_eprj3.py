@@ -93,6 +93,22 @@ _PCB_RECORD_TYPES: frozenset[str] = frozenset(
         "PREFERENCE",
     }
 )
+_PCB_GEOMETRY_RECORD_TYPES: frozenset[str] = frozenset(
+    {
+        "LINE",
+        "ARC",
+        "VIA",
+        "PAD",
+        "PAD_NET",
+        "COMPONENT",
+        "POUR",
+        "POURED",
+        "FILL",
+        "LAYER_FILL",
+        "REGION",
+        "POLY",
+    }
+)
 # JLC EDA Pro default solder-mask expansion (2 mil) and tented-via expansion (-25.4 mil).
 DEFAULT_SOLDER_MASK_EXPANSION_MM: float = 2.0 * MIL_TO_MM
 DEFAULT_VIA_TENT_EXPANSION_MM: float = -25.4 * MIL_TO_MM
@@ -886,6 +902,7 @@ class _ParsedBoardState:
         self.seen_pcb_dochead = False
         self.valid_pcb_records = 0
         self.skipped_pcb_docs = 0
+        self.selected_pcb_ordinal = 1
         self.board_title: str | None = None
         self.fp_pads: dict[str, dict[str, dict[str, Any]]] = {}
         self.fp_origins_mil: dict[str, Point2D] = {}
@@ -967,9 +984,17 @@ class _ParsedBoardState:
         current_doc_type = None if pcb_ordinal and pcb_ordinal > 1 else default_doc_type
         current_doc_uuid = default_fp_uuid
         pcb_number = 0
+        pcb_ordinals_by_uuid: dict[str, int] = {}
+        selected_ordinal = pcb_ordinal if pcb_ordinal is not None else 1
+        self.selected_pcb_ordinal = selected_ordinal
         dec = self.decoder
 
         for h_str, p_str in _iter_record_lines(stream, strict=True):
+            if (
+                current_doc_type not in ("PCB", "FOOTPRINT", "DEVICE")
+                and '"DOCHEAD"' not in h_str
+            ):
+                continue
             try:
                 hdr = json.loads(h_str)
             except json.JSONDecodeError as exc:
@@ -986,11 +1011,24 @@ class _ParsedBoardState:
                 current_doc_type = str(payload.get("docType") or "")
                 current_doc_uuid = str(payload.get("uuid") or "")
                 if current_doc_type == "PCB":
-                    pcb_number += 1
-                    # One geometry must never contain several independent PCBs.
-                    if pcb_ordinal is None and pcb_number > 1:
-                        self.skipped_pcb_docs += 1
-                    if pcb_number != (pcb_ordinal if pcb_ordinal is not None else 1):
+                    norm_uuid = current_doc_uuid.strip()
+                    if norm_uuid and norm_uuid in pcb_ordinals_by_uuid:
+                        doc_ordinal = pcb_ordinals_by_uuid[norm_uuid]
+                    else:
+                        pcb_number += 1
+                        doc_ordinal = pcb_number
+                        if norm_uuid:
+                            pcb_ordinals_by_uuid[norm_uuid] = doc_ordinal
+                        # One geometry must never contain several independent PCBs.
+                        if pcb_ordinal is None and pcb_number > 1:
+                            self.skipped_pcb_docs += 1
+                            if not any(self.records[t] for t in _PCB_GEOMETRY_RECORD_TYPES):
+                                for bucket in self.records.values():
+                                    bucket.clear()
+                                self.valid_pcb_records = 0
+                                selected_ordinal = doc_ordinal
+                                self.selected_pcb_ordinal = selected_ordinal
+                    if doc_ordinal != selected_ordinal:
                         current_doc_type = None
                         continue
                     self.seen_pcb_dochead = True
@@ -1700,10 +1738,17 @@ def _assemble_board(
     outline_paths: list[tuple[Point2D, ...]] = []
     parse_warnings: list[str] = []
     if state.skipped_pcb_docs:
-        parse_warnings.append(
-            f"Multiple PCB documents: loaded only the first of {state.skipped_pcb_docs + 1}. "
-            "Select a PCB explicitly to inspect another document."
-        )
+        if state.selected_pcb_ordinal > 1:
+            parse_warnings.append(
+                f"Multiple PCB documents: skipped empty placeholder PCB(s) and loaded PCB "
+                f"{state.selected_pcb_ordinal} of {state.skipped_pcb_docs + 1}. "
+                "Select a PCB explicitly to inspect another document."
+            )
+        else:
+            parse_warnings.append(
+                f"Multiple PCB documents: loaded only the first of {state.skipped_pcb_docs + 1}. "
+                "Select a PCB explicitly to inspect another document."
+            )
 
     # LINE -> TraceSegment (and Layer 11 board-outline segments)
     for pl in state.records["LINE"].values():

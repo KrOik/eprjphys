@@ -4,6 +4,11 @@
       switching_power: '开关电源',
       high_speed_io: '高速驱动',
       transient_load: '瞬态负载',
+      motor_driver: '电机/H桥驱动',
+      gate_driver: '栅极驱动',
+      class_d_audio: 'D类功放',
+      relay_driver: '继电器/电磁阀',
+      clock_osc: '时钟/晶振源',
       analog_ref: '模拟敏感',
       clock_pll: '时钟/晶振',
       connector_cm: '接口共模',
@@ -11,10 +16,30 @@
       custom: '自定义',
     };
 
+    function gndProvPill(source, confidence, basis, extraLabel) {
+      if (typeof EpProvenance !== 'undefined' && EpProvenance && typeof EpProvenance.pillHtml === 'function') {
+        return EpProvenance.pillHtml({ source, confidence, basis }, extraLabel ? { label: extraLabel } : {});
+      }
+      const src = String(source || '').trim().toLowerCase();
+      if (!src && !extraLabel) return '';
+      const map = {
+        user: ['手动', 'ep-prov-user'],
+        datasheet_catalog: ['手册校验', 'ep-prov-datasheet'],
+        interface_profile: ['接口规范', 'ep-prov-derived'],
+        power_tree_derived: ['功率树', 'ep-prov-derived'],
+        board_attribute: ['板卡拓扑', 'ep-prov-derived'],
+        package_template: ['封装估算', 'ep-prov-assumed'],
+        heuristic_default: ['默认试算', 'ep-prov-assumed'],
+      };
+      const [lbl, cls] = map[src] || [extraLabel || '默认试算', 'ep-prov-assumed'];
+      const title = ['来源：' + lbl, basis || ''].filter(Boolean).join(' · ');
+      return '<span class="ep-prov-pill ' + cls + '" title="' + escapeHtml(title) + '">' + escapeHtml(extraLabel || lbl) + '</span>';
+    }
+
     const CONFIDENCE_LABELS = {
-      high: '高置信度',
-      medium: '中置信度',
-      low: '低置信度候选',
+      high: '默认识别',
+      medium: '自动识别',
+      low: '候选',
     };
 
     function resolveAggConfidenceLevel(a) {
@@ -25,12 +50,6 @@
       if (Number.isFinite(score) && score >= 0.85) return 'high';
       if (Number.isFinite(score) && score >= 0.70) return 'medium';
       return 'low';
-    }
-
-    function isAggWaveformAssumed(a) {
-      if (!a || typeof a !== 'object') return false;
-      if (typeof a.waveform_assumed === 'boolean') return a.waveform_assumed;
-      return a.waveform_source === 'heuristic_default';
     }
 
     const LOCAL_RETURN_REASON_LABELS = {
@@ -130,14 +149,18 @@
       returnStudyBusy: false,
     };
 
-    function getDefaultTrialViaSpec() {
+    function getDefaultTrialViaSpec(requestedDrill) {
       const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
-      const drill = Number.isFinite(Number(rules.stitchViaDrillMm)) && Number(rules.stitchViaDrillMm) > 0
-        ? Number(rules.stitchViaDrillMm)
-        : 0.3;
-      const pad = Number.isFinite(Number(rules.stitchViaPadMm)) && Number(rules.stitchViaPadMm) > drill
-        ? Number(rules.stitchViaPadMm)
-        : Math.max(0.6, drill * 2);
+      const board = gndState.scanResult?.field_snapshots?.trial_vias?.rules || {};
+      const positive = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+      const drill = positive(requestedDrill) || Math.max(
+        positive(rules.stitchViaDrillMm) || 0.3,
+        positive(board.default_via_drill_mm), positive(board.min_via_drill_mm)
+      );
+      const pad = Math.max(
+        positive(rules.stitchViaPadMm), positive(board.default_via_pad_mm), positive(board.min_via_pad_mm),
+        drill + 2 * (positive(board.min_annular_ring_mm) || 0.1)
+      );
       return { drill_mm: drill, pad_mm: pad };
     }
 
@@ -280,7 +303,7 @@
           }
         }
         if (!trialGrid(getDefaultTrialViaSpec())?.allowed.size) {
-          return showBanner('没有符合当前规则的候选孔位，请检查顶层与底层地铜是否重叠，以及孔径和间距设置。', 'info');
+          return showBanner('没有符合当前规则的候选孔位。', 'info');
         }
       }
       placing = !placing;
@@ -297,11 +320,11 @@
         btnRun.disabled = gndState.busy || !state.boardToken;
         btnRun.textContent = gndState.busy ? (gndState.busyLabel || '求解扫频中…') : '运行频域与噪声扫描';
       }
-      const btnId = $('btnGndAutoIdentify');
-      if (btnId) btnId.disabled = gndState.busy || !state.boardToken;
       const btnExp = $('btnGndExportCsv');
       const usable = gndState.scanResult && !gndState.scanResult.partial;
       if (btnExp) btnExp.disabled = gndState.busy || !usable;
+      const btnReset = $('btnGndResetPorts');
+      if (btnReset) btnReset.disabled = gndState.busy || !state.boardToken;
       syncViaButton();
       if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
       scheduleField();
@@ -362,10 +385,58 @@
           padSel.title = '选择 GND 焊盘手动添加端口';
         }
       }
+    }
 
-      if ($('gndCntAgg')) $('gndCntAgg').textContent = String(gndState.aggressors.length);
-      if ($('gndCntVic')) $('gndCntVic').textContent = String(gndState.victims.length);
-      if ($('gndCntCap')) $('gndCntCap').textContent = String(gndState.decaps.length);
+    function renderPortSummary() {
+      const ident = gndState.ident;
+      const row = $('gndPortSummary');
+      if (!row) return;
+      row.hidden = !ident || !state.boardToken || gndState.identifiedToken !== state.boardToken;
+      if (row.hidden) return;
+      const res = gndState.scanResult;
+      const ref = res?.reference_anchor || ident.reference_anchor;
+      const active = gndState.aggressors.filter(a => a.enabled);
+      const probes = gndState.victims.filter(v => v.enabled);
+      const caps = $('chkGndDecaps')?.checked === false ? [] : gndState.decaps.filter(c => !c.unbound);
+      const vias = res?.summary?.stitching_via_count ?? ident.gnd_via_count;
+      const describe = (id, title, items, limit) => {
+        const el = $(id);
+        if (!el) return;
+        const refs = items.map(p => p.refdes || p.label || p.port_id);
+        el.textContent = title + ' ' + (refs.slice(0, limit).join('、') || '0')
+          + (refs.length > limit ? ' +' + (refs.length - limit) : '');
+        el.title = refs.join('、');
+      };
+      describe('gndActiveSources', '干扰源', active, 3);
+      describe('gndActiveProbes', '敏感端', probes, 3);
+      describe('gndActiveCaps', '去耦', caps, 3);
+      updateText('gndActiveVias', '地孔 ' + (vias ?? '—'));
+      updateText('gndActiveRef', '参考地 ' + (ref?.refdes ? ref.refdes + '.' + ref.pin : ref?.label || '—'));
+      const splitDomains = Array.isArray(ident.split_ground_domains) ? ident.split_ground_domains : [];
+      let splitEl = $('gndSplitDomainPill');
+      if (splitDomains.length > 1) {
+        if (!splitEl && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof row.appendChild === 'function') {
+          splitEl = document.createElement('span');
+          splitEl.id = 'gndSplitDomainPill';
+          splitEl.className = 'ep-prov-pill ep-prov-derived';
+          row.appendChild(splitEl);
+        }
+        if (splitEl) {
+          const names = splitDomains.map((d) => d.net || d.domain).filter(Boolean);
+          const detail = splitDomains.map((d) => {
+            const bridges = Array.isArray(d.bridge_refs) && d.bridge_refs.length ? (' 桥接:' + d.bridge_refs.join(',')) : '';
+            return (d.net || d.domain) + ' (' + (d.pad_count ?? 0) + '焊盘' + bridges + ')';
+          }).join(' · ');
+          splitEl.textContent = '分地域 ' + splitDomains.length + ': ' + names.slice(0, 3).join('/');
+          splitEl.title = '检测到多个独立地网络域：' + detail;
+          splitEl.hidden = false;
+        }
+      } else if (splitEl) {
+        splitEl.hidden = true;
+      }
+      updateText('gndCntAgg', String(active.length));
+      updateText('gndCntVic', String(probes.length));
+      updateText('gndCntCap', String(caps.length));
     }
 
     function renderKpis() {
@@ -431,6 +502,9 @@
 
       const elTz = $('gndKpiTransferZ');
       if (elTz) {
+        const shuntCrossTxt = s.gnd_shunt_crossover_mhz != null
+          ? ('交越 ' + EDS.frequency(s.gnd_shunt_crossover_mhz * 1e6) + ' · ')
+          : '';
         elTz.outerHTML = EDS.MetricAtom({
           id: 'gndKpiTransferZ',
           metricKey: 'peak_gnd_transfer_z_mohm',
@@ -439,7 +513,7 @@
           unit: 'mΩ',
           digits: 2,
           compact: true,
-          subtext: res ? ('退耦 ' + (s.decap_count || 0) + ' 颗 · 地孔 ' + (s.stitching_via_count || 0) + ' 段') : '源→敏感端公共地阻抗',
+          subtext: res ? (shuntCrossTxt + '去耦 ' + (s.decap_count || 0) + ' 颗 · 地孔 ' + (s.stitching_via_count || 0) + ' 个') : '源→敏感端公共地阻抗',
           provenance: prov,
         });
       }
@@ -464,6 +538,7 @@
     }
 
     function renderPortList() {
+      renderPortSummary();
       const host = $('gndPortListHost');
       const addBar = $('gndAddPortBar');
       if (!host) return;
@@ -480,44 +555,25 @@
 
       if (gndState.consoleTab === 'aggressors') {
         if (gndState.aggressors.length === 0) {
-          host.innerHTML = EDS.EmptyState({ title: '暂无噪声攻击源', description: '请点击上方「重新自动识别」或从下方选择 GND 焊盘手动添加。' });
+          host.innerHTML = EDS.EmptyState({ title: '暂无噪声攻击源', description: '请点击下方「恢复默认」重新识别，或选择 GND 焊盘手动添加。' });
           return;
         }
-        const anyAssumedWf = gndState.aggressors.some(isAggWaveformAssumed);
-        const anyEnabledAgg = gndState.aggressors.some((a) => a && a.enabled);
-        const assumedBannerHtml = anyAssumedWf
-          ? '<div class="gnd-assumed-wf-banner" role="note">' +
-              '<div class="gnd-assumed-wf-title">默认假设波形（请核对确认）</div>' +
-              '<div class="gnd-assumed-wf-desc">自动识别的激励参数（如 0.8 A、1 MHz、t_r=5 ns）仅为经验默认假设值，并非从原理图实测读取；请按实际器件手册修改下方数值或点击「确认波形」。</div>' +
-            '</div>'
-          : '';
-        const noneCheckedBannerHtml = !anyEnabledAgg
-          ? '<div class="gnd-lowconf-notice" role="status">当前仅识别到低置信度候选源（默认未勾选），请核对原理图后手动勾选需要扫描的端口。</div>'
-          : '';
-        host.innerHTML = assumedBannerHtml + noneCheckedBannerHtml + gndState.aggressors.map((a, idx) => {
+        host.innerHTML = gndState.aggressors.map((a, idx) => {
           const confLvl = resolveAggConfidenceLevel(a);
-          const confText = CONFIDENCE_LABELS[confLvl] || CONFIDENCE_LABELS.low;
-          const confTip = confLvl === 'high'
-            ? '高置信度：已验证功率电感+开关芯片拓扑或显式高速信号驱动'
-            : (confLvl === 'medium'
-                ? '中置信度：按高速网络特征或功耗意图识别'
-                : '低置信度候选：未发现功率电感+开关芯片配对或显式功耗意图，默认不勾选');
-          const wfAssumed = isAggWaveformAssumed(a);
+          const confText = a.port_id?.startsWith('agg_manual_') ? '手动' : CONFIDENCE_LABELS[confLvl];
+          const wfSrc = a.waveform_source || (a.port_id?.startsWith('agg_manual_') ? 'user' : (a.waveform_assumed === false ? 'datasheet_catalog' : 'heuristic_default'));
+          const wfBasis = [a.waveform_basis, a.datasheet_ref].filter(Boolean).join(' · ');
+          const wfPill = gndProvPill(wfSrc, a.waveform_confidence, wfBasis);
           return '<div class="gnd-port-card' + (a.enabled ? '' : ' disabled-port') + (confLvl === 'low' ? ' is-low-conf' : '') + '" data-agg-idx="' + idx + '">' +
             '<div class="gnd-port-head">' +
               '<input type="checkbox" class="gnd-agg-chk" data-idx="' + idx + '"' + (a.enabled ? ' checked' : '') + ' title="参与本次噪声注入扫描" />' +
               '<span class="gnd-port-name" title="' + escapeHtml(a.label) + '">' + escapeHtml(a.label) + '</span>' +
-              '<span class="gnd-conf-badge is-' + confLvl + '" title="' + escapeHtml(confTip) + '">' + escapeHtml(confText) + '</span>' +
+              '<span class="gnd-conf-badge is-' + confLvl + '">' + escapeHtml(confText) + '</span>' +
+              wfPill +
               '<span class="gnd-port-kind">' + escapeHtml(KIND_LABELS[a.kind] || a.kind) + '</span>' +
               '<button type="button" class="btn btn-xs btn-ghost gnd-agg-del" data-idx="' + idx + '" title="移除此注入源">✕</button>' +
             '</div>' +
-            '<div class="gnd-port-meta mono">' + escapeHtml(a.layer + ' (' + fmtNum(a.x_mm, 1) + ', ' + fmtNum(a.y_mm, 1) + ' mm)') + (a.reason ? ' · ' + escapeHtml(a.reason) : '') + '</div>' +
-            (wfAssumed
-              ? '<div class="gnd-wf-assumed-bar">' +
-                  '<span class="gnd-wf-assumed-tag">默认假设波形（请核对确认）</span>' +
-                  '<button type="button" class="btn btn-xs btn-ghost gnd-agg-wf-ok" data-idx="' + idx + '" title="标记该端口波形参数已人工核对">确认波形</button>' +
-                '</div>'
-              : '') +
+            '<div class="gnd-port-meta mono">' + escapeHtml(a.layer + ' (' + fmtNum(a.x_mm, 1) + ', ' + fmtNum(a.y_mm, 1) + ' mm)') + (a.part_family ? (' · ' + escapeHtml(a.part_family)) : '') + '</div>' +
             '<div class="gnd-port-params">' +
               '<label class="gnd-mini-field"><span>波形</span><select class="gnd-agg-wf" data-idx="' + idx + '" title="选择注入激励波形">' +
                 '<option value="trapezoid" title="梯形开关脉冲"' + (a.waveform === 'trapezoid' ? ' selected' : '') + '>梯形开关脉冲</option>' +
@@ -531,12 +587,14 @@
           '</div>';
         }).join('');
 
-        const markWaveformConfirmed = (i, rerender) => {
+        const markWaveformEdited = (i) => {
           if (!gndState.aggressors[i]) return;
-          const wasAssumed = isAggWaveformAssumed(gndState.aggressors[i]);
           gndState.aggressors[i].waveform_assumed = false;
           gndState.aggressors[i].waveform_source = 'user';
-          if (rerender && wasAssumed) renderPortList();
+          gndState.aggressors[i].waveform_basis = '用户手动编辑波形参数';
+          const card = host.querySelector('[data-agg-idx="' + i + '"]');
+          const pill = card && card.querySelector('.ep-prov-pill');
+          if (pill) pill.outerHTML = gndProvPill('user', 'high', '用户手动编辑波形参数');
         };
 
         host.querySelectorAll('.gnd-agg-chk').forEach((el) => {
@@ -548,12 +606,6 @@
               renderPortList();
               scheduleField();
             }
-          });
-        });
-        host.querySelectorAll('.gnd-agg-wf-ok').forEach((el) => {
-          el.addEventListener('click', () => {
-            const i = Number(el.getAttribute('data-idx'));
-            markWaveformConfirmed(i, true);
           });
         });
         host.querySelectorAll('.gnd-agg-del').forEach((el) => {
@@ -573,28 +625,28 @@
         host.querySelectorAll('.gnd-agg-wf').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
-            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
+            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; gndState.portsDirty = true; markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-ipk').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; gndState.portsDirty = true; markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-fsw').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; gndState.portsDirty = true; markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-tr').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; gndState.portsDirty = true; markWaveformConfirmed(i, true); }
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; gndState.portsDirty = true; markWaveformEdited(i); }
           });
         });
         return;
@@ -605,20 +657,24 @@
           host.innerHTML = EDS.EmptyState({ title: '暂无敏感观测端', description: '请从下方选择 GND 焊盘添加敏感观测探针。' });
           return;
         }
-        host.innerHTML = gndState.victims.map((v, idx) =>
-          '<div class="gnd-port-card' + (v.enabled ? '' : ' disabled-port') + '">' +
+        host.innerHTML = gndState.victims.map((v, idx) => {
+          const vicSrc = v.victim_source || (v.port_id?.startsWith('vic_manual_') ? 'user' : 'heuristic_default');
+          const vicBasis = [v.victim_basis, v.datasheet_ref].filter(Boolean).join(' · ');
+          const vicPill = gndProvPill(vicSrc, v.victim_confidence, vicBasis);
+          return '<div class="gnd-port-card' + (v.enabled ? '' : ' disabled-port') + '" data-vic-idx="' + idx + '">' +
             '<div class="gnd-port-head">' +
               '<input type="checkbox" class="gnd-vic-chk" data-idx="' + idx + '"' + (v.enabled ? ' checked' : '') + ' title="参与曲线叠绘与耦合扫描" />' +
               '<span class="gnd-port-name" title="' + escapeHtml(v.label) + '">' + escapeHtml(v.label) + '</span>' +
+              vicPill +
               '<span class="gnd-port-kind">' + escapeHtml(KIND_LABELS[v.kind] || v.kind) + '</span>' +
               '<button type="button" class="btn btn-xs btn-ghost gnd-vic-del" data-idx="' + idx + '" title="移除此观测端">✕</button>' +
             '</div>' +
-            '<div class="gnd-port-meta mono">' + escapeHtml(v.layer + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm)') + (v.reason ? ' · ' + escapeHtml(v.reason) : '') + '</div>' +
+            '<div class="gnd-port-meta mono">' + escapeHtml(v.layer + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm)') + (v.part_family ? (' · ' + escapeHtml(v.part_family)) : '') + '</div>' +
             '<div class="gnd-port-params">' +
               '<label class="gnd-mini-field"><span>噪声预算 (mV)</span><input type="number" step="1" min="0.5" class="gnd-vic-bud" data-idx="' + idx + '" value="' + escapeHtml(v.noise_budget_mv) + '" /></label>' +
             '</div>' +
-          '</div>'
-        ).join('');
+          '</div>';
+        }).join('');
 
         host.querySelectorAll('.gnd-vic-chk').forEach((el) => {
           el.addEventListener('change', () => {
@@ -644,7 +700,15 @@
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.victims[i] && Number.isFinite(v) && v > 0) { gndState.victims[i].noise_budget_mv = v; gndState.portsDirty = true; }
+            if (gndState.victims[i] && Number.isFinite(v) && v > 0) {
+              gndState.victims[i].noise_budget_mv = v;
+              gndState.victims[i].victim_source = 'user';
+              gndState.victims[i].victim_basis = '用户手动设定噪声预算';
+              gndState.portsDirty = true;
+              const card = host.querySelector('[data-vic-idx="' + i + '"]');
+              const pill = card && card.querySelector('.ep-prov-pill');
+              if (pill) pill.outerHTML = gndProvPill('user', 'high', '用户手动设定噪声预算');
+            }
           });
         });
         return;
@@ -653,8 +717,7 @@
       // Tab 3: Auto-detected decoupling capacitors + ReturnStudy live full-band preview
       const decapsHtml = gndState.decaps.length === 0
         ? EDS.EmptyState({
-            title: '未检测到跨接电源与地的去耦电容',
-            description: '当前模型将自动采用层间介质分布电容 jωC 计算高频平面腔体响应；仍可在下方添加候选地孔进行 回流阻抗预览。',
+            title: '未检测到去耦电容',
           })
         : gndState.decaps.map((c) => {
             const hasOvr = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes)
@@ -663,22 +726,31 @@
             const curNf = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes) ? gndState.capOverridesNf[c.refdes] : c.capacitance_nf;
             const curEsr = Object.prototype.hasOwnProperty.call(gndState.capEsrOverridesMohm, c.refdes) ? gndState.capEsrOverridesMohm[c.refdes] : c.esr_mohm;
             const curEsl = Object.prototype.hasOwnProperty.call(gndState.capEslOverridesNh, c.refdes) ? gndState.capEslOverridesNh[c.refdes] : c.esl_nh;
+            const nomNf = Number(c.nominal_nf);
+            const effNf = Number(c.derated_nf ?? c.capacitance_nf);
+            const diel = String(c.dielectric || '').trim();
+            const capDerateLine = (Number.isFinite(nomNf) && nomNf > 0)
+              ? ('标称 ' + fmtNum(nomNf, 1) + ' nF → 有效 ' + fmtNum(Number.isFinite(effNf) && effNf > 0 ? effNf : nomNf, 1) + ' nF' + (diel ? (' (' + diel + ')') : ''))
+              : (diel ? ('介质 ' + diel) : '');
+            const decapPill = hasOvr
+              ? gndProvPill('user', 'high', '用户试算覆盖容值/ESR/ESL')
+              : gndProvPill(c.decap_source || (diel ? 'board_attribute' : 'package_template'), c.decap_confidence, c.decap_basis || '');
             return (
               '<div class="gnd-port-card' + (hasOvr ? ' is-modified' : '') + '">' +
                 '<div class="gnd-port-head">' +
                   '<span class="gnd-port-name mono" title="' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '">' + escapeHtml(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
+                  decapPill +
                   '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + EDS.frequency(c.srf_mhz == null ? null : c.srf_mhz * 1e6) + '</span>' +
                 '</div>' +
+                (capDerateLine ? ('<div class="gnd-port-meta mono">' + escapeHtml(capDerateLine) + '</div>') : '') +
                 '<div class="gnd-port-meta mono">' +
                   escapeHtml(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + EDS.inductance(c.esl_nh) + ' · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
                 '</div>' +
                 '<div class="gnd-port-meta">' + (c.unbound
                   ? '未接入本次扫描网格'
-                  : gndState.ident?.mounting_deferred
-                  ? '扫频时计算安装路径，当前为器件 ESL'
                   : c.mounting_area_mm2 > 0
-                  ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · ESL 已计入安装增量 ' + EDS.inductance(c.mounting_esl_nh)
-                  : '未提取安装回路，使用给定 ESL') + '</div>' +
+                  ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · 附加 ESL ' + EDS.inductance(c.mounting_esl_nh)
+                  : '') + '</div>' +
                 '<div class="gnd-decap-edit-row">' +
                   '<span class="field-label">试算容值(nF)</span>' +
                   '<input type="number" step="1" min="0" class="gnd-decap-nf-input" data-ref="' + escapeHtml(c.refdes) + '" value="' + escapeHtml(curNf) + '" />' +
@@ -712,15 +784,29 @@
             '<button type="button" class="btn btn-xs btn-primary" id="btnGndRunReturnStudy" data-ep-track="return_preview"' + (gndState.returnStudyBusy ? ' disabled' : '') + '>' + (gndState.returnStudyBusy ? '预览中…' : '全频段试算') + '</button>' +
           '</div>' +
           '<div class="gnd-decap-edit-row">' +
-            '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="0.5" id="gndPrevViaX" placeholder="10.0" /></label>' +
-            '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="0.5" id="gndPrevViaY" placeholder="5.0" /></label>' +
-            '<label class="gnd-mini-field"><span>孔径(mm)</span><input type="number" step="0.05" min="0.1" id="gndPrevViaDrill" value="' + escapeHtml(defTrialVia.drill_mm) + '" placeholder="' + escapeHtml(defTrialVia.drill_mm) + '" aria-label="候选孔孔径 (mm)" /></label>' +
+            '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="any" id="gndPrevViaX" placeholder="—" /></label>' +
+            '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="any" id="gndPrevViaY" placeholder="—" /></label>' +
+            '<label class="gnd-mini-field"><span>孔径(mm)</span><input type="number" step="any" min="0.1" id="gndPrevViaDrill" value="' + escapeHtml(defTrialVia.drill_mm) + '" placeholder="' + escapeHtml(defTrialVia.drill_mm) + '" aria-label="候选孔孔径 (mm)" /></label>' +
             '<button type="button" class="btn btn-xs" id="btnGndAddPreviewVia" data-ep-track="return_add_via">+ 加孔试算</button>' +
           '</div>' +
           viaListHtml +
         '</div>';
 
-      host.innerHTML = decapsHtml + viaBoxHtml;
+      host.innerHTML = viaBoxHtml + decapsHtml;
+      // Only prefill a trial point. It enters the comparison on explicit add.
+      const source = gndState.aggressors.find(a => a.enabled);
+      if (source && !gndState.portsDirty && hasViaData()) {
+        const grid = trialGrid(defTrialVia);
+        let nearest, distance = Infinity;
+        for (const site of grid?.allowed.values() || []) {
+          const d = Math.hypot(site.x_mm - source.x_mm, site.y_mm - source.y_mm);
+          if (d < distance) { nearest = site; distance = d; }
+        }
+        if (nearest) {
+          $('gndPrevViaX').value = nearest.x_mm;
+          $('gndPrevViaY').value = nearest.y_mm;
+        }
+      }
 
       host.querySelectorAll('.gnd-decap-nf-input').forEach((el) => {
         el.addEventListener('change', () => {
@@ -799,9 +885,7 @@
             showBanner('请输入有效的候选地孔 X / Y 坐标 (mm)。', 'warn');
             return;
           }
-          const finalDrill = dVal > 0 ? dVal : defSpec.drill_mm;
-          const finalPad = Math.max(defSpec.pad_mm, finalDrill * 2);
-          const addedVia = trialGrid({ drill_mm: finalDrill, pad_mm: finalPad })?.at(xVal, yVal);
+          const addedVia = trialGrid(getDefaultTrialViaSpec(dVal))?.at(xVal, yVal);
           if (!addedVia) {
             showBanner('请先完成扫描并输入可放孔网格内的坐标，孔位将吸附到网格中心。', 'warn');
             return;
@@ -852,8 +936,8 @@
         const hitTag = rs.study_cache_hit ? '复用分解' : '首次全频段分解';
         strip.innerHTML =
           '<strong>回流阻抗预览 (' + hitTag + ' · ' + fmtNum(rs.elapsed_ms, 1) + ' ms · ' + (rs.frequencies_hz || []).length + ' 频点)</strong>' +
-          '<span class="mono">激励 ' + escapeHtml(rs.preview_aggressor_id || '') + ' · 游标 |Z_loop|: ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ (Δ ' + (curSave >= 0 ? '降 ' : '升 ') + fmtNum(Math.abs(curSave || 0), 2) + ' mΩ)</span>' +
-          '<span class="mono" data-term="z_mag" tabindex="0">峰值 |Z|: ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
+          '<span class="mono">干扰源 ' + escapeHtml(gndState.aggressors.find(a => a.port_id === rs.preview_aggressor_id)?.refdes || rs.preview_aggressor_id || '') + ' · 游标 |Z_loop| ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ' + (Number.isFinite(curSave) ? ' · Δ ' + fmtNum(-curSave, 4) + ' mΩ' : '') + '</span>' +
+          '<span class="mono" data-term="z_mag" tabindex="0">全频段最大 |Z| ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
           '<span class="mono">残差 ' + (rs.max_residual != null ? Number(rs.max_residual).toExponential(1) : '--') + '</span>' +
           '<span class="spacer"></span>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">重置预览</button>';
@@ -999,6 +1083,7 @@
           esr_mohm: Object.keys(gndState.capEsrOverridesMohm).length ? gndState.capEsrOverridesMohm : undefined,
           esl_nh: Object.keys(gndState.capEslOverridesNh).length ? gndState.capEslOverridesNh : undefined,
           candidate_vias: gndState.previewVias,
+          reference_point: gndState.scanResult.reference_anchor,
           frequencies_hz: gndState.scanResult.frequencies_hz,
         }, guard);
         const data = await bridgeRequest(
@@ -1490,7 +1575,57 @@
       const wbBody = $('gndWbBody');
       if (wbBody && wbBody.classList) wbBody.classList.toggle('left-collapsed', collapsed);
       const btnToggle = $('btnGndToggleConsole');
-      if (btnToggle) btnToggle.textContent = collapsed ? '展开控制台' : '收起控制台';
+      if (btnToggle) {
+        // In curve view the map toolbar disappears with the left pane.
+        const anchor = collapsed && !expanded ? $('btnGndJumpRes') : $('btnGndNoise');
+        if (typeof anchor?.after === 'function') anchor.after(btnToggle);
+        else if (anchor?.parentNode && typeof anchor.parentNode.insertBefore === 'function') anchor.parentNode.insertBefore(btnToggle, anchor.nextSibling || null);
+        btnToggle.textContent = collapsed ? '展开控制台' : '收起控制台';
+        btnToggle.setAttribute('aria-expanded', String(!collapsed));
+      }
+    }
+
+    function setKpiCollapsed(collapsed) {
+      const panel = $('gndWorkbenchPanel');
+      if (panel) panel.classList.toggle('kpi-collapsed', Boolean(collapsed));
+      const btn = $('btnGndToggleKpi');
+      if (btn) {
+        btn.textContent = collapsed ? '展开指标' : '收起指标';
+        btn.setAttribute('aria-expanded', String(!collapsed));
+      }
+      scheduleField();
+    }
+
+    function setPortsPaneCollapsed(collapsed) {
+      const pane = $('gndConsolePane');
+      if (!pane) return;
+      const isCollapsed = Boolean(collapsed);
+      pane.classList.toggle('is-collapsed', isCollapsed);
+      const btn = $('btnGndTogglePorts');
+      if (btn) {
+        btn.textContent = isCollapsed ? '展开' : '收起';
+        btn.setAttribute('aria-expanded', String(!isCollapsed));
+      }
+      if (isCollapsed && $('gndMapPane')?.classList.contains('is-collapsed')) {
+        setMiniMapCollapsed(false);
+      }
+      scheduleField();
+    }
+
+    function setMiniMapCollapsed(collapsed) {
+      const map = $('gndMapPane');
+      if (!map || expanded) return;
+      const isCollapsed = Boolean(collapsed);
+      map.classList.toggle('is-collapsed', isCollapsed);
+      const btn = $('btnGndToggleMiniMap');
+      if (btn) {
+        btn.textContent = isCollapsed ? '展开' : '收起';
+        btn.setAttribute('aria-expanded', String(!isCollapsed));
+      }
+      if (isCollapsed && $('gndConsolePane')?.classList.contains('is-collapsed')) {
+        setPortsPaneCollapsed(false);
+      }
+      scheduleField();
     }
 
     function leaveField() {
@@ -1514,6 +1649,12 @@
       }
       setConsoleCollapsed(expanded);
       if (expanded) {
+        if (pane) pane.classList.remove('is-collapsed');
+        const btnMini = $('btnGndToggleMiniMap');
+        if (btnMini) {
+          btnMini.textContent = '收起';
+          btnMini.setAttribute('aria-expanded', 'true');
+        }
         const host = $('gndChartsHost');
         if (pane && host && host.parentElement && typeof host.parentElement.insertBefore === 'function') {
           host.parentElement.insertBefore(pane, host);
@@ -1827,12 +1968,20 @@
       info.hidden = !v;
       info.classList.toggle('is-trial', Boolean(v && v.candidate));
       if (v) {
-        const phase = Math.atan2(v.im, v.re) * 180 / Math.PI;
-        const currents = gndState.fieldView === 'before' ? [v.abs] : [v.baseline, v.abs];
+        const dispAbs = v.barrelAbs != null ? v.barrelAbs : v.abs;
+        const dispBase = v.barrelBase != null ? v.barrelBase : v.baseline;
+        const pRe = v.abs > 1e-6 ? v.re : (v.barrelRe != null ? v.barrelRe : v.re);
+        const pIm = v.abs > 1e-6 ? v.im : (v.barrelIm != null ? v.barrelIm : v.im);
+        const phase = Math.atan2(pIm, pRe) * 180 / Math.PI;
+        const currents = gndState.fieldView === 'before' ? [dispAbs] : [dispBase, dispAbs];
+        const sharePct = v.barrelSharePct != null ? v.barrelSharePct : (dispAbs * 100);
+        const tapNote = (v.barrelAbs != null && Math.abs(v.barrelAbs - v.abs) > 1e-4)
+          ? (' · 本层净汇流 ' + EDS.currents([v.abs]))
+          : '';
         $('gndViaDetails').textContent = (v.candidate ? '候选孔' : '地孔') + ' (' + v.x_mm.toFixed(2) + ', ' + v.y_mm.toFixed(2)
-          + ') mm · ' + v.other.map(formatLayerDisplay).join(' / ') + ' · 本层分流幅值 '
-          + EDS.currents(currents, ' → ') + ' · ' + fmtNum(v.abs * 100, 2) + '%'
-          + (v.abs > 1e-10 ? ' ∠' + phase.toFixed(1) + '°' : '');
+          + ') mm · ' + v.other.map(formatLayerDisplay).join(' / ') + ' · 孔筒分流 '
+          + EDS.currents(currents, ' → ') + ' · 过孔分担 ' + fmtNum(sharePct, 2) + '%' + tapNote
+          + (dispAbs > 1e-10 ? ' ∠' + phase.toFixed(1) + '°' : '');
       } else {
         $('gndViaDetails').textContent = $('gndViaDirection').textContent = '';
       }
@@ -2142,7 +2291,9 @@
         const via = flow?.nearestVia(px, py);
         if (via) {
           const kindLabel = via.candidate ? '候选地回流过孔' : 'GND 回流过孔';
-          return kindLabel + ' (' + gndNet + ') · ' + EDS.currents([via.abs]) + ' · ('
+          const dispI = via.barrelAbs != null ? via.barrelAbs : via.abs;
+          const shareTxt = via.barrelSharePct != null ? (' (' + fmtNum(via.barrelSharePct, 1) + '%)') : '';
+          return kindLabel + ' (' + gndNet + ') · ' + EDS.currents([dispI]) + shareTxt + ' · ('
             + Number(via.x_mm).toFixed(2) + ', ' + Number(via.y_mm).toFixed(2) + ') mm'
             + (via.id === selectedVia ? '' : ' · 单击查看方向');
         }
@@ -2340,6 +2491,12 @@
             list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
           }
         }).observe(list);
+        const canvasInner = $('gndFieldCanvas')?.parentElement;
+        if (canvasInner) {
+          new ResizeObserver(() => {
+            if (isFieldActive()) scheduleField();
+          }).observe(canvasInner);
+        }
       }
     }
 
@@ -2374,10 +2531,7 @@
       }
       if (!res || !res.curves) {
         host.innerHTML = EDS.EmptyState({
-          title: state.boardToken ? '已就绪，点击右上角「运行频域与噪声扫描」' : '尚未加载 PCB 板卡',
-          description: state.boardToken
-            ? ('将自动识别铜层 GND 攻击源与敏感端，执行 DC ~ ' + EDS.frequency(fmaxMhz * 1e6) + ' 分布 R(f)+jωL+jωC 求解并生成四组同步联动工程曲线。')
-            : '请先在左侧「物理」工作空间读取嘉立创 PCB 或导入本地板文件，再切换至此独立工作台。',
+          title: !state.boardToken ? '尚未加载 PCB' : gndState.busy ? '正在分析地回流…' : '待扫描',
         });
         return;
       }
@@ -2388,6 +2542,7 @@
       const freqMarkers = [];
       if (mk.rl_crossover_index != null) freqMarkers.push({ xIndex: mk.rl_crossover_index, label: 'f_RL 交越' });
       if (mk.srf_index != null) freqMarkers.push({ xIndex: mk.srf_index, label: '去耦 SRF' });
+      if (mk.shunt_crossover_index != null) freqMarkers.push({ xIndex: mk.shunt_crossover_index, label: '分流交越' });
       if (mk.antiresonance_index != null) freqMarkers.push({ xIndex: mk.antiresonance_index, label: '谐振峰' });
 
       const isSingle = gndState.viewMode !== 'grid' && gndState.viewMode !== 'matrix';
@@ -2426,7 +2581,7 @@
                   '<span class="gnd-port-name" title="' + escapeHtml(f.title) + '">' + escapeHtml(f.title) + '</span>' +
                   '<span class="mono">' + escapeHtml('实测 ' + f.measured + ' · 限值 ' + f.limit) + '</span>' +
                 '</div>' +
-                '<div class="gnd-port-meta">' + escapeHtml(f.explanation || '') + '</div>' +
+                '<div class="gnd-port-meta">' + escapeHtml(typeof stripStandardCitations === 'function' ? stripStandardCitations(f.explanation || '') : (f.explanation || '')) + '</div>' +
                 '<div class="cell-fix">建议：' + escapeHtml(f.fix_suggestion || '') + '</div>' +
               '</div>'
             ).join('');
@@ -2579,7 +2734,33 @@
       };
       const waves = (res.time_domain && res.time_domain.waveforms) || [];
       const wave = waves[gndState.waveIndex] || waves[0];
-      const sub3 = !wave && gndState.group3Sub === 'time' ? 'spectrum' : gndState.group3Sub;
+      const fdr = trc.freq_derating && trc.freq_derating.valid && Array.isArray(trc.freq_derating.series) && trc.freq_derating.series.length > 0
+        ? trc.freq_derating
+        : null;
+      const sub3 = (!wave && gndState.group3Sub === 'time')
+        ? 'spectrum'
+        : (!fdr && gndState.group3Sub === 'fsw_derating' ? 'spectrum' : gndState.group3Sub);
+      const fdrSwept = fdr && Array.isArray(fdr.swept_aggressor_ids) ? fdr.swept_aggressor_ids : [];
+      const fdrAggLabel = (id) => {
+        const a = (res.aggressors || []).find((x) => x && x.port_id === id);
+        return a ? (a.label || a.refdes || id) : id;
+      };
+      const fdrNominalHz = fdr && Number.isFinite(Number(fdr.nominal_fsw_mhz)) ? Number(fdr.nominal_fsw_mhz) * 1e6 : null;
+      const fdrNominalIdx = (fdr && fdrNominalHz && Array.isArray(fdr.fsw_hz) && fdr.fsw_hz.length)
+        ? fdr.fsw_hz.reduce((best, f, i) => (Math.abs(Math.log(f / fdrNominalHz)) < Math.abs(Math.log(fdr.fsw_hz[best] / fdrNominalHz)) ? i : best), 0)
+        : -1;
+      const fdrMetaHtml = fdr
+        ? '<div class="gnd-port-meta mono">' +
+            (fdrSwept.length ? escapeHtml('扫频源: ' + fdrSwept.slice(0, 3).map(fdrAggLabel).join('、') + (fdrSwept.length > 3 ? ' +' + (fdrSwept.length - 3) : '') + ' · ') : '') +
+            fdr.series.slice(0, 3).map((s) => {
+            const safeTxt = s.max_safe_fsw_mhz == null
+              ? '全频段超预算（建议降流至 ' + fmtNum(Number(s.safe_current_scale || 0) * 100, 1) + '%）'
+              : (s.derating_required
+                  ? ('需降频至 ≤ ' + EDS.frequency(s.max_safe_fsw_mhz * 1e6))
+                  : ('安全上限 ≥ ' + EDS.frequency(s.max_safe_fsw_mhz * 1e6)));
+            return escapeHtml((s.label || s.id) + ': ' + safeTxt);
+          }).join(' · ') + '</div>'
+        : '';
       const g3Html = waiting ? waiting : sub3 === 'time'
         ? '<select aria-label="地弹波形端口对" id="gndWavePair" class="gnd-wave-select" title="' + escapeHtml(wave.label || '地弹波形端口对') + '">' +
           waves.map((w, i) => '<option value="' + i + '" title="' + escapeHtml(w.label) + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
@@ -2608,6 +2789,23 @@
             height: chartH,
             interactiveFreq: false,
           })
+        : sub3 === 'fsw_derating' && fdr
+        ? GndCharts.render({
+            chartId: 'gnd_fsw_derating',
+            ariaLabel: '开关与时钟工作频率 f_sw 降频包络曲线',
+            xValues: fdr.fsw_hz || [],
+            xScale: 'log',
+            xFormat: 'freq',
+            xUnit: '工作频率 f_sw (Hz)',
+            yScale: 'linear',
+            yUnit: 'mV',
+            yMin: 0,
+            ...budgetOptions(fdr.series || []),
+            markers: fdrNominalIdx >= 0 ? [{ xIndex: fdrNominalIdx, label: '标称 f_sw' }] : [],
+            width: chartW,
+            height: timeH,
+            interactiveFreq: false,
+          }) + fdrMetaHtml
         : GndCharts.render({
             chartId: 'gnd_noise_spec',
             ariaLabel: '敏感端感应地弹噪声频谱曲线',
@@ -2627,7 +2825,7 @@
             interactiveFreq: true,
           });
 
-      const g3Title = '组3 · 敏感端地弹（时域波形 / 感应地弹频谱 / 上升时间 t_r 扫描）';
+      const g3Title = '组3 · 敏感端地弹（时域波形 / 感应地弹频谱 / t_r 扫描 / 降频曲线）';
       const card3 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
@@ -2635,7 +2833,8 @@
             '<div class="gnd-curve-actions">' +
               (wave ? '<button type="button" class="gnd-subtab' + (sub3 === 'time' ? ' active' : '') + '" data-g3sub="time" title="查看单周期带限时域地弹波形">时域波形</button>' : '') +
               '<button type="button" class="gnd-subtab' + (sub3 === 'spectrum' ? ' active' : '') + '" data-g3sub="spectrum" title="查看敏感端感应地弹频谱">地弹频谱</button>' +
-              '<button type="button" class="gnd-subtab' + (gndState.group3Sub === 'tr_sweep' ? ' active' : '') + '" data-term="tr_sweep" data-g3sub="tr_sweep" title="查看脉冲上升时间 t_r 敏感度扫描">t_r 扫描</button>' +
+              '<button type="button" class="gnd-subtab' + (sub3 === 'tr_sweep' ? ' active' : '') + '" data-term="tr_sweep" data-g3sub="tr_sweep" title="查看脉冲上升时间 t_r 敏感度扫描">t_r 扫描</button>' +
+              (fdr ? '<button type="button" class="gnd-subtab' + (sub3 === 'fsw_derating' ? ' active' : '') + '" data-g3sub="fsw_derating" title="查看开关/时钟频率 f_sw 降频包络与噪声预算安全频率上限">降频曲线</button>' : '') +
               '<button type="button" class="btn btn-xs" data-focus-view="' + (gndState.viewMode === 'group3' ? 'grid' : 'group3') + '" title="' + (gndState.viewMode === 'group3' ? '返回四组联动视图' : '放大查看组3曲线') + '">' + (gndState.viewMode === 'group3' ? '还原' : '放大') + '</button>' +
             '</div>' +
           '</div>' +
@@ -2706,7 +2905,10 @@
               '</span>'
             : '') +
         '</div>';
-      const g4Title = '组4 · 1 A 注入剖面 (' + (sp.path_label || '源→敏感端') + ')';
+      const g4RefNote = sp.reference_layer
+        ? (' · 参考层 ' + formatLayerDisplay(sp.reference_layer) + (Array.isArray(sp.gap_spans_mm) && sp.gap_spans_mm.length ? (' · 跨缝 ' + sp.gap_spans_mm.length + ' 处') : ''))
+        : '';
+      const g4Title = '组4 · 1 A 注入剖面 (' + (sp.path_label || '源→敏感端') + g4RefNote + ')';
       const card4 =
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
@@ -2733,6 +2935,7 @@
               clampLogZero: g4Scale === 'log',
               legendReadout: 'peak',
               fitSignal: true,
+              gapSpans: sp.gap_spans_mm || [],
               series: spSeries,
               width: chartW,
               height: chartH,
@@ -2885,12 +3088,58 @@
         resetReturnStudyPreview();
         gndState.identifiedToken = state.boardToken;
         gndState.ident = data;
+        const preserveManual = Boolean(o.preserveManual) && gndState.identifiedToken === run.board;
+        const prevUserAggs = preserveManual ? new Map(gndState.aggressors.filter(a => a && a.waveform_source === 'user').map(a => [a.port_id, a])) : new Map();
+        const prevManualAggs = preserveManual ? gndState.aggressors.filter(a => a && String(a.port_id || '').startsWith('agg_manual_')) : [];
+        const prevUserVics = preserveManual ? new Map(gndState.victims.filter(v => v && v.victim_source === 'user').map(v => [v.port_id, v])) : new Map();
+        const prevManualVics = preserveManual ? gndState.victims.filter(v => v && String(v.port_id || '').startsWith('vic_manual_')) : [];
         const aggMeta = (data && typeof data.aggressor_meta === 'object' && data.aggressor_meta) || {};
+        const vicMeta = (data && typeof data.victim_meta === 'object' && data.victim_meta) || {};
         gndState.aggressors = Array.isArray(data.aggressors)
-          ? data.aggressors.map((a) => Object.assign({}, (a && a.port_id && aggMeta[a.port_id]) || {}, a))
+          ? data.aggressors.map((a) => {
+              const merged = Object.assign({}, (a && a.port_id && aggMeta[a.port_id]) || {}, a);
+              const prev = a && a.port_id ? prevUserAggs.get(a.port_id) : null;
+              if (prev) {
+                merged.waveform = prev.waveform;
+                merged.current_peak_a = prev.current_peak_a;
+                merged.fundamental_mhz = prev.fundamental_mhz;
+                merged.rise_time_ns = prev.rise_time_ns;
+                merged.enabled = prev.enabled;
+                merged.waveform_assumed = false;
+                merged.waveform_source = 'user';
+                merged.waveform_basis = prev.waveform_basis || '用户手动编辑波形参数';
+              }
+              return merged;
+            })
           : [];
-        gndState.victims = Array.isArray(data.victims) ? data.victims.map((v) => Object.assign({}, v)) : [];
+        for (const ma of prevManualAggs) {
+          if (!gndState.aggressors.some(x => x.port_id === ma.port_id)) gndState.aggressors.push(ma);
+        }
+        gndState.victims = Array.isArray(data.victims)
+          ? data.victims.map((v) => {
+              const merged = Object.assign({}, (v && v.port_id && vicMeta[v.port_id]) || {}, v);
+              const prev = v && v.port_id ? prevUserVics.get(v.port_id) : null;
+              if (prev) {
+                merged.noise_budget_mv = prev.noise_budget_mv;
+                merged.enabled = prev.enabled;
+                merged.victim_source = 'user';
+                merged.victim_basis = prev.victim_basis || '用户手动设定噪声预算';
+              }
+              return merged;
+            })
+          : [];
+        for (const mv of prevManualVics) {
+          if (!gndState.victims.some(x => x.port_id === mv.port_id)) gndState.victims.push(mv);
+        }
         gndState.decaps = Array.isArray(data.decaps) ? data.decaps.map((d) => Object.assign({}, d)) : [];
+        // Older bridges can return only disabled candidates. Apply defaults
+        // once on identification, preserving subsequent manual edits.
+        for (const ports of [gndState.aggressors, gndState.victims]) {
+          if (ports.length && !ports.some(p => p.enabled)) {
+            const best = ports.reduce((a, b) => Number(b.confidence || 0) > Number(a.confidence || 0) ? b : a);
+            best.enabled = true;
+          }
+        }
         gndState.portsDirty = false;
         if ($('gndMeshInfo')) {
           $('gndMeshInfo').textContent =
@@ -3059,8 +3308,13 @@
         return null;
       }
       const board = state.boardToken;
-      if (!gndState.ident || gndState.identifiedToken !== board) {
-        const identified = await runAutoIdentify({ resetNet: true, autoScan: false });
+      const needIdentify = Boolean(o.reidentify) || !gndState.ident || gndState.identifiedToken !== board;
+      if (needIdentify) {
+        const identified = await runAutoIdentify({
+          resetNet: !gndState.ident || gndState.identifiedToken !== board,
+          autoScan: false,
+          preserveManual: o.reidentify ? Boolean(o.preserveManual) : false,
+        });
         if (!identified || board !== state.boardToken) return null;
       }
       const hasIdentifiedAggs = Array.isArray(gndState.aggressors) && gndState.aggressors.length > 0;
@@ -3079,7 +3333,13 @@
         }
         renderPortList();
         if (o.triggerSource !== 'auto') {
-          showBanner('当前未勾选任何噪声攻击源（低置信度候选默认不勾选），请先在左侧「攻击源注入」中核对并勾选至少 1 个注入源。', 'warn');
+          showBanner('请选择干扰源（至少启用一个），或重置识别后再扫描。', 'warn', {
+            actionLabel: '重置识别并扫描',
+            onAction: () => {
+              hideBanner();
+              runScan({ reidentify: true, preserveManual: false, forceRefresh: true });
+            },
+          });
         }
         return null;
       }
@@ -3215,7 +3475,7 @@
       }
       if (typeof downloadTextBlob === 'function') {
         downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_gnd_return_curves.csv', 'text/csv;charset=utf-8');
-        showBanner('已导出地回流频扫曲线 CSV（共 ' + freqs.length + ' 频点）。', 'ok');
+        showBanner('已导出地回流频扫曲线（共 ' + freqs.length + ' 频点）。', 'ok');
       }
     }
 
@@ -3251,7 +3511,7 @@
           confidence_level: 'high',
           waveform_assumed: true,
           waveform_source: 'heuristic_default',
-          reason: '手动添加的 GND 注入端（请核对默认激励波形参数）',
+          reason: '手动注入',
         });
       } else if (gndState.consoleTab === 'victims') {
         gndState.victims.push({
@@ -3279,19 +3539,27 @@
       const o = opts || {};
       const wasOpen = gndState.open;
       if (!wasOpen && typeof hideBanner === 'function') hideBanner();
+      const prevWs = (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
+        ? 'topology'
+        : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
+            ? 'silkscreen'
+            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
+                ? 'filter'
+                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
+                    ? 'about'
+                    : ((typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
+                        ? Router.current()
+                        : 'physics'))));
       TopologyWorkbench.close();
       if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
+      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       gndState.open = true;
-      if (o.focusSplitNet || o.expandField === false) expandField(false);
-      else if (o.expandField || !wasOpen) expandField(true);
+      if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
       if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
       renderAll();
       if (!wasOpen && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
-        const prevWs = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
-          ? Router.current()
-          : 'physics';
         EpTelemetry.trackWorkspaceSwitch(prevWs, 'gnd_return', o.focusSplitNet ? 'split_link' : 'rail');
       }
       ensureScan(o);
@@ -3343,6 +3611,55 @@
           },
         });
       }
+      const consolePane = $('gndConsolePane');
+      if (wbLeft && consolePane && !$('gndLeftSplitHandle') && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+        const vHandle = document.createElement('div');
+        vHandle.id = 'gndLeftSplitHandle';
+        vHandle.className = 'eds-splitter eds-splitter-v';
+        vHandle.title = '拖动调整端口列表与回流场预览高度（双击恢复默认）';
+        consolePane.insertAdjacentElement('afterend', vHandle);
+        EDS.attachSplitter(vHandle, {
+          direction: 'vertical',
+          targetEl: consolePane,
+          cssVar: '--gnd-console-h',
+          min: 96,
+          max: () => Math.max(160, Math.floor((wbLeft.clientHeight || 480) - 148)),
+          storageKey: 'eds.split.gndConsoleH',
+          onResize: () => {
+            scheduleField();
+          },
+        });
+      }
+      if ($('btnGndToggleKpi')) {
+        $('btnGndToggleKpi').addEventListener('click', () => {
+          const panel = $('gndWorkbenchPanel');
+          setKpiCollapsed(!panel?.classList.contains('kpi-collapsed'));
+        });
+      }
+      if ($('btnGndCloseAdv')) {
+        $('btnGndCloseAdv').addEventListener('click', () => {
+          const drawer = $('gndAdvSolverDrawer');
+          if (drawer) drawer.open = false;
+          scheduleField();
+        });
+      }
+      if ($('gndAdvSolverDrawer')) {
+        $('gndAdvSolverDrawer').addEventListener('toggle', () => {
+          scheduleField();
+        });
+      }
+      if ($('btnGndTogglePorts')) {
+        $('btnGndTogglePorts').addEventListener('click', () => {
+          const pane = $('gndConsolePane');
+          setPortsPaneCollapsed(!pane?.classList.contains('is-collapsed'));
+        });
+      }
+      if ($('btnGndToggleMiniMap')) {
+        $('btnGndToggleMiniMap').addEventListener('click', () => {
+          const map = $('gndMapPane');
+          setMiniMapCollapsed(!map?.classList.contains('is-collapsed'));
+        });
+      }
       $('btnGndStitch')?.addEventListener('click', () => {
         close();
         Router.navigate('physics');
@@ -3358,6 +3675,7 @@
         if (!el) continue;
         el.addEventListener('change', () => {
           gndState.portsDirty = true;
+          if (id === 'chkGndDecaps') renderPortSummary();
           if (id === 'gndFmaxSelect' || id === 'gndAdvFmaxHz') {
             const sp = scanParams();
             if ($('gndModelTag')) $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(sp.f_max_mhz * 1e6);
@@ -3372,8 +3690,10 @@
       if ($('btnGndRunScan')) {
         $('btnGndRunScan').addEventListener('click', () => runScan({ forceRefresh: gndState.portsDirty }));
       }
-      if ($('btnGndAutoIdentify')) {
-        $('btnGndAutoIdentify').addEventListener('click', () => runAutoIdentify({ resetNet: false, autoScan: false }));
+      if ($('btnGndResetPorts')) {
+        $('btnGndResetPorts').addEventListener('click', () => {
+          return runAutoIdentify({ resetNet: false, autoScan: Boolean(state.autoAnalyzeOnLoad), preserveManual: false });
+        });
       }
       if ($('btnGndExportCsv')) {
         $('btnGndExportCsv').addEventListener('click', exportCsv);
@@ -3405,6 +3725,16 @@
           });
         });
       }
+      $('gndPortSummary')?.querySelectorAll('[data-port-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (expanded) expandField(false);
+          setConsoleCollapsed(false);
+          cTabs?.querySelector('[data-gtab="' + btn.dataset.portTab + '"]')?.click();
+          const host = $('gndPortListHost');
+          if (host) host.scrollTop = btn.id === 'gndActiveCaps' ? host.querySelector('.gnd-via-preview-box')?.offsetHeight || 0 : 0;
+          scheduleField();
+        });
+      });
       const vTabs = $('gndViewTabs');
       if (vTabs) {
         vTabs.querySelectorAll('[data-gview]').forEach((b) => {
@@ -3472,6 +3802,7 @@
           gndState.aggressors = [];
           gndState.victims = [];
           gndState.decaps = [];
+          renderPortSummary();
         }
         if (gndState.layerBoardToken !== (state.boardToken || null)) {
           gndState.layerBoardToken = state.boardToken || null;
@@ -3528,6 +3859,9 @@
       close,
       invalidate,
       isOpen: () => gndState.open,
+      redraw: () => {
+        if (isFieldActive()) scheduleField();
+      },
       renderFieldCanvas,
       runAutoIdentify,
       runScan,
