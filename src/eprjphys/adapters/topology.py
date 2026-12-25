@@ -70,8 +70,11 @@ def topology_sources(
                 raise ValueError("当前 PCB 与工程中的板卡不匹配，请重新同步后解析拓扑。")
             doc = selected or primary_pcb(documents)
             board = load_document(path, doc)
+            # Never pass empty string "" as schematic_board: extract_project_pinout treats
+            # non-None "" as an explicit board_id filter and drops all schematic sheets.
+            schematic_board = (doc.board_id or "").strip() or None
             pins = extract_project_pinout(
-                path, board=board, include_pcb_parity=False, schematic_board=doc.board_id
+                path, board=board, include_pcb_parity=False, schematic_board=schematic_board
             )
             mode = "当前" if selected else "按器件数自动选择"
             note = f"工程包含 {len(documents)} 张 PCB，{mode} {doc.title or board.name}。"

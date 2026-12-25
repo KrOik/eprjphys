@@ -142,12 +142,17 @@ def device_intents_to_heat_sources(
     default_footprint_mm: float = _DEFAULT_DEVICE_FOOTPRINT_MM,
     strict: bool = False,
 ) -> list[HeatSourceSpec]:
-    """Map `dissipation_w > 0` device intents to rectangular heat sources on the board.
+    """Map `dissipation_w > 0` device intents to JEDEC 2R / surface heat sources on the board.
 
-    The heat region is the bounding box of the device's pads (on the copper layer carrying most
-    of its pads); without pads, a `default_footprint_mm` square at the component origin is used.
-    Devices that cannot be located are skipped, or raise `ValueError` when `strict=True`.
+    Preserves full 2R thermal network parameters (`theta_jb_c_per_w`, `theta_jc_c_per_w`,
+    `heatsink_rth_c_per_w`, `tj_max_c`, `theta_ja_c_per_w`, `epad_region`, `body_area_mm2`, and
+    `package_family` / footprint template auto-matching). When neither `footprint_size_mm` nor a
+    package template is matched, uses the exact pad bounding box (or a `default_footprint_mm`
+    square at the component origin when padless).
     """
+    from eprjphys.core.thermal_packages import get_package_template, match_package_template
+    from eprjphys.solvers.thermal_25d import _detect_epad_pad
+
     if default_footprint_mm <= 0.0:
         raise ValueError("default_footprint_mm must be positive.")
     copper_names = _copper_layer_names(board)
@@ -162,21 +167,16 @@ def device_intents_to_heat_sources(
             continue
         pads = [p for p in board.pads if p.refdes == dev.refdes]
         comp = next((c for c in board.components if c.refdes == dev.refdes), None)
+        if not pads and comp is None:
+            if strict:
+                raise ValueError(f"Device {dev.refdes!r} has no pads or component on the board.")
+            continue
 
-        if pads:
-            min_x = min(p.x_mm - 0.5 * max(p.width_mm, 0.0) for p in pads)
-            max_x = max(p.x_mm + 0.5 * max(p.width_mm, 0.0) for p in pads)
-            min_y = min(p.y_mm - 0.5 * max(p.height_mm, 0.0) for p in pads)
-            max_y = max(p.y_mm + 0.5 * max(p.height_mm, 0.0) for p in pads)
-            region = (
-                0.5 * (min_x + max_x),
-                0.5 * (min_y + max_y),
-                max_x - min_x,
-                max_y - min_y,
-            )
+        if dev.layer and dev.layer in copper_set:
+            layer = dev.layer
+        elif pads:
             layer_counts = Counter(p.layer for p in pads if p.layer in copper_set)
             if layer_counts:
-                # Deterministic: most pads first, then stackup order.
                 layer = min(
                     layer_counts,
                     key=lambda name: (-layer_counts[name], copper_names.index(name)),
@@ -185,13 +185,110 @@ def device_intents_to_heat_sources(
                 layer = comp.layer
             else:
                 layer = copper_names[0]
-        elif comp is not None:
-            region = (comp.x_mm, comp.y_mm, default_footprint_mm, default_footprint_mm)
-            layer = comp.layer if comp.layer in copper_set else copper_names[0]
         else:
-            if strict:
-                raise ValueError(f"Device {dev.refdes!r} has no pads or component on the board.")
-            continue
+            assert comp is not None
+            layer = comp.layer if comp.layer in copper_set else copper_names[0]
+
+        layer_pads = [p for p in pads if p.layer == layer] or pads
+        epad_pad = _detect_epad_pad(layer_pads, comp) if layer_pads else None
+
+        template = None
+        if dev.package_family and dev.package_family.strip():
+            try:
+                template = get_package_template(dev.package_family.strip())
+            except KeyError:
+                template = match_package_template(
+                    dev.package_family.strip(),
+                    pad_count=len(layer_pads) if layer_pads else None,
+                    has_large_center_pad=epad_pad is not None,
+                )
+        if template is None and comp is not None:
+            fp_str = (comp.footprint_name or comp.footprint or "").strip()
+            if fp_str:
+                template = match_package_template(
+                    fp_str,
+                    pad_count=len(layer_pads) if layer_pads else None,
+                    has_large_center_pad=epad_pad is not None,
+                )
+
+        theta_jb = dev.theta_jb_c_per_w
+        theta_jc = dev.theta_jc_c_per_w
+        heatsink_rth = dev.heatsink_rth_c_per_w
+        tj_max = dev.tj_max_c
+        theta_ja = dev.theta_ja_c_per_w
+        body_area_mm2: float | None = None
+
+        if template is not None:
+            if theta_jb is None:
+                theta_jb = float(template.theta_jb_c_per_w)
+            if theta_jc is None:
+                theta_jc = float(template.theta_jc_top_c_per_w)
+            if tj_max is None:
+                tj_max = float(template.default_tj_max_c)
+            bl_mm, bw_mm = float(template.body_size_mm[0]), float(template.body_size_mm[1])
+            h_pkg_mm = min(1.5, 0.35 * math.sqrt(max(bl_mm * bw_mm, 1.0)))
+            body_area_mm2 = float(bl_mm * bw_mm + 2.0 * (bl_mm + bw_mm) * h_pkg_mm)
+
+        fp_size = dev.footprint_size_mm
+        if fp_size is not None and fp_size[0] > 0.0 and fp_size[1] > 0.0:
+            if comp is not None:
+                cx, cy = float(comp.x_mm), float(comp.y_mm)
+            else:
+                cx = sum(p.x_mm for p in pads) / len(pads)
+                cy = sum(p.y_mm for p in pads) / len(pads)
+            region = (cx, cy, float(fp_size[0]), float(fp_size[1]))
+            if body_area_mm2 is None:
+                body_area_mm2 = float(fp_size[0]) * float(fp_size[1])
+        elif pads:
+            min_x = min(p.x_mm - 0.5 * max(p.width_mm, 0.0) for p in pads)
+            max_x = max(p.x_mm + 0.5 * max(p.width_mm, 0.0) for p in pads)
+            min_y = min(p.y_mm - 0.5 * max(p.height_mm, 0.0) for p in pads)
+            max_y = max(p.y_mm + 0.5 * max(p.height_mm, 0.0) for p in pads)
+            if template is not None:
+                b0, b1 = float(template.body_size_mm[0]), float(template.body_size_mm[1])
+                b_long, b_short = max(b0, b1), min(b0, b1)
+                p_cx = [float(p.x_mm) for p in pads]
+                p_cy = [float(p.y_mm) for p in pads]
+                bw, bh = (
+                    (b_long, b_short)
+                    if (max(p_cx) - min(p_cx)) >= (max(p_cy) - min(p_cy))
+                    else (b_short, b_long)
+                )
+                bcx = float(comp.x_mm) if comp is not None else 0.5 * (min_x + max_x)
+                bcy = float(comp.y_mm) if comp is not None else 0.5 * (min_y + max_y)
+                if abs(bcx - 0.5 * (min_x + max_x)) <= max(bw, max_x - min_x) and abs(
+                    bcy - 0.5 * (min_y + max_y)
+                ) <= max(bh, max_y - min_y):
+                    min_x = min(min_x, bcx - 0.5 * bw)
+                    max_x = max(max_x, bcx + 0.5 * bw)
+                    min_y = min(min_y, bcy - 0.5 * bh)
+                    max_y = max(max_y, bcy + 0.5 * bh)
+            region = (
+                0.5 * (min_x + max_x),
+                0.5 * (min_y + max_y),
+                max_x - min_x,
+                max_y - min_y,
+            )
+        elif template is not None:
+            assert comp is not None
+            region = (
+                float(comp.x_mm),
+                float(comp.y_mm),
+                float(template.body_size_mm[0]),
+                float(template.body_size_mm[1]),
+            )
+        else:
+            assert comp is not None
+            region = (comp.x_mm, comp.y_mm, default_footprint_mm, default_footprint_mm)
+
+        epad_region: tuple[float, float, float, float] | None = None
+        if epad_pad is not None and template is not None and template.has_exposed_pad:
+            epad_region = (
+                float(epad_pad.x_mm),
+                float(epad_pad.y_mm),
+                max(float(epad_pad.width_mm), 0.1),
+                max(float(epad_pad.height_mm), 0.1),
+            )
 
         sources.append(
             HeatSourceSpec(
@@ -199,6 +296,15 @@ def device_intents_to_heat_sources(
                 layer=layer,
                 region=region,
                 power_w=float(power),
+                theta_jb_c_per_w=float(theta_jb) if theta_jb is not None else None,
+                theta_jc_c_per_w=float(theta_jc) if theta_jc is not None else None,
+                heatsink_rth_c_per_w=float(heatsink_rth) if heatsink_rth is not None else None,
+                tj_max_c=float(tj_max) if tj_max is not None else None,
+                body_area_mm2=body_area_mm2,
+                epad_region=epad_region,
+                theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
+                jesd51_footprint_coupling=theta_jb is not None,
+                leadframe_kt_w_per_k=0.011 if template is not None else 0.0,
             )
         )
     return sources

@@ -1,0 +1,683 @@
+"""Unified datasheet-verified component calibration catalog and fast MPN matcher.
+
+Every numerical parameter in the embedded catalog originates from a real
+manufacturer datasheet (cited via ``datasheet_ref`` and ``source_url``).
+Unverified parameters are omitted rather than fabricated.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from importlib.resources import files
+from typing import Any
+
+# Unified provenance taxonomy shared across Backend -> HTTP JSON -> UI.
+VALID_PROVENANCE_SOURCES: frozenset[str] = frozenset(
+    {
+        "user",
+        "board_attribute",
+        "schematic_divider",
+        "datasheet_catalog",
+        "interface_profile",
+        "power_tree_derived",
+        "package_template",
+        "heuristic_default",
+    }
+)
+VALID_CONFIDENCE_LEVELS: frozenset[str] = frozenset({"high", "medium", "low"})
+
+_REGULATOR_CATEGORIES: frozenset[str] = frozenset(
+    {"ldo", "power_regulator", "load_switch", "charger_pmic", "usb_pd"}
+)
+_LOAD_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "mcu_soc",
+        "fpga",
+        "memory",
+        "eth_phy",
+        "rf_wireless",
+        "usb_bridge",
+        "transceiver",
+        "analog_adc_dac",
+        "opamp_vref",
+        "sensor",
+        "audio",
+        "motor_gate_driver",
+    }
+)
+_AGGRESSOR_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "power_regulator",
+        "motor_gate_driver",
+        "eth_phy",
+        "usb_bridge",
+        "transceiver",
+        "clock_osc",
+        "diode_mosfet",
+        "charger_pmic",
+    }
+)
+_VICTIM_CATEGORIES: frozenset[str] = frozenset(
+    {"analog_adc_dac", "opamp_vref", "sensor", "audio", "rf_wireless", "clock_osc"}
+)
+_PASSIVE_CATEGORIES: frozenset[str] = frozenset(
+    {"passive_mlcc", "passive_ferrite", "passive_inductor"}
+)
+_ESD_CATEGORIES: frozenset[str] = frozenset({"esd_tvs"})
+_ACTIVE_IC_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "ldo",
+        "power_regulator",
+        "load_switch",
+        "charger_pmic",
+        "usb_pd",
+        "mcu_soc",
+        "fpga",
+        "memory",
+        "eth_phy",
+        "rf_wireless",
+        "usb_bridge",
+        "transceiver",
+        "analog_adc_dac",
+        "opamp_vref",
+        "sensor",
+        "audio",
+        "motor_gate_driver",
+    }
+)
+
+_MPN_ATTR_KEYS: tuple[str, ...] = (
+    "mpn",
+    "manufacturerpart",
+    "manufacturerpartnumber",
+    "model",
+    "型号",
+    "partnumber",
+    "device",
+)
+_DESC_ATTR_KEYS: tuple[str, ...] = (
+    "partname",
+    "productname",
+    "lcscpartname",
+    "商品名称",
+    "商品名",
+    "description",
+    "描述",
+    "comment",
+)
+_PASSIVE_RC_REF_RE = re.compile(r"^[RC]\d+", re.I)
+_CAP_REF_RE = re.compile(r"^C\d+", re.I)
+_REGEX_META_RE = re.compile(r"\\b|\\w\*|\\w\+|\\d\+|\(\?:|\(\?!|\(\?=|[\\()\[\]?*+^$|.]")
+
+
+@dataclass(frozen=True, slots=True)
+class ProvenanceField:
+    """Unified per-field provenance wrapper matching ``{value, source, confidence, basis}``."""
+
+    value: Any
+    source: str
+    confidence: str
+    basis: str
+
+    def __post_init__(self) -> None:
+        if self.confidence not in VALID_CONFIDENCE_LEVELS:
+            raise ValueError(
+                f"Invalid confidence {self.confidence!r}; expected one of "
+                f"{sorted(VALID_CONFIDENCE_LEVELS)}"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "value": self.value,
+            "source": self.source,
+            "confidence": self.confidence,
+            "basis": self.basis,
+        }
+
+
+def make_provenance(value: Any, source: str, confidence: str, basis: str) -> dict[str, Any]:
+    """Build a unified provenance dict ``{value, source, confidence, basis}``."""
+    return ProvenanceField(
+        value=value,
+        source=source,
+        confidence=confidence,
+        basis=basis,
+    ).to_dict()
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentSpecMatch:
+    """Datasheet-backed component match from the embedded calibration catalog."""
+
+    entry_id: str
+    canonical_name: str
+    family: str
+    manufacturer: str
+    category: str
+    roles: tuple[str, ...]
+    topology: str | None
+    params: dict[str, Any]
+    thermal: dict[str, Any]
+    notes: str
+    datasheet_ref: str
+    source_url: str
+    verification_level: str
+    matched_pattern: str
+    matched_text: str
+    match_field: str
+    confidence: str
+
+    def provenance(
+        self,
+        param_key: str | None = None,
+        *,
+        value: Any = None,
+        basis: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a unified ``{value, source, confidence, basis}`` provenance dict for a field."""
+        if value is None and param_key is not None:
+            if param_key in self.params:
+                value = self.params[param_key]
+            elif param_key in self.thermal:
+                value = self.thermal[param_key]
+        if basis is None:
+            detail = f"{param_key}={value}" if param_key is not None else self.canonical_name
+            basis = f"{self.canonical_name} ({self.datasheet_ref}): {detail}"
+        return make_provenance(
+            value=value,
+            source="datasheet_catalog",
+            confidence=self.confidence,
+            basis=basis,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledEntry:
+    entry: dict[str, Any]
+    regex: re.Pattern[str]
+    aliases_upper: frozenset[str]
+    literal_specificity: int
+    is_datasheet_verified: bool
+
+
+def _literal_specificity(pattern: str, part_family: str) -> int:
+    """Estimate literal specificity of a regex pattern so specific MPNs beat broad prefixes."""
+    stripped = _REGEX_META_RE.sub("", pattern)
+    return max(len(stripped), len(part_family.strip()))
+
+
+def _norm_token(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip()).upper()
+
+
+@lru_cache(maxsize=1)
+def _load_catalog_payload() -> dict[str, Any]:
+    raw = files("eprjphys.core.data").joinpath("datasheet_catalog.json").read_text(encoding="utf-8")
+    return json.loads(raw)
+
+
+@lru_cache(maxsize=1)
+def _compiled_catalog() -> tuple[tuple[_CompiledEntry, ...], dict[str, _CompiledEntry]]:
+    payload = _load_catalog_payload()
+    compiled: list[_CompiledEntry] = []
+    alias_index: dict[str, _CompiledEntry] = {}
+    for raw_entry in payload.get("entries", ()):
+        pattern_str = str(raw_entry["mpn_regex"])
+        rx = re.compile(pattern_str, re.I)
+        aliases = frozenset(_norm_token(a) for a in raw_entry.get("aliases", ()) if str(a).strip())
+        item = _CompiledEntry(
+            entry=raw_entry,
+            regex=rx,
+            aliases_upper=aliases,
+            literal_specificity=_literal_specificity(pattern_str, str(raw_entry["part_family"])),
+            is_datasheet_verified=raw_entry.get("verification_level") == "datasheet_verified",
+        )
+        compiled.append(item)
+        for alias in aliases:
+            prev = alias_index.get(alias)
+            if prev is None or item.literal_specificity > prev.literal_specificity:
+                alias_index[alias] = item
+    # Pre-sort by descending specificity so ties break deterministically.
+    compiled.sort(
+        key=lambda x: (x.is_datasheet_verified, x.literal_specificity, x.entry["id"]),
+        reverse=True,
+    )
+    return tuple(compiled), alias_index
+
+
+def catalog_entries() -> tuple[dict[str, Any], ...]:
+    """Return all raw datasheet-verified catalog entries."""
+    compiled, _ = _compiled_catalog()
+    return tuple(item.entry for item in compiled)
+
+
+def catalog_summary() -> dict[str, Any]:
+    """Return summary counts and schema metadata for the embedded calibration catalog."""
+    payload = _load_catalog_payload()
+    entries = payload.get("entries", ())
+    by_category: dict[str, int] = {}
+    by_verification: dict[str, int] = {}
+    for entry in entries:
+        cat = str(entry.get("category", "unknown"))
+        by_category[cat] = by_category.get(cat, 0) + 1
+        lvl = str(entry.get("verification_level", "unknown"))
+        by_verification[lvl] = by_verification.get(lvl, 0) + 1
+    return {
+        "schema_version": str(payload.get("schema_version", "1.0")),
+        "total_entries": len(entries),
+        "counts_by_category": dict(sorted(by_category.items())),
+        "counts_by_verification_level": dict(sorted(by_verification.items())),
+    }
+
+
+def _extract_attr_fields(attributes: Mapping[str, Any] | None) -> tuple[str, str]:
+    if not attributes:
+        return "", ""
+    norm_attrs: dict[str, str] = {}
+    for key, val in attributes.items():
+        if val is None or isinstance(val, (dict, list, tuple)):
+            continue
+        nk = re.sub(r"[ _-]", "", str(key)).lower()
+        text = str(val).strip()
+        if text and nk not in norm_attrs:
+            norm_attrs[nk] = text
+    # Also flatten nested JLC "device" attribute dict if present.
+    nested_dev = attributes.get("device")
+    if isinstance(nested_dev, Mapping):
+        for key, val in nested_dev.items():
+            if val is None or isinstance(val, (dict, list, tuple)):
+                continue
+            nk = re.sub(r"[ _-]", "", str(key)).lower()
+            text = str(val).strip()
+            if text and nk not in norm_attrs:
+                norm_attrs[nk] = text
+    mpn_parts = [norm_attrs[k] for k in _MPN_ATTR_KEYS if k in norm_attrs]
+    desc_parts = [norm_attrs[k] for k in _DESC_ATTR_KEYS if k in norm_attrs]
+    return " ".join(dict.fromkeys(mpn_parts)), " ".join(dict.fromkeys(desc_parts))
+
+
+def _unpack_component_args(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> tuple[str, str, str, str, str, str, Mapping[str, Any] | None]:
+    if component is not None:
+        refdes = refdes or str(getattr(component, "refdes", "") or "")
+        value = value or str(getattr(component, "value", "") or "")
+        footprint = (
+            footprint
+            or str(getattr(component, "footprint_name", "") or "")
+            or str(getattr(component, "footprint", "") or "")
+        )
+        name = name or str(getattr(component, "part_class", "") or "")
+        if attributes is None:
+            attributes = getattr(component, "attributes", None)
+    return refdes, value, mpn, name, footprint, description, attributes
+
+
+def _should_reject_by_refdes(
+    refdes: str,
+    entry: dict[str, Any],
+    matched_text: str,
+    match_field: str,
+) -> bool:
+    ref = refdes.strip()
+    if not ref:
+        return False
+    # Guard marking-only alias '662K' against matching a 662kOhm resistor (R*) or cap (C*).
+    if (
+        entry["id"] == "ldo_xc6206_662k"
+        and _PASSIVE_RC_REF_RE.match(ref)
+        and matched_text.strip().upper() == "662K"
+    ):
+        return True
+    # Guard physical capacitors (C*) against matching active ICs via noisy description/footprint.
+    return bool(
+        _CAP_REF_RE.match(ref)
+        and entry.get("category") in _ACTIVE_IC_CATEGORIES
+        and match_field not in {"mpn"}
+    )
+
+
+def _confidence_for(match_field: str, is_exact_alias: bool, is_datasheet_verified: bool) -> str:
+    if match_field in {"mpn", "attr_mpn", "value", "name"}:
+        if is_datasheet_verified:
+            return "high"
+        return "high" if is_exact_alias else "medium"
+    if match_field == "description":
+        return "medium" if is_datasheet_verified else "low"
+    return "low"
+
+
+def _build_match(
+    compiled: _CompiledEntry,
+    matched_text: str,
+    match_field: str,
+    is_exact_alias: bool,
+) -> ComponentSpecMatch:
+    entry = compiled.entry
+    return ComponentSpecMatch(
+        entry_id=str(entry["id"]),
+        canonical_name=str(entry["part_family"]),
+        family=str(entry["part_family"]),
+        manufacturer=str(entry.get("manufacturer", "")),
+        category=str(entry["category"]),
+        roles=tuple(str(r) for r in entry.get("roles", ())),
+        topology=entry.get("topology"),
+        params=dict(entry.get("electrical") or {}),
+        thermal=dict(entry.get("thermal") or {}),
+        notes=str(entry.get("notes", "")),
+        datasheet_ref=str(entry.get("datasheet_ref", "")),
+        source_url=str(entry.get("source_url", "")),
+        verification_level=str(entry.get("verification_level", "datasheet_verified")),
+        matched_pattern=str(entry["mpn_regex"]),
+        matched_text=matched_text,
+        match_field=match_field,
+        confidence=_confidence_for(match_field, is_exact_alias, compiled.is_datasheet_verified),
+    )
+
+
+def match_component_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Match a board component against the datasheet-verified calibration catalog.
+
+    Fields are searched in priority order (``mpn`` -> attribute MPN -> ``value`` ->
+    ``name`` -> ``description`` -> ``footprint``). Within a field, exact aliases and
+    higher-specificity MPN patterns take precedence over broader prefixes.
+    """
+    refdes, value, mpn, name, footprint, description, attributes = _unpack_component_args(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    attr_mpn, attr_desc = _extract_attr_fields(attributes)
+    desc_combined = " ".join(p for p in (description, attr_desc) if p and str(p).strip())
+
+    candidates: list[tuple[str, str]] = [
+        ("mpn", str(mpn or "").strip()),
+        ("attr_mpn", attr_mpn.strip()),
+        ("value", str(value or "").strip()),
+        ("name", str(name or "").strip()),
+        ("description", desc_combined.strip()),
+        ("footprint", str(footprint or "").strip()),
+    ]
+
+    compiled_entries, alias_index = _compiled_catalog()
+
+    for field_name, raw_text in candidates:
+        if not raw_text:
+            continue
+        norm = _norm_token(raw_text)
+
+        # 1. Fast O(1) exact alias match on full field value.
+        exact = alias_index.get(norm)
+        if exact is not None and not _should_reject_by_refdes(
+            refdes, exact.entry, raw_text, field_name
+        ):
+            return _build_match(exact, raw_text, field_name, is_exact_alias=True)
+
+        # 2. Compiled regex scan with specificity ranking.
+        best_score: tuple[int, int, int, int, str] | None = None
+        best_tuple: tuple[_CompiledEntry, str, bool] | None = None
+        for item in compiled_entries:
+            m = item.regex.search(raw_text)
+            if not m:
+                continue
+            matched_text = m.group(0)
+            if _should_reject_by_refdes(refdes, item.entry, matched_text, field_name):
+                continue
+            is_alias_token = _norm_token(matched_text) in item.aliases_upper
+            score = (
+                1 if is_alias_token else 0,
+                len(matched_text),
+                item.literal_specificity,
+                1 if item.is_datasheet_verified else 0,
+                item.entry["id"],
+            )
+            if best_score is None or score > best_score:
+                best_score = score
+                best_tuple = (item, matched_text, is_alias_token)
+
+        if best_tuple is not None:
+            return _build_match(best_tuple[0], best_tuple[1], field_name, best_tuple[2])
+
+    return None
+
+
+def lookup_regulator_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is a regulator / power source IC."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if spec.category in _REGULATOR_CATEGORIES or "source" in spec.roles:
+        return spec
+    return None
+
+
+def lookup_load_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is an electrical load IC."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if "load" in spec.roles or spec.category in _LOAD_CATEGORIES:
+        return spec
+    return None
+
+
+def lookup_aggressor_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is a noise/switching aggressor."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if (
+        "aggressor" in spec.roles
+        or "clock" in spec.roles
+        or spec.category in _AGGRESSOR_CATEGORIES
+    ):
+        return spec
+    return None
+
+
+def lookup_victim_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is a sensitive noise victim."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if "victim" in spec.roles or spec.category in _VICTIM_CATEGORIES:
+        return spec
+    return None
+
+
+def lookup_passive_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is a passive/magnetic/decoupling part."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if (
+        spec.category in _PASSIVE_CATEGORIES
+        or "decoupling" in spec.roles
+        or "series_link" in spec.roles
+    ):
+        return spec
+    return None
+
+
+def lookup_esd_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part is an ESD/TVS/fuse protection part."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None:
+        return None
+    if spec.category in _ESD_CATEGORIES or "protection" in spec.roles:
+        return spec
+    return None
+
+
+def lookup_thermal_spec(
+    refdes: str = "",
+    value: str = "",
+    mpn: str = "",
+    name: str = "",
+    footprint: str = "",
+    description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    *,
+    component: Any = None,
+) -> ComponentSpecMatch | None:
+    """Return a ``ComponentSpecMatch`` if the matched part carries datasheet thermal metadata."""
+    spec = match_component_spec(
+        refdes=refdes,
+        value=value,
+        mpn=mpn,
+        name=name,
+        footprint=footprint,
+        description=description,
+        attributes=attributes,
+        component=component,
+    )
+    if spec is None or not spec.thermal:
+        return None
+    if (
+        spec.thermal.get("theta_ja_c_per_w") is not None
+        or spec.thermal.get("tj_max_c") is not None
+        or spec.thermal.get("packages")
+    ):
+        return spec
+    return None
