@@ -52,16 +52,49 @@ class PlaneStack:
     pairs: list[dict]
     via_segments: tuple[tuple[str, str, int, int], ...] = ()
 
-    def port(self, layer: int, row: int, col: int, net: str = "") -> int:
+    def port(
+        self,
+        layer: int,
+        row: int,
+        col: int,
+        net: str = "",
+        *,
+        max_radius_cells: int = 0,
+    ) -> int:
         """Pick a physical power node at the port. Never cross to an unrelated rail."""
-        ids = self.rail_id[:, row, col]
-        if net in self.rails:
-            ids = np.where(ids == self.rails.index(net) + 1, ids, 0)
-        choices = np.flatnonzero(ids)
-        if not len(choices):
+        if net and net not in self.rails:
             return -1
-        nearest = choices[np.argmin(abs(choices - layer))]
-        return int(self.nodes[nearest, row, col])
+        target = self.rails.index(net) + 1 if net else 0
+        ids = self.rail_id[:, row, col]
+        if target:
+            ids = np.where(ids == target, ids, 0)
+        choices = np.flatnonzero(ids)
+        if len(choices):
+            nearest = choices[np.argmin(abs(choices - layer))]
+            return int(self.nodes[nearest, row, col])
+        if max_radius_cells > 0:
+            _, ny, nx = self.rail_id.shape
+            r0 = max(0, row - max_radius_cells)
+            r1 = min(ny - 1, row + max_radius_cells)
+            c0 = max(0, col - max_radius_cells)
+            c1 = min(nx - 1, col + max_radius_cells)
+            sub = self.rail_id[:, r0 : r1 + 1, c0 : c1 + 1]
+            mask = (sub == target) if target else (sub > 0)
+            ll, rr, cc = np.nonzero(mask)
+            if len(ll):
+                dr = (rr + r0) - row
+                dc = (cc + c0) - col
+                d2 = dr * dr + dc * dc
+                within = d2 <= max_radius_cells * max_radius_cells
+                if np.any(within):
+                    ll = ll[within]
+                    rr = rr[within] + r0
+                    cc = cc[within] + c0
+                    d2 = d2[within]
+                    order = np.lexsort((np.abs(ll - layer), d2))
+                    pick = int(order[0])
+                    return int(self.nodes[ll[pick], rr[pick], cc[pick]])
+        return -1
 
 
 def build_planes(
@@ -216,11 +249,13 @@ class SheetCoupling:
     j: np.ndarray
     stamp_u: np.ndarray
     stamp_v: np.ndarray
+    is_x: np.ndarray = None  # type: ignore[assignment]
 
     @classmethod
     def build(cls, coords, u, v, geom, gaps):
         # A column is identified by grid position and edge direction. Group
         # parallel faces in NumPy so setup doesn't allocate a tuple per face.
+        is_x = np.asarray(coords[v, 2] != coords[u, 2], dtype=bool) if len(u) else np.empty(0, bool)
         layer, row, col = coords[u].T
         stride = int(col.max(initial=0)) + 1
         site = (row.astype(np.int64) * stride + col) * 2 + (coords[v, 2] == col)
@@ -256,17 +291,30 @@ class SheetCoupling:
             j,
             np.concatenate([u[i], v[i], u[i], v[i]]),
             np.concatenate([u[j], v[j], v[j], u[j]]),
+            is_x,
         )
 
-    def admittance(self, omega, internal, layer, y_diag):
+    def admittance(self, omega, internal, layer, y_diag, inductive_geom=None):
         """Invert Z per stack, with width correction by symmetric congruence."""
         mutual = []
         for edges, widths, cross, inductance in self.groups:
-            z = np.diag(internal[layer[edges[0]]]) + 1j * omega * inductance
-            y = np.linalg.inv(z)
-            y_diag[edges] = widths * y.diagonal()
-            a, b = np.triu_indices(len(y), 1)
-            mutual.append((cross * y[a, b]).ravel())
+            a, b = np.triu_indices(len(inductance), 1)
+            if inductive_geom is None or np.allclose(inductive_geom[edges], widths):
+                z = np.diag(internal[layer[edges[0]]]) + 1j * omega * inductance
+                y = np.linalg.inv(z)
+                y_diag[edges] = widths * y.diagonal()
+                mutual.append((cross * y[a, b]).ravel())
+            else:
+                w_l = np.maximum(inductive_geom[edges], 1e-12)
+                wl_inv_sqrt = 1.0 / np.sqrt(w_l)
+                z_s = 1j * omega * (
+                    wl_inv_sqrt[:, :, None] * inductance[None, :, :] * wl_inv_sqrt[:, None, :]
+                )
+                idx = np.arange(len(inductance))
+                z_s[:, idx, idx] += internal[layer[edges]] / np.maximum(widths, 1e-12)
+                y_s = np.linalg.inv(z_s)
+                y_diag[edges] = y_s[:, idx, idx]
+                mutual.append(y_s[:, a, b].ravel())
         if len(mutual) == 1:
             return mutual[0]
         return np.concatenate(mutual) if mutual else np.empty(0, complex)

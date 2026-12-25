@@ -1570,30 +1570,48 @@
       },
     ];
 
+    // Datasheet-verified electrical reference table for recognizing already-placed board TVS/ESD parts
+    // (kept separate from vendor-neutral generic recommendations in ESD_CATALOG).
+    const VERIFIED_ESD_SPECS = [
+      { re: /\bUSBLC6[-_ ]?2SC6\w*/i, family: 'USBLC6-2SC6', vrwm: 5.25, cjPf: 3.0, vcClampV: 17.0, pkg: 'SOT-23-6' },
+      { re: /\bSRV05[-_ ]?4\w*/i, family: 'SRV05-4', vrwm: 5.0, cjPf: 1.5, vcClampV: 15.0, pkg: 'SOT-23-6' },
+      { re: /\bSP0503BA\w*/i, family: 'SP0503BAHTG', vrwm: 5.5, cjPf: 30.0, vcClampV: 12.5, pkg: 'SOT-143' },
+      { re: /\bPRTR5V0U2X\w*/i, family: 'PRTR5V0U2X', vrwm: 5.5, cjPf: 1.0, vcClampV: 15.0, pkg: 'SOT-143B' },
+      { re: /\bTPD4E05U06\w*/i, family: 'TPD4E05U06', vrwm: 5.5, cjPf: 0.42, vcClampV: 15.0, pkg: 'USON-10' },
+      { re: /\bLESD8L5\.0CT5G\b/i, family: 'LESD8L5.0CT5G', vrwm: 5.0, cjPf: 0.4, vcClampV: 15.0, pkg: 'DFN1006' },
+      { re: /\bSM712\w*/i, family: 'SM712', vrwm: 12.0, cjPf: 75.0, vcClampV: 26.0, pkg: 'SOT-23-3' },
+      { re: /\bNUP2105L?\w*/i, family: 'NUP2105L', vrwm: 24.0, cjPf: 20.0, vcClampV: 44.0, pkg: 'SOT-23-3' },
+      { re: /\bSMAJ5\.0C?A\w*/i, family: 'SMAJ5.0A', vrwm: 5.0, cjPf: 400.0, vcClampV: 9.2, pkg: 'SMA' },
+      { re: /\bSMBJ12C?A\w*/i, family: 'SMBJ12A', vrwm: 12.0, cjPf: 350.0, vcClampV: 19.9, pkg: 'SMB' },
+      { re: /\bSMCJ24C?A\w*/i, family: 'SMCJ24A', vrwm: 24.0, cjPf: 220.0, vcClampV: 38.9, pkg: 'SMC' },
+      { re: /\bSM(?:CJ|BJ|AJ|F)\d+(?:\.\d+)?C?A\w*/i, family: 'SMxJ-TVS', vrwm: null, cjPf: 300.0, vcClampV: null, pkg: 'DO-214' },
+    ];
+
     const ESD_CATALOG = [
-      // Ultra-low cap <= 0.5 pF
-      { part: '4 路超低容双向 ESD 阵列', type: '高速差分防护', vrwm: 5.0, cjPf: 0.5, channels: 4, bidir: true, esdKv: 15, pkg: 'DFN2510 (直通) / SOT-23-6', matchPkg: 'DFN2510', ports: ['usb3_typec', 'eth_hdmi', 'usb2'], reason: '结电容 ≤ 0.5 pF 直通布线，适合 USB3 / HDMI / 千兆网高速差分对，阻抗失配极小' },
-      { part: '4 路超低容双向 ESD 阵列（3.3V 级）', type: '高速低压差分防护', vrwm: 3.3, cjPf: 0.5, channels: 4, bidir: true, esdKv: 15, pkg: 'DFN2510 (直通) / DFN1610', matchPkg: 'DFN2510', ports: ['eth_hdmi', 'usb3_typec'], reason: '3.3V 低钳位、结电容 ≤ 0.5 pF 直通阵列，适合千兆以太网 PHY 与低压高速差分通道' },
-      { part: '单路超低容双向 ESD 二极管', type: '紧凑高速单线防护', vrwm: 5.0, cjPf: 0.5, channels: 1, bidir: true, esdKv: 15, pkg: 'DFN1006 (0402) / DFN0603', matchPkg: 'DFN1006', ports: ['usb3_typec', 'usb2', 'eth_hdmi'], reason: '单路超小封装紧贴焊盘摆放，适合空间受限的高速单线或差分对逐线防护' },
-      { part: '单路超低容单向 ESD 二极管', type: '单向高速信号防护', vrwm: 5.0, cjPf: 0.5, channels: 1, bidir: false, esdKv: 15, pkg: 'DFN1006 (0402) / SOD-523', matchPkg: 'DFN1006', ports: ['usb2', 'usb3_typec', 'uart_i2c_spi'], reason: '单向低钳位电压与超低结电容兼顾，适合紧凑型高速单端/差分信号线' },
+      // Ultra-low cap <= 0.5 pF (calibrated electrical specs, vendor-neutral naming)
+      { part: '4 路超低容双向 ESD 阵列 (0.42 pF)', type: 'USB3 / HDMI 超高速防护', vrwm: 5.5, cjPf: 0.42, vcClampV: 15.0, channels: 4, bidir: true, esdKv: 15, pkg: 'USON-10 / DFN2510 (直通)', matchPkg: 'DFN2510', ports: ['usb3_typec', 'eth_hdmi', 'usb2'], reason: '手册校验档：4 路超低结电容 Cj≈0.42 pF，Vc≤15 V，直通布线阻抗失配极小' },
+      { part: '4 路超低容双向 ESD 阵列（3.3V 级）', type: '高速低压差分防护', vrwm: 3.3, cjPf: 0.5, vcClampV: 12.0, channels: 4, bidir: true, esdKv: 15, pkg: 'DFN2510 (直通) / DFN1610', matchPkg: 'DFN2510', ports: ['eth_hdmi', 'usb3_typec'], reason: '3.3V 低钳位、结电容 ≤ 0.5 pF 直通阵列，适合千兆以太网 PHY 与低压高速差分通道' },
+      { part: '单路超低容双向 ESD 二极管 (0.4 pF)', type: '紧凑高速单线防护', vrwm: 5.0, cjPf: 0.4, vcClampV: 15.0, channels: 1, bidir: true, esdKv: 15, pkg: 'SOD-882 (DFN1006) / DFN0603', matchPkg: 'DFN1006', ports: ['usb3_typec', 'usb2', 'eth_hdmi'], reason: '手册校验档：单路双向 5V，Cj≈0.4 pF，Vc≤15 V，紧贴高速焊盘摆放' },
+      { part: '单路超低容单向 ESD 二极管', type: '单向高速信号防护', vrwm: 5.0, cjPf: 0.5, vcClampV: 15.0, channels: 1, bidir: false, esdKv: 15, pkg: 'DFN1006 (0402) / SOD-523', matchPkg: 'DFN1006', ports: ['usb2', 'usb3_typec', 'uart_i2c_spi'], reason: '单向低钳位电压与超低结电容兼顾，适合紧凑型高速单端/差分信号线' },
       // Low cap <= 3 pF
-      { part: '2 路低容 ESD 阵列（含 VBUS 钳位）', type: 'USB 2.0 集成防护', vrwm: 5.0, cjPf: 2.0, channels: 2, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / DFN1610', matchPkg: 'SOT-23-6', ports: ['usb2', 'uart_i2c_spi'], reason: '单颗集成 2 路数据线与 1 路电源钳位，结电容 ≤ 2 pF，USB 2.0 接口布线简洁' },
-      { part: '4 路低容 ESD 保护阵列', type: '通用中高速多路防护', vrwm: 5.0, cjPf: 3.0, channels: 4, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / MSOP-8', matchPkg: 'SOT-23-6', ports: ['usb2', 'uart_i2c_spi', 'gpio_header'], reason: '通用 4 路低容阵列（≤ 3 pF），兼顾 USB 2.0 与高速串行排针防护' },
-      { part: '4 路低容双向 ESD 阵列（3.3V）', type: '3.3V 多路高速防护', vrwm: 3.3, cjPf: 3.0, channels: 4, bidir: true, esdKv: 15, pkg: 'SOT-23-6 / DFN2510', matchPkg: 'SOT-23-6', ports: ['eth_hdmi', 'uart_i2c_spi', 'gpio_header'], reason: '3.3V 低开启电压双向 4 路阵列，适合低电压通信总线与排针' },
-      // Medium cap <= 15 pF (UART/I2C/SPI/GPIO/CAN/RS485)
-      { part: '2 路双向工业总线 TVS 阵列（24V）', type: 'CAN 总线专用防护', vrwm: 24.0, cjPf: 15, channels: 2, bidir: true, esdKv: 30, pkg: 'SOT-23 / SOT-23-6 / DFN1610', matchPkg: 'SOT-23-6', ports: ['can_rs485'], reason: 'CANH / CANL 双路 ±24V 双向 30 kV 静电与脉冲防护，低结电容不影响 1 Mbps 波形' },
-      { part: '2 路非对称双极性总线 TVS（-7V/+12V）', type: 'RS485 工业总线防护', vrwm: 12.0, cjPf: 45, channels: 2, bidir: true, esdKv: 30, pkg: 'SOT-23 / SMB', matchPkg: 'SOT-23-6', ports: ['can_rs485'], reason: '匹配 RS485 共模电压范围（-7V ~ +12V），抗工业现场浪涌能力强（350W–400W）' },
-      { part: '单路 3.3V 通用 ESD 二极管', type: '单线排针防护', vrwm: 3.3, cjPf: 12, channels: 1, bidir: false, esdKv: 30, pkg: 'SOD-323 / DFN1006', matchPkg: 'SOD-323', ports: ['uart_i2c_spi', 'gpio_header'], reason: '经典 3.3V 单路 30 kV 静电防护，SOD-323 封装手工焊接与返修友好' },
-      { part: '单路 3.3V 双向 ESD 二极管', type: '紧凑单线双向防护', vrwm: 3.3, cjPf: 10, channels: 1, bidir: true, esdKv: 30, pkg: 'DFN1006 (0402) / SOD-523', matchPkg: 'DFN1006', ports: ['uart_i2c_spi', 'gpio_header'], reason: '3.3V 双向 ±30 kV 防护，超小封装便于紧贴排针焊盘就近放置' },
-      { part: '4 路 3.3V 排针 ESD 阵列', type: '多路数字 I/O 防护', vrwm: 3.3, cjPf: 15, channels: 4, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / DFN2510', matchPkg: 'SOT-23-6', ports: ['uart_i2c_spi', 'gpio_header'], reason: '单颗保护 4 路 3.3V GPIO / SPI / UART 信号，节省板面与贴片点数' },
-      { part: '单路 5V 通用 ESD 二极管', type: '5V 信号线防护', vrwm: 5.0, cjPf: 15, channels: 1, bidir: false, esdKv: 30, pkg: 'SOD-323 / DFN1006', matchPkg: 'SOD-323', ports: ['uart_i2c_spi', 'gpio_header'], reason: '5V 通用单路 ±30 kV 静电防护，适合按键、串口与外部传感器信号线' },
-      // Power / Battery TVS
-      { part: '5V 功率浪涌 TVS（600W 单向）', type: '5V 电源入口防护', vrwm: 5.0, cjPf: 500, channels: 1, bidir: false, esdKv: 30, pkg: 'SMB / SMA / SOD-123FL', matchPkg: 'SMB', ports: ['dc_power_vbus', 'battery_pack', 'usb2', 'usb3_typec'], reason: '5V VBUS / 1S 锂电入口 600W 瞬态浪涌钳位，有效抑制热插拔感性尖峰' },
-      { part: '12V 功率浪涌 TVS（600W 单向）', type: '12V 电源入口防护', vrwm: 12.0, cjPf: 350, channels: 1, bidir: false, esdKv: 30, pkg: 'SMB / SMA', matchPkg: 'SMB', ports: ['dc_power_vbus', 'battery_pack'], reason: '12V 直流电源 / 3S 电池入口 600W 瞬态过压吸收与静电泄放' },
-      { part: '24V 功率浪涌 TVS（600W 单向）', type: '24V 工业电源防护', vrwm: 24.0, cjPf: 200, channels: 1, bidir: false, esdKv: 30, pkg: 'SMB / SMC', matchPkg: 'SMB', ports: ['dc_power_vbus', 'battery_pack', 'can_rs485'], reason: '24V 工业电源入口大功率瞬态抑制，配合保险丝抵御抛负载与浪涌冲击' },
-      { part: '12V 功率浪涌 TVS（600W 双向）', type: '12V 双向电源防护', vrwm: 12.0, cjPf: 300, channels: 1, bidir: true, esdKv: 30, pkg: 'SMB / SMA', matchPkg: 'SMB', ports: ['dc_power_vbus', 'can_rs485'], reason: '12V 双向大功率 TVS，适合无极性输入或存在负压浪涌的电源/总线端口' },
-      { part: '24V 功率浪涌 TVS（600W 双向）', type: '24V 双向电源防护', vrwm: 24.0, cjPf: 180, channels: 1, bidir: true, esdKv: 30, pkg: 'SMB / SMC', matchPkg: 'SMB', ports: ['dc_power_vbus', 'can_rs485'], reason: '24V 双向大功率 TVS，抑制正负向高压浪涌与静电脉冲' },
-      { part: '5V 薄型功率 TVS（200W 单向）', type: '紧凑电源口防护', vrwm: 5.0, cjPf: 300, channels: 1, bidir: false, esdKv: 30, pkg: 'SOD-123FL / SOD-323', matchPkg: 'SOD-323', ports: ['dc_power_vbus', 'battery_pack', 'usb2'], reason: '超薄小体积 200W 电源 TVS，适合紧凑手持设备与 Type-C VBUS 防护' },
+      { part: '2 路超低容 ESD 阵列 (1.0 pF · USB 2.0)', type: 'USB 2.0 集成防护', vrwm: 5.5, cjPf: 1.0, vcClampV: 15.0, channels: 2, bidir: false, esdKv: 15, pkg: 'SOT-143B / SOT-23-6', matchPkg: 'SOT-23-6', ports: ['usb2', 'uart_i2c_spi'], reason: '手册校验档：2 路 USB 2.0 集成防护，Cj≈1.0 pF (IO-GND)，Vc≤15 V@8A，适合 480 Mbps 差分线' },
+      { part: '2 路低容 ESD 阵列（含 VBUS 钳位）', type: 'USB 2.0 集成防护', vrwm: 5.25, cjPf: 3.0, vcClampV: 17.0, channels: 2, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / DFN1610', matchPkg: 'SOT-23-6', ports: ['usb2', 'uart_i2c_spi'], reason: '手册校验档：单颗集成 2 路数据线与 1 路 VBUS 钳位，Cj≤3.0 pF，SOT-23-6 布线简洁' },
+      { part: '4 路低容轨到轨 ESD 阵列 (1.5 pF)', type: '通用中高速多路防护', vrwm: 5.0, cjPf: 1.5, vcClampV: 15.0, channels: 4, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / MSOP-8', matchPkg: 'SOT-23-6', ports: ['usb2', 'uart_i2c_spi', 'gpio_header'], reason: '手册校验档：4 路轨到轨低容 ESD 阵列（Cj≈1.5 pF，Vc≤15 V），兼顾 USB 2.0 与高速串行排针' },
+      { part: '4 路低容双向 ESD 阵列（3.3V）', type: '3.3V 多路高速防护', vrwm: 3.3, cjPf: 3.0, vcClampV: 12.0, channels: 4, bidir: true, esdKv: 15, pkg: 'SOT-23-6 / DFN2510', matchPkg: 'SOT-23-6', ports: ['eth_hdmi', 'uart_i2c_spi', 'gpio_header'], reason: '3.3V 低开启电压双向 4 路阵列，适合低电压通信总线与排针' },
+      // Medium cap (UART/I2C/SPI/GPIO/CAN/RS485)
+      { part: '2 路双向 24V CAN 总线 TVS 阵列', type: 'CAN 总线专用防护', vrwm: 24.0, cjPf: 20.0, vcClampV: 44.0, channels: 2, bidir: true, esdKv: 30, pkg: 'SOT-23-3 / SOT-23-6', matchPkg: 'SOT-23-6', ports: ['can_rs485'], reason: '手册校验档：CANH / CANL 双路 ±24V 双向 30 kV 防护，Cj≈20 pF，Vc≈44 V，兼容 1 Mbps 波形' },
+      { part: '2 路非对称双极性 RS485 总线 TVS (-7V/+12V)', type: 'RS485 工业总线防护', vrwm: 12.0, cjPf: 75.0, vcClampV: 26.0, channels: 2, bidir: true, esdKv: 30, pkg: 'SOT-23-3 / SMB', matchPkg: 'SOT-23-6', ports: ['can_rs485'], reason: '手册校验档：非对称 +12V/-7V 共模电压范围，Vc≤26 V@17A，工业现场抗浪涌能力强' },
+      { part: '3 路 5.5V 低速排针 TVS 阵列 (Vc 12.5V)', type: '低速排针/按键防护', vrwm: 5.5, cjPf: 30.0, vcClampV: 12.5, channels: 3, bidir: false, esdKv: 15, pkg: 'SOT-143 / SOT-23-6', matchPkg: 'SOT-143', ports: ['gpio_header', 'uart_i2c_spi'], reason: '手册校验档：3 路 5.5V TVS 阵列，Vc=12.5 V@8A（Cj=30 pF，适用按键/低速 I/O，不用于 USB HS）' },
+      { part: '单路 3.3V 通用 ESD 二极管', type: '单线排针防护', vrwm: 3.3, cjPf: 12, vcClampV: 11.0, channels: 1, bidir: false, esdKv: 30, pkg: 'SOD-323 / DFN1006', matchPkg: 'SOD-323', ports: ['uart_i2c_spi', 'gpio_header'], reason: '经典 3.3V 单路 30 kV 静电防护，SOD-323 封装手工焊接与返修友好' },
+      { part: '单路 3.3V 双向 ESD 二极管', type: '紧凑单线双向防护', vrwm: 3.3, cjPf: 10, vcClampV: 11.0, channels: 1, bidir: true, esdKv: 30, pkg: 'DFN1006 (0402) / SOD-523', matchPkg: 'DFN1006', ports: ['uart_i2c_spi', 'gpio_header'], reason: '3.3V 双向 ±30 kV 防护，超小封装便于紧贴排针焊盘就近放置' },
+      { part: '4 路 3.3V 排针 ESD 阵列', type: '多路数字 I/O 防护', vrwm: 3.3, cjPf: 15, vcClampV: 12.0, channels: 4, bidir: false, esdKv: 15, pkg: 'SOT-23-6 / DFN2510', matchPkg: 'SOT-23-6', ports: ['uart_i2c_spi', 'gpio_header'], reason: '单颗保护 4 路 3.3V GPIO / SPI / UART 信号，节省板面与贴片点数' },
+      // Power / Battery TVS (SMA 400W / SMB 600W / SMC 1500W / SMF 200W)
+      { part: '5V 功率浪涌 TVS（400W 单向 · SMA）', type: '5V 电源入口防护', vrwm: 5.0, cjPf: 400, vcClampV: 9.2, channels: 1, bidir: false, esdKv: 30, pkg: 'SMA (DO-214AC) / SMB', matchPkg: 'SMA', ports: ['dc_power_vbus', 'battery_pack', 'usb2', 'usb3_typec'], reason: '手册校验档：400W (10/1000µs) 5V 单向电源浪涌 TVS，Vc=9.2 V，有效抑制热插拔感性尖峰' },
+      { part: '12V 功率浪涌 TVS（600W 单向 · SMB）', type: '12V 电源入口防护', vrwm: 12.0, cjPf: 350, vcClampV: 19.9, channels: 1, bidir: false, esdKv: 30, pkg: 'SMB (DO-214AA) / SMA', matchPkg: 'SMB', ports: ['dc_power_vbus', 'battery_pack'], reason: '手册校验档：600W (10/1000µs) 12V 单向电源浪涌 TVS，Vc=19.9 V，适合 12V 适配器/3S 电池入口' },
+      { part: '24V 工业电源浪涌 TVS（1500W 单向 · SMC）', type: '24V 工业电源防护', vrwm: 24.0, cjPf: 220, vcClampV: 38.9, channels: 1, bidir: false, esdKv: 30, pkg: 'SMC (DO-214AB) / SMB', matchPkg: 'SMB', ports: ['dc_power_vbus', 'battery_pack', 'can_rs485'], reason: '手册校验档：1500W (10/1000µs) 24V 大功率工业 TVS，Vc=38.9 V，配合保险丝抵御抛负载冲击' },
+      { part: '12V 功率浪涌 TVS（600W 双向 · SMB）', type: '12V 双向电源防护', vrwm: 12.0, cjPf: 300, vcClampV: 19.9, channels: 1, bidir: true, esdKv: 30, pkg: 'SMB / SMA', matchPkg: 'SMB', ports: ['dc_power_vbus', 'can_rs485'], reason: '手册校验档：12V 双向 600W TVS（Vc=19.9 V），适合无极性输入或存在负压浪涌的电源/总线端口' },
+      { part: '24V 工业电源浪涌 TVS（1500W 双向 · SMC）', type: '24V 双向电源防护', vrwm: 24.0, cjPf: 180, vcClampV: 38.9, channels: 1, bidir: true, esdKv: 30, pkg: 'SMC / SMB', matchPkg: 'SMB', ports: ['dc_power_vbus', 'can_rs485'], reason: '手册校验档：24V 双向 1500W TVS（Vc=38.9 V），抑制正负向高压浪涌与静电脉冲' },
+      { part: '5V 薄型功率 TVS（200W 单向 · SOD-123FL）', type: '紧凑电源口防护', vrwm: 5.0, cjPf: 300, vcClampV: 9.2, channels: 1, bidir: false, esdKv: 30, pkg: 'SOD-123FL / SOD-323', matchPkg: 'SOD-323', ports: ['dc_power_vbus', 'battery_pack', 'usb2'], reason: '手册校验档：超薄小体积 200W 5V 电源 TVS（Vc=9.2 V），适合紧凑手持设备与 Type-C VBUS 防护' },
     ];
 
     function mergeByKey(baseList, otaList, keyField, validator) {
@@ -1750,6 +1768,8 @@
         type: item.type,
         vrwm: item.vrwm + ' V',
         cjPf: (isPowerPort ? '≈ ' : '≤ ') + item.cjPf + ' pF',
+        vcClamp: item.vcClampV != null ? (item.vcClampV + ' V') : '',
+        datasheetRef: item.datasheetRef || '',
         channels: item.channels + ' 路' + (item.bidir ? '双向' : '单向'),
         pkg: item.pkg,
         esdKv: '±' + item.esdKv + ' kV',
@@ -1877,12 +1897,277 @@
       };
     }
 
+    function parseSimplePassiveValue(text, kind) {
+      if (!text) return null;
+      const raw = String(text).replace(/[µμ]/g, 'u').replace(/Ω|ohm/gi, 'R').trim();
+      if (kind === 'c') {
+        const m = raw.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*([pnum])(\d+)?f?(?![a-z0-9])/i);
+        if (!m) return null;
+        const scales = { p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3 };
+        const val = Number(m[1] + (m[3] ? '.' + m[3] : '')) * scales[m[2].toLowerCase()];
+        return Number.isFinite(val) && val > 0 ? val : null;
+      }
+      if (kind === 'l') {
+        const m = raw.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*([num])(\d+)?h(?![a-z0-9])/i);
+        if (!m) return null;
+        const scales = { n: 1e-9, u: 1e-6, m: 1e-3 };
+        const val = Number(m[1] + (m[3] ? '.' + m[3] : '')) * scales[m[2].toLowerCase()];
+        return Number.isFinite(val) && val > 0 ? val : null;
+      }
+      if (kind === 'r') {
+        const m = raw.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*(m)?([kKmM])?(?:R)?(?![a-z0-9])/);
+        if (!m) return null;
+        const num = Number(m[1]);
+        if (!Number.isFinite(num) || num <= 0) return null;
+        if (m[2] === 'm') return num * 1e-3;
+        if (m[3] === 'k' || m[3] === 'K') return num * 1e3;
+        if (m[3] === 'M') return num * 1e6;
+        return num;
+      }
+      return null;
+    }
+
+    function detectBoardFilterNetworks(boardContext) {
+      if (!boardContext || typeof boardContext !== 'object') return [];
+      const found = [];
+      const seen = new Set();
+      const isGnd = (n) => /^(?:[ADPS]?GND|VSS|AGND|PGND|DGND)\d*$/i.test(String(n || '').trim());
+      const parts = new Map();
+      const capsByNet = new Map();
+      const indexPart = (p) => {
+        if (!p || typeof p !== 'object') return;
+        const ref = String(p.refdes || p.ref || p.designator || '').trim();
+        if (!ref) return;
+        const cur = parts.get(ref) || {};
+        parts.set(ref, Object.assign({}, cur, p, { refdes: ref }));
+      };
+      (Array.isArray(boardContext.components) ? boardContext.components : []).forEach(indexPart);
+      (Array.isArray(boardContext.nodes) ? boardContext.nodes : []).forEach(indexPart);
+
+      const capModels = (boardContext.capModels && typeof boardContext.capModels === 'object') ? boardContext.capModels : {};
+      for (const [ref, p] of parts.entries()) {
+        if (!/^C\d/i.test(ref)) continue;
+        const nets = Array.isArray(p.nets) ? p.nets.filter(Boolean) : [];
+        if (nets.length < 2 || !nets.some(isGnd)) continue;
+        const sigNet = nets.find((n) => !isGnd(n));
+        if (!sigNet) continue;
+        const cm = capModels[ref] || {};
+        const cF = Number(cm.nominal_f) > 0 ? Number(cm.nominal_f) : parseSimplePassiveValue([p.value, p.model, p.description].filter(Boolean).join(' '), 'c');
+        if (!(cF > 0)) continue;
+        const esrMohm = Number(cm.esr_ohm) >= 0 ? Number(cm.esr_ohm) * 1e3 : (Number(cm.esr_mohm) >= 0 ? Number(cm.esr_mohm) : 15);
+        const eslNh = Number(cm.esl_h) >= 0 ? Number(cm.esl_h) * 1e9 : (Number(cm.esl_nh) >= 0 ? Number(cm.esl_nh) : 0.55);
+        if (!capsByNet.has(sigNet)) capsByNet.set(sigNet, []);
+        capsByNet.get(sigNet).push({ refdes: ref, cF, esrMohm, eslNh });
+      }
+
+      const pushNetwork = (id, label, detail, topology, params) => {
+        if (seen.has(id)) return;
+        seen.add(id);
+        found.push({ id, label, detail, topology, params, source: 'board_attribute' });
+      };
+
+      // 1. From power_draft / intent series_links (ferrite beads, power inductors, RC power filters)
+      const seriesLinks = Array.isArray(boardContext.series_links) ? boardContext.series_links : [];
+      seriesLinks.forEach((sl) => {
+        if (!sl || !sl.refdes || !sl.output_net) return;
+        const ref = String(sl.refdes).trim();
+        const part = parts.get(ref) || {};
+        const desc = [part.value, part.model, part.description, ref].filter(Boolean).join(' ');
+        const inCaps = capsByNet.get(sl.input_net) || [];
+        const outCaps = capsByNet.get(sl.output_net) || [];
+        const cOut = outCaps.reduce((s, c) => s + c.cF, 0) || 1e-6;
+        const cIn = inCaps.reduce((s, c) => s + c.cF, 0);
+        const esrMohm = outCaps.length ? Number((outCaps[0].esrMohm / outCaps.length).toFixed(1)) : 15;
+        const eslNh = outCaps.length ? Number((outCaps[0].eslNh / Math.sqrt(outCaps.length)).toFixed(2)) : 0.55;
+        const dcr = Number(sl.resistance_ohm) >= 0 ? Number(sl.resistance_ohm) : (parseSimplePassiveValue(desc, 'r') || 0.15);
+        const isBead = /^(?:FB|BD|BLM|MPZ)/i.test(ref) || /FERRITE|BEAD|磁珠|BLM|MPZ|@\s*100M/i.test(desc);
+        const isInd = /^L\d/i.test(ref) && !isBead;
+        if (isBead) {
+          const zMatch = desc.match(/(\d+(?:\.\d+)?)\s*(?:R|Ω|OHM)?\s*@\s*100\s*M/i);
+          const z100 = zMatch ? Number(zMatch[1]) : 120;
+          const lEquiv = Number(sl.esl_h) > 0 ? Number(sl.esl_h) : (z100 / (TWO_PI * 100e6));
+          pushNetwork(
+            'fb:' + ref + ':' + sl.output_net,
+            ref + ' → ' + sl.output_net + ' (磁珠滤波)',
+            '串联 ' + ref + ' (DCR ' + formatSI(dcr, 'Ω') + ', L≈' + formatSI(lEquiv, 'H') + ') + 退耦 ' + formatSI(cOut, 'F') + (outCaps.length ? ' (' + outCaps.map(c => c.refdes).slice(0, 3).join(',') + ')' : ''),
+            'rl_lp',
+            { l: lEquiv, r1: Math.max(0.02, dcr), c1: cOut, rLoad: 20, cEsrMohm: esrMohm, cEslNh: eslNh }
+          );
+        } else if (isInd) {
+          const lVal = parseSimplePassiveValue(desc, 'l') || Number(sl.esl_h) || 4.7e-6;
+          if (cIn > 0 && outCaps.length > 0) {
+            pushNetwork(
+              'pi_clc:' + ref + ':' + sl.output_net,
+              ref + ' → ' + sl.output_net + ' (π型 CLC)',
+              'C1=' + formatSI(cIn, 'F') + ' + ' + ref + '=' + formatSI(lVal, 'H') + ' + C2=' + formatSI(cOut, 'F'),
+              'pi_clc',
+              { c1: cIn, l: lVal, r1: Math.max(0.01, dcr), c2: cOut, rLoad: 10, rSource: 0.2, cEsrMohm: esrMohm, cEslNh: eslNh }
+            );
+          } else {
+            pushNetwork(
+              'lc:' + ref + ':' + sl.output_net,
+              ref + ' → ' + sl.output_net + ' (LC 滤波)',
+              ref + '=' + formatSI(lVal, 'H') + ' (DCR ' + formatSI(dcr, 'Ω') + ') + C=' + formatSI(cOut, 'F'),
+              'lc',
+              { l: lVal, r1: Math.max(0.01, dcr), c1: cOut, rLoad: 10, cEsrMohm: esrMohm, cEslNh: eslNh }
+            );
+          }
+        } else if (/^R\d/i.test(ref) && outCaps.length > 0 && dcr >= 1) {
+          if (cIn > 0) {
+            pushNetwork(
+              'pi_crc:' + ref + ':' + sl.output_net,
+              ref + ' → ' + sl.output_net + ' (π型 CRC)',
+              'C1=' + formatSI(cIn, 'F') + ' + ' + ref + '=' + formatSI(dcr, 'Ω') + ' + C2=' + formatSI(cOut, 'F'),
+              'pi_crc',
+              { c1: cIn, r1: dcr, c2: cOut, rLoad: 100, rSource: 0.5, cEsrMohm: esrMohm, cEslNh: eslNh }
+            );
+          } else {
+            pushNetwork(
+              'rc:' + ref + ':' + sl.output_net,
+              ref + ' → ' + sl.output_net + ' (RC 滤波)',
+              ref + '=' + formatSI(dcr, 'Ω') + ' + C=' + formatSI(cOut, 'F'),
+              'rc1_lp',
+              { r1: dcr, c1: cOut, rLoad: 0, cEsrMohm: esrMohm, cEslNh: eslNh }
+            );
+          }
+        }
+      });
+
+      // 2. Scan signal/power R/L/FB components bridged to shunt caps in component list
+      for (const [ref, p] of parts.entries()) {
+        if (!/^(?:R|FB|L)\d/i.test(ref)) continue;
+        const nets = (Array.isArray(p.nets) ? p.nets : []).filter((n) => n && !isGnd(n));
+        if (nets.length !== 2) continue;
+        const [nA, nB] = nets;
+        const cA = capsByNet.get(nA) || [];
+        const cB = capsByNet.get(nB) || [];
+        if (!cA.length && !cB.length) continue;
+        const outNet = cB.length >= cA.length ? nB : nA;
+        const outCaps = outNet === nB ? cB : cA;
+        const inCaps = outNet === nB ? cA : cB;
+        const cOut = outCaps.reduce((s, c) => s + c.cF, 0);
+        const cIn = inCaps.reduce((s, c) => s + c.cF, 0);
+        const esrMohm = Number((outCaps[0].esrMohm / outCaps.length).toFixed(1));
+        const eslNh = Number((outCaps[0].eslNh / Math.sqrt(outCaps.length)).toFixed(2));
+        const desc = [p.value, p.model, p.description].filter(Boolean).join(' ');
+        if (/^FB\d/i.test(ref) || /FERRITE|BEAD|磁珠/i.test(desc)) {
+          const zMatch = desc.match(/(\d+(?:\.\d+)?)\s*(?:R|Ω|OHM)?\s*@\s*100\s*M/i);
+          const lEquiv = (zMatch ? Number(zMatch[1]) : 120) / (TWO_PI * 100e6);
+          pushNetwork(
+            'fb:' + ref + ':' + outNet,
+            ref + '+' + outCaps[0].refdes + ' (' + outNet + ')',
+            '磁珠 ' + ref + ' + ' + outCaps.map(c => c.refdes).slice(0, 3).join(',') + ' (' + formatSI(cOut, 'F') + ')',
+            'rl_lp',
+            { l: lEquiv, r1: 0.25, c1: cOut, rLoad: 20, cEsrMohm: esrMohm, cEslNh: eslNh }
+          );
+        } else if (/^L\d/i.test(ref)) {
+          const lVal = parseSimplePassiveValue(desc, 'l');
+          if (!(lVal > 0)) continue;
+          const isPi = cIn > 0;
+          pushNetwork(
+            (isPi ? 'pi_clc:' : 'lc:') + ref + ':' + outNet,
+            ref + '+' + outCaps[0].refdes + ' (' + outNet + ')',
+            (isPi ? 'π型 CLC ' : 'LC ') + ref + '=' + formatSI(lVal, 'H') + ' + C=' + formatSI(cOut, 'F'),
+            isPi ? 'pi_clc' : 'lc',
+            isPi
+              ? { c1: cIn, l: lVal, r1: 0.08, c2: cOut, rLoad: 10, rSource: 0.2, cEsrMohm: esrMohm, cEslNh: eslNh }
+              : { l: lVal, r1: 0.08, c1: cOut, rLoad: 10, cEsrMohm: esrMohm, cEslNh: eslNh }
+          );
+        } else if (/^R\d/i.test(ref)) {
+          const rVal = parseSimplePassiveValue(desc, 'r');
+          if (!(rVal >= 10 && rVal <= 1e6)) continue;
+          pushNetwork(
+            'rc:' + ref + ':' + outNet,
+            ref + '+' + outCaps[0].refdes + ' (' + outNet + ')',
+            'RC 低通 ' + ref + '=' + formatSI(rVal, 'Ω') + ' + ' + outCaps[0].refdes + '=' + formatSI(cOut, 'F'),
+            'rc1_lp',
+            { r1: rVal, c1: cOut, rLoad: 0, cEsrMohm: esrMohm, cEslNh: eslNh }
+          );
+        }
+        if (found.length >= 12) break;
+      }
+
+      return found.slice(0, 12);
+    }
+
     function detectBoardExternalPorts(boardSummary) {
       if (!boardSummary || typeof boardSummary !== 'object') return [];
       const found = [];
       const seenKey = new Set();
+      const isGndOrPower = (net) => /^(?:[ADPS]?GND|VSS|VCC|VDD|VBUS|VIN|VBAT|\+?\d+(?:V\d*|\.\d+V)|NC)$/i.test(String(net || '').trim());
+      const railVoltMap = new Map();
+      (Array.isArray(boardSummary.rails) ? boardSummary.rails : []).forEach((r) => {
+        if (r && r.net && Number(r.nominal_voltage_v) > 0) {
+          railVoltMap.set(String(r.net).toUpperCase(), Number(r.nominal_voltage_v));
+        }
+      });
 
-      const addPort = (portType, sourceLabel, detail, voltageOverride) => {
+      const comps = []
+        .concat(Array.isArray(boardSummary.components) ? boardSummary.components : [])
+        .concat(Array.isArray(boardSummary.connectors) ? boardSummary.connectors : [])
+        .concat(Array.isArray(boardSummary.nodes) ? boardSummary.nodes : []);
+
+      // Index already-placed protection components (ESD / TVS / CMC / PTC Fuse) by net
+      const PROTECTION_RE = /(?:USBLC6|SRV05|PRTR5V0|TPD\dE|SP0503|SM712|NUP2105|LESD\d|PESD|ESD\d|RCLAMP|UCLAMP|TVS|SMAJ\d|SMBJ\d|SMCJ\d|SMF\d|MF-NSMF|PPTC|POLY\s*FUSE|COMMON\s*MODE|CMC|DLW\d|ACM\d|ZJYS)/i;
+      const protByNet = new Map();
+      const allProtParts = [];
+      comps.forEach((comp) => {
+        if (!comp || typeof comp !== 'object') return;
+        const ref = String(comp.refdes || comp.ref || comp.designator || '').trim();
+        const desc = [comp.name, comp.value, comp.model, comp.mpn, comp.description, comp.category_zh].filter(Boolean).join(' ');
+        const isProt = /^(?:TVS|ESD|Z|F|PTC|CMC)\d/i.test(ref) || PROTECTION_RE.test(desc);
+        if (!isProt) return;
+        const specHit = VERIFIED_ESD_SPECS.find((s) => s.re.test(desc));
+        const label = (specHit && specHit.family) || comp.model || comp.value || ref;
+        const rec = {
+          refdes: ref,
+          label: String(label || ref).trim(),
+          desc,
+          vrwm: specHit?.vrwm ?? null,
+          cjPf: specHit?.cjPf ?? null,
+          vcClampV: specHit?.vcClampV ?? null,
+        };
+        allProtParts.push(rec);
+        const pNets = Array.isArray(comp.nets) ? comp.nets : [];
+        pNets.forEach((n) => {
+          const up = String(n || '').trim().toUpperCase();
+          if (!up || /^(?:[ADPS]?GND|VSS)$/.test(up)) return;
+          if (!protByNet.has(up)) protByNet.set(up, []);
+          protByNet.get(up).push(rec);
+        });
+      });
+
+      const findProtectionForNets = (nets, portType) => {
+        const matched = [];
+        const seenRef = new Set();
+        (nets || []).forEach((n) => {
+          const up = String(n || '').trim().toUpperCase();
+          (protByNet.get(up) || []).forEach((rec) => {
+            if (!seenRef.has(rec.refdes)) {
+              seenRef.add(rec.refdes);
+              matched.push(rec);
+            }
+          });
+        });
+        if (!matched.length && (portType === 'usb2' || portType === 'usb3_typec')) {
+          allProtParts.forEach((rec) => {
+            if (/USBLC6|PRTR5V|SRV05|TPD\dE/i.test(rec.desc) && !seenRef.has(rec.refdes)) {
+              seenRef.add(rec.refdes);
+              matched.push(rec);
+            }
+          });
+        } else if (!matched.length && portType === 'can_rs485') {
+          allProtParts.forEach((rec) => {
+            if (/SM712|NUP2105|PESD\d*CAN/i.test(rec.desc) && !seenRef.has(rec.refdes)) {
+              seenRef.add(rec.refdes);
+              matched.push(rec);
+            }
+          });
+        }
+        return matched;
+      };
+
+      const addPort = (portType, sourceLabel, detail, voltageOverride, channelOverride, portNets) => {
         const key = portType + '::' + sourceLabel;
         if (seenKey.has(key)) return;
         seenKey.add(key);
@@ -1891,12 +2176,23 @@
         if (voltageOverride && Number.isFinite(voltageOverride)) {
           profile.workingVoltageV = voltageOverride;
         }
+        if (channelOverride && Number.isFinite(channelOverride) && channelOverride >= 1) {
+          profile.channelCount = Math.min(8, Math.max(1, Math.round(channelOverride)));
+        }
+        const protParts = findProtectionForNets(portNets || [sourceLabel], portType);
+        const protectionStatus = protParts.length > 0 ? 'protected' : 'missing';
+        const protectionSummary = protParts.length > 0
+          ? ('已配 ' + protParts.slice(0, 2).map((p) => p.label || p.refdes).join('/'))
+          : '缺少 TVS';
         found.push({
           portType,
           presetName: preset.name,
           sourceLabel,
-          detail,
+          detail: detail + ' · ' + protectionSummary,
           profile,
+          protectionParts: protParts,
+          protectionStatus,
+          protectionSummary,
         });
       };
 
@@ -1914,12 +2210,6 @@
         return null;
       };
 
-      // Scan components / connectors if available
-      const comps = []
-        .concat(Array.isArray(boardSummary.components) ? boardSummary.components : [])
-        .concat(Array.isArray(boardSummary.connectors) ? boardSummary.connectors : [])
-        .concat(Array.isArray(boardSummary.nodes) ? boardSummary.nodes : []);
-
       comps.forEach((comp) => {
         if (!comp || typeof comp !== 'object') return;
         const ref = String(comp.refdes || comp.ref || comp.designator || '').trim();
@@ -1928,9 +2218,17 @@
           .join(' ');
         const isConn = /^(J|P|CN|CON|USB|H|BAT|X)\d+/i.test(ref) || /USB|CONN|HDR|HEADER|TYPE-?C|RJ45|HDMI|BAT|TERMINAL/i.test(desc);
         if (!isConn) return;
-        const netStr = Array.isArray(comp.nets) ? comp.nets.join(' ') : '';
+        const compNets = Array.isArray(comp.nets) ? comp.nets.filter(Boolean) : [];
+        const netStr = compNets.join(' ');
         const kind = classifyText(ref + ' ' + desc + ' ' + netStr) || 'gpio_header';
-        addPort(kind, ref || desc.slice(0, 16) || '外部接口', desc || netStr || '外部连接器');
+        const sigNets = compNets.filter((n) => !isGndOrPower(n));
+        let vUse = null;
+        for (const n of compNets) {
+          const rv = railVoltMap.get(String(n).toUpperCase());
+          if (rv && rv > 0) { vUse = Math.max(vUse || 0, rv); }
+        }
+        const chCount = sigNets.length > 0 ? sigNets.length : null;
+        addPort(kind, ref || desc.slice(0, 16) || '外部接口', desc || netStr || '外部连接器', vUse, chCount, compNets);
       });
 
       // Scan nets / rails
@@ -1950,7 +2248,7 @@
           else if (/5V|VBUS/i.test(netName)) vUse = 5;
           else if (/3V3|3\.3V/i.test(netName)) vUse = 3.3;
         }
-        addPort(kind, netName, '检测到网络 ' + netName, vUse);
+        addPort(kind, netName, '检测到网络 ' + netName, vUse, null, [netName]);
       });
 
       return found.slice(0, 12);
@@ -2062,5 +2360,7 @@
       serializeCustomPresets,
       recommendPortProtection,
       detectBoardExternalPorts,
+      detectBoardFilterNetworks,
+      VERIFIED_ESD_SPECS,
     };
   })();

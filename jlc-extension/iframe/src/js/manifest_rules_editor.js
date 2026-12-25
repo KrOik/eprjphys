@@ -1983,15 +1983,102 @@
       const meta = PRESET_TAB_META[subTab];
       if (!meta) return '';
       const ui = presetUiState[subTab] || { filter: '', selectedId: '' };
+      const hasBoard = Boolean(typeof state !== 'undefined' && state && state.boardToken);
       return (
         '<div class="jlc-mf-preset-bar" data-preset-tab="' + escapeHtml(subTab) + '">' +
           '<input type="search" class="jlc-mf-cell-mid jlc-mf-preset-filter" id="piPresetFilter" placeholder="筛选型号/封装/标准/电压…" value="' + escapeHtml(ui.filter || '') + '" />' +
           '<select class="jlc-rules-unit-select jlc-mf-preset-select" id="piPresetSelect" aria-label="选择标准预设"></select>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-primary jlc-mf-preset-btn" id="btnPiApplyPreset">+ 套用预设添加</button>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="' + meta.addBtnId + '">+ 自定义添加</button>' +
+          '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="btnPiSmartFillFromPcb"' + (hasBoard ? '' : ' disabled') + ' title="从当前同步的 PCB 自动识别并补全未确认项（不覆盖已确认行）">从当前 PCB 智能识别补全</button>' +
         '</div>' +
         '<div class="jlc-mf-preset-info" id="piPresetInfo" style="display:none;"></div>'
       );
+    }
+
+    async function smartFillIntentTabFromPcb(subTab, pane) {
+      if (!state || !state.boardToken) {
+        showBanner('请先同步 PCB 后再执行智能识别补全。', 'warn');
+        return;
+      }
+      const intent = ensureIntentDraft();
+      let srcIntent = state.intentData && typeof state.intentData === 'object' ? deepClone(state.intentData) : null;
+      try {
+        if (typeof bridgeRequest === 'function' && state.connected !== false) {
+          const resp = await bridgeRequest('/api/v1/intent?board_token=' + encodeURIComponent(state.boardToken), 'GET', null, { timeoutMs: 15000 });
+          if (resp && resp.intent && typeof resp.intent === 'object') {
+            srcIntent = resp.intent;
+          }
+        }
+      } catch (_e) { /* fall back to cached state.intentData */ }
+      if (!srcIntent) {
+        showBanner('未获取到当前 PCB 自动识别数据。', 'warn');
+        return;
+      }
+
+      const mergeList = (targetArr, sourceArr, keyFn, normalizeFn) => {
+        let added = 0;
+        let updated = 0;
+        const byKey = new Map();
+        for (let i = 0; i < targetArr.length; i += 1) {
+          const k = keyFn(targetArr[i]);
+          if (k) byKey.set(k, targetArr[i]);
+        }
+        for (const raw of (sourceArr || [])) {
+          if (!raw || typeof raw !== 'object') continue;
+          const item = normalizeFn(raw);
+          const k = keyFn(item);
+          if (!k) continue;
+          const existing = byKey.get(k);
+          if (!existing) {
+            item.confirmed = false;
+            targetArr.push(item);
+            byKey.set(k, item);
+            added += 1;
+          } else if (existing.confirmed !== true) {
+            for (const [fk, fv] of Object.entries(item)) {
+              if (fk === 'confirmed' || fv == null || fv === '' || (Array.isArray(fv) && !fv.length)) continue;
+              if (existing[fk] == null || existing[fk] === '' || (Array.isArray(existing[fk]) && !existing[fk].length)) {
+                existing[fk] = deepClone(fv);
+                updated += 1;
+              }
+            }
+          }
+        }
+        return added + updated;
+      };
+
+      let changed = 0;
+      if (subTab === 'rails') {
+        changed = mergeList(intent.rails, srcIntent.rails || state.rails || [], (r) => String(r.net || '').trim(), normalizeRailRow);
+      } else if (subTab === 'devices') {
+        const srcDevs = (srcIntent.devices || []).map((d) => {
+          const copy = Object.assign({}, d);
+          if ((copy.dissipation_w == null || copy.dissipation_w === '') && Number(copy.estimated_dissipation_w) > 0) {
+            copy.dissipation_w = Number(copy.estimated_dissipation_w);
+          }
+          return copy;
+        });
+        changed = mergeList(intent.devices, srcDevs, (d) => String(d.refdes || '').trim(), normalizeDeviceRow);
+      } else if (subTab === 'regulators') {
+        changed = mergeList(intent.regulators, srcIntent.regulators || [], (rg) => (rg.refdes || '') + '|' + (rg.output_net || ''), normalizeRegulatorRow);
+      } else if (subTab === 'loads') {
+        changed = mergeList(intent.loads, srcIntent.loads || [], (ld) => (ld.refdes || '') + '|' + (ld.net || ''), normalizeLoadRow);
+      } else if (subTab === 'series') {
+        changed = mergeList(intent.series_links, srcIntent.series_links || [], (sl) => (sl.refdes || '') + '|' + (sl.output_net || ''), normalizeSeriesRow);
+      } else if (subTab === 'caps') {
+        const srcCaps = buildCapRowsFromIntent(srcIntent);
+        if (!Array.isArray(intent._capRows)) intent._capRows = [];
+        changed = mergeList(intent._capRows, srcCaps, (c) => String(c.refdes || '').trim(), (c) => Object.assign({}, c));
+      }
+
+      if (changed > 0) {
+        intentDirty = true;
+        renderIntentView(pane);
+        showBanner('已从当前 PCB 智能识别补全 ' + changed + ' 处参数（已保留所有已确认条目）。', 'ok');
+      } else {
+        showBanner('当前标签页未发现新的可补全项（已有确认项均已保留）。', 'info');
+      }
     }
 
     function renderIntentView(pane) {
@@ -2311,6 +2398,12 @@
             intent[presetMeta.arrKey].push(row);
             intentDirty = true;
             renderIntentView(pane);
+          });
+        }
+        const btnSmartFill = pane.querySelector('#btnPiSmartFillFromPcb');
+        if (btnSmartFill) {
+          btnSmartFill.addEventListener('click', () => {
+            smartFillIntentTabFromPcb(intentSubTab, pane);
           });
         }
       }

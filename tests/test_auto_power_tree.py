@@ -159,7 +159,7 @@ def test_multirail_draft_and_full_pipeline(tmp_path):
     assert intent.get_rail("VCORE").source_refs == ["L1"]
     assert intent.with_declared_loads().get_rail("VCORE").max_current_a == pytest.approx(0.12205)
     assert intent.with_declared_loads().get_rail("VIN").max_current_a == pytest.approx(
-        0.12205 * 3.3 / 12 / 0.91 + 0.001
+        0.12205 * 3.3 / 12 / 0.91 + 0.00011
     )
     ready = evaluate_board_readiness(board, intent, "power")
     assert ready["requires_review"] and not [x for x in ready["items"] if x["category"] == "power"]
@@ -233,7 +233,7 @@ def test_demo_unconfigured_estimates_and_no_fictitious_switcher():
     upstream = run_integrity(board, "zprofile", config=dict(config, net="+5V"), intent=intent)
     assert upstream["profiles"][0]["refdes"] == "LDO1"
     assert [x["pin"] for x in upstream["dc"]["loads"]] == ["LDO1.1"]  # not CE, tied to VIN
-    assert sum(x["current_a"] for x in upstream["dc"]["loads"]) == pytest.approx(0.03505)
+    assert sum(x["current_a"] for x in upstream["dc"]["loads"]) == pytest.approx(0.03504)
     assert len(intent.loads) == 2  # Preview never edits the published draft.
 
 
@@ -336,7 +336,8 @@ def test_no_digit_mining_and_explicit_measurements():
         return capacitor_fields(Component("C2", "", "T", 0, 0, value=value, attributes=attrs))
 
     assert read(LCSC="C654321", Note="10uF 50V").model() is None
-    assert read("22uF", Description="Tantalum 1206").model() is None
+    tant = read("22uF", Description="Tantalum 1206").model()
+    assert tant is not None and tant["dielectric"] == "TANTALUM" and "bias_curve" not in tant
     conflict = read("2.2uF", LCSC="C19702")
     assert conflict.nominal == pytest.approx(2.2e-6) and conflict.rated is None
     assert conflict.evidence == "conflicting_part_ignored"

@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
+from .component_catalog import ComponentSpecMatch, match_component_spec
 from .device_fields import device_attributes
 from .device_fields import display_field as _clean
 from .ir import BoardGeometry, Component
@@ -226,6 +227,152 @@ def _passive_or_discrete_from_features(pins: tuple[PinRecord, ...], description:
     return None
 
 
+def _role_from_catalog(
+    spec: ComponentSpecMatch, ref: str, pins: tuple[PinRecord, ...]
+) -> str | None:
+    """Map a datasheet-verified catalog match to a valid topology electrical role."""
+    cat = spec.category
+    topo = (spec.topology or "").lower()
+    if cat == "ldo":
+        return "power_converter"
+    if cat == "power_regulator":
+        return "power_converter"
+    if cat == "load_switch":
+        return "power_switch"
+    if cat == "charger_pmic":
+        if topo == "bms_protection":
+            return "transceiver_ic"
+        return "power_converter"
+    if cat == "usb_pd":
+        return "power_converter" if "source" in spec.roles else "transceiver_ic"
+    if cat == "mcu_soc" or cat == "fpga":
+        return "mcu_soc"
+    if cat == "rf_wireless":
+        return "mcu_soc" if spec.entry_id.startswith("mcu_") else "transceiver_ic"
+    if cat == "clock_osc":
+        return "clock_source"
+    if cat == "esd_tvs":
+        return "fuse" if spec.entry_id.startswith("fuse_") else "diode_esd"
+    if cat == "passive_inductor":
+        # Guard PoE/Ethernet magnetics (e.g. G4812S) from DC/DC misclassification.
+        if topo == "eth_magnetics":
+            return "cm_choke"
+        return "inductor_bead"
+    if cat == "passive_ferrite":
+        return "cm_choke" if topo == "common_mode_choke" else "inductor_bead"
+    if cat == "passive_mlcc":
+        return "capacitor"
+    if cat == "diode_mosfet":
+        prefix = designator_prefix(ref)
+        if prefix in {"D", "TVS", "ESD", "ZD"} and topo not in {"nmos", "pmos", "dual_mos"}:
+            return "diode_esd"
+        return "active_discrete"
+    if cat in {
+        "motor_gate_driver",
+        "analog_adc_dac",
+        "opamp_vref",
+        "sensor",
+        "audio",
+        "memory",
+        "eth_phy",
+        "usb_bridge",
+        "transceiver",
+    }:
+        # Guard gate/motor drivers (e.g. MP1907) from power_converter misclassification.
+        return "transceiver_ic"
+    return None
+
+
+def _category_from_catalog(spec: ComponentSpecMatch) -> str | None:
+    """Return a concise Chinese functional category label grounded in the datasheet catalog."""
+    cat = spec.category
+    topo = (spec.topology or "").lower()
+    eid = spec.entry_id.lower()
+    if cat == "ldo":
+        return "LDO 稳压器"
+    if cat == "power_regulator":
+        if topo == "isolated":
+            return "隔离电源"
+        if topo == "buck_boost":
+            return "升降压转换器"
+        if topo == "boost":
+            return "升压转换器"
+        if topo == "charge_pump":
+            return "电荷泵"
+        return "降压转换器"
+    if cat == "load_switch":
+        return "理想二极管" if topo == "ideal_diode" else "限流开关"
+    if cat == "charger_pmic":
+        if topo in {"poe_pse", "poe_pd"}:
+            return "PoE 电源管理"
+        if topo == "bms_protection":
+            return "电池保护 / BMS"
+        if topo == "buck":
+            return "降压转换器"
+        if topo in {"boost_charger", "switch_charger_boost"}:
+            return "开关充电管理"
+        return "充电管理"
+    if cat == "usb_pd":
+        return "USB PD 控制器"
+    if cat == "motor_gate_driver":
+        if "half_bridge" in topo:
+            return "半桥驱动"
+        if "three_phase" in topo:
+            return "三相电机驱动"
+        if "h_bridge" in topo:
+            return "H 桥电机驱动"
+        return "电机 / 栅极驱动"
+    if cat == "analog_adc_dac":
+        return "模数转换器 (ADC)" if eid.startswith("adc_") else "数模转换器 (DAC)"
+    if cat == "opamp_vref":
+        if eid.startswith("vref_"):
+            return "电压基准"
+        if "ina" in eid or "ad8429" in eid:
+            return "仪表放大器"
+        return "运算放大器"
+    if cat == "sensor":
+        return "电流检测" if eid.startswith("csa_") else "传感器"
+    if cat == "audio":
+        return "音频 DAC / 接收"
+    if cat == "rf_wireless":
+        return "微控制器" if eid.startswith("mcu_") else "射频 / 检波器"
+    if cat == "memory":
+        if "25q" in eid:
+            return "闪存"
+        if "24c" in eid:
+            return "EEPROM"
+        return "存储器"
+    if cat == "eth_phy":
+        return "以太网接口"
+    if cat == "usb_bridge":
+        if "ch340" in eid or "ch341" in eid:
+            return "USB 转串口"
+        if any(k in eid for k in ("vl822", "sl21a", "ch334", "ch634")):
+            return "USB 集线器"
+        return "USB 接口 / 开关"
+    if cat == "transceiver":
+        if "485" in eid:
+            return "RS-485 收发器"
+        if any(k in eid for k in ("tja", "hvd")):
+            return "CAN 收发器"
+        return "RS-232 / 收发器"
+    if cat == "clock_osc":
+        return "晶振"
+    if cat == "mcu_soc":
+        if eid.startswith("sup_"):
+            return "复位监控"
+        if eid.startswith("logic_"):
+            return "逻辑门 / 缓冲器"
+        return "微控制器"
+    if cat == "passive_inductor" and topo == "eth_magnetics":
+        return "以太网变压器"
+    if cat == "diode_mosfet":
+        return "MOSFET" if topo in {"nmos", "pmos", "dual_mos"} else "二极管"
+    if cat == "esd_tvs":
+        return "保险丝" if eid.startswith("fuse_") else "ESD / TVS 防护"
+    return None
+
+
 def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
     prefix = designator_prefix(ref)
     ota = get_ota_domain("topology_parts")
@@ -255,6 +402,20 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
         return "active_discrete"
     if len(pins) == 2 and prefix.partition("_")[0] in passives:
         return passives[prefix.partition("_")[0]]
+    # Consult datasheet-verified catalog before generic prefix/pin heuristics so parts like
+    # 662K (LDO on Q*/U*), MP1907 (gate driver, not buck), and G4812S (PoE magnetics, not DC/DC)
+    # are classified accurately.
+    if prefix not in conn_prefixes:
+        cat_spec = match_component_spec(
+            refdes=ref,
+            mpn=description,
+            value=description,
+            description=description,
+        )
+        if cat_spec is not None:
+            cat_role = _role_from_catalog(cat_spec, ref, pins)
+            if cat_role is not None:
+                return cat_role
     if prefix in passives:
         return passives[prefix]
     if prefix in conn_prefixes or _CONNECTOR_RE.search(description):
@@ -741,10 +902,34 @@ def device_category(part: Part) -> tuple[str, str]:
             return "MOSFET", "model" if _MOSFET_MODEL_RE.search(identity) else "pinout"
         if _BJT_MODEL_RE.search(identity):
             return "三极管", "model"
-    if part.kind in {"power_converter", "power_switch", "mcu_soc", "transceiver_ic"}:
+    if part.kind in {"power_converter", "power_switch", "mcu_soc", "transceiver_ic", "cm_choke"}:
         ota_funcs = get_ota_compiled("topology_parts").get("functions") or ()
+        bom_cat = info.get("category", "")
+        if bom_cat:
+            for pat, label in ota_funcs:
+                if pat.search(bom_cat):
+                    return label, "catalog"
+            for pattern, label in _FUNCTIONS:
+                if re.search(pattern, bom_cat, re.I):
+                    return label, "catalog"
+        cat_spec = match_component_spec(
+            refdes=part.ref,
+            mpn=part.model,
+            value=part.value,
+            name=part.symbol,
+            footprint=part.footprint,
+            description=" ".join(
+                str(info.get(k) or "") for k in ("part_name", "description") if info.get(k)
+            ),
+            attributes=info,
+        )
+        if cat_spec is not None:
+            cat_label = _category_from_catalog(cat_spec)
+            if cat_label:
+                return cat_label, "datasheet_catalog"
+        if bom_cat and len(bom_cat) <= 16 and bom_cat not in {"其他", "其它", "IC"}:
+            return bom_cat, "catalog"
         for key, text in [
-            ("catalog", info.get("category", "")),
             ("model", part.model),
             ("attributes", info.get("part_name", "")),
             ("attributes", info.get("description", "")),

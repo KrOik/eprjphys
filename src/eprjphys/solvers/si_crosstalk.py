@@ -1,6 +1,7 @@
 """Indexed parallel overlap search and weakly coupled step-response estimates."""
 
 import math
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -9,9 +10,15 @@ from shapely import STRtree
 from shapely.geometry import LineString, Point
 
 from eprjphys.core.accuracy_catalog import tags
-from eprjphys.core.interface_profiles import PROFILES, match_interface_profile
+from eprjphys.core.component_catalog import match_component_spec
+from eprjphys.core.interface_profiles import (
+    PROFILES,
+    match_interface_profile,
+    match_interface_profile_for_component,
+)
 from eprjphys.core.net_classification import (
     board_high_speed_nets,
+    guess_voltage_from_net_name,
     is_ground_like_net,
     is_power_or_supply_net,
 )
@@ -233,6 +240,87 @@ def _overlap(a, b, line=None):
     return high - low, offset - (a.width_mm + b.width_mm) / 2, near.tolist(), far.tolist()
 
 
+_PASSIVE_REF_RE = re.compile(r"^(?:R|RN|RP|C|L|FB|D|TVS|ESD|TP|MH|FID|H|SW|K|LED)\d", re.I)
+_DRIVER_IC_REF_RE = re.compile(r"^(?:U|IC|MCU|SOC|FPGA|Q|M)\d", re.I)
+_IO_RAIL_HINT_RE = re.compile(r"(?:VDD|VCC|VIO|IO|3V3|1V8|2V5|5V)", re.I)
+
+
+def _infer_aggressor_swing_v(
+    board,
+    net: str,
+    *,
+    explicit_swing_mv: float | None = None,
+    explicit_v_aggressor_v: float | None = None,
+    refs_by_net: dict[str, list[str]],
+    nets_by_ref: dict[str, set[str]],
+    comp_map: dict[str, object],
+) -> tuple[float, str, str]:
+    """Infer aggressor logic swing voltage (V) with explicit provenance."""
+    if explicit_swing_mv is not None:
+        v = float(explicit_swing_mv) / 1000.0
+        return v, "user", f"explicit source_swings_mv[{net}]={explicit_swing_mv:g} mV"
+    if explicit_v_aggressor_v is not None:
+        v = float(explicit_v_aggressor_v)
+        return v, "user", f"explicit v_aggressor_v={v:g} V"
+
+    attached_refs = refs_by_net.get(net, [])
+    # Prioritize active ICs (U*, IC*, Q*) before connectors or other non-passives.
+    ordered_refs = sorted(
+        [r for r in attached_refs if not _PASSIVE_REF_RE.match(r)],
+        key=lambda r: (0 if _DRIVER_IC_REF_RE.match(r) else 1, r),
+    )
+
+    for ref in ordered_refs:
+        comp = comp_map.get(ref)
+        if comp is not None and getattr(comp, "dnp", False):
+            continue
+        rail_candidates: list[tuple[int, float, str]] = []
+        for pnet in sorted(nets_by_ref.get(ref, ())):
+            if not pnet or is_ground_like_net(pnet):
+                continue
+            info = board.nets.get(pnet)
+            if not (is_power_or_supply_net(pnet) or (info and info.is_power)):
+                continue
+            v_guess = guess_voltage_from_net_name(pnet)
+            if v_guess is None or not (0.8 <= v_guess <= 5.5):
+                continue
+            # Prefer IO logic supply rails (1.8/2.5/3.3/5.0 V) over sub-1.3V core rails.
+            io_rank = 0 if (v_guess >= 1.5 and _IO_RAIL_HINT_RE.search(pnet)) else (
+                1 if v_guess >= 1.5 else 2
+            )
+            rail_candidates.append((io_rank, float(v_guess), pnet))
+        if rail_candidates:
+            rail_candidates.sort(key=lambda t: (t[0], -t[1], t[2]))
+            _, v_rail, rail_net = rail_candidates[0]
+            return (
+                v_rail,
+                "power_tree_derived",
+                f"driver {ref} connected IO supply rail {rail_net} ({v_rail:g} V)",
+            )
+
+    # Secondary check: datasheet catalog nominal VDD window for driver IC.
+    for ref in ordered_refs:
+        comp = comp_map.get(ref)
+        if comp is None or getattr(comp, "dnp", False):
+            continue
+        spec = match_component_spec(component=comp)
+        if spec is None:
+            continue
+        vr = spec.params.get("vin_range_v")
+        if isinstance(vr, (list, tuple)) and len(vr) == 2:
+            lo, hi = float(vr[0]), float(vr[1])
+            mid = 0.5 * (lo + hi)
+            if 0.8 <= mid <= 5.5 and (hi - lo) <= 1.2:
+                v_nom = round(mid, 2)
+                return (
+                    v_nom,
+                    "datasheet_catalog",
+                    f"{spec.canonical_name} ({spec.datasheet_ref}) VDD={v_nom:g} V",
+                )
+
+    return 3.3, "heuristic_default", "default 3.3 V CMOS swing (no driver IO supply rail detected)"
+
+
 def scan_crosstalk(
     board,
     nets=None,
@@ -245,6 +333,7 @@ def scan_crosstalk(
     source_edges_ps=None,
     sources=None,
     source_swings_mv=None,
+    v_aggressor_v=None,
     source_tones=None,
     extra_mates=None,
     include_sources=(),
@@ -290,10 +379,20 @@ def scan_crosstalk(
                 *source_edges_ps.values(),
                 *source_swings_mv.values(),
                 *([] if rise_ps is None else [rise_ps]),
+                *([] if v_aggressor_v is None else [v_aggressor_v]),
             ]
         )
     ):
         raise ValueError("Invalid edge or threshold")
+    comp_map = {c.refdes: c for c in board.components if c.refdes}
+    refs_by_net: dict[str, list[str]] = defaultdict(list)
+    nets_by_ref: dict[str, set[str]] = defaultdict(set)
+    for pad in board.pads:
+        if pad.refdes and pad.net:
+            if pad.refdes not in refs_by_net[pad.net]:
+                refs_by_net[pad.net].append(pad.refdes)
+            nets_by_ref[pad.refdes].add(pad.net)
+    swing_cache: dict[str, tuple[float, str, str]] = {}
     segments = [
         t
         for t in board.traces
@@ -350,6 +449,13 @@ def scan_crosstalk(
                 if key and key not in PROFILES:
                     raise ValueError(f"Unknown interface profile: {key}")
                 prof = PROFILES.get(key) or match_interface_profile(b.net, getattr(cls, "name", ""))
+                if prof is None:
+                    for ref in refs_by_net.get(b.net, ()):
+                        comp = comp_map.get(ref)
+                        if comp is not None and not getattr(comp, "dnp", False):
+                            prof = match_interface_profile_for_component(comp)
+                            if prof is not None:
+                                break
                 edge = source_edges_ps.get(b.net, rise_ps)
                 origin = (
                     "source_edges_ps"
@@ -367,7 +473,18 @@ def scan_crosstalk(
                     origin,
                     prof.name if prof else None,
                 )
+            if b.net not in swing_cache:
+                swing_cache[b.net] = _infer_aggressor_swing_v(
+                    board,
+                    b.net,
+                    explicit_swing_mv=source_swings_mv.get(b.net),
+                    explicit_v_aggressor_v=v_aggressor_v,
+                    refs_by_net=refs_by_net,
+                    nets_by_ref=nets_by_ref,
+                    comp_map=comp_map,
+                )
             tr, origin, profile_name = profiles[b.net]
+            agg_v, agg_v_source, agg_v_basis = swing_cache[b.net]
             overlap = _overlap(a, b, neighbors.lines[j])
             if not overlap:
                 continue
@@ -515,14 +632,11 @@ def scan_crosstalk(
                     edge_source=origin,
                     profile=profile_name,
                     **extraction,
-                    **(
-                        {
-                            "next_mv": near * source_swings_mv[b.net] / 100,
-                            "fext_mv": abs(far) * source_swings_mv[b.net] / 100,
-                        }
-                        if b.net in source_swings_mv
-                        else {}
-                    ),
+                    v_aggressor_v=round(agg_v, 4),
+                    v_aggressor_source=agg_v_source,
+                    v_aggressor_basis=agg_v_basis,
+                    next_mv=near * agg_v * 10.0,
+                    fext_mv=abs(far) * agg_v * 10.0,
                     rise_ps=tr,
                     flight_ps=td,
                     next_pct=near,
@@ -544,6 +658,18 @@ def scan_crosstalk(
             r["common_" + name + "_pct"] = abs(r[key] + closest.get(key, 0)) / 2
     rows.sort(key=lambda r: -max(r["next_pct"], r["fext_pct"]))
     observed = {r["aggressor"] for r in rows}
+    if rows:
+        rep_v = rows[0]["v_aggressor_v"]
+        rep_v_source = rows[0]["v_aggressor_source"]
+        rep_v_basis = rows[0]["v_aggressor_basis"]
+    elif v_aggressor_v is not None:
+        rep_v = round(float(v_aggressor_v), 4)
+        rep_v_source = "user"
+        rep_v_basis = f"explicit v_aggressor_v={float(v_aggressor_v):g} V"
+    else:
+        rep_v = 3.3
+        rep_v_source = "heuristic_default"
+        rep_v_basis = "default 3.3 V CMOS swing (no coupled aggressor segments found)"
     return dict(
         assumptions=dict(
             profile=profile,
@@ -559,9 +685,28 @@ def scan_crosstalk(
             backend=backend,
             max_spacing_mm=max_spacing_mm,
             min_overlap_mm=min_overlap_mm,
+            v_aggressor_v=rep_v,
+            v_aggressor_source=rep_v_source,
+            v_aggressor_basis=rep_v_basis,
         ),
+        v_aggressor_v=rep_v,
+        v_aggressor_source=rep_v_source,
+        v_aggressor_basis=rep_v_basis,
         edges={
-            n: dict(rise_ps=e, source=s, profile=p)
+            n: dict(
+                rise_ps=e,
+                source=s,
+                profile=p,
+                **(
+                    dict(
+                        v_aggressor_v=round(swing_cache[n][0], 4),
+                        v_aggressor_source=swing_cache[n][1],
+                        v_aggressor_basis=swing_cache[n][2],
+                    )
+                    if n in swing_cache
+                    else {}
+                ),
+            )
             for n, (e, s, p) in profiles.items()
             if n in observed
         },

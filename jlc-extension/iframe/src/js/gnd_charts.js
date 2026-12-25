@@ -461,6 +461,29 @@
       const clipId = 'edsMcClip_' + chartId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const defsSvg = '<defs><clipPath id="' + clipId + '"><rect x="' + padL + '" y="' + (padT - 4) + '" width="' + plotW + '" height="' + (plotH + 8) + '"/></clipPath></defs>';
 
+      // Optional shaded reference-plane gap / split intervals on linear spatial profile charts
+      const gapSpans = (!xIsLog && Array.isArray(o.gapSpans)) ? o.gapSpans : [];
+      const gapSpansSvg = gapSpans.length
+        ? '<g clip-path="url(#' + clipId + ')">' + gapSpans.map((sp, gIdx) => {
+            if (!Array.isArray(sp) || sp.length < 2) return '';
+            const g0 = Number(sp[0]);
+            const g1 = Number(sp[1]);
+            if (!Number.isFinite(g0) || !Number.isFinite(g1) || g1 < g0) return '';
+            const spanDom = Math.max(logXMax - logXMin, 1e-9);
+            const gx0 = padL + ((g0 - logXMin) / spanDom) * plotW;
+            const gx1 = padL + ((g1 - logXMin) / spanDom) * plotW;
+            if (gx1 < padL || gx0 > w - padR) return '';
+            const bx = Math.max(padL, gx0);
+            const bw = Math.max(2, Math.min(w - padR, gx1) - bx);
+            const lblX = Math.min(w - padR - 4, Math.max(padL + 4, bx + bw * 0.5));
+            const anchor = lblX > w - padR - 42 ? 'end' : (lblX < padL + 42 ? 'start' : 'middle');
+            return '<rect class="eds-mc-gap-band" x="' + bx.toFixed(1) + '" y="' + padT + '" width="' + bw.toFixed(1) + '" height="' + plotH + '" fill="var(--warn-bg)" opacity="0.45"/>' +
+              '<line class="eds-mc-marker" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
+              (bw >= 4 ? '<line class="eds-mc-marker" x1="' + (bx + bw).toFixed(1) + '" y1="' + padT + '" x2="' + (bx + bw).toFixed(1) + '" y2="' + (padT + plotH) + '"/>' : '') +
+              (gIdx === 0 ? '<text class="eds-mc-marker-lbl" x="' + lblX.toFixed(1) + '" y="' + (padT + 12) + '" text-anchor="' + anchor + '">参考层跨缝</text>' : '');
+          }).join('') + '</g>'
+        : '';
+
       // Data series polylines + sampled accessible markers (preserving original series color/dash index)
       const ptStride = Math.max(1, Math.floor(xVals.length / 7));
       const linesSvg = '<g clip-path="url(#' + clipId + ')">' + visibleEntries.map((entry) => {
@@ -674,6 +697,7 @@
             '<line class="eds-mc-axis" x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '"/>' +
             yUnitSvg +
             xUnitSvg +
+            gapSpansSvg +
             thresholdSvg +
             markersSvg +
             linesSvg +
