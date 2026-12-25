@@ -71,6 +71,8 @@ BLOCKING_REASON_LABELS: dict[str, str] = {
     "clearance_conflict": "与其他网络对象安全间距不足",
     "keepout_conflict": "命中禁止布线/禁止打孔区域",
     "board_edge": "离板边太近",
+    "board_edge_clearance": "距板框或槽孔边界安全间距不足",
+    "no_same_net_copper": "附近安全空位缺少同网络铜皮落点，无法形成有效连接",
     "outline": "离板边太近",
 }
 
@@ -730,7 +732,7 @@ def describe_via(
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
             f"流过 {actual}，已超过单孔安全载流 {rated}"
-            f"（负载率 {pct:.0f}%，IPC-2152 保守估算温升约 +{estimated_temp_rise_c:.1f} K），"
+            f"（负载率 {pct:.0f}%，单孔绝热保守估算温升约 +{estimated_temp_rise_c:.1f} K），"
             "长期通电存在孔壁过热烧毁风险。"
         )
         fix = (
@@ -748,7 +750,7 @@ def describe_via(
         explanation = (
             f"网络 {net} 的过孔 {via_id}（{span_cn}，孔径 {drill_mm:.2f} mm）"
             f"流过 {actual}，已达安全载流 {rated} 的 {pct:.0f}%"
-            f"（IPC-2152 保守估算温升约 +{estimated_temp_rise_c:.1f} K），余量偏小。"
+            f"（单孔绝热保守估算温升约 +{estimated_temp_rise_c:.1f} K），余量偏小。"
         )
         fix = f"建议就近再并联 {add_n} 个同网络过孔以留出充足电流余量。"
         fix_steps = [f"在 {pos} 旁边的 {net} 铜皮上再并联 {add_n} 个同规格过孔，留出余量"]

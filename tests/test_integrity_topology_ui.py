@@ -86,6 +86,7 @@ def test_integrity_topology_pickers(pi_page):
     assert page.input_value("[data-reg-i='1'][data-reg-k=input_net]") == "5V"
     assert page.input_value("[data-reg-i='1'][data-reg-k=output_net]") == "3V3"
     assert page.input_value("[data-cap-k=ref]") == "C2"
+    page.click("[data-intent-drawer] > summary")
     assert page.is_visible("[data-cap-k=ref]")
     assert page.input_value("[data-cap-k=c_nf]") == ""
     page.hover("[data-reg-i='1'][data-reg-k=kind]")
@@ -135,6 +136,7 @@ def test_integrity_topology_pickers(pi_page):
     page.click("[data-analysis=margins]")
     assert page.input_value("[name=total_tolerance]") == "250"
     assert "LD1117" in page.inner_text("[data-pi-overview]")
+    page.click("[data-intent-drawer] > summary")
     page.fill("[data-cap-k=c_nf]", "100")
     page.click(".pi-run")
     assert page.evaluate("sent.intent.models.capacitors.C2.nominal_f") == pytest.approx(1e-7)
@@ -178,6 +180,7 @@ def test_pi_cap_values_without_edges(pi_page):
                                C4:['10μF'],C5:['C0603']}}],net_directory:{'3V3':{}}};
     }""")
     page.click("[data-integrity-open]")
+    page.click("[data-intent-drawer] > summary")
     page.wait_for_selector("[data-cap-del=C5]")
     values = page.evaluate("""() => Object.fromEntries(
         [...document.querySelectorAll('[data-cap-del]')]
@@ -235,6 +238,7 @@ def test_pi_auto_import_and_editing(pi_page):
     assert page.evaluate("sent.intent.models.capacitors.C1.nominal_f") == pytest.approx(4.7e-6)
     assert page.evaluate("state.intentData.loads===undefined")
     page.fill("[name=ambient_temp_c]", "35")
+    page.click("[data-intent-drawer] > summary")
     page.fill("[data-load-i='0'][data-load-k=current_a]", "0.033")
     page.click("[data-cap-del=C1]")
     page.select_option("[data-pi-profile]", "load")
@@ -327,6 +331,7 @@ def test_pi_repeating_current(pi_page):
     assert len(values) == 9
     assert sum(values) == pytest.approx(5, abs=1e-14)
     assert all(round(v, 6) == v for v in values)
+    page.click("[data-intent-drawer] > summary")
     inputs.first.fill("1.23456789e-7")
     page.click(".pi-run")
     assert page.evaluate("sent.intent.loads[0].current_a") == 1.23456789e-7

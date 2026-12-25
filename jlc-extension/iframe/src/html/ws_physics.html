@@ -28,6 +28,10 @@
     <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
     <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关电源噪声耦合</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" aria-controls="intentDrawer" aria-expanded="false" title="设置供电器件、用电器件及其电流">供电与负载</button>
+    <div class="phy-view-switch" role="group" aria-label="物理视图">
+      <button id="btnVoltageDrop" class="btn btn-xs" type="button" aria-controls="phyDropView" aria-pressed="true">压降</button>
+      <button id="btnThermal" class="btn btn-xs" type="button" aria-controls="thermalStudy" aria-pressed="false" disabled>发热</button>
+    </div>
     <span class="spacer"></span>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
     <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
@@ -38,11 +42,15 @@
     <div id="railQuickList" class="rail-quick-list"></div>
     <span id="railQuickLayer" class="rail-quick-layer"></span>
     <span id="railQuickPath" class="rail-quick-path"></span>
-    <button id="btnQuickScanRails" class="btn btn-xs" type="button" title="扫描全板电源并按风险排序">全板体检</button>
+    <button id="btnQuickScanRails" class="btn btn-xs" type="button" title="扫描全板电源并按风险排序">电源检查</button>
   </div>
 
   <div id="stitchDrawer" class="adv-bar">
-    <div class="stitch-row"><strong>规划范围</strong>
+    <header class="phy-drawer-head">
+      <span class="phy-drawer-title">四步缝合与扇出</span>
+      <button id="btnStitchCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="stitchDrawer" title="收起四步缝合与扇出面板以查看主视图">收起 ▴</button>
+    </header>
+    <div class="stitch-row stitch-row-scope"><strong>规划范围</strong>
     <label><input type="checkbox" data-stitch-step="pad">① 焊盘扇出与短线</label>
     <label><input type="checkbox" data-stitch-step="power">② 电源缝合</label>
     <label><input type="checkbox" data-stitch-step="return" checked>③ 换层回流</label>
@@ -82,6 +90,10 @@
   </div>
   <!-- Collapsible Advanced Options -->
   <div id="advBar" class="adv-bar">
+    <header class="phy-drawer-head">
+      <span class="phy-drawer-title">高级求解选项</span>
+      <button id="btnAdvCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="advBar" title="收起高级求解选项面板以查看主视图">收起 ▴</button>
+    </header>
     <span class="field-group" title="日常排查推荐「标准 (0.5 mm)」">
       <span class="field-label">检查精度</span>
       <select id="dxSelect" class="dx-select">
@@ -146,6 +158,7 @@
       <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载电源意图配置及当前网络自动识别角色">加载电源意图</button>
       <button id="btnSaveIntent" class="btn btn-xs btn-primary" type="button" disabled title="保存当前源/负载角色、负载电流与器件发热功耗">保存电源意图</button>
       <button id="btnResetIntent" class="btn btn-xs" type="button" disabled title="恢复为当前 PCB 自动识别的源/负载角色">恢复自动识别</button>
+      <button id="btnIntentCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="intentDrawer" title="收起供电与负载面板以查看主视图">收起 ▴</button>
     </div>
     <div class="intent-grid">
       <details id="secRoleEditor" class="intent-sec" open>
@@ -172,16 +185,22 @@
 
   <div id="phyProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
   <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
+@@include html/physics_thermal.html
   <div class="ws-phy-kpis" id="phyKpiStrip">
     <div id="stdVerdict" class="std-only eds-metric-atom compact"></div>
     <div id="kpiCardDrop" class="eds-metric-atom compact"></div>
     <div id="kpiCardJ" class="eds-metric-atom compact"></div>
     <div id="kpiCardTmax" class="eds-metric-atom compact"></div>
     <div id="kpiCardDeltaT" class="eds-metric-atom compact"></div>
+    <button id="btnPhyKpiFold" class="btn btn-xs phy-kpi-fold-btn" type="button" aria-controls="phyKpiStrip" aria-expanded="true" title="收起关键指标卡片以扩大主视图视野">收起 ▴</button>
+    <div id="phyKpiCompactRow" class="phy-kpi-compact-row" hidden>
+      <span id="phyKpiCompactSummary" class="phy-kpi-compact-summary">等待检查</span>
+      <button id="btnPhyKpiExpand" class="btn btn-xs phy-drawer-collapse" type="button" aria-controls="phyKpiStrip" aria-expanded="false" title="展开关键指标卡片">展开指标 ▾</button>
+    </div>
   </div>
 
   <!-- Hero Heatmap Viewport + Issue Sub-Nav (old 版本与CI tab removed) -->
-  <div class="ws-phy-split">
+  <div class="ws-phy-split" id="phyDropView">
     <div id="stdComparison" hidden></div>
     <div class="ws-phy-hero">
       <div class="pane-head">
@@ -267,6 +286,7 @@
           <input id="chkHidePassed" type="checkbox" checked />
           <span>隐藏已通过</span>
         </label>
+        <button type="button" class="btn btn-xs phy-issues-fold-btn" id="btnPhyIssuesFold" aria-controls="rightBody" aria-expanded="true" title="收起底部问题列表以最大化热图视图">收起 ▾</button>
       </div>
       <div id="railsTabHeader" class="rails-tab-header" style="display:none">
         <span class="field-label">全板电源轨批量扫描（按需执行）</span>

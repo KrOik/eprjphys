@@ -38,20 +38,12 @@
       '<option value="'+esc(id)+'"'+(String(value)===String(id)?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label>';
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics',action);
     function cursor(el,x,log,index,draw) {
-      const slider=el.querySelector('input');
       const span = log ? 0 : x.reduce((peak, v) => Math.max(peak, Math.abs(v)), 0);
       const timeFactor = !log && span > 0 && span < 1 ? (span < 0.001 ? 1e6 : 1000) : 1;
       const timeUnit = timeFactor === 1 ? 'µs' : timeFactor === 1000 ? 'ns' : 'ps';
       const axis = timeFactor === 1 ? x : EDS.scaleSeries(x, timeFactor);
       let current = Math.min(index,x.length-1);
-      const fill = i => {
-        current = i;
-        el.querySelector('output').textContent = log ? EDS.frequency(x[i]) : n(axis[i],5)+' '+timeUnit;
-        slider.value=i;
-      };
-      slider.max=x.length-1;
-      fill(current);
-      const redraw = GndCharts.mount(el.querySelector('.pi-grid'), render => {
+      const redraw = GndCharts.mount(el, render => {
         const chart = (lines,unit,logY=false,markers=[]) => {
           // All PDN traces, including masks and capacitor curves, share one scale.
           const display = unit === 'Ω' ? { factor: 1000, unit: 'mΩ' }
@@ -63,12 +55,10 @@
           });
         };
         return draw(chart);
-      }, i => { fill(i); redraw(); notify('integrity_cursor'); });
-      slider.onchange=()=>notify('integrity_cursor');
-      slider.oninput=()=>{ fill(Number(slider.value)); redraw(); };
+      }, i => { current = i; redraw(); notify('integrity_cursor'); });
     }
     function cursorBox(id) {
-      return '<div data-cursor="'+id+'" class="pi-stack"><div class="pi-bar"><span>同步游标</span><input aria-label="同步游标" type="range" min="0" step="1"><output></output></div><div class="pi-grid"></div></div>';
+      return '<div data-cursor="'+id+'" class="pi-grid"></div>';
     }
     function paint(canvas,victim,noise,field,key,selected,onSelect) {
       const ctx=canvas.getContext('2d');
@@ -207,7 +197,7 @@
           (Array.isArray(data.warnings) && data.warnings.some(w => /禁止用于签核|未确认|试算|仅供初筛|仅供预览/.test(String(w))))
         );
         const subTrialNotice = isSignoffIncomplete
-          ? '<div class="pi-subtable-notice">⚠ 当前含试算或未确认输入（禁止用于签核），局部子表仅作初筛参考，不代表签核通过。</div>'
+          ? '<div class="pi-subtable-notice">⚠ 含试算或未确认输入，仅作初筛</div>'
           : '';
         const nums=[];
         if(p) nums.push(metric('最小阻抗裕量',p.margin_db,'dB',2,stale),metric('最差频点',p.worst_hz==null?null:p.worst_hz/1e6,'MHz',3,stale));
@@ -233,11 +223,18 @@
             if (stale) return badge('STALE');
             if (isExternalEntry(r)) return badge('EXTERNAL_INPUT');
             if (r.status === 'VRM_OUT_OF_REGULATION' || r.status === 'FAIL' || r.status === 'DISCONNECTED') return badge(r.status);
-            if (!isSignoffIncomplete && r.confirmed === true && r.regulation_verified === false) {
+            const hasAutoRegSpec = Boolean(
+              (r.kind === 'ldo' ? (r.dropout_v != null && r.input_range_v != null) : (r.input_range_v != null)) ||
+              (r.field_provenance && (r.field_provenance.input_range_v || r.field_provenance.dropout_v))
+            );
+            if (!isSignoffIncomplete && r.confirmed === true && r.regulation_verified === false && !hasAutoRegSpec) {
               const limLabel = r.kind === 'ldo' ? '未验证（缺压差/输入范围）' : '未验证（缺输入电压范围）';
               return badge('UNVERIFIED', limLabel, r.missing_regulation_hint_zh || '请在器件表补充压差 V 或输入范围 V');
             }
-            if (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial || r.regulation_verified === false) {
+            if (r.confirmed === false && hasAutoRegSpec) {
+              return badge('UNVERIFIED', '自动识别（待核对）', '已按数据手册自动填写稳压器参数，核对确认后可用于签核');
+            }
+            if (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial || (r.regulation_verified === false && !hasAutoRegSpec)) {
               return badge('UNVERIFIED');
             }
             return badge('PASS', '稳压通过');
@@ -264,9 +261,15 @@
               ]))+noRegNote,staleTag));
           }
           if (activeRegs.length) {
+            const regProvTag = (r) => {
+              const fp = r && r.field_provenance;
+              const entry = fp && (fp.efficiency_pct || fp.dropout_v || fp.input_range_v || fp.voltage_v);
+              if (entry && typeof EpProvenance !== 'undefined' && EpProvenance) return EpProvenance.pillHtml(entry);
+              return '';
+            };
             sections.push(panel('稳压器与相间均流',subTrialNotice+table(['器件','角色','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
               activeRegs.map(r=>[
-                esc(r.refdes),
+                esc(r.refdes) + regProvTag(r),
                 '<span class="badge info">'+esc(regRoleLabel(r))+'</span>',
                 esc(r.net),
                 n(r.input_voltage_v,4),

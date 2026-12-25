@@ -53,7 +53,7 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 
 /* Ground return. In curve mode the native compact controls remain beside the chart. */
 .wb-standard .gnd-wb-toolbar { flex-wrap:wrap; height:auto; }
-.wb-standard #gndWorkbenchPanel:not(:has(#wbGndOptions[aria-expanded="true"])) :is(#gndModelTag,#btnGndAutoIdentify),
+.wb-standard #gndWorkbenchPanel:not(:has(#wbGndOptions[aria-expanded="true"])) #gndModelTag,
 .wb-standard .gnd-wb-right .gnd-map-pane:not(.wb-show-dock) .gnd-result-dock,
 .wb-standard .gnd-wb-left :is(#wbGndDock,#wbField),
 .wb-standard .gnd-wb-right .gnd-result-title { display:none; }
@@ -104,3 +104,8 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 @media (max-width:780px) {
   .wb-standard .flt-workarea { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Keep provenance pills & smart-autofill bars compact and visible in standard workspace mode */
+.wb-standard .ep-prov-pill { font-size:var(--fs-meta); padding:0 4px; }
+.wb-standard .ep-autofill-bar { padding:3px var(--sp-2); gap:var(--sp-1); }
+.wb-standard .ep-suggest-chip { font-size:var(--fs-meta); padding:1px 5px; }

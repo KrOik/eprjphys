@@ -80,8 +80,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       icons => Object.fromEntries(icons.map(icon => [icon.dataset.icon, icon.outerHTML]))
     );
     const initialIcons = await railIcons();
-    assert.equal(Object.keys(initialIcons).length, 10);
+    assert.equal(Object.keys(initialIcons).length, 11);
     assert.ok(initialIcons.return);
+    assert.ok(initialIcons.about);
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
@@ -129,6 +130,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#wsRevMoveTol');
     await workspace('signoff');
     await visible('.so-stage-grid');
+    await visible('.so-guide-details[open] .so-flow-node');
+    await page.click('.so-guide-details > summary');
+    await page.evaluate(()=>refreshPanel());
+    await visible('.so-guide-details');
+    await visible('.so-flow-node',false);
     await click('wbSignoff-guide');
     await visible('.so-flow-node.is-optional .so-flow-opt');
     assert.ok(await page.locator('.so-flow-track').evaluate(track=>{
@@ -140,6 +146,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('.so-finding-row');
     await visible('.so-kpi-grid',false);
     await click('wbSignoff-checks');
+    await visible('.so-guide-details',false);
     await visible('[data-gate-run="dfm"]');
     await visible('#wbCollision');
     await visible('#wbMargins');
@@ -203,6 +210,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.click('#gndAdvSolverDrawer summary');
     await fits('#gndAdvSolverDrawer input[placeholder]');
     await page.click('#gndAdvSolverDrawer summary');
+    await click('btnGndExpand');
     await click('wbGndDock');
     await visible('.gnd-plot-setup .gnd-checks');
     assert.equal(await page.locator('.gnd-plot-setup .gnd-checks label').evaluateAll(nodes =>
@@ -274,6 +282,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await workspace('signoff');
     await visible('#wbSignoff',false);
     await visible('.so-stage-grid');
+    await visible('.so-guide-details[open] .so-flow-node');
     await visible('.so-kpi-grid');
     await visible('#btnSoCollision3d');
     await edition('standard');

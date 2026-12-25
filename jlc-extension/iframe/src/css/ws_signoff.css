@@ -12,10 +12,12 @@
   background: var(--bg-dialog);
 }
 
+/* The workspace scrolls as a whole, including the expanded pipeline and long reports. */
+.so-root > * { flex-shrink: 0; }
+
 /* Keep standalone voltage margin budget button compact in Advanced mode */
 .so-root > [data-integrity-open="margins"] {
   align-self: flex-start;
-  flex-shrink: 0;
 }
 
 /* Prevent Signoff subtitle truncation in Advanced mode at 1080x720 */
@@ -890,6 +892,10 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 }
 
 .so-guide-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
   cursor: pointer;
   font-size: var(--fs-meta);
@@ -898,6 +904,25 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   user-select: none;
   background: var(--bg-header);
   border-radius: var(--radius);
+  list-style: none;
+}
+
+.so-guide-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.so-guide-summary-toggle {
+  font-weight: var(--fw-regular);
+  color: var(--accent-fg);
+  flex-shrink: 0;
+}
+
+.so-guide-summary-toggle::after {
+  content: "展开 ▾";
+}
+
+.so-guide-details[open] > summary .so-guide-summary-toggle::after {
+  content: "收起 ▴";
 }
 
 .so-guide-details[open] > summary {
@@ -946,6 +971,24 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   background: var(--bg-recessed);
   font-size: var(--fs-body);
   font-variant-numeric: tabular-nums;
+}
+
+.so-gate-summary-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.so-gate-results-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.so-gate-results-body.is-collapsed {
+  display: none;
 }
 
 .so-gate-rows {
@@ -1002,6 +1045,16 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 }
 
 /* --- 3D Collision Categorized Breakdown Grid (Issue 19) --- */
+.so-c3d-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+#soCollision3dSection.is-collapsed .so-c3d-body {
+  display: none;
+}
+
 .so-c3d-summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1075,6 +1128,21 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   border: 1px solid var(--verdict-warn-border);
   border-left: 4px solid var(--verdict-warn);
   background: var(--bg-recessed);
+}
+
+.so-s6-diag-card.is-collapsed {
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--sp-1);
+}
+
+.so-s6-diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.so-s6-diag-card.is-collapsed .so-s6-diag-body {
+  display: none;
 }
 
 .so-s6-diag-card.is-blocking {
