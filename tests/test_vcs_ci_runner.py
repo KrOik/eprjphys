@@ -1023,3 +1023,58 @@ def test_ci_runner_records_signoff_level_and_required_skipped_in_checks_and_ledg
     assert ledger[0]["stages_executed"] == 0
 
 
+def test_ci_native_drc_3d_collision_reads_dict_out_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from eprjphys.adapters import lceda_cli
+    from eprjphys.adapters.jlc_eprj3 import LcedaCliStatus
+    from eprjphys.vcs.ci.stages import native_drc as native_drc_stage
+    from eprjphys.vcs.manifest import default_manifest
+
+    manifest = default_manifest(board_path=MINI_4LAYER.name)
+    manifest.gates.enable_3d_collision = True
+    manifest.targets["drc-3d"] = manifest.targets["tapeout-signoff"]
+    manifest.targets["drc-3d"].stages = ["integrity", "native_drc"]
+
+    class _FakeCliClient:
+        def export_3d_component_obj(self, _proj: Path, _title: str | None, out_path: Path) -> dict:
+            out_path.write_text(
+                "o U1\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\n",
+                encoding="utf-8",
+            )
+            return {"ok": True, "out_path": str(out_path), "bytes_written": 42}
+
+    class _FakeDrcAdapter:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def run_drc(self) -> Any:
+            return SimpleNamespace(error_count=0, warning_count=0, issues=[])
+
+        def close(self, *, destroy: bool = True) -> None:
+            pass
+
+    monkeypatch.setattr(
+        ci_runner,
+        "inspect_lceda_cli",
+        lambda: LcedaCliStatus(
+            available=True, executable="lceda-pro", version_text="4.1.126",
+            meets_minimum=True, note="ready",
+        ),
+    )
+    monkeypatch.setattr(ci_runner, "LcedaCliAdapter", _FakeDrcAdapter)
+    monkeypatch.setattr(lceda_cli, "LcedaCliClient", _FakeCliClient)
+    monkeypatch.setattr(
+        "eprjphys.adapters.obj_mesh_loader.find_cached_audit3d_obj", lambda _p: None
+    )
+
+    result = run_ci_pipeline(MINI_4LAYER, manifest=manifest, target="drc-3d")
+    s5 = next(st for st in result["stages"] if st["name"] == "native_drc")
+    assert "degraded_checks" not in s5, f"3D check degraded unexpectedly: {s5}"
+    assert "collision_3d_verdict" in s5["metrics"]
+    assert native_drc_stage is not None
+
+
+

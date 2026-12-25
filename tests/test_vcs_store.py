@@ -792,7 +792,11 @@ def test_ref_name_validation_and_hierarchical_conflicts(tmp_path: Path) -> None:
     repo.commit(board, "Initial", author="ee")
 
     # Reject leading dash, leading dot segment, .lock suffix, @, and Windows illegal chars.
-    for bad_name in ("-evil", "--force", ".hidden", "feat/.hidden", "feat.lock", "a/b.lock", "@", "a<b", 'a"b', "a|b"):
+    bad_names = (
+        "-evil", "--force", ".hidden", "feat/.hidden", "feat.lock",
+        "a/b.lock", "@", "a<b", 'a"b', "a|b",
+    )
+    for bad_name in bad_names:
         with pytest.raises(VcsError) as exc_info:
             repo.create_branch(bad_name)
         assert exc_info.value.error_code == "VCS_INVALID_REF"
@@ -878,7 +882,8 @@ def test_savepoint_unborn_stale_head_and_lock_owner_isolation(tmp_path: Path) ->
     repo = HardwareRepo(repo_root)
     repo.init()
 
-    # Unborn repo with wrong expected_head must return STALE_HEAD cleanly, not crash on resolve_ref("HEAD").
+    # Unborn repo with wrong expected_head must return STALE_HEAD cleanly
+    # instead of crashing on resolve_ref("HEAD").
     res = savepoint(
         {
             "repo_root": str(repo_root),
@@ -1017,7 +1022,8 @@ def test_guard_upload_accepts_reexported_board_with_section_inventory_churn(tmp_
     )
     c2 = repo.commit(board, "v2", author="ee")
 
-    # Simulate restore of v1 onto disk + pending editor-restore.json fence (even without reverts metadata).
+    # Simulate restore of v1 onto disk + pending editor-restore.json fence
+    # (even without reverts metadata).
     repo.checkout(c1["commit_id"], board)
     c3 = repo.commit(board, "Revert to v1", author="ee")
     _atomic_write_json(
@@ -1058,6 +1064,128 @@ def test_guard_upload_accepts_reexported_board_with_section_inventory_churn(tmp_
         guard_upload(
             repo, board, stale_v2_path.read_bytes(), lambda b: hashlib.sha256(b).digest()
         )
+
+
+def test_store_read_ledger_streaming_tail_utf8_and_config_cache(tmp_path: Path) -> None:
+    repo = HardwareRepo(tmp_path / "ledger_tail_repo")
+    repo.init(encrypted=False)
+
+    # Append 120 UTF-8 ledger rows (> 25 KiB total, spanning multiple 8 KiB reverse-read chunks).
+    rows: list[dict[str, object]] = []
+    for i in range(120):
+        branch = "main" if i % 3 != 0 else "feat-电源"
+        row: dict[str, object] = {
+            "schema": "eprjphys.vcs.ledger.v1",
+            "commit_id": f"{i:040x}",
+            "branch": branch,
+            "timestamp": f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00",
+            "note": f"第{i}次回归检查-压降与阻抗-" + ("铜箔" * 20),
+            "metrics": {"worst_ir_drop_mv": float(10.0 + i * 0.1)},
+        }
+        rows.append(row)
+
+    ledger_path = repo.vcs_dir / "ledger.jsonl"
+    ledger_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    assert ledger_path.stat().st_size > 16384
+
+    full = repo.read_ledger(limit=0)
+    assert len(full) == 120
+    assert repo.read_ledger(limit=15) == full[-15:]
+    assert repo.read_ledger(limit=1) == full[-1:]
+    assert repo.read_ledger(limit=200) == full
+
+    feat_full = repo.read_ledger(branch="feat-电源", limit=0)
+    assert len(feat_full) == 40
+    assert repo.read_ledger(branch="feat-电源", limit=7) == feat_full[-7:]
+
+    target_cid = rows[42]["commit_id"]
+    expected_row = dict(rows[42], scope="board", conditions_hash=None)
+    assert repo.read_ledger(commit_id=str(target_cid), limit=5) == [expected_row]
+
+    # Config stat cache reflects external modifications immediately when size/mtime changes.
+    cfg_before = repo._read_config()
+    cfg_updated = dict(cfg_before)
+    cfg_updated["custom_forward_field"] = "v0.5-extra"
+    repo.config_file.write_text(
+        json.dumps(cfg_updated, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    cfg_after = repo._read_config()
+    assert cfg_after.get("custom_forward_field") == "v0.5-extra"
+
+
+def test_store_jsonl_reverse_multibyte_bom_crlf_corrupt_tail_and_same_mtime_config(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from eprjphys.vcs.store_io import _iter_jsonl_lines_reverse
+
+    repo = HardwareRepo(tmp_path / "edge_store_repo")
+    repo.init(encrypted=False)
+
+    # 1. Stress `_iter_jsonl_lines_reverse` across every tiny chunk size with BOM,
+    #    CRLF, blank lines, 3-byte CJK, and 4-byte emoji straddling chunk boundaries.
+    records = [
+        {"idx": 0, "branch": "main", "note": "首行-BOM-电源轨⚡"},
+        {"idx": 1, "branch": "main", "note": "中行-阻抗-🔥-" + ("铜" * 17)},
+        {"idx": 2, "branch": "dev", "note": "末行-中文-🧪-ok"},
+    ]
+    raw_lines = [json.dumps(r, ensure_ascii=False) for r in records]
+    ledger_path = repo.ledger_file
+    # Mix BOM on line 1, CRLF, extra blank lines, and a crash-truncated corrupt tail
+    # containing both invalid JSON and a torn multi-byte UTF-8 sequence.
+    payload_bytes = (
+        b"\xef\xbb\xbf"
+        + (raw_lines[0] + "\r\n\r\n" + raw_lines[1] + "\n   \r\n" + raw_lines[2] + "\r\n").encode(
+            "utf-8"
+        )
+        + b'{"idx": 99, "note": "\xe4\xb8'
+    )
+    ledger_path.write_bytes(payload_bytes)
+
+    for chunk_size in (1, 2, 3, 5, 7, 13, 64, 65536):
+        streamed = list(_iter_jsonl_lines_reverse(ledger_path, chunk_size=chunk_size))
+        # First line yielded is the corrupt tail (with replacement char), followed by 3 valid rows.
+        assert streamed[1:] == list(reversed(raw_lines))
+
+    with pytest.raises(ValueError, match="chunk_size"):
+        list(_iter_jsonl_lines_reverse(ledger_path, chunk_size=0))
+
+    # Both reverse (`limit > 0`) and forward (`limit == 0`) reads skip the torn trailing line
+    # and decode BOM + CRLF identically.
+    fwd = repo.read_ledger(limit=0)
+    rev_all = repo.read_ledger(limit=10)
+    rev_tail = repo.read_ledger(limit=2)
+    assert [r["idx"] for r in fwd] == [0, 1, 2]
+    assert rev_all == fwd
+    assert rev_tail == fwd[-2:]
+    assert repo.read_ledger(branch="main", limit=1) == [fwd[1]]
+
+    # 2. `_read_config()` must NOT serve stale data on Windows same-mtime / same-size in-place
+    #    overwrites, and mutating the returned dict must NOT poison the cache.
+    cfg1 = repo._read_config()
+    cfg1["default_branch"] = "mutated-in-memory"
+    assert repo._read_config()["default_branch"] == "main"
+
+    st_before = repo.config_file.stat()
+    raw_before = repo.config_file.read_bytes()
+    assert b'"main"' in raw_before
+    raw_same_len = raw_before.replace(b'"main"', b'"dev1"', 1)
+    assert len(raw_same_len) == len(raw_before)
+    repo.config_file.write_bytes(raw_same_len)
+    # Pin exact same mtime_ns to reproduce Windows 15.6 ms timestamp-granularity collisions.
+    os.utime(repo.config_file, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    st_after = repo.config_file.stat()
+    assert st_after.st_size == st_before.st_size
+    assert st_after.st_mtime_ns == st_before.st_mtime_ns
+
+    assert repo._read_config()["default_branch"] == "dev1"
+
+
 
 
 
