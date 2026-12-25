@@ -1,0 +1,5978 @@
+{
+  "schema_version": "1.0",
+  "description": "Datasheet-verified component electrical & thermal calibration catalog for the 40-board study. Zero fabricated parameters.",
+  "total_entries": 180,
+  "entries": [
+    {
+      "id": "ldo_ams1117",
+      "part_family": "AMS1117",
+      "manufacturer": "AMS / Multi-source",
+      "mpn_regex": "\\bAMS1117(?:[-_ ]?(?:1\\.5|1\\.8|2\\.5|2\\.85|3\\.3|5\\.0|ADJ))?",
+      "aliases": [
+        "AMS1117-3.3",
+        "AMS1117-3.3V",
+        "AMS1117-5.0",
+        "AMS1117-ADJ"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          4.75,
+          15.0
+        ],
+        "vout_v": "fixed_suffix_or_adj",
+        "vfb_v": 1.25,
+        "iout_max_a": 1.0,
+        "dropout_v": 1.2,
+        "iq_operating_a": 0.005,
+        "vtol_pct": 1.5,
+        "psrr_db": 60.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-223",
+          "SOT-89",
+          "TO-252"
+        ],
+        "theta_ja_c_per_w": 90.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Vin min is Vout + Vdrop (4.75V for 3.3V output). Dropout 1.1-1.3V @ 1A. Iq=5mA typ (max 10mA).",
+      "datasheet_ref": "AMS AMS1117 1A Low Dropout Voltage Regulator Datasheet",
+      "source_url": "https://www.advanced-monolithic.com/pdf/ds1117.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_tps7a4701",
+      "part_family": "TPS7A4701 / TPS7A4700",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS7A470[01]\\w*",
+      "aliases": [
+        "TPS7A4701MRGWREP",
+        "TPS7A4700"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          36.0
+        ],
+        "vout_v": [
+          1.4,
+          34.0
+        ],
+        "iout_max_a": 1.0,
+        "dropout_v": 0.307,
+        "iq_operating_a": 0.00058,
+        "psrr_db": 82.0,
+        "noise_uv_rms": 4.17
+      },
+      "thermal": {
+        "packages": [
+          "VQFN-20 (RGW 5x5mm)"
+        ],
+        "theta_ja_c_per_w": 33.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Ultra-low-noise positive LDO; Vout programmable via ANY-OUT pins (up to 20.5V) or divider. Dropout 307mV typ @ 1A; Iq=0.58mA typ at 0A (IGND up to 6.1mA @ 1A); PSRR 82dB @ 100Hz, 60dB @ 100kHz.",
+      "datasheet_ref": "TI SBVS204 (TPS7A4700 / TPS7A4701 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps7a47.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_tps7a3301",
+      "part_family": "TPS7A3301",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS7A3301\\w*",
+      "aliases": [
+        "TPS7A3301RGWR"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo_negative",
+      "electrical": {
+        "vin_range_v": [
+          -35.0,
+          -3.0
+        ],
+        "vout_v": [
+          -33.0,
+          -1.18
+        ],
+        "vfb_v": -1.18,
+        "iout_max_a": 1.0,
+        "dropout_v": 0.325,
+        "iq_operating_a": 0.00021,
+        "psrr_db": 72.0,
+        "noise_uv_rms": 16.0
+      },
+      "thermal": {
+        "packages": [
+          "VQFN-20 (RGW 5x5mm)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "Negative low-noise LDO (-3V to -35V input, -1.18V to -33V output). Dropout 325mV typ (800mV max) @ 1A; Iq=210uA typ @ 0A (5mA @ 500mA); PSRR 72dB @ 10kHz.",
+      "datasheet_ref": "TI SBVS169 (TPS7A3301 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps7a33.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_lm317",
+      "part_family": "LM317",
+      "manufacturer": "Texas Instruments / ST / onsemi",
+      "mpn_regex": "\\bLM317\\w*",
+      "aliases": [
+        "LM317DCYR",
+        "LM317T",
+        "LM317EMP"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          4.25,
+          40.0
+        ],
+        "vout_v": [
+          1.25,
+          37.0
+        ],
+        "vfb_v": 1.25,
+        "iout_max_a": 1.5,
+        "dropout_v": 2.0,
+        "iq_operating_a": 0.0035,
+        "psrr_db": 65.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-223 (DCY)",
+          "TO-220",
+          "TO-252"
+        ],
+        "theta_ja_c_per_w": 65.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Adjustable positive linear regulator; |Vin-Vout| max 40V; dropout 1.2-2.3V depending on Iout (typ ~2V @ 1A); Iadj=50uA typ, min load current 3.5mA typ; PSRR 65-80dB @ 120Hz with Cadj=10uF.",
+      "datasheet_ref": "TI SLVS044 (LM317 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm317.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_lm337",
+      "part_family": "LM337",
+      "manufacturer": "Texas Instruments / onsemi",
+      "mpn_regex": "\\bLM337\\w*",
+      "aliases": [
+        "LM337IMPX/NOPB",
+        "LM337T"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo_negative",
+      "electrical": {
+        "vin_range_v": [
+          -40.0,
+          -4.25
+        ],
+        "vout_v": [
+          -37.0,
+          -1.25
+        ],
+        "vfb_v": -1.25,
+        "iout_max_a": 1.5,
+        "dropout_v": 2.0,
+        "psrr_db": 77.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-223",
+          "TO-220"
+        ],
+        "theta_ja_c_per_w": 65.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Adjustable negative linear regulator; |Vin-Vout| max 40V; PSRR 77dB @ 120Hz; theta_JA=65 C/W for TO-220 (SOT-223 depends on copper).",
+      "datasheet_ref": "TI SNVS778 (LM337-N Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm337-n.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_78mxx",
+      "part_family": "78M05 / 78M12",
+      "manufacturer": "ST / TI / UMW / Shikues",
+      "mpn_regex": "\\b(?:LM|L|CJ|UA|MC)?78M(?:05|06|08|09|12|15|18|24)\\w*",
+      "aliases": [
+        "78M05",
+        "78M12",
+        "L78M05",
+        "LM78M12"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          7.0,
+          35.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.5,
+        "dropout_v": 2.0,
+        "iq_operating_a": 0.0032,
+        "vtol_pct": 4.0
+      },
+      "thermal": {
+        "packages": [
+          "TO-252 (DPAK)",
+          "TO-220"
+        ],
+        "theta_ja_c_per_w": 92.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Medium-current positive fixed linear regulator (0.5A). Vin min = Vout + 2V; Iq typ 3.2mA (max 6-8mA); theta_JA 92-100 C/W for TO-252, 50-65 C/W for TO-220.",
+      "datasheet_ref": "ST L78M / TI uA78M Series Datasheet",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ua78m.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "ldo_l78xx",
+      "part_family": "L7805 / LM7805",
+      "manufacturer": "ST / TI / UMW",
+      "mpn_regex": "\\b(?:LM|L|CJ|MC)?78(?:05|06|08|09|12|15|18|24)(?!M|L)\\w*",
+      "aliases": [
+        "L7805CDT",
+        "LM7805",
+        "7805"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          7.0,
+          35.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 1.5,
+        "dropout_v": 2.0,
+        "iq_operating_a": 0.0042,
+        "vtol_pct": 4.0
+      },
+      "thermal": {
+        "packages": [
+          "TO-252 (DPAK)",
+          "TO-220"
+        ],
+        "theta_ja_c_per_w": 100.0,
+        "tj_max_c": 125.0
+      },
+      "notes": "Standard 1.5A positive fixed linear regulator. Dropout 2.0V typ @ 1A; Iq typ 3.2-5mA (max 6.5mA); theta_JA 50 C/W (TO-220), 100 C/W (DPAK).",
+      "datasheet_ref": "ST DS0422 (L78 Series Datasheet)",
+      "source_url": "https://www.st.com/resource/en/datasheet/l78.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "ldo_cj7912",
+      "part_family": "CJ7912 / 7912",
+      "manufacturer": "JSCJ / ST / TI",
+      "mpn_regex": "\\b(?:CJ|LM|L|MC)?79(?:05|08|09|12|15|18|24)\\w*",
+      "aliases": [
+        "CJ7912",
+        "L7912",
+        "LM7912"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo_negative",
+      "electrical": {
+        "vin_range_v": [
+          -35.0,
+          -14.5
+        ],
+        "vout_v": -12.0,
+        "iout_max_a": 1.5,
+        "dropout_v": 1.1,
+        "iq_operating_a": 0.003,
+        "vtol_pct": 4.0
+      },
+      "thermal": {
+        "packages": [
+          "TO-252",
+          "TO-220"
+        ],
+        "theta_ja_c_per_w": 83.3,
+        "tj_max_c": 125.0
+      },
+      "notes": "Negative 1.5A fixed linear regulator (-12V for 7912). Dropout 1.1-2.0V @ 1A; Iq 2-3mA typ; theta_JA 83.3 C/W (TO-220).",
+      "datasheet_ref": "JSCJ CJ7912 Datasheet",
+      "source_url": "https://www.st.com/resource/en/datasheet/l79.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "ldo_mg6145",
+      "part_family": "MG6145",
+      "manufacturer": "Megain",
+      "mpn_regex": "\\bMG6145\\w*",
+      "aliases": [
+        "MG6145S8-AJ"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          1.05,
+          5.5
+        ],
+        "vout_v": [
+          0.8,
+          3.3
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "dropout_v": 0.25
+      },
+      "thermal": {
+        "packages": [
+          "ESOP-8"
+        ]
+      },
+      "notes": "3A dual-supply high-PSRR LDO (power Vin 1.05V-Vcc; control Vcc 3.0-5.5V); dropout 250mV typ @ 3A.",
+      "datasheet_ref": "Megain MG6145S8-AJ Datasheet (LCSC C22396257)",
+      "source_url": "https://item.szlcsc.com/22396257.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_lp5907",
+      "part_family": "LP5907",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLP5907\\w*",
+      "aliases": [
+        "LP5907MFX-3.3/NOPB"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.2,
+          5.5
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.25,
+        "dropout_v": 0.12,
+        "iq_operating_a": 1.2e-05,
+        "i_shutdown_a": 1e-06,
+        "psrr_db": 82.0,
+        "noise_uv_rms": 6.5
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "X2SON-4",
+          "DSBGA-4"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "Ultra-low-noise RF/analog 250mA LDO; <6.5 uVrms (10Hz-100kHz); PSRR 82dB @ 1kHz; dropout 120mV typ @ 250mA.",
+      "datasheet_ref": "TI SNVS798 (LP5907 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lp5907.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_tps763xx",
+      "part_family": "TPS76333 / TPS76350",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS763(?:01|16|18|25|27|28|30|33|38|50)\\w*",
+      "aliases": [
+        "TPS76333DBVR",
+        "TPS76350DBVR"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          10.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.15,
+        "dropout_v": 0.3,
+        "iq_operating_a": 6.5e-05,
+        "psrr_db": 60.0,
+        "noise_uv_rms": 140.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (DBV)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "150mA 10V-input LDO; dropout 300-375mV @ 150mA; Iq 65uA (new chip) / 100uA typ (legacy); PSRR 60dB @ 1kHz.",
+      "datasheet_ref": "TI SLVS181 (TPS763xx Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps763.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_rt9013",
+      "part_family": "RT9013 / TPRT9013",
+      "manufacturer": "Richtek / Tech Public",
+      "mpn_regex": "\\b(?:TP)?RT9013\\w*",
+      "aliases": [
+        "RT9013-33GB",
+        "TPRT9013-30GB"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.2,
+          5.5
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.5,
+        "dropout_v": 0.25,
+        "iq_operating_a": 2.5e-05,
+        "i_shutdown_a": 1e-06,
+        "psrr_db": 60.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SC-70-5"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "500mA CMOS LDO; dropout 250mV typ @ 500mA; Iq=25uA typ.",
+      "datasheet_ref": "Richtek DS9013 (RT9013 Datasheet)",
+      "source_url": "https://www.richtek.com/assets/product_file/RT9013/DS9013-11.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_me6211",
+      "part_family": "ME6211",
+      "manufacturer": "Microne",
+      "mpn_regex": "\\bME6211\\w*",
+      "aliases": [
+        "ME6211C33M5G-N"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          6.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.5,
+        "dropout_v": 0.1,
+        "iq_operating_a": 4e-05,
+        "i_shutdown_a": 1e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SOT-23-3"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "500mA CMOS LDO; dropout 100mV typ @ 100mA; Iq 30-50uA typ; standby <=0.1uA.",
+      "datasheet_ref": "Microne ME6211 Datasheet",
+      "source_url": "https://datasheet.lcsc.com/lcsc/1811131510_MICRONE-Nanjing-Micro-One-Elec-ME6211C33M5G-N_C82942.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_me6217",
+      "part_family": "ME6217",
+      "manufacturer": "Microne",
+      "mpn_regex": "\\bME6217\\w*",
+      "aliases": [
+        "ME6217C33M5G"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          6.5
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.8,
+        "dropout_v": 0.1,
+        "iq_operating_a": 0.0001,
+        "i_shutdown_a": 1e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SOT-89-5",
+          "SOT-89-3"
+        ]
+      },
+      "notes": "800mA high-current CMOS LDO; dropout 100mV typ @ 300mA (5V out); Iq 100uA typ.",
+      "datasheet_ref": "Microne ME6217 Datasheet",
+      "source_url": "https://item.szlcsc.com/427602.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_xc6219",
+      "part_family": "XC6219",
+      "manufacturer": "Torex / UMW",
+      "mpn_regex": "\\bXC6219\\w*",
+      "aliases": [
+        "XC6219B332MR"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          6.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.3,
+        "dropout_v": 0.2,
+        "iq_operating_a": 2.5e-05,
+        "i_shutdown_a": 1e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (SOT-25)",
+          "SOT-89-5"
+        ]
+      },
+      "notes": "150-300mA high-speed CMOS LDO; dropout 200mV typ @ 100mA; Iq=25uA typ.",
+      "datasheet_ref": "Torex XC6219 Series Datasheet",
+      "source_url": "https://product.torexsemi.com/system/files/series/xc6219.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_ht75xx",
+      "part_family": "HT7533 / HT7550",
+      "manufacturer": "Holtek / UMW",
+      "mpn_regex": "\\bHT75(?:30|33|36|44|50)\\w*",
+      "aliases": [
+        "HT7533-1",
+        "HT7550-1"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          3.5,
+          30.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.1,
+        "dropout_v": 0.1,
+        "iq_operating_a": 1.5e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-89",
+          "SOT-23-3",
+          "TO-92"
+        ]
+      },
+      "notes": "30V high-voltage 100mA micropower LDO; Iq 1.0-2.0uA typ; dropout ~30mV @ 1mA (100mV max).",
+      "datasheet_ref": "Holtek HT75xx-1 Datasheet",
+      "source_url": "https://www.holtek.com/documents/10179/116711/HT75xx-1v250.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_spx3819",
+      "part_family": "SPX3819",
+      "manufacturer": "MaxLinear / Sipex",
+      "mpn_regex": "\\bSPX3819\\w*",
+      "aliases": [
+        "SPX3819M5-L-3-3/TR"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          16.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.5,
+        "dropout_v": 0.34,
+        "iq_operating_a": 9e-05,
+        "psrr_db": 70.0,
+        "noise_uv_rms": 40.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SOIC-8"
+        ]
+      },
+      "notes": "500mA 16V-input low-noise LDO; dropout 340mV typ @ 500mA; Iq 90uA typ; noise 40 uVrms with BYP cap.",
+      "datasheet_ref": "MaxLinear SPX3819 Datasheet",
+      "source_url": "https://www.maxlinear.com/product/power-management/regulators/ldo/spx3819",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_ap7165",
+      "part_family": "AP7165",
+      "manufacturer": "Diodes Incorporated",
+      "mpn_regex": "\\bAP7165\\w*",
+      "aliases": [
+        "AP7165-SPG-13"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.2,
+          5.5
+        ],
+        "vout_v": [
+          0.8,
+          5.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 0.6,
+        "dropout_v": 0.35,
+        "iq_operating_a": 3.5e-05,
+        "psrr_db": 65.0
+      },
+      "thermal": {
+        "packages": [
+          "SO-8EP",
+          "DFN3030-8"
+        ]
+      },
+      "notes": "600mA LDO with Enable and Power Good; dropout 300-370mV typ @ 600mA; Iq 35uA typ; PSRR 65dB @ 1kHz.",
+      "datasheet_ref": "Diodes Inc. AP7165 Datasheet",
+      "source_url": "https://www.diodes.com/assets/Datasheets/AP7165.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_ssp9193",
+      "part_family": "SSP9193",
+      "manufacturer": "Siproin",
+      "mpn_regex": "\\bSSP9193\\w*",
+      "aliases": [
+        "SSP9193-33M5R"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          5.5
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.4,
+        "dropout_v": 0.17,
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ]
+      },
+      "notes": "400mA RT9193-compatible CMOS LDO; dropout 170mV typ @ 200mA; Iq 30-70uA typ.",
+      "datasheet_ref": "Siproin SSP9193 Datasheet",
+      "source_url": "https://item.szlcsc.com/411022.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_he9073",
+      "part_family": "HE9073",
+      "manufacturer": "Heermicro",
+      "mpn_regex": "\\bHE9073\\w*",
+      "aliases": [
+        "HE9073A33M5R"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          7.0
+        ],
+        "vout_v": "fixed_suffix",
+        "iout_max_a": 0.5,
+        "dropout_v": 0.1,
+        "iq_operating_a": 3e-07,
+        "i_shutdown_a": 1e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SOT-23-3",
+          "SOT-89-3"
+        ]
+      },
+      "notes": "500mA ultra-low-Iq (0.3uA typ) CMOS LDO (NOTE: misclassified as buck_smps in inventory heuristics!). Dropout 100mV @ 100mA, 200mV @ 200mA.",
+      "datasheet_ref": "Heermicro HE9073 Datasheet (LCSC C723789)",
+      "source_url": "https://item.szlcsc.com/723789.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ldo_mp20051",
+      "part_family": "MP20051",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMP20051\\w*",
+      "aliases": [
+        "MP20051DQ-LF-Z"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          5.5
+        ],
+        "vout_v": [
+          0.8,
+          5.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 1.0,
+        "iq_operating_a": 0.00011
+      },
+      "thermal": {
+        "packages": [
+          "QFN-8 (3x3mm)"
+        ]
+      },
+      "notes": "1A low-noise LDO (NOTE: misclassified as buck_smps by MP2xxx regex in inventory heuristics!). VFB=0.8V, Iq=110uA.",
+      "datasheet_ref": "MPS MP20051 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mp20051.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_sy8088",
+      "part_family": "SY8088",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY8088\\w*",
+      "aliases": [
+        "SY8088AAC",
+        "SY8088IAAC"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          5.5
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 1.0,
+        "fsw_khz": 1500.0,
+        "iq_operating_a": 4.5e-05,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "1A 5.5V synchronous buck; VFB=0.6V; fsw=1.5MHz; Iq=40-50uA typ.",
+      "datasheet_ref": "Silergy SY8088 Datasheet",
+      "source_url": "https://item.szlcsc.com/79313.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_sy8089",
+      "part_family": "SY8089 / SY8089A",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY8089(?:A(?!1)|(?!A1))\\w*",
+      "aliases": [
+        "SY8089AAAC",
+        "SY8089AAC"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 2.0,
+        "fsw_khz": 1000.0,
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "2A 5.5V synchronous buck; base SY8089/SY8089A is 1.0MHz (distinct from 1.5MHz SY8089A1).",
+      "datasheet_ref": "Silergy SY8089 / SY8089A Datasheet",
+      "source_url": "https://item.szlcsc.com/78988.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_sy8089a1",
+      "part_family": "SY8089A1",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY8089A1\\w*",
+      "aliases": [
+        "SY8089A1AAC"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 2.0,
+        "fsw_khz": 1500.0,
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "TSOT-23-5",
+          "SOT-23-5"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "2A 5.5V 1.5MHz synchronous buck variant of SY8089.",
+      "datasheet_ref": "Silergy SY8089A1 Datasheet",
+      "source_url": "https://item.szlcsc.com/479074.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_sy8301",
+      "part_family": "SY8301",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY8301\\w*",
+      "aliases": [
+        "SY8301ABC"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          40.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 1.0,
+        "fsw_khz": 2000.0,
+        "iq_operating_a": 2.2e-05,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "TSOT-23-6",
+          "SOT-23-6"
+        ]
+      },
+      "notes": "40V 1A high-frequency synchronous buck; VFB=0.8V; fsw=2.0MHz typ; Iq=22uA typ.",
+      "datasheet_ref": "Silergy SY8301 Datasheet (LCSC C2927130)",
+      "source_url": "https://item.szlcsc.com/2927130.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_sy8502",
+      "part_family": "SY8502",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY8502\\w*",
+      "aliases": [
+        "SY8502FCC"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          7.5,
+          85.0
+        ],
+        "vfb_v": 1.2,
+        "iout_max_a": 1.2,
+        "fsw_khz": [
+          200.0,
+          500.0
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8EP"
+        ]
+      },
+      "notes": "85V (NOT 100V) 1.2A synchronous buck; VFB=1.2V; programmable fsw 200-500kHz via Ron.",
+      "datasheet_ref": "Silergy SY8502 Datasheet (LCSC C87752)",
+      "source_url": "https://item.szlcsc.com/87752.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_tps5430",
+      "part_family": "TPS5430",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS5430(?!2)\\w*",
+      "aliases": [
+        "TPS5430DDAR"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          5.5,
+          36.0
+        ],
+        "vfb_v": 1.221,
+        "iout_max_a": 3.0,
+        "fsw_khz": 500.0,
+        "iq_operating_a": 0.003,
+        "i_shutdown_a": 1.8e-05
+      },
+      "thermal": {
+        "packages": [
+          "HSOIC-8 (DDA)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "BUG FIX for intent_presets.py: operating non-switching Iq is ~3.0mA (18uA is shutdown current!). Async buck, VFB=1.221V, 500kHz.",
+      "datasheet_ref": "TI SLVS632 (TPS5430 / TPS5431 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps5430.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_tps54331",
+      "part_family": "TPS54331",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS54331\\w*",
+      "aliases": [
+        "TPS54331DR",
+        "TPS54331DDAR"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          3.5,
+          28.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "fsw_khz": 570.0,
+        "iq_operating_a": 0.00011,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8",
+          "HSOIC-8"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "BUG FIX for intent_presets.py: operating non-switching Iq is 110uA typ / 190uA max (1uA is shutdown current!).",
+      "datasheet_ref": "TI SLVS839 (TPS54331 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps54331.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_tps54360",
+      "part_family": "TPS54360",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS54360\\w*",
+      "aliases": [
+        "TPS54360DDAR"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          60.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.5,
+        "fsw_khz": [
+          100.0,
+          2500.0
+        ],
+        "iq_operating_a": 0.000146,
+        "i_shutdown_a": 2e-06
+      },
+      "thermal": {
+        "packages": [
+          "HSOIC-8 (DDA)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "60V 3.5A async Eco-mode buck; VFB=0.8V; programmable fsw 100kHz-2.5MHz; Iq=146uA active, 1-2uA shutdown.",
+      "datasheet_ref": "TI SLVSBB4 (TPS54360 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps54360.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_tps563201",
+      "part_family": "TPS563201",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS563201\\w*",
+      "aliases": [
+        "TPS563201DDCR"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          17.0
+        ],
+        "vfb_v": 0.768,
+        "iout_max_a": 3.0,
+        "fsw_khz": 580.0,
+        "iq_operating_a": 0.00038,
+        "i_shutdown_a": 2e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6 (DDC)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "BUG FIX for intent_presets.py: operating non-switching Iq is 380uA typ (NOT 200uA); VFB=0.768V; fsw=580kHz.",
+      "datasheet_ref": "TI SLVSD93 (TPS563201 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps563201.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_lm2596",
+      "part_family": "LM2596",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLM2596\\w*",
+      "aliases": [
+        "LM2596S",
+        "LM2596S-5.0",
+        "LM2596S-ADJ"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          40.0
+        ],
+        "vfb_v": 1.23,
+        "iout_max_a": 3.0,
+        "fsw_khz": 150.0,
+        "iq_operating_a": 0.005,
+        "i_shutdown_a": 8e-05
+      },
+      "thermal": {
+        "packages": [
+          "TO-263-5",
+          "TO-220-5"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "BUG FIX for intent_presets.py: operating Iq is 5mA typ (80uA is standby/shutdown current!).",
+      "datasheet_ref": "TI SNVS124 (LM2596 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm2596.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_lmr16006",
+      "part_family": "LMR16006X / LMR16006Y",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLMR16006[XY]?\\w*",
+      "aliases": [
+        "LMR16006XDDCR",
+        "LMR16006YDDCR"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          4.0,
+          60.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 0.6,
+        "fsw_khz": 700.0,
+        "iq_operating_a": 2.8e-05,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6 (DDC)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "60V 0.6A async buck; X-version = 700kHz, Y-version = 2.1MHz; VFB=0.8V; Eco-mode Iq=28uA.",
+      "datasheet_ref": "TI SNVSA24 (LMR16006 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lmr16006.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_jw5026",
+      "part_family": "JW5026",
+      "manufacturer": "JoulWatt",
+      "mpn_regex": "\\bJW5026\\w*",
+      "aliases": [
+        "JW5026"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.7,
+          40.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 1.0,
+        "fsw_khz": 1100.0,
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "40V 1A synchronous buck; VFB=0.8V; fsw=1.1MHz; Iq 40-60uA.",
+      "datasheet_ref": "JoulWatt JW5026 Datasheet (LCSC C185109)",
+      "source_url": "https://item.szlcsc.com/185109.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_jw5060t",
+      "part_family": "JW5060T",
+      "manufacturer": "JoulWatt",
+      "mpn_regex": "\\bJW5060T?\\w*",
+      "aliases": [
+        "JW5060T"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.0,
+          24.0
+        ],
+        "vfb_v": 0.765,
+        "iout_max_a": 3.0,
+        "fsw_khz": 800.0,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "24V 3A monolithic synchronous buck; VFB=0.765V; nominal fsw=800kHz.",
+      "datasheet_ref": "JoulWatt JW5060T Datasheet",
+      "source_url": "https://www.joulwatt.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_eta2807",
+      "part_family": "ETA2807",
+      "manufacturer": "ETA Solutions",
+      "mpn_regex": "\\bETA2807\\w*",
+      "aliases": [
+        "ETA2807FT2G"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.6,
+          35.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "fsw_khz": 250.0
+      },
+      "thermal": {
+        "packages": [
+          "TSOT-23-6"
+        ]
+      },
+      "notes": "35V 3A synchronous buck; VFB=0.8V; fsw=250kHz typ.",
+      "datasheet_ref": "ETA Solutions ETA2807 Datasheet",
+      "source_url": "https://item.szlcsc.com/22362744.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_mp2315",
+      "part_family": "MP2315",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMP2315\\w*",
+      "aliases": [
+        "MP2315GJ"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          24.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "fsw_khz": 500.0,
+        "iq_operating_a": 0.00018,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "TSOT-23-8"
+        ]
+      },
+      "notes": "BUG FIX for intent_presets.py: active non-switching Iq is 180uA typ (130-240uA), NOT 120uA.",
+      "datasheet_ref": "MPS MP2315 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mp2315.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_mp4583",
+      "part_family": "MP4583",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMP4583\\w*",
+      "aliases": [
+        "MP4583GQVE-Z"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          100.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "fsw_khz": 400.0,
+        "iq_operating_a": 8e-06
+      },
+      "thermal": {
+        "packages": [
+          "QFN-19 (5x3mm)"
+        ]
+      },
+      "notes": "100V 3A high-voltage synchronous buck; VFB=0.8V; fixed 400kHz; ultra-low Iq=8uA.",
+      "datasheet_ref": "MPS MP4583 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mp4583.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_mpm3632",
+      "part_family": "MPM3632 / MPM3632S",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMPM3632S?\\w*",
+      "aliases": [
+        "MPM3632SGPQ-Z"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_module",
+      "electrical": {
+        "vin_range_v": [
+          4.0,
+          18.0
+        ],
+        "vfb_v": 0.8,
+        "iout_max_a": 3.0,
+        "fsw_khz": 2200.0,
+        "iq_operating_a": 0.0012
+      },
+      "thermal": {
+        "packages": [
+          "QFN-10 / ECLGA-10 (3x3mm)"
+        ]
+      },
+      "notes": "Integrated-inductor 18V 3A synchronous buck power module (no external SW inductor!); fsw=2.2MHz; Iq=1.2mA active.",
+      "datasheet_ref": "MPS MPM3632S Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mpm3632s.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_lp3220",
+      "part_family": "LP3220",
+      "manufacturer": "LowPower Semi",
+      "mpn_regex": "\\bLP3220\\w*",
+      "aliases": [
+        "LP3220AB5F"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          2.2,
+          6.0
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 1.2,
+        "fsw_khz": 1500.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ]
+      },
+      "notes": "6V 1.2A synchronous buck; VFB=0.6V; fsw=1.5MHz.",
+      "datasheet_ref": "LowPower Semi LP3220 Datasheet (LCSC C517211)",
+      "source_url": "https://item.szlcsc.com/517211.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "buck_xl1509",
+      "part_family": "XL1509",
+      "manufacturer": "XLSEMI",
+      "mpn_regex": "\\bXL1509\\w*",
+      "aliases": [
+        "XL1509-5.0E1",
+        "XL1509-ADJE1"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck_async",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          40.0
+        ],
+        "vout_v": "fixed_suffix_or_adj",
+        "vfb_v": 1.23,
+        "iout_max_a": 2.0,
+        "fsw_khz": 150.0,
+        "iq_operating_a": 0.003
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "40V 2A async buck; VFB=1.23V (ADJ) or fixed 3.3/5/12V; fsw=150kHz; Iq=2-5mA.",
+      "datasheet_ref": "XLSEMI XL1509 Datasheet",
+      "source_url": "http://www.xlsemi.com/datasheet/XL1509%20datasheet.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "boost_sx1308_mt3608",
+      "part_family": "SX1308 / MT3608",
+      "manufacturer": "Suosemi / Aerosemi",
+      "mpn_regex": "\\b(?:SX1308|MT3608L?)\\w*",
+      "aliases": [
+        "SX1308",
+        "MT3608",
+        "MT3608L"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "boost",
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          24.0
+        ],
+        "vout_v": [
+          2.0,
+          28.0
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 2.0,
+        "fsw_khz": 1200.0,
+        "iq_operating_a": 0.0001
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "24V-input 1.2MHz async boost converter; VFB=0.6V; 4A switch current limit (typ ~1-2A output depending on step-up ratio).",
+      "datasheet_ref": "Suosemi SX1308 / Aerosemi MT3608 Datasheet",
+      "source_url": "https://item.szlcsc.com/78162.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "boost_xl6019",
+      "part_family": "XL6019",
+      "manufacturer": "XLSEMI",
+      "mpn_regex": "\\bXL6019\\w*",
+      "aliases": [
+        "XL6019E1"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "boost",
+      "electrical": {
+        "vin_range_v": [
+          5.0,
+          40.0
+        ],
+        "vfb_v": 1.25,
+        "iout_max_a": 5.0,
+        "fsw_khz": 180.0,
+        "iq_operating_a": 0.003
+      },
+      "thermal": {
+        "packages": [
+          "TO-263-5"
+        ]
+      },
+      "notes": "40V 5A-switch boost / buck-boost / inverting DC-DC; VFB=1.25V; fsw=180kHz; Iq 2.5-5mA typ.",
+      "datasheet_ref": "XLSEMI XL6019 Datasheet",
+      "source_url": "http://www.xlsemi.com/datasheet/XL6019%20datasheet.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "pmic_ea3036c",
+      "part_family": "EA3036C",
+      "manufacturer": "Everanalog",
+      "mpn_regex": "\\bEA3036C?\\w*",
+      "aliases": [
+        "EA3036CQBR"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "buck",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "vfb_v": 0.6,
+        "iout_max_a": 1.0,
+        "fsw_khz": 1500.0,
+        "iq_operating_a": 0.0002,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "WQFN-20 (3x3mm)"
+        ]
+      },
+      "notes": "3-channel synchronous buck PMIC; 1A continuous per channel (3 channels, <6W total); VFB=0.6V; fsw=1.5MHz; Iq=185-250uA.",
+      "datasheet_ref": "Everanalog EA3036C Datasheet (LCSC C570857)",
+      "source_url": "https://item.szlcsc.com/570857.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "iso_mie1w0505b",
+      "part_family": "MIE1W0505B",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMIE1W0505B\\w*",
+      "aliases": [
+        "MIE1W0505BGLVH-3R-Z"
+      ],
+      "category": "power_regulator",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "isolated",
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ],
+        "vout_v": [
+          3.3,
+          5.0
+        ],
+        "iout_max_a": 0.2
+      },
+      "thermal": {
+        "packages": [
+          "LGA-12 (4x5mm)"
+        ]
+      },
+      "notes": "1W regulated isolated DC/DC power module; 5V->5V/3.3V up to 200mA (3.3V->3.3V up to 75mA).",
+      "datasheet_ref": "MPS MIE1W0505BGLVH Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mie1w0505bglvh.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_ch217k",
+      "part_family": "CH217K",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH217K\\w*",
+      "aliases": [
+        "CH217K"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "load_switch",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "iout_max_a": 2.7,
+        "rds_on_mohm": 70.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "USB current-limited load switch; Rds(on)=70mOhm typ; adjustable current limit up to 2.7A.",
+      "datasheet_ref": "WCH CH217K Datasheet (LCSC C7462749)",
+      "source_url": "https://item.szlcsc.com/7462749.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_ch213k",
+      "part_family": "CH213K",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH213K\\w*",
+      "aliases": [
+        "CH213K"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "ideal_diode",
+      "electrical": {
+        "vin_range_v": [
+          2.2,
+          5.5
+        ],
+        "iout_max_a": 1.0,
+        "rds_on_mohm": 160.0,
+        "iq_operating_a": 4e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ]
+      },
+      "notes": "Ultra-low-drop ideal diode / reverse-current blocking switch; Rds(on)=160mOhm typ (240mOhm max); 1A continuous (1.3A limit); Iq=4uA.",
+      "datasheet_ref": "WCH CH213K Datasheet (LCSC C5456874)",
+      "source_url": "https://item.szlcsc.com/5456874.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_sy6288d",
+      "part_family": "SY6288D",
+      "manufacturer": "Silergy",
+      "mpn_regex": "\\bSY6288[A-Z]?\\w*",
+      "aliases": [
+        "SY6288DAAC"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "load_switch",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          5.5
+        ],
+        "iout_max_a": 2.0,
+        "rds_on_mohm": 80.0,
+        "iq_operating_a": 3.2e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ]
+      },
+      "notes": "2A USB power distribution switch (SY6288D active-low EN); Rds(on)=80mOhm typ (60-100mOhm); Iq=32uA typ.",
+      "datasheet_ref": "Silergy SY6288 Datasheet (LCSC C83700)",
+      "source_url": "https://item.szlcsc.com/83700.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_tps2069c",
+      "part_family": "TPS2069C",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS2069C\\w*",
+      "aliases": [
+        "TPS2069CDBVR"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "load_switch",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "iout_max_a": 1.5,
+        "rds_on_mohm": 69.0,
+        "iq_operating_a": 4.5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (DBV)"
+        ]
+      },
+      "notes": "1.5A current-limited power-distribution switch; Rds(on)=69mOhm typ @ 5V.",
+      "datasheet_ref": "TI SLVSBW5 (TPS206xC Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps2069c.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_ap2151",
+      "part_family": "AP2151",
+      "manufacturer": "Diodes Incorporated",
+      "mpn_regex": "\\bAP2151\\w*",
+      "aliases": [
+        "AP2151WG-7"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "load_switch",
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "iout_max_a": 0.5,
+        "rds_on_mohm": 90.0,
+        "iq_operating_a": 4.5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-25 (SOT-23-5)"
+        ]
+      },
+      "notes": "0.5A continuous (1.0A limit) USB power switch; Rds(on)=80-95mOhm typ; Iq=45uA typ.",
+      "datasheet_ref": "Diodes Inc. AP2141 / AP2151 Datasheet",
+      "source_url": "https://www.diodes.com/assets/Datasheets/AP2141_51.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_lm66100",
+      "part_family": "LM66100",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLM66100\\w*",
+      "aliases": [
+        "LM66100DCKR"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "ideal_diode",
+      "electrical": {
+        "vin_range_v": [
+          1.5,
+          5.5
+        ],
+        "iout_max_a": 1.5,
+        "rds_on_mohm": 79.0,
+        "iq_operating_a": 1.5e-07
+      },
+      "thermal": {
+        "packages": [
+          "SC-70-6 (DCK)"
+        ]
+      },
+      "notes": "Low-Iq (150nA typ) 1.5A ideal diode; Rds(on)=79mOhm @ 5V, 91mOhm @ 3.6V.",
+      "datasheet_ref": "TI SNVSB78 (LM66100 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm66100.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_lm74700",
+      "part_family": "LM74700-Q1",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLM74700\\w*",
+      "aliases": [
+        "LM74700QDBVRQ1"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "ideal_diode",
+      "electrical": {
+        "vin_range_v": [
+          3.2,
+          65.0
+        ],
+        "iq_operating_a": 8e-05,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6 (DBV)"
+        ]
+      },
+      "notes": "65V ideal diode controller driving external N-MOSFET (~20mV forward regulation); Iq=80uA active, 1uA shutdown.",
+      "datasheet_ref": "TI SNOSDA6 (LM74700-Q1 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm74700-q1.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_lm74800",
+      "part_family": "LM74800-Q1",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLM74800\\w*",
+      "aliases": [
+        "LM74800QDRRRQ1"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "ideal_diode",
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          65.0
+        ],
+        "iq_operating_a": 0.000412,
+        "i_shutdown_a": 2.87e-06
+      },
+      "thermal": {
+        "packages": [
+          "WSON-12 (3x3mm)"
+        ]
+      },
+      "notes": "65V ideal diode + OVP/load-dump controller driving back-to-back external N-MOSFETs; Iq=412uA active, 2.87uA shutdown.",
+      "datasheet_ref": "TI SNVSC05 (LM74800-Q1 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm74800-q1.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "psw_ds9801",
+      "part_family": "DS9801",
+      "manufacturer": "DSTECH",
+      "mpn_regex": "\\bDS9801\\w*",
+      "aliases": [
+        "DS9801BS6"
+      ],
+      "category": "load_switch",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "load_switch",
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          36.0
+        ],
+        "iout_max_a": 3.0,
+        "rds_on_mohm": 100.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "OVP/OCP protection switch; 36V max withstand, 6.0V OVP threshold, 2A/3A OCP, Rds(on)=100mOhm.",
+      "datasheet_ref": "DSTECH DS9801BS6 Datasheet (LCSC C5884224)",
+      "source_url": "https://item.szlcsc.com/5884224.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usbpd_ch224q",
+      "part_family": "CH224Q / CH224K",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH224[KQ]?\\w*",
+      "aliases": [
+        "CH224Q",
+        "CH224K"
+      ],
+      "category": "usb_pd",
+      "roles": [
+        "load",
+        "source"
+      ],
+      "topology": "usb_pd_sink",
+      "electrical": {
+        "vin_range_v": [
+          4.0,
+          30.0
+        ],
+        "vout_v": [
+          5.0,
+          28.0
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "DFN-10 (2x2mm)",
+          "ESSOP-10"
+        ]
+      },
+      "notes": "USB PD 3.1 EPR / QC / PPS sink protocol controller; negotiates 5/9/12/15/20/28V (up to 140W via external switch).",
+      "datasheet_ref": "WCH CH224Q Datasheet (LCSC C46061833)",
+      "source_url": "https://www.wch-ic.com/products/CH224.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usbpd_ch211c",
+      "part_family": "CH211C",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH211C\\w*",
+      "aliases": [
+        "CH211C"
+      ],
+      "category": "usb_pd",
+      "roles": [
+        "load"
+      ],
+      "topology": "usb_pd_sink",
+      "electrical": {
+        "vin_range_v": [
+          5.0,
+          28.0
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "QFN-16 (2x2mm)"
+        ]
+      },
+      "notes": "WCH USB Type-C / PD sink controller (5-28V withstand).",
+      "datasheet_ref": "WCH CH211C Datasheet (LCSC C46527406)",
+      "source_url": "https://item.szlcsc.com/46527406.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "poe_max5980",
+      "part_family": "MAX5980",
+      "manufacturer": "Analog Devices / Maxim",
+      "mpn_regex": "\\bMAX5980\\w*",
+      "aliases": [
+        "MAX5980GTJ+T"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source"
+      ],
+      "topology": "poe_pse",
+      "electrical": {
+        "vin_range_v": [
+          32.0,
+          60.0
+        ],
+        "iout_max_a": 1.4
+      },
+      "thermal": {
+        "packages": [
+          "TQFN-32 (5x5mm)"
+        ]
+      },
+      "notes": "Quad IEEE 802.3at/af PoE+ PSE controller (up to 70W/port; operates on -32V to -60V / 48V-54V bus).",
+      "datasheet_ref": "ADI/Maxim MAX5980 Datasheet (19-5503)",
+      "source_url": "https://www.analog.com/en/products/max5980.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "poe_tps2372_4",
+      "part_family": "TPS2372-4",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPS2372(?:[-_ ]?[34])?\\w*",
+      "aliases": [
+        "TPS2372-4RGWR"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source"
+      ],
+      "topology": "poe_pd",
+      "electrical": {
+        "vin_range_v": [
+          37.0,
+          57.0
+        ],
+        "iout_max_a": 2.2,
+        "rds_on_mohm": 100.0
+      },
+      "thermal": {
+        "packages": [
+          "VQFN-20 (5x5mm)"
+        ]
+      },
+      "notes": "IEEE 802.3bt Type 4 PoE++ PD interface controller (up to 71.3W PD / 90W PSE); integrated 100V hotswap FET (0.1 Ohm typ, 2.2A limit).",
+      "datasheet_ref": "TI SLVSDU0 (TPS2372 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tps2372.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "poe_g4812s",
+      "part_family": "G4812S",
+      "manufacturer": "CND-tek",
+      "mpn_regex": "\\bG4812S\\w*",
+      "aliases": [
+        "G4812S"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": "eth_magnetics",
+      "electrical": {
+        "iout_max_a": 0.72
+      },
+      "thermal": {
+        "packages": [
+          "SMD-48 (27.8x12.3mm)"
+        ]
+      },
+      "notes": "Dual-port 1000BASE-T PoE+ Ethernet pulse transformer module (NOT a DC/DC converter!); 720mA/port PoE+, 1500Vrms isolation.",
+      "datasheet_ref": "CND-tek G4812S Datasheet (LCSC C3003221)",
+      "source_url": "https://item.szlcsc.com/3003221.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "chg_tp4056",
+      "part_family": "TP4056",
+      "manufacturer": "NanJing Top Power / UMW",
+      "mpn_regex": "\\bTP4056\\w*",
+      "aliases": [
+        "TP4056"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source",
+        "load"
+      ],
+      "topology": "linear_charger",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "vout_v": 4.2,
+        "iout_max_a": 1.0
+      },
+      "thermal": {
+        "packages": [
+          "ESOP-8"
+        ],
+        "tj_max_c": 145.0
+      },
+      "notes": "1A standalone linear 1S Li-Ion battery charger; 4.2V +/-1% float voltage; programmable charge current via Rprog.",
+      "datasheet_ref": "Top Power TP4056 Datasheet",
+      "source_url": "https://dlnmh9ip6v2uc.cloudfront.net/datasheets/Prototyping/TP4056.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "chg_tp4057",
+      "part_family": "TP4057",
+      "manufacturer": "NanJing Top Power / UMW",
+      "mpn_regex": "\\bTP4057\\w*",
+      "aliases": [
+        "TP4057"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source",
+        "load"
+      ],
+      "topology": "linear_charger",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "vout_v": 4.24,
+        "iout_max_a": 0.5,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "500mA standalone linear 1S Li-Ion charger; 4.24V +/-1% float voltage; <1uA sleep.",
+      "datasheet_ref": "Top Power TP4057 Datasheet",
+      "source_url": "https://item.szlcsc.com/725791.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "chg_ip5303",
+      "part_family": "IP5303",
+      "manufacturer": "Injoinic",
+      "mpn_regex": "\\bIP5303\\w*",
+      "aliases": [
+        "IP5303"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "switch_charger_boost",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "vout_v": 5.0,
+        "iout_max_a": 1.2,
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "ESOP-8"
+        ]
+      },
+      "notes": "Single-inductor power-bank PMIC: 1.2A switching charger (4.2V 1S Li-Ion, 93% eff) + 1.0A 5V synchronous boost (91% eff); ~50uA standby.",
+      "datasheet_ref": "Injoinic IP5303 Datasheet (LCSC C181693)",
+      "source_url": "https://item.szlcsc.com/181693.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "bms_ip3005a",
+      "part_family": "IP3005A",
+      "manufacturer": "Injoinic",
+      "mpn_regex": "\\bIP3005A?\\w*",
+      "aliases": [
+        "IP3005A"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "bms_protection",
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          10.0
+        ],
+        "rds_on_mohm": 25.0
+      },
+      "thermal": {
+        "packages": [
+          "ESOP-8"
+        ]
+      },
+      "notes": "1S Li-Ion battery protection IC with integrated MOSFETs (Ron ~25mOhm @ 3.6V; Vcu=4.28V, Vdl=2.5V).",
+      "datasheet_ref": "Injoinic IP3005A Datasheet (LCSC C181685)",
+      "source_url": "https://item.szlcsc.com/181685.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "bms_hy2213_hy2120",
+      "part_family": "HY2213 / HY2120",
+      "manufacturer": "Hycon",
+      "mpn_regex": "\\bHY2(?:213|120)\\w*",
+      "aliases": [
+        "HY2213-BB3A",
+        "HY2120-LB"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "protection"
+      ],
+      "topology": "bms_protection",
+      "electrical": {},
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "HY2213: 1S Li-Ion charge-balance monitor IC; HY2120: 2S Li-Ion battery protection IC (overcharge 3.65-4.4V/cell, over-discharge 2.0-3.0V/cell).",
+      "datasheet_ref": "Hycon HY2213 / HY2120 Datasheets",
+      "source_url": "https://item.szlcsc.com/113632.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "chg_cn3302",
+      "part_family": "CN3302",
+      "manufacturer": "Consonance",
+      "mpn_regex": "\\bCN3302\\w*",
+      "aliases": [
+        "CN3302"
+      ],
+      "category": "charger_pmic",
+      "roles": [
+        "source",
+        "aggressor"
+      ],
+      "topology": "boost_charger",
+      "electrical": {
+        "vin_range_v": [
+          2.75,
+          6.5
+        ],
+        "vout_v": 8.4,
+        "fsw_khz": [
+          100.0,
+          1000.0
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "SOP-8"
+        ]
+      },
+      "notes": "2S (8.4V) PFM boost Li-Ion battery charger controller; fsw up to 1MHz; charge current set by external sense resistor.",
+      "datasheet_ref": "Consonance CN3302 Datasheet (LCSC C559039)",
+      "source_url": "https://item.szlcsc.com/559039.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "drv_fd6288",
+      "part_family": "FD6288 / FD6288Q",
+      "manufacturer": "Fortior Tech",
+      "mpn_regex": "\\bFD6288Q?\\w*",
+      "aliases": [
+        "FD6288",
+        "FD6288Q"
+      ],
+      "category": "motor_gate_driver",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": "three_phase_gate_driver",
+      "electrical": {
+        "vin_range_v": [
+          5.0,
+          20.0
+        ],
+        "iout_max_a": 1.8,
+        "tr_ns": 12.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-24 (4x4mm)",
+          "TSSOP-20"
+        ]
+      },
+      "notes": "3-phase 250V bootstrap MOSFET gate driver; +1.5A source / -1.8A sink peak; tr=12ns typ (CL=1nF); fixed 200ns deadtime.",
+      "datasheet_ref": "Fortior Tech FD6288 / FD6288Q Datasheet (LCSC C328453)",
+      "source_url": "https://item.szlcsc.com/328453.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "drv_drv8701",
+      "part_family": "DRV8701",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bDRV8701\\w*",
+      "aliases": [
+        "DRV8701ERGER"
+      ],
+      "category": "motor_gate_driver",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": "h_bridge_gate_driver",
+      "electrical": {
+        "vin_range_v": [
+          5.9,
+          45.0
+        ],
+        "iout_max_a": 0.3
+      },
+      "thermal": {
+        "packages": [
+          "VQFN-24 (4x4mm)"
+        ]
+      },
+      "notes": "45V H-bridge smart gate driver; 9.5V charge-pump Vgs; programmable IDRIVE 6-150mA source / 12.5-300mA sink.",
+      "datasheet_ref": "TI SLVSDE1 (DRV8701 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/drv8701.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "drv_eg2133",
+      "part_family": "EG2133",
+      "manufacturer": "EG Micro",
+      "mpn_regex": "\\bEG2133\\w*",
+      "aliases": [
+        "EG2133"
+      ],
+      "category": "motor_gate_driver",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": "three_phase_gate_driver",
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          20.0
+        ],
+        "iout_max_a": 1.4,
+        "tr_ns": 25.0
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-20"
+        ]
+      },
+      "notes": "3-phase 300V bootstrap MOSFET gate driver; 1.2A source / 1.4A sink; tr=25ns typ; fixed 100ns deadtime.",
+      "datasheet_ref": "EG Micro EG2133 Datasheet (LCSC C190343)",
+      "source_url": "https://item.szlcsc.com/190343.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "drv_mp6539",
+      "part_family": "MP6539",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMP6539\\w*",
+      "aliases": [
+        "MP6539GV-Z"
+      ],
+      "category": "motor_gate_driver",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": "three_phase_gate_driver",
+      "electrical": {
+        "vin_range_v": [
+          8.0,
+          100.0
+        ],
+        "iout_max_a": 1.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-28 (5x4mm)"
+        ]
+      },
+      "notes": "100V 3-phase BLDC pre-driver; 0.8A source / 1.0A sink peak gate drive.",
+      "datasheet_ref": "MPS MP6539 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mp6539.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "drv_mp1907",
+      "part_family": "MP1907 / MP1907A",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMP1907A?\\w*",
+      "aliases": [
+        "MP1907GQ-Z"
+      ],
+      "category": "motor_gate_driver",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": "half_bridge_gate_driver",
+      "electrical": {
+        "vin_range_v": [
+          9.0,
+          20.0
+        ],
+        "iout_max_a": 2.5,
+        "tr_ns": 12.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-10 (3x3mm)"
+        ]
+      },
+      "notes": "100V high-frequency half-bridge MOSFET gate driver (NOTE: misclassified as buck_smps by MP1xxx regex!); 2.5A peak; tr=12ns @ 1nF/12V.",
+      "datasheet_ref": "MPS MP1907 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/mp1907.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_irfs3607",
+      "part_family": "IRFS3607",
+      "manufacturer": "Infineon",
+      "mpn_regex": "\\bIRFS3607\\w*",
+      "aliases": [
+        "IRFS3607PBF"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          75.0
+        ],
+        "iout_max_a": 80.0,
+        "rds_on_mohm": 9.0,
+        "coss_pf": 280.0,
+        "qg_nc": 56.0,
+        "tr_ns": 110.0
+      },
+      "thermal": {
+        "packages": [
+          "TO-263 (D2PAK)"
+        ],
+        "tj_max_c": 175.0
+      },
+      "notes": "75V 80A N-MOSFET; Rds(on)<=9mOhm @ 10V; Qg=56nC typ; Coss=280pF @ 50V; tr=110ns typ.",
+      "datasheet_ref": "Infineon IRFS3607PbF Datasheet",
+      "source_url": "https://www.infineon.com/dgdl/Infineon-IRFS3607-DataSheet-v01_01-EN.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_tph1r403nl",
+      "part_family": "TPH1R403NL",
+      "manufacturer": "Toshiba",
+      "mpn_regex": "\\bTPH1R403NL\\w*",
+      "aliases": [
+        "TPH1R403NL",
+        "TPH1R403NL-HXY"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          30.0
+        ],
+        "iout_max_a": 100.0,
+        "rds_on_mohm": 1.4,
+        "coss_pf": 1800.0,
+        "qg_nc": 46.0,
+        "tr_ns": 5.6
+      },
+      "thermal": {
+        "packages": [
+          "SOP-Advance / DFN-5x6 (TDSON-8)"
+        ],
+        "tj_max_c": 175.0
+      },
+      "notes": "30V 100A+ ultra-low-Rds(on) N-MOSFET; Rds(on)=1.1mOhm typ / 1.4mOhm max @ 10V; Qg=46nC typ; Coss=1800pF @ 15V; tr=5.6ns typ.",
+      "datasheet_ref": "Toshiba TPH1R403NL Datasheet",
+      "source_url": "https://toshiba.semicon-storage.com/info/TPH1R403NL_datasheet_en_20220601.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_irfh7440",
+      "part_family": "IRFH7440",
+      "manufacturer": "Infineon",
+      "mpn_regex": "\\bIRFH7440\\w*",
+      "aliases": [
+        "IRFH7440TRPBF"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          40.0
+        ],
+        "iout_max_a": 85.0,
+        "rds_on_mohm": 2.4,
+        "coss_pf": 411.0,
+        "tr_ns": 16.0
+      },
+      "thermal": {
+        "packages": [
+          "PQFN 5x6 (SuperSO8)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "40V 85A (pkg limited) N-MOSFET; Rds(on)=1.8mOhm typ / 2.4mOhm max @ 10V; Coss=411pF @ 20V; tr=16ns typ.",
+      "datasheet_ref": "Infineon IRFH7440PbF Datasheet",
+      "source_url": "https://www.infineon.com/dgdl/Infineon-IRFH7440-DataSheet-v01_01-EN.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_nce3080k",
+      "part_family": "NCE3080K",
+      "manufacturer": "Wuxi NCE Power",
+      "mpn_regex": "\\bNCE3080K?\\w*",
+      "aliases": [
+        "NCE3080K"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          30.0
+        ],
+        "iout_max_a": 80.0,
+        "rds_on_mohm": 6.5,
+        "coss_pf": 251.0,
+        "qg_nc": 51.0,
+        "tr_ns": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "TO-252 (DPAK)"
+        ],
+        "tj_max_c": 175.0
+      },
+      "notes": "30V 80A N-MOSFET; Rds(on)<=6.5mOhm @ 10V; Qg=51-60.5nC typ; Coss=251pF @ 15V; tr=15ns typ.",
+      "datasheet_ref": "NCE Power NCE3080K Datasheet (LCSC C108901)",
+      "source_url": "https://item.szlcsc.com/108901.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_bsc014n04ls",
+      "part_family": "BSC014N04LS",
+      "manufacturer": "Infineon",
+      "mpn_regex": "\\bBSC014N04LS\\w*",
+      "aliases": [
+        "BSC014N04LS"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          40.0
+        ],
+        "iout_max_a": 100.0,
+        "rds_on_mohm": 1.4,
+        "coss_pf": 1200.0,
+        "qg_nc": 61.0,
+        "tr_ns": 50.0
+      },
+      "thermal": {
+        "packages": [
+          "PG-TDSON-8 (SuperSO8 5x6)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "40V 100A OptiMOS N-MOSFET; Rds(on)=1.1mOhm typ / 1.4mOhm max @ 10V; Coss=1200pF typ @ 20V; tr=50ns typ.",
+      "datasheet_ref": "Infineon BSC014N04LS Datasheet",
+      "source_url": "https://www.infineon.com/cms/en/product/power/mosfet/n-channel/bsc014n04ls/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_ao3400a",
+      "part_family": "AO3400A",
+      "manufacturer": "Alpha & Omega Semiconductor",
+      "mpn_regex": "\\bAO3400A?\\w*",
+      "aliases": [
+        "AO3400",
+        "AO3400A"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "series_link",
+        "aggressor"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          30.0
+        ],
+        "iout_max_a": 5.7,
+        "rds_on_mohm": 33.0,
+        "coss_pf": 75.0,
+        "qg_nc": 7.5
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "30V 5.7A N-MOSFET; Rds(on)<=27mOhm @ 10V, <=33mOhm @ 4.5V; Qg ~7-8nC; Coss ~75pF @ 15V.",
+      "datasheet_ref": "AOS AO3400A Datasheet",
+      "source_url": "https://www.aosmd.com/res/datasheets/AO3400A.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_si2302",
+      "part_family": "SI2302",
+      "manufacturer": "Vishay / Multi-source",
+      "mpn_regex": "\\bSI2302\\w*",
+      "aliases": [
+        "SI2302",
+        "SI2302A"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          20.0
+        ],
+        "iout_max_a": 3.0,
+        "rds_on_mohm": 55.0,
+        "coss_pf": 120.0,
+        "qg_nc": 3.8
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "20V 3.0A N-MOSFET; Rds(on)<=45-60mOhm @ 4.5V; Qg ~3.5-4nC; Coss ~120pF @ 10V.",
+      "datasheet_ref": "Vishay Si2302CDS Datasheet",
+      "source_url": "https://www.vishay.com/docs/68645/si2302cds.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "fet_fdmc3612",
+      "part_family": "FDMC3612",
+      "manufacturer": "onsemi / VBsemi",
+      "mpn_regex": "\\bFDMC3612\\w*",
+      "aliases": [
+        "FDMC3612-VB"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "aggressor",
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          100.0
+        ],
+        "iout_max_a": 3.3,
+        "rds_on_mohm": 110.0,
+        "coss_pf": 50.0,
+        "qg_nc": 14.4
+      },
+      "thermal": {
+        "packages": [
+          "PDFN-8 (3.3x3.3mm Power33)"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "100V N-MOSFET; 3.3A TA=25C (16A TC); Rds(on)<=110mOhm @ 10V; Qg=14.4nC; Coss ~40-55pF @ 50V.",
+      "datasheet_ref": "onsemi FDMC3612 Datasheet",
+      "source_url": "https://www.onsemi.com/pdf/datasheet/fdmc3612-d.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_2n7002k",
+      "part_family": "2N7002K",
+      "manufacturer": "Vishay / onsemi",
+      "mpn_regex": "\\b2N7002K?\\w*",
+      "aliases": [
+        "2N7002K-T1-GE3"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "series_link"
+      ],
+      "topology": "nmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          60.0
+        ],
+        "iout_max_a": 0.3,
+        "rds_on_mohm": 2000.0,
+        "coss_pf": 8.0,
+        "qg_nc": 1.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "60V 300mA small-signal N-MOSFET; Rds(on)<=1.6-2.5 Ohm @ 10V; Coss 4-11pF.",
+      "datasheet_ref": "Vishay / onsemi 2N7002K Datasheet",
+      "source_url": "https://www.vishay.com/docs/71333/2n7002k.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8370n",
+      "part_family": "RTL8370N",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8370N\\w*",
+      "aliases": [
+        "RTL8370N-VB-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.135,
+          3.465
+        ],
+        "i_typ_a": 0.53,
+        "i_max_a": 0.881,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-128EP (20x14mm)"
+        ]
+      },
+      "notes": "8-port GbE switch controller; 3.3V rail ~530mA + 1.0V core rail ~881mA under 8-port 1000M active load (~2.72W total).",
+      "datasheet_ref": "Realtek RTL8370N-VB-CG Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8367s",
+      "part_family": "RTL8367S / RTL8367N",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8367[NS]\\w*",
+      "aliases": [
+        "RTL8367S-CG",
+        "RTL8367N-VB-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.135,
+          3.465
+        ],
+        "i_typ_a": 0.221,
+        "i_max_a": 0.71,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-128 (14x14mm)",
+          "QFN-88 (10x10mm)"
+        ]
+      },
+      "notes": "5+2 port GbE switch; 1000M active: VDDH (3.3V) ~221mA + VDDL (1.1V core) ~710mA (~1.77W total; idle 17mA/110mA).",
+      "datasheet_ref": "Realtek RTL8367S-CG / RTL8367N Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8305nb",
+      "part_family": "RTL8305NB",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8305NB\\w*",
+      "aliases": [
+        "RTL8305NB-VB-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.135,
+          3.465
+        ],
+        "i_typ_a": 0.18,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-48 (6x6mm)"
+        ]
+      },
+      "notes": "5-port 10/100M Fast Ethernet switch with internal 3.3V->1.0V LDO; active power ~0.5-0.7W (~150-210mA @ 3.3V).",
+      "datasheet_ref": "Realtek RTL8305NB-VB-CG Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8211f_e",
+      "part_family": "RTL8211F / RTL8211E",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8211[EF]\\w*",
+      "aliases": [
+        "RTL8211E-VB-CG",
+        "RTL8211F-CG",
+        "RTL8211FD-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.135,
+          3.465
+        ],
+        "i_typ_a": 0.135,
+        "i_max_a": 0.16,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-48 (6x6mm)",
+          "QFN-40 (5x5mm)"
+        ]
+      },
+      "notes": "BUG FIX for intent_presets.py: 1000BASE-T active dissipation is 0.3-0.5W (~100-150mA @ 3.3V), NOT 325mA/1.07W! Internal SWR/LDO generates 1.05V/1.1V core.",
+      "datasheet_ref": "Realtek RTL8211F / RTL8211E Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8153b",
+      "part_family": "RTL8153B",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8153B?\\w*",
+      "aliases": [
+        "RTL8153B-VB-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.14,
+          3.46
+        ],
+        "i_typ_a": 0.07,
+        "i_max_a": 0.17,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-40 (5x5mm)"
+        ]
+      },
+      "notes": "USB 3.0 to GbE controller; 1000M heavy traffic: Icc33 ~70mA + Icc10 (1.0V) ~170mA (~0.5-0.8W total).",
+      "datasheet_ref": "Realtek RTL8153B Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "eth_rtl8156bg",
+      "part_family": "RTL8156BG",
+      "manufacturer": "Realtek",
+      "mpn_regex": "\\bRTL8156B?G?\\w*",
+      "aliases": [
+        "RTL8156BG-CG"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.14,
+          3.46
+        ],
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-56 (6x6mm)"
+        ]
+      },
+      "notes": "USB 3.2 Gen 1 to 2.5G Ethernet controller; typical active power ~1.0-1.5W under heavy 2.5G traffic.",
+      "datasheet_ref": "Realtek RTL8156BG Datasheet",
+      "source_url": "https://www.realtek.com/",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "eth_jl1111",
+      "part_family": "JL1111",
+      "manufacturer": "JL Semi",
+      "mpn_regex": "\\bJL1111\\w*",
+      "aliases": [
+        "JL1111"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.135,
+          3.465
+        ],
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-32 (5x5mm)"
+        ]
+      },
+      "notes": "100BASE-TX MII/RMII Ethernet PHY (EtherCAT compatible); 3.3V analog / 1.8V or 3.3V IO; <100mA typical.",
+      "datasheet_ref": "JL Semi JL1111 Datasheet (LCSC C2935781)",
+      "source_url": "https://item.szlcsc.com/2935781.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "eth_w5500",
+      "part_family": "W5500",
+      "manufacturer": "WIZnet",
+      "mpn_regex": "\\bW5500\\w*",
+      "aliases": [
+        "W5500"
+      ],
+      "category": "eth_phy",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.97,
+          3.63
+        ],
+        "i_typ_a": 0.132,
+        "i_max_a": 0.132,
+        "vtol_pct": 10.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48 (7x7mm)"
+        ]
+      },
+      "notes": "Hardwired TCP/IP 10/100M Ethernet controller; 132mA typ @ 100M TX, 75-79mA @ 10M TX, 65mA unlinked, 13mA power-down.",
+      "datasheet_ref": "WIZnet W5500 Datasheet v1.0.9",
+      "source_url": "https://docs.wiznet.io/Product/iEthernet/W5500/datasheet",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usb_vl822",
+      "part_family": "VL822",
+      "manufacturer": "VIA Labs",
+      "mpn_regex": "\\bVL822\\w*",
+      "aliases": [
+        "VL822-QFN76"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-76 (9x9mm)"
+        ]
+      },
+      "notes": "USB 3.2 Gen 2 (10Gbps) 4-port hub controller; dual rails 3.3V (3.0-3.6V) + 1.05V core (1.0-1.1V); active multi-port 1.5-2.5W.",
+      "datasheet_ref": "VIA Labs VL822 Datasheet",
+      "source_url": "https://www.via-labs.com/product_show.php?id=99",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "usb_vl160",
+      "part_family": "VL160",
+      "manufacturer": "VIA Labs",
+      "mpn_regex": "\\bVL160\\w*",
+      "aliases": [
+        "VL160"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "MQFN-28 (4.5x3.5mm)"
+        ]
+      },
+      "notes": "USB 3.1/3.2 Gen 2 Type-C 10Gbps data mux/switch with CC detection; mW-level quiescent draw.",
+      "datasheet_ref": "VIA Labs VL160 Datasheet (LCSC C2841472)",
+      "source_url": "https://item.szlcsc.com/2841472.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "usb_sl21a",
+      "part_family": "SL2.1A",
+      "manufacturer": "CoreChips",
+      "mpn_regex": "\\bSL2\\.?1A\\w*",
+      "aliases": [
+        "SL2.1A"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.0,
+          5.25
+        ],
+        "i_typ_a": 0.12,
+        "iq_operating_a": 0.0025
+      },
+      "thermal": {
+        "packages": [
+          "SOP-16"
+        ]
+      },
+      "notes": "USB 2.0 4-port hub controller (5V single supply with internal 3.3V/1.8V LDO); ~120mA active, ~2.5mA idle.",
+      "datasheet_ref": "CoreChips SL2.1A Datasheet (LCSC C192893)",
+      "source_url": "https://item.szlcsc.com/192893.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usb_ch334",
+      "part_family": "CH334H / CH334F",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH334[HFPR]?\\w*",
+      "aliases": [
+        "CH334H",
+        "CH334F"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "QFN-28 (5x5mm)",
+          "QFN-24 (4x4mm)"
+        ]
+      },
+      "notes": "USB 2.0 4-port hub controller; 3.3V or 5V supply; ~0.4mA suspend.",
+      "datasheet_ref": "WCH CH334 Datasheet",
+      "source_url": "https://www.wch-ic.com/products/CH334.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usb_ch634x",
+      "part_family": "CH634X",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH634[A-Z]?\\w*",
+      "aliases": [
+        "CH634X"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ]
+      },
+      "thermal": {
+        "packages": [
+          "QFN-68 (8x8mm)"
+        ]
+      },
+      "notes": "USB 3.2 Gen 1 / USB 2.0 4-port hub + Type-C/PD controller; 5V input with integrated 3.3V LDO and 1.2V DC-DC buck.",
+      "datasheet_ref": "WCH CH634 Datasheet",
+      "source_url": "https://www.wch.cn/products/CH634.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usb_ch340_ch341",
+      "part_family": "CH340N / CH340X / CH341T",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH34[01][A-Z]?\\w*",
+      "aliases": [
+        "CH340N",
+        "CH340X",
+        "CH341T"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.3,
+          5.0
+        ],
+        "i_typ_a": 0.012,
+        "i_max_a": 0.03
+      },
+      "thermal": {
+        "packages": [
+          "SOP-8",
+          "MSOP-10",
+          "SSOP-20"
+        ]
+      },
+      "notes": "USB-to-UART/I2C/SPI bridges; CH340N 12mA typ / 30mA max @ 5V (~40% lower @ 3.3V); CH340X ~10mA active; CH341T 15-30mA.",
+      "datasheet_ref": "WCH CH340 / CH341 Datasheets",
+      "source_url": "https://www.wch-ic.com/products/CH340.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "usb_fsusb42_ch484m",
+      "part_family": "FSUSB42 / CH484M",
+      "manufacturer": "onsemi / WCH",
+      "mpn_regex": "\\b(?:FSUSB42|CH484M)\\w*",
+      "aliases": [
+        "FSUSB42UMX-TP",
+        "CH484M"
+      ],
+      "category": "usb_bridge",
+      "roles": [
+        "aggressor",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.3,
+          5.0
+        ],
+        "iq_operating_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "XQFN-10 (1.8x1.4mm)",
+          "QFN-42 (3.5x9mm)"
+        ]
+      },
+      "notes": "High-speed differential USB analog mux/switches; FSUSB42: 2.3-5.0V, Idd<=1uA; CH484M: 5Gbps 4:1 SuperSpeed mux, uA quiescent.",
+      "datasheet_ref": "onsemi FSUSB42 / WCH CH484M Datasheets",
+      "source_url": "https://www.onsemi.com/pdf/datasheet/fsusb42-d.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "xcvr_tja1042_1051",
+      "part_family": "TJA1042 / TJA1051 / SIT1050T",
+      "manufacturer": "NXP / SIT",
+      "mpn_regex": "\\b(?:TJA10(?:42|50|51)|SIT1050)\\w*",
+      "aliases": [
+        "TJA1042T/3/1J",
+        "TJA1051T/3/1J",
+        "SIT1050T"
+      ],
+      "category": "transceiver",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "i_typ_a": 0.045,
+        "i_max_a": 0.07,
+        "iq_operating_a": 0.005,
+        "step_di_a": 0.045
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "5V high-speed CAN transceivers; recessive 5mA typ (10mA max), dominant 45-50mA typ (70mA max), standby 10uA (TJA1042).",
+      "datasheet_ref": "NXP TJA1042 / TJA1051 Datasheets",
+      "source_url": "https://www.nxp.com/docs/en/data-sheet/TJA1051.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "xcvr_sn65hvd230",
+      "part_family": "SN65HVD230 / SIT65HVD230",
+      "manufacturer": "Texas Instruments / SIT",
+      "mpn_regex": "\\b(?:SN|SIT)65HVD23[012]\\w*",
+      "aliases": [
+        "SIT65HVD230DR",
+        "SN65HVD230DR"
+      ],
+      "category": "transceiver",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "i_typ_a": 0.01,
+        "i_max_a": 0.017,
+        "iq_operating_a": 0.00037
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "3.3V CAN transceiver; 10mA typ / 17mA max (no-load active); standby 370uA typ (600uA max).",
+      "datasheet_ref": "TI SLOS346 (SN65HVD230 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/sn65hvd230.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "xcvr_max3485",
+      "part_family": "MAX3485 / SSP485N",
+      "manufacturer": "Analog Devices / Siproin",
+      "mpn_regex": "\\b(?:MAX3485|SP3485|SSP485)\\w*",
+      "aliases": [
+        "MAX3485ESA-MS",
+        "SSP485N"
+      ],
+      "category": "transceiver",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "iq_operating_a": 0.0015,
+        "i_shutdown_a": 2e-09
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "3.3V 10Mbps RS-485 transceiver; unloaded active Iq 1-2mA (bus load adds ~30-60mA into 54 Ohm termination); shutdown 2nA.",
+      "datasheet_ref": "ADI MAX3485 Datasheet",
+      "source_url": "https://www.analog.com/media/en/technical-documentation/data-sheets/MAX3483-MAX3491.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "xcvr_max232",
+      "part_family": "MAX232",
+      "manufacturer": "TI / ADI / MSKSEMI",
+      "mpn_regex": "\\bMAX232\\w*",
+      "aliases": [
+        "MAX232ESE-MS"
+      ],
+      "category": "transceiver",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "i_typ_a": 0.008,
+        "i_max_a": 0.01
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-16"
+        ]
+      },
+      "notes": "5V dual RS-232 driver/receiver with internal charge pump; 8mA typ / 10mA max unloaded.",
+      "datasheet_ref": "TI SLLS047 (MAX232 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/max232.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_stm32g431",
+      "part_family": "STM32G431",
+      "manufacturer": "STMicroelectronics",
+      "mpn_regex": "\\bSTM32G431\\w*",
+      "aliases": [
+        "STM32G431CBU6",
+        "STM32G431K6U6"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.71,
+          3.6
+        ],
+        "i_typ_a": 0.0255,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "UFQFPN-48 (7x7mm)",
+          "UFQFPN-32 (5x5mm)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "Cortex-M4 up to 170MHz; Run current 21.0mA @ 150MHz, 25.5-26.0mA @ 170MHz boost (~140-150 uA/MHz CoreMark from Flash).",
+      "datasheet_ref": "ST DS12589 (STM32G431x6/x8/xB Datasheet)",
+      "source_url": "https://www.st.com/resource/en/datasheet/stm32g431cb.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_stm32f405_407",
+      "part_family": "STM32F405 / STM32F407",
+      "manufacturer": "STMicroelectronics",
+      "mpn_regex": "\\bSTM32F40[57]\\w*",
+      "aliases": [
+        "STM32F405RGT6",
+        "STM32F407VGT6"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.8,
+          3.6
+        ],
+        "i_typ_a": 0.059,
+        "i_max_a": 0.084,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-64 (10x10mm)",
+          "LQFP-100 (14x14mm)"
+        ],
+        "tj_max_c": 105.0
+      },
+      "notes": "BUG FIX for intent_presets.py: 168MHz Flash + ART ON, all peripherals enabled is 59mA typ, 77mA max @ 85C / 84mA max @ 105C (+1.6mA/ADC), NOT 90mA typ / 150mA peak.",
+      "datasheet_ref": "ST DS8626 (STM32F405xx / STM32F407xx Datasheet)",
+      "source_url": "https://www.st.com/resource/en/datasheet/stm32f405rg.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_stm32g0b0",
+      "part_family": "STM32G0B0",
+      "manufacturer": "STMicroelectronics",
+      "mpn_regex": "\\bSTM32G0B0\\w*",
+      "aliases": [
+        "STM32G0B0RET6"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          3.6
+        ],
+        "i_typ_a": 0.0094,
+        "i_max_a": 0.0099,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-64 (10x10mm)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "Cortex-M0+ up to 64MHz; Run current 9.4mA typ / 9.9mA max @ 64MHz from Flash (Range 1, 25C).",
+      "datasheet_ref": "ST DS13564 (STM32G0B0xE Datasheet)",
+      "source_url": "https://www.st.com/resource/en/datasheet/stm32g0b0re.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_f280023c",
+      "part_family": "TMS320F280023C",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\b(?:TMS320)?F28002\\d[A-Z]?\\w*",
+      "aliases": [
+        "F280023CPTSR"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "i_typ_a": 0.06,
+        "i_max_a": 0.075,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48 (7x7mm)"
+        ],
+        "tj_max_c": 125.0
+      },
+      "notes": "C2000 100MHz 32-bit DSP (single 3.3V supply with internal VREG); baseline active run current 45-75mA @ 100MHz.",
+      "datasheet_ref": "TI SPRSP45 (TMS320F28002x Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tms320f280023c.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_esp32_c3",
+      "part_family": "ESP32-C3",
+      "manufacturer": "Espressif",
+      "mpn_regex": "\\bESP32[-_ ]?C3\\w*",
+      "aliases": [
+        "ESP32-C3FH4"
+      ],
+      "category": "rf_wireless",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "i_typ_a": 0.085,
+        "i_max_a": 0.35,
+        "step_di_a": 0.25,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-32 (5x5mm)"
+        ]
+      },
+      "notes": "RISC-V 160MHz Wi-Fi/BLE SoC; MCU-only 17mA @ 80MHz / 23mA @ 160MHz; Wi-Fi RX 82-87mA; Wi-Fi TX peak up to 350mA @ +20.5dBm.",
+      "datasheet_ref": "Espressif ESP32-C3 Datasheet",
+      "source_url": "https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_at32f403a",
+      "part_family": "AT32F403A",
+      "manufacturer": "Artery Technology",
+      "mpn_regex": "\\bAT32F403A\\w*",
+      "aliases": [
+        "AT32F403ACGT7",
+        "AT32F403ARGT7"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.6,
+          3.6
+        ],
+        "i_max_a": 0.15,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48",
+          "LQFP-64"
+        ]
+      },
+      "notes": "Cortex-M4 up to 240MHz; abs max total IVDD=150mA (typical active ~30-45mA depending on peripherals/clock).",
+      "datasheet_ref": "Artery AT32F403A Datasheet",
+      "source_url": "https://www.arterychip.com/en/product/AT32F403A.jsp",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "mcu_at32f415",
+      "part_family": "AT32F415",
+      "manufacturer": "Artery Technology",
+      "mpn_regex": "\\bAT32F415\\w*",
+      "aliases": [
+        "AT32F415CBT7"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.6,
+          3.6
+        ],
+        "i_typ_a": 0.0311,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48"
+        ]
+      },
+      "notes": "Cortex-M4 up to 150MHz; Run current 31.1mA @ 150MHz (all peripherals enabled, 3.3V) / 16.5mA (peripherals off).",
+      "datasheet_ref": "Artery AT32F415 Datasheet",
+      "source_url": "https://www.arterychip.com/en/product/AT32F415.jsp",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_at32f421",
+      "part_family": "AT32F421",
+      "manufacturer": "Artery Technology",
+      "mpn_regex": "\\bAT32F421\\w*",
+      "aliases": [
+        "AT32F421K8U7"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.6,
+          3.6
+        ],
+        "i_typ_a": 0.0167,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "QFN-32 (5x5mm)"
+        ]
+      },
+      "notes": "Cortex-M4 up to 120MHz; Run current 16.7mA @ 120MHz (all peripherals enabled, 3.3V, 25C).",
+      "datasheet_ref": "Artery AT32F421 Datasheet",
+      "source_url": "https://www.arterychip.com/en/product/AT32F421.jsp",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_ch32v003",
+      "part_family": "CH32V003",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH32V003\\w*",
+      "aliases": [
+        "CH32V003F4U6"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "i_typ_a": 0.007
+      },
+      "thermal": {
+        "packages": [
+          "QFN-20 (3x3mm)",
+          "TSSOP-20",
+          "SOP-8"
+        ]
+      },
+      "notes": "RISC-V 48MHz MCU; Run current 7.0mA (all periph on) / 4.6mA (periph off) @ 48MHz, 3.3V.",
+      "datasheet_ref": "WCH CH32V003 Datasheet",
+      "source_url": "https://www.wch-ic.com/products/CH32V003.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_ch32v203",
+      "part_family": "CH32V203",
+      "manufacturer": "WCH",
+      "mpn_regex": "\\bCH32V203\\w*",
+      "aliases": [
+        "CH32V203C8T6"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.4,
+          3.6
+        ],
+        "i_typ_a": 0.0214
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48 (7x7mm)"
+        ]
+      },
+      "notes": "RISC-V 144MHz MCU; Run current 21.4mA (all periph on) / 16.8mA (periph off) @ 144MHz, 3.3V.",
+      "datasheet_ref": "WCH CH32V203 Datasheet",
+      "source_url": "https://www.wch-ic.com/products/CH32V203.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mcu_stc8h_8051u",
+      "part_family": "STC8H / STC8051U",
+      "manufacturer": "STC",
+      "mpn_regex": "\\bSTC(?:8H\\w*|8051U\\w*)",
+      "aliases": [
+        "STC8051U-34K64-QFP48",
+        "STC8H1K08-36I-TSSOP20",
+        "STC8H1K17-36I-QFN20",
+        "STC8H8K64U-45I-SOP16"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.9,
+          5.5
+        ],
+        "i_typ_a": 0.004
+      },
+      "thermal": {
+        "packages": [
+          "LQFP-48",
+          "TSSOP-20",
+          "QFN-20",
+          "SOP-16"
+        ]
+      },
+      "notes": "Enhanced 8051/32-bit MCUs; run current ~1.5-4.5mA @ 16-24MHz (NOTE: STC8H1K17/8K64U were misclassified as TVS/clock in inventory heuristics!).",
+      "datasheet_ref": "STC8H / STC8051U Family Datasheets",
+      "source_url": "https://www.stcmicro.com/",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "mem_w25q32jv",
+      "part_family": "W25Q32JV",
+      "manufacturer": "Winbond",
+      "mpn_regex": "\\bW25Q(?:16|32|64|128)JV\\w*",
+      "aliases": [
+        "W25Q32JVSSIQ"
+      ],
+      "category": "memory",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          3.6
+        ],
+        "i_typ_a": 0.015,
+        "i_max_a": 0.025,
+        "iq_operating_a": 1e-05,
+        "i_shutdown_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8 (208mil)"
+        ]
+      },
+      "notes": "32Mb Quad-SPI NOR Flash (up to 133MHz); active read 5-25mA, standby 10-50uA, power-down 1uA typ.",
+      "datasheet_ref": "Winbond W25Q32JV Datasheet",
+      "source_url": "https://www.winbond.com/hq/product/code-storage-flash-memory/serial-nor-flash/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mem_at24c02c",
+      "part_family": "AT24C02C",
+      "manufacturer": "Microchip",
+      "mpn_regex": "\\bAT24C(?:02|04|08|16|32|64)\\w*",
+      "aliases": [
+        "AT24C02C-SSHM-T"
+      ],
+      "category": "memory",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.7,
+          5.5
+        ],
+        "i_typ_a": 0.001,
+        "i_max_a": 0.003,
+        "iq_operating_a": 6e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "2-Kbit I2C EEPROM; read 1mA max, write 3mA max, standby 6uA max @ 5.5V.",
+      "datasheet_ref": "Microchip DS20006270 (AT24C02C Datasheet)",
+      "source_url": "https://www.microchip.com/en-us/product/AT24C02C",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "mem_mt40a512m16",
+      "part_family": "MT40A512M16 (8Gb DDR4 x16 Die)",
+      "manufacturer": "Micron",
+      "mpn_regex": "\\bMT40A512M16\\w*",
+      "aliases": [
+        "MT40A512M16LY-062E",
+        "MT40A512M16TB-062E"
+      ],
+      "category": "memory",
+      "roles": [
+        "load",
+        "aggressor"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.14,
+          1.26
+        ],
+        "i_typ_a": 0.065,
+        "i_max_a": 0.18,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "FBGA-96"
+        ]
+      },
+      "notes": "BUG FIX for intent_presets.py: single 8Gb x16 die IDD0 is ~50-80mA and IDD4R is ~130-180mA (the 330mA/1.052A figures in intent_presets.py were for a 4-chip x64 DIMM module!).",
+      "datasheet_ref": "Micron 8Gb x4/x8/x16 DDR4 SDRAM Datasheet",
+      "source_url": "https://www.micron.com/products/dram/ddr4-sdram",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "logic_sn74hc125",
+      "part_family": "SN74HC125",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\b(?:SN)?74HC125\\w*",
+      "aliases": [
+        "SN74HC125PWR"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          6.0
+        ],
+        "iq_operating_a": 2e-05
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-14 (PW)"
+        ]
+      },
+      "notes": "Quad 3-state CMOS buffer; Icc <=20-80uA static.",
+      "datasheet_ref": "TI SCLS104 (SN74HC125 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/sn74hc125.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "logic_sn74lvc1g14",
+      "part_family": "SN74LVC1G14",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\b(?:SN)?74LVC1G14\\w*",
+      "aliases": [
+        "SN74LVC1G14DBVR"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.65,
+          5.5
+        ],
+        "iq_operating_a": 1e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (DBV)"
+        ]
+      },
+      "notes": "Single Schmitt-trigger inverter; Icc 0.1uA typ / 10uA max.",
+      "datasheet_ref": "TI SCES224 (SN74LVC1G14 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/sn74lvc1g14.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "logic_sn74ls139",
+      "part_family": "SN74LS139 / XL74LS139",
+      "manufacturer": "Texas Instruments / Xinluda",
+      "mpn_regex": "\\b(?:SN|XL)?74LS139\\w*",
+      "aliases": [
+        "SN74LS139ADR",
+        "XL74LS139"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.75,
+          5.25
+        ],
+        "i_typ_a": 0.0068,
+        "i_max_a": 0.011,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-16"
+        ]
+      },
+      "notes": "Dual 2-to-4 LS-TTL decoder; Icc 6.8mA typ / 11mA max.",
+      "datasheet_ref": "TI SDLS058 (SN74LS139A Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/sn74ls139a.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "adc_ads8329",
+      "part_family": "ADS8329",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bADS8329\\w*",
+      "aliases": [
+        "ADS8329IBPW"
+      ],
+      "category": "analog_adc_dac",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "i_typ_a": 0.005
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-16 (PW)"
+        ]
+      },
+      "notes": "16-bit 1-MSPS SAR ADC (SNR 93dB, THD -102dB); ~15.5mW @ 1MSPS (VA=3V, VBD=1.8V); highly sensitive analog victim.",
+      "datasheet_ref": "TI SLAS516 (ADS8329 / ADS8330 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ads8329.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "dac_cs4398",
+      "part_family": "CS4398",
+      "manufacturer": "Cirrus Logic",
+      "mpn_regex": "\\bCS4398\\w*",
+      "aliases": [
+        "CS4398-CZZ"
+      ],
+      "category": "audio",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.75,
+          5.25
+        ],
+        "i_typ_a": 0.05,
+        "psrr_db": 60.0,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-28"
+        ]
+      },
+      "notes": "Flagship 24-bit 192kHz stereo DAC (120dB DR, -107dB THD+N); 258mW (5V/5V) or 192mW (5V VA / 3.3V VD); PSRR 60dB @ 1kHz, 40dB @ 60Hz.",
+      "datasheet_ref": "Cirrus Logic DS568F3 (CS4398 Datasheet)",
+      "source_url": "https://www.cirrus.com/products/cs4398/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "dac_cs4344",
+      "part_family": "CS4344",
+      "manufacturer": "Cirrus Logic",
+      "mpn_regex": "\\bCS4344\\w*",
+      "aliases": [
+        "CS4344"
+      ],
+      "category": "audio",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.25
+        ],
+        "i_typ_a": 0.016,
+        "i_max_a": 0.022
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-10"
+        ]
+      },
+      "notes": "24-bit 192kHz stereo DAC (102dB DR); 16mA typ @ 3.3V (53mW) / 22mA typ @ 5V (110mW); power-down <=100uA @ 3.3V.",
+      "datasheet_ref": "Cirrus Logic DS666F2 (CS4344 Datasheet)",
+      "source_url": "https://www.cirrus.com/products/cs4344/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "aud_ms8416",
+      "part_family": "MS8416",
+      "manufacturer": "Ruimeng Tech",
+      "mpn_regex": "\\bMS8416\\w*",
+      "aliases": [
+        "MS8416"
+      ],
+      "category": "audio",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.13,
+          3.46
+        ],
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-28"
+        ]
+      },
+      "notes": "192kHz S/PDIF / AES3 digital audio receiver (CS8416-compatible) with internal low-jitter PLL; sensitive to supply ripple.",
+      "datasheet_ref": "Ruimeng MS8416 Datasheet (LCSC C1509077)",
+      "source_url": "https://item.szlcsc.com/1509077.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "rf_ad8317",
+      "part_family": "AD8317",
+      "manufacturer": "Analog Devices",
+      "mpn_regex": "\\bAD8317\\w*",
+      "aliases": [
+        "AD8317ACPZ-R7"
+      ],
+      "category": "rf_wireless",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          4.5,
+          5.5
+        ],
+        "i_typ_a": 0.021,
+        "tr_ns": 6.0
+      },
+      "thermal": {
+        "packages": [
+          "LFCSP-8 (3x2mm)"
+        ]
+      },
+      "notes": "1-10GHz 55dB RF demodulating logarithmic detector; Iq=20-22mA @ 5V; fast 6ns response; sensitive RF analog victim.",
+      "datasheet_ref": "ADI AD8317 Datasheet",
+      "source_url": "https://www.analog.com/en/products/ad8317.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "csa_ina199",
+      "part_family": "INA199",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bINA199\\w*",
+      "aliases": [
+        "INA199A1DCKR",
+        "INA199A2DCKR"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          26.0
+        ],
+        "iq_operating_a": 5e-05,
+        "i_max_a": 0.0001,
+        "psrr_db": 106.0
+      },
+      "thermal": {
+        "packages": [
+          "SC-70-6 (DCK)",
+          "SOT-363"
+        ]
+      },
+      "notes": "Zero-drift current-shunt monitor; Iq 50uA typ / 100uA max; PSRR +/-5 uV/V (~106dB).",
+      "datasheet_ref": "TI SBOS469 (INA199 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ina199.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "csa_ina180",
+      "part_family": "INA180",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bINA180\\w*",
+      "aliases": [
+        "INA180A1IDBVR"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "i_max_a": 0.00026,
+        "psrr_db": 100.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (DBV)"
+        ]
+      },
+      "notes": "Current-sense amplifier; Iq max 260uA; PSRR +/-8 uV/V (~100dB).",
+      "datasheet_ref": "TI SBOS741 (INA180 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ina180.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "csa_ina240",
+      "part_family": "INA240",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bINA240\\w*",
+      "aliases": [
+        "INA240A1PWR"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "i_max_a": 0.0024,
+        "psrr_db": 120.0
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-8 (PW)"
+        ]
+      },
+      "notes": "Enhanced-PWM-rejection bidirectional current-sense amp; Iq max 2.4mA; PSRR +/-1 uV/V typ (~120dB).",
+      "datasheet_ref": "TI SBOS662 (INA240 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ina240.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "csa_tp181",
+      "part_family": "TP181",
+      "manufacturer": "3PEAK",
+      "mpn_regex": "\\bTP181\\w*",
+      "aliases": [
+        "TP181A1-CR"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          30.0
+        ],
+        "iq_operating_a": 0.00012,
+        "psrr_db": 100.0
+      },
+      "thermal": {
+        "packages": [
+          "SC-70-6"
+        ]
+      },
+      "notes": "Zero-drift bidirectional current-sense amp; Iq=120uA typ; PSRR >100dB.",
+      "datasheet_ref": "3PEAK TP181 Datasheet (LCSC C2902349)",
+      "source_url": "https://item.szlcsc.com/2902349.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "csa_acs725",
+      "part_family": "ACS725",
+      "manufacturer": "Allegro MicroSystems",
+      "mpn_regex": "\\bACS725\\w*",
+      "aliases": [
+        "ACS725LLCTR-10AB-T"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "i_max_a": 0.01,
+        "vtol_pct": 5.0
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "3.3V Hall-effect isolated current sensor; Icc max 10mA; ratiometric output (directly sensitive to Vcc ripple!).",
+      "datasheet_ref": "Allegro ACS725 Datasheet",
+      "source_url": "https://www.allegromicro.com/en/products/sense/current-sensor-ics/zero-to-fifty-amp-integrated-conductor-sensor-ics/acs725",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_ad8510",
+      "part_family": "AD8510",
+      "manufacturer": "Analog Devices",
+      "mpn_regex": "\\bAD8510\\w*",
+      "aliases": [
+        "AD8510ARMZ-REEL"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          10.0,
+          30.0
+        ],
+        "iq_operating_a": 0.0022,
+        "psrr_db": 86.0,
+        "noise_nv_rt_hz": 8.0
+      },
+      "thermal": {
+        "packages": [
+          "MSOP-8",
+          "SOIC-8"
+        ]
+      },
+      "notes": "Precision JFET op-amp (+/-5V to +/-15V); Iq=2.2mA typ; PSRR=86dB; en=8 nV/rtHz @ 1kHz.",
+      "datasheet_ref": "ADI AD8510 / AD8512 / AD8513 Datasheet",
+      "source_url": "https://www.analog.com/en/products/ad8510.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_ad8011",
+      "part_family": "AD8011",
+      "manufacturer": "Analog Devices",
+      "mpn_regex": "\\bAD8011\\w*",
+      "aliases": [
+        "AD8011ARZ-REEL7"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          12.0
+        ],
+        "iq_operating_a": 0.001,
+        "psrr_db": 55.0,
+        "noise_nv_rt_hz": 2.0
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "300MHz low-power current-feedback op-amp (+5V or +/-5V); Iq=1.0-1.3mA typ; en=2 nV/rtHz @ 10kHz.",
+      "datasheet_ref": "ADI AD8011 Datasheet",
+      "source_url": "https://www.analog.com/en/products/ad8011.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_ad8429",
+      "part_family": "AD8429",
+      "manufacturer": "Analog Devices",
+      "mpn_regex": "\\bAD8429\\w*",
+      "aliases": [
+        "AD8429ARZ"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          8.0,
+          36.0
+        ],
+        "iq_operating_a": 0.0067,
+        "psrr_db": 130.0,
+        "noise_nv_rt_hz": 1.0
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "Ultra-low-noise instrumentation amplifier (+/-4V to +/-18V); Iq=6.7mA typ; PSRR=130dB typ; en=1 nV/rtHz.",
+      "datasheet_ref": "ADI AD8429 Datasheet",
+      "source_url": "https://www.analog.com/en/products/ad8429.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_ad8605",
+      "part_family": "AD8605",
+      "manufacturer": "Analog Devices",
+      "mpn_regex": "\\bAD8605\\w*",
+      "aliases": [
+        "AD8605ARTZ-REEL7"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "iq_operating_a": 0.001,
+        "i_max_a": 0.0015,
+        "psrr_db": 95.0,
+        "noise_nv_rt_hz": 8.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5"
+        ]
+      },
+      "notes": "Precision CMOS RRIO op-amp; Iq 1.0-1.2mA typ (1.5mA max); PSRR 95dB typ (80dB min); en=8 nV/rtHz @ 1kHz.",
+      "datasheet_ref": "ADI AD8605 / AD8606 / AD8608 Datasheet",
+      "source_url": "https://www.analog.com/en/products/ad8605.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_ina163",
+      "part_family": "INA163",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bINA163\\w*",
+      "aliases": [
+        "INA163UA"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          9.0,
+          36.0
+        ],
+        "iq_operating_a": 0.01,
+        "psrr_db": 100.0,
+        "noise_nv_rt_hz": 1.0
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-14"
+        ]
+      },
+      "notes": "Low-noise audio instrumentation amplifier (+/-4.5V to +/-18V); Iq=10mA typ; PSRR>=100dB; en=1 nV/rtHz @ 1kHz.",
+      "datasheet_ref": "TI SBOS177 (INA163 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ina163.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_opa333",
+      "part_family": "OPA333",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bOPA333\\w*",
+      "aliases": [
+        "OPA333AIDBVR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.8,
+          5.5
+        ],
+        "iq_operating_a": 1.7e-05,
+        "psrr_db": 120.0,
+        "noise_nv_rt_hz": 55.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5 (DBV)"
+        ]
+      },
+      "notes": "Zero-drift micropower CMOS op-amp; Iq=17uA typ; PSRR=120dB typ; 1.1 uVpp (0.1-10Hz), 55 nV/rtHz.",
+      "datasheet_ref": "TI SBOS351 (OPA333 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/opa333.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_mcp6024",
+      "part_family": "MCP6024",
+      "manufacturer": "Microchip",
+      "mpn_regex": "\\bMCP602[1234]\\w*",
+      "aliases": [
+        "MCP6024"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          5.5
+        ],
+        "iq_operating_a": 0.004,
+        "psrr_db": 74.0,
+        "noise_nv_rt_hz": 8.7
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-14",
+          "TSSOP-14"
+        ]
+      },
+      "notes": "Quad 10MHz RRIO op-amp; Iq=1.0mA typ/ch (4.0mA total for quad MCP6024); PSRR>=74dB; en=8.7 nV/rtHz @ 10kHz.",
+      "datasheet_ref": "Microchip DS20001685 (MCP6021/2/3/4 Datasheet)",
+      "source_url": "https://www.microchip.com/en-us/product/MCP6024",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "opamp_rs8552",
+      "part_family": "RS8552",
+      "manufacturer": "Runic",
+      "mpn_regex": "\\bRS855[124]\\w*",
+      "aliases": [
+        "RS8552XM"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "iq_operating_a": 0.00128,
+        "psrr_db": 130.0
+      },
+      "thermal": {
+        "packages": [
+          "MSOP-8",
+          "SOIC-8"
+        ]
+      },
+      "notes": "Dual zero-drift CMOS RRIO op-amp; Iq=640uA typ/ch (1.28mA dual); PSRR=130dB typ; 0.75 uVpp (0.01-10Hz).",
+      "datasheet_ref": "Runic RS8551/RS8552/RS8554 Datasheet",
+      "source_url": "https://www.run-ic.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "comp_lm393b",
+      "part_family": "LM393B",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bLM393B?\\w*",
+      "aliases": [
+        "LM393BIDR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.0,
+          36.0
+        ],
+        "iq_operating_a": 0.0004
+      },
+      "thermal": {
+        "packages": [
+          "SOIC-8"
+        ]
+      },
+      "notes": "Dual differential comparator (B-version); Iq=200uA typ/ch (400uA dual); Vos=0.37mV typ.",
+      "datasheet_ref": "TI SLCS005 (LM393B Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lm393b.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "comp_lmv331",
+      "part_family": "LMV331",
+      "manufacturer": "TI / Tech Public / onsemi",
+      "mpn_regex": "\\bLMV331\\w*",
+      "aliases": [
+        "LMV331IDBVR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.7,
+          5.5
+        ],
+        "iq_operating_a": 5e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-5",
+          "SC-70-5"
+        ]
+      },
+      "notes": "Single low-voltage comparator; Iq=40-60uA typ.",
+      "datasheet_ref": "TI SLCS136 (LMV331 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/lmv331.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "vref_tl431",
+      "part_family": "TL431 / TL431B",
+      "manufacturer": "TI / Multi-source",
+      "mpn_regex": "\\bTL431[AB]?\\w*",
+      "aliases": [
+        "TL431",
+        "TL431BIDBZR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.5,
+          36.0
+        ],
+        "vfb_v": 2.495,
+        "i_typ_a": 0.005,
+        "i_max_a": 0.1
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ]
+      },
+      "notes": "Programmable precision shunt reference (Vref=2.495V); cathode operating range 1mA-100mA (Imin ~0.4-0.7mA).",
+      "datasheet_ref": "TI SLVS543 (TL431 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tl431.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "vref_ref3025",
+      "part_family": "REF3025",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bREF30(?:12|20|25|30|33|40)\\w*",
+      "aliases": [
+        "REF3025AIDBZR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "source"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          2.501,
+          5.5
+        ],
+        "vout_v": 2.5,
+        "iout_max_a": 0.025,
+        "iq_operating_a": 4.2e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3 (DBZ)"
+        ]
+      },
+      "notes": "2.5V CMOS series voltage reference; Iq=42uA typ (50uA max); 0.1-10Hz noise <50 uVpp.",
+      "datasheet_ref": "TI SBVS032 (REF30xx Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ref3025.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "vref_ref35160",
+      "part_family": "REF35160",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bREF35\\d{3}\\w*",
+      "aliases": [
+        "REF35160QDBVR"
+      ],
+      "category": "opamp_vref",
+      "roles": [
+        "victim",
+        "source"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.85,
+          6.0
+        ],
+        "vout_v": 1.6,
+        "iout_max_a": 0.01,
+        "iq_operating_a": 6.5e-07
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6 (DBV)"
+        ]
+      },
+      "notes": "Nanopower 1.6V precision series voltage reference; Iq=650nA typ; 1/f noise 3.3 ppm_pp, broadband 0.7 ppm_rms.",
+      "datasheet_ref": "TI SNAS819 (REF35 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/ref35.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "sens_mpu6500",
+      "part_family": "MPU-6500",
+      "manufacturer": "TDK InvenSense",
+      "mpn_regex": "\\bMPU[-_ ]?6500\\w*",
+      "aliases": [
+        "MPU6500"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.71,
+          3.45
+        ],
+        "i_typ_a": 0.0034,
+        "iq_operating_a": 6e-06
+      },
+      "thermal": {
+        "packages": [
+          "QFN-24 (3x3mm)"
+        ]
+      },
+      "notes": "6-axis MEMS IMU; 3.4mA normal mode (gyro+accel), 6uA sleep.",
+      "datasheet_ref": "TDK InvenSense PS-MPU-6500A-01",
+      "source_url": "https://invensense.tdk.com/products/motion-tracking/6-axis/mpu-6500/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "sens_mt6701",
+      "part_family": "MT6701",
+      "manufacturer": "MagnTek",
+      "mpn_regex": "\\bMT6701\\w*",
+      "aliases": [
+        "MT6701CT-STD"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ],
+        "i_typ_a": 0.01,
+        "i_max_a": 0.014
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6",
+          "SOP-8"
+        ]
+      },
+      "notes": "14-bit magnetic angle encoder; Idd 10mA typ / 14mA max; analog output is ratiometric to VDD (sensitive to VDD noise).",
+      "datasheet_ref": "MagnTek MT6701 Datasheet (LCSC C2856764)",
+      "source_url": "https://item.szlcsc.com/2856764.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "sens_ma600",
+      "part_family": "MA600",
+      "manufacturer": "Monolithic Power Systems (MPS)",
+      "mpn_regex": "\\bMA600\\w*",
+      "aliases": [
+        "MA600GQE-0000-Z"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          3.6
+        ],
+        "i_typ_a": 0.0075
+      },
+      "thermal": {
+        "packages": [
+          "WQFN-16 (3x3mm)"
+        ]
+      },
+      "notes": "High-accuracy TMR magnetic angle sensor; 3.3V nominal; Iq=7.5mA (IAVDD + IDVDD).",
+      "datasheet_ref": "MPS MA600 Datasheet",
+      "source_url": "https://www.monolithicpower.com/en/ma600.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "sens_ds18b20",
+      "part_family": "DS18B20",
+      "manufacturer": "Analog Devices / Maxim / UMW",
+      "mpn_regex": "\\bDS18B20\\w*",
+      "aliases": [
+        "DS18B20",
+        "DS18B20U"
+      ],
+      "category": "sensor",
+      "roles": [
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ],
+        "i_typ_a": 0.001,
+        "i_max_a": 0.0015,
+        "iq_operating_a": 7.5e-07
+      },
+      "thermal": {
+        "packages": [
+          "TO-92",
+          "MSOP-8"
+        ]
+      },
+      "notes": "1-Wire digital thermometer; 1.0mA typ / 1.5mA max active conversion; 750nA typ standby.",
+      "datasheet_ref": "ADI/Maxim DS18B20 Datasheet",
+      "source_url": "https://www.analog.com/media/en/technical-documentation/data-sheets/ds18b20.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "dac_gp8630b",
+      "part_family": "GP8630B",
+      "manufacturer": "Guestgood",
+      "mpn_regex": "\\bGP8630B?\\w*",
+      "aliases": [
+        "GP8630B-TH"
+      ],
+      "category": "analog_adc_dac",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          8.0,
+          36.0
+        ],
+        "iq_operating_a": 0.0015
+      },
+      "thermal": {
+        "packages": [
+          "TSSOP-20EP"
+        ]
+      },
+      "notes": "I2C/PWM-to-0-10V / 4-20mA DAC; VDD 8-36V; Iq=1.5mA typ (excluding analog output loop current).",
+      "datasheet_ref": "Guestgood GP8630B Datasheet (LCSC C52766682)",
+      "source_url": "https://item.szlcsc.com/52766682.html",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "xtal_yxc_3225",
+      "part_family": "YXC X3225 / XL2EL89 SMD3225 Quartz Crystal",
+      "manufacturer": "YXC",
+      "mpn_regex": "\\b(?:X3225\\w+|XL[27]EL89\\w+)",
+      "aliases": [
+        "X322525MOB4SI",
+        "X322512MSB4SI",
+        "X32258MSB4SI",
+        "XL2EL89CSI-111YLC-25M"
+      ],
+      "category": "clock_osc",
+      "roles": [
+        "victim",
+        "clock"
+      ],
+      "topology": null,
+      "electrical": {
+        "esr_mohm": 50000.0
+      },
+      "thermal": {
+        "packages": [
+          "SMD-3225-4P"
+        ]
+      },
+      "notes": "Passive fundamental AT-cut quartz crystals; ESR <=50 Ohm (25-40MHz) to <=80 Ohm (12MHz); drive level 100uW typ; high-Z clock loop is sensitive GND-bounce victim.",
+      "datasheet_ref": "YXC X3225 Series Crystal Datasheet",
+      "source_url": "https://item.szlcsc.com/9006.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "fb_blm15ax102sn1",
+      "part_family": "BLM15AX102SN1",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bBLM15AX102SN1\\w*",
+      "aliases": [
+        "BLM15AX102SN1D"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 1000.0,
+        "dcr_mohm": 490.0,
+        "iout_max_a": 0.35
+      },
+      "thermal": {
+        "packages": [
+          "0402"
+        ]
+      },
+      "notes": "0402 ferrite bead; 1000 Ohm +/-25% @ 100MHz; DCR<=490mOhm; Imax=350mA.",
+      "datasheet_ref": "Murata BLM15AX102SN1 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=BLM15AX102SN1%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_mpz2012s601a",
+      "part_family": "MPZ2012S601AT000",
+      "manufacturer": "TDK",
+      "mpn_regex": "\\bMPZ2012S601A\\w*",
+      "aliases": [
+        "MPZ2012S601AT000"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 600.0,
+        "dcr_mohm": 100.0,
+        "iout_max_a": 2.0
+      },
+      "thermal": {
+        "packages": [
+          "0805"
+        ]
+      },
+      "notes": "0805 power ferrite bead; 600 Ohm +/-25% @ 100MHz; DCR<=100mOhm; Imax=2.0A.",
+      "datasheet_ref": "TDK MPZ2012 Series Datasheet",
+      "source_url": "https://product.tdk.com/en/search/emc/emc/beads/info?part_no=MPZ2012S601AT000",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_gz1608d601tf",
+      "part_family": "GZ1608D601TF",
+      "manufacturer": "Sunlord",
+      "mpn_regex": "\\bGZ1608D601TF\\b",
+      "aliases": [
+        "GZ1608D601TF"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 600.0,
+        "dcr_mohm": 450.0,
+        "iout_max_a": 0.2
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 signal/power ferrite bead; 600 Ohm +/-25% @ 100MHz; DCR<=450mOhm; Imax=200mA.",
+      "datasheet_ref": "Sunlord GZ Series Datasheet",
+      "source_url": "https://www.sunlordinc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_upz1608e101_3r0tf",
+      "part_family": "UPZ1608E101-3R0TF",
+      "manufacturer": "Sunlord",
+      "mpn_regex": "\\bUPZ1608E101-3R0TF\\b",
+      "aliases": [
+        "UPZ1608E101-3R0TF"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 100.0,
+        "dcr_mohm": 30.0,
+        "iout_max_a": 3.0
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 high-current power ferrite bead; 100 Ohm +/-25% @ 100MHz; DCR<=30mOhm; Imax=3.0A.",
+      "datasheet_ref": "Sunlord UPZ1608 Series Datasheet",
+      "source_url": "https://www.sunlordinc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_cbw201209u601t",
+      "part_family": "CBW201209U601T",
+      "manufacturer": "Fenghua (FH)",
+      "mpn_regex": "\\bCBW201209U601T\\b",
+      "aliases": [
+        "CBW201209U601T"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 600.0,
+        "dcr_mohm": 220.0,
+        "iout_max_a": 1.5
+      },
+      "thermal": {
+        "packages": [
+          "0805"
+        ]
+      },
+      "notes": "0805 power ferrite bead; 600 Ohm +/-25% @ 100MHz; DCR<=220mOhm; Imax=1.5A.",
+      "datasheet_ref": "Fenghua CBW Series Datasheet",
+      "source_url": "https://item.szlcsc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ind_dfe201612e_2r2m",
+      "part_family": "DFE201612E-2R2M",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bDFE201612E-2R2M\\w*",
+      "aliases": [
+        "DFE201612E-2R2M=P2"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "inductance_uh": 2.2,
+        "dcr_mohm": 116.0,
+        "i_sat_a": 2.4,
+        "i_rms_a": 1.8
+      },
+      "thermal": {
+        "packages": [
+          "2016 (0806)"
+        ]
+      },
+      "notes": "2.2uH shielded metal-alloy power inductor; DCR 97mOhm typ / 116mOhm max; Isat=2.4A typ; Irms=1.8A typ.",
+      "datasheet_ref": "Murata DFE201612E-2R2M=P2 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=DFE201612E-2R2M%3DP2",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ind_swpa252012s100mt",
+      "part_family": "SWPA252012S100MT",
+      "manufacturer": "Sunlord",
+      "mpn_regex": "\\bSWPA252012S100MT\\b",
+      "aliases": [
+        "SWPA252012S100MT"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "inductance_uh": 10.0,
+        "dcr_mohm": 690.0,
+        "i_sat_a": 0.88,
+        "i_rms_a": 0.62
+      },
+      "thermal": {
+        "packages": [
+          "2520"
+        ]
+      },
+      "notes": "10uH shielded power inductor; DCR<=690mOhm; Isat=0.88A; Irms=0.62A.",
+      "datasheet_ref": "Sunlord SWPA252012S Datasheet",
+      "source_url": "https://www.sunlordinc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ind_fxl0630_150",
+      "part_family": "FXL0630-150-M",
+      "manufacturer": "Cjiang",
+      "mpn_regex": "\\bFXL0630-150\\w*",
+      "aliases": [
+        "FXL0630-150-M"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "inductance_uh": 15.0,
+        "dcr_mohm": 115.0,
+        "i_sat_a": 4.0,
+        "i_rms_a": 3.0
+      },
+      "thermal": {
+        "packages": [
+          "0630 (7.0x6.6mm)"
+        ]
+      },
+      "notes": "15uH molded power inductor; DCR 104mOhm typ / 115mOhm max; Isat=4.0A; Irms=3.0A.",
+      "datasheet_ref": "Cjiang FXL0630 Series Datasheet",
+      "source_url": "https://item.szlcsc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ind_fnr3015s2r2mt",
+      "part_family": "FNR3015S2R2MT",
+      "manufacturer": "Cjiang",
+      "mpn_regex": "\\bFNR3015S2R2MT\\b",
+      "aliases": [
+        "FNR3015S2R2MT"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "inductance_uh": 2.2,
+        "dcr_mohm": 78.0,
+        "i_sat_a": 1.6,
+        "i_rms_a": 1.6
+      },
+      "thermal": {
+        "packages": [
+          "3015 (3.0x3.0mm)"
+        ]
+      },
+      "notes": "2.2uH shielded power inductor; DCR<=78mOhm; Isat 1.6-2.0A; Irms=1.6A.",
+      "datasheet_ref": "Cjiang FNR3015S Series Datasheet",
+      "source_url": "https://item.szlcsc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "ind_fnr4020s4r7mt",
+      "part_family": "FNR4020S4R7MT",
+      "manufacturer": "Cjiang",
+      "mpn_regex": "\\bFNR4020S4R7MT\\b",
+      "aliases": [
+        "FNR4020S4R7MT"
+      ],
+      "category": "passive_inductor",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "inductance_uh": 4.7,
+        "dcr_mohm": 98.0,
+        "i_sat_a": 2.35,
+        "i_rms_a": 1.34
+      },
+      "thermal": {
+        "packages": [
+          "4020 (4.0x4.0mm)"
+        ]
+      },
+      "notes": "4.7uH shielded power inductor; DCR 75mOhm typ / 98mOhm max; Isat=2.35A; Irms=1.34A.",
+      "datasheet_ref": "Cjiang FNR4020S Series Datasheet",
+      "source_url": "https://item.szlcsc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_tajb476k010rnj",
+      "part_family": "TAJB476K010RNJ",
+      "manufacturer": "Kyocera AVX",
+      "mpn_regex": "\\bTAJB476K010RNJ\\b",
+      "aliases": [
+        "TAJB476K010RNJ"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 47.0,
+        "rated_v": 10.0,
+        "esr_mohm": 1000.0,
+        "i_rms_a": 0.292
+      },
+      "thermal": {
+        "packages": [
+          "CASE-B (3528-21)"
+        ]
+      },
+      "notes": "Solid tantalum bulk cap (47uF 10V +/-10%, zero DC-bias drop); ESR<=1.0 Ohm @ 100kHz; Irms=292mA.",
+      "datasheet_ref": "Kyocera AVX TAJ Standard Tantalum Datasheet",
+      "source_url": "https://datasheets.kyocera-avx.com/TAJ.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_grm21br61h106ke43",
+      "part_family": "GRM21BR61H106KE43",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bGRM21BR61H106KE43\\w*",
+      "aliases": [
+        "GRM21BR61H106KE43L"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 10.0,
+        "rated_v": 50.0,
+        "dielectric": "X5R",
+        "vtol_pct": 10.0
+      },
+      "thermal": {
+        "packages": [
+          "0805"
+        ]
+      },
+      "notes": "0805 10uF 50V X5R MLCC; consult Murata SimSurfing for exact DC-bias & frequency-dependent ESR curves.",
+      "datasheet_ref": "Murata GRM21BR61H106KE43 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=GRM21BR61H106KE43%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_cl10a226mq8nrnc",
+      "part_family": "CL10A226MQ8NRNC",
+      "manufacturer": "Samsung Electro-Mechanics",
+      "mpn_regex": "\\bCL10A226MQ8NRNC\\b",
+      "aliases": [
+        "CL10A226MQ8NRNC"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 22.0,
+        "rated_v": 6.3,
+        "dielectric": "X5R",
+        "vtol_pct": 20.0
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 22uF 6.3V X5R MLCC; severe DC-bias derating above 2V; use Samsung CL library for exact C(V).",
+      "datasheet_ref": "Samsung CL10A226MQ8NRNC Datasheet",
+      "source_url": "https://product.samsungsem.com/mlcc/CL10A226MQ8NRNC.do",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_cl21a226maqnnne",
+      "part_family": "CL21A226MAQNNNE",
+      "manufacturer": "Samsung Electro-Mechanics",
+      "mpn_regex": "\\bCL21A226MAQNNNE\\b",
+      "aliases": [
+        "CL21A226MAQNNNE"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 22.0,
+        "rated_v": 25.0,
+        "dielectric": "X5R",
+        "vtol_pct": 20.0
+      },
+      "thermal": {
+        "packages": [
+          "0805"
+        ]
+      },
+      "notes": "0805 22uF 25V X5R MLCC.",
+      "datasheet_ref": "Samsung CL21A226MAQNNNE Datasheet",
+      "source_url": "https://product.samsungsem.com/mlcc/CL21A226MAQNNNE.do",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fuse_mf_nsmf110",
+      "part_family": "MF-NSMF110",
+      "manufacturer": "Bourns",
+      "mpn_regex": "\\bMF-NSMF110\\w*",
+      "aliases": [
+        "MF-NSMF110-2"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          6.0
+        ],
+        "iout_max_a": 1.1,
+        "dcr_mohm": 200.0
+      },
+      "thermal": {
+        "packages": [
+          "1206"
+        ]
+      },
+      "notes": "1206 PPTC resettable fuse; Ihold=1.1A, Itrip=2.2A, Vmax=6V, Rmin=60mOhm, R1max=200mOhm.",
+      "datasheet_ref": "Bourns MF-NSMF Series Datasheet",
+      "source_url": "https://www.bourns.com/docs/Product-Datasheets/mfnsmf.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fuse_0451015",
+      "part_family": "0451015.MRL",
+      "manufacturer": "Littelfuse",
+      "mpn_regex": "\\b0451015\\w*",
+      "aliases": [
+        "0451015.MRL"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          65.0
+        ],
+        "iout_max_a": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "2410 (6125)"
+        ]
+      },
+      "notes": "NANO2 451 Series 15A 65V fast-acting SMD fuse.",
+      "datasheet_ref": "Littelfuse 451/453 Series Datasheet",
+      "source_url": "https://www.littelfuse.com/media?resourcetype=datasheets&itemid=1a5308cf-1091-4d30-a378-69471b758d7a",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_sp0503bahtg",
+      "part_family": "SP0503BAHTG",
+      "manufacturer": "Littelfuse / Goodwork",
+      "mpn_regex": "\\bSP0503BA\\w*",
+      "aliases": [
+        "SP0503BAHTG"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 5.5,
+        "cj_pf": 30.0,
+        "vc_clamp_v": 12.5
+      },
+      "thermal": {
+        "packages": [
+          "SOT-143"
+        ]
+      },
+      "notes": "3-line 5.5V TVS array; Cj=30pF (IO-IO) / 60pF (IO-GND) — too high for USB 2.0 HS / USB 3.x; Vc=8.5V @ 1A, 12.5V @ 8A.",
+      "datasheet_ref": "Littelfuse SP0503BAHTG Datasheet",
+      "source_url": "https://www.littelfuse.com/products/tvs-diode-arrays/general-purpose-esd-protection/sp05/sp0503bahtg.aspx",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_prtr5v0u2x",
+      "part_family": "PRTR5V0U2X",
+      "manufacturer": "Nexperia / UMW",
+      "mpn_regex": "\\bPRTR5V0U2X\\w*",
+      "aliases": [
+        "PRTR5V0U2X"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 5.5,
+        "cj_pf": 1.0,
+        "vc_clamp_v": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-143B"
+        ]
+      },
+      "notes": "Ultra-low-capacitance 2-line USB 2.0 ESD array; Cj=1.0pF (IO-GND), 0.45pF (IO-IO); Vc=12V @ 1A, 15V @ 8A.",
+      "datasheet_ref": "Nexperia PRTR5V0U2X Datasheet",
+      "source_url": "https://assets.nexperia.com/documents/data-sheet/PRTR5V0U2X.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_srv05_4",
+      "part_family": "SRV05-4",
+      "manufacturer": "Semtech / onsemi / Tech Public",
+      "mpn_regex": "\\bSRV05[-_ ]?4\\w*",
+      "aliases": [
+        "SRV05-4"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 5.0,
+        "cj_pf": 1.5,
+        "vc_clamp_v": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-6"
+        ]
+      },
+      "notes": "4-line low-capacitance rail-to-rail ESD array; Cj 0.5-3.0pF IO-GND (0.3-0.5pF IO-IO); Vc 9.8-15V @ 1A.",
+      "datasheet_ref": "Semtech / onsemi SRV05-4 Datasheet",
+      "source_url": "https://www.onsemi.com/pdf/datasheet/srv05-4-d.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_tpd4e05u06",
+      "part_family": "TPD4E05U06",
+      "manufacturer": "Texas Instruments",
+      "mpn_regex": "\\bTPD4E05U06\\w*",
+      "aliases": [
+        "TPD4E05U06DQAR"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 5.5,
+        "cj_pf": 0.42,
+        "vc_clamp_v": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "USON-10 (DQA 2.5x1.0mm)"
+        ]
+      },
+      "notes": "4-channel SuperSpeed (USB 3.x / HDMI) ESD array; Cj=0.42-0.5pF typ; Vc=10V @ 1A, 15V max @ 4A.",
+      "datasheet_ref": "TI SLLSEF4 (TPD4E05U06 Datasheet)",
+      "source_url": "https://www.ti.com/lit/ds/symlink/tpd4e05u06.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_sm712",
+      "part_family": "SM712",
+      "manufacturer": "Littelfuse / Semtech / Dowo",
+      "mpn_regex": "\\bSM712\\w*",
+      "aliases": [
+        "SM712"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 12.0,
+        "cj_pf": 75.0,
+        "vc_clamp_v": 26.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ]
+      },
+      "notes": "Asymmetrical +12V / -7V RS-485 TVS array; Cj=75pF @ 0V (45pF @ Vrwm); Vc=26V max @ 17A (+12V) / 12V max (-7V).",
+      "datasheet_ref": "Littelfuse SM712 Datasheet",
+      "source_url": "https://www.littelfuse.com/products/tvs-diode-arrays/general-purpose-esd-protection/sm712.aspx",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_nup2105",
+      "part_family": "NUP2105L",
+      "manufacturer": "onsemi",
+      "mpn_regex": "\\bNUP2105L?\\w*",
+      "aliases": [
+        "NUP2105LT1G"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 24.0,
+        "cj_pf": 20.0,
+        "vc_clamp_v": 44.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ]
+      },
+      "notes": "Dual bidirectional 24V CAN-bus ESD/TVS protector; Cj ~20-30pF @ 0V; Vc ~40-44V typ (70V max @ 6A).",
+      "datasheet_ref": "onsemi NUP2105L Datasheet",
+      "source_url": "https://www.onsemi.com/pdf/datasheet/nup2105l-d.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "esd_lesd8l5v0ct5g",
+      "part_family": "LESD8L5.0CT5G",
+      "manufacturer": "LRC",
+      "mpn_regex": "\\bLESD8L5\\.0CT5G\\b",
+      "aliases": [
+        "LESD8L5.0CT5G"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vrwm_v": 5.0,
+        "cj_pf": 0.4,
+        "vc_clamp_v": 15.0
+      },
+      "thermal": {
+        "packages": [
+          "SOD-882 (DFN1006)"
+        ]
+      },
+      "notes": "Single-line bidirectional 5V ultra-low-capacitance ESD diode; Cj=0.4pF typ (0.6pF max); Vc=15V max @ 1A.",
+      "datasheet_ref": "LRC LESD8L5.0CT5G Datasheet",
+      "source_url": "https://item.szlcsc.com/",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "tvs_smcj_smbj_smaj_smf",
+      "part_family": "SMCJ / SMBJ / SMAJ / SMF TVS Series",
+      "manufacturer": "Littelfuse / Brightking / Multi-source",
+      "mpn_regex": "\\bSM(?:CJ|BJ|AJ|F)\\d+(?:\\.\\d+)?C?A\\w*",
+      "aliases": [
+        "SMCJ26CA",
+        "SMCJ58CA",
+        "SMBJ36A",
+        "SMBJ26CA",
+        "SMAJ5.0CA",
+        "SMAJ12CA",
+        "SMF5.0CA",
+        "SMF12CA",
+        "SMF26CA"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "ppp_10_1000us_w": {
+          "SMF": 200.0,
+          "SMAJ": 400.0,
+          "SMBJ": 600.0,
+          "SMCJ": 1500.0
+        },
+        "vc_examples_v": {
+          "SMF5.0CA": 9.2,
+          "SMAJ5.0CA": 9.2,
+          "SMCJ26CA": 42.1,
+          "SMBJ36A": 58.1
+        }
+      },
+      "thermal": {
+        "packages": [
+          "SOD-123FL (SMF)",
+          "SMA (DO-214AC)",
+          "SMB (DO-214AA)",
+          "SMC (DO-214AB)"
+        ]
+      },
+      "notes": "Standard power-rail surge TVS families; numeric token encodes Vrwm (V), suffix A=unidirectional, CA=bidirectional.",
+      "datasheet_ref": "Littelfuse SMF / SMAJ / SMBJ / SMCJ Datasheets",
+      "source_url": "https://www.littelfuse.com/products/tvs-diodes.aspx",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "ldo_xc6206_662k",
+      "part_family": "XC6206 (Marking 662K)",
+      "manufacturer": "Torex / Multi-source",
+      "mpn_regex": "\\b(?:XC6206\\w*|662K)\\b",
+      "aliases": [
+        "XC6206P332MR",
+        "662K"
+      ],
+      "category": "ldo",
+      "roles": [
+        "source"
+      ],
+      "topology": "ldo",
+      "electrical": {
+        "vin_range_v": [
+          1.8,
+          6.0
+        ],
+        "vout_v": 3.3,
+        "iout_max_a": 0.2,
+        "dropout_v": 0.25,
+        "iq_operating_a": 1e-06
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3",
+          "SOT-89"
+        ]
+      },
+      "notes": "200mA ultra-low-Iq (1-2uA typ) 3-terminal CMOS LDO; marking '662K' is 3.3V SOT-23 variant (misclassified as power_mosfet_switch_fet in inventory!); dropout ~250mV @ 100mA.",
+      "datasheet_ref": "Torex XC6206 Series Datasheet",
+      "source_url": "https://product.torexsemi.com/system/files/series/xc6206.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_ao3401a",
+      "part_family": "AO3401A",
+      "manufacturer": "Alpha & Omega Semiconductor",
+      "mpn_regex": "\\bAO3401A?\\w*",
+      "aliases": [
+        "AO3401A",
+        "AO3401"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "pmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          30.0
+        ],
+        "iout_max_a": 4.0,
+        "rds_on_mohm": 60.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "-30V -4.0A P-MOSFET for reverse-polarity protection / load switching; Rds(on) typ 53-64mOhm (max 75mOhm) @ -4.5V.",
+      "datasheet_ref": "AOS AO3401A Datasheet",
+      "source_url": "https://www.aosmd.com/res/datasheets/AO3401A.pdf",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fet_si2301",
+      "part_family": "SI2301",
+      "manufacturer": "Vishay / Multi-source",
+      "mpn_regex": "\\bSI2301\\w*",
+      "aliases": [
+        "SI2301",
+        "SI2301CDS"
+      ],
+      "category": "diode_mosfet",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": "pmos",
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          20.0
+        ],
+        "iout_max_a": 2.8,
+        "rds_on_mohm": 80.0
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ],
+        "tj_max_c": 150.0
+      },
+      "notes": "-20V -2.8A P-MOSFET; Rds(on) typ 65-80mOhm (max 120mOhm) @ -4.5V.",
+      "datasheet_ref": "Vishay Si2301CDS Datasheet",
+      "source_url": "https://www.vishay.com/docs/68741/si2301cds.pdf",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "sup_max809",
+      "part_family": "MAX809",
+      "manufacturer": "ADI / Maxim / onsemi",
+      "mpn_regex": "\\bMAX809[A-Z]?\\w*",
+      "aliases": [
+        "MAX809T",
+        "MAX809T_NC"
+      ],
+      "category": "mcu_soc",
+      "roles": [
+        "load",
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          1.0,
+          5.5
+        ],
+        "iq_operating_a": 1.2e-05
+      },
+      "thermal": {
+        "packages": [
+          "SOT-23-3"
+        ]
+      },
+      "notes": "Microprocessor reset voltage supervisor; valid down to 1.0V; Iq 0.5-17uA depending on vendor.",
+      "datasheet_ref": "ADI/Maxim MAX809 / onsemi MAX809 Datasheet",
+      "source_url": "https://www.analog.com/en/products/max809.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "xtal_cstce8m00",
+      "part_family": "CSTCE8M00G15C99-R0",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bCSTCE\\w+",
+      "aliases": [
+        "CSTCE8M00G15C99-R0"
+      ],
+      "category": "clock_osc",
+      "roles": [
+        "victim",
+        "clock"
+      ],
+      "topology": null,
+      "electrical": {
+        "esr_mohm": 40000.0
+      },
+      "thermal": {
+        "packages": [
+          "SMD-3.2x1.3mm-3P"
+        ]
+      },
+      "notes": "8.00MHz CERALOCK ceramic resonator with integrated 33pF load caps; ESR<=40 Ohm.",
+      "datasheet_ref": "Murata CSTCE8M00G15C99-R0 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=CSTCE8M00G15C99-R0",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "sens_mt9101",
+      "part_family": "MT9101",
+      "manufacturer": "MagnTek",
+      "mpn_regex": "\\bMT9101\\w*",
+      "aliases": [
+        "MT9101DT-1616"
+      ],
+      "category": "sensor",
+      "roles": [
+        "victim",
+        "load"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          3.0,
+          5.5
+        ],
+        "i_typ_a": 0.0045
+      },
+      "thermal": {
+        "packages": [
+          "DFN-3 (1.6x1.6mm)"
+        ]
+      },
+      "notes": "Ratiometric linear Hall-effect magnetic sensor (3.0-5.5V); analog output sensitive to Vcc ripple.",
+      "datasheet_ref": "MagnTek MT9101 Datasheet (LCSC C22362592)",
+      "source_url": "https://item.szlcsc.com/22362592.html",
+      "verification_level": "family_datasheet_verified"
+    },
+    {
+      "id": "fb_blm18ag601sn1",
+      "part_family": "BLM18AG601SN1",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bBLM18AG601SN1\\w*",
+      "aliases": [
+        "BLM18AG601SN1D"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 600.0,
+        "dcr_mohm": 380.0,
+        "iout_max_a": 0.5
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 general ferrite bead; 600 Ohm @ 100MHz, DCR<=380mOhm, 500mA.",
+      "datasheet_ref": "Murata BLM18AG601SN1 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=BLM18AG601SN1%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_blm18pg121sn1",
+      "part_family": "BLM18PG121SN1",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bBLM18PG121SN1\\w*",
+      "aliases": [
+        "BLM18PG121SN1D"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 120.0,
+        "dcr_mohm": 50.0,
+        "iout_max_a": 2.0
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 power ferrite bead; 120 Ohm @ 100MHz, DCR<=50mOhm, 2.0A @ 85C.",
+      "datasheet_ref": "Murata BLM18PG121SN1 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=BLM18PG121SN1%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fb_blm21pg221sn1",
+      "part_family": "BLM21PG221SN1",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bBLM21PG221SN1\\w*",
+      "aliases": [
+        "BLM21PG221SN1D"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 220.0,
+        "dcr_mohm": 45.0,
+        "iout_max_a": 2.0
+      },
+      "thermal": {
+        "packages": [
+          "0805"
+        ]
+      },
+      "notes": "0805 power ferrite bead; 220 Ohm @ 100MHz, DCR<=45mOhm, 2.0A @ 85C.",
+      "datasheet_ref": "Murata BLM21PG221SN1 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=BLM21PG221SN1%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cmc_dlw21sn900sq2",
+      "part_family": "DLW21SN900SQ2",
+      "manufacturer": "Murata",
+      "mpn_regex": "\\bDLW21SN900SQ2\\w*",
+      "aliases": [
+        "DLW21SN900SQ2L"
+      ],
+      "category": "passive_ferrite",
+      "roles": [
+        "series_link"
+      ],
+      "topology": null,
+      "electrical": {
+        "z_100mhz_ohm": 90.0,
+        "dcr_mohm": 350.0,
+        "iout_max_a": 0.33
+      },
+      "thermal": {
+        "packages": [
+          "0805 (2012)"
+        ]
+      },
+      "notes": "USB differential common-mode choke; Zcm=90 Ohm @ 100MHz, DCR<=350mOhm, 330mA.",
+      "datasheet_ref": "Murata DLW21SN900SQ2 Datasheet",
+      "source_url": "https://www.murata.com/en-global/products/productdetail?partno=DLW21SN900SQ2%23",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "fuse_0466002",
+      "part_family": "0466002.NRHF",
+      "manufacturer": "Littelfuse",
+      "mpn_regex": "\\b0466002\\w*",
+      "aliases": [
+        "0466002.NRHF"
+      ],
+      "category": "esd_tvs",
+      "roles": [
+        "series_link",
+        "protection"
+      ],
+      "topology": null,
+      "electrical": {
+        "vin_range_v": [
+          0.0,
+          63.0
+        ],
+        "iout_max_a": 2.0,
+        "dcr_mohm": 33.0
+      },
+      "thermal": {
+        "packages": [
+          "1206"
+        ]
+      },
+      "notes": "1206 2A 63V fast-acting chip fuse; nominal cold resistance 33mOhm.",
+      "datasheet_ref": "Littelfuse 466 Series Datasheet",
+      "source_url": "https://www.littelfuse.com/products/fuses/surface-mount-fuses/thin-film-chip-fuses/466.aspx",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_cl05b104kb54pnc",
+      "part_family": "CL05B104KB54PNC",
+      "manufacturer": "Samsung Electro-Mechanics",
+      "mpn_regex": "\\bCL05B104K[A-Z0-9]+\\b",
+      "aliases": [
+        "CL05B104KB54PNC",
+        "CL05B104KO5NNNC"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 0.1,
+        "rated_v": 50.0,
+        "dielectric": "X7R",
+        "vtol_pct": 10.0
+      },
+      "thermal": {
+        "packages": [
+          "0402"
+        ]
+      },
+      "notes": "0402 100nF 50V X7R MLCC (B=50V, O=16V in Samsung CL05 coding); top high-frequency decoupling part across 40 boards.",
+      "datasheet_ref": "Samsung CL05B104KB54PNC Datasheet",
+      "source_url": "https://product.samsungsem.com/mlcc/CL05B104KB54PNC.do",
+      "verification_level": "datasheet_verified"
+    },
+    {
+      "id": "cap_cl10a105kb8nnnc",
+      "part_family": "CL10A105KB8NNNC",
+      "manufacturer": "Samsung Electro-Mechanics",
+      "mpn_regex": "\\bCL10A105K[A-Z0-9]+\\b",
+      "aliases": [
+        "CL10A105KB8NNNC"
+      ],
+      "category": "passive_mlcc",
+      "roles": [
+        "decoupling"
+      ],
+      "topology": null,
+      "electrical": {
+        "capacitance_uf": 1.0,
+        "rated_v": 50.0,
+        "dielectric": "X5R",
+        "vtol_pct": 10.0
+      },
+      "thermal": {
+        "packages": [
+          "0603"
+        ]
+      },
+      "notes": "0603 1.0uF 50V X5R MLCC; appears across 12/40 boards (48 instances).",
+      "datasheet_ref": "Samsung CL10A105KB8NNNC Datasheet",
+      "source_url": "https://product.samsungsem.com/mlcc/CL10A105KB8NNNC.do",
+      "verification_level": "datasheet_verified"
+    }
+  ]
+}

@@ -133,6 +133,37 @@ _VOLT_V_FRAC_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.I)
 _VOLT_DEC_V_RE = re.compile(r"(?<![0-9])(\d+\.\d+)V(?![A-Z0-9])", re.I)
 _VOLT_INT_V_RE = re.compile(r"(?<![0-9])(\d+)V(?![A-Z0-9])", re.I)
 
+# Dot-form voltage without trailing 'V', strictly anchored to a power-rail prefix
+# (e.g. VCC3.3, VDD_1.8, V3.3, AVDD_2.5) so signal nets like REV1.2 or NET3.3 never match.
+_RAIL_DOT_VOLT_RE = re.compile(
+    r"(?<![A-Z0-9])(?:(?:[ADPS]|IO)?V(?:CC|DD|EE|IO|CORE|SYS|BUS|IN|OUT|REF|AUX)?|V)"
+    r"[_-]?(\d+\.\d+)(?![A-Z0-9.])",
+    re.I,
+)
+# Compact coded rail voltages without 'V' or '.' strictly on power-rail prefixes
+# (e.g. VDD33 -> 3.3, VCC33 -> 3.3, VDD09 -> 0.9, VCC12 -> 12.0, VCC_33 -> 3.3, V33 -> 3.3).
+_RAIL_COMPACT_VOLT_RE = re.compile(
+    r"(?<![A-Z0-9])((?:[ADPS]|IO)?V(?:CC|DD|EE)|V)[_-]?(N|-)?(\d{1,3})(?![A-Z0-9.])",
+    re.I,
+)
+_COMPACT_RAIL_CODES: dict[str, float] = {
+    "08": 0.8,
+    "085": 0.85,
+    "09": 0.9,
+    "095": 0.95,
+    "10": 1.0,
+    "18": 1.8,
+    "25": 2.5,
+    "28": 2.8,
+    "30": 3.0,
+    "33": 3.3,
+    "50": 5.0,
+    "24": 24.0,
+    "36": 36.0,
+    "48": 48.0,
+}
+_NEG_PREFIX_RE = re.compile(r"(?:^|[_/ -])(?:N|NEG|MINUS|-)$", re.I)
+
 # Canonical named rails (consulted only when no explicit numeric voltage is present).
 _NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
     (re.compile(r"(?<![A-Z0-9])VBUS(?![A-Z])", re.I), 5.0),
@@ -150,8 +181,17 @@ def _match_any(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
     return bool(patterns and any(p.search(text) for p in patterns))
 
 
+def _is_negative_voltage_match(upper: str, match_start: int) -> bool:
+    if upper.startswith("-"):
+        return True
+    prefix = upper[:match_start]
+    return bool(_NEG_PREFIX_RE.search(prefix))
+
+
 def guess_voltage_from_net_name(net: str) -> float | None:
-    upper = net.upper()
+    upper = _leaf(net or "").strip().upper()
+    if not upper:
+        return None
     for pattern, is_v_frac in (
         (_VOLT_V_FRAC_RE, True),
         (_VOLT_DEC_V_RE, False),
@@ -167,7 +207,44 @@ def guess_voltage_from_net_name(net: str) -> float | None:
                 val = float(match.group(1))
         except ValueError:
             continue
-        return (-val if upper.startswith("-") else val) if 0.3 <= val <= 100.0 else None
+        if 0.3 <= val <= 100.0:
+            return -val if _is_negative_voltage_match(upper, match.start()) else val
+        return None
+
+    # Power-rail dot form without trailing V (e.g. VCC3.3, VDD_1.8, V3.3)
+    dot_match = _RAIL_DOT_VOLT_RE.search(upper)
+    if dot_match:
+        try:
+            val = float(dot_match.group(1))
+        except ValueError:
+            val = -1.0
+        if 0.3 <= val <= 100.0:
+            neg = _is_negative_voltage_match(upper, dot_match.start()) or "VEE" in upper
+            return -val if neg else val
+
+    # Compact power-rail coded voltage (e.g. VDD33, VCC33, VDD09, VCC12, VEE_N12)
+    compact_match = _RAIL_COMPACT_VOLT_RE.search(upper)
+    if compact_match:
+        stem = compact_match.group(1).upper()
+        neg_tok = compact_match.group(2)
+        code = compact_match.group(3)
+        val: float | None = None
+        if code in _COMPACT_RAIL_CODES:
+            val = _COMPACT_RAIL_CODES[code]
+        elif code == "5" and stem != "V":
+            val = 5.0
+        elif code == "12":
+            val = 1.2 if stem.endswith("VDD") else 12.0
+        elif code == "15":
+            val = 1.5 if stem.endswith("VDD") else 15.0
+        if val is not None and 0.3 <= val <= 100.0:
+            is_neg = (
+                bool(neg_tok)
+                or stem.endswith("VEE")
+                or _is_negative_voltage_match(upper, compact_match.start())
+            )
+            return -val if is_neg else val
+
     ota_named = get_ota_compiled("interfaces_and_nets").get("named_rail_voltages") or ()
     for pattern, volts in ota_named:
         if pattern.search(upper):
@@ -238,7 +315,7 @@ def is_power_or_supply_net(name: str) -> bool:
 
 
 def is_polar_power_bus_net(name: str) -> bool:
-    """Return True for leaf-start-anchored polarity-suffixed power buses (e.g. BAT+, OUT-, PACK+)."""
+    """Return True for leaf-start-anchored polarity-suffixed power buses (BAT+, OUT-, PACK+)."""
     leaf = _leaf((name or "").strip()).strip()
     if not leaf:
         return False
