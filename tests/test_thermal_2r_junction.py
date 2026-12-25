@@ -455,9 +455,15 @@ def test_over_temp_flag_and_surface_theta_ja_fallback() -> None:
     assert by_ref["U_HOT"].margin_c is not None and by_ref["U_HOT"].margin_c < 0.0
 
     assert by_ref["U_SURF"].model_kind == "surface"
-    assert by_ref["U_SURF"].junction_temp_c == pytest.approx(25.0 + 0.5 * 60.0, abs=1e-9)
-    assert by_ref["U_SURF"].over_temp is False
-    assert by_ref["U_SURF"].margin_c == pytest.approx(70.0, abs=1e-9)
+    # Surface fallback with theta_ja_c_per_w adds internal junction-to-board drop
+    # (Psi_JB = 0.35 * theta_JA) onto solved local board temperature: satisfies 2nd law
+    # (Tj > T_board) under neighbor heating without double-counting full theta_JA PCB spreading.
+    expected_surf_tj = by_ref["U_SURF"].board_temp_c + 0.5 * (0.35 * 60.0)
+    assert by_ref["U_SURF"].junction_temp_c == pytest.approx(expected_surf_tj, abs=1e-9)
+    assert by_ref["U_SURF"].junction_temp_c > by_ref["U_SURF"].board_temp_c
+    assert by_ref["U_SURF"].junction_temp_c < by_ref["U_SURF"].board_temp_c + 0.5 * 60.0
+    assert by_ref["U_SURF"].over_temp is (expected_surf_tj > 125.0)
+    assert by_ref["U_SURF"].margin_c == pytest.approx(125.0 - expected_surf_tj, abs=1e-9)
 
 
 # ---------------------------------------------------------------------------

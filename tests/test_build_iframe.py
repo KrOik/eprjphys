@@ -592,3 +592,73 @@ def test_development_iframe_derives_version_from_manifest() -> None:
     version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
     assert "__EPRJPHYS_VERSION__" not in page
     assert f"const EXTENSION_BASE_VERSION = '{version}'" in page
+
+
+def test_patch_canvas_tooltip_status_labels_and_hint() -> None:
+    """Regression: canvas patch tooltip must clearly explain proposed patches instead of bare '未勾选'."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not available")
+
+    hm_js = (EXT_DIR / "iframe" / "src" / "js" / "physics_heatmap.js").read_text(
+        encoding="utf-8"
+    )
+    fn_src = (
+        hm_js.split("function showCanvasPatchTooltip(hb, px, py)")[1]
+        .split("  function ", 1)[0]
+        .replace("{", "function showCanvasPatchTooltip(hb, px, py) {", 1)
+    )
+    script = f"""
+const assert = require('assert');
+const tip = {{
+  innerHTML: '',
+  offsetWidth: 240,
+  offsetHeight: 80,
+  style: {{}},
+  classList: {{ add() {{}}, remove() {{}} }},
+}};
+const wrap = {{ getBoundingClientRect: () => ({{ width: 800, height: 600 }}) }};
+global.$ = (id) => (id === 'canvasTooltip' ? tip : id === 'heatmapCanvas' ? {{ parentElement: wrap }} : null);
+global.escapeHtml = (s) => String(s == null ? '' : s);
+global.translatePatchKind = (k) => (k === 'add_thermal_via' ? '散热过孔' : String(k));
+global.fmtNum = (v, d) => Number(v).toFixed(d);
+global.state = {{ whatIfResult: null }};
+let selectableFlag = true;
+global.isPatchSelectable = () => selectableFlag;
+{fn_src}
+
+const patch = {{
+  kind: 'add_thermal_via',
+  net: '+3V3',
+  x_mm: 14.05,
+  y_mm: 3.22,
+  hole_mil: 11.8,
+  diameter_mil: 23.6,
+  explanation: '在高温点附近添加散热过孔',
+}};
+
+// Unchecked selectable proposal -> clear '待选建议' + explanatory hint, never cryptic '未勾选'
+showCanvasPatchTooltip({{ kind: 'patch', idx: 0, patch, xMm: 14.05, yMm: 3.22, applied: false, checked: false }}, 100, 100);
+assert.ok(tip.innerHTML.includes('[待选建议]'), tip.innerHTML);
+assert.ok(!tip.innerHTML.includes('[未勾选]'), tip.innerHTML);
+assert.ok(tip.innerHTML.includes('非板上已有过孔'), tip.innerHTML);
+
+// Checked proposal -> '已选待应用'
+showCanvasPatchTooltip({{ kind: 'patch', idx: 0, patch, xMm: 14.05, yMm: 3.22, applied: false, checked: true }}, 100, 100);
+assert.ok(tip.innerHTML.includes('[已选待应用]'), tip.innerHTML);
+assert.ok(!tip.innerHTML.includes('非板上已有过孔'), tip.innerHTML);
+
+// Applied proposal -> '已应用'
+showCanvasPatchTooltip({{ kind: 'patch', idx: 0, patch, xMm: 14.05, yMm: 3.22, applied: true, checked: false }}, 100, 100);
+assert.ok(tip.innerHTML.includes('[已应用]'), tip.innerHTML);
+
+// Non-selectable manual reference -> '仅手动参考'
+selectableFlag = false;
+showCanvasPatchTooltip({{ kind: 'patch', idx: 0, patch, xMm: 14.05, yMm: 3.22, applied: false, checked: false }}, 100, 100);
+assert.ok(tip.innerHTML.includes('[仅手动参考]'), tip.innerHTML);
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout

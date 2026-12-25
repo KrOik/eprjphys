@@ -1,0 +1,86 @@
+<section id="thermalStudy" aria-label="发热源分析" hidden>
+  <div class="th-controls">
+    <strong>发热源分析</strong>
+    <select id="thCase" aria-label="负载工况" hidden></select>
+    <label>环境 <input id="thAmbient" type="number" min="-40" max="150" value="25" step="any"> °C</label>
+    <select id="thConvection" aria-label="对流方式">
+      <option value="horizontal">自然对流 · 水平</option>
+      <option value="vertical">自然对流 · 竖直</option>
+      <option value="forced">强制风冷</option>
+    </select>
+    <label id="thWindBox" hidden>风速 <input id="thWind" type="number" min="0.01" max="50" step="0.1" value="1.5" aria-label="风速"> m/s</label>
+    <label title="开启或关闭表面热辐射散热"><input id="thRadiation" type="checkbox" checked> 辐射 ε</label>
+    <input id="thEmissivity" type="number" min="0" max="1" step="0.05" value="0.85" aria-label="表面发射率" title="PCB 表面辐射发射率 ε (0 ~ 1)">
+    <span class="spacer"></span>
+    <select id="thPitch" aria-label="热网格"><option value="1">1 mm</option><option value="0.5" selected>0.5 mm</option><option value="0.25">0.25 mm</option></select>
+    <button class="btn btn-primary btn-xs" id="thSolve" type="button">▶ 快速热检</button>
+  </div>
+  <div id="thForcedBar" class="th-forced-bar" hidden>
+    <strong>风冷参数</strong>
+    <label>吹风面
+      <select id="thAirSide" aria-label="吹风面">
+        <option value="both">双面吹风</option>
+        <option value="top">仅顶面</option>
+        <option value="bottom">仅底面</option>
+      </select>
+    </label>
+    <label title="气流方向特征长度，留空按板面尺寸自动计算">特征长 <input id="thAirLen" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="风道特征长度"> mm</label>
+    <label title="顶面强制对流换热系数，留空由风速与特征长度自动推算">顶 h <input id="thHTop" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="顶面强制换热系数"> W/m²·K</label>
+    <label title="底面强制对流换热系数，留空由风速与特征长度自动推算">底 h <input id="thHBot" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="底面强制换热系数"> W/m²·K</label>
+    <span class="spacer"></span>
+    <span id="thForcedH" class="th-forced-h"></span>
+  </div>
+  <div id="thStatus" role="status" hidden></div>
+  <div id="thMetrics"></div>
+  <div class="th-grid">
+    <aside class="th-sources">
+      <div class="th-heading"><strong>发热器件</strong><span id="thCount"></span><span class="spacer"></span><button id="thReset" type="button" title="恢复当前板卡的默认热源配置">重置</button></div>
+      <div class="th-filter"><button type="button" data-show="all">全部</button><button type="button" data-show="on">已启用</button><button type="button" data-show="pending">待确认</button></div>
+      <div id="thList"></div>
+      <select id="thAdd" aria-label="添加发热器件"></select>
+    </aside>
+    <section class="th-map" aria-label="板温分布">
+      <div class="th-mapbar">
+        <div class="th-filter"><button type="button" data-face="0">顶层</button><button type="button" data-face="1">底层</button></div>
+        <span class="spacer"></span>
+        <label><input id="thTraces" type="checkbox" checked> 布线</label>
+        <label><input id="thContours" type="checkbox" checked> 等温线</label>
+        <button class="btn btn-xs" type="button" id="thFit" title="重置缩放并适配整板视图 (快捷键 K)">适配视图</button>
+      </div>
+      <div class="th-image">
+        <canvas id="thCanvas" aria-label="板温分布画布"></canvas>
+        <div id="thTip" hidden></div>
+        <div id="thScale" hidden><div id="thScaleBar"><div id="thPointer" hidden></div></div><div id="thTicks"></div></div>
+      </div>
+      <div class="th-coords"><span id="thReadout"></span><span class="spacer"></span><span id="thGrid"></span></div>
+    </section>
+    <aside class="th-inspector">
+      <div class="th-heading"><strong>器件检查器</strong><span class="spacer"></span><button type="button" id="thRestore">恢复默认</button></div>
+      <div id="thDevice"></div>
+      <div class="th-part" id="thPhysics">
+        <strong>热扩散与自热</strong>
+        <label><input id="thCopper" type="checkbox" checked> 走线与铜皮扩散</label>
+        <label><input id="thVias" type="checkbox" checked> 过孔层间导热</label>
+        <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
+        <div id="thDC" hidden>
+          <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热负载电流"> A</label>
+          <small id="thPorts"></small>
+          <small>按环境温度下的直流铜损单向叠加至板温。</small>
+        </div>
+      </div>
+      <div class="th-part">
+        <button class="btn btn-xs" type="button" id="thApply">将启用项带回「供电与负载」</button>
+        <small>仅更新面板草稿，原有其他器件保留。</small>
+      </div>
+    </aside>
+    <section id="thRank">
+      <div class="th-heading">
+        <button type="button" data-table="rank">结温排行</button>
+        <button type="button" data-table="cooling">散热措施</button>
+        <span class="spacer"></span><span id="thDrop"></span>
+        <button type="button" id="thFold" aria-expanded="true">收起</button>
+      </div>
+      <div id="thTable"></div>
+    </section>
+  </div>
+</section>
