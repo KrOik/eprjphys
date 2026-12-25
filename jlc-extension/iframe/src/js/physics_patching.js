@@ -279,8 +279,8 @@
     const lowGlobal = Number.isFinite(bDrop) && Number.isFinite(aDrop) &&
       (Math.abs(aDrop - bDrop) < 0.1 || (bDrop > 1e-6 && Math.abs(aDrop - bDrop) / bDrop < 0.01));
 
-    const bPeakJ = Number(whatIfData.before && whatIfData.before.peak_j_a_per_mm2);
-    const aPeakJ = Number(whatIfData.after && whatIfData.after.peak_j_a_per_mm2);
+    const bPeakJ = Number(before.peak_j_a_per_mm2);
+    const aPeakJ = Number(after.peak_j_a_per_mm2);
     const globalReduced =
       (Number.isFinite(bDrop) && Number.isFinite(aDrop) && (aDrop - bDrop) < -1e-4) ||
       (Number.isFinite(bPeakJ) && Number.isFinite(aPeakJ) && (aPeakJ - bPeakJ) < -0.01);
@@ -638,8 +638,8 @@
             const titleEl = wiCard.querySelector('.compare-card-title');
             if (titleEl) {
               const histLabel = failure.kind === 'dc_via_study'
-                ? '历史试算记录（最近一次预览压降未通过，仅作局部试算参考）'
-                : '历史试算记录（最近一次试算未通过，仅作局部试算参考）';
+                ? '历史试算记录（最近一次预览压降未通过）'
+                : '历史试算记录（最近一次试算未通过）';
               titleEl.innerHTML =
                 '<span class="badge warn">' + escapeHtml(histLabel) + '</span>' +
                 '<span>原试算 ' + escapeHtml(String(wi.applied_patches_count ?? wi.injected_vias_count ?? 0)) + ' 项建议</span>';
@@ -707,8 +707,8 @@
           let html = root.innerHTML;
           if (failure) {
             const histLabel = failure.kind === 'dc_via_study'
-              ? '历史试算记录（最近一次预览压降未通过，仅作局部试算参考）'
-              : '历史试算记录（最近一次试算未通过，仅作局部试算参考）';
+              ? '历史试算记录（最近一次预览压降未通过）'
+              : '历史试算记录（最近一次试算未通过）';
             const failedCard = !html.includes('id="dcViaStudyCard"') ? renderFailedPreviewBannerCardHtml(failure) : '';
             html = html.replace(
               '<div class="compare-card whatif">',
@@ -991,6 +991,7 @@
   }
 
   async function handleWhatIfPrecheck() {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.whatIfRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再进行虚拟试算。', 'warn');
@@ -1125,6 +1126,7 @@
   }
 
   async function handleDcViaStudyPreview(customVias) {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.dcViaStudyRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再预览压降。', 'warn');
@@ -1230,7 +1232,7 @@
           if (!Array.isArray(err.hints) || err.hints.length === 0) {
             err.hints = [
               '请在嘉立创 EDA 中检查报错焊盘是否存在未布通飞线、孤立铜皮或缺失换层过孔。',
-              '下方早先的「先试算」面板已标记为历史局部试算参考（仅针对已连通主铜区）。',
+              '下方早先的「先试算」面板为历史记录（仅含已连通主铜区）。',
             ];
           }
         }
@@ -1247,6 +1249,7 @@
   }
 
   async function handleJointSynthesisPreview() {
+    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.jointSynthesisRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再运行联合预算寻优。', 'warn');
@@ -1737,6 +1740,9 @@
 
   function switchRightTab(tabName) {
     state.activeRightTab = tabName;
+    if (typeof setPhyIssuesFolded === 'function' && $('phyDropView')?.classList?.contains('is-issues-folded')) {
+      setPhyIssuesFolded(false);
+    }
     $('rightTabs').querySelectorAll('.tab').forEach((t) => {
       t.classList.toggle('active', t.getAttribute('data-rtab') === tabName);
     });
@@ -1745,14 +1751,120 @@
   }
 
 
+  function computeStitchFreqHint() {
+    if (typeof state === 'undefined' || !state) return null;
+    let fMaxMhz = 0;
+    let riseNs = Infinity;
+    let sourceLabel = '';
+    const consider = (mhz, trNs, label) => {
+      if (Number.isFinite(mhz) && mhz > fMaxMhz) {
+        fMaxMhz = mhz;
+        if (label) sourceLabel = label;
+      }
+      if (Number.isFinite(trNs) && trNs > 0 && trNs < riseNs) {
+        riseNs = trNs;
+        if (label && !sourceLabel) sourceLabel = label;
+      }
+    };
+    const netHint = (name) => {
+      const up = String(name || '').toUpperCase();
+      if (/USB3|SSRX|SSTX|PCIE|HDMI|TMDS|SERDES|SGMII/.test(up)) consider(2500, 0.12, name);
+      else if (/DDR4|DDR3|LPDDR|MIPI|CSI|DSI/.test(up)) consider(1200, 0.25, name);
+      else if (/RGMII|RMII|ETH|MDI|MDIO|SDIO|QSPI/.test(up)) consider(350, 0.8, name);
+      else if (/USB|D\+|D-|DP$|DM$|_DP|_DM/.test(up)) consider(240, 1.0, name);
+      else if (/SPI|CLK|MCLK|SCLK|XTAL|OSC/.test(up)) consider(100, 2.0, name);
+    };
+    const imp = state.analysis && state.analysis.impedance;
+    if (imp) {
+      for (const dp of (imp.diff_pair_checks || [])) {
+        netHint(dp.pair_name || dp.pos_net || '');
+      }
+      for (const se of (imp.single_ended_checks || [])) {
+        netHint(se.net || '');
+      }
+    }
+    for (const n of (state.boardSummary?.signal_nets || state.boardSummary?.nets || [])) {
+      netHint(typeof n === 'string' ? n : (n?.net || n?.name || ''));
+    }
+    const switchers = state.intentData?.analysis?.switchers || [];
+    for (const sw of switchers) {
+      const fHz = Number(sw?.frequency_hz);
+      const tr = Number(sw?.rise_ns);
+      if (Number.isFinite(fHz) && fHz > 0) {
+        const kneeMhz = Number.isFinite(tr) && tr > 0 ? Math.min(500, 350 / tr) : Math.max(20, (fHz / 1e6) * 10);
+        consider(kneeMhz, Number.isFinite(tr) && tr > 0 ? tr : 5, sw.net || '开关节点');
+      }
+    }
+    if (fMaxMhz <= 0 && !Number.isFinite(riseNs)) return null;
+    if (Number.isFinite(riseNs) && riseNs > 0 && riseNs < 100) {
+      fMaxMhz = Math.max(fMaxMhz, Math.round(350 / riseNs));
+    } else if (fMaxMhz > 0) {
+      riseNs = Number((350 / fMaxMhz).toFixed(2));
+    }
+    // λ/20 spacing hint in FR-4 (v ≈ 150 mm/ns)
+    const lambda20Mm = fMaxMhz > 0 ? Math.max(0.8, Math.min(12, Number((150000 / (20 * fMaxMhz)).toFixed(1)))) : null;
+    return {
+      fMaxMhz: Math.round(fMaxMhz),
+      riseNs: Number(riseNs.toFixed(2)),
+      lambda20Mm,
+      sourceLabel: sourceLabel || '高速/开关网络',
+    };
+  }
+
+  function updateStitchAutoHint() {
+    const drawer = $('stitchDrawer');
+    if (!drawer) return;
+    const hint = computeStitchFreqHint();
+    const mhzEl = $('stitchMHz');
+    const riseEl = $('stitchRiseNs');
+    let bar = $('stitchAutoHintBar');
+    if (!hint) {
+      if (bar) bar.hidden = true;
+      return;
+    }
+    if (mhzEl && !mhzEl.value) mhzEl.placeholder = '建议 ' + hint.fMaxMhz;
+    if (riseEl && !riseEl.value) riseEl.placeholder = '建议 ' + hint.riseNs;
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'stitchAutoHintBar';
+      bar.className = 'ep-autofill-bar';
+      bar.style.marginTop = '4px';
+      const statusEl = $('stitchStatus');
+      if (statusEl && statusEl.parentNode === drawer) drawer.insertBefore(bar, statusEl);
+      else drawer.appendChild(bar);
+    }
+    bar.hidden = false;
+    const provPill = (typeof EpProvenance !== 'undefined' && EpProvenance)
+      ? EpProvenance.pillHtml({ source: 'interface_profile', basis: '根据板上检测到的 ' + hint.sourceLabel + ' 推算转折频率与 λ/20 地孔间距' })
+      : '';
+    bar.innerHTML =
+      '<span>智能频率提示：<strong>' + escapeHtml(String(hint.fMaxMhz)) + ' MHz</strong> · 上升沿 <strong>' + escapeHtml(String(hint.riseNs)) + ' ns</strong>' +
+      (hint.lambda20Mm ? (' · λ/20 ≈ ' + escapeHtml(String(hint.lambda20Mm)) + ' mm') : '') + '</span>' +
+      provPill +
+      '<button type="button" class="btn btn-xs" id="btnStitchApplyHint">填入建议</button>';
+    const applyBtn = $('btnStitchApplyHint');
+    if (applyBtn) {
+      applyBtn.onclick = () => {
+        if (mhzEl && mhzEl.dataset.edited !== 'true') mhzEl.value = String(hint.fMaxMhz);
+        if (riseEl && riseEl.dataset.edited !== 'true') riseEl.value = String(hint.riseNs);
+        invalidateStitchPreview('已填入智能频率与上升沿建议，请重新规划。', 'all');
+      };
+    }
+  }
+
   function toggleStitchDrawer(show) {
     EpTelemetry.track('extension.stitch_drawer', {opened:show});
+    if (show && typeof closeOtherPhysicsDrawers === 'function') {
+      closeOtherPhysicsDrawers('stitchDrawer');
+    }
     $('stitchDrawer').classList.toggle('show', show);
     $('btnStitchToggle').setAttribute('aria-expanded', String(show));
+    if (show) updateStitchAutoHint();
     if (show && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
       EDS.SpotlightGuide.dismiss(false);
     }
     if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('stitchDrawer', show);
+    if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
     scheduleHeatmapRender();
   }
 
@@ -1840,6 +1952,17 @@
       $('stitchField').replaceChildren(new Option('常规物理场',''));
     }
     $('stitchStatus').textContent = message;
+    syncStitchActions();
+    scheduleHeatmapRender();
+  }
+
+  function markStitchStale(message) {
+    if (!$('stitchDrawer') || state.stitchVersion == null) return;
+    ++state.stitchVersion;
+    state.stitchRun?.controller.abort();
+    if (state.stitchPlan || state.stitchReport) {
+      $('stitchStatus').textContent = message || '⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。';
+    }
     syncStitchActions();
     scheduleHeatmapRender();
   }
@@ -1993,7 +2116,7 @@
       overrides:net ? getActiveBoundaryOverrides(net) : {}};
     state.txRunning = true;
     setControlsLocked(true);
-    $('stitchDrawer').querySelectorAll('input,button,select').forEach(b=>b.disabled=true);
+    $('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select').forEach(b=>b.disabled=true);
     const status = $('stitchStatus');
     let committed = false;
     let write;
@@ -2048,7 +2171,7 @@
     } finally {
       try { write?.release(); } finally { state.txRunning=false; }
       setControlsLocked(false);
-      $('stitchDrawer').querySelectorAll('input,button,select').forEach(b=>b.disabled=false);
+      $('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select').forEach(b=>b.disabled=false);
       syncStitchActions();
     }
   }
@@ -2071,6 +2194,9 @@
     const onStitchParamChange = (ev) => {
       if (ev.target.id === 'stitchField') return;
       if (ev.target.tagName !== 'INPUT' && ev.target.tagName !== 'SELECT') return;
+      if (ev.target.id === 'stitchMHz' || ev.target.id === 'stitchRiseNs') {
+        ev.target.dataset.edited = ev.target.value ? 'true' : '';
+      }
       if (ev.target.id === 'stitchCoverageScope') {
         invalidateStitchPreview('覆盖范围已更改，请重新检查覆盖。','coverage');
         return;

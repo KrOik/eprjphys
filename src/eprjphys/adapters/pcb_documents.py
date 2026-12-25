@@ -38,12 +38,20 @@ class PCBSource:
 
 def _scan(stream, member, *, standalone):
     decoder = json.JSONDecoder()
-    parts, pins = set(), set()
-    count = 0
-    title = ""
-    document_uuid = None
-    board_id = ""
-    active = standalone
+    entries: list[dict] = []
+    entries_by_uuid: dict[str, dict] = {}
+    current: dict | None = None
+    if standalone:
+        current = {
+            "ordinal": 1,
+            "title": "",
+            "parts": set(),
+            "pins": set(),
+            "document_uuid": None,
+            "board_id": "",
+            "untouched_standalone": True,
+        }
+        entries.append(current)
     for header_text, raw in _iter_record_lines(stream):
         if '"DOCHEAD"' in header_text:
             try:
@@ -55,26 +63,44 @@ def _scan(stream, member, *, standalone):
             tomb, doc = _decode_payload(decoder, raw)
             if tomb or not isinstance(doc, dict):
                 continue
-            if active and count:
-                yield PCBSource(
-                    member,
-                    count,
-                    title,
-                    len(parts),
-                    len(pins),
-                    document_uuid=document_uuid,
-                    board_id=board_id,
-                )
-            active = doc.get("docType") == "PCB"
-            if active:
-                document_uuid = doc.get("uuid")
-                count += 1
-                title = ""
-                board_id = ""
-                parts.clear()
-                pins.clear()
+            if doc.get("docType") == "PCB":
+                raw_uuid = doc.get("uuid")
+                norm_uuid = str(raw_uuid).strip() if raw_uuid is not None else ""
+                if norm_uuid and norm_uuid in entries_by_uuid:
+                    current = entries_by_uuid[norm_uuid]
+                elif (
+                    current is not None
+                    and current.get("untouched_standalone")
+                    and not (
+                        current["parts"]
+                        or current["pins"]
+                        or current["title"]
+                        or current["board_id"]
+                    )
+                ):
+                    current["document_uuid"] = raw_uuid
+                    current["untouched_standalone"] = False
+                    if norm_uuid:
+                        entries_by_uuid[norm_uuid] = current
+                else:
+                    current = {
+                        "ordinal": len(entries) + 1,
+                        "title": "",
+                        "parts": set(),
+                        "pins": set(),
+                        "document_uuid": raw_uuid,
+                        "board_id": "",
+                        "untouched_standalone": False,
+                    }
+                    entries.append(current)
+                    if norm_uuid:
+                        entries_by_uuid[norm_uuid] = current
+            else:
+                current = None
             continue
-        if not active or not any(k in header_text for k in ('"COMPONENT"', '"PAD_NET"', '"META"')):
+        if current is None or not any(
+            k in header_text for k in ('"COMPONENT"', '"PAD_NET"', '"META"')
+        ):
             continue
         try:
             header = json.loads(header_text)
@@ -84,24 +110,30 @@ def _scan(stream, member, *, standalone):
         if kind == "META":
             tomb, meta = _decode_payload(decoder, raw)
             if not tomb and isinstance(meta, dict):
-                title = display_field(str(meta.get("title") or "").strip())
-                board_id = str(meta.get("board") or "")
+                current["untouched_standalone"] = False
+                new_title = display_field(str(meta.get("title") or "").strip())
+                if new_title:
+                    current["title"] = new_title
+                new_board = str(meta.get("board") or "").strip()
+                if new_board:
+                    current["board_id"] = new_board
         elif kind in ("COMPONENT", "PAD_NET"):
-            bucket = parts if kind == "COMPONENT" else pins
+            current["untouched_standalone"] = False
+            bucket = current["parts"] if kind == "COMPONENT" else current["pins"]
             rid = str(header.get("id", ""))
             if raw.strip() in ("", "|"):
                 bucket.discard(rid)
             else:
                 bucket.add(rid)
-    if active:
+    for entry in entries:
         yield PCBSource(
             member,
-            count or 1,
-            title,
-            len(parts),
-            len(pins),
-            document_uuid=document_uuid,
-            board_id=board_id,
+            entry["ordinal"],
+            entry["title"],
+            len(entry["parts"]),
+            len(entry["pins"]),
+            document_uuid=entry["document_uuid"],
+            board_id=entry["board_id"],
         )
 
 

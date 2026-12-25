@@ -30,7 +30,7 @@ from eprjphys.core.layout_limits import (
 )
 from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.pipeline import run_layout_audit
-from eprjphys.report.rule_catalog import get_rule
+from eprjphys.report.rule_catalog import RULES, get_rule
 from eprjphys.solvers.layout_pitfalls import audit_layout
 
 TOP, IN1, IN2, BOT = "F.Cu", "In1.Cu", "In2.Cu", "B.Cu"
@@ -218,6 +218,17 @@ def test_catalog_contract_32_rules_25_on_7_off():
         assert item["value"] == item["default_value"]
         assert item["title_zh"]
         assert item["category_zh"]
+
+
+def test_user_facing_rule_copy_hides_ipc_gb_and_huawei_citations():
+    forbidden = ("华为", "Huawei", "IPC-", "IPC ", "国标", "GB/T", "GJB", "SJ/T", "依据《")
+    for code, rule in RULES.items():
+        for field_name in ("name", "subject", "why", "fix_hint"):
+            text = getattr(rule, field_name, "") or ""
+            for token in forbidden:
+                assert token not in text, (
+                    f"Rule {code}.{field_name} leaked standard citation {token!r}: {text!r}"
+                )
 
 
 # ---------------------------------------------------------------------------

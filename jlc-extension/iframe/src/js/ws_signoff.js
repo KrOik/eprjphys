@@ -128,6 +128,9 @@
       collision3dError: null,
       collision3dStrict: false,
       collision3dFilter: 'all',
+      collision3dCollapsed: false,
+      gateResultsCollapsed: false,
+      s6DiagCollapsed: false,
       gateSelectedId: null,
     };
 
@@ -593,7 +596,8 @@
       const noLocateReasonZh = String(
         m.no_locate_reason_zh || (spec && spec.noLocateReason) || (isBoardGlobal ? '全板级检查项，无单一局部违规坐标' : '当前条目未携带物理坐标')
       ).trim();
-      const whyZh = String(m.why_zh || r.why || (spec && spec.why) || (ruleSpec && ruleSpec.why) || '').trim();
+      const rawWhyZh = String(m.why_zh || r.why || (spec && spec.why) || (ruleSpec && ruleSpec.why) || '').trim();
+      const whyZh = typeof stripStandardCitations === 'function' ? stripStandardCitations(rawWhyZh) : rawWhyZh;
       const fixZh = String(m.fix_zh || r.fix_hint || (spec && spec.fix) || (ruleSpec && ruleSpec.fix_hint) || (/[\u4e00-\u9fff]/.test(String(r.fix || '')) ? r.fix : '') || '').trim();
       const sev = String(r.severity || 'warning').toLowerCase();
       const fid = 'gate_' + kind + '_' + absIndex + '_' + (code || 'item');
@@ -744,10 +748,16 @@
           '<span class="so-verdict-chip mono">共 ' + total + ' 项（当前显示 ' + rows.length + ' 项）</span>' +
           (counts.score != null ? '<span class="so-verdict-chip mono">DFM 评分 ' + Number(counts.score) + ' / 100</span>' : '') +
         '</div>' +
-        (remaining > 0
-          ? '<button class="btn btn-xs btn-primary" type="button" data-gate-expand-all' + (run.busy ? ' disabled' : '') + '>展开全部（共 ' + total + ' 项，还有 ' + remaining + ' 项）</button>'
-          : '') +
-      '</div>';
+        '<div class="so-gate-summary-right">' +
+          (remaining > 0
+            ? '<button class="btn btn-xs btn-primary" type="button" data-gate-expand-all' + (run.busy ? ' disabled' : '') + '>展开全部（共 ' + total + ' 项，还有 ' + remaining + ' 项）</button>'
+            : '') +
+          '<button class="btn btn-xs btn-ghost" type="button" data-gate-toggle-collapse aria-expanded="' + String(!ui.gateResultsCollapsed) + '" title="' + (ui.gateResultsCollapsed ? '展开制板检查结果明细' : '收起制板检查结果明细') + '">' +
+            (ui.gateResultsCollapsed ? '展开 ▾' : '收起 ▴') +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="so-gate-results-body' + (ui.gateResultsCollapsed ? ' is-collapsed' : '') + '">';
 
       if (pages > 1 && (r.page_id || (run.localRows && !run.showAllLocal))) {
         html += '<div class="so-gate-actions"><button class="btn btn-xs" type="button" data-gate-prev' +
@@ -812,8 +822,19 @@
         html += '<div class="so-gate-actions"><button class="btn btn-xs" type="button" data-gate-expand-all' +
           (run.busy ? ' disabled' : '') + '>展开全部（共 ' + total + ' 项，还有 ' + remaining + ' 项）</button></div>';
       }
+      html += '</div>';
 
       list.innerHTML = html;
+      const toggleGateBtn = typeof list.querySelector === 'function' ? list.querySelector('[data-gate-toggle-collapse]') : null;
+      if (toggleGateBtn) {
+        toggleGateBtn.onclick = () => {
+          ui.gateResultsCollapsed = !ui.gateResultsCollapsed;
+          const bodyEl = typeof list.querySelector === 'function' ? list.querySelector('.so-gate-results-body') : null;
+          if (bodyEl && bodyEl.classList) bodyEl.classList.toggle('is-collapsed', ui.gateResultsCollapsed);
+          toggleGateBtn.setAttribute('aria-expanded', String(!ui.gateResultsCollapsed));
+          toggleGateBtn.textContent = ui.gateResultsCollapsed ? '展开 ▾' : '收起 ▴';
+        };
+      }
       const prev = list.querySelector('[data-gate-prev]');
       const next = list.querySelector('[data-gate-next]');
       const jump = list.querySelector('[data-gate-page]');
@@ -914,6 +935,7 @@
     async function runGeometryGate(kind) {
       const source = gateSource();
       if (!source || gateView?.busy || !gateNames[kind]) return;
+      ui.gateResultsCollapsed = false;
       const run = {kind, source:JSON.stringify(source), busy:true, controller:new AbortController(), page:0};
       gateView = run;
       paintGeometryGate();
@@ -1141,6 +1163,7 @@
       ui.collision3dBusy = true;
       ui.collision3dError = null;
       ui.collision3dFilter = 'all';
+      ui.collision3dCollapsed = false;
       Router.updateToolbar();
       Router.refreshActive();
       const t0 = Date.now();
@@ -1366,23 +1389,38 @@
           ).join('');
       }
 
-      return '<section class="so-section" id="soCollision3dSection">' +
+      return '<section class="so-section' + (ui.collision3dCollapsed ? ' is-collapsed' : '') + '" id="soCollision3dSection">' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
           '<div class="so-verdict-meta">' +
             EDS.VerdictBadge(verdictLvl, { label: verdictLabel }) +
             '<span class="so-verdict-chip mono">模型覆盖率 ' + escapeHtml(stats.covPctText) + '</span>' +
             '<label class="so-verdict-chip" style="cursor:pointer;"><input type="checkbox" id="chkSoCollisionStrict"' + (ui.collision3dStrict ? ' checked' : '') + '> 严格模式（缺模型/接触阻断）</label>' +
+            '<button type="button" class="btn btn-xs btn-ghost" id="btnSoToggleCollision3d" aria-expanded="' + String(!ui.collision3dCollapsed) + '" title="' + (ui.collision3dCollapsed ? '展开 3D 干涉核验明细' : '收起 3D 干涉核验明细') + '">' +
+              (ui.collision3dCollapsed ? '展开 ▾' : '收起 ▴') +
+            '</button>' +
           '</div>' +
         '</div>' +
-        summaryCardsHtml +
-        (stats.normalized.length > 0 ? filterPillsHtml : '') +
-        rowsHtml +
+        '<div class="so-c3d-body">' +
+          summaryCardsHtml +
+          (stats.normalized.length > 0 ? filterPillsHtml : '') +
+          rowsHtml +
+        '</div>' +
       '</section>';
     }
 
     function bindCollision3DEvents(panel) {
       bindGeometryGates(panel);
+      const toggleC3d = panel && typeof panel.querySelector === 'function' ? panel.querySelector('#btnSoToggleCollision3d') : null;
+      if (toggleC3d) {
+        toggleC3d.addEventListener('click', () => {
+          ui.collision3dCollapsed = !ui.collision3dCollapsed;
+          const sec = panel.querySelector('#soCollision3dSection');
+          if (sec && sec.classList) sec.classList.toggle('is-collapsed', ui.collision3dCollapsed);
+          toggleC3d.setAttribute('aria-expanded', String(!ui.collision3dCollapsed));
+          toggleC3d.textContent = ui.collision3dCollapsed ? '展开 ▾' : '收起 ▴';
+        });
+      }
       const chk = panel.querySelector('#chkSoCollisionStrict');
       if (chk) {
         chk.addEventListener('change', () => {
@@ -1645,6 +1683,7 @@
         prov.conditions = report.conditions;
       }
       if (!prov.source) prov.source = 'solved';
+      if (state.boardDirty) prov.stale = '画布已变更，当前显示上次签核结果';
       return prov;
     }
 
@@ -1774,10 +1813,10 @@
       const s0Failed = s0Status === 'fail' || s0Status === 'error'
         || groups.blockers.some((f) => String((f && f.stage) || '').toLowerCase().includes('integrity'));
 
-      const integrityTooltip = '仅校验板卡源文件与签核报告证据摘要哈希一致（防篡改校验），不代表 PCB 电气规则、DRC 或原理图网络一致性通过';
+      const integrityTooltip = '仅校验源文件与报告摘要哈希一致（不涵盖 DRC 或网表检查）';
       const hashChipCls = (lvl === 'fail' || lvl === 'error') ? 'so-verdict-chip' : 'so-verdict-chip is-ok';
       const integrityChip = report.source_integrity_verified === false
-        ? '<span class="so-verdict-chip is-fail" title="签核过程中监测到只读源文件摘要哈希不匹配或被修改">报告摘要哈希校验异常</span>'
+        ? '<span class="so-verdict-chip is-fail" title="源文件摘要哈希不匹配或已被修改">报告摘要哈希校验异常</span>'
         : (s0Failed
             ? '<span class="so-verdict-chip is-fail" title="S0 文件结构解析或完整性检查未通过">完整性校验未通过</span>'
             : (report.source_integrity_verified === true
@@ -2120,31 +2159,41 @@
         ? EDS.TechDetails('技术详情', diag.techEntries)
         : '';
 
-      return '<section class="so-s6-diag-card' + (required ? ' is-blocking' : '') + '" data-so-s6-diag>' +
+      const isCollapsed = !compact && Boolean(ui.s6DiagCollapsed);
+      const toggleBtnHtml = !compact
+        ? '<button type="button" class="btn btn-xs btn-ghost" data-so-toggle-s6-diag aria-expanded="' + String(!isCollapsed) + '" title="' + (isCollapsed ? '展开 S6 排查指引' : '收起 S6 排查指引') + '">' +
+            (isCollapsed ? '展开 ▾' : '收起 ▴') +
+          '</button>'
+        : '';
+
+      return '<section class="so-s6-diag-card' + (required ? ' is-blocking' : '') + (isCollapsed ? ' is-collapsed' : '') + '" data-so-s6-diag>' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">S6「原理图到 PCB 网络一致性」未执行诊断指引</h3>' +
           '<div class="so-finding-links">' +
             EDS.VerdictBadge(required ? 'fail' : 'warn', { label: required ? '必选未执行（阻断签核）' : '可选未执行' }) +
             '<button type="button" class="btn btn-xs btn-primary" data-so-rerun-s6' + (!canRerun ? ' disabled' : '') + '>重新读取原理图并复检</button>' +
+            toggleBtnHtml +
           '</div>' +
         '</div>' +
         '<div class="so-finding-msg"><strong>未执行原因：</strong>' + escapeHtml(diag.primaryReason) + '</div>' +
-        (diag.chips.length > 0
-          ? '<div class="so-s6-diag-meta">' + diag.chips.map((c) => '<span class="so-verdict-chip mono">' + escapeHtml(c) + '</span>').join('') + '</div>'
-          : '') +
-        (diag.extraReasons.length > 0
-          ? '<div class="so-s6-diag-meta">' + diag.extraReasons.map((line) => '<span>' + escapeHtml(line) + '</span>').join(' · ') + '</div>'
-          : '') +
-        '<div class="so-s6-diag-note">' +
-          '<strong>为什么 S5 原生 DRC 通过仍不能放行？</strong> ' +
-          'S5 原生 DRC 仅核对当前 PCB 自身的铜皮间距、线宽及当前板内飞线，<strong>绝不代表原理图与 PCB 网表一致</strong>。若原理图修改后尚未执行「从原理图更新 PCB」、漏导新增器件或跨页网络标签失配，S5 DRC 仍可能显示 0 错误，必须通过 S6 逐引脚比对原理图与 PCB 网络。' +
+        '<div class="so-s6-diag-body">' +
+          (diag.chips.length > 0
+            ? '<div class="so-s6-diag-meta">' + diag.chips.map((c) => '<span class="so-verdict-chip mono">' + escapeHtml(c) + '</span>').join('') + '</div>'
+            : '') +
+          (diag.extraReasons.length > 0
+            ? '<div class="so-s6-diag-meta">' + diag.extraReasons.map((line) => '<span>' + escapeHtml(line) + '</span>').join(' · ') + '</div>'
+            : '') +
+          '<div class="so-s6-diag-note">' +
+            '<strong>S5 DRC 仅检查 PCB 自身规则，不核对原理图与 PCB 网表一致性。</strong>' +
+            '若原理图修改后未执行「从原理图更新 PCB」，S5 仍可能 0 错误，需通过 S6 逐引脚比对。' +
+          '</div>' +
+          '<ul class="so-s6-diag-list">' +
+            '<li><strong>工程关联：</strong>请确认 PCB 与原理图属于同一工程（或连接完整 <code>.epro2</code> 工程文件），纯 PCB 文件不含原理图引脚数据。</li>' +
+            '<li><strong>多页原理图：</strong>自动合并同工程下全部原理图页；编辑或新建图纸后请先保存（<code>Ctrl+S</code>）。</li>' +
+            (compact ? '' : '<li><strong>刷新复检：</strong>保存原理图后点击「重新读取原理图并复检」。</li>') +
+          '</ul>' +
+          techBlock +
         '</div>' +
-        '<ul class="so-s6-diag-list">' +
-          '<li><strong>工程关联要求：</strong>请确认当前打开的 PCB 归属在包含原理图图纸的同一嘉立创 EDA 工程（Project）下；离线或文件模式需连接完整的工程文件（<code>.epro2</code> 或包含原理图页的工程目录），单独导出的纯 PCB 文件不含原理图引脚数据。</li>' +
-          '<li><strong>多页原理图读取机制：</strong>系统会按当前嘉立创工程文档树自动遍历并合并同工程下的全部原理图图纸（如多页设计中的 <code>1.core</code>、<code>2.interface</code> 等所有页面）的器件引脚与跨页网络标签。若刚在嘉立创 EDA 中编辑或新建了原理图页，请先保存全部图纸（<code>Ctrl+S</code>）。</li>' +
-          (compact ? '' : '<li><strong>一键同步复检：</strong>确认工程树下原理图已保存后，点击上方「重新读取原理图并复检」即可强制刷新当前工程原理图快照与 PCB 并重新核验 S6。</li>') +
-        '</ul>' +
-        techBlock +
       '</section>';
     }
     function stageIsReady(st) {
@@ -2560,7 +2609,10 @@
       { code: 'S5', name: '原生 DRC', desc: '汇总设计规则违例并输出签核结论', optional: true },
     ];
 
-    function renderPipelineGuideCard(collapsible) {
+    function renderPipelineGuideCard(panel) {
+      const previous = panel.querySelector('.so-guide-details');
+      const target = state.vcs.ciTarget || 'pr-fast';
+      const open = previous?.dataset?.target !== target || previous.open;
       const arrowSvg = '<span class="so-flow-arrow" aria-hidden="true">' +
         '<svg viewBox="0 0 16 16"><path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5"/></svg>' +
         '</span>';
@@ -2593,13 +2645,13 @@
         '</div>' +
       '</div>';
 
-      if (collapsible) {
-        return '<details class="so-guide-details">' +
-          '<summary>流水线说明</summary>' +
-          cardHtml +
-        '</details>';
-      }
-      return cardHtml;
+      return '<details class="so-guide-details" data-target="' + escapeHtml(target) + '"' + (open ? ' open' : '') + '>' +
+        '<summary>' +
+          '<span>流水线说明 · ' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '</span>' +
+          '<span class="so-guide-summary-toggle" aria-hidden="true"></span>' +
+        '</summary>' +
+        cardHtml +
+      '</details>';
     }
 
     function renderLoadingState() {
@@ -2846,7 +2898,8 @@
         || /^D\d{3}$/.test(ridUpper);
       const ruleSpec = AppStore.getRuleSpec(f.rule_id);
       const fixText = f.fix_hint || (ruleSpec && ruleSpec.fix_hint) || '';
-      const whyText = f.why || (ruleSpec && ruleSpec.why) || '';
+      const rawWhyText = f.why || (ruleSpec && ruleSpec.why) || '';
+      const whyText = typeof stripStandardCitations === 'function' ? stripStandardCitations(rawWhyText) : rawWhyText;
       const parsedInsMsg = parseFindingMessageAndLocation(f);
       const rawInsHeadline = String(f.headline || '').trim();
       const insHeadline = (rawInsHeadline && rawInsHeadline !== PLACEHOLDER_RULE_NAME)
@@ -3101,7 +3154,8 @@
             : '流水线阶段 · 分级签核判定 · 阻断项定位';
         }
         const so = deriveSignoffInfo(rep);
-        return checkTargetLabel(rep.target || state.vcs.ciTarget) + ' · ' + so.stagesExecuted + '/' + so.stagesTotal + ' 阶段已执行';
+        const base = checkTargetLabel(rep.target || state.vcs.ciTarget) + ' · ' + so.stagesExecuted + '/' + so.stagesTotal + ' 阶段已执行';
+        return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
       },
       getPrimaryAction(ctx) {
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
@@ -3126,6 +3180,14 @@
               if (!hasBoard) EDS.openConnectWizard();
               else vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
             },
+          };
+        }
+        if (state.boardDirty) {
+          return {
+            label: '同步并重新签核',
+            disabled: !hasBoard,
+            title: '画布已变更，重新同步 PCB 并运行签核',
+            onClick: () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }),
           };
         }
         const so = deriveSignoffInfo(rep);
@@ -3185,9 +3247,9 @@
             '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
             '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu">' +
               '<div class="so-menu-heading">签核产物</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + (!hasEmitters ? ' disabled' : '') + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + (!hasEmitters ? ' disabled' : '') + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + (!hasEmitters ? ' disabled' : '') + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
               '<div class="so-menu-sep"></div>' +
               '<div class="so-menu-heading">流水线模板</div>' +
               '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
@@ -3302,9 +3364,9 @@
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
                 : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
             }) +
+            renderPipelineGuideCard(panel) +
             renderGeometryGates() +
             renderCollision3DSection() +
-            renderPipelineGuideCard(false) +
             renderTemplatesDrawer() +
           '</div>';
 
@@ -3349,18 +3411,21 @@
         ui.lastReportRef = rep;
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
         const skippedS6 = rep._live ? null : findSkippedS6Stage(rep);
+        const staleStrip = !rep._live && state.boardDirty
+          ? '<div class="si-warn-strip so-stale-strip" role="status" aria-live="polite" style="margin-bottom:var(--sp-2);"><span class="badge warn">画布已变更</span><span>当前显示上次签核结果（仅供参考），点击右上角「同步并重新签核」以同步最新画布并导出。</span></div>'
+          : '';
         const header = rep._live
           ? renderLiveProgressBanner()
-          : '<button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
+          : staleStrip +
+            '<button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             renderVerdictBanner(rep, deriveSignoffInfo(rep), groups) +
-            (skippedS6 ? renderS6SkippedDiagnosticCard(skippedS6, rep, false) : '') +
-            renderPipelineGuideCard(true);
+            (skippedS6 ? renderS6SkippedDiagnosticCard(skippedS6, rep, false) : '');
         panel.innerHTML = '<div class="so-root">' +
           header +
           renderStagePipeline(stages, sel) +
-          (rep._live ? '' : renderGeometryGates() + renderCollision3DSection()) +
           renderReportMetricsStrip(rep, ctx) +
           renderFindingsSection(rep, groups, sel) +
+          (rep._live ? '' : renderPipelineGuideCard(panel) + renderGeometryGates() + renderCollision3DSection()) +
           (rep._live ? '' : renderTemplatesDrawer()) +
         '</div>';
         if (continuing) {
@@ -3446,6 +3511,15 @@
 
         panel.querySelectorAll('[data-so-rerun-s6]').forEach((btn) => {
           btn.addEventListener('click', () => rerunS6WithSchematicRefresh(rep));
+        });
+        panel.querySelectorAll('[data-so-toggle-s6-diag]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            ui.s6DiagCollapsed = !ui.s6DiagCollapsed;
+            const card = btn.closest ? btn.closest('[data-so-s6-diag]') : panel.querySelector('[data-so-s6-diag]');
+            if (card && card.classList) card.classList.toggle('is-collapsed', ui.s6DiagCollapsed);
+            btn.setAttribute('aria-expanded', String(!ui.s6DiagCollapsed));
+            btn.textContent = ui.s6DiagCollapsed ? '展开 ▾' : '收起 ▴';
+          });
         });
 
         bindCollision3DEvents(panel);

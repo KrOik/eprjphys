@@ -436,6 +436,15 @@
     });
 
     if (o.silentBanner) return;
+    // A tall parameter drawer can push the entire plot below a short viewport.
+    // Only an explicit run may move the workspace, never a background refresh.
+    if (o.revealResults) {
+      const strip = $('phyKpiStrip');
+      const root = strip?.closest?.('.ws-phy-root');
+      if (root?.clientHeight && root.scrollHeight > root.clientHeight && strip.clientHeight) {
+        root.scrollTop += strip.getBoundingClientRect().top - root.getBoundingClientRect().top - root.clientTop;
+      }
+    }
     // A fast full-board reply can replace the preview banner before the next paint.
     // Keep both sources visible, without claiming that a preview hit covers the audits.
     const previewHit = cacheHitText(o.phase1Origin);
@@ -538,10 +547,11 @@
     const selection = state.railSelectionVersion;
     const generation = state.requestGen;
     const board = state.boardToken;
+    const triggerSource = opts?.triggerSource || 'manual';
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '物理检查（' + net + '）',
       dxMm,
-      triggerSource: (opts && opts.triggerSource) || 'manual',
+      triggerSource,
       onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
     });
     if (!guard.allowed || state.boardDirty || state.txRunning || state.analysisRun ||
@@ -558,7 +568,9 @@
     if (!forceRefresh && !state.boardDirty) {
       const cached = cacheGet(cacheKey);
       if (cached && cached.data) {
-        applyAnalysisResult(cached.data, 'client', net, coupled, { preserveInspectState: true });
+        applyAnalysisResult(cached.data, 'client', net, coupled, {
+          preserveInspectState: true, revealResults: triggerSource === 'manual',
+        });
         return;
       }
     }
@@ -708,6 +720,7 @@
           cachePut(finalCacheKey, data);
           applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled, {
             preserveInspectState: true, keepApplied: !!run.partial, keepDrc: !!run.partial,
+            revealResults: triggerSource === 'manual',
           });
         },
       });

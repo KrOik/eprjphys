@@ -174,6 +174,22 @@ def test_progress_poll_order_cursor_eta_countdown_and_hud() -> None:
     """)
 
 
+def test_failed_progress_poll_releases_job_and_hud() -> None:
+    _node(r"""
+    const cancelled = [];
+    await assert.rejects(ProgressiveRunner.run({
+      endpoint:'/api/v1/analyze',
+      requestFn:async (path, method, body) => {
+        if (path.endsWith('/cancel')) { cancelled.push(body.job_id); return {ok:true}; }
+        if (method==='POST') return {progressive_job:true, job_id:'stale'};
+        throw Object.assign(new Error('old engine'), {httpStatus:404});
+      }
+    }), {httpStatus:404});
+    assert.deepEqual(cancelled,['stale']);
+    assert.equal(ProgressiveRunner.getActiveHudSummary(),null);
+    """)
+
+
 def test_abort_stops_inflight_poll_and_discards_late_frames() -> None:
     _node(r"""
     const controller = new AbortController(), cancelled=[];
@@ -459,6 +475,48 @@ def test_gnd_via_button_recovers_cached_field_without_trial_sites() -> None:
     await click();
     assert.match(messages.at(-1),/没有符合当前规则的候选孔位/);
     assert.equal($('gndTrialBar').hidden,true);
+    """,
+        "gnd_workbench",
+    )
+
+
+def test_gnd_unified_scan_button_and_export_label() -> None:
+    html = (ROOT / "jlc-extension/iframe/src/html/gnd_workbench.html").read_text(encoding="utf-8")
+    assert 'id="btnGndAutoIdentify"' not in html
+    assert 'id="btnGndResetPorts"' in html
+    assert ">导出曲线</button>" in html
+    assert ">导出曲线 CSV</button>" not in html
+
+    _node(
+        r"""
+    mount('gndScaleError','btnGndPlaceVia','btnGndRunScan','btnGndResetPorts','btnGndExportCsv','gndMeshInfo','gndProgressiveBar',
+      'gndFieldCanvas','btnGndFit','btnGndCompareSweep','btnGndNoise','btnGndExpand','gndFrequencyList','btnGndSweep',
+      'gndPhaseAngle','gndLog','gndLinear','gndAuto','btnGndScaleApply','gndMax','gndMin',
+      'btnGndScaleReset','btnGndMotion','gndCompare','gndFrequency','gndTrialBar','gndTrialHint');
+    global.getPcbCanvasEngine = () => ({});
+    global.bindPcbViewport = () => {};
+    global.Bus = {on() {}};
+    $('gndFieldCanvas').classList = $('gndTrialBar').classList = {toggle() {}};
+    let clickRun, clickReset;
+    $('btnGndRunScan').addEventListener = (event, fn) => { if (event === 'click') clickRun = fn; };
+    $('btnGndResetPorts').addEventListener = (event, fn) => { if (event === 'click') clickReset = fn; };
+    GndWorkbench.bind();
+    const trace = [];
+    global.bridgeRequest = async (path, method, payload) => {
+      if (path.endsWith('identify')) {
+        trace.push('identify');
+        return {primary_gnd_net:'GND', aggressors:[{port_id:'a1', enabled:true, label:'U1'}], victims:[]};
+      }
+      trace.push('scan:' + Boolean(payload.force_refresh));
+      return {ok:true, status:'done', layer_names:['GND'], frequencies_hz:[0], curves:{},
+        field_snapshots:{grid:{nx:1,dx_mm:1,dy_mm:1,origin_mm:[0,0],cells:{GND:[0]}}}};
+    };
+    await clickRun();
+    assert.deepEqual(trace, ['identify', 'scan:false']);
+    await clickRun();
+    assert.deepEqual(trace, ['identify', 'scan:false', 'scan:false']);
+    await clickReset();
+    assert.deepEqual(trace, ['identify', 'scan:false', 'scan:false', 'identify']);
     """,
         "gnd_workbench",
     )

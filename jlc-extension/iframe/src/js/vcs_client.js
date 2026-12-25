@@ -1205,18 +1205,21 @@
     };
   }
 
-  function invalidateSignoff() {
+  function invalidateSignoff(opts) {
     const vcs = state.vcs;
     if (!vcs) return;
+    const keepReport = Boolean(opts && opts.keepReport);
     const hadReport = Boolean(vcs.ciReport || vcs.ciProgress);
     vcs.ciGeneration = (vcs.ciGeneration || 0) + 1;
     vcs.ciBinding = null;
-    vcs.ciReport = null;
-    vcs.ciEmitters = null;
+    if (!keepReport) {
+      vcs.ciReport = null;
+      vcs.ciEmitters = null;
+    }
     vcs.ciProgress = null;
     vcs.ciJobId = null;
     if (hadReport && typeof Bus !== 'undefined') {
-      Bus.emit('vcs:updated', { reason: 'ci-invalidated', vcs });
+      Bus.emit('vcs:updated', { reason: keepReport ? 'ci-stale' : 'ci-invalidated', vcs });
     }
   }
 

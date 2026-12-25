@@ -470,7 +470,7 @@ _CORS_ALLOW_HEADERS: str = (
     "Content-Type, X-Filename, X-Force-Refresh, X-EprjPhys-Client-Id, X-EprjPhys-Build-Stamp, "
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
     "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id, "
-    "X-EprjPhys-Vault-Key, X-EprjPhys-Host-Eda-Version"
+    "X-EprjPhys-Vault-Key, X-EprjPhys-Host-Eda-Version, X-EprjPhys-Instance-Id"
 )
 _CORS_EXPOSE_HEADERS: str = (
     "X-EprjPhys-Elapsed-Ms, X-EprjPhys-Compute-Ms, X-EprjPhys-Cache-Age-S, X-EprjPhys-Computed-At"
@@ -485,9 +485,9 @@ MAX_CURRENT_A: float = 1000.0
 MIN_AMBIENT_TEMP_C: float = -50.0
 MAX_AMBIENT_TEMP_C: float = 200.0
 CACHE_ITEM_CAP: int = 200
-# Earlier audits and analysis payloads used name-only selection and could
-# identify a plane slot as an antipad without a matching physical opening.
-CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v11"
+# Earlier audits and analysis payloads could place thermal vias outside the
+# board outline or off same-net copper before board-edge and landing checks.
+CACHE_SCHEMA_VERSION: str = f"{__version__}:bridge_v12"
 
 DEFAULT_IMPEDANCE_ER: float = 4.2
 DEFAULT_SE_TARGET_OHM: float = 50.0
@@ -1817,6 +1817,27 @@ def _build_rails_payload(
             pads_by_net.setdefault(pad.net, []).append(pad)
     rails_out: list[dict[str, Any]] = []
     seen_nets: set[str] = set()
+    inference = (
+        intent.analysis.get("inference", {})
+        if isinstance(getattr(intent, "analysis", None), Mapping)
+        and isinstance(intent.analysis.get("inference"), Mapping)
+        else {}
+    )
+    inf_v_prov = (
+        inference.get("voltage_provenance")
+        if isinstance(inference.get("voltage_provenance"), Mapping)
+        else {}
+    )
+    inf_c_prov = (
+        inference.get("current_provenance")
+        if isinstance(inference.get("current_provenance"), Mapping)
+        else {}
+    )
+    inf_role_defaults = (
+        inference.get("role_defaults")
+        if isinstance(inference.get("role_defaults"), Mapping)
+        else {}
+    )
 
     for rail in sorted(intent.rails, key=lambda item: item.net):
         seen_nets.add(rail.net)
@@ -1835,31 +1856,48 @@ def _build_rails_payload(
             src_refs = src_refs[:1]
         v_is_default = rail.nominal_voltage_v is None
         i_is_default = rail.max_current_a is None
-        rails_out.append(
-            {
-                "net": rail.net,
-                "source_refs": sorted(dict.fromkeys(src_refs)),
-                "load_refs": sorted(dict.fromkeys(load_refs)),
-                "nominal_voltage_v": (
-                    _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
-                ),
-                "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else None),
-                "current_state": "unknown"
-                if i_is_default
-                else ("confirmed" if rail.confirmed else "trial"),
-                "role_source": rail.role_source,
-                "supply_limit_a": rail.supply_limit_a,
-                "load_limits_a": rail.load_limits_a,
-                "optional_load_refs": list(rail.optional_load_refs),
-                "voltage_inferred": rail.voltage_inferred,
-                "confirmed": rail.confirmed,
-                "voltage_is_default": v_is_default,
-                "current_is_default": i_is_default,
-                "pad_count": len(net_pads),
-                "analyzable": analyzable,
-                "unanalysable_reason": _unanalysable_reason(has_copper, len(pad_refs)),
-            }
+        sugg_i = getattr(rail, "suggested_current_a", None)
+        raw_fp = getattr(rail, "field_provenance", None)
+        rail_fp = dict(raw_fp) if isinstance(raw_fp, Mapping) else {}
+        voltage_prov = rail_fp.get("nominal_voltage_v") or inf_v_prov.get(rail.net)
+        current_prov = (
+            rail_fp.get("suggested_current_a")
+            or rail_fp.get("supply_limit_a")
+            or inf_c_prov.get(rail.net)
         )
+        rail_entry: dict[str, Any] = {
+            "net": rail.net,
+            "source_refs": sorted(dict.fromkeys(src_refs)),
+            "load_refs": sorted(dict.fromkeys(load_refs)),
+            "nominal_voltage_v": (
+                _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
+            ),
+            "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else None),
+            "suggested_current_a": (_q0(sugg_i, PREC_A) if sugg_i is not None else None),
+            "current_state": "unknown"
+            if i_is_default
+            else ("confirmed" if rail.confirmed else "trial"),
+            "role_source": rail.role_source,
+            "supply_limit_a": rail.supply_limit_a,
+            "load_limits_a": rail.load_limits_a,
+            "decoupling_cap_refs": list(rail.decoupling_cap_refs),
+            "optional_load_refs": list(rail.optional_load_refs),
+            "voltage_inferred": rail.voltage_inferred,
+            "confirmed": rail.confirmed,
+            "voltage_is_default": v_is_default,
+            "current_is_default": i_is_default,
+            "field_provenance": rail_fp,
+            "pad_count": len(net_pads),
+            "analyzable": analyzable,
+            "unanalysable_reason": _unanalysable_reason(has_copper, len(pad_refs)),
+        }
+        if voltage_prov is not None:
+            rail_entry["voltage_provenance"] = voltage_prov
+        if current_prov is not None:
+            rail_entry["current_provenance"] = current_prov
+        if rail.net in inf_role_defaults:
+            rail_entry["role_defaults"] = inf_role_defaults[rail.net]
+        rails_out.append(rail_entry)
 
     # Ensure analyzable copper nets are still selectable even if not named like power rails.
     if not any(item["analyzable"] for item in rails_out):
@@ -4982,8 +5020,13 @@ def _cached_gnd_scan(entry, cfg, budget, *, cache_options=None):
     probe = getattr(_pipeline, "get_cached_gnd_noise_scan", None)
     if probe is not None:
         hit = probe(
-            board, config=cfg, intent=entry.intent, surface="ext_ui",
-            _geometry_hash=entry.geometry_hash, **(cache_options or {})
+            board,
+            config=cfg,
+            intent=entry.intent,
+            pinout=entry._pins,
+            surface="ext_ui",
+            _geometry_hash=entry.geometry_hash,
+            **(cache_options or {}),
         )
         return hit if hit is not None and hit.get("board_name") == board.name else None
 
@@ -9570,6 +9613,15 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     "filename": entry.filename,
                     "inspect": inspect_copy,
                     "analysis": entry.last_analysis_payload,
+                    "intent": intent_to_dict(
+                        entry.intent, extra_rail_fields=entry.extra_rail_fields
+                    ),
+                    "intent_source": (
+                        "file"
+                        if entry.intent_path
+                        else ("memory" if entry.extra_rail_fields else "draft")
+                    ),
+                    "intent_path": entry.intent_path,
                     "cached_boards": len(self.server.board_cache),
                     "cached_analyses": len(self.server.analysis_cache),
                 }
@@ -9977,6 +10029,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     telemetry_props = {
                         "pins_bucket": bucket_count(payload.get("total_pins")),
                     }
+                return
+
+            if path == "/api/v1/board/thermal":
+                with self.server.track_active_request(), collector.span("thermal_trial"):
+                    payload = schedule_read(session_id, "thermal", lambda: self._handle_thermal(body))
+                    obs_result = {"ok": True}
+                    self._send_json(HTTPStatus.OK, payload)
                 return
 
             if path == "/api/v1/analyze":
@@ -10562,6 +10621,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _runtime_snapshot(self):
         snap = {
             **self.server.life.snapshot(),
+            "instance_binding": True,
             "draining": self.server.draining,
             "vault_mode": "header" if self.headers.get("X-EprjPhys-Vault-Key") else "local",
             "jobs": self.server.scheduler.snapshot(self._request_session_id()),
@@ -12303,6 +12363,40 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             ),
         )
 
+    def _handle_thermal(self, body):
+        from .thermal_study import thermal_catalog, thermal_trial
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
+            if data.get("catalog") is True:
+                cat_kwargs: dict[str, Any] = {}
+                if (
+                    entry._pins is not None
+                    and "pinout" in inspect.signature(thermal_catalog).parameters
+                ):
+                    cat_kwargs["pinout"] = entry._pins
+                return dict(
+                    ok=True,
+                    board_token=entry.board_token,
+                    **thermal_catalog(board, **cat_kwargs),
+                )
+            dc = None
+            if data.get("joule") is True:
+                if not data.get("net") or data.get("current_a") is None:
+                    raise BridgeValidationError("计入焦耳热需要指定网络和实际负载电流。")
+                net, sources, sinks, voltage, current = _resolve_cached_rail_inputs(entry, data)
+                opts = _extract_phase3_request_options(entry, data, net)
+                dc = dict(net=net, source_refs=sources, sink_refs=sinks, v_source=voltage,
+                          total_current_a=current, sink_currents=opts["sink_currents"],
+                          sink_weights=opts["sink_weights"])
+            try:
+                result = thermal_trial(board, data, entry.power_grid, dc)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+            return dict(ok=True, board_token=entry.board_token, **result)
+
     def _handle_board_study(self, body, action):
         from eprjphys.solvers.board_studies import study_stages
 
@@ -12517,6 +12611,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 surface="ext_ui",
                 gnd_net=gnd_net,
                 intent=entry.intent,
+                pinout=entry._pins,
                 preview=data.get("preview") is True,
                 port_cache=entry.port_cache,
                 _geometry_hash=entry.geometry_hash,
@@ -12531,14 +12626,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         return payload
 
     def _handle_integrity(self, body):
-        from eprjphys.pipeline import preview_hydrate, run_integrity
+        from eprjphys.pipeline import preview_autofill, preview_hydrate, run_integrity
 
         data = self._decode_json_object(body)
         entry = self._require_cached_entry(data.get("board_token"))
-        is_hydrate = data.get("action") == "hydrate"
+        action = data.get("action")
+        files = data.get("files")
+        is_autofill = action == "autofill" or (
+            action == "hydrate" and (files is None or files == [])
+        )
+        is_hydrate = action == "hydrate" and not is_autofill
         perf_enabled, perf_ratio = (
             (False, PERFORMANCE_MODE_RATIO)
-            if is_hydrate
+            if (is_hydrate or is_autofill)
             else self._resolve_performance_mode(data, entry.board)
         )
         with (
@@ -12546,11 +12646,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self.server.solve_semaphore,
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
-            if is_hydrate:
-                result = preview_hydrate(data.get("files"), entry.intent, data.get("intent"))
+            if is_autofill:
+                result = preview_autofill(
+                    entry.board,
+                    intent=entry.intent,
+                    edits=data.get("intent"),
+                    config=data.get("config"),
+                    pinout=entry._pins,
+                    draft_intent=entry.draft_intent,
+                )
+            elif is_hydrate:
+                result = preview_hydrate(files, entry.intent, data.get("intent"))
             else:
                 result = run_integrity(
-                    entry.board, data.get("action"), intent=entry.intent, config=data.get("config")
+                    entry.board, action, intent=entry.intent, config=data.get("config")
                 )
         result["board_token"] = entry.board_token
         if isinstance(result, dict):
@@ -12771,6 +12880,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                         surface="ext_ui",
                         config=cfg,
                         intent=entry.intent,
+                        pinout=entry._pins,
                         **self._solver_cache_options(
                             run_gnd_noise_scan, force_refresh=force_refresh
                         ),
@@ -13598,16 +13708,39 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         token = (query.get("board_token", [""])[0] or "").strip()
         net = (query.get("net", [""])[0] or "").strip() or None
         raw_path = (query.get("intent_path", [""])[0] or "").strip() or None
+        reset_draft = (query.get("reset", [""])[0] or "").strip().lower() in {"1", "true", "yes"}
 
         entry = self._require_cached_entry(token) if token else None
         intent_path = (
-            Path(raw_path)
-            if raw_path
-            else (Path(entry.intent_path) if (entry is not None and entry.intent_path) else None)
+            None
+            if reset_draft
+            else (
+                Path(raw_path)
+                if raw_path
+                else (Path(entry.intent_path) if (entry is not None and entry.intent_path) else None)
+            )
         )
 
         extra_fields: dict[str, dict[str, Any]] = {}
-        if intent_path is not None and intent_path.is_file():
+        if reset_draft and entry is not None:
+            intent_obj = (
+                copy.deepcopy(entry.draft_intent)
+                if entry.draft_intent is not None
+                else draft_project_intent(entry.board)
+            )
+            entry.intent = intent_obj
+            entry.intent_source = "draft"
+            entry.extra_rail_fields = {}
+            entry.intent_path = None
+            source = "draft"
+            self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
+            entry.last_bundles.clear()
+            entry.last_patches.clear()
+            self.server.analysis_cache.clear(
+                geometry_hash=entry.geometry_hash,
+                board_token=entry.board_token,
+            )
+        elif intent_path is not None and intent_path.is_file():
             intent_obj, extra_fields = _safe_load_power_intent(intent_path)
             source = "file"
             if entry is not None:
@@ -13620,7 +13753,12 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         elif entry is not None:
             intent_obj = entry.intent
             extra_fields = entry.extra_rail_fields
-            source = "memory" if entry.intent_path or extra_fields else "draft"
+            is_user_saved = bool(
+                entry.intent_source in {"manual", "intent_file"}
+                or entry.intent_path
+                or extra_fields
+            )
+            source = "memory" if is_user_saved else "draft"
         else:
             intent_obj = PowerIntent()
             source = "empty"

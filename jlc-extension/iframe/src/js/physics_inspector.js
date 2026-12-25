@@ -42,7 +42,7 @@
         title: v.title || ('过孔 ' + (v.via_id || ('V' + (i + 1))) + ' 负载率 ' + (u * 100).toFixed(0) + '%'),
         net: v.net || netName,
         layer: '',
-        explanation: v.explanation || ('实测电流 / 安全额定 ' + EDS.currents([v.current_a, v.max_current_a]) + '。'),
+        explanation: (typeof stripStandardCitations === 'function' ? stripStandardCitations(v.explanation) : (v.explanation || '')) || ('实测电流 / 安全额定 ' + EDS.currents([v.current_a, v.max_current_a]) + '。'),
         fix_suggestion: v.fix_suggestion || '在附近并联 1~2 个相同网络过孔分担电流，或切到「缝合地过孔」自动放置。',
         x_mm: v.x_mm,
         y_mm: v.y_mm,
@@ -201,6 +201,18 @@
     LAY_FEEDBACK_LENGTH: ['反馈路径过长', '反馈走线易耦合开关噪声，影响输出电压稳定性。'],
     LAY_SHUNT_SHARED: ['采样路径与大电流路径共用导体', '共用导体的压降会引入电流测量误差。'],
     LAY_THERMAL_VIAS: ['散热焊盘有效过孔不足', '跨层导热能力不足可能导致器件结温升高。'],
+    LAY_ACUTE_ANGLE: ['走线存在锐角折弯（酸蚀陷阱）', '小于 90° 的锐角内侧在蚀刻工艺中易残留药水形成酸蚀陷阱（Acid Trap）导致铜箔过蚀断线，同时在高频下引起局部阻抗突变。'],
+    LAY_VIA_IN_PAD: ['未塞孔过孔落入焊盘或距焊盘过近（吸锡风险）', '未树脂塞孔且未阻焊盖油的过孔直接打在 SMD 焊盘内或过近时，回流焊熔融锡膏会沿过孔毛细吸锡，造成虚焊、少锡或立碑。'],
+    LAY_COPPER_EDGE_CLEARANCE: ['铜皮或走线距板边净距不足', '走线或铜皮距板边过近在数控铣边或 V-CUT 分板时易出现侧边露铜、铜箔起翘分层或与金属外壳短接风险。'],
+    LAY_TOMBSTONE_ASYMMETRY: ['小封装阻容两端热连接不对称（立碑风险）', '0201/0402/0603 阻容一端直连大面积铺铜而另一端仅接细线时，回流焊两端熔锡不同步极易产生拉偏或立碑。'],
+    LAY_MOUNTING_HOLE_KEEPOUT: ['安装孔周边器件距孔边过近', '器件过于靠近安装孔边缘在锁付螺钉帽、垫片或铜柱时极易被压损、刮伤或引发绝缘击穿短路。'],
+    LAY_COMPONENT_EDGE_CLEARANCE: ['贴片器件距板边工艺距不足', '无工艺边时贴片器件过近板边会被 SMT 导轨顶撞或受分板机械应力导致陶瓷电容/芯片隐裂。'],
+    LAY_3W_CROSSTALK_SPACING: ['高速或时钟线并行间距不满足 3W 原则', '高速或时钟线与邻近异网走线长距离并行且边缘净距不足 2 倍线宽（中心距 3W）时，互容互感耦合显著增大，易引发串扰与时序抖动。'],
+    LAY_20H_PLANE_PULLBACK: ['电源平面相对相邻地平面内缩不足 20H', '多层板内层电源平面未相对相邻地平面外边缘内缩足够介质厚度倍数时，边缘交变电场易向外辐射导致 EMI 超标。'],
+    LAY_HS_PLANE_SPLIT_CROSSING: ['高速信号线跨越相邻参考平面分割缝', '高速、时钟或差分线跨越相邻参考平面分割缝会迫使高频回流绕远，引发阻抗突变、信号反射与强电磁辐射。'],
+    LAY_RETURN_VIA_DISTANCE: ['高速信号换层过孔缺少就近伴随回流地过孔', '高速信号换层时若旁侧缺少就近接地过孔提供回流通道，回流电流被迫绕行整个平面，显著恶化信号完整性与 EMI。'],
+    LAY_HS_STUB_LENGTH: ['高速信号存在过长分支残桩（Stub）', '高速信号线上拉出的悬空分叉残桩或过长测试点支线会产生末端开路反射与谐振陷波，严重压缩信号眼图裕量。'],
+    LAY_DIFF_INTRA_SKEW: ['高速差分对内 P/N 等长偏差超限', '差分对内 P/N 走线长度偏差过大会引入相位偏移并将差模信号转化为共模噪声，导致眼图闭合与辐射超标。'],
   };
 
   function findingSummary(item) {
@@ -215,7 +227,8 @@
     else if (code === 'PHY_VIA_LOAD' && level === 'error') title = '过孔载流超限';
     else if (code === 'PHY_CURRENT_DENSITY' && level === 'warn') title = '局部电流密度偏高';
     else if (code === 'PHY_TEMP') title = item.unit === 'K' ? '局部温升偏高' : '局部温度偏高';
-    return {title, why: copy?.[1] || item.why || ''};
+    const rawWhy = copy?.[1] || item.why || '';
+    return {title, why: typeof stripStandardCitations === 'function' ? stripStandardCitations(rawWhy) : rawWhy};
   }
 
   function findingGuidanceHtml(item) {
@@ -353,7 +366,7 @@
     const countEl = $('patchSelCount');
     if (countEl) countEl.textContent = String(previewCount);
     const btnTx = $('btnApplyTransaction');
-    if (btnTx) btnTx.disabled = Boolean(state.analysisProgress) || state.txRunning ||
+    if (btnTx) btnTx.disabled = Boolean(state.analysisProgress) || state.txRunning || Boolean(state.boardDirty) ||
       nativeCount === 0 || Boolean(state.patchApplyConfirmPending);
     const btnStudy = $('btnDcViaStudy');
     if (btnStudy) btnStudy.disabled = state.txRunning || state.dcViaStudyRunning ||

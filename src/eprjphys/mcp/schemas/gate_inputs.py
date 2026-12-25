@@ -1,9 +1,10 @@
 """Validated CI and savepoint overrides."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     AliasChoices,
+    ConfigDict,
     Field,
     NonNegativeFloat,
     NonNegativeInt,
@@ -142,14 +143,28 @@ class Rail(McpRequestModel):
     voltage_inferred: bool | None = Field(None, description="Voltage was inferred.")
     budget_explicit: bool | None = Field(None, description="Drop budget was explicitly supplied.")
     optional_load_refs: list[str] | None = Field(None, description="Optional load designators.")
+    suggested_current_a: NonNegativeFloat | None = Field(
+        None, description="Suggested operating current in amperes."
+    )
+    field_provenance: dict[str, Any] | None = Field(
+        None, description="Per-field provenance metadata."
+    )
 
 
 class Device(McpRequestModel):
     refdes: str = Field(min_length=1, description="Component designator.")
     dissipation_w: NonNegativeFloat | None = Field(None, description="Power dissipation in watts.")
+    estimated_dissipation_w: NonNegativeFloat | None = Field(
+        None, description="Auto-estimated dissipation in watts."
+    )
+    power_source: str | None = Field(None, description="Dissipation provenance source.")
+    power_confidence: str | None = Field(None, description="Dissipation provenance confidence.")
+    power_basis: str | None = Field(None, description="Dissipation derivation basis.")
     theta_ja_c_per_w: NonNegativeFloat | None = Field(
         None, description="Junction-to-ambient thermal resistance in C/W."
     )
+    thermal_source: str | None = Field(None, description="Thermal model provenance source.")
+    thermal_basis: str | None = Field(None, description="Thermal model derivation basis.")
     confirmed: StrictBool | None = Field(None, description="Designer confirmed device values.")
     note: str | None = Field(None, description="Device notes.")
     layer: str | None = Field(None, description="Mounted copper layer.")
@@ -167,6 +182,9 @@ class Device(McpRequestModel):
         None, description="Heatsink resistance in C/W."
     )
     tj_max_c: float | None = Field(None, description="Maximum junction temperature in Celsius.")
+    field_provenance: dict[str, Any] | None = Field(
+        None, description="Per-field provenance metadata."
+    )
 
 
 class Phase(McpRequestModel):
@@ -208,6 +226,10 @@ class Regulator(McpRequestModel):
     ground_sense_pins: list[str] | None = Field(None, description="Remote ground sense pins.")
     mesh_sense_points: list[list[str]] | None = Field(None, description="Mesh sense pin groups.")
     phases: list[Phase] | None = Field(None, description="Parallel regulator phases.")
+    iout_max_a: PositiveFloat | None = Field(None, description="Maximum rated output current in A.")
+    field_provenance: dict[str, Any] | None = Field(
+        None, description="Per-field provenance metadata."
+    )
     confirmed: StrictBool | None = Field(None, description="Designer confirmed regulator values.")
 
 
@@ -238,6 +260,9 @@ class Load(McpRequestModel):
         None, description="AC voltage tolerance."
     )
     load_step: LoadStep | None = Field(None, description="Transient load.")
+    field_provenance: dict[str, Any] | None = Field(
+        None, description="Per-field provenance metadata."
+    )
     confirmed: StrictBool | None = Field(None, description="Designer confirmed load values.")
 
 
@@ -252,6 +277,9 @@ class SeriesLink(PowerLink):
     esl_h: NonNegativeFloat | None = Field(None, description="Series inductance in henries.")
     spice: str | None = Field(None, description="SPICE model key.")
     diode: str | None = Field(None, description="Diode model key.")
+    field_provenance: dict[str, Any] | None = Field(
+        None, description="Per-field provenance metadata."
+    )
     confirmed: StrictBool | None = Field(None, description="Designer confirmed link values.")
 
 
@@ -332,6 +360,13 @@ class SafetyLimits(McpRequestModel):
 
 
 class Inference(McpRequestModel):
+    model_config = ConfigDict(
+        extra="allow",
+        allow_inf_nan=False,
+        populate_by_name=True,
+        str_strip_whitespace=False,
+    )
+
     method: str | None = Field(None, description="Inference method.")
     coverage: dict[str, NonNegativeInt] | None = Field(None, description="Coverage counts.")
     load_flow_a: dict[str, dict[str, float]] | None = Field(

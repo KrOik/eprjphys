@@ -126,7 +126,9 @@ def test_cli_and_mcp(tmp_path, capsys):
     )
     assert json.loads(capsys.readouterr().out)["noise"]["preview"]
     assert extract_watermark(html, require_valid_mac=True)
-    assert "data-cursor" in html.read_text(encoding="utf8")
+    html_text = html.read_text(encoding="utf8")
+    assert "data-cursor" in html_text
+    assert "同步游标" not in html_text
     client = McpSyncTestClient()
     result = client.call_dict(
         "eprjphys_power_crosstalk", {"board_path": str(board), "config": {"harmonics": 12}}

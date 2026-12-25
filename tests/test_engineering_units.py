@@ -97,18 +97,18 @@ eval(panel.slice(panel.indexOf('const displayFactors'),panel.indexOf('const sour
 const GndCharts = eval(read('gnd_charts')+'\nGndCharts');
 const cursor = eval(read('integrity')
   .replace('return {mount};','return {mount,cursor};')+'\nIntegrityView.cursor');
-const slider={},output={};
-const el={querySelector:s=>s==='output'?output:slider};
-let html;
-GndCharts.mount=(_,draw)=>{html=draw(GndCharts.render)};
+const el={};
+let html,lastOpts;
+GndCharts.mount=(_,draw)=>{html=draw(opts=>{lastOpts=opts; return GndCharts.render(opts);})};
 const values=[.001,null,.003];
 cursor(el,[1000,2000,3000],true,2,chart=>chart([['Z',values],['目标',[.004,.004,.004]]],'Ω'));
-assert.equal(output.textContent,'3 kHz');
+assert.equal(lastOpts.xUnit,'Hz');
 assert.match(html,/3.00 mΩ/);
 assert.match(html,/4.00 mΩ/);
 assert.deepEqual(values,[.001,null,.003]);
 cursor(el,[0,.002,.004],false,2,chart=>chart([['阶跃',[0,.01,.02]]],'A'));
 assert.match(html,/20.00 mA/);
-assert.match(output.textContent,/4.00000 ns/);
+assert.equal(lastOpts.xUnit,'ns');
+assert.equal(lastOpts.xValues[2],4);
 """,
     )

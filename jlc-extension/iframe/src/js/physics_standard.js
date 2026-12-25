@@ -93,6 +93,7 @@
       if (!on) {
         closeMenu();
         $('stdSide').hidden = $('stdStitchList').hidden = true;
+        if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
         syncInspectorCollapseState();
         return;
       }
@@ -119,6 +120,7 @@
       $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && (!selected || expanded) && !side);
       $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
       $('stdActions').querySelector('[data-std-click]').disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
+      if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
       syncInspectorCollapseState();
     }
     function releaseSide() {
@@ -289,14 +291,16 @@
         return;
       }
       const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
-      const staleChip = paramStale ? badge(paramStale, 'warn') : '';
+      const boardStale = state.boardDirty ? '画布已变更 · 上次结果' : null;
+      const staleReason = boardStale || paramStale;
+      const staleChip = staleReason ? badge(staleReason, 'warn') : '';
       const env = s.safe_current_envelope;
       if (env?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(env.decision)) {
         const failed = env.decision === 'exceeds';
         const summaryText = envelopeSummaryText(env);
         host.innerHTML = row(staleChip + EDS.VerdictBadge(failed ? 'fail' : 'warn',
           {label:failed ? '电流超限' : '分流待核实'}) + '<span>' + esc(summaryText) + '</span>');
-        host.title = (paramStale ? paramStale + ' · ' : '') + summaryText;
+        host.title = (staleReason ? staleReason + ' · ' : '') + summaryText;
         return;
       }
       if (!g && env?.summary_zh && !['warn','error'].includes(s.health_level)) {
@@ -306,7 +310,7 @@
         } else {
           host.textContent = summaryText;
         }
-        host.title = (paramStale ? paramStale + ' · ' : '') + summaryText;
+        host.title = (staleReason ? staleReason + ' · ' : '') + summaryText;
         return;
       }
       if (!g && (s.health_basis === 'unit_current_trial' || !s.health_level)) {
@@ -321,13 +325,13 @@
       host.innerHTML = row(staleChip + EDS.VerdictBadge(level,{label:text}) + '<strong>' + esc(title) + '</strong>') +
         row('<span class="eds-ws-subtitle">' + esc(g ? g.scope+' · '+g.count+' 项' : s.overall_summary || '请查看检查详情') +
         '</span>'+spacer+(g ? button(g.tab==='electrical' && g.count===1?'定位热点':'查看明细','data-open-group') : ''));
-      host.title = (paramStale ? paramStale + ' · ' : '') + (s.overall_summary || title);
+      host.title = (staleReason ? staleReason + ' · ' : '') + (s.overall_summary || title);
       if (g) host.querySelector('button').onclick = () => openGroup(g);
     }
     function beforeResults(body) {
       body.classList.remove('std-summary');
       if (!standard()) return;
-      if (preview && (preview !== state.whatIfResult || state.whatIfStale || state.boardDirty ||
+      if (preview && (preview !== state.whatIfResult || state.whatIfStale ||
           state.activeRightTab !== 'patches')) {
         releaseSide();
         manualCollapse = null;
@@ -387,7 +391,7 @@
       const resolvedId = targetId != null ? targetId : item.id;
       const isViaItem = item.category === 'via' || item.rule_code === 'PHY_VIA_LOAD' || item.estimated_temp_rise_c != null;
       const viaScopeNote = isViaItem
-        ? '<div class="cell-sub" style="margin-top:var(--sp-1);">温升口径说明：单孔 IPC-2152 孤立绝热保守估算（未计铺铜横向导热散热），与总览「铜皮/走线场最大温升」（2.5D 电热场）物理范围不同。</div>'
+        ? '<div class="cell-sub" style="margin-top:var(--sp-1);">温升口径说明：单孔孤立绝热保守估算（未计铺铜横向导热散热），与总览「铜皮/走线场最大温升」（2.5D 电热场）物理范围不同。</div>'
         : '';
       return section('对象概要',row(severityBadgeHtml(item.severity_level)+'<strong>'+esc(item.rule || item.category || '检查项')+'</strong>')+
         row(esc([item.net,item.layer_display || item.layer,coords].filter(Boolean).join(' · '))))+
@@ -437,7 +441,7 @@
       return result;
     }
     function currentPlan() {
-      return !state.boardDirty && state.stitchPlan?.board_token === state.boardToken ? state.stitchPlan : null;
+      return state.stitchPlan?.board_token === state.boardToken ? state.stitchPlan : null;
     }
     function updatePlan() {
       if (side !== 'stitchDrawer') return;
