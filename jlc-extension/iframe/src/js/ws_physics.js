@@ -1,3 +1,203 @@
+  // ===== Physics Panel Collapsibility & Viewport Preservation =====
+  const PHY_KPI_COLLAPSED_KEY = 'eprjphys.phyKpiCollapsed';
+
+  function syncPhysicsDrawerChrome() {
+    if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return;
+    const root = document.querySelector('.ws-phy-root');
+    if (!root || !root.classList) return;
+    const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.active === 'function' && PhysicsPanel.active();
+    let hasTopDrawer = false;
+    if (!isStandard) {
+      for (const id of ['intentDrawer', 'advBar', 'stitchDrawer']) {
+        const el = typeof $ === 'function' ? $(id) : document.getElementById(id);
+        if (el && el.classList && el.classList.contains('show') && el.closest && el.closest('.ws-phy-root')) {
+          hasTopDrawer = true;
+          break;
+        }
+      }
+    }
+    const prev = root.classList.contains('has-open-drawer');
+    root.classList.toggle('has-open-drawer', hasTopDrawer);
+    if (prev !== hasTopDrawer && typeof scheduleHeatmapRender === 'function') {
+      scheduleHeatmapRender();
+    }
+  }
+
+  function closeOtherPhysicsDrawers(keepId) {
+    const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.active === 'function' && PhysicsPanel.active();
+    if (isStandard) return;
+    if (keepId !== 'intentDrawer' && typeof state !== 'undefined' && state && state.intentOpen) {
+      state.intentOpen = false;
+      const el = typeof $ === 'function' ? $('intentDrawer') : null;
+      if (el && el.classList) el.classList.remove('show');
+      if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
+    }
+    if (keepId !== 'advBar' && typeof state !== 'undefined' && state && state.advOpen) {
+      state.advOpen = false;
+      const el = typeof $ === 'function' ? $('advBar') : null;
+      if (el && el.classList) el.classList.remove('show');
+      if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
+    }
+    if (keepId !== 'stitchDrawer') {
+      const el = typeof $ === 'function' ? $('stitchDrawer') : null;
+      if (el && el.classList && el.classList.contains('show')) {
+        el.classList.remove('show');
+        const btn = typeof $ === 'function' ? $('btnStitchToggle') : null;
+        if (btn && typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', 'false');
+      }
+    }
+  }
+
+  function setPhyKpiCollapsed(collapsed, persist = true) {
+    const strip = typeof $ === 'function' ? $('phyKpiStrip') : null;
+    if (!strip || !strip.classList) return;
+    const isCollapsed = Boolean(collapsed);
+    strip.classList.toggle('is-collapsed', isCollapsed);
+    const compactRow = typeof $ === 'function' ? $('phyKpiCompactRow') : null;
+    if (compactRow) compactRow.hidden = !isCollapsed;
+    const btnFold = typeof $ === 'function' ? $('btnPhyKpiFold') : null;
+    if (btnFold && typeof btnFold.setAttribute === 'function') {
+      btnFold.setAttribute('aria-expanded', String(!isCollapsed));
+    }
+    const btnExpand = typeof $ === 'function' ? $('btnPhyKpiExpand') : null;
+    if (btnExpand && typeof btnExpand.setAttribute === 'function') {
+      btnExpand.setAttribute('aria-expanded', String(!isCollapsed));
+    }
+    if (persist) {
+      try { localStorage.setItem(PHY_KPI_COLLAPSED_KEY, isCollapsed ? '1' : '0'); } catch (_e) {}
+    }
+    if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+  }
+
+  function setPhyIssuesFolded(folded) {
+    const splitEl = typeof $ === 'function' ? $('phyDropView') : null;
+    if (!splitEl || !splitEl.classList) return;
+    const isFolded = Boolean(folded);
+    splitEl.classList.toggle('is-issues-folded', isFolded);
+    const btn = typeof $ === 'function' ? $('btnPhyIssuesFold') : null;
+    if (btn) {
+      btn.textContent = isFolded ? '展开 ▴' : '收起 ▾';
+      btn.setAttribute('aria-expanded', String(!isFolded));
+      btn.title = isFolded ? '展开底部问题列表' : '收起底部问题列表以最大化热图视图';
+    }
+    if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+  }
+
+  function initPhysicsPanelCollapsers() {
+    if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return;
+    if (document.documentElement?.dataset?.phyCollapsersBound === '1') return;
+    if (document.documentElement?.dataset) document.documentElement.dataset.phyCollapsersBound = '1';
+
+    // Restore persisted KPI collapse preference (defaults to expanded when unset).
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(PHY_KPI_COLLAPSED_KEY) === '1') {
+        setPhyKpiCollapsed(true, false);
+      }
+    } catch (_e) {}
+
+    // In-panel collapse buttons work identically in both Advanced and Standard (Inspector) modes.
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target && typeof ev.target.closest === 'function'
+        ? ev.target.closest('[data-phy-collapse]')
+        : null;
+      if (!btn) return;
+      const drawerId = btn.getAttribute('data-phy-collapse');
+      if (drawerId === 'intentDrawer') {
+        if (state.intentOpen && $('btnIntentToggle')) $('btnIntentToggle').click();
+        else {
+          state.intentOpen = false;
+          $('intentDrawer')?.classList?.remove('show');
+          if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
+          if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('intentDrawer', false);
+          syncPhysicsDrawerChrome();
+        }
+      } else if (drawerId === 'advBar') {
+        if (state.advOpen && $('btnAdvToggle')) $('btnAdvToggle').click();
+        else {
+          state.advOpen = false;
+          $('advBar')?.classList?.remove('show');
+          if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
+          if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('advBar', false);
+          syncPhysicsDrawerChrome();
+        }
+      } else if (drawerId === 'stitchDrawer') {
+        if (typeof toggleStitchDrawer === 'function') toggleStitchDrawer(false);
+        else {
+          $('stitchDrawer')?.classList?.remove('show');
+          $('btnStitchToggle')?.setAttribute('aria-expanded', 'false');
+          syncPhysicsDrawerChrome();
+        }
+      }
+    });
+
+    // Bubble-phase listener on toolbar keeps top config drawers mutually exclusive in Advanced mode.
+    const paramsBar = typeof document.querySelector === 'function' ? document.querySelector('.ws-phy-params') : null;
+    if (paramsBar && typeof paramsBar.addEventListener === 'function') {
+      paramsBar.addEventListener('click', (ev) => {
+        const target = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('#btnIntentToggle, #btnAdvToggle, #btnStitchToggle')
+          : null;
+        if (!target) return;
+        if (target.id === 'btnIntentToggle' && state.intentOpen) {
+          closeOtherPhysicsDrawers('intentDrawer');
+        } else if (target.id === 'btnAdvToggle' && state.advOpen) {
+          closeOtherPhysicsDrawers('advBar');
+        } else if (target.id === 'btnStitchToggle' && $('stitchDrawer')?.classList?.contains('show')) {
+          closeOtherPhysicsDrawers('stitchDrawer');
+        }
+        syncPhysicsDrawerChrome();
+      });
+    }
+
+    const btnKpiFold = typeof $ === 'function' ? $('btnPhyKpiFold') : null;
+    if (btnKpiFold && typeof btnKpiFold.addEventListener === 'function') {
+      btnKpiFold.addEventListener('click', () => setPhyKpiCollapsed(true, true));
+    }
+    const btnKpiExpand = typeof $ === 'function' ? $('btnPhyKpiExpand') : null;
+    if (btnKpiExpand && typeof btnKpiExpand.addEventListener === 'function') {
+      btnKpiExpand.addEventListener('click', () => setPhyKpiCollapsed(false, true));
+    }
+
+    const btnIssuesFold = typeof $ === 'function' ? $('btnPhyIssuesFold') : null;
+    if (btnIssuesFold && typeof btnIssuesFold.addEventListener === 'function') {
+      btnIssuesFold.addEventListener('click', () => {
+        const splitEl = $('phyDropView');
+        const folded = Boolean(splitEl && splitEl.classList.contains('is-issues-folded'));
+        setPhyIssuesFolded(!folded);
+      });
+    }
+
+    const rightTabs = typeof $ === 'function' ? $('rightTabs') : null;
+    if (rightTabs && typeof rightTabs.addEventListener === 'function') {
+      rightTabs.addEventListener('click', (ev) => {
+        if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.tab')) {
+          if ($('phyDropView')?.classList?.contains('is-issues-folded')) {
+            setPhyIssuesFolded(false);
+          }
+        }
+      }, true);
+    }
+
+    const stdExpand = typeof $ === 'function' ? $('stdExpand') : null;
+    if (stdExpand && typeof stdExpand.addEventListener === 'function') {
+      stdExpand.addEventListener('click', () => {
+        if ($('phyDropView')?.classList?.contains('is-issues-folded')) {
+          setPhyIssuesFolded(false);
+        }
+      }, true);
+    }
+
+    syncPhysicsDrawerChrome();
+  }
+
+  if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initPhysicsPanelCollapsers, { once: true });
+    } else {
+      initPhysicsPanelCollapsers();
+    }
+  }
+
   // ===== Physics Workspace (Hero Heatmap + MetricAtoms + Issue Sub-Nav + Inspector) =====
   // One short tour per user. A skipped automatic attempt must never block manual replay.
   const showPhysicsGuide = (() => {
@@ -144,18 +344,22 @@
 
         const viaPeak = typeof summarizeViaIpcTempRise === 'function' ? summarizeViaIpcTempRise(state.analysis) : null;
         const viaSubNote = viaPeak && viaPeak.rise > 0
-          ? (' · 单孔 IPC-2152 估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + '，不含于场温升)')
-          : ' · 不含单孔 IPC-2152 绝热保守估算';
+          ? (' · 单孔绝热估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + '，不含于场温升)')
+          : ' · 不含单孔绝热保守估算';
         const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
-        const staleBannerHtml = paramStale
-          ? '<div class="si-warn-strip" style="margin-bottom:var(--sp-2);"><span class="badge warn">' + escapeHtml(paramStale) + '</span><span>当前摘要数值对应上一组求解参数，点击「同步并检查」更新。</span></div>'
+        const staleReason = state.boardDirty ? '画布已变更（上次结果）' : paramStale;
+        const staleDesc = state.boardDirty
+          ? '当前摘要数值为画布变更前的计算结果，点击「同步并检查」更新。'
+          : '当前摘要数值对应上一组求解参数，点击「同步并检查」更新。';
+        const staleBannerHtml = staleReason
+          ? '<div class="si-warn-strip" style="margin-bottom:var(--sp-2);"><span class="badge warn">' + escapeHtml(staleReason) + '</span><span>' + escapeHtml(staleDesc) + '</span></div>'
           : '';
 
         return EDS.InspectorSection('当前网络摘要', staleBannerHtml + [
-          EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, stale: paramStale, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, stale: paramStale, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, subtext: '2.5D 铜皮/走线场', missingReason: '未开启温升评估', stale: paramStale, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C' + viaSubNote, missingReason: '未开启温升评估', stale: paramStale, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', digits: 1, value: s.max_drop_mv, stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, subtext: '2.5D 铜皮/走线场', missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', digits: 1, value: dt, subtext: '2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C' + viaSubNote, missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
         ].join('')) +
         multiscaleHtml +
         EDS.EmptyState({
@@ -443,13 +647,13 @@
         metrics.push(EDS.MetricAtom({
           metricKey: 'peak_temp_rise_c',
           termKey: 'delta_t',
-          label: '单孔 IPC-2152 估算温升 ΔT',
+          label: '单孔绝热估算温升 ΔT',
           unit: 'K',
           kind: 'delta',
           digits: viaDtDigits,
           value: viaDtVal,
           subtext: '孤立单孔绝热保守模型（未计相邻铺铜横向导热散热，常高于总览 2.5D 铜皮场温升）',
-          title: '按 IPC-2152 孤立单过孔绝热保守公式反推的孔壁温升，不含多层铺铜热扩散，物理口径不同于总览「铜皮/走线场最大温升」',
+          title: '按孤立单过孔绝热保守公式反推的孔壁温升，不含多层铺铜热扩散，物理口径不同于总览「铜皮/走线场最大温升」',
           provenance: prov,
         }));
       }
@@ -480,9 +684,10 @@
 
       const isViaItem = sel.kind === 'via' || cat === 'via' || String(item.rule_code || '') === 'PHY_VIA_LOAD' || edsNum(item.estimated_temp_rise_c) != null;
       const viaScopeExplainHtml = isViaItem
-        ? '<div class="cell-sub" style="margin-top:var(--sp-1);">温升口径说明：过孔温升采用单孔 IPC-2152 孤立绝热保守模型（不计相邻大面积铺铜导热散热），与总览「铜皮/走线场最大温升」（全板 2.5D 电热耦合场）物理范围不同，单孔保守值通常更高。</div>'
+        ? '<div class="cell-sub" style="margin-top:var(--sp-1);">温升口径说明：过孔温升采用单孔孤立绝热保守模型（不计相邻大面积铺铜导热散热），与总览「铜皮/走线场最大温升」（全板 2.5D 电热耦合场）物理范围不同，单孔保守值通常更高。</div>'
         : '';
-      const explanation = item.explanation || item.description || item.message || '';
+      const rawExp = item.explanation || item.description || item.message || '';
+      const explanation = typeof stripStandardCitations === 'function' ? stripStandardCitations(rawExp) : rawExp;
       const fix = item.fix_suggestion || item.advice || (
         item.recommended_additional_vias > 0 ? ('建议并联 +' + item.recommended_additional_vias + ' 个同规格过孔') : ''
       );
@@ -737,6 +942,7 @@
       getSubtitle(ctx) {
         if (!ctx.board.loaded) return '同步当前 PCB 并运行电热与回流预检';
         const net = ctx.freshness.net;
+        if (net && state.boardDirty && state.analysis) return '当前网络 ' + net + ' · 画布已变更（显示上次结果）';
         const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
         if (net && paramStale) return '当前网络 ' + net + ' · ' + paramStale;
         return net ? ('当前网络 ' + net) : '已加载板卡，点击「同步并检查」';

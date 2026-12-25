@@ -103,15 +103,19 @@
     if (ev.target.closest('.role-btn')) renderRailQuickBar();
   });
   $('btnSaveIntent').addEventListener('click', saveIntentToBridge);
-  $('btnResetIntent').addEventListener('click', () => {
+  $('btnResetIntent').addEventListener('click', async () => {
     state.railRolesByNet = seedRailRolesFromRails(state.rails);
     state.devicePowers = [];
     state.intentDirty = false;
     state.intentSource = 'draft';
+    state.intentPath = '';
     if ($('intentPathInput')) $('intentPathInput').value = '';
+    if (state.boardToken) {
+      await loadIntentFromBridge({ silent: true, reset: true });
+    }
     renderIntentDrawer();
     renderRailQuickBar();
-    showBanner('已恢复为当前工程自动识别的源/负载角色与默认功耗。', 'info');
+    showBanner('已恢复为当前工程自动识别的供电端、用电端参数与估算功耗（无留空项）。', 'info');
   });
   $('btnAddDeviceRow').addEventListener('click', (ev) => {
     ev.preventDefault();
@@ -143,6 +147,9 @@
   }
   if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && typeof FilterWorkbench.bind === 'function') {
     FilterWorkbench.bind();
+  }
+  if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && typeof AboutWorkbench.bind === 'function') {
+    AboutWorkbench.bind();
   }
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
@@ -422,6 +429,7 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
+    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
     normalizeError,
     truncateErrorText,
     setTheme: (t) => applyTheme(t, false),
@@ -431,6 +439,7 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
+    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
   });
 
   // Global uncaught error guard: translate unexpected JS/host class errors into readable guidance
@@ -537,6 +546,7 @@
   initVcsStateFromStorage();
   bindShellChrome();
   PhysicsPanel.init();
+  ThermalStudy.init();
   WorkspaceLayout.init();
   updateAdvButtonLabel();
   updateIntentToggleLabel();

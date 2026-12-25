@@ -100,16 +100,20 @@ class ResultPages:
         key = self.save(vault, token, "channel", lanes, session=session)
         if not key:
             return result
-        rows = [
-            dict(
+        rows = []
+        for lane in lanes:
+            row = dict(
                 nets=lane["nets"],
                 verdict=lane["verdict"],
                 insertion_loss_db=lane["insertion_loss_db"],
                 skew_ps=lane["skew_ps"],
                 eye_height_mv=lane["eye"]["height_mv"],
             )
-            for lane in lanes
-        ]
+            if "profile" in lane:
+                row["profile"] = lane["profile"]
+            if "profile_source" in lane:
+                row["profile_source"] = lane["profile_source"]
+            rows.append(row)
         # Keep the complete study in the independent solver cache. Do not
         # mutate it when assembling a response for an interactive client.
         return {**result, "lanes": rows, "lane_page_id": key}

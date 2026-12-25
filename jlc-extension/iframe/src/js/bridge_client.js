@@ -21,6 +21,8 @@
     state.requireManualBoardRead = true;
     state.connected = false;
     state.engineVersion = '';
+    state.engineBlockReason = '';
+    state.engineInstanceId = '';
     state.engineBuildStamp = '';
     state.engineBuildTrust = null;
     for (const cancel of pendingBridgeCancels) cancel();
@@ -1477,6 +1479,7 @@
   // All workspace reads and solves use the same feedback and timeout policy.
   // Control traffic (polls, cancellation, health) keeps its short deadlines.
   const workspaceTasks = {
+    'board/thermal': '器件热分析',
     inspect: '解析 PCB', 'board/scene': '读取 PCB 图层', 'session/restore': '恢复工程',
     'pinout/extract': '读取引脚表', 'topology/extract': '解析拓扑',
     analyze: '物理分析', 'scan-rails': '扫描全板电源', impedance: '扫描阻抗',
@@ -1498,7 +1501,15 @@
     'vcs/branches': '工程分支', 'vcs/tags': '版本标签', 'vcs/locks': '工程锁',
     'ci/manifest/read': '读取签核配置',
   };
+  function checkEngineAdmission(path) {
+    if (!state.engineBlockReason ||
+        /^\/(?:health|status|control\/stop|api\/v1\/(?:jobs\/(?:list|cancel|progress(?:\/cancel)?)|lifecycle\/(?:register|heartbeat|release)|sessions\/(?:disconnect|complete)))(?:$|[?])/.test(path)) return;
+    throw Object.assign(new Error(state.engineBlockReason), {
+      error_code: 'ENGINE_UNAVAILABLE', user_message: state.engineBlockReason, level: 'warn',
+    });
+  }
   async function bridgeRequest(path, method, bodyObj, options) {
+    checkEngineAdmission(path);
     const task = workspaceTasks[path.split('?')[0].slice('/api/v1/'.length)];
     if (!task) return sendBridgeRequest(path, method, bodyObj, options);
     const guard = typeof PerformanceGuard !== 'undefined' ? PerformanceGuard : null;
@@ -1568,11 +1579,13 @@
   }
 
   async function sendBridgeRequest(path, method, bodyObj, options) {
+    checkEngineAdmission(path);
     const opts = options || {};
     const baseUrl = (opts.baseUrl && parseEngineEndpointUrl(opts.baseUrl)) || getValidatedBridgeBase();
     const requestGeneration = state.bridgeGeneration;
     const url = baseUrl + path;
-    const control = /^\/(health|status|api\/v1\/(jobs|lifecycle|sessions)\/|api\/v1\/gnd-return\/frame(?:$|[/?]))/.test(path);
+    const stopping = path === '/control/stop';
+    const control = stopping || /^\/(health|status|api\/v1\/(jobs|lifecycle|sessions)\/|api\/v1\/gnd-return\/frame(?:$|[/?]))/.test(path);
     if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
       const err = new Error('求解器引擎未连接，请先启动服务或检查求解器引擎端口。');
       err.code = 'CONNECTION_FAILED';
@@ -1594,6 +1607,7 @@
       return Object.assign(new Error(reason || '已取消'), { name: 'AbortError', cancelled: true });
     }
     if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
+    checkEngineAdmission(path);
     const extraHeaders = opts.headers || (!('timeoutMs' in opts) && !('headers' in opts) && !('signal' in opts) && !('baseUrl' in opts) && !('allowSoftErrorCodes' in opts) ? opts : {});
     const headers = Object.assign(
       {
@@ -1606,6 +1620,9 @@
     // Loopback uses the engine's OS-user vault; remote engines get only their own derived key.
     for (const name of Object.keys(headers)) {
       if (name.toLowerCase() === 'x-eprjphys-vault-key') delete headers[name];
+    }
+    if (!control && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
+      headers['X-EprjPhys-Instance-Id'] = state.engineInstanceId;
     }
     if (!isLoopbackEndpointUrl(baseUrl)) {
       headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
@@ -1656,6 +1673,10 @@
       );
 
       async function executeTransport() {
+        // Browser POSTs carry Origin and are intentionally rejected by /control/stop.
+        if (stopping && hasEdaClientUrl && isLoopbackEndpointUrl(baseUrl)) {
+          return eda.sys_ClientUrl.request(url, method, payload, { headers });
+        }
         const fetchOpts = {
           method,
           headers,
@@ -1745,6 +1766,9 @@
         err.recoverable = Boolean(data.recoverable);
       }
       err.httpStatus = resp && resp.status;
+      if (err.error_code === 'DAEMON_INSTANCE_CHANGED' && typeof EngineController !== 'undefined') {
+        EngineController.retryNow();
+      }
       throw err;
     }
     return data;
@@ -1839,9 +1863,9 @@
         ? '已加载 YAML'
         : state.intentSource === 'memory'
           ? '已应用自定义'
-          : '自动识别';
+          : (state.intentDirty ? '手动编辑' : '自动识别');
       srcPill.textContent = label;
-      srcPill.className = 'badge ' + (state.intentSource === 'file' ? 'ok' : 'info');
+      srcPill.className = 'badge ' + (state.intentSource === 'file' ? 'ok' : (state.intentDirty || state.intentSource === 'memory' ? 'warn' : 'info'));
     }
   }
 
@@ -1875,8 +1899,10 @@
   }
 
   function updateDirtyUi() {
-    if (state.boardDirty && !state.txRunning && typeof invalidateStitchPreview === 'function') {
-      invalidateStitchPreview('PCB 已变化，请同步后重新规划。');
+    if (state.boardDirty && !state.txRunning && typeof markStitchStale === 'function') {
+      markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+    } else if (typeof syncStitchActions === 'function') {
+      syncStitchActions();
     }
     const tag = $('dirtyTag');
     if (tag) {

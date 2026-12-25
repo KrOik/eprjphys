@@ -469,10 +469,12 @@
         '</div>';
 
       const paramStaleNotice = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
+      const boardStaleNotice = state.boardDirty ? '画布已变更，当前显示上次计算结果，点击「同步并检查」更新。' : null;
       const headHtml =
         safeEnvelopeHtml +
-        (standard && !progress && !paramStaleNotice ? '' : '<div class="overview-head">' +
+        (standard && !progress && !paramStaleNotice && !boardStaleNotice ? '' : '<div class="overview-head">' +
         '<div class="overview-head-row">' +
+        (boardStaleNotice ? '<span class="badge warn">画布已变更</span><span>当前显示上次计算结果，点击「同步并检查」更新。</span>' : '') +
         (paramStaleNotice ? '<span class="badge warn">' + escapeHtml(paramStaleNotice) + '</span>' : '') +
         (progress
           ? '<span class="badge info">部分结果</span>' + (progress.stopped ? '仅显示已完成的检查项。' : '正在补全其余检查项。')
@@ -636,7 +638,7 @@
       const hiddenHs = allRows.length - rows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
       const metaBar = allHsOk
-        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值，仅供参考（单击行在画布内预览）</span></div>'
+        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值（单击行在画布内预览）</span></div>'
         : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
 
       const hotspotEntityAt = (i) => {
@@ -753,7 +755,7 @@
       const hiddenVias = allRows.length - rows.length;
       const metaBar = '<div class="list-meta-bar" style="flex-wrap:wrap;gap:4px 12px;">' +
         '<span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span>' +
-        '<span>温升口径：单孔 IPC-2152 孤立绝热保守估算（未计铺铜横向导热散热，数值通常高于总览 2.5D 铜皮/走线场温升）</span>' +
+        '<span>温升口径：单孔孤立绝热保守估算（未计铺铜横向导热散热，数值通常高于总览 2.5D 铜皮/走线场温升）</span>' +
         '</div>';
 
       const viaEntityAt = (i) => {
@@ -775,10 +777,10 @@
           const hasViaDt = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c));
           const viaDtDigits = hasViaDt && Math.abs(Number(v.estimated_temp_rise_c)) < 1 ? 2 : 1;
           const tempNote = hasViaDt
-            ? ' · 单孔 IPC-2152 估算温升 +' + EDS.reading(v.estimated_temp_rise_c, viaDtDigits) + ' K'
+            ? ' · 单孔绝热估算温升 +' + EDS.reading(v.estimated_temp_rise_c, viaDtDigits) + ' K'
             : '';
           const viaModelSub = hasViaDt
-            ? '<div class="cell-sub">孤立单孔 IPC-2152 绝热保守估算（未计相邻多层铺铜热扩散，不同于总览 2.5D 铜皮场温升）</div>'
+            ? '<div class="cell-sub">孤立单孔绝热保守估算（未计相邻多层铺铜热扩散，不同于总览 2.5D 铜皮场温升）</div>'
             : '';
           const addNote = v.recommended_additional_vias > 0
             ? '建议并联 +' + v.recommended_additional_vias + ' 个同规格过孔'
@@ -795,7 +797,7 @@
             '<td class="mono">' + (u * 100).toFixed(0) + '%</td>' +
             '<td><div class="cell-main">孔 ' + fmtNum(v.drill_mm, 2) + ' / 盘 ' + fmtNum(v.pad_mm, 2) + ' mm' + escapeHtml(tempNote) + '</div>' +
             viaModelSub +
-            (v.explanation ? '<div class="cell-sub">' + escapeHtml(v.explanation) + '</div>' : '') +
+            (v.explanation ? '<div class="cell-sub">' + escapeHtml(typeof stripStandardCitations === 'function' ? stripStandardCitations(v.explanation) : v.explanation) + '</div>' : '') +
             (fixText ? '<div class="cell-fix">建议：' + escapeHtml(fixText) + '</div>' : '') +
             '</td>' +
             '<td>' + actHtml + '</td>' +
@@ -1091,6 +1093,7 @@
         '<label class="check-wrap"><input id="jointIncludePdn" type="checkbox"' + (jointForm.includePdn ? ' checked' : '') + ' /><span>计入 PDN 目标频段</span></label>' +
         '<button id="btnRunJointSynth" class="btn btn-xs btn-primary" type="button"' + (state.txRunning || state.jointSynthesisRunning ? ' disabled' : '') + '>' +
         (state.jointSynthesisRunning ? '寻优计算中…' : '运行联合寻优') + '</button>' +
+        '<button id="btnJointCollapse" class="btn btn-xs phy-drawer-collapse" type="button" title="收起联合预算寻优面板">收起 ▴</button>' +
         '</div>' +
         '<details id="jointAdvDetails" style="margin-top:var(--sp-2);font-size:var(--fs-meta);">' +
           '<summary style="cursor:pointer;color:var(--text-secondary);">高级寻优参数（掩码 / 权重 / 频段 / 源阻抗 / MLCC 料库）</summary>' +
@@ -1611,15 +1614,15 @@
     body.innerHTML =
       '<div class="patch-toolbar">' +
       '<button id="btnPatchStitch" class="btn btn-xs" type="button">四步缝合与扇出</button>' +
-      '<button id="btnJointToggle" class="btn btn-xs" type="button" aria-controls="jointSynthDrawer" aria-expanded="' + (state.jointDrawerOpen ? 'true' : 'false') + '">联合预算寻优 ▾</button>' +
+      '<button id="btnJointToggle" class="btn btn-xs" type="button" aria-controls="jointSynthDrawer" aria-expanded="' + (state.jointDrawerOpen ? 'true' : 'false') + '">联合预算寻优 ' + (state.jointDrawerOpen ? '▴' : '▾') + '</button>' +
       '<span class="field-label">已选 <strong id="patchSelCount" class="patch-count">' + previewCount + '</strong> 项建议</span>' +
       '<span class="pane-head-actions">' +
       '<button id="btnDcViaStudy" data-ep-track="dc_via_preview" class="btn" type="button"' + (state.txRunning || state.dcViaStudyRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="对比加宽走线、添加过孔前后的压降和电流分配">预览压降</button>' +
       '<button id="btnWhatIf" class="btn" type="button"' + (state.txRunning || state.whatIfRunning || previewCount === 0 ? ' disabled' : '') +
       ' title="' + GLOSSARY.preview + '">先试算</button>' +
-      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (progress || state.txRunning || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
-      ' title="' + (progress ? '请先完成本次检查，确认最终建议后再修改 PCB' :
+      '<button id="btnApplyTransaction" class="btn btn-amber" type="button"' + (progress || state.txRunning || state.boardDirty || nativeCount === 0 || pendingConfirm ? ' disabled' : '') +
+      ' title="' + (state.boardDirty ? '画布已变更，请先点击「同步并检查」后再应用修改' : progress ? '请先完成本次检查，确认最终建议后再修改 PCB' :
         '在 PCB 中应用勾选的过孔/走线修改并执行原生 DRC 校验（支持 Ctrl+Z 撤销）') +
         '">应用所选修改（DRC 校验）…</button>' +
       '<button id="btnExportComparisonHtmlTop" class="btn btn-xs" type="button"' + (!state.boardToken || state.exportingReport ? ' disabled' : '') +
@@ -1640,6 +1643,13 @@
     if (btnJointToggle) {
       btnJointToggle.addEventListener('click', () => {
         state.jointDrawerOpen = !state.jointDrawerOpen;
+        renderRightPane();
+      });
+    }
+    const btnJointCollapse = $('btnJointCollapse');
+    if (btnJointCollapse) {
+      btnJointCollapse.addEventListener('click', () => {
+        state.jointDrawerOpen = false;
         renderRightPane();
       });
     }

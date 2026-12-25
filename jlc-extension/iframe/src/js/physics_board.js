@@ -225,7 +225,7 @@
       renderRailOptions(sel, net);
     }
     const canAnalyze = rail.analyzable !== false && !state.boardDirty && state.connected;
-    const sameResult = canAnalyze && state.analysis?.summary?.net === net;
+    const sameResult = (canAnalyze || state.boardDirty) && state.analysis?.summary?.net === net;
     const sameRun = canAnalyze && state.analysisRun?.net === net && !state.analysisRun.controller.signal.aborted;
     if (!sameRun) abortRailAnalysis();
     state.railSelectionVersion += 1;
@@ -382,17 +382,26 @@
   function markCanvasDirty() {
     if (!state.boardToken || state.boardDirty) return;
     state.boardDirty = true;
-    if (typeof invalidateSignoff === 'function') invalidateSignoff();
+    if (typeof invalidateSignoff === 'function') invalidateSignoff({ keepReport: true });
     ++state.requestGen;
     ++state.railSelectionVersion;
     abortRailAnalysis();
     state.railScanRun?.controller.abort();
-    state.railScanReport = null;
-    state.railPeakJByNet = {};
+    state.stitchRun?.controller.abort();
+    if (state.analysisProgress) {
+      state.analysisProgress = null;
+      if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+        ProgressiveRunner.paint($('phyProgressiveBar'), null);
+      }
+    }
+    state.patchApplyConfirmPending = false;
     VaultSecurity.clearUpload();
-    clearRailAnalysisState();
-    TopologyWorkbench.invalidate();
-    if (state.txRunning && typeof invalidateStitchPreview === 'function') invalidateStitchPreview('请重新同步 PCB。');
+    if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.markStale === 'function') {
+      TopologyWorkbench.markStale();
+    }
+    if (typeof markStitchStale === 'function') {
+      markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+    }
     updateDirtyUi();
     renderHeatmap();
     renderRightPane();
@@ -878,7 +887,15 @@
     if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
     if ($('btnResetIntent')) $('btnResetIntent').disabled = !state.boardToken;
     state.railRolesByNet = seedRailRolesFromRails(state.rails);
+    if (resp.intent && typeof resp.intent === 'object') {
+      applyIntentResponseToState({
+        source: resp.intent_source || 'draft',
+        intent_path: resp.intent_path || '',
+        intent: resp.intent,
+      }, sel ? sel.value : '');
+    }
     syncRailInputs();
+    renderIntentDrawer();
     if (sel && sel.value) {
       state.activeTarget = { net: sel.value };
     }
@@ -898,6 +915,117 @@
     return true;
   }
 
+  function resolveRailProvenance(net, r, intentRail, kind) {
+    const inf = state.intentData?.analysis?.inference;
+    if (kind === 'voltage') {
+      return intentRail?.voltage_provenance ||
+        r?.voltage_provenance ||
+        intentRail?.field_provenance?.nominal_voltage_v ||
+        r?.field_provenance?.nominal_voltage_v ||
+        inf?.voltage_provenance?.[net] ||
+        null;
+    }
+    return intentRail?.current_provenance ||
+      r?.current_provenance ||
+      intentRail?.field_provenance?.suggested_current_a ||
+      r?.field_provenance?.suggested_current_a ||
+      intentRail?.field_provenance?.supply_limit_a ||
+      r?.field_provenance?.supply_limit_a ||
+      intentRail?.field_provenance?.max_current_a ||
+      r?.field_provenance?.max_current_a ||
+      inf?.current_provenance?.[net] ||
+      null;
+  }
+
+  function computeRailSuggestedCurrent(net, r) {
+    const intentRail = state.intentData?.rails?.find((x) => x && x.net === net);
+    const direct = Number(intentRail?.suggested_current_a ?? r?.suggested_current_a ?? state.intentData?.analysis?.inference?.suggested_current_a?.[net]);
+    if (Number.isFinite(direct) && direct > 0) {
+      return {
+        amps: Number(direct.toPrecision(4)),
+        prov: resolveRailProvenance(net, r, intentRail, 'current') || { source: 'power_tree_derived', basis: '电源树下游负载折算' },
+      };
+    }
+    const flowMap = state.intentData?.analysis?.inference?.load_flow_a?.[net];
+    if (flowMap && typeof flowMap === 'object') {
+      const entries = Object.entries(flowMap).filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0);
+      const sum = entries.reduce((acc, [, v]) => acc + Number(v), 0);
+      if (sum > 0) {
+        const breakdown = entries.slice(0, 4).map(([ref, v]) => ref + ' ' + Number(Number(v).toPrecision(3)) + 'A').join(' + ');
+        return {
+          amps: Number(sum.toPrecision(4)),
+          prov: resolveRailProvenance(net, r, intentRail, 'current') || { source: 'power_tree_derived', basis: '下游器件折算汇总：' + breakdown + (entries.length > 4 ? ' …' : '') },
+        };
+      }
+    }
+    return null;
+  }
+
+  function syncRailProvenanceChips() {
+    const net = $('railSelect') ? $('railSelect').value : '';
+    const r = state.rails.find((x) => x.net === net);
+    const intentRail = state.intentData?.rails?.find((x) => x && x.net === net);
+
+    // Voltage provenance tag near #inputVoltage
+    const vInput = $('inputVoltage');
+    if (vInput && vInput.parentNode) {
+      let vProvEl = $('inputVoltageProv');
+      if (!vProvEl) {
+        vProvEl = document.createElement('span');
+        vProvEl.id = 'inputVoltageProv';
+        vInput.parentNode.appendChild(vProvEl);
+        vInput.addEventListener('input', () => {
+          vInput.dataset.userEdited = 'true';
+          if (typeof EpProvenance !== 'undefined' && EpProvenance) {
+            vProvEl.innerHTML = EpProvenance.pillHtml('user', { fallbackBasis: '用户手动输入电压' });
+          }
+        });
+      }
+      if (!r) {
+        vProvEl.innerHTML = '';
+      } else {
+        const vProv = resolveRailProvenance(net, r, intentRail, 'voltage') ||
+          (r.voltage_is_default
+            ? { source: 'heuristic_default', basis: '未从网络名/分压器识别到电压，默认 3.3 V' }
+            : { source: 'board_attribute', basis: '从网络名或板卡稳压器自动识别' });
+        vProvEl.innerHTML = (typeof EpProvenance !== 'undefined' && EpProvenance)
+          ? EpProvenance.pillHtml(vProv)
+          : '';
+      }
+    }
+
+    // Clickable suggested-current chip near #inputCurrent
+    const iInput = $('inputCurrent');
+    if (iInput && iInput.parentNode) {
+      let chip = $('inputCurrentSuggestChip');
+      if (!chip) {
+        chip = document.createElement('button');
+        chip.id = 'inputCurrentSuggestChip';
+        chip.type = 'button';
+        chip.className = 'ep-suggest-chip';
+        chip.hidden = true;
+        iInput.parentNode.appendChild(chip);
+      }
+      const sug = net ? computeRailSuggestedCurrent(net, r) : null;
+      const curVal = Number(iInput.value);
+      const alreadyMatches = sug && Number.isFinite(curVal) && curVal > 0 && Math.abs(curVal - sug.amps) < 1e-4;
+      if (!sug || alreadyMatches) {
+        chip.hidden = true;
+      } else {
+        const labelVal = typeof EDS !== 'undefined' && EDS?.currents ? EDS.currents([sug.amps]) : (sug.amps + ' A');
+        chip.textContent = '建议 ' + labelVal;
+        chip.title = '点击填入建议负载电流 ' + sug.amps + ' A' + (sug.prov?.basis ? ('（' + sug.prov.basis + '）') : '');
+        chip.hidden = false;
+        chip.onclick = () => {
+          iInput.value = String(sug.amps);
+          iInput.dispatchEvent(new Event('input', { bubbles: true }));
+          iInput.dispatchEvent(new Event('change', { bubbles: true }));
+          chip.hidden = true;
+        };
+      }
+    }
+  }
+
   function syncRailInputs() {
     const net = $('railSelect').value;
     const r = state.rails.find((x) => x.net === net);
@@ -905,15 +1033,18 @@
     if (!r) {
       hintEl.textContent = '';
       hintEl.className = 'rail-hint';
+      syncRailProvenanceChips();
       return;
     }
     // Reset cleanly on every rail switch so stale values never linger
+    delete $('inputVoltage').dataset.userEdited;
     $('inputVoltage').value = (r.nominal_voltage_v && Number(r.nominal_voltage_v) > 0)
       ? String(r.nominal_voltage_v)
       : '3.3';
     $('inputCurrent').value = (r.max_current_a && Number(r.max_current_a) > 0)
       ? String(r.max_current_a)
       : '';
+    syncRailProvenanceChips();
 
     const parts = [];
     const srcs = Array.isArray(r.source_refs) ? r.source_refs : [];

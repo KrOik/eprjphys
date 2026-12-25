@@ -175,7 +175,13 @@
     setMetricCatalog(payload) {
       if (!payload || typeof payload !== 'object') return;
       if (Array.isArray(payload.rules)) {
-        state.ruleCatalog = Object.fromEntries(payload.rules.map((rule) => [rule.code, rule]));
+        const cleanText = typeof stripStandardCitations === 'function' ? stripStandardCitations : (x) => String(x || '');
+        state.ruleCatalog = Object.fromEntries(payload.rules.map((rule) => {
+          if (rule && typeof rule === 'object' && rule.why) {
+            return [rule.code, Object.assign({}, rule, { why: cleanText(rule.why) })];
+          }
+          return [rule.code, rule];
+        }));
         state.ruleAliases = payload.rule_aliases || {};
       }
       if (payload.metrics && typeof payload.metrics === 'object') {

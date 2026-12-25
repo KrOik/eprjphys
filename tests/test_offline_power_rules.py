@@ -265,29 +265,32 @@ def test_power_switch_and_external_source_end_to_end():
 
 
 @pytest.mark.parametrize(
-    ("value", "net", "kind", "expected_a", "expected_tag"),
+    ("value", "net", "kind", "expected_a", "expected_conf", "expected_tag"),
     [
-        ("RK3588", "VDD_CPU_BIG0", "mcu_soc", 0.5, "SoC/AP core prior"),
-        ("XC7Z030", "VCCAUX_1V8", "mcu_soc", 0.35, "SoC/FPGA logic prior"),
-        ("MT53E1G32D2FW-LPDDR4", "VDD2_DDR", "transceiver_ic", 0.25, "DDR memory prior"),
-        ("ESP32-S3-WROOM", "3V3", "mcu_soc", 0.12, "Wi-Fi/BLE RF prior"),
-        ("CH592F", "3V3", "mcu_soc", 0.12, "Wi-Fi/BLE RF prior"),
-        ("RTL8211F", "3V3_PHY", "transceiver_ic", 0.08, "Ethernet PHY prior"),
-        ("ES8388", "AUD_3V3", "transceiver_ic", 0.06, "audio codec/amp prior"),
-        ("STM32F407VGT6", "3V3", "mcu_soc", 0.035, "MCU active prior"),
-        ("CH340C", "3V3", "transceiver_ic", 0.02, "USB-UART/bridge prior"),
-        ("W25Q128JV", "3V3", "transceiver_ic", 0.015, "SPI Flash/memory prior"),
-        ("INA226AIDGSR", "3V3", "transceiver_ic", 0.005, "logic/analog/sensor prior"),
-        ("GS8558-SR", "3V3", "transceiver_ic", 0.005, "logic/analog/sensor prior"),
+        ("RK3588", "VDD_CPU_BIG0", "mcu_soc", 0.5, "low", "SoC/AP core prior"),
+        ("XC7Z030", "VCCAUX_1V8", "mcu_soc", 0.35, "low", "SoC/FPGA logic prior"),
+        ("MT53E1G32D2FW-LPDDR4", "VDD2_DDR", "transceiver_ic", 0.25, "low", "DDR memory prior"),
+        ("ESP32-S3-WROOM", "3V3", "mcu_soc", 0.12, "low", "Wi-Fi/BLE RF prior"),
+        ("CH592F", "3V3", "mcu_soc", 0.12, "low", "Wi-Fi/BLE RF prior"),
+        ("RTL8211F", "3V3_PHY", "transceiver_ic", 0.135, "high", "RTL8211F"),
+        ("ES8388", "AUD_3V3", "transceiver_ic", 0.06, "low", "audio codec/amp prior"),
+        ("STM32F407VGT6", "3V3", "mcu_soc", 0.059, "high", "STM32F407"),
+        ("CH340C", "3V3", "transceiver_ic", 0.012, "high", "CH340"),
+        ("W25Q128JV", "3V3", "transceiver_ic", 0.015, "high", "W25Q"),
+        ("INA226AIDGSR", "3V3", "transceiver_ic", 0.005, "low", "logic/analog/sensor prior"),
+        ("GS8558-SR", "3V3", "transceiver_ic", 0.005, "low", "logic/analog/sensor prior"),
     ],
 )
-def test_refined_load_current_priors(value, net, kind, expected_a, expected_tag):
+def test_refined_load_current_priors(
+    value, net, kind, expected_a, expected_conf, expected_tag
+):
     part = _make_part("U1", value, [("VDD", net), ("GND", "GND")], kind=kind)
     row, conf, note = _load(part, net, "GND", 1)
     assert row["current_a"] == pytest.approx(expected_a)
-    assert conf == "low"
+    assert conf == expected_conf
     assert expected_tag in note
-    assert "power-intent.yaml" in note
+    if expected_conf == "low":
+        assert "power-intent.yaml" in note
 
 
 def test_generic_header_without_power_attrs_not_promoted():

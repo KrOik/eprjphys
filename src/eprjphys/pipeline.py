@@ -830,6 +830,11 @@ def intent_to_dict(
             "voltage_inferred": r.voltage_inferred,
             "supply_limit_a": r.supply_limit_a,
             "load_limits_a": dict(r.load_limits_a),
+            "suggested_current_a": (
+                quantize_float(r.suggested_current_a, PREC_A)
+                if r.suggested_current_a is not None
+                else None
+            ),
             "optional_load_refs": list(r.optional_load_refs),
             "source_refs": list(dict.fromkeys(r.source_refs)),
             "load_refs": list(dict.fromkeys(r.load_refs)),
@@ -837,6 +842,16 @@ def intent_to_dict(
             "decoupling_cap_refs": list(dict.fromkeys(r.decoupling_cap_refs)),
             "confirmed": bool(r.confirmed),
         }
+        if r.field_provenance:
+            item["field_provenance"] = dict(r.field_provenance)
+        sugg_i = getattr(r, "suggested_current_a", None)
+        if sugg_i is not None:
+            sugg_q = quantize_float(sugg_i, PREC_A)
+            if sugg_q is not None:
+                item["suggested_current_a"] = sugg_q
+        rail_fp = getattr(r, "field_provenance", None)
+        if isinstance(rail_fp, Mapping) and rail_fp:
+            item["field_provenance"] = dict(rail_fp)
         if include_notes and r.note:
             item["note"] = r.note
 
@@ -874,6 +889,20 @@ def intent_to_dict(
             "confirmed": bool(d.confirmed),
             "note": d.note if include_notes else "",
         }
+        if d.estimated_dissipation_w is not None:
+            d_item["estimated_dissipation_w"] = quantize_float(d.estimated_dissipation_w, PREC_W)
+        if d.power_source:
+            d_item["power_source"] = d.power_source
+        if d.power_confidence:
+            d_item["power_confidence"] = d.power_confidence
+        if d.power_basis:
+            d_item["power_basis"] = d.power_basis
+        if d.thermal_source:
+            d_item["thermal_source"] = d.thermal_source
+        if d.thermal_basis:
+            d_item["thermal_basis"] = d.thermal_basis
+        if d.field_provenance:
+            d_item["field_provenance"] = dict(d.field_provenance)
         if d.package_family and d.package_family.strip():
             d_item["package_family"] = d.package_family.strip()
         if d.theta_jb_c_per_w is not None:
@@ -891,6 +920,24 @@ def intent_to_dict(
                 quantize_float(d.footprint_size_mm[0], PREC_MM),
                 quantize_float(d.footprint_size_mm[1], PREC_MM),
             ]
+        est_w = getattr(d, "estimated_dissipation_w", None)
+        if est_w is not None:
+            est_q = quantize_float(est_w, PREC_W)
+            if est_q is not None:
+                d_item["estimated_dissipation_w"] = est_q
+        for skey in (
+            "power_source",
+            "power_confidence",
+            "power_basis",
+            "thermal_source",
+            "thermal_basis",
+        ):
+            sval = getattr(d, skey, None)
+            if isinstance(sval, str) and sval.strip():
+                d_item[skey] = sval.strip()
+        dev_fp = getattr(d, "field_provenance", None)
+        if isinstance(dev_fp, Mapping) and dev_fp:
+            d_item["field_provenance"] = dict(dev_fp)
         devices_list.append(d_item)
 
     out: dict[str, Any] = {
@@ -976,6 +1023,12 @@ def intent_from_dict(
                 "optional_load_refs": [str(r) for r in raw_r.get("optional_load_refs") or []],
                 "decoupling_cap_refs": list(dict.fromkeys(cap_refs)),
             }
+            sugg_raw = raw_r.get("suggested_current_a")
+            if sugg_raw is not None and "suggested_current_a" in rail_fields:
+                kwargs["suggested_current_a"] = float(sugg_raw)
+            raw_rfp = raw_r.get("field_provenance")
+            if isinstance(raw_rfp, Mapping) and raw_rfp and "field_provenance" in rail_fields:
+                kwargs["field_provenance"] = dict(raw_rfp)
             if raw_r.get("note"):
                 kwargs["note"] = str(raw_r["note"])
 
@@ -1026,6 +1079,7 @@ def intent_from_dict(
             if isinstance(raw_pkg, str) and raw_pkg.strip():
                 dkw["package_family"] = raw_pkg.strip()
             for fkey in (
+                "estimated_dissipation_w",
                 "theta_jb_c_per_w",
                 "theta_jc_c_per_w",
                 "heatsink_rth_c_per_w",
@@ -1036,6 +1090,19 @@ def intent_from_dict(
                     fval = raw_d.get("t_j_max_c")
                 if fval is not None:
                     dkw[fkey] = float(fval)
+            for skey in (
+                "power_source",
+                "power_confidence",
+                "power_basis",
+                "thermal_source",
+                "thermal_basis",
+            ):
+                sval = raw_d.get(skey)
+                if isinstance(sval, str) and sval.strip():
+                    dkw[skey] = sval.strip()
+            raw_dfp = raw_d.get("field_provenance")
+            if isinstance(raw_dfp, Mapping) and raw_dfp:
+                dkw["field_provenance"] = dict(raw_dfp)
             raw_layer = raw_d.get("layer")
             if not (isinstance(raw_layer, str) and raw_layer.strip()):
                 raw_layer = raw_d.get("mounting_side")
@@ -1098,6 +1165,7 @@ def intent_from_dict(
                 rdict["efficiency_pct"] = eff * 100.0 if 0.0 < eff <= 1.0 else eff
             cleaned_regs.append({k: v for k, v in rdict.items() if k in reg_fields})
         ext_payload["regulators"] = cleaned_regs
+    load_prov_from_items: dict[str, dict[str, Any]] = {}
     if isinstance(ext_payload.get("loads"), Sequence) and not isinstance(
         ext_payload["loads"], (str, bytes)
     ):
@@ -1116,6 +1184,11 @@ def intent_from_dict(
                 and ldict.get("tolerance_pct") is not None
             ):
                 ldict["dc_tolerance"] = f"{ldict['tolerance_pct']}%"
+            raw_lfp = ldict.get("field_provenance")
+            l_ref = str(ldict.get("refdes") or "").strip()
+            l_net = str(ldict.get("net") or "").strip()
+            if isinstance(raw_lfp, Mapping) and raw_lfp and l_ref and l_net:
+                load_prov_from_items[f"{l_ref}.{l_net}"] = dict(raw_lfp)
             cleaned_loads.append({k: v for k, v in ldict.items() if k in load_fields})
         ext_payload["loads"] = cleaned_loads
 
@@ -1124,6 +1197,22 @@ def intent_from_dict(
         setattr(
             intent, key, getattr(extra if key in data or base_intent is None else base_intent, key)
         )
+    if load_prov_from_items:
+        analysis_copy = dict(intent.analysis) if isinstance(intent.analysis, Mapping) else {}
+        inf_copy = (
+            dict(analysis_copy["inference"])
+            if isinstance(analysis_copy.get("inference"), Mapping)
+            else {}
+        )
+        lp_copy = (
+            dict(inf_copy["load_provenance"])
+            if isinstance(inf_copy.get("load_provenance"), Mapping)
+            else {}
+        )
+        lp_copy.update(load_prov_from_items)
+        inf_copy["load_provenance"] = lp_copy
+        analysis_copy["inference"] = inf_copy
+        intent.analysis = analysis_copy
     return intent, extra_rail_fields
 
 
@@ -1416,6 +1505,43 @@ def inspect_rail_roles(
         extra_rail_fields=extra_rail_fields,
     )
 
+    inf = intent.analysis.get("inference", {}) if isinstance(intent.analysis, Mapping) else {}
+    raw_defaults = inf.get("role_defaults", {}) if isinstance(inf, Mapping) else {}
+    net_defaults = raw_defaults.get(target_net) if isinstance(raw_defaults, Mapping) else None
+    if not isinstance(net_defaults, Mapping):
+        from eprjphys.core.power_draft import populate_rail_role_defaults
+
+        temp_intent = replace(intent, analysis=dict(intent.analysis or {}))
+        if matching is None:
+            temp_intent = replace(
+                temp_intent,
+                rails=[
+                    *temp_intent.rails,
+                    PowerRailIntent(
+                        net=target_net,
+                        nominal_voltage_v=nom_v,
+                        source_refs=list(src_refs),
+                        load_refs=list(snk_refs),
+                        decoupling_cap_refs=list(cap_refs),
+                    ),
+                ],
+            )
+        computed = populate_rail_role_defaults(temp_intent, board, None)
+        net_defaults = computed.get(target_net, {})
+
+    est_load_curr = dict(net_defaults.get("load_currents_a") or {})
+    est_load_lim = dict(net_defaults.get("load_limits_a") or {})
+    est_load_sources = dict(net_defaults.get("load_sources") or {})
+    est_load_bases = dict(net_defaults.get("load_bases") or {})
+    from eprjphys.core.power_draft import compute_relative_load_weights
+
+    est_weights = compute_relative_load_weights(
+        list(snk_refs),
+        {**est_load_curr, **sc},
+        sw,
+    )
+    src_roles_meta = dict(net_defaults.get("source_roles") or {})
+
     components: list[dict[str, Any]] = []
     for ref in all_refs:
         if ref in src_set:
@@ -1426,19 +1552,57 @@ def inspect_rail_roles(
             role = "decoupling"
         else:
             role = "ignore"
+        s_meta = src_roles_meta.get(ref) if isinstance(src_roles_meta.get(ref), Mapping) else {}
         components.append(
             {
                 "refdes": ref,
                 "role": role,
                 "pad_count": pad_counts[ref],
                 "current_a": quantize_float(sc[ref], PREC_A) if ref in sc else None,
+                "estimated_current_a": (
+                    quantize_float(est_load_curr[ref], PREC_A)
+                    if ref in est_load_curr and est_load_curr[ref] is not None
+                    else None
+                ),
+                "limit_a": (
+                    quantize_float(matching.load_limits_a[ref], PREC_A)
+                    if matching and ref in matching.load_limits_a
+                    else None
+                ),
+                "estimated_limit_a": (
+                    quantize_float(est_load_lim[ref], PREC_A)
+                    if ref in est_load_lim and est_load_lim[ref] is not None
+                    else None
+                ),
                 "weight": quantize_float(sw[ref], 4) if ref in sw else None,
+                "estimated_weight": (
+                    quantize_float(est_weights[ref], 4)
+                    if ref in est_weights and est_weights[ref] is not None
+                    else 1.0
+                ),
+                "current_source": est_load_sources.get(ref),
+                "current_basis": est_load_bases.get(ref),
+                "source_label_zh": s_meta.get("label_zh"),
+                "source_rating_a": (
+                    quantize_float(s_meta["rating_a"], PREC_A)
+                    if s_meta.get("rating_a") is not None
+                    else None
+                ),
+                "source_provenance": (
+                    {
+                        "source": s_meta.get("source") or "heuristic_default",
+                        "basis": s_meta.get("basis") or "",
+                    }
+                    if s_meta
+                    else None
+                ),
                 "dissipation_w": (
                     quantize_float(dev_powers[ref], PREC_W) if ref in dev_powers else None
                 ),
             }
         )
 
+    est_supply_a = net_defaults.get("supply_limit_a")
     return {
         "net": target_net,
         "source_refs": sorted(dict.fromkeys(src_refs)),
@@ -1451,7 +1615,21 @@ def inspect_rail_roles(
         ),
         "role_source": matching.role_source if matching else "heuristic",
         "supply_limit_a": matching.supply_limit_a if matching else None,
+        "estimated_supply_limit_a": (
+            _q0(est_supply_a, PREC_A) if est_supply_a is not None else None
+        ),
+        "supply_source": net_defaults.get("supply_source") or "heuristic_default",
+        "supply_basis": net_defaults.get("supply_basis") or "",
         "load_limits_a": dict(matching.load_limits_a) if matching else {},
+        "estimated_load_limits_a": {
+            k: _q0(v, PREC_A) for k, v in sorted(est_load_lim.items()) if v is not None
+        },
+        "estimated_load_currents_a": {
+            k: _q0(v, PREC_A) for k, v in sorted(est_load_curr.items()) if v is not None
+        },
+        "estimated_sink_weights": {
+            k: _q0(v, 4) for k, v in sorted(est_weights.items()) if v is not None
+        },
         "optional_load_refs": list(matching.optional_load_refs) if matching else [],
         "confirmed": bool(matching and matching.confirmed),
         "max_ir_drop_mv": _q0(max_drop_mv, PREC_MV),
@@ -5454,7 +5632,7 @@ def run_patch(
     return result
 
 
-_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=4)
+_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=5)
 
 
 def _resolve_file_intent(
@@ -5526,12 +5704,121 @@ def run_integrity(board_or_path, action, *, config=None, intent=None, intent_pat
     return seal_structured_dict(dict(ok=True, **result), build_payload())
 
 
-def preview_hydrate(files, intent, edits):
+def _merge_missing_autofill(base: PowerIntent, fresh: PowerIntent) -> PowerIntent:
+    """Fill missing unconfirmed regulators/loads/series_links/models/analysis from a board draft."""
+    merged = deepcopy(base)
+    reg_keys = {(r.refdes, r.output_net) for r in merged.regulators}
+    for r in fresh.regulators:
+        if (r.refdes, r.output_net) not in reg_keys:
+            merged.regulators.append(deepcopy(r))
+            reg_keys.add((r.refdes, r.output_net))
+
+    load_keys = {(item.refdes, item.net) for item in merged.loads}
+    for item in fresh.loads:
+        if (item.refdes, item.net) not in load_keys:
+            merged.loads.append(deepcopy(item))
+            load_keys.add((item.refdes, item.net))
+
+    link_keys = {(s.refdes, s.output_net) for s in merged.series_links}
+    for s in fresh.series_links:
+        if (s.refdes, s.output_net) not in link_keys:
+            merged.series_links.append(deepcopy(s))
+            link_keys.add((s.refdes, s.output_net))
+
+    rail_nets = {r.net for r in merged.rails}
+    for r in fresh.rails:
+        if r.net not in rail_nets:
+            merged.rails.append(deepcopy(r))
+            rail_nets.add(r.net)
+
+    fresh_caps = (
+        fresh.models.get("capacitors") if isinstance(fresh.models, Mapping) else None
+    )
+    if isinstance(fresh_caps, Mapping) and fresh_caps:
+        merged_models = dict(merged.models) if isinstance(merged.models, Mapping) else {}
+        cur_caps = (
+            dict(merged_models["capacitors"])
+            if isinstance(merged_models.get("capacitors"), Mapping)
+            else {}
+        )
+        for cref, cspec in fresh_caps.items():
+            if cref not in cur_caps:
+                cur_caps[cref] = deepcopy(cspec)
+        merged_models["capacitors"] = cur_caps
+        merged.models = merged_models
+
+    if isinstance(fresh.analysis, Mapping) and fresh.analysis:
+        merged_analysis = dict(merged.analysis) if isinstance(merged.analysis, Mapping) else {}
+        if "inference" in fresh.analysis and "inference" not in merged_analysis:
+            merged_analysis["inference"] = deepcopy(fresh.analysis["inference"])
+        if "switchers" in fresh.analysis and not merged_analysis.get("switchers"):
+            merged_analysis["switchers"] = deepcopy(fresh.analysis["switchers"])
+        merged.analysis = merged_analysis
+    return merged
+
+
+def preview_autofill(
+    board_or_path,
+    *,
+    intent: PowerIntent | None = None,
+    edits: Mapping[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
+    pinout: Any = None,
+    draft_intent: PowerIntent | None = None,
+):
+    """Return calibrated PI auto-fill preview without running full EM solves."""
+    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.solvers.integrity import autofill_preview
+
+    board = _ensure_board(board_or_path)
+    base = intent_from_dict(edits, base_intent=intent)[0] if isinstance(edits, Mapping) else intent
+    fresh = draft_intent
+    if fresh is None and (
+        base is None or not base.auto_inferred or not (base.regulators and base.loads)
+    ):
+        fresh = draft_power_intent_from_board(board, pinout=pinout)
+
+    if base is None:
+        effective = (
+            fresh if fresh is not None else draft_power_intent_from_board(board, pinout=pinout)
+        )
+    elif fresh is not None and fresh is not base:
+        effective = _merge_missing_autofill(base, fresh)
+    else:
+        effective = base
+
+    preview = autofill_preview(board, intent=effective, config=config)
+    intent_dict = intent_to_dict(effective, include_notes=True)
+    return seal_structured_dict(
+        dict(ok=True, **preview, intent=intent_dict, draft_intent=intent_dict),
+        build_payload(),
+    )
+
+
+def preview_hydrate(
+    files,
+    intent,
+    edits,
+    *,
+    board: BoardGeometry | Path | str | None = None,
+    config: Mapping[str, Any] | None = None,
+    pinout: Any = None,
+    draft_intent: PowerIntent | None = None,
+):
     """Return an unconfirmed study draft without persisting edits to the board."""
     from eprjphys.adapters.pdn_importers import hydrate_texts
     from eprjphys.core.telemetry import get_telemetry_tracker
     from eprjphys.core.watermark import build_payload, seal_structured_dict
 
+    if (files is None or files == []) and board is not None:
+        return preview_autofill(
+            board,
+            intent=intent,
+            edits=edits,
+            config=config,
+            pinout=pinout,
+            draft_intent=draft_intent,
+        )
     if (
         not isinstance(files, list)
         or not 1 <= len(files) <= 128

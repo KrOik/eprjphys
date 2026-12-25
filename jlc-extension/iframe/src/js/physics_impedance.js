@@ -170,7 +170,7 @@
   function passBadgeHtml(passed, isReferenceOnly) {
     if (passed) return '<span class="cell-sub">通过</span>';
     if (isReferenceOnly) {
-      return '<span class="badge info" title="低速控制/调试信号，50 Ω 仅供参考，通常无需按高速阻抗改线">参考</span>';
+      return '<span class="badge info" title="低速控制/调试信号，通常无需按 50 Ω 改线">参考</span>';
     }
     return '<span class="badge err">超标</span>';
   }
@@ -382,7 +382,7 @@
 
     body.innerHTML =
       metaBar + seHtml + dpHtml +
-      '<div class="disclaimer">阻抗为二维闭式截面估算（微带线 / 带状线 / 共面波导），用于布线前快速预检；签核请使用专业 2D/3D 场求解器。</div>';
+      '<div class="disclaimer">基于二维闭式截面估算（微带线 / 带状线 / 共面波导），用于布线前预检。</div>';
     bindImpToolbar();
 
     if (typeof InspectableController !== 'undefined' && InspectableController) {
@@ -800,13 +800,13 @@
         '<label class="field-group"><span>求解器</span><select data-fb="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="bem">边界元</option><option value="fdm">有限差分</option></select></label>'+
         '<label class="field-group"><span>截面场引擎</span><select data-fb="field_backend" class="dx-select"><option value="auto" selected>自动</option><option value="bem">BEM</option><option value="fdm">FDM</option></select></label>'+
         '<label class="field-group"><span>分辨率</span><input type="number" class="num-input" style="width:50px;" data-fb="field_resolution" value="6" min="2" max="24" step="1"/></label>'+
-        '<label class="field-group"><span>叠层预设</span><input type="text" class="num-input" style="width:92px;" data-fb="stackup_preset" placeholder="默认叠层"/></label>'+
+        '<label class="field-group"><span>叠层预设</span><select data-fb="stackup_preset" class="dx-select" style="max-width:190px;"><option value="">自动识别叠层</option></select><span data-fb-preset-badge></span></label>'+
         '<label class="check-wrap"><input type="checkbox" data-fb="include_soldermask" checked/><span>计入阻焊</span></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="fabband">重算公差带</button>'+
       '</div>'+
       // Study 3: channel parameter bar (existing eqBar + profile + collapsible profile_overrides)
       '<div class="si-eq-bar" aria-label="接收机均衡与抖动设置">'+
-        '<label class="si-eq-field">接口规范 <select data-ch="profile">'+profileOptsHtml+'</select></label>'+
+        '<label class="si-eq-field">接口规范 <select data-ch="profile">'+profileOptsHtml+'</select><span data-ch-auto-profile></span></label>'+
         '<label class="si-eq-field">均衡 <select data-eq="equalization"><option value="auto" selected>自动 CTLE + DFE</option><option value="off">关闭均衡</option></select></label>'+
         '<label class="si-eq-field">CTLE 上限 (dB) <input type="number" class="si-eq-num" data-eq="ctle_max_db" value="6" min="0" max="24" step="1"/></label>'+
         '<label class="si-eq-field">DFE 抽头 <input type="number" class="si-eq-num" data-eq="dfe_taps" value="3" min="0" max="8" step="1"/></label>'+
@@ -882,7 +882,86 @@
     if (groups.length) picker.value = '0';
     const labelPicker = () => { picker.title = picker.selectedOptions?.[0]?.textContent || ''; };
     labelPicker();
+    // Populate fabband stackup preset selector lazily (from fabband r.stackups or GET /api/v1/stackup/presets on focus)
+    const fbPresetSel = panel.querySelector('[data-fb="stackup_preset"]');
+    const fbPresetBadge = panel.querySelector('[data-fb-preset-badge]');
+    const populateFabStackupPresets = async (detectedId, opts) => {
+      if (!fbPresetSel) return;
+      const o = opts || {};
+      const layerCnt = (state.boardSummary && Array.isArray(state.boardSummary.layers))
+        ? state.boardSummary.layers.length
+        : (state.boardSummary?.counts?.copper_layers || 0);
+      const pref = detectedId || state.intentData?.stackup_preset || state.boardSummary?.stackup_preset || '';
+      if (o.fetchRemote && !Array.isArray(state._stackupPresetsCache) && typeof bridgeRequest === 'function' && state.connected !== false) {
+        try {
+          const resp = await bridgeRequest('/api/v1/stackup/presets', 'GET', null, { timeoutMs: 8000 });
+          if (resp && Array.isArray(resp.presets)) state._stackupPresetsCache = resp.presets;
+        } catch (_e) { /* graceful offline fallback */ }
+      }
+      const fromStudy = Array.isArray(o.stackups)
+        ? o.stackups.filter((s) => s && s.preset).map((s) => ({ id: String(s.preset), label: String(s.label || s.preset) }))
+        : [];
+      const presets = Array.isArray(state._stackupPresetsCache) && state._stackupPresetsCache.length
+        ? state._stackupPresetsCache
+        : fromStudy;
+      const isEdited = Boolean(fbPresetSel.dataset && fbPresetSel.dataset.edited === 'true');
+      const curSelected = isEdited ? fbPresetSel.value : (pref || fbPresetSel.value || '');
+      let optsHtml = '<option value="">自动识别叠层</option>';
+      let matched = !curSelected;
+      for (const p of presets) {
+        if (!p || !p.id) continue;
+        const pid = String(p.id);
+        const matchLayer = !layerCnt || !p.layer_count || Number(p.layer_count) === Number(layerCnt);
+        if (!matchLayer && pid !== curSelected) continue;
+        const lbl = p.label && p.label !== pid ? (p.label + ' (' + pid + ')') : pid;
+        if (pid === curSelected) matched = true;
+        optsHtml += '<option value="' + esc(pid) + '"' + (pid === curSelected ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+      }
+      if (!matched && curSelected) {
+        optsHtml += '<option value="' + esc(curSelected) + '" selected>' + esc(curSelected) + '</option>';
+      }
+      fbPresetSel.innerHTML = optsHtml;
+      if (fbPresetBadge) {
+        const autoTag = detectedId || state.boardSummary?.stackup_preset || '';
+        fbPresetBadge.innerHTML = (autoTag && !isEdited && typeof EpProvenance !== 'undefined' && EpProvenance)
+          ? EpProvenance.pillHtml({ source: 'board_attribute', basis: '自动匹配叠层：' + autoTag })
+          : '';
+      }
+    };
+    if (fbPresetSel) {
+      fbPresetSel.onfocus = () => { populateFabStackupPresets('', { fetchRemote: true }); };
+      fbPresetSel.onchange = () => {
+        if (fbPresetSel.dataset) fbPresetSel.dataset.edited = fbPresetSel.value ? 'true' : '';
+        if (fbPresetBadge && typeof EpProvenance !== 'undefined' && EpProvenance) {
+          fbPresetBadge.innerHTML = fbPresetSel.value ? EpProvenance.pillHtml('user', { fallbackBasis: '用户选择叠层预设' }) : '';
+        }
+      };
+    }
+    const chAutoProfileEl = panel.querySelector('[data-ch-auto-profile]');
+    const updateChannelAutoProfileBadge = (laneOrProfile) => {
+      if (!chAutoProfileEl) return;
+      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      if (profSel && profSel.value) {
+        chAutoProfileEl.innerHTML = '';
+        return;
+      }
+      const prof = laneOrProfile && typeof laneOrProfile === 'object' ? (laneOrProfile.profile || laneOrProfile) : null;
+      const pName = prof && prof.name ? String(prof.name).trim() : '';
+      if (!pName) {
+        chAutoProfileEl.innerHTML = '';
+        return;
+      }
+      const pSrc = prof.source || prof.match_source || (pName.toLowerCase() === 'generic' ? 'heuristic_default' : 'interface_profile');
+      const pBasis = prof.basis || prof.reason || ('自动匹配接口规范：' + pName);
+      chAutoProfileEl.innerHTML = (typeof EpProvenance !== 'undefined' && EpProvenance)
+        ? EpProvenance.pillHtml({ source: pSrc, basis: pBasis }, { label: pName })
+        : '<span class="ep-prov-pill ep-prov-derived" title="' + esc(pBasis) + '">' + esc(pName) + '</span>';
+    };
     const eqBar = panel.querySelector('.si-eq-bar');
+    if (eqBar) {
+      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      if (profSel) profSel.onchange = () => updateChannelAutoProfileBadge(null);
+    }
     const foilBar = panel.querySelector('[data-foil-options]');
     const foilSel = foilBar.querySelector('[data-ch="roughness"]');
     const lawSel = foilBar.querySelector('[data-ch="roughness_model"]');
@@ -1026,6 +1105,19 @@
       return out;
     };
     const main = panel.querySelector('.si-results');
+    // Scroll only the study's own workspace. An automatic readiness check must
+    // leave the study picker visible, and a closed study must stay closed.
+    function revealStudyResult(opts) {
+      if (!panel.open || !host.clientHeight || opts?.triggerSource === 'auto') return;
+      const root = host.closest?.('.ws-phy-root');
+      if (root?.clientHeight && root.scrollHeight > root.clientHeight) {
+        const area = root.getBoundingClientRect(), pane = host.getBoundingClientRect();
+        root.scrollTop += Math.min(pane.top - area.top, Math.max(0, pane.bottom - area.bottom));
+      }
+      const result = main.getBoundingClientRect();
+      const top = result.top - host.getBoundingClientRect().top - host.clientTop;
+      host.scrollTop += Math.min(top, Math.max(0, top + result.height - host.clientHeight));
+    }
     const progress = panel.querySelector('.si-progress');
     EDS.annotateTerms?.(panel);
     EDS.bindResultHover(main);
@@ -1106,6 +1198,7 @@
           if (recent.size > 4) recent.delete(recent.keys().next().value);
           if (!valid()) return;
           // A fresh container isolates the previous plot's resize observer.
+          updateChannelAutoProfileBadge(lane);
           detail.innerHTML = '<div class="si-lane-plots"></div>';
           GndCharts.mount(detail.firstElementChild, render => renderChannelLane(lane, plot(render), esc, num));
           EDS.annotateTerms?.(detail);
@@ -1134,6 +1227,115 @@
           bar.style.display = bar.dataset.studyBar === (action==='exposure'?'xtalk':action) ? 'flex' : 'none';
         }
       });
+    }
+    async function applySuggestedAutofill(suggestions) {
+      if (!state.boardToken || !Array.isArray(suggestions) || !suggestions.length) return;
+      const base = JSON.parse(JSON.stringify(state.intentData || { schema_version: '0.2', rails: [], devices: [], models: {} }));
+      base.rails = Array.isArray(base.rails) ? base.rails : [];
+      base.devices = Array.isArray(base.devices) ? base.devices : [];
+      base.models = base.models && typeof base.models === 'object' ? base.models : {};
+      base.models.capacitors = base.models.capacitors && typeof base.models.capacitors === 'object' ? base.models.capacitors : {};
+      let applied = 0;
+      const powerFields = new Set(['nominal_voltage_v', 'max_current_a', 'supply_limit_a', 'source_refs', 'load_refs']);
+      for (const s of suggestions) {
+        if (!s || !s.field || s.value == null || s.value === '') continue;
+        const cat = String(s.category || '').toLowerCase();
+        const target = String(s.target || '').trim();
+        const field = String(s.field || '').trim();
+        // IMPORTANT: Check capacitor rated_voltage_v BEFORE power category (readiness emits cap ratings under category='power').
+        if (field === 'rated_voltage_v' || field === 'rated_v' || cat === 'capacitor') {
+          if (!target) continue;
+          const cap = base.models.capacitors[target] || (base.models.capacitors[target] = {});
+          if (cap.confirmed === true && cap.rated_v != null) continue;
+          const rv = Number(s.value);
+          if (Number.isFinite(rv) && rv > 0) {
+            cap.rated_v = rv;
+            applied += 1;
+          }
+        } else if (field === 'stackup_preset' || cat === 'stackup') {
+          if (!base.stackup_preset && field === 'stackup_preset') {
+            base.stackup_preset = String(s.value);
+            applied += 1;
+          }
+        } else if (field === 'target_zdiff_ohm' || field === 'target_z0_ohm' || field === 'target_ohm' || cat === 'impedance') {
+          if (!target) continue;
+          const numVal = Number(s.value);
+          if (!Number.isFinite(numVal) || numVal <= 0) continue;
+          base.analysis = base.analysis && typeof base.analysis === 'object' ? base.analysis : {};
+          base.analysis.impedance_targets = base.analysis.impedance_targets && typeof base.analysis.impedance_targets === 'object'
+            ? base.analysis.impedance_targets : {};
+          const curTgt = base.analysis.impedance_targets[target] || {};
+          if (curTgt.confirmed === true && curTgt[field] != null) continue;
+          base.analysis.impedance_targets[target] = Object.assign({}, curTgt, {
+            [field]: numVal,
+            source: s.source || 'interface_profile',
+            basis: s.basis || '',
+            confirmed: false,
+          });
+          applied += 1;
+        } else if (field === 'interface_profile' || cat === 'channel') {
+          if (!target) continue;
+          base.analysis = base.analysis && typeof base.analysis === 'object' ? base.analysis : {};
+          base.analysis.interface_profiles = base.analysis.interface_profiles && typeof base.analysis.interface_profiles === 'object'
+            ? base.analysis.interface_profiles : {};
+          if (!base.analysis.interface_profiles[target]) {
+            base.analysis.interface_profiles[target] = String(s.value);
+            applied += 1;
+          }
+        } else if (powerFields.has(field) || cat === 'power') {
+          if (!target || !powerFields.has(field)) continue;
+          let rail = base.rails.find((r) => r && r.net === target);
+          if (!rail) {
+            rail = { net: target, confirmed: false };
+            base.rails.push(rail);
+          }
+          if (rail.confirmed === true && rail[field] != null && rail[field] !== '') continue;
+          rail[field] = s.value;
+          rail.confirmed = false;
+          applied += 1;
+        }
+      }
+      if (!applied) {
+        showBanner('所有可补齐项均已存在或已确认，无需覆盖。', 'info');
+        return;
+      }
+      try {
+        const body = { board_token: state.boardToken, intent: base, save_to_disk: false };
+        const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
+        if (resp && resp.intent) state.intentData = resp.intent;
+        else state.intentData = base;
+        state.intentDirty = true;
+        if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
+        if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
+        if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+          EpConfigBus.emitChange(['power_intent'], { source: 'readiness_autofill' });
+        }
+        showBanner('已一键智能补齐 ' + applied + ' 项参数（保持未确认草稿态，核对后可保存）。', 'ok');
+        if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
+      } catch (err) {
+        showErrorBanner(err, '一键智能补齐失败');
+      }
+    }
+    function findSuggestionForReadinessItem(it, suggestions) {
+      if (!it || !Array.isArray(suggestions) || !suggestions.length) return null;
+      const subj = String(it.subject || '').trim();
+      const miss = String(it.missing || '').trim();
+      const aliasMap = {
+        target_ohm: ['target_ohm', 'target_zdiff_ohm', 'target_z0_ohm'],
+        permittivity: ['stackup_preset', 'permittivity'],
+        loss_tangent: ['stackup_preset', 'loss_tangent'],
+        thickness_m: ['stackup_preset', 'thickness_m'],
+        rated_voltage_v: ['rated_voltage_v', 'rated_v'],
+        interface_profile: ['interface_profile'],
+      };
+      const fields = aliasMap[miss] || [miss];
+      const exact = suggestions.find((s) => s && String(s.target || '').trim() === subj && fields.includes(String(s.field || '').trim()));
+      if (exact) return exact;
+      if (['permittivity', 'loss_tangent', 'thickness_m'].includes(miss)) {
+        const stk = suggestions.find((s) => s && (String(s.field || '').trim() === 'stackup_preset' || String(s.category || '').toLowerCase() === 'stackup'));
+        if (stk) return stk;
+      }
+      return null;
     }
     async function dismissReadinessItem(itemKey) {
       if (!state.boardToken || !itemKey) return;
@@ -1203,7 +1405,6 @@
       if (action==='channel') Object.assign(config, readChannelEqConfig());
       const domain = ['readiness','hazards'].includes(action)?'board':action==='pdntarget'?'power':'signal';
       notify(action);
-      main.scrollTop = 0;
       main._mcOnRerender = null;
       statusEl.textContent = '';
       try {
@@ -1273,31 +1474,49 @@
           const reasons = {nominal_voltage_v:'额定电压',max_current_a:'最大电流',source_refs:'供电端',
             load_refs:'负载端',loss_tangent:'损耗角正切',permittivity:'介电常数',thickness_m:'介质厚度',
             rated_voltage_v:'电容耐压',target_ohm:'目标阻抗',interface_profile:'接口类型'};
-          if (r.ready) {
+          const suggestions = Array.isArray(r.suggested_autofill) ? r.suggested_autofill : [];
+          const autofillBarHtml = suggestions.length
+            ? '<div class="ep-autofill-bar" style="margin-bottom:6px;">' +
+                '<strong>可智能补齐 ' + suggestions.length + ' 项参数</strong>' +
+                '<span class="cell-sub">基于器件数据手册与功率树推断，不覆盖已确认配置</span>' +
+                '<button type="button" class="btn btn-xs btn-primary" data-rd-autofill="1">一键智能补齐</button>' +
+              '</div>'
+            : '';
+          if (r.ready && !suggestions.length) {
             main.innerHTML = '未发现缺失项。';
           } else {
             const items = (Array.isArray(r.items) ? r.items : []).filter(it =>
               !category.value || category.value === 'all' ||
               category.value === (it.missing === 'rated_voltage_v' ? 'capacitor' : it.category));
-            if (!items.length) {
+            if (!items.length && !suggestions.length) {
               main.textContent = '该类别没有待补参数。';
               return;
             }
-            main.innerHTML = '<table class="si-readiness-table"><thead><tr><th>对象</th><th>待补参数</th><th>操作</th></tr></thead><tbody>' +
-              items.map((it, idx) => {
-                const missKey = String(it.missing || '');
-                const dismissKey = it.id || it.dismiss_key;
-                const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
-                return '<tr data-params="' + esc((it.source === 'estimate' ? '推断项' : '板级参数') + ' · ' + missKey) + '">' +
-                  '<td class="mono">' + esc(it.subject || '') + '</td>' +
-                  '<td>' + esc(reasons[missKey] || missKey) + '</td>' +
-                  '<td style="white-space:nowrap;">' +
-                    '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '">去补齐</button> ' +
-                    (it.dismissible && dismissKey ? '<button type="button" class="btn btn-xs btn-ghost" data-rd-dismiss="' + esc(dismissKey) + '" data-rd-idx="' + idx + '">豁免推断项</button>' : '') +
-                  '</td>' +
-                '</tr>';
-              }).join('') +
-              '</tbody></table>';
+            main.innerHTML = autofillBarHtml + (items.length
+              ? '<table class="si-readiness-table"><thead><tr><th>对象</th><th>待补参数</th><th>智能建议</th><th>操作</th></tr></thead><tbody>' +
+                items.map((it, idx) => {
+                  const missKey = String(it.missing || '');
+                  const dismissKey = it.id || it.dismiss_key;
+                  const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
+                  const sug = findSuggestionForReadinessItem(it, suggestions);
+                  const sugHtml = sug
+                    ? '<span class="mono">' + esc(String(sug.value)) + '</span>' +
+                      (typeof EpProvenance !== 'undefined' && EpProvenance ? EpProvenance.pillHtml(sug) : '')
+                    : '<span class="cell-sub">—</span>';
+                  return '<tr data-params="' + esc((it.source === 'estimate' ? '推断项' : '板级参数') + ' · ' + missKey) + '">' +
+                    '<td class="mono">' + esc(it.subject || '') + '</td>' +
+                    '<td>' + esc(reasons[missKey] || missKey) + '</td>' +
+                    '<td>' + sugHtml + '</td>' +
+                    '<td style="white-space:nowrap;">' +
+                      '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '">去补齐</button> ' +
+                      (it.dismissible && dismissKey ? '<button type="button" class="btn btn-xs btn-ghost" data-rd-dismiss="' + esc(dismissKey) + '" data-rd-idx="' + idx + '">豁免推断项</button>' : '') +
+                    '</td>' +
+                  '</tr>';
+                }).join('') +
+                '</tbody></table>'
+              : '<div class="cell-sub">该类别无硬性缺失项。</div>');
+            const afBtn = main.querySelector('[data-rd-autofill]');
+            if (afBtn) afBtn.onclick = () => applySuggestedAutofill(suggestions);
             main.querySelectorAll('[data-rd-fix]').forEach((btn) => {
               btn.onclick = () => {
                 const node = btn.getAttribute('data-rd-fix') || 'pi_intent_full';
@@ -1309,6 +1528,9 @@
             });
           }
         } else if (action==='fabband') {
+          if (r.detected_preset || r.stackup_preset || (Array.isArray(r.stackups) && r.stackups.length)) {
+            populateFabStackupPresets(r.detected_preset || r.stackup_preset || '', { stackups: r.stackups });
+          }
           const rows = [...(r.single_ended||[]),...(r.diff_pairs||[])].filter(c=>c.fab_band);
           const status = {inside:'带内',band_leaves:'公差越界',nominal_outside:'标称越界'};
           main.innerHTML = '<label>制程合成 <select><option value="wc">最坏情况</option><option value="rss">均方根</option></select></label><div></div>'+
@@ -1332,10 +1554,12 @@
           if (r.section) drawSection(main,r.section,notify);
         } else if (action==='channel') {
           const lanes = Array.isArray(r.lanes) ? r.lanes : [];
+          if (lanes.length) updateChannelAutoProfileBadge(lanes[0]);
           if (lanes.length > 1) {
             await showLanePicker(r, plotWith, isCurrent, () => {
               if (state.analysisCache?.get(key)?.data === slot) state.analysisCache.delete(key);
             });
+            if (isCurrent()) revealStudyResult(opts);
             return;
           }
           const skipped = Array.isArray(r.skipped) ? r.skipped : [];
@@ -1372,7 +1596,10 @@
           });
         } else if (action==='xtalk'||action==='exposure') {
           const near=r.proximity||[];
-          main.innerHTML = '<p>耦合段 '+esc(r.count)+' · 告警 '+esc(r.warning_count||0)+' · 未列出 '+esc(r.omitted||0)+'</p>'+
+          const vAggPill = (r.v_aggressor_source && typeof EpProvenance !== 'undefined' && EpProvenance)
+            ? (' · 干扰摆幅 ' + (r.v_aggressor_v != null ? num(r.v_aggressor_v) + ' V' : '') + EpProvenance.pillHtml({ source: r.v_aggressor_source, basis: r.v_aggressor_basis || '' }))
+            : '';
+          main.innerHTML = '<p>耦合段 '+esc(r.count)+' · 告警 '+esc(r.warning_count||0)+' · 未列出 '+esc(r.omitted||0)+vAggPill+'</p>'+
             (r.count ? grid(['受扰线','干扰线','近端 %','远端 %','并行 mm','间距 mm','边沿 ps','近端 mV'],
             r.segments.map(t=>[t.victim,t.aggressor,num(t.next_pct),num(t.fext_pct),num(t.length_mm),t.gap_mm==null?'—':num(t.gap_mm),
               (t.rise_ps??'—')+(t.edge_source==='fallback'?' 默认':''),t.next_mv==null?'—':num(t.next_mv)])) : '未找到符合平行耦合模型的走线段。')+
@@ -1414,6 +1641,7 @@
             num(m.max_error_db),m.within_budget?'通过':'超出']));
         }
         EDS.annotateTerms?.(main);
+        revealStudyResult(opts);
       } catch (err) {
         if (isCurrent()) {
           if (err?.cancelled || err?.name === 'AbortError') {

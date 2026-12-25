@@ -1,4 +1,255 @@
   // ===== Phase 2: Visual Boundary Condition Editor & power-intent.yaml =====
+  const ROLE_NICE_CURRENT_STEPS = [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.5, 0.8, 1, 1.5, 2, 3, 5, 8, 10, 15, 20, 30, 50];
+
+  function snapNiceRoleCurrent(val, minVal = 0.02) {
+    const target = Math.max(minVal, Number(val) || minVal);
+    for (const step of ROLE_NICE_CURRENT_STEPS) {
+      if (step >= target - 1e-9) return step;
+    }
+    return Number(target.toPrecision(3));
+  }
+
+  function fmtRoleNum(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return String(Number(num.toPrecision(4)));
+  }
+
+  function findPcbComponentMeta(ref) {
+    const list = state.pcbScene && Array.isArray(state.pcbScene.components) ? state.pcbScene.components : [];
+    return list.find((c) => c && (c.refdes === ref || c.ref === ref)) || null;
+  }
+
+  function estimateClientSinkDefaults(ref, net, vRail) {
+    const meta = findPcbComponentMeta(ref) || {};
+    const desc = [ref, meta.model, meta.part_name, meta.value, meta.package, meta.footprint_name, meta.footprint, meta.description]
+      .filter(Boolean).join(' ');
+    const upperNet = String(net || '').toUpperCase();
+    if (/WS281\d|SK6812|APA102|XL-1010RGB|XL-1615RGB/i.test(desc)) {
+      return { cur: 0.015, lim: 0.06, source: 'heuristic_default', basis: 'RGB 灯珠典型电流 15 mA（上限 60 mA）' };
+    }
+    if (/^LED\d/i.test(ref) || /(?<![A-Z])LED[-_ ]?(?:SMD|TH|0[2468]0[1235]|1206)|发光二极管|指示灯/i.test(desc)) {
+      return { cur: 0.005, lim: 0.02, source: 'heuristic_default', basis: '指示灯默认电流 5 mA（上限 20 mA）' };
+    }
+    if (/^(?:BZ|BUZ|BUZZER|LS|SPK)\d/i.test(ref) || /BUZZER|蜂鸣器|扬声器/i.test(desc)) {
+      return { cur: 0.03, lim: 0.06, source: 'heuristic_default', basis: '蜂鸣器默认电流 30 mA（上限 60 mA）' };
+    }
+    if (/^(?:RLY|RELAY)\d/i.test(ref) || /RELAY|继电器/i.test(desc)) {
+      return { cur: 0.04, lim: 0.08, source: 'heuristic_default', basis: '继电器线圈默认电流 40 mA（上限 80 mA）' };
+    }
+    if (/^(?:OC|OPT)\d/i.test(ref) || /PC817|EL817|TLP\d{3,4}|光耦/i.test(desc)) {
+      return { cur: 0.005, lim: 0.02, source: 'heuristic_default', basis: '光耦支路默认电流 5 mA（上限 20 mA）' };
+    }
+    if (/^(?:OLED|LCD|TFT|DISP)\d/i.test(ref) || /OLED|TFT|显示屏/i.test(desc)) {
+      return { cur: 0.04, lim: 0.15, source: 'heuristic_default', basis: '显示模块默认电流 40 mA（上限 150 mA）' };
+    }
+    if (/^(?:OSC|Y|X)\d/i.test(ref)) {
+      return { cur: 0.008, lim: 0.02, source: 'heuristic_default', basis: '有源晶振默认电流 8 mA（上限 20 mA）' };
+    }
+    if (/^(?:Q|M|VT)\d/i.test(ref)) {
+      return { cur: 0.02, lim: 0.1, source: 'heuristic_default', basis: '晶体管/开关支路默认电流 20 mA（上限 100 mA）' };
+    }
+    if (/^(?:J|H|HDR|CN|CON|P|FPC|USB)\d/i.test(ref)) {
+      if (upperNet.endsWith('VBAT')) {
+        return { cur: 0.001, lim: 0.02, source: 'heuristic_default', basis: '备份电池接口默认电流 1 mA' };
+      }
+      return { cur: 0.05, lim: 0.5, source: 'heuristic_default', basis: '外接接口默认电流 50 mA（上限 500 mA）' };
+    }
+    if (/^R\d/i.test(ref)) {
+      return { cur: 0.005, lim: 0.02, source: 'heuristic_default', basis: '电阻负载支路默认电流 5 mA（上限 20 mA）' };
+    }
+    if (/^(?:U|IC)\d/i.test(ref)) {
+      if (upperNet.endsWith('VBAT')) {
+        return { cur: 0.000002, lim: 0.005, source: 'heuristic_default', basis: '备份域待机电流 2 µA' };
+      }
+      const v = Number(vRail) || 3.3;
+      return v < 1.5
+        ? { cur: 0.15, lim: 0.5, source: 'heuristic_default', basis: '低压核心 IC 默认电流 150 mA' }
+        : { cur: 0.035, lim: 0.15, source: 'heuristic_default', basis: 'IC 负载默认工作电流 35 mA（上限 150 mA）' };
+    }
+    return { cur: 0.01, lim: 0.05, source: 'heuristic_default', basis: '负载支路默认电流 10 mA（上限 50 mA）' };
+  }
+
+  function estimateClientSourceDefaults(ref, net, totalSinkA) {
+    const meta = findPcbComponentMeta(ref) || {};
+    const fp = String(meta.package || meta.footprint_name || meta.footprint || '');
+    const desc = [ref, meta.model, meta.part_name, meta.value, fp, meta.description].filter(Boolean).join(' ');
+    const upperNet = String(net || '').toUpperCase();
+    if (/^USB\d/i.test(ref) || /USB/i.test(desc) || upperNet.includes('VBUS')) {
+      if (/TYPE[-_ ]?C|USB[-_ ]?C\b|USBC/i.test(desc)) {
+        return { rating: 1.5, label: 'USB Type-C 供电入口', source: 'interface_profile', basis: 'USB Type-C 默认供电预算 1.5 A' };
+      }
+      return { rating: 0.5, label: 'USB 供电入口', source: 'interface_profile', basis: 'USB 2.0 VBUS 默认供电预算 0.5 A' };
+    }
+    if (/XT90/i.test(desc)) return { rating: 45, label: '大电流电源接口', source: 'interface_profile', basis: 'XT90 额定供电预算 45 A' };
+    if (/XT60/i.test(desc)) return { rating: 30, label: '大电流电源接口', source: 'interface_profile', basis: 'XT60 额定供电预算 30 A' };
+    if (/XT30/i.test(desc)) return { rating: 15, label: '大电流电源接口', source: 'interface_profile', basis: 'XT30 额定供电预算 15 A' };
+    if (/^(?:DC|PWR)\d/i.test(ref) || /DC[-_ ]?(?:JACK|005|044)|BARREL|KF301|电源插座/i.test(desc)) {
+      return { rating: snapNiceRoleCurrent(Math.max(2.0, totalSinkA * 1.5)), label: '外部直流电源接口', source: 'interface_profile', basis: 'DC 电源接口默认供电预算' };
+    }
+    if (upperNet.endsWith('VBAT') && totalSinkA <= 0.01) {
+      return { rating: 0.05, label: '备份电池供电口', source: 'heuristic_default', basis: '备份电池轨默认预算 50 mA' };
+    }
+    if (/^(?:BAT|BT)\d/i.test(ref)) {
+      return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '电池供电入口', source: 'interface_profile', basis: '电池供电入口默认预算' };
+    }
+    if (/^(?:J|CN|CON|P|H|HDR|FPC)\d/i.test(ref)) {
+      return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '外部连接器供电端', source: 'heuristic_default', basis: '外部连接器默认供电预算' };
+    }
+    if (/SOT[-_ ]?223/i.test(fp)) {
+      return { rating: 1.0, label: '线性稳压器 (SOT-223)', source: 'package_template', basis: 'SOT-223 稳压器默认预算 1.0 A' };
+    }
+    if (/SOT[-_ ]?89/i.test(fp)) {
+      return { rating: 0.5, label: '线性稳压器 (SOT-89)', source: 'package_template', basis: 'SOT-89 稳压器默认预算 0.5 A' };
+    }
+    if (/^(?:Q|M|VT)\d/i.test(ref)) {
+      return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '电源开关管', source: 'package_template', basis: '分立功率开关管默认供电预算' };
+    }
+    if (/^(?:L|FB)\d/i.test(ref)) {
+      return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '滤波电感/磁珠供电端', source: 'package_template', basis: '电感/磁珠支路默认供电预算' };
+    }
+    if (/^LDO\d/i.test(ref) || /LDO|1117|ME621|XC620|AP2112|RT9013/i.test(desc)) {
+      return { rating: snapNiceRoleCurrent(Math.max(0.5, totalSinkA * 1.25)), label: 'LDO 稳压输出', source: 'package_template', basis: 'LDO 稳压器默认供电预算' };
+    }
+    return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '板载电源芯片', source: 'heuristic_default', basis: '根据电源轨拓扑自动估算供电预算' };
+  }
+
+  function hydrateRailRoleDefaults(net, comps, railHint) {
+    if (!Array.isArray(comps) || !net) return comps;
+    const rail = railHint || state.intentData?.rails?.find((r) => r && r.net === net) || state.rails.find((r) => r && r.net === net) || {};
+    const inf = state.intentData?.analysis?.inference || {};
+    const roleDefaults = inf.role_defaults?.[net] || rail.role_defaults || {};
+    const loadFlowForNet = inf.load_flow_a?.[net] || {};
+    const regs = Array.isArray(state.intentData?.regulators) ? state.intentData.regulators : [];
+    const regForNet = regs.find((rg) => rg && rg.output_net === net);
+    const vRail = Number(rail.nominal_voltage_v) > 0 ? Number(rail.nominal_voltage_v) : 3.3;
+
+    // 1. Fill sink currents & branch limits
+    let totalSinkA = 0;
+    const sinkList = [];
+    for (const c of comps) {
+      if (!c || !c.refdes) continue;
+      if (c.role !== 'sink') continue;
+      sinkList.push(c);
+
+      const explicitCurr = rail.sink_currents && rail.sink_currents[c.refdes] != null && Number(rail.sink_currents[c.refdes]) > 0
+        ? Number(rail.sink_currents[c.refdes])
+        : null;
+      const flowCurr = Number(loadFlowForNet[c.refdes]);
+      const defCurr = Number(c.estimated_current_a ?? roleDefaults.load_currents_a?.[c.refdes]);
+      const fallback = estimateClientSinkDefaults(c.refdes, net, vRail);
+
+      if ((c.current_a === '' || c.current_a == null || c._autoEstimatedCurrent) && !c._clearedCurrent) {
+        if (explicitCurr != null && !c._autoEstimatedCurrent) {
+          c.current_a = fmtRoleNum(explicitCurr);
+          c._autoEstimatedCurrent = false;
+        } else {
+          const bestCurr = (Number.isFinite(flowCurr) && flowCurr > 0)
+            ? flowCurr
+            : ((Number.isFinite(defCurr) && defCurr > 0) ? defCurr : fallback.cur);
+          c.current_a = fmtRoleNum(bestCurr);
+          c._autoEstimatedCurrent = true;
+          c._currentSource = (Number.isFinite(flowCurr) && flowCurr > 0)
+            ? (roleDefaults.load_sources?.[c.refdes] || 'power_tree_derived')
+            : (c.current_source || roleDefaults.load_sources?.[c.refdes] || fallback.source);
+          c._currentBasis = c.current_basis || roleDefaults.load_bases?.[c.refdes] || fallback.basis;
+        }
+      }
+      const curNum = parseFloat(c.current_a);
+      if (Number.isFinite(curNum) && curNum > 0) totalSinkA += curNum;
+
+      const explicitLim = rail.load_limits_a && rail.load_limits_a[c.refdes] != null && Number(rail.load_limits_a[c.refdes]) > 0
+        ? Number(rail.load_limits_a[c.refdes])
+        : (c.limit_a != null && Number(c.limit_a) > 0 ? Number(c.limit_a) : null);
+      const defLim = Number(c.estimated_limit_a ?? roleDefaults.load_limits_a?.[c.refdes]);
+      if ((c.limitEdit === undefined || (c.limitEdit === '' && c._autoEstimatedLimit) || c._autoEstimatedLimit) && !c._clearedLimit) {
+        if (explicitLim != null) {
+          c.limitEdit = fmtRoleNum(explicitLim);
+          c._autoEstimatedLimit = false;
+        } else {
+          const baseCur = Number.isFinite(curNum) && curNum > 0 ? curNum : fallback.cur;
+          const bestLim = (Number.isFinite(defLim) && defLim > 0)
+            ? Math.max(defLim, Number(baseCur.toPrecision(4)))
+            : Math.max(fallback.lim, snapNiceRoleCurrent(baseCur * 2));
+          c.limitEdit = fmtRoleNum(bestLim);
+          c._autoEstimatedLimit = true;
+        }
+      }
+    }
+
+    // 2. Fill relative weights across active sinks so weight is never blank
+    const posCurrs = sinkList
+      .map((c) => parseFloat(c.current_a))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    const allEqual = sinkList.length <= 1 || posCurrs.length === 0 || (Math.max(...posCurrs) <= Math.min(...posCurrs) * 1.02);
+    const minI = posCurrs.length ? Math.min(...posCurrs) : 1;
+    const maxI = posCurrs.length ? Math.max(...posCurrs) : 1;
+    const sumI = posCurrs.reduce((a, b) => a + b, 0) || 1;
+    for (const c of sinkList) {
+      const explicitWt = rail.sink_weights && rail.sink_weights[c.refdes] != null && Number(rail.sink_weights[c.refdes]) > 0
+        ? Number(rail.sink_weights[c.refdes])
+        : null;
+      if ((c.weight === '' || c.weight == null || c._autoEstimatedWeight) && !c._clearedWeight) {
+        if (explicitWt != null && !c._autoEstimatedWeight) {
+          c.weight = fmtRoleNum(explicitWt);
+          c._autoEstimatedWeight = false;
+        } else {
+          const defWt = Number(c.estimated_weight ?? roleDefaults.sink_weights?.[c.refdes]);
+          let wtVal = 1;
+          if (!allEqual) {
+            const cur = parseFloat(c.current_a);
+            if (Number.isFinite(cur) && cur > 0) {
+              wtVal = (maxI / minI <= 50) ? Number((cur / minI).toPrecision(3)) : Number((cur / sumI).toPrecision(3));
+            } else if (Number.isFinite(defWt) && defWt > 0) {
+              wtVal = defWt;
+            }
+          }
+          c.weight = String(wtVal);
+          c._autoEstimatedWeight = true;
+        }
+      }
+    }
+
+    // 3. Fill source component metadata & rail-wide supply budget
+    let bestClientSource = null;
+    for (const c of comps) {
+      if (!c || c.role !== 'source') continue;
+      const sMeta = roleDefaults.source_roles?.[c.refdes];
+      const clientSrc = estimateClientSourceDefaults(c.refdes, net, totalSinkA);
+      c._sourceLabelZh = c.source_label_zh || sMeta?.label_zh || (regForNet && regForNet.refdes === c.refdes
+        ? ({ source: '外部供电入口', ldo: 'LDO 稳压输出', switcher: '开关稳压输出', isolated: '隔离电源输出' }[regForNet.kind] || '稳压输出')
+        : clientSrc.label);
+      const sRating = Number(c.source_rating_a ?? sMeta?.rating_a ?? (regForNet && regForNet.refdes === c.refdes ? regForNet.iout_max_a : null) ?? clientSrc.rating);
+      c._sourceRatingA = Number.isFinite(sRating) && sRating > 0 ? sRating : null;
+      c._sourceProv = c.source_provenance || (sMeta ? { source: sMeta.source, basis: sMeta.basis } : { source: clientSrc.source, basis: clientSrc.basis });
+      if (!bestClientSource || (c._sourceRatingA && (!bestClientSource.rating || c._sourceProv?.source === 'datasheet_catalog'))) {
+        bestClientSource = { rating: c._sourceRatingA || clientSrc.rating, source: c._sourceProv?.source || clientSrc.source, basis: c._sourceProv?.basis || clientSrc.basis };
+      }
+    }
+
+    const explicitSupply = Number(rail.supply_limit_a ?? inf.supply_limit_a?.[net] ?? regForNet?.iout_max_a);
+    const estSupply = Number(comps._serverEstSupplyA ?? roleDefaults.supply_limit_a ?? bestClientSource?.rating ?? snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)));
+    if ((comps.supplyEdit === undefined || comps._autoEstimatedSupply) && !comps._clearedSupply) {
+      if (Number.isFinite(explicitSupply) && explicitSupply > 0) {
+        comps.supplyEdit = fmtRoleNum(explicitSupply);
+        comps._autoEstimatedSupply = rail.confirmed !== true;
+        comps._supplyProv = regForNet?.field_provenance?.iout_max_a ||
+          rail?.field_provenance?.supply_limit_a ||
+          rail?.current_provenance ||
+          inf.current_provenance?.[net] ||
+          { source: 'datasheet_catalog', basis: '稳压器额定输出上限' };
+      } else if (Number.isFinite(estSupply) && estSupply > 0) {
+        comps.supplyEdit = fmtRoleNum(estSupply);
+        comps._autoEstimatedSupply = true;
+        comps._supplyProv = {
+          source: comps._serverSupplySource || roleDefaults.supply_source || bestClientSource?.source || 'heuristic_default',
+          basis: comps._serverSupplyBasis || roleDefaults.supply_basis || bestClientSource?.basis || '自动识别供电预算',
+        };
+      }
+    }
+    return comps;
+  }
+
   function seedRailRolesFromRails(rails) {
     const map = {};
     for (const r of (rails || [])) {
@@ -10,6 +261,7 @@
       const caps = Array.isArray(r.decoupling_cap_refs) ? r.decoupling_cap_refs : [];
       const sinkCurr = (r.sink_currents && typeof r.sink_currents === 'object') ? r.sink_currents : {};
       const sinkW = (r.sink_weights && typeof r.sink_weights === 'object') ? r.sink_weights : {};
+      const loadLim = (r.load_limits_a && typeof r.load_limits_a === 'object') ? r.load_limits_a : {};
       const seen = new Set();
       const comps = [];
       for (const ref of srcs) {
@@ -20,12 +272,19 @@
       for (const ref of snks) {
         if (!ref || seen.has(ref)) continue;
         seen.add(ref);
+        const hasCurr = sinkCurr[ref] != null && Number(sinkCurr[ref]) > 0;
+        const hasWt = sinkW[ref] != null && Number(sinkW[ref]) > 0;
+        const hasLim = loadLim[ref] != null && Number(loadLim[ref]) > 0;
         comps.push({
           refdes: ref,
           role: 'sink',
           pad_count: 1,
-          current_a: sinkCurr[ref] != null ? String(sinkCurr[ref]) : '',
-          weight: sinkW[ref] != null ? String(sinkW[ref]) : '',
+          current_a: hasCurr ? String(sinkCurr[ref]) : '',
+          _autoEstimatedCurrent: !hasCurr,
+          limitEdit: hasLim ? String(loadLim[ref]) : undefined,
+          _autoEstimatedLimit: !hasLim,
+          weight: hasWt ? String(sinkW[ref]) : '',
+          _autoEstimatedWeight: !hasWt,
         });
       }
       for (const ref of caps) {
@@ -33,6 +292,7 @@
         seen.add(ref);
         comps.push({ refdes: ref, role: 'ignore', pad_count: 1, current_a: '', weight: '' });
       }
+      hydrateRailRoleDefaults(r.net, comps, r);
       map[r.net] = comps;
     }
     return map;
@@ -62,11 +322,20 @@
           const fp = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
             ? [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])]
             : null;
+          const explicitW = d.dissipation_w != null && d.dissipation_w !== '' && Number.isFinite(Number(d.dissipation_w))
+            ? Number(d.dissipation_w) : null;
+          const estW = d.estimated_dissipation_w != null && d.estimated_dissipation_w !== '' && Number.isFinite(Number(d.estimated_dissipation_w)) && Number(d.estimated_dissipation_w) > 0
+            ? Number(d.estimated_dissipation_w) : null;
+          const useEst = explicitW == null && estW != null;
           return Object.assign({}, d, {
             refdes: String(d.refdes || ''),
-            dissipation_w: d.dissipation_w != null && Number.isFinite(Number(d.dissipation_w))
-              ? String(d.dissipation_w)
-              : '',
+            dissipation_w: explicitW != null ? String(explicitW) : (useEst ? String(estW) : ''),
+            estimated_dissipation_w: estW,
+            power_source: explicitW != null ? (d.power_source || 'user') : (useEst ? (d.power_source || 'power_tree_derived') : (d.power_source || '')),
+            power_confidence: d.power_confidence || '',
+            power_basis: d.power_basis || '',
+            _autoEstimatedPower: useEst,
+            confirmed: Boolean(d.confirmed && !useEst),
             theta_ja_c_per_w: numOrNull(d.theta_ja_c_per_w),
             theta_jb_c_per_w: numOrNull(d.theta_jb_c_per_w),
             theta_jc_c_per_w: numOrNull(d.theta_jc_c_per_w),
@@ -82,22 +351,48 @@
     }
     const ar = resp.active_rail_roles;
     if (ar && ar.net && Array.isArray(ar.components) && ar.components.length > 0) {
-      state.railRolesByNet[ar.net] = ar.components.map((c) => {
+      const mapped = ar.components.map((c) => {
         const rawRole = String(c.role || '').toLowerCase();
         const role = rawRole === 'source' ? 'source' : (rawRole === 'sink' || rawRole === 'load' ? 'sink' : 'ignore');
+        const hasExplicitCurr = c.current_a != null && Number.isFinite(Number(c.current_a)) && Number(c.current_a) > 0;
+        const hasExplicitLim = c.limit_a != null && Number.isFinite(Number(c.limit_a)) && Number(c.limit_a) > 0;
+        const hasExplicitWt = c.weight != null && Number.isFinite(Number(c.weight)) && Number(c.weight) > 0;
         return {
           refdes: String(c.refdes || ''),
           role,
           pad_count: Number(c.pad_count || 1),
-          current_a: c.current_a != null && Number.isFinite(Number(c.current_a)) ? String(c.current_a) : '',
-          weight: c.weight != null && Number.isFinite(Number(c.weight)) ? String(c.weight) : '',
+          current_a: hasExplicitCurr ? String(c.current_a) : '',
+          _autoEstimatedCurrent: !hasExplicitCurr,
+          estimated_current_a: c.estimated_current_a,
+          current_source: c.current_source,
+          current_basis: c.current_basis,
+          limit_a: c.limit_a,
+          limitEdit: hasExplicitLim ? String(c.limit_a) : undefined,
+          _autoEstimatedLimit: !hasExplicitLim,
+          estimated_limit_a: c.estimated_limit_a,
+          weight: hasExplicitWt ? String(c.weight) : '',
+          _autoEstimatedWeight: !hasExplicitWt,
+          estimated_weight: c.estimated_weight,
+          source_label_zh: c.source_label_zh,
+          source_rating_a: c.source_rating_a,
+          source_provenance: c.source_provenance,
         };
       });
+      if (ar.estimated_supply_limit_a != null && Number(ar.estimated_supply_limit_a) > 0) {
+        mapped._serverEstSupplyA = Number(ar.estimated_supply_limit_a);
+        mapped._serverSupplySource = ar.supply_source;
+        mapped._serverSupplyBasis = ar.supply_basis;
+      }
+      hydrateRailRoleDefaults(ar.net, mapped, ar);
+      state.railRolesByNet[ar.net] = mapped;
     } else if (ar && ar.net) {
       const seeded = seedRailRolesFromRails([ar]);
       if (seeded[ar.net] && seeded[ar.net].length > 0) {
         state.railRolesByNet[ar.net] = seeded[ar.net];
       }
+    }
+    for (const [n, comps] of Object.entries(state.railRolesByNet || {})) {
+      hydrateRailRoleDefaults(n, comps);
     }
     if (targetNet && !state.railRolesByNet[targetNet]) {
       const r = state.rails.find((x) => x.net === targetNet);
@@ -108,6 +403,7 @@
     state.intentDirty = false;
     updateIntentToggleLabel();
     renderIntentDrawer();
+    if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
   }
 
   function getActiveBoundaryOverrides(net) {
@@ -118,19 +414,27 @@
       const snkRefs = [];
       const sinkCurrents = {};
       const sinkWeights = {};
+      const anyManualCurr = comps.some((c) => c && c.role === 'sink' && !c._autoEstimatedCurrent && Number(parseFloat(c.current_a)) > 0);
+      const anyManualWt = comps.some((c) => c && c.role === 'sink' && !c._autoEstimatedWeight && Number(parseFloat(c.weight)) > 0);
+      const includeCurrents = anyManualCurr || state.intentSource === 'file' || state.intentSource === 'memory';
+      const includeWeights = anyManualWt || state.intentSource === 'file' || state.intentSource === 'memory';
       for (const c of comps) {
         if (!c || !c.refdes) continue;
         if (c.role === 'source') {
           srcRefs.push(c.refdes);
         } else if (c.role === 'sink') {
           snkRefs.push(c.refdes);
-          const cur = parseFloat(c.current_a);
-          if (Number.isFinite(cur) && cur > 0) {
-            sinkCurrents[c.refdes] = cur;
+          if (includeCurrents && (!c._autoEstimatedCurrent || anyManualCurr)) {
+            const cur = parseFloat(c.current_a);
+            if (Number.isFinite(cur) && cur > 0) {
+              sinkCurrents[c.refdes] = cur;
+            }
           }
-          const wt = parseFloat(c.weight);
-          if (Number.isFinite(wt) && wt > 0) {
-            sinkWeights[c.refdes] = wt;
+          if (includeWeights && (!c._autoEstimatedWeight || anyManualWt)) {
+            const wt = parseFloat(c.weight);
+            if (Number.isFinite(wt) && wt > 0) {
+              sinkWeights[c.refdes] = wt;
+            }
           }
         }
       }
@@ -178,6 +482,7 @@
     const activeNet = $('railSelect') ? $('railSelect').value : '';
     for (const [net, comps] of Object.entries(state.railRolesByNet || {})) {
       const entry = railsByNet.get(net) || { net };
+      const isReviewedRail = net === activeNet || Boolean(comps && comps._userTouched) || Boolean(entry.confirmed);
       const srcRefs = [];
       const snkRefs = [];
       const sinkCurrents = {};
@@ -187,21 +492,26 @@
         if (c.role === 'source') srcRefs.push(c.refdes);
         else if (c.role === 'sink') {
           snkRefs.push(c.refdes);
-          const cur = parseFloat(c.current_a);
-          if (Number.isFinite(cur) && cur > 0) sinkCurrents[c.refdes] = cur;
-          const wt = parseFloat(c.weight);
-          if (Number.isFinite(wt) && wt > 0) sinkWeights[c.refdes] = wt;
+          if (isReviewedRail || !c._autoEstimatedCurrent) {
+            const cur = parseFloat(c.current_a);
+            if (Number.isFinite(cur) && cur > 0) sinkCurrents[c.refdes] = cur;
+          }
+          if (isReviewedRail || !c._autoEstimatedWeight) {
+            const wt = parseFloat(c.weight);
+            if (Number.isFinite(wt) && wt > 0) sinkWeights[c.refdes] = wt;
+          }
         }
       }
       const limits = Object.assign({}, entry.load_limits_a);
       for (const c of comps) {
         if (c.limitEdit === undefined) continue;
-        if (c.limitEdit === '') delete limits[c.refdes];
+        if (!isReviewedRail && c._autoEstimatedLimit) continue;
+        if (c.limitEdit === '' || c.role !== 'sink') delete limits[c.refdes];
         else limits[c.refdes] = Number(c.limitEdit);
       }
       if (Object.keys(limits).length) entry.load_limits_a = limits;
       else delete entry.load_limits_a;
-      if (comps.supplyEdit !== undefined) {
+      if (comps.supplyEdit !== undefined && (isReviewedRail || !comps._autoEstimatedSupply)) {
         if (comps.supplyEdit === '') delete entry.supply_limit_a;
         else entry.supply_limit_a = Number(comps.supplyEdit);
       }
@@ -219,7 +529,7 @@
         if (Number.isFinite(iVal) && iVal > 0) entry.max_current_a = iVal;
         else if (!$('inputCurrent').value.trim()) delete entry.max_current_a;
       }
-      entry.confirmed = true;
+      if (isReviewedRail) entry.confirmed = true;
       railsByNet.set(net, entry);
     }
     base.rails = Array.from(railsByNet.values());
@@ -277,19 +587,24 @@
       if (!o.silent) showBanner('请先读取 PCB 后再加载 power-intent.yaml。', 'warn');
       return;
     }
+    // Never overwrite unsaved manual edits during silent background loads unless explicitly resetting
+    if (o.silent && !o.reset && state.intentDirty) return;
     const net = $('railSelect') ? $('railSelect').value : '';
-    const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+    const pathInput = !o.reset && $('intentPathInput') ? $('intentPathInput').value.trim() : '';
     const current = captureIntentRequest(net);
     const params = new URLSearchParams();
     params.set('board_token', state.boardToken);
     if (net) params.set('net', net);
-    if (pathInput) params.set('intent_path', pathInput);
+    if (o.reset) params.set('reset', '1');
+    else if (pathInput) params.set('intent_path', pathInput);
     try {
       const resp = await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
       if (!current()) return;
       applyIntentResponseToState(resp, net);
       if (!o.silent) {
-        const srcText = resp.source === 'file' ? ('文件 ' + (resp.intent_path || 'power-intent.yaml')) : '当前工程自动识别';
+        const srcText = resp.source === 'file'
+          ? ('文件 ' + (resp.intent_path || 'power-intent.yaml'))
+          : (resp.source === 'memory' ? '当前工程手动配置' : '当前工程自动识别');
         showBanner('已加载边界条件与电源意图（来源：' + srcText + '）。', 'ok');
       }
     } catch (err) {
@@ -361,6 +676,8 @@
       const r = state.rails.find((x) => x.net === net);
       comps = r ? (seedRailRolesFromRails([r])[net] || []) : [];
       state.railRolesByNet[net] = comps;
+    } else {
+      hydrateRailRoleDefaults(net, comps);
     }
 
     if (comps.length === 0) {
@@ -374,40 +691,90 @@
     const snks = comps.filter((c) => c.role === 'sink');
     let explicitSum = 0;
     let hasExplicit = false;
+    let allAutoCurr = true;
     for (const s of snks) {
       const v = parseFloat(s.current_a);
       if (Number.isFinite(v) && v > 0) {
         explicitSum += v;
         hasExplicit = true;
+        if (!s._autoEstimatedCurrent) allAutoCurr = false;
       }
     }
     const sumParts = [
       '源(' + srcs.length + '): ' + (srcs.slice(0, 3).join(',') || '未指定'),
       '载(' + snks.length + '): ' + (snks.slice(0, 4).map((x) => x.refdes).join(',') || '未指定'),
     ];
-    if (hasExplicit) sumParts.push('已设电流合计 ' + EDS.currents([explicitSum]));
+    if (comps.supplyEdit !== undefined && comps.supplyEdit !== '') {
+      sumParts[0] += ' (预算 ' + EDS.currents([Number(comps.supplyEdit)]) + ')';
+    }
+    if (hasExplicit) {
+      sumParts.push((allAutoCurr ? '估算电流合计 ' : '已设电流合计 ') + EDS.currents([explicitSum]));
+    }
     sumEl.textContent = sumParts.join('  |  ');
     sumEl.title = sumEl.textContent;
     if (badgeEl) badgeEl.textContent = net + ' · ' + comps.length + ' 器件';
 
     const rail = state.intentData?.rails?.find(r => r.net === net) || state.rails.find(r => r.net === net);
-    const supply = comps.supplyEdit ?? rail?.supply_limit_a ?? '';
+    const inf = state.intentData?.analysis?.inference || {};
+    const regForNet = (state.intentData?.regulators || []).find(rg => rg && rg.output_net === net);
+    const supply = comps.supplyEdit !== undefined ? comps.supplyEdit : '';
+    const supplyProvObj = comps._supplyProv ||
+      regForNet?.field_provenance?.iout_max_a ||
+      rail?.field_provenance?.supply_limit_a ||
+      rail?.current_provenance ||
+      inf.current_provenance?.[net] ||
+      { source: 'heuristic_default', basis: '自动识别供电预算' };
+    const supplyProvHtml = (supply !== '' && typeof EpProvenance !== 'undefined' && EpProvenance)
+      ? (comps._autoEstimatedSupply
+          ? EpProvenance.pillHtml(supplyProvObj)
+          : EpProvenance.pillHtml('user', { fallbackBasis: '用户指定供电预算' }))
+      : '';
     const budgetHtml = '<label class="role-row">全轨供电预算 (A)' +
       '<input type="number" step="any" min="0" class="mini-num role-limit" value="' +
-      escapeHtml(String(supply)) + '" placeholder="未知" />保存后复算</label>';
+      escapeHtml(String(supply)) + '" placeholder="自动识别" />' + supplyProvHtml + '保存后复算</label>';
     const renderRoleRow = (c, idx) => {
       const isSrc = c.role === 'source';
       const isSnk = c.role === 'sink';
       const isIgn = c.role === 'ignore';
       const padTag = c.pad_count > 1 ? ' <span class="unit-label">×' + c.pad_count + '</span>' : '';
+      const shownCurr = c.current_a != null ? String(c.current_a) : '';
+      const shownLim = c.limitEdit !== undefined && c.limitEdit !== null
+        ? String(c.limitEdit)
+        : String(rail?.load_limits_a?.[c.refdes] ?? '');
+      const shownWt = c.weight != null ? String(c.weight) : '';
+      const isAutoCurr = Boolean(isSnk && c._autoEstimatedCurrent && shownCurr !== '');
+      const loadRowMatch = (state.intentData?.loads || []).find((l) => l && l.net === net && l.refdes === c.refdes);
+      const loadCurrProv = loadRowMatch?.field_provenance?.current_a ||
+        inf.load_provenance?.[net]?.[c.refdes]?.current_a ||
+        inf.load_provenance?.[`${c.refdes}.${net}`]?.current_a ||
+        inf.load_provenance?.[c.refdes]?.current_a ||
+        (c._currentSource ? { source: c._currentSource, basis: c._currentBasis || '自动估算负载电流' } : null);
+      const currProvHtml = isSnk && shownCurr !== '' && typeof EpProvenance !== 'undefined' && EpProvenance
+        ? (isAutoCurr
+            ? (loadCurrProv
+                ? EpProvenance.pillHtml(loadCurrProv)
+                : EpProvenance.pillHtml({ source: 'power_tree_derived', basis: '自动估算电流（可手动修改）' }, { label: '自动估算' }))
+            : EpProvenance.pillHtml('user', { fallbackBasis: '已指定负载电流' }))
+        : '';
+      let sourceMetaHtml = '';
+      if (isSrc) {
+        const srcLabel = c._sourceLabelZh || '供电端';
+        const srcRatingTxt = c._sourceRatingA != null && Number.isFinite(Number(c._sourceRatingA))
+          ? (' · ' + EDS.currents([Number(c._sourceRatingA)]))
+          : '';
+        const srcPill = (c._sourceProv && typeof EpProvenance !== 'undefined' && EpProvenance)
+          ? (' ' + EpProvenance.pillHtml(c._sourceProv))
+          : '';
+        sourceMetaHtml = '<span class="unit-label" style="margin-left:4px;">' + escapeHtml(srcLabel + srcRatingTxt) + '</span>' + srcPill;
+      }
       const sinkInputs = isSnk
-        ? '<input type="number" step="0.1" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(c.current_a) + '" placeholder="A" title="该负载器件独立电流 (A)，留空按总电流分配" />' +
-          '<span class="unit-label">A</span>' +
+        ? '<input type="number" step="any" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(shownCurr) + '" placeholder="电流 A" title="该负载器件独立电流 (A)" />' +
+          '<span class="unit-label">A</span>' + currProvHtml +
           '<input type="number" step="any" min="0" class="mini-num role-limit" data-idx="' + idx +
-          '" value="' + escapeHtml(String(c.limitEdit ?? rail?.load_limits_a?.[c.refdes] ?? '')) +
-          '" placeholder="限值" title="本轨该支路输入电流限值 (A)，保存后复算" />' +
-          '<input type="number" step="0.1" min="0" class="mini-num role-wt" data-idx="' + idx + '" value="' + escapeHtml(c.weight) + '" placeholder="权重" title="相对电流权重（可选）" />'
-        : '<span class="unit-label" style="margin-left:4px;">' + (isSrc ? '供电端' : '不计入负载') + '</span>';
+          '" value="' + escapeHtml(shownLim) +
+          '" placeholder="限值 A" title="本轨该支路输入电流限值 (A)，保存后复算" />' +
+          '<input type="number" step="any" min="0" class="mini-num role-wt" data-idx="' + idx + '" value="' + escapeHtml(shownWt) + '" placeholder="权重" title="相对电流分配权重" />'
+        : (isSrc ? sourceMetaHtml : '<span class="unit-label" style="margin-left:4px;">不计入负载</span>');
       return '<div class="role-row">' +
         '<span class="role-ref">' + escapeHtml(c.refdes) + padTag + '</span>' +
         '<span class="role-seg">' +
@@ -430,17 +797,83 @@
         ignoredRows.join('') + '</details>'
       : '';
     bodyEl.innerHTML = budgetHtml + activeRows.join('') + ignoredGroupHtml;
+    const updateSummaryInPlace = () => {
+      const curSrcs = comps.filter((c) => c.role === 'source').map((c) => c.refdes);
+      const curSnks = comps.filter((c) => c.role === 'sink');
+      let sumI = 0;
+      let hasI = false;
+      let allAuto = true;
+      for (const s of curSnks) {
+        const v = parseFloat(s.current_a);
+        if (Number.isFinite(v) && v > 0) {
+          sumI += v;
+          hasI = true;
+          if (!s._autoEstimatedCurrent) allAuto = false;
+        }
+      }
+      const parts = [
+        '源(' + curSrcs.length + '): ' + (curSrcs.slice(0, 3).join(',') || '未指定'),
+        '载(' + curSnks.length + '): ' + (curSnks.slice(0, 4).map((x) => x.refdes).join(',') || '未指定'),
+      ];
+      if (comps.supplyEdit !== undefined && comps.supplyEdit !== '' && Number(comps.supplyEdit) > 0) {
+        parts[0] += ' (预算 ' + EDS.currents([Number(comps.supplyEdit)]) + ')';
+      }
+      if (hasI) {
+        parts.push((allAuto ? '估算电流合计 ' : '已设电流合计 ') + EDS.currents([sumI]));
+      }
+      sumEl.textContent = parts.join('  |  ');
+      sumEl.title = sumEl.textContent;
+    };
+
+    const markManualParamEdited = () => {
+      comps._userTouched = true;
+      state.intentDirty = true;
+      state.paramsEditedSinceSolve = true;
+      if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
+      updateIntentToggleLabel();
+      updateSummaryInPlace();
+    };
+
+    const setManualPillNear = (inp, fallbackBasis) => {
+      if (typeof EpProvenance === 'undefined' || !EpProvenance) return;
+      const row = inp.closest('.role-row');
+      if (!row) return;
+      const existing = row.querySelector('.ep-prov-pill');
+      if (inp.value.trim() === '') {
+        if (existing) existing.remove();
+        return;
+      }
+      const html = EpProvenance.pillHtml('user', { fallbackBasis });
+      if (existing) {
+        existing.outerHTML = html;
+      }
+    };
+
     bodyEl.querySelectorAll('.role-limit').forEach(inp => {
+      const syncLimitValue = () => {
+        if (inp.hasAttribute('data-idx')) {
+          const target = comps[Number(inp.dataset.idx)];
+          if (target) {
+            target.limitEdit = inp.value.trim();
+            target._autoEstimatedLimit = false;
+            target._clearedLimit = target.limitEdit === '';
+          }
+        } else {
+          comps.supplyEdit = inp.value.trim();
+          comps._autoEstimatedSupply = false;
+          comps._clearedSupply = comps.supplyEdit === '';
+          setManualPillNear(inp, '用户指定供电预算');
+        }
+        markManualParamEdited();
+      };
+      inp.addEventListener('input', syncLimitValue);
       inp.addEventListener('change', () => {
         if (inp.validity.badInput || (inp.value && !(Number(inp.value) > 0))) {
           showBanner('电流限值应大于零，未知时留空。', 'warn');
           renderRoleEditor();
           return;
         }
-        if (inp.hasAttribute('data-idx')) comps[Number(inp.dataset.idx)].limitEdit = inp.value;
-        else comps.supplyEdit = inp.value;
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        syncLimitValue();
       });
     });
 
@@ -449,30 +882,45 @@
         const idx = Number(btn.getAttribute('data-idx'));
         const nextRole = btn.getAttribute('data-role');
         if (!comps[idx] || comps[idx].role === nextRole) return;
+        comps._userTouched = true;
         comps[idx].role = nextRole;
+        if (nextRole === 'sink') {
+          comps[idx]._clearedCurrent = false;
+          comps[idx]._clearedLimit = false;
+          comps[idx]._clearedWeight = false;
+        }
+        hydrateRailRoleDefaults(net, comps);
         state.intentDirty = true;
+        state.paramsEditedSinceSolve = true;
+        if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
         updateIntentToggleLabel();
         renderRoleEditor();
       });
     });
     bodyEl.querySelectorAll('.role-curr').forEach((inp) => {
-      inp.addEventListener('change', () => {
+      const syncCurrValue = () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!comps[idx]) return;
         comps[idx].current_a = inp.value.trim();
-        state.intentDirty = true;
-        updateIntentToggleLabel();
-        renderRoleEditor();
-      });
+        comps[idx]._autoEstimatedCurrent = false;
+        comps[idx]._clearedCurrent = comps[idx].current_a === '';
+        setManualPillNear(inp, '已指定负载电流');
+        markManualParamEdited();
+      };
+      inp.addEventListener('input', syncCurrValue);
+      inp.addEventListener('change', syncCurrValue);
     });
     bodyEl.querySelectorAll('.role-wt').forEach((inp) => {
-      inp.addEventListener('change', () => {
+      const syncWtValue = () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!comps[idx]) return;
         comps[idx].weight = inp.value.trim();
-        state.intentDirty = true;
-        updateIntentToggleLabel();
-      });
+        comps[idx]._autoEstimatedWeight = false;
+        comps[idx]._clearedWeight = comps[idx].weight === '';
+        markManualParamEdited();
+      };
+      inp.addEventListener('input', syncWtValue);
+      inp.addEventListener('change', syncWtValue);
     });
   }
 
@@ -506,11 +954,16 @@
             '<select class="dev-preset-select dev-2r-preset" data-idx="' + idx + '" aria-label="2R 封装预设">' + devPresetOptionsHtml + '</select>' +
           '</div>'
         : '';
+      const devProvHtml = (typeof EpProvenance !== 'undefined' && EpProvenance && d.dissipation_w !== '' && d.dissipation_w != null)
+        ? (d._autoEstimatedPower
+            ? EpProvenance.pillHtml({ source: d.power_source || 'power_tree_derived', confidence: d.power_confidence, basis: d.power_basis || '功率树自动估算（可手动修改）' }, { label: '自动估算' })
+            : EpProvenance.pillHtml(d.power_source || 'user', { fallbackBasis: d.power_basis || '用户配置功耗' }))
+        : '';
       return '<div class="dev-row-wrap" style="margin-bottom:4px;">' +
         '<div class="dev-row">' +
           '<input type="text" class="mini-txt dev-ref" data-idx="' + idx + '" value="' + escapeHtml(d.refdes) + '" placeholder="如 U1" title="器件位号 (RefDes)" />' +
           '<input type="number" step="0.1" min="0" class="mini-num dev-watt" data-idx="' + idx + '" value="' + escapeHtml(d.dissipation_w) + '" placeholder="W" title="器件发热功耗 (Watts)" />' +
-          '<span class="unit-label">W</span>' +
+          '<span class="unit-label">W</span>' + devProvHtml +
           '<input type="number" step="1" min="0" class="mini-num dev-theta" data-idx="' + idx + '" value="' + escapeHtml(d.theta_ja_c_per_w != null ? String(d.theta_ja_c_per_w) : '') + '" placeholder="θJA" title="热阻 θJA (°C/W，留空按封装估算)" />' +
           '<span class="unit-label">°C/W</span>' +
           '<input type="text" class="mini-note dev-note" data-idx="' + idx + '" value="' + escapeHtml(d.note) + '" placeholder="备注 (MCU/DCDC/MOS)" />' +
@@ -569,8 +1022,12 @@
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
         state.devicePowers[idx].dissipation_w = inp.value.trim();
+        state.devicePowers[idx]._autoEstimatedPower = false;
+        state.devicePowers[idx].power_source = 'user';
+        state.devicePowers[idx].power_basis = '用户手动输入';
         state.intentDirty = true;
         updateIntentToggleLabel();
+        renderDevicePowerEditor();
       });
     });
     bodyEl.querySelectorAll('.dev-theta').forEach((inp) => {
@@ -832,7 +1289,74 @@
     });
   }
 
+  function smartFillIntentDrawer() {
+    if (!state.boardToken) return;
+    let filledCount = 0;
+    for (const [net, comps] of Object.entries(state.railRolesByNet || {})) {
+      if (!Array.isArray(comps)) continue;
+      if (comps._clearedSupply || comps.supplyEdit === '' || comps.supplyEdit === undefined) {
+        comps._clearedSupply = false;
+        comps._autoEstimatedSupply = true;
+        filledCount += 1;
+      }
+      for (const c of comps) {
+        if (!c || c.role !== 'sink') continue;
+        if (c._clearedCurrent || c.current_a === '' || c.current_a == null) {
+          c._clearedCurrent = false;
+          c._autoEstimatedCurrent = true;
+          filledCount += 1;
+        }
+        if (c._clearedLimit || c.limitEdit === '' || c.limitEdit === undefined) {
+          c._clearedLimit = false;
+          c._autoEstimatedLimit = true;
+          filledCount += 1;
+        }
+        if (c._clearedWeight || c.weight === '' || c.weight == null) {
+          c._clearedWeight = false;
+          c._autoEstimatedWeight = true;
+          filledCount += 1;
+        }
+      }
+      hydrateRailRoleDefaults(net, comps);
+    }
+    for (const d of (state.devicePowers || [])) {
+      if (!d || d.confirmed) continue;
+      if (d.dissipation_w !== '' && d.dissipation_w != null && !d._autoEstimatedPower) continue;
+      const estW = Number(d.estimated_dissipation_w);
+      if (Number.isFinite(estW) && estW > 0) {
+        d.dissipation_w = String(estW);
+        d._autoEstimatedPower = true;
+        filledCount += 1;
+      }
+    }
+    if (filledCount > 0) {
+      state.intentDirty = true;
+      renderIntentDrawer();
+      if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
+      showBanner('已智能补齐 ' + filledCount + ' 项供电预算、负载参数与器件功耗（已保留所有手动值）。', 'ok');
+    } else {
+      showBanner('当前供电端与用电端参数已全部自动填齐（已有手动参数均已保留）。', 'info');
+    }
+  }
+
+  function ensureSmartFillIntentButton() {
+    const toolbar = document.querySelector('#intentDrawer .intent-toolbar');
+    if (!toolbar || $('btnSmartFillIntent')) return;
+    const btn = document.createElement('button');
+    btn.id = 'btnSmartFillIntent';
+    btn.className = 'btn btn-xs';
+    btn.type = 'button';
+    btn.textContent = '智能填写全部';
+    btn.title = '自动填入供电预算、下游负载估算电流与器件估算功耗（不覆盖已手动编辑的参数）';
+    btn.onclick = smartFillIntentDrawer;
+    const anchor = $('btnResetIntent');
+    if (anchor && anchor.parentNode === toolbar) toolbar.insertBefore(btn, anchor);
+    else toolbar.appendChild(btn);
+  }
+
   function renderIntentDrawer() {
+    ensureSmartFillIntentButton();
+    if ($('btnSmartFillIntent')) $('btnSmartFillIntent').disabled = !state.boardToken;
     renderAutoPowerTreeSummary();
     renderRoleEditor();
     renderDevicePowerEditor();

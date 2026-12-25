@@ -147,7 +147,7 @@
     }
     const strip = $('phyKpiStrip');
     if (strip && strip.classList && typeof strip.classList.toggle === 'function') {
-      strip.classList.toggle('is-param-stale', Boolean(reason));
+      strip.classList.toggle('is-param-stale', Boolean(reason || (state.boardDirty && state.analysis)));
     }
     return reason;
   }
@@ -192,16 +192,22 @@
     const hasAnalysis = Boolean(state.analysis);
     const s = (state.analysis && state.analysis.summary) || {};
     const paramStale = syncPhysicsParamStaleTag();
-    const stalePrefix = paramStale ? (paramStale + ' · ') : '';
+    const boardStale = Boolean(state.boardDirty && hasAnalysis);
+    const effectiveStale = boardStale ? '画布已变更（上次结果）' : paramStale;
+    const stalePrefix = effectiveStale ? (effectiveStale + ' · ') : '';
     const prov = buildActiveProvenance('net');
     const boardProv = buildActiveProvenance('board');
 
+    const compactSumEl = typeof $ === 'function' ? $('phyKpiCompactSummary') : null;
     if (!hasAnalysis) {
       const waiting = '同步并检查后生成';
       mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
       mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查 · 2.5D 电热场（不含单孔 IPC-2152 绝热估算）', missingReason: waiting });
+      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查 · 2.5D 电热场（不含单孔绝热保守估算）', missingReason: waiting });
+      if (compactSumEl) {
+        compactSumEl.textContent = '等待检查 · 点击「同步并检查」生成压降、电流密度与温升指标';
+      }
       for (const bid of ['tabCntVias', 'tabCntSplits', 'tabCntPatches']) {
         const b = $(bid);
         if (b) b.style.display = 'none';
@@ -271,10 +277,10 @@
     const dtSev = rise == null ? null : ((runaway || rise >= riseFail) ? 'fail' : (rise >= riseWarn ? 'warn' : 'pass'));
     const viaPeak = summarizeViaIpcTempRise(state.analysis);
     const viaScopeNote = viaPeak && viaPeak.rise > 0
-      ? (' · 单孔 IPC-2152 估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + '，孤立绝热模型不含于场温升)')
-      : ' · 不含单孔 IPC-2152 绝热保守估算';
-    const dtTitle = '总览温升由 2.5D 板级铜皮/走线电热耦合场求解（含铺铜横向导热与自然对流散热），不含「过孔载流」中的单孔 IPC-2152 孤立绝热保守估算' +
-      (viaPeak && viaPeak.rise > 0 ? ('；当前网络单孔 IPC-2152 估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + ')') : '');
+      ? (' · 单孔绝热估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + '，孤立绝热模型不含于场温升)')
+      : ' · 不含单孔绝热保守估算';
+    const dtTitle = '总览温升由 2.5D 板级铜皮/走线电热耦合场求解（含铺铜横向导热与自然对流散热），不含「过孔载流」中的单孔孤立绝热保守估算' +
+      (viaPeak && viaPeak.rise > 0 ? ('；当前网络单孔绝热估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + ')') : '');
 
     mountMetricCard('kpiCardTmax', {
       metricKey: 'peak_temp_c', termKey: 'tmax',
@@ -305,6 +311,22 @@
       missingReason: nullReason,
       provenance: prov,
     });
+
+    if (compactSumEl) {
+      const sevCls = (sev) => (sev === 'pass' || sev === 'warn' || sev === 'fail' ? ' sev-' + sev : '');
+      const netTag = s.net ? '<span class="mono">' + escapeHtml(s.net) + '</span> · ' : '';
+      const staleTag = effectiveStale ? '<span class="badge warn">' + escapeHtml(effectiveStale) + '</span> ' : '';
+      const dropVal = drop != null ? (fmtNum(drop, 1) + ' mV') : '—';
+      const jVal = j != null ? (fmtNum(j, 1) + ' A/mm²') : '—';
+      const tVal = t != null ? (fmtNum(t, 1) + ' °C') : (coupledRequested ? '未生成' : '未开启');
+      const dtVal = rise != null ? ((rise >= 0 ? '+' : '') + fmtNum(rise, 1) + ' K') : (coupledRequested ? '未生成' : '未开启');
+      compactSumEl.innerHTML =
+        staleTag + netTag +
+        '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong> · ' +
+        '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong> · ' +
+        'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong> · ' +
+        'ΔT <strong class="' + sevCls(dtSev).trim() + '">' + escapeHtml(dtVal) + '</strong>';
+    }
 
     // Update issue sub-nav count badges (overloaded vias, return-path splits, native patches)
     const vias = s.overloaded_vias_count != null ? Number(s.overloaded_vias_count) : 0;
@@ -1407,7 +1429,7 @@
     const selectedMap = drawer && report && report.board_token === state.boardToken &&
       report.maps[$('stitchField').value];
     const m = selectedMap?.data ? selectedMap : null;
-    const plan = drawer && state.stitchPlan?.board_token === state.boardToken && !state.boardDirty
+    const plan = drawer && state.stitchPlan?.board_token === state.boardToken
       ? state.stitchPlan : null;
     // A stitching map may display another net. Only offer a return for the rail view.
     const overlay = $('phyCanvasGuideOverlay');
@@ -1519,12 +1541,18 @@
       const p = hb.patch;
       if (!p) return;
       const kindLabel = p.kind_label || translatePatchKind(p.kind);
-      const statusLabel = hb.applied ? '已应用' : (hb.checked ? '已勾选' : (isPatchSelectable(p) ? '未勾选' : '仅手动参考'));
+      const selectable = isPatchSelectable(p);
+      const statusLabel = hb.applied
+        ? '已应用'
+        : (hb.checked ? '已选待应用' : (selectable ? '待选建议' : '仅手动参考'));
       const benefit = p.explanation || p.description || (
         state.whatIfResult && state.whatIfResult.delta && state.whatIfResult.delta.max_drop_mv != null
           ? '虚拟试算预计总压降变化 ' + fmtNum(state.whatIfResult.delta.max_drop_mv, 2) + ' mV'
-          : '点击可直接定位并在右侧补孔列表高亮'
+          : '点击可直接定位并在右侧改板建议列表高亮'
       );
+      const actionHint = !hb.applied && !hb.checked && selectable
+        ? '<div class="canvas-tooltip-meta" style="margin-top:3px;">此为建议新增修改点（非板上已有过孔），可在右侧「改板建议」勾选后一键应用</div>'
+        : '';
       const spec = (typeof isLinePatch === 'function' && isLinePatch(p) && typeof formatLinePatchSpec === 'function')
         ? ' · ' + formatLinePatchSpec(p)
         : (p.hole_mil && p.diameter_mil
@@ -1533,7 +1561,8 @@
       tip.innerHTML =
         '<div class="canvas-tooltip-title">P' + (hb.idx + 1) + ' · ' + escapeHtml(kindLabel) + ' [' + escapeHtml(statusLabel) + ']</div>' +
         '<div class="canvas-tooltip-meta">' + escapeHtml(p.net || '') + ' @ (' + hb.xMm.toFixed(2) + ', ' + hb.yMm.toFixed(2) + ') mm' + escapeHtml(spec) + '</div>' +
-        '<div style="margin-top:3px;">' + escapeHtml(benefit) + '</div>';
+        '<div style="margin-top:3px;">' + escapeHtml(benefit) + '</div>' +
+        actionHint;
     }
     tip.classList.add('show');
     const wrapRect = wrap.getBoundingClientRect();

@@ -3,6 +3,7 @@
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
     let focusItem = null, layers, center = '';
+    let queryCollapsed = false, pathsCollapsed = false;
     const panel = $('topologyWorkbenchPanel');
     const narrow = matchMedia('(max-width: 959px)');
     const standardView = () => typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard();
@@ -184,10 +185,50 @@
         n && n.y_mm != null ? n.y_mm * MIL_PER_MM : null,
         { refdesList:selection.refs, netList:nets, label:selection.title, layer:n && n.layer });
     }
+    function updateQuerySummary() {
+      const el = $('topoQuerySummaryText');
+      if (!el) return;
+      if (query) {
+        const parts = [query.from_ref + ' → ' + query.to_ref, '≤' + query.max_hops + ' 跳', results.length + ' 条通路'];
+        if (query.net_filter) parts.push('网络 ' + query.net_filter);
+        if (query.include_power_in_query) parts.push('含电源');
+        el.textContent = parts.join(' · ');
+      } else {
+        const from = ($('topoFromSelect')?.value || '').trim();
+        const to = ($('topoToSelect')?.value || '').trim();
+        el.textContent = (from || to)
+          ? ('寻路：' + (from || '未选起点') + ' → ' + (to || '未选终点'))
+          : '通路寻路条件已收起';
+      }
+    }
+    function setQueryCollapsed(collapsed) {
+      queryCollapsed = Boolean(collapsed);
+      const qEl = $('topoQuery');
+      if (qEl) qEl.classList.toggle('is-collapsed', queryCollapsed);
+      const btnCol = $('btnTopoQueryCollapse');
+      if (btnCol) btnCol.setAttribute('aria-expanded', String(!queryCollapsed));
+      const btnExp = $('btnTopoQueryExpand');
+      if (btnExp) btnExp.setAttribute('aria-expanded', String(!queryCollapsed));
+      updateQuerySummary();
+      if (graph && typeof graph.resize === 'function') graph.resize();
+    }
+    function setPathsCollapsed(collapsed) {
+      pathsCollapsed = Boolean(collapsed);
+      const pathsEl = $('topoPaths');
+      if (pathsEl) pathsEl.classList.toggle('is-collapsed', pathsCollapsed);
+      const insEl = $('topoInspector');
+      if (insEl) insEl.classList.toggle('paths-collapsed', pathsCollapsed);
+      const btn = $('btnTopoTogglePaths');
+      if (btn) {
+        btn.setAttribute('aria-expanded', String(!pathsCollapsed));
+        btn.textContent = pathsCollapsed ? '展开 ▾' : '收起 ▴';
+      }
+    }
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
       const match = text => !search || text.toUpperCase().includes(search);
       $('topoQuery').hidden = mode !== 'query';
+      updateQuerySummary();
       $('topoModes').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(mode === b.dataset.mode)));
       $('topoListTitle').textContent = directory ? '器件目录' : domains[mode];
       $('btnTopoDirectory').textContent = directory ? '返回通路' : '器件目录';
@@ -295,10 +336,23 @@
       $('topoStarts').innerHTML = $('topoToSelect').innerHTML = '';
       $('topoCategory').innerHTML = '<option value="">全部类目</option>';
       directory = false;
+      setQueryCollapsed(false);
       graph.expanded.clear();
       graph.cancel();
       maximize(false);
       render();
+    }
+    function markStale() {
+      integrityCache = null;
+      generation++;
+      if (extracting) {
+        extracting = false;
+        const btn = $('btnTopoExtract');
+        if (btn) btn.disabled = false;
+      }
+      if (data && $('topoSource')) {
+        $('topoSource').textContent = '⚠ 画布已变更 · 显示上次拓扑结果（同步 PCB 后可重新解析）';
+      }
     }
     async function extract(opts) {
       if (extracting) return;
@@ -530,10 +584,15 @@
         ? 'gnd_return'
         : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
             ? 'silkscreen'
-            : Router.current());
+            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
+                ? 'filter'
+                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
+                    ? 'about'
+                    : Router.current())));
       GndWorkbench.close();
       if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
+      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
@@ -608,6 +667,29 @@
           },
         });
       }
+      const pathsEl = $('topoPaths');
+      const pathsSplitHandle = $('topoPathsSplitHandle');
+      if (topoIns && pathsEl && pathsSplitHandle && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
+        EDS.attachSplitter(pathsSplitHandle, {
+          direction: 'vertical',
+          targetEl: pathsEl,
+          sizeEl: pathsEl,
+          cssVar: '--topo-paths-h',
+          activeClass: 'is-resized',
+          min: 80,
+          max: () => Math.max(180, Math.floor((topoIns.clientHeight || 500) * 0.72)),
+          storageKey: 'eds.split.topoPaths',
+        });
+      }
+      if ($('btnTopoTogglePaths')) {
+        $('btnTopoTogglePaths').addEventListener('click', () => setPathsCollapsed(!pathsCollapsed));
+      }
+      if ($('btnTopoQueryCollapse')) {
+        $('btnTopoQueryCollapse').addEventListener('click', () => setQueryCollapsed(true));
+      }
+      if ($('btnTopoQueryExpand')) {
+        $('btnTopoQueryExpand').addEventListener('click', () => setQueryCollapsed(false));
+      }
       $('btnRailTopology').addEventListener('click',() => open());
       $('btnTopoExtract').addEventListener('click',() => extract({ triggerSource: 'manual' }));
       $('btnTopoLocate').addEventListener('click',locate);
@@ -664,7 +746,12 @@
           '<label class="field-group"><span>返回条数</span><input id="topoQueryLimit" class="num-input" type="number" min="1" max="200" step="1" value="50" style="width:54px;" aria-label="最大返回条数" /></label>' +
           '<label class="field-group"><span>网络筛选</span><input id="topoQueryNetFilter" class="num-input" type="text" placeholder="可选网络名" style="width:96px;" aria-label="寻路网络筛选" /></label>' +
           '<label class="field-group"><span>去耦邻近半径(mm)</span><input id="topoDecapRadiusMm" class="num-input" type="number" min="0.5" max="100" step="0.5" placeholder="默认" style="width:58px;" aria-label="去耦邻近半径毫米" /></label>';
-        qForm.appendChild(extraWrap);
+        const collapseBtn = $('btnTopoQueryCollapse');
+        if (collapseBtn && collapseBtn.parentNode === qForm) {
+          qForm.insertBefore(extraWrap, collapseBtn);
+        } else {
+          qForm.appendChild(extraWrap);
+        }
         const rerunQueryIfActive = () => {
           if (mode === 'query' && data && $('topoFromSelect').value.trim() && $('topoToSelect').value) {
             find();
@@ -712,5 +799,5 @@
       }
       return cacheTopology(token, read, intent, request({board_token:token}));
     }
-    return { forIntegrity, open, close, bind, invalidate, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
+    return { forIntegrity, open, close, bind, invalidate, markStale, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
   })();

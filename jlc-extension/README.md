@@ -96,4 +96,4 @@ EprjPhys 在 PCB 上显示压降、电流密度和温度，双击热点即可定
 
 ## 详细使用教程与反馈
 
-[安装图解](https://eprjphys.netlify.app/getting-started/install-and-menu) · [首次检查](https://eprjphys.netlify.app/getting-started/quickstart) · [教程总览](https://eprjphys.netlify.app/guide/) · [项目主页](https://github.com/KrOik/eprjphys) · [问题反馈](https://github.com/KrOik/eprjphys/issues)
+[安装图解](https://eprjphys.netlify.app/getting-started/install-and-menu) · [首次检查](https://eprjphys.netlify.app/getting-started/quickstart) · [教程总览](https://eprjphys.netlify.app/guide/) · [项目主页](https://github.com/KrOik/eprjphys) · [问题反馈](https://jlc-ext.com/item/gmikel/eprjphys)

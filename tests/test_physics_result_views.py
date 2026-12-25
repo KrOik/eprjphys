@@ -124,6 +124,12 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       }
     }
     await page.click('#btnIntentToggle');
+    // Default recognition fills supply budget + load current/limit/weight (zero blank fields)
+    assert.notEqual(await page.inputValue('.role-limit:not([data-idx])'),'');
+    assert.equal(await page.inputValue('.role-curr'),'0.6');
+    assert.notEqual(await page.inputValue('.role-limit[data-idx]'),'');
+    assert.equal(await page.inputValue('.role-wt'),'1');
+    // User manual input is freely allowed and overrides defaults cleanly
     await page.fill('.role-limit:not([data-idx])','0.5');
     await page.fill('.role-limit[data-idx]','0.9');
     await page.locator('.role-limit[data-idx]').blur();
@@ -131,6 +137,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     assert.equal(rail.max_current_a,undefined);
     assert.equal(rail.supply_limit_a,0.5);
     assert.deepEqual(rail.load_limits_a,{R164:0.9});
+    await page.fill('.role-curr','0.75');
+    await page.fill('.role-wt','2.5');
+    const railEdited = await page.evaluate(()=>window.readRail());
+    assert.deepEqual(railEdited.sink_currents,{R164:0.75});
+    assert.deepEqual(railEdited.sink_weights,{R164:2.5});
     for (const width of [1760,1080,700]) {
       await page.setViewportSize({width,height:720});
       const fits = await page.evaluate(() => {
@@ -251,13 +262,14 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     const termBox = await page.locator('#edsTermTip').boundingBox();
     assert.ok(termBox.y + termBox.height <= (await tab.boundingBox()).y ||
       termBox.y >= (await page.locator('.si-results').boundingBox()).y,JSON.stringify(termBox));
-    await page.locator('.si-results').evaluate(el=>el.scrollTop=530);
+    await page.locator('#rightBody').evaluate(el=>el.scrollTop=530);
     const pos=await page.evaluate(()=>{
-      const panel=document.querySelector('.si-results');
-      return [panel.scrollTop, panel.getBoundingClientRect().top,
-        panel.querySelector('th').getBoundingClientRect().top];
+      const panel=document.querySelector('#rightBody');
+      const result=panel.querySelector('.si-results');
+      return [panel.scrollTop, panel.getBoundingClientRect().top + panel.clientTop,
+        result.querySelector('th').getBoundingClientRect().top, result.scrollHeight-result.clientHeight];
     });
-    assert(pos[0]>400 && Math.abs(pos[1]-pos[2])<1,JSON.stringify(pos));
+    assert(pos[0]>400 && Math.abs(pos[1]-pos[2])<1 && pos[3]<=1,JSON.stringify(pos));
     await page.selectOption('[data-rd=category]','stackup');
     assert.equal(await page.locator('.si-results tbody tr').count(),1);
     assert.equal(await page.evaluate(()=>calls.length),1);
@@ -326,8 +338,16 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     }));
     await hit.first().hover();
     assert.match(await tip.innerText(),/100 kHz.*700\.0 mΩ/s);
+    assert.equal(await page.locator('[data-cursor=freq] input[type=range]').count(),0);
     await hit.first().click();
-    assert.equal(await page.inputValue('[data-cursor=freq] input'),'1');
+    // Clicking the middle log sample moves the cursor on both linked plots.
+    const cursors=await page.locator('[data-cursor=freq] .eds-mc-cursor').evaluateAll(lines=>
+      lines.map(line=>{
+        const hit=line.closest('svg').querySelector('.eds-mc-hit');
+        return Math.abs(line.x1.baseVal.value-hit.x.baseVal.value-hit.width.baseVal.value/2);
+      }));
+    assert.equal(cursors.length,2);
+    assert(cursors.every(error=>error<1),JSON.stringify(cursors));
     await hit.nth(1).hover();
     assert.match(await tip.innerText(),/300\.0 mΩ.*200\.0 mΩ/s);
     const silk=await browser.newPage({viewport:{width:1550,height:940},deviceScaleFactor:2});
