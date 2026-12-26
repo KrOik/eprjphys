@@ -280,9 +280,15 @@ def _normalize_dielectric_token(raw: str) -> str:
         return "POLYMER"
     if any(k in tok for k in ("TANT", "钽")):
         return "TANTALUM"
-    if any(k in tok for k in ("ELEC", "AL_ELEC", "NICHICON", "ELNA", "RUBYCON", "SILMIC", "铝电解", "电解")):
+    if any(
+        k in tok
+        for k in ("ELEC", "AL_ELEC", "NICHICON", "ELNA", "RUBYCON", "SILMIC", "铝电解", "电解")
+    ):
         return "AL_ELEC"
-    if any(k in tok for k in ("FILM", "CBB", "MKP", "MKS", "FKP", "WIMA", "薄膜", "聚丙烯", "涤纶", "云母")):
+    if any(
+        k in tok
+        for k in ("FILM", "CBB", "MKP", "MKS", "FKP", "WIMA", "薄膜", "聚丙烯", "涤纶", "云母")
+    ):
         return "FILM"
     return tok or "unknown"
 
@@ -318,6 +324,9 @@ def _bulk_package_from_text(text: str) -> str | None:
     return None
 
 
+_PACKAGE_CODE = re.compile(r"(?<!\d)(\d{4})(?!\d)(\s*(?:metric|公制))?", re.I)
+
+
 def _size(text):
     pkg = _effective_package()
     # Check explicit bulk/tantalum/electrolytic packages BEFORE 4-digit EIA scan so
@@ -325,7 +334,7 @@ def _size(text):
     if bulk := _bulk_package_from_text(text):
         return bulk
     # 0603_1608Metric is imperial 0603; a lone 0603Metric is imperial 0201.
-    for m in re.finditer(r"(?<!\d)(\d{4})(?!\d)(\s*(?:metric|公制))?", text, re.I):
+    for m in _PACKAGE_CODE.finditer(text):
         if m[2] and m[1] in _METRIC:
             return _METRIC[m[1]]
         if m[1] in pkg:
@@ -342,6 +351,34 @@ def _size(text):
         if key in _TANT_EIA_CODE_MAP:
             return _TANT_EIA_CODE_MAP[key]
     return None
+
+
+def matches_capacitor_site(comp: Component, package: str | None) -> bool:
+    """Check a population ECO without assigning electrical properties to a DNP site."""
+    if not isinstance(package, str) or not package or package == "unknown":
+        return False
+    if not comp.dnp:
+        return capacitor_fields(comp).package == package
+
+    # A reserved site has no installed part. Neither a proposed MPN nor a stale
+    # BOM description establishes its land pattern. Require unambiguous site data.
+    fields = [comp.footprint_name, comp.footprint]
+    for attrs in (comp.attributes, device_attributes(comp.attributes)):
+        fields.extend(
+            value
+            for key, value in attrs.items()
+            if re.sub(r"[ _-]", "", key).lower() in {"package", "supplierfootprint", "封装"}
+        )
+    sizes = set()
+    for field in fields:
+        text = _normalized(field)
+        if size := _size(text):
+            sizes.add(size)
+        # A dual-size land pattern such as C0402/C0603 is ambiguous.
+        for code in _PACKAGE_CODE.finditer(text):
+            if size := _size(code[0]):
+                sizes.add(size)
+    return sizes == {package}
 
 
 def _tol(text):
@@ -847,7 +884,7 @@ def capacitor_fields(comp: Component) -> CapFields:
     ):
         nominal = reactive(eia_m[1])
     if not nominal and title_text:
-        # EasyEDA Pro libraries frequently store capacitance in device `title` (e.g. '4.7uF_C0805', '0.1u', '220uF').
+        # Device titles often contain capacitance, e.g. '4.7uF_C0805' or '0.1u'.
         nominal = reactive(title_text)
         if not nominal:
             for tok in re.split(r"[\s_,/]+", title_text):

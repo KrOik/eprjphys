@@ -112,6 +112,9 @@ class PinoutIndex:
     def _parity_summary(self, parity):
         summary = {
             "net_mismatch_count": parity.get("net_mismatch_count", 0),
+            "auto_rename_pin_count": parity.get("auto_rename_pin_count", 0),
+            "auto_rename_net_count": parity.get("auto_rename_net_count", 0),
+            "review_pin_count": parity.get("review_pin_count", 0),
             "schematic_only_count": len(parity.get("schematic_only_components", ())),
             "pcb_only_count": len(parity.get("pcb_only_components", ())),
         }
