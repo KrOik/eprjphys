@@ -54,6 +54,7 @@ NeighborhoodViewLiteral = Literal[
     "outline",
     "space",
     "features",
+    "labels",
 ]
 FeatureKindLiteral = Literal["hull", "keepout", "pad", "via", "track", "fill"]
 ProbeResponseDetail = Literal["compact", "standard", "changes", "full"]
@@ -443,6 +444,7 @@ _VIEW_FIELDS = {
     "outline": _PAGE,
     "space": _PAGE | {"bbox_mm", "layer", "include_feature_counts"},
     "features": _DIRECTORY | {"kinds"},
+    "labels": _PAGE | {"search", "layer", "bbox_mm"},
 }
 _INDEX_FIELDS = set().union(*_VIEW_FIELDS.values()) - {"refs", "limit"}
 
@@ -513,7 +515,7 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         default=None,
         description=(
             "Omit for local refs/pairs/moves. layout=PNG; boards/catalog/pads/nets/"
-            "tiles/outline/space/features (features needs bbox_mm)."
+            "tiles/outline/space/features (features needs bbox_mm). labels=free silkscreen text."
         ),
     )
     columns: list[str] | None = Field(
@@ -725,8 +727,75 @@ class BoardAmpacityResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class BoardLayoutCopyRequest(McpRequestModel):
+    board_path: str = Field(min_length=1, description="Saved single-board .epro2.")
+    plan_path: str = Field(
+        min_length=1,
+        description="JSON plan with source_sha256 or a complete board patterns candidate.",
+    )
+    output_path: str = Field(min_length=1, description="New .epro2 in an allowed output root.")
+
+
+class BoardLayoutCopyResponse(McpOutputModel):
+    ok: bool
+    output: str
+    output_sha256: str
+    verified: bool = Field(description="Format and readback only. Check local_review separately.")
+
+
+class BoardPatternsRequest(IndexedBoardSourceMixin):
+    before_board_path: str | None = Field(
+        default=None, min_length=1, description="Earlier single board. Requires recipe_path."
+    )
+    recipe_path: str | None = Field(
+        default=None, min_length=1, description="JSON recipe. Omit to find patterns."
+    )
+    limit: StrictInt = Field(default=30, ge=1, le=200, description="Discovery rows.")
+
+
+class BoardRouteStyleRequest(IndexedBoardSourceMixin):
+    """Read-only style screening and optional same-circuit comparison."""
+
+    limit: StrictInt = Field(default=50, ge=0, le=1000, description="Finding rows. 0 for totals.")
+    fragment_mm: float = Field(default=0.5, gt=0, strict=True, description="Shorter LINEs, mm.")
+    diagonal_mm: float = Field(default=3.0, gt=0, strict=True, description="Long 45° LINEs, mm.")
+    before_board_path: str | None = Field(
+        default=None, min_length=1, description="Earlier saved board, same circuit. Adds DFM."
+    )
+    before_pcb_index: int | None = Field(default=None, ge=1, description="Earlier PCB, 1-based.")
+
+
+class BoardPlacementOptionsRequest(IndexedBoardSourceMixin):
+    """Compare poses of a two-pad footprint with fixed copper."""
+
+    ref: str = Field(min_length=1, description="Two-pad component refdes.")
+    pairs: list[PadPairSpec] | None = Field(
+        default=None, min_length=1, max_length=2, description="Same-net links from this part."
+    )
+    center_mm: list[float] | None = Field(
+        default=None, min_length=2, max_length=2, description="Trial anchor [x,y] mm, Y up."
+    )
+    gap_mm: float = Field(default=0.0, ge=0, le=100, strict=True, description="Hull gap, mm.")
+
+
+class BoardLayoutToolResponse(McpOutputModel):
+    """Read-only geometry observations. Success does not imply board acceptance."""
+
+    ok: bool
+    board_ref: str
+    board_revision: str
+    schema_id: str = Field(alias="schema")
+
+
 class BoardLayoutAuditRequest(BoardAmpacityRequest):
     """Input schema for `eprjphys_board_layout_audit`."""
+
+    drc_counts: list[Annotated[StrictInt, Field(ge=0)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description="Native error totals, oldest first. Same repair target and rules. Advice only.",
+    )
 
     baseline: str | None = Field(
         default=None,

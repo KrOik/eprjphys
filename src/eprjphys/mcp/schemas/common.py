@@ -45,7 +45,7 @@ class EmptyToolRequest(McpRequestModel):
 class ResultDetailMixin(McpRequestModel):
     """Selectable projection of a structured result."""
 
-    response_detail: ResponseDetail = Field(default="compact", description="Detail tier.")
+    response_detail: ResponseDetail = Field(default="compact", description="Detail.")
 
 
 class TargetRoutingMixin(ResultDetailMixin):
@@ -110,19 +110,19 @@ class BoardSourceMixin(ResultDetailMixin):
             }[kind]
         schema["if"] = {"properties": empty}
         schema["then"] = False
-        props["board_path"]["description"] += " One of: " + ", ".join(labels) + "."
+        props["board_path"]["description"] += " One of " + "/".join(labels) + "."
 
     board_path: str | None = Field(
         default=None,
-        description="Saved PCB or project path.",
+        description="PCB/project file.",
     )
     board_ref: str | None = Field(
         default=None,
-        description="PCB snapshot handle (c_*).",
+        description="PCB snapshot c_*.",
     )
     board_token: str | None = Field(
         default=None,
-        description="Synced workspace token.",
+        description="Workspace token.",
     )
 
 
@@ -132,7 +132,7 @@ class IndexedBoardSourceMixin(BoardSourceMixin):
     pcb_index: int | None = Field(
         default=None,
         ge=1,
-        description="1-based PCB index.",
+        description="PCB, 1-based.",
     )
 
 
@@ -337,6 +337,9 @@ def build_tool_output_schema(
         return schema
 
     defs = schema.pop("$defs", None)
+    # Both output branches already inherit the object constraint from the root.
+    if schema.get("type") == "object":
+        schema.pop("type")
     result: dict[str, Any] = {
         "type": "object",
         "if": {"required": ["truncated"], "properties": {"truncated": {"const": True}}},

@@ -461,6 +461,10 @@ class RemedyMeanderResponse(McpOutputModel):
 
     ok: bool = True
     board_ref: str | None = None
+    execution: dict[str, Any] = Field(default_factory=dict)
+    status: str | None = None
+    rule_check_passed: bool | None = None
+    blocked_reason: str | None = None
     patch_refs: list[str] = Field(default_factory=list)
 
 

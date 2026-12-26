@@ -146,6 +146,7 @@ def review_references(valid: set[str]) -> list[str]:
     issues = []
     pages = [ROOT / "README.md", CONTRACT.parent / "SKILL.md", CONTRACT]
     pages.extend(sorted((CONTRACT.parent / "workflows").glob("*.md")))
+    pages.extend(sorted((CONTRACT.parent / "layout").rglob("*.md")))
     for page in pages:
         text = page.read_text("utf-8")
         if page == CONTRACT:

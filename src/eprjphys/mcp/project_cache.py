@@ -101,7 +101,8 @@ class Project:
         self._port_bytes = 0
         self._pinouts: dict[bool, PinoutIndex] = {}
 
-    def _confirm(self):
+    def confirm_current(self):
+        """Fail if any input changed while a consumer was analyzing this snapshot."""
         if self.stamp != _source_stamp(self.path):
             raise ValueError("Project changed while reading. Retry with board_path.")
 
@@ -143,7 +144,7 @@ class Project:
             board = load_document(self.path, self.documents[self.pcb_index - 1])
         else:
             board = load_board(self.path)
-        self._confirm()
+        self.confirm_current()
         return board
 
     @_snapshot_property
@@ -154,12 +155,12 @@ class Project:
             from eprjphys.vcs.archive import compute_file_sha256
 
             value = compute_file_sha256(self.path)
-            self._confirm()
+            self.confirm_current()
             return value
         try:
             board = self.board
         except (ValueError, FileNotFoundError):
-            self._confirm()
+            self.confirm_current()
             return self.stamp.hex()
         return compute_board_revision_fingerprint(board)
 
@@ -188,7 +189,8 @@ class Project:
         with self._lock:
             # A sheet may repeat designators from other boards. Without a verified
             # mapping, a scoped index contains the selected PCB's pad records only.
-            multi = len(self.documents) > 1
+            documents = self.documents
+            multi = len(documents) > 1
             if multi:
                 parity = False
             if not self._pinouts:
@@ -204,9 +206,15 @@ class Project:
                         self.path,
                         include_pcb_parity=False,
                         board_loader=(lambda: None) if multi else self._pinout_board,
+                        # A single PCB can coexist with orphaned variants using
+                        # identical page names and designators. Discovery already
+                        # read its owner; no board load is needed for sheet queries.
+                        schematic_board=(documents[0].board_id or None)
+                        if len(documents) == 1
+                        else None,
                         page_pins=page_pins,
                     )
-                self._confirm()
+                self.confirm_current()
                 self._pinouts[False] = PinoutIndex(netlist, page_pins=page_pins)
                 if multi:
                     self._pinouts[False].digest.update(
@@ -264,7 +272,7 @@ class Project:
                     include_pcb_parity=False,
                     schematic_board=doc.board_id,
                 )
-                self._confirm()
+                self.confirm_current()
                 if not pins.components:
                     self.require_single()
                 if board is None:
