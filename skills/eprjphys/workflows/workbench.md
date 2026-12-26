@@ -16,7 +16,7 @@
 | 定位工作区和结果 | `eprjphys_workbench_workspace` 查询板路径、版本和锁，`eprjphys_workbench_history` 按 `limit`、`cursor` 读取分析历史。 |
 | 查询和定位 | `eprjphys_workbench_rules` 可传 `repo_root` 读仓库阈值。`eprjphys_workbench_zoom` 用 `x_mm` 和 `y_mm` 定位，`eprjphys_workbench_focus` 切换视图。 |
 
-只看到后台会话时，可查询当前文档、镜像单板或运行宿主 DRC。定位、缩放、面板规则、等长和布线需要打开目标 PCB 的预检面板。优先核对 `is_ready` 和 `stale`。有多个可选目标时传 `target_client_id` 与 `target_document_uuid`，不得自动挑第一项。面板切至远程引擎时，本机联动暂停。
+后台会话可查询当前文档、镜像单板或运行宿主 DRC。前台预检面板还支持定位、缩放、面板规则与布线应用。`is_ready` 和 `stale` 能帮助区分可用面板与旧会话，文档标识用于确认本次目标。面板切至远程引擎时，本机联动暂停。
 
 ### 布线与等长
 
@@ -31,12 +31,18 @@
 
 外部自动布线需排除 `execution.reserved_nets`。涉及外部 DSN、SES 文件时按模型使用 `dsn_input_path`、`dsn_output_path`、`ses_input_path`。文件输出受目录边界约束。
 
-对已有走线先核实 `length_skew_mm` 与 `section_stats.skew_scope` 的含义。若偏差超出工程容差，用 `eprjphys_patch_plan_length_match` 给出 `target_skew_ps` 或 `target_delta_mm`、空间边界和 `avoid_nodes_mm`。局部修正可限制 `max_edits_per_net=1`。确认候选后由获授权的面板执行 `eprjphys_workbench_apply_length_match`，传入 `eprjphys_workbench_sync` 返回的规划时 `board_token`。若令牌失效，重新同步和规划，不要只替换令牌后重放。`sync_rules` 和 `max_retries` 只用于明确的事务条件。通信中断后先核实结果。
+已有走线可按[布线与等长](../layout/routing.md)复核 `length_skew_mm` 与 `section_stats.skew_scope` 的测量范围。`eprjphys_patch_plan_length_match` 将目标偏斜、补偿区与避让条件换算成候选。`already_matched` 无需执行。当批次通过自检且 `execution.tool` 指向 `eprjphys_workbench_apply_length_match` 时，获准后可用原 `board_ref`、`board_token` 和完整有序的 `patch_refs` 应用。极性和等长组来自原始请求，单腿的改动不能表达整组关系。
+
+### 识别写入结果
+
+`committed`、`rolledBack`、`skippedCount` 分别说明几何提交、回滚和跳过情况。开启 `sync_rules` 时还可从 `rule_sync` 确认规则变化。几何已回滚时，差分对和等长组的规则仍可能发生变化。
+
+令牌过期表示待写版本需要重新同步与规划。已派发的批次不重复使用。通信中断或部分跳过时，对照当前板、规则、日志和 DRC 可确认实际进度。确认未提交且已回滚后，可以按冲突位置补充避让，在新快照上重新规划。
 
 ### 归档与签核
 
 - [仓库初始化、历史版本管理和自动回滚](../tool-contract.md#工程版本与自动化事务)遵循统一契约。
-- 同步后用 `eprjphys_workbench_transaction` 保存并签核。提供 `message`、`expected_head` 和当前快照，空仓用 `unborn`。可传 `target`、`intent` 或 `intent_path`、`rule_overrides`、`layout_limits`、`review` 及同版 `host_drc`。检查 `created`、`reused`、`commit_id`、`report_id` 和 `passed`。
+- 需要保存并签核时，`eprjphys_workbench_transaction` 接受当前快照和仓库条件。提交用 `action=commit`、`message` 和 `expected_head`，空仓用 `unborn`。可传 `target`、`intent` 或 `intent_path`、`rule_overrides`、`layout_limits`、`review` 及同版 `host_drc`。检查 `created`、`reused`、`commit_id`、`report_id` 和 `passed`。
 - 只需硬件版本时用 `eprjphys_vcs_status`、`eprjphys_vcs_commit`、`eprjphys_vcs_log`、`eprjphys_vcs_diff`。使用排他租约的仓库通过 `eprjphys_vcs_lock` 传 `target`、`owner`、`ttl_seconds`，保存返回的 `lock_id`，完成后由同一持有者调用 `eprjphys_vcs_unlock`。
 - 独立检查按改动选择。`eprjphys_ci_collision` 检查立体碰撞及模型覆盖，`eprjphys_ci_electrical` 检查原理图和引脚，`eprjphys_ci_pads` 检查焊盘，`eprjphys_ci_dfm` 检查铜皮与制造约束，`eprjphys_ci_assertions` 验证设计约束。
 - `eprjphys_workbench_drc` 运行宿主原生 DRC。`eprjphys_ci_run` 对指定版本执行目标。`eprjphys_ci_status` 查看报告或任务状态，`eprjphys_ci_findings` 按 `report_id`、`job_id` 或仓库版本查问题，可用 `stage`、`severity`、`blocking`、`waived`、`limit` 缩小范围。`eprjphys_ci_diff` 比较两版签核证据。
@@ -45,7 +51,7 @@
 
 - `signoff.level` 表达当前目标结论。`release_review.ready` 只覆盖自动核验部分，交付时逐项说明 `gaps`。`blocking` 标识阻断项，`waived` 需要可追溯的豁免依据。缺少模型或检查明细时说明未覆盖范围。
 - `comparison.comparable` 为假时先核对目标、规则与工况。不同门限下的条目数不能直接解释为工程改善。参见[改后复测](post-edit-review.md)。
-- `expected_head` 冲突需刷新版本和工作区状态。`EXECUTION_UNCERTAIN` 需要回读目标 PCB、日志和 DRC，确认哪些步骤实际发生。画布变化后更换快照并丢弃旧计划与旧签核报告。
+- `expected_head` 冲突需刷新版本和工作区状态。`EXECUTION_UNCERTAIN` 需要回读目标 PCB、日志和 DRC，确认哪些步骤实际发生。旧计划与报告仍可解释旧版，画布变化后需用新快照验证当前结果。
 
 ## Layout 与仿真优化方向
 
