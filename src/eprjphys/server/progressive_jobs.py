@@ -19,7 +19,7 @@ from typing import Any
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 
-from .jobs import JobRejectedError
+from .jobs import JobRejectedError, current_job_heartbeat
 
 try:
     import eprjphys.core.progressive as _core
@@ -143,7 +143,10 @@ class _FallbackTracker:
         self, item_key, patch, *, stage_id=None, mark_stage_done=False, immutable=False
     ):
         # Take ownership before locking: copying a large field must not stall cancellation.
-        owned = dict(patch) if immutable else copy.deepcopy(patch)
+        if immutable:
+            owned = dict(patch) if isinstance(patch, dict) else patch
+        else:
+            owned = copy.deepcopy(patch)
         with self._lock:
             seq = len(self._frames) + 1
             if immutable:
@@ -407,10 +410,16 @@ class ProgressiveJob:
 
     def start(self, stage_id, detail_zh=None):
         self.check()
+        hb = current_job_heartbeat.get()
+        if hb is not None:
+            hb()
         self.tracker.start_stage(stage_id, detail_zh)
 
     def emit(self, item_key, patch, *, stage_id=None, mark_done=False, immutable=False):
         self.check()
+        hb = current_job_heartbeat.get()
+        if hb is not None:
+            hb()
         if immutable:
             try:
                 return self.tracker.emit_delta(
@@ -444,18 +453,40 @@ class ProgressiveJobRegistry:
         self.capacity = capacity
         self.ttl_s = ttl_s
         self._clock = clock
+        self._earliest_expiry: float | None = None
 
     def __len__(self):
         with self._lock:
             self.prune()
             return len(self._jobs)
 
+    def _note_ended(self, ended_at: float) -> None:
+        expiry = ended_at + self.ttl_s
+        with self._lock:
+            if self._earliest_expiry is None or expiry < self._earliest_expiry:
+                self._earliest_expiry = expiry
+
     def prune(self):
         with self._lock:
-            cutoff = self._clock() - self.ttl_s
+            earliest = self._earliest_expiry
+            if earliest is None:
+                return
+            now = self._clock()
+            if now < earliest:
+                return
+            cutoff = now - self.ttl_s
+            next_expiry: float | None = None
             for jid, job in list(self._jobs.items()):
-                if job.ended is not None and job.ended <= cutoff:
+                ended = job.ended
+                if ended is None:
+                    continue
+                if ended <= cutoff:
                     del self._jobs[jid]
+                else:
+                    exp = ended + self.ttl_s
+                    if next_expiry is None or exp < next_expiry:
+                        next_expiry = exp
+            self._earliest_expiry = next_expiry
 
     def create_job(self, kind, vault, stages, cancel_event=None):
         event = cancel_event or threading.Event()
@@ -507,6 +538,9 @@ class ProgressiveJobRegistry:
 
     def update_progress(self, job_id, stage_id, fraction, detail_zh=None, **units):
         job = self._get(job_id)
+        hb = current_job_heartbeat.get()
+        if hb is not None:
+            hb()
         with job.lock:
             if job.ended is None:
                 job.status = "running"
@@ -514,35 +548,41 @@ class ProgressiveJobRegistry:
 
     def finish(self, job_id, final_meta, *, immutable=False):
         job = self._get(job_id)
+        if immutable:
+            owned_meta = dict(final_meta) if isinstance(final_meta, dict) else final_meta
+        else:
+            owned_meta = copy.deepcopy(final_meta)
+        ended_at: float | None = None
         with job.lock:
             if job.ended is None:
                 job.check()
                 job.tracker.finish()
-                if immutable:
-                    job.final_meta = (
-                        dict(final_meta) if isinstance(final_meta, dict) else final_meta
-                    )
-                else:
-                    job.final_meta = copy.deepcopy(final_meta)
+                job.final_meta = owned_meta
                 job.status = "done"
-                job.ended = self._clock()
+                ended_at = self._clock()
+                job.ended = ended_at
+        if ended_at is not None:
+            self._note_ended(ended_at)
 
     def fail(self, job_id, error_payload, *, immutable=False):
         job = self._get(job_id)
+        if immutable:
+            owned_error = dict(error_payload) if isinstance(error_payload, dict) else error_payload
+        else:
+            owned_error = copy.deepcopy(error_payload)
+        ended_at: float | None = None
         with job.lock:
             if job.ended is None:
                 job.tracker.fail()
                 job.status = "error"
-                if immutable:
-                    job.error = (
-                        dict(error_payload) if isinstance(error_payload, dict) else error_payload
-                    )
-                else:
-                    job.error = copy.deepcopy(error_payload)
-                job.ended = self._clock()
+                job.error = owned_error
+                ended_at = self._clock()
+                job.ended = ended_at
+        if ended_at is not None:
+            self._note_ended(ended_at)
 
-    def cancel(self, job_id, vault):
-        job = self._owned(job_id, vault)
+    def _cancel_job(self, job: ProgressiveJob) -> ProgressiveJob:
+        ended_at: float | None = None
         with job.lock:
             if job.ended is None:
                 job.cancel_event.set()
@@ -551,39 +591,70 @@ class ProgressiveJobRegistry:
                 seq, _, progress = job.read_since(2**63 - 1)
                 job.cancelled_snapshot = seq, progress
                 job.status = "cancelled"
-                job.ended = self._clock()
+                ended_at = self._clock()
+                job.ended = ended_at
+        if ended_at is not None:
+            self._note_ended(ended_at)
         return job
+
+    def cancel(self, job_id, vault):
+        job = self._owned(job_id, vault)
+        return self._cancel_job(job)
 
     def cancel_by_scheduler_id(self, scheduler_id, vault):
         fp = _fingerprint(vault)
+        target: ProgressiveJob | None = None
         with self._lock:
-            for job in list(self._jobs.values()):
+            for job in self._jobs.values():
                 if (
                     job.scheduler_id == scheduler_id
                     and job.ended is None
                     and secrets.compare_digest(job.vault, fp)
                 ):
-                    return self.cancel(job.job_id, fp)
-        return None
+                    target = job
+                    break
+        return self._cancel_job(target) if target is not None else None
+
+    def cancel_any(self, id_or_scheduler_id: str, vault) -> ProgressiveJob | None:
+        """Cancel a live progressive job matching either `job_id` or `scheduler_id`."""
+        fp = _fingerprint(vault)
+        target: ProgressiveJob | None = None
+        with self._lock:
+            self.prune()
+            direct = self._jobs.get(id_or_scheduler_id)
+            if (
+                direct is not None
+                and direct.ended is None
+                and secrets.compare_digest(direct.vault, fp)
+            ):
+                target = direct
+            else:
+                for job in self._jobs.values():
+                    if (
+                        job.scheduler_id == id_or_scheduler_id
+                        and job.ended is None
+                        and secrets.compare_digest(job.vault, fp)
+                    ):
+                        target = job
+                        break
+        return self._cancel_job(target) if target is not None else None
 
     def cancel_abandoned(self, stale_s=60.0):
         """Cancel live progressive jobs whose clients stopped polling."""
         cutoff = self._clock() - stale_s
-        cancelled = []
         with self._lock:
-            for job in list(self._jobs.values()):
-                if job.ended is None and job.last_polled <= cutoff:
-                    cancelled.append(self.cancel(job.job_id, job.vault))
-        return cancelled
+            candidates = [
+                job
+                for job in self._jobs.values()
+                if job.ended is None and job.last_polled <= cutoff
+            ]
+        return [self._cancel_job(job) for job in candidates]
 
     def cancel_all(self):
         """Signal all unfinished work on server shutdown."""
         with self._lock:
-            return [
-                self.cancel(job.job_id, job.vault)
-                for job in list(self._jobs.values())
-                if job.ended is None
-            ]
+            candidates = [job for job in self._jobs.values() if job.ended is None]
+        return [self._cancel_job(job) for job in candidates]
 
     def poll(self, job_id, vault, since_seq=0, *, copy_payload=True):
         if isinstance(since_seq, bool) or not isinstance(since_seq, int) or since_seq < 0:

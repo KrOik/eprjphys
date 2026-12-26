@@ -1,14 +1,24 @@
 """Bounded, fair local computation queue. Request threads own execution."""
 
+import contextlib
+import contextvars
 import threading
 import time
 import uuid
 from collections import Counter, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from eprjphys.core.performance_mode import compute_performance_budget, current_performance_budget
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
+
+current_job_heartbeat: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "current_job_heartbeat", default=None
+)
+current_scheduler_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "current_scheduler_job_id", default=None
+)
 
 
 class JobRejectedError(RuntimeError):
@@ -33,26 +43,69 @@ class Job:
     performance: bool = False
     started: float | None = None
     run_deadline: float | None = None
+    last_heartbeat: float = field(default_factory=time.monotonic)
+    cancel_requested_at: float | None = None
+    reclaimed: bool = False
 
-    def summary(self, owner, position=0):
+    def touch(self) -> None:
+        self.last_heartbeat = time.monotonic()
+
+    def summary(
+        self,
+        owner: str,
+        position: int = 0,
+        *,
+        cancel_grace_s: float = 8.0,
+        stuck_grace_s: float = 15.0,
+    ) -> dict[str, object]:
+        now = time.monotonic()
+        cancelling = bool(self.cancelled.is_set() and self.state in {"QUEUED", "RUNNING"})
+        stuck_cancel = (
+            self.cancel_requested_at is not None
+            and (now - self.cancel_requested_at) >= cancel_grace_s
+        )
+        stuck_deadline = (
+            self.run_deadline is not None and now >= (self.run_deadline + stuck_grace_s)
+        )
+        is_stuck = bool(
+            self.state == "RUNNING"
+            and self.lane != "write"
+            and (stuck_cancel or stuck_deadline)
+        )
         return dict(
             id=self.id,
             label=self.label,
             lane=self.lane,
             state=self.state,
             position=position,
-            elapsed_s=round(time.monotonic() - self.created, 1),
+            elapsed_s=round(max(0.0, now - self.created), 1),
+            heartbeat_age_s=round(max(0.0, now - self.last_heartbeat), 1),
+            cancelling=cancelling,
+            is_stuck=is_stuck,
             mine=bool(self.subscribers[owner]),
             subscribers=sum(self.subscribers.values()),
         )
 
 
 class Scheduler:
-    def __init__(self, capacity=None, *, default_run_timeout_s: float = 180.0):
+    def __init__(
+        self,
+        capacity=None,
+        *,
+        default_run_timeout_s: float = 180.0,
+        cancel_reclaim_grace_s: float = 8.0,
+        stuck_reclaim_grace_s: float = 15.0,
+        on_reclaim: Callable[[Job], None] | None = None,
+        on_job_start: Callable[[Job], None] | None = None,
+    ):
         # All queues share one admission limit. Leave headroom for the host
         # and account for the memory cost of simultaneous sparse solves.
         self.capacity = capacity or compute_performance_budget().solve_slots
         self.default_run_timeout_s = max(0.0, float(default_run_timeout_s))
+        self.cancel_reclaim_grace_s = max(0.05, float(cancel_reclaim_grace_s))
+        self.stuck_reclaim_grace_s = max(0.05, float(stuck_reclaim_grace_s))
+        self.on_reclaim = on_reclaim
+        self.on_job_start = on_job_start
         self.cv = threading.Condition()
         self.waiting = []
         self.active = {}
@@ -60,27 +113,65 @@ class Scheduler:
         self.turns = {}
         self.streak = 0
 
-    def _enforce_deadlines_locked(self) -> int:
+    def _enforce_deadlines_locked(self) -> tuple[int, list[Job]]:
         now = time.monotonic()
         expired = 0
-        for job in self.active.values():
+        reclaimed_jobs: list[Job] = []
+        for job_id, job in list(self.active.items()):
+            if job.lane == "write":
+                continue
             if (
-                job.lane != "write"
-                and job.run_deadline is not None
+                job.run_deadline is not None
                 and now >= job.run_deadline
                 and not job.timed_out.is_set()
             ):
                 job.timed_out.set()
                 job.cancelled.set()
+                if job.cancel_requested_at is None:
+                    job.cancel_requested_at = now
+                expired += 1
+
+            if job.cancelled.is_set() and job.cancel_requested_at is None:
+                job.cancel_requested_at = now
+
+            cancel_stuck = (
+                job.cancel_requested_at is not None
+                and (now - job.cancel_requested_at) >= self.cancel_reclaim_grace_s
+            )
+            deadline_stuck = (
+                job.run_deadline is not None
+                and now >= (job.run_deadline + self.stuck_reclaim_grace_s)
+            )
+            if cancel_stuck or deadline_stuck:
+                job.timed_out.set()
+                job.cancelled.set()
+                job.reclaimed = True
+                job.state = "TIMED_OUT" if deadline_stuck or job.timed_out.is_set() else "CANCELLED"
+                if job.error is None:
+                    job.error = JobRejectedError(job.state)
+                self.active.pop(job_id, None)
+                self.recent.appendleft(
+                    job.summary(
+                        "",
+                        cancel_grace_s=self.cancel_reclaim_grace_s,
+                        stuck_grace_s=self.stuck_reclaim_grace_s,
+                    )
+                )
+                reclaimed_jobs.append(job)
                 expired += 1
         if expired:
             self.cv.notify_all()
-        return expired
+        return expired, reclaimed_jobs
 
     def enforce_deadlines(self) -> int:
-        """Signal any active non-write job that exceeded its execution budget."""
+        """Signal overdue non-write jobs and detach wedged jobs past reclaim grace."""
         with self.cv:
-            return self._enforce_deadlines_locked()
+            expired, reclaimed_jobs = self._enforce_deadlines_locked()
+        if reclaimed_jobs and self.on_reclaim is not None:
+            for job in reclaimed_jobs:
+                with contextlib.suppress(Exception):
+                    self.on_reclaim(job)
+        return expired
 
     @property
     def running(self):
@@ -90,31 +181,45 @@ class Scheduler:
 
     def snapshot(self, owner=""):
         with self.cv:
+            c_grace = self.cancel_reclaim_grace_s
+            s_grace = self.stuck_reclaim_grace_s
             return dict(
                 queued=len(self.waiting),
                 running=len(self.active),
-                items=[j.summary(owner) for j in self.active.values()]
-                + [j.summary(owner, i + 1) for i, j in enumerate(self.waiting)],
+                items=[
+                    j.summary(owner, cancel_grace_s=c_grace, stuck_grace_s=s_grace)
+                    for j in self.active.values()
+                ]
+                + [
+                    j.summary(owner, i + 1, cancel_grace_s=c_grace, stuck_grace_s=s_grace)
+                    for i, j in enumerate(self.waiting)
+                ],
                 recent=list(self.recent),
             )
 
     def cancel(self, owner, job_id=None, *, force=False, check_vault=True):
         changed = False
+        caller_vault = vault_key_fingerprint() if check_vault else None
+        now = time.monotonic()
         with self.cv:
             for job in [*self.active.values(), *self.waiting]:
                 if not job or job.lane == "write" or (job_id and job.id != job_id):
                     continue
                 # Legacy lifecycle/cancel requests must not bypass the progressive vault check.
-                if check_vault and job.vault is not None and job.vault != vault_key_fingerprint():
+                if check_vault and job.vault is not None and job.vault != caller_vault:
                     continue
                 if force and job_id is not None:
                     job.subscribers.clear()
                     job.cancelled.set()
+                    if job.cancel_requested_at is None:
+                        job.cancel_requested_at = now
                     changed = True
                 elif job.subscribers.pop(owner, None):
                     changed = True
                     if not job.subscribers:
                         job.cancelled.set()
+                        if job.cancel_requested_at is None:
+                            job.cancel_requested_at = now
             self.cv.notify_all()
         return changed
 
@@ -188,8 +293,11 @@ class Scheduler:
             job.subscribers[owner] += 1
             self.waiting.append(job)
             deadline = job.created + (budget.worker_timeout_ms / 1000 if budget else 90)
+            reclaimed_during_wait: list[Job] = []
             while self._next() is not job:
-                self._enforce_deadlines_locked()
+                _, newly_reclaimed = self._enforce_deadlines_locked()
+                if newly_reclaimed:
+                    reclaimed_during_wait.extend(newly_reclaimed)
                 remaining = deadline - time.monotonic()
                 if job.cancelled.is_set() or remaining <= 0:
                     break
@@ -198,12 +306,19 @@ class Scheduler:
             if job.cancelled.is_set() or time.monotonic() >= deadline:
                 job.state = "CANCELLED" if job.cancelled.is_set() else "TIMED_OUT"
                 job.error = JobRejectedError(job.state)
-                self.recent.appendleft(job.summary(""))
+                self.recent.appendleft(
+                    job.summary(
+                        "",
+                        cancel_grace_s=self.cancel_reclaim_grace_s,
+                        stuck_grace_s=self.stuck_reclaim_grace_s,
+                    )
+                )
                 self.cv.notify_all()
                 raise job.error
             self.active[job.id] = job
             job.state = "RUNNING"
             job.started = time.monotonic()
+            job.last_heartbeat = job.started
             run_limit = budget.worker_timeout_ms / 1000 if budget else self.default_run_timeout_s
             job.run_deadline = (
                 job.started + run_limit if lane != "write" and run_limit > 0 else None
@@ -211,29 +326,51 @@ class Scheduler:
             self.streak = self.streak + 1 if lane == "interactive" else 0
             self.turns[lane] = [c for c in self.turns.get(lane, []) if c != owner][-63:] + [owner]
             self.cv.notify_all()
+        if reclaimed_during_wait and self.on_reclaim is not None:
+            for r_job in reclaimed_during_wait:
+                with contextlib.suppress(Exception):
+                    self.on_reclaim(r_job)
+        if self.on_job_start is not None:
+            with contextlib.suppress(Exception):
+                self.on_job_start(job)
         token = current_cancel.set(job.cancelled if lane != "write" else None)
         deadline_token = current_deadline.set(job.run_deadline if lane != "write" else None)
+        hb_token = current_job_heartbeat.set(job.touch)
+        jid_token = current_scheduler_job_id.set(job.id)
         try:
             job.result = fn()
         except BaseException as exc:
             job.error = exc
             raise
         finally:
+            current_scheduler_job_id.reset(jid_token)
+            current_job_heartbeat.reset(hb_token)
             current_deadline.reset(deadline_token)
             current_cancel.reset(token)
             with self.cv:
-                job.state = "FAILED" if job.error else "SUCCEEDED"
-                if job.timed_out.is_set() or (
-                    job.error and "TIMEOUT" in str(getattr(job.error, "error_code", ""))
-                ):
-                    job.state = "TIMED_OUT"
-                elif job.cancelled.is_set():
-                    job.state = "CANCELLED"
-                del self.active[job.id]
-                self.recent.appendleft(job.summary(""))
+                self.active.pop(job.id, None)
+                if not job.reclaimed:
+                    job.state = "FAILED" if job.error else "SUCCEEDED"
+                    if job.timed_out.is_set() or (
+                        job.error and "TIMEOUT" in str(getattr(job.error, "error_code", ""))
+                    ):
+                        job.state = "TIMED_OUT"
+                        if job.error is None:
+                            job.error = JobRejectedError("TIMED_OUT")
+                    elif job.cancelled.is_set():
+                        job.state = "CANCELLED"
+                        if job.error is None:
+                            job.error = JobRejectedError("CANCELLED")
+                    self.recent.appendleft(
+                        job.summary(
+                            "",
+                            cancel_grace_s=self.cancel_reclaim_grace_s,
+                            stuck_grace_s=self.stuck_reclaim_grace_s,
+                        )
+                    )
                 self.cv.notify_all()
         if job.timed_out.is_set():
             raise JobRejectedError("TIMED_OUT")
-        if not job.subscribers[owner]:
+        if job.cancelled.is_set() or not job.subscribers[owner]:
             raise JobRejectedError("CANCELLED")
         return job.result
