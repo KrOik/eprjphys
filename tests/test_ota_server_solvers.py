@@ -611,7 +611,20 @@ def _http_json(
 
 
 def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
-    server = create_bridge_server(host="127.0.0.1", port=0, ota_root=tmp_path / "ota", quiet=True)
+    seed, pub = ed25519_generate_keypair()
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    catalog_store = OtaCatalogStore(
+        tmp_path / "ota",
+        public_key_raw_b64=pub_b64,
+    )
+    assert catalog_store.require_signature is True
+    server = create_bridge_server(
+        host="127.0.0.1",
+        port=0,
+        ota_root=tmp_path / "ota",
+        ota_catalog_store=catalog_store,
+        quiet=True,
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{server.port}"
@@ -638,9 +651,10 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
         st, ota_st = _http_json(base_url, "/api/v1/ota/status")
         assert st == 200
         assert ota_st["store_enabled"] is True
+        assert ota_st["require_signature"] is True
         assert ota_st["remote_sync"]["configured"] is False
 
-        # POST /api/v1/ota/apply
+        # POST /api/v1/ota/apply rejects unsigned packs by default (require_signature=True)
         pack = {
             "schema_version": 1,
             "pack_id": "bridge-pack",
@@ -652,7 +666,30 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
                 },
             },
         }
-        st, applied = _http_json(base_url, "/api/v1/ota/apply", method="POST", body={"pack": pack})
+        st_unsigned, unsigned_res = _http_json(
+            base_url, "/api/v1/ota/apply", method="POST", body={"pack": pack}
+        )
+        assert st_unsigned == 403
+        assert unsigned_res["error_code"] == "OTA_SIGNATURE_INVALID"
+
+        # Untrusted HTTP request body cannot downgrade require_signature=False
+        st_downgrade, downgrade_res = _http_json(
+            base_url,
+            "/api/v1/ota/apply",
+            method="POST",
+            body={"pack": pack, "require_signature": False},
+        )
+        assert st_downgrade == 403
+        assert downgrade_res["error_code"] == "OTA_SIGNATURE_REQUIRED"
+
+        # Signed pack succeeds
+        sig = sign_ota_pack(pack, seed)
+        st, applied = _http_json(
+            base_url,
+            "/api/v1/ota/apply",
+            method="POST",
+            body={"pack": pack, "signature": sig},
+        )
         assert st == 200
         assert applied["ok"] is True
         assert applied["persisted"] is True
