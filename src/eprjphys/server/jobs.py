@@ -143,7 +143,8 @@ class Scheduler:
                 and now >= (job.run_deadline + self.stuck_reclaim_grace_s)
             )
             if cancel_stuck or deadline_stuck:
-                job.timed_out.set()
+                if deadline_stuck:
+                    job.timed_out.set()
                 job.cancelled.set()
                 job.reclaimed = True
                 job.state = "TIMED_OUT" if deadline_stuck or job.timed_out.is_set() else "CANCELLED"
@@ -293,11 +294,17 @@ class Scheduler:
             job.subscribers[owner] += 1
             self.waiting.append(job)
             deadline = job.created + (budget.worker_timeout_ms / 1000 if budget else 90)
-            reclaimed_during_wait: list[Job] = []
             while self._next() is not job:
-                _, newly_reclaimed = self._enforce_deadlines_locked()
-                if newly_reclaimed:
-                    reclaimed_during_wait.extend(newly_reclaimed)
+                # A waiter can expire another job and then itself be cancelled.
+                # Deliver cleanup immediately, outside the queue lock, even if
+                # this waiter never reaches RUNNING.
+                self.cv.release()
+                try:
+                    self.enforce_deadlines()
+                finally:
+                    self.cv.acquire()
+                if self._next() is job:
+                    break
                 remaining = deadline - time.monotonic()
                 if job.cancelled.is_set() or remaining <= 0:
                     break
@@ -326,10 +333,6 @@ class Scheduler:
             self.streak = self.streak + 1 if lane == "interactive" else 0
             self.turns[lane] = [c for c in self.turns.get(lane, []) if c != owner][-63:] + [owner]
             self.cv.notify_all()
-        if reclaimed_during_wait and self.on_reclaim is not None:
-            for r_job in reclaimed_during_wait:
-                with contextlib.suppress(Exception):
-                    self.on_reclaim(r_job)
         if self.on_job_start is not None:
             with contextlib.suppress(Exception):
                 self.on_job_start(job)

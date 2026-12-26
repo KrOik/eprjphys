@@ -144,6 +144,9 @@ class Lifecycle:
         self.stopping = False
         self.draining = False
         self.active = 0
+        # Includes admitted POSTs still reading their body. Heartbeats and
+        # control requests must not keep a deferred update busy.
+        self.work_posts: set[threading.Thread] = set()
         self.expired = set()
 
     def _expire(self):
@@ -224,7 +227,7 @@ class Lifecycle:
             return self.stopping
 
     def snapshot(self):
-        from eprjphys.server.engine_upgrade import has_uri_launcher_registered
+        from eprjphys.server.daemon_runtime import has_uri_launcher_registered
 
         caps = ["leases", "jobs", "managed-start", "control-upgrade"]
         if has_uri_launcher_registered():

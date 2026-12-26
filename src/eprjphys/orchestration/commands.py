@@ -271,7 +271,10 @@ def run_validate(
         return list_stackup_presets_summary(layer_count=layer_count)
     if board_path is None:
         raise ValueError("board_path is required unless list_presets=True.")
+    from eprjphys.solvers.layout_copper import physical_lands
+
     board = load_board_cached(board_path)
+    n_lands = len(physical_lands(board))
     detection = detect_stackup_preset(board)
     if stackup_preset:
         board = apply_stackup_preset(board, stackup_preset)
@@ -287,6 +290,12 @@ def run_validate(
         "vias": len(board.vias),
         "polygons": len(board.polygons),
         "pads": len(board.pads),
+        "physical_counts": {
+            "lands": n_lands,
+            "excluded_pad_records": len(board.pads) - n_lands,
+            "routing_vias": sum(not v.is_tht_pad for v in board.vias),
+            "through_pad_spans": sum(v.is_tht_pad for v in board.vias),
+        },
         "components": len(board.components),
         "keepouts": len(board.keepouts),
         "bounding_box_mm": (
@@ -296,6 +305,12 @@ def run_validate(
     }
     if board.stackup_preset:
         result["stackup_preset"] = board.stackup_preset
+    if Path(board_path).suffix.lower() in {".eprj3", ".epro2"}:
+        from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
+
+        review = audit_jlc_project_format(board_path)
+        result["format_audit"] = review.to_compact_dict(top_n=20)
+        result["valid_parse"] = review.ok
     if board.parse_warnings:
         result["parse_warnings"] = list(board.parse_warnings)
     epcb2 = resolve_epcb2_file(board_path)
