@@ -6,6 +6,14 @@ from tomllib import load
 
 
 def package_version() -> str:
+    if __package__:
+        try:
+            from .server._distribution import VERSION
+        except ModuleNotFoundError as exc:
+            if exc.name != f"{__package__}.server._distribution":
+                raise
+        else:
+            return VERSION
     package = Path(__file__).resolve().parent
     project = package.parent.parent / "pyproject.toml"
     if package.parent.name == "src" and project.is_file():

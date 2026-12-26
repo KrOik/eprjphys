@@ -4,7 +4,7 @@ schema_version: eprjphys/manifest/v1
 project:
   name: "board"
   board: "board.epro2"
-  backend: auto  # auto | jlc | kicad
+  backend: auto  # auto | jlc
   intent: null   # optional path to power_intent.yaml
   default_branch: main
   protected_branches:

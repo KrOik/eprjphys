@@ -26,9 +26,18 @@ BUILD_STAMP_FALLBACK: str = "source"
 NOGIT_LABEL: str = "nogit"
 DEFAULT_VERSION: str = "0+unknown"
 
-# Optional module-level constant overrides (e.g. injected by frozen/release builds).
+# Only packaged wheels have generated distribution metadata. This module can
+# also be loaded directly via importlib by the extension builder.
 DEFAULT_BUILD_STAMP: str | None = None
 DEFAULT_DISTRIBUTION_SEAL: str | None = None
+if __package__:
+    try:
+        _dist = importlib.import_module("._distribution", __package__)
+        DEFAULT_BUILD_STAMP = _dist.DEFAULT_BUILD_STAMP
+        DEFAULT_DISTRIBUTION_SEAL = _dist.DEFAULT_DISTRIBUTION_SEAL
+    except ModuleNotFoundError as exc:
+        if exc.name != f"{__package__}._distribution":
+            raise
 
 _GIT_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 
@@ -351,7 +360,7 @@ def get_abi_fingerprint(
     1. Environment override `EPRJPHYS_ABI_FINGERPRINT` (when non-empty), mixed with
        `tool_catalog_hash` if supplied.
     2. Baked `eprjphys.server._compiled_build_info` constants in protected `.pyd` wheels.
-    3. Deterministic SHA-256 of `version + python_abi + source_content_digest`
+    3. Deterministic SHA-256 of `version + source_content_digest`
        (plus `tool_catalog_hash`) in editable/source mode.
     """
     env_fp = os.environ.get(ABI_FINGERPRINT_ENV, "").strip()
@@ -363,15 +372,16 @@ def get_abi_fingerprint(
 
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     version = _resolve_package_version(resolved_root)
-    python_abi = (
-        f"{sys.implementation.name}-{sys.version_info.major}.{sys.version_info.minor}-"
-        f"{sys.platform}"
-    )
-
+    # Clients communicate over HTTP. Pure Python installs of the same source
+    # share a protocol identity across supported Python minor versions.
     compiled = _load_compiled_build_constants()
     hasher = hashlib.sha256()
     if compiled is not None:
         hasher.update(b"mode:compiled\n")
+        python_abi = (
+            f"{sys.implementation.name}-{sys.version_info.major}.{sys.version_info.minor}-"
+            f"{sys.platform}"
+        )
         hasher.update(f"version:{version}\n".encode())
         hasher.update(f"python_abi:{python_abi}\n".encode())
         hasher.update(f"wheel_sha:{compiled['wheel_tree_sha256']}\n".encode())
@@ -381,7 +391,6 @@ def get_abi_fingerprint(
         tree_digest = _compute_source_tree_digest(resolved_root)
         hasher.update(b"mode:source\n")
         hasher.update(f"version:{version}\n".encode())
-        hasher.update(f"python_abi:{python_abi}\n".encode())
         hasher.update(f"tree_digest:{tree_digest}\n".encode())
 
     hasher.update(f"catalog:{tool_catalog_hash.strip()}\n".encode())

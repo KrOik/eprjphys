@@ -132,3 +132,6 @@ Thumbs.db
 docs/guide/node_modules/
 docs/guide/.vitepress/dist/
 docs/guide/.vitepress/cache/
+jlc-extension/node_modules/
+jlc-extension/coverage/
+jlc-extension/iframe/index.html

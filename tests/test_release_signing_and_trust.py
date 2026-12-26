@@ -531,7 +531,7 @@ def test_build_protected_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
         build_stamp=stamp,
         dist_seal="epwm1.testseal0123456789abcd",
     )
-    staged_bi = (stage_src / "server" / "build_info.py").read_text(encoding="utf-8")
+    staged_bi = (stage_src / "server" / "_distribution.py").read_text(encoding="utf-8")
     assert f"DEFAULT_BUILD_STAMP: str | None = {stamp!r}" in staged_bi
     assert "DEFAULT_DISTRIBUTION_SEAL: str | None = 'epwm1.testseal0123456789abcd'" in staged_bi
 
@@ -688,14 +688,16 @@ def test_universal_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # 3. HTTP Bridge & CLI Source Checkout Fail-Closed -dev Enforcement
 # ---------------------------------------------------------------------------
-def test_http_bridge_and_cli_enforce_dev_in_source_checkout(tmp_path: Path) -> None:
+def test_http_bridge_and_cli_enforce_dev_in_source_checkout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # CLI --version must carry -dev in source checkout
     parser = build_parser()
-    version_actions = [
-        a for a in parser._actions if "--version" in getattr(a, "option_strings", [])
-    ]
-    assert len(version_actions) == 1
-    assert str(version_actions[0].version).endswith("-dev")
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["--version"])
+    assert exit_info.value.code == 0
+    captured = capsys.readouterr()
+    assert (captured.out + captured.err).strip().endswith("-dev")
 
     # HTTP Bridge /health and /status must report is_dev=True and -dev version
     server = create_bridge_server(host="127.0.0.1", port=0, cache_dir=tmp_path, quiet=True)
@@ -719,6 +721,18 @@ def _load_build_eext():
     return mod
 
 
+def _runtime_build_info(entry_js: str) -> dict:
+    proc = subprocess.run(
+        ["node", "-"],
+        input=entry_js + "\nconsole.log(JSON.stringify(edaEsbuildExportName.getBuildInfo()));",
+        encoding="utf-8",
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    return json.loads(proc.stdout)
+
+
 def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -> None:
     mod = _load_build_eext()
 
@@ -730,7 +744,7 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
         assert rt.ATTESTATION_FILENAME not in names
         entry_js = zf.read("dist/index.js").decode("utf-8")
         assert "__EPRJPHYS_BUILD_CHANNEL__" not in entry_js
-        assert "const BUILD_CHANNEL_TOKEN = 'dev';" in entry_js
+        assert _runtime_build_info(entry_js)["buildChannel"] == "dev"
 
     # 2. Rogue (wrong) private key -> strictly fails closed to dev build
     rogue_seed, _ = rt.ed25519_generate_keypair()
@@ -747,7 +761,7 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
         names = set(zf.namelist())
         assert rt.ATTESTATION_FILENAME not in names
         entry_js = zf.read("dist/index.js").decode("utf-8")
-        assert "const BUILD_CHANNEL_TOKEN = 'dev';" in entry_js
+        assert _runtime_build_info(entry_js)["buildChannel"] == "dev"
 
     # 3. Official local private key (when present) -> verified release attestation embedded
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
@@ -766,7 +780,7 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
             assert att["algorithm"] == "ed25519"
             assert att["key_id"] == rt.OFFICIAL_RELEASE_KEY_ID
             entry_js = zf.read("dist/index.js").decode("utf-8")
-            assert "const BUILD_CHANNEL_TOKEN = 'release';" in entry_js
+            assert _runtime_build_info(entry_js)["buildChannel"] == "release"
             assert rt.OFFICIAL_RELEASE_KEY_ID + ":" in entry_js
 
 
@@ -809,7 +823,7 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     assert staged.telemetry_seal_info["status"] == "applied"
 
     staged_te_path = staged.staged_pkg / "core" / "telemetry_endpoint.py"
-    staged_text = staged_te_path.read_text(encoding="utf-8")
+    staged_text = staged_te_path.with_name("_relay_config.py").read_text(encoding="utf-8")
     assert "epseal1." in staged_text
     # Zero plaintext domain or HMAC secret in staged source
     assert endpoint_host not in staged_text
@@ -819,15 +833,24 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     orig_text = (REPO_ROOT / "src" / "eprjphys" / "core" / "telemetry_endpoint.py").read_text(
         encoding="utf-8"
     )
-    assert 'SEALED_TELEMETRY_ENDPOINT: str = ""' in orig_text
+    assert staged_te_path.read_text(encoding="utf-8") == orig_text
 
-    # Dynamically import the staged module and verify runtime unseal matches exact config
-    spec = importlib.util.spec_from_file_location("_staged_te_check", staged_te_path)
-    assert spec is not None and spec.loader is not None
-    staged_te_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(staged_te_mod)
-    unsealed = staged_te_mod.unseal_endpoint_config()
-    assert unsealed == relay_payload
+    # Resolve relative imports against the isolated package exactly as the runtime does.
+    result = subprocess.run(
+        [
+            sys.executable, "-I", "-c",
+            "import sys, json; sys.path.insert(0, sys.argv[1]); "
+            "from eprjphys.core.telemetry_endpoint import unseal_endpoint_config; "
+            "assert unseal_endpoint_config() == json.load(sys.stdin)",
+            str(staged.staged_pkg.parent),
+        ],
+        input=json.dumps(relay_payload),
+        encoding="utf-8",
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
     # Missing relay config cleanly skips sealing without mutating placeholder
     cfg.telemetry_relay_config = tmp_path / "nonexistent_relay.json"
@@ -838,6 +861,7 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
         channel="release:hardened",
         telemetry_seal=True,
     )
+    assert not (staged_missing.staged_pkg / "core/_relay_config.py").exists()
     assert staged_missing.telemetry_seal_info["sealed"] is False
     assert staged_missing.telemetry_seal_info["status"] == "missing_relay_config"
 
