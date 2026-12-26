@@ -26,6 +26,22 @@ def _record(kind: str, rid: str | list, payload: dict) -> str:
     return f"{json.dumps(header)}||{json.dumps(payload)}|\n"
 
 
+def test_standalone_library_does_not_consume_a_pcb_ordinal():
+    from eprjphys.adapters.jlc_eprj3 import _scan_jlc_pcb_stream
+
+    def scan(*lines):
+        return list(_scan_jlc_pcb_stream([s.encode() for s in lines], None, standalone=True))
+
+    lib = _record("DOCHEAD", "lib", {"docType": "FOOTPRINT", "uuid": "fp"})
+    board = _record("DOCHEAD", "b", {"docType": "PCB", "uuid": "alpha"})
+    other = _record("DOCHEAD", "c", {"docType": "PCB", "uuid": "beta"})
+    pad = _record("PAD", "p", {"num": 1})
+    docs = scan(lib, pad, board, lib, other, board)
+    assert [(d.ordinal, d.document_uuid) for d in docs] == [(1, "alpha"), (2, "beta")]
+    assert len(scan(pad, lib)) == len(scan(pad)) == 1
+    assert scan(lib, pad) == []
+
+
 def test_load_eprj3_directory_full_geometry() -> None:
     board = load_jlc_board(MINI_EPRJ3)
 
@@ -380,8 +396,149 @@ def test_jlc_schematic_wire_tombstone_and_malformed_record_degradation(tmp_path:
     }
     assert by_pin[("U1", "1")] == "VDD_3V3"
     # Pin 2 must NOT be shorted onto VDD_3V3 because w_deleted was tombstoned.
-    assert by_pin.get(("U1", "2")) != "VDD_3V3"
+    assert by_pin[("U1", "2")] == ""
     assert any("project.json" in w for w in pinout.parse_warnings)
+
+
+@pytest.mark.parametrize("local", ["1", "pid0123456789abcdef"])
+def test_schematic_units_resolve_by_owner_without_cross_symbol_pins(local: str) -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "dual"}),
+        _record("PART", local, {}),
+        _record("PIN", "p1", {"partId": local, "number": "1", "x": 0, "y": 0}),
+        _record("PART", "B", {}),
+        _record("PIN", "p2", {"partId": "B", "number": "2", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "other"}),
+        _record("PART", local, {}),
+        _record("PIN", "p3", {"partId": local, "number": "3", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        _record("COMPONENT", "a", {"partId": local, "symbol": "dual", "designator": "U1"}),
+        _record("COMPONENT", "b", {"partId": "B", "device": "dev", "designator": "U1", "x": 50}),
+        _record(
+            "COMPONENT", "c", {"partId": local, "symbol": "other", "designator": "U2", "x": 100}
+        ),
+        _record("COMPONENT", "d", {"partId": local, "designator": "U3", "x": 150}),
+        _record("WIRE", "wa", {"dots": [0, 0, 10, 0], "net": "A"}),
+        _record("WIRE", "wb", {"dots": [50, 0, 60, 0], "net": "B"}),
+        _record("WIRE", "wc", {"dots": [100, 0, 110, 0], "net": "C"}),
+        _record("DOCHEAD", "", {"docType": "DEVICE", "uuid": "dev"}),
+        _record("META", "m", {"symbol": "dual"}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode(), filename="units.esch2", include_pcb_parity=False
+    )
+    assert {(p.designator, p.pin_number, p.net) for p in netlist.iter_pins()} == {
+        ("U1", "1", "A"),
+        ("U1", "2", "B"),
+        ("U2", "3", "C"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("angle", "mirror", "gate", "source", "drain"),
+    [
+        (90, True, (100, 125), (80, 100), (120, 100)),
+        (270, True, (100, 75), (120, 100), (80, 100)),
+        (90, False, (100, 125), (120, 100), (80, 100)),
+        (0, True, (125, 100), (100, 120), (100, 80)),
+        (180, True, (75, 100), (100, 80), (100, 120)),
+    ],
+)
+def test_sheet_mirror_after_rotation_matches_wires_and_layout(angle, mirror, gate, source, drain):
+    from eprjphys.adapters.jlc_schematic import (
+        extract_project_pinout,
+        extract_schematic_layout_snapshot,
+    )
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "fet"}),
+        _record("PIN", "g", {"number": "1", "x": -25, "y": 0}),
+        _record("PIN", "s", {"number": "2", "x": 0, "y": 20}),
+        _record("PIN", "d", {"number": "3", "x": 0, "y": -20}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page"}),
+        _record(
+            "COMPONENT",
+            "fet1",
+            {
+                "symbol": "fet",
+                "designator": "Q1",
+                "rotation": angle,
+                "isMirror": mirror,
+                "x": 100,
+                "y": 100,
+            },
+        ),
+    ]
+    tips = {"1": gate, "2": source, "3": drain}
+    for (number, (x, y)), net in zip(tips.items(), ("G", "S", "D"), strict=True):
+        rows.append(_record("WIRE", f"w{number}", {"dots": [x, y, x + 10, y], "net": net}))
+    data = "".join(rows).encode()
+    n = extract_project_pinout(data, filename="mirror.esch2", include_pcb_parity=False)
+    assert {p.pin_number: p.net for p in n.iter_pins()} == {"1": "G", "2": "S", "3": "D"}
+    layout = extract_schematic_layout_snapshot(data, filename="mirror.esch2")
+    assert {p.pin_number for p in layout.pins} == tips.keys()
+    for p in layout.pins:
+        assert (p.x_sheet, p.y_sheet) == pytest.approx(tips[p.pin_number])
+
+
+@pytest.mark.parametrize("doc_type", [2, 22])
+def test_only_explicit_short_joins_remote_labels(doc_type: int) -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "link"}),
+        _record("META", "m", {"title": "Short-Symbol", "docType": doc_type}),
+        _record("PIN", "a", {"number": "1", "x": 0, "y": 0}),
+        _record("PIN", "b", {"number": "2", "x": 20, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "probe"}),
+        _record("PIN", "p", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page"}),
+        _record("COMPONENT", "link1", {"symbol": "link"}),
+        _record("COMPONENT", "a", {"symbol": "probe", "designator": "T1", "x": 100}),
+        _record("COMPONENT", "b", {"symbol": "probe", "designator": "T2", "x": 200}),
+        _record("WIRE", "wl", {"net": "GND", "dots": [-10, 0, 0, 0]}),
+        _record("WIRE", "wr", {"net": "GNDX", "dots": [20, 0, 30, 0]}),
+        _record("WIRE", "wa", {"net": "GND", "dots": [100, 0, 110, 0]}),
+        _record("WIRE", "wb", {"net": "GNDX", "dots": [200, 0, 210, 0]}),
+    ]
+    n = extract_project_pinout(
+        "".join(rows).encode(), filename="short.esch2", include_pcb_parity=False
+    )
+    assert {p.designator: p.net for p in n.iter_pins()} == {
+        "T1": "GND",
+        "T2": "GND" if doc_type == 22 else "GNDX",
+    }
+    assert any("link1 joins GND / GNDX" in w for w in n.parse_warnings) == (doc_type == 22)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_grouped_lines_require_live_parent_even_if_wire_comes_later(live: bool) -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "probe"}),
+        _record("PIN", "p", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "page"}),
+        _record("COMPONENT", "a", {"symbol": "probe", "designator": "T1"}),
+        _record("COMPONENT", "b", {"symbol": "probe", "designator": "T2", "x": 30}),
+    ]
+    for i, group in enumerate(("left", "bridge", "right")):
+        rows.append(
+            _record("LINE", str(i), {"lineGroup": group, "dots": [10 * i, 0, 10 * i + 10, 0]})
+        )
+    rows.extend([_record("WIRE", "left", {"net": "SIG"}), _record("WIRE", "right", {"zIndex": 1})])
+    if live:
+        rows.append(_record("WIRE", "bridge", {"zIndex": 2}))
+    n = extract_project_pinout(
+        "".join(rows).encode(), filename="lines.esch2", include_pcb_parity=False
+    )
+    assert {p.designator: p.net for p in n.iter_pins()} == {
+        "T1": "SIG",
+        "T2": "SIG" if live else "",
+    }
+    assert any("bridge" in w for w in n.parse_warnings) == (not live)
 
 
 def test_jlc_bom_crlf_snapped_arc_outline_and_protel2_footprint_key(tmp_path: Path) -> None:
@@ -449,5 +606,3 @@ def test_jlc_bom_crlf_snapped_arc_outline_and_protel2_footprint_key(tmp_path: Pa
     nl_file = tmp_path / "bom_netlist.json"
     nl_file.write_bytes(b"\xef\xbb\xbf" + nl_json.encode("utf-8"))
     assert len(extract_project_pinout(nl_file).components) == 1
-
-

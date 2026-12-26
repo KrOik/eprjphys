@@ -658,6 +658,14 @@ def test_bidirectional_coupled_topology_alternates_sides_with_constant_gap() -> 
     assert summary.skipped_patches == ()
     _assert_constant_centerline_pitch(patched, "USB3_TX_P", "USB3_TX_N", pitch_mm, tol_mm=0.015)
 
+    # A single crossing tangent links adjacent crests. No intermediate
+    # quarter turns or return to a horizontal baseline.
+    for patch in plan.patches:
+        edit = patch.params["meander_edits"][0]
+        angles = [abs(a[4]) for a in edit["arcs_mm"]]
+        assert angles == pytest.approx([90, 180, 180, 180, 90])
+        assert sum(abs(line[1] - line[3]) < 1e-7 for line in edit["lines_mm"]) == 2
+
     # Both traces must alternate both above `y_neg` (+Y lobes) and below `y_pos` (-Y lobes)!
     for net_name in ("USB3_TX_P", "USB3_TX_N"):
         ys = [y for t in patched.traces if t.net == net_name for y in (t.start_mm[1], t.end_mm[1])]
@@ -758,32 +766,17 @@ def test_combined_intra_pair_skew_equalization_and_coupled_lengthening() -> None
     assert chord_neg == pytest.approx(23.6, abs=0.06)
     assert abs(chord_pos - chord_neg) < 0.03
 
-    # Verify every point on USB_DM (the longer leg, which only undergoes coupled meandering)
-    # remains at constant distance `pitch = W + G` from USB_DP everywhere along the coupled wave!
+    # No isolated bump: both traces share the same sequence of arcs.
+    # Each of four outside crests absorbs 0.15 mm of skew.
+    assert all(e.bumps == 4 for e in plan.edits)
+    sweeps = [[a[4] for a in patch.params["meander_edits"][0]["arcs_mm"]] for patch in plan.patches]
+    assert len(sweeps[0]) == 9
+    assert sweeps[0] == pytest.approx(sweeps[1])
     cl_pos = _net_centerline_geometry(patched, "USB_DP")
     cl_neg = _net_centerline_geometry(patched, "USB_DM")
-    for line in cl_neg.geoms:
-        # Exclude the trailing 0.6 mm overhang `(25.0..25.6)` where USB_DP has already ended.
-        if min(line.coords[0][0], line.coords[-1][0]) >= 24.95:
-            continue
-        mid = line.interpolate(0.5, normalized=True)
-        if mid.x <= 24.9:
-            # Outside the small local intra-pair bump on USB_DP, USB_DM hugs USB_DP at `pitch_mm`;
-            # even opposite the local bump, USB_DM never splits away in the opposite direction!
-            assert cl_pos.distance(mid) <= pitch_mm + 1.5
-
-    # More specifically, over the coupled excursion on USB_DM (where |y - 10.4| > 0.05),
-    # USB_DP tracks USB_DM concentrically at exact `pitch_mm`!
-    coupled_excursion_pts = [
-        Point(pt)
-        for t in patched.traces
-        if t.net == "USB_DM"
-        for pt in (t.start_mm, t.end_mm)
-        if abs(pt[1] - (10.0 + pitch_mm)) > 0.05
-    ]
-    assert len(coupled_excursion_pts) >= 8
-    for pt in coupled_excursion_pts:
-        assert abs(cl_pos.distance(pt) - pitch_mm) < 0.015
+    assert cl_pos.distance(cl_neg) >= pitch_mm - 0.015
+    gaps = [cl_neg.distance(Point(pt)) - w_mm for line in cl_pos.geoms for pt in line.coords]
+    assert g_mm + 0.08 < max(gaps) <= 1.5 * g_mm
 
     _assert_si_diff_rules_clean(patched, ("USB_DP", "USB_DM"))
 
@@ -1338,7 +1331,26 @@ def test_blocked_combined_skew_corridor_completes_under_half_second() -> None:
     ko_wave = tuple((x, 10.2, 0.8) for x in range(5, 42, 2)) + tuple(
         (x, 14.2, 0.8) for x in range(5, 42, 2)
     )
-    for keepouts, delta_mm in ((ko_close, 8.0), (ko_wave, 12.0)):
+    # Compact direct crossings can now fit between the original circular
+    # keepouts. Measure clearance on both virtually applied traces.
+    cfg = MeanderConfig(
+        nets=("USB3_TX_P", "USB3_TX_N"),
+        mode="coupled_meander",
+        target_delta_mm=12.0,
+        extra_keepouts_mm=ko_wave,
+    )
+    compact = plan_meander(board, cfg)
+    assert compact.status == "planned" and compact.rule_check_passed
+    applied, summary = apply_patches_to_geometry(board, compact.patches)
+    assert not summary.skipped_patches
+    for net in cfg.nets:
+        geom = _net_centerline_geometry(applied, net)
+        assert (
+            min(geom.distance(Point(x, y)) - r - 0.2703 / 2 for x, y, r in ko_wave)
+            >= cfg.clearance_margin_mm
+        )
+    ko_tight = tuple((x, y, 1.2) for x, y, _ in ko_wave)
+    for keepouts, delta_mm in ((ko_close, 8.0), (ko_tight, 12.0)):
         t0 = time.perf_counter()
         plan = plan_meander(
             board,
@@ -1596,13 +1608,28 @@ def test_grid_rounded_45deg_stays_coupled_uncoupled_warns_and_max_edits_splits()
         outline=base.outline,
         design_rules=base.design_rules,
     )
-    plan_m1 = plan_meander(
+    # The compact waveform fits 9 mm on a single segment. Raise the
+    # target to exercise the segment budget at the new packing density.
+    compact = plan_meander(
         board_multi,
         MeanderConfig(
             nets=("USB3_TX_P", "USB3_TX_N"),
             mode="coupled_meander",
             max_amplitude_mm=1.2,
             target_delta_mm=9.0,
+            max_edits_per_net=1,
+        ),
+    )
+    assert compact.status == "planned" and compact.rule_check_passed
+    assert len(compact.edits) == 2
+    assert all(e.amplitude_mm <= 1.2 for e in compact.edits)
+    plan_m1 = plan_meander(
+        board_multi,
+        MeanderConfig(
+            nets=("USB3_TX_P", "USB3_TX_N"),
+            mode="coupled_meander",
+            max_amplitude_mm=1.2,
+            target_delta_mm=12.0,
             max_edits_per_net=1,
         ),
     )
@@ -1613,7 +1640,7 @@ def test_grid_rounded_45deg_stays_coupled_uncoupled_warns_and_max_edits_splits()
             nets=("USB3_TX_P", "USB3_TX_N"),
             mode="coupled_meander",
             max_amplitude_mm=1.2,
-            target_delta_mm=9.0,
+            target_delta_mm=12.0,
             max_edits_per_net=2,
         ),
     )
@@ -1752,3 +1779,25 @@ def test_coupled_meander_module_reexports_backwards_compatible() -> None:
     )
     for sym in expected_symbols:
         assert getattr(mp, sym) is getattr(cm, sym), f"Re-export mismatch for {sym}"
+
+
+@pytest.mark.parametrize("shorter_p", [True, False])
+def test_bidirectional_skew_fuses_into_outer_crest(shorter_p: bool) -> None:
+    board = _make_usb3_coupled_board(
+        pos_len_mm=35.9 if shorter_p else 36.0, neg_len_mm=36.0 if shorter_p else 35.9
+    )
+    nets = ("USB3_TX_P", "USB3_TX_N")
+    plan = plan_meander(
+        board,
+        MeanderConfig(
+            nets=nets, mode="coupled_meander", coupled_topology="bidirectional", target_delta_mm=8.0
+        ),
+    )
+    assert plan.status == "planned" and plan.rule_check_passed
+    _assert_all_edits_c1_tangent_and_uniform_width(plan, 0.2703, min_dot=0.9999)
+    patched, summary = apply_patches_to_geometry(board, plan.patches)
+    assert not summary.skipped_patches
+    for patch in plan.patches:
+        assert len(patch.params["meander_edits"][0]["arcs_mm"]) == 5
+        assert _net_length_mm(patched, patch.net) == pytest.approx(44.0, abs=0.001)
+    _assert_si_diff_rules_clean(patched, nets)

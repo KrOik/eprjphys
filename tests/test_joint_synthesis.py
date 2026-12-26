@@ -25,6 +25,7 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.passive_fields import capacitor_fields
 from eprjphys.core.telemetry import (
     TELEMETRY_SPOOL_FILENAME,
     get_telemetry_tracker,
@@ -267,6 +268,28 @@ def test_joint_power_return_trace_and_dnp_vs_fresh_direct_and_sampled_masks(enab
     assert "pcb_PrimitiveVia" not in code and args["mpn"] not in code
 
 
+def test_dnp_site_uses_physical_package_for_selection_and_replay():
+    board, terminals, cfg = case()
+    site = board.components[1]
+    assert site.dnp and capacitor_fields(site).nominal is None
+    pool = CandidatePool(JointFields(board, terminals, cfg), cfg)
+    patch = next(c.patch for c in pool.items if c.slot == "M")
+    assert patch.params["action"] == "populate"
+    assert patch.params["package"] == "0402"
+    for stale in (
+        replace(site, footprint="", attributes={"MPN": patch.params["mpn"]}),
+        replace(site, footprint_name="C0603"),
+        replace(site, footprint="C0402/C0603"),
+        replace(site, attributes={"Package": "0603"}),
+    ):
+        board.components[1] = stale
+        with pytest.raises(ValueError, match="footprint_mismatch"):
+            series_model(patch.params["mpn"], {}, stale, 3.3, 25)
+        trial, summary = apply_patches_to_geometry(board, [patch])
+        assert summary.skipped_patches == ((patch.patch_id, "stale_bom_site"),)
+        assert trial.components[1] == stale
+
+
 def test_bom_excludes_overrated_wrong_footprint_and_mutually_exclusive_parts():
     b, t, cfg = case()
     base = TDK_FITS[list(TDK_FITS)[0]]
@@ -350,7 +373,9 @@ class DiskFixture:
 
 
 @pytest.mark.parametrize("fail", [True, False])
-def test_transaction_commits_or_rolls_back_the_entire_physical_batch(enable_trace_widening, tmp_path, fail):
+def test_transaction_commits_or_rolls_back_the_entire_physical_batch(
+    enable_trace_widening, tmp_path, fail
+):
     b, t, cfg = case()
     plan = plan_joint_synthesis(b, t, cfg)
     disk = DiskFixture(b, plan, tmp_path / "journal.json", fail)
@@ -389,10 +414,15 @@ def test_model_label_cannot_turn_unrouted_pads_into_a_new_capacitor():
     assert pool.blocked["no_routed_site"] == 1
 
 
-def test_stm32_joint_cli_mcp_http_and_blind_file_seal(enable_trace_widening, tmp_path: Path, capsys):
+def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
+    enable_trace_widening, tmp_path: Path, capsys
+):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main as cli_main
     from eprjphys.demo import demo_board_bytes
+    from eprjphys.pipeline import load_board
+    from eprjphys.solvers.dc_ir_core import CachedDCIRModel
+    from eprjphys.solvers.mesh_25d import BoardDiscretization
     from test_gnd_return_bridge_and_cli import DEMO_BOARD, _http_json, _running_bridge
 
     ac = {
@@ -429,13 +459,26 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(enable_trace_widening, tmp
     assert cli == json.loads(output.read_text(encoding="utf-8"))
     assert verify_structured_dict(cli).surface == "cli"
     assert extract_watermark(output).mac_valid
-    assert cli["baseline"]["drop_mv"] == pytest.approx(8.87857, rel=1e-4)
+    # Solve independently on the same board grid as the joint DC/AC model.
+    board = load_board(DEMO_BOARD)
+    dc = CachedDCIRModel.from_board(
+        board, "3V3", source_refs=["LDO1"], sink_refs=["U1"], v_source=3.3,
+        total_current_a=1.0, dx_mm=0.5, dy_mm=0.5, use_cut_cells=False,
+        discretization=BoardDiscretization(board, 0.5), solver="spsolve",
+    )
+    baseline_mv = dc.solve_with_temperature(temp_c=25.0).max_ir_drop_v * 1000
+    assert cli["baseline"]["drop_mv"] == pytest.approx(baseline_mv, rel=1e-7)
     assert cli["after"]["drop_mv"] < 8.45
     assert cli["after"]["pdn"]["peak_ohm"] < cli["baseline"]["pdn"]["peak_ohm"]
     assert cli["after"]["pdn"]["peak_ohm"] < 0.095
-    assert cli["after"]["loop"]["peak_ohm"] < cli["baseline"]["loop"]["peak_ohm"]
+    assert cli["after"]["loop"]["peak_ohm"] == pytest.approx(cli["baseline"]["loop"]["peak_ohm"])
+    assert cli["after"]["transfer"]["peak_ohm"] == pytest.approx(
+        cli["baseline"]["transfer"]["peak_ohm"]
+    )
     assert cli["after"]["pdn"]["local_peaks"] != cli["baseline"]["pdn"]["local_peaks"]
-    assert cli["used"] == cfg["budget"]
+    assert cli["candidate_kinds"]["add_stitching_via"] > 0
+    assert cli["used"] == {"K": 0, "W": 1, "M": 1}
+    assert cli["objective"] < cli["baseline_objective"]
     assert cli["search"]["certified_optimum"] and cli["search"]["shortlisted"]
     assert cli["transaction"]["status"] == "dry_run"
     assert max(cli["verification"]["max_absolute_errors"].values()) < 1e-7

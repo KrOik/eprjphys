@@ -174,6 +174,7 @@ def test_mcp_error_envelopes_do_not_leak_host_roots(
     assert err_obj["error_code"] == "UNKNOWN_TOOL"
 
 
+@pytest.mark.usefixtures("enable_trace_widening")
 def test_cli_compact_default_pretty_opt_in_and_determinism(
     tmp_path: Path,
     capsys: Any,

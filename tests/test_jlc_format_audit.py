@@ -22,6 +22,24 @@ def _rec(head: dict[str, object], body: dict[str, object] | None = None) -> str:
     return f"{h}||{b}|"
 
 
+def test_via_enum_checks_only_live_pcb_values(tmp_path: Path) -> None:
+    path = tmp_path / "drawn.epcb2"
+    rows = [_rec({"type": "DOCHEAD", "ticket": 1}, {"docType": "PCB", "uuid": "a" * 32})]
+    for ticket, (rid, kind) in enumerate(
+        [("a", "NORMAL"), ("b", "BLIND"), ("c", "SUTURE"), ("bad", "THROUGH"),
+         ("fixed", "THROUGH"), ("fixed", "NORMAL"), ("old", "THROUGH"), ("old", None)],
+        2,
+    ):
+        body = {"viaType": kind} if kind else None
+        rows.append(_rec({"type": "VIA", "ticket": ticket, "id": rid}, body))
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    result = audit_jlc_project_format(path)
+    assert not result.ok
+    assert [(f.code, f.record_id, f.line_no) for f in result.findings] == [
+        ("INVALID_VIA_TYPE", "bad", 5)
+    ]
+
+
 def test_public_fixtures_audit_clean() -> None:
     res4 = audit_jlc_project_format(REPO_ROOT / "tests/fixtures/public/mini_4layer.eprj3")
     assert res4.ok is True
@@ -262,6 +280,44 @@ def test_pad_net_broken_links_and_project_index_sch_page_and_embedded_refs(tmp_p
     assert "MISSING_FOOTPRINT_REF" in codes
     assert "PAD_NET_UNKNOWN_NET" in codes
     assert "PAD_NET_ORPHAN_COMPONENT" in codes
+
+
+def test_package_label_is_local_to_its_footprint(tmp_path: Path) -> None:
+    path = tmp_path / "labels.epro2"
+    package = "QFN28_4X4"
+    missing_id = "f" * 32 + "_e1"
+    rows = [
+        _rec({"type": "DOCHEAD", "ticket": 1}, {"docType": "FOOTPRINT", "uuid": "a" * 32}),
+        _rec({"type": "META", "ticket": 2, "id": "META"}, {"title": "IC123_" + package}),
+        _rec(
+            {"type": "ATTR", "ticket": 3, "id": "label"},
+            {"parentId": "", "key": "Footprint", "value": package},
+        ),
+        _rec(
+            {"type": "ATTR", "ticket": 4, "id": "unrelated"},
+            {"parentId": "", "key": "Footprint", "value": "FN28_4X4"},
+        ),
+        _rec({"type": "DOCHEAD", "ticket": 5}, {"docType": "FOOTPRINT", "uuid": "b" * 32}),
+        _rec({"type": "META", "ticket": 6, "id": "META"}, {"title": "IC456_" + missing_id}),
+        _rec(
+            {"type": "ATTR", "ticket": 7, "id": "unknown"},
+            {"parentId": "", "key": "Footprint", "value": missing_id},
+        ),
+        _rec({"type": "DOCHEAD", "ticket": 8}, {"docType": "PCB", "uuid": "c" * 32}),
+        _rec({"type": "COMPONENT", "ticket": 9, "id": "c1"}, {}),
+        _rec(
+            {"type": "ATTR", "ticket": 10, "id": "instance"},
+            {"parentId": "c1", "key": "Footprint", "value": package},
+        ),
+    ]
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("labels.epru", "\n".join(rows) + "\n")
+    result = audit_jlc_project_format(path)
+    assert [f.record_id for f in result.findings if f.code == "MISSING_FOOTPRINT_REF"] == [
+        "unrelated",
+        "unknown",
+        "instance",
+    ]
 
 
 def test_epro2_zip_slip_rejected(tmp_path: Path) -> None:

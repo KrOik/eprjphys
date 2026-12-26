@@ -61,12 +61,12 @@ async function main() {
   const state = ctx.testState;
   state.engineVersion = '0.3.9';
   ctx.renderBuildTrustUi();
-  assert.match(nodes.cfgBuildTrustDetail.textContent, /版本不匹配/);
+  assert.match(nodes.cfgBuildTrustDetail.textContent, /当前引擎版本较低/);
   assert.match(nodes.cfgBuildVersionText.textContent, /0\.3\.9/);
   assert.equal(nodes.cfgBuildChannelBadge.className,'pill warn');
   state.engineVersion = '0.4.1-dev';
   ctx.renderBuildTrustUi();
-  assert.match(nodes.cfgBuildTrustDetail.textContent, /引擎版本兼容/);
+  assert.match(nodes.cfgBuildTrustDetail.textContent, /当前引擎运行正常/);
   const rev = publish(`
     eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout'] = async () =>
       eda.pinout ? {ok:true, eda_netlist:{tag:'updated'}} : {ok:false};

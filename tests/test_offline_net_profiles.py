@@ -288,3 +288,5 @@ def test_gnd_return_handles_unnumbered_caps_cx_and_excludes_mechanical_parts() -
     assert hs_aggs == []
     # U2 (MIC_AMP) should be identified as an analog victim.
     assert any(v.refdes == "U2" and v.kind == "analog_ref" for v in ident.victims)
+    assert any(a.enabled for a in ident.aggressors)
+    assert not any(a.enabled and a.refdes == "U2" for a in ident.aggressors)

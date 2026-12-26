@@ -1,4 +1,4 @@
-"""End-to-end in-memory MCP v2 tests for `board`, `power`, and `signal` (26 canonical tools)."""
+"""End-to-end in-memory MCP v2 tests for `board`, `power`, and `signal`."""
 
 import ast
 import io
@@ -36,6 +36,10 @@ EXPECTED_BOARD_TOOLS = {
     "eprjphys_board_inspect",
     "eprjphys_board_ampacity",
     "eprjphys_board_layout_audit",
+    "eprjphys_board_route_style",
+    "eprjphys_board_placement_options",
+    "eprjphys_board_layout_copy",
+    "eprjphys_board_patterns",
 }
 
 EXPECTED_POWER_TOOLS = {
@@ -63,7 +67,7 @@ EXPECTED_SIGNAL_TOOLS = {
     "eprjphys_signal_ground_noise",
 }
 
-ALL_26_TOOLS = EXPECTED_BOARD_TOOLS | EXPECTED_POWER_TOOLS | EXPECTED_SIGNAL_TOOLS
+ALL_PHYS_TOOLS = EXPECTED_BOARD_TOOLS | EXPECTED_POWER_TOOLS | EXPECTED_SIGNAL_TOOLS
 
 
 @asynccontextmanager
@@ -149,7 +153,7 @@ def test_cython_annotations_and_no_legacy_imports() -> None:
 
 
 @pytest.mark.anyio
-async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile() -> None:
+async def test_all_phys_tools_register_schemas_annotations_and_pcb_probes_profile() -> None:
     assert {t.name for t in board_router.tools} == EXPECTED_BOARD_TOOLS
     assert {t.name for t in power_router.tools} == EXPECTED_POWER_TOOLS
     assert {t.name for t in signal_router.tools} == EXPECTED_SIGNAL_TOOLS
@@ -158,7 +162,7 @@ async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile(
     async with open_client_session(standard_server) as session:
         tools_res = await session.list_tools()
         by_name = {t.name: t for t in tools_res.tools}
-        assert set(by_name.keys()) == ALL_26_TOOLS
+        assert set(by_name.keys()) == ALL_PHYS_TOOLS
 
         for name, tool in by_name.items():
             assert tool.input_schema["type"] == "object"
@@ -171,7 +175,10 @@ async def test_all_26_tools_register_schemas_annotations_and_pcb_probes_profile(
             assert "page_ref" not in props, f"Legacy page_ref leaked into {name}"
             assert tool.output_schema is not None
             assert tool.annotations is not None
-            if name in {"eprjphys_power_heatmap", "eprjphys_board_pinout", "eprjphys_board_diff"}:
+            if name in {
+                "eprjphys_power_heatmap", "eprjphys_board_pinout", "eprjphys_board_diff",
+                "eprjphys_board_layout_copy",
+            }:
                 assert tool.annotations.read_only_hint is False
                 assert tool.annotations.destructive_hint is (name == "eprjphys_power_heatmap")
             else:
