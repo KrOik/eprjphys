@@ -87,10 +87,15 @@ class Host:
             raise OSError("Host replaced")
 
     def alive(self):
+        if self.handle is None:
+            return False
         return self.kernel.WaitForSingleObject(self.handle, 0) == 258 and self.proc.is_running()
 
     def close(self):
-        self.kernel.CloseHandle(self.handle)
+        handle = self.handle
+        if handle is not None:
+            self.handle = None
+            self.kernel.CloseHandle(handle)
 
 
 def identify_host(peer_port, server_port):
@@ -112,10 +117,12 @@ def identify_host(peer_port, server_port):
         exe = Path(proc.exe())
         if exe.name.lower() != "lceda-pro.exe" or not exe.is_file():
             return None
+        me_username = me.username()
+        me_session = _session(me.pid)
         for candidate in [proc, *proc.parents()]:
-            if Path(candidate.exe()) != exe or candidate.username() != me.username():
+            if Path(candidate.exe()) != exe or candidate.username() != me_username:
                 break
-            if _session(candidate.pid) != _session(me.pid):
+            if _session(candidate.pid) != me_session:
                 break
             if not any(a.startswith("--type=") for a in candidate.cmdline()):
                 return Host(candidate)
@@ -217,18 +224,33 @@ class Lifecycle:
             return self.stopping
 
     def snapshot(self):
+        from eprjphys.server.engine_upgrade import has_uri_launcher_registered
+
+        caps = ["leases", "jobs", "managed-start", "control-upgrade"]
+        if has_uri_launcher_registered():
+            caps.append("uri-launcher")
         with self.lock:
             self._expire()
             counts = Counter(v[0] for v in self.clients.values())
             return dict(
                 instance_id=self.instance,
                 protocol_version=1,
-                capabilities=["leases", "jobs", "managed-start"],
+                capabilities=caps,
                 lifecycle_state="DRAINING" if self.draining or self.stopping else "READY",
                 ownership="managed" if self.managed else "manual",
                 uptime_s=int(self.clock() - self.started),
                 clients={**counts, "hosts": len(self.hosts)},
             )
+
+    def drain_expired(self) -> list[str]:
+        """Expire stale hosts/clients and atomically return newly expired client IDs."""
+        with self.lock:
+            self._expire()
+            if not self.expired:
+                return []
+            expired = list(self.expired)
+            self.expired.clear()
+            return expired
 
     def close(self):
         with self.lock:

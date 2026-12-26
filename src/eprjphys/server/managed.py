@@ -65,24 +65,34 @@ class Runtime:
         self.next_check = now + 1
         life = self.server.life
         request = self.directory / "drain"
+        drain_requested = False
         with contextlib.suppress(OSError, ValueError):
-            if request.read_text().strip() == life.instance and not life.draining:
+            drain_requested = request.read_text().strip() == life.instance
+        with life.lock:
+            if drain_requested and not life.draining:
                 life.draining = True
                 self.drain_started = now
-        if life.draining:
+            draining = life.draining
+        if draining:
             if not self.drain_started:
                 # HTTP drain belongs to the caller, not the managed updater.
                 return
-            if not request.exists() or now - self.drain_started > 120:
-                life.draining = False
+            request_missing = not request.exists()
+            timed_out = now - self.drain_started > 120
+            if request_missing or timed_out:
+                with life.lock:
+                    life.draining = False
                 self.drain_started = 0
-                request.unlink(missing_ok=True)
-            elif (
-                not busy
-                and not life.active
-                and not any(c[0] != "eda" for c in life.clients.values())
-            ):
-                life.stopping = True
+                with contextlib.suppress(OSError):
+                    request.unlink(missing_ok=True)
+            else:
+                with life.lock:
+                    if (
+                        not busy
+                        and not life.active
+                        and not any(c[0] != "eda" for c in life.clients.values())
+                    ):
+                        life.stopping = True
             return
         check = self.directory / "checked"
         bootstrap = self.root / "bootstrap" / "Bootstrap.exe"
@@ -101,29 +111,32 @@ class Runtime:
 
 def service(server):
     life = server.life
-    if life.stopping:
-        return
     with life.lock:
-        life.snapshot()
-        for client in life.expired:
-            server.scheduler.cancel(client, check_vault=False)
-        life.expired.clear()
-        if hasattr(server, "progressive_jobs"):
-            for job in server.progressive_jobs.cancel_abandoned():
-                server.scheduler.cancel(
-                    job.owner, job.scheduler_id, force=True, check_vault=False
-                )
-        server.scheduler.enforce_deadlines()
-        if not life.idle_exit:
+        if life.stopping:
             return
-        busy = (
-            server.pending_requests_count()
-            or server.active_plans
-            or server.solver_runner.active_workers
-            or server.coordinator.pending_count
-            or server.has_uncertain_state()
-        )
-        if life.managed:
-            server.runtime.tick(busy)
-        if life.stopping or life.retire(busy):
-            server.schedule_shutdown()
+    # Expire and collect stale clients under life.lock only; perform scheduler,
+    # progressive job cancellation, busy checks, and managed disk I/O outside
+    # life.lock so incoming POST requests and the accept loop never stall.
+    for client in life.drain_expired():
+        server.scheduler.cancel(client, check_vault=False)
+    if hasattr(server, "progressive_jobs"):
+        for job in server.progressive_jobs.cancel_abandoned():
+            server.scheduler.cancel(
+                job.owner, job.scheduler_id, force=True, check_vault=False
+            )
+    server.scheduler.enforce_deadlines()
+    busy = (
+        server.pending_requests_count()
+        or server.active_plans
+        or server.solver_runner.active_workers
+        or server.coordinator.pending_count
+        or server.has_uncertain_state()
+    )
+    if hasattr(server, "upgrade_coordinator"):
+        server.upgrade_coordinator.tick(busy_now=bool(busy))
+    if not life.idle_exit:
+        return
+    if life.managed:
+        server.runtime.tick(busy)
+    if life.retire(busy) or life.stopping:
+        server.schedule_shutdown()

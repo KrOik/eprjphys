@@ -779,6 +779,7 @@ def test_new_modules_respect_stdlib_and_layer_boundaries() -> None:
     server_files = [
         repo_root / "src/eprjphys/server/broker_lease.py",
         repo_root / "src/eprjphys/server/daemon.py",
+        repo_root / "src/eprjphys/server/engine_upgrade.py",
     ]
     mcp_files = [
         repo_root / "src/eprjphys/mcp/artifacts.py",

@@ -1,6 +1,7 @@
 
   const MIL_PER_MM = 39.37007874;
   const ZOOM_HALF_MIL = 120;
+  const WORKBENCH_PANEL_ID = 'eprjphys_main_panel';
   const THEME_STORAGE_KEY = 'eprjphys_ui_theme';
   const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
   const BRIDGE_URL_REMEMBER_REMOTE_KEY = 'eprjphys_bridge_url_remember_remote';
@@ -13,7 +14,11 @@
   const BRIDGE_TIMEOUT_STORAGE_KEY = 'eprjphys_bridge_timeout_s';
   const PERF_MODE_STORAGE_KEY = 'eprjphys_perf_mode_enabled'; // default off ('1' = opt-in)
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
+  // Raise only when the panel requires a newer daemon API.
+  const MIN_ENGINE_VERSION = '0.4.0';
+  const MIN_THERMAL_VERSION = '0.4.1';
   const EXTENSION_BASE_VERSION = '__EPRJPHYS_VERSION__';
+  const ENGINE_PACKAGE_VERSION = EXTENSION_BASE_VERSION;
   const GLOSSARY = {
     roi: '用更细的网格重新计算热点附近的压降。',
     loop: '同时计算电源送电和地线回流造成的压降。',
@@ -151,6 +156,7 @@
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
     BUILD_STAMP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? 'source' : BUILD_STAMP_TOKEN;
+  /** @type {string} */
   const BUILD_CHANNEL_TOKEN = '__EPRJPHYS_BUILD_CHANNEL__';
   const ATTESTATION_FP_TOKEN = '__EPRJPHYS_ATTESTATION_FP__';
   const EXT_ATTESTATION_FP =
@@ -176,11 +182,8 @@
     const port = url.port || '80';
     const args = ' --host ' + host + ' --port ' + port;
     const configArgs = endpoint.origin === DEFAULT_BRIDGE_URL ? '' : args;
-    const hasBundled = typeof bundledWheelName === 'string' &&
-      /^eprjphys-[0-9A-Za-z._+-]+\.whl$/.test(bundledWheelName);
-    const file = hasBundled
-      ? bundledWheelName
-      : ('eprjphys-' + EXTENSION_BASE_VERSION + '-cp312-cp312-win_amd64.whl');
+    const file = 'eprjphys-' + ENGINE_PACKAGE_VERSION + '-py3-none-any.whl';
+    const hasBundled = bundledWheelName === file;
     const wheel = (EXT_IS_DEV_BUILD || hasBundled)
       ? '.\\' + file
       : 'https://github.com/KrOik/eprjphys/releases/download/v' + EXTENSION_BASE_VERSION + '/' + file;
@@ -189,10 +192,10 @@
     const codex = 'eprjphys kit info --codex-config stdio' + configArgs;
     return {
       uv: 'winget install --id=astral-sh.uv -e',
-      install: 'uv tool install --python 3.12 --reinstall-package eprjphys "' + wheel + '"',
-      pip: 'py -3.12 -m pip install "' + wheel + '"',
+      install: 'uv tool install --python ">=3.11" --reinstall-package eprjphys "' + wheel + '"',
+      pip: 'python -m pip install "' + wheel + '"',
       start, config, codex,
-      prompt: '请帮我安装并验证 EprjPhys ' + EXTENSION_BASE_VERSION + '。优先用同版本本地 Wheel 和 eprjphys.eext，' +
+      prompt: '请帮我安装并验证 EprjPhys ' + EXTENSION_BASE_VERSION + ' 扩展。优先复用兼容的引擎，缺少引擎时使用 ' + file + '，' +
         '按 AGENT-SETUP.md 操作（安装后可运行 eprjphys kit info --agent-setup）。' +
         '启动 ' + endpoint.origin + ' 的本机服务，按 eprjphys kit info --skill-dir 安装完整 Skill。' +
         '运行 ' + config + '（Codex 改用 ' + codex + '），仅合并 eprjphys 项，保留其他配置。' +
@@ -222,21 +225,44 @@
 
   const CLIENT_ID = makeClientId();
 
+  function emptyEngineSession() {
+    return {
+      connected: false,
+      engineVersion: '',
+      engineDisplayVersion: '',
+      engineInstallKind: '',
+      enginePendingUpdate: null,
+      thermalUnavailableReason: '',
+      engineBlockReason: '',
+      engineInstanceId: '',
+      engineBuildStamp: '',
+      engineBuildTrust: null,
+    };
+  }
+
   const state = {
-    connected: false,
+    ...emptyEngineSession(),
+    pcbScene: null, pcbSceneToken: null, edaLayerColors: null,
+    stitchPlan: null, stitchReport: null, stitchRun: null, stitchVersion: 0,
+    workspaceError: '', workspaceErrorDetail: '', boardName: '',
+    railPeakJByNet: {}, paramsEditedSinceSolve: false, lastPreviewFailure: null,
+    impedanceRescanning: false, lowSpeedNetFilter: '', overviewFindingFilter: 'all',
+    issueFilters: {}, edaCustomerCode: '', rulesDirty: false,
+    _stackupPresetsCache: null, lastBoardSyncError: null, clearingVault: false,
+    envelopeQuestionDismissed: false, hoveredComponentRef: null,
+    ruleAliases: null, ruleCatalog: null, busy: false, rightTab: '',
+    maxRailPeakJEnrich: undefined, esdPinPairsMm: null, esdPinPairsMil: null,
+    lastSchematicFetchDiag: null, waiveEsdUnrouted: false,
     bridgeGeneration: 0,
     requireManualBoardRead: false,
-    engineVersion: '',
-    engineBlockReason: '',
-    engineInstanceId: '',
-    engineBuildStamp: '',
-    engineBuildTrust: null,
     boardToken: null,
     geometryHash: null,
     filename: '',
+    sample: null,
     lastUpload: null, // Sealed upload metadata for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
     loadedDocumentUuid: null,
+    loadedBoardIdentity: null,
     canvasSignature: null,
     canvasRevision: 0,
     boardReadVersion: 0,
@@ -322,9 +348,9 @@
     jointSynthesisResult: null,
     jointDrawerOpen: false,
     jointSynthForm: {
-      K: 2,
-      W: 2,
-      M: 1,
+      K: /** @type {number | string} */ (2),
+      W: /** @type {number | string} */ (2),
+      M: /** @type {number | string} */ (1),
       dropMv: '',
       includeReturnDc: false,
       includePdn: true,
@@ -427,10 +453,28 @@
     },
   };
 
+  /** @template {string} K @param {K} id */
   const $ = (id) => document.getElementById(id);
 
   function hasEda() {
     return typeof eda !== 'undefined' && eda !== null;
+  }
+
+  // Host UI calls are optional. A stalled SDK must not lock the controls or
+  // override a later action with a late result.
+  async function tryHostUi(call, timeoutMs = 5000) {
+    let timer;
+    try {
+      if (!hasEda()) return null;
+      return await Promise.race([
+        call(),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+      ]);
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   function escapeHtml(val) {

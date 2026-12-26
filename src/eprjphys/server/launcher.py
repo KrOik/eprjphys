@@ -154,7 +154,13 @@ def run_double_click_launcher(
     _emit(stream, f"EprjPhys 本地引擎启动器：正在检查 {_endpoint(cfg)} ……")
     try:
         current = probe_fn(cfg)
-        if current.state == "running":
+        needs_upgrade = (
+            current.state == "running"
+            and isinstance(current.payload, Mapping)
+            and daemon_mod._needs_rollover(current, daemon_mod.get_abi_fingerprint())
+            and not daemon_mod.is_running_daemon_newer(current)
+        )
+        if current.state == "running" and not needs_upgrade:
             message = format_running_message(cfg, close_delay_s)
         else:
             if current.state == "foreign_port":
@@ -164,11 +170,16 @@ def run_double_click_launcher(
                     http_status=current.http_status,
                     details=current.to_dict(),
                 )
-            _emit(stream, "正在后台启动 EprjPhys 本地引擎，首次启动可能需要几十秒，请稍候……")
+            _emit(
+                stream,
+                "检测到旧版后台引擎，正在自动切换到当前版本，请稍候……"
+                if needs_upgrade
+                else "正在后台启动 EprjPhys 本地引擎，首次启动可能需要几十秒，请稍候……",
+            )
             if starter is not None:
                 started = starter(cfg)
             else:
-                started = daemon_mod.ensure_daemon(cfg, spawner=spawner)
+                started = daemon_mod.ensure_daemon(cfg, spawner=spawner, defer_if_busy=True)
             if started.state != "running":
                 raise daemon_mod.DaemonError(
                     started.error or f"daemon state is {started.state!r} after start",

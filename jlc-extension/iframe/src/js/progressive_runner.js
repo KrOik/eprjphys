@@ -2,6 +2,7 @@
   // delivered frames advance the cursor: the server's high-water mark may be ahead.
   const ProgressiveRunner = (() => {
     const active = new Map();
+    const activeStoppers = new Set();
     const progressPath = '/api/v1/jobs/progress';
     const POLL_INITIAL_MS = 360;
     const POLL_ACTIVE_MS = 320;
@@ -138,10 +139,12 @@
     }
 
     async function run({ endpoint, payload, guard, signal, requestFn = bridgeRequest,
-      onProgress, onDelta, onDone, timeoutMs }) {
+      onProgress = undefined, onDelta = undefined, onDone = undefined, timeoutMs = undefined }) {
       const key = {};
       const engineGeneration = typeof state !== 'undefined' && state.bridgeGeneration;
-      let jobId, stopped = false, cancelSent = false, wake, delay, timer, rejectStop;
+      /** @type {() => void} */
+      let wake;
+      let jobId, stopped = false, cancelSent = false, delay, timer, rejectStop;
       let snapshot = {}, stamp = 0, eta = null, seq = 0;
       const abortError = () => Object.assign(new Error('已停止计算'), { name: 'AbortError', cancelled: true });
       const stop = new Promise((_, reject) => { rejectStop = reject; });
@@ -196,7 +199,7 @@
           const detail = resp && resp.error;
           const message = typeof detail === 'string' ? detail : detail && (detail.user_message || detail.message);
           const err = new Error(message || (resp && resp.user_message) || '求解任务未能完成');
-          err.error_code = (detail && detail.code) || (resp && resp.error_code);
+          Object.assign(err, { error_code: (detail && detail.code) || (resp && resp.error_code) });
           throw err;
         }
       }
@@ -226,7 +229,7 @@
         let pollDelayMs = POLL_INITIAL_MS;
         while (true) {
           ensureActive();
-          await new Promise((resolve) => { wake = resolve; delay = setTimeout(resolve, pollDelayMs); });
+          await new Promise((resolve) => { wake = () => resolve(undefined); delay = setTimeout(resolve, pollDelayMs); });
           ensureActive();
           const path = progressPath + '?job_id=' + encodeURIComponent(jobId) + '&since_seq=' + seq;
           const page = await requestFn(path, 'GET', null, { signal });
@@ -290,6 +293,7 @@
       }
 
       ensureActive();
+      activeStoppers.add(abort);
       if (signal) signal.addEventListener('abort', abort, { once: true });
       try {
         return await Promise.race([dispatch(), stop]);
@@ -299,14 +303,29 @@
         throw err;
       } finally {
         stopped = true;
+        activeStoppers.delete(abort);
         clearTimeout(delay);
         clearInterval(timer);
         if (wake) wake();
         if (signal) signal.removeEventListener('abort', abort);
         active.delete(key);
         syncHud();
+        if (!active.size && typeof EngineController !== 'undefined' &&
+            EngineController && typeof EngineController.notifyTaskIdle === 'function') {
+          EngineController.notifyTaskIdle();
+        }
       }
     }
 
-    return { run, renderBarHtml, paint, formatEta, getActiveHudSummary };
+    function hasActiveJobs() {
+      return active.size > 0;
+    }
+
+    function cancelAll() {
+      for (const fn of [...activeStoppers]) {
+        try { fn(); } catch (_) {}
+      }
+    }
+
+    return { run, renderBarHtml, paint, formatEta, getActiveHudSummary, hasActiveJobs, cancelAll };
   })();

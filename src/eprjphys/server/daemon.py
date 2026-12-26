@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -28,6 +29,13 @@ from typing import Any, Literal
 
 from eprjphys import __version__
 from eprjphys.server.build_info import get_abi_fingerprint
+from eprjphys.server.engine_upgrade import (
+    clean_display_version,
+    default_runtime_dir,
+    parse_semver_tuple,
+    terminate_verified_daemon_tree,
+    upgrade_file_lock,
+)
 
 DAEMON_SERVICE_NAME: str = "eprjphys-daemon"
 DEFAULT_DAEMON_HOST: str = "127.0.0.1"
@@ -181,8 +189,14 @@ class DaemonStatus:
     error: str | None = None
     payload: dict[str, Any] | None = None
 
+    @property
+    def display_version(self) -> str | None:
+        if self.version is None:
+            return None
+        return clean_display_version(self.version)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "state": self.state,
             "ok": self.ok,
             "host": self.host,
@@ -194,6 +208,9 @@ class DaemonStatus:
             "error": self.error,
             "payload": self.payload,
         }
+        if self.version is not None:
+            out["display_version"] = self.display_version
+        return out
 
 
 def validate_loopback_endpoint(host: str, port: int) -> tuple[str, int]:
@@ -364,9 +381,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_MAX_STATUS_BODY_BYTES: int = 4 * 1024 * 1024
+_MAX_CONTROL_BODY_BYTES: int = 1024 * 1024
+_MAX_ERROR_BODY_BYTES: int = 64 * 1024
+_LOOPBACK_OPENER_LOCAL = threading.local()
+
+
 def _loopback_opener() -> urllib.request.OpenerDirector:
     # Bypass system HTTP proxies so localhost traffic never routes externally.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    # Reuse one opener per thread to avoid rebuilding handler chains on every poll.
+    opener = getattr(_LOOPBACK_OPENER_LOCAL, "opener", None)
+    if opener is None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        _LOOPBACK_OPENER_LOCAL.opener = opener
+    return opener
 
 
 def _is_connection_refused(exc: BaseException) -> bool:
@@ -431,7 +459,7 @@ def status(
     try:
         with opener.open(req, timeout=cfg.status_timeout_s) as resp:
             code = int(getattr(resp, "status", 200))
-            raw = resp.read(4 * 1024 * 1024 + 1)
+            raw = resp.read(_MAX_STATUS_BODY_BYTES + 1)
     except urllib.error.HTTPError as exc:
         return DaemonStatus(
             state="foreign_port",
@@ -478,6 +506,16 @@ def status(
             port=cfg.port,
             http_status=code,
             error=f"Unexpected HTTP {code} from {url}.",
+        )
+
+    if len(raw) > _MAX_STATUS_BODY_BYTES:
+        return DaemonStatus(
+            state="foreign_port",
+            ok=False,
+            host=cfg.host,
+            port=cfg.port,
+            http_status=code,
+            error=f"Port {cfg.host}:{cfg.port} returned oversized /status payload.",
         )
 
     try:
@@ -782,6 +820,7 @@ def _start_locked(
 
     deadline = time.monotonic() + cfg.start_timeout_s
     last_status = initial
+    poll_attempt = 0
     while True:
         last_status = status(cfg)
         if last_status.state == "running":
@@ -822,7 +861,15 @@ def _start_locked(
                     "log_path": str(log_path),
                 },
             )
-        time.sleep(min(cfg.poll_interval_s, remaining))
+        step = (
+            min(cfg.poll_interval_s, 0.05)
+            if poll_attempt < 3
+            else min(cfg.poll_interval_s, 0.1)
+            if poll_attempt < 6
+            else cfg.poll_interval_s
+        )
+        poll_attempt += 1
+        time.sleep(min(step, remaining))
 
 
 def _control_ack(body: bytes, action: str, field: str) -> dict[str, Any]:
@@ -903,9 +950,9 @@ def stop(
     try:
         with opener.open(req, timeout=cfg.status_timeout_s) as resp:
             code = int(getattr(resp, "status", 200))
-            body = resp.read()
+            body = resp.read(_MAX_CONTROL_BODY_BYTES)
     except urllib.error.HTTPError as exc:
-        err_body = exc.read()
+        err_body = exc.read(_MAX_ERROR_BODY_BYTES)
         try:
             err_json = json.loads(err_body.decode("utf-8")) if err_body else {}
         except (ValueError, RecursionError):
@@ -947,19 +994,30 @@ def stop(
     if wait_offline:
         deadline = time.monotonic() + cfg.stop_timeout_s
         while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             probe = status(
                 replace(
                     cfg,
-                    status_timeout_s=min(
-                        cfg.status_timeout_s, max(0.01, deadline - time.monotonic())
-                    ),
+                    status_timeout_s=min(cfg.status_timeout_s, max(0.01, remaining)),
                 )
             )
-            _require_instance(probe, (current.payload or {}).get("instance_id"))
             if probe.state == "offline":
                 offline_confirmed = True
                 break
-            time.sleep(min(cfg.poll_interval_s, max(0.01, deadline - time.monotonic())))
+            if (
+                probe.state == "foreign_port"
+                and probe.http_status is None
+                and probe.service is None
+                and time.monotonic() >= deadline
+            ):
+                # Remaining stop budget expired mid-probe; report stop timeout, not replacement.
+                break
+            _require_instance(probe, (current.payload or {}).get("instance_id"))
+            sleep_for = min(cfg.poll_interval_s, deadline - time.monotonic())
+            if sleep_for > 0:
+                time.sleep(sleep_for)
 
     if wait_offline and not offline_confirmed:
         return {
@@ -984,8 +1042,32 @@ def stop(
     }
 
 
+class _EndpointLock:
+    __slots__ = ("lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self.lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self.lock.release()
+
+    def locked(self) -> bool:
+        return self.lock.locked()
+
+    def __enter__(self) -> bool:
+        return self.lock.acquire()
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.lock.release()
+
+
 _INFLIGHT_LOCK = threading.Lock()
-_INFLIGHT_ENSURE: dict[tuple[str, int], threading.Lock] = {}
+_INFLIGHT_ENSURE: weakref.WeakValueDictionary[tuple[str, int], _EndpointLock] = (
+    weakref.WeakValueDictionary()
+)
 
 
 def drain(
@@ -1024,12 +1106,12 @@ def drain(
     try:
         with opener.open(req, timeout=cfg.status_timeout_s) as resp:
             code = int(getattr(resp, "status", 200))
-            body = resp.read()
+            body = resp.read(_MAX_CONTROL_BODY_BYTES)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             # No drain support. Do not claim a successful drain.
             return {"ok": False, "draining": False, "unsupported": True, "http_status": 404}
-        err_body = exc.read()
+        err_body = exc.read(_MAX_ERROR_BODY_BYTES)
         try:
             err_json = json.loads(err_body.decode("utf-8")) if err_body else {}
         except (ValueError, RecursionError):
@@ -1215,6 +1297,45 @@ def recover_stuck(cfg: DaemonConfig, instance: str) -> dict[str, Any]:
         return {"ok": True, "stopped": True, "offline_confirmed": True, "pid": proc.pid}
 
 
+def is_running_daemon_newer(st: DaemonStatus, caller_version: str = __version__) -> bool:
+    """Return True if the running daemon has a strictly higher semver than `caller_version`."""
+    payload = st.payload or {}
+    running_raw = str(payload.get("base_version") or st.version or "").strip()
+    run_sv = parse_semver_tuple(running_raw)
+    call_sv = parse_semver_tuple(caller_version)
+    if run_sv is None or call_sv is None:
+        return False
+    return run_sv > call_sv
+
+
+def config_preserving_running_flags(cfg: DaemonConfig, st: DaemonStatus) -> DaemonConfig:
+    """Preserve compatible `--enable-unsafe` / `--dynamic-toolsets` flags across auto-rollover."""
+    data = st.payload or {}
+    extra = list(cfg.extra_args)
+    if cfg.boolean_option("--enable-unsafe") is None and data.get("enable_unsafe") is True:
+        extra.append("--enable-unsafe")
+    if cfg.boolean_option("--dynamic-toolsets") is None and "dynamic_toolsets" in data:
+        if data.get("dynamic_toolsets") is False:
+            extra.extend(["--dynamic-toolsets", "false"])
+        else:
+            extra.append("--dynamic-toolsets")
+    return replace(cfg, extra_args=tuple(extra))
+
+
+def _has_active_write_or_uncertain(probe: DaemonStatus) -> bool:
+    data = probe.payload or {}
+    if bool(data.get("has_uncertain")) or int(data.get("active_plans", 0) or 0) > 0:
+        return True
+    jobs = data.get("jobs")
+    if isinstance(jobs, Mapping):
+        items = jobs.get("items")
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, Mapping) and item.get("lane") == "write":
+                    return True
+    return False
+
+
 def _drain_and_rollover_locked(
     cfg: DaemonConfig,
     *,
@@ -1224,89 +1345,364 @@ def _drain_and_rollover_locked(
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    force_reclaim_stuck: bool = False,
+    runtime_dir: Path | None = None,
 ) -> DaemonStatus:
     """Gracefully drain an older-ABI daemon, wait for port release, and spawn updated ABI."""
-    current = status(cfg)
-    if current.state == "running" and not _needs_rollover(current, expected_abi):
-        require_compatible(current, cfg, expected_abi=expected_abi)
-        return current
-    if current.state == "foreign_port":
-        raise DaemonPortOccupiedError(
-            current.error or f"Port {cfg.host}:{cfg.port} is occupied by another service.",
-            code="PORT_OCCUPIED",
-            http_status=current.http_status,
-            details=current.to_dict(),
-        )
+    with upgrade_file_lock(cfg.port, runtime_dir=runtime_dir, timeout_s=30.0):
+        current = status(cfg)
+        if current.state == "running" and not _needs_rollover(current, expected_abi):
+            require_compatible(current, cfg, expected_abi=expected_abi)
+            return current
+        if current.state == "foreign_port":
+            raise DaemonPortOccupiedError(
+                current.error or f"Port {cfg.host}:{cfg.port} is occupied by another service.",
+                code="PORT_OCCUPIED",
+                http_status=current.http_status,
+                details=current.to_dict(),
+            )
 
-    if current.state == "running":
-        _require_instance(current, expected_instance)
-        require_compatible(current, cfg, for_rollover=True)
-        previous_process = _engine_process(current)
-        data = current.payload or {}
-        if not data.get("draining") and not _legacy_status(data):
-            result = drain(cfg, expected_instance=expected_instance)
-            if not result["ok"]:
-                raise DaemonError(
-                    "Daemon did not accept drain. Stop it manually when idle.", code="DRAIN_FAILED"
-                )
-        drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
-        while True:
-            probe = status(cfg)
-            _require_instance(probe, expected_instance)
-            if _is_daemon_quiescent(probe):
-                break
-            remaining = drain_deadline - time.monotonic()
-            if remaining <= 0:
-                _cancel_orphaned_reads(cfg, probe, expected_instance)
-                break
-            time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
+        if current.state == "running":
+            _require_instance(current, expected_instance)
+            require_compatible(current, cfg, for_rollover=True)
+            previous_process = _engine_process(current)
+            prev_create_time: float | None = None
+            if previous_process is not None:
+                try:
+                    prev_create_time = previous_process.create_time()
+                except Exception:
+                    prev_create_time = None
+            data = current.payload or {}
+            if not data.get("draining") and not _legacy_status(data):
+                result = drain(cfg, expected_instance=expected_instance)
+                if not result["ok"] and not result.get("unsupported"):
+                    raise DaemonError(
+                        "Daemon did not accept drain. Stop it manually when idle.",
+                        code="DRAIN_FAILED",
+                    )
+            drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
+            while True:
+                probe = status(cfg)
+                _require_instance(probe, expected_instance)
+                if _is_daemon_quiescent(probe):
+                    break
+                remaining = drain_deadline - time.monotonic()
+                if remaining <= 0:
+                    _cancel_orphaned_reads(cfg, probe, expected_instance)
+                    break
+                time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
 
-        # Retry stop briefly if a finalizing request is releasing its active counter right now.
-        stop_retry_deadline = max(drain_deadline, time.monotonic() + 1.0)
-        while True:
-            try:
-                stopped = stop(cfg, wait_offline=True, expected_instance=expected_instance)
-                if not stopped["ok"]:
-                    raise DaemonStopRefusedError(stopped["error"], code=stopped["error_code"])
-                break
-            except DaemonStopRefusedError as exc:
-                if exc.code == "DAEMON_BUSY" and time.monotonic() < stop_retry_deadline:
-                    time.sleep(min(cfg.poll_interval_s, 0.1))
-                    continue
-                if exc.code == "DAEMON_BUSY":
-                    exc.recovery_hints = [
-                        "Wait for active work or cancel it in the panel, then retry daemon start."
-                    ]
-                    if _orphaned_reads(probe) and len(expected_instance) == 32 and all(
-                        char in "0123456789abcdef" for char in expected_instance
-                    ):
-                        exc.recovery_hints.append(
-                            "If detached reads are stuck, explicitly terminate this engine with "
-                            f"eprjphys daemon stop --host {cfg.host} --port {cfg.port} "
-                            f"--recover-stuck {expected_instance}"
+            # Retry stop briefly if a finalizing request is releasing its active counter right now.
+            stop_retry_deadline = max(drain_deadline, time.monotonic() + 1.0)
+            used_pid_fallback = False
+            while True:
+                try:
+                    stopped = stop(cfg, wait_offline=True, expected_instance=expected_instance)
+                    if not stopped["ok"]:
+                        raise DaemonStopRefusedError(stopped["error"], code=stopped["error_code"])
+                    break
+                except (DaemonStopRefusedError, DaemonError) as exc:
+                    err_code = getattr(exc, "code", "STOP_FAILED")
+                    if err_code == "DAEMON_BUSY" and time.monotonic() < stop_retry_deadline:
+                        time.sleep(min(cfg.poll_interval_s, 0.1))
+                        continue
+
+                    # Safe verified PID fallback for legacy daemons lacking /control/stop,
+                    # hung shutdowns (DAEMON_STOP_TIMEOUT / transport), or stuck detached reads.
+                    latest = status(cfg)
+                    _require_instance(latest, expected_instance)
+                    if latest.state == "offline":
+                        break
+                    can_fallback_kill = (
+                        previous_process is not None
+                        and latest.pid == previous_process.pid
+                        and not _has_active_write_or_uncertain(latest)
+                        and (
+                            err_code
+                            in {
+                                "DAEMON_STOP_TIMEOUT",
+                                "STOP_FAILED",
+                                "STOP_TRANSPORT_ERROR",
+                                "DAEMON_INVALID_ACK",
+                            }
+                            or (
+                                err_code == "DAEMON_BUSY"
+                                and (
+                                    force_reclaim_stuck
+                                    or bool(_orphaned_reads(latest))
+                                    or _is_daemon_quiescent(latest)
+                                )
+                            )
                         )
-                raise
+                    )
+                    if can_fallback_kill and previous_process is not None:
+                        verify_listener(latest)
+                        if terminate_verified_daemon_tree(
+                            previous_process.pid,
+                            recorded_create_time=prev_create_time,
+                            timeout_s=cfg.stop_timeout_s,
+                        ):
+                            used_pid_fallback = True
+                            break
 
-        if previous_process is not None:
-            _wait_for_exit(previous_process, cfg.stop_timeout_s)
-        port_deadline = time.monotonic() + cfg.stop_timeout_s
-        while not can_bind_loopback(cfg.host, cfg.port):
-            remaining = port_deadline - time.monotonic()
-            if remaining <= 0:
-                raise DaemonStopRefusedError(
-                    f"Old daemon on {cfg.host}:{cfg.port} did not release TCP port within "
-                    f"{cfg.stop_timeout_s:.1f}s during ABI rollover.",
-                    code="ROLLOVER_PORT_STUCK",
+                    if isinstance(exc, DaemonStopRefusedError) and err_code == "DAEMON_BUSY":
+                        exc.recovery_hints = [
+                            "Wait for active work or cancel it in the panel, "
+                            "then retry daemon start."
+                        ]
+                        if _orphaned_reads(latest) and len(expected_instance) == 32 and all(
+                            char in "0123456789abcdef" for char in expected_instance
+                        ):
+                            exc.recovery_hints.append(
+                                "If detached reads are stuck, explicitly terminate "
+                                "this engine with "
+                                f"eprjphys daemon stop --host {cfg.host} --port {cfg.port} "
+                                f"--recover-stuck {expected_instance}"
+                            )
+                    raise
+
+            if previous_process is not None and not used_pid_fallback:
+                try:
+                    _wait_for_exit(previous_process, cfg.stop_timeout_s)
+                except DaemonError:
+                    terminate_verified_daemon_tree(
+                        previous_process.pid,
+                        recorded_create_time=prev_create_time,
+                        timeout_s=cfg.stop_timeout_s,
+                    )
+            port_deadline = time.monotonic() + cfg.stop_timeout_s
+            while not can_bind_loopback(cfg.host, cfg.port):
+                remaining = port_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DaemonStopRefusedError(
+                        f"Old daemon on {cfg.host}:{cfg.port} did not release TCP port within "
+                        f"{cfg.stop_timeout_s:.1f}s during ABI rollover.",
+                        code="ROLLOVER_PORT_STUCK",
+                    )
+                time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
+
+        spawn_cfg = replace(cfg, mcp_profile=None) if cfg.mcp_profile is not None else cfg
+        started = _start_locked(
+            spawn_cfg,
+            command=command,
+            env=env,
+            spawner=spawner,
+            expected_abi=expected_abi,
+        )
+        if cfg.mcp_profile is not None:
+            require_compatible(started, cfg, expected_abi=expected_abi)
+        return started
+
+
+def _run_deferred_rollover_loop(
+    cfg: DaemonConfig,
+    *,
+    target_abi: str,
+    expected_instance: str | None,
+    poll_interval_s: float = 0.25,
+    max_wait_s: float = 600.0,
+    stuck_timeout_s: float = 45.0,
+    runtime_dir: Path | None = None,
+    spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Wait until an active daemon becomes quiescent (or wedged past timeout), then switch."""
+    rdir = runtime_dir if runtime_dir is not None else default_runtime_dir()
+    # Use a distinct lock namespace from the immediate install lock.
+    watcher_port_key = int(cfg.port) + 100000
+    try:
+        with upgrade_file_lock(
+            watcher_port_key,
+            runtime_dir=rdir,
+            timeout_s=0.15,
+            stale_after_s=max(30.0, max_wait_s + 15.0),
+        ):
+            start_mono = time.monotonic()
+            deadline = start_mono + max(0.5, float(max_wait_s))
+            last_job_sig: tuple[str, ...] | None = None
+            unchanged_since = start_mono
+
+            while time.monotonic() < deadline:
+                probe = status(cfg)
+                if probe.state == "offline":
+                    started = ensure_daemon(
+                        replace(cfg, mcp_profile=None),
+                        expected_abi=target_abi,
+                        runtime_dir=rdir,
+                        spawner=spawner,
+                        command=command,
+                        env=env,
+                    )
+                    return {"ok": True, "switched": True, "version": started.version}
+                if probe.state != "running":
+                    return {"ok": False, "switched": False, "reason": probe.state}
+                if not _needs_rollover(probe, target_abi):
+                    return {"ok": True, "switched": False, "reason": "already_updated"}
+                if (
+                    expected_instance is not None
+                    and (probe.payload or {}).get("instance_id") != expected_instance
+                ):
+                    if not _needs_rollover(probe, target_abi):
+                        return {"ok": True, "switched": False, "reason": "replaced_compatible"}
+                    expected_instance = str((probe.payload or {}).get("instance_id") or "") or None
+
+                if _is_daemon_quiescent(probe):
+                    started = ensure_daemon(
+                        replace(cfg, mcp_profile=None),
+                        expected_abi=target_abi,
+                        drain_timeout_s=2.0,
+                        runtime_dir=rdir,
+                        spawner=spawner,
+                        command=command,
+                        env=env,
+                    )
+                    return {"ok": True, "switched": True, "version": started.version}
+
+                # Track stuck/wedged non-write jobs so updates never deadlock forever.
+                jobs = (probe.payload or {}).get("jobs") or {}
+                items = jobs.get("items") if isinstance(jobs, Mapping) else None
+                cur_sig = tuple(
+                    f"{it.get('id')}:{it.get('state')}"
+                    for it in (items or ())
+                    if isinstance(it, Mapping)
                 )
-            time.sleep(min(cfg.poll_interval_s, max(0.01, remaining)))
+                now = time.monotonic()
+                if cur_sig != last_job_sig:
+                    last_job_sig = cur_sig
+                    unchanged_since = now
+                any_marked_stuck = any(
+                    isinstance(it, Mapping) and it.get("is_stuck") is True
+                    for it in (items or ())
+                )
+                stuck_elapsed = (now - unchanged_since) >= max(0.2, float(stuck_timeout_s))
+                if (any_marked_stuck or stuck_elapsed) and not _has_active_write_or_uncertain(
+                    probe
+                ):
+                    if expected_instance:
+                        _cancel_orphaned_reads(cfg, probe, expected_instance)
+                    started = ensure_daemon(
+                        replace(cfg, mcp_profile=None),
+                        expected_abi=target_abi,
+                        drain_timeout_s=0.5,
+                        force_reclaim_stuck=True,
+                        runtime_dir=rdir,
+                        spawner=spawner,
+                        command=command,
+                        env=env,
+                    )
+                    return {
+                        "ok": True,
+                        "switched": True,
+                        "reclaimed_stuck": True,
+                        "version": started.version,
+                    }
+                time.sleep(min(poll_interval_s, max(0.02, deadline - time.monotonic())))
+            return {"ok": False, "switched": False, "reason": "timeout"}
+    except Exception as exc:
+        if getattr(exc, "code", "") == "UPGRADE_LOCK_BUSY":
+            return {"ok": True, "switched": False, "already_scheduled": True}
+        return {"ok": False, "switched": False, "error": str(exc)}
 
-    return _start_locked(
-        cfg,
-        command=command,
-        env=env,
-        spawner=spawner,
-        expected_abi=expected_abi,
+
+def schedule_deferred_rollover(
+    config: DaemonConfig | None = None,
+    *,
+    host: str = DEFAULT_DAEMON_HOST,
+    port: int = DEFAULT_DAEMON_PORT,
+    expected_abi: str | None = None,
+    expected_instance: str | None = None,
+    poll_interval_s: float = 0.25,
+    max_wait_s: float = 600.0,
+    stuck_timeout_s: float = 45.0,
+    runtime_dir: Path | None = None,
+    spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    command: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    in_thread: bool = False,
+) -> dict[str, Any]:
+    """Queue a single-flight background daemon switch that triggers as soon as active tasks end."""
+    cfg = config if config is not None else DaemonConfig(host=host, port=port)
+    target_abi = expected_abi if expected_abi is not None else get_abi_fingerprint()
+    rdir = runtime_dir if runtime_dir is not None else default_runtime_dir()
+
+    if in_thread or spawner is not None:
+        result_box: dict[str, Any] = {}
+        done_event = threading.Event()
+
+        def _worker() -> None:
+            try:
+                res = _run_deferred_rollover_loop(
+                    cfg,
+                    target_abi=target_abi,
+                    expected_instance=expected_instance,
+                    poll_interval_s=poll_interval_s,
+                    max_wait_s=max_wait_s,
+                    stuck_timeout_s=stuck_timeout_s,
+                    runtime_dir=rdir,
+                    spawner=spawner,
+                    command=command,
+                    env=env,
+                )
+                result_box.update(res)
+            finally:
+                done_event.set()
+
+        thr = threading.Thread(
+            target=_worker,
+            name=f"eprjphys-deferred-rollover-{cfg.port}",
+            daemon=True,
+        )
+        thr.start()
+        return {
+            "ok": True,
+            "state": "DEFERRED",
+            "host": cfg.host,
+            "port": cfg.port,
+            "target_abi": target_abi,
+            "_done_event": done_event,
+            "_result_box": result_box,
+        }
+
+    code = (
+        "import json, pathlib, sys; "
+        "p = json.loads(sys.argv[1]); "
+        "from eprjphys.server.daemon import DaemonConfig, _run_deferred_rollover_loop; "
+        "cfg = DaemonConfig(host=p['host'], port=p['port'], "
+        "python_executable=p['python_executable'], extra_args=tuple(p['extra_args'])); "
+        "_run_deferred_rollover_loop(cfg, target_abi=p['target_abi'], "
+        "expected_instance=p['expected_instance'], poll_interval_s=p['poll_interval_s'], "
+        "max_wait_s=p['max_wait_s'], stuck_timeout_s=p['stuck_timeout_s'], "
+        "runtime_dir=pathlib.Path(p['runtime_dir']))"
     )
+    payload = json.dumps(
+        {
+            "host": cfg.host,
+            "port": cfg.port,
+            "python_executable": cfg.python_executable,
+            "extra_args": list(cfg.extra_args),
+            "target_abi": target_abi,
+            "expected_instance": expected_instance,
+            "poll_interval_s": poll_interval_s,
+            "max_wait_s": max_wait_s,
+            "stuck_timeout_s": stuck_timeout_s,
+            "runtime_dir": str(rdir),
+        },
+        separators=(",", ":"),
+    )
+    log_path = Path(tempfile.gettempdir()) / f"eprjphys-deferred-rollover-{cfg.port}.log"
+    _spawn_detached_process(
+        [cfg.python_executable, "-P", "-X", "utf8", "-c", code, payload],
+        log_path=log_path,
+        env=env,
+    )
+    return {
+        "ok": True,
+        "state": "DEFERRED",
+        "host": cfg.host,
+        "port": cfg.port,
+        "target_abi": target_abi,
+    }
 
 
 def ensure_daemon(
@@ -1320,6 +1716,9 @@ def ensure_daemon(
     expected_abi: str | None = None,
     check_abi: bool = True,
     drain_timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S,
+    defer_if_busy: bool = False,
+    force_reclaim_stuck: bool = False,
+    runtime_dir: Path | None = None,
 ) -> DaemonStatus:
     """Ensure the single-instance daemon is running and matches `expected_abi`."""
     from .lifecycle import startup_lock
@@ -1331,13 +1730,23 @@ def ensure_daemon(
     key = (cfg.host, cfg.port)
 
     with _INFLIGHT_LOCK:
-        endpoint_lock = _INFLIGHT_ENSURE.setdefault(key, threading.Lock())
+        endpoint_lock = _INFLIGHT_ENSURE.get(key)
+        if endpoint_lock is None:
+            endpoint_lock = _EndpointLock()
+            _INFLIGHT_ENSURE[key] = endpoint_lock
 
     with endpoint_lock:
         current = status(cfg)
         if current.state == "running":
-            # Tunnel clients verify ABI and configuration without taking lifecycle ownership.
-            if cfg.mcp_profile is not None or not _needs_rollover(current, target_abi):
+            can_rollover = True
+            if cfg.mcp_profile is not None and spawner is None and _engine_process(current) is None:
+                # Embedded in-process test hosts cannot terminate and replace themselves.
+                can_rollover = False
+            if expected_abi is None and is_running_daemon_newer(current):
+                # Never auto-downgrade a strictly newer running daemon from an older global CLI.
+                can_rollover = False
+
+            if not can_rollover or not _needs_rollover(current, target_abi):
                 if (
                     target_abi is not None
                     or cfg.extra_args
@@ -1346,26 +1755,52 @@ def ensure_daemon(
                     require_compatible(current, cfg, expected_abi=target_abi)
                 return current
             assert target_abi is not None
+            rollover_cfg = (
+                config_preserving_running_flags(cfg, current)
+                if cfg.mcp_profile is not None
+                else cfg
+            )
             # A prior attempt may have drained the daemon and timed out on a busy job.
-            require_compatible(current, cfg, for_rollover=True)
+            require_compatible(current, rollover_cfg, for_rollover=True)
             assert current.payload is not None
-            with startup_lock(cfg.port):
-                return _drain_and_rollover_locked(
-                    cfg,
-                    expected_abi=target_abi,
-                    expected_instance=current.payload["instance_id"],
-                    drain_timeout_s=drain_timeout_s,
-                    command=command,
-                    env=env,
-                    spawner=spawner,
-                )
-        return start(
-            cfg,
+            instance_id = str(current.payload["instance_id"])
+            try:
+                with startup_lock(cfg.port):
+                    return _drain_and_rollover_locked(
+                        rollover_cfg,
+                        expected_abi=target_abi,
+                        expected_instance=instance_id,
+                        drain_timeout_s=drain_timeout_s,
+                        command=command,
+                        env=env,
+                        spawner=spawner,
+                        force_reclaim_stuck=force_reclaim_stuck,
+                        runtime_dir=runtime_dir,
+                    )
+            except DaemonStopRefusedError as exc:
+                if defer_if_busy and exc.code == "DAEMON_BUSY":
+                    schedule_deferred_rollover(
+                        replace(rollover_cfg, mcp_profile=None),
+                        expected_abi=target_abi,
+                        expected_instance=instance_id,
+                        runtime_dir=runtime_dir,
+                        spawner=spawner,
+                        command=command,
+                        env=env,
+                    )
+                    exc.details["deferred_rollover_scheduled"] = True
+                raise
+        spawn_cfg = replace(cfg, mcp_profile=None) if cfg.mcp_profile is not None else cfg
+        started = start(
+            spawn_cfg,
             command=command,
             env=env,
             spawner=spawner,
             expected_abi=target_abi,
         )
+        if cfg.mcp_profile is not None:
+            require_compatible(started, cfg, expected_abi=target_abi)
+        return started
 
 
 __all__ = [
@@ -1387,17 +1822,20 @@ __all__ = [
     "build_daemon_command",
     "build_status_payload",
     "can_bind_loopback",
+    "config_preserving_running_flags",
     "configure_daemon_blas_env",
     "default_daemon_blas_threads",
     "drain",
     "ensure_daemon",
+    "is_running_daemon_newer",
     "recover_stuck",
     "require_compatible",
-    "verify_listener",
+    "schedule_deferred_rollover",
     "start",
     "status",
     "stop",
     "validate_drain_request",
     "validate_loopback_endpoint",
     "validate_stop_request",
+    "verify_listener",
 ]

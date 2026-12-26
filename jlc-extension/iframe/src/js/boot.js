@@ -11,12 +11,13 @@
   $('fileInput').addEventListener('change', handleLocalFileChange);
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
-    const pill = ev.target.closest('[data-rail-net]');
+    const target = /** @type {Element} */ (ev.target);
+    const pill = /** @type {HTMLElement} */ (target.closest('[data-rail-net]'));
     if (pill) selectPhysicsRail(pill.dataset.railNet);
   });
   $('btnQuickScanRails').addEventListener('click', async (ev) => {
     if (state.txRunning || state.railScanRunning || !state.boardToken) return;
-    const button = ev.currentTarget;
+    const button = /** @type {HTMLButtonElement} */ (ev.currentTarget);
     button.disabled = true;
     try {
       await handleScanAllRails();
@@ -26,7 +27,7 @@
   });
   // Capture the choice before renderLayerTabs replaces the clicked node.
   $('layerTabs').addEventListener('click', (ev) => {
-    if (ev.target.closest('button.tab')) state.userPickedLayerNet = $('railSelect').value;
+    if (/** @type {Element} */ (ev.target).closest('button.tab')) state.userPickedLayerNet = $('railSelect').value;
   }, true);
   $('inputVoltage').addEventListener('change', () => AppStore.refresh());
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
@@ -43,7 +44,7 @@
   $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
   if ($('chkShowHeatmapOverlay')) {
     $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {
-      setPcbOverlayVisible(ev.target.checked);
+      setPcbOverlayVisible(/** @type {HTMLInputElement} */ (ev.target).checked);
     });
   }
   [
@@ -55,7 +56,7 @@
     const el = $(elId);
     if (!el) return;
     el.addEventListener('change', (ev) => {
-      const enabled = Boolean(ev.target.checked);
+      const enabled = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
       if (state.highlightFilters) state.highlightFilters[cat] = enabled;
       if (typeof setPcbHighlightCategory === 'function') setPcbHighlightCategory(cat, enabled);
     });
@@ -100,7 +101,7 @@
     renderRailQuickBar();
   });
   $('roleEditorBody').addEventListener('click', (ev) => {
-    if (ev.target.closest('.role-btn')) renderRailQuickBar();
+    if (/** @type {Element} */ (ev.target).closest('.role-btn')) renderRailQuickBar();
   });
   $('btnSaveIntent').addEventListener('click', saveIntentToBridge);
   $('btnResetIntent').addEventListener('click', async () => {
@@ -128,7 +129,7 @@
     if (sec) sec.open = true;
   });
   $('chkShowPatchOverlay').addEventListener('change', (ev) => {
-    state.showPatchOverlay = Boolean(ev.target.checked);
+    state.showPatchOverlay = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
     if (!state.showPatchOverlay) {
       state.hoveredPatchId = null;
       hideCanvasTooltip();
@@ -154,7 +155,7 @@
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
     $('chkHidePassed').addEventListener('change', (ev) => {
-      state.hidePassed = Boolean(ev.target.checked);
+      state.hidePassed = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
       renderRightPane();
       scheduleHeatmapRender();
     });
@@ -208,7 +209,7 @@
       if (tabs.length > 1) {
         const curIdx = Math.max(0, tabs.findIndex((b) => b.classList.contains('active')));
         const nextIdx = (curIdx + (action === 'next_layer' ? 1 : -1) + tabs.length) % tabs.length;
-        tabs[nextIdx].click();
+        /** @type {HTMLButtonElement} */ (tabs[nextIdx]).click();
       }
       return;
     }
@@ -219,7 +220,7 @@
         const nextIdx = curIdx < 0
           ? 0
           : (curIdx + (action === 'next_finding' ? 1 : -1) + rows.length) % rows.length;
-        rows[nextIdx].click();
+        /** @type {HTMLTableRowElement} */ (rows[nextIdx]).click();
         rows[nextIdx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     }
@@ -464,82 +465,6 @@
     handleUnexpectedRuntimeError(ev && ev.reason);
   });
 
-  function engineVersionMismatch(version) {
-    const base = (value) => String(value || '').trim().replace(/^v/, '').replace(/-dev$/, '');
-    return Boolean(version && base(version) !== base(EXT_EFFECTIVE_VERSION));
-  }
-
-  function renderBuildTrustUi() {
-    const extVerified = Boolean(EXT_IS_VERIFIED_RELEASE);
-    const engTrust = state.engineBuildTrust && typeof state.engineBuildTrust === 'object'
-      ? state.engineBuildTrust
-      : null;
-    const engConnected = Boolean(state.connected && state.engineVersion);
-    const engVerified = Boolean(
-      engTrust && engTrust.verified === true && engTrust.is_dev === false
-    );
-    const verified = engConnected && extVerified && engVerified;
-    const mismatch = engConnected && engineVersionMismatch(state.engineVersion);
-    const statusPill = $('buildChannelPill');
-    if (statusPill) {
-      statusPill.style.display = 'none';
-      statusPill.textContent = '';
-    }
-    const badge = $('cfgBuildChannelBadge');
-    if (badge) {
-      badge.className = 'pill ' + (!engConnected || mismatch ? 'warn' : 'ok');
-      badge.textContent = !state.connected ? '未连接' : !engConnected ? '版本未知' :
-        mismatch ? '版本不匹配' : verified ? '已验证' : '已连接';
-    }
-    const verEl = $('cfgBuildVersionText');
-    if (verEl) {
-      verEl.textContent = '扩展 ' + EXT_EFFECTIVE_VERSION + ' · 引擎 ' +
-        (engConnected ? state.engineVersion : state.connected ? '版本未知' : '未连接');
-    }
-    const detailEl = $('cfgBuildTrustDetail');
-    if (detailEl) {
-      detailEl.textContent = !state.connected ? '等待连接求解引擎。' :
-        !engConnected ? '引擎未报告版本，无法检查兼容性。' :
-        mismatch ? '扩展与引擎版本不匹配，建议安装配套版本。' :
-        verified ? '扩展与引擎版本一致，构建已验证。' : '扩展与引擎版本一致，构建未验证。';
-    }
-    const ota = otaController?.getStatus();
-    const otaEl = $('cfgTaskOtaStatus');
-    if (otaEl) {
-      const moduleLabel = ota?.revision ? '任务模块 ' + ota.revision.slice(0, 12) : '内置任务模块';
-      const stage = { probation: '待业务验证', confirmed: '业务已验证', 'rolled-back': '已回退',
-        unsupported: '当前环境不支持热更新' }[ota?.activeState];
-      otaEl.textContent = moduleLabel + (stage ? ' · ' + stage : '') +
-        (ota?.lastError ? ' · ' + truncateErrorText(ota.lastError, MAX_ERROR_MESSAGE_CHARS) : '');
-    }
-    const rollback = $('cfgTaskRollback');
-    if (rollback) {
-      rollback.hidden = !ota?.canRollback;
-      rollback.onclick = rollbackTaskOta;
-    }
-
-    const stampEl = $('buildStampBadge');
-    if (stampEl) {
-      const displayStamp = EXT_IS_DEV_BUILD && BUILD_STAMP.indexOf('-dev') < 0
-        ? BUILD_STAMP + '-dev'
-        : BUILD_STAMP;
-      stampEl.textContent = '[' + displayStamp + ']';
-    }
-
-    const attEl = $('buildAttestationBadge');
-    if (attEl) {
-      const parts = [];
-      parts.push('ext:' + (EXT_ATTESTATION_FP || 'unverified'));
-      if (engConnected) {
-        const engFp = engTrust && engTrust.attestation_fingerprint
-          ? String(engTrust.attestation_fingerprint)
-          : 'unverified';
-        parts.push('engine:' + engFp);
-      }
-      attEl.textContent = parts.join(' | ');
-    }
-  }
-
   // Initial theme, persisted bridge URL, build badge, OTA status, shell mount + silent health check
   initTheme();
   initBridgeUrl();
@@ -651,11 +576,16 @@
     if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.start();
     if (data && typeof data === 'object') {
       state.engineVersion = typeof data.version === 'string' ? data.version.trim() : '';
+      state.engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
+        ? formatRunningEngineVersion(data)
+        : state.engineVersion;
+      state.engineInstallKind = typeof data.install_kind === 'string' ? data.install_kind.trim() : '';
       state.engineBuildStamp = typeof data.build_stamp === 'string' ? data.build_stamp.trim() : '';
       state.engineBuildTrust = data.build_trust && typeof data.build_trust === 'object'
         ? data.build_trust
         : null;
       renderBuildTrustUi();
+      ThermalStudy.sync();
     }
     applyDefaultOwnerFromHealth(data);
     resolveEdaCustomerCode().then((code) => {
@@ -750,4 +680,3 @@
     PerformanceGuard.syncStatusPill();
   }
   EngineController.init();
-})();

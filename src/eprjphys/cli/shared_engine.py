@@ -4,46 +4,54 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import json
-import secrets
 import sys
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import anyio
-import httpx2
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
+from eprjphys.cli.common import (
+    DEFAULT_DAEMON_HOST,
+    DEFAULT_DAEMON_PORT,
+    add_engine_args,
+    validate_distinct_outputs,
+)
 
-from eprjphys.core.envelope import unpack_envelope
-from eprjphys.core.payload import dumps_canonical, normalize_path_str, sanitize_error_text
-from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
-from eprjphys.mcp.session_binding import SESSION_HEADER
-from eprjphys.mcp.toolsets import DYNAMIC_DISCOVERY_TOOL_NAMES, KIT_TOOLS_NAME
-from eprjphys.server import daemon
-from eprjphys.server.build_info import get_abi_fingerprint
+_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "anyio": ("anyio", None),
+    "httpx2": ("httpx2", None),
+    "ClientSession": ("mcp", "ClientSession"),
+    "streamable_http_client": ("mcp.client.streamable_http", "streamable_http_client"),
+    "unpack_envelope": ("eprjphys.core.envelope", "unpack_envelope"),
+    "dumps_canonical": ("eprjphys.core.payload", "dumps_canonical"),
+    "normalize_path_str": ("eprjphys.core.payload", "normalize_path_str"),
+    "sanitize_error_text": ("eprjphys.core.payload", "sanitize_error_text"),
+    "daemon": ("eprjphys.server.daemon", None),
+    "get_abi_fingerprint": ("eprjphys.server.build_info", "get_abi_fingerprint"),
+}
 
 
-def add_engine_args(parser: argparse.ArgumentParser, *, live: bool = False) -> None:
-    auto = (
-        "Auto uses the daemon for live panels, handles and jobs, and runs file/repo tasks locally."
-        if live
-        else "Auto tries the shared daemon and warns before running locally if unavailable."
-    )
-    parser.add_argument(
-        "--engine",
-        choices=("auto", "local", "daemon"),
-        default="auto",
-        help=f"{auto} Explicit --host or --port requires the daemon.",
-    )
-    parser.add_argument(
-        "--host", help=f"Loopback daemon host (default {daemon.DEFAULT_DAEMON_HOST})."
-    )
-    parser.add_argument(
-        "--port", type=int, help=f"Loopback daemon port (default {daemon.DEFAULT_DAEMON_PORT})."
-    )
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        mod = importlib.import_module(module_name)
+        value = mod if attr_name is None else getattr(mod, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_ATTRS))
+
+
+def _lazy(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
 
 
 def engine_target(
@@ -51,7 +59,7 @@ def engine_target(
     *,
     live_required: bool = False,
     prefer_local: bool = False,
-) -> tuple[daemon.DaemonConfig | None, bool]:
+) -> tuple[Any | None, bool]:
     """Return the selected endpoint and whether local fallback is allowed before dispatch."""
     mode = getattr(args, "engine", "auto")
     host, port = getattr(args, "host", None), getattr(args, "port", None)
@@ -65,11 +73,12 @@ def engine_target(
     allow_fallback = mode == "auto" and not live_required and not explicit
     if allow_fallback and prefer_local:
         return None, False
-    host, port = daemon.validate_loopback_endpoint(
-        daemon.DEFAULT_DAEMON_HOST if host is None else host,
-        daemon.DEFAULT_DAEMON_PORT if port is None else port,
+    daemon_mod = _lazy("daemon")
+    host, port = daemon_mod.validate_loopback_endpoint(
+        DEFAULT_DAEMON_HOST if host is None else host,
+        DEFAULT_DAEMON_PORT if port is None else port,
     )
-    return daemon.DaemonConfig(host=host, port=port, status_timeout_s=2.0), allow_fallback
+    return daemon_mod.DaemonConfig(host=host, port=port, status_timeout_s=2.0), allow_fallback
 
 
 def tool_payload(result: Any) -> dict[str, Any]:
@@ -83,7 +92,9 @@ def tool_payload(result: Any) -> dict[str, Any]:
             return {
                 "ok": False,
                 "error_code": "MCP_TOOL_ERROR" if result.is_error else "MCP_INVALID_RESULT",
-                "error": sanitize_error_text(text or "MCP returned no structured tool result."),
+                "error": _lazy("sanitize_error_text")(
+                    text or "MCP returned no structured tool result."
+                ),
             }
     payload = dict(data)
     if result.is_error:
@@ -100,62 +111,43 @@ def tool_payload(result: Any) -> dict[str, Any]:
 
 
 async def _call_via_daemon_http(
-    cfg: daemon.DaemonConfig,
+    cfg: Any,
     instance: str,
     tool: str,
     arguments: dict[str, Any],
-    dynamic_toolsets: bool,
 ) -> dict[str, Any]:
+    httpx2_mod = _lazy("httpx2")
+    client_session_cls = _lazy("ClientSession")
+    streamable_client = _lazy("streamable_http_client")
+    unpack = _lazy("unpack_envelope")
     headers = {
         "X-EprjPhys-Client-Id": "cli-" + uuid.uuid4().hex,
         "X-EprjPhys-Instance-Id": instance,
-        SESSION_HEADER: secrets.token_hex(32),
     }
-    async with httpx2.AsyncClient(
+    async with httpx2_mod.AsyncClient(
         headers=headers,
-        timeout=httpx2.Timeout(10.0, read=180.0),
+        timeout=httpx2_mod.Timeout(10.0, read=180.0),
         trust_env=False,
     ) as client:
         lifecycle = cfg.base_url + "/api/v1/lifecycle/"
         registration = await client.post(lifecycle + "register", json={"kind": "cli"}, timeout=10)
         try:
             registration.raise_for_status()
-            lease = unpack_envelope(registration.json())
+            lease = unpack(registration.json())
             if lease.get("ok") is not True or lease.get("instance_id") != instance:
                 raise RuntimeError("Daemon instance changed during registration.")
             async with (
-                streamable_http_client(
-                    cfg.base_url + "/mcp",
+                streamable_client(
+                    cfg.base_url + "/mcp/static",
                     http_client=client,
                     terminate_on_close=True,
                 ) as (read_stream, write_stream),
-                ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
+                client_session_cls(
+                    read_stream, write_stream, validate_tool_results=True
+                ) as session,
             ):
                 await session.initialize()
-                # Enable before dispatch. Retrying a failed business call could replay a write.
-                if dynamic_toolsets and tool not in DYNAMIC_DISCOVERY_TOOL_NAMES:
-                    target = next(
-                        (
-                            reg
-                            for router in ALL_DOMAIN_ROUTERS
-                            for reg in router.tools
-                            if reg.name == tool
-                        ),
-                        None,
-                    )
-                    if target is None:
-                        raise ValueError(f"Unknown CLI tool: {tool}")
-                    toolset = target.meta.toolset
-                    enabled = tool_payload(
-                        await session.call_tool(
-                            KIT_TOOLS_NAME,
-                            {"action": "enable", "toolsets": [toolset]},
-                        )
-                    )
-                    if enabled.get("ok") is False:
-                        return enabled
-                    if toolset not in (enabled.get("enabled_toolsets") or []):
-                        raise RuntimeError(f"Daemon did not enable toolset {toolset!r}.")
+                # Dispatch the canonical command exactly once, including writes.
                 data = tool_payload(await session.call_tool(tool, arguments))
                 if data.get("ok") is False or data.get("truncated") is not True:
                     return data
@@ -175,44 +167,73 @@ async def _call_via_daemon_http(
 def _reason(exc: Exception) -> str:
     while isinstance(exc, ExceptionGroup):
         exc = exc.exceptions[0]
-    return sanitize_error_text(str(exc) or type(exc).__name__)
+    return _lazy("sanitize_error_text")(str(exc) or type(exc).__name__)
 
 
 def run_daemon(
-    cfg: daemon.DaemonConfig,
+    cfg: Any,
     tool: str,
     arguments: dict[str, Any],
     *,
     fallback: Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Allow automatic local execution only before a tool can possibly be dispatched."""
+    daemon_mod = _lazy("daemon")
+    target_abi = _lazy("get_abi_fingerprint")()
     try:
-        status = daemon.status(cfg)
+        status = daemon_mod.status(cfg)
         if status.state == "offline":
-            raise daemon.DaemonError(status.error or "Daemon is offline.", code="BRIDGE_OFFLINE")
-        daemon.require_compatible(status, cfg, expected_abi=get_abi_fingerprint(), check_mcp=False)
+            raise daemon_mod.DaemonError(
+                status.error or "Daemon is offline.", code="BRIDGE_OFFLINE"
+            )
+        try:
+            daemon_mod.require_compatible(
+                status, cfg, expected_abi=target_abi, check_mcp=False
+            )
+        except daemon_mod.DaemonError as compat_exc:
+            can_auto_switch = (
+                compat_exc.code in {"DAEMON_ABI_MISMATCH", "DAEMON_DRAINING"}
+                and hasattr(daemon_mod, "_engine_process")
+                and daemon_mod._engine_process(status) is not None
+                and not daemon_mod.is_running_daemon_newer(status)
+            )
+            if not can_auto_switch:
+                raise
+            rollover_cfg = daemon_mod.config_preserving_running_flags(cfg, status)
+            status = daemon_mod.ensure_daemon(
+                rollover_cfg,
+                expected_abi=target_abi,
+                drain_timeout_s=5.0,
+                defer_if_busy=True,
+            )
+            daemon_mod.require_compatible(
+                status, cfg, expected_abi=target_abi, check_mcp=False
+            )
         payload = status.payload or {}
         if not payload.get("mcp_enabled") or payload.get("protocol_version") != 1:
-            raise daemon.DaemonError("Daemon requires MCP and lifecycle protocol 1.")
+            raise daemon_mod.DaemonError("Daemon requires MCP and lifecycle protocol 1.")
         instance = payload["instance_id"]
-    except (daemon.DaemonError, OSError) as exc:
+    except (daemon_mod.DaemonError, OSError) as exc:
         reason = f"Daemon {cfg.base_url} unavailable. {_reason(exc)}"
         if fallback is not None:
             print(f"{reason} Running locally (--engine auto).", file=sys.stderr)
             return fallback()
-        return {
+        err_out: dict[str, Any] = {
             "ok": False,
             "error_code": getattr(exc, "code", "BRIDGE_OFFLINE"),
             "error": f"{reason} Check daemon status with --host {cfg.host} --port {cfg.port}.",
         }
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict) and details.get("deferred_rollover_scheduled"):
+            err_out["deferred_rollover_scheduled"] = True
+        return err_out
     try:
-        return anyio.run(
+        return _lazy("anyio").run(
             _call_via_daemon_http,
             cfg,
             instance,
             tool,
             arguments,
-            payload.get("dynamic_toolsets") is True,
         )
     except Exception as exc:
         return {
@@ -222,18 +243,6 @@ def run_daemon(
             "error": f"{tool} via {cfg.base_url} failed. {_reason(exc)} "
             "Check daemon and workspace state before retrying.",
         }
-
-
-def validate_distinct_outputs(inputs: list[Path], outputs: list[Path]) -> None:
-    """Block symlink and hardlink aliases before starting analysis or writing files."""
-    seen = [p.resolve() for p in inputs]
-    for path in outputs:
-        resolved = path.resolve()
-        if resolved in seen or (
-            resolved.exists() and any(p.exists() and resolved.samefile(p) for p in seen)
-        ):
-            raise ValueError("Outputs must be distinct from inputs and each other.")
-        seen.append(resolved)
 
 
 def run_shared(
@@ -274,9 +283,19 @@ def run_shared(
     if out and data.get("ok") is not False:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(
-            dumps_canonical(data, pretty=pretty) + "\n",
+            _lazy("dumps_canonical")(data, pretty=pretty) + "\n",
             encoding="utf-8",
             newline="\n",
         )
-        data["out_json"] = normalize_path_str(out)
+        data["out_json"] = _lazy("normalize_path_str")(out)
     return data
+
+
+__all__ = [
+    "add_engine_args",
+    "engine_target",
+    "run_daemon",
+    "run_shared",
+    "tool_payload",
+    "validate_distinct_outputs",
+]

@@ -1,155 +1,111 @@
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
   let inspectorUserCollapsed = null; // null = auto by width; true/false = explicit user choice
+  let panelFoldedState = false;
+  let wasPanelCollapsed = false;
+
+  let observedHiddenFrame = false;
   let foldInFlight = null;
+  let revealGeneration = 0;
 
-  // EDA 4.1 routes PCB Escape to the top visible flex dialog, even when
-  // its body is folded. Keep the native single-child title bar in place
-  // without claiming the dialog shortcut or the corresponding keyup.
-  function bindNativeFoldEscape() {
-    const body = window.frameElement?.closest?.('[data-dialog-tagitem="lc_modal_dialog__body"]');
-    const root = body?.closest('[data-render="react"][id$="eprjphys_main_panel"]');
-    if (!root || root.getAttribute('mask') === 'true' || typeof MutationObserver === 'undefined') return;
-    const host = root.ownerDocument.defaultView;
-    const dialog = body.parentElement;
-    const box = root.querySelector('[id$="_dialog_box"]');
-    const BREAKER_WINDOW_MS = 1000;
-    const BREAKER_MAX_TRIGGERS = 12;
-    const BREAKER_COOLDOWN_MS = 2000;
-    let previous = null;
-    let maximizedBox = null;
-    let startingDrag = false;
-    let syncing = false;
-    let disposed = false;
-    let breakerOpen = false;
-    let triggerTimestamps = [];
-    let cooldownTimer = 0;
-
-    function hostSetTimeout(fn, ms) {
-      return typeof host?.setTimeout === 'function' ? host.setTimeout(fn, ms) : setTimeout(fn, ms);
+  function isPanelVisuallyCollapsed() {
+    if (typeof localPanelFrame !== 'function') return false;
+    const frame = localPanelFrame();
+    if (!frame) return false;
+    if (
+      typeof window !== 'undefined' &&
+      ((Number.isFinite(window.innerHeight) && window.innerHeight < PANEL_COLLAPSE_MIN_PX) ||
+        (Number.isFinite(window.innerWidth) && window.innerWidth < PANEL_COLLAPSE_MIN_PX))
+    ) {
+      return true;
     }
-
-    function hostClearTimeout(id) {
-      if (!id) return;
-      if (typeof host?.clearTimeout === 'function') host.clearTimeout(id);
-      else clearTimeout(id);
-    }
-
-    function restore() {
-      if (!previous) return;
-      // The native restore button may already have restored the normal bounds.
-      if (maximizedBox && dialog.dataset.maximized === 'true') {
-        Object.assign(box.style, maximizedBox);
-        dialog.style.width = '100%';
-      }
-      maximizedBox = null;
-      if (root.style.display === 'grid') root.style.display = previous.display;
-      if (previous.esc === null) root.removeAttribute('esc');
-      else root.setAttribute('esc', previous.esc);
-      previous = null;
-    }
-
-    let observer = null;
-    function attachObservers() {
-      if (disposed || !observer) return;
-      observer.observe(body, { attributes: true, attributeFilter: ['style', 'hidden'] });
-      // showIFrame restores display:flex even if the body is still folded.
-      observer.observe(root, { attributes: true, attributeFilter: ['style'] });
-    }
-
-    function sync() {
-      if (syncing || disposed || startingDrag) return;
-      syncing = true;
-      try {
-        if (body.style.display !== 'none' && !body.hidden) {
-          restore();
-          return;
-        }
-        if (host.getComputedStyle(root).display !== 'flex') return;
-        if (!previous) previous = { display: root.style.display, esc: root.getAttribute('esc') };
-        // EDA folds the inner dialog but leaves its maximized hit area intact.
-        // Its right-edge calculation also treats "100%" as 100 pixels.
-        if (box && !maximizedBox && dialog.dataset.maximized === 'true') {
-          const { width, height, top } = box.style;
-          maximizedBox = { width, height, top, left: '0px' };
-          box.style.width = box.style.height = 'auto';
-          box.style.left = Math.max(0, host.innerWidth - dialog.offsetWidth) + 'px';
-        }
-        root.style.display = 'grid';
-        root.setAttribute('esc', 'false');
-      } finally {
-        try { observer?.takeRecords?.(); } catch (_) {}
-        syncing = false;
-      }
-    }
-
-    function onObservedMutation() {
-      if (syncing || disposed || startingDrag || breakerOpen) return;
-      const now = Date.now();
-      const cutoff = now - BREAKER_WINDOW_MS;
-      while (triggerTimestamps.length > 0 && triggerTimestamps[0] < cutoff) {
-        triggerTimestamps.shift();
-      }
-      triggerTimestamps.push(now);
-      if (triggerTimestamps.length > BREAKER_MAX_TRIGGERS) {
-        // Break potential MutationObserver <-> parent React style.display thrash loops.
-        breakerOpen = true;
-        observer.disconnect();
-        triggerTimestamps = [];
-        hostClearTimeout(cooldownTimer);
-        cooldownTimer = hostSetTimeout(() => {
-          cooldownTimer = 0;
-          breakerOpen = false;
-          if (disposed) return;
-          attachObservers();
-          sync();
-        }, BREAKER_COOLDOWN_MS);
-        return;
-      }
-      sync();
-    }
-
-    // The native mousedown handler looks up the top flex dialog and refuses
-    // maximized windows. Only expose it for that lookup, never for keydown.
-    function finishDragStart() {
-      if (!startingDrag) return;
-      startingDrag = false;
-      if (maximizedBox) dialog.dataset.maximized = 'true';
-      sync();
-    }
-    function prepareDrag() {
-      if (!previous || root.style.display !== 'grid') return;
-      startingDrag = true;
-      if (maximizedBox) dialog.dataset.maximized = 'false';
-      root.style.display = 'flex';
-      hostSetTimeout(finishDragStart, 0); // Fallback if propagation stops.
-    }
-    root.addEventListener('mousedown', prepareDrag, true);
-    root.addEventListener('mousedown', finishDragStart);
-    observer = new MutationObserver(onObservedMutation);
-    attachObservers();
-    let revealSubscription;
     try {
-      revealSubscription = eda.sys_MessageBus?.subscribe('eprjphys.panel.reveal', id => {
-        if (id !== 'eprjphys_main_panel' || (body.style.display !== 'none' && !body.hidden)) return;
-        // Let EDA restore its own dimensions and maximized state.
-        const header = dialog.querySelector('[data-dialog-tagitem="lc_modal_dialog__header"]');
-        header?.querySelector('[data-test="fold-down"], [data-test="fold-up"]')?.click();
-      });
-    } catch (_) { /* Standalone iframe without the EDA bus. */ }
-    window.addEventListener('pagehide', () => {
-      disposed = true;
-      hostClearTimeout(cooldownTimer);
-      cooldownTimer = 0;
-      try { revealSubscription?.cancel?.(); } catch (_) {}
-      observer.disconnect();
-      root.removeEventListener('mousedown', prepareDrag, true);
-      root.removeEventListener('mousedown', finishDragStart);
-      finishDragStart();
-      restore();
-    }, { once: true });
-    sync();
+      const { parent: host } = window;
+      return isElementVisuallyCollapsed(host, frame);
+    } catch (_) {
+      return false;
+    }
   }
+
+  function isPanelCollapsed() {
+    return panelFoldedState || isPanelVisuallyCollapsed();
+  }
+
+  function markPanelExpanded() {
+    revealGeneration++;
+    observedHiddenFrame = false;
+    panelFoldedState = false;
+    wasPanelCollapsed = false;
+    try {
+      localStorage.removeItem('eprjphys_panel_folded');
+    } catch (_eStorage) {
+      // Ignore storage errors
+    }
+  }
+
+  function dispatchEscapeToHost(hostWin, hostDoc, targetEl) {
+    const dispatchTarget = targetEl || (hostDoc && (hostDoc.activeElement || hostDoc.body)) || hostWin;
+    if (!dispatchTarget || typeof dispatchTarget.dispatchEvent !== 'function') return false;
+    const KeyEvt = (hostWin && hostWin.KeyboardEvent) || KeyboardEvent;
+    const init = {
+      key: 'Escape',
+      code: 'Escape',
+      keyCode: 27,
+      which: 27,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    };
+    for (const type of ['keydown', 'keyup']) {
+      const synthetic = new KeyEvt(type, init);
+      try { synthetic.__eprjphysForwarded = true; } catch (_) {}
+      try {
+        Object.defineProperty(synthetic, 'keyCode', { value: 27 });
+        Object.defineProperty(synthetic, 'which', { value: 27 });
+      } catch (_eDef) {
+        // Ignore non-configurable keyCode/which
+      }
+      dispatchTarget.dispatchEvent(synthetic);
+    }
+    return true;
+  }
+
+  function releaseFocusToHostCanvas(opts) {
+    const frame = typeof localPanelFrame === 'function' && localPanelFrame();
+    if (!frame) return false;
+    const { parent: parentWin } = window;
+    if (!parentWin || parentWin === window) return false;
+    try {
+      const root = frame?.closest?.('[id$="eprjphys_main_panel_dialog_box"], [role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
+        frame?.parentElement;
+      return returnPanelFocus(parentWin, frame, root, document, opts?.forwardEscape ? dispatchEscapeToHost : null);
+    } catch (_) {
+      // A cross-origin frame can only give up its own focus.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      try { parentWin.focus(); } catch (_) {}
+      return false;
+    }
+  }
+
+  function syncPanelCollapsedFocusState(event) {
+    // Backgrounding EDA is unrelated to minimizing the panel.
+    if (document.hidden) return;
+    const hidden = isPanelVisuallyCollapsed();
+    if (hidden) {
+      observedHiddenFrame = true;
+      if (!wasPanelCollapsed || event?.type === 'focus') releaseFocusToHostCanvas();
+      wasPanelCollapsed = true;
+      return;
+    }
+    // In worker mode showIFrame cannot call markPanelExpanded directly. A real
+    // focus/click or a hidden -> visible transition confirms the panel is back.
+    if (panelFoldedState && (observedHiddenFrame || event?.type === 'focus' || event?.type === 'pointerdown')) {
+      markPanelExpanded();
+    }
+    observedHiddenFrame = false;
+    if (!panelFoldedState) wasPanelCollapsed = false;
+  }
+
 
   function sanitizeShellStorage() {
     try {
@@ -178,8 +134,7 @@
   }
   sanitizeShellStorage();
 
-  // Explicit cross-probe actions hide the workbench through the SDK. Native
-  // title-bar minimize/restore never enters this path.
+  // A hidden window keeps the live workspace. Closing it would discard unsaved state.
   function foldWorkbenchToPcb(toastMessage) {
     if (!foldInFlight) {
       foldInFlight = hideWorkbench(toastMessage).finally(() => { foldInFlight = null; });
@@ -188,29 +143,60 @@
   }
 
   async function hideWorkbench(toastMessage) {
-    const PANEL_ID = 'eprjphys_main_panel';
-    if (!hasEda() || !eda.sys_IFrame) {
-      if (toastMessage) showBanner(toastMessage, 'info');
+    const generation = revealGeneration;
+    const frames = eda.sys_IFrame;
+    const id = 'eprjphys_main_panel';
+    const hide = () => frames.hideIFrame(id);
+    let hidden;
+    try { hidden = await (typeof tryHostUi === 'function' ? tryHostUi(hide) : hide()); } catch (_) {}
+    if (generation !== revealGeneration) return false;
+    // Standalone legacy shells without the SDK request wrapper can only
+    // close when the host explicitly declines hiding the panel.
+    if (hidden === false && typeof tryHostUi !== 'function' && frames.closeIFrame) {
+      try { return await frames.closeIFrame(id) === true; } catch (_) { return false; }
+    }
+    if (hidden !== true) {
+      showBanner('EDA 未确认隐藏工作台，当前面板已保留。可重试或拖动窗口查看 PCB。', 'warn');
       return false;
     }
-    // Omitting the ID would hide/close *all* frames belonging to the extension.
-    let hidden = false;
-    try { hidden = Boolean(await eda.sys_IFrame.hideIFrame?.(PANEL_ID)); } catch (_) {}
-    if (!hidden) {
-      try {
-        if (!await eda.sys_IFrame.closeIFrame?.(PANEL_ID)) return false;
-      } catch (_) {
-        return false;
-      }
+    if (typeof localPanelFrame === 'function' && localPanelFrame()) {
+      panelFoldedState = true;
+      observedHiddenFrame = isPanelVisuallyCollapsed();
+      wasPanelCollapsed = true;
+      releaseFocusToHostCanvas();
     }
     if (toastMessage) {
-      try { eda.sys_Message?.showToastMessage?.(String(toastMessage), 'info', 4); } catch (_) {}
+      try {
+        const toast = eda.sys_Message?.showToastMessage?.(String(toastMessage), 'info', 4);
+        toast?.catch?.(() => {});
+      } catch (_) { /* Optional notification. */ }
     }
     return true;
   }
 
+  function bindReturnToPcb() {
+    const button = $('btnReturnToPcb');
+    if (!button) return;
+    const syncAvailability = () => {
+      try {
+        button.hidden = !hasEda() || typeof eda.sys_IFrame?.hideIFrame !== 'function';
+      } catch (_) { button.hidden = true; }
+    };
+    syncAvailability();
+    window.addEventListener('focus', syncAvailability);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await foldWorkbenchToPcb('已隐藏工作台，从顶栏 EprjPhys 菜单可恢复');
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
     foldWorkbenchToPcb,
+    isPanelCollapsed, markPanelExpanded, releaseFocusToHostCanvas,
   });
 
   function syncInspectorCollapseState() {
@@ -472,7 +458,7 @@
       ['cfgWmCustom', 'custom'],
     ];
     for (const [elId, key] of fieldMap) {
-      const inp = $(elId);
+      const inp = /** @type {HTMLInputElement | null} */ ($(elId));
       if (!inp) continue;
       if (document.activeElement !== inp) {
         inp.value = fields[key] || '';
@@ -587,19 +573,27 @@
       }
       const base = (typeof getValidatedBridgeBase === 'function') ? getValidatedBridgeBase() : ($('bridgeUrl') ? $('bridgeUrl').value.trim() : '');
       const phase = typeof EngineController !== 'undefined' && EngineController?.phase;
+      const isUpdating = phase === 'UPDATING' || Boolean(EngineController?.isSwitching?.());
       const isReady = phase ? phase === 'READY' || phase === 'BUSY' : Boolean(state.connected);
-      if (isReady && typeof engineVersionMismatch === 'function' && engineVersionMismatch(state.engineVersion)) {
-        setSettingsBridgeCheckStatus('扩展 ' + EXT_EFFECTIVE_VERSION + ' 与引擎 ' + state.engineVersion + ' 版本不匹配。', 'warn');
+      const cleanVer = (typeof formatRunningEngineVersion === 'function'
+        ? formatRunningEngineVersion(state.engineDisplayVersion || state.engineVersion)
+        : String(state.engineDisplayVersion || state.engineVersion || '').trim());
+      if (isUpdating) {
+        setSettingsBridgeCheckStatus('正在后台自动更新计算引擎，完成后将自动恢复连接。', 'info');
+      } else if (isReady && typeof engineVersionMismatch === 'function' && engineVersionMismatch(state.engineVersion)) {
+        setSettingsBridgeCheckStatus('当前引擎版本较低（' + (cleanVer ? 'v' + cleanVer : '未知') + '），建议更新至新版引擎。', 'warn');
       } else if (isReady) {
-        setSettingsBridgeCheckStatus('✓ 服务连接正常（' + base + '）', 'ok');
+        const verTag = cleanVer ? ' · 当前引擎 v' + cleanVer : '';
+        const pendingNote = state.enginePendingUpdate ? '（任务完成后自动更新）' : '';
+        setSettingsBridgeCheckStatus('✓ 服务连接正常' + verTag + pendingNote, 'ok');
       } else {
         const startCmd = (typeof engineSetupCommands === 'function' && engineSetupCommands(base)?.start) || 'eprjphys daemon start --host 127.0.0.1 --port 49620';
         const hint = phase === 'PERMISSION_REQUIRED' ? EDA_PERMISSION_HINT :
-          phase === 'INCOMPATIBLE' ? '引擎协议不兼容，请检查引擎版本。' :
+          phase === 'INCOMPATIBLE' ? '当前引擎版本不兼容，请更新计算引擎。' :
           isLoopbackEndpointUrl(base)
             ? ('请确认本机引擎已启动（可运行 ' + startCmd + '，或点击左下角引擎状态复制命令）。')
             : '请检查远程服务地址和网络连接。';
-        setSettingsBridgeCheckStatus('✗ 引擎不可用（' + base + '）。' + hint, 'err');
+        setSettingsBridgeCheckStatus('✗ 引擎暂未就绪。' + hint, 'err');
       }
     } finally {
       if (btn) {
@@ -901,7 +895,7 @@
   }
 
   function bindShellChrome() {
-    try { bindNativeFoldEscape(); } catch (_) { /* Isolated or non-EDA iframe. */ }
+    bindReturnToPcb();
     // Rail workspace navigation
     const rail = $('edsRail');
     if (rail) {
@@ -924,6 +918,26 @@
       });
     }
 
+    // If the plugin window is collapsed/hidden and still somehow holds focus,
+    // immediately return focus to the host EDA canvas and forward Escape so
+    // canvas cancel actions never get trapped by the minimized iframe.
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && isPanelCollapsed()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        releaseFocusToHostCanvas({ forwardEscape: true });
+      }
+    }, true);
+
+    document.addEventListener('visibilitychange', syncPanelCollapsedFocusState);
+    window.addEventListener('pagehide', () => {
+      releaseFocusToHostCanvas();
+    });
+    window.addEventListener('focus', syncPanelCollapsedFocusState);
+    document.addEventListener('pointerdown', (event) => {
+      if (panelFoldedState) syncPanelCollapsedFocusState(event);
+    }, true);
+
     // Esc closes the connect drawer even while focus is inside one of its inputs;
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
     document.addEventListener('keydown', (ev) => {
@@ -942,8 +956,8 @@
         return;
       }
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-      if (ev.isComposing || ev.defaultPrevented || ev.target?.isContentEditable ||
-          ev.target?.closest?.('input, textarea, select, [role="textbox"]')) return;
+      if (ev.isComposing || ev.defaultPrevented || (ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
+          (ev.target instanceof Element && ev.target.closest('input, textarea, select, [role="textbox"]'))) return;
       const m = /^Digit([1-9])$/.exec(ev.code || '');
       if (!m) return;
       const idx = Number(m[1]) - 1;
@@ -990,7 +1004,7 @@
 
     $('edsMainCol').addEventListener('click', (event) => {
       if (window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT && !$('edsInspector').classList.contains('collapsed') &&
-          !event.target.closest('button, input, select, textarea, a, label, canvas, [role="button"]')) {
+          event.target instanceof Element && !event.target.closest('button, input, select, textarea, a, label, canvas, [role="button"]')) {
         setInspectorCollapsed(true);
       }
     });
@@ -1009,7 +1023,7 @@
     if ($('cfgWatermarkEnabled')) {
       $('cfgWatermarkEnabled').addEventListener('change', (ev) => {
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setEnabled === 'function') {
-          EpWatermark.setEnabled(ev.currentTarget.checked);
+          if (ev.currentTarget instanceof HTMLInputElement) EpWatermark.setEnabled(ev.currentTarget.checked);
         }
         syncWatermarkSettingsUi();
       });
@@ -1021,7 +1035,7 @@
       ['cfgWmProject', 'project'],
       ['cfgWmCustom', 'custom'],
     ].forEach(([elId, key]) => {
-      const inp = $(elId);
+      const inp = /** @type {HTMLInputElement | null} */ ($(elId));
       if (!inp) return;
       const pushField = () => {
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setEncodeFields === 'function') {
@@ -1062,7 +1076,7 @@
         this.disabled = false;
       }
     });
-    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', (event) => syncDaemonLogHint(event.target.value));
+    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', (event) => event.target instanceof HTMLInputElement && syncDaemonLogHint(event.target.value));
     setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
     setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     setPathEditUnlocked(false);
@@ -1209,7 +1223,7 @@
     document.addEventListener('keydown', (ev) => {
       if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
       const ae = document.activeElement;
-      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || (ae instanceof HTMLElement && ae.isContentEditable))) {
         return;
       }
       if (ev.key === '=' || ev.key === '+') {
@@ -1243,7 +1257,7 @@
       const TRUNC_TAGS = new Set(['BUTTON', 'LABEL', 'SPAN', 'DIV', 'TD', 'TH', 'DT', 'DD', 'P', 'H1', 'H2', 'H3']);
       appRoot.addEventListener('mouseover', (ev) => {
         const el = ev.target;
-        if (!el || el.nodeType !== 1 || !TRUNC_TAGS.has(el.tagName)) return;
+        if (!(el instanceof HTMLElement) || !TRUNC_TAGS.has(el.tagName)) return;
         if (el.childElementCount !== 0) return;
         if (el.scrollWidth > el.clientWidth + 1) {
           const txt = (el.textContent || '').trim();
@@ -1259,6 +1273,7 @@
     }
 
     window.addEventListener('resize', () => {
+      syncPanelCollapsedFocusState();
       syncInspectorCollapseState();
       triggerActiveCanvasRedraw();
     });
