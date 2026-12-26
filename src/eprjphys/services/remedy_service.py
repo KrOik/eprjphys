@@ -895,8 +895,18 @@ def _plan_meander_with_optional_esd_xtal_fixes(
     if include_fixes and hasattr(mp, "plan_esd_and_crystal_fixes"):
         fix_patches = list(mp.plan_esd_and_crystal_fixes(board) or ())
         if fix_patches:
-            applied_res = apply_patches_to_geometry(board, fix_patches)
-            planning_board = applied_res[0] if isinstance(applied_res, tuple) else applied_res
+            planning_board, summary = apply_patches_to_geometry(board, fix_patches)
+            if summary.skipped_patches:
+                return (
+                    None,
+                    {
+                        "status": "blocked",
+                        "rule_check_passed": False,
+                        "blocked_reason": "Auxiliary fixes could not be applied to the preview.",
+                        "skipped_patches": list(summary.skipped_patches),
+                    },
+                    [],
+                )
     plan = mp.plan_meander(
         planning_board,
         _build_meander_config(args, extra_keepouts_mm=extra_keepouts_mm),
@@ -913,12 +923,62 @@ def _plan_meander_with_optional_esd_xtal_fixes(
     return plan, out, fix_patches
 
 
+def checked_length_plan(board: Any, args: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+    """Use the same executable-plan gate for preview, live planning and rollback."""
+    _, out, _ = _plan_meander_with_optional_esd_xtal_fixes(board, args, **kwargs)
+    patches = out.get("patches") or []
+    passed = out.get("rule_check_passed") is True
+    if passed and out.get("status") == "already_matched":
+        # Auxiliary fixes are part of a length edit, never a standalone transaction.
+        out.pop("esd_crystal_fix_count", None)
+        out["patches"] = []
+    elif (
+        not passed
+        or out.get("status") != "planned"
+        or not any(p.get("kind") == "meander_trace" for p in patches)
+        or any(
+            p.get("kind") not in _MULTI_NET_SI_PATCH_KINDS - {"route_anchor_span"} for p in patches
+        )
+    ):
+        if not out.get("blocked_reason"):
+            out["blocked_reason"] = "length_matching_self_check_failed"
+        out.update(status="blocked", rule_check_passed=False, patches=[])
+        out.pop("esd_crystal_fix_count", None)
+    if out["status"] != "planned":
+        out.pop("patch_refs", None)
+        out.pop("edits", None)
+    return out
+
+
 def run_remedy_meander(
     args: Mapping[str, Any],
     *,
     runtime: McpRuntimeContext | None = None,
 ) -> dict[str, Any]:
     """Plan uniform-width differential or single-net length-matching meanders."""
+    from eprjphys.services.route_dispatch import (
+        execution_receipt,
+        prepare_execution,
+        route_source,
+        snapshot_digest,
+    )
+
+    if not any(args.get(k) for k in ("board_path", "board_ref", "board_token")) and (
+        args.get("target_client_id") or args.get("target_document_uuid")
+    ):
+        from eprjphys.services.board_snapshot import bound_live_snapshot
+
+        client, entry = bound_live_snapshot(
+            runtime,
+            target_client_id=args.get("target_client_id"),
+            target_document_uuid=args.get("target_document_uuid"),
+        )
+        args = dict(
+            args,
+            target_client_id=client,
+            board_token=entry.board_token,
+            target_document_uuid=entry.document_uuid,
+        )
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),
@@ -931,24 +991,30 @@ def run_remedy_meander(
         required=True,
     )
     assert resolved_board is not None
-
-    if (
-        args.get("board_path")
-        and not args.get("board_ref")
-        and resolved_board.exists()
-        and hasattr(pipeline, "invalidate_board_cache")
-    ):
-        pipeline.invalidate_board_cache(resolved_board)
-
-    board = pipeline.load_board_cached(resolved_board)
-    _, out, _ = _plan_meander_with_optional_esd_xtal_fixes(board, args)
+    digest = snapshot_digest(resolved_board)
+    if digest:
+        board, document = route_source(resolved_board, eff_pcb_index)
+    else:
+        board, document = pipeline.load_board_cached(resolved_board), None
+    request = dict(args, pcb_index=eff_pcb_index)
+    target = args.get("target_document_uuid")
+    if document:
+        request["target_document_uuid"] = document
+    if args.get("writer", "panel") != "panel" or (document and target and document != target):
+        out = dict(
+            status="blocked", rule_check_passed=False, blocked_reason="Wrong target PCB or writer."
+        )
+    else:
+        out = checked_length_plan(board, request)
+        if digest and snapshot_digest(resolved_board) != digest:
+            out.update(
+                status="blocked",
+                rule_check_passed=False,
+                blocked_reason="Board changed during planning.",
+            )
+            out.pop("esd_crystal_fix_count", None)
     waive_esd = bool(args.get("waive_esd_unrouted", True))
     esd_mm, _ = _extract_esd_pin_pairs_payload(board)
-
-    patches_list: list[dict[str, Any]] = [
-        dict(p) for p in (out.get("patches") or []) if isinstance(p, Mapping)
-    ]
-    out["patches"] = patches_list
 
     minted_board_ref = mint_runtime_board_ref(
         runtime,
@@ -958,13 +1024,38 @@ def run_remedy_meander(
         board=board,
     )
     target_net_str = str(out["target_net"]) if out.get("target_net") else None
-    patch_refs = mint_runtime_patch_refs(
-        runtime,
-        minted_board_ref,
-        patches_list,
-        board_path=resolved_board,
-        analysis_net=target_net_str,
-    )
+    patch_refs = []
+    if out["status"] == "planned" and digest:
+        # Share the ordered batch envelope, but keep the two panel actions disjoint.
+        patches_list = prepare_execution(out, request, minted_board_ref, digest)
+        out["execution"]["tool"] = "eprjphys_workbench_apply_length_match"
+        for patch in patches_list:
+            patch["_length_batch"] = patch.pop("_route_batch")
+        patches_list[0]["_length_batch"]["diff_pairs"] = out.get("diff_pairs") or []
+        patch_refs = mint_runtime_patch_refs(
+            runtime,
+            minted_board_ref,
+            patches_list,
+            board_path=resolved_board,
+            analysis_net=target_net_str,
+        )
+        for patch in patches_list:
+            patch.pop("_length_batch")
+        out["patches"] = patches_list
+    else:
+        out["patches"] = []
+        out.pop("edits", None)
+        if out["status"] == "planned":
+            out.update(
+                status="blocked", rule_check_passed=False, blocked_reason="Missing PCB snapshot."
+            )
+            out.pop("esd_crystal_fix_count", None)
+        receipt = execution_receipt(out, request, minted_board_ref, digest)
+        if out["status"] == "already_matched":
+            receipt["state"] = "no_changes"
+        elif out.get("blocked_reason"):
+            receipt["reason"] = out["blocked_reason"]
+        out["execution"] = receipt
     res: dict[str, Any] = {
         "ok": True,
         "board_ref": minted_board_ref,
@@ -1273,6 +1364,22 @@ def run_remedy_anchors(
     runtime: McpRuntimeContext | None = None,
 ) -> dict[str, Any]:
     """Plan constrained anchor-to-anchor trunk/branch routes, interval meanders, & optional DSN."""
+    if not any(args.get(k) for k in ("board_path", "board_ref", "board_token")) and (
+        args.get("target_client_id") or args.get("target_document_uuid")
+    ):
+        from eprjphys.services.board_snapshot import bound_live_snapshot
+
+        client, entry = bound_live_snapshot(
+            runtime,
+            target_client_id=args.get("target_client_id"),
+            target_document_uuid=args.get("target_document_uuid"),
+        )
+        args = dict(
+            args,
+            target_client_id=client,
+            board_token=entry.board_token,
+            target_document_uuid=entry.document_uuid,
+        )
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),

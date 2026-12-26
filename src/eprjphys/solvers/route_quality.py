@@ -180,19 +180,55 @@ def _physical_vias(ctx, net, nodes):
     return [dict(xy_mm=[x, y], layers=[layers[lo], layers[hi]]) for x, y, lo, hi in sorted(used)]
 
 
-def _trunk(ctx, net, endpoints, stub_limit):
+def _contact_intervals(pad, segments, distances):
+    """Intervals of routed centreline crossing a land, measured from the selected driver."""
+    shape = pad_shape(pad)
+    spans = []
+    for start, end, _, length, _ in segments:
+        if start[0] != pad.layer and not (pad.plated and pad.drill_mm):
+            continue
+        line = sh.LineString([start[1:], end[1:]])
+        cut = line.intersection(shape)
+        # A tangency or a side branch cannot establish an inline contact.
+        if line.length <= _EPS or cut.length <= _EPS:
+            continue
+        for part in sh.get_parts(cut):
+            if part.length <= _EPS:
+                continue
+            positions = [
+                distances[start] + length * line.project(sh.Point(xy), normalized=True)
+                for xy in sh.get_coordinates(part)
+            ]
+            lo, hi = min(positions), max(positions)
+            if spans and lo <= spans[-1][1] + _EPS:
+                spans[-1][1] = max(hi, spans[-1][1])
+            else:
+                spans.append([lo, hi])
+    return [[round(a, 6), round(b, 6)] for a, b in spans]
+
+
+def _trunk(ctx, net, endpoints, stub_limit, through_pads=()):
     g, pads, arc_edges = _tree_with_arcs(ctx, net)
     row = dict(net=net, endpoints=list(endpoints or ()), issues=[], branches=[], status="unchecked")
     if not endpoints or any(sum(name(p) == k for p in pads) != 1 for k in endpoints):
         row["reason"] = "specify unique main terminals with --trunk FROM TO"
         return row, []
 
-    def node(p):
-        return _point(p.layer, (p.x_mm, p.y_mm))
+    def terminals(p):
+        # A JLC Multi-Layer plated pad names a barrel, not a physical layer.
+        # Use the existing graph contacts without charging an arbitrary trip
+        # through the barrel. Keep explicitly specified copper faces pinned.
+        levels = ctx.copper.layers
+        if p.layer in levels:
+            levels = [p.layer]
+        elif not (p.layer == "Multi-Layer" and p.plated and p.drill_mm > 0):
+            return []
+        return [_point(layer, (p.x_mm, p.y_mm)) for layer in levels]
 
-    a, b = [node(next(p for p in pads if name(p) == k)) for k in endpoints]
-    dist, prev = _distances(g, [a])
-    if b not in dist or a == b:
+    starts, targets = [terminals(next(p for p in pads if name(p) == k)) for k in endpoints]
+    dist, prev = _distances(g, starts)
+    b = min((n for n in targets if n in dist), key=dist.get, default=None)
+    if b is None or b in starts:
         row["reason"] = "no trace/via tree between terminals; check pours and contacts"
         return row, []
     main = _path(prev, b)
@@ -219,13 +255,14 @@ def _trunk(ctx, net, endpoints, stub_limit):
         stub_limit_mm=limit,
         status="pass",
     )
+    from_driver = dist
     dist, prev = _distances(g, main)
     for p in sorted(pads, key=lambda p: (name(p), p.x_mm, p.y_mm)):
         if name(p) in endpoints:
             continue
-        u = node(p)
-        found = u in dist
-        branch = _path(prev, u)
+        u = min((n for n in terminals(p) if n in dist), key=dist.get, default=None)
+        found = u is not None
+        branch = _path(prev, u) if found else []
         length = dist.get(u)
         # A main trace traversing the pad itself has no side stub.
         if found and any(
@@ -245,6 +282,10 @@ def _trunk(ctx, net, endpoints, stub_limit):
                 layer_changes=_hops(branch),
             )
         )
+        if name(p) in through_pads:
+            row["branches"][-1]["main_intervals_mm"] = (
+                _contact_intervals(p, segments, from_driver) if found else []
+            )
         if not found:
             row["status"] = "unchecked"
             row["issues"].append("unresolved/" + name(p))
@@ -257,7 +298,7 @@ def _trunk(ctx, net, endpoints, stub_limit):
         if len(g[n]) == 1
         and n in dist
         and not any(
-            node(p) == n
+            n in terminals(p)
             or (
                 (p.layer == n[0] or p.plated and p.drill_mm)
                 and pad_shape(p).covers(sh.Point(n[1:]))
@@ -700,6 +741,7 @@ def evaluate(
     *,
     pairs=(),
     trunks=(),
+    through_pads=(),
     returns=(),
     gap=None,
     unpaired=None,
@@ -749,7 +791,7 @@ def evaluate(
     report = dict(trunks=[], pairs=[], crossings=[], returns=[])
     segments = {}
     for net, terminals in sorted(ends.items()):
-        row, segments[net] = _trunk(ctx, net, terminals, stub)
+        row, segments[net] = _trunk(ctx, net, terminals, stub, through_pads)
         report["trunks"].append(row)
     by_net = {r["net"]: r for r in report["trunks"]}
     for a, b in pairs:

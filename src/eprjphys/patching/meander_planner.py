@@ -308,6 +308,12 @@ class MeanderPlan:
     match_scope: MatchScope = "path_cumulative"
     span_results: tuple[dict[str, Any], ...] = ()
 
+    def __post_init__(self) -> None:
+        # No verified edit exists for a blocked plan, including early exits.
+        if self.status == "blocked":
+            object.__setattr__(self, "rule_check_passed", False)
+            object.__setattr__(self, "patches", ())
+
     def to_compact_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "status": self.status,
@@ -566,6 +572,8 @@ def _resolve_target_nets(
             if sep in raw:
                 parts = [p.strip() for p in raw.split(sep, 1)]
                 if len(parts) == 2 and parts[0] in board_nets and parts[1] in board_nets:
+                    if parts[0] == parts[1]:
+                        return (), raw, "Differential pair requires two distinct nets."
                     return (parts[0], parts[1]), raw, None
         pairs = _detect_board_pairs(board)
         needle = raw.upper()
@@ -1059,17 +1067,30 @@ def _run_rule_self_check(
     *,
     require_arc_meander: bool = False,
     meander_spacing_ratio: float | None = None,
+    pair_name: str | None = None,
 ) -> tuple[bool, tuple[dict[str, Any], ...]]:
+    from eprjphys.solvers.worker_runner import SolverWorkerError
+
     if not patches:
         return True, ()
+
+    def unavailable(reason):
+        return False, (
+            {
+                "rule_id": "MEANDER_VALIDATION_INCOMPLETE",
+                "nets": list(target_nets),
+                "blocking": True,
+                "severity": "error",
+                "message": reason,
+            },
+        )
+
     mod = _load_diff_geometry_rules()
-    if mod is None:
-        return True, ()
     checker = getattr(mod, "evaluate_diff_geometry_rules", None)
     if checker is None:
-        return True, ()
+        return unavailable("Differential geometry checker unavailable.")
     call_kwargs: dict[str, Any] = {"nets": list(target_nets)}
-    if require_arc_meander or meander_spacing_ratio is not None:
+    if require_arc_meander or meander_spacing_ratio is not None or pair_name:
         try:
             sig = inspect.signature(checker)
             has_var_kw = any(
@@ -1081,14 +1102,24 @@ def _run_rule_self_check(
                 "meander_spacing_ratio" in sig.parameters or has_var_kw
             ):
                 call_kwargs["meander_spacing_ratio"] = float(meander_spacing_ratio)
+            if pair_name and len(target_nets) == 2 and "pairs" in sig.parameters:
+                call_kwargs["pairs"] = mod.with_declared_pairs(
+                    board, [(pair_name, target_nets[0], target_nets[1])]
+                )
         except (TypeError, ValueError):
             pass
     try:
         baseline_report = checker(board, **call_kwargs)
-        patched_board, _ = apply_patches_to_geometry(board, patches)
+        patched_board, summary = apply_patches_to_geometry(board, patches)
+        if summary.skipped_patches:
+            return unavailable("The preview could not apply all length-matching edits.")
         report = checker(patched_board, **call_kwargs)
-    except Exception:
-        return True, ()
+    except SolverWorkerError:
+        raise
+    except Exception as exc:
+        return unavailable(f"Length-matching geometry check failed ({type(exc).__name__}).")
+    if any(getattr(r, "findings", None) is None for r in (baseline_report, report)):
+        return unavailable("Missing geometry findings for the source or preview.")
 
     raw_findings = getattr(report, "findings", None) or ()
     if not raw_findings:
@@ -1888,6 +1919,7 @@ def _plan_per_span_meanders(
         board,
         ordered_patches,
         touched_tuple,
+        pair_name=pair_name if config.mode in ("intra_pair_bump", "coupled_meander") else None,
         require_arc_meander=(config.style == "arc"),
         meander_spacing_ratio=config.spacing_ratio,
     )
@@ -1923,10 +1955,152 @@ def _plan_per_span_meanders(
 # ---------------------------------------------------------------------------
 # Public Entrypoints
 # ---------------------------------------------------------------------------
+def _measurement_scope(
+    board: BoardGeometry,
+    nets: tuple[str, ...],
+    config: MeanderConfig,
+    esd_pairs: Sequence[_EsdPinPairInfo],
+) -> tuple[BoardGeometry, str | None]:
+    """Validate the physical route before drawing conclusions from lane timing."""
+    from eprjphys.patching.meander_path import trace_path_error
+    from eprjphys.solvers.layout_model import LayoutContext
+    from eprjphys.solvers.route_quality import _SHUNT
+    from eprjphys.solvers.si_route import RouteIndex
+
+    routed = {t.net for t in board.traces if t.width_mm > 0 and t.start_mm != t.end_mm}
+    for net in nets:
+        if net not in routed:
+            return board, f"{net}: no routed trace for length matching; check net name and route."
+
+    if config.match_scope == "per_span" and (config.span_ledgers or config.allowed_span_bboxes_mm):
+        # Explicit intervals are measured independently, not as a whole-net path.
+        return board, None
+
+    pads = defaultdict(list)
+    for pad in board.pads:
+        if pad.is_conductive:
+            pads[pad.net].append(pad)
+    if any(p.net in nets and p.is_placeholder for p in board.pads):
+        return board, "Unresolved terminal placeholder; verify physical pads before matching."
+    if not any(len(pads[n]) >= 2 for n in nets) and not any(
+        p.refdes == c.refdes for n in nets for p in pads[n] for c in board.components
+    ):
+        # Trace-only routes still need one continuous, unbranched path. Individual
+        # obstacle pads are not evidence of a terminal pair.
+        ctx = LayoutContext(replace(board, polygons=[], pads=[]))
+        for net in nets:
+            error = trace_path_error(ctx, net, ledgers=config.span_ledgers)
+            if error:
+                return board, error
+        return board, None
+
+    # A fill cannot complete the trace path measured by the delay solver.
+    ctx = LayoutContext(replace(board, polygons=[]))
+    links = RouteIndex(board).links
+
+    def is_endpoint(p):
+        return getattr(ctx.parts.get(p.refdes), "kind", "") not in _SHUNT
+
+    selected = set(nets)
+    shunts = set()
+    adjacent = defaultdict(set)
+    for ref, (a, b) in links.items():
+        if a.net in selected and b.net in selected:
+            # A termination across two fully populated legs is not a series link.
+            if len(nets) != 2 or any(
+                sum(is_endpoint(p) and p.refdes != ref for p in pads[n]) != 2 for n in nets
+            ):
+                return (
+                    board,
+                    f"{ref}: linked nets are not independent targets; select one per path.",
+                )
+            shunts.add(ref)
+        else:
+            adjacent[a.net].add(b.net)
+            adjacent[b.net].add(a.net)
+
+    seen = set()
+    for root in nets:
+        pending = [root]
+        chain = set()
+        while pending:
+            net = pending.pop()
+            if net in chain:
+                continue
+            chain.add(net)
+            pending.extend(adjacent[net] - chain)
+        if seen & chain:
+            return board, f"{root}: series path shared by multiple targets; select one per path."
+        seen.update(chain)
+        external_ports = 0
+        for net in sorted(chain):
+            contacts = pads[net]
+            ports = [
+                p
+                for p in contacts
+                if p.refdes not in shunts and (p.refdes in links or is_endpoint(p))
+            ]
+            if len(ports) > 2:
+                names = ", ".join(sorted(f"{p.refdes}.{p.pin}" for p in ports))
+                return board, (
+                    f"{net}: ambiguous multi-terminal path ({names}); "
+                    "measure each connector orientation separately or use per-span targets."
+                )
+            if net not in routed or len(ports) != 2:
+                return board, f"{net}: no unique routed terminal pair; specify explicit spans."
+            external_ports += sum(p.refdes not in links for p in ports)
+            islands = ctx.copper._net_pad_components(net)
+            if any(p not in islands for p in contacts):
+                return board, f"{net}: unresolved copper contacts."
+            bridge = ()
+            if len(set(islands.values())) != 1:
+                # An unbridged flow-through ESD intentionally divides the main
+                # path into two sections. Require one real terminal on each side.
+                sides = {islands[p] for p in ports}
+                if len(sides) == 2 and set(islands.values()) == sides:
+                    for ep in esd_pairs:
+                        if (
+                            ep.net != net
+                            or getattr(ctx.parts.get(ep.refdes), "kind", "") != "diode_esd"
+                        ):
+                            continue
+                        pins = tuple(
+                            p
+                            for p in contacts
+                            if p.refdes == ep.refdes and p.pin in (ep.pin_a, ep.pin_b)
+                        )
+                        if len(pins) == 2 and {islands[p] for p in pins} == sides:
+                            bridge = pins
+                            break
+                if not bridge:
+                    return (
+                        board,
+                        f"{net}: disconnected terminal path; complete routing before matching.",
+                    )
+            error = trace_path_error(ctx, net, ports, bridge)
+            if error:
+                return board, error
+
+        # Every individual net may be point-to-point even if two or more
+        # series passives close the entire chain into a loop.
+        if external_ports != 2:
+            return board, f"{root}: series loop or missing external terminals; verify main path."
+
+    if shunts:
+        # Keep every pad and obstacle on the planning board. Only the SI
+        # measurement view must omit the cross-leg passive links.
+        board = replace(board, components=[c for c in board.components if c.refdes not in shunts])
+    return board, None
+
+
 def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     """Plan deterministic arc or 45-degree serpentine/bump length-matching patches."""
     _validate_config(config)
     nets, pair_name, resolve_err = _resolve_target_nets(board, config)
+    all_esd_pairs = _detect_esd_pin_pairs(board)
+    measurement_board = board
+    if not resolve_err and nets:
+        measurement_board, resolve_err = _measurement_scope(board, nets, config, all_esd_pairs)
     if resolve_err or not nets:
         return MeanderPlan(
             status="blocked",
@@ -1945,10 +2119,10 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             target_skew_ps=config.target_skew_ps,
             delay_ps_per_mm=0.0,
             blocked_reason=resolve_err or "no_target_nets",
+            rule_check_passed=False,
             match_scope=config.match_scope,
         )
 
-    all_esd_pairs = _detect_esd_pin_pairs(board)
     net_set = set(nets)
     target_esd_meta = tuple(ep.to_dict() for ep in all_esd_pairs if ep.net in net_set)
 
@@ -2094,7 +2268,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
     # Differential modes: intra_pair_bump or coupled_meander
     pos_net, neg_net = nets[0], nets[1]
     d_pos_ps, d_neg_ps, signed_skew_ps = _measure_pair_delay_ps(
-        board, pos_net, neg_net, all_esd_pairs
+        measurement_board, pos_net, neg_net, all_esd_pairs
     )
     before_skew_ps = abs(signed_skew_ps)
     shorter_net, longer_net = (pos_net, neg_net) if d_pos_ps <= d_neg_ps else (neg_net, pos_net)
@@ -2242,6 +2416,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             board,
             patches,
             nets,
+            pair_name=pair_name,
             require_arc_meander=(config.style == "arc"),
             meander_spacing_ratio=config.spacing_ratio,
         )
@@ -2376,6 +2551,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
             board,
             all_patches_c,
             nets,
+            pair_name=pair_name,
             require_arc_meander=(config.style == "arc"),
             meander_spacing_ratio=config.spacing_ratio,
         )
@@ -2492,6 +2668,7 @@ def plan_meander(board: BoardGeometry, config: MeanderConfig) -> MeanderPlan:
         board,
         all_patches,
         nets,
+        pair_name=pair_name,
         require_arc_meander=(config.style == "arc"),
         meander_spacing_ratio=config.spacing_ratio,
     )
@@ -2548,7 +2725,7 @@ def plan_multi_pair_meanders(
         )
         plan = plan_meander(working_board, eff_cfg)
         plans.append(plan)
-        if plan.status == "planned" and plan.patches:
+        if plan.status == "planned" and plan.rule_check_passed and plan.patches:
             working_board, _ = apply_patches_to_geometry(working_board, plan.patches)
             if stagger_distance_mm > 0.0:
                 seen_centers: set[tuple[float, float]] = set()

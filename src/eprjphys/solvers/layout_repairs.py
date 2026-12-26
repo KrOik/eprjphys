@@ -10,6 +10,7 @@ import shapely as sh
 from shapely import affinity
 
 from .analytical import ipc2152_approx_current_a
+from .padcheck_2d import placement_faces
 from .stitch_coverage import pad_shape
 
 
@@ -29,7 +30,10 @@ def _envelopes(board, placement):
         for (side, _), body in part["shapes"].items():
             shapes[ref][side].append(body)
     for p in board.pads:
-        sides = "FB" if p.drill_mm else p.layer[:1]
+        if p.is_placeholder:
+            missing.add(p.refdes)
+            continue
+        sides = "FB" if p.drill_mm else placement_faces(p.layer)
         for side in sides:
             shapes[p.refdes][side].append(pad_shape(p))
             if not all(
@@ -63,7 +67,7 @@ def _search(board, placement, ref, goals, env, outline, gap):
         fixed.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if k.layer in (side + ".Cu", "*.Cu") and "FOOTPRINTS" in k.prohibit_types
+            if side in placement_faces(k.layer) and k.blocks_placement
         )
         obstacles[side] = sh.STRtree([g.buffer(gap) if gap else g for g in fixed])
     before = [math.dist(_pos(p), t) for p, t in goals]

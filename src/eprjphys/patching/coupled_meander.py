@@ -289,7 +289,6 @@ def _build_coupled_arc_centerline(
 
     riser_dt = riser_h * cos_a
     riser_dy = riser_h * sin_a
-    w_span = 4.0 * r_c * sin_a + 2.0 * riser_dt
     t_in = (1.0, 0.0)
 
     if topology == "single_sided":
@@ -347,31 +346,42 @@ def _build_coupled_arc_centerline(
                 cur_t += inter_flat
         return prims, cur_t - t_c0
 
-    # topology == "bidirectional": consecutive waves alternate s_k = s0 * (-1)^k
-    cur_t = t_c0
+    assert n_waves >= 2
+    # Share one tangent between adjacent crests, crossing the baseline without
+    # flattening. Only the entry and exit need a turn through alpha.
+    s = float(s0)
+    cur_t = t_c0 + r_c * sin_a
+    y_inf = s * r_c * omc
+    prims.append(("arc", (t_c0, 0.0), (cur_t, y_inf), s * deg_a, t_in, (cos_a, s * sin_a)))
+    y_pk = y_inf + s * riser_dy
+    if riser_h > 1e-7:
+        prims.append(
+            (
+                "line",
+                (cur_t, y_inf),
+                (cur_t + riser_dt, y_pk),
+                0.0,
+                (cos_a, s * sin_a),
+                (cos_a, s * sin_a),
+            )
+        )
+    cur_t += riser_dt
+    bridge_dx = 2 * (riser_h + r_c * math.tan(alpha_rad / 2)) * cos_a
     for k in range(n_waves):
-        sk = float(s0 if (k % 2 == 0) else -s0)
-        t_up_k = (cos_a, sk * sin_a)
-        t_dn_k = (cos_a, -sk * sin_a)
-        y_inf_k = sk * r_c * omc
-        y_pk_k = sk * (r_c * omc + riser_dy)
-
-        t1 = cur_t + r_c * sin_a
-        prims.append(("arc", (cur_t, 0.0), (t1, y_inf_k), sk * deg_a, t_in, t_up_k))
-        t_pk0 = t1 + riser_dt
-        if riser_h > 1.0e-7:
-            prims.append(("line", (t1, y_inf_k), (t_pk0, y_pk_k), 0.0, t_up_k, t_up_k))
-        t_pk1 = t_pk0 + 2.0 * r_c * sin_a
-        prims.append(("arc", (t_pk0, y_pk_k), (t_pk1, y_pk_k), -2.0 * sk * deg_a, t_up_k, t_dn_k))
-        t_dn1 = t_pk1 + riser_dt
-        if riser_h > 1.0e-7:
-            prims.append(("line", (t_pk1, y_pk_k), (t_dn1, y_inf_k), 0.0, t_dn_k, t_dn_k))
-        t_end = cur_t + w_span
-        prims.append(("arc", (t_dn1, y_inf_k), (t_end, 0.0), sk * deg_a, t_dn_k, t_in))
-        cur_t = t_end
-        if k + 1 < n_waves and inter_flat > 1.0e-7:
-            prims.append(("line", (cur_t, 0.0), (cur_t + inter_flat, 0.0), 0.0, t_in, t_in))
-            cur_t += inter_flat
+        up = (cos_a, s * sin_a)
+        down = (cos_a, -s * sin_a)
+        end = cur_t + 2 * r_c * sin_a
+        prims.append(("arc", (cur_t, y_pk), (end, y_pk), -2 * s * deg_a, up, down))
+        if k + 1 < n_waves:
+            cur_t = end + bridge_dx
+            prims.append(("line", (end, y_pk), (cur_t, -y_pk), 0.0, down, down))
+            s, y_pk = -s, -y_pk
+    cur_t = end + riser_dt
+    if riser_h > 1e-7:
+        prims.append(("line", (end, y_pk), (cur_t, s * r_c * omc), 0.0, down, down))
+    end = cur_t + r_c * sin_a
+    prims.append(("arc", (cur_t, s * r_c * omc), (end, 0.0), s * deg_a, down, t_in))
+    cur_t = end
     return prims, cur_t - t_c0
 
 
@@ -625,6 +635,7 @@ def _build_coupled_leg_meander(
     arm_gap_mm: float,
     pitch_eff_45: float,
     arc_angle_deg: float,
+    crest_extension: float = 0.0,
     inline_skew_bump: tuple[float, float, float, int, int] | None = None,
     inter_flat: float = 0.0,
 ) -> _BuiltMeander | None:
@@ -667,7 +678,22 @@ def _build_coupled_leg_meander(
             nb = (-tb[1], tb[0])
             wa = to_world_ty(pa[0] + sigma * na[0], pa[1] + sigma * na[1])
             wb = to_world_ty(pb[0] + sigma * nb[0], pb[1] + sigma * nb[1])
-            if kind == "line":
+            is_crest = math.isclose(abs(sweep), 2 * math.degrees(alpha_rad), abs_tol=1e-5)
+            if crest_extension and sweep * sigma < 0 and is_crest:
+                # Slide both endpoints along their tangents. The arc loses
+                # 2*alpha*extension*cot(alpha) in length, with no change in sweep.
+                a1 = (
+                    wa[0] + crest_extension * (ta[0] * pair_cand.ux + ta[1] * pair_cand.nx),
+                    wa[1] + crest_extension * (ta[0] * pair_cand.uy + ta[1] * pair_cand.ny),
+                )
+                b1 = (
+                    wb[0] - crest_extension * (tb[0] * pair_cand.ux + tb[1] * pair_cand.nx),
+                    wb[1] - crest_extension * (tb[0] * pair_cand.uy + tb[1] * pair_cand.ny),
+                )
+                coupled_prims.extend(
+                    [("line", wa, a1, 0.0), ("arc", a1, b1, sweep), ("line", b1, wb, 0.0)]
+                )
+            elif kind == "line":
                 if math.hypot(wb[0] - wa[0], wb[1] - wa[1]) > 1.0e-7:
                     coupled_prims.append(("line", wa, wb, 0.0))
             else:
@@ -710,7 +736,12 @@ def _build_coupled_leg_meander(
         if iv_kind == "coupled":
             iv_entry_pt = coupled_prims[0][1]
             emit_line(cur_pt, iv_entry_pt)
-            ordered_prims.extend(coupled_prims)
+            for primitive in coupled_prims:
+                # Tangent extensions are collinear with adjoining risers.
+                if crest_extension and primitive[0] == "line" and ordered_prims[-1][0] == "line":
+                    ordered_prims[-1] = ("line", ordered_prims[-1][1], primitive[2], 0.0)
+                else:
+                    ordered_prims.append(primitive)
             cur_pt = coupled_prims[-1][2]
         else:
             assert inline_skew_bump is not None
@@ -765,7 +796,7 @@ def _build_coupled_leg_meander(
         arcs_mm=arcs_mm,
         delta_length_mm=new_len - seg_len,
         new_length_mm=new_len,
-        amplitude_mm=amp_c,
+        amplitude_mm=amp_c + crest_extension * math.tan(alpha_rad / 2),
         spacing_mm=arm_gap_mm,
         bumps=n_waves,
         arc_angle_deg=rep_angle,
@@ -1085,21 +1116,36 @@ def _coupled_wave_candidates_with_reason(
         saw_above_max_amp = False
         saw_span_too_long = False
 
-        # 1) Full-angle (`alpha = alpha_max`, `riser_h >= 0`) candidates
-        max_n_full = min(64, int(usable_span_mm // max(span_1_min, 0.05)))
-        for n_w in range(n_min, max(n_min, max_n_full) + 1):
-            if n_w * delta_1_min > target_delta_mm + 1.0e-7:
+        # A direct crossing replaces two alpha turns with a straight of
+        # length 2*r*tan(alpha/2). Only the excess over its projection adds length.
+        direct = topology == "bidirectional"
+
+        def crossing_delta(n: int, angle: float) -> float:
+            return (
+                2
+                * r_c
+                * (
+                    (n + 1) * (angle - math.sin(angle))
+                    + (n - 1) * math.tan(angle / 2) * (1 - math.cos(angle))
+                )
+            )
+
+        for n_w in range(n_min, 65):
+            knee = crossing_delta(n_w, alpha_max) if direct else n_w * delta_1_min
+            if knee > target_delta_mm + 1e-7:
                 break
-            h_val = max(0.0, (target_delta_mm - n_w * delta_1_min) / (2.0 * n_w * omc_max))
+            h_val = max(0.0, (target_delta_mm - knee) / (2 * n_w * omc_max))
             amp_c = amp_1_min + h_val * sin_max
-            w_span = span_1_min + 2.0 * h_val * cos_max
+            w_span = span_1_min + 2 * h_val * cos_max
             inter_flat = 0.0
-            if n_w >= 2 and h_val > 1.0e-7 and sin_max > 1.0e-6:
-                d_perp = w_span * sin_max
-                req_perp = (2.0 * r_c) if topology == "single_sided" else r_c
-                if d_perp < req_perp - 1.0e-6:
-                    inter_flat = (req_perp / sin_max) - w_span
-            span_n = n_w * w_span + (n_w - 1) * inter_flat
+            if direct:
+                span_n = 2 * (n_w + 1) * r_c * sin_max + 2 * cos_max * (
+                    n_w * h_val + (n_w - 1) * r_c * math.tan(alpha_max / 2)
+                )
+            else:
+                if n_w >= 2 and h_val > 1e-7 and sin_max > 1e-6:
+                    inter_flat = max(0.0, 2 * r_c / sin_max - w_span)
+                span_n = n_w * w_span + (n_w - 1) * inter_flat
             if span_n > usable_span_mm + _EPS:
                 saw_span_too_long = True
                 continue
@@ -1113,18 +1159,36 @@ def _coupled_wave_candidates_with_reason(
 
         # 2) Multi-wave reduced-angle (`0 < alpha < alpha_max`, `riser_h = 0`) candidates.
         # Unlocks `max_amplitude_mm < 2*r_c`, tight multi-pair corridors, and sub-knee deltas.
-        n_red_start = max(
-            n_min,
-            int(math.floor(target_delta_mm / max(delta_1_min, 1.0e-9))) + 1,
-        )
         raw_reduced: list[tuple[int, float, float, float, float, float]] = []
-        for n_w in range(n_red_start, 65):
-            rhs = target_delta_mm / (4.0 * n_w * r_c)
-            alpha = _solve_reduced_arc_alpha(rhs)
+        for n_w in range(n_min, 65):
+            if direct:
+                if crossing_delta(n_w, alpha_max) <= target_delta_mm + 1e-7:
+                    continue
+                lo, hi = 0.0, alpha_max
+                for _ in range(36):
+                    mid = (lo + hi) / 2
+                    if crossing_delta(n_w, mid) < target_delta_mm:
+                        lo = mid
+                    else:
+                        hi = mid
+                alpha = (lo + hi) / 2
+            else:
+                if n_w * delta_1_min <= target_delta_mm:
+                    continue
+                alpha = _solve_reduced_arc_alpha(target_delta_mm / (4 * n_w * r_c))
             if alpha <= 1.0e-5 or alpha >= alpha_max - 1.0e-7:
                 continue
             amp_c = 2.0 * r_c * (1.0 - math.cos(alpha))
             span_n = 4.0 * n_w * r_c * math.sin(alpha)
+            if direct:
+                span_n = (
+                    2
+                    * r_c
+                    * (
+                        (n_w + 1) * math.sin(alpha)
+                        + (n_w - 1) * math.tan(alpha / 2) * math.cos(alpha)
+                    )
+                )
             if span_n > usable_span_mm + _EPS:
                 saw_span_too_long = True
                 break
@@ -1388,8 +1452,6 @@ def _search_coupled_on_pair(
         if inline_skew_delta_mm > config.length_tolerance_mm
         else []
     )
-    if inline_skew_delta_mm > config.length_tolerance_mm and not bump_specs:
-        return None, "skew_bump_infeasible"
 
     ov_seg_proxy = TraceSegment(
         pair_cand.seg_p.net,
@@ -1415,6 +1477,14 @@ def _search_coupled_on_pair(
         if math.isfinite(kx) and math.isfinite(ky) and math.isfinite(kr)
     )
 
+    polygons = [
+        shp.Polygon(k.exterior_mm)
+        for k in board.keepouts
+        if len(k.exterior_mm) >= 3 and _on_layer(pair_cand.layer, k.layer)
+    ]
+    for polygon in polygons:
+        shp.prepare(polygon)
+
     def _wave_apex_hits_extra_keepout(
         topology: Literal["single_sided", "bidirectional"],
         s0: int,
@@ -1423,23 +1493,32 @@ def _search_coupled_on_pair(
         c_span: float,
         inter_flat: float,
         t_c0: float,
+        alpha_rad: float,
+        rise: float = 0.0,
     ) -> bool:
         """Sound O(n_w * K) float check on outer/inner wave apices (points on centerline)."""
-        if not ko_fast or n_w <= 0:
+        if (not ko_fast and not polygons) or n_w <= 0:
             return False
+        if topology == "bidirectional" and config.style == "arc":
+            inset = r_c * math.tan(alpha_rad / 2)
+            t_c0 += inset
+            c_span -= 2 * inset
         w_sp = (c_span - max(0, n_w - 1) * inter_flat) / n_w
         y_outer = amp_c + half_p
-        y_inner = max(0.0, amp_c - half_p)
+        y_inner = amp_c - half_p
         ox, oy = pair_cand.origin_c
         ux, uy = pair_cand.ux, pair_cand.uy
         nx, ny = pair_cand.nx, pair_cand.ny
         for k in range(n_w):
             sk = float(s0 if (topology == "single_sided" or k % 2 == 0) else -s0)
             t_pk = t_c0 + k * (w_sp + inter_flat) + 0.5 * w_sp
-            for y_mag in (y_outer, y_inner):
+            for y_mag in (y_outer + (rise if sk == s_bump_away else 0.0), y_inner):
                 yv = sk * y_mag
                 px = ox + t_pk * ux + yv * nx
                 py = oy + t_pk * uy + yv * ny
+                for polygon in polygons:
+                    if shp.contains_xy(polygon, px, py):
+                        return True
                 for kx, ky, r2 in ko_fast:
                     dx = px - kx
                     dy = py - ky
@@ -1536,7 +1615,9 @@ def _search_coupled_on_pair(
         cached = wave_clear_cache.get(key)
         if cached is not None:
             return cached
-        if _wave_apex_hits_extra_keepout(topology, s0, n_w, amp_c, c_span, inter_flat, t_c0):
+        if _wave_apex_hits_extra_keepout(
+            topology, s0, n_w, amp_c, c_span, inter_flat, t_c0, alpha_rad
+        ):
             res = (False, "extra_keepout")
             wave_clear_cache[key] = res
             return res
@@ -1596,6 +1677,136 @@ def _search_coupled_on_pair(
         wave_clear_cache[key] = res
         return res
 
+    def try_wave(
+        topology: Literal["single_sided", "bidirectional"], s0: int, fuse: bool
+    ) -> tuple[_BuiltMeander, _BuiltMeander] | None:
+        nonlocal last_reason
+        wave_cands, cand_reason = _coupled_wave_candidates_with_reason(
+            config.style,
+            topology,
+            base_delta_mm,
+            usable_ov,
+            r_c,
+            pitch_eff_45,
+            half_p,
+            config,
+        )
+        if not wave_cands:
+            last_reason = cand_reason
+            return None
+        for n_w, h_val, alpha_rad, amp_c, c_span, inter_flat in wave_cands:
+            free_span = usable_ov - c_span
+            if free_span < -_EPS:
+                continue
+            free_span = max(0.0, free_span)
+            extension = rise = 0.0
+            if fuse:
+                # Only outward-facing crests can grow without pinching the gap.
+                count = (
+                    (n_w + int(s0 == s_bump_away)) // 2
+                    if topology == "bidirectional"
+                    else (n_w if s0 == s_bump_away else 0)
+                )
+                if not count:
+                    continue
+                cot = 1 / math.tan(alpha_rad)
+                extension = inline_skew_delta_mm / (2 * count * (1 - alpha_rad * cot))
+                rise = extension * math.tan(alpha_rad / 2)
+                # Preserve the nominal inner bend radius and limit local
+                # gap growth to the default 50% SI allowance.
+                if extension * cot > 2 * half_p or rise > 0.5 * pair_cand.gap_mm:
+                    continue
+                if (
+                    config.max_amplitude_mm is not None
+                    and amp_c + rise > config.max_amplitude_mm + _EPS
+                ):
+                    continue
+            for cf in centers:
+                t_c0 = pair_cand.ov_t0 + min_lead + miter_pad + cf * free_span
+                if _wave_apex_hits_extra_keepout(
+                    topology, s0, n_w, amp_c, c_span, inter_flat, t_c0, alpha_rad, rise
+                ):
+                    last_reason = "extra_keepout"
+                    continue
+                built_p = _build_coupled_leg_meander(
+                    pair_cand,
+                    is_pos=True,
+                    crest_extension=extension if shorter_is_p else 0.0,
+                    style=config.style,
+                    topology=topology,
+                    s0=s0,
+                    t_c0=t_c0,
+                    r_c=r_c,
+                    n_waves=n_w,
+                    riser_h=h_val,
+                    alpha_rad=alpha_rad,
+                    amp_c=amp_c,
+                    arm_gap_mm=arm_gap_mm,
+                    pitch_eff_45=pitch_eff_45,
+                    arc_angle_deg=config.arc_angle_deg,
+                    inter_flat=inter_flat,
+                )
+                built_n = _build_coupled_leg_meander(
+                    pair_cand,
+                    is_pos=False,
+                    crest_extension=extension if not shorter_is_p else 0.0,
+                    style=config.style,
+                    topology=topology,
+                    s0=s0,
+                    t_c0=t_c0,
+                    r_c=r_c,
+                    n_waves=n_w,
+                    riser_h=h_val,
+                    alpha_rad=alpha_rad,
+                    amp_c=amp_c,
+                    arm_gap_mm=arm_gap_mm,
+                    pitch_eff_45=pitch_eff_45,
+                    arc_angle_deg=config.arc_angle_deg,
+                    inter_flat=inter_flat,
+                )
+                if built_p is None or built_n is None:
+                    continue
+                ok, why = _check_coupled_pair_clear(
+                    board,
+                    pair_cand,
+                    built_p,
+                    built_n,
+                    board_for_p,
+                    scene_for_p,
+                    mapped_idx_p,
+                    board_for_n,
+                    scene_for_n,
+                    mapped_idx_n,
+                    config,
+                    si_keepouts,
+                    enforce_avoid_nodes=enforce_avoid_nodes,
+                )
+                if ok:
+                    return built_p, built_n
+                last_reason = why
+        return None
+
+    need_skew = inline_skew_delta_mm > config.length_tolerance_mm
+    if not need_skew or config.style == "arc":
+        # With substantial skew, using every crest on the shorter side
+        # requires fewer bends than using alternate crests.
+        order = topo_modes
+        if (
+            need_skew
+            and inline_skew_delta_mm > pair_cand.gap_mm
+            and config.coupled_topology == "auto"
+            and config.preferred_side is None
+        ):
+            order = sorted(topo_modes, key=lambda item: item != ("single_sided", s_bump_away))
+        for topology, s0 in order:
+            hit = try_wave(topology, s0, need_skew)
+            if hit is not None:
+                return hit, "ok"
+    if not need_skew:
+        return None, last_reason
+    if not bump_specs:
+        return None, "skew_bump_infeasible"
+
     # Fast pre-check of inline bump specs: if `bump_specs` exists, pre-probe if each bump spec
     # can fit ANYWHERE along `[ov_t0, ov_t1]` before running the nested coupled-wave loop.
     feasible_bump_specs = bump_specs[:4]
@@ -1625,241 +1836,160 @@ def _search_coupled_on_pair(
         feasible_bump_specs = filtered_bumps
 
     for topology, s0 in topo_modes:
-        if not bump_specs:
-            wave_cands, cand_reason = _coupled_wave_candidates_with_reason(
-                config.style,
-                topology,
-                base_delta_mm,
-                usable_ov,
-                r_c,
-                pitch_eff_45,
-                half_p,
-                config,
+        # Wave-first combined inline skew bump + coupled serpentine search:
+        # Validate each coupled wave placement ONCE per `(topology, s0)` instead of
+        # multiplying across `bump_specs x bridge_gaps` when the wave corridor is blocked.
+        min_b_span = min(bs[0] for bs in feasible_bump_specs)
+        pref_bridge = max(1.2, pair_cand.pitch_mm + arm_gap_mm)
+        min_bridge = max(0.55, pair_cand.pitch_mm + 0.5 * arm_gap_mm)
+        max_rem_usable = usable_ov - min_b_span - min_bridge
+        if max_rem_usable <= 0.2:
+            last_reason = "segment_too_short_for_combined_coupled_wave"
+            continue
+        wave_cands, cand_reason = _coupled_wave_candidates_with_reason(
+            config.style,
+            topology,
+            base_delta_mm,
+            max_rem_usable,
+            r_c,
+            pitch_eff_45,
+            half_p,
+            config,
+        )
+        if not wave_cands:
+            last_reason = (
+                cand_reason
+                if cand_reason != "segment_too_short_for_coupled_wave"
+                else "segment_too_short_for_combined_coupled_wave"
             )
-            if not wave_cands:
-                last_reason = cand_reason
-                continue
-            for n_w, h_val, alpha_rad, amp_c, c_span, inter_flat in wave_cands:
-                free_span = usable_ov - c_span
-                if free_span < -_EPS:
-                    continue
-                free_span = max(0.0, free_span)
-                for cf in centers:
-                    t_c0 = pair_cand.ov_t0 + min_lead + miter_pad + cf * free_span
-                    if _wave_apex_hits_extra_keepout(
-                        topology, s0, n_w, amp_c, c_span, inter_flat, t_c0
-                    ):
-                        last_reason = "extra_keepout"
-                        continue
-                    built_p = _build_coupled_leg_meander(
-                        pair_cand,
-                        is_pos=True,
-                        style=config.style,
-                        topology=topology,
-                        s0=s0,
-                        t_c0=t_c0,
-                        r_c=r_c,
-                        n_waves=n_w,
-                        riser_h=h_val,
-                        alpha_rad=alpha_rad,
-                        amp_c=amp_c,
-                        arm_gap_mm=arm_gap_mm,
-                        pitch_eff_45=pitch_eff_45,
-                        arc_angle_deg=config.arc_angle_deg,
-                        inter_flat=inter_flat,
-                    )
-                    built_n = _build_coupled_leg_meander(
-                        pair_cand,
-                        is_pos=False,
-                        style=config.style,
-                        topology=topology,
-                        s0=s0,
-                        t_c0=t_c0,
-                        r_c=r_c,
-                        n_waves=n_w,
-                        riser_h=h_val,
-                        alpha_rad=alpha_rad,
-                        amp_c=amp_c,
-                        arm_gap_mm=arm_gap_mm,
-                        pitch_eff_45=pitch_eff_45,
-                        arc_angle_deg=config.arc_angle_deg,
-                        inter_flat=inter_flat,
-                    )
-                    if built_p is None or built_n is None:
-                        continue
-                    ok, why = _check_coupled_pair_clear(
-                        board,
-                        pair_cand,
-                        built_p,
-                        built_n,
-                        board_for_p,
-                        scene_for_p,
-                        mapped_idx_p,
-                        board_for_n,
-                        scene_for_n,
-                        mapped_idx_n,
-                        config,
-                        si_keepouts,
-                        enforce_avoid_nodes=enforce_avoid_nodes,
-                    )
-                    if ok:
-                        return (built_p, built_n), "ok"
-                    last_reason = why
-        else:
-            # Wave-first combined inline skew bump + coupled serpentine search:
-            # Validate each coupled wave placement ONCE per `(topology, s0)` instead of
-            # multiplying across `bump_specs x bridge_gaps` when the wave corridor is blocked.
-            min_b_span = min(bs[0] for bs in feasible_bump_specs)
-            pref_bridge = max(1.2, pair_cand.pitch_mm + arm_gap_mm)
-            min_bridge = max(0.55, pair_cand.pitch_mm + 0.5 * arm_gap_mm)
-            max_rem_usable = usable_ov - min_b_span - min_bridge
-            if max_rem_usable <= 0.2:
-                last_reason = "segment_too_short_for_combined_coupled_wave"
-                continue
-            wave_cands, cand_reason = _coupled_wave_candidates_with_reason(
-                config.style,
-                topology,
-                base_delta_mm,
-                max_rem_usable,
-                r_c,
-                pitch_eff_45,
-                half_p,
-                config,
-            )
-            if not wave_cands:
-                last_reason = (
-                    cand_reason
-                    if cand_reason != "segment_too_short_for_coupled_wave"
-                    else "segment_too_short_for_combined_coupled_wave"
+            continue
+
+        t_base_lo = pair_cand.ov_t0 + min_lead
+        t_base_hi = pair_cand.ov_t1 - min_lead
+        for n_w, h_val, alpha_rad, amp_c, c_span, inter_flat in wave_cands:
+            # Generate deduplicated candidate wave start positions `t_c0` leaving enough room
+            # on the left or right for at least the shortest feasible bump + `min_bridge`.
+            raw_tc0s: list[float] = []
+            # Room on left (bump_first=True)
+            lo_r = t_base_lo + min_b_span + min_bridge + miter_pad
+            hi_r = t_base_hi - c_span + miter_pad
+            if hi_r >= lo_r - _EPS:
+                span_r = max(0.0, hi_r - lo_r)
+                raw_tc0s.extend(lo_r + cf * span_r for cf in centers[:5])
+
+            # Room on right (bump_first=False)
+            lo_l = t_base_lo + miter_pad
+            hi_l = t_base_hi - min_b_span - min_bridge - c_span + miter_pad
+            if hi_l >= lo_l - _EPS:
+                span_l = max(0.0, hi_l - lo_l)
+                raw_tc0s.extend(lo_l + cf * span_l for cf in centers[:5])
+
+            cand_tc0s: list[float] = []
+            seen_tc0: set[int] = set()
+            for val in raw_tc0s:
+                k_tc = round(val * 20.0)
+                if k_tc not in seen_tc0:
+                    seen_tc0.add(k_tc)
+                    cand_tc0s.append(val)
+
+            for t_c0 in cand_tc0s:
+                ok_w, why_w = _wave_only_clear(
+                    topology,
+                    s0,
+                    n_w,
+                    h_val,
+                    alpha_rad,
+                    amp_c,
+                    c_span,
+                    inter_flat,
+                    t_c0,
                 )
-                continue
+                if not ok_w:
+                    last_reason = why_w
+                    continue
 
-            t_base_lo = pair_cand.ov_t0 + min_lead
-            t_base_hi = pair_cand.ov_t1 - min_lead
-            for n_w, h_val, alpha_rad, amp_c, c_span, inter_flat in wave_cands:
-                # Generate deduplicated candidate wave start positions `t_c0` leaving enough room
-                # on the left or right for at least the shortest feasible bump + `min_bridge`.
-                raw_tc0s: list[float] = []
-                # Room on left (bump_first=True)
-                lo_r = t_base_lo + min_b_span + min_bridge + miter_pad
-                hi_r = t_base_hi - c_span + miter_pad
-                if hi_r >= lo_r - _EPS:
-                    span_r = max(0.0, hi_r - lo_r)
-                    raw_tc0s.extend(lo_r + cf * span_r for cf in centers[:5])
+                tc_raw_lo = t_c0 - miter_pad
+                tc_raw_hi = tc_raw_lo + c_span
+                for b_span, b_amp, b_count, s_bump in feasible_bump_specs:
+                    for bridge_gap in (pref_bridge, min_bridge):
+                        tb_cands: list[float] = []
+                        left_hi = tc_raw_lo - bridge_gap - b_span
+                        if left_hi >= t_base_lo - _EPS:
+                            tb_cands.append(left_hi)
+                            if left_hi - t_base_lo > 0.25:
+                                tb_cands.append(0.5 * (t_base_lo + left_hi))
+                                tb_cands.append(t_base_lo)
+                        right_lo = tc_raw_hi + bridge_gap
+                        right_hi = t_base_hi - b_span
+                        if right_hi >= right_lo - _EPS:
+                            tb_cands.append(right_lo)
+                            if right_hi - right_lo > 0.25:
+                                tb_cands.append(0.5 * (right_lo + right_hi))
+                                tb_cands.append(right_hi)
 
-                # Room on right (bump_first=False)
-                lo_l = t_base_lo + miter_pad
-                hi_l = t_base_hi - min_b_span - min_bridge - c_span + miter_pad
-                if hi_l >= lo_l - _EPS:
-                    span_l = max(0.0, hi_l - lo_l)
-                    raw_tc0s.extend(lo_l + cf * span_l for cf in centers[:5])
+                        for t_b0 in tb_cands:
+                            ok_b, why_b = _bump_only_clear(t_b0, b_span, b_amp, b_count, s_bump)
+                            if not ok_b:
+                                last_reason = why_b
+                                continue
 
-                cand_tc0s: list[float] = []
-                seen_tc0: set[int] = set()
-                for val in raw_tc0s:
-                    k_tc = round(val * 20.0)
-                    if k_tc not in seen_tc0:
-                        seen_tc0.add(k_tc)
-                        cand_tc0s.append(val)
-
-                for t_c0 in cand_tc0s:
-                    ok_w, why_w = _wave_only_clear(
-                        topology,
-                        s0,
-                        n_w,
-                        h_val,
-                        alpha_rad,
-                        amp_c,
-                        c_span,
-                        inter_flat,
-                        t_c0,
-                    )
-                    if not ok_w:
-                        last_reason = why_w
-                        continue
-
-                    tc_raw_lo = t_c0 - miter_pad
-                    tc_raw_hi = tc_raw_lo + c_span
-                    for b_span, b_amp, b_count, s_bump in feasible_bump_specs:
-                        for bridge_gap in (pref_bridge, min_bridge):
-                            tb_cands: list[float] = []
-                            left_hi = tc_raw_lo - bridge_gap - b_span
-                            if left_hi >= t_base_lo - _EPS:
-                                tb_cands.append(left_hi)
-                                if left_hi - t_base_lo > 0.25:
-                                    tb_cands.append(0.5 * (t_base_lo + left_hi))
-                                    tb_cands.append(t_base_lo)
-                            right_lo = tc_raw_hi + bridge_gap
-                            right_hi = t_base_hi - b_span
-                            if right_hi >= right_lo - _EPS:
-                                tb_cands.append(right_lo)
-                                if right_hi - right_lo > 0.25:
-                                    tb_cands.append(0.5 * (right_lo + right_hi))
-                                    tb_cands.append(right_hi)
-
-                            for t_b0 in tb_cands:
-                                ok_b, why_b = _bump_only_clear(t_b0, b_span, b_amp, b_count, s_bump)
-                                if not ok_b:
-                                    last_reason = why_b
-                                    continue
-
-                                inline_spec = (t_b0, t_b0 + b_span, b_amp, b_count, s_bump)
-                                built_p = _build_coupled_leg_meander(
-                                    pair_cand,
-                                    is_pos=True,
-                                    style=config.style,
-                                    topology=topology,
-                                    s0=s0,
-                                    t_c0=t_c0,
-                                    r_c=r_c,
-                                    n_waves=n_w,
-                                    riser_h=h_val,
-                                    alpha_rad=alpha_rad,
-                                    amp_c=amp_c,
-                                    arm_gap_mm=arm_gap_mm,
-                                    pitch_eff_45=pitch_eff_45,
-                                    arc_angle_deg=config.arc_angle_deg,
-                                    inline_skew_bump=inline_spec if shorter_is_p else None,
-                                    inter_flat=inter_flat,
-                                )
-                                built_n = _build_coupled_leg_meander(
-                                    pair_cand,
-                                    is_pos=False,
-                                    style=config.style,
-                                    topology=topology,
-                                    s0=s0,
-                                    t_c0=t_c0,
-                                    r_c=r_c,
-                                    n_waves=n_w,
-                                    riser_h=h_val,
-                                    alpha_rad=alpha_rad,
-                                    amp_c=amp_c,
-                                    arm_gap_mm=arm_gap_mm,
-                                    pitch_eff_45=pitch_eff_45,
-                                    arc_angle_deg=config.arc_angle_deg,
-                                    inline_skew_bump=inline_spec if not shorter_is_p else None,
-                                    inter_flat=inter_flat,
-                                )
-                                if built_p is None or built_n is None:
-                                    continue
-                                ok, why = _check_coupled_pair_clear(
-                                    board,
-                                    pair_cand,
-                                    built_p,
-                                    built_n,
-                                    board_for_p,
-                                    scene_for_p,
-                                    mapped_idx_p,
-                                    board_for_n,
-                                    scene_for_n,
-                                    mapped_idx_n,
-                                    config,
-                                    si_keepouts,
-                                    enforce_avoid_nodes=enforce_avoid_nodes,
-                                )
-                                if ok:
-                                    return (built_p, built_n), "ok"
-                                last_reason = why
+                            inline_spec = (t_b0, t_b0 + b_span, b_amp, b_count, s_bump)
+                            built_p = _build_coupled_leg_meander(
+                                pair_cand,
+                                is_pos=True,
+                                style=config.style,
+                                topology=topology,
+                                s0=s0,
+                                t_c0=t_c0,
+                                r_c=r_c,
+                                n_waves=n_w,
+                                riser_h=h_val,
+                                alpha_rad=alpha_rad,
+                                amp_c=amp_c,
+                                arm_gap_mm=arm_gap_mm,
+                                pitch_eff_45=pitch_eff_45,
+                                arc_angle_deg=config.arc_angle_deg,
+                                inline_skew_bump=inline_spec if shorter_is_p else None,
+                                inter_flat=inter_flat,
+                            )
+                            built_n = _build_coupled_leg_meander(
+                                pair_cand,
+                                is_pos=False,
+                                style=config.style,
+                                topology=topology,
+                                s0=s0,
+                                t_c0=t_c0,
+                                r_c=r_c,
+                                n_waves=n_w,
+                                riser_h=h_val,
+                                alpha_rad=alpha_rad,
+                                amp_c=amp_c,
+                                arm_gap_mm=arm_gap_mm,
+                                pitch_eff_45=pitch_eff_45,
+                                arc_angle_deg=config.arc_angle_deg,
+                                inline_skew_bump=inline_spec if not shorter_is_p else None,
+                                inter_flat=inter_flat,
+                            )
+                            if built_p is None or built_n is None:
+                                continue
+                            ok, why = _check_coupled_pair_clear(
+                                board,
+                                pair_cand,
+                                built_p,
+                                built_n,
+                                board_for_p,
+                                scene_for_p,
+                                mapped_idx_p,
+                                board_for_n,
+                                scene_for_n,
+                                mapped_idx_n,
+                                config,
+                                si_keepouts,
+                                enforce_avoid_nodes=enforce_avoid_nodes,
+                            )
+                            if ok:
+                                return (built_p, built_n), "ok"
+                            last_reason = why
 
     return None, last_reason
 

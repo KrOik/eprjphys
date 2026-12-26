@@ -3395,12 +3395,24 @@ def auto_identify_gnd_noise_setup(
                         changed = True
         # Prefer an active IC (even analog/LDO on analog-only boards like LCR/milliohm meters)
         # before falling back to a synthetic copper injection point; NEVER pick a passive C*/R*/L*/D*!
+        def _reserve_sensitive_probe(ref: str) -> bool:
+            # Without a supply pin, assuming a load here would consume the sense pad.
+            if not _is_true_catalog_victim(_cached_vic_spec(ref)) and not (
+                _VICTIM_ACTIVE_RE.match(ref) and _ANALOG_HINT_RE.search(_component_meta_text(ref))
+            ):
+                return False
+            return not any(
+                _is_dc_supply_rail_net(board, pad.net, eff_intent)
+                for pad in pads_by_ref.get(ref, ())
+            )
+
         active_ic_gpads = [
             p
             for r_key, plist in gnd_pads_by_ref.items()
             if _ACTIVE_REF_RE.match(r_key)
             and not _is_excluded_passive_or_probe(r_key)
             and not _is_connector_component(r_key, comp_map.get(r_key))
+            and not _reserve_sensitive_probe(r_key)
             for p in plist
             if math.hypot(p.x_mm - ax, p.y_mm - ay) > 1.5
             and (

@@ -78,6 +78,67 @@ def _measure(ctx, segments, centerline):
     ), points
 
 
+def measure_pickup(ctx, centerline, sensor, u, v):
+    """Measure a resolved positive and negative pickup using the same path checks as discovery."""
+    a, b = u[0][0], v[0][0]
+    ref = a.refdes
+    p, pp = _measure(ctx, u, centerline)
+    n, np = _measure(ctx, v, centerline)
+    issues = []
+    if len(u) != len(v):
+        issues.append("asymmetric_filter")
+    if len(u) == len(v) == 2:
+        values = [resistor(ctx.parts[leg[0][1].refdes]) for leg in (u, v)]
+        if None in values or values[0] != values[1]:
+            issues.append("check_series_values")
+    caps = []
+    for dev in ctx.attached[a.net]:
+        if dev.kind != "capacitor" or b.net not in nets(dev):
+            continue
+        for pin in (a, b):
+            for land in ctx.pads_for(dev.ref, pin.net):
+                route = ctx.copper.route_exact(pin, land)
+                caps.append(
+                    dict(
+                        pin=_id(pin),
+                        land=_id(land),
+                        gap_mm=round(pad_shape(pin).distance(pad_shape(land)), 6),
+                        copper_mm=round(route.length, 6) if route else None,
+                    )
+                )
+    complete = None not in (p["copper_mm"], n["copper_mm"]) and all(
+        c["copper_mm"] is not None for c in caps
+    )
+    area = skew = relative = None
+    if complete:
+        skew = abs(p["copper_mm"] - n["copper_mm"])
+        relative = skew / max(p["copper_mm"], n["copper_mm"], 1e-9)
+        if relative > 0.1:
+            issues.append("length_imbalance")
+        if p["hops"] or n["hops"]:
+            issues.append("layer_transition")
+        elif len(pp + np) >= 3 and len({x.layer for seg in u + v for x in seg}) == 1:
+            shape = sh.Polygon(pp + np[::-1])
+            area = round(sh.make_valid(shape).area, 6)
+        if p["centerline_mm"] is None or n["centerline_mm"] is None:
+            issues.append("check_trace_axes")
+        if caps and max(c["copper_mm"] for c in caps) > min(p["copper_mm"], n["copper_mm"]):
+            issues.append("remote_filter")
+    return dict(
+        receiver=ref,
+        sensor=sensor,
+        inputs=[_id(a), _id(b)],
+        positive=p,
+        negative=n,
+        filter_contacts=caps,
+        skew_mm=skew,
+        relative_skew=relative,
+        projected_loop_mm2=area,
+        issues=issues,
+        status="unchecked" if not complete else "review" if issues else "pass",
+    )
+
+
 def evaluate(ctx, centerline):
     pos, neg = _effective_sense_pins()
     pos = pos | {"SRP", "SENSP", "ISENSEP", "CSPIN"}
@@ -108,61 +169,5 @@ def evaluate(ctx, centerline):
                 )
                 continue
             sensor, u, v = matches[0]
-            p, pp = _measure(ctx, u, centerline)
-            n, np = _measure(ctx, v, centerline)
-            issues = []
-            if len(u) != len(v):
-                issues.append("asymmetric_filter")
-            if len(u) == len(v) == 2:
-                values = [resistor(ctx.parts[leg[0][1].refdes]) for leg in (u, v)]
-                if None in values or values[0] != values[1]:
-                    issues.append("check_series_values")
-            caps = []
-            for dev in ctx.attached[a.net]:
-                if dev.kind != "capacitor" or b.net not in nets(dev):
-                    continue
-                for pin in (a, b):
-                    for land in ctx.pads_for(dev.ref, pin.net):
-                        route = ctx.copper.route_exact(pin, land)
-                        caps.append(
-                            dict(
-                                pin=_id(pin),
-                                land=_id(land),
-                                gap_mm=round(pad_shape(pin).distance(pad_shape(land)), 6),
-                                copper_mm=round(route.length, 6) if route else None,
-                            )
-                        )
-            complete = None not in (p["copper_mm"], n["copper_mm"]) and all(
-                c["copper_mm"] is not None for c in caps
-            )
-            area = skew = relative = None
-            if complete:
-                skew = abs(p["copper_mm"] - n["copper_mm"])
-                relative = skew / max(p["copper_mm"], n["copper_mm"], 1e-9)
-                if relative > 0.1:
-                    issues.append("length_imbalance")
-                if p["hops"] or n["hops"]:
-                    issues.append("layer_transition")
-                elif len(pp + np) >= 3 and len({x.layer for seg in u + v for x in seg}) == 1:
-                    shape = sh.Polygon(pp + np[::-1])
-                    area = round(sh.make_valid(shape).area, 6)
-                if p["centerline_mm"] is None or n["centerline_mm"] is None:
-                    issues.append("check_trace_axes")
-                if caps and max(c["copper_mm"] for c in caps) > min(p["copper_mm"], n["copper_mm"]):
-                    issues.append("remote_filter")
-            rows.append(
-                dict(
-                    receiver=ref,
-                    sensor=sensor,
-                    inputs=[_id(a), _id(b)],
-                    positive=p,
-                    negative=n,
-                    filter_contacts=caps,
-                    skew_mm=skew,
-                    relative_skew=relative,
-                    projected_loop_mm2=area,
-                    issues=issues,
-                    status="unchecked" if not complete else "review" if issues else "pass",
-                )
-            )
+            rows.append(measure_pickup(ctx, centerline, sensor, u, v))
     return rows

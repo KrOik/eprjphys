@@ -51,7 +51,7 @@ def _obstacles(ctx, layer, omit):
     items.extend(
         (None, sh.Polygon(k.exterior_mm))
         for k in ctx.board.keepouts
-        if k.layer in (layer, "*.Cu") and (not k.prohibit_types or "TRACKS" in k.prohibit_types)
+        if k.layer in (layer, "*.Cu") and k.blocks_tracks
     )
     return sh.STRtree([g for _, g in items]), [n for n, _ in items]
 

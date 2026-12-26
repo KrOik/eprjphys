@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -18,6 +18,7 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .anchor_geometry import (
     _compute_diff_impedance,
+    _grid_dimension,
     _is_repourable_gnd_polygon,
     _solve_diff_width,
 )
@@ -77,6 +78,7 @@ def _sections(
     for gap in sorted(set(gaps)):
         if gap < min_gap:
             continue
+        gap = _grid_dimension(gap, min_gap)
         if c.width_mm is not None:
             widths = [c.width_mm]
         else:
@@ -89,8 +91,8 @@ def _sections(
                 if w is not None:
                     widths.append(w)
         for raw in widths:
-            w = round(raw, 4)
-            if w < min_w:
+            w = _grid_dimension(raw, min_w)
+            if raw < min_w or w < min_w:
                 continue
             z = _compute_diff_impedance(geom, w, gap, c.coplanar_gap_mm)
             if z is None or abs(z - target) > target * tolerance:
@@ -104,8 +106,56 @@ def _sections(
     return list(dict.fromkeys(item for row in zip(compact, nominal, strict=True) for item in row))
 
 
+def _pad_coverage(board: BoardGeometry, nets: set[str]) -> dict[str, Any]:
+    """Report every pad island on the proposed pair, including unrequested branches."""
+    from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
+
+    # A future repour, internal device continuity or waived ESD gap cannot establish
+    # a connected PCB trace tree. Keep those as separate groups for review.
+    physical = [p for p in layout_pads(board) if p.net in nets]
+    copper = CopperAtlas(replace(board, polygons=[]), physical)
+    results = []
+    for net in sorted(nets):
+        pads = [p for p in board.pads if p.net == net]
+        counts = Counter(f"{p.refdes}.{p.pin}" for p in pads)
+        islands = copper._net_pad_components(net)
+        groups = defaultdict(list)
+        unresolved = []
+        for pad in pads:
+            name = f"{pad.refdes}.{pad.pin}"
+            if pad not in islands or counts[name] > 1 or not pad.pin or not pad.refdes:
+                unresolved.append(name)
+            else:
+                groups[islands[pad]].append(name)
+        ordered = sorted((sorted(g) for g in groups.values()), key=lambda g: (-len(g), g))
+        status = "split" if len(ordered) > 1 else "connected"
+        if unresolved or len(pads) < 2:
+            status = "unchecked"
+        results.append(
+            dict(
+                net=net,
+                status=status,
+                pad_count=len(pads),
+                group_count=len(groups),
+                groups=[g[:16] for g in ordered[:8]],
+                unresolved=sorted(unresolved)[:16],
+                omitted_count=len(pads)
+                - sum(min(16, len(g)) for g in ordered[:8])
+                - min(16, len(unresolved)),
+            )
+        )
+    return dict(
+        nets=results,
+        scope="Virtual pair pads, tracks and barrels only. Excludes pours and device internals.",
+    )
+
+
 def _validate_copper(
-    board: BoardGeometry, config: AnchorRouteConfig, plan: AnchorRoutePlan
+    board: BoardGeometry,
+    config: AnchorRouteConfig,
+    plan: AnchorRoutePlan,
+    *,
+    coverage: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Replay emitted patches, including fanout joins, tuned traces and layer changes."""
     patched, summary = apply_patches_to_geometry(board, plan.patches)
@@ -257,11 +307,16 @@ def _validate_copper(
             layers = layers[first : last + 1]
         for layer in layers:
             inspect(via.net, layer, Point(via.x_mm, via.y_mm), via.pad_mm / 2)
+    if not problems and spacing and coverage is not None:
+        coverage.update(_pad_coverage(patched, set(spacing)))
     return list(problems.values())
 
 
 def _check(
-    board: BoardGeometry, config: AnchorRouteConfig, plan: AnchorRoutePlan
+    board: BoardGeometry,
+    config: AnchorRouteConfig,
+    plan: AnchorRoutePlan,
+    coverage: dict[str, Any],
 ) -> list[dict[str, Any]]:
     problems = [f for f in plan.rule_check_findings if f.get("blocking")]
     min_w, min_gap = _limits(board)
@@ -280,7 +335,12 @@ def _check(
             )
         if s.gap_mm is None:
             continue
-        if s.width_mm < min_w or s.gap_mm < min_gap:
+        if (
+            s.width_mm < min_w
+            or s.gap_mm < min_gap
+            or (spec.constraints.width_mm is not None and spec.constraints.width_mm < min_w)
+            or (spec.constraints.gap_mm is not None and spec.constraints.gap_mm < min_gap)
+        ):
             problems.append(
                 {
                     **info,
@@ -340,7 +400,7 @@ def _check(
                 }
             )
     if plan.status == "planned" and not problems:
-        problems.extend(_validate_copper(board, config, plan))
+        problems.extend(_validate_copper(board, config, plan, coverage=coverage))
     return problems
 
 
@@ -474,6 +534,16 @@ def _advice(plan: AnchorRoutePlan, issues: list[dict[str, Any]]) -> list[dict[st
             "action": action,
             **{k: f[k] for k in ("span_id", "refdes", "at_mm", "rule_id", "net") if f.get(k)},
         }
+        if f["rule_id"] == "SI_XTAL_PROXIMITY":
+            source = f.get("details") or {}
+            if source.get("source_kind") == "xtal_pad":
+                row.update(
+                    action="check_oscillator_pin_and_escape",
+                    source_pin=source.get("source_pin"),
+                    source_net=source.get("source_net"),
+                )
+            elif source.get("source_kind") == "xtal_net":
+                row.update(action="separate_oscillator_trace", source_net=source.get("source_net"))
         if f.get("unit") == "mm" and f.get("limit") is not None and f.get("measured") is not None:
             row["deficit_mm"] = round(max(0.0, f["limit"] - f["measured"]), 4)
         if row not in advice:
@@ -513,7 +583,8 @@ def search_routes(
             cfg.pair or any(s.pair for s in cfg.spans)
         ):
             return plan
-        problems = _check(board, cfg, plan)
+        coverage: dict[str, Any] = {}
+        problems = _check(board, cfg, plan, coverage)
         errors = sorted(set(f["rule_id"] for f in problems))
         missing = sum(s.status != "routed" for s in plan.spans)
         if missing:
@@ -591,6 +662,8 @@ def search_routes(
         "next_action": "review_plan" if success else "change_inputs_before_retry",
     }
     if success:
+        if coverage:
+            summary["pad_coverage"] = coverage
         return replace(best, search=summary)
     summary["recommendations"] = _advice(best, best_issues)
     reason = (
