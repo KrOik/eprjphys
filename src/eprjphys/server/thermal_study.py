@@ -75,8 +75,23 @@ _MECH_SWITCH_META_RE = re.compile(
     r"轻触开关|按键|拨码开关|测试点|晶振|无源晶振|有源晶振|蜂鸣器|天线|螺丝|安装孔|定位孔|短接|屏蔽罩|测试",
     re.I,
 )
+_RJ45_CONNECTOR_RE = re.compile(
+    r"(?:^|[\s_./-])(?:RJ45|R-RJ45\w*|HR9111\w*|MAGJACK|ETHERNET[-_ ]?JACK|LAN[-_ ]?JACK)(?:$|[\s_./\d-])|"
+    r"网口|以太网插座",
+    re.I,
+)
+_MOUNT_HOLE_TP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:MH\d*|MOUNT(?:ING)?[-_ ]?HOLE|M[2345][-_ ]?HOLE|FIDUCIAL|MARK\d*|TEST[-_ ]?POINT|TP\d+|PAD[-_ ]?TP|STANDOFF|SMTSO|QRCODE)(?:$|[\s_./-])|"
+    r"安装孔|定位孔|测试点|螺丝孔|邮票孔",
+    re.I,
+)
+_BJT_TOKEN_RE = re.compile(
+    r"(?:^|[\s_./-])(?:S8050\w*|SS8050\w*|SS8550\w*|S8550\w*|S901[23458]\w*|2N390[46]\w*|2N2222\w*|MMBT390[46]\w*|MMBT2222\w*|MMBT5551\w*|MMBT5401\w*|"
+    r"BC84[678]\w*|BC85[678]\w*|DTC1[14]3\w*|DTC1[14]4\w*|UMH3N\w*|MUN2211\w*|LMBT\d+\w*)(?:$|[\s_./-])",
+    re.I,
+)
 _XFMR_MAGNETIC_RE = re.compile(
-    r"(?:^|[\s_./-])(?:XFMR|BALUN|TC1-1T|ZA9672\w*|MA021G\w*|G4812S|QG2439\w*|HR9111\w*|H1102\w*|B1608S|HX1188\w*)(?:$|[\s_./\d-])|"
+    r"(?:^|[\s_./-])(?:XFMR|BALUN|TC1-1T|ZA9672\w*|MA021G\w*|G4812S|QG2439\w*|H1102\w*|B1608S|HX1188\w*)(?:$|[\s_./\d-])|"
     r"网络变压器|共模电感",
     re.I,
 )
@@ -99,7 +114,7 @@ _LDO_TOKEN_RE = re.compile(
 _DCDC_TOKEN_RE = re.compile(
     r"TPS5[456]\d+|TPS6[123]\d+|TPS82\d+|MP1584|MP[2348]\d{3}|LM25[79]6|LM614\d\d|SY8\d+|JW5\d+|"
     r"MT2492|MT3520|MT3608|XL[1246]\d{3}|SC8701|ME3116|ETA[1238]\d{3}|TLV62\d+|LMR[123]\d{4}|"
-    r"AOZ\d{4}|RT8\d{3}|AP7165|SGM612\d+|EA3036|XPM5015|LT8306|K78\d\d|PW22ASAB|LM27762|SX1308|BUCK|BOOST",
+    r"AOZ\d{4}|RT8\d{3}|AP7165|SGM612\d+|SGM6623\w*|BL9342\w*|RY8411\w*|EA3036|XPM5015|LT8306|K78\d\d|PW22ASAB|LM27762|SX1308|BUCK|BOOST",
     re.I,
 )
 _LOAD_SWITCH_TOKEN_RE = re.compile(
@@ -138,7 +153,33 @@ _MILLIOHM_LITERAL_RE = re.compile(
 _SHUNT_KEYWORD_RE = re.compile(r"SHUNT|SENSE|ALLOY|康铜|锰铜|采样电阻|分流电阻", re.I)
 
 _PASSIVE_ROLES: frozenset[str] = frozenset(
-    {"shunt_resistor", "resistor", "capacitor", "inductor", "fuse", "led", "connector", "other"}
+    {
+        "shunt_resistor",
+        "resistor",
+        "capacitor",
+        "inductor",
+        "fuse",
+        "led",
+        "connector",
+        "oscillator",
+        "test_point",
+        "non_heat_source",
+        "other",
+    }
+)
+_NON_SEMICONDUCTOR_ROLES: frozenset[str] = frozenset(
+    {
+        "shunt_resistor",
+        "resistor",
+        "capacitor",
+        "inductor",
+        "fuse",
+        "connector",
+        "oscillator",
+        "test_point",
+        "non_heat_source",
+        "other",
+    }
 )
 _CLOCKED_IC_ROLES: frozenset[str] = frozenset({"mcu", "ic"})
 _ROLE_LABELS_ZH: dict[str, str] = {
@@ -148,6 +189,7 @@ _ROLE_LABELS_ZH: dict[str, str] = {
     "regulator": "电源管理 / 稳压",
     "motor_driver": "电机 / 栅极驱动",
     "mosfet": "功率 MOSFET",
+    "bjt": "双极晶体管 BJT",
     "power_diode": "功率二极管",
     "shunt_resistor": "采样 / 功率电阻",
     "mcu": "主控 MCU / SoC",
@@ -162,6 +204,7 @@ _ROLE_LABELS_ZH: dict[str, str] = {
     "resistor": "电阻",
     "signal_diode": "信号二极管",
     "test_point": "测试点",
+    "non_heat_source": "非热源 / 机械件",
     "other": "其他器件",
 }
 _FIXED_VOUT_RE = re.compile(
@@ -205,8 +248,11 @@ def _resolve_pinout_for_board(
     board,
     pinout: Any = None,
     source_path: str | Path | None = None,
+    *,
+    pcb_ordinal: int | None = None,
+    target_pcb_uuid: str | None = None,
 ) -> Any:
-    """Return *pinout* if given, else lazily extract schematic pinout from a `.epro2` path."""
+    """Return *pinout* if given, else lazily extract schematic pinout aligned to *board*."""
     if pinout is not None:
         return pinout
     cand_path = source_path or getattr(board, "source_path", None)
@@ -222,7 +268,26 @@ def _resolve_pinout_for_board(
             return None
         from eprjphys.adapters.jlc_schematic import extract_project_pinout
 
-        return extract_project_pinout(p)
+        schematic_board: str | None = None
+        if target_pcb_uuid or pcb_ordinal is not None:
+            from eprjphys.adapters.pcb_documents import pcb_documents
+
+            docs = [d for d in pcb_documents(p) if not d.kicad]
+            if target_pcb_uuid:
+                hit = [d for d in docs if getattr(d, "uuid", None) == target_pcb_uuid]
+                if len(hit) == 1 and hit[0].board_id:
+                    schematic_board = hit[0].board_id.strip()
+            if schematic_board is None and pcb_ordinal is not None:
+                hit = [d for d in docs if getattr(d, "ordinal", None) == pcb_ordinal]
+                if len(hit) == 1 and hit[0].board_id:
+                    schematic_board = hit[0].board_id.strip()
+
+        return extract_project_pinout(
+            p,
+            board=board,
+            include_pcb_parity=False,
+            schematic_board=schematic_board,
+        )
     except Exception:
         return None
 
@@ -437,8 +502,12 @@ def _classify_component_role(
     meta = f"{value} {footprint} {extra_meta}".strip()
     if re.match(r"^(?:TVS|ESD)\d*$", ref_u) or _ESD_TOKEN_RE.search(meta):
         return ("esd_protection", True, False)
-    if re.match(r"^(?:TP|FID|MH|MP)\d*$", ref_u):
-        return ("test_point", False, False)
+    if re.match(r"^(?:TP|FID|MH|MP)\d*$", ref_u) or (
+        re.match(r"^H\d+$", ref_u) and (pad_count <= 1 or _MOUNT_HOLE_TP_RE.search(meta))
+    ):
+        return ("non_heat_source", False, False)
+    if _MOUNT_HOLE_TP_RE.search(footprint):
+        return ("non_heat_source", False, False)
     if re.match(r"^(?:USB|J|CN|CON|P|H|HDR|JP|SWD|XT|FPC|DC)\d*$", ref_u):
         return ("connector", False, False)
     if re.match(r"^(?:X|Y|XTAL)\d+$", ref_u):
@@ -474,7 +543,17 @@ def _classify_component_role(
             re.fullmatch(r"R(?:0201|0402|0603|0805|1206)", footprint.strip(), re.I)
             or "测试" in value
         ):
-            return ("test_point", False, False)
+            return ("non_heat_source", False, False)
+    # Mounting holes, test points, fiducials, mechanical standoffs -> non_heat_source (V3).
+    if (
+        re.match(r"^(?:MH|H|TP|FID|MK)\d+$", ref_u)
+        or (pad_count <= 1 and _MOUNT_HOLE_TP_RE.search(f"{ref_u} {meta}"))
+        or _MOUNT_HOLE_TP_RE.search(footprint)
+    ):
+        return ("non_heat_source", False, False)
+    # RJ45 jacks (including integrated LED/magnetics like HR911130A) -> connector, NOT led/inductor.
+    if _RJ45_CONNECTOR_RE.search(meta):
+        return ("connector", False, False)
     if re.match(r"^(?:LED|DS)\d*$", ref_u) or _LED_TOKEN_RE.search(meta):
         return ("led", False, False)
     # Guard against schematics where headers/USB jacks/switches/standoffs/displays use `U*`.
@@ -497,7 +576,16 @@ def _classify_component_role(
             re.I,
         )
     ):
-        return ("other", False, False)
+        return ("non_heat_source", False, False)
+    # Bipolar junction transistors (S8050/SS8050/SS8550/DTC143/UMH3N) -> bjt, NOT mosfet.
+    if _BJT_TOKEN_RE.search(meta):
+        return ("bjt", False, False)
+    # Explicit switching converters that might otherwise be misclassified as LDO (BL9342/RY8411/SGM6623).
+    if re.search(r"\b(?:BL9342|RY8411|SGM6623)\w*", meta, re.I):
+        return ("dcdc", False, True)
+    # Explicit power Schottky rectifiers (SS34/SS54/B550C) -> power_diode, NOT esd_protection.
+    if re.search(r"\b(?:SS[1-5][2-9]|B550C|1N5819|SU10100|SSL54)\b", meta, re.I):
+        return ("power_diode", False, True)
     if _MOSFET_TOKEN_RE.search(meta) and (
         re.match(r"^(?:U|IC|Q|M|MOS|VT)\d+$", ref_u)
         or (
@@ -675,6 +763,7 @@ def _component_catalog_index(
 
         # Shunt protection diode / TVS wired directly across a DC power rail and GND (with no
         # switching inductor on that net) is reverse-biased in steady state (0 W).
+        # Never misclassify explicit Schottky rectifiers (SS34/SS54/B550C/1N5819) as ESD.
         if (
             role == "power_diode"
             and pad_count == 2
@@ -682,6 +771,7 @@ def _component_catalog_index(
             and len(live_nets) == 1
             and live_nets[0] not in inductor_nets
             and is_power_or_supply_net(live_nets[0])
+            and not re.search(r"\b(?:SS[1-5][2-9]|B550C|1N5819|SU10100|SSL54)\b", f"{eff_value} {extra_meta}", re.I)
         ):
             role, is_protection, is_candidate = ("esd_protection", True, False)
         elif role == "ic" and not eff_value and spec is None and has_gnd:
@@ -719,8 +809,119 @@ def _component_catalog_index(
         )
         ldo = role == "ldo" and len(volts) == 2
         ratings = rating_for(c)
+
+        # Five-dimensional independent status & V1-V6 enforcement
+        is_non_semi = role in _NON_SEMICONDUCTOR_ROLES
+        if role in {"non_heat_source", "test_point"}:
+            id_status = "dnp_or_mechanical"
+        elif resolved is not None and resolved.identity_status == "exact_mpn_verified":
+            id_status = "exact_mpn_verified"
+        elif ratings.get("rating_source"):
+            id_status = "exact_mpn_verified"
+        elif spec is not None:
+            id_status = "family_matched_suffix_unknown"
+        else:
+            # V5: unknown MPN never promoted by footprint alone
+            id_status = "footprint_only_unknown_mpn"
+
+        if is_non_semi:
+            # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
+            temp_type = (
+                resolved.temp_type
+                if (resolved is not None and resolved.temp_type != "junction")
+                else (
+                    "terminal"
+                    if role == "shunt_resistor"
+                    else ("hotspot" if role == "connector" else "body")
+                )
+            )
+            eff_theta_jb = None
+            eff_theta_jc = None
+            eff_tj_max = None
+            eff_tj_op = None
+            eff_tj_abs = None
+            eff_op_max = resolved.operating_max_c if resolved is not None else None
+            eff_abs_max = resolved.abs_max_c if resolved is not None else None
+            tm_status = "passive_body_model" if role not in {"non_heat_source", "test_point"} else "unknown"
+            tl_status = (
+                resolved.temp_limit_status
+                if (resolved is not None and resolved.temp_limit_status == "passive_rating_verified")
+                else ("passive_rating_verified" if eff_op_max is not None else "unknown")
+            )
+            pad_heat_only = True
+            fallback_reason = (
+                resolved.fallback_reason
+                if resolved is not None and resolved.fallback_reason
+                else "Non-semiconductor component: no junction model (V3); evaluate body/terminal/hotspot temperature"
+            )
+        else:
+            temp_type = resolved.temp_type if resolved is not None else "junction"
+            eff_theta_jb = (
+                round(float(resolved.theta_jb_c_per_w), 2)
+                if resolved is not None and resolved.theta_jb_c_per_w is not None
+                else None
+            )
+            eff_theta_jc = (
+                round(float(resolved.theta_jc_top_c_per_w), 2)
+                if resolved is not None and resolved.theta_jc_top_c_per_w is not None
+                else None
+            )
+            eff_tj_max = (
+                round(float(resolved.tj_max_c), 1)
+                if resolved is not None and resolved.tj_max_c is not None
+                else None
+            )
+            eff_tj_op = ratings.get("tj_operating_max_c")
+            eff_tj_abs = ratings.get("tj_abs_max_c")
+            eff_op_max = (
+                resolved.operating_max_c
+                if resolved is not None and resolved.operating_max_c is not None
+                else eff_tj_op
+            )
+            eff_abs_max = (
+                resolved.abs_max_c
+                if resolved is not None and resolved.abs_max_c is not None
+                else eff_tj_abs
+            )
+            tm_status = (
+                resolved.thermal_model_status
+                if resolved is not None
+                else "pad_heat_only"
+            )
+            tl_status = (
+                resolved.temp_limit_status
+                if resolved is not None
+                else "unknown"
+            )
+            # V5: unknown MPN must never be labeled manufacturer_verified
+            if id_status == "footprint_only_unknown_mpn" and tm_status == "manufacturer_verified":
+                tm_status = "template_estimate"
+            pad_heat_only = bool(
+                (resolved.pad_heat_only if resolved is not None else True)
+                or tm_status in {"theta_ja_only_no_2r", "pad_heat_only"}
+            )
+            if tm_status == "theta_ja_only_no_2r":
+                # V1 hard guardrail
+                eff_theta_jb = None
+                eff_theta_jc = None
+                pad_heat_only = True
+            fallback_reason = resolved.fallback_reason if resolved is not None else None
+
+        unknowns: list[str] = []
+        if id_status == "footprint_only_unknown_mpn":
+            unknowns.append("exact_mpn_unknown")
+        if tm_status in {"theta_ja_only_no_2r", "pad_heat_only", "unknown"}:
+            unknowns.append("package_2r_model_unavailable")
+        if tl_status in {"unknown", "abs_max_only", "template_default_estimate"}:
+            unknowns.append("verified_operating_temp_limit_unavailable")
+
+        clean_ratings = dict(ratings)
+        if is_non_semi:
+            clean_ratings["tj_operating_max_c"] = None
+            clean_ratings["tj_abs_max_c"] = None
+
         out[c.refdes] = dict(
-            **ratings,
+            **clean_ratings,
             vin_v=volts[-1] if ldo else None,
             vout_v=volts[0] if ldo else None,
             iq_a=float(spec.params.get("iq_operating_a") or 0) if ldo and spec else 0.0,
@@ -735,32 +936,47 @@ def _component_catalog_index(
             is_heat_candidate=is_candidate,
             theta_ja=(
                 round(float(resolved.theta_ja_c_per_w), 2)
-                if resolved is not None and resolved.theta_ja_c_per_w is not None
+                if resolved is not None and resolved.theta_ja_c_per_w is not None and not is_non_semi
                 else None
             ),
-            theta_jb=(
-                round(float(resolved.theta_jb_c_per_w), 2)
-                if resolved is not None and resolved.theta_jb_c_per_w is not None
+            theta_jb=eff_theta_jb,
+            theta_jc=eff_theta_jc,
+            tj_max_c=eff_tj_max,
+            temp_type=temp_type,
+            operating_max_c=round(float(eff_op_max), 1) if eff_op_max is not None else None,
+            abs_max_c=round(float(eff_abs_max), 1) if eff_abs_max is not None else None,
+            pad_heat_only=pad_heat_only,
+            theta_jb_source=(
+                (resolved.theta_jb_provenance or {}).get("source")
+                if resolved and eff_theta_jb is not None
                 else None
             ),
-            theta_jc=(
-                round(float(resolved.theta_jc_top_c_per_w), 2)
-                if resolved is not None and resolved.theta_jc_top_c_per_w is not None
+            theta_jc_source=(
+                (resolved.theta_jc_top_provenance or {}).get("source")
+                if resolved and eff_theta_jc is not None
                 else None
             ),
-            tj_max_c=(
-                round(float(resolved.tj_max_c), 1)
-                if resolved is not None and resolved.tj_max_c is not None
-                else None
+            thermal_source=(
+                "pad_flux"
+                if pad_heat_only
+                else (
+                    "package_template"
+                    if id_status == "footprint_only_unknown_mpn"
+                    else (resolved.source if resolved is not None else "heuristic_default")
+                )
             ),
-            theta_jb_source=(resolved.theta_jb_provenance or {}).get("source")
-            if resolved
-            else None,
-            theta_jc_source=(resolved.theta_jc_top_provenance or {}).get("source")
-            if resolved
-            else None,
-            thermal_source=resolved.source if resolved is not None else "heuristic_default",
             thermal_basis=resolved.basis if resolved is not None else "",
+            fallback_reason=fallback_reason,
+            evidence_sources=list(resolved.evidence_sources) if resolved is not None else [],
+            adoption_conditions=list(resolved.adoption_conditions) if resolved is not None else [],
+            unknowns=unknowns,
+            status={
+                "identity_status": id_status,
+                "power_status": "zero_non_heat_source" if role in {"non_heat_source", "test_point"} else "unknown",
+                "thermal_model_status": tm_status,
+                "temp_limit_status": tl_status,
+                "verification_status": "unverified",
+            },
             part_family=spec.canonical_name if spec is not None else None,
             datasheet_ref=spec.datasheet_ref if spec is not None else None,
             _spec=spec,
@@ -1331,10 +1547,12 @@ def _estimate_board_dissipations(
         matched_prior = False
         for pat, pkg_w, rail_draws, desc in _SILICON_PACKAGE_POWER_PRIORS:
             if pat.search(meta_txt):
+                # Downgraded from datasheet_catalog/high: fixed silicon priors lack
+                # board-specific clock/mode/load inputs and are labeled assumed_scenario.
                 diss_w[ref] = pkg_w
-                p_source[ref] = "datasheet_catalog"
-                p_conf[ref] = "high"
-                p_basis[ref] = f"{desc} ({pkg_w:g} W)"
+                p_source[ref] = "assumed_scenario"
+                p_conf[ref] = "low"
+                p_basis[ref] = f"[assumed_scenario] {desc} ({pkg_w:g} W; verify mode/load)"
                 for v_lo, v_hi, draw_a in rail_draws:
                     matching_nets = [
                         n for n in sorted(connected_nets) if v_lo <= rail_volts.get(n, 0.0) <= v_hi
@@ -1358,6 +1576,7 @@ def _estimate_board_dissipations(
                 ]
                 pos_vs = [(n, v) for n, v in signed_vals if v > 0.0]
                 neg_vs = [(n, v) for n, v in signed_vals if v < 0.0]
+                is_exact_id = (entry.get("status") or {}).get("identity_status") == "exact_mpn_verified"
                 if pos_vs and neg_vs:
                     pn, pv = max(pos_vs, key=lambda kv: kv[1])
                     nn, nv = min(neg_vs, key=lambda kv: kv[1])
@@ -1365,15 +1584,15 @@ def _estimate_board_dissipations(
                     rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + iq_a
                     rail_catalog_load_a[nn] = rail_catalog_load_a.get(nn, 0.0) + iq_a
                     diss_w[ref] = v_span * iq_a
-                    p_source[ref] = "datasheet_catalog"
-                    p_conf[ref] = "high"
+                    p_source[ref] = "datasheet_catalog" if is_exact_id else "assumed_scenario"
+                    p_conf[ref] = "high" if is_exact_id else "low"
                     p_basis[ref] = f"{desc}: ({pn}={pv:g}V - {nn}={nv:g}V) × {iq_a * 1e3:.3g}mA"
                 elif pos_vs:
                     pn, pv = max(pos_vs, key=lambda kv: kv[1])
                     rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + iq_a
                     diss_w[ref] = pv * iq_a
-                    p_source[ref] = "datasheet_catalog"
-                    p_conf[ref] = "medium"
+                    p_source[ref] = "datasheet_catalog" if is_exact_id else "assumed_scenario"
+                    p_conf[ref] = "medium" if is_exact_id else "low"
                     p_basis[ref] = f"{desc}: {pn}={pv:g}V × {iq_a * 1e3:.3g}mA"
                 break
 
@@ -1406,6 +1625,7 @@ def _estimate_board_dissipations(
         ]
         pos_cands = [(n, v) for n, v in signed_cands if v > 0.0]
         neg_cands = [(n, v) for n, v in signed_cands if v < 0.0]
+        is_exact_id = (entry.get("status") or {}).get("identity_status") == "exact_mpn_verified"
         if spec.category == "opamp_vref" and pos_cands and neg_cands:
             pn, pv = max(pos_cands, key=lambda kv: kv[1])
             nn, nv = min(neg_cands, key=lambda kv: kv[1])
@@ -1413,8 +1633,8 @@ def _estimate_board_dissipations(
             rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + i_a
             rail_catalog_load_a[nn] = rail_catalog_load_a.get(nn, 0.0) + i_a
             diss_w[ref] = v_span * i_a
-            p_source[ref] = "datasheet_catalog"
-            p_conf[ref] = "high"
+            p_source[ref] = "datasheet_catalog" if is_exact_id else "assumed_scenario"
+            p_conf[ref] = "high" if is_exact_id else "low"
             p_basis[ref] = (
                 f"{spec.canonical_name} ({spec.datasheet_ref}): "
                 f"({pn}={pv:g}V - {nn}={nv:g}V) × {i_key}={i_a * 1e3:.3g}mA"
@@ -1449,8 +1669,8 @@ def _estimate_board_dissipations(
         pw = chosen_v * i_a
         if pw > 0.0:
             diss_w[ref] = pw
-            p_source[ref] = "datasheet_catalog"
-            p_conf[ref] = "high" if chosen_net else "medium"
+            p_source[ref] = "datasheet_catalog" if is_exact_id else "assumed_scenario"
+            p_conf[ref] = ("high" if chosen_net else "medium") if is_exact_id else "low"
             rail_txt = f"{chosen_net}={chosen_v:g}V" if chosen_net else f"VDD={chosen_v:g}V"
             p_basis[ref] = (
                 f"{spec.canonical_name} ({spec.datasheet_ref}): "
@@ -2157,53 +2377,8 @@ def _estimate_board_dissipations(
                     p_conf[ref] = "medium"
                     p_basis[ref] = f"Heater PWM sense shunt {r_ohm * 1e3:g}mΩ @ 5A (80% duty)"
 
-    # 5g. Multi-Port PoE+ PSE Pass FETs & Sense Shunts (MAX5980 + 4x FDMC3612 + 4x 250mΩ).
-    if re.search(r"MAX5980", all_vals_upper):
-        for ref, entry in mosfets:
-            if ref not in diss_w and entry.get("family") in power_fet_fams:
-                diss_w[ref] = 0.024  # 0.5A^2 * 95 mOhm IEEE 802.3at PoE port pass FET
-                p_source[ref] = "power_tree_derived"
-                p_conf[ref] = "medium"
-                p_basis[ref] = (
-                    f"{entry.get('value') or ref} PoE+ port pass MOSFET "
-                    "(0.5A^2 × 95mΩ; PD external)"
-                )
-        for ref, entry in shunts:
-            if ref not in diss_w:
-                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.25
-                if 0.01 <= r_ohm <= 1.0:
-                    diss_w[ref] = (0.5**2) * r_ohm
-                    p_source[ref] = "power_tree_derived"
-                    p_conf[ref] = "medium"
-                    p_basis[ref] = f"PoE+ port current sense shunt {r_ohm * 1e3:g}mΩ @ 0.5A"
-
-    # 5h. Stepper Motor Driver Sense Shunts (TMC2209 + 100mΩ sense resistors).
-    if re.search(r"TMC220\d", all_vals_upper) and shunts:
-        for ref, entry in shunts:
-            if ref not in diss_w:
-                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.10
-                if 0.01 <= r_ohm <= 0.5:
-                    diss_w[ref] = (0.8**2) * r_ohm * 0.5
-                    p_source[ref] = "power_tree_derived"
-                    p_conf[ref] = "medium"
-                    p_basis[ref] = f"Stepper phase sense shunt {r_ohm * 1e3:g}mΩ @ 0.8A RMS"
-
-    # 5i. Inline XT60 / Power-Meter Shunt + Pass MOSFET (e.g. BSC014N04LS + 16mΩ 2512 shunt).
-    if len(mosfets) == 1 and len(shunts) == 1 and re.search(r"BSC0\d+N", all_vals_upper):
-        s_ref, s_entry = shunts[0]
-        q_ref, q_entry = mosfets[0]
-        if s_ref not in diss_w:
-            r_ohm = _parse_shunt_ohm(str(s_entry.get("value") or "")) or 0.016
-            if 0.001 <= r_ohm <= 0.2:
-                diss_w[s_ref] = (3.0**2) * r_ohm
-                p_source[s_ref] = "power_tree_derived"
-                p_conf[s_ref] = "medium"
-                p_basis[s_ref] = f"Inline meter sense shunt {r_ohm * 1e3:g}mΩ @ 3A"
-        if q_ref not in diss_w:
-            diss_w[q_ref] = (3.0**2) * 0.0015
-            p_source[q_ref] = "power_tree_derived"
-            p_conf[q_ref] = "medium"
-            p_basis[q_ref] = f"{q_entry.get('value') or q_ref} inline pass MOSFET (3A^2 × 1.5mΩ)"
+    # Sections 5g-5i (board-specific MAX5980/TMC2209/BSC0*N hardcoded combo rules) removed
+    # to comply with generic physics-based modeling rules (no board-specific hardcoding).
 
     return diss_w, p_source, p_conf, p_basis
 
@@ -2214,9 +2389,17 @@ def thermal_catalog(
     pinout: Any = None,
     intent: PowerIntent | None = None,
     source_path: str | Path | None = None,
+    pcb_ordinal: int | None = None,
+    target_pcb_uuid: str | None = None,
 ):
     """Use footprint names, schematic pinout MPNs, thermal specs & power estimates."""
-    eff_pinout = _resolve_pinout_for_board(board, pinout=pinout, source_path=source_path)
+    eff_pinout = _resolve_pinout_for_board(
+        board,
+        pinout=pinout,
+        source_path=source_path,
+        pcb_ordinal=pcb_ordinal,
+        target_pcb_uuid=target_pcb_uuid,
+    )
     eff_board = _merge_pinout_into_components(board, eff_pinout)
 
     draft_intent: PowerIntent | None = intent
@@ -2235,19 +2418,39 @@ def thermal_catalog(
         if not c.refdes or c.dnp or c.refdes not in by_ref:
             continue
         entry = {k: v for k, v in by_ref[c.refdes].items() if not k.startswith("_")}
-        if entry.get("tj_operating_max_c") is not None:
+        if entry.get("tj_operating_max_c") is not None and entry.get("role") not in _NON_SEMICONDUCTOR_ROLES:
             entry["tj_max_c"] = entry["tj_operating_max_c"]
+        status = dict(entry.get("status") or {})
         est_w = est_diss.get(c.refdes)
         if est_w is not None and math.isfinite(float(est_w)) and float(est_w) > 0.0:
+            src_str = est_source.get(c.refdes, "power_tree_derived")
             entry["estimated_dissipation_w"] = round(float(est_w), 6)
-            entry["power_source"] = est_source.get(c.refdes, "power_tree_derived")
+            entry["power_source"] = src_str
             entry["power_confidence"] = est_conf.get(c.refdes, "medium")
             entry["power_basis"] = est_basis.get(c.refdes, "")
+            if src_str == "assumed_scenario":
+                status["power_status"] = "assumed_scenario_only"
+            elif src_str == "datasheet_catalog":
+                status["power_status"] = "datasheet_operating_point"
+            else:
+                status["power_status"] = "circuit_derived"
+            # V4: mark converter stage efficiency loss scope
+            entry["power_scope"] = (
+                "converter_stage_total"
+                if entry.get("role") == "dcdc" and "eta" in str(entry.get("power_basis") or "").lower()
+                else "device_self"
+            )
         else:
             entry["estimated_dissipation_w"] = None
             entry["power_source"] = None
             entry["power_confidence"] = None
             entry["power_basis"] = None
+            entry["power_scope"] = "device_self"
+            if entry.get("role") in {"non_heat_source", "test_point"}:
+                status["power_status"] = "zero_non_heat_source"
+            else:
+                status["power_status"] = "unknown"
+        entry["status"] = status
         components.append(entry)
     packages = [
         dict(
@@ -2464,6 +2667,13 @@ def _assess_device(row, info, raw, notes):
         "vin_v",
         "vout_v",
         "iq_a",
+        "temp_type",
+        "operating_max_c",
+        "abs_max_c",
+        "fallback_reason",
+        "evidence_sources",
+        "adoption_conditions",
+        "unknowns",
     )
     row.update({key: info.get(key) for key in keys})
     reasons = list(notes)
@@ -2476,6 +2686,21 @@ def _assess_device(row, info, raw, notes):
     row["estimated_iout_a"] = current
     row["output_current_a"] = raw.get("output_current_a")
     explicit = all(raw.get(k) is not None for k in ("theta_jb_c_per_w", "theta_jc_c_per_w"))
+    user_manual_fields: list[str] = []
+    if raw.get("dissipation_w") is not None and raw.get("power_source") in (None, "user_manual", "user"):
+        user_manual_fields.append("dissipation_w")
+    if raw.get("theta_jb_c_per_w") is not None:
+        user_manual_fields.append("theta_jb_c_per_w")
+    if raw.get("theta_jc_c_per_w") is not None:
+        user_manual_fields.append("theta_jc_c_per_w")
+    if raw.get("tj_max_c") is not None:
+        user_manual_fields.append("tj_max_c")
+    row["user_manual_fields"] = user_manual_fields
+    row["power_source"] = (
+        "user_manual"
+        if "dissipation_w" in user_manual_fields
+        else (raw.get("power_source") or "circuit_derived")
+    )
     row["thermal_source"] = (
         "user" if explicit else ("package_template" if row["model_kind"] == "2r" else "surface")
     )
@@ -2490,11 +2715,49 @@ def _assess_device(row, info, raw, notes):
     if not isinstance(evidence, str) or len(evidence) > 512:
         raise ValueError("热模型来源须为 512 字以内的文本")
     row["thermal_model_source"] = evidence.strip() if explicit else None
-    row["pad_heat_only"] = raw.get("pad_heat_only", False)
+    effective_pad_heat_only = bool(raw.get("pad_heat_only", False)) or bool(
+        row.get("_auto_pad_heat_only", False)
+    )
+    row.pop("_auto_pad_heat_only", None)
+    row["pad_heat_only"] = effective_pad_heat_only
     if row["pad_heat_only"]:
-        row.update(thermal_source="pad_flux", estimated_iout_a=None)
+        # V2: pad_heat_only MUST keep junction_temp_c and margin_c strictly null
+        row.update(
+            thermal_source="pad_flux",
+            estimated_iout_a=None,
+            junction_temp_c=None,
+            margin_c=None,
+            over_temp=False,
+        )
         current = None
         reasons.append("按实际接触焊盘面积分配规定入板功率，仅校核板温")
+    if row["is_passive"] and info.get("role") in _NON_SEMICONDUCTOR_ROLES:
+        # V3: non-semiconductor passives/connectors NEVER emit junction_temp_c or tj_max_c
+        row["junction_temp_c"] = None
+        row["tj_max_c"] = None
+        row["tj_operating_max_c"] = None
+        row["tj_abs_max_c"] = None
+    # Five-dimensional independent status on trial device row
+    base_status = dict(info.get("status") or {})
+    if "dissipation_w" in user_manual_fields:
+        base_status["power_status"] = "user_manual"
+    elif raw.get("output_current_a") is not None:
+        base_status["power_status"] = "circuit_derived"
+    if explicit:
+        base_status["thermal_model_status"] = "user_manual"
+    elif row["pad_heat_only"]:
+        if base_status.get("thermal_model_status") not in ("theta_ja_only_no_2r", "passive_body_model"):
+            base_status["thermal_model_status"] = "pad_heat_only"
+    elif row["thermal_source"] == "datasheet_catalog":
+        base_status["thermal_model_status"] = "manufacturer_verified"
+    elif row["thermal_source"] == "package_template":
+        base_status["thermal_model_status"] = "template_estimate"
+    if "tj_max_c" in user_manual_fields:
+        base_status["temp_limit_status"] = "user_manual"
+    base_status.setdefault("identity_status", "footprint_only_unknown_mpn")
+    base_status.setdefault("temp_limit_status", "unknown")
+    base_status["verification_status"] = "sanity_checked"
+    row["status"] = base_status
     if explicit and not row["thermal_model_source"]:
         reasons.append("手动热阻缺少标定依据")
     if row["thermal_source"] == "package_template":
@@ -2712,8 +2975,12 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     comp_meta_by_ref = _component_catalog_index(metadata_board, refdes_filter=set(raw))
     devices = _apply_operating_point(devices, raw, comp_meta_by_ref)
     sources = extract_device_heat_sources_from_board(board, intent=PowerIntent(devices=devices))
+    auto_pad_only_refs: set[str] = set()
     for index, source in enumerate(sources):
         item = raw[source.name]
+        c_info = comp_meta_by_ref.get(source.name, {})
+        c_tm_status = (c_info.get("status") or {}).get("thermal_model_status")
+        explicit_2r = all(item.get(k) is not None for k in ("theta_jb_c_per_w", "theta_jc_c_per_w"))
         if not isinstance(item.get("pad_heat_only", False), bool):
             raise ValueError("pad_heat_only 必须为布尔值")
         if item.get("pad_heat_only"):
@@ -2731,6 +2998,22 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 )
             ):
                 raise ValueError("仅校核板温时请直接输入焊盘入板功率，不可叠加封装和电流参数")
+            sources[index] = replace(
+                source,
+                theta_jb_c_per_w=None,
+                theta_jc_c_per_w=None,
+                theta_ja_c_per_w=None,
+                tj_max_c=None,
+                heatsink_rth_c_per_w=None,
+                jesd51_footprint_coupling=False,
+            )
+        elif (
+            c_tm_status == "theta_ja_only_no_2r"
+            and not explicit_2r
+            and not item.get("package_family")
+        ):
+            # V1: theta_JA-only components must NOT fabricate 2R from template
+            auto_pad_only_refs.add(source.name)
             sources[index] = replace(
                 source,
                 theta_jb_c_per_w=None,
@@ -2855,6 +3138,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             theta_jb=source.theta_jb_c_per_w,
             theta_jc=source.theta_jc_c_per_w,
             region=list(source.region),
+            _auto_pad_heat_only=device.refdes in auto_pad_only_refs,
         )
         # A reference board theta-JA does not define a junction-to-board path.
         if device.model_kind == "surface":

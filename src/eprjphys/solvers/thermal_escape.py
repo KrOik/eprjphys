@@ -1,4 +1,4 @@
-"""Grounded exposed-land via escape and conditional barrel-only estimates."""
+"""Exposed-land (GND and non-GND power tab/EPAD) via escape and barrel-only estimates."""
 
 import math
 from collections import defaultdict
@@ -8,6 +8,44 @@ import shapely as sh
 from .layout_model import ICS
 from .layout_switching import _exposed
 from .stitch_coverage import pad_shape
+
+
+def _candidate_exposed_pads(ctx, ref):
+    """Collect candidate pads on *ref* across both GND and non-GND nets (e.g. VOUT/VIN/Drain/SW)."""
+    seen = set()
+    pads = []
+
+    def _add(p):
+        key = (
+            getattr(p, "pin", ""),
+            getattr(p, "net", ""),
+            getattr(p, "layer", ""),
+            round(float(getattr(p, "x_mm", 0.0)), 4),
+            round(float(getattr(p, "y_mm", 0.0)), 4),
+        )
+        if key not in seen:
+            seen.add(key)
+            pads.append(p)
+
+    # Prefer full pad list on the component so non-GND power tabs/EPADs are covered
+    pads_for = getattr(ctx, "pads_for", None)
+    if callable(pads_for):
+        for p in pads_for(ref):
+            _add(p)
+    else:
+        board = getattr(ctx, "board", None)
+        board_pads = getattr(board, "pads", None) if board is not None else None
+        if board_pads:
+            for p in board_pads:
+                if getattr(p, "refdes", None) == ref:
+                    _add(p)
+
+    # Always include grounds_for(ref) for backward compatibility with minimal test contexts
+    grounds_for = getattr(ctx, "grounds_for", None)
+    if callable(grounds_for):
+        for p in grounds_for(ref):
+            _add(p)
+    return pads
 
 
 def _barrel(drill_mm, plating_m, span_mm):
@@ -32,13 +70,17 @@ def evaluate(ctx):
     for ref, part in sorted(ctx.parts.items()):
         if part.kind not in ICS | {"active_discrete"}:
             continue
-        for p in ctx.grounds_for(ref):
-            if not _exposed(ctx, part, p):
+        gnd_nets = set()
+        grounds_for = getattr(ctx, "grounds_for", None)
+        if callable(grounds_for):
+            gnd_nets = {getattr(gp, "net", "") for gp in grounds_for(ref) if getattr(gp, "net", "")}
+        for p in _candidate_exposed_pads(ctx, ref):
+            if not getattr(p, "net", None) or not _exposed(ctx, part, p):
                 continue
             land = pad_shape(p)
             vias = []
             targets = defaultdict(list)
-            for v, span in atlas.spans[p.net]:
+            for v, span in atlas.spans.get(p.net, ()):
                 center = sh.Point(v.x_mm, v.y_mm)
                 if v.is_tht_pad or p.layer not in span or not land.covers(center):
                     continue
@@ -114,6 +156,7 @@ def evaluate(ctx):
                     ref=ref,
                     pin=p.pin,
                     net=p.net,
+                    is_ground_net=p.net in gnd_nets,
                     layer=p.layer,
                     area_mm2=land.area,
                     drill_area_fraction=land.intersection(bores).area / land.area,
@@ -131,10 +174,10 @@ def evaluate(ctx):
                     or not sinks
                     or any(not x["drill_inside"] for x in vias)
                     else "pass",
-                    scope="Grounded exposed lands; via centres in pad. Independent isothermal sink "
-                    "per connected layer/island. Assumed plating and stackup, copper 385 W/m/K, "
-                    "2.3e-8 ohm m. Barrel only. No solder, spreading, package or ambient model. "
-                    "Verify via-in-pad fill, cap and paste process separately.",
+                    scope="Exposed lands & power tabs (GND and non-GND nets); via centres in pad. "
+                    "Independent isothermal sink per connected layer/island. Assumed plating and "
+                    "stackup, copper 385 W/m/K, 2.3e-8 ohm m. Barrel only. No solder, spreading, "
+                    "package or ambient model. Verify via-in-pad fill, cap and paste process separately.",
                 )
             )
     return out

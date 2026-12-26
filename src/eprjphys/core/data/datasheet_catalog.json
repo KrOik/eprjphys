@@ -2486,7 +2486,7 @@
         "packages": [
           "SOP-Advance / DFN-5x6 (TDSON-8)"
         ],
-        "tj_max_c": 175.0
+        "tj_max_c": 150.0
       },
       "notes": "30V 100A+ ultra-low-Rds(on) N-MOSFET; Rds(on)=1.1mOhm typ / 1.4mOhm max @ 10V; Qg=46nC typ; Coss=1800pF @ 15V; tr=5.6ns typ.",
       "datasheet_ref": "Toshiba TPH1R403NL Datasheet",
@@ -2521,7 +2521,7 @@
         "packages": [
           "PQFN 5x6 (SuperSO8)"
         ],
-        "tj_max_c": 150.0
+        "tj_max_c": 175.0
       },
       "notes": "40V 85A (pkg limited) N-MOSFET; Rds(on)=1.8mOhm typ / 2.4mOhm max @ 10V; Coss=411pF @ 20V; tr=16ns typ.",
       "datasheet_ref": "Infineon IRFH7440PbF Datasheet",
@@ -2593,7 +2593,7 @@
         "packages": [
           "PG-TDSON-8 (SuperSO8 5x6)"
         ],
-        "tj_max_c": 150.0
+        "tj_max_c": 175.0
       },
       "notes": "40V 100A OptiMOS N-MOSFET; Rds(on)=1.1mOhm typ / 1.4mOhm max @ 10V; Coss=1200pF typ @ 20V; tr=50ns typ.",
       "datasheet_ref": "Infineon BSC014N04LS Datasheet",
