@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import runpy
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -22,6 +25,31 @@ from eprjphys.naming import MCP_COMMANDS
 from eprjphys.services.unsafe_service import ApiInvokePolicy
 
 STANDARD_TOOL_NAMES = frozenset(n for n in MCP_COMMANDS if not n.startswith("eprjphys_unsafe_"))
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Generate the local development page before tests read it at collection time."""
+    builder = Path(__file__).resolve().parents[1] / "jlc-extension/build_iframe.py"
+    runpy.run_path(str(builder))["write"]()
+
+
+@pytest.fixture
+def engine_wheel(tmp_path: Path) -> Path:
+    """A minimal wheel fixture for package and browser contract tests."""
+    from eprjphys import __version__ as version
+
+    wheel = tmp_path / f"eprjphys-{version}-py3-none-any.whl"
+    info = f"eprjphys-{version}.dist-info"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("eprjphys/__init__.py", f"__version__ = {version!r}\n")
+        archive.writestr(
+            f"{info}/METADATA",
+            f"Metadata-Version: 2.1\nName: eprjphys\nVersion: {version}\nRequires-Python: >=3.11\n",
+        )
+        archive.writestr(
+            f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        )
+    return wheel
 
 
 def parse_call_tool_dict(result: CallToolResult) -> dict[str, Any]:

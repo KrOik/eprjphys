@@ -89,10 +89,12 @@ def test_hygiene_guard_blocks_private_and_license_leaks(tmp_path: Path) -> None:
             "board.eprj3",
             "tests/fixtures/public/sample.eprj3",
             "leak_real.txt",
+            "jlc-extension/iframe/index.html",
         ],
     )
     joined = "\n".join(violations)
     assert "[FORBIDDEN_DIR]" in joined
+    assert "[GENERATED_FILE]" in joined
     assert "[PRIVATE_EDA]" in joined
     assert "[SENSITIVE_CONTENT]" in joined
     assert "tests/fixtures/public/sample.eprj3" not in joined
@@ -167,7 +169,7 @@ def _write_connected_eprj3(board_dir: Path) -> Path:
 
 
 def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
-    tmp_path: Path, capsys: object
+    enable_trace_widening: object, tmp_path: Path, capsys: object
 ) -> None:
     pub_fixture = Path(__file__).resolve().parent / "fixtures" / "public" / "mini_4layer.eprj3"
     assert pub_fixture.is_dir()
@@ -358,7 +360,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
 
 
 def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
-    tmp_path: Path, capsys: object, monkeypatch: object
+    enable_trace_widening: object, tmp_path: Path, capsys: object, monkeypatch: object
 ) -> None:
     import importlib
 
@@ -402,9 +404,12 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     # A missing editor must fail explicitly without contacting any installed editor.
     from types import SimpleNamespace
 
+    offline_cli = lambda: SimpleNamespace(  # noqa: E731
+        available=False, meets_minimum=False, note="editor offline"
+    )
+    monkeypatch.setattr("eprjphys.pipeline.inspect_lceda_cli", offline_cli)  # type: ignore[attr-defined]
     monkeypatch.setattr(  # type: ignore[attr-defined]
-        "eprjphys.pipeline.inspect_lceda_cli",
-        lambda: SimpleNamespace(available=False, meets_minimum=False, note="editor offline"),
+        "eprjphys.orchestration.patch_apply.inspect_lceda_cli", offline_cli
     )
     assert (
         cli_main(

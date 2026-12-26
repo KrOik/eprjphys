@@ -8,17 +8,13 @@ paths, runtime logs, and `.local/` files never enter Git history.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
-ALLOWED_LARGE_FILES: dict[str, int] = {
-    # Intentional single-file compiled JLC EDA Pro iframe bundle (verified by test_build_iframe.py).
-    "jlc-extension/iframe/index.html": 3 * 1024 * 1024,
-}
-
 FORBIDDEN_DIR_PREFIXES = (
     ".local/",
     "private/",
@@ -222,6 +218,9 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
             norm = norm[2:]
         low = norm.lower()
 
+        if low == "jlc-extension/iframe/index.html":
+            violations.append(f"[GENERATED_FILE] {norm} must be built locally, not tracked")
+            continue
         if any(low.startswith(prefix) for prefix in FORBIDDEN_DIR_PREFIXES):
             violations.append(f"[FORBIDDEN_DIR] {norm} must stay untracked (use .local/)")
             continue
@@ -262,10 +261,9 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
             continue
 
         size = path.stat().st_size
-        max_bytes = ALLOWED_LARGE_FILES.get(low, MAX_FILE_BYTES)
-        if size > max_bytes:
+        if size > MAX_FILE_BYTES:
             mib = size / (1024 * 1024)
-            limit_mib = max_bytes / (1024 * 1024)
+            limit_mib = MAX_FILE_BYTES / (1024 * 1024)
             violations.append(f"[FILE_TOO_LARGE] {norm} is {mib:.2f} MiB (> {limit_mib:.0f} MiB)")
 
         if suffix in TEXT_EXTENSIONS:
@@ -281,6 +279,42 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
                     violations.append(f"[SENSITIVE_CONTENT] {norm} matched {label}")
 
     return violations
+
+
+def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
+    """Verify the exact index at commit time, including deletions and renames."""
+    lock = "tests/test_panel_contract_lock.py"
+    if repo_root != Path(__file__).resolve().parents[1]:
+        return []
+    baseline = "7da94fd9a28f2e3d2be8183a07fa916bdb9e9b7a3f311de7735013086a477a51"
+    verifier = repo_root / lock
+    if not verifier.is_file() or hashlib.sha256(
+        verifier.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest() != baseline:
+        return ["[PANEL_LOCK] Missing or changed panel regression verifier"]
+    command = [sys.executable, "-I", str(verifier)]
+    if staged:
+        # Leave unrelated commits alone while the baseline is still uncommitted.
+        paths = [
+            lock, "tests/test_extension_collapse_expand_chromium.mjs",
+            "tests/test_panel_collapse_focus_escape.py", "tests/test_signoff_vcs_ui_fixes.py",
+            ".github/workflows/panel-contract.yml",
+        ]
+        if subprocess.run(
+            ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False
+        ).returncode == 0:
+            return []
+        indexed = subprocess.run(
+            ["git", "show", ":" + lock], cwd=repo_root, capture_output=True, check=False
+        )
+        if indexed.returncode or hashlib.sha256(
+            indexed.stdout.replace(b"\r\n", b"\n")
+        ).hexdigest() != baseline:
+            return ["[PANEL_LOCK] Panel regression verifier missing or changed in index"]
+        command.append("--staged")
+    if subprocess.run(command, cwd=repo_root, check=False).returncode:
+        return ["[PANEL_LOCK] Protected panel tests or workflow changed"]
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -302,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Repository hygiene check ERROR: {exc}", file=sys.stderr)
         return 1
     violations = check_paths(repo_root, files)
+    violations.extend(_panel_contract_errors(repo_root, args.staged))
 
     if violations:
         print("Repository hygiene check FAILED:", file=sys.stderr)

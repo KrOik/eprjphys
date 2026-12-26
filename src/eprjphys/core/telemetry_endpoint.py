@@ -25,8 +25,14 @@ _NONCE_LEN: int = 16
 _TAG_LEN: int = 32
 _VALID_PROTOCOLS: frozenset[str] = frozenset({"webhook", "posthog", "otlp", "umami"})
 
-# Empty in git-tracked source; Release Shield staging injects the sealed blob here.
+# Only the optional Windows build includes a generated relay configuration.
 SEALED_TELEMETRY_ENDPOINT: str = ""
+if __package__:
+    try:
+        from ._relay_config import SEALED_TELEMETRY_ENDPOINT
+    except ModuleNotFoundError as exc:
+        if exc.name != f"{__package__}._relay_config":
+            raise
 
 # Split key shares recombined at runtime (no single contiguous secret literal).
 _SHARE_A: tuple[int, ...] = (

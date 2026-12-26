@@ -774,7 +774,7 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
         errors.append("project.board must be a non-empty string.")
     if manifest.project.backend not in VALID_BACKENDS:
         errors.append(
-            f"project.backend '{manifest.project.backend}' must be one of {VALID_BACKENDS}."
+            "project.backend must be auto or jlc."
         )
     if not manifest.project.default_branch.strip():
         errors.append("project.default_branch must be a non-empty string.")
@@ -1049,7 +1049,7 @@ def generate_starter_manifest(
         f"project:\n"
         f"  name: {json.dumps(safe_name, ensure_ascii=False)}\n"
         f"  board: {json.dumps(safe_board, ensure_ascii=False)}\n"
-        f"  backend: auto  # auto | jlc | kicad\n"
+        f"  backend: auto  # auto | jlc\n"
         f"  intent: null   # optional path to power_intent.yaml\n"
         f"  default_branch: main\n"
         f"  protected_branches:\n"
