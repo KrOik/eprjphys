@@ -29,7 +29,8 @@ from typing import Any, Literal
 
 from eprjphys import __version__
 from eprjphys.server.build_info import get_abi_fingerprint
-from eprjphys.server.engine_upgrade import (
+from eprjphys.server.daemon_runtime import (
+    DAEMON_SERVICE_NAME,
     clean_display_version,
     default_runtime_dir,
     parse_semver_tuple,
@@ -37,7 +38,6 @@ from eprjphys.server.engine_upgrade import (
     upgrade_file_lock,
 )
 
-DAEMON_SERVICE_NAME: str = "eprjphys-daemon"
 DEFAULT_DAEMON_HOST: str = "127.0.0.1"
 DEFAULT_DAEMON_PORT: int = 49620
 CONTROL_STOP_HEADER: str = "X-EprjPhys-Control"
@@ -624,6 +624,7 @@ def require_compatible(
     cfg: DaemonConfig,
     *,
     expected_abi: str | None = None,
+    expected_version: str | None = None,
     check_mcp: bool = True,
     for_rollover: bool = False,
 ) -> None:
@@ -657,7 +658,7 @@ def require_compatible(
             "Legacy daemon requires an upgrade. Run eprjphys daemon start.",
             code="DAEMON_ABI_MISMATCH",
         )
-    if not _abi_matches(st, expected_abi):
+    if not _abi_matches(st, expected_abi, expected_version=expected_version):
         raise DaemonError(
             f"Daemon ABI mismatch at {cfg.base_url}. Expected {expected_abi!r}, "
             f"received {data.get('abi_fingerprint')!r}. "
@@ -750,6 +751,7 @@ def start(
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
     expected_abi: str | None = None,
+    expected_version: str | None = None,
 ) -> DaemonStatus:
     from .lifecycle import startup_lock
 
@@ -762,26 +764,43 @@ def start(
             env=env,
             spawner=spawner,
             expected_abi=expected_abi,
+            expected_version=expected_version,
         )
 
 
-def _abi_matches(st: DaemonStatus, expected_abi: str | None) -> bool:
+def _abi_matches(
+    st: DaemonStatus,
+    expected_abi: str | None,
+    *,
+    expected_version: str | None = None,
+) -> bool:
     if expected_abi is None:
         return True
     payload = st.payload or {}
     found = payload.get("abi_fingerprint")
+    target_ver = clean_display_version(
+        __version__ if expected_version is None else expected_version
+    ).removesuffix("-dev")
+    found_ver = clean_display_version(st.version).removesuffix("-dev") if st.version else ""
     return (
         isinstance(found, str)
         and found == expected_abi
-        and (not st.version or st.version.removesuffix("-dev") == __version__.removesuffix("-dev"))
+        and (not st.version or found_ver == target_ver)
     )
 
 
-def _needs_rollover(st: DaemonStatus, target_abi: str | None) -> bool:
+def _needs_rollover(
+    st: DaemonStatus,
+    target_abi: str | None,
+    *,
+    expected_version: str | None = None,
+) -> bool:
     if target_abi is None:
         return False
     data = st.payload or {}
-    return not _abi_matches(st, target_abi) or bool(data.get("draining"))
+    return not _abi_matches(st, target_abi, expected_version=expected_version) or bool(
+        data.get("draining")
+    )
 
 
 def _start_locked(
@@ -793,6 +812,7 @@ def _start_locked(
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
     expected_abi: str | None = None,
+    expected_version: str | None = None,
 ) -> DaemonStatus:
     """Start the detached daemon (idempotent via OS TCP bind arbitration) and wait until ready."""
     cfg = config if config is not None else DaemonConfig(host=host, port=port)
@@ -800,7 +820,12 @@ def _start_locked(
     initial = status(cfg)
     if initial.state == "running":
         if cfg.extra_args or "mcp_enabled" in (initial.payload or {}) or expected_abi is not None:
-            require_compatible(initial, cfg, expected_abi=expected_abi)
+            require_compatible(
+                initial,
+                cfg,
+                expected_abi=expected_abi,
+                expected_version=expected_version,
+            )
         return initial
     if initial.state == "foreign_port":
         raise DaemonPortOccupiedError(
@@ -829,7 +854,12 @@ def _start_locked(
                 or cfg.extra_args
                 or "mcp_enabled" in (last_status.payload or {})
             ):
-                require_compatible(last_status, cfg, expected_abi=expected_abi)
+                require_compatible(
+                    last_status,
+                    cfg,
+                    expected_abi=expected_abi,
+                    expected_version=expected_version,
+                )
             return last_status
         if last_status.state == "foreign_port" and (
             last_status.http_status is not None or last_status.service is not None
@@ -1195,6 +1225,17 @@ def _orphaned_reads(probe: DaemonStatus) -> list[str]:
     return ids
 
 
+def _reclaimable_reads(probe: DaemonStatus) -> bool:
+    """Queue age alone cannot establish that an active client abandoned a solve."""
+    if not _orphaned_reads(probe):
+        return False
+    jobs = (probe.payload or {})["jobs"]
+    return not jobs["queued"] and all(
+        item.get("is_stuck") or item.get("cancelling") or item.get("subscribers") == 0
+        for item in jobs["items"]
+    )
+
+
 def _cancel_orphaned_reads(cfg: DaemonConfig, probe: DaemonStatus, instance: str) -> None:
     ids = _orphaned_reads(probe)
     if not ids or _legacy_status(probe.payload or {}):
@@ -1342,17 +1383,26 @@ def _drain_and_rollover_locked(
     expected_abi: str,
     expected_instance: str,
     drain_timeout_s: float,
+    expected_version: str | None = None,
     command: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
+    defer_if_busy: bool = False,
     force_reclaim_stuck: bool = False,
     runtime_dir: Path | None = None,
 ) -> DaemonStatus:
     """Gracefully drain an older-ABI daemon, wait for port release, and spawn updated ABI."""
     with upgrade_file_lock(cfg.port, runtime_dir=runtime_dir, timeout_s=30.0):
         current = status(cfg)
-        if current.state == "running" and not _needs_rollover(current, expected_abi):
-            require_compatible(current, cfg, expected_abi=expected_abi)
+        if current.state == "running" and not _needs_rollover(
+            current, expected_abi, expected_version=expected_version
+        ):
+            require_compatible(
+                current,
+                cfg,
+                expected_abi=expected_abi,
+                expected_version=expected_version,
+            )
             return current
         if current.state == "foreign_port":
             raise DaemonPortOccupiedError(
@@ -1365,6 +1415,18 @@ def _drain_and_rollover_locked(
         if current.state == "running":
             _require_instance(current, expected_instance)
             require_compatible(current, cfg, for_rollover=True)
+            # Drain is irreversible on older engines. Leave them available while
+            # an automatic upgrade waits for requests outside the job queue.
+            if defer_if_busy and not _is_daemon_quiescent(current):
+                raise DaemonStopRefusedError(
+                    "Engine is busy. Deferring upgrade before drain.", code="DAEMON_BUSY"
+                )
+            if (
+                force_reclaim_stuck
+                and not _is_daemon_quiescent(current)
+                and not _reclaimable_reads(current)
+            ):
+                raise DaemonStopRefusedError("Detached tasks changed.", code="DAEMON_BUSY")
             previous_process = _engine_process(current)
             prev_create_time: float | None = None
             if previous_process is not None:
@@ -1373,7 +1435,9 @@ def _drain_and_rollover_locked(
                 except Exception:
                     prev_create_time = None
             data = current.payload or {}
-            if not data.get("draining") and not _legacy_status(data):
+            # Automatic handoff uses /control/stop as an atomic idle check.
+            # Another request can arrive after status() and before stop().
+            if not defer_if_busy and not data.get("draining") and not _legacy_status(data):
                 result = drain(cfg, expected_instance=expected_instance)
                 if not result["ok"] and not result.get("unsupported"):
                     raise DaemonError(
@@ -1381,7 +1445,7 @@ def _drain_and_rollover_locked(
                         code="DRAIN_FAILED",
                     )
             drain_deadline = time.monotonic() + max(0.1, float(drain_timeout_s))
-            while True:
+            while not defer_if_busy:
                 probe = status(cfg)
                 _require_instance(probe, expected_instance)
                 if _is_daemon_quiescent(probe):
@@ -1403,6 +1467,8 @@ def _drain_and_rollover_locked(
                     break
                 except (DaemonStopRefusedError, DaemonError) as exc:
                     err_code = getattr(exc, "code", "STOP_FAILED")
+                    if defer_if_busy and err_code == "DAEMON_BUSY":
+                        raise
                     if err_code == "DAEMON_BUSY" and time.monotonic() < stop_retry_deadline:
                         time.sleep(min(cfg.poll_interval_s, 0.1))
                         continue
@@ -1417,6 +1483,7 @@ def _drain_and_rollover_locked(
                         previous_process is not None
                         and latest.pid == previous_process.pid
                         and not _has_active_write_or_uncertain(latest)
+                        and (not defer_if_busy or _is_daemon_quiescent(latest))
                         and (
                             err_code
                             in {
@@ -1428,8 +1495,7 @@ def _drain_and_rollover_locked(
                             or (
                                 err_code == "DAEMON_BUSY"
                                 and (
-                                    force_reclaim_stuck
-                                    or bool(_orphaned_reads(latest))
+                                    bool(_orphaned_reads(latest))
                                     or _is_daemon_quiescent(latest)
                                 )
                             )
@@ -1488,9 +1554,15 @@ def _drain_and_rollover_locked(
             env=env,
             spawner=spawner,
             expected_abi=expected_abi,
+            expected_version=expected_version,
         )
         if cfg.mcp_profile is not None:
-            require_compatible(started, cfg, expected_abi=expected_abi)
+            require_compatible(
+                started,
+                cfg,
+                expected_abi=expected_abi,
+                expected_version=expected_version,
+            )
         return started
 
 
@@ -1529,6 +1601,8 @@ def _run_deferred_rollover_loop(
                     started = ensure_daemon(
                         replace(cfg, mcp_profile=None),
                         expected_abi=target_abi,
+                        defer_if_busy=True,
+                        _watching_instance=expected_instance,
                         runtime_dir=rdir,
                         spawner=spawner,
                         command=command,
@@ -1539,24 +1613,28 @@ def _run_deferred_rollover_loop(
                     return {"ok": False, "switched": False, "reason": probe.state}
                 if not _needs_rollover(probe, target_abi):
                     return {"ok": True, "switched": False, "reason": "already_updated"}
-                if (
-                    expected_instance is not None
-                    and (probe.payload or {}).get("instance_id") != expected_instance
-                ):
-                    if not _needs_rollover(probe, target_abi):
-                        return {"ok": True, "switched": False, "reason": "replaced_compatible"}
-                    expected_instance = str((probe.payload or {}).get("instance_id") or "") or None
+                instance = (probe.payload or {}).get("instance_id")
+                if expected_instance is not None and instance != expected_instance:
+                    return {"ok": False, "switched": False, "reason": "instance_changed"}
 
                 if _is_daemon_quiescent(probe):
-                    started = ensure_daemon(
-                        replace(cfg, mcp_profile=None),
-                        expected_abi=target_abi,
-                        drain_timeout_s=2.0,
-                        runtime_dir=rdir,
-                        spawner=spawner,
-                        command=command,
-                        env=env,
-                    )
+                    try:
+                        started = ensure_daemon(
+                            replace(cfg, mcp_profile=None),
+                            expected_abi=target_abi,
+                            drain_timeout_s=2.0,
+                            defer_if_busy=True,
+                            _watching_instance=instance,
+                            runtime_dir=rdir,
+                            spawner=spawner,
+                            command=command,
+                            env=env,
+                        )
+                    except DaemonStopRefusedError as exc:
+                        if exc.code != "DAEMON_BUSY":
+                            raise
+                        time.sleep(poll_interval_s)
+                        continue
                     return {"ok": True, "switched": True, "version": started.version}
 
                 # Track stuck/wedged non-write jobs so updates never deadlock forever.
@@ -1576,15 +1654,18 @@ def _run_deferred_rollover_loop(
                     for it in (items or ())
                 )
                 stuck_elapsed = (now - unchanged_since) >= max(0.2, float(stuck_timeout_s))
-                if (any_marked_stuck or stuck_elapsed) and not _has_active_write_or_uncertain(
-                    probe
-                ):
+                # An empty scheduler does not identify an outstanding HTTP request
+                # as a stuck computation. Never force a switch on that basis.
+                # Job IDs stay constant throughout normal solves and queueing.
+                # Only detached reads without other work qualify for recovery.
+                if (any_marked_stuck or stuck_elapsed) and _reclaimable_reads(probe):
                     if expected_instance:
                         _cancel_orphaned_reads(cfg, probe, expected_instance)
                     started = ensure_daemon(
                         replace(cfg, mcp_profile=None),
                         expected_abi=target_abi,
                         drain_timeout_s=0.5,
+                        _watching_instance=instance,
                         force_reclaim_stuck=True,
                         runtime_dir=rdir,
                         spawner=spawner,
@@ -1714,9 +1795,11 @@ def ensure_daemon(
     env: Mapping[str, str] | None = None,
     spawner: Callable[[Sequence[str], Path, Mapping[str, str] | None], Any] | None = None,
     expected_abi: str | None = None,
+    expected_version: str | None = None,
     check_abi: bool = True,
     drain_timeout_s: float = DEFAULT_DRAIN_TIMEOUT_S,
     defer_if_busy: bool = False,
+    _watching_instance: str | None = None,
     force_reclaim_stuck: bool = False,
     runtime_dir: Path | None = None,
 ) -> DaemonStatus:
@@ -1737,22 +1820,33 @@ def ensure_daemon(
 
     with endpoint_lock:
         current = status(cfg)
+        _require_instance(current, _watching_instance)
         if current.state == "running":
             can_rollover = True
             if cfg.mcp_profile is not None and spawner is None and _engine_process(current) is None:
                 # Embedded in-process test hosts cannot terminate and replace themselves.
                 can_rollover = False
-            if expected_abi is None and is_running_daemon_newer(current):
-                # Never auto-downgrade a strictly newer running daemon from an older global CLI.
+            implicit_caller_abi = expected_version is None and (
+                expected_abi is None or expected_abi == get_abi_fingerprint()
+            )
+            if implicit_caller_abi and is_running_daemon_newer(current):
+                # Never auto-downgrade a strictly newer running daemon from an older global CLI/MCP.
                 can_rollover = False
 
-            if not can_rollover or not _needs_rollover(current, target_abi):
+            if not can_rollover or not _needs_rollover(
+                current, target_abi, expected_version=expected_version
+            ):
                 if (
                     target_abi is not None
                     or cfg.extra_args
                     or "mcp_enabled" in (current.payload or {})
                 ):
-                    require_compatible(current, cfg, expected_abi=target_abi)
+                    require_compatible(
+                        current,
+                        cfg,
+                        expected_abi=target_abi,
+                        expected_version=expected_version,
+                    )
                 return current
             assert target_abi is not None
             rollover_cfg = (
@@ -1769,16 +1863,18 @@ def ensure_daemon(
                     return _drain_and_rollover_locked(
                         rollover_cfg,
                         expected_abi=target_abi,
+                        expected_version=expected_version,
                         expected_instance=instance_id,
                         drain_timeout_s=drain_timeout_s,
                         command=command,
                         env=env,
                         spawner=spawner,
+                        defer_if_busy=defer_if_busy,
                         force_reclaim_stuck=force_reclaim_stuck,
                         runtime_dir=runtime_dir,
                     )
             except DaemonStopRefusedError as exc:
-                if defer_if_busy and exc.code == "DAEMON_BUSY":
+                if defer_if_busy and not _watching_instance and exc.code == "DAEMON_BUSY":
                     schedule_deferred_rollover(
                         replace(rollover_cfg, mcp_profile=None),
                         expected_abi=target_abi,
@@ -1797,9 +1893,15 @@ def ensure_daemon(
             env=env,
             spawner=spawner,
             expected_abi=target_abi,
+            expected_version=expected_version,
         )
         if cfg.mcp_profile is not None:
-            require_compatible(started, cfg, expected_abi=target_abi)
+            require_compatible(
+                started,
+                cfg,
+                expected_abi=target_abi,
+                expected_version=expected_version,
+            )
         return started
 
 

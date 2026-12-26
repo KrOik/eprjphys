@@ -6,6 +6,7 @@ import binascii
 import contextlib
 import json
 import re
+import threading
 import uuid
 import zipfile
 from collections.abc import Mapping
@@ -94,6 +95,8 @@ class _BridgeRequestHandler(
     BaseHTTPRequestHandler,
 ):
     server: BridgeServer
+    # Limit idle socket I/O, not computation time or long-lived MCP streams.
+    post_io_timeout_s = 60.0
 
     def log_message(self, fmt: str, *args: Any) -> None:
         if not self.server.quiet:
@@ -252,6 +255,13 @@ class _BridgeRequestHandler(
         return b"".join(chunks)
 
     def _read_body(self) -> bytes:
+        try:
+            return self._read_body_bytes()
+        except TimeoutError as exc:
+            self.close_connection = True
+            raise BridgeValidationError("Request body timed out.") from exc
+
+    def _read_body_bytes(self) -> bytes:
         transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
         if "chunked" in transfer_encoding:
             return self._read_chunked_body()
@@ -268,7 +278,10 @@ class _BridgeRequestHandler(
             raise OverflowError(
                 f"Request body ({length} bytes) exceeds limit ({self.server.max_body_bytes} bytes)."
             )
-        return self.rfile.read(length) if length > 0 else b""
+        body = self.rfile.read(length) if length > 0 else b""
+        if len(body) != length:
+            raise BridgeValidationError("Incomplete request body.")
+        return body
 
     def _decode_json_object(self, body: bytes, *, allow_empty: bool = False) -> dict[str, Any]:
         if not body:
@@ -865,14 +878,19 @@ class _BridgeRequestHandler(
             admitted = not life.stopping and (not life.draining or control)
             if admitted:
                 life.active += 1
+                if not control or path in _MCP_PATHS:
+                    life.work_posts.add(threading.current_thread())
         if not admitted:
             self._reject_draining()
             return
         try:
+            if path not in _MCP_PATHS:
+                self.connection.settimeout(self.post_io_timeout_s)
             self._with_vault(self._serve_post)
         finally:
             with life.lock:
                 life.active -= 1
+                life.work_posts.discard(threading.current_thread())
 
     def _serve_post(self) -> None:
         raw_path = urlparse(self.path).path.rstrip("/") or "/"
@@ -948,10 +966,7 @@ class _BridgeRequestHandler(
                     return
                 data = self._decode_json_object(body, allow_empty=True)
                 self.server.scheduler.enforce_deadlines()
-                life = self.server.life
-                with life.lock:
-                    other_inflight = max(0, life.active - 1) > 0
-                busy_now = self.server.is_busy_for_upgrade() or other_inflight
+                busy_now = self.server.is_busy_for_upgrade()
                 try:
                     payload = self.server.upgrade_coordinator.handle_upgrade(
                         data, busy_now=busy_now
@@ -1001,8 +1016,7 @@ class _BridgeRequestHandler(
                     status_code, payload = validate_stop_request(
                         self.headers,
                         active_plans=self.server.active_plans,
-                        pending_requests=self.server.pending_requests_count()
-                        + max(0, life.active - 1),
+                        pending_requests=self.server.pending_requests_count(),
                         has_uncertain=self.server.has_uncertain_state(),
                     )
                     if status_code == int(HTTPStatus.OK):

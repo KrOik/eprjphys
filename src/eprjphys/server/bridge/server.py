@@ -165,7 +165,7 @@ class BridgeServer(ThreadingHTTPServer):
             self.layout_audit_cache = _LayoutAuditCache(**cache_options)
         self._state_lock = threading.Lock()
         self._active_request_tokens: set[object] = set()
-        self._job_request_tokens: dict[str, object] = {}
+        self._job_request_tokens: dict[str, tuple[object, threading.Thread]] = {}
         self.scheduler = Scheduler(
             on_reclaim=self._on_scheduler_job_reclaimed,
             on_job_start=self._on_scheduler_job_started,
@@ -609,14 +609,18 @@ class BridgeServer(ThreadingHTTPServer):
         tok = _current_request_token.get()
         if tok is not None:
             with self._state_lock:
-                self._job_request_tokens[job.id] = tok
+                self._job_request_tokens[job.id] = (tok, threading.current_thread())
 
     def _on_scheduler_job_reclaimed(self, job: Job) -> None:
         with self._state_lock:
-            tok = self._job_request_tokens.pop(job.id, None)
-            if tok is not None:
+            owner = self._job_request_tokens.pop(job.id, None)
+            if owner is not None:
+                tok, thread = owner
                 self._active_request_tokens.discard(tok)
                 self._last_active_request_mono = time.monotonic()
+        if owner is not None:
+            with self.life.lock:
+                self.life.work_posts.discard(thread)
 
     @property
     def active_requests(self) -> int:
@@ -624,6 +628,8 @@ class BridgeServer(ThreadingHTTPServer):
             return len(self._active_request_tokens)
 
     def pending_requests_count(self) -> int:
+        with self.life.lock:
+            admitted = len(self.life.work_posts)
         with self._state_lock:
             active_http = len(self._active_request_tokens)
         with self._ci_jobs_lock:
@@ -631,7 +637,7 @@ class BridgeServer(ThreadingHTTPServer):
         jobs = self.scheduler.snapshot()
         return (
             max(
-                active_http, jobs["running"] + jobs["queued"],
+                admitted, active_http, jobs["running"] + jobs["queued"],
                 getattr(self.solver_runner, "active_workers", 0), self.coordinator.pending_count,
             )
             + async_ci + self.lease_manager.pending_count()
@@ -661,7 +667,7 @@ class BridgeServer(ThreadingHTTPServer):
             _current_request_token.reset(ctx_tok)
             with self._state_lock:
                 self._active_request_tokens.discard(tok)
-                stale_jobs = [k for k, v in self._job_request_tokens.items() if v is tok]
+                stale_jobs = [k for k, v in self._job_request_tokens.items() if v[0] is tok]
                 for k in stale_jobs:
                     self._job_request_tokens.pop(k, None)
                 self._last_active_request_mono = time.monotonic()

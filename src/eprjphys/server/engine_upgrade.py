@@ -31,6 +31,21 @@ from typing import TYPE_CHECKING, Any, Literal
 import psutil
 
 from eprjphys.server.build_info import get_abi_fingerprint
+from eprjphys.server.daemon_runtime import (
+    DAEMON_SERVICE_NAME,
+    EngineUpgradeError,
+    default_runtime_dir,
+    has_uri_launcher_registered,
+    parse_semver_tuple,
+    terminate_verified_daemon_tree,
+    upgrade_file_lock,
+)
+from eprjphys.server.daemon_runtime import (
+    EngineUpgradeLockBusyError as EngineUpgradeLockBusyError,
+)
+from eprjphys.server.daemon_runtime import (
+    clean_display_version as clean_display_version,
+)
 from eprjphys.server.release_trust import (
     ATTESTATION_FILENAME,
     compute_bytes_sha256,
@@ -48,28 +63,10 @@ LAST_UPDATE_ERROR_FILE: str = "last-update-error.json"
 InstallKind = Literal["editable", "wheel", "frozen"]
 UpgradeState = Literal["NOOP", "STAGING", "DEFERRED", "SWITCHING"]
 
-_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_WHEEL_FILENAME_RE = re.compile(r"^eprjphys-[0-9A-Za-z._+-]+\.whl$")
 _MIN_WHEEL_BYTES: int = 1024
 _MAX_WHEEL_BYTES: int = 64 * 1024 * 1024  # 64 MiB
-
-
-class EngineUpgradeError(RuntimeError):
-    """Base error for engine upgrade validation, locking, or staging."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str = "UPGRADE_FAILED",
-        user_message: str = "引擎后台更新未能完成，已保留当前可用版本。",
-        http_status: int = 400,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.user_message = user_message
-        self.http_status = http_status
 
 
 class UpgradePackageInvalidError(EngineUpgradeError):
@@ -82,49 +79,6 @@ class UpgradePackageInvalidError(EngineUpgradeError):
             user_message="引擎更新包完整性校验未通过，已保留当前可用版本。",
             http_status=400,
         )
-
-
-class EngineUpgradeLockBusyError(EngineUpgradeError):
-    """Raised when another process holds an active non-stale upgrade lock past timeout."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(
-            message,
-            code="UPGRADE_LOCK_BUSY",
-            user_message="另一个本地引擎更新任务正在执行，请稍候自动完成。",
-            http_status=409,
-        )
-
-
-def default_runtime_dir() -> Path:
-    """Return per-user runtime state directory (`%LOCALAPPDATA%/eprjphys/runtime` or `~/.cache`)."""
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
-        return base / "eprjphys" / "runtime"
-    xdg = os.environ.get("XDG_CACHE_HOME")
-    base = Path(xdg) if xdg else (Path.home() / ".cache")
-    return base / "eprjphys" / "runtime"
-
-
-def parse_semver_tuple(version: str | None) -> tuple[int, int, int] | None:
-    """Parse `(major, minor, patch)` from a version string like `'0.4.2-dev+abc'`."""
-    if not isinstance(version, str):
-        return None
-    match = _SEMVER_RE.match(version.strip())
-    if not match:
-        return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-
-
-def clean_display_version(version: str | None, base_version: str | None = None) -> str:
-    """Return a clean user-facing version (`0.4.2` or `0.4.2-dev`) without build stamps."""
-    raw = (version or base_version or "").strip()
-    if not raw:
-        return "0.0.0"
-    no_stamp = raw.split("+", 1)[0].strip()
-    if no_stamp.startswith(("v", "V")) and len(no_stamp) > 1 and no_stamp[1].isdigit():
-        no_stamp = no_stamp[1:]
-    return no_stamp or "0.0.0"
 
 
 def detect_install_kind(pkg_dir: Path | None = None) -> InstallKind:
@@ -150,7 +104,11 @@ def read_installed_wheel_sha256(
     resolved_pkg = (
         pkg_dir if pkg_dir is not None else Path(__file__).resolve().parent.parent
     ).resolve()
-    candidates = [resolved_pkg / INSTALLED_WHEEL_MARKER]
+    candidates: list[Path] = []
+    parent_dir = resolved_pkg.parent
+    if parent_dir.is_dir():
+        for dist_dir in sorted(parent_dir.glob("eprjphys-*.dist-info")):
+            candidates.append(dist_dir / INSTALLED_WHEEL_MARKER)
     rdir = runtime_dir if runtime_dir is not None else default_runtime_dir()
     candidates.append(rdir / "installed-wheel.json")
     for marker in candidates:
@@ -213,27 +171,6 @@ def record_last_update_error(
         _atomic_write_json(rdir / LAST_UPDATE_ERROR_FILE, payload)
 
 
-def has_uri_launcher_registered() -> bool:
-    """Return True if Windows `eprjphys://` per-user URI protocol points to an existing exe."""
-    if os.name != "nt":
-        return False
-    try:
-        import winreg
-
-        with winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Classes\eprjphys\shell\open\command",
-        ) as key:
-            raw_cmd, _ = winreg.QueryValueEx(key, "")
-        if not isinstance(raw_cmd, str) or not raw_cmd.strip():
-            return False
-        cmd = raw_cmd.strip()
-        exe_str = cmd[1:].split('"', 1)[0] if cmd.startswith('"') else cmd.split(None, 1)[0]
-        return bool(exe_str) and Path(exe_str).is_file()
-    except OSError:
-        return False
-
-
 def validate_upgrade_request(headers: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
     """Validate CSRF headers for `POST /control/upgrade` (no Origin + control header)."""
     normalized = {
@@ -281,110 +218,6 @@ def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
         "utf-8"
     )
     _atomic_write_bytes(target, raw)
-
-
-def _is_lock_owner_alive(
-    meta: Mapping[str, Any],
-    *,
-    now_epoch: float,
-    stale_after_s: float,
-) -> bool:
-    acquired_at = meta.get("acquired_at")
-    if isinstance(acquired_at, (int, float)) and (now_epoch - float(acquired_at)) > stale_after_s:
-        return False
-    pid = meta.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    if pid == os.getpid():
-        return True
-    try:
-        proc = psutil.Process(pid)
-        if not proc.is_running():
-            return False
-        recorded_ct = meta.get("create_time")
-        ct_drift = (
-            isinstance(recorded_ct, (int, float))
-            and abs(proc.create_time() - float(recorded_ct)) > 1.0
-        )
-        return not ct_drift
-    except (psutil.Error, OSError):
-        return False
-
-
-@contextlib.contextmanager
-def upgrade_file_lock(
-    port: int,
-    *,
-    runtime_dir: Path | None = None,
-    timeout_s: float = 30.0,
-    stale_after_s: float = 120.0,
-    poll_interval_s: float = 0.05,
-):
-    """Cross-process single-flight lockfile with PID + create_time + age stale-lock recovery."""
-    rdir = runtime_dir if runtime_dir is not None else default_runtime_dir()
-    rdir.mkdir(parents=True, exist_ok=True)
-    lock_path = rdir / f"upgrade-{int(port)}.lock"
-    token = secrets.token_hex(8)
-    me_ct = 0.0
-    with contextlib.suppress(psutil.Error, OSError):
-        me_ct = psutil.Process(os.getpid()).create_time()
-    payload = json.dumps(
-        {
-            "pid": os.getpid(),
-            "create_time": me_ct,
-            "acquired_at": round(time.time(), 3),
-            "port": int(port),
-            "token": token,
-        },
-        separators=(",", ":"),
-    ).encode("utf-8")
-
-    deadline = time.monotonic() + max(0.05, float(timeout_s))
-    acquired = False
-    while True:
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                os.write(fd, payload)
-            finally:
-                os.close(fd)
-            acquired = True
-            break
-        except FileExistsError:
-            now_epoch = time.time()
-            stale = False
-            try:
-                stat = lock_path.stat()
-                raw_text = lock_path.read_text(encoding="utf-8")
-                meta = json.loads(raw_text) if raw_text.strip() else None
-                if isinstance(meta, dict):
-                    stale = not _is_lock_owner_alive(
-                        meta, now_epoch=now_epoch, stale_after_s=stale_after_s
-                    )
-                else:
-                    stale = (now_epoch - stat.st_mtime) >= 1.5
-            except (OSError, ValueError):
-                with contextlib.suppress(OSError):
-                    stale = (now_epoch - lock_path.stat().st_mtime) >= 1.5
-            if stale:
-                with contextlib.suppress(OSError):
-                    lock_path.unlink(missing_ok=True)
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise EngineUpgradeLockBusyError(
-                    f"Timed out after {timeout_s:.1f}s waiting for engine upgrade lock {lock_path}."
-                ) from None
-            time.sleep(min(poll_interval_s, max(0.01, remaining)))
-
-    try:
-        yield lock_path
-    finally:
-        if acquired:
-            with contextlib.suppress(OSError, ValueError):
-                current = json.loads(lock_path.read_text(encoding="utf-8"))
-                if isinstance(current, dict) and current.get("token") == token:
-                    lock_path.unlink(missing_ok=True)
 
 
 def _validate_zip_member_path(name: str) -> None:
@@ -772,7 +605,10 @@ def unpack_verified_wheel_to_site_packages(
             "pkg_dir": str((site_packages_dir / "eprjphys").resolve()),
             "installed_at": round(time.time(), 3),
         }
-        _atomic_write_json(staged_pkg / INSTALLED_WHEEL_MARKER, marker_payload)
+        # Store marker inside `.dist-info/` (never inside `eprjphys/`) so Ed25519
+        # `release-attestation.json` exact-set package verification remains 100% intact.
+        for dist_dir in sorted(stage_root.glob("eprjphys-*.dist-info")):
+            _atomic_write_json(dist_dir / INSTALLED_WHEEL_MARKER, marker_payload)
 
         for item in sorted(stage_root.iterdir()):
             final_dest = site_packages_dir / item.name
@@ -856,80 +692,6 @@ def _run_preflight_import_check(target_python: str, timeout_s: float = 25.0) -> 
     if proc.returncode != 0:
         return (False, (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip())
     return (True, proc.stdout.strip())
-
-
-def terminate_verified_daemon_tree(
-    pid: int,
-    *,
-    recorded_create_time: float | None = None,
-    timeout_s: float = 5.0,
-) -> bool:
-    """Safely terminate a verified standalone `eprjphys` daemon PID (+ Windows venv shim parent)."""
-    if pid <= 0 or pid == os.getpid():
-        return False
-    try:
-        proc = psutil.Process(pid)
-        if not proc.is_running():
-            return True
-        if (
-            recorded_create_time is not None
-            and abs(proc.create_time() - recorded_create_time) > 1.0
-        ):
-            return False
-        if proc.username() != psutil.Process().username():
-            return False
-        argv = proc.cmdline()
-    except (psutil.Error, OSError):
-        return True
-
-    if "-m" not in argv:
-        return False
-    idx = argv.index("-m") + 1
-    if argv[idx : idx + 3] not in (
-        ["eprjphys", "daemon", "run"],
-        ["eprjphys", "engine", "foreground"],
-    ):
-        return False
-
-    shim_parent: psutil.Process | None = None
-    with contextlib.suppress(psutil.Error, OSError):
-        parent = proc.parent()
-        if (
-            parent is not None
-            and parent.pid != os.getpid()
-            and parent.username() == psutil.Process().username()
-        ):
-            p_argv = parent.cmdline()
-            if "-m" in p_argv:
-                p_idx = p_argv.index("-m") + 1
-                if p_argv[p_idx : p_idx + 3] == argv[idx : idx + 3]:
-                    shim_parent = parent
-
-    children: list[psutil.Process] = []
-    with contextlib.suppress(psutil.Error, OSError):
-        children = [c for c in proc.children(recursive=True) if c.pid != os.getpid()]
-
-    for target in (*children, proc):
-        with contextlib.suppress(psutil.Error, OSError):
-            target.terminate()
-
-    half_wait = max(0.2, min(3.0, float(timeout_s) * 0.6))
-    _, alive = psutil.wait_procs([*children, proc], timeout=half_wait)
-    for target in alive:
-        with contextlib.suppress(psutil.Error, OSError):
-            target.kill()
-    if alive:
-        psutil.wait_procs(alive, timeout=max(0.2, float(timeout_s) - half_wait))
-
-    if shim_parent is not None:
-        with contextlib.suppress(psutil.Error, OSError):
-            if shim_parent.is_running():
-                shim_parent.wait(timeout=0.5)
-        with contextlib.suppress(psutil.Error, OSError):
-            if shim_parent.is_running():
-                shim_parent.terminate()
-                shim_parent.wait(timeout=1.0)
-    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1047,6 +809,7 @@ def execute_switch_plan(
             lambda p, exp_abi: daemon_mod.start(
                 cfg,
                 expected_abi=exp_abi,
+                expected_version=p.target_version if exp_abi is not None else None,
             )
         )
         preflight = preflight_fn or _run_preflight_import_check
@@ -1147,41 +910,381 @@ def execute_switch_plan(
 
 
 _DETACHED_BOOTSTRAP_CODE: str = """
-import json, pathlib, sys
-plan_file = pathlib.Path(sys.argv[1])
-site_dir = sys.argv[2]
-plan_data = json.loads(plan_file.read_text(encoding="utf-8"))
-try:
-    plan_file.unlink(missing_ok=True)
-except OSError:
-    pass
-# Run outside the target package first if a wheel is being unpacked, so Windows holds zero
-# locks on any .pyd inside site-packages/eprjphys before backup/replace!
-import contextlib, os, secrets, shutil, subprocess, time, zipfile
+import contextlib
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
 
-def _wait_pid_exit(pid, timeout_s):
-    if not pid:
-        return
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+
+def _pid_alive(pid):
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x100000, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == 5
         try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        except PermissionError:
-            pass
-        time.sleep(0.05)
+            return kernel32.WaitForSingleObject(handle, 0) == 258
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
-_wait_pid_exit(plan_data.get("old_pid"), min(4.0, float(plan_data.get("stop_timeout_s", 8.0))))
-if site_dir and site_dir not in sys.path:
-    sys.path.insert(0, site_dir)
-from eprjphys.server.engine_upgrade import SwitchPlan, execute_switch_plan
-execute_switch_plan(SwitchPlan.from_dict(plan_data))
+
+def _terminate_pid(pid):
+    if not pid or pid <= 0 or int(pid) == os.getpid():
+        return
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            subprocess.run(
+                ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=5.0,
+                check=False,
+            )
+        return
+    with contextlib.suppress(OSError):
+        os.kill(int(pid), 15)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _pid_alive(pid):
+        time.sleep(0.05)
+    if _pid_alive(pid):
+        with contextlib.suppress(OSError):
+            os.kill(int(pid), 9)
+
+
+def _can_bind(host, port):
+    clean = "127.0.0.1" if host == "localhost" else host
+    family = socket.AF_INET6 if ":" in clean else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as s:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((clean, int(port)))
+            return True
+        except OSError:
+            return False
+
+
+def _atomic_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.part")
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _stdlib_lock(port, runtime_dir, timeout_s=30.0, stale_s=120.0):
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = runtime_dir / f"upgrade-{int(port)}.lock"
+    tok = secrets.token_hex(8)
+    payload = json.dumps(
+        {"pid": os.getpid(), "acquired_at": round(time.time(), 3), "port": int(port), "token": tok}
+    ).encode("utf-8")
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            stale = False
+            now = time.time()
+            with contextlib.suppress(OSError, ValueError):
+                meta = json.loads(lock_path.read_text(encoding="utf-8"))
+                owner_pid = meta.get("pid") if isinstance(meta, dict) else None
+                acq = float(meta.get("acquired_at", 0.0)) if isinstance(meta, dict) else 0.0
+                stale = (now - acq) > stale_s or not _pid_alive(owner_pid)
+            if stale:
+                with contextlib.suppress(OSError):
+                    lock_path.unlink(missing_ok=True)
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Upgrade lock busy")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            cur = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(cur, dict) and cur.get("token") == tok:
+                lock_path.unlink(missing_ok=True)
+
+
+def _backup_pkg(site_dir, backup_dir):
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(site_dir.iterdir()):
+        if item.name == "eprjphys" or (
+            item.name.startswith("eprjphys-") and item.name.endswith(".dist-info")
+        ):
+            os.replace(item, backup_dir / item.name)
+
+
+def _restore_pkg(site_dir, backup_dir):
+    for item in list(site_dir.iterdir()):
+        if item.name == "eprjphys" or (
+            item.name.startswith("eprjphys-") and item.name.endswith(".dist-info")
+        ):
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    item.unlink(missing_ok=True)
+    if backup_dir.is_dir():
+        for item in sorted(backup_dir.iterdir()):
+            os.replace(item, site_dir / item.name)
+
+
+def _unpack_wheel(wheel_path, site_dir, sha256_hex, target_ver, runtime_dir):
+    stage = site_dir / f".eprjphys_stage_{os.getpid()}_{secrets.token_hex(6)}"
+    try:
+        stage.mkdir(parents=True, exist_ok=False)
+        with zipfile.ZipFile(wheel_path, "r") as zf:
+            for member in zf.infolist():
+                name = member.filename
+                bad_name = (
+                    not name
+                    or "\\\\" in name
+                    or name.startswith("/")
+                    or ":" in name
+                    or ".." in name.split("/")
+                )
+                if bad_name:
+                    raise ValueError(f"Unsafe wheel path: {name!r}")
+                if member.is_dir() or name.endswith("/"):
+                    continue
+                parts = name.split("/")
+                if parts[0].endswith(".data"):
+                    if len(parts) >= 3 and parts[1] in ("purelib", "platlib"):
+                        name = "/".join(parts[2:])
+                    else:
+                        continue
+                dest = (stage / name).resolve()
+                if stage.resolve() not in dest.parents:
+                    raise ValueError(f"Traversal wheel target: {name!r}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(zf.read(member.filename))
+        marker = {
+            "sha256": sha256_hex.lower(),
+            "version": target_ver,
+            "pkg_dir": str((site_dir / "eprjphys").resolve()),
+            "installed_at": round(time.time(), 3),
+        }
+        for dist_dir in sorted(stage.glob("eprjphys-*.dist-info")):
+            _atomic_json(dist_dir / "_installed_wheel.json", marker)
+        for item in sorted(stage.iterdir()):
+            final = site_dir / item.name
+            if final.exists():
+                if final.is_dir():
+                    shutil.rmtree(final)
+                else:
+                    final.unlink()
+            os.replace(item, final)
+        with contextlib.suppress(OSError):
+            _atomic_json(runtime_dir / "installed-wheel.json", marker)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _spawn_and_verify(target_python, host, port, extra_args, start_timeout_s, exp_abi, exp_ver):
+    cmd = [
+        target_python, "-P", "-X", "utf8", "-m", "eprjphys",
+        "daemon", "run", "--host", host, "--port", str(port), *extra_args,
+    ]
+    log_path = pathlib.Path(os.environ.get("TEMP") or "/tmp") / f"eprjphys-daemon-{port}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    kw = {"stdin": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
+    else:
+        kw["start_new_session"] = True
+    with log_path.open("ab") as lf:
+        kw["stdout"] = lf
+        kw["stderr"] = subprocess.STDOUT
+        child = subprocess.Popen(cmd, **kw)
+    url_host = f"[{host}]" if ":" in host else host
+    url = f"http://{url_host}:{port}/status"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + max(2.0, float(start_timeout_s))
+    want_base = (exp_ver or "").split("+", 1)[0].lstrip("vV").removesuffix("-dev")
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            raise RuntimeError(f"Daemon exited early with code {child.returncode}")
+        try:
+            with opener.open(url, timeout=2.0) as resp:
+                if int(getattr(resp, "status", 200)) == 200:
+                    data = json.loads(resp.read(1048576).decode("utf-8"))
+                    is_daemon = (
+                        isinstance(data, dict)
+                        and data.get("service") == "eprjphys-daemon"
+                        and data.get("ok") is True
+                    )
+                    if is_daemon:
+                        if exp_abi and data.get("abi_fingerprint") != exp_abi:
+                            raise RuntimeError("Spawned daemon ABI mismatch")
+                        raw_ver = str(data.get("version") or "").split("+", 1)[0]
+                        got_ver = raw_ver.lstrip("vV").removesuffix("-dev")
+                        if want_base and got_ver and got_ver != want_base:
+                            raise RuntimeError(
+                                f"Spawned daemon version {got_ver!r} != {want_base!r}"
+                            )
+                        return child
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    with contextlib.suppress(Exception):
+        child.kill()
+    raise TimeoutError("Timed out waiting for upgraded daemon /status")
+
+
+def _main():
+    plan_file = pathlib.Path(sys.argv[1])
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError):
+        plan_file.unlink(missing_ok=True)
+    host = str(plan["host"])
+    port = int(plan["port"])
+    old_pid = plan.get("old_pid")
+    stop_timeout_s = max(1.0, float(plan.get("stop_timeout_s", 8.0)))
+    start_timeout_s = max(2.0, float(plan.get("start_timeout_s", 45.0)))
+    runtime_dir = pathlib.Path(plan["runtime_dir"])
+    target_python = str(plan["target_python"])
+    extra_args = [str(x) for x in (plan.get("daemon_extra_args") or ())]
+    site_dir = pathlib.Path(plan["site_packages_dir"]) if plan.get("site_packages_dir") else None
+    wheel_path = pathlib.Path(plan["staged_wheel_path"]) if plan.get("staged_wheel_path") else None
+    wheel_sha = str(plan["wheel_sha256"]) if plan.get("wheel_sha256") else None
+    target_ver = str(plan["target_version"])
+    exp_abi = str(plan["expected_abi"]) if plan.get("expected_abi") else None
+
+    with _stdlib_lock(port, runtime_dir, timeout_s=30.0):
+        if old_pid and int(old_pid) != os.getpid():
+            wait_end = time.monotonic() + stop_timeout_s
+            while time.monotonic() < wait_end:
+                if not _pid_alive(old_pid) and _can_bind(host, port):
+                    break
+                time.sleep(0.05)
+            if _pid_alive(old_pid):
+                _terminate_pid(old_pid)
+        bind_end = time.monotonic() + stop_timeout_s
+        while not _can_bind(host, port):
+            if time.monotonic() >= bind_end:
+                _atomic_json(
+                    runtime_dir / "last-update-error.json",
+                    {
+                        "code": "ROLLOVER_PORT_STUCK",
+                        "message_zh": "旧版后台引擎未及时释放本地端口，请稍后重试。",
+                        "at": round(time.time(), 3),
+                    },
+                )
+                return 1
+            time.sleep(0.05)
+
+        if site_dir is not None and wheel_path is not None and wheel_sha is not None:
+            backup_dir = site_dir / f".eprjphys_backup_{os.getpid()}_{secrets.token_hex(6)}"
+            try:
+                _backup_pkg(site_dir, backup_dir)
+                _unpack_wheel(wheel_path, site_dir, wheel_sha, target_ver, runtime_dir)
+                imp_stmt = (
+                    "import eprjphys, eprjphys.server.daemon, eprjphys.server.http_bridge"
+                )
+                pf = subprocess.run(
+                    [target_python, "-P", "-X", "utf8", "-c", imp_stmt],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=25.0,
+                    check=False,
+                )
+                if pf.returncode != 0:
+                    raise RuntimeError(
+                        pf.stderr or pf.stdout or f"preflight exit {pf.returncode}"
+                    )
+                _spawn_and_verify(
+                    target_python, host, port, extra_args, start_timeout_s, exp_abi, target_ver
+                )
+                with contextlib.suppress(OSError):
+                    (runtime_dir / "last-update-error.json").unlink(missing_ok=True)
+                return 0
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    _restore_pkg(site_dir, backup_dir)
+                _atomic_json(
+                    runtime_dir / "last-update-error.json",
+                    {
+                        "code": "UPGRADE_INSTALL_FAILED",
+                        "message_zh": "引擎更新安装或自检未通过，已自动回退并恢复原有可用版本。",
+                        "detail": str(exc)[:400],
+                        "at": round(time.time(), 3),
+                    },
+                )
+                with contextlib.suppress(Exception):
+                    _spawn_and_verify(
+                        target_python, host, port, extra_args, start_timeout_s, None, None
+                    )
+                return 1
+            finally:
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                with contextlib.suppress(OSError):
+                    wheel_path.unlink(missing_ok=True)
+
+        try:
+            _spawn_and_verify(
+                target_python, host, port, extra_args, start_timeout_s, exp_abi, target_ver
+            )
+            with contextlib.suppress(OSError):
+                (runtime_dir / "last-update-error.json").unlink(missing_ok=True)
+            return 0
+        except Exception as exc:
+            _atomic_json(
+                runtime_dir / "last-update-error.json",
+                {
+                    "code": "UPGRADE_RESTART_FAILED",
+                    "message_zh": "引擎后台切换未能启动新实例，请稍后重试。",
+                    "detail": str(exc)[:400],
+                    "at": round(time.time(), 3),
+                },
+            )
+            return 1
+
+
+raise SystemExit(_main())
 """.strip()
 
 
 def spawn_detached_switcher(plan: SwitchPlan) -> subprocess.Popen[bytes]:
-    """Spawn a detached base-Python switcher process from `%TEMP%` holding zero venv locks."""
+    """Spawn a pure-stdlib detached base-Python switcher holding zero venv or `.pyd` locks."""
     plan.runtime_dir.mkdir(parents=True, exist_ok=True)
     plan_path = Path(tempfile.gettempdir()) / (
         f"eprjphys-switch-{plan.port}-{os.getpid()}-{secrets.token_hex(6)}.json"
@@ -1192,7 +1295,6 @@ def spawn_detached_switcher(plan: SwitchPlan) -> subprocess.Popen[bytes]:
     if not Path(base_python).is_file():
         base_python = sys.executable
 
-    pkg_parent = str(Path(__file__).resolve().parents[2])
     log_path = Path(tempfile.gettempdir()) / f"eprjphys-upgrade-{plan.port}.log"
     kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
@@ -1208,13 +1310,13 @@ def spawn_detached_switcher(plan: SwitchPlan) -> subprocess.Popen[bytes]:
 
     cmd = [
         base_python,
+        "-I",
         "-P",
         "-X",
         "utf8",
         "-c",
         _DETACHED_BOOTSTRAP_CODE,
         str(plan_path),
-        pkg_parent,
     ]
     with log_path.open("ab") as log_fh:
         kwargs["stdout"] = log_fh
@@ -1317,18 +1419,45 @@ class EngineUpgradeCoordinator:
             runtime_dir=self._runtime_dir,
         )
 
-    def _launch_switch_locked(self, pending: PendingEngineUpdate) -> None:
+    def _launch_switch_locked(self, pending: PendingEngineUpdate) -> bool:
         if self._switch_launched:
-            return
+            return False
+        # Verification/staging can take seconds. Recheck under the same lock
+        # used for POST admission before closing the gate to new requests.
+        life = self._server.life
+        with life.lock:
+            busy_gate = (
+                life.draining
+                or life.stopping
+                or life.work_posts
+                or self._server.is_busy_for_upgrade()
+            )
+            if busy_gate:
+                pending.state = "DEFERRED"
+                self._idle_since_mono = None
+                return False
+            life.draining = True
+        try:
+            self._switcher_spawner(pending.plan)
+        except Exception as exc:
+            with life.lock:
+                life.draining = False
+            self._pending = None
+            self._idle_since_mono = None
+            error = EngineUpgradeError(
+                "Could not start the upgrade helper.",
+                code="UPGRADE_LAUNCH_FAILED", http_status=503,
+                user_message="更新程序未能启动，当前引擎可继续使用。请检查安装目录权限后重试。",
+            )
+            record_last_update_error(error.code, error.user_message, runtime_dir=self._runtime_dir)
+            raise error from exc
         self._switch_launched = True
         pending.state = "SWITCHING"
-        with self._server.life.lock:
-            self._server.life.draining = True
         if self._server.mcp_host is not None:
             with contextlib.suppress(Exception):
                 self._server.mcp_host.begin_drain()
-        self._switcher_spawner(pending.plan)
         self._server.schedule_shutdown(delay_s=0.15)
+        return True
 
     def handle_upgrade(
         self,
@@ -1337,8 +1466,6 @@ class EngineUpgradeCoordinator:
         busy_now: bool,
     ) -> dict[str, Any]:
         """Validate, stage, and either execute immediately (idle) or queue (`DEFERRED`)."""
-        from eprjphys.server.daemon import DAEMON_SERVICE_NAME
-
         raw_target = str(data.get("target_version") or "").strip()
         if not raw_target or parse_semver_tuple(raw_target) is None:
             raise UpgradePackageInvalidError(
@@ -1512,8 +1639,11 @@ class EngineUpgradeCoordinator:
                 self._idle_since_mono = now
             if (now - self._idle_since_mono) < self._quiet_window_s:
                 return False
-            self._launch_switch_locked(pending)
-            return True
+            try:
+                return self._launch_switch_locked(pending)
+            except EngineUpgradeError:
+                # The failure is recorded for /health. Keep the service loop alive.
+                return False
 
 
 __all__ = [
