@@ -70,6 +70,37 @@ $code = $LASTEXITCODE
 if ($code -ne 0) { exit $code }
 ```
 
+### 33.1.3.4 复用连接模式与生成离线副本 {#复用连接模式与生成离线副本}
+
+在原理图和封装上确认供电、回流与引脚方向。先列出可能匹配的连接，再把选定的单条配方保存为 JSON。布局和走线预演均为只读。
+
+```powershell
+eprjphys board inspect start.epro2 --view labels
+eprjphys board patterns start.epro2
+eprjphys board placement-options start.epro2 --ref C1 --pair C1.1 U1.5 --pair C1.2 U1.2
+eprjphys board patterns start.epro2 --recipe bypass.json > preview.json
+eprjphys board route-style start.epro2 --limit 20
+```
+
+例如 `bypass.json` 可写为 `{"kind":"bypass","part":"C1","pins":["U1.5","U1.2"],"width_mm":0.3}`。实际位号、电源脚、返回脚和线宽须按工程替换。可选的 `width_mm` 用于同层贴片短连预演。检查 `preview.status`、障碍及板规。可执行的候选会给出 `plan`，保留完整的 UTF-8 输出。未得出可行计划时先调整摆位。
+
+多路稳压、栅极驱动等重复连接用 `kind=channels` 一次绑定多个通道。相同封装的重复摆位用 `kind=repeat-placement` 按角色映射。同板多组连接按实物脚号和网名核验，不能直接复制另一组走线。配方和端点顺序见随包 Skill 的 `layout/patterns.md`。
+
+差分线用内置 `patch plan-route`，在区间内明确提供 `pair`、正负网名和两端焊盘。已有完整实铜且需要长度补偿时使用 `patch plan-length-match`。离线只读规划可传 `--engine local --board-path BOARD`。通过预演后须由获授权的在线写入方应用并回读。离线副本写入会拒绝已识别线对的单腿改动，不能用于等长。
+
+仅在已授权改板时创建副本。使用单块 PCB 的嘉立创 Pro V3/V4 工程，输出必须为新文件。计划中的 `source_sha256` 是输入文件的实际哈希，变化后应重新规划。工具只支持同面移动未接入既有铜的可动件、添加折线、通孔过孔和静态单环填充。静态填充后续不会自动避让。
+
+```powershell
+eprjphys board layout-copy start.epro2 --plan preview.json --output trial.epro2
+eprjphys board validate trial.epro2
+eprjphys board patterns trial.epro2 --recipe bypass.json --before-board start.epro2
+eprjphys board route-style trial.epro2 --before-board start.epro2
+eprjphys board layout-audit trial.epro2
+eprjphys ci dfm trial.epro2
+```
+
+`verified` 说明计划已回读。还要检查回执中的 `local_review`、跳过项、格式告警和实际连通。按相同端点、规则和工况复核实铜。若已保存同工况审查报告，用 `layout-audit` 的 `--baseline` 传入该 JSON。修复停滞时可按时间顺序重复传 `--drc-count`，只使用真实、可比较的错误计数。查看 `recovery` 后决定是否退回较早的可用版本。投板前另行完成宿主重填和原生 DRC。
+
 ## 33.1.4 参数说明 {#参数与界面说明}
 
 ### 33.1.4.1 全量 15 大命令域速查表 {#全量-15-大命令域速查表}
@@ -77,7 +108,7 @@ if ($code -ne 0) { exit $code }
 | 命令域 | 子命令列表 | 核心工程用途 |
 | --- | --- | --- |
 | **`eprjphys workbench`** | `peers` · `current` · `sync` · `workspace` · `zoom` · `focus` · `rules` · `history` · `drc` · `transaction` · `apply-route` · `apply-length-match` | 列出在线 EDA 会话、识别当前板卡、同步工作区、画布缩放聚焦、读写规则与历史、运行原生 DRC、带回滚保护的事务写入、应用已复核布线与蛇形等长补丁 |
-| **`eprjphys board`** | `validate` · `topology` · `pinout` · `readiness` · `hazards` · `inspect` · `diff` | 校验板文件结构与叠层预设、提取板级拓扑与原理图引脚表、核查输入准备度、检测铜皮颈缩与孤铜、局部几何探针及双版本物理对比 |
+| **`eprjphys board`** | `validate` · `topology` · `pinout` · `readiness` · `hazards` · `inspect` · `patterns` · `placement-options` · `layout-copy` · `route-style` · `layout-audit` · `ampacity` · `diff` | 检查工程与拓扑、试摆、复用连接、生成离线副本，并对比实铜、载流和布局结果 |
 | **`eprjphys power`** | `solve` · `scan` · `via-study` · `pdn-impedance` · `margins` · `crosstalk` · `pdn-target` · `resistance` · `heatmap` | 二维半直流压降 / 电热 / 过孔求解、全板电源轨扫描、过孔铜皮试算、PDN 阻抗与阶跃响应、电压容差、开关串扰、目标阻抗、端点电阻测量与离线 HTML 热图导出 |
 | **`eprjphys signal`** | `coverage` · `impedance` · `return-study` · `impedance-tolerance` · `waveform` · `crosstalk` · `exposure` · `tradeoff` · `netlist` · `ground-noise` | 回流缝合覆盖率、单端与差分阻抗检查、地平面试算、制程公差带与二维截面场、TDR 与统计眼图、邻线串扰、EMI 暴露度、线宽线距权衡、S 参数 / SPICE 导出与 `DC`–`300 MHz` 地回流噪声扫描 |
 | **`eprjphys patch`** | `plan-route` · `plan-length-match` · `stitch` · `propose` | 规划差分与受控走线（支持 DSN / Freerouting SES）、规划蛇形等长补丁、预览扇出与缝合过孔、生成 DRC 门控的版图修改提案 |

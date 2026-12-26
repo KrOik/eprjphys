@@ -57,6 +57,19 @@ eprjphys kit info --codex-config http
 
 工具清单在运行期间固定。旧客户端应移除启用、禁用和重置工具组的请求。检索时只需传 `query`。
 
+#### 布局工具的读写边界
+
+安装时保留 Skill 下完整的 `layout/`、`layout/boards/` 和 `workflows/`。动态会话通过 `eprjphys_kit_read` 调用下列只读工具。只传 `name` 可查看具体参数，执行时再传 `arguments`。
+
+| 工具 | 使用方法 |
+| --- | --- |
+| `eprjphys_board_patterns` | 指定板查找拓扑候选。加 `recipe_path` 绑定端点、多通道连接或重复摆位，传 `before_board_path` 比较同一份连接配方。差分区间使用 `cases[].planner` 调用插件。 |
+| `eprjphys_board_placement_options` | 传双焊盘器件的 `ref`，按需传 `center_mm` 和 `pairs`。比较四种相对转角，检查锁定与障碍。 |
+| `eprjphys_board_route_style` | 传 `limit` 限定显示行数。传 `before_board_path` 对照同一电路的早版 PCB，检查几何改善是否引入断网。 |
+| `eprjphys_board_layout_audit` | `baseline` 与 `candidates` 指向同工况审查报告。`drc_counts` 按时间顺序传相同规则下的实际错误数，仅供修复建议使用。 |
+
+获准生成新工程文件时，通过 `eprjphys_kit_write` 选择 `eprjphys_board_layout_copy`。传入服务端的 `board_path`、`plan_path` 和允许输出目录中的新 `output_path`。输入文件实际哈希需与计划匹配。副本中的 DFM 错误会在 `local_review` 报告，文件生成成功仍需独立签核。参见[离线副本示例](./cli-reference.md#复用连接模式与生成离线副本)。
+
 ### 33.2.3.3 执行只读试算与大结果分片读取 {#执行只读试算与大结果分片读取}
 
 1. **读板与只读虚拟试算**：
