@@ -241,15 +241,7 @@ def test_iframe_v03_static_contract() -> None:
     assert "eda.pcb_PrimitiveLine.getAll" in html_text
     assert "eda.pcb_PrimitiveLine.modify" in html_text
     assert "applyWidenTracePatchNative" in html_text
-    fn = html_text.split("async function handleApplySelectedPatches()")[1].split(
-        "// ===== Right Inspector Pane"
-    )[0]
-    i_begin = fn.index("beginCommandGroup")
-    i_via = fn.index("eda.pcb_PrimitiveVia.create")
-    i_widen = fn.index("applyWidenTracePatchNative(p)")
-    i_rebuild = fn.index("rebuildAllCopperRegions")
-    i_drc_after = fn.rindex("checkDetailed")
-    assert i_begin < i_via < i_widen < i_rebuild < i_drc_after
+    # The command group order is checked in native_widen.test.mjs.
 
     # All pre-existing tabs and IDs preserved
     for tab in ("overview", "rails", "hotspots", "vias", "splits", "patches"):
@@ -283,97 +275,159 @@ def test_iframe_inline_script_node_check(tmp_path: Path) -> None:
     assert proc.returncode == 0, f"Inline JS syntax error: {proc.stderr}"
 
 
-_NODE_WIDEN_HARNESS = r"""
-const fs = require('fs');
-const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.lastIndexOf("const WIDEN_TRACE_KIND = 'widen_trace';");
-let block = "function traceWideningEnabled() { return true; }\n" + src.slice(start);
-block = block.slice(0, block.indexOf('function renderRailScanProgress'));
-const calls = [];
-const lines = [
-  { getState_PrimitiveId: () => 'L1', getState_StartX: () => 0, getState_StartY: () => 0,
-    getState_EndX: () => 100, getState_EndY: () => 0, getState_LineWidth: () => 8,
-    getState_Layer: () => 1, getState_Net: () => 'VCC' },
-  { primitiveId: 'L2', startX: 0, startY: 50, endX: 100, endY: 50, lineWidth: 8,
-    layer: 1, net: 'VCC' },
-];
-globalThis.eda = {
-  pcb_PrimitiveLine: {
-    getAll: async (net, layer) => { calls.push(['getAll', net, layer]); return lines; },
-    modify: async (id, props) => { calls.push(['modify', id, props.lineWidth]); },
-  },
-};
-const MIL_PER_MM = 39.37007874;
-const hasEda = () => typeof eda !== 'undefined' && eda !== null;
-const fn = new Function('MIL_PER_MM', 'hasEda', 'eda', 'canLocateBoardInEda',
-  block + '\nreturn { applyWidenTracePatchNative, isPatchSelectable, hasTraceApi };');
-(async () => {
-  const api = fn(MIL_PER_MM, hasEda, globalThis.eda, () => true);
-  const out = {};
-  out.applied = await api.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', layer: 'TopLayer',
-    start_mil: [100, 50], end_mil: [0, 50], target_width_mil: 20 });
-  out.mm = await api.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', layer: 'TopLayer',
-    start_mm: [0, 0], end_mm: [100 / MIL_PER_MM, 0], target_width_mm: 0.5 });
-  out.notFound = await api.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', layer: 'TopLayer',
-    start_mil: [500, 500], end_mil: [600, 500], target_width_mil: 20 });
-  out.notWider = await api.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', x_mil: 50, y_mil: 0, target_width_mil: 6 });
-  out.noWidth = await api.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', x_mil: 50, y_mil: 0 });
-  out.selectableWiden = api.isPatchSelectable({ kind: 'widen_trace' });
-  out.selectableVia = api.isPatchSelectable({ kind: 'add_current_via', native_supported: true });
-  const noApi = fn(MIL_PER_MM, hasEda, {}, () => false);
-  out.noApi = await noApi.applyWidenTracePatchNative({
-    kind: 'widen_trace', net: 'VCC', x_mil: 50, y_mil: 0, target_width_mil: 20 });
-  out.noApiSelectable = noApi.isPatchSelectable({ kind: 'widen_trace' });
-  out.calls = calls;
-  process.stdout.write(JSON.stringify(out));
-})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
-"""
+def test_report_three_tier_hierarchy_and_large_grid_performance(tmp_path: Path) -> None:
+    import time
 
+    import numpy as np
 
-def test_iframe_widen_trace_native_apply_semantics(tmp_path: Path) -> None:
-    if not shutil.which("node"):
-        pytest.skip("node binary not installed")
-    script_js = tmp_path / "iframe_inline.js"
-    script_js.write_text(_iframe_script(), encoding="utf-8")
-    harness = tmp_path / "widen_harness.cjs"
-    harness.write_text(_NODE_WIDEN_HARNESS, encoding="utf-8")
-    proc = subprocess.run(
-        ["node", str(harness), str(script_js)],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+    from eprjphys.report.html_report import HotspotEntry, LayerFieldMap, ViaTableRow
+    from eprjphys.report.rule_catalog import (
+        RuleThresholds,
+        rule_catalog_grouped,
+        summarize_findings_by_group,
     )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
+    from eprjphys.report.summary import (
+        HotspotSummary,
+        build_executive_summary,
+        render_offline_html_summary,
+    )
 
-    assert out["applied"]["status"] == "applied"
-    assert out["applied"]["primitiveId"] == "L2"  # reversed endpoints still match
-    assert out["applied"]["fromWidthMil"] == 8
-    assert out["applied"]["toWidthMil"] == 20
+    grid = np.linspace(0.0, 48.0, 120 * 120, dtype=np.float64).reshape(120, 120)
+    data = HtmlReportData(
+        board_name="perf_board",
+        layers=[LayerFieldMap("TopLayer", 0.0, 100.0, 0.0, 80.0, ir_drop_mv=grid)],
+        hotspots=[
+            HotspotEntry(1, "IR-Drop", "+3V3", "TopLayer", 42.0, 31.5, 48.0, "mV", "neckdown")
+        ],
+        overloaded_vias=[
+            ViaTableRow(
+                "+3V3", 20.0, 15.0, "TopLayer", "BottomLayer", 2.4, 1.35, 22.0, "overloaded"
+            )
+        ],
+        impedance_rows=_si_report_data().impedance_rows,
+        diff_pair_rows=_si_report_data().diff_pair_rows,
+        adaptive_dc={"future_unknown_field": {"v": 99}},
+    )
+    t0 = time.perf_counter()
+    doc = render_interactive_html_report(data)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0
 
-    assert out["mm"]["status"] == "applied"
-    assert out["mm"]["primitiveId"] == "L1"
-    assert abs(out["mm"]["toWidthMil"] - 0.5 * 39.37007874) < 1e-6
+    # Clear 3-tier visual hierarchy: Executive Summary -> Issue Localization -> Drill-Down
+    assert 'id="executive-summary-panel"' in doc
+    assert 'id="report-nav"' in doc
+    assert doc.index('id="executive-summary-panel"') < doc.index('id="heatmap-panel"')
+    assert doc.index('id="heatmap-panel"') < doc.index('id="hotspots-panel"')
+    assert "COLOR_LUT" in doc and "createImageData" in doc and "drawImage" in doc
+    assert 'data-locate-x="42.0"' in doc
+    assert 'data-filter-table="si-impedance-table"' in doc
+    assert "http://" not in doc.lower() and "https://" not in doc.lower()
+    assert len(re.findall(r"<script\b", doc)) == 2
 
-    assert out["notFound"] == {
-        "status": "skipped",
-        "kind": "widen_trace",
-        "reason": "TRACE_SEGMENT_NOT_FOUND",
-    }
-    assert out["notWider"]["reason"] == "NOT_A_WIDENING"
-    assert out["noWidth"]["reason"] == "INVALID_TARGET_WIDTH"
-    assert out["noApi"]["reason"] == "PRIMITIVE_LINE_API_UNAVAILABLE"
-    assert out["selectableWiden"] is True
-    assert out["selectableVia"] is True
-    assert out["noApiSelectable"] is False
+    # Executive summary helper tolerates unknown forward fields
+    exec_sum = build_executive_summary(
+        board_name="perf_board",
+        overloaded_via_count=1,
+        unknown_future_metric=42,
+    )
+    assert exec_sum["verdict"] == "error" and exec_sum["critical_count"] == 1
 
-    modifies = [c for c in out["calls"] if c[0] == "modify"]
-    assert modifies == [["modify", "L2", 20], ["modify", "L1", 0.5 * 39.37007874]]
-    # Layer name resolved to EasyEDA layer id 1 (TopLayer), same as task_module.js
-    assert ["getAll", "VCC", 1] in out["calls"]
+    # Upgraded offline summary HTML includes device junctions and stays offline & XSS-safe
+    summary = HotspotSummary(
+        board_name="summary_board",
+        max_ir_drop_mv=35.2,
+        steady_temp_c=64.5,
+        nominal_voltage_v=3.3,
+        overall_summary=f"Summary {XSS}",
+        top_findings=[f"Check U1 {XSS}"],
+        device_junctions=[
+            {
+                "refdes": "U1",
+                "layer": "TopLayer",
+                "power_w": 1.2,
+                "junction_temp_c": 92.4,
+                "over_temp": True,
+            }
+        ],
+    )
+    out_sum = render_offline_html_summary(summary, tmp_path / "summary_v2.html")
+    sum_text = out_sum.read_text(encoding="utf-8")
+    assert "35.20 mV" in sum_text and "U1" in sum_text and "92.4 °C" in sum_text
+    assert XSS not in sum_text
+    assert "http://" not in sum_text.lower() and "https://" not in sum_text.lower()
+
+    # Rule catalog grouping & forward-compatible threshold override tolerance
+    grouped = rule_catalog_grouped()
+    assert set(grouped) >= {"物理", "信号", "签核"}
+    th = RuleThresholds.from_overrides(
+        {"drop_warn_pct": 2.5, "unknown_future_key": 123, "temp_warn_c": "not-a-number"}
+    )
+    assert th.drop_warn_pct == 2.5
+    agg = summarize_findings_by_group(
+        [
+            {"rule_code": "PHY_IR_DROP", "severity_level": "error", "extra_unknown": True},
+            {"rule_code": "SI_SPLIT_CROSSING", "severity_level": "warn"},
+        ]
+    )
+    assert agg["物理"]["error"] == 1 and agg["信号"]["warn"] == 1
+
+
+def test_report_script_escaping_canvas_edges_and_diff_float_units() -> None:
+    import numpy as np
+
+    from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
+    from eprjphys.report.html_report import LayerFieldMap, render_stitch_report
+
+    evil = "</script><!--\u2028\u2029&>"
+    grid = np.array([[1.0, float("nan")], [float("inf"), 2.5]], dtype=np.float64)
+    doc = render_interactive_html_report(
+        HtmlReportData(
+            board_name=f"board{evil}",
+            layers=[LayerFieldMap(f"Top{evil}", 0.0, 10.0, 0.0, 10.0, temp_rise_c=grid)],
+        )
+    )
+    json_blob = doc.split('id="eprjphys-data" type="application/json">', 1)[1].split(
+        "</script>", 1
+    )[0]
+    assert "</script>" not in json_blob
+    assert "<!--" not in json_blob
+    assert "\u2028" not in json_blob and "\u2029" not in json_blob
+    parsed = json.loads(json_blob)
+    assert parsed["board_name"] == f"board{evil}"
+
+    stitch = render_stitch_report(
+        {
+            "board": f"stitch{evil}",
+            "unserved_count": 0,
+            "exempt_count": 0,
+            "uncovered_mm2": 0.0,
+            "unstitchable_mm2": 0.0,
+            "warnings": [],
+            "layers": [],
+            "targets": [],
+            "maps": [],
+        }
+    )
+    assert "<!--" not in stitch
+    assert "\u2028" not in stitch and "\u2029" not in stitch
+    assert "if(!m||!view)return;" in stitch
+    assert "Math.max(1,x1-x0)" in stitch
+    if shutil.which("node"):
+        scripts = re.findall(r"<script>(.*?)</script>", stitch, flags=re.S)
+        assert len(scripts) == 1
+        proc = subprocess.run(
+            ["node", "-e", "new Function(process.argv[1]);", scripts[0]],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    # Physical float study metrics (UI, dB, %, x) must preserve decimals in markdown diff.
+    diff = compute_board_diff(
+        {"board_name": "rev1", "rails": [], "min_lane_pda_width_ui": 0.452, "max_next_pct": 1.25},
+        {"board_name": "rev2", "rails": [], "min_lane_pda_width_ui": 0.318, "max_next_pct": 2.75},
+    )
+    md = render_board_diff_markdown(diff)
+    assert "0.452" in md and "0.318" in md and "1.250" in md and "2.750" in md

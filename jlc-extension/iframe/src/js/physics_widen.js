@@ -1,5 +1,4 @@
   // ===== Native widen_trace / shove_trace / add_copper_strap support (mirrors task_module.js) =====
-  function traceWideningEnabled() { return false; }
   const WIDEN_TRACE_KIND = 'widen_trace';
   const SHOVE_TRACE_KIND = 'shove_trace';
   const ADD_COPPER_STRAP_KIND = 'add_copper_strap';
@@ -499,8 +498,7 @@
       const data = state.railScanReport;
       if (!data || state.railScanRun !== run || board !== state.boardToken) return;
       if (run.controller.signal.aborted) {
-        const abortErr = new Error('cancelled');
-        abortErr.cancelled = true;
+        const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
         throw abortErr;
       }
       const railsList = Array.isArray(data.rails) ? data.rails : [];
@@ -544,8 +542,7 @@
         for (let idx = 0; idx < toEnrich.length; idx += 1) {
           if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
           if (run.controller.signal.aborted) {
-            const abortErr = new Error('cancelled');
-            abortErr.cancelled = true;
+            const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
             throw abortErr;
           }
           const r = toEnrich[idx];
@@ -559,8 +556,7 @@
           await new Promise((resolve) => setTimeout(resolve, 0));
           if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
           if (run.controller.signal.aborted) {
-            const abortErr = new Error('cancelled');
-            abortErr.cancelled = true;
+            const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
             throw abortErr;
           }
           try {
@@ -587,8 +583,7 @@
             const dcRes = await bridgeRequest('/api/v1/analyze', 'POST', dcPayload, reqOpts);
             if (state.railScanRun !== run || board !== state.boardToken || state.boardDirty) return;
             if (run.controller.signal.aborted) {
-              const abortErr = new Error('cancelled');
-              abortErr.cancelled = true;
+              const abortErr = Object.assign(new Error('cancelled'), { cancelled: true });
               throw abortErr;
             }
             const pj = dcRes && dcRes.summary && dcRes.summary.peak_j_a_per_mm2;
@@ -894,7 +889,7 @@
     if (btn) btn.disabled = true;
     const btnWi = $('btnWhatIf');
     if (btnWi) btnWi.disabled = true;
-    document.querySelectorAll('.chk-patch').forEach((c) => { c.disabled = true; });
+    /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.chk-patch')).forEach((c) => { c.disabled = true; });
     state.activeBusyTasks += 1;
     let groupId = null;
     let write;
@@ -1024,7 +1019,7 @@
       );
       await write.assertCurrent();
       const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 缝合地过孔');
-      groupId = groupRes && typeof groupRes === 'object' ? groupRes.groupId : groupRes;
+      groupId = typeof groupRes === 'string' ? groupRes : groupRes ? groupRes.groupId : null;
 
       if (!groupId) throw new Error('无法开启改板事务。');
       for (const p of patches) {

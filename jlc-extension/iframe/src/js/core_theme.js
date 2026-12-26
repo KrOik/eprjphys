@@ -2,6 +2,7 @@
   const THEME_MODE_STORAGE_KEY = 'eprjphys_ui_theme_mode'; // 'auto' | 'light' | 'dark'
   let currentThemeMode = 'auto';
   let detectedHostTheme = null;
+  let themeRequest = 0;
 
   function scheduleHeatmapRender() {
     if (state.rafHeatmapId != null) return;
@@ -70,12 +71,6 @@
 
   function normalizeThemeValue(raw) {
     if (raw == null) return null;
-    if (typeof raw === 'object') {
-      if (typeof raw.isDark === 'boolean') return raw.isDark ? 'dark' : 'light';
-      const inner = raw.theme || raw.mode || raw.name || raw.colorScheme || raw.value;
-      if (inner != null && inner !== raw) return normalizeThemeValue(inner);
-      return null;
-    }
     const s = String(raw).trim().toLowerCase();
     if (!s) return null;
     if (s === 'dark' || s.indexOf('dark') >= 0 || s.indexOf('night') >= 0 || s === 'black' || s.indexOf('深') >= 0 || s.indexOf('暗') >= 0 || s.indexOf('黑') >= 0) return 'dark';
@@ -83,67 +78,16 @@
     return null;
   }
 
-  function detectThemeFromParentDom() {
-    try {
-      const win = window.parent && window.parent !== window ? window.parent : null;
-      const doc = win && win.document;
-      if (!doc || !doc.documentElement) return null;
-      const attrTheme = normalizeThemeValue(
-        doc.documentElement.getAttribute('data-theme') ||
-        (doc.body && doc.body.getAttribute('data-theme'))
-      );
-      if (attrTheme) return attrTheme;
-      const cls = ((doc.documentElement.className || '') + ' ' + ((doc.body && doc.body.className) || '')).toLowerCase();
-      if (/\b(dark|theme-dark|dark-theme|eda-dark)\b/.test(cls)) return 'dark';
-      if (/\b(light|theme-light|light-theme|eda-light)\b/.test(cls)) return 'light';
-      for (const el of [doc.body, doc.documentElement]) {
-        if (!el) continue;
-        const bg = win.getComputedStyle(el).backgroundColor;
-        const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i.exec(String(bg || ''));
-        if (!m) continue;
-        const alpha = m[4] != null ? parseFloat(m[4]) : 1;
-        if (alpha < 0.2) continue;
-        const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
-        return lum < 128 ? 'dark' : 'light';
-      }
-    } catch (_e) {
-      // Cross-origin parent frame; ignore
-    }
-    return null;
-  }
-
   async function detectHostThemeFromEda() {
-    if (hasEda()) {
-      const probes = [
-        () => eda.sys_Window && typeof eda.sys_Window.getCurrentTheme === 'function' ? eda.sys_Window.getCurrentTheme() : null,
-        () => eda.sys_Window && typeof eda.sys_Window.getTheme === 'function' ? eda.sys_Window.getTheme() : null,
-        () => eda.sys_Environment && typeof eda.sys_Environment.getTheme === 'function' ? eda.sys_Environment.getTheme() : null,
-        () => eda.sys_PanelControl && typeof eda.sys_PanelControl.getTheme === 'function' ? eda.sys_PanelControl.getTheme() : null,
-      ];
-      for (const probe of probes) {
-        try {
-          const res = await probe();
-          const norm = normalizeThemeValue(res);
-          if (norm) return norm;
-        } catch (_e) {
-          // Host API unavailable
-        }
-      }
-    }
-    const parentTheme = detectThemeFromParentDom();
-    if (parentTheme) return parentTheme;
-    return null;
+    const theme = await tryHostUi(() => eda.sys_Window.getCurrentTheme(), 1500);
+    return theme === 'dark' || theme === 'light' ? theme : null;
   }
 
   function detectSystemTheme() {
     try {
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        return 'dark';
-      }
-    } catch (_e) {
-      // ignore
-    }
-    // JLC EDA Pro defaults to dark chrome; avoid flashing light when OS prefers-color-scheme is unavailable
+      const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+      if (media) return media.matches ? 'dark' : 'light';
+    } catch (_) { /* The browser may not expose media preferences. */ }
     return hasEda() ? 'dark' : 'light';
   }
 
@@ -165,11 +109,11 @@
     btn.title = currentThemeMode === 'auto'
       ? '当前跟随宿主主题（' + (cur === 'dark' ? '深色' : '浅色') + '），点击切换手动覆盖'
       : '当前手动主题（' + (cur === 'dark' ? '深色' : '浅色') + '），点击切换；可在「连接工程」恢复跟随宿主';
-    const sel = $('cfgThemeMode');
-    if (sel) sel.value = currentThemeMode;
   }
 
   function applyTheme(theme, persistMode) {
+    // A manual selection or a newer refresh supersedes any pending SDK read.
+    themeRequest += 1;
     const next = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', next);
     if (persistMode === 'auto') {
@@ -199,13 +143,12 @@
       applyTheme(urlTheme, false);
       return;
     }
+    const request = ++themeRequest;
     const host = await detectHostThemeFromEda();
-    if (host) {
-      detectedHostTheme = host;
-      applyTheme(host, false);
-      return;
-    }
-    applyTheme(detectSystemTheme(), false);
+    if (request !== themeRequest || currentThemeMode !== 'auto') return;
+    detectedHostTheme = host;
+    const next = host || detectSystemTheme();
+    if (document.documentElement.getAttribute('data-theme') !== next) applyTheme(next, false);
   }
 
   function initTheme() {
@@ -232,23 +175,20 @@
       applyTheme(storedMode, false);
     } else {
       applyTheme(detectSystemTheme(), false);
-      refreshHostThemeIfAuto();
-      setTimeout(() => {
-        if (currentThemeMode === 'auto') refreshHostThemeIfAuto();
-      }, 450);
+      // Some hosts inject the SDK after the iframe starts. Retry only after
+      // the first read has settled, so a slow valid reply is never discarded.
+      refreshHostThemeIfAuto().then(() => {
+        if (!detectedHostTheme) setTimeout(refreshHostThemeIfAuto, 450);
+      });
     }
     try {
       if (window.matchMedia) {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
-        const onChange = () => {
-          if (currentThemeMode === 'auto' && !detectedHostTheme) {
-            applyTheme(mq.matches ? 'dark' : 'light', false);
-          }
-        };
-        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+        mq.addEventListener?.('change', refreshHostThemeIfAuto);
       }
     } catch (_e) { /* ignore */ }
-    window.addEventListener('focus', () => {
-      if (currentThemeMode === 'auto') refreshHostThemeIfAuto();
+    window.addEventListener('focus', refreshHostThemeIfAuto);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshHostThemeIfAuto();
     });
   }

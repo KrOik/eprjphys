@@ -29,7 +29,7 @@
     function isIgnoredNetName(rawNet) {
       const n = String(rawNet || '').trim();
       if (!n) return true;
-      if (typeof isUnassignedNetName === 'function' && isUnassignedNetName(n)) return true;
+      if (globalThis.isUnassignedNetName?.(n)) return true;
       return /^(?:nc|no[_-\s]?connect|no[_-\s]?net|unassigned|none|\$)$/i.test(n);
     }
 

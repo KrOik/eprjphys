@@ -268,6 +268,7 @@
           if (n != null) gates[k] = n;
         }
       };
+      /** @type {Partial<typeof state.vcs> & {gates?: Record<string, unknown>}} */
       const v = state.vcs || {};
       if (v.gates) mergeObj(v.gates);
       if (v.diffData && v.diffData.gates) mergeObj(v.diffData.gates);
@@ -792,6 +793,7 @@
       },
       renderSecondaryActions(slotEl, ctx) {
         if (!ctx.project.connected) return;
+        /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
         const entries = normalizeLedgerRevisions();
         const { keys } = extractMetricCatalogFromEntries(entries);
@@ -821,6 +823,7 @@
       },
       render(panel, ctx) {
         initBusOnce();
+        /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
 
         if (!ctx.project.connected) {

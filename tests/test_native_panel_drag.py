@@ -1,11 +1,10 @@
-"""EDA 4.1 measures the outer box and looks up a flex dialog at drag start."""
+"""The host owns dragging, maximize and restore, even for legacy React markup."""
 
 import os
 import runpy
 from pathlib import Path
 
 import pytest
-
 
 HOST = """
 <style>
@@ -19,9 +18,12 @@ HOST = """
   <div id="panel_dialog_box" style="position:fixed;left:120px;top:60px">
     <div id="dialog" style="width:1080px;height:720px">
       <header data-dialog-tagitem="lc_modal_dialog__header">
-        <span>Title</span><div><button id="fold" data-test="fold-up">Fold</button><button id="max">Max</button></div>
+        <span>Title</span><div><button id="fold" data-test="fold-up">Fold</button>
+        <button id="max">Max</button></div>
       </header>
-      <div id="content" data-dialog-tagitem="lc_modal_dialog__body"><iframe src="/panel"></iframe></div>
+      <div id="content" data-dialog-tagitem="lc_modal_dialog__body">
+        <iframe width="100%" height="100%" src="/panel"></iframe>
+      </div>
     </div>
   </div>
 </div>
@@ -51,21 +53,22 @@ HOST = """
     dialog.dataset.maximized = String(!!normal);
   };
   // The delegated host listener is registered before the iframe starts up.
-  root.onmousedown = event => {
+  root.onpointerdown = event => {
     if (!event.target.matches('span') || dialog.dataset.maximized === 'true' ||
         getComputedStyle(root).display !== 'flex') return;
     const rect = box.getBoundingClientRect();
-    document.onmouseup = up => {
+    root.setPointerCapture(event.pointerId);
+    root.onpointerup = up => {
       box.style.left = Math.min(innerWidth - rect.width, rect.x + up.x - event.x) + 'px';
       box.style.top = Math.min(innerHeight - rect.height, rect.y + up.y - event.y) + 'px';
-      document.onmouseup = null;
+      root.onpointerup = null;
     };
   };
 </script>
 """
 
 
-def test_fold_after_double_click_or_maximize_releases_canvas_and_drags():
+def test_native_drag_maximize_and_sdk_visibility_do_not_compete():
     pw = pytest.importorskip("playwright.sync_api")
     builder = Path(__file__).resolve().parents[1] / "jlc-extension" / "build_iframe.py"
     panel = runpy.run_path(str(builder))["assemble"]()
@@ -83,14 +86,13 @@ def test_fold_after_double_click_or_maximize_releases_canvas_and_drags():
         page.set_default_timeout(5000)
         page.add_init_script("""
           if (window === top) {
-            const handlers = new Map();
             window.eda = {
-              sys_MessageBus: {
-                subscribe: (topic, callback) => handlers.set(topic, callback),
-                publish: (topic, value) => handlers.get(topic)?.(value)
-              },
               sys_IFrame: {
-                openIFrame: async () => false,
+                openIFrame: async (path, w, h, id, opts) => {
+                  fold.hidden = !opts.minimizeButton;
+                  return true;
+                },
+                hideIFrame: async () => { root.style.display = 'none'; return true; },
                 showIFrame: async () => { root.style.display = 'flex'; return true; }
               }
             };
@@ -107,37 +109,48 @@ def test_fold_after_double_click_or_maximize_releases_canvas_and_drags():
         fold = page.locator("#fold")
         maximize = page.locator("#max")
         page.add_script_tag(path=str(builder.parent / "dist" / "index.js"))
-        fold.click()
-        for _ in range(2):
-            assert page.evaluate("edaEsbuildExportName.eprjphysWorkbenchReveal()")
-            assert page.locator("#content").is_visible()
-            assert box.bounding_box()["width"] == 1080
+        reveal = "edaEsbuildExportName.eprjphysWorkbenchReveal()"
+        assert page.evaluate(reveal)
+        assert fold.is_hidden()
+        back = page.frame_locator("iframe").locator("#btnReturnToPcb")
+
+        def round_trip():
+            before = box.bounding_box()
+            back.click()
+            page.locator(".lc_modal").wait_for(state="hidden")
+            assert page.evaluate("document.elementFromPoint(500, 400).id") == "board"
+            assert page.evaluate(reveal)
+            back.wait_for(state="visible")
+            assert box.bounding_box() == before
             assert page.locator(".lc_modal").get_attribute("esc") == "true"
 
-        def drag():
+        for dx, dy in [(40, 60), (-40, -60)]:
             rect = box.bounding_box()
-            assert (rect["width"], rect["height"]) == (150, 28)
-            assert 0 <= rect["x"] <= 1290
-            assert page.evaluate("document.elementFromPoint(500, 400).id") == "board"
             page.mouse.move(rect["x"] + 5, rect["y"] + 5)
             page.mouse.down()
-            assert page.locator(".lc_modal").evaluate("el => getComputedStyle(el).display") != "flex"
-            page.mouse.move(25, 855, steps=4)
+            page.mouse.move(rect["x"] + 5 + dx, rect["y"] + 5 + dy, steps=4)
             page.mouse.up()
-            assert box.bounding_box() == dict(x=20, y=850, width=150, height=28)
+            moved = dict(x=rect["x"] + dx, y=rect["y"] + dy, width=1080, height=720)
+            assert box.bounding_box() == moved
+            round_trip()
+            maximize.click()
+            assert box.bounding_box() == dict(x=0, y=32, width=1440, height=868)
+            round_trip()
+            maximize.click()
+            assert box.bounding_box() == moved
 
-        fold.click()
-        fold.dblclick()
-        drag()
-        maximize.click()
-        full = box.bounding_box()
-        assert full == dict(x=0, y=32, width=1440, height=868)
-        fold.click()
-        drag()
-        fold.click()
-        assert box.bounding_box() == full
-        fold.click()
-        maximize.click()
-        assert box.bounding_box()["width"] == 1080
+        # Even if an old host folds the body itself, it alone owns that state.
+        # Repeated React changes must not trigger writes or fake clicks.
+        page.evaluate("""() => {
+          fold.click();
+          for (let i = 0; i < 30; i++) root.style.display = i % 2 ? 'flex' : 'none';
+        }""")
+        assert page.evaluate(reveal)
+        assert page.locator("#content").is_hidden()
+        assert page.locator(".lc_modal").get_attribute("esc") == "true"
+        assert page.evaluate("root.style.display") == "flex"
+        assert box.bounding_box()["width"] == 150
+        page.evaluate("fold.click()")
+        assert back.is_visible()
         assert not errors
         browser.close()

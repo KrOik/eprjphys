@@ -59,7 +59,7 @@
       catalog = topologyCatalog(data);
       for (const domain of ['data','power']) {
         $('topoFilter-'+domain).replaceChildren();
-        bar.querySelector('[data-domain="'+domain+'"] .topo-filter-open').disabled =
+        /** @type {HTMLButtonElement} */ (bar.querySelector('[data-domain="'+domain+'"] .topo-filter-open')).disabled =
           !(domain==='power' ? catalog.rails.size : catalog.signals.size);
       }
       reset('all');
@@ -73,14 +73,14 @@
       sync();
     }
     function sync() {
-      for (const layer of bar.querySelectorAll('[data-domain]')) {
+      for (const layer of /** @type {NodeListOf<HTMLElement>} */ (bar.querySelectorAll('[data-domain]'))) {
         const d = layer.dataset.domain;
         layer.querySelector('input').checked = visible.has(d);
         layer.querySelector('.topo-key').setAttribute('aria-pressed',String(target?.domain===d));
         const btn = layer.querySelector('.topo-filter-open');
         if (btn) btn.textContent = (filters[d].size || '')+'▴';
       }
-      for (const el of bar.querySelectorAll('[data-entry]')) {
+      for (const el of /** @type {NodeListOf<HTMLElement>} */ (bar.querySelectorAll('[data-entry]'))) {
         const item = entries[Number(el.dataset.entry)], set = filters[item.domain];
         const input = el.querySelector('input');
         const count = item.keys.filter(k => set.has(k)).length;
@@ -111,9 +111,10 @@
       change(action,item);
     }
     bar.addEventListener('change',ev => {
-      const layer = ev.target.closest('[data-domain]');
+      if (!(ev.target instanceof HTMLInputElement)) return;
+      const layer = /** @type {HTMLElement} */ (ev.target.closest('[data-domain]'));
       if (!layer) return;
-      const d = layer.dataset.domain, option = ev.target.closest('[data-entry]');
+      const d = layer.dataset.domain, option = /** @type {HTMLElement} */ (ev.target.closest('[data-entry]'));
       target=null;
       if (!option) {
         if (ev.target.checked) visible.add(d); else visible.delete(d);
@@ -131,21 +132,21 @@
       notify('filter');
     });
     bar.addEventListener('click',ev => {
-      const btn = ev.target.closest('button');
+      const btn = /** @type {HTMLElement} */ (ev.target).closest('button');
       if (!btn) return;
       if (btn.classList.contains('topo-filter-open')) {
-        buildMenu(btn.closest('[data-domain]').dataset.domain);
+        buildMenu(/** @type {HTMLElement} */ (btn.closest('[data-domain]')).dataset.domain);
         return;
       }
       ev.preventDefault();
       if (btn.id==='btnTopoRestore') {
         reset('all'); notify('reset'); return;
       }
-      const domain = btn.closest('[data-domain]').dataset.domain;
+      const domain = /** @type {HTMLElement} */ (btn.closest('[data-domain]')).dataset.domain;
       if (btn.dataset.reset) {
         visible.add(domain); filters[domain].clear(); target=null; notify('filter'); return;
       }
-      const option = btn.closest('[data-entry]');
+      const option = /** @type {HTMLElement} */ (btn.closest('[data-entry]'));
       const item = option ? entries[Number(option.dataset.entry)] : {domain,keys:[]};
       if (btn.dataset.action==='only') {
         reset(domain);

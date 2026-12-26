@@ -227,7 +227,7 @@ def test_release_hides_legacy_widening_in_both_editions() -> None:
 BROWSER_PROBE = r"""
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
-const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
+const html = require('./tests/physics_browser_fixture.cjs')();
 
 (async () => {
   const browser = await chromium.launch({
@@ -241,6 +241,8 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       page.on('pageerror', (e) => errors.push(String(e)));
 
       await page.setContent(html.replace('EngineController.init();', `
+        const { renderRailOptions, filterAnalysisPatches } = window.__analysisFixture;
+        const { selectFinding, buildPcbHighlightsFromState } = window.__renderingFixture;
         window.traceLog = [];
         window.eda = {
           dmt_Project: {

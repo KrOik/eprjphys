@@ -14,6 +14,7 @@ from eprjphys.core.payload import MAX_ERROR_TEXT_CHARS, sanitize_error_text
 from eprjphys.report.summary import translate_bridge_error
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+BRIDGE_PROTOCOL_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "bridge_protocol.js"
 BRIDGE_CLIENT_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "bridge_client.js"
 PHYSICS_BOARD_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_board.js"
 
@@ -56,6 +57,7 @@ def test_frontend_normalize_error_truncation_and_no_project_guidance() -> None:
 const fs = require('fs');
 const vm = require('vm');
 
+const protocolSrc = fs.readFileSync(process.argv[3], 'utf8');
 const bridgeSrc = fs.readFileSync(process.argv[1], 'utf8');
 const boardSrc = fs.readFileSync(process.argv[2], 'utf8');
 
@@ -165,6 +167,7 @@ const sandbox = {
 vm.createContext(sandbox);
 // Wrap sources in an IIFE that exposes the functions we want to verify.
 const combined = `
+${protocolSrc}
 ${bridgeSrc}
 ${boardSrc}
 const _origShowBanner = showBanner;
@@ -306,7 +309,14 @@ main().catch((err) => {
 });
 """
     proc = subprocess.run(
-        ["node", "-e", node_script, str(BRIDGE_CLIENT_JS), str(PHYSICS_BOARD_JS)],
+        [
+            "node",
+            "-e",
+            node_script,
+            str(BRIDGE_CLIENT_JS),
+            str(PHYSICS_BOARD_JS),
+            str(BRIDGE_PROTOCOL_JS),
+        ],
         capture_output=True,
         text=True,
         check=False,

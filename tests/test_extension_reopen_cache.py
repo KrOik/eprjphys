@@ -17,8 +17,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
-const scripts = ['core_state', 'vault_security', 'components', 'bridge_client', 'performance_guard',
-                 'progressive_runner', 'physics_board', 'physics_analysis'];
+const scripts = ['bridge_protocol', 'core_state', 'vault_security', 'components', 'bridge_client',
+                 'performance_guard', 'progressive_runner', 'physics_board', 'physics_analysis'];
 const source = scripts.map(name => fs.readFileSync(name + '.js', 'utf8')).join('\n');
 
 function storage() {

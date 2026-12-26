@@ -504,7 +504,7 @@
         const subCollapsed = !query && collapsedRuleSubs.has(sub.id);
         const itemsHtml = filteredItems.map((it) => {
           const act = rulesModalSelectedNode === it.id ? ' active' : '';
-          const defTag = it.isDefault ? '<span class="jlc-tree-default-tag">[默认]</span>' : '';
+          const defTag = 'isDefault' in it && it.isDefault ? '<span class="jlc-tree-default-tag">[默认]</span>' : '';
           return '<button type="button" class="jlc-tree-item' + act + '" data-rule-node="' + it.id + '">' +
             '<span>' + escapeHtml(it.label) + '</span>' + defTag + '</button>';
         }).join('');
@@ -527,7 +527,7 @@
     }).join('');
     tree.innerHTML = html || (query ? '<div class="wb-rule-empty">没有匹配的规则</div>' : '');
     if (query) {
-      tree.querySelectorAll('.jlc-tree-group-hdr,.jlc-tree-sub-hdr').forEach(btn=>{ btn.disabled = true; });
+      tree.querySelectorAll('.jlc-tree-group-hdr,.jlc-tree-sub-hdr').forEach(btn=>{ /** @type {HTMLButtonElement} */ (btn).disabled = true; });
     }
 
     tree.querySelectorAll('.jlc-tree-group-hdr[data-rule-group]').forEach((btn) => {
@@ -556,11 +556,11 @@
         rulesModalSelectedNode = nodeId;
         if (query) {
           $('wbRuleSearch').value = '';
-          collapsedRuleGroups.delete(btn.closest('.jlc-tree-group').querySelector('[data-rule-group]').dataset.ruleGroup);
-          collapsedRuleSubs.delete(btn.closest('.jlc-tree-sub').querySelector('[data-rule-sub]').dataset.ruleSub);
+          collapsedRuleGroups.delete(btn.closest('.jlc-tree-group').querySelector('[data-rule-group]').getAttribute('data-rule-group'));
+          collapsedRuleSubs.delete(btn.closest('.jlc-tree-sub').querySelector('[data-rule-sub]').getAttribute('data-rule-sub'));
           rulesModalTopTab = findTabForRuleNode(nodeId);
           $('rulesTopTabs').querySelectorAll('[data-ruletab]').forEach(b=>
-            b.classList.toggle('active',b.dataset.ruletab === rulesModalTopTab));
+            b.classList.toggle('active',b.getAttribute('data-ruletab') === rulesModalTopTab));
         }
         renderRulesTree();
         renderRulesEditor();
@@ -915,20 +915,20 @@
       tableHtml +
       (noteText ? '<div class="jlc-rules-note">' + escapeHtml(noteText) + '</div>' : '');
 
-    const nameInp = $('rulesProfileName');
+    const nameInp = /** @type {HTMLInputElement} */ ($('rulesProfileName'));
     if (nameInp) {
       nameInp.addEventListener('change', () => {
         draftDesignRules.activeProfileName = nameInp.value.trim() || 'customRule';
       });
     }
-    const unitSel = $('rulesUnitSelect');
+    const unitSel = /** @type {HTMLSelectElement} */ ($('rulesUnitSelect'));
     if (unitSel) {
       unitSel.addEventListener('change', () => {
         draftDesignRules.unit = unitSel.value === 'mil' ? 'mil' : 'mm';
         renderRulesEditor();
       });
     }
-    const rulerUnitSel = $('rulesRulerUnitSelect');
+    const rulerUnitSel = /** @type {HTMLSelectElement} */ ($('rulesRulerUnitSelect'));
     rulerUnitSel.addEventListener('change', () => {
       draftDesignRules.rulerUnit = rulerUnitSel.value === 'mil' ? 'mil' : 'mm';
     });
@@ -980,7 +980,7 @@
       });
     }
 
-    pane.querySelectorAll('[data-rkey]').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (pane.querySelectorAll('[data-rkey]')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const k = inp.getAttribute('data-rkey');
         const v = parseFloat(inp.value);
@@ -991,7 +991,7 @@
         }
       });
     });
-    pane.querySelectorAll('[data-rdim]').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (pane.querySelectorAll('[data-rdim]')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const k = inp.getAttribute('data-rdim');
         const allowZero = inp.getAttribute('data-allow-zero') === '1';
@@ -1003,7 +1003,7 @@
         }
       });
     });
-    pane.querySelectorAll('[data-ckey]').forEach((el) => {
+    /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (pane.querySelectorAll('[data-ckey]')).forEach((el) => {
       el.addEventListener('change', () => {
         const k = el.getAttribute('data-ckey');
         if (!k) return;
@@ -1013,7 +1013,7 @@
         draftDesignRules.canvasControls = cc;
       });
     });
-    pane.querySelectorAll('[data-rbool]').forEach((cb) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (pane.querySelectorAll('[data-rbool]')).forEach((cb) => {
       cb.addEventListener('change', () => {
         const k = cb.getAttribute('data-rbool');
         if (k) {
@@ -1023,7 +1023,7 @@
         }
       });
     });
-    pane.querySelectorAll('[data-rstr]').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (pane.querySelectorAll('[data-rstr]')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const k = inp.getAttribute('data-rstr');
         if (k) {
@@ -1116,7 +1116,7 @@
 
   function getRulesModalFocusables(bd) {
     if (!bd) return [];
-    const container = (typeof bd.querySelector === 'function' && bd.querySelector('.jlc-rules-dialog')) || bd;
+    const container = (typeof bd.querySelector === 'function' && /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog'))) || bd;
     if (!container || typeof container.querySelectorAll !== 'function') return [];
     const nodes = container.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
@@ -1172,7 +1172,7 @@
     renderRulesEditor();
     bd.classList.add('open');
     const focusables = getRulesModalFocusables(bd);
-    const firstFocus = focusables[0] || (typeof bd.querySelector === 'function' && bd.querySelector('.jlc-rules-dialog'));
+    const firstFocus = focusables[0] || (typeof bd.querySelector === 'function' && /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog')));
     if (firstFocus && typeof firstFocus.focus === 'function') {
       try { firstFocus.focus(); } catch (_e) {}
     }
@@ -1216,7 +1216,7 @@
     if (cancelBtn) cancelBtn.addEventListener('click', closeDesignRulesModal);
     bd.addEventListener('pointerdown',ev => {
       const picker = $('topoColorPicker');
-      if (picker && !picker.contains(ev.target)) picker.hidden = true;
+      if (picker && !picker.contains(/** @type {Node} */ (ev.target))) picker.hidden = true;
     },true);
     document.addEventListener('keydown',ev => {
       if (!bd.classList || !bd.classList.contains('open')) return;
@@ -1232,7 +1232,7 @@
         const focusables = getRulesModalFocusables(bd);
         if (!focusables.length) {
           ev.preventDefault();
-          const dlg = typeof bd.querySelector === 'function' ? bd.querySelector('.jlc-rules-dialog') : null;
+          const dlg = typeof bd.querySelector === 'function' ? /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog')) : null;
           if (dlg && typeof dlg.focus === 'function') dlg.focus();
           return;
         }
@@ -1341,7 +1341,7 @@
         });
       });
     }
-    const dialogEl = bd.querySelector('.jlc-rules-dialog');
+    const dialogEl = /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog'));
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {
       if (bd && bd.classList && typeof bd.classList.toggle === 'function') {
@@ -1364,7 +1364,8 @@
     const headEl = dialogEl ? dialogEl.querySelector('.jlc-rules-head') : null;
     if (headEl) {
       headEl.addEventListener('dblclick', (ev) => {
-        if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+        const target = /** @type {Element} */ (ev.target);
+        if (target?.closest?.('button')) return;
         toggleMaximize();
       });
     }

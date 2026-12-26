@@ -581,8 +581,9 @@
       controller: new AbortController(), coupled, received: new Set(), scrollByTab: new Map(),
       partial: null, previousProgress: state.analysisProgress, restoreTemperature: false,
     };
+    /** @type {() => void} */
     let release;
-    run.finished = new Promise((resolve) => { release = resolve; });
+    run.finished = new Promise((resolve) => { release = () => resolve(undefined); });
     state.analysisRun = run;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     state.analysisProgress = null;

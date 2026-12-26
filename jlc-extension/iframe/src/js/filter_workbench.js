@@ -1,5 +1,11 @@
   // ===== Standalone Filter Calculator & Port ESD Protection Workbench =====
   const FilterWorkbench = (() => {
+    /** @param {Event} event @param {string} selector */
+    function closestControl(event, selector) {
+      const match = event.target instanceof Element ? event.target.closest(selector) : null;
+      return match instanceof HTMLElement ? match : null;
+    }
+
     const panel = $('filterWorkbenchPanel');
     const esc = escapeHtml;
     const CUSTOM_PRESETS_STORAGE_KEY = 'eprjphys.filter.customPresets.v1';
@@ -572,7 +578,7 @@
     function syncFilterFieldVisibility() {
       const topo = FilterEsdCalc.TOPOLOGIES[fState.filterCfg.topology] || FilterEsdCalc.TOPOLOGIES.rc1_lp;
       const fields = topo.fields || [];
-      panel.querySelectorAll('.flt-param-row').forEach((row) => {
+      /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('.flt-param-row')).forEach((row) => {
         const key = row.dataset.param;
         row.hidden = key !== 'rLoad' && key !== 'rSource' && !fields.includes(key);
       });
@@ -771,7 +777,7 @@
       }
 
       if ($('fltPresetGrid')) {
-        $('fltPresetGrid').querySelectorAll('[data-flt-preset]').forEach((b) => {
+        /** @type {NodeListOf<HTMLButtonElement>} */ ($('fltPresetGrid').querySelectorAll('[data-flt-preset]')).forEach((b) => {
           b.setAttribute('aria-pressed', String(b.dataset.fltPreset === fState.activeFilterPreset));
         });
       }
@@ -861,7 +867,7 @@
       const topoKey = ($('fltCustomTopology') && $('fltCustomTopology').value) || 'rc1_lp';
       const topo = FilterEsdCalc.TOPOLOGIES[topoKey] || FilterEsdCalc.TOPOLOGIES.rc1_lp;
       const fields = topo.fields || [];
-      panel.querySelectorAll('.flt-custom-param-row').forEach((row) => {
+      /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('.flt-custom-param-row')).forEach((row) => {
         const key = row.dataset.cparam;
         row.hidden = !fields.includes(key);
       });
@@ -1233,7 +1239,7 @@
           viewEl.appendChild(bar);
         }
         bar.addEventListener('click', (ev) => {
-          const btn = ev.target.closest('[data-detected-flt-idx]');
+          const btn = closestControl(ev, '[data-detected-flt-idx]');
           if (!btn) return;
           const item = fState.detectedFilters[Number(btn.dataset.detectedFltIdx)];
           if (!item) return;
@@ -1466,7 +1472,7 @@
       }
 
       if ($('fltPortPresetGrid')) {
-        $('fltPortPresetGrid').querySelectorAll('[data-port-preset]').forEach((b) => {
+        /** @type {NodeListOf<HTMLButtonElement>} */ ($('fltPortPresetGrid').querySelectorAll('[data-port-preset]')).forEach((b) => {
           b.setAttribute('aria-pressed', String(b.dataset.portPreset === fState.activePortPreset));
         });
       }
@@ -1515,7 +1521,7 @@
       if ($('fltViewFilter')) $('fltViewFilter').hidden = fState.mode !== 'filter';
       if ($('fltViewEsd')) $('fltViewEsd').hidden = fState.mode !== 'esd';
       if ($('fltModes')) {
-        $('fltModes').querySelectorAll('[data-mode]').forEach((b) => {
+        /** @type {NodeListOf<HTMLButtonElement>} */ ($('fltModes').querySelectorAll('[data-mode]')).forEach((b) => {
           b.setAttribute('aria-pressed', String(b.dataset.mode === fState.mode));
         });
       }
@@ -1682,14 +1688,14 @@
 
       if ($('fltModes')) {
         $('fltModes').addEventListener('click', (ev) => {
-          const btn = ev.target.closest('[data-mode]');
+          const btn = closestControl(ev, '[data-mode]');
           if (btn) setMode(btn.dataset.mode);
         });
       }
 
       if ($('fltQuickPreset')) {
         $('fltQuickPreset').addEventListener('change', (ev) => {
-          const id = ev.target.value;
+          const id = /** @type {HTMLSelectElement} */ (ev.target).value;
           if (!id) {
             if (fState.mode === 'filter') {
               fState.activeFilterPreset = '';
@@ -1707,22 +1713,22 @@
 
       if ($('fltPresetGrid')) {
         $('fltPresetGrid').addEventListener('click', (ev) => {
-          const addBtn = ev.target.closest('[data-flt-add-custom]');
+          const addBtn = closestControl(ev, '[data-flt-add-custom]');
           if (addBtn) {
             openCustomModal(null);
             return;
           }
-          const editBtn = ev.target.closest('[data-custom-edit]');
+          const editBtn = closestControl(ev, '[data-custom-edit]');
           if (editBtn) {
             openCustomModal(editBtn.dataset.customEdit);
             return;
           }
-          const delBtn = ev.target.closest('[data-custom-del]');
+          const delBtn = closestControl(ev, '[data-custom-del]');
           if (delBtn) {
             handleDeleteCustomPreset(delBtn.dataset.customDel);
             return;
           }
-          const btn = ev.target.closest('[data-flt-preset]');
+          const btn = closestControl(ev, '[data-flt-preset]');
           if (btn) applyFilterPreset(btn.dataset.fltPreset);
         });
       }
@@ -1744,7 +1750,7 @@
       }
       if ($('fltCustomModal')) {
         $('fltCustomModal').addEventListener('click', (ev) => {
-          if (ev.target.closest('[data-custom-close]')) {
+          if (closestControl(ev, '[data-custom-close]')) {
             closeCustomModal();
           }
         });
@@ -1802,14 +1808,14 @@
       // Tab 2 bindings
       if ($('fltPortPresetGrid')) {
         $('fltPortPresetGrid').addEventListener('click', (ev) => {
-          const btn = ev.target.closest('[data-port-preset]');
+          const btn = closestControl(ev, '[data-port-preset]');
           if (btn) applyPortPreset(btn.dataset.portPreset);
         });
       }
 
       if ($('fltDetectedPortsList')) {
         $('fltDetectedPortsList').addEventListener('click', (ev) => {
-          const btn = ev.target.closest('[data-detected-idx]');
+          const btn = closestControl(ev, '[data-detected-idx]');
           if (!btn) return;
           const item = fState.detectedPorts[Number(btn.dataset.detectedIdx)];
           if (!item) return;
@@ -1826,7 +1832,7 @@
 
       ['fltEsdVoltage', 'fltEsdCap', 'fltEsdChannels', 'fltEsdBidir',
         'fltEsdLevel', 'fltEsdPkg', 'chkFltSeriesR', 'chkFltCmc'].forEach((id) => {
-        const el = $(id);
+        const el = /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id));
         if (!el) return;
         el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', onEsdParamChange);
       });
@@ -1855,7 +1861,7 @@
 
       if ($('fltLcChips')) {
         $('fltLcChips').addEventListener('click', (ev) => {
-          const btn = ev.target.closest('[data-kw-id]');
+          const btn = closestControl(ev, '[data-kw-id]');
           if (!btn) return;
           const id = btn.dataset.kwId;
           const cur = btn.getAttribute('aria-pressed') === 'true';
@@ -1877,7 +1883,7 @@
 
       if ($('fltAuxKeywords')) {
         $('fltAuxKeywords').addEventListener('click', async (ev) => {
-          const btn = ev.target.closest('[data-aux-kw]');
+          const btn = closestControl(ev, '[data-aux-kw]');
           if (!btn || !fState.lastEsdResult) return;
           const aux = fState.lastEsdResult.auxKeywords[Number(btn.dataset.auxKw)];
           if (!aux) return;

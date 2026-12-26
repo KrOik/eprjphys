@@ -323,6 +323,7 @@ def test_versions_git_commit_ux_plain_terms_and_tag_space_validation(tmp_path: P
 
     ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
     vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    bridge_protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
     bridge_client_path = json.dumps(str(SRC_JS / "bridge_client.js"))
     script = f"""
 const fs = require('fs');
@@ -449,6 +450,7 @@ const sandbox = {{
   }},
 }};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({bridge_protocol_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({bridge_client_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
@@ -1177,26 +1179,37 @@ const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8
     page.setDefaultTimeout(4000);
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.setContent(html.replace('EngineController.init();', `
-      window.sent = [];
-      window.ready = () => !state.vcs.revisionBusy;
-      const old = {commit_id:'aaaa1111', message:'old'};
-      const current = {commit_id:'bbbb2222', message:'new'};
-      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main',
-        headCommit:current, commits:[current,old], boardStatus:{source_sha256:'live'} });
-      const selection = {ws:'versions',kind:'commit',id:old.commit_id,item:old};
-      hasEda = () => false;
-      getValidatedBridgeBase = () => 'http://127.0.0.1:8765';
+    // Install doubles in the same closure as the revision actions, before the
+    // workspace exports are bound to the rest of the iframe.
+    const factory = 'function createWorkspaceModule() {';
+    assert.ok(html.includes(factory));
+    const fixture = html.replace(factory, factory + `
+      const hasEda = () => false;
+      const getValidatedBridgeBase = () => 'http://127.0.0.1:8765';
       vcsRefreshAll = async () => {};
       notifyVcsUpdated = () => {};
-      bridgeRequest = async (path, method, args) => {
+      const bridgeRequest = async (path, method, args) => {
         if (path.endsWith('/status')) return {
-          head_commit:current,branch:'main',board_status:state.vcs.boardStatus
+          head_commit:window.fixtureHead,branch:'main',board_status:state.vcs.boardStatus
         };
         window.sent.push(args);
         if (args.action === 'copy') return {filename:'test-aaaa1111.epcb2',content_base64:'AAEC'};
         return {commit_id:'cc33'};
       };
+    `);
+    const registration = "Router.register('versions', WsVersions);";
+    assert.ok(fixture.includes(registration));
+    const withVersions = fixture.replace(registration, registration + ' window.testVersions = WsVersions;');
+    await page.setContent(withVersions.replace('EngineController.init();', `
+      const WsVersions = window.testVersions;
+      window.sent = [];
+      window.ready = () => !state.vcs.revisionBusy;
+      const old = {commit_id:'aaaa1111', message:'old'};
+      const current = {commit_id:'bbbb2222', message:'new'};
+      window.fixtureHead = current;
+      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main',
+        headCommit:current, commits:[current,old], boardStatus:{source_sha256:'live'} });
+      const selection = {ws:'versions',kind:'commit',id:old.commit_id,item:old};
       const panel = document.createElement('div');
       panel.style.cssText='position:fixed;z-index:500;top:0;left:0;width:340px;background:#333;';
       document.body.appendChild(panel);
@@ -1580,6 +1593,7 @@ def test_editor_pending_dirty_consistency_and_force_resume_escape_hatch() -> Non
     """Verify editorPending never shows '与 HEAD 一致', top bar ignores outer gitRevision.dirty
     when Hardware VCS is active, and force_editor_sync breaks drifted-canvas deadlock."""
     ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
+    protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
     wb_path = json.dumps(str(SRC_JS / "workbench_bridge.js"))
     shell_path = json.dumps(str(SRC_JS / "shell_chrome.js"))
     script = f"""
@@ -1680,6 +1694,7 @@ sandbox.eda = {{
   pcb_Document: {{ save: async () => true }},
 }};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({protocol_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({shell_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({wb_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
@@ -1948,6 +1963,7 @@ console.log(JSON.stringify({{
 def test_workbench_bridge_canonical_jsonl_readback_and_reserialization() -> None:
     """EasyEDA Pro re-serializing HEAD/CANVAS/updateTime/floats after setDocumentSource must not
     abort restore with '恢复后源码回读不一致。', while a true no-op setDocumentSource still fails."""
+    protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
     wb_path = json.dumps(str(SRC_JS / "workbench_bridge.js"))
     script = f"""
 const fs = require('fs');
@@ -2004,6 +2020,7 @@ const sandbox = {{
   }},
 }};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({protocol_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({wb_path}, 'utf8'), sandbox);
 const wb = vm.runInContext('WorkbenchBridge', sandbox);
 

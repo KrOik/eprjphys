@@ -115,7 +115,7 @@
       // A single run still has useful values. Explain missing history once,
       // keeping the metric buttons available to inspect the first revision.
       const single = charts.querySelectorAll('[data-single-value]');
-      const canCompare = $('wsaRevA').options.length > 1;
+      const canCompare = /** @type {HTMLSelectElement} */ ($('wsaRevA')).options.length > 1;
       if (single.length || !canCompare) {
         const hint = charts.querySelector('.wsa-sec-meta');
         const note = document.createElement('span');
@@ -138,7 +138,7 @@
         ['chart','指标趋势',charts,picker],
         ['compare','版本对比',compare],
       ],()=>{root.querySelector('.wsa-scroll').scrollTop=0;});
-      bar.querySelector('#wbTrends-compare').disabled = !canCompare;
+      /** @type {HTMLButtonElement} */ (bar.querySelector('#wbTrends-compare')).disabled = !canCompare;
       picker.before(bar);
     }
     function signoff(root) {
@@ -199,7 +199,7 @@
       ]));
       // After choosing a preset, show the parameters that changed.
       $('fltPresetGrid').addEventListener('click',ev=>{
-        if (standard() && ev.target.closest('[data-flt-preset]')) $('wbFilterInputs-parts').click();
+        if (standard() && /** @type {Element} */ (ev.target).closest('[data-flt-preset]')) $('wbFilterInputs-parts').click();
       });
       const ports = card('fltPortPresetGrid');
       ports.before(sections('wbEsdInputs','端口防护配置',[
@@ -229,7 +229,7 @@
       // Keep fabrication warnings and the usage notice visible in every task.
       $('silkModes').addEventListener('click',ev=>{
         if (!standard()) return;
-        const mode = ev.target.closest('button')?.dataset.mode;
+        const mode = /** @type {Element} */ (ev.target).closest('button')?.dataset.mode;
         if (mode) $(mode==='custom' ? 'wbSilk-vector' : 'wbSilk-place').click();
       });
     }

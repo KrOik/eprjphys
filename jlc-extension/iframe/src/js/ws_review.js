@@ -1534,7 +1534,7 @@
         });
       }
 
-      bindDrawerBodyEvents(panel, ctx);
+      bindDrawerBodyEvents(panel);
       bindCanvasInteraction(panel);
     }
 

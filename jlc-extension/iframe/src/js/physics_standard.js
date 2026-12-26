@@ -68,13 +68,13 @@
       const zoom = el.getBoundingClientRect().width / el.offsetWidth;
       el.style.left = Math.max(0,rect.right / zoom - el.offsetWidth) + 'px';
       el.style.top = Math.max(0,Math.min((rect.bottom + 3) / zoom,innerHeight / zoom - el.offsetHeight)) + 'px';
-      el.querySelector('button:not(:disabled),input')?.focus({preventScroll:true});
+      /** @type {HTMLElement} */ (el.querySelector('button:not(:disabled),input'))?.focus({preventScroll:true});
     }
     function choose(id) {
       closeMenu();
       if (id === 'btnPhysicsGuide' && (side || preview || selected)) back();
       if (id.startsWith('btn')) $(id)?.click();
-      else if (['zprofile','crosstalk'].includes(id)) document.querySelector(`[data-integrity-open="${id}"]`).click();
+      else if (['zprofile','crosstalk'].includes(id)) /** @type {HTMLElement} */ (document.querySelector(`[data-integrity-open="${id}"]`)).click();
       else { leaveDetail(); switchRightTab(id); }
     }
     function intro(overlay) {
@@ -119,7 +119,7 @@
       $('stdBack').hidden = !(selected || side || preview || expanded || state.activeRightTab !== 'overview');
       $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && (!selected || expanded) && !side);
       $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
-      $('stdActions').querySelector('[data-std-click]').disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
+      /** @type {HTMLButtonElement} */ ($('stdActions').querySelector('[data-std-click]')).disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
       if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
       syncInspectorCollapseState();
     }
@@ -434,9 +434,9 @@
       if (side === 'stitchDrawer') return {};
       const result = buildPcbHighlightsFromState(thermal);
       if (side === 'intentDrawer') {
-        result.components = (state.railRolesByNet[$('railSelect').value] || []).filter(r=>r.role !== 'ignore')
+        const components = (state.railRolesByNet[$('railSelect').value] || []).filter(r=>r.role !== 'ignore')
           .map(r=>({ref:r.refdes,label:r.refdes}));
-        result.modifiedPoints = [];
+        return { ...result, components, modifiedPoints: [] };
       }
       return result;
     }
@@ -446,7 +446,7 @@
     function updatePlan() {
       if (side !== 'stitchDrawer') return;
       const plan = currentPlan();
-      const host = $('stdStitchList');
+      const host = /** @type {HTMLDivElement & {_disposeStitchList?: () => void}} */ ($('stdStitchList'));
       host.hidden = !plan;
       if (!plan) { showBlocked = false; host.replaceChildren(); return; }
       const blocked = plan.blocked || [], holes = plan.patches || [];
@@ -456,7 +456,7 @@
         tab('holes','候选孔位 '+holes.length,!showBlocked)+tab('blocked','阻塞位置 '+blocked.length,showBlocked)+
         '</div><span class="field-label">○ 候选孔　× 阻塞位置</span></div>'+
         '<table><thead><tr><th>编号</th><th>网络</th><th>说明</th><th>X (mm)</th><th>Y (mm)</th><th>操作</th></tr></thead><tbody></tbody></table>';
-      host.querySelectorAll('[data-plan]').forEach(el=>el.onclick=()=>{
+      /** @type {NodeListOf<HTMLButtonElement>} */ (host.querySelectorAll('[data-plan]')).forEach(el=>el.onclick=()=>{
         showBlocked = el.dataset.plan === 'blocked';
         updatePlan();
       });
@@ -503,6 +503,7 @@
       append();
       if (host._disposeStitchList) host._disposeStitchList();
       host.onclick = ev=>{
+        if (!(ev.target instanceof Element)) return;
         if (ev.target.closest('[data-next]')) append();
       };
       if (typeof InspectableController !== 'undefined' && InspectableController) {
@@ -517,8 +518,9 @@
         );
       } else {
         host.onclick = ev=>{
+          if (!(ev.target instanceof Element)) return;
           if (ev.target.closest('[data-next]')) { append(); return; }
-          const index = ev.target.closest('[data-pos]')?.dataset.pos;
+          const index = ev.target.closest('[data-pos]')?.getAttribute('data-pos');
           if (index == null) return;
           const p = records[index].params || records[index];
           state.activeTarget = {xMm:p.x_mm,yMm:p.y_mm};
@@ -561,6 +563,7 @@
         focusFirstOverviewRow();
       };
       $('stdMenu').onchange = ev=>{
+        if (!(ev.target instanceof HTMLInputElement)) return;
         const id = ev.target.dataset.filter;
         if (id === 'splitsOverlay') splitsOverlay = ev.target.checked;
         else if (id === 'patchOverlay') {
@@ -571,10 +574,11 @@
       };
       document.addEventListener('click',ev=>{
         if (!active()) return;
+        if (!(ev.target instanceof Element)) return;
         const target = ev.target.closest('[data-std-click],[data-std-menu],[data-choice]');
-        if (target?.dataset.stdMenu) return menu(target);
-        if (target?.dataset.stdClick) return $(target.dataset.stdClick)?.click();
-        if (target?.dataset.choice) return choose(target.dataset.choice);
+        if (target instanceof HTMLElement && target.dataset.stdMenu) return menu(target);
+        if (target instanceof HTMLElement && target.dataset.stdClick) return $(target.dataset.stdClick)?.click();
+        if (target instanceof HTMLElement && target.dataset.choice) return choose(target.dataset.choice);
         if (menuButton && !$('stdMenu')?.contains(ev.target) && !ev.target.closest('#pcbCanvasToolbar')) closeMenu();
       });
       document.addEventListener('keydown',ev=>{

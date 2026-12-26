@@ -79,7 +79,7 @@
     return roles;
   }
 
-  function topologyBlockLayout(nodes,edges,{roles,route=[],group=false,expanded=new Set(),aspect=1.4}={}) {
+  function topologyBlockLayout(nodes,edges,{roles=null,route=[],group=false,expanded=new Set(),aspect=1.4}={}) {
     if (!roles) roles = topologyRoles(nodes,edges);
     const keep = new Set(route.flatMap(h => [h.source_ref,h.target_ref]));
     const sides = {center:[],left:[],right:[],top:[],bottom:[]};

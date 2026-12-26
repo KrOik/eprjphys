@@ -170,7 +170,7 @@
       return bytes;
     }
 
-    async function sealUpload({ filename, base64, sample, identity }, valid = () => true) {
+    async function sealUpload({ filename, base64, sample = undefined, identity }, valid = () => true) {
       const version = ++generation;
       const origin = getValidatedBridgeBase();
       const meta = { filename, sample, identity, sealed: true, origin };

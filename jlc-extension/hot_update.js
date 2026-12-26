@@ -11,9 +11,7 @@ var eprjphysHotUpdate = (() => {
   const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
 
   function createOtaError(code, message) {
-    const err = new Error(message || code);
-    err.code = code;
-    return err;
+    return Object.assign(new Error(message || code), { code });
   }
 
   function validateLoopbackOtaOrigin(rawUrl) {

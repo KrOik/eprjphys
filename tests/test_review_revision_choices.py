@@ -40,7 +40,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       Object.assign(v,{commits:[first,second],headCommit:second,repoRoot:'fixture',branch:'main',
         boardPath:state.filename,initialized:true,boardStatus:{state:'clean'},tags:[{name:'v1',commit_id:first.commit_id}]});
       window.refreshHistory=()=>vcsRefreshAll({silent:true});
-      bridgeRequest=async path=>path.endsWith('/status') ? {
+      window.requestFixture=async path=>path.endsWith('/status') ? {
         initialized:true, branch:'main', head_commit:v.headCommit,
         board_status:v.boardStatus, tags:v.tags,
       } : {commits:v.commits};
@@ -54,10 +54,14 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         Router.refreshActive();
       };
       window.deep=()=>Router.navigate('review',{baseRef:'v1',headRef:'HEAD'});
-      vcsRunDiff=async()=>v.diffData={summary:{total_changes:0},ecn_items:[]};
+      window.diffFixture=async()=>v.diffData={summary:{total_changes:0},ecn_items:[]};
       AppStore.refresh();
     }
-    const body=html.replace('EngineController.init();','('+setup.toString()+')();');
+    // Both local callers and exported callbacks must see the same doubles.
+    const body=html
+      .replace('function createTransportModule() {', '$& bridgeRequest=(...args)=>window.requestFixture(...args);')
+      .replace('function createWorkspaceModule() {', '$& vcsRunDiff=(...args)=>window.diffFixture(...args);')
+      .replace('EngineController.init();','('+setup.toString()+')();');
     await page.route('**/*',r=>r.request().resourceType()==='document'
       ? r.fulfill({contentType:'text/html; charset=utf-8',body}) : r.abort());
     await page.goto('http://review.test/');

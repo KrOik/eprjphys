@@ -97,7 +97,7 @@
 
     // In-panel collapse buttons work identically in both Advanced and Standard (Inspector) modes.
     document.addEventListener('click', (ev) => {
-      const btn = ev.target && typeof ev.target.closest === 'function'
+      const btn = ev.target instanceof Element
         ? ev.target.closest('[data-phy-collapse]')
         : null;
       if (!btn) return;
@@ -134,7 +134,7 @@
     const paramsBar = typeof document.querySelector === 'function' ? document.querySelector('.ws-phy-params') : null;
     if (paramsBar && typeof paramsBar.addEventListener === 'function') {
       paramsBar.addEventListener('click', (ev) => {
-        const target = ev.target && typeof ev.target.closest === 'function'
+        const target = ev.target instanceof Element
           ? ev.target.closest('#btnIntentToggle, #btnAdvToggle, #btnStitchToggle')
           : null;
         if (!target) return;
@@ -170,7 +170,7 @@
     const rightTabs = typeof $ === 'function' ? $('rightTabs') : null;
     if (rightTabs && typeof rightTabs.addEventListener === 'function') {
       rightTabs.addEventListener('click', (ev) => {
-        if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.tab')) {
+        if (ev.target instanceof Element && ev.target.closest('.tab')) {
           if ($('phyDropView')?.classList?.contains('is-issues-folded')) {
             setPhyIssuesFolded(false);
           }
@@ -745,14 +745,14 @@
     let pendingPhysicsPrimaryPress = null;
     function flushPhysicsConditionInputs() {
       for (const id of ['inputVoltage', 'inputCurrent', 'phyAdvAmbientTempC']) {
-        const el = typeof $ === 'function' ? $(id) : null;
+        const el = typeof $ === 'function' ? /** @type {HTMLInputElement} */ ($(id)) : null;
         if (el && typeof el.value === 'string') {
           const trimmed = el.value.trim();
           if (el.value !== trimmed) el.value = trimmed;
         }
       }
       if (typeof document !== 'undefined' && document && document.activeElement) {
-        const ae = document.activeElement;
+        const ae = /** @type {HTMLElement} */ (document.activeElement);
         if (ae && (ae.id === 'inputVoltage' || ae.id === 'inputCurrent' || ae.id === 'phyAdvAmbientTempC') && typeof ae.blur === 'function') {
           ae.blur();
         }
@@ -872,10 +872,10 @@
         if (pending.btn && pending.btn.isConnected === false) {
           if (pending.isPrimary) {
             const upTarget = isPrimarySyncTarget(ev.target) ||
-              (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('#edsWsPrimarySlot'));
+              (ev.target instanceof Element && ev.target.closest('#edsWsPrimarySlot'));
             if (upTarget && !state.txRunning && !state.analysisRun && !(state.activeBusyTasks > 0)) {
               pending.handled = true;
-              const liveBtn = typeof $ === 'function' ? $('btnPhysicsPrimary') : null;
+              const liveBtn = typeof $ === 'function' ? /** @type {HTMLButtonElement} */ ($('btnPhysicsPrimary')) : null;
               if (liveBtn && !liveBtn.disabled && typeof liveBtn.click === 'function') {
                 liveBtn.click();
               } else {
@@ -884,7 +884,7 @@
             }
           } else if (pending.btnId && typeof $ === 'function') {
             const upSecondary = isToolbarActionButton(ev.target) ||
-              (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('#edsWsToolbar, #edsWsSecondary, #stdActions'));
+              (ev.target instanceof Element && ev.target.closest('#edsWsToolbar, #edsWsSecondary, #stdActions'));
             const liveSecondary = $(pending.btnId);
             if (upSecondary && liveSecondary && !liveSecondary.disabled && typeof liveSecondary.click === 'function') {
               pending.handled = true;
@@ -899,7 +899,7 @@
         const btn = isToolbarActionButton(ev.target);
         if (!btn || btn.disabled || isPrimarySyncTarget(btn)) return;
         flushPhysicsConditionInputs();
-        const ae = document.activeElement;
+        const ae = /** @type {HTMLElement} */ (document.activeElement);
         if (ae && ae !== btn && isPhysicsParamInput(ae) && typeof ae.blur === 'function') {
           // Commit input focus/change after the secondary toolbar button's click handler finishes
           setTimeout(() => {
@@ -919,12 +919,12 @@
       document.addEventListener('change', onParamEvent, true);
       document.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Enter' || ev.defaultPrevented) return;
-        const t = ev.target;
+        const t = /** @type {HTMLElement} */ (ev.target);
         if (!t || !['inputVoltage', 'inputCurrent', 'phyAdvAmbientTempC'].includes(t.id || '')) return;
         if (typeof Router !== 'undefined' && Router.current && Router.current() !== 'physics') return;
         if (state.txRunning || state.analysisRun || state.activeBusyTasks > 0) return;
         ev.preventDefault();
-        const liveBtn = typeof $ === 'function' ? $('btnPhysicsPrimary') : null;
+        const liveBtn = typeof $ === 'function' ? /** @type {HTMLButtonElement} */ ($('btnPhysicsPrimary')) : null;
         if (liveBtn && !liveBtn.disabled && typeof liveBtn.click === 'function') {
           liveBtn.click();
         } else if (state.boardToken) {

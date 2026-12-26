@@ -114,6 +114,11 @@
     return { rating: snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)), label: '板载电源芯片', source: 'heuristic_default', basis: '根据电源轨拓扑自动估算供电预算' };
   }
 
+  /**
+   * @typedef {{ supplyEdit?: string, _autoEstimatedSupply?: boolean, _clearedSupply?: boolean,
+   *   _serverEstSupplyA?: number, _serverSupplySource?: string, _serverSupplyBasis?: string,
+   *   _supplyProv?: {source: string, basis: string} }} RailSupplyMetadata
+   */
   function hydrateRailRoleDefaults(net, comps, railHint) {
     if (!Array.isArray(comps) || !net) return comps;
     const rail = railHint || state.intentData?.rails?.find((r) => r && r.net === net) || state.rails.find((r) => r && r.net === net) || {};
@@ -228,22 +233,23 @@
     }
 
     const explicitSupply = Number(rail.supply_limit_a ?? inf.supply_limit_a?.[net] ?? regForNet?.iout_max_a);
-    const estSupply = Number(comps._serverEstSupplyA ?? roleDefaults.supply_limit_a ?? bestClientSource?.rating ?? snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)));
-    if ((comps.supplyEdit === undefined || comps._autoEstimatedSupply) && !comps._clearedSupply) {
+    const supply = /** @type {RailSupplyMetadata & unknown[]} */ (comps);
+    const estSupply = Number(supply._serverEstSupplyA ?? roleDefaults.supply_limit_a ?? bestClientSource?.rating ?? snapNiceRoleCurrent(Math.max(1.0, totalSinkA * 1.5)));
+    if ((supply.supplyEdit === undefined || supply._autoEstimatedSupply) && !supply._clearedSupply) {
       if (Number.isFinite(explicitSupply) && explicitSupply > 0) {
-        comps.supplyEdit = fmtRoleNum(explicitSupply);
-        comps._autoEstimatedSupply = rail.confirmed !== true;
-        comps._supplyProv = regForNet?.field_provenance?.iout_max_a ||
+        supply.supplyEdit = fmtRoleNum(explicitSupply);
+        supply._autoEstimatedSupply = rail.confirmed !== true;
+        supply._supplyProv = regForNet?.field_provenance?.iout_max_a ||
           rail?.field_provenance?.supply_limit_a ||
           rail?.current_provenance ||
           inf.current_provenance?.[net] ||
           { source: 'datasheet_catalog', basis: '稳压器额定输出上限' };
       } else if (Number.isFinite(estSupply) && estSupply > 0) {
-        comps.supplyEdit = fmtRoleNum(estSupply);
-        comps._autoEstimatedSupply = true;
-        comps._supplyProv = {
-          source: comps._serverSupplySource || roleDefaults.supply_source || bestClientSource?.source || 'heuristic_default',
-          basis: comps._serverSupplyBasis || roleDefaults.supply_basis || bestClientSource?.basis || '自动识别供电预算',
+        supply.supplyEdit = fmtRoleNum(estSupply);
+        supply._autoEstimatedSupply = true;
+        supply._supplyProv = {
+          source: supply._serverSupplySource || roleDefaults.supply_source || bestClientSource?.source || 'heuristic_default',
+          basis: supply._serverSupplyBasis || roleDefaults.supply_basis || bestClientSource?.basis || '自动识别供电预算',
         };
       }
     }
@@ -849,7 +855,7 @@
       }
     };
 
-    bodyEl.querySelectorAll('.role-limit').forEach(inp => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.role-limit')).forEach(inp => {
       const syncLimitValue = () => {
         if (inp.hasAttribute('data-idx')) {
           const target = comps[Number(inp.dataset.idx)];
@@ -897,7 +903,7 @@
         renderRoleEditor();
       });
     });
-    bodyEl.querySelectorAll('.role-curr').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.role-curr')).forEach((inp) => {
       const syncCurrValue = () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!comps[idx]) return;
@@ -910,7 +916,7 @@
       inp.addEventListener('input', syncCurrValue);
       inp.addEventListener('change', syncCurrValue);
     });
-    bodyEl.querySelectorAll('.role-wt').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.role-wt')).forEach((inp) => {
       const syncWtValue = () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!comps[idx]) return;
@@ -985,7 +991,7 @@
       '</div>';
     }).join('');
 
-    bodyEl.querySelectorAll('.dev-2r-preset').forEach((sel) => {
+    /** @type {NodeListOf<HTMLSelectElement>} */ (bodyEl.querySelectorAll('.dev-2r-preset')).forEach((sel) => {
       sel.addEventListener('change', () => {
         const idx = Number(sel.getAttribute('data-idx'));
         const pid = sel.value;
@@ -1008,7 +1014,7 @@
       });
     });
 
-    bodyEl.querySelectorAll('.dev-ref').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-ref')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
@@ -1017,7 +1023,7 @@
         updateIntentToggleLabel();
       });
     });
-    bodyEl.querySelectorAll('.dev-watt').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-watt')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
@@ -1030,7 +1036,7 @@
         renderDevicePowerEditor();
       });
     });
-    bodyEl.querySelectorAll('.dev-theta').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-theta')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
@@ -1041,7 +1047,7 @@
         updateIntentToggleLabel();
       });
     });
-    bodyEl.querySelectorAll('.dev-note').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-note')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
@@ -1050,7 +1056,7 @@
         updateIntentToggleLabel();
       });
     });
-    bodyEl.querySelectorAll('.dev-2r-num').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-num')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         const k = inp.getAttribute('data-k');
@@ -1062,7 +1068,7 @@
         updateIntentToggleLabel();
       });
     });
-    bodyEl.querySelectorAll('.dev-2r-txt').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-txt')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         const k = inp.getAttribute('data-k');
@@ -1072,7 +1078,7 @@
         updateIntentToggleLabel();
       });
     });
-    bodyEl.querySelectorAll('.dev-2r-fp').forEach((inp) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-fp')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
@@ -1118,7 +1124,7 @@
   function renderAutoPowerTreeSummary() {
     const drawer = $('intentDrawer');
     if (!drawer) return;
-    let container = $('autoPowerTreeSummary');
+    let container = /** @type {HTMLDetailsElement} */ ($('autoPowerTreeSummary'));
     if (!container) {
       container = document.createElement('details');
       container.id = 'autoPowerTreeSummary';
@@ -1268,7 +1274,7 @@
         provHtml +
       '</div>';
 
-    container.querySelectorAll('.apt-reg-in').forEach((el) => {
+    /** @type {NodeListOf<HTMLInputElement>} */ (container.querySelectorAll('.apt-reg-in')).forEach((el) => {
       const handler = () => {
         const idx = Number(el.getAttribute('data-apt-reg-i'));
         const key = el.getAttribute('data-apt-reg-k');
@@ -1294,9 +1300,10 @@
     let filledCount = 0;
     for (const [net, comps] of Object.entries(state.railRolesByNet || {})) {
       if (!Array.isArray(comps)) continue;
-      if (comps._clearedSupply || comps.supplyEdit === '' || comps.supplyEdit === undefined) {
-        comps._clearedSupply = false;
-        comps._autoEstimatedSupply = true;
+      const supply = /** @type {RailSupplyMetadata & unknown[]} */ (comps);
+      if (supply._clearedSupply || supply.supplyEdit === '' || supply.supplyEdit === undefined) {
+        supply._clearedSupply = false;
+        supply._autoEstimatedSupply = true;
         filledCount += 1;
       }
       for (const c of comps) {
@@ -1356,7 +1363,8 @@
 
   function renderIntentDrawer() {
     ensureSmartFillIntentButton();
-    if ($('btnSmartFillIntent')) $('btnSmartFillIntent').disabled = !state.boardToken;
+    const smartFill = /** @type {HTMLButtonElement} */ ($('btnSmartFillIntent'));
+    if (smartFill) smartFill.disabled = !state.boardToken;
     renderAutoPowerTreeSummary();
     renderRoleEditor();
     renderDevicePowerEditor();

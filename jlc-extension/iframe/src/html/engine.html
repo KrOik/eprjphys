@@ -27,7 +27,7 @@
           <code class="engineCmdCode" id="engineUvText"></code>
         </li>
         <li>
-          <span id="engineWheelStep">安装与扩展版本一致的后端引擎。</span>
+          <span id="engineWheelStep">已有兼容引擎可直接启动，无需重装。</span>
           <code class="engineCmdCode" id="engineWheelText"></code>
         </li>
         <li>
@@ -65,7 +65,7 @@
       <button type="button" class="btn btn-xs" id="engineCopyCodex">复制生成命令</button>
     </div>
     <code class="engineCmdCode" id="engineCodexText"></code>
-    <p>默认 <code>stdio</code> 模式会自动复用或拉起本机引擎；仅支持 HTTP 的客户端可将 <code>stdio</code> 改为 <code>http</code>（端点 <code>http://127.0.0.1:49620/mcp</code>，或运行 <code>eprjphys mcp serve-http --host 127.0.0.1 --port 49620</code>）。使用 <code>eprjphys kit info --skill-dir</code> 定位完整 Skill，用 <code>eprjphys kit doctor</code> 自检环境；首次连接只显示基础工具，使用 <code>eprjphys_kit_tools</code> 按需加载。</p>
+    <p>默认 <code>stdio</code> 模式会自动复用或启动本机引擎，首批 8 个工具就能检索并按需调用，只读与写入分开，无需启用工具集或刷新列表。仅支持 HTTP 的客户端可将配置命令中的 <code>stdio</code> 改为 <code>http</code>。本机引擎启动后，默认端点 <code>http://127.0.0.1:49620/mcp</code> 同样提供 8 个入口，完整清单使用 <code>/mcp/static</code>，无需私有会话头或手动启用。使用 <code>eprjphys kit info --skill-dir</code> 定位完整 Skill，用 <code>eprjphys kit doctor</code> 自检环境。</p>
     <p id="engineAgentHint" role="status"></p>
   </details>
   <details id="engineJobsDetails">

@@ -162,7 +162,12 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
   page.setDefaultTimeout(5000);
   try {
     const anchor = "Router.register('signoff', {";
-    await page.setContent(html.replace(anchor, `
+    // Install the fake before transport exports its immutable request binding.
+    const fixture = html.replace('function createTransportModule() {', `
+      $&
+      bridgeRequest = (...args) => window.requestFixture(...args);
+    `);
+    await page.setContent(fixture.replace(anchor, `
       window.showGates = host => {host.innerHTML=renderGeometryGates();bindGeometryGates(host);};
     ` + anchor).replace('EngineController.init();', `
       state.boardToken = 'test';
@@ -171,7 +176,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       const lanes = ['PASS','FAIL'].map((verdict,i)=>({
         nets:['N'+i], verdict, insertion_loss_db:0.2, eye_height_mv:100, skew_ps:0,
       }));
-      bridgeRequest = async (path, method, data)=>{
+      window.requestFixture = async (path, method, data)=>{
         window.calls.push([path,data]);
         const base = {ok:true,board_token:'test'};
         if (path.endsWith('/signal/channel')) return {...base, lanes, lane_page_id:'p1'};

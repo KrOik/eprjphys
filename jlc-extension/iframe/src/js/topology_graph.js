@@ -207,8 +207,8 @@
       mini.lineWidth = 1/s;
       mini.beginPath();
       for (const wire of scene.strokes || scene.wires) {
-        mini.moveTo(...wire.points[0]);
-        for (const p of wire.points.slice(1)) mini.lineTo(...p);
+        mini.moveTo(wire.points[0][0],wire.points[0][1]);
+        for (const p of wire.points.slice(1)) mini.lineTo(p[0],p[1]);
       }
       mini.stroke();
       for (const b of scene.boxes) {

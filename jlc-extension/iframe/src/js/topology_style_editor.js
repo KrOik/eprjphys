@@ -100,7 +100,7 @@
       else manage(action);
     };
     $('btnTopoStyleSaveAs').onclick = () => manage('save');
-    form.querySelector('[type=button]').onclick = () => { form.hidden = true; };
+    /** @type {HTMLButtonElement} */ (form.querySelector('[type=button]')).onclick = () => { form.hidden = true; };
     form.onsubmit = ev => {
       ev.preventDefault();
       const value = name.value.trim(), action = form.dataset.action;
@@ -143,7 +143,7 @@
       picker.style.left = Math.max(4,Math.min(innerWidth-picker.offsetWidth-6,r.left))+'px';
       picker.style.top = Math.max(4,r.bottom+picker.offsetHeight+6>innerHeight ? r.top-picker.offsetHeight-2 : r.bottom+2)+'px';
       const apply = v => { change(key,color,v); picker.hidden = true; btn.focus(); };
-      const literal = picker.querySelector('[type=text]'), native = picker.querySelector('[type=color]');
+      const literal = /** @type {HTMLInputElement} */ (picker.querySelector('[type=text]')), native = /** @type {HTMLInputElement} */ (picker.querySelector('[type=color]'));
       native.oninput = () => { literal.value = native.value.toUpperCase(); };
       literal.oninput = () => {
         const v = '#'+literal.value.replace(/^#/,'');
@@ -152,6 +152,7 @@
       picker.querySelector('form').onsubmit = ev => { ev.preventDefault(); apply(native.value.toUpperCase()); };
       picker.onclick = ev => {
         const el = ev.target;
+        if (!(el instanceof HTMLElement)) return;
         if (el.dataset.rgb) apply(el.dataset.rgb);
         if (el.hasAttribute('data-reset-color')) apply(row(styles.standard,key)[color]);
         if (el.hasAttribute('data-follow')) apply('badge');

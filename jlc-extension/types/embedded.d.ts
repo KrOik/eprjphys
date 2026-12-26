@@ -1,0 +1,8 @@
+// Provided by @@stitch-canvas from src/eprjphys/report/stitch_canvas.py.
+declare const StitchCanvas: {
+  decode(map: { data: string; nx: number; ny: number }): { values: Float32Array };
+  draw(canvas: HTMLCanvasElement, report: object | null, map: object | null,
+    project: (x: number, y: number) => number[], plan: object | null,
+    alpha?: number, dpr?: number): void;
+};
+declare var isUnassignedNetName: ((net: string) => boolean) | undefined;

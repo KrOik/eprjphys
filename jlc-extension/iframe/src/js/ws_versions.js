@@ -39,6 +39,7 @@
     }
 
     function formatWorkdirRevLabel(ctx, isDirty) {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       const br = (v.branch && String(v.branch).trim())
         || (ctx && ctx.revision && ctx.revision.branch && String(ctx.revision.branch).trim())
@@ -183,6 +184,7 @@
     }
 
     function buildGraphModel(ctx) {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       const commits = Array.isArray(v.commits) ? v.commits : [];
       const branches = Array.isArray(v.branches) ? v.branches : [];
@@ -332,6 +334,7 @@
       const ownerShort = EDS.formatOwnerShort(lock.owner);
       const remTxt = lock.remainingSec > 0 ? ('剩余 ' + EDS.formatDuration(lock.remainingSec)) : '';
       const hoverId = lock.id ? ('锁编号: ' + lock.id) : '';
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
 
       let cls = 'state-unlocked';
@@ -397,6 +400,7 @@
     }
 
     function renderEditorPendingAlertHtml() {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       if (!v.editorPending) return '';
       const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
@@ -437,6 +441,7 @@
     }
 
     function renderCommitComposerHtml(ctx) {
+      /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
       const v = state.vcs || {};
       const isConflict = Boolean(ctx && ctx.lock && ctx.lock.status === 'conflict');
       const commitDisabled = Boolean(v.commitBusy || v.revisionBusy || v.statusBusy || v.editorPending || v.historyOnly || isConflict);
@@ -463,6 +468,7 @@
     }
 
     function renderSecondaryComposerHtml() {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       if (composerMode === 'tag') {
         const refShort = tagTargetRef === 'HEAD' ? 'HEAD' : shortSha(tagTargetRef);
@@ -506,6 +512,7 @@
     }
 
     function renderSidebarHtml(model) {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       const branches = Array.isArray(v.branches) ? v.branches : [];
       const tags = Array.isArray(v.tags) ? v.tags : [];
@@ -564,6 +571,7 @@
     }
 
     function renderCommitRowsHtml(model, ctx, sel) {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       const tagsByCommit = getTagsByCommit();
       const branchesByCommit = getBranchesByCommit();
@@ -932,6 +940,7 @@
     }
 
     function hasLoadedBoardOrChanges(ctx) {
+      /** @type {Partial<typeof state.vcs>} */
       const v = state.vcs || {};
       return Boolean(
         (ctx && ctx.board && (ctx.board.loaded || ctx.board.displayName || ctx.board.boardPath)) ||
@@ -993,6 +1002,7 @@
         return null;
       },
       getPrimaryAction(ctx) {
+        /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
         const v = state.vcs || {};
         const pcbReady = hasLoadedBoardOrChanges(ctx);
         if (!ctx.project.connected && !pcbReady) return null;
@@ -1028,6 +1038,7 @@
       },
       renderSecondaryActions(slotEl, ctx) {
         if (!ctx.project.connected && !hasLoadedBoardOrChanges(ctx)) return;
+        /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
         const mkBtn = (label, onClick, disabled, title) => {
           const b = document.createElement('button');
@@ -1055,6 +1066,7 @@
       },
       render(panel, ctx) {
         initBusOnce();
+        /** @type {Partial<typeof state.vcs>} */
         const v = state.vcs || {};
         const pcbReady = hasLoadedBoardOrChanges(ctx);
 

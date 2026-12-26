@@ -1,5 +1,6 @@
   const PhysicsComparison = (() => {
     const esc = escapeHtml;
+    /** @type {Array<[string, string, number]>} */
     const metrics = [
       ['max_drop_mv','最大压降 (mV)',3],
       ['peak_j_a_per_mm2','峰值电流密度 (A/mm²)',2],
@@ -199,7 +200,7 @@
         .map(esc).join(' · ')+'</li>').join('');
       const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>改板试算对比</title>'+
         '<style>body{font:14px/1.6 sans-serif;margin:2rem}table{border-collapse:collapse}td,th{padding:4px 14px;border:1px solid currentColor;text-align:left}</style>'+
-        '<body><h1>改板试算对比</h1><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+'</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
+        '<body><h1>改板试算对比</h1><p>本次试算未修改 PCB。</p><p>'+esc(result.board_name || '')+' · '+esc(result.net || patches[0].net)+'</p>'+table(result)+'<h2>试算采用的走线改动</h2><ul>'+list+'</ul></body></html>';
       downloadTextBlob(html,'eprjphys_what_if.html','text/html;charset=utf-8');
     }
     function results(body,result) {
@@ -259,7 +260,7 @@
         engine.setHighlights({copperNets:[patches[0].net],copperSegments:segments});
         return {canvas,engine};
       });
-      const linked = host.querySelector('[data-link]');
+      const linked = /** @type {HTMLInputElement} */ (host.querySelector('[data-link]'));
       const draw = () => views.forEach(v=>v.engine.render(v.canvas,{theme:getCanvasThemeTokens()}));
       const unbind = views.map(({canvas,engine},i)=>engine.bindInteractions(canvas,{onCameraChange:()=>{
         if (linked.checked) Object.assign(views[1-i].engine.cam,engine.cam);
@@ -278,19 +279,19 @@
         });
         draw();
       }
-      host.querySelectorAll('[data-layer-index]').forEach((b,i)=>b.onclick=()=>focus(patches.find(p=>p.layer===layers[i])));
-      host.querySelector('[data-fit]').onclick = ()=>focus(current);
-      side.querySelectorAll('[data-focus]').forEach((b,i)=>b.onclick=()=>focus(patches[i]));
-      const picked = ()=>Array.from(side.querySelectorAll('[data-pick]:checked'),el=>patches[Number(el.dataset.pick)]);
-      const retry = side.querySelector('[data-retry]');
-      side.querySelectorAll('[data-pick]').forEach(el=>el.onchange=()=>{retry.disabled = !picked().length;});
+      /** @type {NodeListOf<HTMLButtonElement>} */ (host.querySelectorAll('[data-layer-index]')).forEach((b,i)=>b.onclick=()=>focus(patches.find(p=>p.layer===layers[i])));
+      /** @type {HTMLButtonElement} */ (host.querySelector('[data-fit]')).onclick = ()=>focus(current);
+      /** @type {NodeListOf<HTMLButtonElement>} */ (side.querySelectorAll('[data-focus]')).forEach((b,i)=>b.onclick=()=>focus(patches[i]));
+      const picked = ()=>Array.from(/** @type {NodeListOf<HTMLInputElement>} */ (side.querySelectorAll('[data-pick]:checked')),el=>patches[Number(el.dataset.pick)]);
+      const retry = /** @type {HTMLButtonElement} */ (side.querySelector('[data-retry]'));
+      /** @type {NodeListOf<HTMLInputElement>} */ (side.querySelectorAll('[data-pick]')).forEach(el=>el.onchange=()=>{retry.disabled = !picked().length;});
       retry.onclick = ()=>{
         const subset = picked();
         if (state.whatIfRunning || !subset.length) return;
         exitPreview();
         openSelectedRepairs(subset,true);
       };
-      side.querySelector('[data-return]').onclick = exitPreview;
+      /** @type {HTMLButtonElement} */ (side.querySelector('[data-return]')).onclick = exitPreview;
       const observer = new ResizeObserver(()=>{ if (host.offsetWidth) focus(current); });
       observer.observe(host);
       unbind.push(Bus.on('pcb-ruler-unit', draw));
@@ -318,7 +319,7 @@
     function bindRightBodyComparisonObserver() {
       ensureStitchAndComparisonLayoutStyles();
       if (typeof MutationObserver !== 'function' || typeof $ !== 'function' || typeof syncPatchComparisonUi !== 'function') return;
-      const body = $('rightBody');
+      const body = /** @type {HTMLDivElement & {_whatIfObserverBound?: boolean}} */ ($('rightBody'));
       if (!body || typeof body.nodeType !== 'number' || body._whatIfObserverBound) return;
       body._whatIfObserverBound = true;
       const obs = new MutationObserver(() => {

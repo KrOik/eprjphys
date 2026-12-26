@@ -1,4 +1,10 @@
   const TopologyWorkbench = (() => {
+    /** @param {Event} event @param {string} selector */
+    function closestControl(event, selector) {
+      const match = event.target instanceof Element ? event.target.closest(selector) : null;
+      return match instanceof HTMLElement ? match : null;
+    }
+
     let graph, opened = false, data, source, currentToken, generation = 0, extracting = false;
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
@@ -383,7 +389,7 @@
           if (live) input.eda_netlist = live;
         }
         if (token) input.board_token = token;
-        const decapRadEl = $('topoDecapRadiusMm');
+        const decapRadEl = /** @type {HTMLInputElement} */ ($('topoDecapRadiusMm'));
         if (decapRadEl && String(decapRadEl.value || '').trim() !== '') {
           const rad = Number(decapRadEl.value);
           if (Number.isFinite(rad) && rad > 0) input.decap_proximity_mm = rad;
@@ -442,9 +448,9 @@
       if (!data) return;
       if ($('btnTopoExtract').disabled) return;
       const ticket = ++generation;
-      const limitRaw = $('topoQueryLimit') ? Math.round(Number($('topoQueryLimit').value)) : 50;
+      const limitRaw = /** @type {HTMLInputElement} */ ($('topoQueryLimit')) ? Math.round(Number(/** @type {HTMLInputElement} */ ($('topoQueryLimit')).value)) : 50;
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
-      const netFilter = $('topoQueryNetFilter') ? String($('topoQueryNetFilter').value || '').trim() : '';
+      const netFilter = /** @type {HTMLInputElement} */ ($('topoQueryNetFilter')) ? String(/** @type {HTMLInputElement} */ ($('topoQueryNetFilter')).value || '').trim() : '';
       const params = {
         from_ref: $('topoFromSelect').value.trim(),
         to_ref: $('topoToSelect').value,
@@ -530,7 +536,7 @@
         });
       }
       document.addEventListener('pointerdown',ev => {
-        if (opened && !ev.target.closest('.topo-pop')) closeMenus();
+        if (opened && !closestControl(ev, '.topo-pop')) closeMenus();
       });
       document.addEventListener('keydown',ev => {
         if (!opened || ev.key!=='Escape' || ev.defaultPrevented) return;
@@ -548,12 +554,12 @@
       $('btnTopoFocus').addEventListener('click',() => select(selection,true));
       $('btnTopoClear').addEventListener('click',() => select(null));
       $('topoLayoutMenu').addEventListener('change',ev => {
-        if (ev.target.id==='topoGroup') graph.expanded.clear();
+        if (/** @type {HTMLElement} */ (ev.target).id==='topoGroup') graph.expanded.clear();
         closeMenus();
         arrange(focusItem);
       });
       $('btnTopoMap').addEventListener('click',ev => {
-        const btn = ev.currentTarget;
+        const btn = /** @type {HTMLButtonElement} */ (ev.currentTarget);
         btn.setAttribute('aria-pressed',String(btn.getAttribute('aria-pressed')!=='true'));
         updateMap();
         graph.resize();
@@ -635,7 +641,7 @@
       $('btnTopoStyles').addEventListener('click',() => {
         closeMenus();
         openDesignRulesModal();
-        $('rulesTopTabs').querySelector('[data-ruletab="topology"]').click();
+        /** @type {HTMLButtonElement} */ ($('rulesTopTabs').querySelector('[data-ruletab="topology"]')).click();
       });
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;
@@ -694,12 +700,13 @@
       $('btnTopoExtract').addEventListener('click',() => extract({ triggerSource: 'manual' }));
       $('btnTopoLocate').addEventListener('click',locate);
       $('topoDetails').addEventListener('click',ev => {
-        const row = ev.target.closest('[data-branch]');
+        const row = closestControl(ev, '[data-branch]');
         if (!row || !selection?.bundle) return;
         const e = selection.bundle[Number(row.dataset.branch)];
         select(e.membership ? branch(e.membership,viewEdges) : asEdge(e),true);
       });
       $('topoModes').addEventListener('click',ev => {
+        if (!(ev.target instanceof HTMLElement)) return;
         if (!ev.target.dataset.mode) return;
         mode = ev.target.dataset.mode;
         layers.reset(mode);
@@ -709,7 +716,7 @@
         render();
       });
       $('topoPaths').addEventListener('click',ev => {
-        const row = ev.target.closest('[data-index]');
+        const row = closestControl(ev, '[data-index]');
         if (row) {
           select(rows[Number(row.dataset.index)],true);
           EpTelemetry.track('topology.select',{ view:mode });

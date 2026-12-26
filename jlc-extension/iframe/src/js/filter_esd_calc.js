@@ -170,6 +170,7 @@
       const d = digits != null ? digits : 2;
       const abs = Math.abs(val);
       if (abs === 0) return '0 ' + unit;
+      /** @type {[number, string][]} */
       const prefixes = [
         [1e9, 'G'],
         [1e6, 'M'],
