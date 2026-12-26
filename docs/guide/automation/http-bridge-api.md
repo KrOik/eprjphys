@@ -77,7 +77,7 @@ eprjphys daemon stop
 | **运维、诊断与缓存** | `GET /health` · `GET /status` · `GET /api/v1/diagnostics` · `POST /control/drain` · `POST /control/stop` · `POST /api/v1/cache/clear` | 实例存活探测、ABI 版本核对、运行栈诊断、平滑排空、安全停机与计算缓存清理 |
 | **电热、PI / SI 与地回流** | `POST /api/v1/inspect` · `POST /api/v1/analyze` · `POST /api/v1/scan-rails` · `POST /api/v1/what-if` · `POST /api/v1/impedance` · `POST /api/v1/integrity` · `POST /api/v1/gnd-return/scan` | 板卡结构解析、二维半电热压降求解、全板电源轨扫描、虚拟试算、阻抗检查、电源/信号完整性与频域地回流扫描 |
 | **板级拓扑、引脚与缝合** | `POST /api/v1/topology/extract` · `POST /api/v1/pinout/extract` · `POST /api/v1/stitch/coverage` · `POST /api/v1/stitch/plan` | 提取全板功能域拓扑图、器件引脚连接表、回流铺铜覆盖率与四步缝合过孔规划 |
-| **版本控制、签核与 MCP** | 本地版本管理系列端点 · `POST /api/v1/ci/run` · `GET /api/v1/ci/progress` · `POST /api/v1/ci/templates` · `POST /mcp` | `.eprjphys/` 仓库分支快照锁管理、启动多阶段硬件签核、轮询实时进度、拉取 CI 模板及 Streamable HTTP MCP 接入 |
+| **版本控制、签核与 MCP** | 本地版本管理系列端点 · `POST /api/v1/ci/run` · `GET /api/v1/ci/progress` · `POST /api/v1/ci/templates` · `POST /mcp` · `POST /mcp/static` | `.eprjphys/` 仓库分支快照锁管理、启动多阶段硬件签核、轮询实时进度、拉取 CI 模板及 [Streamable HTTP MCP 接入](mcp-integration.md) |
 
 ### 33.4.4.2 守护进程管理子命令说明 {#守护进程管理子命令说明}
 

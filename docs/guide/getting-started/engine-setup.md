@@ -23,17 +23,18 @@ EprjPhys 的板级物理计算由运行在本机用户态的求解器守护进�
 
 在**实际运行计算的主机**上，从 [GitHub Releases](https://github.com/KrOik/eprjphys/releases) 下载与插件同版本的通用 wheel（文件名以 `py3-none-any.whl` 结尾）。个人使用时安装在本机，团队共享时安装在内网计算主机上。
 
-Windows 用户如尚未安装 uv，先在 PowerShell 运行 `winget install --id=astral-sh.uv -e`，再重新打开终端。进入 wheel 所在目录执行以下命令，将示例文件名替换为实际下载的文件名。引擎支持 Python 3.11 及以上版本，下面以 3.12 为例。
+Windows 用户如尚未安装 uv，先在 PowerShell 运行 `winget install --id=astral-sh.uv -e`，再重新打开终端。进入 wheel 所在目录执行以下命令，根据提示输入下载的 wheel 文件名。引擎支持 Python 3.11 及以上版本。
 
 ```powershell
-uv tool install --python 3.12 ".\eprjphys-0.4.1-py3-none-any.whl"
+$WheelPath = Read-Host "输入 wheel 文件名或完整路径"
+uv tool install --python ">=3.11" --reinstall-package eprjphys "$WheelPath"
 eprjphys daemon start --host 127.0.0.1 --port 49620
 eprjphys daemon status
 ```
 
 看到 `state` 为 `running` 后，本机插件可连接 `http://127.0.0.1:49620`。如需让其他电脑使用这台主机，请继续阅读[局域网接入与端口配置](daemon.md)。
 
-- 已有独立 Python 环境的用户也可在该环境中运行 `python -m pip install ".\eprjphys-0.4.1-py3-none-any.whl"`，再执行上述启动和状态查询命令。
+- 已有独立 Python 环境的用户可在该环境的 PowerShell 中设置 `$WheelPath`，运行 `python -m pip install "$WheelPath"`，再执行上述启动和状态查询命令。
 - 版本升级时，可先运行 `eprjphys daemon status` 核对当前在途任务状态，再通过 `uv tool install --force` 更新同名工具包。
 
 <details>
@@ -114,7 +115,7 @@ eprjphys kit info --codex-config stdio
 ## 2.1.6 常见问题 {#注意事项与常见问题}
 
 > [!NOTE]
-> 通过 `uv tool install` 部署后端 Wheel 时，所有运行文件均安装在当前系统用户的独立工具目录下，不需要操作系统管理员权限。
+> 通过 `uv tool install` 部署后端 Wheel 时，所有运行文件均安装在当前系统用户的独立工具目录下，不需要操作系统管理员权限。安装完成后生成的 `eprjphys` 与 `eprjphys-silent` 两个入口的分工见 [33.5 可执行入口](../automation/executables.md)。
 
 > [!TIP]
 > Windows 后台守护进程默认日志文件位于 `%TEMP%\eprjphys-daemon-49620.log`（端口号随实际启动参数变化），排查启动异常时可直接查阅该日志。
@@ -140,3 +141,4 @@ eprjphys kit info --codex-config stdio
 - [33.1 命令行参考](../automation/cli-reference.md)
 - [33.2 接入 MCP](../automation/mcp-integration.md)
 - [33.4 HTTP 接口](../automation/http-bridge-api.md)
+- [33.5 可执行入口](../automation/executables.md)

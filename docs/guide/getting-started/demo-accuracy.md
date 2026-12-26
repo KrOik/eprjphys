@@ -37,6 +37,8 @@ eprjphys kit benchmark --pretty
 > [!NOTE]
 > **端口注入模型说明（\* 号项）**：Demo 2 与 Demo 3 采用常规贴片/通孔焊盘，两套求解器压降绝对差仅 `0.06–0.15 mV`（`+1V2` 去耦回路相对偏差 `−3.11%` 至 `−6.11%`，`/5V_DCDC` 相对偏差 `−9.89%`）。Demo 1 的接线端子 `P1 / P2 / P4`（`10 × 10 mm`）与分流电阻 `R45`（`8.7 × 2.9 mm`）属于超大焊盘且为 `2 oz` 铜厚（极低方阻 `0.251 mΩ/□`）：EprjPhys 按整焊盘等势面注入时电阻为 `0.047–0.055 mΩ`；上表为对齐 SIwave 的中心单点端口注入，采用 `--port-radius-mm 0.5` 中心圆端口读数（`0.164–0.231 mΩ`），余下 `0.1–0.19 mΩ` 差异主要源于 SIwave 单针中心端口在大面积铜皮上的局部扩散电阻。单次求解耗时方面，EprjPhys 约 `1–2 s`，Ansys SIwave 约 `24–35 s`。
 
+以下命令中的 `$BoardPath` 为对应示例的本地板卡路径，复测时请先设置该变量。
+
 ### Demo 1：70 A 大电流功率级布局与四层铺铜散热
 
 - **结构特征**：4 层板（`2 oz` / `0.07 mm` 铜厚），8 颗并联 MOSFET（`Q2–Q9`）对称布局，焊盘内共布置 `336` 颗实体连接热过孔（每颗 `42` 孔，`0.30 mm` 孔径），四周配置大电流缝合过孔阵列，左侧分流电阻 `R45` 与 `P4 / P2` 端子直通回流。
@@ -45,7 +47,7 @@ eprjphys kit benchmark --pretty
 ![Demo 1：70 A 大电流功率级 F.Cu 布局与四层铺铜渲染图](../assets/getting-started/demo-1-high-current.png)
 
 ```powershell
-eprjphys power resistance bms-c1.kicad_pcb --source P1.1 --sink Q2.2 17.5 --sink Q3.2 17.5 --sink Q4.2 17.5 --sink Q5.2 17.5 --dx-mm 0.25 --port-radius-mm 0.5 --pretty
+eprjphys power resistance $BoardPath --source P1.1 --sink Q2.2 17.5 --sink Q3.2 17.5 --sink Q4.2 17.5 --sink Q5.2 17.5 --dx-mm 0.25 --port-radius-mm 0.5 --pretty
 ```
 
 ### Demo 2：高密度 BGA-121 扇出与背面去耦电容阵列
@@ -58,7 +60,7 @@ eprjphys power resistance bms-c1.kicad_pcb --source P1.1 --sink Q2.2 17.5 --sink
 ![Demo 2：BGA 全铜层叠加扇出总览图](../assets/getting-started/demo-2-bga-decoupling-all.png)
 
 ```powershell
-eprjphys power resistance glasgow.kicad_pcb --pair C14.1 U30.H4 --pair C18.1 U30.H4 --current-a 0.5 --dx-mm 0.15 --pretty
+eprjphys power resistance $BoardPath --pair C14.1 U30.H4 --pair C18.1 U30.H4 --current-a 0.5 --dx-mm 0.15 --pretty
 ```
 
 ### Demo 3：3 kV 隔离电源跨隔离带安规布局
@@ -69,7 +71,7 @@ eprjphys power resistance glasgow.kicad_pcb --pair C14.1 U30.H4 --pair C18.1 U30
 ![Demo 3：隔离电源全铜层跨隔离带布局渲染图](../assets/getting-started/demo-3-isolation-barrier.png)
 
 ```powershell
-eprjphys power resistance ESP32-PoE-ISO_Rev_O.kicad_pcb --pair DCDC1.1 C26.1 --pair DCDC1.7 C19.1 --current-a 0.4 --dx-mm 0.15 --pretty
+eprjphys power resistance $BoardPath --pair DCDC1.1 C26.1 --pair DCDC1.7 C19.1 --current-a 0.4 --dx-mm 0.15 --pretty
 ```
 
 ## 4.6.3 怎样让计算和表笔量到同一段铜

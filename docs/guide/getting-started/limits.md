@@ -21,4 +21,4 @@
 - **统一求解内核**：扩展面板、CLI 与 MCP 共享同一求解引擎与 `power-intent.yaml` 意图配置，相同板卡与工况在各端复算结果保持一致；与商业求解器的同板对照数据可参阅 [求解器精度对标](accuracy-and-ansys-benchmark.md)。
 - **离线报告与数据导出**：支持导出零外链单文件 HTML 热力图与审查报告、CSV / JSON 引脚连接表、SARIF 2.1.0 / JUnit XML / YAML 签核报告以及 SVG / PNG 丝印文件。
 
-相关教程 · [1.1 软件简介](overview.md)
+相关教程 · [1.1 软件简介](overview.md) · [1.5 参数输入说明](parameter-inputs.md)
