@@ -20,7 +20,7 @@
       toleranceMm: 0.2,
       clearanceHeightMm: 2.0,
       format: 'DXF',
-      wireframeExpanded: false,
+      wireframeExpanded: true,
       enabledCats: {
         button: true,
         led: true,
@@ -308,6 +308,9 @@
         '  gap: var(--sp-2);',
         '  overflow-y: auto;',
         '  min-height: 0;',
+        '}',
+        '#panelExportModal .about-modal-body > * {',
+        '  flex-shrink: 0;',
         '}',
         '#panelExportModal .about-modal-toolbar {',
         '  display: flex;',
@@ -896,9 +899,7 @@
       if (opts && opts.side) {
         moduleState.side = opts.side === 'bottom' ? 'bottom' : 'top';
       }
-      if (!opts || opts.expandWireframe !== true) {
-        moduleState.wireframeExpanded = false;
-      }
+      moduleState.wireframeExpanded = !(opts && opts.expandWireframe === false);
       probeHostEdaComponentAttrs();
       const modal = ensureModalDom();
       if (modal) {

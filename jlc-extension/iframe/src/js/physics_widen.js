@@ -923,7 +923,7 @@
         if (esdPairsMm) txReq.esd_pin_pairs_mm = esdPairsMm;
         if (Array.isArray(state.esdPinPairsMil)) txReq.esd_pin_pairs_mil = state.esdPinPairsMil;
         await write.assertCurrent();
-        const txResult = write.readResult(await handler(txReq));
+        const txResult = write.readResult(await handler(txReq), txReq.patches);
         await write.assertCurrent();
         const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
         const skippedItems = resList.filter((r) => r && r.status !== 'applied');
@@ -931,8 +931,8 @@
           ? ' 已跳过 ' + skippedItems.length + ' 项（' +
             skippedItems.map((r) => (r.patchId || ('#' + (r.index + 1))) + ': ' + (WIDEN_SKIP_REASON_LABELS[r.reason] || r.reason || '已跳过')).join('；') + '）。'
           : '';
-        if (!isConfirmedPatchResult(txResult)) {
-          const rolledBack = txResult?.rolledBack === true && !txResult.committed;
+        if (!isConfirmedPatchResult(txResult, txReq.patches)) {
+          const rolledBack = txResult?.rolledBack === true && !txResult.committed && !txResult.uncertain;
           const skipped = rolledBack && txResult.error === 'NO_PATCHES_APPLIED';
           const msg = skipped
             ? '未能自动应用所选改板建议。' + skippedNoteTx

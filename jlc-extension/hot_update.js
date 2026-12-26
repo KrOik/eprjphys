@@ -179,10 +179,32 @@ var eprjphysHotUpdate = (() => {
     }
   }
 
-  function isConfirmedPatchResult(result) {
+  function isConfirmedPatchResult(result, patches = undefined) {
+    const kind = item => typeof item?.kind === 'string' ? item.kind.trim().toLowerCase() : '';
+    const routed = item => ['route_anchor_span', 'meander_trace'].includes(kind(item));
+    const items = result?.results;
+    const managed = (Array.isArray(patches) && patches.some(routed)) ||
+      (Array.isArray(items) && items.some(routed));
+    if (managed) {
+      if (result?.drcComplete !== true || result.skippedCount !== 0 || result.prunedCount ||
+          result.errorCode || result.error_code || result.tx_error || result.rollbackCompensation ||
+          !Array.isArray(items) || items.length !== result.appliedCount ||
+          (Array.isArray(patches) && patches.length !== items.length)) return false;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const patch = patches?.[i];
+        if (item?.status !== 'applied' || item.index !== i || item.error ||
+            (patch && kind(item) !== (kind(patch) || 'add_current_via')) ||
+            (patch?.patch_id && patch.patch_id !== item.patchId)) return false;
+      }
+    } else if (result?.skippedCount && !Array.isArray(patches) &&
+        (!Array.isArray(items) || !items.every(item => kind(item)))) {
+      // Legacy receipts without any patch identity cannot justify a partial write.
+      return false;
+    }
     return result?.ok === true && result.committed === true &&
       Number.isInteger(result.appliedCount) && result.appliedCount > 0 &&
-      !result.rolledBack && !result.error && !result.cancelled &&
+      !result.rolledBack && !result.error && !result.cancelled && !result.uncertain &&
       !result.drcIncomplete && result.drcComplete !== false && result.newErrors === 0 &&
       (result.results === undefined || (Array.isArray(result.results) &&
         result.results.filter(item => item?.status === 'applied').length === result.appliedCount));
@@ -292,8 +314,8 @@ var eprjphysHotUpdate = (() => {
             ? owner.unpackEnvelope(raw, envelope) : raw;
           const success = result && result.ok === true && raw.ok !== false &&
             !result.rolledBack && !result.cancelled && !result.error &&
-            (op !== 'apply-patches' || (isConfirmedPatchResult(result) &&
-              (raw.ok === undefined || (isConfirmedPatchResult(raw) &&
+            (op !== 'apply-patches' || (isConfirmedPatchResult(result, args[0]?.patches) &&
+              (raw.ok === undefined || (isConfirmedPatchResult(raw, args[0]?.patches) &&
                 raw.appliedCount === result.appliedCount && raw.rolledBack === result.rolledBack)))) &&
             (op !== 'read-project-pinout' || Boolean(result.eda_netlist));
           if (success && !['ping', 'context', 'envelope/roundtrip'].includes(op)) {

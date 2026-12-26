@@ -3,23 +3,10 @@
     const canvas = $('thCanvas');
     const engine = getPcbCanvasEngine();
     const cb = hooks || {};
-    const stops = PcbCanvasEngine.PHYSICS_HEAT_STOPS || [
-      [68, 104, 214], [98, 88, 216], [134, 72, 206], [168, 62, 180],
-      [198, 62, 142], [224, 78, 102], [242, 112, 64], [250, 168, 48], [254, 244, 152],
-    ];
     /** @type {Partial<typeof PcbCanvasEngine.SUBSTRATE_STYLE>} */
     const style = PcbCanvasEngine.SUBSTRATE_STYLE || {};
-    const verticalGrad = 'linear-gradient(to top,' + stops.map(c => 'rgb(' + c.join(',') + ')').join(',') + ')';
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const IDLE_HINT = '滚轮缩放 · 拖动平移 · K 适配居中 · 单击选器件，双击在嘉立创 EDA 中定位';
-
-    function paintScaleGradient() {
-      const scaleEl = $('thScale');
-      const barEl = $('thScaleBar') || scaleEl;
-      if (barEl) barEl.style.background = verticalGrad;
-      if (scaleEl && barEl !== scaleEl) scaleEl.style.background = '';
-    }
-    paintScaleGradient();
 
     let scene = null, result = null, field = null, face = 0, devices = [], selected = null;
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
@@ -49,13 +36,8 @@
       texLow = scaleLow;
       texHigh = scaleHigh;
 
-      const ticksEl = $('thTicks');
-      if (ticksEl) {
-        ticksEl.innerHTML = Array.from({ length: 5 }, (_, i) => {
-          const val = scaleHigh - (scaleHigh - scaleLow) * (i / 4);
-          return '<span title="' + val.toFixed(1) + ' °C">' + val.toFixed(1) + '</span>';
-        }).join('');
-      }
+      $('thScaleMin').textContent = scaleLow.toFixed(1) + ' °C';
+      $('thScaleMax').textContent = scaleHigh.toFixed(1) + ' °C';
     }
 
     function paintPointer(tempC) {
@@ -67,11 +49,17 @@
       }
       const span = Math.max(0.1, scaleHigh - scaleLow);
       const norm = clamp((tempC - scaleLow) / span, 0, 1);
-      const pct = (1 - norm) * 100;
-      pointer.style.left = '';
-      pointer.style.top = pct.toFixed(2) + '%';
+      pointer.style.setProperty('--legend-position', (norm * 100).toFixed(2) + '%');
       pointer.dataset.temp = tempC.toFixed(1) + ' °C';
       pointer.hidden = false;
+    }
+
+    const coords = document.createElement('span');
+    const reading = document.createElement('span');
+    function showReading(readout, x, y, value) {
+      coords.textContent = 'X ' + x.toFixed(2) + '  Y ' + y.toFixed(2) + ' mm';
+      reading.textContent = value;
+      if (readout.firstChild !== coords) readout.replaceChildren(coords, reading);
     }
 
     function sampleBoardTemp(xMm, yMm) {
@@ -87,28 +75,12 @@
       );
     }
 
-    function measureRightReserve(cw) {
-      if (cw <= 280) return 22;
-      const scaleEl = $('thScale');
-      if (scaleEl && !scaleEl.hidden && scaleEl.offsetWidth > 0) {
-        const parent = canvas.parentElement || canvas;
-        const pRect = typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : null;
-        const sRect = typeof scaleEl.getBoundingClientRect === 'function' ? scaleEl.getBoundingClientRect() : null;
-        const fromRight = (pRect && sRect && pRect.width > 0 && sRect.width > 0)
-          ? Math.ceil((pRect.right - sRect.left) * (cw / pRect.width))
-          : (scaleEl.offsetWidth + 14);
-        return clamp(fromRight + 22, 86, 132);
-      }
-      return 84;
-    }
-
-    function buildViewOptions(cw) {
+    function buildViewOptions() {
       const showTraces = !$('thTraces') || $('thTraces').checked;
       return {
         profile: 'standard',
         hideCopper: !showTraces,
         suppressRefText: true,
-        rightInsetPx: measureRightReserve(cw || canvas.clientWidth || 640),
       };
     }
 
@@ -256,7 +228,7 @@
       const layer = resolveLayer();
       const showTraces = !$('thTraces') || $('thTraces').checked;
       const showContours = Boolean($('thContours') && $('thContours').checked);
-      const viewOptions = buildViewOptions(cw);
+      const viewOptions = buildViewOptions();
       let metaByRef = new Map();
       let plot = null;
       let highlights = {};
@@ -320,7 +292,7 @@
       const cw = rect ? rect.width : canvas.clientWidth;
       const ch = rect ? rect.height : canvas.clientHeight;
       if (cw >= 10 && ch >= 10) {
-        engine.setViewOptions(buildViewOptions(cw));
+        engine.setViewOptions(buildViewOptions());
         engine.pushCameraHistory?.();
         engine.resetView(cw, ch);
         engine.pushCameraHistory?.();
@@ -360,7 +332,7 @@
       ).join('');
       tip.hidden = false;
       const rBand = (cw >= 120 && ch >= 80) ? 20 : 4;
-      const rightEdge = Math.max(rBand + 80, cw - measureRightReserve(cw) + 10);
+      const rightEdge = cw - 4;
       const tw = tip.offsetWidth || 180;
       const th = tip.offsetHeight || 26;
       const boxes = typeof engine.getComponentHitboxes === 'function' ? engine.getComponentHitboxes() : [];
@@ -508,14 +480,10 @@
         const hs = hit.heatsink;
         const hasTj = Number.isFinite(row?.junction_temp_c);
         const hasTb = Number.isFinite(row?.board_temp_c);
-        const hsReadout = hs
-          ? '  ·  散热器片 ' + hs.finDensity.toFixed(1) + ' 片/cm · 热导率 ' + hs.conductivity.toFixed(0) + ' W/(m·K) · 热阻 ' + hs.rth.toFixed(1) + ' K/W' +
-            (Number.isFinite(hs.ratioPct) ? ' · 散热率 ' + hs.ratioPct.toFixed(1) + '%' : '')
-          : '';
         if (readout) {
-          readout.textContent = 'X ' + qx.toFixed(2) + '  Y ' + qy.toFixed(2) + ' mm  ·  ' + hit.ref +
+          showReading(readout, qx, qy, hit.ref +
             (hasTj ? '  Tj ' + row.junction_temp_c.toFixed(1) + ' °C'
-              : (hasTb ? '  Tb ' + row.board_temp_c.toFixed(1) + ' °C' : '')) + hsReadout;
+              : (hasTb ? '  Tb ' + row.board_temp_c.toFixed(1) + ' °C' : '')));
         }
         const tipLines = [];
         if (hasTj || hasTb) {
@@ -553,7 +521,7 @@
           const value = sampleBoardTemp(qx, qy);
           if (Number.isFinite(value)) {
             if (readout) {
-              readout.textContent = 'X ' + qx.toFixed(2) + '  Y ' + qy.toFixed(2) + ' mm  ·  Tb ' + value.toFixed(1) + ' °C';
+              showReading(readout, qx, qy, 'Tb ' + value.toFixed(1) + ' °C');
             }
             paintPointer(value);
             showTooltip(['板温 ' + value.toFixed(1) + ' °C'], px, py, cw, ch, null);
@@ -632,17 +600,12 @@
           cachedHm = null;
           cachedHmField = null;
         }
-        paintScaleGradient();
         const scaleEl = $('thScale');
         if (scaleEl) scaleEl.hidden = !field;
         const mapLbl = $('thMapLabel');
         if (mapLbl) {
           mapLbl.textContent = '';
           mapLbl.hidden = true;
-        }
-        const gridEl = $('thGrid');
-        if (gridEl) {
-          gridEl.textContent = (field && Number.isFinite(result?.dx_mm)) ? result.dx_mm.toFixed(2) + ' mm 网格' : '';
         }
         if (field) {
           syncScaleRange();

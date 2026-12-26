@@ -13,10 +13,10 @@
     async function assertCurrent() {
       if (!await live()) throw new Error('PCB 已切换或重新同步，已中止写入。');
     }
-    function readResult(raw) {
+    function readResult(raw, patches = undefined) {
       const result = task.unpackEnvelope ? task.unpackEnvelope(raw, 'eprjphysPatchJson') : raw;
       if (raw !== result && raw?.ok !== undefined &&
-          (isConfirmedPatchResult(raw) !== isConfirmedPatchResult(result) ||
+          (isConfirmedPatchResult(raw, patches) !== isConfirmedPatchResult(result, patches) ||
            raw.committed !== result?.committed || raw.rolledBack !== result?.rolledBack ||
            raw.appliedCount !== result?.appliedCount)) {
         throw new Error('宿主返回的改板状态不一致，请重新同步 PCB。');

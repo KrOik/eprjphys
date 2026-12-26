@@ -414,6 +414,15 @@ var eprjphysTaskModule = (() => {
     return fpMap;
   }
 
+  function completeRoutingDrc(raw) {
+    if (Array.isArray(raw)) return true;
+    if (!raw || typeof raw !== 'object') return false;
+    if (raw.ok === false || raw.complete === false || raw.drcComplete === false ||
+        raw.drcIncomplete || raw.cancelled || raw.error || raw.truncated || raw.hasMore ||
+        (raw.state !== undefined && !['passed', 'failed'].includes(raw.state))) return false;
+    return raw.result === undefined || completeRoutingDrc(raw.result);
+  }
+
   function extractDrcInfo(drcResult) {
     if (drcResult === null || drcResult === undefined) {
       return { count: 0, incomplete: true, hasCount: false, fingerprints: null, items: null };
@@ -1642,6 +1651,13 @@ var eprjphysTaskModule = (() => {
     return edits.length > 0 ? edits : null;
   }
 
+  function requireCreatedId(created, error) {
+    const id = typeof created === 'string' ? created :
+      callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+    if (typeof id !== 'string' || !id.trim()) throw new Error(error);
+    return id;
+  }
+
   async function applyMeanderTracePatch(p, undoLog) {
     const kind = MEANDER_TRACE_KIND;
     if (
@@ -1719,7 +1735,7 @@ var eprjphysTaskModule = (() => {
       touchedNets.add(edit.net);
       await assertWriteAllowed();
       const delRes = await eda.pcb_PrimitiveLine.delete(match.id);
-      if (delRes === false) {
+      if (delRes !== true) {
         throw new Error('MEANDER_DELETE_FAILED');
       }
       deletedIds.push(match.id);
@@ -1752,14 +1768,9 @@ var eprjphysTaskModule = (() => {
           seg.width,
           Boolean(lock),
         );
-        if (created === false || created === null) {
-          throw new Error('MEANDER_LINE_CREATE_FAILED');
-        }
-        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        if (cid !== undefined && cid !== null && cid !== '') {
-          createdLineIds.push(cid);
-          if (undoLog) undoLog.push({ op: 'delete_line', id: cid });
-        }
+        const cid = requireCreatedId(created, 'MEANDER_LINE_CREATE_FAILED');
+        createdLineIds.push(cid);
+        if (undoLog) undoLog.push({ op: 'delete_line', id: cid });
         assertCanExecute();
       }
 
@@ -1778,14 +1789,9 @@ var eprjphysTaskModule = (() => {
           1,
           Boolean(lock),
         );
-        if (createdArc === false || createdArc === null) {
-          throw new Error('MEANDER_ARC_CREATE_FAILED');
-        }
-        const aid = callState(createdArc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        if (aid !== undefined && aid !== null && aid !== '') {
-          createdArcIds.push(aid);
-          if (undoLog) undoLog.push({ op: 'delete_arc', id: aid });
-        }
+        const aid = requireCreatedId(createdArc, 'MEANDER_ARC_CREATE_FAILED');
+        createdArcIds.push(aid);
+        if (undoLog) undoLog.push({ op: 'delete_arc', id: aid });
         assertCanExecute();
       }
     }
@@ -2678,7 +2684,7 @@ var eprjphysTaskModule = (() => {
         }
       }
     }
-    return out;
+    return out.length === rawSegs.list.length ? out : [];
   }
 
   function parseAnchorSpanTracksMil(p, params) {
@@ -2830,6 +2836,9 @@ var eprjphysTaskModule = (() => {
     const needsArcs = tracks.some((t) => t.arcs.length > 0);
     const needsVias = vias.length > 0;
     const oldSegments = replaceExisting ? parseAnchorSpanOldSegmentsMil(p, params) : [];
+    if (replaceExisting && !oldSegments.length) {
+      return { status: 'skipped', kind, reason: 'INVALID_ROUTE_ANCHOR_SPAN_PATCH' };
+    }
 
     if (needsLines && !hasTraceCreateApi()) {
       return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
@@ -2904,16 +2913,15 @@ var eprjphysTaskModule = (() => {
           },
           segLayerId,
         );
-        if (match) {
-          seenIds.add(match.id);
-          toDeleteEntries.push({ match, fallbackNet: segNet, fallbackLayerId: segLayerId });
-        }
+        if (!match) return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
+        seenIds.add(match.id);
+        toDeleteEntries.push({ match, fallbackNet: segNet, fallbackLayerId: segLayerId });
       }
       for (let i = 0; i < toDeleteEntries.length; i += 1) {
         const { match, fallbackNet, fallbackLayerId } = toDeleteEntries[i];
         await assertWriteAllowed();
         const delRes = await eda.pcb_PrimitiveLine.delete(match.id);
-        if (delRes === false) {
+        if (delRes !== true) {
           throw new Error('ANCHOR_SPAN_DELETE_FAILED');
         }
         deletedIds.push(match.id);
@@ -2956,14 +2964,9 @@ var eprjphysTaskModule = (() => {
           seg.width,
           Boolean(lock),
         );
-        if (created === false || created === null) {
-          throw new Error('ANCHOR_SPAN_LINE_CREATE_FAILED');
-        }
-        const cid = callState(created, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        if (cid !== undefined && cid !== null && cid !== '') {
-          createdLineIds.push(cid);
-          if (undoLog) undoLog.push({ op: 'delete_line', id: cid });
-        }
+        const cid = requireCreatedId(created, 'ANCHOR_SPAN_LINE_CREATE_FAILED');
+        createdLineIds.push(cid);
+        if (undoLog) undoLog.push({ op: 'delete_line', id: cid });
         assertCanExecute();
       }
       for (let j = 0; j < tr.arcs.length; j += 1) {
@@ -2981,14 +2984,9 @@ var eprjphysTaskModule = (() => {
           1,
           Boolean(lock),
         );
-        if (createdArc === false || createdArc === null) {
-          throw new Error('ANCHOR_SPAN_ARC_CREATE_FAILED');
-        }
-        const aid = callState(createdArc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-        if (aid !== undefined && aid !== null && aid !== '') {
-          createdArcIds.push(aid);
-          if (undoLog) undoLog.push({ op: 'delete_arc', id: aid });
-        }
+        const aid = requireCreatedId(createdArc, 'ANCHOR_SPAN_ARC_CREATE_FAILED');
+        createdArcIds.push(aid);
+        if (undoLog) undoLog.push({ op: 'delete_arc', id: aid });
         assertCanExecute();
       }
     }
@@ -3008,14 +3006,9 @@ var eprjphysTaskModule = (() => {
         null,
         Boolean(lock),
       );
-      if (createdVia === false || createdVia === null) {
-        throw new Error('ANCHOR_SPAN_VIA_CREATE_FAILED');
-      }
-      const vid = callState(createdVia, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-      if (vid !== undefined && vid !== null && vid !== '') {
-        createdViaIds.push(vid);
-        if (undoLog) undoLog.push({ op: 'delete_via', id: vid });
-      }
+      const vid = requireCreatedId(createdVia, 'ANCHOR_SPAN_VIA_CREATE_FAILED');
+      createdViaIds.push(vid);
+      if (undoLog) undoLog.push({ op: 'delete_via', id: vid });
       assertCanExecute();
     }
 
@@ -4699,6 +4692,7 @@ var eprjphysTaskModule = (() => {
           );
         }
         const kinds = patches.map((p) => normalizePatchKind(p));
+        const atomic = kinds.some(k => k === ROUTE_ANCHOR_SPAN_KIND || k === MEANDER_TRACE_KIND);
         if (!TRACE_WIDENING_ENABLED && kinds.some(k => k === WIDEN_TRACE_KIND || k === SHOVE_TRACE_KIND)) {
           return packEnvelope('eprjphysPatchJson', { ok: false, committed: false, error: 'UNSUPPORTED_PATCH_KIND' }, false);
         }
@@ -4708,6 +4702,8 @@ var eprjphysTaskModule = (() => {
           !eda ||
           !eda.pcb_Drc ||
           !eda.pcb_Document ||
+          (atomic && (typeof eda.pcb_Document.rollbackCommandGroup !== 'function' ||
+            typeof eda.pcb_Document.commitCommandGroup !== 'function')) ||
           (needsVia && !eda.pcb_PrimitiveVia) ||
           !eda.pcb_PrimitivePour
         ) {
@@ -4719,6 +4715,7 @@ var eprjphysTaskModule = (() => {
         }
 
         let groupId = null;
+        let groupStarted = false;
         let ownershipLost = false;
         const roundUndoLog = [];
         async function canAttemptCompensatingRollback() {
@@ -4744,7 +4741,7 @@ var eprjphysTaskModule = (() => {
               throw new Error('ROLLBACK_FAILED');
             }
             const rbRes = await eda.pcb_Document.rollbackCommandGroup(id);
-            if (rbRes === false) {
+            if (atomic ? rbRes !== true : rbRes === false) {
               throw new Error('ROLLBACK_FAILED');
             }
             groupRollbackOk = true;
@@ -4756,7 +4753,9 @@ var eprjphysTaskModule = (() => {
             return;
           }
           let compReport = null;
-          if (roundUndoLog.length > 0 && (await canAttemptCompensatingRollback())) {
+          // A lost rollback acknowledgement may mean the host already restored
+          // the original tracks. Recreating them again could duplicate copper.
+          if (!atomic && roundUndoLog.length > 0 && (await canAttemptCompensatingRollback())) {
             compReport = await rollbackPrimitives(roundUndoLog, canAttemptCompensatingRollback);
           }
           roundUndoLog.length = 0;
@@ -4776,9 +4775,9 @@ var eprjphysTaskModule = (() => {
           assertCanExecute();
           const beforeInfo = extractDrcInfo(beforeDrc);
           const stitch = kinds.some(k => k === ADD_PAD_VIA_KIND || k === 'add_stitching_via');
-          const prune = req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false);
+          const prune = !atomic && (req.pruneOnDrcError === true || (stitch && req.pruneOnDrcError !== false));
           const waiveEsdUnrouted =
-            req.waiveEsdUnrouted !== false && req.waive_esd_unrouted !== false;
+            !atomic && req.waiveEsdUnrouted !== false && req.waive_esd_unrouted !== false;
           const esdBoxes = waiveEsdUnrouted ? parseEsdPinPairBoxesMil(req, patches) : [];
           const excluded = new Set();
           const missingStubs = new Set();
@@ -4793,11 +4792,12 @@ var eprjphysTaskModule = (() => {
                 Number(raw.errorCount || 0) > info.count ||
                 Number(raw.totalCount || 0) > info.count)) ||
             // A count alone cannot distinguish a resolved violation from a new one.
-            (!info.fingerprints && (info.count > 0 || (stitch && raw.state !== 'passed')));
+            (!info.fingerprints && (info.count > 0 || ((atomic || stitch) && raw.state !== 'passed'))) ||
+            (atomic && !completeRoutingDrc(raw));
           if (incomplete(beforeDrc, beforeInfo)) {
             return packEnvelope(
               'eprjphysPatchJson',
-              { ok: false, committed: false, error: 'BASELINE_DRC_INCOMPLETE' },
+              { ok: false, committed: false, drcIncomplete: true, error: 'BASELINE_DRC_INCOMPLETE' },
               false,
             );
           }
@@ -4807,10 +4807,12 @@ var eprjphysTaskModule = (() => {
             await assertWriteAllowed();
             const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys Additive Via Patch');
             groupId = typeof groupRes === 'object' ? groupRes?.groupId : groupRes;
-            if (groupId == null || groupId === false || groupId === '') {
+            if (groupId == null || groupId === false || groupId === '' ||
+                (atomic && (typeof groupId !== 'string' || !groupId.trim()))) {
               groupId = null;
               throw new Error('COMMAND_GROUP_UNAVAILABLE');
             }
+            groupStarted = true;
             assertCanExecute();
 
             for (let i = 0; i < patches.length; i += 1) {
@@ -4856,6 +4858,9 @@ var eprjphysTaskModule = (() => {
               res.index = i;
               if (typeof p.patch_id === 'string' && p.patch_id) res.patchId = p.patch_id;
               results.push(res);
+              if (atomic && res.status !== 'applied') {
+                throw new Error(res.reason || 'INCOMPLETE_PATCH_BATCH');
+              }
             }
 
             if ([...missingStubs].some(i => !excluded.has(i))) {
@@ -4883,7 +4888,8 @@ var eprjphysTaskModule = (() => {
             }
 
             await assertWriteAllowed();
-            if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
+            const poured = await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+            if (atomic ? poured !== true : poured === false) {
               throw new Error('REPOUR_FAILED');
             }
             assertCanExecute();
@@ -4920,6 +4926,7 @@ var eprjphysTaskModule = (() => {
                   drcDiffMode: diff.mode,
                   newErrorSamples: diff.samples,
                   drcIncomplete: invalid,
+                  drcComplete: !invalid,
                   appliedCount: 0,
                   skippedCount,
                   results,
@@ -4929,7 +4936,8 @@ var eprjphysTaskModule = (() => {
             }
 
             await assertWriteAllowed();
-            if (await eda.pcb_Document.commitCommandGroup(groupId) === false) {
+            const committed = await eda.pcb_Document.commitCommandGroup(groupId);
+            if (atomic ? committed !== true : committed === false) {
               throw new Error('COMMIT_FAILED');
             }
             groupId = null;
@@ -4980,6 +4988,7 @@ var eprjphysTaskModule = (() => {
             const committedPayload = {
               ok: true,
               committed: true,
+              drcComplete: atomic ? true : undefined,
               prunedCount: excluded.size,
               rounds: round + 1,
               appliedCount,
@@ -5028,6 +5037,11 @@ var eprjphysTaskModule = (() => {
           };
           if (err && typeof err.code === 'string' && err.code) {
             errPayload.errorCode = err.code;
+          }
+          if (atomic && groupStarted) {
+            if (!rolledBack) errPayload.uncertain = true;
+            else errPayload.appliedCount = 0;
+            errPayload.skippedCount = results.filter(r => r.status === 'skipped').length;
           }
           if (rollbackCompensation) {
             errPayload.rollbackCompensation = rollbackCompensation;

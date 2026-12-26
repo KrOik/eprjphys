@@ -126,10 +126,7 @@
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     if (typeof crypto !== 'undefined' && crypto?.subtle && typeof crypto.subtle.digest === 'function') {
       try {
-        const buf = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-          ? bytes.buffer
-          : bytes.slice().buffer;
-        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const digest = await crypto.subtle.digest('SHA-256', bytes.slice());
         return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
       } catch (_) {
         // Fall through to deterministic pure-JS SHA-256 in sandboxed WebViews.
