@@ -252,15 +252,18 @@
           <span>过孔</span>
         </label>
       </div>
-      <div class="canvas-wrap">
-        <canvas id="heatmapCanvas"></canvas>
-        <div id="canvasTooltip" class="canvas-tooltip"></div>
+      <div class="field-viewport">
+        <div class="canvas-wrap">
+          <canvas id="heatmapCanvas"></canvas>
+          <div id="canvasTooltip" class="canvas-tooltip"></div>
+        </div>
+        <div class="legend-side" id="dropScaleSide"></div>
       </div>
-      <div class="canvas-foot">
+      <div class="canvas-foot field-foot" id="dropFoot">
         <span id="hoverReadout">悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮</span>
-        <span class="legend-bar">
+        <span class="legend-bar" id="dropScale">
           <span id="legendMin">0</span>
-          <span class="legend-grad"></span>
+          <span class="legend-grad"><span id="legendPointer" aria-hidden="true" hidden></span></span>
           <span id="legendMax">0</span>
         </span>
       </div>

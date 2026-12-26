@@ -67,6 +67,42 @@
       bottom: '下边',
     };
 
+    const LIB = (typeof AboutPanelDrawingLibrary !== 'undefined' && AboutPanelDrawingLibrary)
+      ? AboutPanelDrawingLibrary
+      : null;
+
+    // Re-export structured libraries from AboutPanelDrawingLibrary (with safe standalone fallbacks)
+    const LED_CUTOUT_LIBRARY = LIB ? LIB.LED_CUTOUT_LIBRARY : [];
+    const CONNECTOR_CUTOUT_LIBRARY = LIB ? LIB.CONNECTOR_CUTOUT_LIBRARY : [];
+    const BUTTON_CUTOUT_LIBRARY = LIB ? LIB.BUTTON_CUTOUT_LIBRARY : [];
+    const SWITCH_CUTOUT_LIBRARY = LIB ? LIB.SWITCH_CUTOUT_LIBRARY : [];
+    const POT_ENCODER_LIBRARY = LIB ? LIB.POT_ENCODER_LIBRARY : [];
+    const DISPLAY_CUTOUT_LIBRARY = LIB ? LIB.DISPLAY_CUTOUT_LIBRARY : [];
+    const ACOUSTIC_SENSOR_LIBRARY = LIB ? LIB.ACOUSTIC_SENSOR_LIBRARY : [];
+    const HOLE_CUTOUT_LIBRARY = LIB ? LIB.HOLE_CUTOUT_LIBRARY : [];
+
+    function matchLibEntry(lib, text) {
+      if (LIB && typeof LIB.matchLibraryEntry === 'function') {
+        return LIB.matchLibraryEntry(lib, text);
+      }
+      if (!Array.isArray(lib)) return null;
+      for (let i = 0; i < lib.length; i += 1) {
+        const item = lib[i];
+        if (item && item.test && item.test.test(text)) return item;
+      }
+      return null;
+    }
+
+    function isExcludedPkg(fp, fpUp, refUp, token) {
+      if (LIB && typeof LIB.isExcludedComponent === 'function') {
+        return LIB.isExcludedComponent(fp, fpUp, refUp, token);
+      }
+      if (/^(?:FID|MARK|NT|SJ)\d*$/i.test(refUp)) return true;
+      if (/FIDUCIAL|NET[-_]?TIE|跳线焊盘|SOLDER[-_]?JUMPER|TOGO_MODE|18650|CR1220|CR2032|HFD4|散热片/i.test(token)) return true;
+      if (/SENSORM-SMD|OPTO-SMD|RES-ADJ|SW-SMD|SW-TH|KEY-SMD|KEY-TH|LED-SEG|LED-SMD|LED-TH/i.test(fpUp)) return false;
+      return /^(?:SOP|SOIC|SO-\d|ESOP|SSOP|TSSOP|MSOP|VSSOP|WSON|DFN|QFN|VQFN|TQFN|UQFN|SQFN|LQFN|UFQFPN|WQFN|HVQFN|LFCSP|QFP|LQFP|TQFP|BGA|FBGA|TFBGA|LGA|PLCC|WLCSP|SOT-\d|TSOT|SC-70|TO-220|TO-247|TO-252|TO-263|TO-92|DIP-\d+_L|SMD-\d+_L|CAP-TH|CAP-SMD|IND-SMD|IND-TH|OSC-SMD|OSC-TH|CRYSTAL|HC-49|XFMR|RELAY-|BAT-TH|BAT-SMD|ANT-SMD|FUSE-|F0402|F0603|F0805|F1206|F1812|F2410|\d+\*\d+\*\d+)/i.test(fp);
+    }
+
     function normalizeFormat(fmt) {
       const s = String(fmt || '').trim().toUpperCase().replace(/^\./, '');
       if (s === 'GERBER' || s === 'GKO' || s === 'GBR') return 'GKO';
@@ -149,12 +185,13 @@
       };
     }
 
-    function computeProportionalLedSizing(fpUp, valUp, compW, compH, padCount, drillCount) {
+    function computeProportionalLedSizing(fpUp, valUp, compW, compH, padCount, drillCount, padStats) {
       const clampNum = AboutGeometryUtils.clampNum;
       const roundN = AboutGeometryUtils.roundN;
       const token = fpUp + ' ' + valUp;
       const fw = Math.max(1.0, Number(compW) || 2.2);
       const fh = Math.max(1.0, Number(compH) || 2.2);
+      const padSpanMax = padStats && padStats.hasBounds ? Math.max(padStats.padW, padStats.padH) : 0;
       const parsed = parseFootprintBodyDims(fpUp, fw, fh);
 
       // THT multi-pin LED bar / array (e.g. 4-pin THT bi-color / status bar 5.4 x 12.2 mm)
@@ -177,14 +214,17 @@
         return { shape: 'circle', d: 3.2, w: 3.2, h: 3.2, heightMm: 5.5, desc: '3mm 直插指示灯' };
       }
 
-      // Addressable & Multi-pad RGB SMD LEDs (5050 / WS2812 / SK6812 / APA102 / 3535 / 3528 / 2835 / 2020 / 1615 / 0606 / 0404)
-      if (/5050|WS2812|SK6812|APA102/.test(token)) {
-        return { shape: 'rect', d: 5.2, w: 5.2, h: 5.2, heightMm: 1.6, desc: 'RGB 彩灯 (5050)' };
+      // Addressable & Multi-pad RGB SMD LEDs: check explicit SMALL sizes BEFORE generic WS2812/5050!
+      if (/0404/.test(token)) {
+        return { shape: 'circle', d: 1.8, w: 1.6, h: 1.6, heightMm: 0.6, desc: '微型 RGB 指示灯 (0404)' };
       }
-      if (/3535/.test(token)) {
-        return { shape: 'rect', d: 3.7, w: 3.7, h: 3.7, heightMm: 1.5, desc: 'RGB 彩灯 (3535)' };
+      if (/1515|1615|0606|L1\.6[-_]W1\.5|L1\.5[-_]W1\.5/.test(token)) {
+        return { shape: 'circle', d: 2.2, w: 2.0, h: 1.9, heightMm: 0.8, desc: '多脚 RGB 指示灯 (1515/1615)' };
       }
-      if (/3528|2835/.test(token)) {
+      if (/2020|L2\.0[-_]W2\.0/.test(token)) {
+        return { shape: 'circle', d: 2.6, w: 2.4, h: 2.4, heightMm: 1.0, desc: 'RGB 指示灯 (2020)' };
+      }
+      if (/3528|2835|L3\.5[-_]W2\.8/.test(token)) {
         const isHoriz = fw >= fh;
         return {
           shape: 'rect',
@@ -195,20 +235,48 @@
           desc: padCount >= 4 ? 'RGB 指示灯 (3528)' : '贴片指示灯 (3528)',
         };
       }
-      if (/2020/.test(token) || (padCount >= 4 && Math.max(parsed.w, parsed.h) >= 1.9 && Math.max(parsed.w, parsed.h) <= 2.4)) {
-        return { shape: 'circle', d: 2.6, w: 2.4, h: 2.4, heightMm: 1.0, desc: 'RGB 指示灯 (2020)' };
+      if (/3535|L3\.5[-_]W3\.5/.test(token)) {
+        return { shape: 'rect', d: 3.7, w: 3.7, h: 3.7, heightMm: 1.5, desc: 'RGB 彩灯 (3535)' };
       }
-      if (/1615|0606/.test(token) || (padCount >= 3 && Math.max(parsed.w, parsed.h) >= 1.4 && Math.max(parsed.w, parsed.h) < 1.9)) {
-        return { shape: 'circle', d: 2.2, w: 2.0, h: 1.9, heightMm: 0.8, desc: '多脚 RGB 指示灯' };
+      if (/5050|L5\.0[-_]W5\.0|WS2812|SK6812|APA102/.test(token)) {
+        return { shape: 'rect', d: 5.2, w: 5.2, h: 5.2, heightMm: 1.6, desc: 'RGB 彩灯 (5050)' };
       }
-      if (/0404/.test(token)) {
-        return { shape: 'circle', d: 1.8, w: 1.6, h: 1.6, heightMm: 0.6, desc: '微型 RGB 指示灯' };
+
+      // Side-emitting SMD LED (elongated narrow package e.g. 99-218UMC 1.8x5.1 mm)
+      if (/99-218|SIDE[-_]?LED/.test(token) || (padCount <= 2 && Math.max(fw, fh) >= 4.9 && Math.max(fw, fh) / Math.max(0.5, Math.min(fw, fh)) >= 2.6)) {
+        const sw = clampNum(fw < fh ? fw + 0.2 : fw * 0.72, 1.8, 6.0);
+        const sh = clampNum(fh > fw ? fh * 0.72 : fh + 0.2, 1.8, 6.0);
+        return { shape: 'slot', d: roundN(Math.max(sw, sh), 2), w: roundN(sw, 2), h: roundN(sh, 2), heightMm: 1.4, desc: '侧发光指示灯' };
+      }
+
+      // Standard 2-pad SMD packages: ALWAYS match explicit package tokens BEFORE dimension fallback!
+      if (padCount <= 2 || !/RGB|3P|4P|6P/.test(token)) {
+        if (/0402|(?:^|[-_])L1\.0(?:\b|[-_])/.test(token)) {
+          return { shape: 'circle', d: 1.8, w: 1.8, h: 1.4, heightMm: 0.6, desc: /RGB/.test(valUp) ? 'RGB 指示灯 (0402)' : '状态指示灯 (0402)' };
+        }
+        if (/0603|(?:^|[-_])L1\.6(?:\b|[-_])/.test(token)) {
+          return { shape: 'circle', d: 2.2, w: 2.2, h: 1.8, heightMm: 0.8, desc: '状态指示灯 (0603)' };
+        }
+        if (/0805|(?:^|[-_])L2\.0(?:\b|[-_])/.test(token)) {
+          return { shape: 'circle', d: 2.4, w: 2.4, h: 1.8, heightMm: 0.9, desc: '状态指示灯 (0805)' };
+        }
+        if (/1206|(?:^|[-_])L3\.2(?:\b|[-_])/.test(token)) {
+          return { shape: 'circle', d: 3.0, w: 3.2, h: 2.0, heightMm: 1.1, desc: '状态指示灯 (1206)' };
+        }
       }
 
       // Generic multi-pad (3p / 4p / 6p) SMD LED proportional to actual body size
       if (padCount >= 3) {
-        const mw = clampNum(parsed.w + 0.3, 2.0, 10.0);
-        const mh = clampNum(parsed.h + 0.3, 2.0, 10.0);
+        if (Math.max(parsed.w, parsed.h) >= 1.9 && Math.max(parsed.w, parsed.h) <= 2.4) {
+          return { shape: 'circle', d: 2.6, w: 2.4, h: 2.4, heightMm: 1.0, desc: 'RGB 指示灯 (2020)' };
+        }
+        if (Math.max(parsed.w, parsed.h) >= 1.4 && Math.max(parsed.w, parsed.h) < 1.9) {
+          return { shape: 'circle', d: 2.2, w: 2.0, h: 1.9, heightMm: 0.8, desc: '多脚 RGB 指示灯' };
+        }
+        const refW = (padStats && padStats.hasBounds && padStats.padW > 0.5) ? padStats.padW : parsed.w;
+        const refH = (padStats && padStats.hasBounds && padStats.padH > 0.5) ? padStats.padH : parsed.h;
+        const mw = clampNum(refW + 0.3, 2.0, 10.0);
+        const mh = clampNum(refH + 0.3, 2.0, 10.0);
         const useRect = Math.max(mw, mh) >= 3.0;
         return {
           shape: useRect ? 'rect' : 'circle',
@@ -220,24 +288,53 @@
         };
       }
 
-      // Side-emitting SMD LED (elongated narrow package e.g. 99-218UMC 1.8x5.1 mm)
-      if (/99-218|SIDE[-_]?LED/.test(token) || (Math.max(fw, fh) >= 4.9 && Math.max(fw, fh) / Math.max(0.5, Math.min(fw, fh)) >= 2.6)) {
-        const sw = clampNum(fw < fh ? fw + 0.2 : fw * 0.72, 1.8, 6.0);
-        const sh = clampNum(fh > fw ? fh * 0.72 : fh + 0.2, 1.8, 6.0);
-        return { shape: 'slot', d: roundN(Math.max(sw, sh), 2), w: roundN(sw, 2), h: roundN(sh, 2), heightMm: 1.4, desc: '侧发光指示灯' };
-      }
-
-      // Standard 2-pad SMD packages (1206 / 0805 / 0603 / 0402)
-      if (/1206/.test(token) || Math.max(parsed.w, parsed.h) >= 3.0) {
+      // Dimension fallback for untagged 2-pad SMD LEDs: prefer pad span over silkscreen-inflated comp bbox
+      const dimBasis = padSpanMax > 0.4 ? padSpanMax : Math.max(parsed.w, parsed.h);
+      if (dimBasis >= 3.6) {
         return { shape: 'circle', d: 3.0, w: 3.2, h: 2.0, heightMm: 1.1, desc: '状态指示灯 (1206)' };
       }
-      if (/0805/.test(token) || (/(?:^|[-_])L2\.0/.test(fpUp))) {
+      if (dimBasis >= 2.75) {
         return { shape: 'circle', d: 2.4, w: 2.4, h: 1.8, heightMm: 0.9, desc: '状态指示灯 (0805)' };
       }
-      if (/0402/.test(token) || (/(?:^|[-_])L1\.0/.test(fpUp))) {
-        return { shape: 'circle', d: 1.8, w: 1.8, h: 1.4, heightMm: 0.6, desc: /RGB/.test(valUp) ? 'RGB 指示灯 (0402)' : '状态指示灯 (0402)' };
+      if (dimBasis <= 1.65) {
+        return { shape: 'circle', d: 1.8, w: 1.8, h: 1.4, heightMm: 0.6, desc: '状态指示灯 (0402)' };
       }
-      return { shape: 'circle', d: 2.2, w: 2.2, h: 1.8, heightMm: 0.8, desc: '状态指示灯' };
+      return { shape: 'circle', d: 2.2, w: 2.2, h: 1.8, heightMm: 0.8, desc: '状态指示灯 (0603)' };
+    }
+
+    function classifyConnectorGender(fpUp, valUp) {
+      const token = (fpUp + ' ' + valUp).trim();
+      // Note: TYPE-C-31-M-12 / TYPE-C-31-M-16 are standard mid-mount/SMT female receptacles (-M- != male)
+      const isTypeCReceptacleCode = /TYPE[-_]?C[-_](?:31|16|6|24)[-_]M[-_]\d+/i.test(token) && !/M[-_]180|PLUG|公头|MALE/i.test(token);
+      if (isTypeCReceptacleCode) return 'female';
+
+      if (/[-_]F(?:[-_.\s]|\d|$)|FEMALE|PINSOCKET|SOCKET|AF90|AF180|U221|U231|U264|XUBF|GT-USB-2020|10\.0-QTJ6\.3|USB-301WD|排母|母座|母头/i.test(token)) {
+        return 'female';
+      }
+      if (/[-_]M(?:[-_.\s]|\d|$)|MALE|AM180|U-G-04WS|PIN[-_]?HDR|PINHEADER|PLUG|排针|公座|公头/i.test(token)) {
+        return 'male';
+      }
+      return 'neutral';
+    }
+
+    function classifyConnectorOrientation(fpUp, valUp, padStats, compX, compY) {
+      const token = (fpUp + ' ' + valUp).trim();
+      if (/STRADDLE|2X\d+_SMT/i.test(token)) return 'straddle';
+      if (/[-_]H(?:[-_\s]|$)|-R-|RIGHT[-_]?ANGLE|卧贴|卧式|弯针|弯角|横向|WRS|PWB(?:[-_\s]|$)|PW-[MF]|AF90|AM180|AF180|U-G-04WS|Z-231012810106|90D/i.test(token)) {
+        return 'right-angle';
+      }
+      if (/[-_]V(?:[-_\s]|$)|WV(?:[-_\s]|$)|VERTICAL|直插|立贴/i.test(token)) {
+        return 'vertical';
+      }
+      // Geometric inference: if component silkscreen center is offset >= 2.0 mm from pad center
+      // along one axis (typical of right-angle IDC/box headers or shrouded plugs), treat as right-angle.
+      if (padStats && padStats.hasBounds && Number.isFinite(compX) && Number.isFinite(compY)) {
+        const refCx = Number.isFinite(padStats.worldCx) ? padStats.worldCx : padStats.padCx;
+        const refCy = Number.isFinite(padStats.worldCy) ? padStats.worldCy : padStats.padCy;
+        const shift = Math.hypot(compX - refCx, compY - refCy);
+        if (shift >= 2.0) return 'right-angle';
+      }
+      return 'vertical';
     }
 
     function detectComponentCutoutProfile(comp, comp3d, padStats, edaAttr) {
@@ -261,14 +358,13 @@
       const drillCount = padStats ? padStats.drillCount : 0;
       const maxDrill = padStats ? padStats.maxDrill : 0;
 
-      // Exclude fiducials, net ties, and tiny solder-bridge jumper pads
-      if (/^(FID|MARK|NT)\d*/.test(refUp) || /FIDUCIAL|NET[-_]?TIE|跳线焊盘|SOLDER[-_]?JUMPER/.test(token)) {
+      // 0. Exclude fiducials, net ties, and solder-bridge jumpers early
+      if (/^(FID|MARK|NT|SJ)\d*$/.test(refUp) || /FIDUCIAL|NET[-_]?TIE|跳线焊盘|SOLDER[-_]?JUMPER|TOGO_MODE/.test(token)) {
         return null;
       }
 
-      // Optional test-point probe holes (must run BEFORE button/hole rules so fp="测试点" on SW1 stays unchecked!)
+      // 1a. Explicit Test-Point probe holes (must run BEFORE mounting holes/buttons for explicit TP footprints)
       if (
-        /^TP\d+$/.test(refUp) ||
         /TEST[-_]?POINT|测试点|GEN_TP/.test(fpUp) ||
         (padCount === 1 && /^BOOT\d*$/i.test(refUp) && Math.max(Number(comp.w) || 0, Number(comp.h) || 0) <= 2.2)
       ) {
@@ -288,22 +384,34 @@
         };
       }
 
-      // 1. Mounting Hole components (including Chinese M2/M3/M4 screw & M3Via/M4Via footprints)
-      const isHeaderOrConnFp = /HDR|HEADER|PIN|CONN|IDC|SWD|JTAG|USB|FPC|XH|PH|GH125|JST|SOCKET|RJ45|RJP-|LPJ\d|XT30|XT60|KF301|KF2510|WJ500|HT396|J_2\.54/.test(fpUp);
+      // 1b. Mounting Hole components (including M2/M2.5/M3/M4/M5, SMTSO standoffs, M2铜柱, TH_BD4.0-D2.0, 螺钉孔)
+      // Exclude giant multi-hole mounting-frame footprints (e.g. M2孔位 with 52 drills spanning the whole board)
+      if (/孔位/.test(fpUp) && drillCount >= 8 && Math.max(Number(comp.w) || 0, Number(comp.h) || 0) >= 20) {
+        return null;
+      }
+      const isDisplayToken = /OLED|TFT|LCD|IPS|135X240|240X240|LED[-_]?SEG|SSD1306/.test(fpUp);
+      const isSwitchOrButtonFp = /^(?:SW|KEY|BTN)[-_]/i.test(fpUp) || /HANDSWITCH|DSHP|DSWB|KH-BM2\.54/.test(fpUp);
+      const isHeaderOrConnFp = !isDisplayToken && /HDR|HEADER|PIN[-_]?HDR|PINSOCKET|CONN|IDC|SWD|JTAG|USB|FPC|XH|PH|GH125|JST|SOCKET|RJ45|RJP-|LPJ\d|XT30|XT60|MR30|KF301|KF128|KF2510|WJ500|HT396|J_2\.54|排针|排母|牛角/.test(fpUp);
+      const holeLibHit = (!isHeaderOrConnFp && !isSwitchOrButtonFp) ? matchLibEntry(HOLE_CUTOUT_LIBRARY, fpUp) : null;
       if (
         c3Cat === 'hole' ||
         c3Cat === 'mounting_hole' ||
-        (!isHeaderOrConnFp && (
+        (!isHeaderOrConnFp && !isSwitchOrButtonFp && (
           /^(MH|HOLE|MP|SCREW)\d*$/.test(refUp) ||
-          /MOUNT.*HOLE|MOUNTINGHOLE|NPTH|^HOLE|^M[23456](?:[-_.]|螺丝|定位|圆|VIA|$)|螺丝孔|机械孔|定位孔/.test(fpUp)
+          Boolean(holeLibHit) ||
+          /^M[23456](?:[-_.]|螺丝|定位|圆|VIA|孔|铜柱|$)|MOUNT.*HOLE|MOUNTINGHOLE|NPTH|^HOLE|螺丝孔|机械孔|定位孔|螺钉孔|孔位|SMTSO|TH_BD[\d.]+-D[\d.]+/.test(fpUp)
         ))
       ) {
-        let hd = maxDrill >= 1.6 ? maxDrill : Math.min(Number(comp.w) || 3.2, Number(comp.h) || 3.2);
-        if (/M2\.5/.test(token)) hd = 2.7;
-        else if (/M2(?:[^0-9.]|$)/.test(token)) hd = 2.2;
-        else if (/M3/.test(token)) hd = 3.2;
-        else if (/M4/.test(token)) hd = 4.3;
-        else if (/M5/.test(token)) hd = 5.3;
+        const mDrillFp = /-D(\d+(?:\.\d+)?)/i.exec(fpUp);
+        const parsedFpDrill = mDrillFp ? parseFloat(mDrillFp[1]) : 0;
+        let hd = maxDrill >= 1.6 ? maxDrill : (parsedFpDrill >= 1.6 ? parsedFpDrill : Math.min(Number(comp.w) || 3.2, Number(comp.h) || 3.2));
+        if (holeLibHit && holeLibHit.d != null) {
+          hd = holeLibHit.d;
+        } else if (/(?:^|[^A-Za-z0-9])M2\.5/.test(token)) hd = 2.7;
+        else if (/(?:^|[^A-Za-z0-9])M2(?:[^0-9.]|$)|TH_BD4\.0-D2\.0/.test(token)) hd = 2.2;
+        else if (/(?:^|[^A-Za-z0-9])M3(?:[^0-9.]|$)|螺钉孔|SMTSO30/.test(token)) hd = 3.2;
+        else if (/(?:^|[^A-Za-z0-9])M4(?:[^0-9.]|$)/.test(token)) hd = 4.3;
+        else if (/(?:^|[^A-Za-z0-9])M5(?:[^0-9.]|$)/.test(token)) hd = 5.3;
         else hd = clampNum(hd, 1.8, 6.5);
         return {
           cat: 'hole',
@@ -317,31 +425,74 @@
           applyTolerance: false,
           isSideEntryPort: false,
           sideOverride: 'both',
-          desc: val || '安装通孔',
+          desc: val || (holeLibHit ? holeLibHit.desc : '安装通孔'),
         };
       }
 
-      // 2. OLED / TFT / LCD / IPS / 7-Segment Display Windows (MUST run BEFORE generic LED rule!)
+      // 1c. Generic TP* ref probe holes (runs AFTER mounting holes so TP1=M2.5螺丝孔 / TP1=M3_圆 stays mounting hole!)
+      if (/^TP\d+$/.test(refUp)) {
+        return {
+          cat: 'hole',
+          defaultShape: 'circle',
+          baseD: 1.5,
+          baseW: 1.5,
+          baseH: 1.5,
+          heightMm: 0.15,
+          defaultChecked: false,
+          exemptFromHeightFilter: true,
+          applyTolerance: false,
+          isSideEntryPort: false,
+          sideOverride: null,
+          desc: '测试点探针孔 (按需勾选)',
+        };
+      }
+
+      // 2. OLED / TFT / LCD / IPS / 7-Segment Display Windows (Active Area calibrated via DISPLAY_CUTOUT_LIBRARY)
+      const dispHit = !isHeaderOrConnFp ? matchLibEntry(DISPLAY_CUTOUT_LIBRARY, token) : null;
       const isDisplay =
+        !isHeaderOrConnFp &&
         padCount >= 4 && (
-          /OLED|TFT|LCD|LED[-_]?SEG|SEG[-_]?TH|GC9D01|ST7735|ST7789|ILI9341|SSD1306|12864|135X240|240X240|\d\.\d{1,2}\s*寸|\d\.\d{1,2}[-_]?IPS/.test(token) ||
+          Boolean(dispHit) ||
+          /OLED|TFT|LCD|LED[-_]?SEG|SEG[-_]?TH|GC9D01|ST7735|ST7789|ILI9341|SSD1306|12864|135X240|240X240|\d\.\d{1,2}\s*(?:寸|''|IN)|\d\.\d{1,2}[-_]?IPS/.test(token) ||
           /^(OLED|TFT|LCD|DISP)\d*[-_]?\d*$/.test(refUp)
         );
       if (isDisplay) {
-        let dw = Math.max(2.0, Number(comp.w) || 24.0);
-        let dh = Math.max(2.0, Number(comp.h) || 14.0);
-        if (Math.min(dw, dh) < 4.5 && /0\.96|0\.99|1\.14|1\.3|1\.47|TFT|IPS|OLED/.test(token)) {
-          if (dw < dh) dw = 14.0;
-          else dh = 14.0;
-          if (Math.max(dw, dh) < 18.0) {
-            if (dh >= dw) dh = 24.0;
-            else dw = 24.0;
-          }
+        const compWVal = Math.max(1.5, Number(comp.w) || 24.0);
+        const compHVal = Math.max(1.5, Number(comp.h) || 14.0);
+        const isFpcOnlyFootprint = Math.min(compWVal, compHVal) < 10.0 && Math.max(compWVal, compHVal) < 21.0;
+        const isHoriz = isFpcOnlyFootprint && padStats && padStats.hasBounds
+          ? (padStats.padW >= padStats.padH)
+          : (compWVal >= compHVal);
+
+        let dw = compWVal;
+        let dh = compHVal;
+        let dispH = 2.0;
+        let dispLabel = '显示屏观察窗';
+
+        if (dispHit && dispHit.aaW && dispHit.aaH) {
+          dw = dispHit.fixedOrientation ? dispHit.aaW : (isHoriz ? Math.max(dispHit.aaW, dispHit.aaH) : Math.min(dispHit.aaW, dispHit.aaH));
+          dh = dispHit.fixedOrientation ? dispHit.aaH : (isHoriz ? Math.min(dispHit.aaW, dispHit.aaH) : Math.max(dispHit.aaW, dispHit.aaH));
+          dispH = dispHit.heightMm || 7.2;
+          dispLabel = dispHit.desc;
+        } else if (dispHit && dispHit.aaLong && dispHit.aaShort) {
+          dw = isHoriz ? dispHit.aaLong : dispHit.aaShort;
+          dh = isHoriz ? dispHit.aaShort : dispHit.aaLong;
+          dispH = dispHit.heightMm || 1.8;
+          dispLabel = dispHit.desc;
         } else {
-          const parsedDisp = parseFootprintBodyDims(fp, dw, dh);
-          if (parsedDisp.w >= 8.0 && parsedDisp.h >= 6.0) {
-            dw = parsedDisp.w;
-            dh = parsedDisp.h;
+          if (Math.min(dw, dh) < 4.5 && /0\.96|0\.99|1\.14|1\.3|1\.47|TFT|IPS|OLED/.test(token)) {
+            dw = isHoriz ? 21.7 : 10.9;
+            dh = isHoriz ? 10.9 : 21.7;
+          } else {
+            const parsedDisp = parseFootprintBodyDims(fp, dw, dh);
+            if (parsedDisp.w >= 8.0 && parsedDisp.h >= 6.0) {
+              dw = parsedDisp.w;
+              dh = parsedDisp.h;
+            }
+          }
+          if (dispHit) {
+            dispH = dispHit.heightMm || dispH;
+            dispLabel = dispHit.desc;
           }
         }
         return {
@@ -350,17 +501,66 @@
           baseD: roundN(Math.max(dw, dh), 2),
           baseW: roundN(dw, 2),
           baseH: roundN(dh, 2),
-          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : 2.2,
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : dispH,
           defaultChecked: true,
           exemptFromHeightFilter: true,
           applyTolerance: true,
           isSideEntryPort: false,
           sideOverride: null,
-          desc: val ? ('显示屏视窗 · ' + val) : '显示屏观察窗',
+          desc: val && !/^(LCD|OLED|TFT)$/i.test(val) ? (dispLabel + ' · ' + val) : dispLabel,
         };
       }
 
-      // 3. Optical ToF / IR / Ambient Light Sensors (e.g. VL53L0X / APDS-9960 / VEML7700)
+      // 3. Acoustic & Environmental / Optical Sensors (Buzzers, MEMS Mics, ToF/ALS/IR, Barometric/Humidity)
+      const acouHit = matchLibEntry(ACOUSTIC_SENSOR_LIBRARY, token + ' ' + refUp);
+      if (acouHit) {
+        if (acouHit.cat === 'hole') {
+          let ventD = acouHit.d || 2.4;
+          if (acouHit.proportionalVent) {
+            const buzSpan = Math.min(Number(comp.w) || 5.0, Number(comp.h) || 5.0);
+            ventD = roundN(clampNum(buzSpan * 0.42, 2.0, 4.5), 2);
+          }
+          return {
+            cat: 'hole',
+            defaultShape: 'circle',
+            baseD: ventD,
+            baseW: ventD,
+            baseH: ventD,
+            heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : (acouHit.heightMm || 3.5),
+            defaultChecked: true,
+            exemptFromHeightFilter: true,
+            applyTolerance: false,
+            isSideEntryPort: false,
+            sideOverride: null,
+            desc: acouHit.desc,
+          };
+        }
+        const optIsHoriz = (Number(comp.w) || 0) >= (Number(comp.h) || 0);
+        let ow;
+        let oh;
+        if (acouHit.aaLong && acouHit.aaShort) {
+          ow = optIsHoriz ? acouHit.aaLong : acouHit.aaShort;
+          oh = optIsHoriz ? acouHit.aaShort : acouHit.aaLong;
+        } else {
+          const optBody = parseFootprintBodyDims(fp, comp.w, comp.h);
+          ow = clampNum(optBody.w, 2.0, 12.0);
+          oh = clampNum(optBody.h, 2.0, 12.0);
+        }
+        return {
+          cat: 'led',
+          defaultShape: 'rect',
+          baseD: roundN(Math.max(ow, oh), 2),
+          baseW: roundN(ow, 2),
+          baseH: roundN(oh, 2),
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : (acouHit.heightMm || 1.2),
+          defaultChecked: true,
+          exemptFromHeightFilter: true,
+          applyTolerance: true,
+          isSideEntryPort: false,
+          sideOverride: null,
+          desc: acouHit.desc,
+        };
+      }
       if (/OPTO[-_]|VL53L\d|VL6180|APDS[-_]?99|VEML\d|BH1750|TSOP\d|IRM[-_]/.test(token)) {
         const optBody = parseFootprintBodyDims(fp, comp.w, comp.h);
         return {
@@ -378,47 +578,9 @@
           desc: '光学传感器视窗',
         };
       }
-
-      // 4. Rotary Encoders (EC11 / EC12) & Potentiometers (RK09 rotary shaft / 3296W trimpot)
-      if (/EC11|EC12|ROTARY[-_]?ENC/.test(token)) {
-        return {
-          cat: 'switch',
-          defaultShape: 'circle',
-          baseD: 7.4,
-          baseW: 12.0,
-          baseH: 12.5,
-          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : 15.0,
-          defaultChecked: true,
-          exemptFromHeightFilter: false,
-          applyTolerance: true,
-          isSideEntryPort: false,
-          sideOverride: null,
-          desc: 'EC11 旋转编码器轴孔',
-        };
-      }
-      if (/RES-ADJ|RK09|RV09|WH148|3296W|3362P|POTENTIOMETER|电位器/.test(token)) {
-        const isRotaryShaft = /RK09|RV09|WH148/.test(token) || Math.max(Number(comp.w) || 0, Number(comp.h) || 0) >= 16.0;
-        const potD = isRotaryShaft ? 7.2 : 2.8;
-        return {
-          cat: 'switch',
-          defaultShape: 'circle',
-          baseD: potD,
-          baseW: roundN(Number(comp.w) || potD, 2),
-          baseH: roundN(Number(comp.h) || potD, 2),
-          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : (isRotaryShaft ? 12.0 : 9.5),
-          defaultChecked: true,
-          exemptFromHeightFilter: false,
-          applyTolerance: true,
-          isSideEntryPort: isRotaryShaft,
-          sideOverride: null,
-          desc: isRotaryShaft ? '旋转电位器轴孔' : '微调电位器调校孔',
-        };
-      }
-
-      // 5. Buzzers & Acoustic Ports (acoustic sound vent hole centered on buzzer)
       if (/^BUZ[-_]|BUZZER|^BUZ\d*$|蜂鸣器/.test(fpUp + ' ' + refUp + ' ' + valUp)) {
         const buzSpan = Math.min(Number(comp.w) || 5.0, Number(comp.h) || 5.0);
-        const ventD = roundN(clampNum(buzSpan * 0.42, 2.4, 4.8), 2);
+        const ventD = roundN(clampNum(buzSpan * 0.42, 2.0, 4.5), 2);
         return {
           cat: 'hole',
           defaultShape: 'circle',
@@ -435,52 +597,144 @@
         };
       }
 
-      // 6. Slide / Toggle / DIP / Thumbwheel / 5-Way Switches (check BEFORE tactile buttons!)
+      // 4. Rotary Encoders (EC11 / EC12) & Potentiometers (RK09 rotary shaft / 3296W / 3296X trimpot)
+      const potHit = matchLibEntry(POT_ENCODER_LIBRARY, token);
+      if (potHit || /EC11|EC12|ROTARY[-_]?ENC|RES-ADJ|RK09|RV09|WH148|3296|3362|3224W|POTENTIOMETER|电位器/.test(token)) {
+        const isSidePot = potHit ? Boolean(potHit.isSideEntryPort) : /EC11B|RK097|3296X/.test(token);
+        const potD = potHit && potHit.d ? potHit.d : (/EC11|EC12|RK09|RV09|WH148/.test(token) ? 7.2 : 2.8);
+        const potW = potHit && potHit.w ? potHit.w : (Number(comp.w) || potD);
+        const potH = potHit && potHit.h ? potHit.h : (Number(comp.h) || potD);
+        const potHeight = potHit && potHit.heightMm ? potHit.heightMm : (/EC11|EC12/.test(token) ? 15.0 : (/RK09|RV09|WH148/.test(token) ? 12.0 : 10.0));
+        return {
+          cat: 'switch',
+          defaultShape: potHit ? potHit.shape : (isSidePot ? 'rect' : 'circle'),
+          baseD: roundN(potD, 2),
+          baseW: roundN(potW, 2),
+          baseH: roundN(potH, 2),
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : potHeight,
+          defaultChecked: true,
+          exemptFromHeightFilter: false,
+          applyTolerance: true,
+          isSideEntryPort: isSidePot,
+          sideOverride: null,
+          desc: potHit ? potHit.desc : (isSidePot ? '卧式电位器/编码器' : '电位器/编码器孔'),
+        };
+      }
+
+      // 5. Exclude non-panel IC / magnetics / transistor / passive / crystal / battery / relay packages BEFORE switch/button/connector!
+      if (isExcludedPkg(fp, fpUp, refUp, token)) {
+        return null;
+      }
+
+      // 6a. Square self-locking / cap switches (MUST run BEFORE generic 6-pin DIP switch fallback!)
+      if (/SW-TH_6P-L7\.0-W7\.0|L7\.0-W7\.0|5\.8ZSPT/i.test(token)) {
+        const capHit = matchLibEntry(BUTTON_CUTOUT_LIBRARY, token);
+        const capSize = capHit ? capHit.w : (/5\.8/.test(token) ? 5.8 : 7.0);
+        return {
+          cat: 'button',
+          defaultShape: 'rect',
+          baseD: capSize,
+          baseW: capSize,
+          baseH: capSize,
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : 6.5,
+          defaultChecked: true,
+          exemptFromHeightFilter: false,
+          applyTolerance: true,
+          isSideEntryPort: false,
+          sideOverride: null,
+          desc: capHit ? capHit.desc : '自锁/方形帽按键',
+        };
+      }
+
+      // 6b. Slide / Toggle / DIP / Thumbwheel / 5-Way Switches (check BEFORE generic tactile buttons!)
+      const swHit = matchLibEntry(SWITCH_CUTOUT_LIBRARY, token);
       const isSlideOrDip =
         c3Cat === 'switch' ||
-        /SLIDE|TOGGLE|ROCKER|DIP[-_]?SW|DSHP\d+|SIQ-02|TM-2023|MSK|SS-12|SK12|PCM12|拨动|拨码|船型|波轮/.test(token) ||
+        Boolean(swHit) ||
+        /SLIDE|TOGGLE|ROCKER|DIP[-_]?SW|DSHP\d+|DSWB\d+|SIQ-02|SKRH|TM-2023|MSK|SS-?12|SK-?12|SK-?22|UK-H\d+|UK-G\d+|MK-12|MST22|BDKG-3P|K1-1502SA|MR5-111|SM_MED-06S|PCM12|HANDSWITCH|拨动|拨码|船型|波轮/.test(token) ||
         (/^SW\d+$/.test(refUp) && padCount >= 6) ||
         (/^(K|S)\d+$/.test(refUp) && !/KEY|TACT|BTN|RESET|BOOT/.test(token));
       if (isSlideOrDip) {
         const swBody = parseFootprintBodyDims(fp, comp.w, comp.h);
+        const isSideSw = swHit ? Boolean(swHit.isSideEntryPort) : /SS-?12|SK-?12|SK-?22|UK-H|MK-12|MST22|TM-2023|SIQ-02|BDKG-3P|K1-1502SA|MSK|SLIDE|拨动|波轮/.test(token);
+        let swW = swHit && swHit.w ? swHit.w : swBody.w;
+        let swH = swHit && swHit.h ? swHit.h : swBody.h;
+        let swShape = swHit ? swHit.shape : (isSideSw ? 'rect' : 'rect');
+        if (swShape === 'slot') {
+          const minDim = Math.min(swW, swH);
+          const maxDim = Math.max(swW, swH);
+          if (minDim > 4.5) {
+            const slotThick = clampNum(minDim * 0.55, 2.4, 4.2);
+            const slotLen = clampNum(maxDim * 0.72, 4.5, 10.0);
+            if (swW >= swH) {
+              swW = slotLen;
+              swH = slotThick;
+            } else {
+              swW = slotThick;
+              swH = slotLen;
+            }
+          }
+        }
+        const swHeight = swHit && swHit.heightMm ? swHit.heightMm : (padCount >= 8 ? 3.0 : 4.2);
+        const swDesc = swHit ? swHit.desc : (/DSHP|DSWB|DIP/.test(token) || padCount >= 8 ? 'DIP 拨码开关' : (val || '拨动/功能开关'));
         return {
           cat: 'switch',
-          defaultShape: 'rect',
-          baseD: roundN(Math.max(swBody.w, swBody.h), 2),
-          baseW: roundN(swBody.w, 2),
-          baseH: roundN(swBody.h, 2),
-          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : 4.2,
+          defaultShape: swShape,
+          baseD: roundN(Math.max(swW, swH), 2),
+          baseW: roundN(swW, 2),
+          baseH: roundN(swH, 2),
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : swHeight,
           defaultChecked: true,
           exemptFromHeightFilter: false,
           applyTolerance: true,
-          isSideEntryPort: /SS-12|SK12|MSK|SIQ-02|SLIDE|拨动|波轮/.test(token),
+          isSideEntryPort: isSideSw,
           sideOverride: null,
-          desc: /DSHP|DIP/.test(token) || padCount >= 6 ? 'DIP 拨码开关' : (val || '拨动/功能开关'),
+          desc: swDesc,
         };
       }
 
-      // 7. Tactile Push Buttons (Top & Side-actuated Reset / Boot / IAP / Key)
-      const isButton =
+      // 7. Tactile Push Buttons (micro SMD plunger bores, side-actuated buttons, 7x7/5.8x5.8 square caps)
+      const isButtonCandidate =
         c3Cat === 'button' ||
         /^(SW|KEY|BTN|RST|RESET)\d*$/.test(refUp) ||
-        /KEY[_-]|TACT|PUSH[-_]?BTN|SW[-_]?SMD|SW[-_]?TH|B3F|EVQ|TS-[A-Z0-9]|K2-|YTSB|TOGO_MODE/.test(fpUp);
-      if (isButton) {
+        /KEY[_-]|TACT|PUSH[-_]?BTN|SW[-_]?SMD|SW[-_]?TH|B3F|EVQ|TS-[A-Z0-9]|K2-|YTSB|TS24CA|ST-1133|ST-0-102|TC-1102|5\.8ZSPT/.test(fpUp);
+      const btnHit = isButtonCandidate ? matchLibEntry(BUTTON_CUTOUT_LIBRARY, token) : null;
+      if (isButtonCandidate) {
         const btnBody = parseFootprintBodyDims(fp, comp.w, comp.h);
-        const isSideBtn = /SIDE|卧贴|侧按|W2\.5-LS9|YTSB/.test(token);
-        const plungerD = clampNum(Math.min(btnBody.w, btnBody.h) * 0.96, 2.8, 4.8);
+        const isSideBtn = btnHit ? Boolean(btnHit.isSideEntryPort) : /SIDE|卧贴|侧按|W2\.5-LS9|YTSB|TS24CA|ST-1133|K2-1102BQ|TC-1102N|ST-0-102/.test(token);
+        let bw = btnBody.w;
+        let bh = btnBody.h;
+        let bShape = isSideBtn ? 'rect' : 'circle';
+        let bHeight = isSideBtn ? 2.6 : 2.5;
+        let bDesc = isSideBtn ? '侧按轻触开关' : '轻触按键';
+        let plungerD = clampNum(Math.min(btnBody.w, btnBody.h) * 0.56, 1.8, 3.6);
+
+        if (btnHit) {
+          bShape = btnHit.shape;
+          bHeight = btnHit.heightMm || bHeight;
+          bDesc = btnHit.desc;
+          if (btnHit.useCompDims) {
+            bw = Math.max(2.0, Number(comp.w) || btnBody.w);
+            bh = Math.max(2.0, Number(comp.h) || btnBody.h);
+          } else if (btnHit.w && btnHit.h) {
+            bw = btnHit.w;
+            bh = btnHit.h;
+          }
+          if (btnHit.d) plungerD = btnHit.d;
+        }
         return {
           cat: 'button',
-          defaultShape: isSideBtn ? 'rect' : 'circle',
-          baseD: roundN(plungerD, 2),
-          baseW: roundN(btnBody.w, 2),
-          baseH: roundN(btnBody.h, 2),
-          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : 2.6,
+          defaultShape: bShape,
+          baseD: roundN(bShape === 'circle' ? plungerD : Math.max(bw, bh), 2),
+          baseW: roundN(bw, 2),
+          baseH: roundN(bh, 2),
+          heightMm: Number.isFinite(explicitH) && explicitH > 0 ? explicitH : bHeight,
           defaultChecked: true,
           exemptFromHeightFilter: false,
           applyTolerance: true,
           isSideEntryPort: isSideBtn,
           sideOverride: null,
-          desc: val ? ('按键 · ' + val) : (isSideBtn ? '侧按轻触开关' : '轻触按键'),
+          desc: val && !/=\{/.test(val) ? (bDesc + ' · ' + val) : bDesc,
         };
       }
 
@@ -495,7 +749,7 @@
           /LED|WS2812|SK6812|APA102|RGB/.test(token) ||
           (/^D\d+$/.test(refUp) && /(RED|GRN|GREEN|BLU|BLUE|YEL|PWR|ACT|RUN|STAT|CON|TX|RX)/.test(valUp)));
       if (isLed) {
-        const ledSpec = computeProportionalLedSizing(fpUp, valUp, comp.w, comp.h, padCount, drillCount);
+        const ledSpec = computeProportionalLedSizing(fpUp, valUp, comp.w, comp.h, padCount, drillCount, padStats);
         return {
           cat: 'led',
           defaultShape: ledSpec.shape,
@@ -512,75 +766,151 @@
         };
       }
 
-      // 9. Exclude non-connector IC / transistor / passive / crystal / battery / relay packages before connector rules
-      if (
-        /^(SOP|SOIC|SO-\d|ESOP|SSOP|TSSOP|MSOP|VSSOP|WSON|DFN|QFN|QFP|LQFP|TQFP|BGA|LGA|SOT-\d|TSOT|SC-70|TO-220|TO-252|TO-263|TO-92|DIP-\d+_L|CAP-TH|CAP-SMD|IND-SMD|IND-TH|OSC-SMD|OSC-TH|CRYSTAL|HC-49|XFMR|RELAY-|BAT-TH|BAT-SMD|ANT-SMD|F0402|F0603|F0805|F1206|F1812|F2410)/i.test(fp) ||
-        /^SMA[_-]L\d/i.test(fp)
-      ) {
-        return null;
-      }
-
-      // 10. Connectors & Interfaces
-      const isRfConn =
-        /SMA-SMD|SMA-TH|SMA-KE|BWSMA|BNC|IPEX|BWIPX|U\.FL|MMCX/.test(token) ||
-        (/^RF\d+$/.test(refUp) && padCount >= 3);
+      // 9. Connectors & Interfaces (structured library rules; most-specific first)
+      const isDcBarrel = /DC[-_]?IN|DC[-_]?0\d{2}|DC-02IB|BARREL/i.test(token);
+      const isAvRca = /AV-\d|AV3-|AV同芯|莲花座|\bRCA\b/i.test(token);
+      const isOpticalAudio = /PLT133|TOSLINK|SPDIF/i.test(token);
+      const isAudioOrVideo = !isDcBarrel && /HDMI|DISPLAYPORT|AUDIO-SMD|AUDIO-TH|PJ-3\d+|PJ3\d+/i.test(token);
+      const isUsbConn = /USB|TYPE[-_]?C|AM180|AF90|AF180|U-G-04WS|U221|U231|U264|XUBF|GT-USB-2020|10\.0-QTJ6\.3/i.test(refUp + ' ' + token) || c3Cat === 'usb';
       const isRj45OrSfp =
-        /RJ45|8P8C|HR911|HR913|LPJ\d+|RJP-\d+|MAGJACK|SFP/.test(token) ||
+        /RJ45|8P8C|HR91\d+|LPJ\d+|RJP-\d+|RJ-064|RCH56|HANRUN|MAGJACK|SFP/i.test(token) ||
         (/^(RJ|LAN_CON)\d*$/.test(refUp) && padCount >= 8);
+      const isRfConn =
+        /SMA-SMD|SMA-TH|SMA-KE|BWSMA|BNC|IPEX|BWIPX|U\.FL|MMCX/i.test(token) ||
+        (/^RF\d+$/.test(refUp) && padCount >= 3);
       const isCardSlot =
-        /TF-SMD|TF-PUSH|MICRO[-_]?SD|SD[-_]?CARD|SIM-SMD|SIMCARD|SMN-\d+/.test(token) ||
+        /TF-SMD|TF-PUSH|MICRO[-_]?SD|SD[-_]?CARD|SIM-SMD|SIMCARD|SMN-\d+/i.test(token) ||
         (/^(CARD|TF|SD|SIM|SIMCARD)\d*$/i.test(ref) && padCount >= 6);
-      const isPowerOrTerm =
-        /XT30|XT60|XT90|DC-IN|DC-005|DC-0920|BARREL|KF301|WJ500V|HT396|VH3\.96|B\d+P-VH|PHOENIX|MKDS|CONN-TH_P5\.0|CONN-TH_P3\.96|CONN-TH_P3\.81|CONN-TH_P7\.62/.test(token);
-      const isAudioOrVideo = /HDMI|DISPLAYPORT|AUDIO-SMD|AUDIO-TH|PJ-3\d+/.test(token);
-      const isUsbConn = /USB|TYPE[-_]?C/.test(refUp + ' ' + token) || c3Cat === 'usb';
-      const isFpcOrCarrier = /FPC-SMD|FPC-TH|FFC|EC200M|CARRIERPADS|B2B-/.test(token);
+      const isXtOrMrPower = /XT30|XT60|XT90|MR30/i.test(token);
+      const isTermBlock =
+        /KF301|KF128|KF2EDG|KF260|KF7\.62|XY118|WJ500|WJ15EDG|HT396|VH3\.96|B\d+P-VH|BH\d+P-VH|2EDG|DB2ERC|DG301|MKDS|PHOENIX|2060-453|接线端子|CONN-TH_(?:\d+P-)?P(?:5\.0[08]?|3\.96|3\.81|3\.50|7\.62)/i.test(token);
+      const isFpc = /FPC[-_]|FFC/i.test(token);
+      const isWaferJst = !isFpc &&
+        /XH2\.?54|XH-\d+A|(?:^|[-_])PH2\.?0|B\d+B-PH|GH1\.?25|GH125|SH1\.?0|ZH1\.?5|MX1\.?25|KF2510|WAFER|MOLEX|JST|53261-|53047-|A1002|A1257|A1251|A2001|A2541|HX250\d+|2501S-\d+P|X1251WRS|HDGC\d*|1\.0K-BH|1\.25T-\d+|SM0\dB|BM0\dB/i.test(token);
+      const isFpcOrCarrier = isFpc || (!isWaferJst && /EC200M|CARRIERPADS|\bB2B[-_]|BTB[-_]|MEZZ/i.test(token));
+      const isIdcBoxHeader = /IDC[-_]|DC3[-_]|BOX[-_]?HDR|牛角|简牛/i.test(token);
       const isPinOrWireHeader =
         c3Cat === 'header' ||
         c3Cat === 'connector' ||
-        /HDR[-_]|HEADER|PIN[-_]?HDR|IDC[-_]|SWD|JTAG|WAFER|XH2\.54|PH2\.0|GH125|GH1\.25|SH1\.0|ZH1\.5|KF2510|A1002|A1257|53261-|HX25035|J_2\.54|CONN-TH_|CONN-SMD_/.test(fpUp) ||
+        isIdcBoxHeader ||
+        isWaferJst ||
+        /HDR[-_]|HDR2\.54|HDR2\.0|HDR1\.27|HEADER|PIN[-_]?HDR|PINSOCKET|SWD|JTAG|J_2\.54|排针|排母|CONN-TH_|CONN-SMD_/i.test(fpUp) ||
         (/^(CN|CON|J|P|HDR|XS|DC)\d*$/.test(refUp) && padCount >= 1);
 
-      if (isRfConn || isRj45OrSfp || isCardSlot || isPowerOrTerm || isAudioOrVideo || isUsbConn || isFpcOrCarrier || isPinOrWireHeader) {
+      if (
+        isDcBarrel || isAvRca || isOpticalAudio || isAudioOrVideo || isUsbConn || isRj45OrSfp ||
+        isRfConn || isCardSlot || isXtOrMrPower || isTermBlock || isWaferJst ||
+        isFpcOrCarrier || isPinOrWireHeader
+      ) {
         const cw = Math.max(2.0, Number(comp.w) || 6.0);
         const ch = Math.max(2.0, Number(comp.h) || 5.0);
+        const gender = classifyConnectorGender(fpUp, valUp);
+        const orient = classifyConnectorOrientation(fpUp, valUp, padStats, Number(comp.x), Number(comp.y));
+        const isVerticalRf = isRfConn && /SMA-TH|Z001|[-_]V[-_]/i.test(token) && !/BNC|P001|347|SMD/i.test(token);
+        const isIpex = isRfConn && /IPEX|BWIPX|U\.FL/i.test(token);
         const isSideEntryPort = Boolean(
-          isUsbConn || isRj45OrSfp || isCardSlot || isPowerOrTerm || isAudioOrVideo || isRfConn ||
-          /[-_]H[-_]|-R-|RIGHT[-_]?ANGLE|卧贴|弯针|弯角|STRADDLE|2X\d+_SMT/.test(token)
+          isDcBarrel || isAvRca || isOpticalAudio || isAudioOrVideo || isUsbConn || isRj45OrSfp ||
+          isCardSlot || isXtOrMrPower || isTermBlock ||
+          (isRfConn && !isIpex && !isVerticalRf) ||
+          orient === 'right-angle' || orient === 'straddle'
         );
         const isBothSidesHeader = !isUsbConn && !isCardSlot && !isAudioOrVideo && (
-          /STRADDLE|2X\d+_SMT/.test(token) ||
+          orient === 'straddle' ||
           (Boolean(padStats && padStats.hasTop && padStats.hasBottom) && !padStats.hasMulti)
         );
 
-        let estH = 5.0;
+        let estH = 6.5;
         let connDesc = val && !/=\{/.test(val) ? val : '连接器';
-        if (Number.isFinite(explicitH) && explicitH > 0) {
-          estH = explicitH;
+        if (isDcBarrel) {
+          estH = 10.5;
+          connDesc = 'DC 电源插座 (母座)';
+        } else if (isAvRca) {
+          estH = 10.5;
+          connDesc = 'RCA/AV 同芯插座';
+        } else if (isOpticalAudio) {
+          estH = 10.0;
+          connDesc = '光纤音频接口';
         } else if (isRj45OrSfp) {
-          estH = 13.5;
-          connDesc = 'RJ45 网络接口';
+          estH = /SFP/i.test(token) ? 9.8 : 13.5;
+          connDesc = /SFP/i.test(token) ? 'SFP 光模块笼' : 'RJ45 网络接口';
         } else if (isUsbConn) {
-          estH = /USB[-_]?A|USB3|U264|AF90/.test(token) ? 7.0 : 3.26;
-          connDesc = /TYPE[-_]?C|USB[-_]?C/.test(token) ? 'Type-C 接口' : (/MICRO/.test(token) ? 'Micro-USB 接口' : 'USB 接口');
+          if (/TYPE[-_]?C|USB[-_]?C/i.test(token)) {
+            estH = gender === 'male' ? 3.3 : 3.26;
+            connDesc = gender === 'male' ? 'Type-C 公头' : 'Type-C 母座';
+          } else if (/MICRO[-_]?USB/i.test(token)) {
+            estH = 3.0;
+            connDesc = 'Micro-USB 母座';
+          } else if (/MINI[-_]?USB/i.test(token)) {
+            estH = 4.0;
+            connDesc = 'Mini-USB 母座';
+          } else if (/USB[-_]?B[-_]/i.test(token)) {
+            estH = 11.0;
+            connDesc = 'USB-B 母座';
+          } else if (/USB[-_]?3\.0[-_]?A|USB[-_]?A[-_]|USB[-_]?M-|AM180|AF90|AF180|U-G-04WS|U221|U231|U264|XUBF|GT-USB-2020|10\.0-QTJ6\.3|USB-301WD/i.test(token)) {
+            estH = gender === 'male' ? 4.5 : 7.0;
+            connDesc = gender === 'male' ? 'USB-A 公头' : 'USB-A 母座';
+          } else {
+            estH = 3.26;
+            connDesc = 'USB 接口';
+          }
         } else if (isAudioOrVideo) {
-          estH = /HDMI/.test(token) ? 6.2 : 5.0;
-          connDesc = /HDMI/.test(token) ? 'HDMI 接口' : '音频接口';
+          estH = /HDMI/i.test(token) ? 6.2 : (/DISPLAYPORT/i.test(token) ? 7.5 : 5.0);
+          connDesc = /HDMI/i.test(token) ? 'HDMI 接口 (母座)' : (/DISPLAYPORT/i.test(token) ? 'DisplayPort 接口 (母座)' : '音频接口 (母座)');
         } else if (isRfConn) {
-          estH = /IPEX|BWIPX|U\.FL/.test(token) ? 1.6 : 6.5;
-          connDesc = /IPEX|BWIPX|U\.FL/.test(token) ? 'IPEX/U.FL 射频座' : 'SMA 射频接口';
+          if (/BNC/i.test(token)) {
+            estH = 12.0;
+            connDesc = 'BNC 射频接口';
+          } else if (isIpex) {
+            estH = 1.6;
+            connDesc = 'IPEX/U.FL 射频座';
+          } else if (/MMCX/i.test(token)) {
+            estH = 4.5;
+            connDesc = 'MMCX 射频接口';
+          } else {
+            estH = 6.5;
+            connDesc = 'SMA 射频接口';
+          }
         } else if (isCardSlot) {
           estH = 1.9;
-          connDesc = /SIM/.test(token + refUp) ? 'SIM 卡槽' : 'TF/SD 存储卡槽';
-        } else if (isPowerOrTerm) {
+          connDesc = /SIM/i.test(token + refUp) ? 'SIM 卡槽' : 'TF/SD 存储卡槽';
+        } else if (isXtOrMrPower) {
           estH = 10.5;
-          connDesc = /XT60|XT30/.test(token) ? 'XT 电源接口' : (/DC-/.test(token) ? 'DC 电源插座' : '接线端子');
+          const pPrefix = /MR30/i.test(token) ? 'MR30' : (/XT90/i.test(token) ? 'XT90' : (/XT30/i.test(token) ? 'XT30' : 'XT60'));
+          connDesc = gender === 'male' ? (pPrefix + ' 电源公座') : (gender === 'female' ? (pPrefix + ' 电源母座') : (pPrefix + ' 电源接口'));
+        } else if (isTermBlock) {
+          estH = 10.5;
+          connDesc = '接线端子';
+        } else if (isWaferJst) {
+          estH = orient === 'right-angle' ? 4.5 : 6.5;
+          connDesc = orient === 'right-angle' ? '线对板插座 (卧贴)' : '线对板插座 (直插)';
         } else if (isFpcOrCarrier) {
-          estH = 2.2;
-          connDesc = /FPC|FFC/.test(token) ? 'FPC 排线座' : '板对板接口';
+          estH = /FPC|FFC/i.test(token) ? 2.2 : 2.5;
+          connDesc = /FPC|FFC/i.test(token) ? 'FPC 排线座' : '板对板接口';
+        } else if (isIdcBoxHeader) {
+          estH = orient === 'right-angle' ? 8.8 : 9.0;
+          if (gender === 'female') {
+            connDesc = orient === 'right-angle' ? 'IDC 母座 (弯角)' : 'IDC 母座 (直插)';
+          } else {
+            connDesc = orient === 'right-angle' ? 'IDC 牛角座 (弯角公座)' : 'IDC 牛角座 (直插公座)';
+          }
         } else {
-          estH = 6.5;
-          connDesc = /IDC/.test(token) ? 'IDC 牛角座' : (/XH|PH|GH|SH|WAFER|KF2510|53261|A1002|A1257|HX25035/.test(token) ? '线对板插座' : '排针/排母接口');
+          // Pin header / Female socket with explicit gender & orientation
+          const isDualRow = /R2|2X\d|2\*\d/i.test(token);
+          if (orient === 'right-angle' || orient === 'straddle') {
+            estH = isDualRow ? 5.8 : 3.8;
+            if (gender === 'male') connDesc = '弯角排针 (公座)';
+            else if (gender === 'female') connDesc = '弯角排母 (母座)';
+            else connDesc = '弯角排针/排母';
+          } else {
+            estH = /P1\.27/i.test(token) ? 4.2 : (/P2\.0/i.test(token) ? 6.3 : 8.5);
+            if (gender === 'male') connDesc = '直插排针 (公座)';
+            else if (gender === 'female') connDesc = '直插排母 (母座)';
+            else connDesc = '直插排针/排母';
+          }
+        }
+
+        if (Number.isFinite(explicitH) && explicitH > 0) {
+          estH = explicitH;
         }
 
         return {
@@ -591,10 +921,12 @@
           baseH: roundN(ch, 2),
           heightMm: estH,
           defaultChecked: true,
-          exemptFromHeightFilter: isCardSlot || (/IPEX|BWIPX|U\.FL/.test(token)),
+          exemptFromHeightFilter: isCardSlot || isIpex,
           applyTolerance: true,
           isSideEntryPort,
           sideOverride: isBothSidesHeader ? 'both' : null,
+          gender,
+          orientation: orient,
           desc: connDesc,
         };
       }
@@ -602,28 +934,34 @@
       return null;
     }
 
-    function evaluateEdgeOverhang(localX, localY, w, h, boardW, boardH, cat, isSideEntryPort) {
+    function evaluateEdgeOverhang(localX, localY, w, h, boardW, boardH, cat, isSideEntryPort, padStats) {
       const roundN = AboutGeometryUtils.roundN;
       if (cat !== 'connector' && cat !== 'switch' && cat !== 'button') {
         return { isEdgeNotch: false, edge: null, overhangMm: 0 };
       }
       const candidates = [
-        { edge: 'left', gap: localX - w * 0.5 },
-        { edge: 'right', gap: boardW - (localX + w * 0.5) },
-        { edge: 'bottom', gap: localY - h * 0.5 },
-        { edge: 'top', gap: boardH - (localY + h * 0.5) },
+        { edge: 'left', gap: localX - w * 0.5, padDist: padStats && padStats.hasBounds ? padStats.padCx : localX },
+        { edge: 'right', gap: boardW - (localX + w * 0.5), padDist: padStats && padStats.hasBounds ? (boardW - padStats.padCx) : (boardW - localX) },
+        { edge: 'bottom', gap: localY - h * 0.5, padDist: padStats && padStats.hasBounds ? padStats.padCy : localY },
+        { edge: 'top', gap: boardH - (localY + h * 0.5), padDist: padStats && padStats.hasBounds ? (boardH - padStats.padCy) : (boardH - localY) },
       ];
-      candidates.sort((a, b) => a.gap - b.gap);
+      candidates.sort((a, b) => {
+        if (Math.abs(a.gap - b.gap) > 0.25) return a.gap - b.gap;
+        return a.padDist - b.padDist;
+      });
       const best = candidates[0];
 
       const spanRatio = (best.edge === 'top' || best.edge === 'bottom')
         ? (w / Math.max(1, boardW))
         : (h / Math.max(1, boardH));
-      let threshold = 0.25;
+      let threshold = -0.15;
       if (cat === 'connector') {
-        if (spanRatio > 0.72) threshold = -0.05;
-        else if (isSideEntryPort !== false) threshold = 1.2;
-        else threshold = 0.15;
+        if (isSideEntryPort !== false) {
+          threshold = spanRatio > 0.85 ? 0.35 : 1.2;
+        } else {
+          // Vertical through-hole headers/sockets stay interior rect unless genuinely overhanging past edge
+          threshold = -0.15;
+        }
       } else if (isSideEntryPort) {
         threshold = 0.85;
       }
@@ -637,6 +975,118 @@
         };
       }
       return { isEdgeNotch: false, edge: null, overhangMm: 0 };
+    }
+
+    // Clip overhanging edge-notch connectors to the actual in-board panel area and bound inflated
+    // silkscreen spans using pad extents so cutouts never spill past board edges or into thin air.
+    function sanitizeCutoutBoxForBoard(localX, localY, baseW, baseH, boardW, boardH, padStats, ovInfo, cat) {
+      const clampNum = AboutGeometryUtils.clampNum;
+      const roundN = AboutGeometryUtils.roundN;
+      let cx = localX;
+      let cy = localY;
+      let w = baseW;
+      let h = baseH;
+
+      const rawX0 = cx - w * 0.5;
+      const rawX1 = cx + w * 0.5;
+      const rawY0 = cy - h * 0.5;
+      const rawY1 = cy + h * 0.5;
+      const hasPads = Boolean(padStats && padStats.hasBounds);
+
+      if (ovInfo && ovInfo.isEdgeNotch && ovInfo.edge) {
+        const edge = ovInfo.edge;
+        const marginParallel = boardW > 4 && boardH > 4 ? 0.6 : 0.3;
+
+        if (edge === 'left' || edge === 'right') {
+          // Perpendicular (X): clip to in-board notch depth (minimum 1.2 mm so carveOneEdgeNotch works cleanly)
+          let x0 = rawX0;
+          let x1 = rawX1;
+          if (edge === 'left') {
+            x0 = 0;
+            let innerX = Math.min(boardW - 0.6, rawX1);
+            if (hasPads && innerX < 1.2) innerX = Math.min(boardW - 0.6, Math.max(innerX, padStats.padMaxX + 0.5));
+            x1 = clampNum(innerX, Math.min(1.2, boardW * 0.5), Math.max(1.2, boardW - 0.6));
+          } else {
+            x1 = boardW;
+            let innerX = Math.max(0.6, rawX0);
+            if (hasPads && (boardW - innerX) < 1.2) innerX = Math.max(0.6, Math.min(innerX, padStats.padMinX - 0.5));
+            x0 = clampNum(innerX, 0.6, Math.max(0.6, boardW - 1.2));
+          }
+          // Parallel (Y): prevent silkscreen latches/shrouds from exceeding board height
+          let y0 = rawY0;
+          let y1 = rawY1;
+          if (y0 < marginParallel || y1 > boardH - marginParallel) {
+            if (hasPads && padStats.padH < boardH - 1.6) {
+              const padY0 = Math.max(marginParallel, padStats.padMinY - 1.5);
+              const padY1 = Math.min(boardH - marginParallel, padStats.padMaxY + 1.5);
+              y0 = Math.max(rawY0, padY0);
+              y1 = Math.min(rawY1, padY1);
+            } else {
+              y0 = clampNum(y0, marginParallel, Math.max(marginParallel, boardH - marginParallel - 1.0));
+              y1 = clampNum(y1, Math.min(boardH - marginParallel, y0 + 1.0), boardH - marginParallel);
+            }
+          }
+          w = Math.max(1.0, x1 - x0);
+          h = Math.max(1.0, y1 - y0);
+          cx = (x0 + x1) * 0.5;
+          cy = (y0 + y1) * 0.5;
+        } else {
+          // Perpendicular (Y): clip to in-board notch depth
+          let y0 = rawY0;
+          let y1 = rawY1;
+          if (edge === 'bottom') {
+            y0 = 0;
+            let innerY = Math.min(boardH - 0.6, rawY1);
+            if (hasPads && innerY < 1.2) innerY = Math.min(boardH - 0.6, Math.max(innerY, padStats.padMaxY + 0.5));
+            y1 = clampNum(innerY, Math.min(1.2, boardH * 0.5), Math.max(1.2, boardH - 0.6));
+          } else {
+            y1 = boardH;
+            let innerY = Math.max(0.6, rawY0);
+            if (hasPads && (boardH - innerY) < 1.2) innerY = Math.max(0.6, Math.min(innerY, padStats.padMinY - 0.5));
+            y0 = clampNum(innerY, 0.6, Math.max(0.6, boardH - 1.2));
+          }
+          // Parallel (X): prevent silkscreen from exceeding board width
+          let x0 = rawX0;
+          let x1 = rawX1;
+          if (x0 < marginParallel || x1 > boardW - marginParallel) {
+            if (hasPads && padStats.padW < boardW - 1.6) {
+              const padX0 = Math.max(marginParallel, padStats.padMinX - 1.5);
+              const padX1 = Math.min(boardW - marginParallel, padStats.padMaxX + 1.5);
+              x0 = Math.max(rawX0, padX0);
+              x1 = Math.min(rawX1, padX1);
+            } else {
+              x0 = clampNum(x0, marginParallel, Math.max(marginParallel, boardW - marginParallel - 1.0));
+              x1 = clampNum(x1, Math.min(boardW - marginParallel, x0 + 1.0), boardW - marginParallel);
+            }
+          }
+          w = Math.max(1.0, x1 - x0);
+          h = Math.max(1.0, y1 - y0);
+          cx = (x0 + x1) * 0.5;
+          cy = (y0 + y1) * 0.5;
+        }
+      } else if (cat === 'connector') {
+        // Interior connector whose silkscreen courtyard exceeds board width/height
+        if (w > boardW - 0.6 && boardW > 2.4) {
+          const x0 = clampNum(rawX0, 0.4, boardW - 1.4);
+          const x1 = clampNum(rawX1, x0 + 1.0, boardW - 0.4);
+          w = Math.max(1.0, x1 - x0);
+          cx = (x0 + x1) * 0.5;
+        }
+        if (h > boardH - 0.6 && boardH > 2.4) {
+          const y0 = clampNum(rawY0, 0.4, boardH - 1.4);
+          const y1 = clampNum(rawY1, y0 + 1.0, boardH - 0.4);
+          h = Math.max(1.0, y1 - y0);
+          cy = (y0 + y1) * 0.5;
+        }
+      }
+
+      return {
+        localX: roundN(cx, 3),
+        localY: roundN(cy, 3),
+        baseW: roundN(w, 2),
+        baseH: roundN(h, 2),
+        baseD: roundN(Math.max(w, h), 2),
+      };
     }
 
     function recognizeCutouts(payloadOrSource, edaAttrByRef) {
@@ -689,7 +1139,25 @@
         if (!pad || !pad.ref) continue;
         const pRef = String(pad.ref).trim();
         if (!padStatsByRef[pRef]) {
-          padStatsByRef[pRef] = { hasTop: false, hasBottom: false, hasMulti: false, count: 0, drillCount: 0, maxDrill: 0 };
+          padStatsByRef[pRef] = {
+            hasTop: false,
+            hasBottom: false,
+            hasMulti: false,
+            count: 0,
+            drillCount: 0,
+            maxDrill: 0,
+            hasBounds: false,
+            padMinX: Infinity,
+            padMaxX: -Infinity,
+            padMinY: Infinity,
+            padMaxY: -Infinity,
+            padW: 0,
+            padH: 0,
+            padCx: 0,
+            padCy: 0,
+            worldCx: 0,
+            worldCy: 0,
+          };
         }
         const ps = padStatsByRef[pRef];
         ps.count += 1;
@@ -705,6 +1173,33 @@
           ps.hasTop = true;
         } else if (lSide === 'bottom') {
           ps.hasBottom = true;
+        }
+        const pxW = Number(pad.x);
+        const pyW = Number(pad.y);
+        if (Number.isFinite(pxW) && Number.isFinite(pyW)) {
+          const pw = Math.max(0, Number(pad.w) || 0);
+          const ph = Math.max(0, Number(pad.h) || 0);
+          const lx0 = (pxW - pw * 0.5) - minX;
+          const lx1 = (pxW + pw * 0.5) - minX;
+          const ly0 = (pyW - ph * 0.5) - minY;
+          const ly1 = (pyW + ph * 0.5) - minY;
+          if (lx0 < ps.padMinX) ps.padMinX = lx0;
+          if (lx1 > ps.padMaxX) ps.padMaxX = lx1;
+          if (ly0 < ps.padMinY) ps.padMinY = ly0;
+          if (ly1 > ps.padMaxY) ps.padMaxY = ly1;
+          ps.hasBounds = true;
+        }
+      }
+      const padStatRefs = Object.keys(padStatsByRef);
+      for (let psi = 0; psi < padStatRefs.length; psi += 1) {
+        const ps = padStatsByRef[padStatRefs[psi]];
+        if (ps.hasBounds) {
+          ps.padW = roundN(Math.max(0, ps.padMaxX - ps.padMinX), 3);
+          ps.padH = roundN(Math.max(0, ps.padMaxY - ps.padMinY), 3);
+          ps.padCx = roundN((ps.padMinX + ps.padMaxX) * 0.5, 3);
+          ps.padCy = roundN((ps.padMinY + ps.padMaxY) * 0.5, 3);
+          ps.worldCx = roundN(minX + ps.padCx, 3);
+          ps.worldCy = roundN(minY + ps.padCy, 3);
         }
       }
 
@@ -845,16 +1340,22 @@
         if (!ref || seenRefs[ref]) continue;
         const c3d = c3dByRef[ref] || null;
         const edaAttr = attrMap[ref] || null;
-        const prof = detectComponentCutoutProfile(comp, c3d, padStatsByRef[ref] || null, edaAttr);
+        const pStats = padStatsByRef[ref] || null;
+        const prof = detectComponentCutoutProfile(comp, c3d, pStats, edaAttr);
         if (!prof) continue;
 
         const lx = Number(comp.x) - minX;
         const ly = Number(comp.y) - minY;
         if (!Number.isFinite(lx) || !Number.isFinite(ly)) continue;
 
-        const ovInfo = evaluateEdgeOverhang(lx, ly, prof.baseW, prof.baseH, boardW, boardH, prof.cat, prof.isSideEntryPort);
+        const ovCheckW = prof.defaultShape === 'circle' ? prof.baseD : prof.baseW;
+        const ovCheckH = prof.defaultShape === 'circle' ? prof.baseD : prof.baseH;
+        const ovInfo = evaluateEdgeOverhang(lx, ly, ovCheckW, ovCheckH, boardW, boardH, prof.cat, prof.isSideEntryPort, pStats);
         const defShape = ovInfo.isEdgeNotch ? 'notch' : prof.defaultShape;
         const side = prof.sideOverride || classifySideFromLayer(comp.layer || (c3d && c3d.layer));
+        const geomBox = (prof.cat === 'connector' || ovInfo.isEdgeNotch)
+          ? sanitizeCutoutBoxForBoard(lx, ly, prof.baseW, prof.baseH, boardW, boardH, pStats, ovInfo, prof.cat)
+          : { localX: lx, localY: ly, baseW: prof.baseW, baseH: prof.baseH, baseD: prof.baseD };
 
         let descText = prof.desc;
         if (ovInfo.isEdgeNotch) {
@@ -864,7 +1365,7 @@
 
         seenRefs[ref] = true;
         if (prof.cat === 'hole' && prof.defaultChecked !== false) {
-          if (!addHoleDedupeCheck(lx, ly)) continue;
+          if (!addHoleDedupeCheck(geomBox.localX, geomBox.localY)) continue;
         }
 
         cutouts.push(buildCutoutRecord({
@@ -872,11 +1373,11 @@
           ref,
           cat: prof.cat,
           side,
-          localX: lx,
-          localY: ly,
-          baseD: prof.baseD,
-          baseW: prof.baseW,
-          baseH: prof.baseH,
+          localX: geomBox.localX,
+          localY: geomBox.localY,
+          baseD: prof.cat === 'connector' || ovInfo.isEdgeNotch ? geomBox.baseD : prof.baseD,
+          baseW: geomBox.baseW,
+          baseH: geomBox.baseH,
           defaultShape: defShape,
           defaultChecked: prof.defaultChecked !== false,
           exemptFromHeightFilter: Boolean(prof.exemptFromHeightFilter),
@@ -948,7 +1449,8 @@
           const ownerComp = compByRef[pref];
           const ownerPs = padStatsByRef[pref];
           const ownerFp = String(ownerComp.footprint_name || ownerComp.footprint || '').toUpperCase();
-          if ((ownerPs && ownerPs.count >= 2) || /TO-220|TO-247|BAT-|CAP-|IND-|RELAY|XFMR|CONN|USB|RJ45|XT30|XT60/.test(ownerFp)) {
+          const isMultiHoleFrame = /孔位/.test(ownerFp) && ownerPs && ownerPs.drillCount >= 4;
+          if (!isMultiHoleFrame && ((ownerPs && ownerPs.count >= 2) || /TO-220|TO-247|BAT-|CAP-|IND-|RELAY|XFMR|CONN|USB|RJ45|XT30|XT60/.test(ownerFp))) {
             continue;
           }
         }
@@ -1007,14 +1509,25 @@
       SHAPE_OPTIONS,
       SHAPE_NAMES,
       EDGE_NAMES,
+      LED_CUTOUT_LIBRARY,
+      CONNECTOR_CUTOUT_LIBRARY,
+      BUTTON_CUTOUT_LIBRARY,
+      SWITCH_CUTOUT_LIBRARY,
+      POT_ENCODER_LIBRARY,
+      DISPLAY_CUTOUT_LIBRARY,
+      ACOUSTIC_SENSOR_LIBRARY,
+      HOLE_CUTOUT_LIBRARY,
       normalizeFormat,
       getFormatSpec,
       unwrapScenePayload,
       classifySideFromLayer,
       parseFootprintBodyDims,
       computeProportionalLedSizing,
+      classifyConnectorGender,
+      classifyConnectorOrientation,
       detectComponentCutoutProfile,
       evaluateEdgeOverhang,
+      sanitizeCutoutBoxForBoard,
       recognizeCutouts,
     };
   })();

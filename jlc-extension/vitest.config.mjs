@@ -55,7 +55,7 @@ const groups = {
   },
   'panel:units': {
     files: ['components', 'physics_heatmap', 'gnd_charts', 'integrity', 'integrity_panel'],
-    exports: ['EDS', 'renderKpis', 'scalarPlot', 'GndCharts'],
+    exports: ['EDS', 'renderKpis', 'scalarPlot', 'updateLegendPointer', 'GndCharts'],
     private: ['cursor', 'formValue', 'nativeValue'],
   },
   'panel:widen': {
@@ -92,7 +92,7 @@ const groups = {
     exports: ['engineVersionMismatch', 'parseEngineSemver', 'compareEngineSemver',
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
-      'cancelStuckBridgeRequests', 'state', 'VaultSecurity', 'initBridgeUrl',
+      'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
       'engineSetupCommands', 'detectHostThemeFromEda', 'copyTextToClipboard', 'tryHostUi',

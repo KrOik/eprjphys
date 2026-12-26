@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import { test, vi } from 'vitest';
 
+test('heatmap pointer follows the sampled value and clears on missing copper', async () => {
+  vi.stubGlobal('escapeHtml', String);
+  const { updateLegendPointer } = await import('panel:units');
+  const pointer = document.createElement('span');
+  pointer.hidden = true;
+  const overlay = { hm: {}, unit: 'mV', vmin: 3.2, vmax: 4.94 };
+  vi.stubGlobal('$', id => id === 'legendPointer' ? pointer : null);
+  vi.stubGlobal('state', { plotRect: { engine: { overlay } } });
+  updateLegendPointer(4.69);
+  assert.equal(pointer.hidden, false);
+  assert.equal(pointer.style.getPropertyValue('--legend-position'), '85.63%');
+  updateLegendPointer(4.94);
+  assert.equal(pointer.style.getPropertyValue('--legend-position'), '100.00%');
+  updateLegendPointer(null);
+  assert.equal(pointer.hidden, true);
+  Object.assign(overlay, { hm: { logScale: true }, vmin: 1, vmax: 100 });
+  updateLegendPointer(10);
+  assert.equal(pointer.style.getPropertyValue('--legend-position'), '50.00%');
+  overlay.vmax = 1;
+  updateLegendPointer(1);
+  assert.equal(pointer.style.getPropertyValue('--legend-position'), '0.00%');
+  vi.unstubAllGlobals();
+});
+
 test('engineering readouts and form round trip', async () => {
   vi.stubGlobal('escapeHtml', String);
   const { EDS, renderKpis, scalarPlot, GndCharts, helpers } = await import('panel:units');

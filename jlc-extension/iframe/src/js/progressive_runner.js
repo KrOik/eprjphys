@@ -60,8 +60,7 @@
       for (const p of active.values()) {
         latest = p;
         const stage = p.current_detail_zh || p.current_label_zh || '';
-        details.push([p.task, stage, percent(p) + '%', formatEta(p.eta_ms, true),
-          '已用 ' + Math.floor((p.elapsed_ms || 0) / 1000) + 's'].filter(Boolean).join(' · '));
+        details.push([p.task, stage, p.percent != null && percent(p) + '%', formatEta(p.eta_ms, true)].filter(Boolean).join(' · '));
       }
       return latest && {
         percent: percent(latest),
@@ -104,8 +103,7 @@
         : '';
       if (opts.indeterminate) {
         return '<div class="prog-row"><i class="prog-pulse" aria-hidden="true"></i>' +
-          '<span class="prog-label">' + escapeHtml(title) + '</span><span>已用 ' +
-          Math.floor((p.elapsed_ms || 0) / 1000) + ' 秒</span>' + cancel + '</div>';
+          '<span class="prog-label">' + escapeHtml(title) + '</span>' + cancel + '</div>';
       }
       return '<div class="prog-row"><i class="prog-pulse" aria-hidden="true"></i>' +
         '<span class="prog-label" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</span>' +

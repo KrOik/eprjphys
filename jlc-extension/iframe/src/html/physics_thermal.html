@@ -52,12 +52,21 @@
         <label><input id="thContours" type="checkbox" checked> 等温线</label>
         <button class="btn btn-xs" type="button" id="thFit" title="重置缩放并适配整板视图 (快捷键 K)">适配视图</button>
       </div>
-      <div class="th-image">
-        <canvas id="thCanvas" aria-label="板温分布画布"></canvas>
-        <div id="thTip" hidden></div>
-        <div id="thScale" hidden><div id="thScaleBar"><div id="thPointer" hidden></div></div><div id="thTicks"></div></div>
+      <div class="field-viewport">
+        <div class="th-image">
+          <canvas id="thCanvas" aria-label="板温分布画布"></canvas>
+          <div id="thTip" hidden></div>
+        </div>
+        <div class="legend-side" id="thScaleSide"></div>
       </div>
-      <div class="th-coords"><span id="thReadout"></span><span class="spacer"></span><span id="thGrid"></span></div>
+      <div class="canvas-foot field-foot" id="thFoot">
+        <span id="thReadout"></span>
+        <span id="thScale" class="legend-bar" hidden>
+          <span id="thScaleMin"></span>
+          <span class="legend-grad"><span id="thPointer" aria-hidden="true" hidden></span></span>
+          <span id="thScaleMax"></span>
+        </span>
+      </div>
     </section>
     <aside class="th-inspector">
       <div class="th-heading"><strong>器件检查器</strong><span class="spacer"></span><button type="button" id="thRestore">恢复默认</button></div>

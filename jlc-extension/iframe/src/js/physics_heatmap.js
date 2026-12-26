@@ -1058,6 +1058,49 @@
     }
   }
 
+  function bindCanvasLegend(foot, side) {
+    const [readout, scale] = foot.children;
+    const low = scale.firstElementChild, high = scale.lastElementChild;
+    let pending = 0;
+    function placeScale() {
+      pending = 0;
+      if (!foot.clientWidth || !scale.offsetWidth) return;
+      // Measure the horizontal layout even while the scale is docked vertically.
+      const bar = getComputedStyle(scale), row = getComputedStyle(foot);
+      const required = readout.getBoundingClientRect().width + low.getBoundingClientRect().width
+        + high.getBoundingClientRect().width + parseFloat(bar.getPropertyValue('--legend-length'))
+        + 2 * parseFloat(bar.columnGap) + parseFloat(row.columnGap)
+        + parseFloat(row.paddingLeft) + parseFloat(row.paddingRight);
+      const host = required > foot.getBoundingClientRect().width ? side : foot;
+      if (scale.parentElement !== host) host.appendChild(scale);
+    }
+    const observer = new ResizeObserver(() => {
+      // Moving the scale also resizes the PCB viewport. Let its observers finish first.
+      if (!pending) pending = requestAnimationFrame(placeScale);
+    });
+    for (const element of [foot, readout, low, high, scale]) observer.observe(element);
+  }
+
+  function updateLegendPointer(value) {
+    const pointer = $('legendPointer');
+    if (!pointer) return;
+    const plot = state.plotRect?.engine.overlay;
+    if (!plot?.hm || plot.unit === 'mm' || !Number.isFinite(value)) {
+      pointer.hidden = true;
+      return;
+    }
+    const { vmin, vmax, hm } = plot;
+    // Match fieldTexture, including its low-end colour for a constant field.
+    let fraction = 0;
+    if (vmax > vmin) {
+      fraction = hm.logScale && vmin > 0
+        ? Math.log(Math.max(vmin, value) / vmin) / Math.log(vmax / vmin)
+        : (value - vmin) / (vmax - vmin);
+    }
+    pointer.style.setProperty('--legend-position', (100 * Math.max(0, Math.min(1, fraction))).toFixed(2) + '%');
+    pointer.hidden = false;
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
     if (!canvas || !canvas.parentElement) return;
@@ -1083,11 +1126,13 @@
     const theme = getCanvasThemeTokens();
     const engine = getPcbCanvasEngine();
     const standard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active();
+    const previousField = state.plotRect?.fieldArr;
     state.plotRect = renderPcbViewport(canvas, {
       layer: state.activeLayer, theme, target: state.activeTarget,
       highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
+    if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
       $('legendMin').textContent = '0 mm';
       $('legendMax').textContent = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';

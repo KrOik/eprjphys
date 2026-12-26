@@ -12,7 +12,7 @@
       UPDATING: '正在更新引擎',
       READY: '求解器引擎就绪',
       BUSY: '正在计算',
-      DRAINING: '正在等待任务完成',
+      DRAINING: '引擎暂停接收任务',
       RECOVERING: '正在恢复连接',
       INCOMPATIBLE: '引擎不兼容',
       FAILED: '引擎连接失败',
@@ -42,6 +42,7 @@
       rolloverUntilMs = 0,
       rolloverTargetVersion = '',
       forceAbiRecoveryInstanceId = '',
+      forceHealthProbe = false,
       localDeferredUpgrade = null,
       stuckTimeoutOverrideMs = 0;
     /** @type {number | ReturnType<typeof setTimeout>} */
@@ -54,7 +55,8 @@
     // A cold daemon start can take up to 45 seconds after the old listener exits.
     const later = [400, 900, 1800, 3500, 7000, 8000, 10000, 10000, 10000];
     function text(id, value) {
-      $(id).textContent = value;
+      const el = $(id);
+      if (el && el.textContent !== value) el.textContent = value;
     }
     let setupOrigin = '';
     function syncSetup(force = false) {
@@ -71,7 +73,7 @@
       text('engineUvText', commands.uv);
       text('engineWheelText', commands.install);
       text('engineWheelStep', wheelBundle
-        ? '点击下方「下载内置引擎包」保存到本地文件夹，在该目录打开 PowerShell 执行安装命令。'
+        ? '下载内置引擎包，在下载目录打开 PowerShell 运行安装命令。已有兼容版本可跳过。'
         : (EXT_IS_DEV_BUILD
             ? '请先在配套 Wheel 所在文件夹打开 PowerShell，再执行安装命令。'
             : '已有兼容引擎可直接启动，无需重装。'));
@@ -88,7 +90,6 @@
       if (origin === getValidatedBridgeBase()) text(target, ok ? message : '请手动复制 ' + value);
     }
     const requests = new Set();
-    let activityTimer = null;
     const StatusDotField = (() => {
       const GAP = 6;
       const MIN_FRAME_MS = 50; // <= 20 fps cap to spare EasyEDA's shared main thread
@@ -414,16 +415,11 @@
     })();
     function trackRequest(label, performanceMode) {
       const now = Date.now();
-      const task = { label, performanceMode, started: now, lastActivityAt: now };
+      const task = { label, performanceMode, started: now };
       requests.add(task);
-      if (!activityTimer) activityTimer = setInterval(() => syncComputeHud(), 1000);
       observeTask();
       return () => {
         requests.delete(task);
-        if (!requests.size) {
-          clearInterval(activityTimer);
-          activityTimer = null;
-        }
         syncComputeHud();
         if (!requests.size) {
           notifyTaskIdle();
@@ -466,7 +462,7 @@
       const dotFrac = dotKnown ? Math.max(0, Math.min(1, Number(progressive.percent) / 100)) : 0;
       StatusDotField.sync(true, dotKnown, dotFrac);
       const local = [...(progressive?.details || []),
-        ...pending.map(t => t.label + ' · 已用 ' + Math.floor((Date.now() - t.started) / 1000) + 's')];
+        ...pending.map(t => t.label)];
       const items = Array.isArray(j.items) ? j.items : [];
       const counts = j.running || j.queued
         ? (j.running || 0) + ' 运行 / ' + (j.queued || 0) + ' 等待'
@@ -474,7 +470,7 @@
       const title = local.at(-1) || progressive?.text || items[0]?.label || '正在计算…';
       const label = [perfActive && '性能模式', counts, title].filter(Boolean).join(' · ');
       hud.title = [...local, ...items.map(item => (item.position ? '排队 ' + item.position : '运行中') +
-        ' · ' + item.label + ' · ' + item.elapsed_s + 's')].join('\n');
+        ' · ' + item.label)].join('\n');
       const txtEl = $('edsComputeHudText');
       if (txtEl) txtEl.textContent = label;
       hud.style.display = 'inline-flex';
@@ -487,8 +483,10 @@
     }
     async function fetchAndRenderJobs() {
       if (!current) return;
+      const snapshot = current;
       try {
         const res = await bridgeRequest('/api/v1/jobs/list', 'GET', null, { timeoutMs: 3000 });
+        if (current !== snapshot) return;
         if (res && typeof res === 'object') {
           const items = Array.isArray(res.jobs) ? res.jobs : (Array.isArray(res.items) ? res.items : []);
           const recent = Array.isArray(res.recent) ? res.recent : [];
@@ -511,22 +509,31 @@
         CANCELLED: '已取消',
         TIMED_OUT: '超时',
       };
-      const combined = (Array.isArray(activeItems) ? activeItems : []).concat(
-        (Array.isArray(recentItems) ? recentItems : []).slice(0, 4)
-      );
-      for (const item of combined) {
+      const active = Array.isArray(activeItems) ? activeItems : [];
+      const recent = Array.isArray(recentItems) ? recentItems.slice(0, 4) : [];
+      text('engineJobsSummary', active.length ? '计算任务（' + active.length + ' 项未完成）' : '计算任务');
+      if ($('engineJobsRefresh')) $('engineJobsRefresh').disabled = !current;
+      if (!current) {
+        jobs.textContent = '连接引擎后可查看任务。';
+        return;
+      }
+      if (!active.length) jobs.textContent = '暂无运行或排队的任务';
+      for (const [index, item] of [...active, ...recent].entries()) {
+        const finished = index >= active.length;
+        if (index === active.length) {
+          const heading = document.createElement('strong');
+          heading.textContent = '最近结束的任务（最多 4 条）';
+          jobs.append(heading);
+        }
         if (!item || typeof item !== 'object') continue;
         const row = document.createElement('div');
         row.className = 'engineJob';
         const stKey = String(item.state || item.status || '').toUpperCase();
-        const elapsed = item.elapsed_s != null ? (' · ' + item.elapsed_s + ' 秒') : '';
-        row.textContent =
-          (item.label || item.kind || item.id || '任务') +
-          ' · ' +
-          (item.position ? '排队 ' + item.position : statusMap[stKey] || stKey || '未知') +
-          elapsed;
-        const canCancel = (stKey === 'RUNNING' || stKey === 'QUEUED' || item.position) && item.lane !== 'write';
-        if (canCancel || (item.mine && item.lane !== 'write')) {
+        const status = finished ? (statusMap[stKey] || '已结束')
+          : item.cancelling ? '正在取消' : item.position ? '排队第 ' + item.position + ' 位' : statusMap[stKey] || '处理中';
+        row.textContent = (item.label || item.kind || '计算任务') + ' · ' + status;
+        if (finished && Number.isFinite(item.elapsed_s)) row.textContent += ' · 用时 ' + item.elapsed_s + ' 秒';
+        if (!finished && !item.cancelling && item.id && item.lane !== 'write' && item.mine !== false) {
           const button = document.createElement('button');
           button.className = 'btn btn-xs';
           button.type = 'button';
@@ -539,7 +546,6 @@
         }
         jobs.append(row);
       }
-      if (!jobs.childElementCount) jobs.textContent = '暂无运行中的任务';
     }
 
     async function stopEngine(restartAfter) {
@@ -568,7 +574,7 @@
         await retryNow();
         if (generation !== state.bridgeGeneration || current?.instance_id !== instance) return;
         text('engineHint', busy
-          ? '引擎仍有任务或待确认的操作。请在下方取消卡住的计算，等待写入结束后重试。'
+          ? '仍有请求未结束，重启已取消。请先检查计算任务和其他客户端，确认写入结束后再试。'
           : '未能确认引擎停止。请检查连接或在终端执行 ' + manual);
         return;
       }
@@ -644,24 +650,7 @@
           else drawer.setAttribute('open', '');
         }
       }
-      if (current) {
-        fetchAndRenderJobs();
-        bridgeRequest('/status', 'GET', null, { timeoutMs: 4000 })
-          .then((d) => {
-            const cleanVer = typeof formatRunningEngineVersion === 'function'
-              ? formatRunningEngineVersion(d)
-              : String(d.display_version || d.version || '').trim();
-            text(
-              'engineTechnical',
-              (cleanVer ? '引擎 v' + cleanVer + ' · ' : '') +
-                (d.pid ? 'PID ' + d.pid + ' · ' : '') +
-                '实例 ' + (d.instance_id || '--') +
-                ' · ' +
-                (d.ownership === 'manual' ? '手动启动' : '按需托管'),
-            );
-          })
-          .catch(() => {});
-      }
+      if (current) fetchAndRenderJobs();
     }
     function render(next, msg = '') {
       phase = next;
@@ -758,6 +747,13 @@
       }
       text('enginePhase', remotePrefix + labels[phase]);
       syncComputeHud(phase, j);
+      const waitReason = d.has_uncertain || d.active_plans || state.txRunning
+        ? '请先确认写入结果。'
+        : j.running || j.queued
+          ? '正在计算 ' + (j.running || 0) + ' 项，排队 ' + (j.queued || 0) + ' 项。'
+          : d.pending_requests || d.active_requests
+            ? '仍有请求尚未结束，请检查其他客户端。'
+            : '正在等待引擎空闲。';
       const defaultMsg = isUpdating
         ? '正在后台自动切换至新版计算引擎，完成后将自动恢复连接。'
         : ready
@@ -765,7 +761,7 @@
               ? '注意：当前已连接远程求解器，PCB 工程数据将发送至该外部服务处理。' +
                   (isPlainHttpRemote ? '当前为未加密明文 HTTP 连接，存在窃听与篡改风险。' : '')
               : (pendingUpdate
-                  ? ('检测到新版计算引擎' + (pendingTargetClean ? '（v' + pendingTargetClean + '）' : '') + '，当前任务完成后将自动无缝更新。')
+                  ? (waitReason + '空闲后自动更新，当前引擎可继续使用。')
                   : ''))
           : '需要计算的操作暂不可用，已有结果可能过期。';
       text('engineMessage', msg || defaultMsg);
@@ -774,18 +770,21 @@
         current
           ? '当前引擎 ' +
               (cleanVer ? 'v' + cleanVer : '未知') +
-              (pendingUpdate && pendingTargetClean ? '（待空闲更新至 v' + pendingTargetClean + '）' : '') +
-              (d.uptime_s != null ? ' · 运行 ' + d.uptime_s + ' 秒' : '') +
-              ' · 面板 ' +
-              (c.eda || 0) +
-              ' · MCP ' +
-              (c.mcp || 0) +
-              ' · CLI ' +
-              (c.cli || 0) +
-              ' · ' +
-              (d.ownership === 'manual' ? '手动启动' : '按需托管')
+              (pendingUpdate && pendingTargetClean ? '（待空闲更新至 v' + pendingTargetClean + '）' : '')
           : (isUpdating && rolloverTargetVersion ? '正在切换至引擎 v' + rolloverTargetVersion : ''),
       );
+      if (current) {
+        text('engineTechnical', [
+          d.ownership === 'manual' ? '手动启动' : '按需托管',
+          '已连接的客户端：面板 ' + (c.eda || 0) + ' 个，AI 助手（MCP）' + (c.mcp || 0) + ' 个，命令行 ' + (c.cli || 0) + ' 个',
+          d.pending_requests > 0 && '未结束的请求：' + d.pending_requests,
+          d.last_update_error?.message_zh && '上次更新：' + d.last_update_error.message_zh,
+          d.pid && '进程号：' + d.pid,
+          d.instance_id && '引擎实例：' + d.instance_id,
+        ].filter(Boolean).join('\n'));
+      } else {
+        text('engineTechnical', '尚未连接引擎。请确认引擎已启动，再点「重新连接」。');
+      }
       const canBootstrap = !isRemote && !epInfo?.isHttps && hasBootstrapper;
       $('engineWake').hidden =
         !canBootstrap || !hasEda() || !eda.sys_Window?.open || ready || phase === 'DRAINING' || isUpdating;
@@ -918,7 +917,7 @@
       const assetFile = await readBundledExtensionAsset('bundle/' + wheel.filename);
       if (!assetFile || typeof assetFile.arrayBuffer !== 'function') {
         corruptBundleBlocked = true;
-        text('engineTechnical', '内置引擎包读取失败，已跳过自动覆盖安装。');
+        text('engineHint', '内置引擎包读取失败，已跳过自动覆盖安装。');
         return { corrupt: true, payload: null };
       }
       try {
@@ -937,7 +936,7 @@
         return { corrupt: false, payload: verifiedWheelCache };
       } catch (verifyErr) {
         corruptBundleBlocked = true;
-        text('engineTechnical', String((verifyErr && verifyErr.message) || '内置引擎包校验未通过，已跳过自动安装。'));
+        text('engineHint', String((verifyErr && verifyErr.message) || '内置引擎包校验未通过，已跳过自动安装。'));
         return { corrupt: true, payload: null };
       }
     }
@@ -1140,7 +1139,7 @@
     }
 
     function isClientBusy() {
-      if (requests.size > 0) return true;
+      if (requests.size > 0 || (typeof hasPendingBridgeWork === 'function' && hasPendingBridgeWork())) return true;
       if (typeof state !== 'undefined' && state) {
         if (
           state.txRunning ||
@@ -1216,70 +1215,38 @@
     function reclaimStuckTasksIfNeeded() {
       const now = Date.now();
       const limitMs = getStuckTimeoutMs();
-      // 1. Cancel daemon-side stuck non-write jobs if daemon reported them stuck or over budget.
-      const daemonItems = Array.isArray(current?.jobs?.items) ? current.jobs.items : [];
-      for (const item of daemonItems) {
-        if (!item || typeof item !== 'object' || item.lane === 'write' || item.cancelling) continue;
-        const overAge = Number.isFinite(Number(item.elapsed_s)) && Number(item.elapsed_s) * 1000 >= limitMs;
-        if (item.is_stuck === true || overAge) {
-          bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: item.id, job_id: item.id }, { timeoutMs: 3000 })
-            .catch(() => {});
-        }
+      // A long solve or queue wait is not a cancellation signal. Respect the
+      // bridge timeout, progressive runner and write transaction independently.
+      if (state.txRunning) return;
+      const items = Array.isArray(current?.jobs?.items) ? current.jobs.items : [];
+      for (const item of items) {
+        if (!item?.id || item.mine !== true || item.lane === 'write' || item.cancelling ||
+            item.is_stuck !== true || item.state !== 'RUNNING' || item.subscribers > 1) continue;
+        bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: item.id, job_id: item.id }, { timeoutMs: 3000 })
+          .catch(() => {});
       }
-      // 2. Reclaim stuck client-side non-write requests and progressive streams.
+      if ((typeof hasPendingBridgeWork === 'function' && hasPendingBridgeWork()) ||
+          (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner?.hasActiveJobs?.()) ||
+          items.some(item => item && !item.is_stuck && item.mine !== false)) return;
+
+      // Only stale local bookkeeping is eligible after all transports settle.
       let reclaimedClient = false;
-      if (!state.txRunning) {
-        for (const task of [...requests]) {
-          const lastAt = Number(task.lastActivityAt || task.started) || 0;
-          if (now - lastAt >= limitMs) {
-            requests.delete(task);
-            reclaimedClient = true;
-          }
-        }
-        if (reclaimedClient) {
-          if (!requests.size && activityTimer) {
-            clearInterval(activityTimer);
-            activityTimer = null;
-          }
-          if (typeof cancelStuckBridgeRequests === 'function') {
-            try { cancelStuckBridgeRequests(limitMs); } catch (_) {}
-          }
-          if (typeof ProgressiveRunner !== 'undefined' && typeof ProgressiveRunner?.cancelAll === 'function') {
-            ProgressiveRunner.cancelAll();
-          }
-        }
-      }
-      // 3. Reclaim leaked client busy flags that outlived the stuck task budget.
-      const queuedAt = localDeferredUpgrade?.queuedAt || 0;
-      if (queuedAt > 0 && now - queuedAt >= limitMs && requests.size === 0) {
-        const hasProg = typeof ProgressiveRunner !== 'undefined' &&
-          typeof ProgressiveRunner?.hasActiveJobs === 'function' &&
-          ProgressiveRunner.hasActiveJobs();
-        if (hasProg && !state.txRunning && typeof ProgressiveRunner?.cancelAll === 'function') {
-          ProgressiveRunner.cancelAll();
+      for (const task of requests) {
+        if (now - task.started >= limitMs) {
+          requests.delete(task);
           reclaimedClient = true;
         }
-        const writeLimitMs = Math.max(180000, limitMs * 2);
-        if (!state.txRunning || now - queuedAt >= writeLimitMs) {
-          if (
-            state.busy ||
-            Number(state.activeBusyTasks) > 0 ||
-            Number(state.activePerfModeTasks) > 0 ||
-            state.analysisRun ||
-            state.railScanRunning ||
-            (state.txRunning && now - queuedAt >= writeLimitMs)
-          ) {
-            state.busy = false;
-            state.activeBusyTasks = 0;
-            state.activePerfModeTasks = 0;
-            state.analysisRun = null;
-            state.railScanRunning = false;
-            if (state.txRunning && now - queuedAt >= writeLimitMs) {
-              state.txRunning = false;
-            }
-            reclaimedClient = true;
-          }
-        }
+      }
+      const queuedAt = localDeferredUpgrade?.queuedAt || 0;
+      if (queuedAt > 0 && now - queuedAt >= limitMs && requests.size === 0 &&
+          (state.busy || state.activeBusyTasks || state.activePerfModeTasks ||
+           state.analysisRun || state.railScanRunning)) {
+        state.busy = false;
+        state.activeBusyTasks = 0;
+        state.activePerfModeTasks = 0;
+        state.analysisRun = null;
+        state.railScanRunning = false;
+        reclaimedClient = true;
       }
       if (reclaimedClient) {
         syncComputeHud();
@@ -1340,6 +1307,25 @@
       });
     }
 
+    // A drain can be requested independently of an upgrade. A refused stop
+    // leaves the same daemon draining indefinitely, even with an empty queue.
+    let drainingInstance = '';
+    function showDraining(d) {
+      current = d;
+      const local = classifyEngineEndpoint(lastAddress);
+      if (local?.isLoopback && !local.isHttps && !isClientBusy() && drainingInstance !== d.instance_id) {
+        drainingInstance = d.instance_id;
+        bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 2000 })
+          .catch(() => { if (drainingInstance === d.instance_id) drainingInstance = ''; });
+      }
+      setPendingUpdateState(null);
+      state.engineBlockReason = local?.isLoopback && !local.isHttps
+        ? '引擎正在等待已有请求结束。若长时间未恢复，请确认没有写入操作，再点「重启引擎」。'
+        : '远程引擎已暂停接收任务，请联系服务管理员。';
+      render('DRAINING', state.engineBlockReason);
+      schedule(2500);
+    }
+
     function beginRolloverWindow(oldInstanceId, targetVer, durationMs = ROLLOVER_WAIT_MS) {
       rolloverOldInstanceId = oldInstanceId || '';
       rolloverTargetVersion = targetVer || ENGINE_PACKAGE_VERSION;
@@ -1374,9 +1360,7 @@
       idleTriggerTimer = setTimeout(() => {
         idleTriggerTimer = 0;
         if (closed || isClientBusy()) return;
-        if (current && current.draining) {
-          bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 2500 }).catch(() => {});
-        }
+        if (current && current.draining) forceHealthProbe = true;
         if (!probe) {
           retry = 0;
           refresh();
@@ -1516,18 +1500,22 @@
             if (forceAbiRecoveryInstanceId === instanceId) forceAbiRecoveryInstanceId = '';
             setPendingUpdateState({ targetVersion: plan.targetVersion, state: 'SWITCHING', reason: plan.reason });
             beginRolloverWindow(instanceId, plan.targetVersion);
-            for (let i = 0; i < 8; i += 1) {
-              await new Promise((r) => setTimeout(r, 300));
-              if (generation !== state.bridgeGeneration) return true;
-              try {
-                const live = await bridgeRequest('/status', 'GET', null, { timeoutMs: 1200 });
-                if (live?.instance_id && live.instance_id !== instanceId) return true;
-              } catch (_) {
-                break;
-              }
-            }
             const action = hasBootstrapper ? 'deploy' : 'start';
-            eda.sys_Window.open('eprjphys://' + action, '_blank');
+            (async () => {
+              for (let i = 0; i < 8; i += 1) {
+                await new Promise((r) => setTimeout(r, 300));
+                if (closed || generation !== state.bridgeGeneration) return;
+                try {
+                  const live = await bridgeRequest('/status', 'GET', null, { timeoutMs: 1200 });
+                  if (live?.instance_id && live.instance_id !== instanceId) return;
+                } catch (_) {
+                  break;
+                }
+              }
+              if (!closed && generation === state.bridgeGeneration) {
+                try { eda.sys_Window.open('eprjphys://' + action, '_blank'); } catch (_) {}
+              }
+            })();
             return true;
           } catch (legacyErr) {
             releaseSwitchLock(origin);
@@ -1561,7 +1549,7 @@
 
       const foreignLock = readSwitchLock(origin);
       if (foreignLock && foreignLock.ownerId && foreignLock.ownerId !== CLIENT_ID) {
-        if (!rolloverOldInstanceId || d.instance_id === foreignLock.instanceId) {
+        if (d.instance_id === foreignLock.instanceId) {
           setPendingUpdateState({ targetVersion: ENGINE_PACKAGE_VERSION, state: 'SWITCHING', reason: 'peer_tab_switch' });
           beginRolloverWindow(d.instance_id, ENGINE_PACKAGE_VERSION);
           return true;
@@ -1654,7 +1642,9 @@
       }
       if (code === 'DAEMON_ABI_MISMATCH') {
         forceAbiRecoveryInstanceId = current?.instance_id || '*';
-      } else if (code === 'DAEMON_DRAINING' || code === 'DAEMON_INSTANCE_CHANGED') {
+      } else if (code === 'DAEMON_DRAINING') {
+        forceHealthProbe = true;
+      } else if (code === 'DAEMON_INSTANCE_CHANGED') {
         beginRolloverWindow(current?.instance_id || '', ENGINE_PACKAGE_VERSION, 25000);
       }
       retry = 0;
@@ -1671,6 +1661,7 @@
         if (lastAddress !== addr || lastGeneration !== generation) {
           current = null;
           lastInstance = '';
+          drainingInstance = '';
           lastGeneration = generation;
           localDeferredUpgrade = null;
           stopStuckWatchdog();
@@ -1678,7 +1669,10 @@
         }
         lastAddress = addr;
         const rolloverActive = isRolloverActive();
+        const forcedHealth = forceHealthProbe;
+        forceHealthProbe = false;
         const first =
+          forcedHealth ||
           !current ||
           phase === 'INCOMPATIBLE' ||
           phase === 'DRAINING' ||
@@ -1738,15 +1732,18 @@
         }
         if (!d.ok || d.service !== 'eprjphys-daemon') throw Error('端口已被其他服务占用，未连接。');
 
-        // While waiting for rollover, if the outgoing daemon instance is still responding, keep polling fast.
-        if (rolloverActive && rolloverOldInstanceId && d.instance_id === rolloverOldInstanceId) {
-          if (!isClientBusy()) {
-            bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 2000 }).catch(() => {});
+        const isDraining = Boolean(d.draining || d.lifecycle_state === 'DRAINING');
+        if (!isDraining) drainingInstance = '';
+        if (rolloverOldInstanceId && d.instance_id === rolloverOldInstanceId) {
+          if (rolloverActive) {
+            state.engineBlockReason = '';
+            render('UPDATING');
+            schedule(400);
+            return;
           }
-          state.engineBlockReason = '';
-          render('UPDATING');
-          schedule(400);
-          return;
+          // Do not start another wait window for the same stalled switch.
+          finishRolloverWindow(lastAddress);
+          setPendingUpdateState(null);
         }
 
         if (d.protocol_version !== 1 || !d.instance_id) {
@@ -1764,41 +1761,8 @@
           return;
         }
 
-        const isDraining = Boolean(d.draining || d.lifecycle_state === 'DRAINING');
         if (isDraining) {
-          const epLocal = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(lastAddress) : null;
-          current = d;
-          state.engineVersion = d.version || '';
-          state.engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
-            ? formatRunningEngineVersion(d)
-            : (d.version || '');
-          if (epLocal?.isLoopback && !epLocal.isHttps) {
-            if (!isClientBusy()) {
-              bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 2500 })
-                .catch(() => {});
-              setPendingUpdateState({
-                targetVersion: d.pending_update?.target_version || ENGINE_PACKAGE_VERSION,
-                state: 'SWITCHING',
-                reason: 'draining_rollover',
-              });
-              beginRolloverWindow(d.instance_id, d.pending_update?.target_version || ENGINE_PACKAGE_VERSION);
-              schedule(450);
-            } else {
-              state.engineBlockReason = '';
-              setPendingUpdateState({
-                targetVersion: d.pending_update?.target_version || ENGINE_PACKAGE_VERSION,
-                state: 'DEFERRED',
-                reason: 'draining_busy',
-              });
-              scheduleStuckWatchdog();
-              render('BUSY');
-              schedule(1200);
-            }
-            return;
-          }
-          state.engineBlockReason = '引擎正在等待任务结束，完成后将自动恢复。';
-          render('DRAINING', state.engineBlockReason);
-          schedule(2500);
+          showDraining(d);
           return;
         }
 
@@ -1880,14 +1844,8 @@
           localStorage.setItem('eprjphys.wasManaged', String(current.ownership === 'managed'));
         } catch (_) {}
         if (snap.lifecycle_state === 'DRAINING' || snap.draining) {
-          if (!isClientBusy()) {
-            bridgeRequest('/api/v1/lifecycle/release', 'POST', { kind: 'eda' }, { timeoutMs: 2000 }).catch(() => {});
-            beginRolloverWindow(snap.instance_id, ENGINE_PACKAGE_VERSION);
-            schedule(450);
-            return;
-          }
-          state.engineBlockReason = '';
-          render('BUSY');
+          showDraining(current);
+          return;
         } else {
           state.engineBlockReason = '';
           state.thermalUnavailableReason = typeof engineVersionMismatch === 'function' &&
@@ -1968,7 +1926,7 @@
             );
             if (retry < later.length) schedule(later[retry++]);
           }
-          text('engineTechnical', (info && info.detail) || rawReason);
+          text('engineTechnical', '连接失败，请检查引擎是否已启动及连接地址是否正确。\n错误信息：' + ((info && info.detail) || rawReason));
           if (!drawer.open) $('engineSetup').open = true;
         })
         .finally(() => {
@@ -1979,6 +1937,7 @@
     }
     function retryNow() {
       retry = 0;
+      forceHealthProbe = true;
       if (probe && lastGeneration !== state.bridgeGeneration) return probe.then(refresh);
       return refresh();
     }
@@ -2084,7 +2043,7 @@
             }
             const copyBtn = $('engineCopyWheel');
             if (copyBtn) copyBtn.classList.remove('btn-primary');
-            text('enginePackage', '通用后端引擎已内置 (' + mb + ') · 一键导出本地安装 · EprjPhys ' + wInfo.version);
+            text('enginePackage', '内置引擎包 (' + mb + ') · EprjPhys ' + wInfo.version);
             syncSetup(true);
           }
           if (sInfo) {

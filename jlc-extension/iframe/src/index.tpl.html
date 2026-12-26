@@ -100,7 +100,7 @@
       MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
-      exportedFileBytes, fileOrBlobToBase64, bridgeRequest, cancelStuckBridgeRequests,
+      exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
       updateServerCacheInfo, setConnStatus,
       updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
       setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -113,7 +113,7 @@
     MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
-    exportedFileBytes, fileOrBlobToBase64, bridgeRequest, cancelStuckBridgeRequests,
+    exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
     updateServerCacheInfo, setConnStatus,
     updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
     setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -271,7 +271,7 @@
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-      canvasEventToCoords, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
       extractDrcInfo, updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
@@ -284,7 +284,7 @@
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-    canvasEventToCoords, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
     extractDrcInfo, updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
@@ -362,6 +362,7 @@
 @@include js/about_export_3d_catalog.js
 @@include js/about_export_3d_mesh.js
 @@include js/about_export_3d.js
+@@include js/about_panel_drawing_library.js
 @@include js/about_panel_drawing_cutouts.js
 @@include js/about_panel_drawing_export.js
 @@include js/about_panel_drawing.js

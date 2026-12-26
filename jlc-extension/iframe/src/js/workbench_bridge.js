@@ -395,11 +395,13 @@
                 }
                 await write.assertCurrent();
                 const txRaw = await task.handlers['/bridge/eprjphys/apply-patches'](txPayload);
-                const tx = write.readResult(txRaw);
-                result.committed = isConfirmedPatchResult(tx);
+                const tx = write.readResult(txRaw, patches);
+                result.committed = isConfirmedPatchResult(tx, patches);
                 changed ||= result.committed || !tx?.rolledBack;
                 await write.assertCurrent();
-                result.rolledBack = Boolean(tx && tx.rolledBack);
+                result.rolledBack = tx?.rolledBack === true && !tx.uncertain && !tx.committed;
+                if (tx?.drcComplete !== undefined) result.drcComplete = tx.drcComplete;
+                if (!result.committed && !result.rolledBack) result.uncertain = true;
                 result.appliedCount = tx && tx.appliedCount != null ? tx.appliedCount : 0;
                 result.skippedCount = tx && tx.skippedCount != null ? tx.skippedCount : 0;
                 result.beforeErrors = tx ? tx.beforeErrors : undefined;

@@ -6,24 +6,13 @@
   const warnedRemoteAutoUploadOrigins = new Set();
 
   const pendingBridgeCancels = new Set();
-  const pendingBridgeCancelMeta = new Map();
+  const pendingBridgeWork = new Set();
   let boardReplayInFlight = null;
   const LOOPBACK_FETCH_FALLBACK_TTL_MS = 60000;
   const loopbackFetchFallbackUntil = new Map();
 
-  function cancelStuckBridgeRequests(maxAgeMs) {
-    const now = Date.now();
-    const limit = Math.max(1000, Number(maxAgeMs) || 45000);
-    let cancelled = 0;
-    for (const [fn, meta] of [...pendingBridgeCancelMeta.entries()]) {
-      if (meta && !meta.control && now - meta.startedAt >= limit) {
-        pendingBridgeCancels.delete(fn);
-        pendingBridgeCancelMeta.delete(fn);
-        cancelled += 1;
-        try { fn(); } catch (_) {}
-      }
-    }
-    return cancelled;
+  function hasPendingBridgeWork() {
+    return pendingBridgeWork.size > 0;
   }
 
   function switchBridgeOrigin(origin) {
@@ -44,7 +33,7 @@
     }
     const cancels = Array.from(pendingBridgeCancels);
     pendingBridgeCancels.clear();
-    pendingBridgeCancelMeta.clear();
+    pendingBridgeWork.clear();
     for (let i = 0; i < cancels.length; i += 1) {
       try {
         cancels[i]();
@@ -1830,7 +1819,7 @@
         }
         onCancel = () => stop(false);
         pendingBridgeCancels.add(onCancel);
-        pendingBridgeCancelMeta.set(onCancel, { startedAt: Date.now(), control });
+        if (!control) pendingBridgeWork.add(onCancel);
         if (signal && typeof signal.addEventListener === 'function') {
           signal.addEventListener('abort', onCancel, { once: true });
           if (signal.aborted) {
@@ -1917,7 +1906,7 @@
       }
       if (typeof onCancel === 'function') {
         pendingBridgeCancels.delete(onCancel);
-        pendingBridgeCancelMeta.delete(onCancel);
+        pendingBridgeWork.delete(onCancel);
         if (signal && typeof signal.removeEventListener === 'function') {
           signal.removeEventListener('abort', onCancel);
         }

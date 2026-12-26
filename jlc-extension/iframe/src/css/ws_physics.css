@@ -776,14 +776,70 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
   flex-shrink: 0;
 }
 
-#hoverReadout {
+.field-viewport {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.field-viewport > :is(.canvas-wrap, .th-image) {
+  flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.canvas-foot.field-foot {
+  height: auto;
+  min-height: 24px;
+  padding-block: 3px;
+  line-height: 1.4;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+:is(#hoverReadout, #thReadout) {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--sp-2);
+  width: max-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+:is(#hoverReadout, #thReadout) > span {
+  max-width: 100%;
+}
+:is(#hoverReadout, #thReadout) > span + span {
+  border-left: 1px solid var(--border-control-hi);
+  padding-left: var(--sp-2);
+}
+.legend-side {
+  display: flex;
+  align-items: center;
+  flex: none;
+  background: var(--bg-header);
+  font: var(--fs-meta)/1.4 var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+}
+.legend-side .legend-bar {
+  flex-direction: column-reverse;
+  max-height: 100%;
+  padding: 4px;
+}
+.legend-side .legend-grad {
+  --legend-angle: 0deg;
+  width: 10px;
+  height: 112px;
+  min-height: 0;
+}
+.legend-side :is(#legendPointer, #thPointer) {
+  top: auto;
+  bottom: var(--legend-position);
+  left: -4px;
+  right: -4px;
+  width: auto;
+  height: 3px;
+  transform: translateY(50%);
 }
 
 .legend-bar {
+  --legend-length: 112px;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
@@ -792,11 +848,25 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
 }
 /* Matches PHYSICS_HEAT_STOPS in pcb_canvas_engine.js exactly (lifted low end, zero black floor) */
 .legend-grad {
-  width: 112px;
+  position: relative;
+  width: var(--legend-length);
   height: 10px;
   border-radius: var(--radius);
-  background: linear-gradient(90deg, rgb(68, 104, 214), rgb(98, 88, 216), rgb(134, 72, 206), rgb(168, 62, 180), rgb(198, 62, 142), rgb(224, 78, 102), rgb(242, 112, 64), rgb(250, 168, 48), rgb(254, 244, 152));
+  background: linear-gradient(var(--legend-angle, 90deg), rgb(68, 104, 214), rgb(98, 88, 216), rgb(134, 72, 206), rgb(168, 62, 180), rgb(198, 62, 142), rgb(224, 78, 102), rgb(242, 112, 64), rgb(250, 168, 48), rgb(254, 244, 152));
   border: 1px solid var(--border-control-hi);
+}
+
+#legendPointer, #thPointer {
+  left: var(--legend-position);
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 1.5px;
+  background: var(--accent-on);
+  box-shadow: 0 0 0 1.25px var(--pcb-bg), 0 1px 2px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
 }
 
 /* Issue List Scroll Body */
@@ -1075,7 +1145,7 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
     overflow-x: visible;
     padding: 2px var(--sp-1);
   }
-  .legend-grad { width: 56px; }
+  .legend-bar { --legend-length: 56px; }
   .hide-passed-toggle { margin-left: 0; padding: 0 var(--sp-1); }
 }
 

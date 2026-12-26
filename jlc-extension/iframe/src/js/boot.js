@@ -195,6 +195,11 @@
   });
 
   const canvas = $('heatmapCanvas');
+  bindCanvasLegend($('dropFoot'), $('dropScaleSide'));
+  bindCanvasLegend($('thFoot'), $('thScaleSide'));
+  const coordMm = document.createElement('span');
+  const coordMil = document.createElement('span');
+  const fieldValue = document.createElement('span');
   function handlePhysicsCanvasAction(action) {
     if (action === 'clear_selection') {
       state.activeTarget = null;
@@ -230,6 +235,7 @@
   Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
   canvas.addEventListener('mousemove', (ev) => {
     const pt = canvasEventToCoords(ev);
+    updateLegendPointer(pt?.val);
     if (!pt) {
       if (state.hoveredPatchId != null) {
         state.hoveredPatchId = null;
@@ -274,12 +280,15 @@
     const valStr = pt.val !== null && pt.val !== undefined && Number.isFinite(pt.val)
       ? EDS.reading(pt.val, 2) + ' ' + pt.unit
       : '无铜区';
-    $('hoverReadout').textContent =
-      '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm | (' +
-      pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil | 当前值: ' + valStr;
+    const readout = $('hoverReadout');
+    coordMm.textContent = '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm';
+    coordMil.textContent = '(' + pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil';
+    fieldValue.textContent = '当前值: ' + valStr;
+    if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
   });
 
   canvas.addEventListener('mouseleave', () => {
+    updateLegendPointer(null);
     if (state.hoveredPatchId != null) {
       state.hoveredPatchId = null;
       scheduleHeatmapRender();

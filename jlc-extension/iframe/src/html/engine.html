@@ -17,13 +17,13 @@
   </section>
   <p id="engineSetupNotice" hidden>当前地址使用远程引擎或 HTTPS 代理。请在服务端检查连接。本机安装和 MCP 联动仅适用于 HTTP 回环地址（如 <code>http://127.0.0.1:49620</code>）。</p>
   <details id="engineSetup" open>
-    <summary>部署与修复</summary>
+    <summary>安装或修复引擎</summary>
     <p id="enginePackage">Windows x64 · 当前用户目录 · 无需管理员权限</p>
     <p id="engineInstallGuide" hidden>点击「安装并启动」，保存并运行引导程序。确认部署后返回这里，插件会自动连接。</p>
     <div id="engineWheelGuide" hidden>
       <ol class="engineCmdList">
         <li>
-          <span>若尚未安装 <code>uv</code>，在 PowerShell 中执行，完成后重开终端。</span>
+          <span>在 PowerShell 安装 <code>uv</code>，然后重开终端。已安装可跳过。</span>
           <code class="engineCmdCode" id="engineUvText"></code>
         </li>
         <li>
@@ -31,7 +31,7 @@
           <code class="engineCmdCode" id="engineWheelText"></code>
         </li>
         <li>
-          <span>启动本机守护进程（默认监听 <code>http://127.0.0.1:49620</code>，同时服务面板与 MCP），完成后点击“重新连接”。</span>
+          <span>运行下方命令启动引擎，再点「重新连接」。</span>
           <code class="engineCmdCode" id="engineCommandText"></code>
         </li>
       </ol>
@@ -48,28 +48,32 @@
     </div>
   </details>
   <details id="engineAgentSetup">
-    <summary>接入 AI 助手 · Skill 与 MCP</summary>
-    <p>把安装说明发给能操作本机的 AI 助手，并直接导出内置的配套引擎、Skill 与 MCP 配置包。</p>
+    <summary>让 AI 助手连接引擎（可选）</summary>
+    <p>复制安装说明，粘贴给能操作本机的 AI 助手。请它完成配置并用示例板做只读检查。</p>
     <div class="engineActions">
-      <button type="button" class="btn btn-primary" id="engineDownloadSkills" hidden>下载内置 Skill 与 MCP 包 (.zip)</button>
       <button type="button" class="btn btn-primary" id="engineCopyAgent">复制给 AI 的安装说明</button>
+      <button type="button" class="btn" id="engineDownloadSkills" hidden>下载 Skill 与 MCP 配置包 (.zip)</button>
     </div>
-    <p>手动配置时，在终端运行以下命令之一。将输出合并到客户端配置，重载后检查工具列表。</p>
-    <div class="engineConfigRow">
-      <span>MCP 客户端 · JSON</span>
-      <button type="button" class="btn btn-xs" id="engineCopyConfig">复制生成命令</button>
-    </div>
-    <code class="engineCmdCode" id="engineConfigText"></code>
-    <div class="engineConfigRow">
-      <span>Codex · TOML</span>
-      <button type="button" class="btn btn-xs" id="engineCopyCodex">复制生成命令</button>
-    </div>
-    <code class="engineCmdCode" id="engineCodexText"></code>
-    <p>默认 <code>stdio</code> 模式会自动复用或启动本机引擎，首批 8 个工具就能检索并按需调用，只读与写入分开，无需启用工具集或刷新列表。仅支持 HTTP 的客户端可将配置命令中的 <code>stdio</code> 改为 <code>http</code>。本机引擎启动后，默认端点 <code>http://127.0.0.1:49620/mcp</code> 同样提供 8 个入口，完整清单使用 <code>/mcp/static</code>，无需私有会话头或手动启用。使用 <code>eprjphys kit info --skill-dir</code> 定位完整 Skill，用 <code>eprjphys kit doctor</code> 自检环境。</p>
+    <details id="engineManualConfig">
+      <summary>手动配置 MCP</summary>
+      <p>在终端运行对应的命令。将输出中的 eprjphys 项合并到客户端配置，重载后在工具列表中查找 eprjphys。</p>
+      <div class="engineConfigRow">
+        <span>MCP 客户端 · JSON</span>
+        <button type="button" class="btn btn-xs" id="engineCopyConfig">复制生成命令</button>
+      </div>
+      <code class="engineCmdCode" id="engineConfigText"></code>
+      <div class="engineConfigRow">
+        <span>Codex · TOML</span>
+        <button type="button" class="btn btn-xs" id="engineCopyCodex">复制生成命令</button>
+      </div>
+      <code class="engineCmdCode" id="engineCodexText"></code>
+      <p>默认的 <code>stdio</code> 会自动启动或复用本机引擎。若客户端只支持 HTTP，请先启动引擎，再把命令中的 <code>stdio</code> 改为 <code>http</code>。</p>
+      <p>找不到工具时，运行 <code>eprjphys kit doctor</code> 检查环境。</p>
+    </details>
     <p id="engineAgentHint" role="status"></p>
   </details>
   <details id="engineJobsDetails">
-    <summary>计算任务</summary>
+    <summary id="engineJobsSummary">计算任务</summary>
     <div class="engineActions" style="margin-bottom:var(--sp-1);">
       <button class="btn btn-xs" id="engineJobsRefresh" type="button">刷新任务</button>
     </div>
@@ -84,7 +88,8 @@
     </div>
   </details>
   <details>
-    <summary>技术详情</summary>
+    <summary>连接排查</summary>
+    <p>连接异常时，可将下方信息提供给技术支持。重启前请确认其他客户端已停止计算。</p>
     <p id="engineTechnical"></p>
   </details>
 </dialog>

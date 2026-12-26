@@ -108,3 +108,16 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+#engineTechnical {
+  white-space: pre-line;
+  user-select: text;
+}
+#engineJobs > strong {
+  display: block;
+  margin-top: var(--sp-3);
+  color: var(--text-secondary);
+}
+#engineDrawer #engineManualConfig {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
