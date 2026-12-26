@@ -29,7 +29,9 @@ from eprjphys.core.component_models import (
     normalize_capacitor_model_dict,
 )
 from eprjphys.core.net_classification import (
-    guess_voltage_from_net_name as _guess_voltage_from_net_name,
+    guess_voltage_from_net_name as _guess_voltage_from_net_name,  # noqa: F401
+)
+from eprjphys.core.net_classification import (
     is_power_or_supply_net as _is_power_or_supply_net,
 )
 from eprjphys.core.payload import (
@@ -42,6 +44,9 @@ from eprjphys.core.payload import (
     PREC_W,
     dumps_canonical_yaml,
     quantize_float,
+)
+from eprjphys.core.power_components import (
+    signed_voltage_from_net_name as _signed_voltage_from_net_name,
 )
 from eprjphys.core.thermal_packages import (
     estimate_power_dissipation_note,
@@ -162,9 +167,57 @@ class PowerRailIntent:
         elif isinstance(self.field_provenance, Mapping):
             self.field_provenance = dict(self.field_provenance)
 
+    def _matches_inferred_provenance(
+        self,
+        field_name: str,
+        value: float | None,
+        *,
+        inferred_sources: frozenset[str],
+    ) -> bool:
+        if value is None:
+            return False
+        prov = self.field_provenance.get(field_name)
+        if not isinstance(prov, Mapping) or prov.get("source") not in inferred_sources:
+            return False
+        raw = prov.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return False
+        return math.isclose(float(value), float(raw), rel_tol=1e-6, abs_tol=1e-6)
+
     @property
     def has_drop_budget(self) -> bool:
-        return self.budget_explicit or self.max_ir_drop_mv != DEFAULT_MAX_IR_DROP_MV
+        if self.budget_explicit:
+            return True
+        if self.max_ir_drop_mv == DEFAULT_MAX_IR_DROP_MV:
+            return False
+        return not self._matches_inferred_provenance(
+            "max_ir_drop_mv",
+            self.max_ir_drop_mv,
+            inferred_sources=frozenset({"power_tree_derived", "heuristic_default"}),
+        )
+
+    @property
+    def declared_supply_limit_a(self) -> float | None:
+        """Return supply_limit_a only when user-declared/confirmed, not an unconfirmed prior."""
+        if self.supply_limit_a is None:
+            return None
+        if self.confirmed:
+            return self.supply_limit_a
+        if self._matches_inferred_provenance(
+            "supply_limit_a",
+            self.supply_limit_a,
+            inferred_sources=frozenset(
+                {
+                    "datasheet_catalog",
+                    "power_tree_derived",
+                    "interface_profile",
+                    "heuristic_default",
+                    "board_attribute",
+                }
+            ),
+        ):
+            return None
+        return self.supply_limit_a
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -713,7 +766,11 @@ _POWER_CONTROL_SIGNAL_RE = re.compile(
 
 def is_ground_net_name(net: str) -> bool:
     """Return True if a net name matches common ground rail conventions."""
-    return bool(_GND_NET_RE.match(net.strip()))
+    cleaned = net.strip()
+    if not _GND_NET_RE.match(cleaned):
+        return False
+    # Exclude explicitly voltage-tagged negative supplies such as `AVSS-12.0V` or `VSS_N5V`.
+    return _signed_voltage_from_net_name(cleaned) is None
 
 
 def is_power_net_name(net: str) -> bool:
@@ -725,7 +782,13 @@ def is_power_net_name(net: str) -> bool:
         return False
     if _POWER_NET_RE.match(cleaned) or _is_power_or_supply_net(cleaned):
         return True
-    return bool(re.match(r"^(?:[AD]?VEE\w*|-V(?:OUT|IN|CC|DD|EE)?\w*)$", cleaned, re.I))
+    return bool(
+        re.match(
+            r"^(?:[AD]?V(?:EE|SS)[-_]?\d|\-V(?:OUT|IN|CC|DD|EE)?\w*|[AD]?VEE\w*)$",
+            cleaned,
+            re.I,
+        )
+    )
 
 
 def _is_passive_or_mechanical_ref(ref: str) -> bool:
@@ -762,6 +825,7 @@ def draft_power_intent_from_netlist(
             ground_nets.append(net)
             ground_refs.update(net_to_refs[net])
 
+    all_net_names = set(net_to_refs.keys())
     rails: list[PowerRailIntent] = []
     for net in sorted(net_to_refs):
         if is_ground_net_name(net):
@@ -798,7 +862,7 @@ def draft_power_intent_from_netlist(
             if passive_loads:
                 note = _NO_ACTIVE_LOAD_NOTE.format(refs=", ".join(passive_loads))
 
-        voltage = _guess_voltage_from_net_name(net)
+        voltage = _signed_voltage_from_net_name(net, all_net_names)
         rails.append(
             PowerRailIntent(
                 net=net,
@@ -967,8 +1031,39 @@ def _attach_power_tree(intent, board, parts):
                     load_refs=sorted(set(rail.load_refs) | set(demoted_loads)),
                 )
 
+    # Multi-cell ESC/BLDC boards: never leave `VBAT` at 3.7V (1S default) when onboard rails or
+    # 3-phase bridge components prove a multi-cell pack (e.g. +8V/+12V BEC or 40-100V ESC FETs).
+    if board is not None:
+        max_pos_rail = max(
+            (
+                float(r.nominal_voltage_v)
+                for r in existing.values()
+                if r.nominal_voltage_v is not None and float(r.nominal_voltage_v) > 0.0
+            ),
+            default=0.0,
+        )
+        has_motor_bridge = any(
+            re.search(
+                r"FD6288|EG213\d|DRV83\d\d|DRV870\d|IRF7480|AON7544|NCE6050",
+                str(c.value or ""),
+                re.I,
+            )
+            for c in board.components
+        )
+        for net, rail in list(existing.items()):
+            if (
+                re.match(r"^V_?BATT?$", net.strip(), re.I)
+                and rail.voltage_inferred
+                and rail.nominal_voltage_v is not None
+                and abs(float(rail.nominal_voltage_v) - 3.7) < 0.05
+                and (max_pos_rail >= 7.5 or has_motor_bridge)
+            ):
+                new_vbat = 14.8 if max_pos_rail < 14.0 else max(24.0, round(max_pos_rail + 4.0, 1))
+                existing[net] = replace(rail, nominal_voltage_v=new_vbat)
+
     intent.rails = [existing[n] for n in sorted(existing)]
-    intent.ground_nets = sorted(set(intent.ground_nets) | set(plan.ground_nets))
+    clean_grounds = {g for g in intent.ground_nets if is_ground_net_name(g)}
+    intent.ground_nets = sorted(clean_grounds | set(plan.ground_nets))
     intent.regulators = [RegulatorIntent(**r) for r in plan.regulators]
     intent.loads = [_parse_load_intent(r) for r in plan.loads]
     intent.series_links = [SeriesLinkIntent.from_dict(r) for r in plan.series_links]
@@ -1103,6 +1198,7 @@ def draft_power_intent_from_board(
                 has_large_center = True
         resolved_th = resolve_component_thermal_spec(
             fp_str,
+            component=comp,
             pad_count=pad_count,
             spec_match=spec_match,
             has_large_center_pad=has_large_center,
@@ -1133,6 +1229,10 @@ def draft_power_intent_from_board(
         dev_prov: dict[str, Any] = {}
         if resolved_th.theta_ja_provenance is not None:
             dev_prov["theta_ja_c_per_w"] = resolved_th.theta_ja_provenance
+        if resolved_th.theta_jb_provenance is not None:
+            dev_prov["theta_jb_c_per_w"] = resolved_th.theta_jb_provenance
+        if resolved_th.theta_jc_top_provenance is not None:
+            dev_prov["theta_jc_c_per_w"] = resolved_th.theta_jc_top_provenance
         if resolved_th.tj_max_provenance is not None:
             dev_prov["tj_max_c"] = resolved_th.tj_max_provenance
         power_src: str | None = None

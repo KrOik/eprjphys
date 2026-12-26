@@ -604,6 +604,8 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
                         else float(item["body_area_mm2"])
                     ),
                     epad_region=epad_region,
+                    contact_wkb_hex=item.get("contact_wkb_hex"),
+                    jesd51_footprint_coupling=bool(item.get("jesd51_footprint_coupling", False)),
                     theta_ja_c_per_w=(
                         None
                         if item.get("theta_ja_c_per_w") is None

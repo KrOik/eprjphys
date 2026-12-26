@@ -10,11 +10,11 @@ rails:
     source_refs: [USB1]
     load_refs: [LDO1]
     decoupling_cap_refs: [C15, C23]
-    note: Type-C 接口 USB1 向 LDO1 供电，满载 1.0 A
+    note: Type-C 接口 USB1 向 LDO1 供电，1.0 A 仅用于铜路径压力测试，非 LDO 额定负载
   - net: "3V3"
     nominal_voltage_v: 3.3
     max_current_a: 0.5
     source_refs: [LDO1]
     load_refs: [U1]
     decoupling_cap_refs: [C16, C18, C19, C20, C21, C22, C24]
-    note: LDO1 向主控 STM32F103C8T6 (U1) 及外围供电，满载 0.5 A
+    note: LDO1 向主控 STM32F103C8T6 (U1) 及外围供电，0.5 A 仅用于铜路径压力测试，5 V 输入时超过该封装耗散上限

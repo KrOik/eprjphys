@@ -151,7 +151,11 @@ def device_intents_to_heat_sources(
     square at the component origin when padless).
     """
     from eprjphys.core.thermal_packages import get_package_template, match_package_template
-    from eprjphys.solvers.thermal_25d import _detect_epad_pad
+    from eprjphys.solvers.thermal_25d import (
+        _contact_pads,
+        _detect_epad_pad,
+        _pad_contact_wkb_hex,
+    )
 
     if default_footprint_mm <= 0.0:
         raise ValueError("default_footprint_mm must be positive.")
@@ -165,7 +169,7 @@ def device_intents_to_heat_sources(
         power = dev.dissipation_w
         if power is None or not math.isfinite(power) or power <= 0.0:
             continue
-        pads = [p for p in board.pads if p.refdes == dev.refdes]
+        pads = [p for p in board.pads if p.refdes == dev.refdes and p.is_conductive]
         comp = next((c for c in board.components if c.refdes == dev.refdes), None)
         if not pads and comp is None:
             if strict:
@@ -189,7 +193,7 @@ def device_intents_to_heat_sources(
             assert comp is not None
             layer = comp.layer if comp.layer in copper_set else copper_names[0]
 
-        layer_pads = [p for p in pads if p.layer == layer] or pads
+        layer_pads = _contact_pads(pads, layer, copper_names)
         epad_pad = _detect_epad_pad(layer_pads, comp) if layer_pads else None
 
         template = None
@@ -304,7 +308,9 @@ def device_intents_to_heat_sources(
                 epad_region=epad_region,
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
                 jesd51_footprint_coupling=theta_jb is not None,
-                leadframe_kt_w_per_k=0.011 if template is not None else 0.0,
+                contact_wkb_hex=_pad_contact_wkb_hex(
+                    layer_pads, epad_pad if epad_region is not None else None
+                ),
             )
         )
     return sources
@@ -328,20 +334,35 @@ def _rail_results(
         contributions = {}
         bias = {}
         peaks = []
+        sgn = -1.0 if rail.voltage_v < 0 else 1.0
         for ref, (i, _) in network.loads[net].items():
             feed = network.ports[i]
             # Conservative peak over each component's own contact footprints.
-            drop = rail.voltage_v - min(
-                float(power.voltage_v[layer, mask].min()) for _, layer, mask in feed.entries
+            feed_ext = (
+                min(float(power.voltage_v[layer, mask].min()) for _, layer, mask in feed.entries)
+                if sgn > 0
+                else max(
+                    float(power.voltage_v[layer, mask].max()) for _, layer, mask in feed.entries
+                )
             )
+            drop = sgn * (rail.voltage_v - feed_ext)
             if ref in returns:
                 j = returns[ref]
                 ret = network.ports[j]
-                drop -= min(
-                    float(ground.voltage_v[layer, mask].min()) for _, layer, mask in ret.entries
+                gnd_ext = (
+                    min(
+                        float(ground.voltage_v[layer, mask].min())
+                        for _, layer, mask in ret.entries
+                    )
+                    if sgn > 0
+                    else max(
+                        float(ground.voltage_v[layer, mask].max())
+                        for _, layer, mask in ret.entries
+                    )
                 )
-                row = dc.voltage[j] - dc.voltage[i]
-                row[0] += rail.voltage_v
+                drop -= sgn * gnd_ext
+                row = sgn * (dc.voltage[j] - dc.voltage[i])
+                row[0] += abs(rail.voltage_v)
                 envelopes[ref] = activity.loop(row * 1e3, idx)
                 rise = dc.voltage[j].copy()
                 if net in network.ground_sources:
@@ -507,8 +528,9 @@ def solve_multirail_pdn(
     for j, branch in enumerate(network.branches):
         spec = branch.spec
         if isinstance(spec, LdoSpec):
-            reverse, _ = activity.maximum(-dc.branch_current[j])
-            drop, _ = activity.maximum(dc.voltage[branch.out] - dc.voltage[branch.inp])
+            sgn = -1.0 if spec.voltage_v < 0 else 1.0
+            reverse, _ = activity.maximum(-sgn * dc.branch_current[j])
+            drop, _ = activity.maximum(sgn * (dc.voltage[branch.out] - dc.voltage[branch.inp]))
             if reverse > 1e-9 or drop + spec.dropout_v > 1e-9:
                 raise ValueError(f"LDO {spec.refdes!r} outside regulation in activity envelope.")
     reports = {

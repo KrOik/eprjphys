@@ -15,7 +15,7 @@ from typing import Any
 
 import shapely as sh
 
-from eprjphys.adapters import kicad_pcb as k
+from eprjphys.formats import kicad_geometry as k
 from eprjphys.solvers.assembly_check import read_root
 
 
