@@ -17,10 +17,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .component_catalog import make_provenance
 from .ota_registry import get_ota_domain
+from .thermal_ratings import rating_for
+
+if TYPE_CHECKING:
+    from .ir import Component
 
 # ---------------------------------------------------------------------------
 # Public dataclass
@@ -293,6 +297,39 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         epad_ratio=0.0,
         default_tj_max_c=125.0,
         source_note="TI D (SOIC-16, JEDEC MS-012) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="SOIC-20",
+        aliases=("SOP-20", "SO-20", "SOIC20", "SOP20", "SOIC-20W", "DW-20"),
+        theta_jb_c_per_w=30.0,
+        theta_jc_top_c_per_w=42.0,
+        theta_ja_ref_c_per_w=75.0,
+        body_size_mm=(12.8, 7.5),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI DW (SOIC-20 wide body, JEDEC MS-013) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="SOIC-20-EP",
+        aliases=(
+            "SOIC20-EP",
+            "HSOIC-20",
+            "HSOIC20",
+            "HSOP-20",
+            "ESOP-20",
+            "SOIC-20W-EP",
+            "DWP",
+            "DWP-20",
+        ),
+        theta_jb_c_per_w=14.0,
+        theta_jc_top_c_per_w=33.8,
+        theta_ja_ref_c_per_w=44.4,
+        body_size_mm=(12.8, 7.5),
+        has_exposed_pad=True,
+        epad_ratio=0.36,
+        default_tj_max_c=150.0,
+        source_note="TI DWP (20-pin PowerPAD SOIC, TPA6120A2 SLOS431) JEDEC 2s2p typical",
     ),
     PackageThermalTemplate(
         package_family="SOP-8-EP",
@@ -722,6 +759,25 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         source_note="TI / ST WLCSP-36 (2.8x2.8mm, bare-die top) JEDEC 2s2p typical (SPRA953)",
     ),
     # ---- Power Tabs ----
+    PackageThermalTemplate(
+        package_family="DIRECTFET-ME",
+        aliases=(
+            "DIRECTFET",
+            "DIRECTFET-MX",
+            "DIRECTFET-M",
+            "DIRECTFET2-ME",
+            "DIRECTFET2-MX",
+            "IRF7480MTRPBF",
+        ),
+        theta_jb_c_per_w=1.5,
+        theta_jc_top_c_per_w=1.3,
+        theta_ja_ref_c_per_w=45.0,
+        body_size_mm=(6.3, 4.9),
+        has_exposed_pad=True,
+        epad_ratio=0.55,
+        default_tj_max_c=175.0,
+        source_note="Infineon DirectFET2 MX/ME (IRF7480MTRPBF, dual-side metal can) datasheet",
+    ),
     PackageThermalTemplate(
         package_family="TOLL-8",
         aliases=("TOLL", "TOLL8", "MO-299", "H-PSOF8", "HPSOF8", "PG-HSOF-8"),
@@ -1208,11 +1264,15 @@ _DIM_AXB_RE = re.compile(
 # Exclude EPAD dimensions like "EP2.6x2.6mm" when scanning body dimensions
 _EP_DIM_STRIP_RE = re.compile(r"EP\d+(?:\.\d+)?[xX]\d+(?:\.\d+)?(?:mm)?", re.I)
 _EPAD_TOKEN_RE = re.compile(
-    r"(?:^|[^A-Z0-9])(?:1?EP|EPAD|POWERPAD|THERMALPAD)(?:$|[^A-Z0-9])",
+    r"(?:^|[^A-Z0-9])(?:1?EP(?:\d+(?:\.\d+)?)?|EPAD|POWERPAD|THERMALPAD)(?:$|[^A-Z0-9])",
     re.I,
 )
 
 # Family regexes (ordered from most specific to most general)
+_DIRECTFET_RE = re.compile(
+    r"(?<![A-Z0-9])(?:DIRECTFET\w*|IRF7480\w*|IRF67\d\d\w*|IRF68\d\d\w*|AUIRF\d+M\w*)(?![A-Z0-9])",
+    re.I,
+)
 _TOLL_RE = re.compile(
     r"(?<![A-Z0-9])(?:TOLL(?:[-_]?\d+)?|MO[-_]?299|H[-_]?PSOF\d*|PG[-_]?HSOF[-_]?\d+)(?![A-Z0-9])",
     re.I,
@@ -1231,9 +1291,9 @@ _SC70_RE = re.compile(
 )
 _SOD123_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?123[A-Z]*|DO[-_]?219AD)(?![A-Z0-9])", re.I)
 _SOD323_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?(?:323|523)[A-Z]*|SC[-_]?76)(?![A-Z0-9])", re.I)
-_DO214AC_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AC|SMAF?)(?![A-Z0-9]|[-_]?[JK])", re.I)
-_DO214AA_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AA|SMBF?)(?![A-Z0-9]|[-_]?J)", re.I)
-_DO214AB_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AB|SMCF?)(?![A-Z0-9]|[-_]?J)", re.I)
+_DO214AC_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AC|SMA[FG]?)(?![A-Z0-9]|[-_]?[JK])", re.I)
+_DO214AA_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AA|SMB[FG]?)(?![A-Z0-9]|[-_]?J)", re.I)
+_DO214AB_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AB|SMC[FG]?)(?![A-Z0-9]|[-_]?J)", re.I)
 _SOT25_RE = re.compile(r"(?<![A-Z0-9])SOT[-_]?25(?:[-_]?5L?)?(?![A-Z0-9])", re.I)
 _SOT26_RE = re.compile(r"(?<![A-Z0-9])SOT[-_]?26(?:[-_]?6L?)?(?![A-Z0-9])", re.I)
 _SOT23_RE = re.compile(
@@ -1247,20 +1307,28 @@ _PWRM_RE = re.compile(
     re.I,
 )
 _RF_MODULE_RE = re.compile(
-    r"(?<![A-Z0-9])(?:BULETM[-_]?SMD|WROOM|WROVER|MINI[-_]?1U?)(?![A-Z0-9])",
+    r"(?<![A-Z0-9])(?:BULETM[-_]?SMD|WROOM|WROVER|MINI[-_]?1U?|AN3034|QCC30\d\d)(?![A-Z0-9])",
     re.I,
 )
+_OPTO_LGA12_RE = re.compile(
+    r"(?<![A-Z0-9])(?:OPTO[-_]?SMD[-_]?12P\w*|VL53L0\w*|VL53L1\w*)(?![A-Z0-9])",
+    re.I,
+)
+_IP2368_RE = re.compile(r"(?<![A-Z0-9])IP236[689]\w*(?![A-Z0-9])", re.I)
 _SMD_OPTO_RE = re.compile(r"^SMD[-_]?(?:6|8)P?(?![A-Z0-9])", re.I)
 _DIP_RE = re.compile(r"(?<![A-Z0-9])[PC]?DIP[-_]?(\d+)P?(?![A-Z0-9])", re.I)
 
 _POWER_DFN_5X6_RE = re.compile(
-    r"(?<![A-Z0-9])(?:PG[-_]?)?(?:TDSON[-_]?8|LFPAK56|SO[-_]?8FL|POWERPAK[-_]?SO[-_]?8)(?![A-Z0-9])",
+    r"(?<![A-Z0-9])(?:PG[-_]?)?(?:TDSON[-_]?8|LFPAK56|SO[-_]?8FL|POWERPAK[-_]?SO[-_]?8|POWERDI[-_]?5060(?:[-_]?\d+)?)(?![A-Z0-9])",
     re.I,
 )
-_POWERPAK_1212_RE = re.compile(r"(?<![A-Z0-9])POWERPAK[-_]?1212(?![A-Z0-9])", re.I)
+_POWERPAK_1212_RE = re.compile(
+    r"(?<![A-Z0-9])(?:POWERPAK[-_]?1212|POWERDI[-_]?3333(?:[-_]?\d+)?)(?![A-Z0-9])",
+    re.I,
+)
 
 _QFN_RE = re.compile(
-    r"(?<![A-Z0-9])(?:[EHLMSTVWU]?QFN|[UVWH]?FQFPN|QFPN|MLF|MLP)(?:[-_]?(\d+)[A-Z]?)?(?![A-Z0-9])",
+    r"(?<![A-Z0-9])(?:[EHLMSTVWUX]?QFN|[UVWH]?FQFPN|QFPN|MLF|MLP)(?:[-_]?(\d+)[A-Z]?)?(?![A-Z0-9])",
     re.I,
 )
 _LFCSP_RE = re.compile(r"(?<![A-Z0-9])LFCSP(?:[-_]?(\d+)[A-Z]?)?(?![A-Z0-9])", re.I)
@@ -1509,6 +1577,8 @@ def match_package_template(
         if has_large_center_pad and not tpl.has_exposed_pad:
             if tpl.package_family == "SOIC-8":
                 return ota_by_fam.get("SOP-8-EP", PACKAGE_TEMPLATES["SOP-8-EP"])
+            if tpl.package_family == "SOIC-20":
+                return ota_by_fam.get("SOIC-20-EP", PACKAGE_TEMPLATES["SOIC-20-EP"])
             if tpl.package_family == "MSOP-8":
                 return ota_by_fam.get("MSOP-8-EP", PACKAGE_TEMPLATES["MSOP-8-EP"])
             if tpl.package_family == "MSOP-10":
@@ -1517,7 +1587,9 @@ def match_package_template(
                 return ota_by_fam.get("TSSOP-20-EP", PACKAGE_TEMPLATES["TSSOP-20-EP"])
         return ota_by_fam.get(tpl.package_family, tpl)
 
-    # 2. Power tab & through-hole transistor packages (check TOLL/TO-263 before TO-252)
+    # 2. Power tab & through-hole transistor packages (check DirectFET/TOLL/TO-263 before TO-252)
+    if _DIRECTFET_RE.search(name):
+        return PACKAGE_TEMPLATES["DIRECTFET-ME"]
     if _TOLL_RE.search(name):
         return PACKAGE_TEMPLATES["TOLL-8"]
     if _TO263_RE.search(name):
@@ -1554,6 +1626,10 @@ def match_package_template(
         return PACKAGE_TEMPLATES["PWRM-TH"]
     if _RF_MODULE_RE.search(name):
         return PACKAGE_TEMPLATES["RF-MODULE-SMD"]
+    if _OPTO_LGA12_RE.search(name):
+        return PACKAGE_TEMPLATES["LGA-14"]
+    if _IP2368_RE.search(name):
+        return PACKAGE_TEMPLATES["QFN-7x7-EP"]
     if _SOT25_RE.search(name):
         return PACKAGE_TEMPLATES["SOT-23-5"]
     if _SOT26_RE.search(name):
@@ -1649,6 +1725,8 @@ def match_package_template(
     m_esop = _ESOP_RE.search(name)
     if m_esop:
         pins = int(m_esop.group(1)) if m_esop.group(1) else pad_count
+        if pins is not None and pins >= 16:
+            return PACKAGE_TEMPLATES["SOIC-20-EP"]
         if pins is not None and 10 <= pins <= 12:
             return PACKAGE_TEMPLATES["ESSOP-10"]
         return PACKAGE_TEMPLATES["SOP-8-EP"]
@@ -1657,9 +1735,13 @@ def match_package_template(
     if m_soic:
         pins = int(m_soic.group(1))
         if epad_hint:
+            if pins >= 16 or (pad_count is not None and pad_count >= 17):
+                return PACKAGE_TEMPLATES["SOIC-20-EP"]
             if 10 <= pins <= 12:
                 return PACKAGE_TEMPLATES["ESSOP-10"]
             return PACKAGE_TEMPLATES["SOP-8-EP"]
+        if pins >= 18 or (pad_count is not None and pad_count >= 18):
+            return PACKAGE_TEMPLATES["SOIC-20"]
         if pins >= 12 or (pad_count is not None and pad_count >= 12):
             return PACKAGE_TEMPLATES["SOIC-16"]
         return PACKAGE_TEMPLATES["SOIC-8"]
@@ -1785,6 +1867,8 @@ class ResolvedThermalSpec:
     theta_ja_provenance: dict[str, Any] | None
     tj_max_provenance: dict[str, Any] | None
     template: PackageThermalTemplate | None = None
+    theta_jb_provenance: dict[str, Any] | None = None
+    theta_jc_top_provenance: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1800,6 +1884,8 @@ class ResolvedThermalSpec:
             "confidence": self.confidence,
             "basis": self.basis,
             "theta_ja_provenance": self.theta_ja_provenance,
+            "theta_jb_provenance": self.theta_jb_provenance,
+            "theta_jc_top_provenance": self.theta_jc_top_provenance,
             "tj_max_provenance": self.tj_max_provenance,
         }
 
@@ -1814,7 +1900,32 @@ _DATASHEET_2R_OVERRIDES: dict[str, tuple[float, float, float]] = {
     "MP2980": (19.0, 9.0, 42.0),
     "BSC059N04": (2.0, 22.0, 50.0),
     "LM5069": (64.0, 42.0, 125.0),
+    # Batch-2 verified JEDEC / manufacturer thermal overrides:
+    "TPA6120": (14.0, 33.8, 44.4),
+    "DRV8701": (12.2, 37.1, 34.8),
+    "IRF7480": (1.5, 1.3, 45.0),
+    "TPS54360": (23.4, 45.8, 42.0),
+    "MAX5980": (10.0, 18.0, 29.0),
+    "LM74800": (31.5, 45.0, 60.9),
+    "LM74700": (45.8, 85.0, 189.8),
+    "FT2232": (22.0, 15.0, 61.6),
+    "TMC2209": (12.0, 18.0, 30.0),
+    "IP2368": (12.0, 18.0, 28.0),
 }
+
+
+def _extract_pin_count_hint(text: str) -> int | None:
+    m = re.search(
+        r"(?<![A-Z0-9])(?:LQFP|TQFP|QFP|QFN|BGA|SOIC|SOP|TSSOP|MSOP|DIP)[-_]?(\d+)(?![0-9])",
+        text,
+        re.I,
+    )
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(?<![0-9])(\d{2,3})P(?:$|[^A-Z0-9])", text, re.I)
+    if m2:
+        return int(m2.group(1))
+    return None
 
 
 def resolve_component_thermal_spec(
@@ -1822,6 +1933,7 @@ def resolve_component_thermal_spec(
     pad_count: int | None = None,
     spec_match: Any = None,
     *,
+    component: Component | None = None,
     has_large_center_pad: bool = False,
 ) -> ResolvedThermalSpec | None:
     """Layer datasheet-verified thermal specs above generic JEDEC footprint templates.
@@ -1853,19 +1965,40 @@ def resolve_component_thermal_spec(
             spec_conf = str(getattr(spec_match, "confidence", "high") or "high")
 
     if tpl is None and thermal_meta:
-        for pkg_hint in thermal_meta.get("packages") or ():
-            tpl = match_package_template(
+        pkg_hints = list(thermal_meta.get("packages") or ())
+        target_pins = _extract_pin_count_hint(footprint_name or "") or pad_count
+        matched_cands: list[tuple[int, PackageThermalTemplate]] = []
+        for idx, pkg_hint in enumerate(pkg_hints):
+            cand_tpl = match_package_template(
                 str(pkg_hint),
                 pad_count=pad_count,
                 has_large_center_pad=has_large_center_pad,
             )
-            if tpl is not None:
-                break
+            if cand_tpl is None:
+                continue
+            hint_pins = _extract_pin_count_hint(str(pkg_hint)) or _extract_pin_count_hint(
+                cand_tpl.package_family
+            )
+            if target_pins is not None and hint_pins is not None:
+                # Prefer closest pin count (allowing +1/+2 for exposed thermal pad).
+                diff = min(abs(hint_pins - target_pins), abs(hint_pins + 1 - target_pins))
+                matched_cands.append((diff * 100 + idx, cand_tpl))
+            else:
+                matched_cands.append((10_000 + idx, cand_tpl))
+        if matched_cands:
+            matched_cands.sort(key=lambda item: item[0])
+            tpl = matched_cands[0][1]
 
     ds_theta_ja = thermal_meta.get("theta_ja_c_per_w") if thermal_meta else None
     ds_theta_jb = thermal_meta.get("theta_jb_c_per_w") if thermal_meta else None
     ds_theta_jc = thermal_meta.get("theta_jc_top_c_per_w") if thermal_meta else None
     ds_tj_max = thermal_meta.get("tj_max_c") if thermal_meta else None
+    rating = rating_for(component) if component is not None else {}
+    if rating.get("theta_ja_datasheet") is not None:
+        ds_theta_ja = rating["theta_ja_datasheet"]
+        # Absolute maximum junction temperature is never a design target.
+        ds_tj_max = rating["tj_operating_max_c"]
+        spec_conf = "high"
 
     norm_spec = re.sub(r"[^A-Z0-9]+", "", spec_name.upper())
     for prefix, (ov_jb, ov_jc, ov_ja) in _DATASHEET_2R_OVERRIDES.items():
@@ -1882,6 +2015,8 @@ def resolve_component_thermal_spec(
         return None
 
     cite = f"{spec_name} ({spec_ref})" if spec_ref else (spec_name or "datasheet catalog")
+    if rating.get("rating_source"):
+        cite = f"{rating['rating_source']} ({rating['rating_url']})"
 
     if ds_theta_ja is not None:
         theta_ja = float(ds_theta_ja)
@@ -1917,7 +2052,7 @@ def resolve_component_thermal_spec(
             tj_max,
             "package_template",
             "medium",
-            f"JEDEC {tpl.package_family}: default Tj_max={tj_max:g} C",
+            f"Package template {tpl.package_family}: design limit Tj={tj_max:g} C",
         )
     else:
         tj_max = None
@@ -1934,16 +2069,40 @@ def resolve_component_thermal_spec(
         else (float(tpl.theta_jc_top_c_per_w) if tpl is not None else None)
     )
 
-    has_ds_override = (
-        ds_theta_ja is not None or ds_tj_max is not None or ds_theta_jb is not None
-    )
-    source = "datasheet_catalog" if has_ds_override else "package_template"
-    confidence = spec_conf if has_ds_override else "medium"
-    basis_parts: list[str] = []
-    if has_ds_override:
-        basis_parts.append(cite)
-    if tpl is not None:
-        basis_parts.append(f"JEDEC {tpl.package_family}")
+    def resistance_provenance(
+        value: float | None, from_catalog: bool, label: str
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if from_catalog:
+            return make_provenance(
+                value, "datasheet_catalog", spec_conf, f"{cite}: {label}={value:g} C/W"
+            )
+        assert tpl is not None
+        return make_provenance(
+            value, "package_template", "medium", f"{tpl.package_family} {label}: {tpl.source_note}"
+        )
+
+    jb_prov = resistance_provenance(theta_jb, ds_theta_jb is not None, "theta_jb")
+    jc_prov = resistance_provenance(theta_jc_top, ds_theta_jc is not None, "theta_jc_top")
+    # Preserve the legacy summary source for theta_ja; 2R fields have independent origins.
+    summary = theta_ja_prov or tj_max_prov
+    assert summary is not None
+    origins: dict[str, list[str]] = {}
+    for label, prov in (
+        ("theta_ja", theta_ja_prov),
+        ("theta_jb", jb_prov),
+        ("theta_jc_top", jc_prov),
+        ("Tj design limit" if ds_tj_max is None else "Tj", tj_max_prov),
+    ):
+        if prov:
+            origins.setdefault(prov["source"], []).append(label)
+    basis_parts = []
+    for origin, fields in origins.items():
+        reference = cite
+        if origin == "package_template" and tpl is not None:
+            reference = f"package template {tpl.package_family}"
+        basis_parts.append(f"{', '.join(fields)}: {reference}")
 
     return ResolvedThermalSpec(
         package_family=tpl.package_family if tpl is not None else None,
@@ -1954,10 +2113,12 @@ def resolve_component_thermal_spec(
         body_size_mm=tpl.body_size_mm if tpl is not None else None,
         has_exposed_pad=bool(tpl.has_exposed_pad) if tpl is not None else False,
         epad_ratio=float(tpl.epad_ratio) if tpl is not None else 0.0,
-        source=source,
-        confidence=confidence,
+        source=summary["source"],
+        confidence=summary["confidence"],
         basis="; ".join(basis_parts),
         theta_ja_provenance=theta_ja_prov,
+        theta_jb_provenance=jb_prov,
+        theta_jc_top_provenance=jc_prov,
         tj_max_provenance=tj_max_prov,
         template=tpl,
     )

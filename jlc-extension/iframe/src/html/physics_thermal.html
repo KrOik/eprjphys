@@ -12,6 +12,7 @@
     <label title="开启或关闭表面热辐射散热"><input id="thRadiation" type="checkbox" checked> 辐射 ε</label>
     <input id="thEmissivity" type="number" min="0" max="1" step="0.05" value="0.85" aria-label="表面发射率" title="PCB 表面辐射发射率 ε (0 ~ 1)">
     <span class="spacer"></span>
+    <label title="逐档细化网格并检查温差。温度图保留所选网格，复核可能耗时较长。"><input id="thMeshCheck" type="checkbox" checked> 自适应网格</label>
     <select id="thPitch" aria-label="热网格"><option value="1">1 mm</option><option value="0.5" selected>0.5 mm</option><option value="0.25">0.25 mm</option></select>
     <button class="btn btn-primary btn-xs" id="thSolve" type="button">▶ 快速热检</button>
   </div>
@@ -32,6 +33,10 @@
   </div>
   <div id="thStatus" role="status" hidden></div>
   <div id="thMetrics"></div>
+  <details id="thMeshReport" hidden>
+    <summary></summary>
+    <div></div>
+  </details>
   <div class="th-grid">
     <aside class="th-sources">
       <div class="th-heading"><strong>发热器件</strong><span id="thCount"></span><span class="spacer"></span><button id="thReset" type="button" title="恢复当前板卡的默认热源配置">重置</button></div>
@@ -61,22 +66,26 @@
         <strong>热扩散与自热</strong>
         <label><input id="thCopper" type="checkbox" checked> 走线与铜皮扩散</label>
         <label><input id="thVias" type="checkbox" checked> 过孔层间导热</label>
+        <label><input id="thEdgeCooling" type="checkbox" checked> 板边散热</label>
+        <label><input id="thConnectorCooling" type="checkbox"> 端子散热（估算）</label>
         <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
         <div id="thDC" hidden>
           <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热负载电流"> A</label>
           <small id="thPorts"></small>
-          <small>按环境温度下的直流铜损单向叠加至板温。</small>
+          <small>网络电流仅用于计算铜损。器件负载请在上方单独填写。</small>
         </div>
       </div>
+      <div class="th-part" id="thBalance" hidden></div>
       <div class="th-part">
         <button class="btn btn-xs" type="button" id="thApply">将启用项带回「供电与负载」</button>
-        <small>仅更新面板草稿，原有其他器件保留。</small>
+        <small>仅更新草稿中的功耗、封装和热参数。输出电流仅用于本次热检。</small>
       </div>
     </aside>
     <section id="thRank">
       <div class="th-heading">
         <button type="button" data-table="rank">结温排行</button>
         <button type="button" data-table="cooling">散热措施</button>
+        <button type="button" data-table="derating">热降额/降频</button>
         <span class="spacer"></span><span id="thDrop"></span>
         <button type="button" id="thFold" aria-expanded="true">收起</button>
       </div>

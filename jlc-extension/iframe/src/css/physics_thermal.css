@@ -117,6 +117,20 @@
 .th-inspector > .th-heading { position:sticky; top:0; z-index:1; }
 .th-part { display:flex; flex-direction:column; gap:var(--sp-2); padding:var(--sp-3); border-bottom:1px solid var(--border-subtle); }
 .th-part > strong { font-size:var(--fs-section); }
+.th-part small, #thStatus { overflow-wrap:anywhere; }
+.th-ratings, #thBalance { font-size:var(--fs-meta); }
+#thMeshReport { flex:none; max-height:165px; overflow:auto; background:var(--bg-header); font-size:var(--fs-meta); border-bottom:1px solid var(--border-seam); }
+#thMeshReport summary { cursor:pointer; padding:5px var(--sp-3); }
+#thMeshReport table { min-width:min(100%,550px); border-collapse:collapse; }
+#thMeshReport :is(th,td) { padding:3px var(--sp-3); text-align:right; white-space:nowrap; }
+#thMeshReport tbody tr:last-child { background:var(--int-selected-bg); font-weight:var(--fw-strong); }
+#thermalStudy .th-edit .th-calibration { display:flex; align-items:stretch; flex-direction:column; white-space:normal; }
+#thermalStudy .th-edit .th-pad-only { grid-template-columns:auto 1fr; white-space:normal; font-size:var(--fs-meta); }
+#thermalStudy .th-edit :is(input,select):disabled { opacity:.55; }
+.th-calibration input { padding:5px; background:var(--bg-control); border:1px solid var(--border-control); border-radius:var(--radius); }
+.th-ratings { display:grid; gap:4px; padding:6px; background:var(--bg-header); }
+#thDevice details[open] label { margin:4px 0; }
+#thStatus { max-height:6em; overflow:auto; flex:none; }
 .th-line { display:flex; align-items:baseline; justify-content:space-between; gap:5px; }
 .th-line > :last-child { flex:none; }
 .th-part .th-reading { display:flex; align-items:center; gap:var(--sp-2); }
