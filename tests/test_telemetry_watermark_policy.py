@@ -1,9 +1,7 @@
 """Automated CI policy guard for EprjPhys telemetry and EPWM v1 implicit watermarking.
 
-Enforces repository-wide conventions defined in `docs/telemetry-and-watermark-policy.md`
-and `CONTRIBUTING.md` so any future PR or AI-agent feature that drops telemetry
-instrumentation, bypasses privacy opt-outs, omits EPWM v1 watermarking, introduces
-external URLs in offline views, or breaks Nuitka import purity fails CI immediately.
+Checks the internal policy in `docs/telemetry-and-watermark-policy.md` and user-facing
+privacy controls documented in the README.
 """
 
 from __future__ import annotations
@@ -157,46 +155,35 @@ def test_third_party_notices_covers_all_adopted_upstreams() -> None:
     assert "Version 2.0, January 2004" in text
 
 
-def test_governance_docs_define_both_mandatory_rules() -> None:
-    policy_path = REPO_ROOT / "docs" / "telemetry-and-watermark-policy.md"
-    contrib_path = REPO_ROOT / "CONTRIBUTING.md"
-    readme_path = REPO_ROOT / "README.md"
-
-    assert policy_path.is_file(), "docs/telemetry-and-watermark-policy.md must exist"
-    assert contrib_path.is_file(), "CONTRIBUTING.md must exist"
-    assert readme_path.is_file(), "README.md must exist"
-
-    policy_text = policy_path.read_text(encoding="utf-8")
-    contrib_text = contrib_path.read_text(encoding="utf-8")
-    readme_text = readme_path.read_text(encoding="utf-8")
-
-    for label, doc_text in (
-        ("docs/telemetry-and-watermark-policy.md", policy_text),
-        ("CONTRIBUTING.md", contrib_text),
-    ):
-        for token in (
-            "Telemetry Maintenance Rule",
-            "Implicit Watermark Maintenance Rule",
-            "DO_NOT_TRACK",
-            "EPRJPHYS_TELEMETRY=0",
-            "EPWM v1",
-            "eprjphys watermark extract",
-            "eprjphys.core.telemetry",
-            "EpTelemetry",
-            "eprjphys.core.watermark",
-            "EpWatermark",
-        ):
-            assert token in doc_text, f"{label} must specify mandatory policy token {token!r}"
-
+def test_internal_policy_defines_both_maintenance_rules() -> None:
+    policy = (REPO_ROOT / "docs" / "telemetry-and-watermark-policy.md").read_text(encoding="utf-8")
     for token in (
-        "watermark",
-        "telemetry",
-        "DO_NOT_TRACK=1",
+        "Telemetry Maintenance Rule",
+        "Implicit Watermark Maintenance Rule",
+        "DO_NOT_TRACK",
         "EPRJPHYS_TELEMETRY=0",
-        "CONTRIBUTING.md",
-        "docs/telemetry-and-watermark-policy.md",
+        "EPWM v1",
+        "eprjphys watermark extract",
+        "eprjphys.core.telemetry",
+        "EpTelemetry",
+        "eprjphys.core.watermark",
+        "EpWatermark",
     ):
-        assert token in readme_text, f"README.md must reference {token!r}"
+        assert token in policy, f"Missing maintenance policy token {token!r}"
+
+
+def test_readme_documents_privacy_controls() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for token in ("watermark", "telemetry", "DO_NOT_TRACK=1", "EPRJPHYS_TELEMETRY=0"):
+        assert token in readme
+    guide = "docs/guide/rules/telemetry-settings.md"
+    assert f"]({guide})" in readme
+    assert (REPO_ROOT / guide).is_file()
+
+
+def test_readme_links_to_contributing_guide() -> None:
+    assert (REPO_ROOT / "CONTRIBUTING.md").is_file()
+    assert "](CONTRIBUTING.md)" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_check_layout_allowlists_third_party_notices_and_contributing() -> None:

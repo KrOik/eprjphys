@@ -37,6 +37,22 @@ def _load_build_eext():
     return mod
 
 
+def test_jlc_engine_bundle_uses_python_project_version(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    _, _, adapter, _ = _load_release_shield_modules()
+    config = SimpleNamespace(repo_root=tmp_path)
+    builder = _load_build_eext()
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.4.1"\n', encoding="utf-8")
+    runs = tmp_path / ".local" / "runs"
+    runs.mkdir(parents=True)
+    wheel = runs / "eprjphys-0.4.1-py3-none-any.whl"
+    wheel.touch()
+    (runs / "eprjphys-0.4.2-py3-none-any.whl").touch()
+    assert adapter._engine_bundle(config, builder, tmp_path, embed=True) == ("0.4.1", wheel)
+    assert adapter._engine_bundle(config, builder, tmp_path, embed=False) == ("0.4.1", None)
+
+
 def _load_release_shield_modules():
     scripts_dir = str(REPO_ROOT / "scripts")
     if scripts_dir not in sys.path:
@@ -173,17 +189,20 @@ def test_build_eext_watermarks_archive_logo_and_js_without_mutating_sources(
 
     # Packaged dist/index.js exposes distSeal in both getBuildInfo() and getClientIdentity()
     node_script = (
-        "const code = process.argv[1];"
+        "const fs = require('node:fs');"
+        "const code = fs.readFileSync(0, 'utf8');"
         "const ext = new Function(code + '; return edaEsbuildExportName;')();"
         "Promise.resolve(ext.getClientIdentity()).then((ident) => {"
         "  console.log(JSON.stringify({ build: ext.getBuildInfo(), ident }));"
         "});"
     )
     node_proc = subprocess.run(
-        ["node", "-e", node_script, packaged_js],
+        ["node", "-e", node_script],
+        input=packaged_js,
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=15,
         check=False,
     )
@@ -237,14 +256,20 @@ def test_windows_engine_staging_seal_injection_and_zip_watermark(tmp_path: Path)
         orig_build_info_hash
     )
 
-    # Importing staged build_info.py yields the injected seal directly.
-    staged_bi_path = staged.staged_pkg / "server" / "build_info.py"
-    spec = importlib.util.spec_from_file_location("_staged_build_info", staged_bi_path)
-    assert spec is not None and spec.loader is not None
-    staged_bi = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(staged_bi)
-    assert staged_bi.get_distribution_seal() == staged.dist_seal
-    assert staged_bi.get_build_info(repo_root=REPO_ROOT)["distribution_seal"] == staged.dist_seal
+    # Import the staged package as a unit, without the development checkout.
+    assert _sha256(staged.staged_pkg / "server/build_info.py") == orig_build_info_hash
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", (
+            "import sys, json; sys.path.insert(0, sys.argv[1]); "
+            "from eprjphys.server.build_info import get_build_info; "
+            "print(json.dumps(get_build_info()))"
+        ), str(staged.engine_src_root)],
+        check=True, capture_output=True, encoding="utf-8",
+    )
+    staged_info = json.loads(result.stdout)
+    assert staged_info["version"] == "0.1.0"
+    assert staged_info["distribution_seal"] == staged.dist_seal
+    assert staged_info["build_stamp"] == staged.build_stamp
 
     decoded_seal = wm.decode_payload_seal(staged.dist_seal)
     assert decoded_seal is not None and decoded_seal.mac_valid is True
