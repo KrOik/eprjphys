@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from shapely.errors import ShapelyError
@@ -225,6 +226,59 @@ class _SkippedRecords:
         ]
 
 
+def _via_mask_mm(pl: dict[str, Any]) -> float | None:
+    # `padcheck.js`: a null `topSolderExpansion` means the rule default (tented).
+    mask_mm = _parse_mask_expansion_mm(_first_present((pl,), _VIA_MASK_FIELDS))
+    if mask_mm is None:
+        for flag_key in ("tented", "solderMaskTenting", "coverOil", "isTenting"):
+            if isinstance(pl.get(flag_key), bool):
+                mask_mm = (
+                    DEFAULT_VIA_TENT_EXPANSION_MM
+                    if pl[flag_key]
+                    else DEFAULT_SOLDER_MASK_EXPANSION_MM
+                )
+                break
+    return mask_mm
+
+
+def _footprint_via_shape(pl: dict[str, Any]) -> _PadShape:
+    """Only a fully specified through via can be represented by a component pad."""
+    span = (pl.get("startLayerId"), pl.get("endLayerId"))
+    if (
+        pl.get("viaType") != "NORMAL"
+        or span not in ((None, None), (1, 2), (2, 1))
+        or any(isinstance(layer, bool) for layer in span)
+        or pl.get("layerId") not in (None, _MULTI_LAYER)
+        or pl.get("unusedInnerLayers")
+        or pl.get("plated", True) is not True
+    ):
+        raise ValueError("unsupported footprint via stack")
+    if (
+        "topSolderExpansion" in pl and "bottomSolderExpansion" in pl
+        and _parse_mask_expansion_mm(pl["topSolderExpansion"])
+        != _parse_mask_expansion_mm(pl["bottomSolderExpansion"])
+    ):
+        raise ValueError("asymmetric footprint via mask cannot be represented")
+    for key in ("centerX", "centerY", "holeDiameter", "viaDiameter"):
+        if isinstance(pl[key], bool):
+            raise ValueError(f"invalid {key}")
+    diameter = pl["viaDiameter"]
+    drill = pl["holeDiameter"]
+    if not 0 < _mm(drill) < _mm(diameter) or _mm(diameter) < 0.001:
+        raise ValueError("invalid footprint via diameters")
+    return replace(
+        _decode_pad_shape({
+            "centerX": pl["centerX"],
+            "centerY": pl["centerY"],
+            "layerId": _MULTI_LAYER,
+            "defaultPad": {"padType": "ELLIPSE", "width": diameter, "height": diameter},
+            "hole": {"holeType": "ROUND", "width": drill, "height": drill},
+            "plated": True,
+        }),
+        solder_mask_mm=_via_mask_mm(pl),
+    )
+
+
 class _Footprint:
     """One library footprint, decoded when the first component uses it."""
 
@@ -234,6 +288,8 @@ class _Footprint:
         self.graphics: list[tuple[int, tuple[tuple[Point2D, ...], ...], float, bool]] = []
         self._pads: dict[str, _PadShape] = {}
         self._pads_by_number: dict[str, _PadShape | None] = {}
+        self.vias: dict[str, _PadShape | None] = {}
+        pad_ids: set[str] = set()
         placeable = True
         for (rec_type, rid), pl, where in records.take() if records else ():
             try:
@@ -243,7 +299,11 @@ class _Footprint:
                     placeable = False
                     self.origin_mm = (_mm(pl.get("originX") or 0), _mm(pl.get("originY") or 0))
                     placeable = True
+                elif rec_type == "VIA":
+                    self.vias[rid] = None
+                    self.vias[rid] = _footprint_via_shape(pl)
                 elif rec_type == "PAD":
+                    pad_ids.add(rid)
                     number = str(pl.get("num") or "")
                     if number:
                         self._pads_by_number.setdefault(number, None)
@@ -257,6 +317,9 @@ class _Footprint:
                     self.graphics.append((pl["layerId"], paths, width, rec_type == "FILL"))
             except _UNREADABLE as exc:
                 skipped.add(f"footprint {rec_type}", where, exc)
+        for rid in self.vias:
+            if not placeable or rid in pad_ids or rid in self._pads_by_number:
+                self.vias[rid] = None
         if not placeable:
             # Without its origin nothing can be placed; pads fall back to component centers.
             self.graphics.clear()
@@ -441,17 +504,7 @@ class _BoardAssembler:
             self.net_names.add(net)
         start, end = pl.get("startLayerId"), pl.get("endLayerId")
         drill_mm = max(_mm(pl.get("holeDiameter", 8.0)), 1.0e-3)
-        # `padcheck.js`: a null `topSolderExpansion` means the rule default (tented).
-        mask_mm = _parse_mask_expansion_mm(_first_present((pl,), _VIA_MASK_FIELDS))
-        if mask_mm is None:
-            for flag_key in ("tented", "solderMaskTenting", "coverOil", "isTenting"):
-                if isinstance(pl.get(flag_key), bool):
-                    mask_mm = (
-                        DEFAULT_VIA_TENT_EXPANSION_MM
-                        if pl[flag_key]
-                        else DEFAULT_SOLDER_MASK_EXPANSION_MM
-                    )
-                    break
+        mask_mm = _via_mask_mm(pl)
         x_mm, y_mm = _point_mm(pl, "centerX", "centerY")
         self.vias.append(
             Via(
@@ -693,7 +746,14 @@ class _BoardAssembler:
         if placed is None:
             return
         component, placement, component_lid, footprint = placed
-        shape = footprint.pad(str(key[3]) if len(key) >= 4 else "", pin)
+        pad_id = str(key[3]) if len(key) >= 4 else ""
+        # Native via bindings repeat the primitive ID in both PAD_NET slots.
+        # Never fall back to a numbered pad for an unresolved or ambiguous via.
+        is_via = pad_id in footprint.vias or pin in footprint.vias
+        if is_via:
+            shape = footprint.vias.get(pad_id) if pin == pad_id and len(key) == 4 else None
+        else:
+            shape = footprint.pad(pad_id, pin)
         if shape is None:
             size = _mm(20.0)
             self.pads.append(
@@ -705,7 +765,9 @@ class _BoardAssembler:
             self._placeholder_pads += bool(net)
             return
         lid = _resolve_pad_layer_id(shape.layer_id, component_lid)
-        self._place_pad(shape, placement, lid, ref=component.refdes, pin=pin, net=net)
+        self._place_pad(
+            shape, placement, lid, ref=component.refdes, pin=pin, net=net, is_via=is_via
+        )
 
     def _add_free_pad(self, rid: str, pl: dict[str, Any]) -> None:
         net = self._net_of(pl)
@@ -730,20 +792,23 @@ class _BoardAssembler:
         ref: str,
         pin: str,
         net: str,
+        is_via: bool = False,
     ) -> None:
         """Add the pad, and the barrel of a plated through-hole pad as a synthetic via."""
         pad = shape.place(placement, ref=ref, pin=pin, net=net, layer=self.layer_name(lid))
         self.pads.append(pad)
         is_through = pad.plated and (lid == _MULTI_LAYER or pad.drill_mm > 0.0)
-        if is_through and net and self.multilayer:
-            drill_mm = max(pad.drill_mm, 0.2)
+        if is_through and (net or is_via) and self.multilayer:
+            drill_mm = pad.drill_mm if is_via else max(pad.drill_mm, 0.2)
+            pad_mm = shape.width_mm if is_via else max(pad.width_mm, pad.height_mm, drill_mm + 0.2)
             self.vias.append(
                 Via(
                     net=net,
                     x_mm=pad.x_mm,
                     y_mm=pad.y_mm,
                     drill_mm=drill_mm,
-                    pad_mm=max(pad.width_mm, pad.height_mm, drill_mm + 0.2),
+                    pad_mm=pad_mm,
+                    solder_mask_expansion_mm=shape.solder_mask_mm if is_via else None,
                     start_layer=self.top_copper,
                     end_layer=self.bottom_copper,
                     is_tht_pad=True,

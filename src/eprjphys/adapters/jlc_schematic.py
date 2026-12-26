@@ -64,6 +64,7 @@ from eprjphys.adapters.jlc_schematic_netlist import (
     _board_pins,
     _compute_pcb_parity,
     _netlist_to_layout_snapshot,
+    classify_pcb_net_mismatches,
     extract_pinout_from_eda_netlist,
     parse_protel2_netlist_pins,
 )
@@ -243,7 +244,11 @@ def extract_project_pinout(
     streams = _iter_archive_record_streams(src_obj, filename=filename)
     devices: dict[str, dict[str, str]] = {}
     sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
-        streams, devices, unique_labels=page_pins is not None, schematic_board=effective_board
+        streams,
+        devices,
+        unique_labels=page_pins is not None,
+        schematic_board=effective_board,
+        infer_single_board=effective_board is None and board_loader is None and board is None,
     )
     if inferred_board and not sch_pins:
         # Auto-inferred board_id matched no schematic (e.g. unlinked single schematic); fall back.
@@ -663,6 +668,7 @@ __all__ = [
     "_transform_pin_tip",
     "_wanted_records",
     "diagnose_archive_schematic_absence",
+    "classify_pcb_net_mismatches",
     "enrich_component_fields",
     "extract_pinout_from_eda_netlist",
     "extract_project_pinout",

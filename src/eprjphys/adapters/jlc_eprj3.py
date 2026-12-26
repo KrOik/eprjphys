@@ -657,6 +657,9 @@ def _scan_jlc_pcb_stream(
     reader = RecordReader(stream, member=member or "")
     reader.skip_document = current is None
     for line_no, kind, rec_id, raw in reader:
+        if current is not None and kind != "DOCHEAD" and current.get("untouched_standalone"):
+            # A bare .epcb2 may contain only tracks or pads before its library.
+            current["untouched_standalone"] = False
         if kind == "DOCHEAD":
             _, doc = decode_payload(raw, place=record_place(reader.member, line_no, kind))
             if not isinstance(doc, dict):
@@ -694,6 +697,10 @@ def _scan_jlc_pcb_stream(
                     if norm_uuid:
                         entries_by_uuid[norm_uuid] = current
             else:
+                # A standalone export may start with a library document. Its
+                # provisional headerless PCB must not consume ordinal 1.
+                if current is not None and current.get("untouched_standalone"):
+                    entries.pop()
                 current = None
             reader.skip_document = current is None
         elif kind == "META" and current is not None:
