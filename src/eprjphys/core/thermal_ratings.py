@@ -78,7 +78,7 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
     if not m_pkg:
         return True
     token = m_pkg.group(1)
-    # Check specific pin/family conflicts for SOT-23-5 vs SOT-89, LQFP-48 vs LQFP-64, etc.
+    # Check specific pin/family conflicts across all package families captured by m_pkg.
     if token.startswith("SOT-23-") or token.startswith("SOT23-"):
         pins = token[-1]
         if re.search(r"SOT[-_ ]?(?:89|223)", fp_u):
@@ -86,10 +86,46 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
         m_fp = re.search(r"SOT[-_ ]?23[-_ ]?(\d+)", fp_u)
         if m_fp and m_fp.group(1) != pins:
             return False
+    elif token.startswith(("SOT-89", "SOT89")):
+        if re.search(r"SOT[-_ ]?(?:23|223)", fp_u):
+            return False
+    elif token.startswith(("SOT-223", "SOT223")):
+        if re.search(r"SOT[-_ ]?(?:23|89)", fp_u):
+            return False
     elif token.startswith(("LQFP", "TQFP")):
         pins = re.sub(r"\D+", "", token)
         m_fp = re.search(r"[LT]QFP[-_ ]?(\d+)", fp_u)
         if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("QFN"):
+        pins = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"(?<![A-Z])QFN[-_ ]?(\d+)(?!\s*[xX])", fp_u)
+        if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("DFN"):
+        pins = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"(?<![A-Z])DFN[-_ ]?(\d+)(?!\s*[xX])", fp_u)
+        if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("SOIC"):
+        pins = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"SOIC[-_ ]?(\d+)", fp_u)
+        if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("TSSOP"):
+        pins = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"TSSOP[-_ ]?(\d+)", fp_u)
+        if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("MSOP"):
+        pins = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"MSOP[-_ ]?(\d+)", fp_u)
+        if m_fp and m_fp.group(1) != pins:
+            return False
+    elif token.startswith("TO"):
+        code_num = re.sub(r"\D+", "", token)
+        m_fp = re.search(r"(?<![A-Z0-9])TO[-_ ]?(\d+)", fp_u)
+        if m_fp and m_fp.group(1) != code_num:
             return False
     return True
 

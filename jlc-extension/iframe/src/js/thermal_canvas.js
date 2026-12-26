@@ -21,13 +21,27 @@
       if (field?.layer) return field.layer;
       const layers = Array.isArray(scene?.layers) ? scene.layers : [];
       if (!layers.length) return null;
-      return layers[face ? layers.length - 1 : 0]?.name || layers[0]?.name || null;
+      const idx = Number.isInteger(face) && face >= 0 && face < layers.length
+        ? face
+        : (face ? layers.length - 1 : 0);
+      return layers[idx]?.name || layers[0]?.name || null;
     }
 
     function syncScaleRange() {
       if (!field || !result) return;
-      const fMin = Number.isFinite(result.min_temp_c) ? result.min_temp_c : 25;
-      let fMax = Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : fMin + 0.2;
+      let fMin = Number.isFinite(result.min_temp_c) ? result.min_temp_c : Infinity;
+      let fMax = Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : -Infinity;
+      if (!Number.isFinite(fMin) || !Number.isFinite(fMax)) {
+        for (const lf of result.fields || []) {
+          for (const v of lf?.temp_c || []) {
+            if (!Number.isFinite(v)) continue;
+            if (v < fMin) fMin = v;
+            if (v > fMax) fMax = v;
+          }
+        }
+      }
+      if (!Number.isFinite(fMin)) fMin = 25;
+      if (!Number.isFinite(fMax)) fMax = fMin + 0.2;
       for (const r of result.devices || []) {
         if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
       }
@@ -42,15 +56,30 @@
 
     function paintPointer(tempC) {
       const pointer = $('thPointer');
+      const scaleEl = $('thScale');
       if (!pointer) return;
       if (!field || !Number.isFinite(tempC)) {
         pointer.hidden = true;
+        pointer.classList.remove('is-overflow');
+        if (scaleEl) {
+          scaleEl.classList.remove('has-overflow');
+          delete scaleEl.dataset.overflow;
+        }
         return;
       }
       const span = Math.max(0.1, scaleHigh - scaleLow);
+      const isOverflow = tempC > scaleHigh + 0.05;
       const norm = clamp((tempC - scaleLow) / span, 0, 1);
       pointer.style.setProperty('--legend-position', (norm * 100).toFixed(2) + '%');
-      pointer.dataset.temp = tempC.toFixed(1) + ' °C';
+      pointer.classList.toggle('is-overflow', isOverflow);
+      const overflowText = 'Tj ' + tempC.toFixed(1) + ' °C (>板温上限 ' + scaleHigh.toFixed(1) + ' °C)';
+      pointer.dataset.temp = isOverflow ? overflowText : (tempC.toFixed(1) + ' °C');
+      pointer.title = pointer.dataset.temp;
+      if (scaleEl) {
+        scaleEl.classList.toggle('has-overflow', isOverflow);
+        if (isOverflow) scaleEl.dataset.overflow = '>Tb_max · Tj ' + tempC.toFixed(1) + ' °C';
+        else delete scaleEl.dataset.overflow;
+      }
       pointer.hidden = false;
     }
 
@@ -465,7 +494,7 @@
       const nextHover = hit ? hit.ref : null;
       if (nextHover !== hoveredRef) {
         hoveredRef = nextHover;
-        draw();
+        redraw();
       }
       canvas.style.cursor = hit ? 'pointer' : 'crosshair';
 
@@ -586,10 +615,32 @@
         const boardChanged = scene !== board;
         scene = board || null;
         result = data || null;
-        face = side ? 1 : 0;
+        const layers = Array.isArray(scene?.layers) ? scene.layers : [];
+        const layerCount = layers.length;
+        face = (Number.isInteger(side) && side >= 0 && (!layerCount || side < layerCount))
+          ? side
+          : (side ? Math.max(0, layerCount - 1) : 0);
         devices = Array.isArray(items) ? items : [];
         selected = ref || null;
-        field = result?.fields ? (result.fields[face] ?? (face === 0 ? result.fields[0] : null)) : null;
+        const fields = Array.isArray(result?.fields) ? result.fields : null;
+        const targetLayerName = layers[face]?.name || '';
+        if (fields && fields.length) {
+          const hasNamedFields = fields.some(f => f && typeof f.layer === 'string' && f.layer.trim());
+          const byName = targetLayerName
+            ? fields.find(f => f && (f.layer === targetLayerName || (f.layer && engine._matchLayer(f.layer, targetLayerName))))
+            : null;
+          if (byName) {
+            field = byName;
+          } else if (!targetLayerName || !hasNamedFields) {
+            field = fields[face] || (face === 0 ? fields[0] : null);
+          } else if (face > 0 && layerCount >= 2 && face === layerCount - 1 && fields.length >= 2) {
+            field = fields[fields.length - 1];
+          } else {
+            field = face === 0 ? fields[0] : null;
+          }
+        } else {
+          field = null;
+        }
 
         if (boardChanged) {
           hits = [];
@@ -601,11 +652,12 @@
           cachedHmField = null;
         }
         const scaleEl = $('thScale');
-        if (scaleEl) scaleEl.hidden = !field;
-        const mapLbl = $('thMapLabel');
-        if (mapLbl) {
-          mapLbl.textContent = '';
-          mapLbl.hidden = true;
+        if (scaleEl) {
+          scaleEl.hidden = !field;
+          if (!field) {
+            scaleEl.classList.remove('has-overflow');
+            delete scaleEl.dataset.overflow;
+          }
         }
         if (field) {
           syncScaleRange();

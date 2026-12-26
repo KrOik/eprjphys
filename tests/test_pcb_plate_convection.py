@@ -72,8 +72,10 @@ def test_solver_streamwise_length_and_still_air(length: float | None) -> None:
     result = solve(2)
     expected = pcb_forced_convection_h(2, length or 0.01)
     assert result.mean_h_conv_top_w_per_m2k == pytest.approx(expected)
+    r_sub_1l = 1.6e-3 / 0.3
+    dt_bot = (result.temperature_c[-1] - 25) / (1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l)
     bottom = pcb_natural_convection_h(
-        result.temperature_c[-1] - 25,
+        dt_bot,
         0.01 * 0.004 / 0.028,
         "horizontal_down",
         half_short_side_m=0.002,
@@ -100,10 +102,78 @@ def test_natural_plate_uses_occupied_short_side() -> None:
         board_area_fraction=fraction,
         joule_power_map_w=fraction[None, :, :] * 1e-4,
     )
+    r_sub_1l = 1.6e-3 / 0.3
+    dt_bot = (result.temperature_c[-1] - 25) / (1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l)
     expected = pcb_natural_convection_h(
-        result.temperature_c[-1] - 25,
+        dt_bot,
         0.01 * 0.003 / 0.026,
         "horizontal_down",
         half_short_side_m=0.0015,
     )
-    assert result.mean_h_conv_bottom_w_per_m2k == pytest.approx(expected.mean(), rel=1e-3)
+    weighted_expected = float(np.sum(expected * fraction) / np.sum(fraction))
+    assert result.mean_h_conv_bottom_w_per_m2k == pytest.approx(weighted_expected, rel=1e-3)
+
+
+def test_low_airflow_never_hotter_than_still_air() -> None:
+    """Mixed-convection floor prevents very low forced airflow from being hotter than still air."""
+    xs = np.arange(10.0) + 0.5
+    ys = np.arange(10.0) + 0.5
+    q = np.full((1, 10, 10), 2e-3)
+    still = solve_thermal_25d(
+        [ThermalLayerSpec("top", 35e-6, 1.0)],
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            use_temp_dependent_convection=True,
+            include_radiation=False,
+        ),
+        joule_power_map_w=q,
+    )
+    low_air = solve_thermal_25d(
+        [ThermalLayerSpec("top", 35e-6, 1.0)],
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            airflow_m_per_s=0.05,
+            airflow_side="both",
+            include_radiation=False,
+        ),
+        joule_power_map_w=q,
+    )
+    assert low_air.peak_temp_c <= still.peak_temp_c + 1e-6
+    assert low_air.mean_h_conv_top_w_per_m2k >= still.mean_h_conv_top_w_per_m2k - 1e-6
+
+
+def test_single_layer_bottom_convection_uses_bottom_surface_temp() -> None:
+    """1-layer board evaluates bottom natural convection at t_bot_surf (cooler than top copper)."""
+    xs = np.arange(6.0) + 0.5
+    q = np.full((1, 6, 6), 0.02)
+    res = solve_thermal_25d(
+        [ThermalLayerSpec("top", 35e-6, 1.0)],
+        xs,
+        xs,
+        1.0,
+        1.0,
+        default_board_thickness_mm=3.2,
+        materials=ThermalMaterialProps(
+            k_fr4_z_w_per_mk=0.15,
+            small_board_convection=True,
+            use_temp_dependent_convection=True,
+            include_radiation=False,
+        ),
+        joule_power_map_w=q,
+    )
+    h_at_top_cu = pcb_natural_convection_h(
+        res.temperature_c[-1] - 25.0,
+        0.006 * 0.006 / 0.024,
+        "horizontal_down",
+        half_short_side_m=0.003,
+    )
+    assert res.mean_h_conv_bottom_w_per_m2k < float(np.mean(h_at_top_cu))
+    assert abs(res.heat_balance_error_w) < 1e-8

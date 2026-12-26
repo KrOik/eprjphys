@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,13 +35,22 @@ def solve_coupled_electro_thermal(
     device_power_w: float = 0.0,
     ambient_temp_c: float = 25.0,
     v_source: float = 3.3,
+    damping: float = 0.7,
     tol_c: float = 1.0e-3,
     max_iter: int = 30,
     max_safe_temp_c: float = 250.0,
 ) -> ElectroThermalResult:
     """Iterate DC IR-Drop and thermal balance until rho(T) and T converge."""
-    if r_theta_c_per_w < 0:
-        raise ValueError("Thermal resistance must be non-negative.")
+    if not math.isfinite(r_theta_c_per_w) or r_theta_c_per_w < 0:
+        raise ValueError("Thermal resistance must be non-negative and finite.")
+    if not math.isfinite(device_power_w) or device_power_w < 0:
+        raise ValueError("device_power_w must be non-negative and finite.")
+    if not (0.0 < damping <= 1.0):
+        raise ValueError("damping must be in (0, 1].")
+    if not math.isfinite(tol_c) or tol_c <= 0.0:
+        raise ValueError("tol_c must be positive and finite.")
+    if max_iter <= 0:
+        raise ValueError("max_iter must be positive.")
 
     temp_c = float(ambient_temp_c)
     last_ir: DcIrGridResult | None = None
@@ -61,7 +71,7 @@ def solve_coupled_electro_thermal(
         total_p = ir_res.joule_power_w + max(device_power_w, 0.0)
         next_temp = ambient_temp_c + r_theta_c_per_w * total_p
 
-        if next_temp > max_safe_temp_c:
+        if not math.isfinite(next_temp) or next_temp > max_safe_temp_c:
             return ElectroThermalResult(
                 converged=False,
                 iterations=step,
@@ -86,7 +96,10 @@ def solve_coupled_electro_thermal(
                 final_ir_result=ir_res,
                 thermal_runaway_risk=False,
             )
-        temp_c = next_temp
+        if step == 1:
+            temp_c = next_temp
+        else:
+            temp_c = damping * next_temp + (1.0 - damping) * temp_c
 
     assert last_ir is not None
     total_p = last_ir.joule_power_w + max(device_power_w, 0.0)

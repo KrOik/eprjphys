@@ -732,6 +732,23 @@ def _dedupe_findings_by_fix(findings: list[dict[str, Any]]) -> list[dict[str, An
     return out
 
 
+def _resolve_device_xy_mm(
+    board: BoardGeometry | None, refdes: str
+) -> tuple[float, float]:
+    if board is None or not refdes:
+        return (0.0, 0.0)
+    for comp in board.components:
+        if comp.refdes == refdes:
+            return (float(comp.x_mm), float(comp.y_mm))
+    pads = [p for p in board.pads if p.refdes == refdes]
+    if pads:
+        return (
+            sum(float(p.x_mm) for p in pads) / len(pads),
+            sum(float(p.y_mm) for p in pads) / len(pads),
+        )
+    return (0.0, 0.0)
+
+
 def _build_findings_list(
     *,
     target_net: str,
@@ -743,6 +760,7 @@ def _build_findings_list(
     coupled_res: CoupledElectroThermal25DResult | None,
     traces: Sequence[TraceSegment] | None = None,
     thresholds: Any | None = None,
+    board: BoardGeometry | None = None,
 ) -> list[dict[str, Any]]:
     """Build a unified, DRC-style prioritized list of actionable PCB findings."""
     findings: list[dict[str, Any]] = []
@@ -836,6 +854,65 @@ def _build_findings_list(
                     "x_mil": _mm_to_mil(tx),
                     "y_mil": _mm_to_mil(ty),
                     "zoom_box_mil": _zoom_box_mil(tx, ty),
+                }
+            )
+
+        for dr in getattr(th, "device_results", None) or ():
+            if not bool(getattr(dr, "over_temp", False)):
+                continue
+            ref = str(dr.refdes)
+            dx_x, dx_y = _resolve_device_xy_mm(board, ref)
+            dlayer = str(dr.layer or (th.layer_names[0] if th.layer_names else ""))
+            dlayer_cn = layer_display_name(dlayer)
+            t_meas = float(
+                dr.junction_temp_c if dr.junction_temp_c is not None else dr.board_temp_c
+            )
+            t_lim = float(dr.tj_max_c) if dr.tj_max_c is not None else float(TEMP_ERROR_C)
+            t_board = float(dr.board_temp_c)
+            p_w = float(dr.power_w)
+            is_junc = dr.junction_temp_c is not None
+            temp_label = "结温" if is_junc else "表面温度"
+            findings.append(
+                {
+                    "id": make_finding_id("thermal", f"{target_net}:{ref}", dlayer, dx_x, dx_y),
+                    "category": "thermal",
+                    "rule": "器件结温超限",
+                    "rule_code": "PHY_DEVICE_TJ",
+                    "refdes": ref,
+                    "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
+                    "measured": round(t_meas, 2),
+                    "limit": round(t_lim, 2),
+                    "unit": "°C",
+                    "measured_text": (
+                        f"{ref} {temp_label}约 {t_meas:.2f} °C"
+                        f"（板温 {t_board:.2f} °C，功耗 {p_w:.3f} W）"
+                    ),
+                    "limit_text": f"器件允许工作{temp_label} ≤ {t_lim:g} °C",
+                    "why": "半导体结温超过额定工作上限会加速老化、引发热关断甚至导致永久失效。",
+                    "fix_steps": [
+                        f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，将热量导通至内层/底层完整地平面",
+                        f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm 附近散热铺铜或加装顶部散热片",
+                        f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，必要时降低压差或分担负载电流",
+                    ],
+                    "severity_level": "error",
+                    "title": f"器件 {ref} {temp_label}超限（{t_meas:.1f}°C > {t_lim:g}°C）",
+                    "net": target_net,
+                    "layer": dlayer,
+                    "layer_display": dlayer_cn,
+                    "explanation": (
+                        f"器件 {ref} 在功耗 {p_w:.3f} W 与当前散热条件下，"
+                        f"预测{temp_label}达到 {t_meas:.1f}°C（焊盘板温 {t_board:.1f}°C），"
+                        f"超过允许上限 {t_lim:g}°C。"
+                    ),
+                    "fix_suggestion": (
+                        f"建议在 {ref} 热焊盘下方增加散热过孔、扩大多层散热铜皮，"
+                        "或加装散热片/增强风冷以降低结温。"
+                    ),
+                    "x_mm": _q0(dx_x, PREC_MM),
+                    "y_mm": _q0(dx_y, PREC_MM),
+                    "x_mil": _mm_to_mil(dx_x),
+                    "y_mil": _mm_to_mil(dx_y),
+                    "zoom_box_mil": _zoom_box_mil(dx_x, dx_y),
                 }
             )
 

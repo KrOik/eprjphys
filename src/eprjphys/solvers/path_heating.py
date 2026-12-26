@@ -27,6 +27,10 @@ def _mesh_window(island, start, end, fine_pitch):
     """Choose a common local domain without clipping either terminal."""
     # Cropping only discards available parallel copper. Never connect cells
     # through a hole, a nearby layer, or the axis-aligned bounds of a land.
+    if not math.isfinite(fine_pitch) or fine_pitch <= 0.0:
+        raise ValueError("fine_pitch must be positive and finite.")
+    if island.is_empty or start.is_empty or end.is_empty:
+        return None, False
     a, b, c, d = sh.union_all([start, end]).bounds
     margin = max(c - a, d - b)
     left, bottom, right, top = island.bounds
@@ -109,6 +113,12 @@ def _resistance_squares(island, start, end, pitch, window):
 
 def local_heating(island, start, end, *, demand_a, copper_um, rise_c):
     """Estimate incremental Joule heating in the short span, never full-board rise."""
+    if not math.isfinite(copper_um) or copper_um <= 0.0:
+        raise ValueError("copper_um must be positive and finite.")
+    if not math.isfinite(demand_a) or demand_a < 0.0:
+        raise ValueError("demand_a must be non-negative and finite.")
+    if not math.isfinite(rise_c) or rise_c <= 0.0:
+        raise ValueError("rise_c must be positive and finite.")
     pitches = (0.1, 0.05)
     window, limited = _mesh_window(island, start, end, min(pitches))
     meshes = [_resistance_squares(island, start, end, pitch, window) for pitch in pitches]

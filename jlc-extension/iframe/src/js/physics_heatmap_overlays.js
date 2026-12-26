@@ -279,14 +279,29 @@
               supports.push([r.support[0], r.support[1]]);
             }
             if (Array.isArray(r.points) && r.points.length >= 2 && Array.isArray(r.widths)) {
-              for (let j = 0; j < r.widths.length; j += 1) {
-                segs.push([r.points[j], r.points[j + 1], Number(r.widths[j])]);
+              const segCount = Math.min(r.widths.length, r.points.length - 1);
+              for (let j = 0; j < segCount; j += 1) {
+                const a = r.points[j];
+                const b = r.points[j + 1];
+                if (!Array.isArray(a) || !Array.isArray(b) || a.length < 2 || b.length < 2) continue;
+                if (
+                  !Number.isFinite(Number(a[0])) || !Number.isFinite(Number(a[1])) ||
+                  !Number.isFinite(Number(b[0])) || !Number.isFinite(Number(b[1]))
+                ) continue;
+                const wMm = Number(r.widths[j]);
+                segs.push([a, b, Number.isFinite(wMm) && wMm > 0 ? wMm : 0.5]);
               }
             }
           }
-          if (segs.length === 0 && Array.isArray(p.start_mm) && Array.isArray(p.end_mm)) {
-            const wMm = Number(p.target_width_mm || params.target_width_mm || 0.5);
-            segs.push([p.start_mm, p.end_mm, wMm]);
+          if (
+            segs.length === 0 &&
+            Array.isArray(p.start_mm) && p.start_mm.length >= 2 &&
+            Array.isArray(p.end_mm) && p.end_mm.length >= 2 &&
+            Number.isFinite(Number(p.start_mm[0])) && Number.isFinite(Number(p.start_mm[1])) &&
+            Number.isFinite(Number(p.end_mm[0])) && Number.isFinite(Number(p.end_mm[1]))
+          ) {
+            const rawW = Number(p.target_width_mm || params.target_width_mm || 0.5);
+            segs.push([p.start_mm, p.end_mm, Number.isFinite(rawW) && rawW > 0 ? rawW : 0.5]);
           }
           for (let sIdx = 0; sIdx < supports.length; sIdx += 1) {
             const [a, b] = supports[sIdx];

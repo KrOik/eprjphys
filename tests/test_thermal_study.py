@@ -462,3 +462,175 @@ def test_thermal_ui_shares_pcb_viewport_eda_colorbar_and_controls():
     assert "heatsink_conductivity_w_per_mk" in th_js
     assert "片密度" in th_canvas and "热导率" in th_canvas and "散热率" in th_canvas
 
+
+def test_thermal_study_validation_and_cancellation_and_schema_parity():
+    import threading
+
+    from pydantic import ValidationError
+
+    from eprjphys.mcp.schemas.power import PowerSolveRequest, PowerThermalSolveRequest
+    from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel
+
+    board = _make_board_with_ic_footprints()
+    grid = BoardDiscretization(board, 0.5)
+    payload = dict(devices=[dict(refdes="U1", dissipation_w=0.5)])
+
+    # String "false" for small_board_convection must be rejected instead of coercing to True
+    with pytest.raises(ValueError, match="small_board_convection"):
+        thermal_trial(board, payload | {"small_board_convection": "false"}, lambda dx: grid)
+
+    # Cancelled solver stops before mesh_check refinement iterations
+    calls = 0
+    cancel_evt = threading.Event()
+
+    def _counting_grid(dx):
+        nonlocal calls
+        calls += 1
+        g = BoardDiscretization(board, dx)
+        if calls == 1:
+            cancel_evt.set()
+        return g
+
+    tok = current_cancel.set(cancel_evt)
+    try:
+        with pytest.raises(SolverWorkerError):
+            thermal_trial(board, payload | {"dx_mm": 1.0, "mesh_check": True}, _counting_grid)
+    finally:
+        current_cancel.reset(tok)
+    assert calls == 1
+
+    # MCP schema parity & validation
+    req_alias = PowerThermalSolveRequest(
+        board_path="board.epro2",
+        airflow_m_per_s=2.5,
+        small_board_convection=False,
+    )
+    assert req_alias.airflow == pytest.approx(2.5)
+    assert req_alias.small_board_convection is False
+
+    with pytest.raises(ValidationError):
+        PowerSolveRequest(board_path="board.epro2", device_powers_w={"U1": -1.0})
+    with pytest.raises(ValidationError):
+        PowerSolveRequest(board_path="board.epro2", ambient_temp_c=500.0)
+    with pytest.raises(ValidationError):
+        PowerSolveRequest(board_path="board.epro2", airflow_m_per_s=120.0)
+
+
+def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
+    """Worker-isolated coupled solve preserves forced convection, edge/connector BCs & health_level."""
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
+    server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
+
+    with _serve(server) as (_, url):
+        status, meta = _post_json(
+            url + "/api/v1/inspect",
+            dict(
+                filename="board.epro2",
+                content_base64=base64.b64encode(demo_board_bytes()).decode(),
+            ),
+        )
+        assert status == 200, meta
+        token = meta["board_token"]
+        target_net = (
+            meta.get("default_net")
+            or (meta.get("rails") or [{}])[0].get("net")
+            or "+5V"
+        )
+
+        common = dict(
+            board_token=token,
+            net=target_net,
+            current_a=0.5,
+            dx_mm=1.0,
+            coupled=True,
+            skip_board_audits=True,
+            skip_return_path=True,
+            force_refresh=True,
+            device_thermal_overrides={
+                "U1": {
+                    "dissipation_w": 1.2,
+                    "package_family": "LQFP-48",
+                    "tj_max_c": 45.0,
+                }
+            },
+            thermal_env={
+                "convection": "forced",
+                "airflow_m_per_s": 3.0,
+                "airflow_side": "top",
+                "edge_cooling": False,
+                "connector_cooling": False,
+                "small_board_convection": True,
+            },
+        )
+        st_in, res_in = _post_json(url + "/api/v1/analyze", {**common, "use_worker": False})
+        assert st_in == 200, res_in
+        st_wk, res_wk = _post_json(url + "/api/v1/analyze", {**common, "use_worker": True})
+        assert st_wk == 200, res_wk
+
+        assert res_wk["summary"]["worker_isolated"] is True
+        assert res_in["summary"]["worker_isolated"] is False
+        assert res_wk["summary"]["peak_temp_c"] == pytest.approx(
+            res_in["summary"]["peak_temp_c"], abs=0.25
+        )
+        assert res_wk["summary"]["max_junction_temp_c"] == pytest.approx(
+            res_in["summary"]["max_junction_temp_c"], abs=0.25
+        )
+        assert res_wk["summary"]["over_temp_devices"] == res_in["summary"]["over_temp_devices"] >= 1
+        assert res_wk["summary"]["health_level"] == "error"
+        assert res_wk["summary"]["coupled_converged"] is True
+        assert res_wk["summary"]["thermal_runaway_risk"] is False
+
+        # Also verify parity WITH solder_mask layers in board.stackup (no double-counted coating Rth)
+        # and verify board-level PHY_TEMP finding parity when peak_temp_c exceeds warning threshold.
+        from eprjphys.core.ir import StackupLayer
+
+        cached = server.board_cache.get(token)
+        assert cached is not None
+        orig_stackup = list(cached.board.stackup)
+        coated_stackup = [
+            StackupLayer(
+                name="TopSolderMask",
+                index=0,
+                kind="solder_mask",
+                thickness_m=0.05e-3,
+                material="soldermask",
+                thermal_k_z_w_per_mk=0.2,
+            ),
+            *[replace(layer, index=layer.index + 1) for layer in orig_stackup],
+            StackupLayer(
+                name="BottomSolderMask",
+                index=len(orig_stackup) + 1,
+                kind="solder_mask",
+                thickness_m=0.05e-3,
+                material="soldermask",
+                thermal_k_z_w_per_mk=0.2,
+            ),
+        ]
+        cached.board = replace(cached.board, stackup=coated_stackup)
+        cached.geometry_hash = ""
+
+        hot_req = {
+            **common,
+            "device_thermal_overrides": {
+                "U1": {
+                    "dissipation_w": 5.0,
+                    "package_family": "LQFP-48",
+                    "tj_max_c": 45.0,
+                }
+            },
+        }
+        st_in2, res_in2 = _post_json(url + "/api/v1/analyze", {**hot_req, "use_worker": False})
+        assert st_in2 == 200, res_in2
+        st_wk2, res_wk2 = _post_json(url + "/api/v1/analyze", {**hot_req, "use_worker": True})
+        assert st_wk2 == 200, res_wk2
+
+        assert res_wk2["summary"]["peak_temp_c"] == pytest.approx(
+            res_in2["summary"]["peak_temp_c"], abs=0.15
+        )
+        assert res_wk2["summary"]["max_junction_temp_c"] == pytest.approx(
+            res_in2["summary"]["max_junction_temp_c"], abs=0.15
+        )
+        in_codes = {f.get("rule_code") for f in res_in2.get("findings") or ()}
+        wk_codes = {f.get("rule_code") for f in res_wk2.get("findings") or ()}
+        assert "PHY_TEMP" in in_codes and "PHY_TEMP" in wk_codes
+        assert "PHY_DEVICE_TJ" in in_codes and "PHY_DEVICE_TJ" in wk_codes

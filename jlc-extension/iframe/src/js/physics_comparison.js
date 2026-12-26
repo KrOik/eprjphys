@@ -5,6 +5,7 @@
       ['max_drop_mv','最大压降 (mV)',3],
       ['peak_j_a_per_mm2','峰值电流密度 (A/mm²)',2],
       ['peak_temp_c','最高温度 (°C)',2],
+      ['peak_temp_rise_c','最大温升 ΔT (K)',2],
       ['overloaded_vias_count','过孔过载 (个)',0],
     ];
     let dispose;
@@ -61,12 +62,27 @@
       };
       return [{scene,segments:original},{scene:after,segments:changed}];
     }
+    function metricValue(snap, key) {
+      if (!snap || typeof snap !== 'object') return NaN;
+      const direct = Number(snap[key]);
+      if (snap[key] != null && Number.isFinite(direct)) return direct;
+      if (key === 'peak_temp_rise_c' && snap.peak_temp_c != null && Number.isFinite(Number(snap.peak_temp_c))) {
+        const amb = snap.ambient_temp_c != null && Number.isFinite(Number(snap.ambient_temp_c))
+          ? Number(snap.ambient_temp_c)
+          : (state.analysis?.summary?.ambient_temp_c != null && Number.isFinite(Number(state.analysis.summary.ambient_temp_c))
+              ? Number(state.analysis.summary.ambient_temp_c)
+              : NaN);
+        if (Number.isFinite(amb)) return Number(snap.peak_temp_c) - amb;
+      }
+      return NaN;
+    }
     function rows(result) {
       return metrics.flatMap(([key,title,digits])=>{
-        const a = result.before[key], b = result.after[key];
+        const a = metricValue(result.before, key), b = metricValue(result.after, key);
         if (![a,b].every(Number.isFinite)) return [];
         const delta = Number((b-a).toFixed(digits));
-        const change = delta ? (delta > 0 ? '+' : '') + fmtNum(delta,digits) + (title.includes('°C') ? ' K' : '') : '无变化';
+        const isTemp = title.includes('°C') || title.includes('(K)');
+        const change = delta ? (delta > 0 ? '+' : '') + fmtNum(delta,digits) + (isTemp ? ' K' : '') : '无变化';
         return [{title,a:fmtNum(a,digits),b:fmtNum(b,digits),change,delta}];
       });
     }
@@ -113,6 +129,18 @@
           b: fmtNum(aW, 3),
           change: '+' + fmtNum(gain, 3) + ' (+' + fmtNum(gainPct, 1) + '%)',
           delta: -gain,
+        });
+      }
+      const bT = Number(loc.before_local_peak_temp_c ?? loc.before_peak_temp_c);
+      const aT = Number(loc.after_local_peak_temp_c ?? loc.after_peak_temp_c);
+      if (Number.isFinite(bT) && Number.isFinite(aT)) {
+        const dT = Number((aT - bT).toFixed(2));
+        items.push({
+          title: '局部峰值温度 (°C)',
+          a: fmtNum(bT, 2),
+          b: fmtNum(aT, 2),
+          change: dT ? ((dT > 0 ? '+' : '') + fmtNum(dT, 2) + ' K') : '无变化',
+          delta: dT,
         });
       }
       return { loc, items };

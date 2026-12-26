@@ -7,8 +7,10 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from eprjphys.core.thermal_packages import (
+    _PACKAGE_TEMPLATES,
     PACKAGE_TEMPLATES,
     PackageThermalTemplate,
+    _normalize_key,
     estimate_power_dissipation_note,
     get_package_template,
     list_package_templates,
@@ -176,6 +178,31 @@ def test_get_package_template_unknown_raises() -> None:
         get_package_template("NON_EXISTENT_PKG_999")
 
 
+def test_zero_alias_collisions_and_tssop_regression() -> None:
+    """Every canonical package_family and alias must map to a unique normalized key."""
+    seen: dict[str, tuple[str, str]] = {}
+    collisions: list[str] = []
+    for tpl in _PACKAGE_TEMPLATES:
+        for token in (tpl.package_family, *tpl.aliases):
+            key = _normalize_key(token)
+            if key in seen:
+                prev_fam, prev_tok = seen[key]
+                collisions.append(
+                    f"{key!r} claimed by {tpl.package_family!r} ({token!r}) "
+                    f"and {prev_fam!r} ({prev_tok!r})"
+                )
+            else:
+                seen[key] = (tpl.package_family, token)
+    assert not collisions, "Normalized package alias collisions:\n" + "\n".join(collisions)
+
+    # Regression checks for previously colliding TSSOP / MSOP lookups:
+    assert get_package_template("TSSOP-8").package_family == "TSSOP-8"
+    assert get_package_template("MSOP-8").package_family == "MSOP-8"
+    assert get_package_template("TSSOP-14").package_family == "TSSOP-14"
+    assert get_package_template("PW-14").package_family == "TSSOP-14"
+    assert get_package_template("TSSOP-16").package_family == "TSSOP-16"
+
+
 def test_list_package_templates_filter() -> None:
     all_tpls = list_package_templates()
     epad_tpls = list_package_templates(has_exposed_pad=True)
@@ -325,3 +352,56 @@ def test_estimate_power_dissipation_note_roles() -> None:
 
     generic = estimate_power_dissipation_note()
     assert "dissipation_w" in generic
+
+
+def test_ota_substring_does_not_hijack_exact_builtin_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Short OTA alias (e.g. 'SOT-23') must not hijack exact built-in match ('SOT-23-5');
+    among OTA substring matches, longest matching key wins."""
+    from eprjphys.core import thermal_packages as tp
+
+    ota_domain = {
+        "templates": {
+            "SOT-23-3": {
+                "package_family": "SOT-23-3",
+                "aliases": ["SOT-23"],
+                "theta_jb_c_per_w": 50.0,
+                "theta_jc_top_c_per_w": 100.0,
+                "theta_ja_ref_c_per_w": 200.0,
+                "body_size_mm": [2.9, 1.3],
+            },
+            "CUSTOM-QFN": {
+                "package_family": "CUSTOM-QFN",
+                "aliases": ["MYPKG"],
+                "theta_jb_c_per_w": 20.0,
+                "theta_jc_top_c_per_w": 40.0,
+                "theta_ja_ref_c_per_w": 60.0,
+                "body_size_mm": [4.0, 4.0],
+            },
+            "CUSTOM-QFN-EP": {
+                "package_family": "CUSTOM-QFN-EP",
+                "aliases": ["MYPKG-EP"],
+                "theta_jb_c_per_w": 10.0,
+                "theta_jc_top_c_per_w": 30.0,
+                "theta_ja_ref_c_per_w": 35.0,
+                "body_size_mm": [4.0, 4.0],
+                "has_exposed_pad": True,
+                "epad_ratio": 0.4,
+            },
+        }
+    }
+    monkeypatch.setattr(tp, "get_ota_domain", lambda domain: ota_domain if domain == "thermal_packages" else {})
+
+    # Exact built-in "SOT-23-5" must NOT be hijacked by OTA alias "SOT-23"
+    sot23_5 = match_package_template("SOT-23-5")
+    assert sot23_5 is not None
+    assert sot23_5.package_family == "SOT-23-5"
+
+    # Exact OTA match still takes precedence over built-in
+    sot23_3 = match_package_template("SOT-23-3")
+    assert sot23_3 is not None
+    assert sot23_3.theta_jb_c_per_w == 50.0
+
+    # Longest OTA substring wins for non-builtin custom footprint strings
+    custom_ep = match_package_template("MYPKG-EP_L4.0-W4.0")
+    assert custom_ep is not None
+    assert custom_ep.package_family == "CUSTOM-QFN-EP"

@@ -46,3 +46,73 @@ def test_exhausted_iteration_budget_keeps_matching_losses_and_heat(trial, monkey
     ir, result, iterations, converged = thermal_feedback.solve_feedback(*trial)
     assert iterations == 1 and not converged
     assert result.total_power_w == pytest.approx(0.5 + ir.joule_power_map_w.sum())
+
+
+def test_feedback_respects_cancellation_and_rejects_non_finite(trial, monkeypatch):
+    import threading
+
+    from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel
+
+    cancel_evt = threading.Event()
+    cancel_evt.set()
+    tok = current_cancel.set(cancel_evt)
+    try:
+        with pytest.raises(SolverWorkerError):
+            thermal_feedback.solve_feedback(*trial)
+    finally:
+        current_cancel.reset(tok)
+
+    board, dc, grid, model, ambient = trial
+    orig_solve = model.solve_with_joule
+
+    def _nan_solve(*args, **kwargs):
+        from dataclasses import replace
+
+        res = orig_solve(*args, **kwargs)
+        bad = res.temperature_c.copy()
+        bad[0, 0, 0] = np.nan
+        return replace(res, temperature_c=bad)
+
+    monkeypatch.setattr(model, "solve_with_joule", _nan_solve)
+    with pytest.raises(ValueError, match="温度场无效"):
+        thermal_feedback.solve_feedback(board, dc, grid, model, ambient)
+
+
+def test_feedback_rejects_non_finite_joule_and_stops_on_runaway(trial, monkeypatch):
+    from dataclasses import replace
+
+    board, dc, grid, model, ambient = trial
+
+    # 1. Runaway ceiling stops early with converged=False instead of exhausting _MAX_ITERATIONS
+    orig_solve = model.solve_with_joule
+
+    def _runaway_solve(*args, **kwargs):
+        res = orig_solve(*args, **kwargs)
+        hot = np.full_like(res.temperature_c, 300.0)
+        return replace(res, temperature_c=hot)
+
+    monkeypatch.setattr(model, "solve_with_joule", _runaway_solve)
+    _, _, iterations, converged = thermal_feedback.solve_feedback(board, dc, grid, model, ambient)
+    assert iterations == 1
+    assert converged is False
+
+    # 2. Non-finite Joule power map raises ValueError before entering thermal solver
+    monkeypatch.setattr(model, "solve_with_joule", orig_solve)
+    orig_from_board = thermal_feedback.CachedDCIRModel.from_board
+
+    def _bad_dc_from_board(*args, **kwargs):
+        rail = orig_from_board(*args, **kwargs)
+        orig_ir = rail.solve_with_temperature
+
+        def _nan_ir(*a, **kw):
+            ir_res = orig_ir(*a, **kw)
+            bad_p = ir_res.joule_power_map_w.copy()
+            bad_p[0, 0, 0] = np.nan
+            return replace(ir_res, joule_power_map_w=bad_p)
+
+        monkeypatch.setattr(rail, "solve_with_temperature", _nan_ir)
+        return rail
+
+    monkeypatch.setattr(thermal_feedback.CachedDCIRModel, "from_board", _bad_dc_from_board)
+    with pytest.raises(ValueError, match="焦耳热功率场无效"):
+        thermal_feedback.solve_feedback(board, dc, grid, model, ambient)

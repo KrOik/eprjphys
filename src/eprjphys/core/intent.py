@@ -294,6 +294,9 @@ class DevicePowerIntent:
     theta_jb_c_per_w: float | None = None
     theta_jc_c_per_w: float | None = None
     heatsink_rth_c_per_w: float | None = None
+    heatsink_fin_density_per_cm: float | None = None
+    heatsink_conductivity_w_per_mk: float | None = None
+    heatsink_fin_height_mm: float | None = None
     tj_max_c: float | None = None
     estimated_dissipation_w: float | None = None
     power_source: str | None = None
@@ -338,6 +341,14 @@ class DevicePowerIntent:
             rhs = quantize_float(self.heatsink_rth_c_per_w, PREC_TEMP_C)
             if rhs is not None:
                 out["heatsink_rth_c_per_w"] = rhs
+        if self.heatsink_fin_density_per_cm is not None:
+            out["heatsink_fin_density_per_cm"] = round(float(self.heatsink_fin_density_per_cm), 4)
+        if self.heatsink_conductivity_w_per_mk is not None:
+            out["heatsink_conductivity_w_per_mk"] = round(
+                float(self.heatsink_conductivity_w_per_mk), 4
+            )
+        if self.heatsink_fin_height_mm is not None:
+            out["heatsink_fin_height_mm"] = quantize_float(self.heatsink_fin_height_mm, PREC_MM)
         if self.tj_max_c is not None:
             tjm = quantize_float(self.tj_max_c, PREC_TEMP_C)
             if tjm is not None:
@@ -576,6 +587,137 @@ class BoostSpec(BuckSpec):
 
 
 @dataclass(slots=True)
+class ThermalEnvironmentIntent:
+    """Shared thermal boundary condition specification for coupled rail & board thermal solves."""
+
+    convection: Literal["horizontal", "vertical", "forced", "constant"] = "horizontal"
+    airflow_m_per_s: float | None = None
+    airflow_side: Literal["both", "top", "bottom"] = "both"
+    airflow_char_length_mm: float | None = None
+    h_conv_top_w_per_m2k: float | None = None
+    h_conv_bottom_w_per_m2k: float | None = None
+    radiation: bool = True
+    emissivity: float = 0.85
+    edge_cooling: bool = True
+    connector_cooling: bool = False
+    connector_conductance_w_per_k: dict[str, float] = field(default_factory=dict)
+    small_board_convection: bool = True
+
+    def __post_init__(self) -> None:
+        mode = str(self.convection or "horizontal").strip().lower()
+        if mode not in {"horizontal", "vertical", "forced", "constant"}:
+            raise ValueError(f"Unsupported thermal_env.convection {self.convection!r}")
+        self.convection = mode  # type: ignore[assignment]
+        side = str(self.airflow_side or "both").strip().lower()
+        if side not in {"both", "top", "bottom"}:
+            raise ValueError(f"Unsupported thermal_env.airflow_side {self.airflow_side!r}")
+        self.airflow_side = side  # type: ignore[assignment]
+        if self.airflow_m_per_s is not None:
+            val = float(self.airflow_m_per_s)
+            if isinstance(self.airflow_m_per_s, bool) or not math.isfinite(val) or val < 0.0:
+                raise ValueError("thermal_env.airflow_m_per_s must be nonnegative finite")
+            self.airflow_m_per_s = val
+        for pos_attr in (
+            "airflow_char_length_mm",
+            "h_conv_top_w_per_m2k",
+            "h_conv_bottom_w_per_m2k",
+        ):
+            raw_v = getattr(self, pos_attr)
+            if raw_v is not None:
+                fv = float(raw_v)
+                if isinstance(raw_v, bool) or not math.isfinite(fv) or fv <= 0.0:
+                    raise ValueError(f"thermal_env.{pos_attr} must be positive finite")
+                setattr(self, pos_attr, fv)
+        em = float(self.emissivity)
+        if isinstance(self.emissivity, bool) or not math.isfinite(em) or not (0.0 <= em <= 1.0):
+            raise ValueError("thermal_env.emissivity must be within [0, 1]")
+        self.emissivity = em
+        self.radiation = bool(self.radiation)
+        self.edge_cooling = bool(self.edge_cooling)
+        self.connector_cooling = bool(self.connector_cooling)
+        self.small_board_convection = bool(self.small_board_convection)
+        if self.connector_conductance_w_per_k is None:
+            self.connector_conductance_w_per_k = {}
+        elif isinstance(self.connector_conductance_w_per_k, Mapping):
+            cleaned: dict[str, float] = {}
+            for k, v in self.connector_conductance_w_per_k.items():
+                if v is None:
+                    continue
+                fv = float(v)
+                if isinstance(v, bool) or not math.isfinite(fv) or fv < 0.0:
+                    raise ValueError("connector_conductance_w_per_k values must be nonnegative")
+                cleaned[str(k).strip()] = fv
+            self.connector_conductance_w_per_k = cleaned
+        else:
+            raise ValueError("connector_conductance_w_per_k must be a mapping")
+
+    @classmethod
+    def from_dict(
+        cls, raw: ThermalEnvironmentIntent | Mapping[str, Any] | None
+    ) -> ThermalEnvironmentIntent | None:
+        if raw is None:
+            return None
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise TypeError(
+                f"Expected ThermalEnvironmentIntent or mapping, got {type(raw).__name__}"
+            )
+        data: dict[str, Any] = {}
+        if raw.get("convection") is not None:
+            data["convection"] = raw["convection"]
+        airflow = (
+            raw.get("airflow_m_per_s")
+            if raw.get("airflow_m_per_s") is not None
+            else raw.get("airflow")
+        )
+        if airflow is not None:
+            data["airflow_m_per_s"] = airflow
+        for key in (
+            "airflow_side",
+            "airflow_char_length_mm",
+            "h_conv_top_w_per_m2k",
+            "h_conv_bottom_w_per_m2k",
+            "radiation",
+            "emissivity",
+            "edge_cooling",
+            "connector_cooling",
+            "connector_conductance_w_per_k",
+            "small_board_convection",
+        ):
+            if key in raw and raw[key] is not None:
+                data[key] = raw[key]
+        return cls(**data)
+
+    def to_compact_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "convection": self.convection,
+            "airflow_side": self.airflow_side,
+            "radiation": self.radiation,
+            "emissivity": quantize_float(self.emissivity, PREC_RATIO)
+            if self.emissivity != 0.0
+            else 0.0,
+            "edge_cooling": self.edge_cooling,
+            "connector_cooling": self.connector_cooling,
+            "small_board_convection": self.small_board_convection,
+        }
+        if self.airflow_m_per_s is not None:
+            out["airflow_m_per_s"] = round(float(self.airflow_m_per_s), 4)
+        if self.airflow_char_length_mm is not None:
+            out["airflow_char_length_mm"] = quantize_float(self.airflow_char_length_mm, PREC_MM)
+        if self.h_conv_top_w_per_m2k is not None:
+            out["h_conv_top_w_per_m2k"] = round(float(self.h_conv_top_w_per_m2k), 4)
+        if self.h_conv_bottom_w_per_m2k is not None:
+            out["h_conv_bottom_w_per_m2k"] = round(float(self.h_conv_bottom_w_per_m2k), 4)
+        if self.connector_conductance_w_per_k:
+            out["connector_conductance_w_per_k"] = {
+                k: round(float(v), 6)
+                for k, v in sorted(self.connector_conductance_w_per_k.items())
+            }
+        return out
+
+
+@dataclass(slots=True)
 class PowerIntent:
     schema_version: str = "0.2"
     ambient_temp_c: float = 25.0
@@ -583,6 +725,7 @@ class PowerIntent:
     rails: list[PowerRailIntent] = field(default_factory=list)
     devices: list[DevicePowerIntent] = field(default_factory=list)
     stackup_preset: str | None = None
+    thermal_env: ThermalEnvironmentIntent | None = None
 
     regulators: list[RegulatorIntent] = field(default_factory=list)
     loads: list[LoadGroupIntent] = field(default_factory=list)
@@ -719,6 +862,8 @@ class PowerIntent:
         }
         if self.stackup_preset and self.stackup_preset.strip():
             out["stackup_preset"] = self.stackup_preset.strip()
+        if self.thermal_env is not None:
+            out["thermal_env"] = self.thermal_env.to_compact_dict()
         if self.ground_nets:
             out["ground_nets"] = sorted(dict.fromkeys(self.ground_nets))
         if self.rails:
@@ -1347,6 +1492,12 @@ def _parse_rail_intent(item: dict[str, Any]) -> PowerRailIntent:
 def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
     data = dict(item)
     data["confirmed"] = data.get("confirmed") is True
+    raw_tms = data.pop("thermal_model_source", None)
+    if isinstance(raw_tms, str) and raw_tms.strip():
+        if not (isinstance(data.get("thermal_basis"), str) and data["thermal_basis"].strip()):
+            data["thermal_basis"] = raw_tms.strip()
+        if not (isinstance(data.get("thermal_source"), str) and data["thermal_source"].strip()):
+            data["thermal_source"] = "user"
     raw_fp = data.get("footprint_size_mm")
     if isinstance(raw_fp, (list, tuple)) and len(raw_fp) == 2:
         data["footprint_size_mm"] = (float(raw_fp[0]), float(raw_fp[1]))
@@ -1362,6 +1513,9 @@ def _parse_device_intent(item: dict[str, Any]) -> DevicePowerIntent:
         "theta_jb_c_per_w",
         "theta_jc_c_per_w",
         "heatsink_rth_c_per_w",
+        "heatsink_fin_density_per_cm",
+        "heatsink_conductivity_w_per_mk",
+        "heatsink_fin_height_mm",
         "tj_max_c",
     ):
         val = data.get(float_key)
@@ -1430,6 +1584,7 @@ def power_intent_from_dict(raw: dict[str, Any]) -> PowerIntent:
         rails=rails,
         devices=devices,
         stackup_preset=stackup_preset,
+        thermal_env=ThermalEnvironmentIntent.from_dict(raw.get("thermal_env")),
         regulators=[_parse_regulator_intent(i) for i in (raw.get("regulators") or [])],
         loads=[_parse_load_intent(i) for i in (raw.get("loads") or [])],
         series_links=[SeriesLinkIntent.from_dict(i) for i in (raw.get("series_links") or [])],

@@ -666,6 +666,33 @@ def _coerce_materials(raw: Any) -> ThermalMaterialProps | None:
                 else float(raw["convection_char_length_m"])
             ),
             convection_orientation=str(raw.get("convection_orientation", "horizontal")),
+            airflow_m_per_s=(
+                None
+                if raw.get("airflow_m_per_s") is None
+                else float(raw["airflow_m_per_s"])
+            ),
+            airflow_side=str(raw.get("airflow_side", "both")),
+            forced_h_conv_top_override_w_per_m2k=(
+                None
+                if raw.get("forced_h_conv_top_override_w_per_m2k") is None
+                else float(raw["forced_h_conv_top_override_w_per_m2k"])
+            ),
+            forced_h_conv_bottom_override_w_per_m2k=(
+                None
+                if raw.get("forced_h_conv_bottom_override_w_per_m2k") is None
+                else float(raw["forced_h_conv_bottom_override_w_per_m2k"])
+            ),
+            coating_top_m2k_per_w=float(raw.get("coating_top_m2k_per_w", 0.0)),
+            coating_bottom_m2k_per_w=float(raw.get("coating_bottom_m2k_per_w", 0.0)),
+            small_board_convection=bool(raw.get("small_board_convection", False)),
+            _coated_signature=(
+                tuple(
+                    (int(row[0]), str(row[1]), float(row[2]), float(row[3]), float(row[4]))
+                    for row in raw["_coated_signature"]
+                )
+                if raw.get("_coated_signature") is not None
+                else None
+            ),
         )
     raise PluginActionError(
         f"Invalid materials specification type: {type(raw).__name__}.",
@@ -1009,6 +1036,19 @@ class Thermal25DPlugin:
                 ),
                 heat_sources=_coerce_heat_sources(payload.get("heat_sources", ())),
                 extra_thermal_vias=_coerce_thermal_vias(payload.get("extra_thermal_vias", ())),
+                include_board_outline=bool(payload.get("include_board_outline", True)),
+                edge_cooling=(
+                    None
+                    if payload.get("edge_cooling") is None
+                    else bool(payload["edge_cooling"])
+                ),
+                include_connector_sinks=bool(payload.get("include_connector_sinks", True)),
+                connector_cooling=(
+                    None
+                    if payload.get("connector_cooling") is None
+                    else bool(payload["connector_cooling"])
+                ),
+                connector_conductance_w_per_k=payload.get("connector_conductance_w_per_k"),
                 dx_mm=float(payload.get("dx_mm", 0.5)),
                 dy_mm=float(payload.get("dy_mm", payload.get("dx_mm", 0.5))),
                 bounds_mm=bounds_tuple,  # type: ignore[arg-type]

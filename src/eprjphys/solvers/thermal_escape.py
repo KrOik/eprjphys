@@ -91,7 +91,13 @@ def evaluate(ctx):
                     plane = atlas.plane(p.net, layer)
                     if plane.is_empty:
                         continue
-                    contact = center.buffer(v.pad_mm / 2).difference(center.buffer(v.drill_mm / 2))
+                    if v.pad_mm > v.drill_mm:
+                        contact = center.buffer(v.pad_mm / 2).difference(
+                            center.buffer(v.drill_mm / 2)
+                        )
+                    else:
+                        # Padless / non-functional-pad-removed inner plane: barrel wall connects directly.
+                        contact = center.buffer(max(v.drill_mm, 0.0) / 2 + 1e-4)
                     # Count a real connection to filled copper, not an isolated disc.
                     for island_id, island in enumerate(sh.get_parts(atlas.solid(p.net, layer))):
                         if (
@@ -100,7 +106,7 @@ def evaluate(ctx):
                         ):
                             continue
                         fill_area = island.intersection(plane).area
-                        if fill_area <= max(1.0, 2 * math.pi * (v.pad_mm / 2) ** 2):
+                        if fill_area <= max(1.0, 2 * math.pi * (max(v.pad_mm, v.drill_mm) / 2) ** 2):
                             continue
                         length = abs(atlas.z[layer] - atlas.z[p.layer])
                         model = _barrel(v.drill_mm, v.plating_m, length)
@@ -159,7 +165,9 @@ def evaluate(ctx):
                     is_ground_net=p.net in gnd_nets,
                     layer=p.layer,
                     area_mm2=land.area,
-                    drill_area_fraction=land.intersection(bores).area / land.area,
+                    drill_area_fraction=(
+                        land.intersection(bores).area / land.area if land.area > 0.0 else 0.0
+                    ),
                     minimum_pitch_mm=min(spacings, default=None),
                     via_centroid_offset_mm=offset,
                     assumed_stackup=any(layer.assumed for layer in ctx.board.stackup)

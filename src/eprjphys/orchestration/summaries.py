@@ -194,7 +194,11 @@ def bundle_to_compact_dict(
                     "layer": dr.layer,
                     "power_w": quantize_float(dr.power_w, PREC_W),
                     "board_temp_c": quantize_float(dr.board_temp_c, PREC_TEMP_C),
-                    "junction_temp_c": quantize_float(dr.junction_temp_c, PREC_TEMP_C),
+                    "junction_temp_c": (
+                        quantize_float(dr.junction_temp_c, PREC_TEMP_C)
+                        if dr.junction_temp_c is not None
+                        else None
+                    ),
                     **(
                         {"tj_max_c": quantize_float(dr.tj_max_c, PREC_TEMP_C)}
                         if dr.tj_max_c is not None
@@ -213,9 +217,9 @@ def bundle_to_compact_dict(
                 }
                 for dr in dev_results
             ]
-            et_block["max_junction_temp_c"] = quantize_float(
-                max(float(dr.junction_temp_c) for dr in dev_results), PREC_TEMP_C
-            )
+            junc_vals = [float(dr.junction_temp_c) for dr in dev_results if dr.junction_temp_c is not None]
+            if junc_vals:
+                et_block["max_junction_temp_c"] = quantize_float(max(junc_vals), PREC_TEMP_C)
             et_block["over_temp_devices"] = sum(1 for dr in dev_results if dr.over_temp)
         data["electro_thermal"] = compact_value(
             et_block,
@@ -501,7 +505,11 @@ def build_html_report_data(
                 layer=dr.layer,
                 power_w=float(dr.power_w),
                 board_temp_c=float(dr.board_temp_c),
-                junction_temp_c=float(dr.junction_temp_c),
+                junction_temp_c=(
+                    float(dr.junction_temp_c)
+                    if dr.junction_temp_c is not None
+                    else float(dr.board_temp_c)
+                ),
                 tj_max_c=float(dr.tj_max_c) if dr.tj_max_c is not None else None,
                 margin_c=float(dr.margin_c) if dr.margin_c is not None else None,
                 over_temp=bool(dr.over_temp),

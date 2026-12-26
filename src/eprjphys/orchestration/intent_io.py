@@ -19,6 +19,7 @@ from eprjphys.core.intent import (
     DevicePowerIntent,
     PowerIntent,
     PowerRailIntent,
+    ThermalEnvironmentIntent,
     draft_power_intent_from_board,
     load_power_intent,
     pick_default_rail,
@@ -199,6 +200,16 @@ def intent_to_dict(
             d_item["theta_jc_c_per_w"] = quantize_float(d.theta_jc_c_per_w, PREC_TEMP_C)
         if d.heatsink_rth_c_per_w is not None:
             d_item["heatsink_rth_c_per_w"] = quantize_float(d.heatsink_rth_c_per_w, PREC_TEMP_C)
+        if getattr(d, "heatsink_fin_density_per_cm", None) is not None:
+            d_item["heatsink_fin_density_per_cm"] = round(
+                float(d.heatsink_fin_density_per_cm), 4
+            )
+        if getattr(d, "heatsink_conductivity_w_per_mk", None) is not None:
+            d_item["heatsink_conductivity_w_per_mk"] = round(
+                float(d.heatsink_conductivity_w_per_mk), 4
+            )
+        if getattr(d, "heatsink_fin_height_mm", None) is not None:
+            d_item["heatsink_fin_height_mm"] = quantize_float(d.heatsink_fin_height_mm, PREC_MM)
         if d.tj_max_c is not None:
             d_item["tj_max_c"] = quantize_float(d.tj_max_c, PREC_TEMP_C)
         if d.layer and d.layer.strip():
@@ -371,6 +382,9 @@ def intent_from_dict(
                 "theta_jb_c_per_w",
                 "theta_jc_c_per_w",
                 "heatsink_rth_c_per_w",
+                "heatsink_fin_density_per_cm",
+                "heatsink_conductivity_w_per_mk",
+                "heatsink_fin_height_mm",
                 "tj_max_c",
             ):
                 fval = raw_d.get(fkey)
@@ -388,6 +402,10 @@ def intent_from_dict(
                 sval = raw_d.get(skey)
                 if isinstance(sval, str) and sval.strip():
                     dkw[skey] = sval.strip()
+            raw_tms = raw_d.get("thermal_model_source")
+            if isinstance(raw_tms, str) and raw_tms.strip():
+                dkw.setdefault("thermal_basis", raw_tms.strip())
+                dkw.setdefault("thermal_source", "user")
             raw_dfp = raw_d.get("field_provenance")
             if isinstance(raw_dfp, Mapping) and raw_dfp:
                 dkw["field_provenance"] = dict(raw_dfp)
@@ -412,6 +430,12 @@ def intent_from_dict(
     stackup_preset = (
         str(raw_preset).strip() if isinstance(raw_preset, str) and raw_preset.strip() else None
     )
+    if "thermal_env" in data:
+        thermal_env = ThermalEnvironmentIntent.from_dict(data.get("thermal_env"))
+    elif base_intent is not None:
+        thermal_env = base_intent.thermal_env
+    else:
+        thermal_env = None
     intent = PowerIntent(
         schema_version=schema_version,
         ambient_temp_c=ambient_temp_c,
@@ -419,6 +443,7 @@ def intent_from_dict(
         rails=rails_out,
         devices=devices_out,
         stackup_preset=stackup_preset,
+        thermal_env=thermal_env,
     )
     from eprjphys.core.component_models import LoadGroupIntent
     from eprjphys.core.intent import RegulatorIntent, power_intent_from_dict

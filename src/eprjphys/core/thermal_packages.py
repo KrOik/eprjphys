@@ -69,14 +69,12 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="SOT-23-3",
         aliases=(
             "SOT-23",
-            "SOT23",
             "SOT-23-3L",
             "TO-236",
             "TO-236AB",
             "SC-59",
             "SOT-143",
             "SOT-143-4",
-            "SOT143",
             "TO-253",
         ),
         theta_jb_c_per_w=55.0,
@@ -91,11 +89,9 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     PackageThermalTemplate(
         package_family="SOT-23-5",
         aliases=(
-            "SOT23-5",
             "SOT-23-5L",
             "TSOT-23-5",
             "SOT-25",
-            "SOT25",
             "SOT-25-5",
             "SC-74A",
             "DBV-5",
@@ -111,7 +107,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOT-23-6",
-        aliases=("SOT23-6", "SOT-23-6L", "TSOT-23-6", "SOT-26", "SOT26", "SC-74", "DBV-6", "DDC-6"),
+        aliases=("SOT-23-6L", "TSOT-23-6", "SOT-26", "SC-74", "DBV-6", "DDC-6"),
         theta_jb_c_per_w=38.0,
         theta_jc_top_c_per_w=90.0,
         theta_ja_ref_c_per_w=175.0,
@@ -123,7 +119,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOT-23-8",
-        aliases=("SOT23-8", "SOT-23-8L", "TSOT-23-8", "TSOT23-8", "DCN", "DCN-8"),
+        aliases=("SOT-23-8L", "TSOT-23-8", "DCN", "DCN-8"),
         theta_jb_c_per_w=34.0,
         theta_jc_top_c_per_w=82.0,
         theta_ja_ref_c_per_w=155.0,
@@ -139,7 +135,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
             "SC-70-3",
             "SC-70-5",
             "SC-70-6",
-            "SC70",
             "SOT-323",
             "SOT-353",
             "SOT-363",
@@ -156,7 +151,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOT-563",
-        aliases=("SOT563", "SOT-563-6", "SOT-583", "SOT-583-8", "SOT583", "DRL", "DRL-6"),
+        aliases=("SOT-563-6", "SOT-583", "SOT-583-8", "DRL", "DRL-6"),
         theta_jb_c_per_w=80.0,
         theta_jc_top_c_per_w=130.0,
         theta_ja_ref_c_per_w=235.0,
@@ -168,7 +163,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="USIP-8",
-        aliases=("uSiP-8", "uSIP-8", "USIP8", "SIL-8", "SIL"),
+        aliases=("SIL-8", "SIL"),
         theta_jb_c_per_w=14.4,
         theta_jc_top_c_per_w=9.4,
         theta_ja_ref_c_per_w=58.2,
@@ -183,10 +178,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         aliases=(
             "SOT-89-3",
             "SOT-89-3L",
-            "SOT89-3",
-            "SOT89-3L",
             "SOT-89-5",
-            "SOT89",
             "TO-243",
             "TO-243AA",
             "SC-62",
@@ -203,7 +195,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOT-223",
-        aliases=("SOT-223-3", "SOT-223-4", "SOT223", "TO-261", "TO-261AA", "DCY"),
+        aliases=("SOT-223-3", "SOT-223-4", "TO-261", "TO-261AA", "DCY"),
         theta_jb_c_per_w=15.0,
         theta_jc_top_c_per_w=45.0,
         theta_ja_ref_c_per_w=62.0,
@@ -215,7 +207,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOD-123",
-        aliases=("SOD123", "SOD-123F", "SOD-123FL", "SOD-123W", "DO-219AD"),
+        aliases=("SOD-123F", "SOD-123FL", "SOD-123W", "DO-219AD"),
         theta_jb_c_per_w=45.0,
         theta_jc_top_c_per_w=105.0,
         theta_ja_ref_c_per_w=200.0,
@@ -227,7 +219,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOD-323",
-        aliases=("SOD323", "SOD-323F", "SOD-323FL", "SC-76"),
+        aliases=("SOD-323F", "SOD-323FL", "SC-76"),
         theta_jb_c_per_w=85.0,
         theta_jc_top_c_per_w=140.0,
         theta_ja_ref_c_per_w=320.0,
@@ -239,7 +231,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOD-523",
-        aliases=("SOD523", "SOD-523F", "SC-79"),
+        aliases=("SOD-523F", "SC-79"),
         theta_jb_c_per_w=110.0,
         theta_jc_top_c_per_w=170.0,
         theta_ja_ref_c_per_w=400.0,
@@ -251,7 +243,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DO-214AC",
-        aliases=("SMA", "DO214AC", "DO-214AC-SMA", "SMAF"),
+        aliases=("SMA", "DO-214AC-SMA", "SMAF"),
         theta_jb_c_per_w=18.0,
         theta_jc_top_c_per_w=28.0,
         theta_ja_ref_c_per_w=75.0,
@@ -263,7 +255,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DO-214AA",
-        aliases=("SMB", "DO214AA", "DO-214AA-SMB", "SMBF"),
+        aliases=("SMB", "DO-214AA-SMB", "SMBF"),
         theta_jb_c_per_w=14.0,
         theta_jc_top_c_per_w=22.0,
         theta_ja_ref_c_per_w=60.0,
@@ -275,7 +267,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DO-214AB",
-        aliases=("SMC", "DO214AB", "DO-214AB-SMC", "SMCF"),
+        aliases=("SMC", "DO-214AB-SMC", "SMCF"),
         theta_jb_c_per_w=10.0,
         theta_jc_top_c_per_w=16.0,
         theta_ja_ref_c_per_w=45.0,
@@ -288,7 +280,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     # ---- Standard & EPAD SO / TSSOP ----
     PackageThermalTemplate(
         package_family="SOIC-8",
-        aliases=("SOP-8", "SO-8", "SOIC8", "SOP8", "SOIC-8-N", "SOIC-8_N", "D-8"),
+        aliases=("SOP-8", "SO-8", "SOIC-8-N", "D-8"),
         theta_jb_c_per_w=58.0,
         theta_jc_top_c_per_w=62.0,
         theta_ja_ref_c_per_w=115.0,
@@ -300,7 +292,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOIC-14",
-        aliases=("SOP-14", "SO-14", "SOIC14", "SOP14", "SOIC-14-N", "D-14"),
+        aliases=("SOP-14", "SO-14", "SOIC-14-N", "D-14"),
         theta_jb_c_per_w=42.0,
         theta_jc_top_c_per_w=48.0,
         theta_ja_ref_c_per_w=88.0,
@@ -312,7 +304,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TSSOP-8",
-        aliases=("TSSOP8", "PW-8"),
+        aliases=("PW-8",),
         theta_jb_c_per_w=72.0,
         theta_jc_top_c_per_w=58.0,
         theta_ja_ref_c_per_w=145.0,
@@ -324,7 +316,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TSSOP-14",
-        aliases=("TSSOP14", "PW-14"),
+        aliases=("PW-14",),
         theta_jb_c_per_w=52.0,
         theta_jc_top_c_per_w=44.0,
         theta_ja_ref_c_per_w=112.0,
@@ -336,7 +328,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-2x2-EP",
-        aliases=("QFN-8-2x2", "QFN8-2x2", "UTQFN-8", "QFN-8-EP"),
+        aliases=("QFN-8-2x2", "UTQFN-8", "QFN-8-EP"),
         theta_jb_c_per_w=26.0,
         theta_jc_top_c_per_w=68.0,
         theta_ja_ref_c_per_w=68.0,
@@ -360,7 +352,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOIC-16",
-        aliases=("SOP-16", "SO-16", "SOIC16", "SOP16", "SOIC-16-N", "SOIC-16W", "D-16"),
+        aliases=("SOP-16", "SO-16", "SOIC-16-N", "SOIC-16W", "D-16"),
         theta_jb_c_per_w=36.0,
         theta_jc_top_c_per_w=45.0,
         theta_ja_ref_c_per_w=80.0,
@@ -372,7 +364,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SOIC-20",
-        aliases=("SOP-20", "SO-20", "SOIC20", "SOP20", "SOIC-20W", "DW-20"),
+        aliases=("SOP-20", "SO-20", "SOIC-20W", "DW-20"),
         theta_jb_c_per_w=30.0,
         theta_jc_top_c_per_w=42.0,
         theta_ja_ref_c_per_w=75.0,
@@ -385,9 +377,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     PackageThermalTemplate(
         package_family="SOIC-20-EP",
         aliases=(
-            "SOIC20-EP",
             "HSOIC-20",
-            "HSOIC20",
             "HSOP-20",
             "ESOP-20",
             "SOIC-20W-EP",
@@ -407,7 +397,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="SOP-8-EP",
         aliases=(
             "ESOP-8",
-            "ESOP8",
             "SOIC-8-EP",
             "HSOP-8",
             "PSOP-8",
@@ -429,8 +418,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="ESSOP-10",
         aliases=(
             "ESOP-10",
-            "ESOP10",
-            "ESSOP10",
             "SOP-10-EP",
             "SOIC-10-EP",
             "MSOP-10-EP",
@@ -449,7 +436,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="MSOP-8",
-        aliases=("MSOP8", "VSSOP-8", "MiniSO-8", "uMAX-8", "DGK", "DGK-8", "TSSOP-8"),
+        aliases=("VSSOP-8", "MiniSO-8", "uMAX-8", "DGK", "DGK-8"),
         theta_jb_c_per_w=82.0,
         theta_jc_top_c_per_w=68.0,
         theta_ja_ref_c_per_w=165.0,
@@ -461,7 +448,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="MSOP-10",
-        aliases=("MSOP10", "VSSOP-10", "MiniSO-10", "uMAX-10", "DGS", "DGS-10"),
+        aliases=("VSSOP-10", "MiniSO-10", "uMAX-10", "DGS", "DGS-10"),
         theta_jb_c_per_w=62.0,
         theta_jc_top_c_per_w=58.0,
         theta_ja_ref_c_per_w=145.0,
@@ -473,7 +460,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="MSOP-8-EP",
-        aliases=("EMSOP-8", "EMSOP8", "MSOP-8-EPAD", "VSSOP-8-EP", "HVSSOP-8", "DGN", "DGN-8"),
+        aliases=("EMSOP-8", "MSOP-8-EPAD", "VSSOP-8-EP", "HVSSOP-8", "DGN", "DGN-8"),
         theta_jb_c_per_w=24.0,
         theta_jc_top_c_per_w=58.0,
         theta_ja_ref_c_per_w=56.0,
@@ -486,14 +473,8 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     PackageThermalTemplate(
         package_family="TSSOP-16",
         aliases=(
-            "TSSOP16",
-            "TSSOP-14",
             "PW-16",
-            "PW-14",
             "SSOP-16",
-            "SSOP-20",
-            "SSOP-24",
-            "SSOP-28",
             "QSOP-16",
             "QSOP-24",
         ),
@@ -532,9 +513,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="QFN-14-EP",
         aliases=(
             "MLP-14",
-            "MLP14",
             "QFN-14",
-            "QFN14",
             "WQFN-14",
             "VQFN-14",
             "QFN-2.5x2.5-EP",
@@ -552,7 +531,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="QFN-3x3-EP",
         aliases=(
             "QFN-3x3",
-            "QFN3x3",
             "QFN-16-EP",
             "QFN-20-EP",
             "QFN-16",
@@ -573,7 +551,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="QFN-4x4-EP",
         aliases=(
             "QFN-4x4",
-            "QFN4x4",
             "QFN-24-EP",
             "QFN-28-EP",
             "QFN-24",
@@ -594,7 +571,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="QFN-5x5-EP",
         aliases=(
             "QFN-5x5",
-            "QFN5x5",
             "QFN-32-EP",
             "QFN-40-EP",
             "QFN-32",
@@ -614,7 +590,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-6x6-EP",
-        aliases=("QFN-6x6", "QFN6x6", "QFN-44-EP", "VQFN-40", "WQFN-40"),
+        aliases=("QFN-6x6", "QFN-44-EP", "VQFN-40", "WQFN-40"),
         theta_jb_c_per_w=9.5,
         theta_jc_top_c_per_w=28.0,
         theta_ja_ref_c_per_w=29.0,
@@ -626,7 +602,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-7x7-EP",
-        aliases=("QFN-7x7", "QFN7x7", "QFN-48-EP", "QFN-56-EP", "QFN-48", "VQFN-48", "RGZ"),
+        aliases=("QFN-7x7", "QFN-48-EP", "QFN-56-EP", "QFN-48", "VQFN-48", "RGZ"),
         theta_jb_c_per_w=8.5,
         theta_jc_top_c_per_w=24.0,
         theta_ja_ref_c_per_w=27.0,
@@ -638,7 +614,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-8x8-EP",
-        aliases=("QFN-8x8", "QFN8x8", "QFN-64-EP", "QFN-68-EP", "VQFN-64"),
+        aliases=("QFN-8x8", "QFN-64-EP", "QFN-68-EP", "VQFN-64"),
         theta_jb_c_per_w=7.5,
         theta_jc_top_c_per_w=21.0,
         theta_ja_ref_c_per_w=24.0,
@@ -650,7 +626,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-9x9-EP",
-        aliases=("QFN-9x9", "QFN9x9", "QFN-76-EP", "LFCSP-64"),
+        aliases=("QFN-9x9", "QFN-76-EP", "LFCSP-64"),
         theta_jb_c_per_w=7.0,
         theta_jc_top_c_per_w=19.5,
         theta_ja_ref_c_per_w=22.5,
@@ -664,7 +640,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="QFN-10x10-EP",
         aliases=(
             "QFN-10x10",
-            "QFN10x10",
             "QFN-88-EP",
         ),
         theta_jb_c_per_w=6.5,
@@ -678,7 +653,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="QFN-12x12-EP",
-        aliases=("QFN-12x12", "QFN12x12", "VQFN-100", "QFN-100-EP"),
+        aliases=("QFN-12x12", "VQFN-100", "QFN-100-EP"),
         theta_jb_c_per_w=5.5,
         theta_jc_top_c_per_w=15.0,
         theta_ja_ref_c_per_w=19.0,
@@ -690,7 +665,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DFN-2x2-EP",
-        aliases=("DFN-2x2", "DFN2x2", "DFN-6-2x2", "DFN-8-2x2", "WSON-6", "WSON-8-2x2", "DRV"),
+        aliases=("DFN-2x2", "DFN-6-2x2", "DFN-8-2x2", "WSON-6", "WSON-8-2x2", "DRV"),
         theta_jb_c_per_w=28.0,
         theta_jc_top_c_per_w=72.0,
         theta_ja_ref_c_per_w=70.0,
@@ -704,12 +679,9 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="DFN-3x3-EP",
         aliases=(
             "DFN-3x3",
-            "DFN3x3",
             "DFN-8",
-            "DFN8",
             "DFN-8-EP",
             "TDFN-8",
-            "TDFN8",
             "TDFN-8-EP",
             "DFN-8-3x3",
             "DFN-10-3x3",
@@ -735,11 +707,8 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="DFN-5x6-EP",
         aliases=(
             "DFN-5x6",
-            "DFN5x6",
             "PDFN-8",
-            "PDFN8",
             "PDFN-5x6",
-            "PDFN5x6",
             "PowerPAK-SO-8",
             "SO-8FL",
             "TDSON-8",
@@ -760,7 +729,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     # ---- LGA / WLCSP ----
     PackageThermalTemplate(
         package_family="FCLGA-8",
-        aliases=("FCLGA8", "FC-LGA-8", "FCLGA-6", "FCLGA-10"),
+        aliases=("FCLGA-6", "FCLGA-10"),
         theta_jb_c_per_w=6.5,
         theta_jc_top_c_per_w=1.0,
         theta_ja_ref_c_per_w=46.0,
@@ -772,7 +741,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LGA-14",
-        aliases=("LGA14", "LGA-12", "LGA-14L"),
+        aliases=("LGA-12", "LGA-14L"),
         theta_jb_c_per_w=45.0,
         theta_jc_top_c_per_w=65.0,
         theta_ja_ref_c_per_w=115.0,
@@ -784,7 +753,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LGA-16",
-        aliases=("LGA16", "LGA-16L", "LGA-20", "LGA-24"),
+        aliases=("LGA-16L", "LGA-20", "LGA-24"),
         theta_jb_c_per_w=34.0,
         theta_jc_top_c_per_w=52.0,
         theta_ja_ref_c_per_w=88.0,
@@ -796,7 +765,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="WLCSP-9",
-        aliases=("WLCSP9", "WLCSP-12", "DSBGA-9", "DSBGA-12", "CSP-9"),
+        aliases=("WLCSP-12", "DSBGA-9", "DSBGA-12", "CSP-9"),
         theta_jb_c_per_w=38.0,
         theta_jc_top_c_per_w=1.5,
         theta_ja_ref_c_per_w=95.0,
@@ -808,7 +777,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="WLCSP-20",
-        aliases=("WLCSP20", "WLCSP-16", "WLCSP-25", "DSBGA-16", "DSBGA-20", "DSBGA-25", "CSP-20"),
+        aliases=("WLCSP-16", "WLCSP-25", "DSBGA-16", "DSBGA-20", "DSBGA-25", "CSP-20"),
         theta_jb_c_per_w=24.0,
         theta_jc_top_c_per_w=1.2,
         theta_ja_ref_c_per_w=68.0,
@@ -820,7 +789,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="WLCSP-36",
-        aliases=("WLCSP36", "WLCSP-30", "WLCSP-42", "DSBGA-36", "CSP-36"),
+        aliases=("WLCSP-30", "WLCSP-42", "DSBGA-36", "CSP-36"),
         theta_jb_c_per_w=16.0,
         theta_jc_top_c_per_w=1.0,
         theta_ja_ref_c_per_w=48.0,
@@ -852,7 +821,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TOLL-8",
-        aliases=("TOLL", "TOLL8", "MO-299", "H-PSOF8", "HPSOF8", "PG-HSOF-8"),
+        aliases=("TOLL", "MO-299", "H-PSOF8", "PG-HSOF-8"),
         theta_jb_c_per_w=1.8,
         theta_jc_top_c_per_w=12.0,
         theta_ja_ref_c_per_w=32.0,
@@ -864,7 +833,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TO-252",
-        aliases=("DPAK", "TO-252-2", "TO-252-3", "TO-252-4", "TO-252-5", "TO252", "SOT-428", "KVU"),
+        aliases=("DPAK", "TO-252-2", "TO-252-3", "TO-252-4", "TO-252-5", "SOT-428", "KVU"),
         theta_jb_c_per_w=5.0,
         theta_jc_top_c_per_w=28.0,
         theta_ja_ref_c_per_w=38.0,
@@ -883,7 +852,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
             "TO-263-3",
             "TO-263-5",
             "TO-263-7",
-            "TO263",
             "SOT-404",
             "KTT",
         ),
@@ -898,7 +866,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TO-220",
-        aliases=("TO-220-3", "TO-220-5", "TO-220AB", "TO-220FP", "TO220", "KC", "KCT"),
+        aliases=("TO-220-3", "TO-220-5", "TO-220AB", "TO-220FP", "KC", "KCT"),
         theta_jb_c_per_w=18.0,
         theta_jc_top_c_per_w=2.5,
         theta_ja_ref_c_per_w=50.0,
@@ -910,7 +878,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="TO-92",
-        aliases=("TO92", "TO-92-3", "TO-92-3L", "TO-226AA"),
+        aliases=("TO-92-3", "TO-92-3L", "TO-226AA"),
         theta_jb_c_per_w=80.0,
         theta_jc_top_c_per_w=90.0,
         theta_ja_ref_c_per_w=180.0,
@@ -923,7 +891,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     # ---- High-pin MCU / SoC ----
     PackageThermalTemplate(
         package_family="LQFP-32",
-        aliases=("LQFP32", "TQFP-32", "TQFP32", "QFP-32"),
+        aliases=("TQFP-32", "QFP-32"),
         theta_jb_c_per_w=28.0,
         theta_jc_top_c_per_w=18.0,
         theta_ja_ref_c_per_w=58.0,
@@ -935,7 +903,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LQFP-48",
-        aliases=("LQFP48", "TQFP-48", "TQFP48", "QFP-48"),
+        aliases=("TQFP-48", "QFP-48"),
         theta_jb_c_per_w=26.0,
         theta_jc_top_c_per_w=15.0,
         theta_ja_ref_c_per_w=55.0,
@@ -947,7 +915,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LQFP-64",
-        aliases=("LQFP64", "TQFP-64", "TQFP64", "QFP-64"),
+        aliases=("TQFP-64", "QFP-64"),
         theta_jb_c_per_w=23.0,
         theta_jc_top_c_per_w=13.0,
         theta_ja_ref_c_per_w=46.0,
@@ -959,7 +927,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LQFP-100",
-        aliases=("LQFP100", "TQFP-100", "TQFP100", "QFP-100"),
+        aliases=("TQFP-100", "QFP-100"),
         theta_jb_c_per_w=20.0,
         theta_jc_top_c_per_w=11.5,
         theta_ja_ref_c_per_w=42.0,
@@ -1007,7 +975,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SSOP-28",
-        aliases=("SSOP28", "SSOP-24", "SSOP-20", "QSOP-28", "TSSOP-28"),
+        aliases=("SSOP-24", "SSOP-20", "QSOP-28", "TSSOP-28"),
         theta_jb_c_per_w=32.0,
         theta_jc_top_c_per_w=24.0,
         theta_ja_ref_c_per_w=72.0,
@@ -1031,7 +999,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="LQFP-144",
-        aliases=("LQFP144", "TQFP-144", "TQFP144", "QFP-144"),
+        aliases=("TQFP-144", "QFP-144"),
         theta_jb_c_per_w=17.5,
         theta_jc_top_c_per_w=10.0,
         theta_ja_ref_c_per_w=36.0,
@@ -1043,7 +1011,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="BGA-64",
-        aliases=("BGA64", "TFBGA-64", "TFBGA64", "LFBGA-64", "UFBGA-64", "FBGA-64"),
+        aliases=("TFBGA-64", "LFBGA-64", "UFBGA-64", "FBGA-64"),
         theta_jb_c_per_w=22.0,
         theta_jc_top_c_per_w=16.0,
         theta_ja_ref_c_per_w=52.0,
@@ -1055,7 +1023,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="BGA-100",
-        aliases=("BGA100", "TFBGA-100", "TFBGA100", "LFBGA-100", "UFBGA-100", "FBGA-100"),
+        aliases=("TFBGA-100", "LFBGA-100", "UFBGA-100", "FBGA-100"),
         theta_jb_c_per_w=16.0,
         theta_jc_top_c_per_w=12.0,
         theta_ja_ref_c_per_w=39.0,
@@ -1068,9 +1036,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     PackageThermalTemplate(
         package_family="BGA-256",
         aliases=(
-            "BGA256",
             "TFBGA-256",
-            "TFBGA256",
             "LFBGA-256",
             "FBGA-256",
             "PBGA-256",
@@ -1093,7 +1059,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
             "LPDDR4-200",
             "LPDDR4X-200",
             "FBGA-200",
-            "FBGA-315",
             "BGA-315",
             "TFBGA-315",
         ),
@@ -1110,8 +1075,6 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="FCBGA-676",
         aliases=(
             "FFG-676",
-            "FFG676",
-            "FCBGA-676",
             "FCBGA-1088",
             "FCCSP-698",
             "BGA-676",
@@ -1129,7 +1092,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     # ---- Through-hole DIP & Isolated Modules / Wide-body Optocouplers ----
     PackageThermalTemplate(
         package_family="DIP-8",
-        aliases=("DIP8", "PDIP-8", "PDIP8", "CDIP-8", "DIP-8P"),
+        aliases=("PDIP-8", "CDIP-8", "DIP-8P"),
         theta_jb_c_per_w=55.0,
         theta_jc_top_c_per_w=45.0,
         theta_ja_ref_c_per_w=100.0,
@@ -1141,7 +1104,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DIP-16",
-        aliases=("DIP16", "PDIP-16", "PDIP16", "DIP-14", "PDIP-14", "DIP-16P", "DIP-18", "DIP-20"),
+        aliases=("PDIP-16", "DIP-14", "PDIP-14", "DIP-16P", "DIP-18", "DIP-20"),
         theta_jb_c_per_w=42.0,
         theta_jc_top_c_per_w=34.0,
         theta_ja_ref_c_per_w=78.0,
@@ -1153,7 +1116,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="DIP-40",
-        aliases=("DIP40", "PDIP-40", "PDIP40", "DIP-40P", "DIP-28", "PDIP-28"),
+        aliases=("PDIP-40", "DIP-40P", "DIP-28", "PDIP-28"),
         theta_jb_c_per_w=26.0,
         theta_jc_top_c_per_w=20.0,
         theta_ja_ref_c_per_w=52.0,
@@ -1165,7 +1128,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="SMD-8",
-        aliases=("SMD8", "SMD-8P", "SOP-8W", "SOIC-8W", "DIP-8-SMD"),
+        aliases=("SMD-8P", "SOP-8W", "SOIC-8W", "DIP-8-SMD"),
         theta_jb_c_per_w=48.0,
         theta_jc_top_c_per_w=52.0,
         theta_ja_ref_c_per_w=95.0,
@@ -1177,7 +1140,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
     ),
     PackageThermalTemplate(
         package_family="PWRM-TH",
-        aliases=("SIP-4", "SIP4", "SIP-4P", "PWRM-TH-4P", "PWRM-SMD"),
+        aliases=("SIP-4", "SIP-4P", "PWRM-TH-4P", "PWRM-SMD"),
         theta_jb_c_per_w=35.0,
         theta_jc_top_c_per_w=25.0,
         theta_ja_ref_c_per_w=65.0,
@@ -1262,9 +1225,14 @@ def _normalize_key(raw: str) -> str:
 
 _LOOKUP_INDEX: dict[str, PackageThermalTemplate] = {}
 for _tpl in _PACKAGE_TEMPLATES:
-    _LOOKUP_INDEX[_normalize_key(_tpl.package_family)] = _tpl
-    for _alias in _tpl.aliases:
-        _LOOKUP_INDEX[_normalize_key(_alias)] = _tpl
+    for _raw_key in (_tpl.package_family, *_tpl.aliases):
+        _norm = _normalize_key(_raw_key)
+        if _norm in _LOOKUP_INDEX:
+            raise ValueError(
+                f"Duplicate thermal package lookup key {_norm!r} ({_raw_key!r}) between "
+                f"{_LOOKUP_INDEX[_norm].package_family!r} and {_tpl.package_family!r}."
+            )
+        _LOOKUP_INDEX[_norm] = _tpl
 
 
 # ---------------------------------------------------------------------------
@@ -1642,11 +1610,6 @@ def match_package_template(
     ota_by_fam, ota_index = _ota_templates()
     if norm in ota_index:
         return ota_index[norm]
-    # Also check substring match against OTA template families/aliases for footprint strings
-    if ota_index:
-        for ota_key, ota_tpl in ota_index.items():
-            if len(ota_key) >= 4 and ota_key in norm:
-                return ota_tpl
     if norm in _LOOKUP_INDEX:
         tpl = _LOOKUP_INDEX[norm]
         # Disambiguate generic "SOT-23" via pad_count when pin count is omitted
@@ -1666,6 +1629,17 @@ def match_package_template(
             if tpl.package_family == "TSSOP-16":
                 return ota_by_fam.get("TSSOP-20-EP", PACKAGE_TEMPLATES["TSSOP-20-EP"])
         return ota_by_fam.get(tpl.package_family, tpl)
+    # Substring match against OTA template families/aliases for custom footprint strings
+    # (runs after exact built-in matches; longest key wins to prevent short aliases hijacking).
+    if ota_index:
+        best_ota = None
+        best_len = 0
+        for ota_key, ota_tpl in ota_index.items():
+            if len(ota_key) >= 4 and len(ota_key) > best_len and ota_key in norm:
+                best_ota = ota_tpl
+                best_len = len(ota_key)
+        if best_ota is not None:
+            return best_ota
 
     # 2. Power tab & through-hole transistor packages (check DirectFET/TOLL/TO-263 before TO-252)
     if _DIRECTFET_RE.search(name):

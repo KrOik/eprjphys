@@ -3,7 +3,7 @@ import pytest
 from eprjphys.core.component_catalog import match_component_spec
 from eprjphys.core.ir import Component
 from eprjphys.core.thermal_packages import resolve_component_thermal_spec
-from eprjphys.core.thermal_ratings import rating_for
+from eprjphys.core.thermal_ratings import _footprint_compatible, rating_for
 
 
 def test_me6211_absolute_ratings_and_template_design_limit():
@@ -64,3 +64,27 @@ def test_stm32_suffix_6_temperature_grade():
 def test_no_implicit_rating_from_family_or_footprint(value, footprint):
     c = Component("U1", "1", "Top", 0, 0, value=value, footprint_name=footprint)
     assert set(rating_for(c).values()) == {None}
+
+
+@pytest.mark.parametrize(
+    "canonical_pkg, footprint, expected",
+    [
+        ("SOT-89", "SOT-23-5", False),
+        ("SOT-89", "SOT-223-3", False),
+        ("SOT-89", "SOT-89-3", True),
+        ("SOT-223", "SOT-89-3", False),
+        ("SOT-223", "SOT-223-4", True),
+        ("QFN-32", "QFN-48_L7x7", False),
+        ("QFN-32", "QFN-32_L5.0-W5.0", True),
+        ("DFN-8", "DFN-10_3x3", False),
+        ("DFN-8", "DFN-8_3x3", True),
+        ("SOIC-8", "SOIC-16", False),
+        ("SOIC-8", "SOIC-8_3.9x4.9mm", True),
+        ("TSSOP-14", "TSSOP-20", False),
+        ("MSOP-8", "MSOP-10", False),
+        ("TO-252", "TO-220", False),
+        ("TO-252", "TO-252-2", True),
+    ],
+)
+def test_footprint_compatible_checks_all_package_families(canonical_pkg, footprint, expected):
+    assert _footprint_compatible(canonical_pkg, footprint) is expected

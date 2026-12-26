@@ -490,11 +490,15 @@ def test_thermal_catalog_estimates_watts_on_non_daplink_board() -> None:
     assert by_ref["Q1"]["role"] == "ldo"  # 662K marking is XC6206-3.3 LDO!
 
     # Every candidate exposes thermal_source, thermal_basis, theta_ja, tj_max_c
+    # (V1: theta_ja-only parts like AMS1117-3.3 degrade to pad_flux without fabricating 2R)
     for ref in ("U1", "U2", "U3", "U4"):
         item = by_ref[ref]
         assert item["theta_ja"] is not None and item["theta_ja"] > 0
         assert item["tj_max_c"] is not None and item["tj_max_c"] >= 85.0
-        assert item["thermal_source"] in {"datasheet_catalog", "package_template"}
+        assert item["thermal_source"] in {"datasheet_catalog", "package_template", "pad_flux"}
+        if item["thermal_source"] == "pad_flux":
+            assert item["pad_heat_only"] is True
+            assert item["status"]["thermal_model_status"] == "theta_ja_only_no_2r"
         assert item["thermal_basis"]
 
     # Non-DAPLINK auto-estimated dissipation watts + provenance
@@ -916,6 +920,9 @@ def test_thermal_catalog_lazy_epro2_source_path_extraction() -> None:
     assert by_ref["U1"]["part_family"] == "RTL8156BG"
     assert by_ref["U2"]["part_family"] == "AMS1117"
     assert by_ref["U2"]["role"] == "ldo"
-    assert by_ref["U2"]["theta_ja"] == pytest.approx(90.0)
-    assert by_ref["U2"]["thermal_source"] == "datasheet_catalog"
+    # U2 on 027_rtl8156bg is AMS1117-3.3V (SOT-89-3, theta_ja=110 C/W, theta_ja-only per V1)
+    assert by_ref["U2"]["theta_ja"] == pytest.approx(110.0)
+    assert by_ref["U2"]["thermal_source"] == "pad_flux"
+    assert by_ref["U2"]["pad_heat_only"] is True
+    assert by_ref["U2"]["status"]["thermal_model_status"] == "theta_ja_only_no_2r"
     assert any((c.get("estimated_dissipation_w") or 0.0) > 0.0 for c in tcat["components"])

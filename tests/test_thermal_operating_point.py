@@ -96,8 +96,16 @@ def test_horizontal_rim_uses_physical_area_and_adjacent_air(thickness_mm):
     r = m.solve_with_joule(joule_power_map_w=np.full((1, 4, 4), 1e-4),
                            rad_tol_c=1e-7, rad_max_iter=80)
     dt = r.temperature_c[0] - 25
-    h = sum(pcb_natural_convection_h(dt, .001, side, ambient_temp_c=25,
-                                     half_short_side_m=.002)
-            for side in ("horizontal_up", "horizontal_down")) / 2
+    r_sub = (thickness_mm / 1000.0) / 0.3
+    dt_bot = dt / (1.0 + r.mean_h_conv_bottom_w_per_m2k * r_sub)
+    for _ in range(4):
+        h_bot = pcb_natural_convection_h(
+            dt_bot, .001, "horizontal_down", ambient_temp_c=25, half_short_side_m=.002
+        )
+        dt_bot = dt / (1.0 + h_bot * r_sub)
+    h_top = pcb_natural_convection_h(
+        dt, .001, "horizontal_up", ambient_temp_c=25, half_short_side_m=.002
+    )
+    h = 0.5 * (h_top + h_bot)
     assert r.edge_heat_w == pytest.approx(
         np.sum(h * dt * edge) * thickness_mm / 1000, rel=1e-5)
