@@ -141,6 +141,19 @@ class KeepoutRegion:
     reason: str = "keepout"
     prohibit_types: tuple[str, ...] = ()
 
+    @property
+    def blocks_placement(self) -> bool:
+        """JLC COMPONENT and footprint prohibitions apply to bodies, unlike COPPER."""
+        return not self.prohibit_types or any(
+            t.upper() in {"COMPONENT", "FOOTPRINTS", "ALL", "*"} for t in self.prohibit_types
+        )
+
+    @property
+    def blocks_tracks(self) -> bool:
+        return not self.prohibit_types or any(
+            t.upper() in {"TRACK", "TRACKS", "ALL", "*"} for t in self.prohibit_types
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class NetInfo:

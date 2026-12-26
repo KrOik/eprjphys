@@ -523,6 +523,56 @@ def signal_pin_roles(board: BoardGeometry) -> dict[str, str]:
     return {**dict.fromkeys(controls, "usb_control"), **dict.fromkeys(data, "usb_data")}
 
 
+def _special_pair_mates(key: str):
+    # RS-485, CAN and D+/D- aliases do not all use the P/N alphabet.
+    for pattern, symbols in (
+        (r"(.*485\d*[_-]?)([AB])(\d*)", "AB"),
+        (r"(.*CAN\d*[_-]?)([HL])(\d*)", "HL"),
+        (r"(.*D)([PM])((?:U|D)?F?\d*)", "PM"),
+    ):
+        match = re.fullmatch(pattern, key)
+        if match:
+            yield match[1] + symbols.replace(match[2], "") + match[3]
+
+
+def is_cross_pair(first: str, second: str, reserved: Collection[str]) -> bool:
+    """Recognize a component across a single pair. Two adjacent lanes do not qualify."""
+    if first == second or first not in reserved or second not in reserved:
+        return False
+    a, b = first.upper(), second.upper()
+    return b in _special_pair_mates(a) or _has_complementary_mate(a, {b})
+
+
+def paired_routing_nets(board: BoardGeometry) -> frozenset[str]:
+    """Reserve recognizable signal pairs for constrained routing, even on bare boards."""
+    roles = signal_pin_roles(board)
+    names = {n.upper() for n in board.nets}
+    result = set()
+    for net, info in board.nets.items():
+        if info.is_ground or info.is_power or is_polar_power_bus_net(net):
+            continue
+        key = net.upper()
+        if roles.get(net) == "usb_data":
+            result.add(net)
+            continue
+        if re.fullmatch(r"(?:PB|B|P)[+-]", key) and not (
+            info.is_high_speed and not info.high_speed_inferred
+        ):
+            # Battery terminals, including the protected battery outputs on a BMS.
+            continue
+        # An A/B or L/R suffix alone does not turn two channels into a pair.
+        if any(mate in names for mate in _special_pair_mates(key)) or (
+            _has_complementary_mate(key, names)
+            and roles.get(net) != "usb_control"
+            and (
+                classify_high_speed_net_name(key, board_net_names=names)
+                or (info.is_high_speed and not info.high_speed_inferred)
+            )
+        ):
+            result.add(net)
+    return frozenset(result)
+
+
 def is_high_speed_net(
     net_name: str,
     board: BoardGeometry | None = None,
