@@ -28,10 +28,14 @@ def test_me6211_absolute_ratings_and_template_design_limit():
     resolved = resolve_component_thermal_spec(c.footprint_name, spec_match=spec, component=c)
     assert resolved.theta_ja_c_per_w == 210
     assert resolved.theta_ja_provenance["source"] == "datasheet_catalog"
-    assert resolved.tj_max_c == 125
-    assert resolved.tj_max_provenance["source"] == "package_template"
-    assert resolved.theta_jb_provenance["source"] == "package_template"
-    assert resolved.theta_jc_top_provenance["source"] == "package_template"
+    # V1 + V6: theta_JA-only & abs_max-only part must NOT fabricate 2R or operating Tj_max
+    assert resolved.thermal_model_status == "theta_ja_only_no_2r"
+    assert resolved.pad_heat_only is True
+    assert resolved.theta_jb_c_per_w is None
+    assert resolved.theta_jc_top_c_per_w is None
+    assert resolved.tj_max_c is None
+    assert resolved.abs_max_c == 150.0
+    assert resolved.temp_limit_status == "abs_max_only"
 
 
 def test_stm32_suffix_6_temperature_grade():

@@ -764,10 +764,37 @@ def _contact_pads(pads: Sequence[Pad], layer: str, layers: Sequence[str]) -> lis
     return selected
 
 
+_MECHANICAL_PIN_RE = re.compile(
+    r"^(?:MH\d*|MOUNT\d*|SHIELD\d*|SHELL\d*|CASE\d*|PEG\d*|NPTH\d*|FIX\d*|M\d+)$",
+    re.I,
+)
+
+
+def _is_mechanical_only_pad(pad: Any) -> bool:
+    """Return True if a pad is a non-conductive / NPTH / mechanical mounting pin."""
+    if not getattr(pad, "is_conductive", True) or getattr(pad, "is_placeholder", False):
+        return True
+    pin_str = str(getattr(pad, "pin", "") or "").strip()
+    net_str = str(getattr(pad, "net", "") or "").strip()
+    if pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str:
+        return True
+    return False
+
+
 def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
-    """Preserve disconnected lands and cutouts, counting overlapping copper only once."""
+    """Preserve all physical solder contacts (EPAD/Tab + peripheral leads), excluding mechanical-only pads.
+
+    Preserves disconnected lands and cutouts, counting overlapping copper only once.
+    When an EPAD/Tab is present, peripheral electrical solder pads are retained rather than
+    discarded so heat conduction through both the EPAD/Tab and electrical leads is represented.
+    """
+    selected: list[Pad] = [p for p in pads if not _is_mechanical_only_pad(p)]
+    if epad is not None and epad not in selected and not _is_mechanical_only_pad(epad):
+        selected.append(epad)
+    if not selected and epad is not None:
+        selected = [epad]
     lands = []
-    for pad in ([epad] if epad is not None else pads):
+    for pad in selected:
         if pad.copper_polygons:
             land = shapely.union_all([_to_polygon_geom(cp) for cp in pad.copper_polygons])
         else:
@@ -782,14 +809,17 @@ def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
 
 
 def _detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | None:
-    """Detect an exposed thermal pad / tab among a component's pads, if present.
+    """Detect an exposed thermal pad or power tab among a component's pads, if present.
 
-    Requires >= 5 pins so 3/4-lead packages (e.g. SOT-89, SOT-223, TO-252) keep their
-    power/ground leads coupled together with the tab instead of isolating onto one pin.
+    Supports both >=5-lead EPAD packages (QFN/DFN/eSOP/VQFN) and 3-4-lead power tab
+    packages (SOT-89, SOT-223, TO-252/DPAK, TO-263/D2PAK) regardless of pad net
+    (GND or non-GND such as VOUT/VIN/Drain/SW). 2-pin packages (e.g. SMA diodes,
+    chip resistors) never return an EPAD.
     """
-    if len(ref_pads) < 5:
+    electrical_pads = [p for p in ref_pads if not _is_mechanical_only_pad(p)]
+    if len(electrical_pads) < 3:
         return None
-    areas = [max(float(p.width_mm), 0.0) * max(float(p.height_mm), 0.0) for p in ref_pads]
+    areas = [max(float(p.width_mm), 0.0) * max(float(p.height_mm), 0.0) for p in electrical_pads]
     max_idx = int(np.argmax(areas))
     a_max = areas[max_idx]
     if a_max <= 0.0:
@@ -801,14 +831,24 @@ def _detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | 
     if a_med <= 0.0 or a_max < 2.5 * a_med:
         return None
 
-    cand = ref_pads[max_idx]
+    cand = electrical_pads[max_idx]
     pin_str = str(getattr(cand, "pin", "") or "").strip().upper()
-    if pin_str in _effective_epad_pin_names() or pin_str == str(len(ref_pads)):
+    if pin_str in _effective_epad_pin_names():
+        return cand
+
+    # 3-4 lead power tab packages (SOT-89, SOT-223, TO-252/DPAK, TO-263):
+    # require a physically substantial tab (>= 0.8 mm^2 and >= 2.5x median lead area).
+    if len(electrical_pads) < 5:
+        if a_max >= 0.8 and a_max >= 2.5 * a_med:
+            return cand
+        return None
+
+    if pin_str == str(len(electrical_pads)):
         return cand
 
     # Check if the large pad sits near the component / pad-array centroid (center EPAD).
-    xs = [float(p.x_mm) for p in ref_pads]
-    ys = [float(p.y_mm) for p in ref_pads]
+    xs = [float(p.x_mm) for p in electrical_pads]
+    ys = [float(p.y_mm) for p in electrical_pads]
     span_x = max(xs) - min(xs)
     span_y = max(ys) - min(ys)
     cx = float(comp.x_mm) if comp is not None else 0.5 * (min(xs) + max(xs))
@@ -819,7 +859,7 @@ def _detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | 
     tol_y = max(0.35 * span_y, 0.5)
     if dx_c <= tol_x and dy_c <= tol_y:
         return cand
-    # Also accept a prominent tab (e.g. SOT-223 / DPAK) whose area is >= 4x median lead area.
+    # Also accept a prominent tab whose area is >= 4x median lead area.
     if a_max >= 4.0 * a_med and a_max >= 0.5:
         return cand
     return None
@@ -1462,10 +1502,12 @@ class CachedThermalModel:
             return np.zeros(n, dtype=np.float64), "spsolve", 0.0
         rtol = float(rtol_override if rtol_override is not None else self._spd_solver.rtol)
 
-        # Fast path for up to ~135k nodes: factor A_1 ONCE with MMD_AT_PLUS_A sparse LU, then
-        # reuse A_1^{-1} as an exact SPD preconditioner for CG on all radiation updates & self-Rth
-        # unit solves (converges to 1e-12 in 2-3 back-solves, 15x-50x faster than rebuilding AMG).
-        if self.solver in {"auto", "spsolve", "direct"} and n <= 135_000:
+        # Fast path: factor A_1 ONCE with MMD_AT_PLUS_A sparse LU, then reuse A_1^{-1} as
+        # an exact SPD preconditioner for CG on all radiation updates & self-Rth unit solves.
+        # In "auto" mode, cap direct LU at 45k nodes so 4L/6L ~100k-node meshes route directly
+        # to Ruge-Stuben AMG (avoiding O(n^2) 3D fill-in while solving the exact same matrix).
+        lu_limit = 45_000 if self.solver == "auto" else 135_000
+        if self.solver in {"auto", "spsolve", "direct"} and n <= lu_limit:
             rebuilt_lu = False
             if self._lu_factor is None or self._lu_shape != matrix.shape:
                 try:

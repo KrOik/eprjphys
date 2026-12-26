@@ -67,9 +67,10 @@ def test_epad_uses_actual_polygon_and_cutouts():
     device = DevicePowerIntent(refdes="U1", dissipation_w=0.001, package_family="QFN-4x4-EP")
     (source,) = extract_device_heat_sources_from_board(board, intent=PowerIntent(devices=[device]))
     land = shapely.from_wkb(source.contact_wkb_hex)
-    assert land.area == pytest.approx(8.0)
+    # EPAD (8.0 mm^2 with center cutout) + 4 peripheral electrical leads (4 * 0.09 = 0.36 mm^2)
+    assert land.area == pytest.approx(8.36)
     assert not land.contains(shapely.Point(2.5, 2.5))
-    assert not land.contains(shapely.Point(1, 0.5))
+    assert land.contains(shapely.Point(1, 0.5))
 
 
 def test_hot_board_feeds_bare_package_without_clipping():

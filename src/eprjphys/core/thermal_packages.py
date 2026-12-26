@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from .component_catalog import make_provenance
 from .ota_registry import get_ota_domain
-from .thermal_ratings import rating_for
+from .thermal_ratings import evidence_for, rating_for
 
 if TYPE_CHECKING:
     from .ir import Component
@@ -238,6 +238,18 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         source_note="Nexperia / Diodes Inc. SOD-323 (SC-76) JEDEC 2s2p typical",
     ),
     PackageThermalTemplate(
+        package_family="SOD-523",
+        aliases=("SOD523", "SOD-523F", "SC-79"),
+        theta_jb_c_per_w=110.0,
+        theta_jc_top_c_per_w=170.0,
+        theta_ja_ref_c_per_w=400.0,
+        body_size_mm=(1.2, 0.8),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=150.0,
+        source_note="Nexperia / ON Semi SOD-523 (SC-79) JEDEC 2s2p typical",
+    ),
+    PackageThermalTemplate(
         package_family="DO-214AC",
         aliases=("SMA", "DO214AC", "DO-214AC-SMA", "SMAF"),
         theta_jb_c_per_w=18.0,
@@ -285,6 +297,66 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         epad_ratio=0.0,
         default_tj_max_c=125.0,
         source_note="TI D (SOIC-8, JEDEC MS-012) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="SOIC-14",
+        aliases=("SOP-14", "SO-14", "SOIC14", "SOP14", "SOIC-14-N", "D-14"),
+        theta_jb_c_per_w=42.0,
+        theta_jc_top_c_per_w=48.0,
+        theta_ja_ref_c_per_w=88.0,
+        body_size_mm=(8.65, 3.9),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI D (SOIC-14, JEDEC MS-012) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="TSSOP-8",
+        aliases=("TSSOP8", "PW-8"),
+        theta_jb_c_per_w=72.0,
+        theta_jc_top_c_per_w=58.0,
+        theta_ja_ref_c_per_w=145.0,
+        body_size_mm=(3.0, 4.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI PW (TSSOP-8, JEDEC MO-153) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="TSSOP-14",
+        aliases=("TSSOP14", "PW-14"),
+        theta_jb_c_per_w=52.0,
+        theta_jc_top_c_per_w=44.0,
+        theta_ja_ref_c_per_w=112.0,
+        body_size_mm=(5.0, 4.4),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="TI PW (TSSOP-14, JEDEC MO-153) JEDEC 2s2p typical (SPRA953)",
+    ),
+    PackageThermalTemplate(
+        package_family="QFN-2x2-EP",
+        aliases=("QFN-8-2x2", "QFN8-2x2", "UTQFN-8", "QFN-8-EP"),
+        theta_jb_c_per_w=26.0,
+        theta_jc_top_c_per_w=68.0,
+        theta_ja_ref_c_per_w=68.0,
+        body_size_mm=(2.0, 2.0),
+        has_exposed_pad=True,
+        epad_ratio=0.32,
+        default_tj_max_c=125.0,
+        source_note="JEDEC MO-220 2x2mm QFN-8 with exposed pad, 2s2p typical",
+    ),
+    PackageThermalTemplate(
+        package_family="DFN-3x2-EP",
+        aliases=("DFN-8-3x2", "LFCSP-8-3x2", "WSON-8-3x2", "VSON-8-3x2"),
+        theta_jb_c_per_w=22.0,
+        theta_jc_top_c_per_w=56.0,
+        theta_ja_ref_c_per_w=58.0,
+        body_size_mm=(3.0, 2.0),
+        has_exposed_pad=True,
+        epad_ratio=0.35,
+        default_tj_max_c=125.0,
+        source_note="ADI CP-8-13 / JEDEC MO-229 3x2mm 8-lead DFN/LFCSP with EPAD, 2s2p typical",
     ),
     PackageThermalTemplate(
         package_family="SOIC-16",
@@ -1290,7 +1362,8 @@ _SC70_RE = re.compile(
     re.I,
 )
 _SOD123_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?123[A-Z]*|DO[-_]?219AD)(?![A-Z0-9])", re.I)
-_SOD323_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?(?:323|523)[A-Z]*|SC[-_]?76)(?![A-Z0-9])", re.I)
+_SOD523_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?523[A-Z]*|SC[-_]?79)(?![A-Z0-9])", re.I)
+_SOD323_RE = re.compile(r"(?<![A-Z0-9])(?:SOD[-_]?323[A-Z]*|SC[-_]?76)(?![A-Z0-9])", re.I)
 _DO214AC_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AC|SMA[FG]?)(?![A-Z0-9]|[-_]?[JK])", re.I)
 _DO214AA_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AA|SMB[FG]?)(?![A-Z0-9]|[-_]?J)", re.I)
 _DO214AB_RE = re.compile(r"(?<![A-Z0-9])(?:DO[-_]?214AB|SMC[FG]?)(?![A-Z0-9]|[-_]?J)", re.I)
@@ -1388,6 +1461,8 @@ def _match_qfn(
     dims = _extract_body_dims_mm(name)
     if dims is not None:
         side = max(dims)
+        if side <= 2.2:
+            return PACKAGE_TEMPLATES["QFN-2x2-EP"]
         if side <= 2.7:
             return PACKAGE_TEMPLATES["QFN-14-EP"]
         if side <= 3.5:
@@ -1412,6 +1487,8 @@ def _match_qfn(
     if pins is None and pad_count is not None:
         pins = pad_count - 1 if (has_large_center_pad or pad_count % 2 == 1) else pad_count
     if pins is not None:
+        if pins <= 8:
+            return PACKAGE_TEMPLATES["QFN-2x2-EP"]
         if pins <= 14:
             return PACKAGE_TEMPLATES["QFN-14-EP"]
         if pins <= 20:
@@ -1440,8 +1517,11 @@ def _match_dfn(
     dims = _extract_body_dims_mm(name)
     if dims is not None:
         max_dim = max(dims)
+        min_dim = min(dims)
         if max_dim <= 2.5:
             return PACKAGE_TEMPLATES["DFN-2x2-EP"]
+        if max_dim <= 3.3 and min_dim <= 2.3:
+            return PACKAGE_TEMPLATES["DFN-3x2-EP"]
         if max_dim <= 4.0:
             return PACKAGE_TEMPLATES["DFN-3x3-EP"]
         return PACKAGE_TEMPLATES["DFN-5x6-EP"]
@@ -1612,6 +1692,8 @@ def match_package_template(
         return PACKAGE_TEMPLATES["SC-70"]
     if _SOD123_RE.search(name):
         return PACKAGE_TEMPLATES["SOD-123"]
+    if _SOD523_RE.search(name):
+        return PACKAGE_TEMPLATES["SOD-523"]
     if _SOD323_RE.search(name):
         return PACKAGE_TEMPLATES["SOD-323"]
     if _DO214AB_RE.search(name):
@@ -1701,7 +1783,9 @@ def match_package_template(
             return PACKAGE_TEMPLATES["TSSOP-20-EP"]
         pins = int(m_tssop.group(1)) if m_tssop.group(1) else pad_count
         if pins is not None and pins <= 8:
-            return PACKAGE_TEMPLATES["MSOP-8"]
+            return PACKAGE_TEMPLATES["TSSOP-8"]
+        if pins is not None and 12 <= pins <= 14:
+            return PACKAGE_TEMPLATES["TSSOP-14"]
         return PACKAGE_TEMPLATES["TSSOP-16"]
 
     m_emsop = _EMSOP_RE.search(name)
@@ -1742,7 +1826,9 @@ def match_package_template(
             return PACKAGE_TEMPLATES["SOP-8-EP"]
         if pins >= 18 or (pad_count is not None and pad_count >= 18):
             return PACKAGE_TEMPLATES["SOIC-20"]
-        if pins >= 12 or (pad_count is not None and pad_count >= 12):
+        if 12 <= pins <= 14:
+            return PACKAGE_TEMPLATES["SOIC-14"]
+        if pins >= 15 or (pad_count is not None and pad_count >= 15):
             return PACKAGE_TEMPLATES["SOIC-16"]
         return PACKAGE_TEMPLATES["SOIC-8"]
 
@@ -1869,6 +1955,17 @@ class ResolvedThermalSpec:
     template: PackageThermalTemplate | None = None
     theta_jb_provenance: dict[str, Any] | None = None
     theta_jc_top_provenance: dict[str, Any] | None = None
+    # Five-dimensional independent status & traceable evidence fields (V1-V6)
+    identity_status: str = "footprint_only_unknown_mpn"
+    thermal_model_status: str = "template_estimate"
+    temp_limit_status: str = "template_default_estimate"
+    temp_type: str = "junction"
+    operating_max_c: float | None = None
+    abs_max_c: float | None = None
+    pad_heat_only: bool = False
+    fallback_reason: str | None = None
+    evidence_sources: tuple[dict[str, Any], ...] = ()
+    adoption_conditions: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1887,16 +1984,26 @@ class ResolvedThermalSpec:
             "theta_jb_provenance": self.theta_jb_provenance,
             "theta_jc_top_provenance": self.theta_jc_top_provenance,
             "tj_max_provenance": self.tj_max_provenance,
+            "identity_status": self.identity_status,
+            "thermal_model_status": self.thermal_model_status,
+            "temp_limit_status": self.temp_limit_status,
+            "temp_type": self.temp_type,
+            "operating_max_c": self.operating_max_c,
+            "abs_max_c": self.abs_max_c,
+            "pad_heat_only": self.pad_heat_only,
+            "fallback_reason": self.fallback_reason,
+            "evidence_sources": list(self.evidence_sources),
+            "adoption_conditions": list(self.adoption_conditions),
         }
 
 
 _DATASHEET_2R_OVERRIDES: dict[str, tuple[float, float, float]] = {
     # canonical_prefix: (theta_jb_c_per_w, theta_jc_top_c_per_w, theta_ja_c_per_w)
+    # Verified against manufacturer datasheets; fabricated AD9959 & FT2232 entries removed.
     "TPS7A47": (10.7, 25.0, 32.1),
     "TPS7A33": (8.5, 29.5, 34.4),
-    "USB7206": (6.5, 8.0, 19.5),
-    "AD9959": (13.0, 7.6, 23.8),
-    "ISOUSB211": (15.4, 30.2, 49.4),
+    "USB7206": (9.0, 1.3, 19.0),  # Microchip DS00003388 Table 9-1 (VQFN-100 12x12mm)
+    "ISOUSB211": (19.0, 13.9, 44.2),  # TI SLVSEJ9 DPR SSOP-28
     "MP2980": (19.0, 9.0, 42.0),
     "BSC059N04": (2.0, 22.0, 50.0),
     "LM5069": (64.0, 42.0, 125.0),
@@ -1908,7 +2015,6 @@ _DATASHEET_2R_OVERRIDES: dict[str, tuple[float, float, float]] = {
     "MAX5980": (10.0, 18.0, 29.0),
     "LM74800": (31.5, 45.0, 60.9),
     "LM74700": (45.8, 85.0, 189.8),
-    "FT2232": (22.0, 15.0, 61.6),
     "TMC2209": (12.0, 18.0, 30.0),
     "IP2368": (12.0, 18.0, 28.0),
 }
@@ -1994,29 +2100,102 @@ def resolve_component_thermal_spec(
     ds_theta_jc = thermal_meta.get("theta_jc_top_c_per_w") if thermal_meta else None
     ds_tj_max = thermal_meta.get("tj_max_c") if thermal_meta else None
     rating = rating_for(component) if component is not None else {}
+    ev = evidence_for(component) if component is not None else None
+
+    # Track five-dimensional independent status and V1-V6 metadata
+    identity_status = "footprint_only_unknown_mpn"
+    if ev is not None:
+        identity_status = str(ev.get("identity_status") or "exact_mpn_verified")
+    elif rating.get("rating_source"):
+        identity_status = "exact_mpn_verified"
+    elif spec_match is not None:
+        identity_status = "family_matched_suffix_unknown"
+
+    is_passive_ev = bool(ev.get("is_passive")) if ev is not None else False
+    temp_type = str(ev.get("temp_type") or ("body" if is_passive_ev else "junction")) if ev is not None else "junction"
+    operating_max_c: float | None = None
+    abs_max_c: float | None = None
+    ev_sources: tuple[dict[str, Any], ...] = tuple(ev.get("sources") or ()) if ev is not None else ()
+    adoption_conds: tuple[str, ...] = tuple(ev.get("adoption_conditions") or ()) if ev is not None else ()
+    fallback_reason: str | None = (ev.get("fallback_reason") if ev is not None else None)
+    theta_ja_only_v1 = False
+
+    # Layer verified exact-MPN evidence DB first (highest fidelity)
+    if ev is not None:
+        ev_tm_status = str(ev.get("thermal_model_status") or "")
+        if ev.get("theta_ja_c_per_w") is not None:
+            ds_theta_ja = float(ev["theta_ja_c_per_w"])
+        if ev_tm_status == "manufacturer_verified":
+            if ev.get("theta_jb_c_per_w") is not None:
+                ds_theta_jb = float(ev["theta_jb_c_per_w"])
+            if ev.get("theta_jc_top_c_per_w") is not None:
+                ds_theta_jc = float(ev["theta_jc_top_c_per_w"])
+            spec_conf = "high"
+        elif ev_tm_status == "theta_ja_only_no_2r":
+            # V1: theta_JA-only parts MUST NOT be decomposed into 2R
+            ds_theta_jb = None
+            ds_theta_jc = None
+            theta_ja_only_v1 = True
+            fallback_reason = fallback_reason or (
+                "Manufacturer datasheet provides theta_JA only; 2R decomposition prohibited (V1); "
+                "use pad_heat_only for board temperature evaluation."
+            )
+            spec_conf = "high"
+        if ev.get("operating_max_c") is not None and ev.get("temp_limit_status") != "abs_max_only":
+            operating_max_c = float(ev["operating_max_c"])
+        if ev.get("abs_max_c") is not None:
+            abs_max_c = float(ev["abs_max_c"])
+        if not is_passive_ev and temp_type == "junction":
+            ds_tj_max = operating_max_c
+        else:
+            # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
+            ds_tj_max = None
+
     if rating.get("theta_ja_datasheet") is not None:
         ds_theta_ja = rating["theta_ja_datasheet"]
-        # Absolute maximum junction temperature is never a design target.
-        ds_tj_max = rating["tj_operating_max_c"]
+        # Absolute maximum junction temperature is never a design target (V6).
+        if not is_passive_ev:
+            if rating.get("tj_operating_max_c") is not None:
+                operating_max_c = float(rating["tj_operating_max_c"])
+                ds_tj_max = operating_max_c
+            else:
+                ds_tj_max = None
+            if rating.get("tj_abs_max_c") is not None:
+                abs_max_c = float(rating["tj_abs_max_c"])
         spec_conf = "high"
 
-    norm_spec = re.sub(r"[^A-Z0-9]+", "", spec_name.upper())
-    for prefix, (ov_jb, ov_jc, ov_ja) in _DATASHEET_2R_OVERRIDES.items():
-        if norm_spec.startswith(prefix):
-            if ds_theta_jb is None:
-                ds_theta_jb = ov_jb
-            if ds_theta_jc is None:
-                ds_theta_jc = ov_jc
-            if ds_theta_ja is None:
-                ds_theta_ja = ov_ja
-            break
+    # Only apply family 2R overrides when not blocked by V1 theta_ja_only evidence
+    if not theta_ja_only_v1 and not is_passive_ev:
+        norm_spec = re.sub(r"[^A-Z0-9]+", "", spec_name.upper())
+        for prefix, (ov_jb, ov_jc, ov_ja) in _DATASHEET_2R_OVERRIDES.items():
+            if norm_spec.startswith(prefix):
+                if ds_theta_jb is None:
+                    ds_theta_jb = ov_jb
+                if ds_theta_jc is None:
+                    ds_theta_jc = ov_jc
+                if ds_theta_ja is None:
+                    ds_theta_ja = ov_ja
+                break
 
-    if tpl is None and ds_theta_ja is None and ds_tj_max is None:
+    # V1 guardrail: if exact manufacturer rating gave ONLY theta_ja (no verified 2R), forbid template 2R
+    if (
+        not is_passive_ev
+        and rating.get("theta_ja_datasheet") is not None
+        and ds_theta_jb is None
+        and ds_theta_jc is None
+    ):
+        theta_ja_only_v1 = True
+        fallback_reason = fallback_reason or (
+            "Manufacturer datasheet provides theta_JA only; 2R decomposition prohibited (V1); "
+            "use pad_heat_only for board temperature evaluation."
+        )
+
+    if tpl is None and ds_theta_ja is None and ds_tj_max is None and operating_max_c is None and abs_max_c is None:
         return None
 
     cite = f"{spec_name} ({spec_ref})" if spec_ref else (spec_name or "datasheet catalog")
     if rating.get("rating_source"):
-        cite = f"{rating['rating_source']} ({rating['rating_url']})"
+        cite = f"{rating['rating_source']} ({rating['rating_url']})" if rating.get("rating_url") else str(rating["rating_source"])
 
     if ds_theta_ja is not None:
         theta_ja = float(ds_theta_ja)
@@ -2026,7 +2205,7 @@ def resolve_component_thermal_spec(
             spec_conf,
             f"{cite}: theta_ja={theta_ja:g} C/W",
         )
-    elif tpl is not None:
+    elif tpl is not None and not is_passive_ev:
         theta_ja = float(tpl.theta_ja_ref_c_per_w)
         theta_ja_prov = make_provenance(
             theta_ja,
@@ -2038,14 +2217,37 @@ def resolve_component_thermal_spec(
         theta_ja = None
         theta_ja_prov = None
 
-    if ds_tj_max is not None:
+    if is_passive_ev:
+        # V3: passives/connectors have body/terminal/hotspot limits, NEVER tj_max_c
+        tj_max = None
+        tj_max_prov = None
+        temp_limit_status = (
+            str(ev.get("temp_limit_status"))
+            if ev is not None and ev.get("temp_limit_status")
+            else ("passive_rating_verified" if operating_max_c is not None else "unknown")
+        )
+    elif ds_tj_max is not None:
         tj_max = float(ds_tj_max)
+        if operating_max_c is None:
+            operating_max_c = tj_max
         tj_max_prov = make_provenance(
             tj_max,
             "datasheet_catalog",
             spec_conf,
             f"{cite}: Tj_max={tj_max:g} C",
         )
+        if ev is not None and ev.get("temp_limit_status"):
+            temp_limit_status = str(ev.get("temp_limit_status"))
+        elif rating.get("tj_operating_max_c") is not None and identity_status == "exact_mpn_verified":
+            temp_limit_status = "suffix_verified_operating"
+        else:
+            # V5/V6: family-matched or unknown-suffix parts must never claim suffix_verified_operating
+            temp_limit_status = "template_default_estimate"
+    elif abs_max_c is not None:
+        # V6: abs_max_only must not be promoted to operating_max_c
+        tj_max = None
+        tj_max_prov = None
+        temp_limit_status = "abs_max_only"
     elif tpl is not None:
         tj_max = float(tpl.default_tj_max_c)
         tj_max_prov = make_provenance(
@@ -2054,20 +2256,47 @@ def resolve_component_thermal_spec(
             "medium",
             f"Package template {tpl.package_family}: design limit Tj={tj_max:g} C",
         )
+        temp_limit_status = "template_default_estimate"
     else:
         tj_max = None
         tj_max_prov = None
+        temp_limit_status = "unknown"
 
-    theta_jb = (
-        float(ds_theta_jb)
-        if ds_theta_jb is not None
-        else (float(tpl.theta_jb_c_per_w) if tpl is not None else None)
-    )
-    theta_jc_top = (
-        float(ds_theta_jc)
-        if ds_theta_jc is not None
-        else (float(tpl.theta_jc_top_c_per_w) if tpl is not None else None)
-    )
+    # Compute 2R parameters honoring V1 & V3
+    if is_passive_ev:
+        theta_jb = None
+        theta_jc_top = None
+        pad_heat_only = True
+        thermal_model_status = "passive_body_model"
+    elif theta_ja_only_v1:
+        theta_jb = None
+        theta_jc_top = None
+        pad_heat_only = True
+        thermal_model_status = "theta_ja_only_no_2r"
+    elif ds_theta_jb is not None and ds_theta_jc is not None:
+        theta_jb = float(ds_theta_jb)
+        theta_jc_top = float(ds_theta_jc)
+        pad_heat_only = False
+        thermal_model_status = "manufacturer_verified"
+    else:
+        theta_jb = (
+            float(ds_theta_jb)
+            if ds_theta_jb is not None
+            else (float(tpl.theta_jb_c_per_w) if tpl is not None else None)
+        )
+        theta_jc_top = (
+            float(ds_theta_jc)
+            if ds_theta_jc is not None
+            else (float(tpl.theta_jc_top_c_per_w) if tpl is not None else None)
+        )
+        pad_heat_only = theta_jb is None or theta_jc_top is None
+        thermal_model_status = "template_estimate" if (theta_jb is not None and theta_jc_top is not None) else "pad_heat_only"
+        if thermal_model_status == "template_estimate" and fallback_reason is None:
+            fallback_reason = (
+                f"No manufacturer 2R model; using generic JEDEC {tpl.package_family} template estimate"
+                if tpl is not None
+                else "No manufacturer 2R model"
+            )
 
     def resistance_provenance(
         value: float | None, from_catalog: bool, label: str
@@ -2087,7 +2316,8 @@ def resolve_component_thermal_spec(
     jc_prov = resistance_provenance(theta_jc_top, ds_theta_jc is not None, "theta_jc_top")
     # Preserve the legacy summary source for theta_ja; 2R fields have independent origins.
     summary = theta_ja_prov or tj_max_prov
-    assert summary is not None
+    summary_source = summary["source"] if summary is not None else ("datasheet_catalog" if ev is not None else "package_template")
+    summary_conf = summary["confidence"] if summary is not None else ("high" if ev is not None else "medium")
     origins: dict[str, list[str]] = {}
     for label, prov in (
         ("theta_ja", theta_ja_prov),
@@ -2103,9 +2333,11 @@ def resolve_component_thermal_spec(
         if origin == "package_template" and tpl is not None:
             reference = f"package template {tpl.package_family}"
         basis_parts.append(f"{', '.join(fields)}: {reference}")
+    if not basis_parts and fallback_reason:
+        basis_parts.append(fallback_reason)
 
     return ResolvedThermalSpec(
-        package_family=tpl.package_family if tpl is not None else None,
+        package_family=tpl.package_family if tpl is not None else (ev.get("canonical_package") if ev else None),
         theta_ja_c_per_w=theta_ja,
         theta_jb_c_per_w=theta_jb,
         theta_jc_top_c_per_w=theta_jc_top,
@@ -2113,12 +2345,22 @@ def resolve_component_thermal_spec(
         body_size_mm=tpl.body_size_mm if tpl is not None else None,
         has_exposed_pad=bool(tpl.has_exposed_pad) if tpl is not None else False,
         epad_ratio=float(tpl.epad_ratio) if tpl is not None else 0.0,
-        source=summary["source"],
-        confidence=summary["confidence"],
+        source=summary_source,
+        confidence=summary_conf,
         basis="; ".join(basis_parts),
         theta_ja_provenance=theta_ja_prov,
         theta_jb_provenance=jb_prov,
         theta_jc_top_provenance=jc_prov,
         tj_max_provenance=tj_max_prov,
         template=tpl,
+        identity_status=identity_status,
+        thermal_model_status=thermal_model_status,
+        temp_limit_status=temp_limit_status,
+        temp_type=temp_type,
+        operating_max_c=operating_max_c,
+        abs_max_c=abs_max_c,
+        pad_heat_only=pad_heat_only,
+        fallback_reason=fallback_reason,
+        evidence_sources=ev_sources,
+        adoption_conditions=adoption_conds,
     )
