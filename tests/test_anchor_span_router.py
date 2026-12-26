@@ -875,9 +875,18 @@ def test_type_c_pin_selection_resolves_by_net_and_diagnoses_invalid_pin():
     pos = plan.patches[0].params["tracks_mm"][0]
     assert pos["net"] == "USB_DP" and pos["lines_mm"][-1][2:] == [20.0, 20.4]
     assert plan.patches[0].params["diff_pair"]["neg_net"] == "USB_DM"
+    per_net = {row["net"]: row for row in plan.search["pad_coverage"]["nets"]}
+    assert per_net["USB_DP"]["groups"] == [["U1.1", "USBC1.B6"], ["USBC1.A6"]]
+    assert per_net["USB_DM"]["groups"] == [["U1.2", "USBC1.B7"], ["USBC1.A7"]]
+    assert all(r["status"] == "split" for r in per_net.values())
+    assert not board.traces
+    one_face = replace(board, pads=board.pads[:4])
+    direct = plan_anchor_routes(one_face, replace(cfg, spans=(spec,)))
+    assert all(r["status"] == "connected" for r in direct.search["pad_coverage"]["nets"])
     for bad in ("USBC1.B6,USBC1.B9", "USBC1.B6,USBC1.A6", "USBC1.B6,U1.2"):
         plan = plan_anchor_routes(board, replace(cfg, spans=(replace(spec, end_endpoint=bad),)))
         assert plan.status == "blocked" and not plan.patches
+        assert "pad_coverage" not in plan.search
         assert plan.search["stop_reason"] == "invalid_endpoint_or_anchor"
         assert plan.search["attempts"] == 1 and "USBC1.B7" in plan.blocked_reason
 
@@ -989,7 +998,8 @@ def test_rule_feedback_routes_around_reported_location(monkeypatch):
 
     obstacle = Point(14.0, 20.0)
 
-    def check(board, nets):
+    def check(board, nets, pairs):
+        assert any((p, n) == ("USB_DP", "USB_DM") for _, p, n in pairs)
         nearby = any(
             LineString([t.start_mm, t.end_mm]).distance(obstacle) < 0.45 for t in board.traces
         )

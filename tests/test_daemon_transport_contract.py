@@ -113,6 +113,36 @@ def test_daemon_and_health_share_identity_and_drain_admission(bridge):
     assert bridge.life.stopping
 
 
+def test_auto_rollover_defers_before_drain_for_unlisted_request(bridge, monkeypatch, tmp_path):
+    cfg = daemon.DaemonConfig(port=bridge.port)
+    scheduled = []
+    monkeypatch.setattr(
+        daemon, "schedule_deferred_rollover", lambda cfg, **kw: scheduled.append(kw)
+    )
+    with bridge.track_active_request():
+        with pytest.raises(daemon.DaemonStopRefusedError) as exc:
+            daemon.ensure_daemon(
+                cfg, expected_abi="fresh", defer_if_busy=True, runtime_dir=tmp_path
+            )
+        assert exc.value.code == "DAEMON_BUSY"
+        assert len(scheduled) == 1
+        assert scheduled[0]["expected_instance"] == daemon.status(cfg).payload["instance_id"]
+        assert not bridge.draining
+        assert _call(bridge, "/health")[1]["lifecycle_state"] == "READY"
+
+
+def test_deferred_watcher_does_not_reclaim_unlisted_request(bridge, monkeypatch, tmp_path):
+    cfg = daemon.DaemonConfig(port=bridge.port)
+    monkeypatch.setattr(daemon, "ensure_daemon", lambda *a, **kw: pytest.fail("unexpected switch"))
+    with bridge.track_active_request():
+        result = daemon._run_deferred_rollover_loop(
+            cfg, target_abi="fresh", expected_instance=daemon.status(cfg).payload["instance_id"],
+            poll_interval_s=0.04, max_wait_s=0.6, stuck_timeout_s=0.2, runtime_dir=tmp_path,
+        )
+        assert result["reason"] == "timeout"
+        assert not bridge.draining
+
+
 def test_retry_after_interrupted_rollover_cancels_detached_read(bridge, monkeypatch):
     from eprjphys.core.vault_crypto import vault_key_scope
     from eprjphys.server.jobs import JobRejectedError
@@ -282,6 +312,7 @@ def test_stdio_autostart_preserves_extra_args(monkeypatch):
     captured = []
 
     def capture(cfg, **kwargs):
+        assert kwargs["defer_if_busy"] is True
         captured.append(daemon.build_daemon_command(cfg))
         raise daemon.DaemonError("captured")
 
@@ -888,3 +919,28 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
     del lock_a, lock_b
     gc.collect()
     assert len(srv._key_locks) == 0
+
+
+def test_partial_upload_blocks_switch_only_until_io_timeout(bridge, monkeypatch):
+    from eprjphys.server.bridge.handler import _BridgeRequestHandler
+
+    monkeypatch.setattr(_BridgeRequestHandler, "post_io_timeout_s", 0.5)
+    cfg = daemon.DaemonConfig(port=bridge.port)
+    with socket.create_connection(bridge.server_address, timeout=3) as conn:
+        conn.sendall(
+            b"POST /api/v1/analyze HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 25\r\n\r\n{"
+        )
+        deadline = time.monotonic() + 2
+        while not bridge.is_busy_for_upgrade() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert bridge.is_busy_for_upgrade()
+        assert not bridge.scheduler.snapshot()["items"]
+        with pytest.raises(daemon.DaemonStopRefusedError):
+            daemon.stop(cfg, wait_offline=False)
+        assert b"400" in conn.recv(1024).splitlines()[0]
+    deadline = time.monotonic() + 2
+    while bridge.is_busy_for_upgrade() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not bridge.is_busy_for_upgrade()
+    assert daemon.status(cfg).payload["lifecycle_state"] == "READY"

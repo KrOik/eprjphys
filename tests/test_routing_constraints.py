@@ -100,6 +100,19 @@ def switches():
     return b, pl
 
 
+def test_corridor_uses_canonical_physical_faces_without_fabrication_contours():
+    b, _ = switches()
+    for name, face in (("Top Layer", "F"), ("Bottom Layer", "B")):
+        b.pads = [replace(p, layer=name) for p in b.pads]
+        rows = corridors(LayoutContext(b), {"returns": []}, {}, [("Q31", "Q57")])
+        assert len(rows) == 1 and rows[0]["face"] == face
+        assert rows[0]["status"] == "review"
+        assert [item["ref"] for item in rows[0]["intrusions"]] == ["U41"]
+    b.pads[0] = replace(b.pads[0], layer="Top Layer")
+    (row,) = corridors(LayoutContext(b), {"returns": []}, {}, [("Q31", "Q57")])
+    assert row["status"] == "unchecked" and row["reason"] == "no common component face"
+
+
 def test_derived_corridor_and_lock():
     b, pl = switches()
     q = {
@@ -160,6 +173,61 @@ def test_automatic_shield_and_true_lands_not_surrogate_barrels():
     )
     with pytest.raises(ValueError):
         audit(b, space_options={"isolate": [pair, pair]})
+
+
+@pytest.mark.parametrize(
+    ("x", "status", "gap"), [(6, "unchecked", 5), (1.4, "blocked", 0.4), (0.5, "blocked", 0)]
+)
+def test_off_board_lands_do_not_certify_or_mask_board_clearance(x, status, gap):
+    b = base()
+    b.pads = [
+        Pad("J1", "1", "A", "F.Cu", 0, 0, 1, 1),
+        Pad("J2", "1", "B", "F.Cu", x, 0, 1, 1),
+        Pad("C1", "1", "A", "F.Cu", 25, 0, 1, 1),
+        Pad("C1", "2", "B", "F.Cu", 27, 0, 1, 1),
+    ]
+    result = audit(b, space_options={"isolate": [["A", "B", 0.8]]})
+    row = result["functional_space"]["isolation"][0]
+    assert row["status"] == status
+    assert row["minimum_mm"] == pytest.approx(gap)
+    assert row["coverage_issues"] == ["off_board_copper"]
+    if status == "unchecked":
+        assert "isolation/A/B" in result["functional_unknown"]
+        assert row["unclipped_witness"]["gap_mm"] == 1
+    else:
+        assert "space_limit/isolation/A/B" in result["functional_findings"]
+
+
+@pytest.mark.parametrize("cutout", [True, False])
+def test_clearance_requires_measurable_copper_inside_board(cutout):
+    b = base()
+    hole = ((-1, -1), (4, -1), (4, 4), (-1, 4))
+    b.outline = replace(b.outline, cutouts_mm=(hole,)) if cutout else None
+    b.traces = [TraceSegment(net, "F.Cu", (0, y), (3, y), 0.2) for net, y in [("A", 0), ("B", 2)]]
+    result = audit(b, space_options={"isolate": [["A", "B", 0.8]]})
+    row = result["functional_space"]["isolation"][0]
+    assert row["status"] == "unchecked"
+    assert row["minimum_mm"] is None and not row["layers"]
+    assert row["unclipped_witness"]["gap_mm"] == pytest.approx(1.8)
+    assert ("off_board_copper" if cutout else "missing_board_outline") in row["coverage_issues"]
+
+
+@pytest.mark.parametrize("source", ["fill", "via", "placeholder"])
+def test_clearance_incomplete_even_with_a_valid_on_board_witness(source):
+    b = base()
+    b.traces = [TraceSegment(net, "F.Cu", (0, y), (3, y), 0.2) for net, y in [("A", 0), ("B", 2)]]
+    if source == "fill":
+        b.polygons = [CopperPolygon("A", "F.Cu", ((25, 0), (26, 0), (26, 1), (25, 1)))]
+    elif source == "via":
+        b.vias = [Via("A", 25, 0, 0.3, 0.6, "F.Cu", "B.Cu")]
+    else:
+        b.pads = [Pad("R1", "1", "A", "F.Cu", 0, 2, 1, 1, is_placeholder=True)]
+    result = audit(b, space_options={"isolate": [["A", "B", 0.8]]})
+    row = result["functional_space"]["isolation"][0]
+    assert row["status"] == "unchecked"
+    assert row["minimum_mm"] == pytest.approx(1.8)
+    issue = "placeholder_pad" if source == "placeholder" else "off_board_copper"
+    assert row["coverage_issues"] == [issue]
 
 
 def test_disconnected_return_does_not_mask_missing_copper():
@@ -263,7 +331,9 @@ def _isolated_domain_board(*, include_shield=False):
         TraceSegment("GND", "F.Cu", (8.0, 1.0), (9.5, 1.0), 0.2),
     ]
     # Unattached isolated secondary copper island (e.g. sub-regulator rail with no fitted pads).
-    b.polygons = [CopperPolygon("AUX_V", "F.Cu", ((11.0, -0.5), (13.0, -0.5), (13.0, 1.5), (11.0, 1.5)))]
+    b.polygons = [
+        CopperPolygon("AUX_V", "F.Cu", ((11.0, -0.5), (13.0, -0.5), (13.0, 1.5), (11.0, 1.5)))
+    ]
     if include_shield:
         b.components.append(Component("J2", "conn", "F.Cu", 9.5, 4.0, value="Conn_Shielded"))
         b.pads.extend(
@@ -275,6 +345,18 @@ def _isolated_domain_board(*, include_shield=False):
         )
         b.traces.append(TraceSegment("SHLD", "F.Cu", (8.0, 9.0), (11.0, 9.0), 0.2))
     return b
+
+
+@pytest.mark.parametrize(
+    ("label", "isolated"),
+    [("ISO DC/DC", True), ("DC/DC", False), ("NON-ISO DC/DC", False), ("ISO_CTRL", False)],
+)
+def test_converter_barrier_description_with_guard_return(label, isolated):
+    b = _isolated_domain_board()
+    b.components[0] = replace(b.components[0], value=label, pin_functions={})
+    pairs = {tuple(r["nets"]) for r in audit(b)["functional_space"]["isolation"]}
+    assert (("PRI_V", "SEC_V") in pairs) == isolated
+    assert (("EARTH", "PRI_V") in pairs) != isolated
 
 
 def test_isolated_converter_domains_exclude_same_side_and_cover_secondary():

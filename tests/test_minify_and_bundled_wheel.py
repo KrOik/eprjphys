@@ -143,6 +143,13 @@ def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
             assert "AGENT-SETUP.md" in snames
             assert "skills/eprjphys/SKILL.md" in snames
             assert "skills/eprjphys/tool-contract.md" in snames
+            expected = {
+                path.relative_to(REPO_ROOT).as_posix(): path.read_bytes()
+                for path in (REPO_ROOT / "skills/eprjphys").rglob("*.md")
+            }
+            assert sorted(n for n in szf.namelist() if n.startswith("skills/")) == sorted(expected)
+            for name, content in expected.items():
+                assert szf.read(name) == content, name
             assert "mcp/server.json" in snames
             packages = json.loads(szf.read("mcp/server.json"))["packages"]
             http = json.loads(szf.read("mcp/mcp-config.http.json"))["mcpServers"]["eprjphys"]

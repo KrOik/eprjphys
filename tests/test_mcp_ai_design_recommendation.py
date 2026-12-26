@@ -168,9 +168,12 @@ COMMON = dict(net="3V3", dx_mm=0.5, skip_return_path=True, limit=20)
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_proposed_routes_replay_without_retyping_or_losing_geometry():
     proposal = call("patch_propose", board_ref=demo_ref(), **COMMON)
-    routes = {p["kind"]: p for p in proposal["patches"]}
-    for kind in ("shove_trace", "widen_trace"):
-        patch = routes[kind]
+    improved = set()
+    unchanged = set()
+    for patch in proposal["patches"]:
+        kind = patch["kind"]
+        if kind not in ("shove_trace", "widen_trace"):
+            continue
         assert patch["rationale"] and patch["trace_indices"]
         answer = call("patch_preview", patch_refs=[patch["patch_ref"]], **COMMON)
         assert answer["ok"], answer
@@ -178,11 +181,16 @@ def test_proposed_routes_replay_without_retyping_or_losing_geometry():
         assert answer["applied_patch_ids"] == [patch["patch_id"]]
         assert answer["widened_traces_count"] >= 1
         assert answer["injected_vias_count"] == 0
-        assert answer["after"]["max_drop_mv"] < answer["before"]["max_drop_mv"]
+        before, after = answer["before"]["max_drop_mv"], answer["after"]["max_drop_mv"]
+        assert after <= before
+        (improved if after < before else unchanged).add(kind)
         replay = answer["preview"]["patches"][0]
         assert replay["params"] == patch["params"]
         assert replay["kind"] == kind and replay["layer"] == patch["layer"]
         assert verify_structured_dict(answer).surface == "mcp"
+    # A local width change need not affect the worst sink at this resolution.
+    assert improved == {"shove_trace", "widen_trace"}
+    assert "widen_trace" in unchanged
     other_net = call("patch_preview", patch_refs=proposal["patch_refs"], net="GND")
     assert other_net["error_code"] == "HANDLE_CONFLICT" and not other_net["ok"]
     duplicate = call("patch_preview", patch_refs=proposal["patch_refs"][:1] * 2)
@@ -443,13 +451,51 @@ def _file_hashes(*inputs):
     }
 
 
-def _two_revisions(folder):
+def _two_revisions(folder, *, full_width=False):
     """Generate two independent input fixtures. Neither is an output of an MCP edit."""
     before = _write_mini_eprj3(folder / "before.eprj3")
     after = _write_mini_eprj3(folder / "after.eprj3")
     line = before / "PCB" / "board.epcb2"
     line.write_bytes(line.read_bytes().replace(b'"width":60', b'"width":40'))
+    if not full_width:
+        # Independent drawing in mil: protect the two 40 mil lands, flare from
+        # 40 to 60 mil and keep a wide centre section. A single 60 mil LINE
+        # has a different resistance and belongs in the mismatch test below.
+        pcb = after / "PCB" / "board.epcb2"
+        rows = [row for row in pcb.read_text("utf-8").splitlines() if '"id":"l1"' not in row]
+
+        def append(kind, ticket, **params):
+            head = dict(type=kind, ticket=ticket, id=f"power{ticket}")
+            body = dict(netName="+3V3", layerId=1, **params)
+            rows.append(f"{json.dumps(head)}||{json.dumps(body)}|")
+
+        for i, (x, end, width) in enumerate([(100, 210, 40), (210, 890, 60), (890, 1000, 40)]):
+            append("LINE", 90+i, startX=x, startY=300, endX=end, endY=300, width=width)
+        edge = [(120, 20), (130, 20.74074), (140, 22.59259),
+                (160, 27.40741), (170, 29.25926), (180, 30), (210, 30)]
+        for i in range(2):
+            perimeter = edge + [(x, -h) for x, h in reversed(edge)] + [edge[0]]
+            xy = [(1100-x if i else x, 300+h) for x, h in perimeter]
+            path = [*xy[0], "L", *(v for point in xy[1:] for v in point)]
+            append("FILL", 93+i, fillStyle="SOLID", path=[path])
+        pcb.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return before, after
+
+
+@pytest.mark.usefixtures("enable_trace_widening")
+def test_full_width_edit_differs_from_pad_protected_prediction(tmp_path):
+    before, after = _two_revisions(tmp_path, full_width=True)
+    opts = dict(net="+3V3", source_refs=["J1"], sink_refs=["U1"], current_a=1.0,
+                dx_mm=0.5, skip_return_path=True)
+    trial = call("patch_preview", board_path=str(before), response_detail="full",
+                 candidate_patches=[dict(trace_index=0, target_width_mm=1.524)], **opts)
+    route = trial["preview"]["patches"][0]["params"]["routes_mm"][0]
+    assert route["widths"] == [1.016, 1.524, 1.016] and len(route["chamfers"]) == 2
+    actual = call("patch_compare", before_board_path=str(before), after_board_path=str(after),
+                  expected_whatif_ref=trial["whatif_artifact_id"], **opts)
+    delta = actual["prediction_vs_actual"]
+    assert delta["actual_delta_drop_mv"] < delta["predicted_delta_drop_mv"] < 0
+    assert delta["achievement_pct"] > 100
 
 
 @pytest.mark.usefixtures("enable_trace_widening")
@@ -705,10 +751,24 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     assert spilled["truncated"] and spilled["full_char_count"] > 24000
     assert len(json.dumps(spilled, ensure_ascii=False, separators=(",", ":")).encode()) <= 24000
     full_study = client().read_resource_json(spilled["resource_uri"])
-    assert full_study["used"] == study["budget"]
-    assert len(full_study["patches"]) == 4
-    assert "transfer.peak_ohm" in full_study["degraded_metrics"]
-    assert "loop.peak_ohm" in full_study["improved_metrics"]
+    # K is a ceiling. Adding a stitching via here worsens the joint objective.
+    recomputed = plan_joint_synthesis(
+        board, ("3V3", ["LDO1"], ["U1"], 3.3, 1.0), dict(study, dx_mm=0.5), intent=intent,
+    ).report
+    assert full_study["used"] == recomputed["used"] == {"W": 2, "M": 1, "K": 0}
+    assert full_study["patches"] == json.loads(json.dumps(recomputed["patches"]))
+    assert len(full_study["patches"]) == 3
+    assert full_study["candidate_kinds"]["add_stitching_via"] > 0
+    assert full_study["objective"] < full_study["baseline_objective"]
+    assert full_study["degraded_metrics"] == []
+    # Give return-loop improvement priority to exercise the tradeoff explicitly.
+    return_priority = plan_joint_synthesis(
+        board, ("3V3", ["LDO1"], ["U1"], 3.3, 1.0),
+        dict(study, dx_mm=0.5, weights={"transfer": 0}), intent=intent,
+    ).report
+    assert return_priority["used"] == study["budget"]
+    assert "transfer.peak_ohm" in return_priority["degraded_metrics"]
+    assert "loop.peak_ohm" in return_priority["improved_metrics"]
     assert full_study["targets_met"] is None
     steps_slice = client().read_resource_json(f"{spilled['resource_uri']}/slice/steps")
     assert isinstance(steps_slice.get("value", steps_slice), (list, dict))

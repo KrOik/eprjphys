@@ -292,3 +292,88 @@ def test_ensure_daemon_graceful_drain_and_hot_rollover_with_inflight_request(
             srv.shutdown()
             srv.server_close()
             thr.join(timeout=5.0)
+
+def test_deferred_handoff_waits_for_queue_and_reuses_port_once(tmp_path, monkeypatch):
+    from eprjphys.core.vault_crypto import vault_key_scope
+    from eprjphys.server import daemon
+
+    port = _pick_free_port()
+    cfg = DaemonConfig(port=port, poll_interval_s=0.03, start_timeout_s=6)
+    old, old_thread = _spawn_inproc_bridge_daemon(
+        port=port, abi_fingerprint="old", cache_dir=tmp_path / "old"
+    )
+    old.scheduler.capacity = 1
+    entered = [threading.Event(), threading.Event()]
+    finish = [threading.Event(), threading.Event()]
+    results = []
+    new_servers = []
+    old_instance = old.life.instance
+
+    def solve(index):
+        def compute():
+            entered[index].set()
+            assert finish[index].wait(8)
+            results.append(index)
+
+        with vault_key_scope(old.ephemeral_vault_key), old.track_active_request():
+            old.scheduler.run("panel", f"solve-{index}", compute)
+
+    def spawn(*_):
+        old_thread.join(3)
+        assert not old_thread.is_alive()
+        new_servers.append(_spawn_inproc_bridge_daemon(
+            port=port, abi_fingerprint="fresh", cache_dir=tmp_path / "fresh"
+        ))
+
+    workers = [threading.Thread(target=solve, args=(i,), daemon=True) for i in range(2)]
+    try:
+        with vault_key_scope(old.ephemeral_vault_key):
+            for _ in range(20):
+                old.scheduler.run("panel", "history", lambda: None)
+        assert len(old.scheduler.snapshot()["recent"]) == 12
+        workers[0].start()
+        assert entered[0].wait(3)
+        workers[1].start()
+        deadline = time.monotonic() + 3
+        while not old.scheduler.snapshot()["queued"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert old.scheduler.snapshot()["queued"] == 1
+        monkeypatch.setattr(daemon, "drain", lambda *_a, **_kw: pytest.fail("early drain"))
+        # Simulate a final request winning admission between status and stop.
+        real_stop = daemon.stop
+        attempts = []
+
+        def race(*args, **kwargs):
+            attempts.append(1)
+            if len(attempts) == 1:
+                with old.track_active_request():
+                    return real_stop(*args, **kwargs)
+            return real_stop(*args, **kwargs)
+
+        monkeypatch.setattr(daemon, "stop", race)
+        watcher = daemon.schedule_deferred_rollover(
+            cfg, expected_abi="fresh", expected_instance=old_instance,
+            runtime_dir=tmp_path / "runtime", spawner=spawn, poll_interval_s=0.03,
+            in_thread=True,
+        )
+        assert status(cfg).payload["lifecycle_state"] == "READY"
+        finish[0].set()
+        assert entered[1].wait(3)
+        assert not old.draining and not attempts and not new_servers
+        finish[1].set()
+        assert watcher["_done_event"].wait(10)
+        assert watcher["_result_box"]["ok"], watcher["_result_box"]
+        assert results == [0, 1] and len(attempts) == 2 and len(new_servers) == 1
+        after = status(cfg).payload
+        assert after["instance_id"] != old_instance and after["abi_fingerprint"] == "fresh"
+        assert after["lifecycle_state"] == "READY"
+    finally:
+        for gate in finish:
+            gate.set()
+        for worker in workers:
+            if worker.ident:
+                worker.join(2)
+        for server, thread in [(old, old_thread), *new_servers]:
+            if thread.is_alive():
+                server.shutdown()
+                thread.join(3)

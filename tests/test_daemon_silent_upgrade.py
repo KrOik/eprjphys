@@ -955,6 +955,296 @@ def test_execute_switch_plan_installs_atomically_and_rolls_back_on_failure(
     assert starter_calls == [staged_ok.wheel_abi]
     assert "NEW_OK = True" in (site_dir / "eprjphys" / "__init__.py").read_text("utf-8")
     assert (site_dir / "eprjphys-0.4.2.dist-info").is_dir()
+    assert (site_dir / "eprjphys-0.4.2.dist-info" / "_installed_wheel.json").is_file()
+    assert not (site_dir / "eprjphys" / "_installed_wheel.json").exists()
     assert not (site_dir / "eprjphys-0.4.1.dist-info").exists()
     assert read_installed_wheel_sha256(site_dir / "eprjphys", runtime_dir=rdir) == wheel_sha
     assert read_last_update_error(rdir) is None
+
+def test_cancelled_waiter_still_releases_reclaimed_http_request(tmp_path):
+    # No service thread. Force the waiter itself to discover the expired read.
+    with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path, quiet=True) as server:
+        entered, release = threading.Event(), threading.Event()
+        scheduler = server.scheduler
+        scheduler.capacity = 1
+
+        def run():
+            with (
+                vault_key_scope(server.ephemeral_vault_key),
+                server.track_active_request(),
+                pytest.raises(JobRejectedError),
+            ):
+                scheduler.run("owner", "read", lambda: (entered.set(), release.wait(5)))
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            assert entered.wait(2)
+            with scheduler.cv:
+                scheduler.running.run_deadline = time.monotonic() - 60
+            cancelled = threading.Event()
+            cancelled.set()
+            with vault_key_scope(server.ephemeral_vault_key), pytest.raises(JobRejectedError):
+                scheduler.run("waiter", "queued", lambda: None, cancel_event=cancelled)
+            assert scheduler.snapshot()["items"] == []
+            assert not server.is_busy_for_upgrade()
+            assert server.active_requests == 0
+        finally:
+            release.set()
+            worker.join(2)
+
+
+def test_live_slow_job_never_forced_out_by_watcher(bridge, tmp_path, monkeypatch):
+    cfg = daemon.DaemonConfig(port=bridge.port)
+    original = daemon.status(cfg)
+    item = dict(id="slow", state="RUNNING", lane="normal", subscribers=1, heartbeat_age_s=0)
+    probe = replace(original, payload={
+        **original.payload, "clients": {"eda": 1},
+        "jobs": {"running": 1, "queued": 0, "items": [item]},
+    })
+    monkeypatch.setattr(daemon, "status", lambda cfg: probe)
+    monkeypatch.setattr(daemon, "ensure_daemon", lambda *a, **kw: pytest.fail("forced switch"))
+    result = daemon._run_deferred_rollover_loop(
+        cfg, target_abi="next", expected_instance=probe.payload["instance_id"],
+        max_wait_s=0.5, poll_interval_s=0.03, stuck_timeout_s=0.2, runtime_dir=tmp_path,
+    )
+    assert result["reason"] == "timeout"
+
+
+def test_switch_rechecks_work_after_staging_and_recovers_spawn_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine_upgrade, "detect_install_kind", lambda *_a, **_kw: "wheel")
+    with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True) as server:
+        spawn = Mock(side_effect=OSError("cannot start helper"))
+        upg = server.upgrade_coordinator = EngineUpgradeCoordinator(
+            server, runtime_dir=tmp_path, switcher_spawner=spawn, quiet_window_s=0,
+        )
+        monkeypatch.setattr(server, "schedule_shutdown", Mock())
+        wheel, sha = _build_synthetic_wheel(version="9.9.9")
+        data = dict(target_version="9.9.9", sha256=sha,
+                    wheel_base64=base64.b64encode(wheel).decode("ascii"))
+        with server.track_active_request():
+            # busy_now was sampled while idle, before package verification.
+            assert upg.handle_upgrade(data, busy_now=False)["state"] == "DEFERRED"
+            assert not upg.tick(busy_now=False)
+            assert not server.draining
+            spawn.assert_not_called()
+        assert not upg.tick(busy_now=False)
+        assert not server.draining
+        assert upg.pending_snapshot() is None
+        assert upg.last_error_snapshot()["code"] == "UPGRADE_LAUNCH_FAILED"
+        server.schedule_shutdown.assert_not_called()
+        spawn.side_effect = None
+        assert upg.handle_upgrade(data, busy_now=False)["state"] == "SWITCHING"
+        assert server.draining
+        server.schedule_shutdown.assert_called_once()
+
+
+def test_unmocked_cross_version_execute_switch_plan_does_not_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression test: when the switcher process was imported from 0.4.1 (`daemon.__version__
+    == '0.4.1'`) and unpacks a 0.4.2 wheel, real `daemon.start` must validate `0.4.2-dev`
+    against `plan.target_version == '0.4.2'` without falsely triggering rollback!
+    """
+    monkeypatch.setattr(daemon, "__version__", "0.4.1")
+    site_dir = tmp_path / "site-packages"
+    rdir = tmp_path / "runtime"
+    (site_dir / "eprjphys").mkdir(parents=True)
+    (site_dir / "eprjphys" / "__init__.py").write_text(
+        "__version__ = '0.4.1'\nOLD_VER = True\n",
+        encoding="utf-8",
+    )
+    (site_dir / "eprjphys-0.4.1.dist-info").mkdir()
+
+    wheel_bytes, wheel_sha = _build_synthetic_wheel(version="0.4.2", extra_code="CROSS_OK = 1\n")
+    staged = verify_and_stage_wheel(
+        wheel_bytes=wheel_bytes,
+        target_version="0.4.2",
+        expected_sha256=wheel_sha,
+        staging_dir=rdir / "staging",
+    )
+    port = _pick_free_port()
+    spawned_servers: list[ThreadingHTTPServer] = []
+
+    class _UpgradedDaemonHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            payload = daemon.build_status_payload(
+                host="127.0.0.1",
+                port=port,
+                version="0.4.2-dev",
+                extra={
+                    "base_version": "0.4.2",
+                    "protocol_version": 1,
+                    "instance_id": "f" * 32,
+                    "lifecycle_state": "READY",
+                    "abi_fingerprint": staged.wheel_abi,
+                    "mcp_enabled": True,
+                    "dynamic_toolsets": True,
+                    "dynamic_toolsets_available": True,
+                    "enable_unsafe": False,
+                },
+            )
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    def _real_loopback_spawner(_cmd: Any, **_kw: Any) -> Any:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), _UpgradedDaemonHandler)
+        spawned_servers.append(srv)
+        threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
+        proc_mock = Mock()
+        proc_mock.poll.return_value = None
+        return proc_mock
+
+    monkeypatch.setattr(daemon, "_spawn_detached_process", _real_loopback_spawner)
+
+    plan = SwitchPlan(
+        host="127.0.0.1",
+        port=port,
+        old_pid=None,
+        old_create_time=None,
+        target_python="python",
+        daemon_extra_args=("--dynamic-toolsets",),
+        site_packages_dir=site_dir,
+        staged_wheel_path=staged.staged_path,
+        wheel_sha256=wheel_sha,
+        target_version="0.4.2",
+        expected_abi=staged.wheel_abi,
+        runtime_dir=rdir,
+    )
+    try:
+        # Unmocked daemon_starter_fn=None exercises real daemon.start() -> require_compatible()!
+        res = execute_switch_plan(plan, preflight_fn=lambda _py: (True, "0.4.2"))
+        assert res["ok"] is True and res["rolled_back"] is False
+        assert res["version"] == "0.4.2-dev"
+        assert "CROSS_OK = 1" in (site_dir / "eprjphys" / "__init__.py").read_text("utf-8")
+        assert (site_dir / "eprjphys-0.4.2.dist-info").is_dir()
+        assert not (site_dir / "eprjphys-0.4.1.dist-info").exists()
+    finally:
+        for srv in spawned_servers:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_detached_stdlib_switcher_never_preimports_eprjphys_and_rolls_back_cleanly(
+    tmp_path: Path,
+) -> None:
+    """Verify `_DETACHED_BOOTSTRAP_CODE` backs up & unpacks `site-packages/eprjphys` in pure
+    stdlib (`-I -P`) without importing `eprjphys` beforehand (preventing Windows `.pyd` locks),
+    and rolls back cleanly on pre-flight failure.
+    """
+    import subprocess
+    import sys
+
+    site_dir = tmp_path / "site-packages"
+    rdir = tmp_path / "runtime"
+    (site_dir / "eprjphys").mkdir(parents=True)
+    # Poison old package so if _DETACHED_BOOTSTRAP_CODE ever imported eprjphys before backup,
+    # the bootstrap process itself would crash immediately with SystemExit(99)!
+    (site_dir / "eprjphys" / "__init__.py").write_text(
+        "raise SystemExit(99)\n",
+        encoding="utf-8",
+    )
+    (site_dir / "eprjphys-0.4.1.dist-info").mkdir()
+
+    # Build a 0.4.2 wheel without http_bridge so pre-flight import fails -> rollback!
+    wheel_bytes, wheel_sha = _build_synthetic_wheel(version="0.4.2", extra_code="BROKEN = 1\n")
+    staged = verify_and_stage_wheel(
+        wheel_bytes=wheel_bytes,
+        target_version="0.4.2",
+        expected_sha256=wheel_sha,
+        staging_dir=rdir / "staging",
+    )
+    port = _pick_free_port()
+    plan = SwitchPlan(
+        host="127.0.0.1",
+        port=port,
+        old_pid=None,
+        old_create_time=None,
+        target_python=sys.executable,
+        daemon_extra_args=(),
+        site_packages_dir=site_dir,
+        staged_wheel_path=staged.staged_path,
+        wheel_sha256=wheel_sha,
+        target_version="0.4.2",
+        expected_abi=staged.wheel_abi,
+        runtime_dir=rdir,
+        start_timeout_s=2.0,
+    )
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(site_dir)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-P",
+            "-X",
+            "utf8",
+            "-c",
+            engine_upgrade._DETACHED_BOOTSTRAP_CODE,
+            str(plan_file),
+        ],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20.0,
+        check=False,
+    )
+    assert proc.returncode == 1  # rolled back cleanly, did NOT hit SystemExit(99)!
+    assert "raise SystemExit(99)" in (site_dir / "eprjphys" / "__init__.py").read_text("utf-8")
+    assert (site_dir / "eprjphys-0.4.1.dist-info").is_dir()
+    assert not (site_dir / "eprjphys-0.4.2.dist-info").exists()
+    err = read_last_update_error(rdir)
+    assert err is not None and err["code"] == "UPGRADE_INSTALL_FAILED"
+
+
+def test_mcp_stdio_tunnel_never_downgrades_newer_running_daemon(
+    bridge: BridgeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older global CLI (`0.4.1-dev`) invoked as `eprjphys mcp stdio` (`ensure_running=True`,
+    `expected_abi=None`) must never drain, kill, or downgrade a running `0.4.2` daemon.
+    """
+    import anyio
+
+    from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
+
+    real_status = daemon.status(port=bridge.port)
+    newer_status = replace(
+        real_status,
+        version="99.0.0",
+        payload={
+            **(real_status.payload or {}),
+            "version": "99.0.0",
+            "base_version": "99.0.0",
+            "abi_fingerprint": "abi1-newer-v99",
+        },
+    )
+    monkeypatch.setattr(daemon, "status", lambda _cfg: newer_status)
+    monkeypatch.setattr(daemon, "verify_listener", lambda _st: None)
+    monkeypatch.setattr(daemon, "_engine_process", lambda _st: Mock(pid=777771))
+    drain_called: list[bool] = []
+    monkeypatch.setattr(daemon, "drain", lambda *_a, **_kw: drain_called.append(True))
+
+    with pytest.raises(daemon.DaemonError) as exc_info:
+        anyio.run(
+            lambda: run_stdio_tunnel_async(
+                port=bridge.port,
+                ensure_running=True,
+                expected_abi=None,
+            )
+        )
+    assert exc_info.value.code == "DAEMON_ABI_MISMATCH"
+    assert drain_called == []
+    assert not bridge.draining

@@ -16,6 +16,7 @@ from eprjphys.solvers import (
     RebuildRequiredError,
     ReturnStudy,
 )
+from eprjphys.solvers.copper_preview import _trace_cells
 from eprjphys.solvers.field_operator import BranchResponse
 from eprjphys.solvers.gnd_return import parse_gnd_scan_config, solve_gnd_return_noise_scan
 from eprjphys.solvers.return_linear import local_inverse
@@ -43,6 +44,22 @@ def test_augmented_block_multiple_rhs_and_signed_delta(size):
         )
         np.testing.assert_allclose(trial, direct, atol=1e-9)
         assert residual < 1e-9
+
+
+@pytest.mark.parametrize("width", [0.66, 1.2])
+def test_widen_across_grid_corner_matches_rebuilt_cells(width):
+    board = board_case()
+    board.polygons.pop()
+    trace = TraceSegment("GND", "Bot", (3.5, 2.5), (14.5, 3.5), 0.25)
+    board.traces.append(trace)
+    changed = replace(board, traces=[replace(trace, width_mm=width)])
+    mesh = BoardDiscretization(board, 1.0).copper("GND")
+    rebuilt = BoardDiscretization(changed, 1.0).copper("GND")
+    actual = np.where(mesh.copper_mask, mesh.conductance_scale, 0.0)
+    for pos, scale in _trace_cells(mesh, trace, width).items():
+        actual[pos] = scale
+    expected = np.where(rebuilt.copper_mask, rebuilt.conductance_scale, 0.0)
+    np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize("widen", [False, True])
