@@ -124,7 +124,7 @@ class OtaCatalogStore:
         *,
         registry: OtaCatalogRegistry | None = None,
         max_bytes: int = MAX_OTA_CATALOG_BYTES,
-        require_signature: bool = False,
+        require_signature: bool = True,
         public_key_raw_b64: str = OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
         auto_load: bool = True,
     ) -> None:
@@ -282,8 +282,14 @@ class OtaCatalogStore:
 
         eff_sig = signature if signature is not None else pack.get("signature")
         eff_key_id = key_id if key_id is not None else pack.get("key_id")
-        must_verify = (
-            self._require_signature if require_signature is None else bool(require_signature)
+        if self._require_signature and require_signature is False:
+            raise OtaCatalogStoreError(
+                "OTA_SIGNATURE_REQUIRED",
+                "OTA catalog store requires Ed25519 signature verification; "
+                "per-call downgrade is forbidden.",
+            )
+        must_verify = self._require_signature or (
+            False if require_signature is None else bool(require_signature)
         )
 
         try:
