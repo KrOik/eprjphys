@@ -346,9 +346,10 @@ async def run_stdio_tunnel_async(
         status = await anyio.to_thread.run_sync(
             lambda: daemon.ensure_daemon(
                 cfg,
-                expected_abi=target_abi,
+                expected_abi=expected_abi,
                 check_abi=True,
                 drain_timeout_s=drain_timeout_s,
+                defer_if_busy=True,
             )
         )
     else:

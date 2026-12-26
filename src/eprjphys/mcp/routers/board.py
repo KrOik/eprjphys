@@ -1,4 +1,4 @@
-"""Declarative MCP v2 `DomainRouter` for the `board` domain (9 canonical tools).
+"""Declarative MCP v2 `DomainRouter` for the `board` domain.
 
 IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations) to this module
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
@@ -33,11 +33,17 @@ from eprjphys.mcp.schemas.board import (
     BoardHazardsRequest,
     BoardLayoutAuditRequest,
     BoardLayoutAuditResponse,
+    BoardLayoutCopyRequest,
+    BoardLayoutCopyResponse,
+    BoardLayoutToolResponse,
     BoardNeighborhoodRequest,
     BoardNeighborhoodResponse,
+    BoardPatternsRequest,
     BoardPinoutRequest,
     BoardPinoutResponse,
+    BoardPlacementOptionsRequest,
     BoardReadinessRequest,
+    BoardRouteStyleRequest,
     BoardSanityRequest,
     BoardSanityResponse,
     BoardStudyResponse,
@@ -1163,6 +1169,113 @@ def handle_board_ampacity(
     }
 
 
+def _drawing_report(req, runtime, analyze, **options):
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+        pcb_index=req.pcb_index,
+        indexed=True,
+        supports_pcb_index=True,
+    )
+    project = source.project or read_project(source.board_path, source.pcb_index)
+    report = analyze(project, **options)
+    ref = mint_and_cache_board_ref(
+        runtime,
+        project.path,
+        pcb_index=project.pcb_index,
+        board=project.board,
+        fingerprint=project.handle_revision,
+    )
+    return {"ok": True, "board_ref": ref, **report}
+
+
+@router.tool(
+    "patterns",
+    request_model=BoardPatternsRequest,
+    response_model=BoardLayoutToolResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_board_patterns(req: BoardPatternsRequest, runtime: McpRuntimeContext) -> dict[str, Any]:
+    from eprjphys.services.layout_tools import patterns
+
+    return _drawing_report(
+        req,
+        runtime,
+        patterns,
+        recipe_path=req.recipe_path,
+        limit=req.limit,
+        before_board_path=req.before_board_path,
+    )
+
+
+@router.tool(
+    "layout_copy",
+    request_model=BoardLayoutCopyRequest,
+    response_model=BoardLayoutCopyResponse,
+    toolset="patch_write",
+    lane="write",
+    read_only=False,
+    destructive=False,
+)
+def handle_board_layout_copy(req: BoardLayoutCopyRequest) -> dict[str, Any]:
+    from eprjphys.services.layout_tools import layout_copy
+
+    if Path(req.output_path).is_symlink():
+        raise ValueError("Choose a new regular file for the layout copy.")
+    output = validate_output_path(req.output_path, allowed_suffixes=(".epro2",))
+    return layout_copy(Path(req.board_path), Path(req.plan_path), output)
+
+
+@router.tool(
+    "route_style",
+    request_model=BoardRouteStyleRequest,
+    response_model=BoardLayoutToolResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_board_route_style(
+    req: BoardRouteStyleRequest, runtime: McpRuntimeContext
+) -> dict[str, Any]:
+    from eprjphys.services.layout_tools import route_style
+
+    return _drawing_report(
+        req,
+        runtime,
+        route_style,
+        limit=req.limit,
+        fragment_mm=req.fragment_mm,
+        diagonal_mm=req.diagonal_mm,
+        before_board_path=req.before_board_path,
+        before_pcb_index=req.before_pcb_index,
+    )
+
+
+@router.tool(
+    "placement_options",
+    request_model=BoardPlacementOptionsRequest,
+    response_model=BoardLayoutToolResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_board_placement_options(
+    req: BoardPlacementOptionsRequest, runtime: McpRuntimeContext
+) -> dict[str, Any]:
+    from eprjphys.services.layout_tools import placement_options
+
+    return _drawing_report(
+        req,
+        runtime,
+        placement_options,
+        ref=req.ref,
+        center_mm=req.center_mm,
+        gap_mm=req.gap_mm,
+        pairs=[pair.model_dump() for pair in req.pairs] if req.pairs else None,
+    )
+
+
 @router.tool(
     "layout_audit",
     request_model=BoardLayoutAuditRequest,
@@ -1375,6 +1488,12 @@ def handle_board_layout_audit(
         else:
             result["gate"] = dict(status="unchecked", reason="run --gate before handoff")
 
+        if reports or req.drc_counts is not None:
+            from eprjphys.solvers.layout_recovery import review_iteration
+
+            result["recovery"] = review_iteration(
+                result, reports[0] if req.baseline else None, drc_counts=req.drc_counts
+            )
         if _compute_digest() != digest or (
             req.gate and path.is_file() and inputs != layout_gate.project_hashes(path, req.sheet)
         ):

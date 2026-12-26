@@ -20,13 +20,16 @@ from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, compile_
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
 from eprjphys.mcp.middleware import McpToolError, ToolCallContext, execute_tool_pipeline
 from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
-from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel, run_stdio_tunnel_async
 from eprjphys.mcp.toolsets import EprjPhysMcpServer, McpAppBuilder, ToolsetCatalog
 
 
 def __getattr__(name: str):
-    """Avoid preloading the executable module when invoked with python -m."""
+    """Keep CLI imports of project_cache independent of the routers that use board_service."""
+    if name == "ALL_DOMAIN_ROUTERS":
+        from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
+
+        return ALL_DOMAIN_ROUTERS
     if name in {
         "create_bridge_mcp_host",
         "create_mcp_server",
