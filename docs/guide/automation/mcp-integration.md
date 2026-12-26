@@ -36,18 +36,26 @@ eprjphys kit info --mcp-config stdio
 
 # 生成 Codex TOML 格式 MCP 配置
 eprjphys kit info --codex-config stdio
+
+# 仅支持 HTTP 时，选用以下任一命令
+eprjphys kit info --mcp-config http
+eprjphys kit info --codex-config http
 ```
 
 3. 将输出的 `eprjphys` 服务条目合并至客户端现有的 MCP 配置文件中（保留其他已有 MCP 服务），重载客户端完成连接。若本机守护进程使用了自定义端口（如 `49621`），在 `daemon start`、`daemon status` 与配置生成命令中同步附加 `--port 49621`。
 
-### 33.2.3.2 发现与按需启用动态工具集 {#发现与按需启用动态工具集}
+### 33.2.3.2 检索与按需调用工具 {#发现与按需启用动态工具集}
 
-动态工具集模式（默认 `/mcp/dynamic`）在初始连接时仅暴露 6 个轻量基础工具，以节省上下文窗口开销：
+**HTTP 默认使用 8 个入口。** `server.json`、扩展和配置生成器都指向 `http://127.0.0.1:49620/mcp`。默认无需私有会话头、启用工具集或刷新清单。需要全量目录时使用 `/mcp/static`，或运行 `eprjphys kit info --mcp-config http --dynamic-toolsets false`。`mcp serve-http --dynamic-toolsets false` 还能把 `/mcp` 切换为全量模式。
 
-1. 调用 `eprjphys_kit_tools` 并传入 `{"action":"list","query":"压降"}` 检索目标领域的工具集名称。
-2. 调用 `eprjphys_kit_tools` 并传入 `{"action":"enable","toolsets":["power"]}` 激活对应工具集。
-3. 客户端刷新 `tools/list` 后即可直接调用 `eprjphys_power_solve` 等专项求解工具。
-4. 若旧版配置仅显示 3 个只读探针工具，移除配置中的显式 `--profile pcb-probes` 参数或重新运行 `eprjphys kit info --mcp-config stdio` 即可恢复标准动态工具集。
+**HTTP 与 stdio 共用按需调用方式。** 其中 6 个基础工具可直接使用，另外两个入口分别列出只读工具和可能产生副作用的工具的名称。客户端即使只读取一次 `tools/list`，也能按需获取参数并完成调用。
+
+1. 知道目标名称时可直接选择入口。也可向 `eprjphys_kit_tools` 传 `{"query":"压降"}`，按候选的 `call_via` 选择入口。单个按需候选在长度允许时附带参数说明 `input_schema`，检索本身不执行任务。
+2. 仅传 `name` 可以查看参数。例如给 `eprjphys_kit_read` 传 `{"name":"eprjphys_power_solve"}`。
+3. 调用时同时传 `name` 和 `arguments`。例如，向 `eprjphys_kit_read` 传 `{"name":"eprjphys_engine_metrics","arguments":{"limit":1}}` 可查询引擎指标。无参数调用也要显式传 `arguments: {}`。写入或导出使用 `eprjphys_kit_write`，须先取得对应授权。
+若旧版配置仅显示 3 个只读探针工具，移除配置中的显式 `--profile pcb-probes` 参数或重新运行 `eprjphys kit info --mcp-config stdio` 即可恢复标准动态工具集。
+
+工具清单在运行期间固定。旧客户端应移除启用、禁用和重置工具组的请求。检索时只需传 `query`。
 
 ### 33.2.3.3 执行只读试算与大结果分片读取 {#执行只读试算与大结果分片读取}
 
@@ -61,7 +69,7 @@ eprjphys kit info --codex-config stdio
 
 ### 33.2.3.4 执行授权写板与结果核验 {#执行授权写板与结果核验}
 
-1. **启用写板工具集**：`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读工具；经工程师审核确认需写入本地单板时，启用 `patch_write` 工具集，调用 `eprjphys_patch_apply_proposal`（设 `dry_run=false`）或 `eprjphys_patch_apply_stitch`（设 `apply=true`）。在线工作台布线与等长写入需携带 `eprjphys_workbench_sync`（`response_detail=standard`）返回的最新 `board_token`、`board_ref` 与有序 `patch_refs`。
+1. **确认写板授权**。工具可见不代表已获写入授权。`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读工具。经工程师审核确认需写入本地单板时，精简模式可通过 `eprjphys_kit_write` 调用 `eprjphys_patch_apply_proposal`（设 `dry_run=false`）或 `eprjphys_patch_apply_stitch`（设 `apply=true`）。在线工作台布线与等长写入需携带 `eprjphys_workbench_sync`（`response_detail=standard`）返回的最新 `board_token`、`board_ref` 与有序 `patch_refs`。
 2. **改后重算对比**：版图保存后，调用 `eprjphys_patch_compare` 比对单轨预测差值与重算实测值，再调用 `eprjphys_board_diff`（传入 `before_board_path` / `after_board_path` 或 `before_board_ref` / `after_board_ref`）核查其余网络无附带退化。
 
 ### 33.2.3.5 用 CLI 复算 MCP 的结果 {#cli-replay}
@@ -86,8 +94,8 @@ eprjphys power resistance board.epro2 --pair J1.1 U2.1 --current-a 0.5 --temp-c 
 
 | 接入场景 | 配置生成附加参数 | 对应传输或 HTTP 端点 |
 | --- | --- | --- |
-| **标准动态会话（默认推荐）** | `stdio` 或 `http` | 共享守护进程动态加载端点 `/mcp/dynamic` |
-| **客户端不支持刷新 `tools/list`** | 追加 `--dynamic-toolsets false` | 静态全量工具清单端点 `/mcp/static` |
+| **按需加载工具** | `http` 或 `stdio` | HTTP 默认 `/mcp`，首次列出 8 个入口 |
+| **全量目录** | `http --dynamic-toolsets false` 或 `stdio --dynamic-toolsets false` | `/mcp/static` |
 | **离线轻量只读探针会话** | 追加 `--profile pcb-probes` | 固定三项只读探针端点 `/mcp/pcb-probes` |
 | **单进程离线独立运行** | 将 `stdio` 替换为 `standalone` | 独立子进程直连（无需传主机与端口参数） |
 
@@ -95,7 +103,7 @@ eprjphys power resistance board.epro2 --pair J1.1 U2.1 --current-a 0.5 --temp-c 
 
 | 标识 / 状态码 | 含义与处置方式 |
 | --- | --- |
-| **`X-EprjPhys-Mcp-Session`** | 直连 Streamable HTTP（`http://127.0.0.1:49620/mcp`）时每个客户端独立生成的私有会话头，请勿粘贴至公开共享文档 |
+| **`Mcp-Session-Id`** | 旧版协议由 SDK 管理标准会话。工具检索与调用无需私有会话头 |
 | **`DAEMON_CONFIG_MISMATCH`** | 客户端请求参数与当前运行中守护进程实例启动模式不一致；先运行 `eprjphys daemon status` 核查，需隔离权限时在另一空闲端口另启实例 |
 | **`HANDLE_CONFLICT`** | 板文件已在外部更新、缓存过期或服务重启，原 `board_ref` / `patch_refs` 已失效；按原文件路径重新调用 `eprjphys_board_validate`（或 `eprjphys_workbench_sync`）获取新快照句柄后重新规划 |
 | **`unchanged_board_snapshot`** | `eprjphys_board_diff` 检测到前后两个输入快照内容完全一致，提示当前尚未写入实质版图改动 |
@@ -115,7 +123,9 @@ eprjphys power resistance board.epro2 --pair J1.1 U2.1 --current-a 0.5 --temp-c 
 <details>
 <summary><strong>Q：直连 HTTP MCP 时多个不同客户端能否共用同一份生成的配置文件？</strong></summary>
 
-建议使用 `eprjphys kit info --mcp-config http` 为每个客户端单独生成一次配置，使各客户端持有各自独立的 `X-EprjPhys-Mcp-Session` 会话头，保障动态工具集启停状态互不干扰。
+可以。默认的 `/mcp`、固定精简的 `/mcp/dynamic` 和全量的 `/mcp/static` 都可以共用连接配置。旧配置中用于工具组的私有头可删除。
+
+[MCP 2026-07-28 的 Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)采用逐请求元数据。MCP SDK 会根据请求填写协议版本、`Mcp-Method` 以及调用工具或读取资源时的 `Mcp-Name`，无需把这些值写死在配置中。仅带标准头访问默认配置的地址 `/mcp` 或 `/mcp/dynamic` 时，服务也会返回[固定的工具清单](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)。[旧版握手协议](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)仍由 SDK 管理 `Mcp-Session-Id`。
 </details>
 
 <details>
@@ -132,4 +142,5 @@ eprjphys power resistance board.epro2 --pair J1.1 U2.1 --current-a 0.5 --temp-c 
 - [33.1 命令行参考](cli-reference.md)
 - [33.3 编排宏计划](dag-macro-runner.md)
 - [33.4 HTTP 接口](http-bridge-api.md)
+- [33.5 可执行入口](executables.md)
 - [34.1 环境自检](troubleshooting-faq.md)

@@ -32,7 +32,7 @@ hero:
 
 ### 一、认识 EprjPhys
 
-[1.1 软件简介](/getting-started/overview) · [1.2 核心功能](/getting-started/features) · [1.3 工程文件格式](/getting-started/formats) · [1.4 求解与写板边界](/getting-started/limits)
+[1.1 软件简介](/getting-started/overview) · [1.2 核心功能](/getting-started/features) · [1.3 工程文件格式](/getting-started/formats) · [1.4 求解与写板边界](/getting-started/limits) · [1.5 参数输入说明](/getting-started/parameter-inputs)
 
 ### 二、安装与配置
 
@@ -188,7 +188,7 @@ hero:
 
 ### 三十三、自动化接口
 
-[33.1 命令行参考](/automation/cli-reference) · [33.2 接入 MCP](/automation/mcp-integration) · [33.3 编排宏计划](/automation/dag-macro-runner) · [33.4 HTTP 接口](/automation/http-bridge-api)
+[33.1 命令行参考](/automation/cli-reference) · [33.2 接入 MCP](/automation/mcp-integration) · [33.3 编排宏计划](/automation/dag-macro-runner) · [33.4 HTTP 接口](/automation/http-bridge-api) · [33.5 可执行入口](/automation/executables)
 
 ### 三十四、故障排查
 
@@ -208,7 +208,7 @@ hero:
 | --- | --- | --- | --- |
 | **嘉立创 EDA 专业版扩展** | 日常交互式板级分析与辅助改板 | 当前打开的 PCB / `.eprj3` `.epro2` `.epcb2` | 默认只读分析；写板操作经由二次确认、原生 DRC 校验与单步 `Ctrl+Z` 撤销组执行 |
 | **命令行工具** | 批处理、脚本分析与持续集成流水线 | `.eprj3` `.epro2` `.epcb2` | 按功能域划分子命令，默认保持只读，显式传入写板授权参数时执行变更 |
-| **MCP 服务接口** | 接入 AI 编程助手开展板卡查询与复核 | 同命令行工具 | 默认只读分析与试算；可通过 `eprjphys_kit_tools` 按需启用对应工具集 |
+| **MCP 服务接口** | 接入 AI 编程助手开展板卡查询与复核 | 同命令行工具 | `stdio` 默认按需读取参数，首批工具即可执行查询与获准写入，无需刷新工具列表 |
 | **受控 HTTP 服务** | 扩展前端与受控脚本调用 | 同命令行工具 | 默认绑定 `127.0.0.1` 回环地址，按访问受控规范管理监听范围 |
 
 <div class="eprj-home-disclaimer">

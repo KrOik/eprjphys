@@ -8,7 +8,7 @@ outline: [2, 3]
 
 ::: info 架构设计目标与核心规范速览
 作为连接底层 EDA 版图与上层工程师及 AI 编程助手的本地确定性物理计算中间层，**EprjPhys** 在 **MCP v2** 协议层、Schema 建模层与本地守护进程通信层实施了系统性的工程约束，重点解决以下三类核心问题：
-1. **模型工具命中率、多轮上下文一致性与 Prefix 性能优化**：通过单向规范词表与默认 `6` 工具动态按需发现降低选错率；通过 `c_*` / `p_*` 短快照句柄、公共网格锚定与 `24,000` 字符有界制品分片保障多轮上下文严格自洽；通过注册期预编译 Schema、确定性目录排序及响应字段“前稳后动”布局最大化推理侧 **Prefix Cache（KV 前缀缓存）** 复用。
+1. **模型工具命中率、多轮上下文一致性与 Prefix 性能优化**：`stdio` 首次列出 `8` 个工具，其余参数按需读取；通过 `c_*` / `p_*` 短快照句柄、公共网格锚定与 `24,000` 字符有界制品分片保障多轮上下文严格自洽；通过注册期预编译 Schema、确定性目录排序及响应字段“前稳后动”布局最大化推理侧 **Prefix Cache（KV 前缀缓存）** 复用。
 2. **结构化输入输出字段的系统性标准化**：统一板源选择器、双板对比角色字段与显式物理单位后缀（`_mm` / `_mil` / `_mohm` 等）；拆分只读预演与获权写板字段；引入 `columns + rows` 列式紧凑表、`response_detail` 分级属性投影及带迁移引导的结构化校验/溢出信封。
 3. **工具调用与跨进程通信的“零静默吞错”与高可用保障**：建立 `stdout` 协议帧独占隔离、Windows 无窗口静默启动（`eprjphys-silent.exe` + `CREATE_NO_WINDOW`）与日志兜底机制；通过六层执行中间件、可终止独立求解子进程（无主进程静默回退）、不确定写操作禁重放策略、单实例互斥与 ABI 指纹热切换握手，确保任何异常显式可追溯且本地服务长期可靠运行。
 :::
@@ -27,9 +27,10 @@ outline: [2, 3]
      - 在线编辑器实时规则检查固定为 `eprjphys_workbench_drc`，历史归档违规检索固定为 `eprjphys_ci_findings`，离线保存板铜皮与可制造性检查固定为 `eprjphys_ci_dfm`；
      - 补丁与布线严格拆分为只读规划（`eprjphys_patch_propose`、`eprjphys_patch_stitch`、`eprjphys_patch_plan_route`、`eprjphys_patch_plan_length_match`）与获权执行（`eprjphys_patch_apply_proposal`、`eprjphys_patch_apply_stitch`、`eprjphys_workbench_apply_route`、`eprjphys_workbench_apply_length_match`）。
 2. **动态工具集按需加载与双语任务词检索（`/mcp/dynamic`）**：
-   - 默认动态会话在初始握手时仅暴露 **6 个基础发现与读板工具**（`eprjphys_kit_doctor`、`eprjphys_kit_tools`、`eprjphys_kit_artifact`、`eprjphys_workbench_peers`、`eprjphys_workbench_current`、`eprjphys_board_validate`）。
-   - 初始 `tools/list` 报文严格受控于 `11,000` 字节硬预算以内（当前实测 `8,760` 字节，相比全量静态目录 `358,140` 字节缩减 **97.5%**）。
-   - 模型通过 `eprjphys_kit_tools(action="list", query="...")` 支持中英文工程短语（如 `"压降"`、`"存储的 DRC"`、`"等长应用"`、`"IR drop"`）按规范全名、任务短语、动作与领域优先级检索，再通过 `action="enable"` 仅激活当前任务所需的领域工具集并触发 `notifications/tools/list_changed`，大幅压缩候选注意力干扰。
+   - Streamable HTTP 默认使用 `/mcp`。现代协议客户端无私有会话头时可直接使用固定的 8 个入口，`/mcp/static` 始终列出全部获准工具。详见[接入 MCP](./automation/mcp-integration.md)。
+   - `stdio` 默认列出 **8 个工具**。6 个基础工具提供诊断、检索、分段读取、面板查询和基础读板。`eprjphys_kit_read` 与 `eprjphys_kit_write` 仅枚举当前配置允许的其余工具名。只传 `name` 查看参数，另传 `arguments` 对象才会执行。
+   - 初始清单预算为 `11,000` 字节，完整参数说明按需读取。
+   - `eprjphys_kit_tools` 接受中英文 `query`（如“压降”“存储的 DRC”“IR drop”）。按需候选附带 `call_via`，单个候选的参数说明 `input_schema` 在长度允许时直接返回。检索和按需执行均不改变清单。工具清单固定，客户端无需订阅变更通知。
 3. **Skill 主入口瘦身与专题工作流分层挂载**：
    - 将跨工具公共约定收敛至由脚本自动校验同步的 `tool-contract.md`，将具体工程排查规程拆分为按需阅读的独立专题（整轨直流、固定端点电阻、焊盘测量、大板检索、在线工作台等），使 `SKILL.md` 入口保持在约 `4 KB`（约 `1,280` token）量级，避免无关背景规则稀释当前任务指令。
 4. **内联约束与执行前置元数据透出**：
@@ -67,7 +68,7 @@ outline: [2, 3]
 
 | 优化维度 | 核心机制 | 实测或契约量化指标 |
 | --- | --- | --- |
-| **初始工具目录体积** | `/mcp/dynamic` 初始 `6` 工具 + `eprjphys_kit_tools` 按需启用 | `358,140 B`（全量 `84` 工具）→ `8,760 B`（预算上限 `11,000 B`） |
+| **初始工具目录体积** | HTTP 与 `stdio` 默认 8 个入口，无需刷新工具清单 | 上限 `11,000 B` |
 | **Skill 指导上下文** | `SKILL.md` 瘦身 + `tool-contract.md` + `workflows/` 按需分载 | 主入口由 `8,124 B` 降至 `4,043 B`（约 `2,528` → `1,283` token） |
 | **单次响应内联守卫** | `MAX_INLINE_CHARS` + `ArtifactResourceStore` + `PackedRows` | 内联上限 `24,000` 字符；分片读取每段 `4,096`（上限 `8,192`）字符 |
 | **多轮试摆与目录翻页** | 短句柄续页 + `columns` 列投影 + `response_detail="changes"` | 密集窗口与大封装翻页总 token 下降约 `61%`；连续试摆普通输入下降约 `45.9%` |
@@ -99,7 +100,7 @@ outline: [2, 3]
      - `candidate_vias`：仅接收纯毫米制（`x_mm, y_mm, drill_mm, pad_mm`）试算过孔坐标。
    - **重命名自愈引导（`renamed_argument`）**：当模型传入旧字段 `patches`、在 `candidate_vias` 中误用 `_mil` 单位字段或混入完整补丁对象时，Pydantic 校验器直接返回对应的字段替换指令与 `Multiply mils by 0.0254` 换算提示。
 3. **只读预演与授权写入入口及字段分离**：
-   - `eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读预演工具，拒绝写入标志；实际落盘迁移至需显式启用的 `patch_write` 工具集（`eprjphys_patch_apply_proposal(dry_run=false)`、`eprjphys_patch_apply_stitch(apply=true)`），且结果顶层固定生成不可省略的 `patch_write_receipt`（含 `applied_count`、`rolled_back_count`、`failed_count`、`retry_safe: false`）。
+   - `eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读预演工具，拒绝写入标志；实际落盘须经授权，可通过 `eprjphys_kit_write` 调用 `patch_write` 工具集中的工具（`eprjphys_patch_apply_proposal(dry_run=false)`、`eprjphys_patch_apply_stitch(apply=true)`），且结果顶层固定生成不可省略的 `patch_write_receipt`（含 `applied_count`、`rolled_back_count`、`failed_count`、`retry_safe: false`）。
    - 差分与受控布线规划 `eprjphys_patch_plan_route` 按唯一授权写入方输出两套明确结构：面向扩展面板 `eprjphys_workbench_apply_route` 的有序 `patch_refs`，以及面向 EasyEDA Gateway 原样执行的 `execution.actions`。
 
 ### 2.3 分页与详情级别 {#_3-分页、列式表格编码与分级详情投影-response-detail}
@@ -190,7 +191,7 @@ eprjphys-daemon 单实例守护进程 (六层中间件 + 读写分道调度器 +
    - 默认仅绑定 `127.0.0.1` 回环地址，接入前通过 `GET /status` 校验 `service == "eprjphys-daemon"`；若目标端口已被其他非 EprjPhys 程序占用，明确识别为 `foreign_port` 并报告 `PORT_OCCUPIED`，绝不向异构服务发送业务载荷或强杀外部进程；
    - 停机与排空控制端点（`POST /control/stop`、`/control/drain`）强制校验 `Origin`（防浏览器 DNS 重绑定）与专用控制头 `X-EprjPhys-Control: stop | drain`（防 CSRF），并在存在活跃求解任务或不确定写入状态时返回 `HTTP 409` 拒绝强行停机。
 2. **ABI 指纹强制握手与平滑排空热切换（Zero-Drift ABI Handshake）**：
-   - `stdio` 隧道与 CLI 在建立会话前，强制比对客户端与守护进程的 `get_abi_fingerprint()`、`protocol_version` 及 `instance_id`（并在后续全部请求头中绑定 `X-EprjPhys-Instance-Id` 与每客户端独立的 64 位十六进制 `X-EprjPhys-Mcp-Session`）。
+   - `stdio` 隧道与 CLI 在建立会话前，强制比对客户端与守护进程的 `get_abi_fingerprint()`、`protocol_version` 及 `instance_id`（并在后续全部请求头中绑定 `X-EprjPhys-Instance-Id`）。
    - 当升级 Wheel 包或切换开发版本导致 ABI 指纹变化时，`ensure_daemon` 自动通知旧实例进入 `DRAINING` 状态（拒收新会话、等待在途任务安全收尾退出）并拉起匹配当前 ABI 的新守护进程实例；若同一端口上的既有实例权限配置不匹配（如 `--enable-unsafe` 状态不同），则显式返回 `DAEMON_CONFIG_MISMATCH`，引导使用独立端口或离线 `standalone` 模式，绝不静默降权或越权混用。
 3. **双向心跳租约与真实宿主进程核验（`src/eprjphys/server/lifecycle.py`）**：
    - `mcp stdio` 隧道在连接建立时向 `/api/v1/lifecycle/register` 注册 `kind="mcp"` 租约，后台每 `15 s` 发送心跳续期；当客户端关闭 `stdin` 时通过 `anyio.CancelScope(shield=True)` 确保发出 `release` 注销租约；若守护进程侧的 Streamable HTTP 流异常提前断开，隧道先安全释放租约，随后立即向调用方抛出 `MCP_HTTP_RELAY_FAILED` 而非静默退出。
