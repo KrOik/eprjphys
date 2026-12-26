@@ -7,6 +7,7 @@
       [68, 104, 214], [98, 88, 216], [134, 72, 206], [168, 62, 180],
       [198, 62, 142], [224, 78, 102], [242, 112, 64], [250, 168, 48], [254, 244, 152],
     ];
+    /** @type {Partial<typeof PcbCanvasEngine.SUBSTRATE_STYLE>} */
     const style = PcbCanvasEngine.SUBSTRATE_STYLE || {};
     const verticalGrad = 'linear-gradient(to top,' + stops.map(c => 'rgb(' + c.join(',') + ')').join(',') + ')';
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -157,11 +158,9 @@
         const isSelected = d.ref === selected;
         const isHovered = d.ref === hoveredRef;
         const isActive = isSelected || isHovered;
-        const sev = !row || row.margin_c == null
-          ? (row?.over_temp ? 'fail' : 'ok')
-          : (row.margin_c < 0 || row.over_temp ? 'fail' : (row.margin_c < 10 ? 'warn' : 'ok'));
+        const sev = cb.severity?.(row) || 'warn';
         const statusCol = sev === 'fail' ? failCol : (sev === 'warn' ? warnCol : okCol);
-        const color = isActive ? focusCol : statusCol;
+        const color = isActive && sev === 'ok' ? focusCol : statusCol;
         const fillColor = sev === 'fail'
           ? 'rgba(255, 77, 79, 0.16)'
           : (sev === 'warn'
@@ -341,7 +340,12 @@
       ];
     };
 
-    const targetAt = (x, y) => hits.findLast(t => Math.abs(x - t.x) <= t.hw && Math.abs(y - t.y) <= t.hh);
+    function targetAt(x, y) {
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const t = hits[i];
+        if (Math.abs(x - t.x) <= t.hw && Math.abs(y - t.y) <= t.hh) return t;
+      }
+    }
 
     function showTooltip(lines, px, py, cw, ch, activeHit) {
       const tip = $('thTip');
@@ -521,6 +525,9 @@
             : hit.ref + ' · 板温 ' + row.board_temp_c.toFixed(1) + ' °C');
         } else {
           tipLines.push(hit.ref + (hit.device?.name ? ' · ' + hit.device.name : ''));
+        }
+        if (Number.isFinite(row?.selected_temp_c)) {
+          tipLines.push('器件读数取最细网格 · 所选网格' + (hasTj ? '结温 ' : '板温 ') + row.selected_temp_c.toFixed(1) + ' °C');
         }
         if (hs) {
           tipLines.push(

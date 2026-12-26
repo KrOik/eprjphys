@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +28,13 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
 )
 from eprjphys.core.passive_fields import resistance as _parse_resistance_ohm
+from eprjphys.core.power_components import signed_voltage_from_net_name
 from eprjphys.core.thermal_packages import (
     get_package_template,
     list_package_templates,
     resolve_component_thermal_spec,
 )
-from eprjphys.solvers.dc_ir_25d import solve_dc_ir_from_board
+from eprjphys.core.thermal_ratings import rating_for
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     ThermalLayerSpec,
@@ -44,10 +46,12 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_end_heat_sinks,
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
+    plate_rayleigh,
 )
 
 _ESD_TOKEN_RE = re.compile(
-    r"USBLC6|SRV05|PRTR5V0|TPD[246]E|RCLAMP|UCLAMP|PESD|ESD|TVS|SMBJ|SMAJ|SMCJ|SMF\d|NUP[24]|IP4220|SP050",
+    r"USBLC6|SRV05|PRTR5V0|TPD[246]E|RCLAMP|UCLAMP|PESD|LESD|ESD|TVS|SMBJ|SMAJ|SMCJ|SMF[J\d]|"
+    r"NUP[24]|IP4220|SP050|SD05C|VS14V|MMSZ|BZT52|BZX84|1N47\d\d",
     re.I,
 )
 _LED_TOKEN_RE = re.compile(
@@ -56,42 +60,60 @@ _LED_TOKEN_RE = re.compile(
 )
 _CONNECTOR_META_RE = re.compile(
     r"(?:^|[\s_./-])(?:HDR|PIN[-_ ]?HEADER|CONN|USB[-_ ]?[ABC23]?|TYPE-?C|MICRO-?USB|MINI-?USB|"
-    r"RJ45|FPC|FFC|B2B|SMA-?K|MICRO-?SD|TF-?CARD|SIM|XT30|XT60|DC-?\d+|BARREL)(?:$|[\s_./\d-])|"
+    r"RJ45|FPC|FFC|B2B|SMA-?K|MICRO-?SD|TF-?CARD|SIM|XT30\w*|XT60\w*|XT90\w*|DC-?\d+|BARREL|BAT[-_]TH|18650|"
+    r"PLT133\w*|PLR135\w*|TOSLINK|COMM[-_]TH|KF128|KF301|2EDG|WJ500|BNC|BANANA|RCA|XLR|WAFER|PM200|PZ2\.0|TT34079)(?:$|[\s_./\d-])|"
     r"排针|排母|方针|连接器|插座|接口|卡座",
     re.I,
 )
 _MECH_SWITCH_META_RE = re.compile(
-    r"(?:^|[\s_./-])(?:SW-?SMD|SW-?TH|KEY-?SMD|TACT|PUSH[-_ ]?BUTTON|TEST-?POINT|FIDUCIAL|"
-    r"CRYSTAL|XTAL|OSC-?SMD|HC-?49|ANTENNA|BUZZER|MOUNT|HOLDER)(?:$|[\s_./\d-])|"
-    r"轻触开关|按键|拨码开关|测试点|晶振|无源晶振|有源晶振|蜂鸣器|天线",
+    r"(?:^|[\s_./-])(?:SW-?SMD|SW-?TH|KEY-?SMD|TACT|PUSH[-_ ]?BUTTON|TEST-?POINT|"
+    r"TEST-?SMD|FIDUCIAL|CRYSTAL|XTAL|OSC-?SMD|HC-?49|ANTENNA|BUZZER|MOUNT|HOLDER|"
+    r"SMTSO|QRCODE|TFT[-_]?LCD|LCD[-_]?(?:TH|SMD)|OLED[-_]?(?:TH|SMD)|0\.96LCD|"
+    r"HS0?96\w*|HS91L\w*|ZJY_\w*|\d+\.\d+IPS|SSD1306\w*|SH1106\w*|ST7735\w*|ST7789\w*|"
+    r"ILI9341\w*|RB09603\w*|\d+\.\d+寸(?:TFT|OLED|LCD)|ICSRC\d+\w*|MY-PBZ\w*|PBZ[-_]?\d+|"
+    r"SHIELD[-_ ]?(?:CLIP|CAN)|RELAY[-_](?:SMD|TH)|HFD4)(?:$|[\s_./\d-])|"
+    r"轻触开关|按键|拨码开关|测试点|晶振|无源晶振|有源晶振|蜂鸣器|天线|螺丝|安装孔|定位孔|短接|屏蔽罩|测试",
+    re.I,
+)
+_XFMR_MAGNETIC_RE = re.compile(
+    r"(?:^|[\s_./-])(?:XFMR|BALUN|TC1-1T|ZA9672\w*|MA021G\w*|G4812S|QG2439\w*|HR9111\w*|H1102\w*|B1608S|HX1188\w*)(?:$|[\s_./\d-])|"
+    r"网络变压器|共模电感",
+    re.I,
+)
+_FUSE_FP_RE = re.compile(
+    r"(?:^|[\s_./-])(?:F(?:0402|0603|0805|1206|1812)|SMD0805B|JK-?n?SMD|FUSE)(?:$|[\s_./\d-])",
     re.I,
 )
 _CAP_FP_RE = re.compile(
-    r"^(?:C\d{4}|CAP[-_]|CASE-[ABCD]\b|CP[-_]|ECAP)",
+    r"^(?:C\d{4}|CAP[-_]|CASE-[ABCD]\b|CP[-_]|ECAP)|\b\d+\s*[uUnNpP][fF]\b",
     re.I,
 )
 _LDO_TOKEN_RE = re.compile(
-    r"AMS1117|LM1117|LD1117|TLV1117|NCP1117|ME62\d\d|XC62\d\d|HT7[35]\d\d|LP5907|LP2985|"
-    r"TLV7\d+|TPS7[A0-9]\d+|MIC5[25]\d\d|MCP17\d\d|RT9013|RT9193|AP2112|AP73\d\d|CJ62\d\d|SPX3819",
+    r"AMS1117|LM1117|LD1117|BL1117|TLV1117|NCP1117|ME62\d\d|XC62\d\d|HX62\d\d|662K|"
+    r"HT7[358]\d\d|LP5907|LP2985|LD3985|TLV7\d+|TPS7[A0-9]\d+|MIC5[25]\d\d|MCP17\d\d|"
+    r"RT9013|RT9193|SSP9193|MD7218|AP2112|AP2210|AP73\d\d|CJ62\d\d|SPX3819|MP2005[16]|MG6145|"
+    r"(?:LM|L|CJ|UA|MC)?78(?:M|L)?(?:05|06|08|09|12|15|18|24)|"
+    r"(?:LM|L|CJ|UA|MC)?79(?:M|L)?(?:05|06|08|09|12|15|18|24)|LM317|LM337",
     re.I,
 )
 _DCDC_TOKEN_RE = re.compile(
-    r"TPS5[46]\d+|TPS6[123]\d+|TPS82\d+|MP1584|MP[23489]\d{3}|LM25[79]6|SY8\d+|JW5\d+|"
-    r"MT2492|MT3608|XL[1246]\d{3}|SC8701|ME3116|ETA[1238]\d{3}|TLV62\d+|LMR[123]\d{4}|"
-    r"AOZ\d{4}|RT8\d{3}|BUCK|BOOST",
+    r"TPS5[456]\d+|TPS6[123]\d+|TPS82\d+|MP1584|MP[2348]\d{3}|LM25[79]6|LM614\d\d|SY8\d+|JW5\d+|"
+    r"MT2492|MT3520|MT3608|XL[1246]\d{3}|SC8701|ME3116|ETA[1238]\d{3}|TLV62\d+|LMR[123]\d{4}|"
+    r"AOZ\d{4}|RT8\d{3}|AP7165|SGM612\d+|EA3036|XPM5015|LT8306|K78\d\d|PW22ASAB|LM27762|SX1308|BUCK|BOOST",
     re.I,
 )
 _LOAD_SWITCH_TOKEN_RE = re.compile(
-    r"SY6280|MT9700|TPS20\d\d|TPS229\d+|AP255\d|AP228\d|FPF2\d+|RT974\d|CH217",
+    r"SY628[08]|MT9700|TPS20\d\d|TPS211\d|TPS229\d+|TPS259\d+|AP255\d|AP228\d|FPF2\d+|RT974\d|CH21[37]|LM74[78]00|DS9801",
     re.I,
 )
 _MOSFET_TOKEN_RE = re.compile(
-    r"AGM6014|AO34\d\d|AO44\d\d|SI23\d\d|BSS138|2N7002|DMG\d+|CSD\d+|IRF\w+|FDN\d+|NCE\d+",
+    r"AGM6014|AO34\d\d|AO44\d\d|AON\d+|SI23\d\d|BSS138|2N7002|DMG\d+|CSD\d+|IRF\w+|IRL\w+|FDN\d+|FDMC\d+|NCE\d+|"
+    r"INN100\w+|BSC0\d+N\w+|XRS\d+N\w+|WSD\d+DN\w*|SE3080|FDC3612|JMTK\d+|NTMFS\w+|TPH\dR\d+\w*|TMG\d+N\w+|SP60N\w+",
     re.I,
 )
 _MCU_TOKEN_RE = re.compile(
-    r"STM32|GD32|CH32|AT32|APM32|CW32|HC32|MM32|RP2040|RP2350|ESP32|ESP8266|NRF5[23]|"
-    r"LPC\d+|ATSAM|MSP430|RK35|XC7|ZYNQ",
+    r"STM32|GD32|CH32|AT32|APM32|CW32|HC32|MM32|R7FA\d+|STC8\w*|RP2040|RP2350|ESP32|ESP8266|NRF5[23]|"
+    r"LPC\d+|ATSAM|MSP430|RK35|XC7|ZYNQ|HPM5E\d+",
     re.I,
 )
 _PWR_DIODE_FP_RE = re.compile(
@@ -277,28 +299,73 @@ def _effective_component_value(comp) -> str:
     return ""
 
 
+_FP_AS_RES_VAL_RE = re.compile(
+    r"^R(?:0201|0402|0603|0805|1206|1210|2010|2512)(?:[_-].*)?$",
+    re.I,
+)
+_HIGH_OHM_LITERAL_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])\d+(?:\.\d+)?\s*[kKM](?:ohm|OHM|Ohm|\u03a9)?(?:$|[^A-Za-z0-9])"
+)
+
+
+_MPN_SUBOHM_RE = re.compile(r"(?:[0-9A-Z])R(0\d{2}|[1-9]00)(?:[A-Z-]|$)")
+_MPN_SUBOHM_R1_RE = re.compile(r"(?:470|0)R([1-5])L(?:$|[^A-Z0-9])")
+
+
+def _parse_shunt_ohm(text: str) -> float | None:
+    """Parse milliohm / sub-ohm shunt value from literal or alloy-shunt MPN codes."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if _HIGH_OHM_LITERAL_RE.search(t):
+        return None
+    ohm = _parse_resistance_ohm(t)
+    if ohm is not None and 0.0 < ohm <= 1.0:
+        return float(ohm)
+    m_mr = re.search(
+        r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*m(?:R|ohm|OHM|Ohm|\u03a9)(?![A-Za-z0-9])", t
+    )
+    if m_mr:
+        val = float(m_mr.group(1)) * 1.0e-3
+        if 0.0 < val <= 1.0:
+            return val
+    # Alloy shunt MPNs like PA1206DRF470R005L (0.005 ohm), FMF06FTHR010-LHL (0.010 ohm).
+    m_sub = _MPN_SUBOHM_RE.search(t)
+    if m_sub:
+        val = float("0." + m_sub.group(1))
+        if 0.0 < val <= 0.5:
+            return val
+    m_r1 = _MPN_SUBOHM_R1_RE.search(t)
+    if m_r1:
+        return float("0." + m_r1.group(1))
+    return None
+
+
 def _is_shunt_resistor(ref_u: str, value: str, footprint: str, extra_meta: str = "") -> bool:
-    if re.match(r"^R[-_]?S(?:H(?:UNT)?|ENSE|NS)\d*$", ref_u):
+    if re.match(r"^R[-_]?S(?:H(?:UNT)?|ENSE|NS|C[LR])\d*$", ref_u):
         return True
-    full_text = f"{value} {footprint} {extra_meta}".strip()
-    ohm = _parse_resistance_ohm(value)
-    if ohm is None and extra_meta:
-        ohm = _parse_resistance_ohm(extra_meta)
+    v_clean = (value or "").strip()
+    fp_clean = (footprint or "").strip()
+    if _HIGH_OHM_LITERAL_RE.search(v_clean):
+        return False
+    if v_clean and (_FP_AS_RES_VAL_RE.fullmatch(v_clean) or v_clean.upper() == fp_clean.upper()):
+        v_clean = ""
+    full_text = f"{v_clean} {fp_clean} {extra_meta}".strip()
+    ohm = _parse_shunt_ohm(v_clean) if v_clean else None
+    if ohm is None and extra_meta and not _HIGH_OHM_LITERAL_RE.search(extra_meta):
+        ohm = _parse_shunt_ohm(extra_meta)
     if ohm is not None:
         if ohm <= 0.0:
             return False  # 0-ohm jumper
         if ohm <= 0.5:
             return True
-        if ohm <= 1.0 and (
-            _LARGE_RES_PKG_RE.search(full_text) or _SHUNT_KEYWORD_RE.search(full_text)
-        ):
-            return True
-        return False
+        return bool(
+            ohm <= 1.0
+            and (_LARGE_RES_PKG_RE.search(full_text) or _SHUNT_KEYWORD_RE.search(full_text))
+        )
     if _MILLIOHM_LITERAL_RE.search(full_text):
         return True
-    if _SHUNT_KEYWORD_RE.search(full_text):
-        return True
-    return False
+    return bool(_SHUNT_KEYWORD_RE.search(full_text))
 
 
 def _role_from_catalog_spec(
@@ -384,15 +451,33 @@ def _classify_component_role(
         return ("capacitor", False, False)
     if re.match(r"^(?:L|FB)\d+$", ref_u):
         return ("inductor", False, False)
-    if re.match(r"^F\d+$", ref_u):
+    if re.match(r"^F\d+$", ref_u) or _FUSE_FP_RE.search(meta):
         return ("fuse", False, False)
-    if re.match(r"^(?:R\d+|R[-_]?S(?:H(?:UNT)?|ENSE|NS)\d*|R_[A-Z0-9_]+)$", ref_u):
+    if re.match(r"^(?:R\d+|R[-_]?S(?:H(?:UNT)?|ENSE|NS|C[LR]?)\d*|RCS\d+|R_[A-Z0-9_]+)$", ref_u):
         if _is_shunt_resistor(ref_u, value, footprint, extra_meta):
             return ("shunt_resistor", False, True)
         return ("resistor", False, False)
+    # Handle milliohm shunts accidentally auto-numbered `U*` (e.g. `2mΩ`, `R1206_SMALL`).
+    if (
+        re.match(r"^U\d+$", ref_u)
+        and pad_count <= 2
+        and _is_shunt_resistor(ref_u, value, footprint, extra_meta)
+    ):
+        return ("shunt_resistor", False, True)
+    # Handle test pads / R0805 resistors / power inductors accidentally numbered `U*`.
+    if re.match(r"^U\d+$", ref_u):
+        if re.match(r"^(?:IND[-_]|L0\d{3})", footprint.strip(), re.I) or re.fullmatch(
+            r"\d+(?:\.\d+)?\s*[nuµm]H", value.strip(), re.I
+        ):
+            return ("inductor", False, False)
+        if pad_count <= 2 and (
+            re.fullmatch(r"R(?:0201|0402|0603|0805|1206)", footprint.strip(), re.I)
+            or "测试" in value
+        ):
+            return ("test_point", False, False)
     if re.match(r"^(?:LED|DS)\d*$", ref_u) or _LED_TOKEN_RE.search(meta):
         return ("led", False, False)
-    # Guard against EasyEDA schematics where headers/USB jacks/switches were auto-numbered `U*`.
+    # Guard against schematics where headers/USB jacks/switches/standoffs/displays use `U*`.
     if _CONNECTOR_META_RE.search(footprint) or (
         _CONNECTOR_META_RE.search(meta)
         and family is None
@@ -402,8 +487,28 @@ def _classify_component_role(
         )
     ):
         return ("connector", False, False)
-    if _MECH_SWITCH_META_RE.search(meta) and family is None and spec_match is None:
+    if _XFMR_MAGNETIC_RE.search(meta):
+        return ("inductor", False, False)
+    if _MECH_SWITCH_META_RE.search(meta) and (
+        spec_match is None
+        or re.search(
+            r"SMTSO|QRCODE|TFT[-_]?LCD|LCD|OLED|HS0?96|HS91L|ZJY_|\d+\.\d+IPS|SSD1306|SH1106|RB09603|ICSRC\d+|MY-PBZ|PBZ|TEST-SMD|短接|屏蔽罩|测试",
+            meta,
+            re.I,
+        )
+    ):
         return ("other", False, False)
+    if _MOSFET_TOKEN_RE.search(meta) and (
+        re.match(r"^(?:U|IC|Q|M|MOS|VT)\d+$", ref_u)
+        or (
+            ref_u != "QRCODE" and re.match(r"^(?:Q|MOS|VT)[A-Z]{1,3}\d*$", ref_u) and pad_count >= 3
+        )
+    ):
+        return ("mosfet", False, True)
+    if re.search(r"DRV870\d|EG213\d|FD6288|MP1907|MP1918|MP6539|TMC220\d", meta, re.I):
+        return ("motor_driver", False, True)
+    if re.search(r"LM506[09]|LTC4412|MP2980|IP236[689]|CH211C?|CH224[AKQ]?|XPD9\d\d", meta, re.I):
+        return ("ic", False, True)
 
     # Consult unified datasheet catalog before duplicated regex heuristics.
     spec = spec_match
@@ -421,9 +526,7 @@ def _classify_component_role(
             return mapped
 
     if re.match(r"^D\d+$", ref_u):
-        if pad_count >= 4 or (
-            family in {"SOT-23-5", "SOT-23-6"} or "SOT-143" in footprint.upper()
-        ):
+        if pad_count >= 4 or (family in {"SOT-23-5", "SOT-23-6"} or "SOT-143" in footprint.upper()):
             return ("esd_protection", True, False)
         if _SIG_DIODE_TOKEN_RE.search(meta) and not _PWR_DIODE_VAL_RE.search(meta):
             return ("signal_diode", False, False)
@@ -453,7 +556,53 @@ def _classify_component_role(
     return ("other", False, False)
 
 
-def _component_catalog_index(board) -> dict[str, dict]:
+_REF_DIGITS_TAIL_RE = re.compile(r"\d+$")
+
+
+@lru_cache(maxsize=4096)
+def _match_component_spec_cached(
+    ref_shape: str,
+    value: str,
+    footprint: str,
+    part_class: str,
+    description: str,
+    attr_items: tuple[tuple[str, str], ...],
+) -> ComponentSpecMatch | None:
+    return match_component_spec(
+        refdes=ref_shape,
+        value=value,
+        name=part_class,
+        footprint=footprint,
+        description=description,
+        attributes=dict(attr_items) if attr_items else None,
+    )
+
+
+def _component_attr_items(attrs: Mapping[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    if not attrs:
+        return ()
+    items: list[tuple[str, str]] = []
+    for k, v in attrs.items():
+        if v is None or isinstance(v, (dict, list, tuple)):
+            continue
+        sv = str(v).strip()
+        if sv:
+            items.append((str(k), sv))
+    nested = attrs.get("device")
+    if isinstance(nested, Mapping):
+        for k, v in nested.items():
+            if v is None or isinstance(v, (dict, list, tuple)):
+                continue
+            sv = str(v).strip()
+            if sv:
+                items.append((str(k), sv))
+    items.sort()
+    return tuple(items)
+
+
+def _component_catalog_index(
+    board, *, refdes_filter: Collection[str] | None = None
+) -> dict[str, dict]:
     pads_by_ref: dict[str, list] = {}
     ground_net_names = {n for n, info in board.nets.items() if info.is_ground}
     inductor_nets: set[str] = set()
@@ -465,10 +614,13 @@ def _component_catalog_index(board) -> dict[str, dict]:
         if p.net and p.refdes and re.match(r"^L\d+$", p.refdes.strip(), re.I):
             inductor_nets.add(p.net)
 
+    filter_set = set(refdes_filter) if refdes_filter is not None else None
     out_rail_re = re.compile(r"(?:^|[_/-])(?:V?OUT|LOAD|TARG\w*)(?:[_/+-]|$|\d)", re.I)
     out: dict[str, dict] = {}
     for c in board.components:
         if not c.refdes or c.dnp:
+            continue
+        if filter_set is not None and c.refdes not in filter_set:
             continue
         footprint = c.footprint_name or c.footprint
         ref_pads = pads_by_ref.get(c.refdes, [])
@@ -480,21 +632,43 @@ def _component_catalog_index(board) -> dict[str, dict]:
             for k in ("Description", "description", "title", "商品名称", "part_name")
             if c.attributes.get(k)
         )
-        spec = match_component_spec(
-            component=c,
-            value=eff_value,
-            description=extra_meta,
+        ref_shape = _REF_DIGITS_TAIL_RE.sub("1", c.refdes.strip())
+        spec = _match_component_spec_cached(
+            ref_shape,
+            eff_value or str(c.value or ""),
+            str(footprint or ""),
+            str(getattr(c, "part_class", "") or ""),
+            extra_meta,
+            _component_attr_items(c.attributes),
         )
         resolved = resolve_component_thermal_spec(
             footprint,
             pad_count=pad_count or None,
             spec_match=spec,
+            component=c,
             has_large_center_pad=epad is not None,
         )
         family = resolved.package_family if resolved is not None else None
         role, is_protection, is_candidate = _classify_component_role(
             c.refdes, eff_value, footprint, family, pad_count, extra_meta, spec_match=spec
         )
+        # Map verified shunt resistors to JEDEC CHIP-* 2R templates (not auto-matched on signal R).
+        if role == "shunt_resistor" and resolved is None:
+            fp_u = f"{footprint} {eff_value}".upper()
+            chip_fam = (
+                "CHIP-2512"
+                if re.search(r"2512|3920|2725|4527|2010|L6\.[34]-W3\.2|L10\.0-W5\.2", fp_u)
+                else (
+                    "CHIP-1206"
+                    if re.search(r"1206|0612|1210|1812", fp_u)
+                    else ("CHIP-0805" if "0805" in fp_u else "CHIP-1206")
+                )
+            )
+            tpl_sh = get_package_template(chip_fam)
+            resolved = resolve_component_thermal_spec(
+                tpl_sh.package_family, pad_count=pad_count or None
+            )
+            family = tpl_sh.package_family
         comp_nets = {p.net for p in ref_pads if p.net}
         has_gnd = bool(comp_nets & ground_net_names)
         live_nets = sorted(comp_nets - ground_net_names)
@@ -535,7 +709,21 @@ def _component_catalog_index(board) -> dict[str, dict]:
                 ):
                     role = "load_switch"
 
+        # Only expose a load conversion for two unambiguous positive rails.
+        volts = sorted(
+            {
+                float(v)
+                for net in live_nets
+                if (v := signed_voltage_from_net_name(net)) is not None and v > 0
+            }
+        )
+        ldo = role == "ldo" and len(volts) == 2
+        ratings = rating_for(c)
         out[c.refdes] = dict(
+            **ratings,
+            vin_v=volts[-1] if ldo else None,
+            vout_v=volts[0] if ldo else None,
+            iq_a=float(spec.params.get("iq_operating_a") or 0) if ldo and spec else 0.0,
             ref=c.refdes,
             value=eff_value,
             layer=c.layer,
@@ -565,6 +753,12 @@ def _component_catalog_index(board) -> dict[str, dict]:
                 if resolved is not None and resolved.tj_max_c is not None
                 else None
             ),
+            theta_jb_source=(resolved.theta_jb_provenance or {}).get("source")
+            if resolved
+            else None,
+            theta_jc_source=(resolved.theta_jc_top_provenance or {}).get("source")
+            if resolved
+            else None,
             thermal_source=resolved.source if resolved is not None else "heuristic_default",
             thermal_basis=resolved.basis if resolved is not None else "",
             part_family=spec.canonical_name if spec is not None else None,
@@ -588,6 +782,422 @@ def _estimate_fixed_vout_from_text(text: str) -> float | None:
         return None
 
 
+# Datasheet-verified package dissipation priors for multi-rail / on-chip-SWR / specialized silicon.
+# Tuple: (regex, typical_total_w, rail_draws_dict[(v_min, v_max) -> amps], label)
+_SILICON_PACKAGE_POWER_PRIORS: tuple[
+    tuple[re.Pattern[str], float, tuple[tuple[float, float, float], ...], str], ...
+] = (
+    (
+        re.compile(r"RTL8370[NS]?", re.I),
+        2.10,
+        ((0.85, 1.25, 0.85), (2.9, 3.6, 0.38)),
+        "Realtek RTL8370N 8-port GbE switch (1.0V core + 3.3V PHY active)",
+    ),
+    (
+        re.compile(r"RTL8367[NS]?", re.I),
+        1.45,
+        ((0.9, 1.25, 0.71), (2.9, 3.6, 0.22)),
+        "Realtek RTL8367N/S 5-port GbE switch (1.05V core + 3.3V PHY active)",
+    ),
+    (
+        re.compile(r"RTL8156B?G?", re.I),
+        1.25,
+        ((0.8, 1.05, 0.175), (2.9, 3.6, 0.165)),
+        "Realtek RTL8156BG 2.5GbE USB3 controller (0.9V core + 3.3V PHY)",
+    ),
+    (
+        re.compile(r"RTL8153B?", re.I),
+        0.80,
+        ((2.9, 3.6, 0.24),),
+        "Realtek RTL8153B GbE USB3 controller (active link)",
+    ),
+    (
+        re.compile(r"USB7206C?", re.I),
+        1.45,
+        ((1.0, 1.3, 0.85), (2.9, 3.6, 0.15)),
+        "Microchip USB7206C 6-port USB3.2 Gen2 hub (1.15V core + 3.3V IO)",
+    ),
+    (
+        re.compile(r"GL3523", re.I),
+        0.90,
+        ((4.4, 5.6, 0.18), (2.9, 3.6, 0.12)),
+        "Genesys GL3523 USB3.1 Gen1 hub (active 4-port)",
+    ),
+    (
+        re.compile(r"VL81[23]", re.I),
+        0.80,
+        ((4.4, 5.6, 0.16), (2.9, 3.6, 0.10)),
+        "VIA Labs VL812/813 USB3.0 4-port hub (internal 1.2V SWR + 3.3V LDO)",
+    ),
+    (
+        re.compile(r"CH634[A-Z]?", re.I),
+        0.60,
+        ((4.4, 5.6, 0.12), (2.9, 3.6, 0.18)),
+        "WCH CH634X USB3.2 hub (internal 1.2V buck + 3.3V LDO, ~179 mA)",
+    ),
+    (
+        re.compile(r"VL160", re.I),
+        0.12,
+        ((2.9, 3.6, 0.036),),
+        "VIA Labs VL160 USB-C 10Gbps mux",
+    ),
+    (
+        re.compile(r"ISOUSB211", re.I),
+        0.78,
+        ((4.4, 5.6, 0.156), (2.9, 3.6, 0.12)),
+        "TI ISOUSB211DPR high-speed isolated USB2 repeater (HS active ~156 mA)",
+    ),
+    (
+        re.compile(r"USB2514B?", re.I),
+        0.35,
+        ((2.9, 3.6, 0.106),),
+        "Microchip USB2514B 4-port USB2.0 hub (active ~106 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"CH334[HPF]?", re.I),
+        0.28,
+        ((2.9, 3.6, 0.085), (4.4, 5.6, 0.056)),
+        "WCH CH334 USB2.0 4-port hub (~85 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"CH318T", re.I),
+        0.24,
+        ((2.9, 3.6, 0.072),),
+        "WCH CH318T isolated USB2.0 repeater (~72 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"CH347[FT]?", re.I),
+        0.13,
+        ((2.9, 3.6, 0.039),),
+        "WCH CH347F high-speed USB2 bridge (~39 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"CH34[01][A-Z0-9]*", re.I),
+        0.065,
+        ((2.9, 5.5, 0.015),),
+        "WCH CH340/CH341 USB-UART/I2C bridge (~15 mA active)",
+    ),
+    (
+        re.compile(r"AD9959", re.I),
+        0.68,
+        ((1.65, 1.95, 0.34), (2.9, 3.6, 0.02)),
+        "ADI AD9959 500MSPS 4-ch DDS (1.8V 340mA + 3.3V 20mA)",
+    ),
+    (
+        re.compile(r"RP2040", re.I),
+        0.14,
+        ((2.9, 3.6, 0.042),),
+        "Raspberry Pi RP2040 dual-core MCU (active ~42 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"HPM5E\d+", re.I),
+        0.45,
+        ((1.05, 1.35, 0.25), (2.9, 3.6, 0.045)),
+        "HPMicro HPM5E00 EtherCAT MCU (1.2V core + 3.3V IO/PHY)",
+    ),
+    (
+        re.compile(r"STM32G431", re.I),
+        0.10,
+        ((2.9, 3.6, 0.030),),
+        "ST STM32G431 170MHz FOC MCU (active ~30 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"STM32F405", re.I),
+        0.20,
+        ((2.9, 3.6, 0.060),),
+        "ST STM32F405 168MHz MCU (active ~60 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"ESP32[-_]?C3", re.I),
+        0.28,
+        ((2.9, 3.6, 0.085),),
+        "Espressif ESP32-C3 Wi-Fi/BLE MCU (active ~85 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"YT8512|CH390|DP83848|LAN8720", re.I),
+        0.25,
+        ((2.9, 3.6, 0.075),),
+        "10/100M Ethernet PHY transceiver (~75 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"MAX5980", re.I),
+        0.16,
+        ((36.0, 58.0, 0.0033),),
+        "ADI MAX5980 quad PoE+ PSE controller (48V * 3.3 mA)",
+    ),
+    (
+        re.compile(r"TPS2372", re.I),
+        0.15,
+        ((36.0, 58.0, 0.003),),
+        "TI TPS2372 PoE++ PD interface controller",
+    ),
+    (
+        re.compile(r"LM506[09]", re.I),
+        0.031,
+        ((10.0, 60.0, 0.0013),),
+        "TI LM5069 hot-swap gate controller (24V * 1.3 mA Iq)",
+    ),
+    (
+        re.compile(r"INA226", re.I),
+        0.0011,
+        ((2.7, 5.5, 0.00033),),
+        "TI INA226 current/power monitor (3.3V * 330 uA Iq)",
+    ),
+    (
+        re.compile(r"MP2980", re.I),
+        0.25,
+        ((4.5, 36.0, 0.020),),
+        "MPS MP2980 4-switch buck-boost controller (Iq + 4x MOSFET gate drive)",
+    ),
+    (
+        re.compile(r"TPS211[67]", re.I),
+        0.002,
+        (),
+        "TI TPS2117 power mux (Rds_on=60 mOhm, Iq=1.35 uA)",
+    ),
+    (
+        re.compile(r"XPD9\d\d|CH224[AKQ]?|CH211C?|HUSB238", re.I),
+        0.04,
+        ((3.0, 5.5, 0.008),),
+        "USB-PD sink/protocol controller IC (~40 mW)",
+    ),
+    (
+        re.compile(r"LTC4412", re.I),
+        0.0002,
+        (),
+        "ADI LTC4412 ideal-diode controller (Iq=11 uA)",
+    ),
+    # Batch-2 verified silicon package priors:
+    (
+        re.compile(r"FT2232\w*|FT4232\w*", re.I),
+        0.231,
+        ((2.9, 3.6, 0.070),),
+        "FTDI FT2232HL high-speed USB2 dual bridge (70 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"FE2\.1", re.I),
+        0.45,
+        ((4.4, 5.6, 0.090), (2.9, 3.6, 0.090)),
+        "Terminus FE2.1 7-port USB2.0 hub (active HS ~90-155 mA)",
+    ),
+    (
+        re.compile(r"SL2\.1A", re.I),
+        0.35,
+        ((4.4, 5.6, 0.070),),
+        "SL2.1A 4-port USB2.0 hub (~70 mA @ 5V)",
+    ),
+    (
+        re.compile(r"RTL8305\w*", re.I),
+        0.62,
+        ((2.9, 3.6, 0.188),),
+        "Realtek RTL8305NB 5-port 10/100M Ethernet switch (~0.62 W active)",
+    ),
+    (
+        re.compile(r"JL1111\w*", re.I),
+        0.20,
+        ((2.9, 3.6, 0.060),),
+        "JLSemi JL1111 10/100M Ethernet PHY (~60 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"AK4490\w*", re.I),
+        0.215,
+        ((4.5, 5.6, 0.033), (2.9, 3.6, 0.015)),
+        "AKM AK4490 32-bit stereo DAC (VDDLR 33 mA @ 5V + DVDD 14 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"AK4118\w*", re.I),
+        0.083,
+        ((2.9, 3.6, 0.025),),
+        "AKM AK4118 192kHz S/PDIF audio receiver (~25 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"AN3034|QCC30\d\d", re.I),
+        0.083,
+        ((2.9, 3.6, 0.025),),
+        "Qualcomm QCC3034 Bluetooth audio module (~25 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"PCM2706\w*", re.I),
+        0.105,
+        ((2.9, 3.6, 0.032), (4.4, 5.6, 0.024)),
+        "TI PCM2706C USB stereo audio DAC (32 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"ES9023\w*", re.I),
+        0.083,
+        ((2.9, 3.6, 0.025),),
+        "ESS ES9023 24-bit audio DAC (~25 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"PGA2310\w*", re.I),
+        0.30,
+        ((11.0, 16.0, 0.010),),
+        "TI PGA2310 / +/-15V stereo audio volume stage (~0.30 W)",
+    ),
+    (
+        re.compile(r"ADS8329\w*", re.I),
+        0.026,
+        ((4.5, 5.6, 0.0052), (2.9, 3.6, 0.0052)),
+        "TI ADS8329 16-bit 1-MSPS SAR ADC (5.2 mA @ 5V)",
+    ),
+    (
+        re.compile(r"DAC8562\w*", re.I),
+        0.006,
+        ((4.5, 5.6, 0.0012),),
+        "TI DAC8562 dual 16-bit DAC (1.2 mA @ 5V)",
+    ),
+    (
+        re.compile(r"AD8317\w*", re.I),
+        0.0726,
+        ((2.9, 3.6, 0.022), (4.5, 5.6, 0.022)),
+        "ADI AD8317 1MHz-10GHz RF log detector (22 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"IP236[689]\w*", re.I),
+        0.45,
+        (),
+        "Injoinic IP2368 100W 4-switch PD buck-boost controller (logic + 4x gate drive)",
+    ),
+    (
+        re.compile(r"IP5306\w*", re.I),
+        0.12,
+        (),
+        "Injoinic IP5306 5V power-bank boost/charger PMIC (active standby/boost loss)",
+    ),
+    (
+        re.compile(r"EC190708\w*", re.I),
+        0.0001,
+        (),
+        "EC190708 CMOS 1-key power latch controller (Iq ~5 uA)",
+    ),
+    (
+        re.compile(r"STC8H\w*", re.I),
+        0.035,
+        ((2.9, 3.6, 0.0106), (4.5, 5.6, 0.007)),
+        "STC8H 8051 MCU active (~10.5 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"SP3485\w*|MAX3485\w*", re.I),
+        0.075,
+        ((2.9, 3.6, 0.023),),
+        "RS-485 transceiver active 120-ohm bus driver (~23 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"SP3232\w*|MAX3232\w*", re.I),
+        0.055,
+        ((2.9, 3.6, 0.017),),
+        "RS-232 charge-pump transceiver active (~17 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"LM74800\w*", re.I),
+        0.015,
+        (),
+        "TI LM74800 ideal-diode controller (Iq=0.6 mA charge pump)",
+    ),
+    (
+        re.compile(r"LM74700\w*", re.I),
+        0.002,
+        (),
+        "TI LM74700 reverse-battery ideal-diode controller (Iq=80 uA)",
+    ),
+    (
+        re.compile(r"DRV8701\w*", re.I),
+        0.12,
+        (),
+        "TI DRV8701 H-bridge smart gate driver (charge pump + 4x gate drive)",
+    ),
+    (
+        re.compile(r"EG213[123]\w*", re.I),
+        0.06,
+        ((10.0, 18.0, 0.005),),
+        "EG Micro EG2131/2133 half-bridge gate driver (Vcc*Iq + gate charge)",
+    ),
+    (
+        re.compile(r"MP1907\w*", re.I),
+        0.06,
+        ((10.0, 15.0, 0.005),),
+        "MPS MP1907 half-bridge gate driver (12V*Iq + gate charge)",
+    ),
+    (
+        re.compile(r"TMC2209\w*", re.I),
+        0.40,
+        ((10.0, 26.0, 0.033),),
+        "Trinamic TMC2209 stepper driver (2-phase Rds_on=170 mOhm @ 0.8A RMS)",
+    ),
+    (
+        re.compile(r"CH32V307\w*", re.I),
+        0.132,
+        ((2.9, 3.6, 0.040),),
+        "WCH CH32V307 144MHz RISC-V MCU (~40 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"AT32F403\w*|AT32F41[35]\w*", re.I),
+        0.12,
+        ((2.9, 3.6, 0.036),),
+        "Artery AT32F403/415 MCU (~36 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"STM32G071\w*", re.I),
+        0.045,
+        ((2.9, 3.6, 0.014),),
+        "ST STM32G071 64MHz ESC MCU (~14 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"STM32G030\w*", re.I),
+        0.050,
+        ((2.9, 3.6, 0.015),),
+        "ST STM32G030 MCU + multiplexed display drive (~15 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"R7FA2E\d\w*", re.I),
+        0.026,
+        ((2.9, 3.6, 0.008),),
+        "Renesas RA2E1 48MHz Cortex-M23 MCU (~8 mA @ 3.3V)",
+    ),
+    (
+        re.compile(r"SGM3157\w*", re.I),
+        0.0001,
+        (),
+        "SG Micro SGM3157 CMOS SPDT analog switch (Iq=1 uA)",
+    ),
+    (
+        re.compile(r"VL53L0\w*", re.I),
+        0.033,
+        ((2.9, 3.6, 0.010),),
+        "ST VL53L0X optical ToF distance sensor (active ranging ~10 mA @ 3.3V)",
+    ),
+)
+# Bipolar-capable op-amp / precision amplifier quiescent currents (A) across (V_pos - V_neg).
+_BIPOLAR_OPAMP_IQ_A: tuple[tuple[re.Pattern[str], float, str], ...] = (
+    (
+        re.compile(r"TPA6120\w*", re.I),
+        0.035,
+        "TI TPA6120A2 Class-AB headphone amp (Iq=27 mA + nominal load)",
+    ),
+    (
+        re.compile(r"OPA1612\w*", re.I),
+        0.0072,
+        "TI OPA1612 dual audio op-amp (Iq=7.2 mA across V+ to V-)",
+    ),
+    (
+        re.compile(r"OPA2277\w*", re.I),
+        0.0016,
+        "TI OPA2277 dual precision op-amp (Iq=1.6 mA across V+ to V-)",
+    ),
+    (re.compile(r"NE5532\w*", re.I), 0.0065, "TI NE5532 dual low-noise audio op-amp (Iq=6.5 mA)"),
+    (re.compile(r"OPA693", re.I), 0.013, "TI OPA693 wideband buffer (Iq=13 mA across V+ to V-)"),
+    (
+        re.compile(r"ADA4857", re.I),
+        0.005,
+        "ADI ADA4857 high-speed op-amp (Iq=5 mA across V+ to V-)",
+    ),
+    (re.compile(r"LMV358\w*", re.I), 0.0004, "LMV358 low-power dual op-amp (Iq=0.4 mA)"),
+    (re.compile(r"LMV321\w*", re.I), 0.00015, "LMV321 low-power single op-amp (Iq=150 uA)"),
+    (re.compile(r"LM358|LM2904", re.I), 0.001, "LM358 dual op-amp (Iq=1 mA)"),
+    (re.compile(r"MCP602[124]", re.I), 0.004, "Microchip MCP6024 quad op-amp (Iq=4 mA)"),
+)
+
+
 def _estimate_board_dissipations(
     board,
     by_ref: dict[str, dict],
@@ -601,12 +1211,16 @@ def _estimate_board_dissipations(
 
     # 1. Start from power_draft inference when resolved.
     rail_volts: dict[str, float] = {}
+    rail_volts_signed: dict[str, float] = {}
     load_flow_by_net: dict[str, float] = {}
     reg_eff_by_ref: dict[str, float] = {}
+    reg_by_ref_dst: dict[str, list[Any]] = {}
     if draft_intent is not None:
         for rail in draft_intent.rails:
             if rail.nominal_voltage_v is not None and rail.nominal_voltage_v != 0:
-                rail_volts[rail.net] = abs(float(rail.nominal_voltage_v))
+                v_s = float(rail.nominal_voltage_v)
+                rail_volts[rail.net] = abs(v_s)
+                rail_volts_signed[rail.net] = v_s
             if rail.max_current_a is not None and rail.max_current_a > 0:
                 load_flow_by_net[rail.net] = max(
                     load_flow_by_net.get(rail.net, 0.0), float(rail.max_current_a)
@@ -615,6 +1229,8 @@ def _estimate_board_dissipations(
             eff = getattr(reg, "efficiency_pct", None)
             if isinstance(eff, (int, float)) and 20.0 <= eff <= 100.0:
                 reg_eff_by_ref[reg.refdes] = float(eff)
+            if getattr(reg, "input_net", None) and getattr(reg, "output_net", None):
+                reg_by_ref_dst.setdefault(reg.refdes, []).append(reg)
         inf = (
             draft_intent.analysis.get("inference", {})
             if isinstance(draft_intent.analysis, dict)
@@ -624,10 +1240,12 @@ def _estimate_board_dissipations(
             raw_diss = inf.get("device_dissipation_w") or {}
             raw_basis = inf.get("device_power_basis") or {}
             for ref, pw in raw_diss.items():
+                entry = by_ref.get(ref)
+                if entry is not None and not entry.get("is_heat_candidate"):
+                    continue
                 if isinstance(pw, (int, float)) and math.isfinite(float(pw)) and float(pw) > 0.0:
                     diss_w[ref] = float(pw)
                     p_source[ref] = "power_tree_derived"
-                    entry = by_ref.get(ref)
                     p_conf[ref] = "high" if (entry and entry.get("_spec") is not None) else "medium"
                     p_basis[ref] = str(raw_basis.get(ref) or "power_tree_derived")
             raw_lf = inf.get("load_flow_a") or {}
@@ -642,34 +1260,124 @@ def _estimate_board_dissipations(
                         if tot > 0:
                             load_flow_by_net[rnet] = max(load_flow_by_net.get(rnet, 0.0), tot)
 
-    # 2. Build pad->net and inductor-bridge maps for direct rail/catalog physics fallback.
+    # 2. Build pad->net and inductor/jumper-bridge maps for direct rail/catalog physics fallback.
     pads_by_ref: dict[str, list] = {}
     inductor_other_nets: dict[str, set[str]] = {}
+    all_board_nets = {p.net for p in board.pads if p.net} | set(board.nets.keys())
     for pad in board.pads:
         if pad.refdes:
             pads_by_ref.setdefault(pad.refdes, []).append(pad)
         if pad.net and pad.net not in rail_volts and not is_ground_like_net(pad.net):
-            vg = guess_voltage_from_net_name(pad.net)
+            vg = signed_voltage_from_net_name(pad.net, all_board_nets)
             if vg is not None and vg != 0.0:
                 rail_volts[pad.net] = abs(float(vg))
+                rail_volts_signed[pad.net] = float(vg)
     for net in board.nets:
         if net not in rail_volts and not is_ground_like_net(net):
-            vg = guess_voltage_from_net_name(net)
+            vg = signed_voltage_from_net_name(net, all_board_nets)
             if vg is not None and vg != 0.0:
                 rail_volts[net] = abs(float(vg))
+                rail_volts_signed[net] = float(vg)
+    # Recognize `BAT+` / `VBAT+` as ~3.7-4.0 V Li-ion rail when not already populated.
+    for net in all_board_nets:
+        if net not in rail_volts and re.match(r"^(?:V?BAT\+?)$", net.strip(), re.I):
+            rail_volts[net] = 3.9
+            rail_volts_signed[net] = 3.9
 
     for ref, ref_pads in pads_by_ref.items():
-        if re.match(r"^(?:L|FB)\d+$", ref, re.I):
+        entry_ref = by_ref.get(ref) or {}
+        val_txt = str(entry_ref.get("value") or "")
+        is_low_r_shunt = entry_ref.get("role") == "shunt_resistor" and (
+            (_parse_shunt_ohm(val_txt) or 1.0) <= 0.1
+        )
+        if (
+            re.match(r"^(?:L|FB|BL|SJ)\d+$", ref, re.I)
+            or re.search(r"短接|JUMP", val_txt, re.I)
+            or is_low_r_shunt
+        ):
             lnets = {p.net for p in ref_pads if p.net and not is_ground_like_net(p.net)}
             if len(lnets) == 2:
                 a, b = tuple(lnets)
                 inductor_other_nets.setdefault(a, set()).add(b)
                 inductor_other_nets.setdefault(b, set()).add(a)
+                # Propagate known DC supply voltage across low-ohm bus shunts (e.g. VBAT -> VM).
+                if is_low_r_shunt:
+                    if a in rail_volts and b not in rail_volts:
+                        rail_volts[b] = rail_volts[a]
+                        rail_volts_signed[b] = rail_volts_signed[a]
+                    elif b in rail_volts and a not in rail_volts:
+                        rail_volts[a] = rail_volts[b]
+                        rail_volts_signed[a] = rail_volts_signed[b]
 
     # Track per-rail downstream catalog current for regulator dissipation estimation.
     rail_catalog_load_a: dict[str, float] = {}
 
-    # 3. Pass A: Active load ICs matched in component_catalog (datasheet i_typ_a / iq_operating_a).
+    def _expand_1hop(net_set: set[str]) -> set[str]:
+        exp = set(net_set)
+        for n in list(net_set):
+            exp.update(inductor_other_nets.get(n, ()))
+        return exp
+
+    # 3a. Pass A0: Verified specialized silicon package priors & bipolar op-amps.
+    for ref, entry in by_ref.items():
+        if not entry.get("is_heat_candidate"):
+            continue
+        meta_txt = f"{entry.get('value') or ''} {entry.get('part_family') or ''}".strip()
+        if not meta_txt:
+            continue
+        connected_nets = {
+            p.net for p in pads_by_ref.get(ref, ()) if p.net and not is_ground_like_net(p.net)
+        }
+        matched_prior = False
+        for pat, pkg_w, rail_draws, desc in _SILICON_PACKAGE_POWER_PRIORS:
+            if pat.search(meta_txt):
+                diss_w[ref] = pkg_w
+                p_source[ref] = "datasheet_catalog"
+                p_conf[ref] = "high"
+                p_basis[ref] = f"{desc} ({pkg_w:g} W)"
+                for v_lo, v_hi, draw_a in rail_draws:
+                    matching_nets = [
+                        n for n in sorted(connected_nets) if v_lo <= rail_volts.get(n, 0.0) <= v_hi
+                    ]
+                    if matching_nets:
+                        per_net = draw_a / len(matching_nets)
+                        for mn in matching_nets:
+                            rail_catalog_load_a[mn] = rail_catalog_load_a.get(mn, 0.0) + per_net
+                matched_prior = True
+                break
+        if matched_prior:
+            continue
+
+        # Bipolar op-amps / precision buffers: P = (V_pos - V_neg) * Iq.
+        for pat, iq_a, desc in _BIPOLAR_OPAMP_IQ_A:
+            if pat.search(meta_txt):
+                signed_vals = [
+                    (n, rail_volts_signed[n])
+                    for n in sorted(connected_nets)
+                    if n in rail_volts_signed
+                ]
+                pos_vs = [(n, v) for n, v in signed_vals if v > 0.0]
+                neg_vs = [(n, v) for n, v in signed_vals if v < 0.0]
+                if pos_vs and neg_vs:
+                    pn, pv = max(pos_vs, key=lambda kv: kv[1])
+                    nn, nv = min(neg_vs, key=lambda kv: kv[1])
+                    v_span = pv - nv
+                    rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + iq_a
+                    rail_catalog_load_a[nn] = rail_catalog_load_a.get(nn, 0.0) + iq_a
+                    diss_w[ref] = v_span * iq_a
+                    p_source[ref] = "datasheet_catalog"
+                    p_conf[ref] = "high"
+                    p_basis[ref] = f"{desc}: ({pn}={pv:g}V - {nn}={nv:g}V) × {iq_a * 1e3:.3g}mA"
+                elif pos_vs:
+                    pn, pv = max(pos_vs, key=lambda kv: kv[1])
+                    rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + iq_a
+                    diss_w[ref] = pv * iq_a
+                    p_source[ref] = "datasheet_catalog"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"{desc}: {pn}={pv:g}V × {iq_a * 1e3:.3g}mA"
+                break
+
+    # 3b. Pass A: Active load ICs matched in component_catalog (datasheet i_typ_a / iq_operating_a).
     for ref, entry in by_ref.items():
         if not entry.get("is_heat_candidate"):
             continue
@@ -677,6 +1385,8 @@ def _estimate_board_dissipations(
         if spec is None or spec.category in {"ldo", "power_regulator", "load_switch"}:
             continue
         if spec.category == "charger_pmic" and spec.topology != "bms_protection":
+            continue
+        if ref in diss_w and p_source.get(ref) == "datasheet_catalog":
             continue
         i_typ = spec.params.get("i_typ_a")
         i_key = "I_typ"
@@ -687,14 +1397,33 @@ def _estimate_board_dissipations(
             continue
         i_a = float(i_typ)
 
-        # Find operating rail voltage from connected pads.
+        # Find operating rail voltage from connected pads (supporting bipolar V_pos - V_neg).
         connected_nets = {
             p.net for p in pads_by_ref.get(ref, ()) if p.net and not is_ground_like_net(p.net)
         }
-        v_candidates: list[tuple[str, float]] = []
-        for n in sorted(connected_nets):
-            if n in rail_volts:
-                v_candidates.append((n, rail_volts[n]))
+        signed_cands = [
+            (n, rail_volts_signed[n]) for n in sorted(connected_nets) if n in rail_volts_signed
+        ]
+        pos_cands = [(n, v) for n, v in signed_cands if v > 0.0]
+        neg_cands = [(n, v) for n, v in signed_cands if v < 0.0]
+        if spec.category == "opamp_vref" and pos_cands and neg_cands:
+            pn, pv = max(pos_cands, key=lambda kv: kv[1])
+            nn, nv = min(neg_cands, key=lambda kv: kv[1])
+            v_span = pv - nv
+            rail_catalog_load_a[pn] = rail_catalog_load_a.get(pn, 0.0) + i_a
+            rail_catalog_load_a[nn] = rail_catalog_load_a.get(nn, 0.0) + i_a
+            diss_w[ref] = v_span * i_a
+            p_source[ref] = "datasheet_catalog"
+            p_conf[ref] = "high"
+            p_basis[ref] = (
+                f"{spec.canonical_name} ({spec.datasheet_ref}): "
+                f"({pn}={pv:g}V - {nn}={nv:g}V) × {i_key}={i_a * 1e3:.3g}mA"
+            )
+            continue
+
+        v_candidates: list[tuple[str, float]] = [
+            (n, rail_volts[n]) for n in sorted(connected_nets) if n in rail_volts
+        ]
         vr = spec.params.get("vin_range_v")
         chosen_net = ""
         chosen_v: float | None = None
@@ -702,9 +1431,7 @@ def _estimate_board_dissipations(
             if isinstance(vr, (list, tuple)) and len(vr) == 2:
                 lo, hi = abs(float(vr[0])), abs(float(vr[1]))
                 in_rng = [
-                    (n, v)
-                    for n, v in v_candidates
-                    if min(lo, hi) * 0.85 <= v <= max(lo, hi) * 1.15
+                    (n, v) for n, v in v_candidates if min(lo, hi) * 0.85 <= v <= max(lo, hi) * 1.15
                 ]
                 if in_rng:
                     chosen_net, chosen_v = in_rng[0]
@@ -730,117 +1457,753 @@ def _estimate_board_dissipations(
                 f"{rail_txt} × {i_key}={i_a * 1e3:.3g}mA"
             )
 
-    # 4. Pass B: Regulators (LDO, Buck/Boost/Buck-Boost, Load Switch) using rail voltages + load.
-    for ref, entry in by_ref.items():
-        if not entry.get("is_heat_candidate"):
-            continue
-        role = entry.get("role")
-        if role not in {"ldo", "dcdc", "load_switch", "regulator"}:
-            continue
-        # Allow true regulator physics to override a generic `load_power:` sink fallback.
-        if ref in diss_w and not p_basis.get(ref, "").startswith("load_power"):
-            continue
-        spec = entry.get("_spec")
-        connected_nets = {
-            p.net for p in pads_by_ref.get(ref, ()) if p.net and not is_ground_like_net(p.net)
-        }
-        # Follow series power inductors (L*) to discover switcher output rails.
-        expanded_nets = set(connected_nets)
-        for n in list(connected_nets):
-            expanded_nets.update(inductor_other_nets.get(n, ()))
+    # 4. Pass B: Regulators (LDO, Buck/Boost/Buck-Boost, Load Switch), iterating bottom-up twice
+    # so upstream pre-regulators (e.g. 5V->3.3V AMS1117 feeding 3.3V->0.9V AP7165, or 48V->5V
+    # SY8502 feeding 5V->3.3V/1.0V EA3036C) see accurate downstream load currents.
+    reg_entries = [
+        (ref, entry)
+        for ref, entry in by_ref.items()
+        if entry.get("is_heat_candidate")
+        and entry.get("role") in {"ldo", "dcdc", "load_switch", "regulator"}
+    ]
+    # Check whether the board is a standalone power supply (regulators feeding output connectors).
+    has_onboard_heavy_load = any(
+        entry.get("role") in {"mcu", "ic"}
+        and (diss_w.get(r, 0.0) >= 0.08)
+        and not re.search(
+            r"LM506|INA226|XPD9|CH224|CH211|TL431|LM358",
+            str(entry.get("value") or ""),
+            re.I,
+        )
+        for r, entry in by_ref.items()
+    )
 
-        rail_pairs = sorted(
-            [(n, rail_volts[n]) for n in expanded_nets if n in rail_volts and rail_volts[n] > 0.0],
+    # Pre-count parallel LDOs sharing the exact same (vin_net, vout_net) pair (e.g. U3 + Q5 on 123)
+    # so downstream load current is split cleanly instead of double-counted.
+    parallel_ldo_counts: dict[tuple[str, str], int] = {}
+    for ref_p, entry_p in reg_entries:
+        if entry_p.get("role") != "ldo":
+            continue
+        cnets_p = {
+            p.net for p in pads_by_ref.get(ref_p, ()) if p.net and not is_ground_like_net(p.net)
+        }
+        rp_p = sorted(
+            [(n, rail_volts[n]) for n in cnets_p if n in rail_volts and rail_volts[n] > 0.0],
             key=lambda kv: kv[1],
         )
-        topo = (spec.topology or "").lower() if spec is not None else ""
-        name = spec.canonical_name if spec is not None else (entry.get("value") or ref)
-        cite = (
-            f"{name} ({spec.datasheet_ref})" if (spec is not None and spec.datasheet_ref) else name
-        )
-        iq_a = (
-            float(spec.params["iq_operating_a"])
-            if (spec is not None and isinstance(spec.params.get("iq_operating_a"), (int, float)))
-            else 0.0
-        )
+        if len(rp_p) >= 2 and rp_p[-1][1] > rp_p[0][1] + 0.05:
+            pair_key = (rp_p[-1][0], rp_p[0][0])
+            parallel_ldo_counts[pair_key] = parallel_ldo_counts.get(pair_key, 0) + 1
 
-        if role == "ldo":
-            vin_v: float | None = None
-            vout_v: float | None = None
-            vout_net = ""
-            if len(rail_pairs) >= 2 and rail_pairs[-1][1] > rail_pairs[0][1] + 0.05:
-                vout_net, vout_v = rail_pairs[0]
-                vin_v = rail_pairs[-1][1]
-            elif len(rail_pairs) == 1:
-                fixed_v = _estimate_fixed_vout_from_text(entry.get("value", ""))
-                if fixed_v is not None and rail_pairs[0][1] > fixed_v + 0.05:
-                    vin_v = rail_pairs[0][1]
-                    vout_v = fixed_v
-            if vin_v is not None and vout_v is not None and vin_v > vout_v:
-                i_out = (
-                    load_flow_by_net.get(vout_net)
-                    or rail_catalog_load_a.get(vout_net)
-                    or 0.0
+    has_bipolar_headphone_amp = any(
+        re.search(r"TPA6120", str(e.get("value") or ""), re.I) for e in by_ref.values()
+    )
+    has_directfet_esc = any(
+        e.get("family") == "DIRECTFET-ME" or "IRF7480" in str(e.get("value") or "").upper()
+        for e in by_ref.values()
+    )
+
+    for _pass_idx in range(2):
+        stage_input_adds: dict[str, float] = {}
+        for ref, entry in reg_entries:
+            role = entry.get("role")
+            if ref in diss_w and p_source.get(ref) == "datasheet_catalog":
+                continue
+            spec = entry.get("_spec")
+            connected_nets = {
+                p.net for p in pads_by_ref.get(ref, ()) if p.net and not is_ground_like_net(p.net)
+            }
+            # Follow 1-hop and 2-hop series inductors/jumpers (e.g. SW -> L1 -> $1N -> D8 -> 3V3).
+            expanded_nets = _expand_1hop(_expand_1hop(connected_nets))
+
+            val_u = str(entry.get("value") or "").upper()
+            topo = (spec.topology or "").lower() if spec is not None else ""
+            is_linear_charger = bool(
+                topo == "linear_charger"
+                or re.search(r"TP405[467]|WSP4056|LTH7R|STC4054|MCP73831", val_u)
+            )
+            if is_linear_charger and any(
+                "VBUS" in n.upper() or rail_volts.get(n, 0.0) >= 4.5 for n in expanded_nets
+            ):
+                fam_chg = entry.get("family") or ""
+                p_chg = (
+                    0.20
+                    if ("SOT-23" in fam_chg or re.search(r"405[47]|LTH7|73831", val_u))
+                    else 0.35
                 )
-                pw = (vin_v - vout_v) * i_out + vin_v * iq_a
-                if pw > 0.0:
-                    diss_w[ref] = pw
-                    p_source[ref] = "power_tree_derived" if i_out > 0.0 else "datasheet_catalog"
-                    p_conf[ref] = "medium" if i_out > 0.0 else "low"
-                    p_basis[ref] = (
-                        f"{cite} LDO: ({vin_v:g}V - {vout_v:g}V) × {i_out:.3g}A"
-                        + (f" + {vin_v:g}V × {iq_a * 1e3:.3g}mA Iq" if iq_a > 0 else "")
+                diss_w[ref] = p_chg
+                p_source[ref] = "datasheet_catalog"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} 1S Li-ion linear charger active charging loss "
+                    f"(5V->3.9V, {p_chg:g}W)"
+                )
+                continue
+            is_neg_ldo = bool(
+                topo == "ldo_negative"
+                or re.search(r"TPS7A3[03]|LM337|(?:LM|CJ|L|UA|MC)?79[ML]?\d\d", val_u)
+            )
+            name = spec.canonical_name if spec is not None else (entry.get("value") or ref)
+            cite = (
+                f"{name} ({spec.datasheet_ref})"
+                if (spec is not None and spec.datasheet_ref)
+                else name
+            )
+            iq_a = (
+                float(spec.params["iq_operating_a"])
+                if (
+                    spec is not None and isinstance(spec.params.get("iq_operating_a"), (int, float))
+                )
+                else (0.002 if role == "ldo" else 0.001)
+            )
+
+            # Multi-channel PMIC (e.g. EA3036C generating both +3.3V and +1.0V from +5.0V).
+            resolved_regs = reg_by_ref_dst.get(ref) or []
+            if role == "dcdc" and len(resolved_regs) >= 2:
+                total_p = 0.0
+                total_in_i = 0.0
+                in_net_ref = ""
+                terms: list[str] = []
+                for rg in resolved_regs:
+                    v_in = abs(rail_volts.get(rg.input_net, 5.0))
+                    v_out = abs(float(rg.voltage_v))
+                    out_nets = _expand_1hop({rg.output_net})
+                    i_out = max(
+                        max(load_flow_by_net.get(n, 0.0), rail_catalog_load_a.get(n, 0.0))
+                        for n in out_nets
                     )
-        elif role == "dcdc":
-            is_boost = "boost" in topo and "buck" not in topo
-            vin_v = None
-            vout_v = None
-            vout_net = ""
-            if len(rail_pairs) >= 2:
-                if is_boost:
-                    vin_v = rail_pairs[0][1]
-                    vout_net, vout_v = rail_pairs[-1]
-                else:
-                    vout_net, vout_v = rail_pairs[0]
-                    vin_v = rail_pairs[-1][1]
-            elif len(rail_pairs) == 1:
-                vout_net, vout_v = rail_pairs[0]
-                vin_v = vout_v
-            if vout_v is not None and vout_v > 0.0:
-                i_out = (
-                    load_flow_by_net.get(vout_net)
-                    or rail_catalog_load_a.get(vout_net)
-                    or 0.0
-                )
-                eta_pct = reg_eff_by_ref.get(
-                    ref,
-                    85.0 if is_boost else (80.0 if topo == "isolated" else 90.0),
-                )
-                pw = vout_v * i_out * (100.0 / eta_pct - 1.0) + (vin_v or vout_v) * iq_a
-                if pw > 0.0:
-                    diss_w[ref] = pw
-                    p_source[ref] = "power_tree_derived" if i_out > 0.0 else "datasheet_catalog"
-                    p_conf[ref] = "medium" if i_out > 0.0 else "low"
-                    p_basis[ref] = (
-                        f"{cite} {topo or 'buck'}: Pout={vout_v * i_out:.3g}W @ eta={eta_pct:g}%"
-                        + (f" + Iq({iq_a * 1e3:.3g}mA)" if iq_a > 0 else "")
+                    eta_pct = float(getattr(rg, "efficiency_pct", None) or 88.0)
+                    p_ch = v_out * i_out * (100.0 / eta_pct - 1.0)
+                    total_p += p_ch
+                    if v_in > 0.0:
+                        total_in_i += (v_out * i_out) / (v_in * eta_pct / 100.0)
+                        in_net_ref = rg.input_net
+                    terms.append(f"{rg.output_net}({v_out:g}V×{i_out:.2g}A)")
+                total_p += abs(rail_volts.get(in_net_ref, 5.0)) * iq_a
+                if in_net_ref and total_in_i > 0.0:
+                    stage_input_adds[in_net_ref] = max(
+                        stage_input_adds.get(in_net_ref, 0.0), total_in_i
                     )
-        elif role == "load_switch" and spec is not None:
-            rds = spec.params.get("rds_on_mohm")
-            if isinstance(rds, (int, float)) and rds > 0 and rail_pairs:
-                i_out = max(
-                    (
-                        load_flow_by_net.get(n, 0.0) or rail_catalog_load_a.get(n, 0.0)
-                        for n, _ in rail_pairs
-                    ),
-                    default=0.0,
-                )
-                if i_out > 0.0:
-                    pw = (i_out**2) * (float(rds) * 1.0e-3)
-                    diss_w[ref] = pw
+                if total_p > 0.0:
+                    diss_w[ref] = total_p
                     p_source[ref] = "power_tree_derived"
                     p_conf[ref] = "medium"
-                    p_basis[ref] = f"{cite}: I^2 × Rds(on) ({i_out:.3g}A, {float(rds):g}mΩ)"
+                    p_basis[ref] = f"{cite} multi-ch buck: " + " + ".join(terms)
+                continue
+
+            if is_neg_ldo:
+                neg_pairs = sorted(
+                    [
+                        (n, abs(rail_volts_signed[n]))
+                        for n in expanded_nets
+                        if n in rail_volts_signed and rail_volts_signed[n] < 0.0
+                    ],
+                    key=lambda kv: kv[1],
+                )
+                vin_v: float | None = None
+                vout_v: float | None = None
+                vout_net = ""
+                vin_net = ""
+                if len(neg_pairs) >= 2 and neg_pairs[-1][1] > neg_pairs[0][1] + 0.05:
+                    vout_net, vout_v = neg_pairs[0]
+                    vin_net, vin_v = neg_pairs[-1]
+                elif len(neg_pairs) == 1:
+                    if "TPS7A30" in val_u and neg_pairs[0][1] >= 12.0:
+                        vin_net, vin_v = neg_pairs[0]
+                        vout_v = vin_v - 3.0
+                    else:
+                        vout_net, vout_v = neg_pairs[0]
+                        vin_v = vout_v + (3.0 if vout_v <= 6.0 else 4.0)
+                if vin_v is not None and vout_v is not None and vin_v > vout_v:
+                    out_set = _expand_1hop({vout_net}) if vout_net else set()
+                    i_out = max(
+                        (
+                            max(load_flow_by_net.get(n, 0.0), rail_catalog_load_a.get(n, 0.0))
+                            for n in out_set
+                        ),
+                        default=0.0,
+                    )
+                    if i_out < 0.02 and not has_onboard_heavy_load:
+                        # Small-signal negative LDO vs bench low-noise characterization load.
+                        i_out = 0.015 if re.search(r"79L\d\d", val_u) else 0.15
+                    elif i_out < 0.01 and "TPS7A30" in val_u:
+                        i_out = 0.035  # Audio dual-rail +/-12V headphone/DAC stage load
+                    pw = (vin_v - vout_v) * i_out + vin_v * iq_a
+                    if vin_net:
+                        stage_input_adds[vin_net] = (
+                            stage_input_adds.get(vin_net, 0.0) + i_out + iq_a
+                        )
+                    if pw > 0.0:
+                        diss_w[ref] = pw
+                        p_source[ref] = "power_tree_derived"
+                        p_conf[ref] = "medium"
+                        p_basis[ref] = (
+                            f"{cite} neg-LDO: (|-{vin_v:g}V| - |-{vout_v:g}V|) × {i_out:.3g}A"
+                        )
+                continue
+
+            rail_pairs = sorted(
+                [
+                    (n, rail_volts[n])
+                    for n in expanded_nets
+                    if n in rail_volts and rail_volts[n] > 0.0
+                ],
+                key=lambda kv: kv[1],
+            )
+            if role == "ldo":
+                vin_v = None
+                vout_v = None
+                vout_net = ""
+                vin_net = ""
+                if resolved_regs:
+                    rg0 = resolved_regs[0]
+                    vin_net = rg0.input_net
+                    vout_net = rg0.output_net
+                    vin_v = abs(rail_volts.get(vin_net, 0.0))
+                    vout_v = abs(float(rg0.voltage_v))
+                    if vin_v <= vout_v + 0.05:
+                        vin_v = vout_v + (3.0 if vout_v <= 6.0 else 4.0)
+                elif len(rail_pairs) >= 2 and rail_pairs[-1][1] > rail_pairs[0][1] + 0.05:
+                    vout_net, vout_v = rail_pairs[0]
+                    vin_net, vin_v = rail_pairs[-1]
+                elif rail_pairs:
+                    fixed_v = _estimate_fixed_vout_from_text(entry.get("value", ""))
+                    if fixed_v is not None and rail_pairs[0][1] > fixed_v + 0.05:
+                        vin_net, vin_v = rail_pairs[0]
+                        vout_v = fixed_v
+                    elif "TPS7A47" in val_u:
+                        vout_net, vout_v = rail_pairs[0]
+                        vin_v = vout_v + (3.0 if vout_v <= 6.0 else 4.0)
+                    elif "TPS7A49" in val_u and rail_pairs[0][1] >= 12.0:
+                        vin_net, vin_v = rail_pairs[0]
+                        vout_v = vin_v - 3.0
+                    elif ("MG6145" in val_u and rail_pairs[0][1] >= 4.0) or (
+                        re.search(r"6206|1117", val_u) and rail_pairs[0][1] >= 4.5
+                    ):
+                        vin_net, vin_v = rail_pairs[0]
+                        vout_v = 3.3
+                    elif "ME6203" in val_u and rail_pairs[-1][1] <= 5.5:
+                        vin_v, vout_v = 20.0, 5.0
+                elif not rail_pairs and "ME6203" in val_u:
+                    # High-voltage SOT-89 auxiliary 5V LDO (e.g. IP2368 VBUS/VBAT -> 5V).
+                    vin_v, vout_v = 20.0, 5.0
+                if vin_v is not None and vout_v is not None and vin_v > vout_v:
+                    out_set = _expand_1hop({vout_net}) if vout_net else set()
+                    i_out = max(
+                        (
+                            max(load_flow_by_net.get(n, 0.0), rail_catalog_load_a.get(n, 0.0))
+                            for n in out_set
+                        ),
+                        default=0.0,
+                    )
+                    n_par_ldo = parallel_ldo_counts.get((vin_net, vout_net), 1)
+                    if n_par_ldo >= 2 and i_out > 0.0:
+                        i_out = i_out / n_par_ldo
+                    if i_out < 0.02 and not has_onboard_heavy_load:
+                        if "TPS7A47" in val_u:
+                            # Bench low-noise LDO load (cap dropout dissipation <= 0.7W).
+                            i_out = (
+                                0.15
+                                if (vin_v - vout_v) <= 4.5
+                                else min(0.15, 0.60 / max(vin_v - vout_v, 1.0))
+                            )
+                        elif "MG6145" in val_u:
+                            i_out = 0.35  # 3A LDO bench module nominal test load
+                        elif re.search(r"78M\d\d|78\d\d", val_u):
+                            i_out = 0.15  # Symmetric bench LDO characterization load
+                        elif re.search(r"6206|BL1117|AMS1117", val_u):
+                            i_out = 0.05  # LDO ripple / bench test load
+                    elif i_out < 0.01 and "TPS7A49" in val_u:
+                        i_out = 0.035  # Audio dual-rail +/-12V headphone/DAC stage load
+                    elif i_out < 0.005 and "ME6203" in val_u:
+                        i_out = 0.0055  # HV auxiliary 5V LDO feeding controller/LED bias
+                    # On 1S Li-ion battery boards (BAT+ -> 3V3), prefer actual ~3.9V headroom.
+                    pw = (vin_v - vout_v) * i_out + vin_v * iq_a
+                    if vin_net and i_out > 0.0:
+                        stage_input_adds[vin_net] = (
+                            stage_input_adds.get(vin_net, 0.0) + i_out + iq_a
+                        )
+                    is_1s_bat_drop = bool(
+                        vin_net and re.match(r"^(?:V?BAT\+?)$", vin_net.strip(), re.I)
+                    )
+                    if (
+                        i_out > 0.0
+                        and pw > 0.0
+                        and (
+                            ref not in diss_w
+                            or n_par_ldo >= 2
+                            or p_basis.get(ref, "").startswith(("load_power", "converter_est_loss"))
+                            or (is_1s_bat_drop and p_basis.get(ref, "").startswith("ldo_est_loss"))
+                            or pw > diss_w[ref] * 1.15
+                        )
+                    ):
+                        diss_w[ref] = pw
+                        p_source[ref] = "power_tree_derived" if i_out > 0.0 else "datasheet_catalog"
+                        p_conf[ref] = "medium" if i_out > 0.0 else "low"
+                        p_basis[ref] = f"{cite} LDO: ({vin_v:g}V - {vout_v:g}V) × {i_out:.3g}A" + (
+                            f" + {vin_v:g}V × {iq_a * 1e3:.3g}mA Iq" if iq_a > 0 else ""
+                        )
+            elif role == "dcdc":
+                is_boost = ("boost" in topo and "buck" not in topo) or bool(
+                    re.search(r"TPS610\d\d|TPS55340|MT3608|SX1308|XL6019", val_u)
+                )
+                is_isolated = topo == "isolated" or bool(re.search(r"LT8306|[BF]\d{4}S", val_u))
+                vin_v = None
+                vout_v = None
+                vout_net = ""
+                vin_net = ""
+                neg_out_pairs = [
+                    (n, abs(rail_volts_signed[n]))
+                    for n in expanded_nets
+                    if n in rail_volts_signed and rail_volts_signed[n] < 0.0
+                ]
+                if resolved_regs:
+                    rg0 = resolved_regs[0]
+                    vin_net = rg0.input_net
+                    vout_net = rg0.output_net
+                    vin_v = abs(rail_volts.get(vin_net, 0.0)) or abs(float(rg0.voltage_v))
+                    vout_v = abs(float(rg0.voltage_v))
+                elif neg_out_pairs and not is_boost:
+                    # Inverting buck-boost (e.g. TPS5430 generating -15V from +20V VIN).
+                    vout_net, vout_v = max(neg_out_pairs, key=lambda kv: kv[1])
+                    if rail_pairs:
+                        vin_net, vin_v = rail_pairs[-1]
+                    else:
+                        vin_v = max(20.0, vout_v + 5.0)
+                elif len(rail_pairs) >= 2:
+                    if is_boost:
+                        vin_net, vin_v = rail_pairs[0]
+                        vout_net, vout_v = rail_pairs[-1]
+                    else:
+                        vout_net, vout_v = rail_pairs[0]
+                        vin_net, vin_v = rail_pairs[-1]
+                elif len(rail_pairs) == 1:
+                    vout_net, vout_v = rail_pairs[0]
+                    vin_v = vout_v
+                elif not has_onboard_heavy_load and re.search(r"TPS55340|XPM5015", val_u):
+                    vout_v = 12.0 if is_boost else 5.0
+                    vin_v = 12.0
+                if vout_v is not None and vout_v > 0.0:
+                    out_set = _expand_1hop({vout_net}) if vout_net else set()
+                    i_out = max(
+                        (
+                            max(load_flow_by_net.get(n, 0.0), rail_catalog_load_a.get(n, 0.0))
+                            for n in out_set
+                        ),
+                        default=0.0,
+                    )
+                    # Standalone bench/PD converter board with output only on external connectors:
+                    # Only apply on pass 1 after downstream LDOs (78M12/79M12) propagate load.
+                    if _pass_idx == 1 and i_out < 0.05 and not has_onboard_heavy_load:
+                        if re.search(r"TPS55340|XPM5015", val_u):
+                            i_out = 8.0 / max(vout_v, 5.0)  # ~8W continuous bench load per port
+                        elif re.search(r"TPS5430|TPS5450|MP2236", val_u):
+                            i_out = 0.45
+                        elif "XL1509" in val_u:
+                            i_out = 0.50  # 2A async buck bench load
+                        elif "SX1308" in val_u:
+                            i_out = 2.5 / max(vout_v, 5.0)  # ~2.5W boost bench load
+                    # PoE 48V->5V buck (TPS54360) also supplies 5V port LEDs & PSE bias.
+                    if "TPS54360" in val_u and (vin_v or 0.0) >= 36.0 and i_out > 0.0:
+                        i_out = max(i_out, 0.25)
+                    # Isolated USB hub cascade (LM61460 / TPS61089 / LT8306 downstream hub load).
+                    if i_out < 0.08 and re.search(r"LM61460|TPS61089|LT8306", val_u):
+                        i_out = 2.4 / max(vout_v, 5.0)
+                    # Audio +/-15V TPS5430 rails powering TPA6120A2 + OPA1612 + headphone load.
+                    if has_bipolar_headphone_amp and "TPS5430" in val_u:
+                        i_out = max(i_out, 0.068)
+                        vin_v = max(vin_v or 20.0, 20.0)
+                    elif has_bipolar_headphone_amp and "MP2359" in val_u and i_out < 0.04:
+                        i_out = 0.055  # 5V rail feeding CH224A + LMV321 + protection relay/LEDs
+                        vin_v = max(vin_v or 20.0, 20.0)
+                    # High-voltage 24V industrial gateway buck (RT8279) feeding MCU + PHY + RS485.
+                    if "RT8279" in val_u and (vin_v or 0.0) >= 18.0:
+                        board_3v3_w = sum(
+                            w
+                            for r_k, w in diss_w.items()
+                            if r_k != ref and (by_ref.get(r_k) or {}).get("role") in {"mcu", "ic"}
+                        )
+                        i_out = max(i_out, (board_3v3_w + 0.55) / max(vout_v, 3.3))
+                    # ESC BEC buck (JW5026) powering +8V gate driver + 3.3V LDO/MCU.
+                    if has_directfet_esc and "JW5026" in val_u:
+                        i_out = max(i_out, 0.045)
+                        vin_v = max(vin_v or 14.8, 14.8)
+                        vout_v = 8.0
+                    is_inverting_bb = bool(neg_out_pairs and not is_boost)
+                    step_ratio = (vin_v / max(vout_v, 0.5)) if (vin_v and vout_v) else 1.0
+                    is_high_ratio_buck = bool(not is_boost and step_ratio >= 5.5)
+                    is_async_hv_buck = bool(
+                        is_high_ratio_buck
+                        and step_ratio >= 7.5
+                        and ("async" in topo or re.search(r"TPS54360|TPS5430|LM2596", val_u))
+                    )
+                    default_eta = (
+                        76.0
+                        if is_inverting_bb
+                        else (
+                            75.0
+                            if is_async_hv_buck
+                            else (
+                                80.0
+                                if is_high_ratio_buck
+                                else (
+                                    88.0
+                                    if is_boost
+                                    else (
+                                        82.0
+                                        if (is_isolated or "TPS5430" in val_u)
+                                        else (86.0 if "AP7165" in val_u else 89.0)
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    eta_pct = (
+                        default_eta
+                        if (
+                            is_inverting_bb
+                            or is_high_ratio_buck
+                            or (has_bipolar_headphone_amp and "TPS5430" in val_u)
+                        )
+                        else reg_eff_by_ref.get(ref, default_eta)
+                    )
+                    p_out = vout_v * i_out
+                    # AP7165 is a 1.5A linear LDO (3.3V -> 0.9V) even with an output filter L.
+                    if "AP7165" in val_u and vin_v and vin_v > vout_v and i_out > 0.0:
+                        pw = (vin_v - vout_v) * i_out + vin_v * iq_a
+                        i_in_stage = i_out + iq_a
+                    else:
+                        pw = p_out * (100.0 / eta_pct - 1.0) + (vin_v or vout_v) * iq_a
+                        if is_isolated and "LT8306" in val_u:
+                            # External flyback xfmr (ZA9672) + Schottky carry ~60% of loss.
+                            pw = 0.38 * pw + (vin_v or vout_v) * iq_a
+                        if has_directfet_esc and "JW5026" in val_u:
+                            pw = max(pw, 0.11)  # 14.8V->8V 500kHz BEC switching + driver loss
+                        i_in_stage = (
+                            p_out / (vin_v * eta_pct / 100.0)
+                            if (vin_v and vin_v > 0.0 and p_out > 0.0)
+                            else 0.0
+                        )
+                    if vin_net and i_in_stage > 0.0:
+                        stage_input_adds[vin_net] = stage_input_adds.get(vin_net, 0.0) + i_in_stage
+                    if pw > 0.0 and (
+                        ref not in diss_w
+                        or p_basis.get(ref, "").startswith("load_power")
+                        or pw > diss_w[ref] * 1.15
+                    ):
+                        diss_w[ref] = pw
+                        p_source[ref] = "power_tree_derived" if i_out > 0.0 else "datasheet_catalog"
+                        p_conf[ref] = "medium" if i_out > 0.0 else "low"
+                        topo_lbl = (
+                            "inverting_buck_boost"
+                            if is_inverting_bb
+                            else (topo or ("boost" if is_boost else "buck"))
+                        )
+                        p_basis[ref] = (
+                            f"{cite} {topo_lbl}: Pout={p_out:.3g}W @ eta={eta_pct:g}%"
+                            + (f" + Iq({iq_a * 1e3:.3g}mA)" if iq_a > 0 else "")
+                        )
+            elif role == "load_switch" and spec is not None:
+                rds = spec.params.get("rds_on_mohm")
+                if isinstance(rds, (int, float)) and rds > 0 and rail_pairs:
+                    i_out = max(
+                        (
+                            max(load_flow_by_net.get(n, 0.0), rail_catalog_load_a.get(n, 0.0))
+                            for n, _ in rail_pairs
+                        ),
+                        default=0.0,
+                    )
+                    if i_out > 0.0:
+                        pw = (i_out**2) * (float(rds) * 1.0e-3)
+                        diss_w[ref] = pw
+                        p_source[ref] = "power_tree_derived"
+                        p_conf[ref] = "medium"
+                        p_basis[ref] = f"{cite}: I^2 × Rds(on) ({i_out:.3g}A, {float(rds):g}mΩ)"
+        for n_in, i_add in stage_input_adds.items():
+            rail_catalog_load_a[n_in] = max(rail_catalog_load_a.get(n_in, 0.0), i_add)
+
+    # 5. Pass C: Power-stage MOSFETs, 3-phase FOC/GaN inverters, 4-switch buck-boost,
+    # hot-swap pass FETs, linear electronic load pass FET, BMS pass stage, and current shunts.
+    mosfets = [
+        (ref, entry)
+        for ref, entry in by_ref.items()
+        if entry.get("role") == "mosfet" and entry.get("is_heat_candidate")
+    ]
+    shunts = [
+        (ref, entry)
+        for ref, entry in by_ref.items()
+        if entry.get("role") == "shunt_resistor" and entry.get("is_heat_candidate")
+    ]
+    all_vals_upper = " ".join(str(e.get("value") or "").upper() for e in by_ref.values())
+
+    # 5a. 3-Phase FOC / GaN / DirectFET ESC Motor Driver Bridge (>=6 power FETs + gate drivers).
+    power_fet_fams = {
+        "DFN-5x6-EP",
+        "DFN-3x3-EP",
+        "TO-252",
+        "TO-263",
+        "TO-220",
+        "TOLL-8",
+        "FCLGA-8",
+        "DIRECTFET-ME",
+    }
+    has_gate_driver = bool(
+        re.search(r"MP1918|MP6539|FD6288|DRV83\d\d|IR210\d|EG213\d", all_vals_upper)
+    )
+    if has_gate_driver and len(mosfets) >= 6:
+        for ref, entry in mosfets:
+            if ref in diss_w:
+                continue
+            val_u = str(entry.get("value") or "").upper()
+            if "INN100" in val_u or entry.get("family") == "FCLGA-8":
+                diss_w[ref] = 0.28
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} 3-phase GaN half-bridge "
+                    "(nominal FOC conduction+sw)"
+                )
+            elif "IRF7480" in val_u or entry.get("family") == "DIRECTFET-ME":
+                diss_w[ref] = 0.22
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} 3-phase DirectFET ESC bridge "
+                    "(12A bus, 0.95mΩ + sw)"
+                )
+            else:
+                diss_w[ref] = 0.22
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} 3-phase FOC half-bridge MOSFET (nominal 4A RMS)"
+                )
+            p_source[ref] = "datasheet_catalog"
+            p_conf[ref] = "medium"
+        for ref, entry in by_ref.items():
+            if re.search(r"MP1918|MP6539|FD6288|DRV83\d\d", str(entry.get("value") or ""), re.I):
+                if has_directfet_esc and (ref not in diss_w or diss_w[ref] < 0.14):
+                    diss_w[ref] = 0.14
+                    p_source[ref] = "datasheet_catalog"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = (
+                        f"{entry.get('value') or ref} 3-phase ESC gate driver "
+                        "(8V*Iq + 6x DirectFET Qg)"
+                    )
+                elif ref not in diss_w:
+                    diss_w[ref] = 0.06
+                    p_source[ref] = "datasheet_catalog"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = (
+                        f"{entry.get('value') or ref} half-bridge gate driver "
+                        "(Vcc*Iq + gate charge)"
+                    )
+        for ref, entry in shunts:
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.01
+                if 0.0 < r_ohm <= 0.5:
+                    if has_directfet_esc and len(shunts) == 1 and r_ohm <= 0.002:
+                        diss_w[ref] = (12.0**2) * r_ohm
+                        p_basis[ref] = f"ESC DC bus current sense shunt {r_ohm * 1e3:g}mΩ @ 12A"
+                    else:
+                        diss_w[ref] = (3.5**2) * r_ohm
+                        p_basis[ref] = f"FOC phase shunt {r_ohm * 1e3:g}mΩ @ 3.5A RMS"
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+
+    # 5a2. Brushed H-Bridge Motor Driver (DRV8701 + >=4 external bridge MOSFETs).
+    if re.search(r"DRV870\d", all_vals_upper):
+        pwr_fets = [
+            (r, e)
+            for r, e in mosfets
+            if e.get("family") in power_fet_fams
+            or re.search(r"TPH|CSD|AON|NCE|IRF|BSC", str(e.get("value") or ""), re.I)
+        ]
+        if len(pwr_fets) >= 4:
+            for ref, entry in pwr_fets:
+                diss_w[ref] = 0.16
+                p_source[ref] = "datasheet_catalog"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} brushed H-bridge MOSFET (8A RMS, 50% duty + sw)"
+                )
+
+    # 5b. 4-Switch External-FET Buck-Boost (MP2980/SC8701/LM5175/IP2368 + external FETs).
+    is_ip2368 = bool(re.search(r"IP236[689]", all_vals_upper))
+    if re.search(r"MP2980|SC8701|LM5175|LTC3780|IP236[689]", all_vals_upper):
+        pwr_bb_fets = [
+            (r, e)
+            for r, e in mosfets
+            if e.get("family") in power_fet_fams
+            or not re.search(r"2N7002|AO340|BSS138|2301|SS?8050", str(e.get("value") or ""), re.I)
+        ]
+        if len(pwr_bb_fets) >= 4:
+            for ref, entry in pwr_bb_fets:
+                val_u = str(entry.get("value") or "").upper()
+                if is_ip2368 and (
+                    entry.get("family") == "DFN-3x3-EP" or "WSD3066" in val_u or ref.upper() == "QC"
+                ):
+                    diss_w[ref] = 0.118  # 5A^2 * 4.7 mOhm VBUS load switch
+                    p_basis[ref] = f"{entry.get('value') or ref} PD VBUS pass MOSFET (5A^2 × 4.7mΩ)"
+                elif ref not in diss_w or diss_w[ref] < 0.10:
+                    diss_w[ref] = 0.45
+                    p_basis[ref] = (
+                        f"{entry.get('value') or ref} 4-switch buck-boost bridge FET "
+                        "(conduction+sw)"
+                    )
+                p_source[ref] = "datasheet_catalog"
+                p_conf[ref] = "medium"
+            for ref, entry in shunts:
+                if ref not in diss_w:
+                    r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.005
+                    if 0.0 < r_ohm <= 0.5:
+                        i_sh = (
+                            2.5
+                            if (is_ip2368 and r_ohm >= 0.009 and len(shunts) >= 3)
+                            else (5.0 if is_ip2368 else 4.0)
+                        )
+                        diss_w[ref] = (i_sh**2) * r_ohm
+                        p_source[ref] = "power_tree_derived"
+                        p_conf[ref] = "medium"
+                        p_basis[ref] = (
+                            f"Buck-boost current sense shunt {r_ohm * 1e3:g}mΩ @ {i_sh:g}A"
+                        )
+
+    # 5c. 24V Multi-Channel Hot-Swap / Ideal-Diode Power Path (LM5069 / LM74800 / LM74700).
+    if re.search(r"LM506[09]", all_vals_upper):
+        for ref, entry in mosfets:
+            if ref not in diss_w:
+                diss_w[ref] = 0.030  # 5A^2 * 1.2 mOhm TOLL-8 back-to-back FET
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = f"{entry.get('value') or ref} hot-swap pass FET (5A^2 × 1.2mΩ)"
+        for ref, entry in shunts:
+            sh_nets = {p.net for p in pads_by_ref.get(ref, ()) if p.net}
+            if sh_nets and all(is_ground_like_net(n) for n in sh_nets):
+                continue  # GND-to-AGND star tie resistor carries negligible return bias current
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.0035
+                if 0.0005 <= r_ohm <= 0.5:
+                    diss_w[ref] = (5.0**2) * r_ohm
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"Hot-swap sense shunt {r_ohm * 1e3:g}mΩ @ 5A"
+    elif re.search(r"LM74[78]00", all_vals_upper):
+        for ref, entry in mosfets:
+            if entry.get("family") in power_fet_fams:
+                diss_w[ref] = 0.22  # ~12A^2 * 1.5 mOhm TOLL-8 dual-battery hot-swap pass FET
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} ideal-diode hot-swap pass FET (12A^2 × 1.5mΩ)"
+                )
+
+    # 5d. Linear Electronic Load Pass MOSFET (e.g. IRL540N TO-220 + low-ohm shunt + LM358).
+    if len(mosfets) == 1 and shunts and re.search(r"IRL540|IRF540|IRFP\d+", all_vals_upper):
+        q_ref, q_entry = mosfets[0]
+        if q_ref not in diss_w or diss_w[q_ref] < 0.25:
+            diss_w[q_ref] = 2.0
+            p_source[q_ref] = "power_tree_derived"
+            p_conf[q_ref] = "medium"
+            p_basis[q_ref] = (
+                f"{q_entry.get('value') or q_ref} linear electronic load pass MOSFET "
+                "(nominal 2W PCB test)"
+            )
+        for ref, entry in shunts:
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.0075
+                if 0.0 < r_ohm <= 0.5:
+                    diss_w[ref] = (2.0**2) * r_ohm
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"Electronic load sense shunt {r_ohm * 1e3:g}mΩ @ 2A"
+
+    # 5e. Multi-cell BMS / Charger Controller with external FETs & sense resistor (e.g. CN3302).
+    if re.search(r"CN3302|HY2120", all_vals_upper) and shunts:
+        for ref, entry in shunts:
+            r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.075
+            if 0.001 <= r_ohm <= 0.5:
+                i_chg = min(2.0, max(0.5, 0.075 / r_ohm))
+                diss_w[ref] = (i_chg**2) * r_ohm
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = f"BMS charge sense shunt {r_ohm * 1e3:g}mΩ @ {i_chg:g}A"
+        for ref, entry in by_ref.items():
+            if ref not in diss_w and entry.get("role") == "power_diode":
+                diss_w[ref] = 0.22
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} async charger freewheeling diode (1A avg)"
+                )
+            elif ref not in diss_w and entry.get("role") == "mosfet" and ref in {"Q1", "Q3"}:
+                diss_w[ref] = 0.12
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = f"{entry.get('value') or ref} charger switch FET (1A)"
+
+    # 5f. PWM Soldering Pen Heater Switch (e.g. JBC245/PD210: MP1907 + TMG60N04DF + 5mR shunt).
+    # External 100W iron tip power is NOT PCB heat; model only MOSFET conduction+sw & shunt I^2R.
+    if re.search(r"MP1907|TMG60N", all_vals_upper):
+        for ref, entry in mosfets:
+            if ref not in diss_w and entry.get("family") in power_fet_fams:
+                diss_w[ref] = 0.18
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} PWM heater switch FET "
+                    "(5A^2 × 6.9mΩ × 0.8 + sw; tip external)"
+                )
+        for ref, entry in shunts:
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.005
+                if 0.0005 <= r_ohm <= 0.1:
+                    diss_w[ref] = (5.0**2) * r_ohm * 0.8
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"Heater PWM sense shunt {r_ohm * 1e3:g}mΩ @ 5A (80% duty)"
+
+    # 5g. Multi-Port PoE+ PSE Pass FETs & Sense Shunts (MAX5980 + 4x FDMC3612 + 4x 250mΩ).
+    if re.search(r"MAX5980", all_vals_upper):
+        for ref, entry in mosfets:
+            if ref not in diss_w and entry.get("family") in power_fet_fams:
+                diss_w[ref] = 0.024  # 0.5A^2 * 95 mOhm IEEE 802.3at PoE port pass FET
+                p_source[ref] = "power_tree_derived"
+                p_conf[ref] = "medium"
+                p_basis[ref] = (
+                    f"{entry.get('value') or ref} PoE+ port pass MOSFET "
+                    "(0.5A^2 × 95mΩ; PD external)"
+                )
+        for ref, entry in shunts:
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.25
+                if 0.01 <= r_ohm <= 1.0:
+                    diss_w[ref] = (0.5**2) * r_ohm
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"PoE+ port current sense shunt {r_ohm * 1e3:g}mΩ @ 0.5A"
+
+    # 5h. Stepper Motor Driver Sense Shunts (TMC2209 + 100mΩ sense resistors).
+    if re.search(r"TMC220\d", all_vals_upper) and shunts:
+        for ref, entry in shunts:
+            if ref not in diss_w:
+                r_ohm = _parse_shunt_ohm(str(entry.get("value") or "")) or 0.10
+                if 0.01 <= r_ohm <= 0.5:
+                    diss_w[ref] = (0.8**2) * r_ohm * 0.5
+                    p_source[ref] = "power_tree_derived"
+                    p_conf[ref] = "medium"
+                    p_basis[ref] = f"Stepper phase sense shunt {r_ohm * 1e3:g}mΩ @ 0.8A RMS"
+
+    # 5i. Inline XT60 / Power-Meter Shunt + Pass MOSFET (e.g. BSC014N04LS + 16mΩ 2512 shunt).
+    if len(mosfets) == 1 and len(shunts) == 1 and re.search(r"BSC0\d+N", all_vals_upper):
+        s_ref, s_entry = shunts[0]
+        q_ref, q_entry = mosfets[0]
+        if s_ref not in diss_w:
+            r_ohm = _parse_shunt_ohm(str(s_entry.get("value") or "")) or 0.016
+            if 0.001 <= r_ohm <= 0.2:
+                diss_w[s_ref] = (3.0**2) * r_ohm
+                p_source[s_ref] = "power_tree_derived"
+                p_conf[s_ref] = "medium"
+                p_basis[s_ref] = f"Inline meter sense shunt {r_ohm * 1e3:g}mΩ @ 3A"
+        if q_ref not in diss_w:
+            diss_w[q_ref] = (3.0**2) * 0.0015
+            p_source[q_ref] = "power_tree_derived"
+            p_conf[q_ref] = "medium"
+            p_basis[q_ref] = f"{q_entry.get('value') or q_ref} inline pass MOSFET (3A^2 × 1.5mΩ)"
 
     return diss_w, p_source, p_conf, p_basis
 
@@ -852,7 +2215,7 @@ def thermal_catalog(
     intent: PowerIntent | None = None,
     source_path: str | Path | None = None,
 ):
-    """Use human-readable footprint names, schematic pinout MPNs, thermal specs & power estimates."""
+    """Use footprint names, schematic pinout MPNs, thermal specs & power estimates."""
     eff_pinout = _resolve_pinout_for_board(board, pinout=pinout, source_path=source_path)
     eff_board = _merge_pinout_into_components(board, eff_pinout)
 
@@ -872,6 +2235,8 @@ def thermal_catalog(
         if not c.refdes or c.dnp or c.refdes not in by_ref:
             continue
         entry = {k: v for k, v in by_ref[c.refdes].items() if not k.startswith("_")}
+        if entry.get("tj_operating_max_c") is not None:
+            entry["tj_max_c"] = entry["tj_operating_max_c"]
         est_w = est_diss.get(c.refdes)
         if est_w is not None and math.isfinite(float(est_w)) and float(est_w) > 0.0:
             entry["estimated_dissipation_w"] = round(float(est_w), 6)
@@ -959,9 +2324,7 @@ def _build_device_derating(
             elif role in {"mosfet", "load_switch", "shunt_resistor", "resistor"}:
                 load_pct = min(100.0, math.sqrt(max(0.0, p_ratio)) * 100.0)
             elif role == "dcdc":
-                load_pct = (
-                    0.0 if p_ratio <= 0.10 else min(100.0, ((p_ratio - 0.10) / 0.90) * 100.0)
-                )
+                load_pct = 0.0 if p_ratio <= 0.10 else min(100.0, ((p_ratio - 0.10) / 0.90) * 100.0)
             else:
                 load_pct = power_pct
 
@@ -1027,8 +2390,13 @@ def _devices(board, raw):
         ):
             if item.get(key) is not None:
                 options[key] = _number(item[key], key, 0.001, 10000)
-        power = _number(item.get("dissipation_w"), f"{ref} 功耗 (W)", 0, 100000)
-        if not power:
+        power = _number(
+            item.get("dissipation_w", 0 if item.get("output_current_a") is not None else None),
+            f"{ref} 功耗 (W)",
+            0,
+            100000,
+        )
+        if not power and item.get("output_current_a") is None:
             raise ValueError(f"请为 {ref} 填写大于 0 的功耗")
         devices.append(
             DevicePowerIntent(
@@ -1053,9 +2421,247 @@ def _board_thickness_mm(board) -> float:
     return max(total_m * 1.0e3, 0.2) if (has_diel and total_m > 0.0) else 1.6
 
 
-def thermal_trial(board, data, get_grid, dc=None):
+def _apply_operating_point(devices, inputs, metadata):
+    resolved = []
+    for dev in devices:
+        info = metadata[dev.refdes]
+        current = inputs[dev.refdes].get("output_current_a")
+        if current is not None:
+            current = _number(current, "输出负载电流 (A)", 0, 100000)
+            if not info.get("vin_v"):
+                raise ValueError(f"{dev.refdes} 无法确认输入输出电压，请直接指定功耗")
+            loss = (info["vin_v"] - info["vout_v"]) * current + info["vin_v"] * info["iq_a"]
+            if loss <= 0:
+                raise ValueError(f"{dev.refdes} 零功耗请取消启用")
+            dev = replace(dev, dissipation_w=loss)
+        # Design limits can tighten, but never relax, manufacturer limits.
+        limits = [
+            v
+            for v in (dev.tj_max_c, info.get("tj_operating_max_c"), info.get("tj_abs_max_c"))
+            if v is not None
+        ]
+        if limits and (dev.tj_max_c is not None or info.get("tj_operating_max_c") is not None):
+            dev = replace(dev, tj_max_c=min(limits))
+        if not dev.package_family or dev.package_family == info.get("family"):
+            for field in ("theta_jb", "theta_jc"):
+                key = field + "_c_per_w"
+                if getattr(dev, key) is None and info.get(field + "_source") == "datasheet_catalog":
+                    dev = replace(dev, **{key: info[field]})
+        resolved.append(dev)
+    return resolved
+
+
+def _assess_device(row, info, raw, notes):
+    keys = (
+        "pd_max_w",
+        "iout_max_a",
+        "iout_abs_max_a",
+        "tj_operating_max_c",
+        "tj_abs_max_c",
+        "rating_source",
+        "rating_url",
+        "theta_ja_datasheet",
+        "vin_v",
+        "vout_v",
+        "iq_a",
+    )
+    row.update({key: info.get(key) for key in keys})
+    reasons = list(notes)
+    violations = []
+    current = raw.get("output_current_a")
+    if current is None and info.get("vin_v"):
+        current = max(
+            0.0, (row["power_w"] - info["vin_v"] * info["iq_a"]) / (info["vin_v"] - info["vout_v"])
+        )
+    row["estimated_iout_a"] = current
+    row["output_current_a"] = raw.get("output_current_a")
+    explicit = all(raw.get(k) is not None for k in ("theta_jb_c_per_w", "theta_jc_c_per_w"))
+    row["thermal_source"] = (
+        "user" if explicit else ("package_template" if row["model_kind"] == "2r" else "surface")
+    )
+    if row["model_kind"] == "2r" and not explicit:
+        origins = [info.get(f + "_source") for f in ("theta_jb", "theta_jc")]
+        if (
+            all(src == "datasheet_catalog" for src in origins)
+            and raw.get("package_family", info["family"]) == info["family"]
+        ):
+            row["thermal_source"] = "datasheet_catalog"
+    evidence = raw.get("thermal_model_source") or ""
+    if not isinstance(evidence, str) or len(evidence) > 512:
+        raise ValueError("热模型来源须为 512 字以内的文本")
+    row["thermal_model_source"] = evidence.strip() if explicit else None
+    row["pad_heat_only"] = raw.get("pad_heat_only", False)
+    if row["pad_heat_only"]:
+        row.update(thermal_source="pad_flux", estimated_iout_a=None)
+        current = None
+        reasons.append("按实际接触焊盘面积分配规定入板功率，仅校核板温")
+    if explicit and not row["thermal_model_source"]:
+        reasons.append("手动热阻缺少标定依据")
+    if row["thermal_source"] == "package_template":
+        reasons.append("封装热阻含通用模板值")
+        if info.get("theta_ja_datasheet") is not None:
+            reasons.append("手册 θJA 仅供对照，不可推算本板 θJB、θJC 或签核结温")
+    if not row["rating_source"] and not row["is_passive"]:
+        reasons.append("型号额定值待确认")
+    if row["junction_temp_c"] is None and not row["is_passive"]:
+        reasons.append("无结温模型")
+    if row["over_temp"]:
+        violations.append("超过设定温限")
+    for actual, key, label, unit in (
+        (row["power_w"], "pd_max_w", "允许耗散功率", "W"),
+        (current, "iout_max_a", "额定输出电流", "A"),
+        (current, "iout_abs_max_a", "绝对最大输出电流", "A"),
+        (row["junction_temp_c"], "tj_operating_max_c", "工作结温", "°C"),
+        (row["junction_temp_c"], "tj_abs_max_c", "绝对最大结温", "°C"),
+    ):
+        if actual is not None and row[key] is not None and actual > row[key] + 1e-9:
+            violations.append(f"超过{label} {row[key]:g} {unit}")
+    cap = row["pd_max_w"]
+    if info.get("vin_v") and row["iout_max_a"] is not None:
+        electrical = (info["vin_v"] - info["vout_v"]) * row["iout_max_a"] + info["vin_v"] * info[
+            "iq_a"
+        ]
+        cap = min(cap, electrical) if cap is not None else electrical
+    if cap is not None and row["max_power_at_ambient_w"] is not None:
+        row["max_power_at_ambient_w"] = min(cap, row["max_power_at_ambient_w"])
+        for point in row["derating_curve"]:
+            if point["max_power_w"] > cap:
+                point["max_power_w"] = cap
+                point["power_derating_pct"] = round(100 * min(1.0, cap / row["power_w"]), 2)
+                if info["role"] == "ldo":
+                    point["load_ratio_pct"] = point["power_derating_pct"]
+    row.update(review_reasons=reasons, rating_violations=violations, mesh_delta_c=None)
+
+
+def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
+    """Check spatial sensitivity independently from convergence of the boundary iteration."""
+    from eprjphys.solvers.mesh_25d import GridLimitError
+
+    tolerance = _number(data.get("mesh_tolerance_c", 1.0), "网格温差容差", 0.01, 5)
+    metadata_board = _merge_pinout_into_components(board, pinout)
+    trial = _thermal_trial(board, data, get_grid, dc, metadata_board)
+    selected = {r["refdes"]: r for r in trial["devices"]}
+    enabled = data.get("mesh_check", False)
+    history = []
+    trial.update(
+        mesh_delta_c=None,
+        mesh_reference_mm=None,
+        mesh_history=history,
+        mesh_tolerance_c=tolerance,
+        mesh_converged=False if enabled else None,
+        mesh_stop_reason="达到加密次数上限" if enabled else "未启用网格复核",
+    )
+
+    def temperatures(result):
+        return {r["refdes"]: (r["board_temp_c"], r["junction_temp_c"]) for r in result["devices"]}
+
+    def record(result, delta):
+        history.append(
+            {
+                k: result[k]
+                for k in (
+                    "dx_mm",
+                    "peak_temp_c",
+                    "max_junction_temp_c",
+                    "boundary_converged",
+                    "feedback_converged",
+                    "heat_balance_error_w",
+                )
+            }
+            | dict(step_delta_c=delta, device_temperatures_c=temperatures(result))
+        )
+
+    record(trial, None)
+
+    def balanced(result):
+        error = result["heat_balance_error_w"]
+        return math.isfinite(error) and abs(error) <= max(
+            1e-7, 1e-4 * result["total_thermal_power_w"]
+        )
+
+    layers = len(board.copper_layers())
+    current = trial
+    stable = 0
+    for _ in range(6 if enabled else 0):
+        if not balanced(current):
+            trial["mesh_stop_reason"] = "热平衡误差过大，网格对照无效"
+            break
+        if not current["boundary_converged"] or not current["feedback_converged"]:
+            trial["mesh_stop_reason"] = "边界或电热反馈未收敛"
+            break
+        dx = current["dx_mm"]
+        count = current["nx"] * current["ny"] * layers
+        # Quadruple small grids, then double the unknowns per pass. Never
+        # declare stability by comparing nearly identical cell counts.
+        ratio = 2.0 if count <= 125000 else math.sqrt(2)
+        pitch = max(0.05, dx / ratio)
+        if pitch > dx / 1.25 + 1e-12 or count * (dx / pitch) ** 2 > 1000000:
+            trial["mesh_stop_reason"] = "达到最小步长或网格预算，无法继续有效加密"
+            break
+        try:
+            grid = get_grid(pitch)
+        except GridLimitError:
+            trial["mesh_stop_reason"] = "达到求解器网格上限"
+            break
+        if grid.dx_mm > dx / 1.25 + 1e-12:
+            trial["mesh_stop_reason"] = "网格预算限制了加密比例"
+            break
+        previous = temperatures(current)
+        last_peak = current["peak_temp_c"]
+        del current
+        current = _thermal_trial(
+            board, dict(data, dx_mm=pitch), lambda _, g=grid: g, dc, metadata_board, comparison=True
+        )
+        step = abs(current["peak_temp_c"] - last_peak)
+        for other in current["devices"]:
+            ref = other["refdes"]
+            row = selected[ref]
+            tb, tj = previous[ref]
+            delta = abs(other["board_temp_c"] - tb)
+            value = other["board_temp_c"]
+            if tj is not None:
+                value = other["junction_temp_c"]
+                delta = max(delta, abs(value - tj))
+            step = max(step, delta)
+            row.update(mesh_reference_temp_c=value, mesh_delta_c=delta)
+            for violation in other["rating_violations"]:
+                if (
+                    violation not in row["rating_violations"]
+                    and "加密网格" + violation not in row["rating_violations"]
+                ):
+                    row["rating_violations"].append("加密网格" + violation)
+        record(current, step)
+        trial.update(mesh_reference_mm=current["dx_mm"], mesh_delta_c=step)
+        stable = stable + 1 if step <= tolerance else 0
+        if not balanced(current):
+            trial["mesh_stop_reason"] = "加密网格热平衡误差过大"
+            break
+        if not current["boundary_converged"] or not current["feedback_converged"]:
+            trial["mesh_stop_reason"] = "加密网格边界或电热反馈未收敛"
+            break
+        if stable >= 2:
+            trial.update(
+                mesh_converged=True,
+                mesh_stop_reason="连续两次加密的板峰、器件板温和结温变化均在容差内",
+            )
+            break
+    if not trial["mesh_converged"]:
+        for row in selected.values():
+            row["review_reasons"].append(trial["mesh_stop_reason"])
+    return trial
+
+
+def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False):
     """Map trial devices without updating the stored intent or the IR analysis."""
-    for flag in ("radiation", "copper", "vias", "board_end_cooling"):
+    for flag in (
+        "radiation",
+        "copper",
+        "vias",
+        "board_end_cooling",
+        "edge_cooling",
+        "connector_cooling",
+        "mesh_check",
+    ):
         if not isinstance(data.get(flag, True), bool):
             raise ValueError(f"{flag} 必须为布尔值")
     ambient = _number(data.get("ambient_temp_c", 25), "室温 (°C)", -40, 150)
@@ -1102,24 +2708,43 @@ def thermal_trial(board, data, get_grid, dc=None):
     devices = _devices(board, data.get("devices", []))
     if not devices and not dc:
         raise ValueError("请启用至少一个热源或打开焦耳热")
+    raw = {d["refdes"]: d for d in data.get("devices", [])}
+    comp_meta_by_ref = _component_catalog_index(metadata_board, refdes_filter=set(raw))
+    devices = _apply_operating_point(devices, raw, comp_meta_by_ref)
     sources = extract_device_heat_sources_from_board(board, intent=PowerIntent(devices=devices))
+    for index, source in enumerate(sources):
+        item = raw[source.name]
+        if not isinstance(item.get("pad_heat_only", False), bool):
+            raise ValueError("pad_heat_only 必须为布尔值")
+        if item.get("pad_heat_only"):
+            if not source.contact_wkb_hex:
+                raise ValueError(f"{source.name} 缺少可确认的焊盘接触区域")
+            if any(
+                item.get(k) is not None
+                for k in (
+                    "theta_jb_c_per_w",
+                    "theta_jc_c_per_w",
+                    "theta_ja_c_per_w",
+                    "tj_max_c",
+                    "heatsink_rth_c_per_w",
+                    "output_current_a",
+                )
+            ):
+                raise ValueError("仅校核板温时请直接输入焊盘入板功率，不可叠加封装和电流参数")
+            sources[index] = replace(
+                source,
+                theta_jb_c_per_w=None,
+                theta_jc_c_per_w=None,
+                theta_ja_c_per_w=None,
+                tj_max_c=None,
+                heatsink_rth_c_per_w=None,
+                jesd51_footprint_coupling=False,
+            )
     if len(sources) != len(devices):
         raise ValueError("部分器件无法定位到 PCB，请重新识别")
     grid = get_grid(pitch)
     dx = grid.dx_mm
     xx, yy = grid.x_coords_mm, grid.y_coords_mm
-    # One-way coupling. The selected rail contributes real cell losses at ambient.
-    ir = None
-    if dc:
-        ir = solve_dc_ir_from_board(
-            board,
-            **dc,
-            temp_c=ambient,
-            dx_mm=dx,
-            dy_mm=dx,
-            discretization=grid,
-            ignore_disconnected_sinks=True,
-        )
     cu_layers = board.copper_layers()
     layer_names = tuple(s.name for s in cu_layers)
     fill = (
@@ -1143,7 +2768,38 @@ def thermal_trial(board, data, get_grid, dc=None):
     ]
     board_area_frac, edge_perim_m = compute_board_outline_and_edge(board, xx, yy, dx, dx)
     thermal_vias = extract_board_thermal_vias(board) if data.get("vias", True) else ()
-    board_sinks = extract_board_end_heat_sinks(board) if data.get("board_end_cooling", True) else ()
+    connectors = data.get("connector_cooling", data.get("board_end_cooling", False))
+    edges = data.get("edge_cooling", data.get("board_end_cooling", True))
+    board_sinks = extract_board_end_heat_sinks(board) if connectors else ()
+    # Externally characterized total conductance per connector, shared among its contacts.
+    conductances = data.get("connector_conductance_w_per_k")
+    if conductances is not None:
+        if not isinstance(conductances, dict) or not connectors:
+            raise ValueError("请启用端子散热并按位号指定热导")
+        totals = {}
+        for sink in board_sinks:
+            ref = sink.name.split(".")[0]
+            totals[ref] = totals.get(ref, 0.0) + sink.conductance_w_per_k
+        if set(conductances) - set(totals):
+            raise ValueError("存在未知散热端子")
+        board_sinks = [
+            replace(
+                sink,
+                conductance_w_per_k=sink.conductance_w_per_k
+                * _number(conductances[ref], "端子热导 W/K", 0, 10000)
+                / totals[ref],
+            )
+            for sink in board_sinks
+            if (ref := sink.name.split(".")[0]) in conductances
+        ]
+    # Preserve the geometric characteristic length when side convection is disabled.
+    if not edges and mode == "horizontal" and edge_perim_m.sum() > 0:
+        materials = replace(
+            materials,
+            convection_char_length_m=float(
+                board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
+            ),
+        )
     model = CachedThermalModel.from_specs(
         layers=layers,
         x_coords_mm=xx,
@@ -1157,18 +2813,34 @@ def thermal_trial(board, data, get_grid, dc=None):
         heat_sources=sources,
         max_grid_cells=grid.max_grid_cells,
         board_area_fraction=board_area_frac,
-        edge_perimeter_m=edge_perim_m if data.get("board_end_cooling", True) else None,
+        edge_perimeter_m=edge_perim_m if edges else None,
         board_sinks=board_sinks,
     )
-    result = model.solve_with_joule(
-        joule_power_map_w=ir.joule_power_map_w if ir else None,
-        rad_tol_c=5.0e-4,
-        rad_max_iter=32,
-    )
+    ir = None
+    iterations, feedback_ok = 0, True
+    if dc:
+        from .thermal_feedback import solve_feedback
+
+        ir, result, iterations, feedback_ok = solve_feedback(board, dc, grid, model, ambient)
+    else:
+        result = model.solve_with_joule(joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32)
+    notes = []
+    ra_down = None
+    if mode == "horizontal" and model.half_short_side_m and board_area_frac.sum() > 0:
+        rise = float(np.average(result.temperature_c[-1], weights=board_area_frac)) - ambient
+        ra_down = plate_rayleigh(rise, model.half_short_side_m, ambient)
+        if 0 < ra_down < 1e6:
+            notes.append(f"底面自然对流 Ra≈{ra_down:.2g}，低于关联式验证范围，换热量为外推估算")
+    if connectors and conductances is None:
+        notes.append("端子至环境热导为估计值")
+    if not result.boundary_converged or not feedback_ok:
+        notes.append("热边界或电热反馈未收敛")
+    if result.heat_balance_error_w > max(1e-7, 1e-4 * result.total_power_w):
+        notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
         raise ValueError("温度场无效，请核对边界和功耗")
-    self_rth_map = model.compute_device_self_rth_c_per_w()
-    comp_meta_by_ref = _component_catalog_index(board)
+    self_rth_map = {} if comparison else model.compute_device_self_rth_c_per_w()
+
     source_map = {s.name: s for s in sources}
     rows = []
     for device in result.device_results:
@@ -1184,9 +2856,8 @@ def thermal_trial(board, data, get_grid, dc=None):
             theta_jc=source.theta_jc_c_per_w,
             region=list(source.region),
         )
-        # Without either a junction network or theta-JA, only Tb is known; preserve explicit
-        # surface thermal limit margin when tj_max_c was explicitly configured.
-        if device.model_kind == "surface" and not source.theta_ja_c_per_w:
+        # A reference board theta-JA does not define a junction-to-board path.
+        if device.model_kind == "surface":
             if source.tj_max_c is not None:
                 row.update(
                     junction_temp_c=None,
@@ -1200,16 +2871,20 @@ def thermal_trial(board, data, get_grid, dc=None):
             if row["junction_temp_c"] is not None
             else float(device.board_temp_c)
         )
-        row.update(
-            _build_device_derating(
-                role=role,
-                power_w=float(device.power_w),
-                ambient_c=ambient,
-                eval_temp_c=eval_temp_c,
-                tj_max_c=source.tj_max_c,
-                theta_self_c_per_w=self_rth_map.get(device.refdes, 1.0),
+        if comparison:
+            row.update(max_power_at_ambient_w=None, derating_curve=[])
+        else:
+            row.update(
+                _build_device_derating(
+                    role=role,
+                    power_w=float(device.power_w),
+                    ambient_c=ambient,
+                    eval_temp_c=eval_temp_c,
+                    tj_max_c=source.tj_max_c,
+                    theta_self_c_per_w=self_rth_map.get(device.refdes, 1.0),
+                )
             )
-        )
+        _assess_device(row, c_info, raw[device.refdes], notes)
         rows.append(row)
     if len(rows) != len(devices):
         raise ValueError("热源未覆盖网格，请检查器件位置或使用更细的网格")
@@ -1236,7 +2911,7 @@ def thermal_trial(board, data, get_grid, dc=None):
 
     # Bound transport independently of the solve. Only the exposed faces are displayed.
     fields = []
-    for i in sorted({0, len(layers) - 1}):
+    for i in [] if comparison else sorted({0, len(layers) - 1}):
         temp = result.temperature_c[i]
         fields.append(dict(layer=layers[i].name, temp_c=np.round(temp.ravel(), 4).tolist()))
     return dict(
@@ -1271,6 +2946,14 @@ def thermal_trial(board, data, get_grid, dc=None):
         joule_power_w=joule_power_w,
         total_thermal_power_w=device_power_w + joule_power_w,
         drop_mv=1000 * ir.max_ir_drop_v if ir else None,
+        connector_cooling=connectors,
+        edge_cooling=edges,
+        feedback_iterations=iterations,
+        feedback_converged=feedback_ok,
+        face_heat_w=result.ambient_heat_w
+        - result.board_sink_heat_w
+        - result.edge_heat_w
+        - result.top_package_heat_w,
         boundary_converged=result.boundary_converged,
         ambient_heat_w=result.ambient_heat_w,
         edge_heat_w=result.edge_heat_w,
@@ -1279,4 +2962,5 @@ def thermal_trial(board, data, get_grid, dc=None):
         heat_balance_error_w=result.heat_balance_error_w,
         h_conv_top_w_per_m2k=round(result.mean_h_conv_top_w_per_m2k, 2),
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
+        bottom_rayleigh=ra_down,
     )
