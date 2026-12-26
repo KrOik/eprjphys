@@ -62,7 +62,7 @@ _PCB_GEOMETRY_RECORD_TYPES: frozenset[str] = frozenset(
     }
 )
 _FOOTPRINT_GRAPHIC_TYPES = frozenset({"LINE", "ARC", "POLY", "FILL"})
-_FOOTPRINT_RECORD_TYPES = _FOOTPRINT_GRAPHIC_TYPES | {"PAD", "CANVAS", "META"}
+_FOOTPRINT_RECORD_TYPES = _FOOTPRINT_GRAPHIC_TYPES | {"PAD", "VIA", "CANVAS", "META"}
 _DEVICE_BINDING_KEYS = ("3D Model", "3D Model Title", "3D Model Transform", "Footprint")
 
 

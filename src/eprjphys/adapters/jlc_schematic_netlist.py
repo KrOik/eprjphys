@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -426,21 +428,47 @@ def _board_pins(board: BoardGeometry) -> list[PinRecord]:
     return pins
 
 
-def _compute_pcb_parity(
+def classify_pcb_net_mismatches(
     sch_pins: list[PinRecord],
     pcb_pins: list[PinRecord],
 ) -> dict[str, Any]:
-    """Compare schematic pin nets against PCB pad nets when both exist in the archive."""
-    sch_map = {
-        (p.designator, p.pin_number): p.net for p in sch_pins if p.designator and p.pin_number
-    }
-    pcb_map = {
-        (p.designator, p.pin_number): p.net for p in pcb_pins if p.designator and p.pin_number
-    }
-    sch_refs = {d for d, _ in sch_map}
-    pcb_refs = {d for d, _ in pcb_map}
+    """Retain raw differences and identify only proven JLC automatic renames.
+
+    Compare entire endpoint sets before projecting to shared pins. Duplicate
+    keys, split/merged nets and explicit labels always require review.
+    """
+
+    def index(pins: list[PinRecord]):
+        names = {}
+        groups = defaultdict(set)
+        counts = Counter()
+        for pin in pins:
+            key = (pin.designator, pin.pin_number)
+            if all(key):
+                names[key] = pin.net
+            groups[pin.net].add(key)
+            counts[key] += 1
+        return names, groups, counts
+
+    sch_map, sch_groups, sch_counts = index(sch_pins)
+    pcb_map, pcb_groups, pcb_counts = index(pcb_pins)
+    equivalent = set()
+    for name, endpoints in sch_groups.items():
+        if not name.startswith("NET_AUTO_") or len(endpoints) < 2:
+            continue
+        if any(not all(k) or sch_counts[k] != 1 or pcb_counts[k] != 1 for k in endpoints):
+            continue
+        pcb_name = pcb_map[next(iter(endpoints))]
+        if endpoints != pcb_groups[pcb_name]:
+            continue
+        anchor = name.removeprefix("NET_AUTO_")
+        if not any(anchor == f"{ref}_{pin}" for ref, pin in endpoints):
+            continue
+        if pcb_name == f"${anchor}" or re.fullmatch(r"\$\d*[Nn]\d+", pcb_name):
+            equivalent.add(name)
 
     net_mismatches: list[dict[str, str]] = []
+    review: list[dict[str, str]] = []
     common_keys = sorted(
         set(sch_map) & set(pcb_map),
         key=lambda k: (natural_sort_key(k[0]), natural_sort_key(k[1])),
@@ -448,16 +476,33 @@ def _compute_pcb_parity(
     for key in common_keys:
         s_net, p_net = sch_map[key], pcb_map[key]
         if s_net and p_net and s_net != p_net:
-            net_mismatches.append(
-                {"designator": key[0], "pin": key[1], "schematic_net": s_net, "pcb_net": p_net}
-            )
+            row = {"designator": key[0], "pin": key[1], "schematic_net": s_net, "pcb_net": p_net}
+            net_mismatches.append(row)
+            if s_net not in equivalent:
+                review.append(row)
 
+    return {
+        "net_mismatch_count": len(net_mismatches),
+        "net_mismatches": net_mismatches[:50],
+        "auto_rename_pin_count": len(net_mismatches) - len(review),
+        "auto_rename_net_count": len(equivalent),
+        "review_pin_count": len(review),
+        "review_pins": review[:50],
+    }
+
+
+def _compute_pcb_parity(
+    sch_pins: list[PinRecord],
+    pcb_pins: list[PinRecord],
+) -> dict[str, Any]:
+    """Compare schematic pin nets against PCB pad nets when both exist in the archive."""
+    sch_refs = {p.designator for p in sch_pins if p.designator and p.pin_number}
+    pcb_refs = {p.designator for p in pcb_pins if p.designator and p.pin_number}
     return {
         "pcb_checked": True,
         "schematic_only_components": sorted(sch_refs - pcb_refs, key=natural_sort_key),
         "pcb_only_components": sorted(pcb_refs - sch_refs, key=natural_sort_key),
-        "net_mismatch_count": len(net_mismatches),
-        "net_mismatches": net_mismatches[:50],
+        **classify_pcb_net_mismatches(sch_pins, pcb_pins),
     }
 
 
@@ -531,6 +576,7 @@ __all__ = [
     "_board_pins",
     "_compute_pcb_parity",
     "_netlist_to_layout_snapshot",
+    "classify_pcb_net_mismatches",
     "extract_pinout_from_eda_netlist",
     "parse_protel2_netlist_pins",
 ]

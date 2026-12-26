@@ -6,8 +6,9 @@ import io
 import json
 import re
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -174,10 +175,7 @@ def _iter_archive_record_streams(
 
 def _page_labels(pages: list[dict[str, Any]]) -> Iterator[str]:
     """Readable, case-insensitively unique selectors in stable source order."""
-    titles = [
-        display_field(str(p["title"]).strip()) or f"Page {i}"
-        for i, p in enumerate(pages, 1)
-    ]
+    titles = [display_field(str(p["title"]).strip()) or f"Page {i}" for i, p in enumerate(pages, 1)]
     reserved = Counter(name.casefold() for name in titles)
     sequence: Counter[str] = Counter()
     for name in titles:
@@ -302,6 +300,19 @@ def _lookup_symbol_pin(
     return None
 
 
+def _scoped_part_key(doc_uuid: str, part_key: str) -> str:
+    """Scope local PART/partId identifiers by symbol document UUID.
+
+    Prevents cross-symbol pin collisions when multiple symbol documents share local
+    part IDs (including long pid... strings) while preserving '<uuid>.1' keys.
+    """
+    if not part_key:
+        return ""
+    if doc_uuid and part_key != doc_uuid and not part_key.startswith(f"{doc_uuid}."):
+        return f"{doc_uuid}.{part_key}"
+    return part_key
+
+
 def _ingest_symbol_record(
     rtype: str,
     rid: str,
@@ -313,9 +324,10 @@ def _ingest_symbol_record(
     symbol_parts: dict[str, list[str]],
 ) -> None:
     if rtype == "PART" and rid:
-        part_sym = symbols.setdefault(rid, _SymbolDef(uuid=rid))
+        scoped_rid = _scoped_part_key(doc_uuid, rid)
+        part_sym = symbols.setdefault(scoped_rid, _SymbolDef(uuid=scoped_rid))
         part_sym.doc_uuid = doc_uuid
-        part_sym.title = str(body.get("title") or cur_sym.title or rid)
+        part_sym.title = str(body.get("title") or cur_sym.title or scoped_rid)
         part_sym.symbol_type = cur_sym.symbol_type
         raw_pbbox = body.get("BBOX") or body.get("bbox")
         if isinstance(raw_pbbox, list) and len(raw_pbbox) >= 4:
@@ -328,15 +340,19 @@ def _ingest_symbol_record(
             if cur_sym.bbox is None:
                 cur_sym.bbox = part_sym.bbox
         parts_list = symbol_parts.setdefault(doc_uuid, [])
-        if rid not in parts_list:
-            parts_list.append(rid)
+        if scoped_rid not in parts_list:
+            parts_list.append(scoped_rid)
     elif rtype == "META":
         meta_title = str(body.get("title") or "")
         if meta_title:
             cur_sym.title = meta_title
         sym_doc_type = body.get("docType") or body.get("symbolType")
-        if sym_doc_type in (17, 18, 19, 20, "NET_FLAG", "NET_PORT", "POWER", "GND"):
+        if sym_doc_type == 19:
+            cur_sym.symbol_type = "NET_PORT"
+        elif sym_doc_type in (17, 18, 20, "NET_FLAG", "NET_PORT", "POWER", "GND"):
             cur_sym.symbol_type = "NET_FLAG"
+        elif sym_doc_type == 22 and meta_title == "Short-Symbol":
+            cur_sym.symbol_type = "SHORT"
         for p_rid in symbol_parts.get(doc_uuid, ()):
             if p_rid in symbols:
                 if not symbols[p_rid].title or symbols[p_rid].title == p_rid:
@@ -344,7 +360,7 @@ def _ingest_symbol_record(
                 if cur_sym.symbol_type and not symbols[p_rid].symbol_type:
                     symbols[p_rid].symbol_type = cur_sym.symbol_type
     elif rtype == "PIN":
-        part_key = str(body.get("partId") or "")
+        part_key = _scoped_part_key(doc_uuid, str(body.get("partId") or ""))
         target_sym = (
             symbols.setdefault(part_key, _SymbolDef(uuid=part_key, doc_uuid=doc_uuid))
             if part_key
@@ -385,7 +401,7 @@ def _ingest_symbol_record(
         if target_sym is not cur_sym:
             cur_sym.pins[rid] = pdef
     elif rtype == "ATTR":
-        part_key = str(body.get("partId") or "")
+        part_key = _scoped_part_key(doc_uuid, str(body.get("partId") or ""))
         target_sym = symbols.get(part_key) if part_key else cur_sym
         if target_sym is None:
             target_sym = cur_sym
@@ -406,7 +422,7 @@ def _ingest_symbol_record(
             if target_sym is not cur_sym:
                 cur_sym.default_attrs[key] = val
     elif rtype in {"RECT", "LINE", "POLY", "CIRCLE", "ARC"}:
-        part_key = str(body.get("partId") or "")
+        part_key = _scoped_part_key(doc_uuid, str(body.get("partId") or ""))
         target_sym = symbols.get(part_key) if part_key else cur_sym
         if target_sym is None:
             target_sym = cur_sym
@@ -494,6 +510,7 @@ def _ingest_page_record(
                 comp.attrs[attr_k] = dv.strip()
         cur_page["components"][rid] = comp
     elif rtype == "WIRE":
+        cur_page["wire_ids"].add(rid)
         segs = _extract_wire_polylines(body)
         if segs:
             cur_page["wire_segments_by_id"].setdefault(rid, []).extend(segs)
@@ -502,6 +519,8 @@ def _ingest_page_record(
             cur_page["wire_nets"][rid] = w_net
     elif rtype == "LINE":
         wg = str(body.get("lineGroup") or rid)
+        if body.get("lineGroup"):
+            cur_page["line_groups"].add(wg)
         bucket = cur_page["wire_segments_by_id"].setdefault(wg, [])
         if "startX" in body or "endX" in body:
             bucket.append(
@@ -554,9 +573,26 @@ def _resolve_comp_symbol(
     symbols: dict[str, _SymbolDef],
     symbol_parts: dict[str, list[str]],
     device_symbols: dict[str, str],
+    unique_parts: dict[str, str],
 ) -> _SymbolDef | None:
     sub = comp.sub_part.strip()
     sub_tail = sub.rsplit(".", 1)[-1] if sub and "." in sub else sub
+    dev_uid = comp.device_uuid or _extract_device_uuid_from_attrs(comp.attrs)
+    # A document-level symbol contains the union of all its units' pins. Match
+    # the requested unit first, even if the owner comes from a late DEVICE.
+    for owner in (
+        comp.symbol_uuid,
+        comp.attrs.get("Symbol", ""),
+        comp.attrs.get("SymbolUuid", ""),
+        device_symbols.get(dev_uid, ""),
+        comp.part_id,
+    ):
+        if owner not in symbol_parts:
+            continue
+        for local in (sub, comp.part_id):
+            key = _scoped_part_key(owner, local)
+            if key in symbol_parts[owner] and symbols[key].pins:
+                return symbols[key]
 
     sym_candidates: list[str] = []
 
@@ -584,7 +620,6 @@ def _resolve_comp_symbol(
     _push_sym_keys(comp.attrs.get("Symbol", ""))
     _push_sym_keys(comp.attrs.get("SymbolUuid", ""))
 
-    dev_uid = comp.device_uuid or _extract_device_uuid_from_attrs(comp.attrs)
     if dev_uid:
         if dev_uid in device_symbols:
             _push_sym_keys(device_symbols[dev_uid])
@@ -598,7 +633,8 @@ def _resolve_comp_symbol(
                 return hit
             if fallback_empty is None:
                 fallback_empty = hit
-    return fallback_empty
+    # Some standalone sheets only supply a local partId, with no symbol UUID.
+    return symbols.get(unique_parts.get(comp.part_id, ""), fallback_empty)
 
 
 def _apply_page_attrs(page: dict[str, Any]) -> None:
@@ -656,18 +692,132 @@ def _apply_page_attrs(page: dict[str, Any]) -> None:
                 break
 
 
+def _module_pages(
+    pages: dict[str, dict[str, Any]],
+    instances: dict[str, dict[str, dict[str, Any]]],
+    symbols: dict[str, _SymbolDef],
+    owners: dict[str, str],
+    warnings: list[str],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Bind repeated, single-sheet CBBs only through explicit INSTANCE paths."""
+    expanded: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    if not instances:
+        return expanded
+    groups: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for path in instances:
+        # Root schematic _$ parent page ~ block component _$ child page.
+        parts = path.split("_$")
+        if len(parts) != 3 or parts[1].count("~") != 1:
+            warnings.append(f"Unsupported INSTANCE path: {path}")
+            continue
+        parent_id, cid = parts[1].split("~")
+        parent = pages.get(parent_id)
+        if not parent or parent.get("schematic") != parts[0]:
+            warnings.append(f"Unmatched INSTANCE parent: {path}")
+            continue
+        block = parent["components"].get(cid)
+        uid = (block.attrs.get("Symbol") or block.symbol_uuid) if block else ""
+        sym = symbols.get(uid)
+        if (
+            not sym
+            or sym.symbol_type != "NET_FLAG"
+            or sym.default_attrs.get("Designator") != "CBB?"
+        ):
+            warnings.append(f"Unmatched INSTANCE symbol: {path}")
+            continue
+        groups.setdefault((parent_id, uid), {}).setdefault(cid, []).append(path)
+
+    for (parent_id, uid), explicit in groups.items():
+        child_ids = {path.split("_$")[-1] for paths in explicit.values() for path in paths}
+        if len(child_ids) != 1 or any(len(paths) != 1 for paths in explicit.values()):
+            warnings.append(f"Ambiguous child pages for module {uid} on {parent_id}")
+            continue
+        child = pages.get(next(iter(child_ids)))
+        if (
+            not child
+            or not child.get("schematic")
+            or child["schematic"] == parent.get("schematic")
+            or child["schematic"] in owners
+        ):
+            warnings.append(f"Missing or independently owned module page for {uid}")
+            continue
+        parent = pages[parent_id]
+        blocks = [
+            cid
+            for cid, comp in parent["components"].items()
+            if (comp.attrs.get("Symbol") or comp.symbol_uuid) == uid
+        ]
+        pins = [pin.name.strip().casefold() for pin in symbols[uid].pins.values()]
+        ports = [
+            comp.attrs.get("Name", "").strip().casefold()
+            for comp in child["components"].values()
+            if (sym := symbols.get(comp.attrs.get("Symbol") or comp.symbol_uuid))
+            and sym.symbol_type == "NET_PORT"
+        ]
+        if (
+            len(pins) < 2
+            or "" in pins
+            or len(set(pins)) != len(pins)
+            or sorted(pins) != sorted(ports)
+        ):
+            warnings.append(f"Ambiguous or missing module ports for {uid}")
+            continue
+        defaults = set(blocks) - explicit.keys()
+        components = child["components"]
+        expected = {k for k, c in components.items() if c.attrs.get("Designator")}
+        for cid in blocks:
+            # Only a unique unoverridden placement can use the base designators.
+            if cid in defaults and len(defaults) != 1:
+                continue
+            overrides = instances[explicit[cid][0]] if cid in explicit else {}
+            if cid in explicit and (
+                not overrides.keys() <= components.keys()
+                or any(not overrides.get(k, {}).get("Designator") for k in expected)
+            ):
+                warnings.append(f"Incomplete INSTANCE designators for {parent_id}~{cid}")
+                continue
+            copies = {
+                k: replace(c, attrs=c.attrs | {a: str(v) for a, v in overrides.get(k, {}).items()})
+                for k, c in components.items()
+            }
+            expanded[parent_id][cid] = dict(child, components=copies)
+    # The canonical netlist deduplicates endpoints. Avoid allowing duplicate
+    # overrides to collapse two different physical instances into one.
+    for parent_id, placements in expanded.items():
+        refs = {
+            cid: [
+                comp.attrs["Designator"].strip()
+                for comp in instance["components"].values()
+                if comp.attrs.get("Designator")
+            ]
+            for cid, instance in placements.items()
+        }
+        counts = Counter(c.attrs.get("Designator") for c in pages[parent_id]["components"].values())
+        for names in refs.values():
+            counts.update(names)
+        for cid, names in refs.items():
+            if any(not name or counts[name] > 1 for name in names):
+                warnings.append(f"Ambiguous INSTANCE designators for {parent_id}~{cid}")
+                del placements[cid]
+    return expanded
+
+
 def _solve_page_connectivity(
     page: dict[str, Any],
     title: str,
     *,
     symbols: dict[str, _SymbolDef],
     symbol_parts: dict[str, list[str]],
+    unique_parts: dict[str, str],
+    warnings: list[str],
     device_symbols: dict[str, str],
     device_footprints: dict[str, str],
     library: dict[str, dict[str, str]],
     devices: dict[str, dict[str, str]],
     all_pins: list[PinRecord],
     layout_out: SchematicLayoutSnapshot | None,
+    module_ports: dict[str, dict[str, str]] | None = None,
+    bindings: dict[str, str] | None = None,
 ) -> None:
     uf = _UnionFind()
     buckets: dict[tuple[int, int], int] = {}
@@ -691,6 +841,8 @@ def _solve_page_connectivity(
 
     def _attach_net(nid: int, net_name: str) -> None:
         clean = net_name.strip()
+        if bindings is not None and clean:
+            clean = bindings.get(clean.casefold(), f"{title}/{clean}")
         if not clean:
             return
         root = uf.find(nid)
@@ -703,6 +855,18 @@ def _solve_page_connectivity(
     wire_segments_by_id: dict[str, list[tuple[float, float, float, float]]] = page[
         "wire_segments_by_id"
     ]
+    # In grouped exports a LINE is geometry owned by a WIRE. A stale
+    # lineGroup with neither an owner nor a NET attribute can bridge live
+    # wires. Preserve standalone LINE exports without any grouped WIREs.
+    if page["line_groups"] & page["wire_ids"]:
+        orphaned = page["line_groups"] - page["wire_ids"] - page["wire_nets"].keys()
+        if orphaned:
+            warnings.append(
+                f"{title}: ignored {len(orphaned)} orphan LINE group(s) without WIRE or NET: "
+                + ", ".join(sorted(orphaned)[:10])
+            )
+            for wid in orphaned:
+                wire_segments_by_id.pop(wid, None)
     for wid, segs in wire_segments_by_id.items():
         prev_w = wire_rep.get(wid)
         for x1, y1, x2, y2 in segs:
@@ -728,14 +892,34 @@ def _solve_page_connectivity(
 
     # 4. Component pins (separate power/net-port flags from real components)
     page_pin_entries: list[tuple[int, float, float, PinRecord]] = []
+    shorts: list[tuple[str, int, int]] = []
+    port_nodes: dict[tuple[str, str], int] = {}
     for comp in page["components"].values():
-        sym = _resolve_comp_symbol(comp, symbols, symbol_parts, device_symbols)
+        sym = _resolve_comp_symbol(comp, symbols, symbol_parts, device_symbols, unique_parts)
         if sym is None:
             continue
         merged_attrs = {**sym.default_attrs, **comp.attrs}
         raw_des = (merged_attrs.get("Designator") or merged_attrs.get("Name") or "").strip()
         net_attr = (merged_attrs.get("Net") or merged_attrs.get("NET") or "").strip()
         sym_type_u = (sym.symbol_type or comp.comp_type).upper()
+        if (
+            sym_type_u == "NET_FLAG"
+            and sym.default_attrs.get("Designator") == "CBB?"
+            and len(sym.pins) > 1
+        ):
+            # A hierarchical block is not a power flag: every terminal
+            # connects to its own parent island, never to a common CBB? net.
+            if module_ports is not None and comp.comp_id in module_ports:
+                for pin in sym.pins.values():
+                    key = (comp.comp_id, pin.name.strip().casefold())
+                    port_nodes[key] = _point_node(*_transform_pin_tip(pin, comp))
+            else:
+                warnings.append(f"{title}: unresolved module {comp.comp_id}")
+            continue
+        if sym.symbol_type == "SHORT" and not raw_des and len(sym.pins) == 2:
+            a, b = (_point_node(*_transform_pin_tip(pin, comp)) for pin in sym.pins.values())
+            shorts.append((comp.comp_id, a, b))
+            continue
         is_net_flag = sym_type_u in {"NET_FLAG", "NET_PORT", "POWER", "GND", "FLAG"} or (
             bool(net_attr)
             and len(sym.pins) == 1
@@ -833,12 +1017,30 @@ def _solve_page_connectivity(
                         value=value,
                         part_id=part_id,
                         no_connect=(
-                            pdef.electrical_type == "not_connected"
-                            or pid in comp.no_connect_pins
+                            pdef.electrical_type == "not_connected" or pid in comp.no_connect_pins
                         ),
                     ),
                 )
             )
+
+    # Explicit short symbols join two labels, including their remote uses
+    # on this sheet. Preserve both original names in the diagnostic.
+    if shorts:
+        short_roots = {uf.find(n) for _, a, b in shorts for n in (a, b)}
+        short_names = {name for nid, name in node_to_net.items() if nid in short_roots}
+        by_name: dict[str, int] = {}
+        for nid, net_name in node_to_net.items():
+            if net_name in short_names:
+                uf.union(nid, by_name.setdefault(net_name, nid))
+        for _, a, b in shorts:
+            uf.union(a, b)
+        aliases: dict[int, list[str]] = {}
+        for name, nid in by_name.items():
+            aliases.setdefault(uf.find(nid), []).append(name)
+        for cid, a, _ in shorts:
+            names = aliases.get(uf.find(a), [])
+            if len(names) > 1:
+                warnings.append(f"{title}: Short-Symbol {cid} joins " + " / ".join(names))
 
     # Propagate net names to final Union-Find roots
     final_root_net: dict[int, str] = {}
@@ -857,13 +1059,19 @@ def _solve_page_connectivity(
         if root not in final_root_net:
             island_pins.setdefault(root, []).append(prec)
 
+    port_roots = {uf.find(node) for node in port_nodes.values()}
     for root, members in island_pins.items():
-        if len(members) >= 2:
+        if len(members) >= 2 or root in port_roots:
             anchor = min(
                 members,
                 key=lambda m: (natural_sort_key(m.designator), natural_sort_key(m.pin_number)),
             )
             final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
+
+    if module_ports is not None:
+        for (cid, port), node in port_nodes.items():
+            root = uf.find(node)
+            module_ports[cid][port] = final_root_net.get(root, "")
 
     for pnode, px, py, prec in page_pin_entries:
         root = uf.find(pnode)
@@ -952,6 +1160,7 @@ def _parse_jlc_schematic_documents(
     layout_out: SchematicLayoutSnapshot | None = None,
     unique_labels: bool = False,
     schematic_board: str | None = None,
+    infer_single_board: bool = False,
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
@@ -963,6 +1172,8 @@ def _parse_jlc_schematic_documents(
     pages_data: list[dict[str, Any]] = []
     pages_by_uuid: dict[str, dict[str, Any]] = {}
     schematic_owners: dict[str, str] = {}
+    instances: dict[str, dict[str, dict[str, Any]]] = {}
+    pcb_owners: dict[str, str] = {}
     warnings: list[str] = []
     with_layout = layout_out is not None
     skipped_first: dict[str, str] = {}
@@ -988,6 +1199,10 @@ def _parse_jlc_schematic_documents(
 
         for line_no, raw_line in enumerate(lines, 1):
             if doc_type in _SKIP_DOC_TYPES and b'"DOCHEAD"' not in raw_line:
+                if infer_single_board and doc_type == "PCB" and b'"META"' in raw_line:
+                    meta = parse_record(raw_line, frozenset({"META"}))
+                    if meta and meta[2] and meta[2].get("board"):
+                        pcb_owners[doc_uuid] = str(meta[2]["board"])
                 continue
             record = parse_record(raw_line, wanted)
             if record is None:
@@ -995,10 +1210,14 @@ def _parse_jlc_schematic_documents(
             rtype, rid, body = record
 
             if body is None:
+                if doc_type == "INSTANCE" and rtype == "INSTANCE_ATTR":
+                    instances[doc_uuid].pop(rid, None)
                 if doc_type in {"SCH_PAGE", "SCHEMATIC"} and cur_page is not None and rid:
                     if rtype == "COMPONENT":
                         cur_page["components"].pop(rid, None)
                     elif rtype in {"WIRE", "LINE"}:
+                        if rtype == "WIRE":
+                            cur_page["wire_ids"].discard(rid)
                         cur_page["wire_segments_by_id"].pop(rid, None)
                         cur_page["wire_nets"].pop(rid, None)
                     elif rtype == "ATTR":
@@ -1014,7 +1233,11 @@ def _parse_jlc_schematic_documents(
                 doc_uuid = raw_doc_uuid or str(member_name)
                 cur_sym = None
                 cur_page = None
-                if doc_type == "SYMBOL":
+                if doc_type == "INSTANCE":
+                    instances.setdefault(doc_uuid, {})
+                elif doc_type == "PCB" and infer_single_board:
+                    pcb_owners.setdefault(doc_uuid, "")
+                elif doc_type == "SYMBOL":
                     cur_sym = symbols.setdefault(doc_uuid, _SymbolDef(uuid=doc_uuid))
                     cur_sym.doc_uuid = doc_uuid
                     cur_sym.symbol_type = str(body.get("symbolType") or cur_sym.symbol_type or "")
@@ -1027,6 +1250,8 @@ def _parse_jlc_schematic_documents(
                             "title": sheet_title_overrides.get(doc_uuid) or Path(member_name).stem,
                             "components": {},
                             "wire_segments_by_id": {},
+                            "wire_ids": set(),
+                            "line_groups": set(),
                             "wire_nets": {},
                             "net_labels": [],
                             "no_connects": [],
@@ -1041,7 +1266,9 @@ def _parse_jlc_schematic_documents(
                 continue
 
             try:
-                if doc_type == "SCH" and rtype == "META":
+                if doc_type == "INSTANCE" and rtype == "INSTANCE_ATTR":
+                    instances[doc_uuid][rid] = body
+                elif doc_type == "SCH" and rtype == "META":
                     if body.get("board"):
                         schematic_owners[doc_uuid] = str(body.get("board") or "")
                 elif doc_type == "DEVICE" or rtype == "DEVICE":
@@ -1108,8 +1335,19 @@ def _parse_jlc_schematic_documents(
     for pg in pages_data:
         if pg["uuid"] in sheet_title_overrides and not pg.get("has_meta_title"):
             pg["title"] = sheet_title_overrides[pg["uuid"]]
+        if instances:
+            _apply_page_attrs(pg)
+
+    modules = _module_pages(pages_by_uuid, instances, symbols, schematic_owners, warnings)
+    if modules:
+        templates = {c["uuid"] for blocks in modules.values() for c in blocks.values()}
+        pages_data = [pg for pg in pages_data if pg["uuid"] not in templates]
 
     # Resolve ownership after the stream: SCH metadata can follow SCH_PAGE.
+    if schematic_board is None and len(pcb_owners) == 1:
+        owner = next(iter(pcb_owners.values()))
+        if owner and owner in schematic_owners.values():
+            schematic_board = owner
     if schematic_board is not None and schematic_owners:
         pages_data = [
             page
@@ -1117,24 +1355,44 @@ def _parse_jlc_schematic_documents(
             if schematic_board and schematic_owners.get(page.get("schematic")) == schematic_board
         ]
 
+    unique_parts: dict[str, str] = {}
+    for owner, children in symbol_parts.items():
+        for key in children:
+            local = key.removeprefix(f"{owner}.")
+            # Empty marks ambiguity, including a third or later occurrence.
+            unique_parts[local] = "" if local in unique_parts else key
+
     all_pins: list[PinRecord] = []
     page_titles: list[str] = []
     titles = _page_labels(pages_data) if unique_labels else (str(p["title"]) for p in pages_data)
-    for page, title in zip(pages_data, titles, strict=True):
-        _apply_page_attrs(page)
+
+    def solve(page: dict[str, Any], title: str, **kwargs: Any) -> None:
         page_titles.append(title)
         _solve_page_connectivity(
             page,
             title,
             symbols=symbols,
             symbol_parts=symbol_parts,
+            unique_parts=unique_parts,
+            warnings=warnings,
             device_symbols=device_symbols,
             device_footprints=device_footprints,
             library=library,
             devices=devices,
             all_pins=all_pins,
             layout_out=layout_out,
+            **kwargs,
         )
+
+    for page, title in zip(pages_data, titles, strict=True):
+        if not instances:
+            _apply_page_attrs(page)
+        children = modules.get(page["uuid"], {})
+        module_ports: dict[str, dict[str, str]] = {cid: {} for cid in children}
+        solve(page, title, module_ports=module_ports)
+        for cid, child in children.items():
+            if module_ports[cid]:
+                solve(child, f"{title}/{cid}/{child['title']}", bindings=module_ports[cid])
 
     if layout_out is not None and warnings:
         layout_out.parse_warnings.extend(warnings)

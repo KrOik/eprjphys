@@ -35,6 +35,7 @@ _RECORDS_BY_DOCUMENT: dict[str, frozenset[str]] = {
     "SCHEMATIC": _PAGE_RECORDS,
     "SYMBOL": frozenset({"PART", "META", "PIN", "ATTR"}),
     "DEVICE": frozenset({"META", "ATTR"}),
+    "INSTANCE": frozenset({"INSTANCE_ATTR"}),
 }
 # Drawing primitives matter only when the sheet layout is requested.
 _LAYOUT_RECORDS_BY_DOCUMENT: dict[str, frozenset[str]] = {
@@ -258,14 +259,17 @@ def _transform_local_point(
     comp: _PageComp,
 ) -> tuple[float, float]:
     """Transform a symbol-local point ``(lx, ly)`` into schematic page coordinates."""
-    if comp.is_mirror:
-        lx = -lx
     # Positive JLC component angles rotate clockwise in schematic coordinates.
     rad = math.radians(-comp.rotation_deg)
     cos_a = math.cos(rad)
     sin_a = math.sin(rad)
     rx = lx * cos_a - ly * sin_a
     ry = lx * sin_a + ly * cos_a
+    # isMirror reflects the rotated offset in the sheet's vertical axis
+    # through the component origin. Reflecting local X first reverses the
+    # effective rotation of quarter-turned symbols.
+    if comp.is_mirror:
+        rx = -rx
     return (comp.x + rx, comp.y + ry)
 
 

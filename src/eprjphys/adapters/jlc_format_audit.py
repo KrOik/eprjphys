@@ -255,6 +255,7 @@ class _DocumentContext:
     pad_nets: dict[str, tuple[int, str | None, str | None]] = field(default_factory=dict)
     attrs: dict[str, tuple[int, str | None, str | None, Any]] = field(default_factory=dict)
     net_uses: list[tuple[int, str, str, str]] = field(default_factory=list)
+    invalid_vias: dict[str, int] = field(default_factory=dict)
     component_refs: dict[str, tuple[int, dict[str, str]]] = field(default_factory=dict)
     device_refs: dict[str, tuple[int, dict[str, str]]] = field(default_factory=dict)
 
@@ -705,6 +706,17 @@ def _audit_record_stream(
                 current_doc.live_ids.add(rec_id_str)
 
         # Record-type-specific tracking for semantic & cross-reference validation.
+        if rec_type_str == "VIA" and current_doc.doc_type == "PCB" and rec_id_str:
+            # TPcbVia.viaType uses NORMAL for through vias. Validate only the final
+            # live value. Older partial records can omit the field.
+            if is_tombstone:
+                current_doc.invalid_vias.pop(rec_id_str, None)
+            elif isinstance(body, dict) and "viaType" in body:
+                if body["viaType"] not in ("NORMAL", "BLIND", "SUTURE"):
+                    current_doc.invalid_vias[rec_id_str] = line_no
+                else:
+                    current_doc.invalid_vias.pop(rec_id_str, None)
+
         if rec_type_str == "SCH_PAGE":
             if not is_tombstone and isinstance(body, dict):
                 page_uuid = _extract_string_field(body, ("uuid", "pageUuid"))
@@ -859,6 +871,17 @@ def _validate_cross_document_links(collector: _AuditCollector) -> None:
     footprint_titles = set()
     for doc in collector.documents:
         collector.all_live_ids.update(doc.live_ids)
+        for via_id, line in doc.invalid_vias.items():
+            collector.add(
+                "error",
+                "INVALID_VIA_TYPE",
+                "Unknown PCB viaType. Expected NORMAL, BLIND or SUTURE.",
+                file_rel=doc.file_rel,
+                line_no=line,
+                record_type="VIA",
+                record_id=via_id,
+                hint="Verify the actual layer span. Ordinary through vias use NORMAL.",
+            )
         if doc.doc_type == "FOOTPRINT" and doc.doc_uuid and doc.title:
             footprint_titles.add(doc.title)
 
@@ -976,6 +999,16 @@ def _validate_cross_document_links(collector: _AuditCollector) -> None:
                 if (
                     not parent_id and ref_kind in {"SYMBOL", "FOOTPRINT"}
                     and doc.doc_type == ref_kind and ref_uuid == doc.title
+                ):
+                    continue
+                # A part-prefixed footprint title can retain the original package
+                # label (e.g. IC123_QFN28_4X4 / QFN28_4X4). Never infer an alias
+                # for instances, other documents, or UUIDs with a local suffix.
+                if (
+                    not parent_id
+                    and doc.doc_type == ref_kind == "FOOTPRINT"
+                    and doc.title.endswith("_" + ref_uuid)
+                    and not _HEX_UUID_RE.fullmatch(ref_uuid.partition("_")[0])
                 ):
                     continue
                 # SYMBOL library templates can also declare their default footprint
