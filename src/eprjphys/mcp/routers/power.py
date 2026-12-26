@@ -27,6 +27,10 @@ from eprjphys.mcp.schemas.power import (
     PowerResistanceResponse,
     PowerSolveRequest,
     PowerSolveResponse,
+    PowerThermalCatalogRequest,
+    PowerThermalCatalogResponse,
+    PowerThermalSolveRequest,
+    PowerThermalSolveResponse,
     PowerTriageRequest,
     PowerTriageResponse,
     PowerViastudyRequest,
@@ -39,6 +43,8 @@ from eprjphys.services.power_service import (
     run_power_pdntarget,
     run_power_resistance,
     run_power_solve,
+    run_power_thermal_catalog,
+    run_power_thermal_solve,
     run_power_triage,
     run_power_viastudy,
     run_power_zprofile,
@@ -98,6 +104,13 @@ def handle_power_solve(
         dx_mm=req.dx_mm,
         coupled=req.coupled,
         ambient_temp_c=req.ambient_temp_c,
+        convection=req.convection,
+        airflow_m_per_s=req.airflow_m_per_s,
+        thermal_env=(
+            req.thermal_env.model_dump(mode="json", exclude_none=True)
+            if req.thermal_env is not None
+            else None
+        ),
         skip_return_path=req.skip_return_path,
         include_loop_gnd=req.include_loop_gnd,
         gnd_net=req.gnd_net,
@@ -464,6 +477,79 @@ def handle_power_resistance(
             fingerprint=project.handle_revision,
         )
     return out
+
+
+@router.tool(
+    "thermal_catalog",
+    request_model=PowerThermalCatalogRequest,
+    response_model=PowerThermalCatalogResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_thermal_catalog(
+    req: PowerThermalCatalogRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_thermal_catalog(
+        source.board_path,
+        intent_path=Path(req.intent_path) if req.intent_path else None,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "thermal_solve",
+    request_model=PowerThermalSolveRequest,
+    response_model=PowerThermalSolveResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_thermal_solve(
+    req: PowerThermalSolveRequest,
+    runtime: McpRuntimeContext,
+    call_ctx: ToolCallContext,
+) -> dict[str, Any]:
+    call_ctx.report_progress_sync(0.1, 1.0, "Preparing 2.5D board thermal model")
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+        invalidate_fresh_path=(req.board_ref is None),
+    )
+    raw = req.model_dump(
+        mode="json",
+        exclude_none=True,
+        exclude_unset=True,
+        exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
+    )
+    call_ctx.report_progress_sync(0.3, 1.0, "Solving 2.5D board and 2R junction temperatures")
+    out = run_power_thermal_solve(
+        source.board_path,
+        raw,
+        intent_path=Path(req.intent_path) if req.intent_path else None,
+        include_fields=req.include_fields,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    call_ctx.report_progress_sync(1.0, 1.0, "Thermal solve complete")
+    return {"ok": True, **out, "board_ref": board_ref}
 
 
 __all__ = ["router"]

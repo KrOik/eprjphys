@@ -463,6 +463,25 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
         )
         add_analysis_args(analyze_p)
         analyze_p.add_argument(
+            "--device-powers",
+            action="append",
+            default=None,
+            metavar="REF=W",
+            help="Device power dissipation REF=WATTS (repeatable or comma-separated).",
+        )
+        analyze_p.add_argument(
+            "--convection",
+            choices=("horizontal", "vertical", "forced", "constant"),
+            default=None,
+            help="Thermal convection boundary mode.",
+        )
+        analyze_p.add_argument(
+            "--airflow",
+            type=float,
+            default=None,
+            help="Forced airflow velocity in m/s.",
+        )
+        analyze_p.add_argument(
             "--limit", type=report_limit, default=10, help="Maximum hotspots to report."
         )
         analyze_p.add_argument(
@@ -1120,6 +1139,28 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
     return 1
 
 
+def _parse_device_powers_cli(items: list[str] | None) -> dict[str, float] | None:
+    if not items:
+        return None
+    out: dict[str, float] = {}
+    for raw_group in items:
+        for token in str(raw_group).split(","):
+            part = token.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                raise ValueError(f"Expected REF=WATTS for --device-powers, got {part!r}.")
+            ref, val_s = part.split("=", 1)
+            ref_clean = ref.strip()
+            if not ref_clean:
+                raise ValueError(f"Missing refdes in --device-powers {part!r}.")
+            watts = float(val_s.strip())
+            if not math.isfinite(watts) or watts < 0.0:
+                raise ValueError(f"Device power must be finite and >= 0 W for {ref_clean!r}.")
+            out[ref_clean] = watts
+    return out or None
+
+
 def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:
     dumps_canonical = resolve("dumps_canonical")
     exit_fn = resolve("result_exit_code")
@@ -1131,9 +1172,26 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
         print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return exit_fn(result)
     if args.command == "analyze":
+        dev_powers = _parse_device_powers_cli(getattr(args, "device_powers", None))
+        convection = getattr(args, "convection", None)
+        airflow = getattr(args, "airflow", None)
+        extra_thermal_kw: dict[str, Any] = {}
+        if dev_powers is not None:
+            extra_thermal_kw["device_powers_w"] = dev_powers
+        if convection is not None:
+            extra_thermal_kw["convection"] = convection
+        if airflow is not None:
+            if not math.isfinite(float(airflow)) or float(airflow) < 0.0:
+                raise ValueError("--airflow must be finite and >= 0 m/s.")
+            extra_thermal_kw["airflow_m_per_s"] = float(airflow)
+        local_fn = resolve("_cmd_analyze")
+        if convection is not None or airflow is not None:
+            from eprjphys.orchestration.analysis import run_analyze_with_thermal_overrides
+
+            local_fn = run_analyze_with_thermal_overrides
         result = resolve("run_shared")(
             "eprjphys_power_solve",
-            resolve("_cmd_analyze"),
+            local_fn,
             args.board,
             cli_args=args,
             **resolve("screening_options")(vars(args)),
@@ -1146,6 +1204,7 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             dx_mm=args.dx_mm,
             coupled=args.coupled,
             ambient_temp_c=args.ambient_c,
+            **extra_thermal_kw,
             skip_return_path=args.skip_return_path,
             include_loop_gnd=args.include_loop_gnd,
             gnd_net=args.gnd_net,

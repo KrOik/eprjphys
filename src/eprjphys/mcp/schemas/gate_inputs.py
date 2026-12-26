@@ -25,23 +25,15 @@ class Review(ExposureOptions, HazardOptions):
 
 
 class RuleOverrides(McpRequestModel):
-    default_er: PositiveFloat | None = Field(None, description="Fallback Er.")
-    se_target_ohm: PositiveFloat | None = Field(
-        None, description="Single-ended Z0 target (ohm)."
-    )
-    dp_target_ohm: PositiveFloat | None = Field(
-        None, description="Differential Zdiff target (ohm)."
-    )
-    dp_override_protocol: bool | None = Field(
-        None, description="Override protocol targets."
-    )
-    tolerance_pct: NonNegativeFloat | None = Field(
-        None, description="Impedance tolerance (%)."
-    )
-    max_skew_ps: NonNegativeFloat | None = Field(None, description="Pair skew limit (ps).")
-    include_soldermask: bool | None = Field(None, description="Model solder mask.")
-    detect_cpwg: bool | None = Field(None, description="Detect CPWG.")
-    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Crystal keepout (mm).")
+    default_er: PositiveFloat | None = Field(None, description="Er.")
+    se_target_ohm: PositiveFloat | None = Field(None, description="SE Z0 (ohm).")
+    dp_target_ohm: PositiveFloat | None = Field(None, description="Diff Z0 (ohm).")
+    dp_override_protocol: bool | None = Field(None, description="Override protocol.")
+    tolerance_pct: NonNegativeFloat | None = Field(None, description="Z tol (%).")
+    max_skew_ps: NonNegativeFloat | None = Field(None, description="Max skew (ps).")
+    include_soldermask: bool | None = Field(None, description="Soldermask.")
+    detect_cpwg: bool | None = Field(None, description="CPWG.")
+    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Xtal keepout (mm).")
 
 
 class LayoutLimit(McpRequestModel):
@@ -91,27 +83,27 @@ class LayoutLimits(RootModel[dict[LayoutCode, StrictBool | NonNegativeFloat | La
 
 class DrcViolation(McpRequestModel):
     severity: Literal["error", "warning", "warn", "note", "info"] | None = Field(
-        None, description="Severity (default error)."
+        None, description="Severity."
     )
-    rule: str | None = Field(None, description="Rule ID.")
-    type: str | None = Field(None, description="Violation type.")
-    message: str | None = Field(None, description="Finding text.")
-    desc: str | None = Field(None, description="Short description.")
-    description: str | None = Field(None, description="Full description.")
-    net: str | None = Field(None, description="Net name.")
-    layer: str | None = Field(None, description="Layer name.")
+    rule: str | None = Field(None, description="Rule.")
+    type: str | None = Field(None, description="Type.")
+    message: str | None = Field(None, description="Text.")
+    desc: str | None = Field(None, description="Summary.")
+    description: str | None = Field(None, description="Detail.")
+    net: str | None = Field(None, description="Net.")
+    layer: str | None = Field(None, description="Layer.")
     x_mm: float | None = Field(None, description="X (mm).")
     y_mm: float | None = Field(None, description="Y (mm).")
 
 
 class HostDrc(McpRequestModel):
-    ok: bool | None = Field(None, description="Check succeeded.")
-    incomplete: bool | None = Field(None, description="Check incomplete.")
-    count: NonNegativeInt | None = Field(None, description="Total findings.")
-    errors: NonNegativeInt | None = Field(None, description="Error count.")
-    warnings: NonNegativeInt | None = Field(None, description="Warning count.")
+    ok: bool | None = Field(None, description="Passed.")
+    incomplete: bool | None = Field(None, description="Incomplete.")
+    count: NonNegativeInt | None = Field(None, description="Total.")
+    errors: NonNegativeInt | None = Field(None, description="Errors.")
+    warnings: NonNegativeInt | None = Field(None, description="Warnings.")
     violations: list[DrcViolation] | None = Field(None, description="Findings.")
-    waived_violations: list[DrcViolation] | None = Field(None, description="Waived findings.")
+    waived_violations: list[DrcViolation] | None = Field(None, description="Waived.")
 
 
 class FieldProvenance(McpRequestModel):
@@ -131,76 +123,54 @@ class FieldProvenance(McpRequestModel):
 
 
 class Rail(McpRequestModel):
-    net: str = Field(min_length=1, description="Rail net.")
-    nominal_voltage_v: float | None = Field(None, description="Nominal V.")
-    max_current_a: NonNegativeFloat | None = Field(None, description="Load current (A).")
-    supply_limit_a: PositiveFloat | None = Field(
-        None, description="Supply limit (A)."
-    )
-    load_limits_a: dict[str, PositiveFloat] | None = Field(
-        None, description="Current limits (A) by load."
-    )
-    source_refs: list[str] | None = Field(None, description="Source refdes.")
-    load_refs: list[str] | None = Field(None, description="Load refdes.")
-    max_ir_drop_mv: NonNegativeFloat | None = Field(None, description="Drop budget (mV).")
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
-    note: str | None = Field(None, description="Notes.")
-    decoupling_cap_refs: list[str] | None = Field(
-        None, description="Decap refdes."
-    )
-    sink_currents: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Sink currents (A)."
-    )
-    sink_weights: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Sink weights."
-    )
-    return_gnd_net: str | None = Field(None, description="Return GND net.")
-    role_source: str | None = Field(None, description="Role origin.")
-    voltage_inferred: bool | None = Field(None, description="Voltage inferred.")
-    budget_explicit: bool | None = Field(None, description="Explicit drop budget.")
-    optional_load_refs: list[str] | None = Field(None, description="Optional load refdes.")
-    suggested_current_a: NonNegativeFloat | None = Field(
-        None, description="Suggested current (A)."
-    )
-    field_provenance: dict[str, FieldProvenance] | None = Field(
-        None, description="Field provenance."
-    )
+    net: str = Field(min_length=1, description="Net.")
+    nominal_voltage_v: float | None = Field(None, description="V.")
+    max_current_a: NonNegativeFloat | None = Field(None, description="I (A).")
+    supply_limit_a: PositiveFloat | None = Field(None, description="Supply cap (A).")
+    load_limits_a: dict[str, PositiveFloat] | None = Field(None, description="Load caps (A).")
+    source_refs: list[str] | None = Field(None, description="Sources.")
+    load_refs: list[str] | None = Field(None, description="Loads.")
+    max_ir_drop_mv: NonNegativeFloat | None = Field(None, description="Budget (mV).")
+    confirmed: StrictBool | None = Field(None, description="Confirmed.")
+    note: str | None = Field(None, description="Note.")
+    decoupling_cap_refs: list[str] | None = Field(None, description="Decaps.")
+    sink_currents: dict[str, NonNegativeFloat] | None = Field(None, description="Sink I (A).")
+    sink_weights: dict[str, NonNegativeFloat] | None = Field(None, description="Weights.")
+    return_gnd_net: str | None = Field(None, description="GND net.")
+    role_source: str | None = Field(None, description="Origin.")
+    voltage_inferred: bool | None = Field(None, description="Inferred V.")
+    budget_explicit: bool | None = Field(None, description="Explicit budget.")
+    optional_load_refs: list[str] | None = Field(None, description="Optional loads.")
+    suggested_current_a: NonNegativeFloat | None = Field(None, description="Suggested I (A).")
+    field_provenance: dict[str, FieldProvenance] | None = Field(None, description="Provenance.")
 
 
 class Device(McpRequestModel):
     refdes: str = Field(min_length=1, description="Refdes.")
-    dissipation_w: NonNegativeFloat | None = Field(None, description="Dissipation (W).")
-    estimated_dissipation_w: NonNegativeFloat | None = Field(
-        None, description="Estimated dissipation (W)."
-    )
-    power_source: str | None = Field(None, description="Power source.")
-    power_confidence: str | None = Field(None, description="Power confidence.")
-    power_basis: str | None = Field(None, description="Power basis.")
-    theta_ja_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Theta JA (C/W)."
-    )
-    thermal_source: str | None = Field(None, description="Thermal source.")
-    thermal_basis: str | None = Field(None, description="Thermal basis.")
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
-    note: str | None = Field(None, description="Notes.")
-    layer: str | None = Field(None, description="Mounted layer.")
+    dissipation_w: NonNegativeFloat | None = Field(None, description="P (W).")
+    estimated_dissipation_w: NonNegativeFloat | None = Field(None, description="Est P (W).")
+    power_source: str | None = Field(None, description="P source.")
+    power_confidence: str | None = Field(None, description="P confidence.")
+    power_basis: str | None = Field(None, description="P basis.")
+    theta_ja_c_per_w: NonNegativeFloat | None = Field(None, description="Rja (C/W).")
+    thermal_source: str | None = Field(None, description="Th source.")
+    thermal_basis: str | None = Field(None, description="Th basis.")
+    confirmed: StrictBool | None = Field(None, description="Confirmed.")
+    note: str | None = Field(None, description="Note.")
+    layer: str | None = Field(None, description="Layer.")
     footprint_size_mm: tuple[PositiveFloat, PositiveFloat] | None = Field(
-        None, description="[width, height] (mm)."
+        None, description="[w, h] (mm)."
     )
-    package_family: str | None = Field(None, description="Package family.")
-    theta_jb_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Theta JB (C/W)."
-    )
-    theta_jc_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Theta JC (C/W)."
-    )
-    heatsink_rth_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Heatsink Rth (C/W)."
-    )
+    package_family: str | None = Field(None, description="Package.")
+    theta_jb_c_per_w: NonNegativeFloat | None = Field(None, description="Rjb (C/W).")
+    theta_jc_c_per_w: NonNegativeFloat | None = Field(None, description="Rjc (C/W).")
+    heatsink_rth_c_per_w: NonNegativeFloat | None = Field(None, description="Sink Rth (C/W).")
+    heatsink_fin_density_per_cm: NonNegativeFloat | None = Field(None, description="Fin /cm.")
+    heatsink_conductivity_w_per_mk: PositiveFloat | None = Field(None, description="Fin k.")
+    heatsink_fin_height_mm: NonNegativeFloat | None = Field(None, description="Fin H (mm).")
     tj_max_c: float | None = Field(None, description="Max Tj (C).")
-    field_provenance: dict[str, FieldProvenance] | None = Field(
-        None, description="Field provenance."
-    )
+    thermal_model_source: str | None = Field(None, description="Model basis.")
+    field_provenance: dict[str, FieldProvenance] | None = Field(None, description="Provenance.")
 
 
 class Phase(McpRequestModel):
@@ -309,49 +279,39 @@ class Converter(PowerLink):
 
 
 class Diode(McpRequestModel):
-    is_a: PositiveFloat | None = Field(None, description="Saturation current (A).")
-    n: PositiveFloat | None = Field(None, description="Emission coeff.")
-    rs: NonNegativeFloat | None = Field(None, description="Series R (ohm).")
-    bv: PositiveFloat | None = Field(None, description="Breakdown V.")
-    ibv: PositiveFloat | None = Field(None, description="Breakdown I (A).")
-    cjo: NonNegativeFloat | None = Field(None, description="Junction C (F).")
-    vj: PositiveFloat | None = Field(None, description="Junction V.")
-    m: float | None = Field(None, description="Grading coeff.")
-    fc: float | None = Field(None, description="Depletion coeff.")
-    tt: NonNegativeFloat | None = Field(None, description="Transit time (s).")
+    is_a: PositiveFloat | None = Field(None, description="Is (A).")
+    n: PositiveFloat | None = Field(None, description="n.")
+    rs: NonNegativeFloat | None = Field(None, description="Rs (ohm).")
+    bv: PositiveFloat | None = Field(None, description="BV (V).")
+    ibv: PositiveFloat | None = Field(None, description="IBV (A).")
+    cjo: NonNegativeFloat | None = Field(None, description="Cjo (F).")
+    vj: PositiveFloat | None = Field(None, description="Vj (V).")
+    m: float | None = Field(None, description="m.")
+    fc: float | None = Field(None, description="fc.")
+    tt: NonNegativeFloat | None = Field(None, description="tt (s).")
 
 
 class Package(McpRequestModel):
-    text: str = Field(description="Touchstone text.")
-    ports: PositiveInt | None = Field(None, description="Port count.")
-    roles: list[str] | None = Field(None, description="Port roles.")
-    ball_pins: list[str] | None = Field(None, description="Ball pins in port order.")
+    text: str = Field(description="Touchstone.")
+    ports: PositiveInt | None = Field(None, description="Ports.")
+    roles: list[str] | None = Field(None, description="Roles.")
+    ball_pins: list[str] | None = Field(None, description="Ball pins.")
 
 
 class IntentCapacitor(McpRequestModel):
-    nominal_f: PositiveFloat = Field(description="Nominal C (F).")
+    nominal_f: PositiveFloat = Field(description="C (F).")
     rated_v: PositiveFloat | None = Field(None, description="Rated V.")
     dielectric: str | None = Field(None, description="Dielectric.")
-    tolerance: float | str | None = Field(None, description="Tolerance.")
-    esr_ohm: NonNegativeFloat | None = Field(
-        None, description="ESR (ohm)."
-    )
-    esl_h: NonNegativeFloat | None = Field(
-        None, description="ESL (H)."
-    )
-    bias_curve: list[tuple[float, float]] | None = Field(
-        None, description="[V, C_ratio] points."
-    )
-    temperature_curve: list[tuple[float, float]] | None = Field(
-        None, description="[C, C_ratio] points."
-    )
-    aging_pct_decade: NonNegativeFloat | None = Field(
-        None, description="Aging (%/decade)."
-    )
-    hours: PositiveFloat | None = Field(None, description="Elapsed hours.")
-    kappa_rated: float | None = Field(None, description="C ratio at rated V.")
-    spice: str | None = Field(None, description="SPICE model.")
-    part: str | None = Field(None, description="Part ID.")
+    tolerance: float | str | None = Field(None, description="Tol.")
+    esr_ohm: NonNegativeFloat | None = Field(None, description="ESR (ohm).")
+    esl_h: NonNegativeFloat | None = Field(None, description="ESL (H).")
+    bias_curve: list[tuple[float, float]] | None = Field(None, description="[V, ratio].")
+    temperature_curve: list[tuple[float, float]] | None = Field(None, description="[C, ratio].")
+    aging_pct_decade: NonNegativeFloat | None = Field(None, description="Aging (%/dec).")
+    hours: PositiveFloat | None = Field(None, description="Hours.")
+    kappa_rated: float | None = Field(None, description="Kappa.")
+    spice: str | None = Field(None, description="SPICE.")
+    part: str | None = Field(None, description="MPN.")
 
 
 class ComponentModels(McpRequestModel):
@@ -405,6 +365,27 @@ class IntentAnalysis(MarginOptions):
     )
 
 
+class ThermalEnvironment(McpRequestModel):
+    convection: Literal["horizontal", "vertical", "forced", "constant"] | None = Field(
+        None, description="Convection mode."
+    )
+    airflow_m_per_s: NonNegativeFloat | None = Field(None, description="Airflow (m/s).")
+    airflow_side: Literal["both", "top", "bottom"] | None = Field(
+        None, description="Airflow side."
+    )
+    airflow_char_length_mm: PositiveFloat | None = Field(None, description="Char length (mm).")
+    h_conv_top_w_per_m2k: PositiveFloat | None = Field(None, description="Top h (W/m^2K).")
+    h_conv_bottom_w_per_m2k: PositiveFloat | None = Field(None, description="Bottom h (W/m^2K).")
+    radiation: StrictBool | None = Field(None, description="Radiation.")
+    emissivity: float | None = Field(None, ge=0.0, le=1.0, description="Emissivity.")
+    edge_cooling: StrictBool | None = Field(None, description="Edge cooling.")
+    connector_cooling: StrictBool | None = Field(None, description="Connector cooling.")
+    connector_conductance_w_per_k: dict[str, NonNegativeFloat] | None = Field(
+        None, description="Connector G (W/K)."
+    )
+    small_board_convection: StrictBool | None = Field(None, description="Plate correlation.")
+
+
 class GateIntent(McpRequestModel):
     schema_version: str | int | float | None = Field(
         None, description="Schema version."
@@ -417,6 +398,7 @@ class GateIntent(McpRequestModel):
 
 
 class FullIntent(GateIntent):
+    thermal_env: ThermalEnvironment | None = Field(None, description="Thermal BCs.")
     provenance: list[str] | None = Field(None, description="Provenance notes.")
     dismissed_items: dict[str, str] | None = Field(
         None, description="Dismissed hints by ID."

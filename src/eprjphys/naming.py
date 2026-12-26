@@ -536,6 +536,21 @@ COMMANDS = (
         ("过孔分流", "过孔研究"),
     ),
     CommandName(
+        "power",
+        "thermal-catalog",
+        _MCP,
+        "List PCB components, resolved 2R thermal specs, evidence status and power estimates.",
+        ("热源清单", "封装热阻", "器件功耗", "thermal catalog"),
+    ),
+    CommandName(
+        "power",
+        "thermal-solve",
+        _MCP,
+        "Run 2.5D board thermal simulation with JEDEC 2R junction models, boundary conditions "
+        "and derating curves.",
+        ("结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
+    ),
+    CommandName(
         "signal",
         "return-study",
         _BOTH,

@@ -85,7 +85,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 ## 全板装配与同网回环门禁
 
-普通查询保留各检查的覆盖范围。当前实现从 KiCad 板读取标称本体和装配区，其他来源缺少相应轮廓时，`assembly.status=unchecked`。可结合宿主、封装资料和 `eprjphys_ci_collision` 的模型覆盖核实装配。
+普通查询保留各检查的覆盖范围。仅当板文件包含标称本体和装配区轮廓时才可执行装配碰撞判定，缺少相应轮廓时 `assembly.status=unchecked`。可结合宿主、封装资料和 `eprjphys_ci_collision` 的模型覆盖核实装配。
 
 `assembly.coverage` 分列 Fab 与 Courtyard。`assembly.findings` 中的 `overlap`、`touch`、`insufficient_clearance` 和 `penetration` 区分面积交叠、边界接触、净距不足和穿孔。`--fab-gap-mm` 与 `--courtyard-gap-mm` 表达相应净距。正反面轮廓、孔位穿透和实际装配状态分别核实。
 
@@ -97,7 +97,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 `eprjphys board layout-audit BOARD --gate` 或 MCP `gate=true` 可绑定当前文件、工况与候选报告。若采用局部铜自热证据，`board ampacity` 与布局审查使用相同的 `--local-heating`、端点和材料数据。用过的 `--baseline` 和 `--candidate` 保留原报告，便于复验。
 
-该门禁的原生交叉检查依赖可用的 KiCad 工程环境。`native_drc.original` 与 `strict` 分别记录原规则和临时副本的加严检查，`native_pairs`、`disagreement` 与 `fill_matches` 反映装配对照和重填一致性。嘉立创原生 DRC 由[工作区](workbench.md)的 `eprjphys_workbench_drc` 获取。离线文件的本地 DFM 结果可独立提供，未执行的原生检查按未核实记录。
+该门禁的原生交叉检查依赖可用的外部原生 DRC 工程环境。`native_drc.original` 与 `strict` 分别记录原规则和临时副本的加严检查，`native_pairs`、`disagreement` 与 `fill_matches` 反映装配对照和重填一致性。嘉立创原生 DRC 由[工作区](workbench.md)的 `eprjphys_workbench_drc` 获取。离线文件的本地 DFM 结果可独立提供，未执行的原生检查按未核实记录。
 
 `gate.status` 的 `pass`、`blocked`、`unchecked`、`review` 对应退出码 0、1、2、3。签核时核实 `gate.schema=eprjphys.layout-gate.v1`、板与报告的 `board_sha256`、`gate.pending` 和实际证据。`blocked` 与 `unchecked` 不能通过评审清单放行。缺少条件的版本可作为未签核候选交付。
 

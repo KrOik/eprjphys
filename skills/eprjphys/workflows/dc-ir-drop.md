@@ -48,7 +48,7 @@ eprjphys board ampacity BOARD --path FROM_PAD TO_PAD AMPS --local-heating
 
 `eprjphys_intent_draft` 可根据工程生成草稿，`eprjphys_intent_read` 读取 `power-intent.yaml`。临时试算可显式传参，需要保存工况时用 `eprjphys_intent_update`。`confirmed` 表示数据是否已核实，推断项和默认值保留来源。
 
-- **环境和叠层**。`ambient_temp_c`、`ground_nets` 和 `stackup_preset` 描述全局条件。
+- **环境和叠层**。`ambient_temp_c`、`thermal_env`（对流方式、风速、辐射发射率、板边与端子散热边界）、`ground_nets` 和 `stackup_preset` 描述全局条件。
 - **供电轨**。`rails[]` 中的 `net`、`nominal_voltage_v`、`max_current_a`、`max_ir_drop_mv` 与 `return_gnd_net` 描述供电和预算。`source_refs`、`load_refs` 对应求解请求的 `source_refs`、`sink_refs`。`sink_currents` 指定负载安培数，合计与总电流一致。仅知相对分配时可改用 `sink_weights`。
 - **热源**。`devices[]` 按 `refdes` 绑定 `dissipation_w`。`theta_ja_c_per_w`、`theta_jb_c_per_w`、`theta_jc_c_per_w` 对应不同散热边界，按封装资料和模型选择。`regulators`、`loads` 和 `series_links` 可描述级联与串联关系。
 
@@ -56,7 +56,7 @@ eprjphys board ampacity BOARD --path FROM_PAD TO_PAD AMPS --local-heating
 
 `eprjphys_power_scan` 用 `intent_path` 获取多轨条件，可用 `max_rails` 控制范围。`max_ir_drop_mv`、`drop_pct`、`max_trace_rise_c`、`max_via_rise_c` 和 `max_density_a_mm2` 是可用筛查门限。扫描报告的 `via_max_utilization` 与 `overloaded_vias_count` 可区分单一过载点和多处换层受限。
 
-`eprjphys_power_solve` 接收 `board_path` 或 `board_ref`，用 `net`、`voltage_v`、`current_a` 与源荷位号指定单轨。`include_loop_gnd=true` 配合 `gnd_net` 可计入返回压降。`coupled=true` 可结合 `device_powers_w` 与环境温度迭代电热结果。`skip_return_path` 涉及返回路径审查，和返回侧直流求解的范围分别核对。
+`eprjphys_power_solve` 接收 `board_path` 或 `board_ref`，用 `net`、`voltage_v`、`current_a` 与源荷位号指定单轨。`include_loop_gnd=true` 配合 `gnd_net` 可计入返回压降。`coupled=true` 可结合 `device_powers_w`、环境温度与 `thermal_env`（或 CLI `--device-powers`、`--convection`、`--airflow`）迭代电热结果，并返回 `device_junctions` 与 `PHY_DEVICE_TJ` 结温超限检查；整板多热源五维证据与热降额曲线见[整板发热与结温](thermal.md)。`skip_return_path` 涉及返回路径审查，和返回侧直流求解的范围分别核对。
 
 已有工况文件时，CLI 可以在同一次求解中计入供电与返回路径。`NET` 和 `RETURN_NET` 分别取负载工作时的供电网和返回网。
 

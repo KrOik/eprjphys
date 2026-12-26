@@ -24,7 +24,8 @@
 | 看存储的 DRC | `eprjphys_ci_findings` | 查已保存报告或当前任务中的问题，受实际归档证据限制 |
 | 离线铜皮和制造检查 | `eprjphys_ci_dfm` | 检查已保存 PCB 的铜皮与制造约束 |
 | 查看 PCB 图像 | `eprjphys_board_inspect` | 指定 `view=layout` |
-| 排查压降 | `eprjphys_power_scan` 或 `eprjphys_power_solve` | 前者多轨筛查，后者精算指定电源轨 |
+| 排查压降 | `eprjphys_power_scan` 或 `eprjphys_power_solve` | 前者多轨筛查，后者精算指定电源轨并支持 `coupled=true` 电热与结温检查 |
+| 整板发热与结温 | `eprjphys_power_thermal_catalog`、`eprjphys_power_thermal_solve` | 前者读取器件五维热证据与封装 2R 目录，后者求解多热源板温、结温与热降额包络 |
 | 规划等长、应用等长 | `eprjphys_patch_plan_length_match`、`eprjphys_workbench_apply_length_match` | 规划产生候选，应用修改在线板 |
 | 规划布线、应用布线 | `eprjphys_patch_plan_route`、`eprjphys_workbench_apply_route` | 面板和 Gateway 按唯一授权写入方分流 |
 | 同步板、提交并签核、仅版本提交 | `eprjphys_workbench_sync`、`eprjphys_workbench_transaction`、`eprjphys_vcs_commit` | 同步工作副本、运行签核、记录仓库版本是三个独立动作 |
@@ -87,7 +88,7 @@ yaml_lifecycle: restore
 | 面板和工作区 | `target_client_id` 与 `target_document_uuid` 选择在线面板和预期 PCB。导入文件时的 `project_uuid` 和 `document_uuid` 标识快照归属。`repo_root` 与 CLI `--repo-root` 指定版本仓库根目录。 |
 | 数量与翻页 | 顶层数量上限用 `limit` 与 `--limit`。有 `nextCursor` 时把它原样作为 `cursor`，保留相同视图与筛选条件。算法内部的分项预算使用自己的字段。 |
 | 虚拟预览 | `patch_refs` 回放同一快照的候选，`candidate_patches` 表达新的语义编辑。`candidate_vias` 只接收毫米制试算过孔，几何受检候选用 `candidate_patches`。用 `expected_whatif_ref` 对照先前预测。 |
-| 工况与单位 | `intent_path` 指向本地电源意图 YAML。支持内联 `intent` 的签核入口只接收常用轨和器件设置，复杂模型通过文件校验加载。两者择一。`_mm`、`_mil`、`_v`、`_a` 等后缀给出单位，勿重复换算。 |
+| 工况与单位 | `intent_path` 指向本地电源意图 YAML（含供电轨、器件功耗与 `thermal_env` 换热边界）。支持内联 `intent` 的签核入口只接收常用轨、器件与 `thermal_env` 设置，复杂模型通过文件校验加载。两者择一。`_mm`、`_mil`、`_v`、`_a` 等后缀给出单位，勿重复换算。 |
 | 结果大小 | 默认内联上限为 24,000 个字符。先检查 `summary` 和 `top_level_keys`，再按需读取 `resource_uri` 下的 `/slice/{json_pointer}` 或 `/chunk/0/4096`。完整资源仍可读，避免整份回填模型输入。 |
 
 动态和静态 `tools/list` 均保留嵌套字段说明、单位和约束。检索候选的 `input_schema_uri` 可用 `resources/read` 读取。按字段提示提供一项可用板源，工具明确提供替代输入时可省略板文件。对 `INVALID_ARGUMENT` 检查 `details.source_fields` 或 `details.validation_errors`。
@@ -124,7 +125,7 @@ yaml_lifecycle: restore
 | 组间通道与隔离 | `--keep-clear`、`--isolate`、`--isolation-mm` | `functional_space` 记录轮廓来源、通道占用和逐层隔离。`--search-clearance-mm` 用于 `repair_plan` 搜索，项目规则保持原值。 |
 | 回路与去耦 | `--functional-loop`、`--loop-max-length-mm`、`--loop-max-area-mm2`、`--loop-max-stretch`、`--decap-escape-max-mm` | `functional_loops` 描述完整回路，`decap_escape` 描述[焊盘到换层点](workflows/decoupling-mlcc.md#高密度封装去耦逐焊盘出线审计)的局部接入。 |
 | 逐层载流 | `--path`、`--copper-um`、`--layer-um`、`--plating-um` | 与 `board ampacity` 共用。逐层厚度优先，`paths[].multilayer` 提供[并联层和串接孔壁](workflows/post-edit-review.md#逐层载流与换层证据)的测量依据。 |
-| 装配与原生检查 | `--fab-gap-mm`、`--courtyard-gap-mm`、`--gate` | 前两项默认 0。原生交叉检查依赖 KiCad 板和相应工具，其他来源可从 `native_drc.failure` 了解未覆盖原因。 |
+| 装配与原生检查 | `--fab-gap-mm`、`--courtyard-gap-mm`、`--gate` | 前两项默认 0。原生交叉检查依赖支持的工程文件与宿主工具链，未覆盖时可从 `native_drc.failure` 了解原因。 |
 
 `--strict` 对普通审查的发现、退步或未采用推荐版可返回 1，证据不足可返回 2。`--gate` 单独按 `gate.exit_code` 返回，0、1、2、3 对应通过、阻断、未检查与待复核。`--resolutions FILE` 只随 `--gate` 使用。`issues` 保留原判，`accepted` 与 `conditional` 标明有依据的逐项复核，格式见[复核证据](workflows/post-edit-review.md#逐项复核证据)。
 
@@ -208,6 +209,8 @@ yaml_lifecycle: restore
 | `eprjphys power resistance` | `eprjphys_power_resistance` | Measure DC resistance and voltage drop between explicit pads on saved copper. 电阻、焊盘压降、固定端点 | 只读 |
 | `eprjphys power scan` | `eprjphys_power_scan` | Scan all power rails and rank worst voltage drops and thermal risks. 全板压降、全部电源轨、扫描 | 只读 |
 | `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、压降、直流压降、温升、电热、电流密度 | 只读 |
+| — | `eprjphys_power_thermal_catalog` | List PCB components, resolved 2R thermal specs, evidence status and power estimates. 热源清单、封装热阻、器件功耗、thermal catalog | 只读 |
+| — | `eprjphys_power_thermal_solve` | Run 2.5D board thermal simulation with JEDEC 2R junction models, boundary conditions and derating curves. 结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
 | `eprjphys power via-study` | `eprjphys_power_via_study` | Preview via current sharing and DC voltage drop after virtual edits. 过孔分流、过孔研究 | 只读 |
 | `eprjphys signal coverage` | `eprjphys_signal_coverage` | Measure return-path and ground-pour stitching coverage. 回流覆盖率、缝合覆盖 | 只读 |
 | `eprjphys signal crosstalk` | `eprjphys_signal_crosstalk` | Scan edge and broadside NEXT/FEXT crosstalk between traces. 串扰、近端、远端 | 只读 |

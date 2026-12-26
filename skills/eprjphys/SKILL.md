@@ -34,8 +34,9 @@ description: 使用 EprjPhys 进行 PCB 布局布线、审板、供电与信号�
 | --- | --- |
 | 工程读入、版本、签核 | `board validate` 核对文件。`eprjphys_workbench_drc` 获取当前宿主 DRC，`eprjphys_ci_findings` 查询已存问题。见[工作区](workflows/workbench.md)。 |
 | 查询布局、器件与焊盘 | MCP 的 `eprjphys_board_inspect` 可用 `view=layout` 看板图。CLI 用 `board inspect BOARD --view catalog` 或 `--view pads`，局部查 `space`、`features` 配 `--bbox-mm`。用 `eprjphys_board_pinout` 对照原理图。见[板卡检索](workflows/pcb-queries.md)与[焊盘测量](workflows/pad-measurements.md)。 |
-| 供电工况 | `intent draft` 生成草稿，`eprjphys_intent_read` 读取 `power-intent.yaml`。核实 `source_refs`、`sink_currents` 或 `sink_weights`、器件 `dissipation_w` 后，获准保存时用 `eprjphys_intent_update`。 |
+| 供电工况 | `intent draft` 生成草稿，`eprjphys_intent_read` 读取 `power-intent.yaml`。核实 `source_refs`、`sink_currents` 或 `sink_weights`、器件 `dissipation_w` 与 `thermal_env` 后，获准保存时用 `eprjphys_intent_update`。 |
 | 压降与温升 | `power scan` 和 `eprjphys_power_scan` 用于多轨筛查，`power solve` 和 `eprjphys_power_solve` 精算单轨。确认 `include_loop_gnd` 和 `roi_zoom` 的范围。`power heatmap` 用于出图。见[整轨直流](workflows/dc-ir-drop.md)。`eprjphys_power_resistance` 用于[固定端点](workflows/fixed-port-dc.md)。 |
+| 整板发热与结温 | `eprjphys_power_thermal_catalog` 读取板上器件五维热证据、推导功耗与 2R 封装目录，`eprjphys_power_thermal_solve` 求解多器件板温、结温 `PHY_DEVICE_TJ`、风冷/散热片边界与热降额曲线。见[整板发热与结温](workflows/thermal.md)。 |
 | 高速线、阻抗与等长 | 根据改动复核拓扑、串扰、阻抗或几何。按[布线与等长](layout/routing.md)选择实现方式，复测实际偏斜。见[物理复核](workflows/physical-review.md)与[改后复测](workflows/post-edit-review.md#主线支路耦合与回流)。 |
 | 补强与试算 | `patch propose --dry-run` 或 `eprjphys_patch_propose` 生成建议，`eprjphys_patch_preview` 比较虚拟候选。检查 PatchGate、原板和授权，再决定是否执行 `--apply`。见[铜颈与跨接](workflows/copper-neck-strap.md)和[地回流](workflows/ground-return.md)。 |
 | 去耦与预算 | 选择合适的电容模型和工作频段，在相同工况下比较组合收益。见[MLCC](workflows/decoupling-mlcc.md)和[联合预算](workflows/joint-budget.md)。 |

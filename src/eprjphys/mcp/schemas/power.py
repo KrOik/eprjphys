@@ -6,7 +6,7 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, NonNegativeFloat
 
 from eprjphys.mcp.schemas.board import PadPairSpec, ProbeResponseDetail
 from eprjphys.mcp.schemas.common import (
@@ -18,6 +18,7 @@ from eprjphys.mcp.schemas.common import (
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
 
 from .field_inputs import TrialOptions
+from .gate_inputs import ThermalEnvironment
 from .power_inputs import MarginOptions, NoiseOptions, ProfileOptions, TargetOptions
 
 RoiBcModeLiteral = Literal["flux_matched", "dirichlet", "schur"]
@@ -26,214 +27,108 @@ RoiBcModeLiteral = Literal["flux_matched", "dirichlet", "schur"]
 class PadSinkSpec(McpRequestModel):
     """Current sink terminal specification (`REF.PIN` + Amps) for `eprjphys_power_resistance`."""
 
-    pad: str = Field(min_length=1, description="Load pad label in REF.PIN format.")
-    current_a: float = Field(
-        ge=1e-9,
-        le=1e6,
-        description="Sink current drawn at this pad in Amps.",
-    )
+    pad: str = Field(min_length=1, description="REF.PIN pad.")
+    current_a: float = Field(ge=1e-9, le=1e6, description="Sink I (A).")
 
 
 class PowerScreeningMixin(BoardSourceMixin):
     """Optional DC IR-drop and thermal screening budget limits."""
 
-    max_ir_drop_mv: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Max allowed DC drop (mV).",
-    )
-    drop_pct: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Allowed drop (% of nominal V).",
-    )
-    max_trace_rise_c: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Max trace temp rise (C).",
-    )
-    max_via_rise_c: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Max via temp rise (C).",
-    )
-    max_density_a_mm2: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Max current density (A/mm^2).",
-    )
+    max_ir_drop_mv: float | None = Field(default=None, gt=0.0, description="Max drop (mV).")
+    drop_pct: float | None = Field(default=None, gt=0.0, description="Max drop (%).")
+    max_trace_rise_c: float | None = Field(default=None, gt=0.0, description="Max trace dT (C).")
+    max_via_rise_c: float | None = Field(default=None, gt=0.0, description="Max via dT (C).")
+    max_density_a_mm2: float | None = Field(default=None, gt=0.0, description="Max J (A/mm^2).")
 
 
 class PowerAnalysisBaseRequest(BoardSourceMixin):
     """Shared 2.5D DC IR / coupled electro-thermal solver parameters."""
 
-    intent_path: str | None = Field(
-        default=None,
-        description="Path to power-intent.yaml.",
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    net: str | None = Field(default=None, description="Rail net.")
+    source_refs: list[str] | None = Field(default=None, description="Source refs.")
+    sink_refs: list[str] | None = Field(default=None, description="Load refs.")
+    voltage_v: float | None = Field(default=None, description="Rail V.")
+    current_a: float | None = Field(default=None, description="Load I (A).")
+    sink_currents: dict[str, float] | None = Field(default=None, description="Sink I (A).")
+    sink_weights: dict[str, float] | None = Field(default=None, description="Sink weights.")
+    device_powers_w: dict[str, NonNegativeFloat] | None = Field(
+        default=None, description="Device P (W)."
     )
-    net: str | None = Field(
-        default=None,
-        description="Rail net (auto-selected if omitted).",
-    )
-    source_refs: list[str] | None = Field(
-        default=None,
-        description="Source refdes override.",
-    )
-    sink_refs: list[str] | None = Field(
-        default=None,
-        description="Load refdes override.",
-    )
-    voltage_v: float | None = Field(
-        default=None,
-        description="Nominal rail V.",
-    )
-    current_a: float | None = Field(
-        default=None,
-        description="Total load I (A).",
-    )
-    sink_currents: dict[str, float] | None = Field(
-        default=None,
-        description="Sink currents (A) by refdes.",
-    )
-    sink_weights: dict[str, float] | None = Field(
-        default=None,
-        description="Sink sharing weights.",
-    )
-    device_powers_w: dict[str, float] | None = Field(
-        default=None,
-        description="Device dissipation (W) by refdes.",
-    )
-    dx_mm: float = Field(
-        default=0.5,
-        gt=0.0,
-        description="FVM mesh pitch (mm).",
-    )
-    coupled: bool = Field(
-        default=False,
-        description="Enable coupled electro-thermal solve.",
-    )
+    dx_mm: float = Field(default=0.5, gt=0.0, description="Pitch (mm).")
+    coupled: bool = Field(default=False, description="Coupled thermal.")
     ambient_temp_c: float | None = Field(
-        default=None,
-        description="Ambient temp (C).",
+        default=None, ge=-40.0, le=150.0, description="Ambient (C)."
     )
-    skip_return_path: bool = Field(
-        default=False,
-        description="Skip return-path split scan.",
-    )
-    include_loop_gnd: bool = Field(
-        default=False,
-        description="Include return GND plane drop.",
-    )
-    gnd_net: str | None = Field(
-        default=None,
-        description="Return GND net.",
-    )
-    roi_zoom: bool = Field(
-        default=False,
-        description="Refine ROI mesh around hotspots.",
-    )
-    roi_bc_mode: RoiBcModeLiteral = Field(
-        default="flux_matched",
-        description="ROI boundary mode.",
-    )
-    calibrate_vias: bool = Field(
-        default=False,
-        description="Calibrate via contact resistance.",
-    )
-    port_radius_mm: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Circular DC port radius (mm).",
-    )
-    roi_dx_mm: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Refined ROI pitch (mm).",
-    )
-    stackup_preset: str | None = Field(
-        default=None,
-        description="JLCPCB stackup preset ID.",
-    )
-    limit: int = Field(
-        default=10,
-        ge=1,
-        le=200,
-        description="Max inline hotspots/vias.",
-    )
+    skip_return_path: bool = Field(default=False, description="Skip return scan.")
+    include_loop_gnd: bool = Field(default=False, description="Loop GND drop.")
+    gnd_net: str | None = Field(default=None, description="GND net.")
+    roi_zoom: bool = Field(default=False, description="Refine ROI.")
+    roi_bc_mode: RoiBcModeLiteral = Field(default="flux_matched", description="ROI BC.")
+    calibrate_vias: bool = Field(default=False, description="Calibrate vias.")
+    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm).")
+    roi_dx_mm: float | None = Field(default=None, gt=0.0, description="ROI pitch (mm).")
+    stackup_preset: str | None = Field(default=None, description="Stackup ID.")
+    limit: int = Field(default=10, ge=1, le=200, description="Max rows.")
 
 
 class PowerSolveRequest(PowerAnalysisBaseRequest, PowerScreeningMixin):
     """Input schema for `eprjphys_power_solve`."""
+
+    convection: Literal["horizontal", "vertical", "forced", "constant"] | None = Field(
+        default=None, description="Convection mode."
+    )
+    airflow_m_per_s: float | None = Field(
+        default=None, ge=0.0, le=50.0, description="Airflow (m/s)."
+    )
+    thermal_env: ThermalEnvironment | None = Field(
+        default=None, description="Thermal BCs."
+    )
 
 
 class PowerSolveResponse(McpOutputModel):
     """Structured output for `eprjphys_power_solve`."""
 
     ok: bool = True
-    board_name: str | None = None
-    target_net: str | None = None
-    max_ir_drop_mv: float | None = None
-    effective_resistance_mohm: float | None = None
     board_ref: str | None = None
 
 
 class PowerHeatmapRequest(PowerAnalysisBaseRequest):
     """Input schema for `eprjphys_power_heatmap`."""
 
-    output_html: str = Field(
-        min_length=1,
-        description="Destination path (.html or .htm) for the interactive offline heatmap report.",
-    )
+    output_html: str = Field(min_length=1, description="Output .html path.")
 
 
 class PowerHeatmapResponse(McpOutputModel):
     """Structured output for `eprjphys_power_heatmap`."""
 
     ok: bool = True
-    board_name: str | None = None
-    target_net: str | None = None
-    output_html: str | None = None
     board_ref: str | None = None
 
 
 class PowerPdntargetRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_pdn_target`."""
 
-    intent_path: str | None = Field(
-        default=None,
-        description="Optional path to power-intent.yaml.",
-    )
-    config: TargetOptions | None = Field(
-        default=None,
-        description="Frequency sweep and per-load impedance limits.",
-    )
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    config: TargetOptions | None = Field(default=None, description="Target options.")
 
 
 class PowerIntegrityRequest(BoardSourceMixin):
     """Shared input schema for `zprofile`, `margins`, and `crosstalk` power integrity tools."""
 
-    intent_path: str | None = Field(
-        default=None,
-        description="Optional path to power-intent.yaml.",
-    )
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
 
 
 class PowerZprofileRequest(PowerIntegrityRequest):
-    config: ProfileOptions | None = Field(
-        None, description="Load probe, material properties and impedance sweep."
-    )
+    config: ProfileOptions | None = Field(None, description="Impedance sweep.")
 
 
 class PowerMarginsRequest(PowerIntegrityRequest):
-    config: MarginOptions | None = Field(
-        None, description="Voltage tolerance, transient loads and switching ripple."
-    )
+    config: MarginOptions | None = Field(None, description="Margin options.")
 
 
 class PowerCrosstalkRequest(PowerIntegrityRequest):
-    config: NoiseOptions | None = Field(
-        None, description="Switching sources, victim nets and receiver models."
-    )
+    config: NoiseOptions | None = Field(None, description="Noise options.")
 
 
 class PowerIntegrityResponse(McpOutputModel):
@@ -246,55 +141,26 @@ class PowerIntegrityResponse(McpOutputModel):
 class PowerTriageRequest(PowerScreeningMixin):
     """Input schema for `eprjphys_power_scan`."""
 
-    intent_path: str | None = Field(
-        default=None,
-        description="Optional path to power-intent.yaml.",
-    )
-    dx_mm: float = Field(
-        default=0.5,
-        gt=0.0,
-        description="FVM discretization grid spacing in mm.",
-    )
-    coupled: bool = Field(
-        default=False,
-        description="Run coupled 2.5D electro-thermal solve per rail.",
-    )
-    ambient_temp_c: float = Field(
-        default=25.0,
-        description="Ambient temperature in Celsius.",
-    )
-    include_loop_gnd: bool = Field(
-        default=False,
-        description="Include ground return plane loop IR drop per rail.",
-    )
-    max_rails: int | None = Field(
-        default=None,
-        ge=1,
-        le=100,
-        description="Maximum number of candidate power rails to scan (1..100).",
-    )
+    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+    dx_mm: float = Field(default=0.5, gt=0.0, description="Mesh pitch (mm).")
+    coupled: bool = Field(default=False, description="Coupled thermal solve.")
+    ambient_temp_c: float = Field(default=25.0, description="Ambient temp (C).")
+    include_loop_gnd: bool = Field(default=False, description="Include loop GND drop.")
+    max_rails: int | None = Field(default=None, ge=1, le=100, description="Max rails (1..100).")
 
 
 class PowerTriageResponse(McpOutputModel):
     """Structured output for `eprjphys_power_scan`."""
 
     ok: bool = True
-    board_name: str | None = None
-    scanned_count: int | None = None
-    rails: list[dict[str, Any]] | None = None
     board_ref: str | None = None
 
 
 class PowerViastudyRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_via_study`."""
 
-    intent_path: str | None = Field(
-        default=None,
-        description="Optional path to power-intent.yaml (overrides config.intent_path).",
-    )
-    config: TrialOptions | None = Field(
-        None, description="DC rail, explicit via or copper edits, or a joint edit search."
-    )
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    config: TrialOptions | None = Field(None, description="Via/copper trial.")
 
 
 class PowerFieldStudyResponse(McpOutputModel):
@@ -309,86 +175,150 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
 
     response_detail: ProbeResponseDetail = Field(
         default="compact",
-        description="Detail tier ('changes' needs second board).",
+        description="Detail ('changes' needs 2nd PCB).",
     )
-    after_board_path: str | None = Field(
-        default=None,
-        min_length=1,
-        description="Second PCB path for comparison.",
-    )
-    after_board_ref: str | None = Field(
-        default=None,
-        min_length=1,
-        description="Second c_* handle for comparison.",
-    )
-    after_pcb_index: int | None = Field(
-        default=None,
-        ge=1,
-        description="1-based PCB index on after_board_path.",
-    )
+    after_board_path: str | None = Field(default=None, min_length=1, description="2nd PCB path.")
+    after_board_ref: str | None = Field(default=None, min_length=1, description="2nd c_* ref.")
+    after_pcb_index: int | None = Field(default=None, ge=1, description="2nd PCB index.")
     pairs: list[PadPairSpec] | None = Field(
-        default=None,
-        max_length=MAX_PAIRS,
-        description="Independent REF.PIN pairs.",
+        default=None, max_length=MAX_PAIRS, description="REF.PIN pairs."
     )
-    current_a: float | None = Field(
-        default=None,
-        ge=1e-9,
-        le=1e6,
-        description="Test current per pair (A).",
-    )
+    current_a: float | None = Field(default=None, ge=1e-9, le=1e6, description="Pair I (A).")
     sources: list[str] | None = Field(
-        default=None,
-        max_length=MAX_PARTS,
-        description="Equipotential source REF.PIN pads.",
+        default=None, max_length=MAX_PARTS, description="Source pads."
     )
     sinks: list[PadSinkSpec] | None = Field(
-        default=None,
-        max_length=MAX_PARTS,
-        description="Simultaneous sink REF.PIN pads and currents.",
+        default=None, max_length=MAX_PARTS, description="Sink pads."
     )
-    dx_mm: float = Field(
-        default=0.15,
-        ge=0.001,
-        le=10.0,
-        description="FVM mesh pitch (mm).",
-    )
+    dx_mm: float = Field(default=0.15, ge=0.001, le=10.0, description="Pitch (mm).")
     grid_origin_mm: list[float] | None = Field(
-        default=None,
-        min_length=2,
-        max_length=2,
-        description="Shared grid origin [x_mm, y_mm].",
+        default=None, min_length=2, max_length=2, description="Origin [x, y] (mm)."
     )
-    port_radius_mm: float | None = Field(
-        default=None,
-        gt=0.0,
-        description="Circular contact radius (mm).",
-    )
+    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm).")
     check_dx_mm: float | None = Field(
-        default=None,
-        ge=0.001,
-        le=10.0,
-        description="Finer mesh pitch (mm) for sensitivity check.",
+        default=None, ge=0.001, le=10.0, description="Check pitch (mm)."
     )
     max_grid_cells: int = Field(
-        default=DEFAULT_GRID_CELLS,
-        ge=1,
-        le=MAX_GRID_CELLS,
-        description="Max cells per grid.",
+        default=DEFAULT_GRID_CELLS, ge=1, le=MAX_GRID_CELLS, description="Max cells."
     )
-    temp_c: float = Field(
-        default=25.0,
-        ge=-100.0,
-        le=250.0,
-        description="Copper temp (C).",
-    )
+    temp_c: float = Field(default=25.0, ge=-100.0, le=250.0, description="Temp (C).")
 
 
 class PowerResistanceResponse(McpOutputModel):
     """Structured output for `eprjphys_power_resistance`."""
 
     ok: bool = True
-    board_name: str | None = None
+    board_ref: str | None = None
+
+
+class ThermalTrialDeviceSpec(McpRequestModel):
+    """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
+
+    refdes: str = Field(min_length=1, description="Refdes.")
+    dissipation_w: float | None = Field(default=None, ge=0.0, le=100000.0, description="Power (W).")
+    output_current_a: float | None = Field(
+        default=None, ge=0.0, le=100000.0, description="LDO Iout (A)."
+    )
+    package_family: str | None = Field(default=None, description="Package family.")
+    footprint_size_mm: list[float] | None = Field(
+        default=None, min_length=2, max_length=2, description="Body [w, h] (mm)."
+    )
+    layer: str | None = Field(default=None, description="Layer.")
+    theta_ja_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Rja (C/W)."
+    )
+    theta_jb_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Rjb (C/W)."
+    )
+    theta_jc_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Rjc (C/W)."
+    )
+    heatsink_rth_c_per_w: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Heatsink Rth (C/W)."
+    )
+    tj_max_c: float | None = Field(
+        default=None, ge=0.001, le=10000.0, description="Max Tj (C)."
+    )
+    pad_heat_only: bool = Field(default=False, description="Pad heat only.")
+    thermal_model_source: str | None = Field(
+        default=None, max_length=512, description="Model source."
+    )
+
+
+class PowerThermalCatalogRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_thermal_catalog`."""
+
+    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+
+
+class PowerThermalCatalogResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_thermal_catalog`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
+class PowerThermalSolveRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_thermal_solve`."""
+
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    devices: list[ThermalTrialDeviceSpec] | None = Field(
+        default=None, description="Heat sources."
+    )
+    ambient_temp_c: float = Field(default=25.0, ge=-40.0, le=150.0, description="Ambient (C).")
+    dx_mm: float = Field(default=0.5, ge=0.05, le=5.0, description="Pitch (mm).")
+    convection: Literal["horizontal", "vertical", "forced", "constant"] = Field(
+        default="horizontal", description="Convection."
+    )
+    airflow: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=50.0,
+        validation_alias=AliasChoices("airflow", "airflow_m_per_s"),
+        description="Airflow (m/s).",
+    )
+    airflow_side: Literal["both", "top", "bottom"] = Field(
+        default="both", description="Air side."
+    )
+    airflow_char_length_mm: float | None = Field(
+        default=None, ge=1.0, le=2000.0, description="Char L (mm)."
+    )
+    h_conv_top_w_per_m2k: float | None = Field(
+        default=None, ge=1.0, le=2000.0, description="Top h."
+    )
+    h_conv_bottom_w_per_m2k: float | None = Field(
+        default=None, ge=1.0, le=2000.0, description="Bot h."
+    )
+    radiation: bool = Field(default=True, description="Radiation.")
+    emissivity: float = Field(default=0.85, ge=0.0, le=1.0, description="Emissivity.")
+    copper: bool = Field(default=True, description="Copper.")
+    vias: bool = Field(default=True, description="Vias.")
+    edge_cooling: bool = Field(default=True, description="Edge cooling.")
+    connector_cooling: bool = Field(default=False, description="Conn cooling.")
+    connector_conductance_w_per_k: dict[str, NonNegativeFloat] | None = Field(
+        default=None, description="Conn G (W/K)."
+    )
+    small_board_convection: bool | None = Field(
+        default=None, description="Plate correlation."
+    )
+    joule: bool = Field(default=False, description="Joule heat.")
+    net: str | None = Field(default=None, description="Rail net.")
+    voltage_v: float | None = Field(default=None, gt=0.0, description="Rail V.")
+    current_a: float | None = Field(default=None, gt=0.0, description="Rail I (A).")
+    source_refs: list[str] | None = Field(default=None, description="Sources.")
+    sink_refs: list[str] | None = Field(default=None, description="Loads.")
+    sink_currents: dict[str, float] | None = Field(None, description="Sink I (A).")
+    sink_weights: dict[str, float] | None = Field(None, description="Sink weights.")
+    mesh_check: bool = Field(default=False, description="Mesh check.")
+    mesh_tolerance_c: float = Field(default=1.0, ge=0.01, le=5.0, description="Mesh tol (C).")
+    all_layers: bool = Field(default=False, description="All layers.")
+    include_fields: bool = Field(default=False, description="2D fields.")
+
+
+class PowerThermalSolveResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_thermal_solve`."""
+
+    ok: bool = True
     board_ref: str | None = None
 
 
@@ -408,8 +338,13 @@ __all__ = [
     "PowerScreeningMixin",
     "PowerSolveRequest",
     "PowerSolveResponse",
+    "PowerThermalCatalogRequest",
+    "PowerThermalCatalogResponse",
+    "PowerThermalSolveRequest",
+    "PowerThermalSolveResponse",
     "PowerTriageRequest",
     "PowerTriageResponse",
     "PowerViastudyRequest",
     "RoiBcModeLiteral",
+    "ThermalTrialDeviceSpec",
 ]

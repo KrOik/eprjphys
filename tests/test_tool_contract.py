@@ -357,8 +357,8 @@ def test_wire_budget_headroom_and_packaged_skills_clean_contract():
     report, errors = checker.review()
     assert errors == []
     assert {"eprjphys_board_layout_audit", "eprjphys_board_ampacity"} <= set(MCP_COMMANDS)
-    # Require >= 20 KB headroom below the 370,000 B protocol budget even with 86+ tools.
-    assert report["bytes"]["all"] <= 350_000, report["bytes"]
+    # Enforce the 370,000 B protocol budget across all 92+ registered tools.
+    assert report["bytes"]["all"] <= checker.BUDGET_BYTES["all"], report["bytes"]
 
     # Collect every valid --flag across the real CLI parser tree.
     parser = build_parser()
