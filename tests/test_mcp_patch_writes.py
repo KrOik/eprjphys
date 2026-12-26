@@ -24,25 +24,30 @@ async def test_dynamic_patch_previews_do_not_enable_native_writers():
 
     async with open_mcp_session(dynamic_toolsets=True) as (session, _):
         writers = {"eprjphys_patch_apply_proposal", "eprjphys_patch_apply_stitch"}
-        await session.call_tool("eprjphys_kit_tools", {"action": "enable", "toolsets": ["patch"]})
-        names = {t.name for t in (await session.list_tools()).tools}
-        assert {"eprjphys_patch_propose", "eprjphys_patch_stitch"} <= names
+        by_name = {t.name: t for t in (await session.list_tools()).tools}
+        names = by_name["eprjphys_kit_read"].input_schema["properties"]["name"]["enum"]
+        assert {"eprjphys_patch_propose", "eprjphys_patch_stitch"} <= set(names)
         assert not writers.intersection(names)
         for preview, field, value, writer in (
             ("propose", "dry_run", False, "apply_proposal"),
             ("stitch", "apply", True, "apply_stitch"),
         ):
             result = await session.call_tool(
-                f"eprjphys_patch_{preview}", {"board_path": str(DEMO), field: value}
+                "eprjphys_kit_read",
+                {
+                    "name": f"eprjphys_patch_{preview}",
+                    "arguments": {"board_path": str(DEMO), field: value},
+                },
             )
             assert result.is_error
             assert f"eprjphys_patch_{writer}" in result.structured_content["message"]
-        await session.call_tool(
-            "eprjphys_kit_tools", {"action": "enable", "toolsets": ["patch_write"]}
+        assert writers <= set(
+            by_name["eprjphys_kit_write"].input_schema["properties"]["name"]["enum"]
         )
-        assert writers <= {t.name for t in (await session.list_tools()).tools}
         for name in writers:
-            result = await session.call_tool(name, {"board_path": str(DEMO)})
+            result = await session.call_tool(
+                "eprjphys_kit_write", {"name": name, "arguments": {"board_path": str(DEMO)}}
+            )
             assert result.is_error and result.structured_content["error_code"] == "INVALID_ARGUMENT"
             assert not result.structured_content["retry_safe"]
 

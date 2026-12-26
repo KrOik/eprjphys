@@ -1,14 +1,12 @@
 """Lifespan- and session-scoped runtime context for EprjPhys MCP v2.
 
-Zero module-level mutable singletons: every server instance owns an explicit
-`McpRuntimeContext`, and per-client dynamic toolset unlocks live in
-`McpSessionState` bound to each MCP connection.
+Each server owns its runtime. Connection state carries identity and subscriptions.
 """
 
 import secrets
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -19,7 +17,6 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys.mcp.artifacts import ArtifactResourceStore
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore
-from eprjphys.mcp.session_binding import current_session_binding
 from eprjphys.naming import PCB_PROFILE as PCB_PROBES_PROFILE
 from eprjphys.naming import STANDARD_PROFILE
 
@@ -81,43 +78,12 @@ class ToolExecutionMeta:
 
 
 class McpSessionState:
-    """Thread-safe per-connection state tracking dynamically enabled toolsets."""
+    """Connection identity and resource subscriptions, independent of tool discovery."""
 
-    def __init__(
-        self,
-        session_id: str | None = None,
-        *,
-        initial_toolsets: Iterable[str] = ("core",),
-    ) -> None:
-        self.session_id: str = (session_id or "").strip() or f"sess_{secrets.token_hex(6)}"
-        self._lock = threading.RLock()
-        self._initial = frozenset(t.strip().lower() for t in initial_toolsets if t.strip()) | {
-            "core"
-        }
-        self._enabled = self._initial
+    def __init__(self, session_id: str | None = None) -> None:
+        self.session_id = (session_id or "").strip() or f"sess_{secrets.token_hex(6)}"
         self.subscription_bus = InMemorySubscriptionBus()
         self.listen = ListenHandler(self.subscription_bus)
-
-    @property
-    def enabled_toolsets(self) -> frozenset[str]:
-        with self._lock:
-            return self._enabled
-
-    def update_toolsets(
-        self, action: str, targets: Iterable[str]
-    ) -> tuple[frozenset[str], frozenset[str]]:
-        """Atomically change this session and return immutable before/after snapshots."""
-        with self._lock:
-            before = self._enabled
-            if action == "enable":
-                self._enabled = before.union(targets)
-            elif action == "disable":
-                self._enabled = before.difference(targets) | {"core"}
-            elif action == "reset":
-                self._enabled = self._initial
-            elif action != "list":
-                raise ValueError(f"Unknown toolset action: {action}")
-            return before, self._enabled
 
 
 @dataclass(slots=True)
@@ -245,7 +211,6 @@ class McpRuntimeContext:
     log_file_path: Path | None = None
     max_inline_chars: int = DEFAULT_MAX_INLINE_CHARS
     catalog: "ToolsetCatalog | None" = field(default=None, init=False, repr=False)
-    initial_dynamic_toolsets: tuple[str, ...] = ("core",)
     _sessions_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _sessions_by_id: OrderedDict[str, McpSessionState] = field(
         default_factory=OrderedDict,
@@ -285,9 +250,6 @@ class McpRuntimeContext:
             stream = getattr(request_ctx, "lifespan_context", None)
             if isinstance(stream, McpSessionState):
                 return stream
-            binding = current_session_binding.get()
-            if binding:
-                return self._get_or_create_named_session(f"http:{binding}", private=True)
 
         session = getattr(request_ctx, "session", request_ctx)
         connection = getattr(session, "_connection", None) or getattr(
@@ -303,7 +265,6 @@ class McpRuntimeContext:
                     conn_session_id = getattr(connection, "session_id", None)
                     created = McpSessionState(
                         session_id=conn_session_id or f"conn_{id(connection):x}",
-                        initial_toolsets=self.initial_dynamic_toolsets,
                     )
                     conn_state[_CONNECTION_STATE_KEY] = created
                     return created
@@ -313,12 +274,9 @@ class McpRuntimeContext:
         session_id = getattr(session, "session_id", None)
         if isinstance(session_id, str) and session_id.strip():
             return self._get_or_create_named_session(session_id.strip())
-        # A transport without a stable identity cannot share a default client's unlocks.
-        return McpSessionState(initial_toolsets=self.initial_dynamic_toolsets)
+        return McpSessionState()
 
-    def _get_or_create_named_session(
-        self, session_id: str, *, private: bool = False
-    ) -> McpSessionState:
+    def _get_or_create_named_session(self, session_id: str) -> McpSessionState:
         with self._sessions_lock:
             existing = self._sessions_by_id.get(session_id)
             if existing is not None:
@@ -326,10 +284,7 @@ class McpRuntimeContext:
                 return existing
             while len(self._sessions_by_id) >= DEFAULT_SESSION_CACHE_LIMIT:
                 self._sessions_by_id.popitem(last=False)
-            created = McpSessionState(
-                session_id=None if private else session_id,
-                initial_toolsets=self.initial_dynamic_toolsets,
-            )
+            created = McpSessionState(session_id)
             self._sessions_by_id[session_id] = created
             return created
 

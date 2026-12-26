@@ -4,14 +4,10 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations remain concrete classes after Cython `.pyd` compilation.
 """
 
-import contextlib
+import json
 from typing import Any
 
-from mcp.server.subscriptions import ToolsListChanged
-from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-
-from eprjphys.mcp.context import McpRuntimeContext, McpSessionState
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext
+from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.kit import (
     KitArtifactRequest,
@@ -23,9 +19,8 @@ from eprjphys.mcp.schemas.kit import (
     KitToolsRequest,
     KitToolsResponse,
 )
-from eprjphys.mcp.session_binding import current_session_binding
 from eprjphys.services.kit_service import (
-    apply_session_toolset_action,
+    list_tools,
     run_kit_calibrate,
     run_kit_preflight,
 )
@@ -75,48 +70,16 @@ def handle_kit_artifact(req: KitArtifactRequest, runtime: McpRuntimeContext) -> 
     response_model=KitToolsResponse,
     toolset="core",
     lane="normal",
-    read_only=False,
+    read_only=True,
 )
-async def handle_kit_tools(
-    req: KitToolsRequest,
-    runtime: McpRuntimeContext,
-    call_ctx: ToolCallContext,
-) -> dict[str, Any]:
-    ctx = call_ctx.request_context
-    modern = getattr(ctx, "protocol_version", None) in MODERN_PROTOCOL_VERSIONS
-    if (
-        req.action != "list"
-        and runtime.dynamic_toolsets
-        and modern
-        and not isinstance(getattr(ctx, "lifespan_context", None), McpSessionState)
-        and not current_session_binding.get()
-    ):
-        raise McpToolError(
-            "This HTTP request has no persistent toolset session.",
-            error_code="TOOLSET_SESSION_REQUIRED",
-            recovery_hints=[
-                "Use mcp stdio --dynamic-toolsets or the 2025-11-25 handshake.",
-                "For stateless HTTP provide one private random 64-hex X-EprjPhys-Mcp-Session "
-                "header per client on every request.",
-            ],
-        )
-    result = apply_session_toolset_action(
-        runtime,
-        call_ctx.request_context,
-        action=req.action,
-        query=req.query,
-        toolsets=req.toolsets,
-    )
-    notified = False
-    if result["list_changed"]:
-        if modern:
-            await runtime.get_session_state(ctx).subscription_bus.publish(ToolsListChanged())
-            notified = True
-        else:
-            with contextlib.suppress(Exception):
-                await ctx.session.send_tool_list_changed()
-                notified = True
-    result["list_changed_notified"] = notified
+def handle_kit_tools(req: KitToolsRequest, runtime: McpRuntimeContext) -> dict[str, Any]:
+    result = list_tools(runtime, query=req.query)
+    # Keep the route inline even when the selected schema needs artifact paging.
+    matches = result.get("matches", [])
+    if len(matches) == 1 and "input_schema" in matches[0]:
+        size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        if size > runtime.max_inline_chars:
+            del matches[0]["input_schema"]
     return result
 
 

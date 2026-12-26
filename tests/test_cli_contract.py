@@ -16,6 +16,7 @@ cli = importlib.import_module("eprjphys.cli.main")
 
 def test_registry_defaults_are_executable():
     descriptor = json.loads((Path(__file__).parents[1] / "server.json").read_text(encoding="utf-8"))
+    assert 1 <= len(descriptor["description"]) <= 100
     parser = cli.build_parser()
     for package in descriptor["packages"]:
         argv = []
@@ -25,13 +26,20 @@ def test_registry_defaults_are_executable():
             else:
                 argv.extend([arg["name"], arg["default"]])
         parsed = parser.parse_args(argv)
+        transport = package["transport"]
         assert parsed.dynamic_toolsets is True
+        if transport["type"] == "streamable-http":
+            assert transport == cli._probe_client_config("http")["mcpServers"]["eprjphys"]
+            assert transport["url"] == f"http://{parsed.host}:{parsed.port}/mcp"
+            assert "headers" not in transport
         assert parsed.enable_unsafe is False
     for command in (["mcp", "stdio"], ["mcp", "standalone"]):
         args = parser.parse_args(command)
         assert cli.resolve_dynamic(args.profile, args.dynamic_toolsets)
         assert not args.enable_unsafe
-    for command in (["mcp", "serve-http"], ["daemon", "run"], ["daemon", "start"]):
+    assert parser.parse_args(["mcp", "serve-http"]).dynamic_toolsets is True
+    assert parser.parse_args(["mcp", "serve-http", "--dynamic-toolsets"]).dynamic_toolsets
+    for command in (["daemon", "run"], ["daemon", "start"]):
         assert parser.parse_args(command).dynamic_toolsets is True
         assert parser.parse_args([*command, "--dynamic-toolsets=false"]).dynamic_toolsets is False
 
@@ -41,7 +49,9 @@ def test_registry_defaults_are_executable():
 def test_generated_config_loopback_endpoint(transport, flag, capsys):
     argv = ["kit", "info", flag, transport]
     assert cli.main([*argv, "--host", "::1", "--port", "42123"]) == 0
-    out = capsys.readouterr().out
+    streams = capsys.readouterr()
+    assert not streams.err
+    out = streams.out
     config = (
         json.loads(out)["mcpServers"]["eprjphys"]
         if flag == "--mcp-config"
@@ -50,7 +60,8 @@ def test_generated_config_loopback_endpoint(transport, flag, capsys):
     if transport == "stdio":
         assert config["args"][-5:] == ["--host", "::1", "--port", "42123", "--dynamic-toolsets"]
     else:
-        assert config["url"] == "http://[::1]:42123/mcp/dynamic"
+        assert config["url"] == "http://[::1]:42123/mcp"
+        assert "http_headers" not in config and "headers" not in config
     assert cli.main([*argv, "--host", "192.0.2.1"]) == 2
     assert cli.main([*argv, "--port", "65536"]) == 2
 
@@ -65,23 +76,17 @@ def test_generated_static_and_probe_profiles(transport):
     assert args(profile="pcb-probes")[-4:] == ["mcp", transport, "--profile", "pcb-probes"]
 
 
-def test_http_dynamic_config_is_per_client(capsys):
-    tokens = set()
+def test_http_catalog_configs_are_header_free(capsys):
     for flag in ("--mcp-config", "--mcp-config", "--codex-config"):
-        assert cli.main(["kit", "info", flag, "http"]) == 0
+        assert cli.main(["kit", "info", flag, "http", "--dynamic-toolsets"]) == 0
         streams = capsys.readouterr()
         if flag == "--mcp-config":
             config = json.loads(streams.out)["mcpServers"]["eprjphys"]
-            headers = config["headers"]
         else:
             config = tomllib.loads(streams.out)["mcp_servers"]["eprjphys"]
-            headers = config["http_headers"]
         assert config["url"].endswith("/mcp/dynamic")
-        token = headers["X-EprjPhys-Mcp-Session"]
-        assert len(token) == 64 and len(bytes.fromhex(token)) == 32
-        assert token not in streams.err and token not in tokens
-        assert "independent client" in streams.err and "stdio" in streams.err
-        tokens.add(token)
+        assert "headers" not in config and "http_headers" not in config
+        assert not streams.err
 
     for profile, path in (("standard", "/mcp/static"), ("pcb-probes", "/mcp/pcb-probes")):
         assert (
@@ -347,3 +352,94 @@ def test_static_standard_config_is_explicit_and_probes_need_no_dynamic_flag(monk
     assert observed["profile"] == "pcb-probes"
     assert observed["dynamic_toolsets"] is False
     assert observed["daemon_config"].extra_args == ()
+
+
+def test_cli_cold_start_avoids_heavy_imports_and_matches_full_help():
+    import subprocess
+    import sys
+
+    probe = """
+import json, sys
+from eprjphys.cli.main import _build_parser_for_argv
+for argv in (['--help'], ['--version'], ['kit', 'info'], ['daemon', 'status']):
+    _build_parser_for_argv(argv)
+heavy = [
+    m for m in (
+        'eprjphys.mcp',
+        'eprjphys.pipeline',
+        'eprjphys.solvers',
+        'numpy',
+        'scipy',
+        'shapely',
+        'yaml',
+    )
+    if m in sys.modules
+]
+print(json.dumps(heavy))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == []
+    assert cli._build_parser_for_argv(["--help"]).format_help() == cli.build_parser().format_help()
+
+
+def test_unified_outcome_error_envelopes(capsys):
+    from eprjphys.cli import outcome
+
+    assert outcome.result_exit_code({"ok": True}) == 0
+    assert capsys.readouterr().err == ""
+
+    assert outcome.exception_exit_code(ValueError("bad param"), pretty=False, sanitize=False) == 2
+    err = json.loads(capsys.readouterr().err)
+    assert err["ok"] is False and err["error_code"] == "INVALID_ARGUMENT"
+
+    assert outcome.exception_exit_code(VaultDecryptionError("locked"), pretty=False) == 1
+    verr = json.loads(capsys.readouterr().err)
+    assert verr["error_code"] == "VCS_VAULT_LOCKED"
+    assert verr["recovery_hints"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--pretty", "board", "inspect", "demo.epro2"],
+        ["--pretty", "power", "pdn-impedance", "demo.epro2"],
+        ["--pretty", "signal", "waveform", "demo.epro2"],
+        ["board", "inspect", "demo.epro2", "--pretty"],
+        ["power", "pdn-impedance", "demo.epro2", "--pretty"],
+        ["signal", "waveform", "demo.epro2", "--pretty"],
+    ],
+)
+def test_global_pretty_before_subcommand_preserved_across_all_subparsers(argv):
+    parser = cli._build_parser_for_argv(argv)
+    args = parser.parse_args(argv)
+    assert getattr(args, "pretty", False) is True
+
+
+def test_daemon_exit_code_facade_helpers_are_monkeypatchable(monkeypatch):
+    seen: list[str] = []
+
+    def fake_status(_cfg):
+        return cli.daemon_mod.DaemonStatus(state="offline", ok=False, host="127.0.0.1", port=41234)
+
+    def fake_result_exit(result, *, failure=None, pretty=False):
+        seen.append(f"result:{result.get('state')}:{bool(failure)}:{pretty}")
+        return 7
+
+    def fake_exc_exit(exc, *, pretty=False):
+        seen.append(f"exc:{type(exc).__name__}:{pretty}")
+        return 9
+
+    monkeypatch.setattr(cli.daemon_mod, "status", fake_status)
+    monkeypatch.setattr(cli, "_daemon_result_exit_code", fake_result_exit)
+    assert cli.main(["daemon", "status", "--port", "41234"]) == 7
+
+    monkeypatch.setattr(cli, "_daemon_exception_exit_code", fake_exc_exit)
+    assert cli.main(["daemon", "status", "--port", "65536"]) == 9
+    assert seen == ["result:offline:True:False", "exc:ValueError:False"]
+

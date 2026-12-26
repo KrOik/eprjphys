@@ -11,7 +11,7 @@
 | 目标 | 调用与证据 |
 | --- | --- |
 | 确认在线文档 | `eprjphys_workbench_peers` 查可用面板，`eprjphys_workbench_current` 读活动工程。多面板时指定 `target_client_id` 和 `target_document_uuid`。 |
-| 读取在线板 | `eprjphys_workbench_sync` 返回 `board_ref` 和版本状态。需要仓库位置等完整信息时传 `response_detail=full`。 |
+| 读取在线板 | `eprjphys_workbench_sync` 返回 `board_ref`、`board_token` 和版本状态。需要仓库位置等完整信息时传 `response_detail=full`。 |
 | 读取 Gateway 导出 | 同一同步工具接收单板文件 `gateway_export`，并核对 `project_uuid`、`document_uuid`。导出后又有改动时需重新获取快照。 |
 | 定位工作区和结果 | `eprjphys_workbench_workspace` 查询板路径、版本和锁，`eprjphys_workbench_history` 按 `limit`、`cursor` 读取分析历史。 |
 | 查询和定位 | `eprjphys_workbench_rules` 可传 `repo_root` 读仓库阈值。`eprjphys_workbench_zoom` 用 `x_mm` 和 `y_mm` 定位，`eprjphys_workbench_focus` 切换视图。 |
@@ -31,7 +31,7 @@
 
 外部自动布线需排除 `execution.reserved_nets`。涉及外部 DSN、SES 文件时按模型使用 `dsn_input_path`、`dsn_output_path`、`ses_input_path`。文件输出受目录边界约束。
 
-对已有走线先核实 `length_skew_mm` 与 `section_stats.skew_scope` 的含义。若偏差超出工程容差，用 `eprjphys_patch_plan_length_match` 给出 `target_skew_ps` 或 `target_delta_mm`、空间边界和 `avoid_nodes_mm`。局部修正可限制 `max_edits_per_net=1`。确认候选后由获授权的面板执行 `eprjphys_workbench_apply_length_match`。传规划时的 `board_token`。用 `eprjphys_workbench_sync` 的 `response_detail=standard` 或 `full` 取得令牌。若令牌失效，重新同步和规划，不要只替换令牌后重放。`sync_rules` 和 `max_retries` 只用于明确的事务条件。通信中断后先核实结果。
+对已有走线先核实 `length_skew_mm` 与 `section_stats.skew_scope` 的含义。若偏差超出工程容差，用 `eprjphys_patch_plan_length_match` 给出 `target_skew_ps` 或 `target_delta_mm`、空间边界和 `avoid_nodes_mm`。局部修正可限制 `max_edits_per_net=1`。确认候选后由获授权的面板执行 `eprjphys_workbench_apply_length_match`，传入 `eprjphys_workbench_sync` 返回的规划时 `board_token`。若令牌失效，重新同步和规划，不要只替换令牌后重放。`sync_rules` 和 `max_retries` 只用于明确的事务条件。通信中断后先核实结果。
 
 ### 归档与签核
 

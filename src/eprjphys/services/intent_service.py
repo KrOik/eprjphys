@@ -323,7 +323,7 @@ def resolve_board_selector(
             "Provide `board_path`, `board_ref`, or `board_token`.",
             error_code="INVALID_ARGUMENT",
             recovery_hints=[
-                "Pass `board_path` to a `.epro2`/`.eprj3`/`.kicad_pcb` project or a `c_*` "
+                "Pass `board_path` to a `.epro2`/`.eprj3` project or a `c_*` "
                 "`board_ref`.",
             ],
         )

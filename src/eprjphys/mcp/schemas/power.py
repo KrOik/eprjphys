@@ -40,27 +40,27 @@ class PowerScreeningMixin(BoardSourceMixin):
     max_ir_drop_mv: float | None = Field(
         default=None,
         gt=0.0,
-        description="Explicit maximum allowed DC voltage drop budget in mV.",
+        description="Max allowed DC drop (mV).",
     )
     drop_pct: float | None = Field(
         default=None,
         gt=0.0,
-        description="Allowed voltage drop as a percentage of nominal rail voltage (e.g. 3 or 5).",
+        description="Allowed drop (% of nominal V).",
     )
     max_trace_rise_c: float | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum allowed copper trace temperature rise in Celsius.",
+        description="Max trace temp rise (C).",
     )
     max_via_rise_c: float | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum allowed via barrel temperature rise in Celsius.",
+        description="Max via temp rise (C).",
     )
     max_density_a_mm2: float | None = Field(
         default=None,
         gt=0.0,
-        description="Optional copper current-density ceiling in A/mm^2.",
+        description="Max current density (A/mm^2).",
     )
 
 
@@ -69,96 +69,96 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Path to power-intent.yaml.",
     )
     net: str | None = Field(
         default=None,
-        description="Target power rail net name (auto-selects primary rail if omitted).",
+        description="Rail net (auto-selected if omitted).",
     )
     source_refs: list[str] | None = Field(
         default=None,
-        description="Explicit VRM/source component designators feeding the rail.",
+        description="Source refdes override.",
     )
     sink_refs: list[str] | None = Field(
         default=None,
-        description="Explicit load/sink component designators drawing current from the rail.",
+        description="Load refdes override.",
     )
     voltage_v: float | None = Field(
         default=None,
-        description="Nominal rail source voltage in Volts.",
+        description="Nominal rail V.",
     )
     current_a: float | None = Field(
         default=None,
-        description="Total sink current in Amps.",
+        description="Total load I (A).",
     )
     sink_currents: dict[str, float] | None = Field(
         default=None,
-        description="Per-component explicit load currents in Amps keyed by refdes.",
+        description="Sink currents (A) by refdes.",
     )
     sink_weights: dict[str, float] | None = Field(
         default=None,
-        description="Relative current-sharing weights keyed by sink refdes.",
+        description="Sink sharing weights.",
     )
     device_powers_w: dict[str, float] | None = Field(
         default=None,
-        description="Per-component thermal power dissipation in Watts keyed by refdes.",
+        description="Device dissipation (W) by refdes.",
     )
     dx_mm: float = Field(
         default=0.5,
         gt=0.0,
-        description="FVM mesh cell pitch in mm.",
+        description="FVM mesh pitch (mm).",
     )
     coupled: bool = Field(
         default=False,
-        description="Enable bidirectional 2.5D Joule-heating electro-thermal coupling.",
+        description="Enable coupled electro-thermal solve.",
     )
     ambient_temp_c: float | None = Field(
         default=None,
-        description="Ambient temperature in Celsius (defaults to intent or 25 C).",
+        description="Ambient temp (C).",
     )
     skip_return_path: bool = Field(
         default=False,
-        description="Skip full-board high-speed return-path discontinuity scan.",
+        description="Skip return-path split scan.",
     )
     include_loop_gnd: bool = Field(
         default=False,
-        description="Also solve the return ground plane for full loop IR drop.",
+        description="Include return GND plane drop.",
     )
     gnd_net: str | None = Field(
         default=None,
-        description="Explicit ground return net name when include_loop_gnd=True.",
+        description="Return GND net.",
     )
     roi_zoom: bool = Field(
         default=False,
-        description="Refine local fine-grid regions around top current-density hotspots.",
+        description="Refine ROI mesh around hotspots.",
     )
     roi_bc_mode: RoiBcModeLiteral = Field(
         default="flux_matched",
-        description="ROI boundary condition mode ('flux_matched', 'dirichlet', or 'schur').",
+        description="ROI boundary mode.",
     )
     calibrate_vias: bool = Field(
         default=False,
-        description="Apply passive log self-response contact calibration on intact vias.",
+        description="Calibrate via contact resistance.",
     )
     port_radius_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Positive circular DC electrode radius in mm.",
+        description="Circular DC port radius (mm).",
     )
     roi_dx_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Optional finer grid pitch in mm for ROI hotspot zoom refinement.",
+        description="Refined ROI pitch (mm).",
     )
     stackup_preset: str | None = Field(
         default=None,
-        description="Optional JLCPCB stackup preset ID (e.g. 'JLC04161H-7628').",
+        description="JLCPCB stackup preset ID.",
     )
     limit: int = Field(
         default=10,
         ge=1,
         le=200,
-        description="Maximum top hotspots and overloaded vias to return inline (1..200).",
+        description="Max inline hotspots/vias.",
     )
 
 
@@ -309,81 +309,78 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
 
     response_detail: ProbeResponseDetail = Field(
         default="compact",
-        description=(
-            "Detail tier ('compact', 'standard', 'changes', or 'full'). 'changes' returns only "
-            "deltas and requires a second saved board."
-        ),
+        description="Detail tier ('changes' needs second board).",
     )
     after_board_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Second saved PCB path to compare identical fixed-port DC measurements.",
+        description="Second PCB path for comparison.",
     )
     after_board_ref: str | None = Field(
         default=None,
         min_length=1,
-        description="Second cached board_ref (c_*) for revision comparison.",
+        description="Second c_* handle for comparison.",
     )
     after_pcb_index: int | None = Field(
         default=None,
         ge=1,
-        description="1-based PCB document index on after_board_path.",
+        description="1-based PCB index on after_board_path.",
     )
     pairs: list[PadPairSpec] | None = Field(
         default=None,
         max_length=MAX_PAIRS,
-        description="Independent fixed REF.PIN endpoint pairs on one net.",
+        description="Independent REF.PIN pairs.",
     )
     current_a: float | None = Field(
         default=None,
         ge=1e-9,
         le=1e6,
-        description="Independent test current per pair in Amps (default 10 mA).",
+        description="Test current per pair (A).",
     )
     sources: list[str] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Equipotential source REF.PIN pads for simultaneous multi-load excitation.",
+        description="Equipotential source REF.PIN pads.",
     )
     sinks: list[PadSinkSpec] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Simultaneous sink REF.PIN pads and currents on the same net as sources.",
+        description="Simultaneous sink REF.PIN pads and currents.",
     )
     dx_mm: float = Field(
         default=0.15,
         ge=0.001,
         le=10.0,
-        description="FVM mesh pitch in mm (default 0.15 mm).",
+        description="FVM mesh pitch (mm).",
     )
     grid_origin_mm: list[float] | None = Field(
         default=None,
         min_length=2,
         max_length=2,
-        description="Optional shared grid vertex [x_mm, y_mm] (defaults to [0, 0]).",
+        description="Shared grid origin [x_mm, y_mm].",
     )
     port_radius_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Circular centre contact radius in mm. Requires continuous sheet copper.",
+        description="Circular contact radius (mm).",
     )
     check_dx_mm: float | None = Field(
         default=None,
         ge=0.001,
         le=10.0,
-        description="Optional finer mesh pitch in mm to report discretization sensitivity.",
+        description="Finer mesh pitch (mm) for sensitivity check.",
     )
     max_grid_cells: int = Field(
         default=DEFAULT_GRID_CELLS,
         ge=1,
         le=MAX_GRID_CELLS,
-        description="Per-grid cell memory ceiling (never auto-coarsens fixed-port probes).",
+        description="Max cells per grid.",
     )
     temp_c: float = Field(
         default=25.0,
         ge=-100.0,
         le=250.0,
-        description="Copper temperature in Celsius (default 25.0 C).",
+        description="Copper temp (C).",
     )
 
 

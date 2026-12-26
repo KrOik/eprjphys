@@ -2,12 +2,66 @@
   const WorkbenchBridge = (() => {
     const POLL_IDLE_MS = 1800;
     const POLL_BUSY_MS = 5500;
-    const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     let running = false;
     let registeredAt = '';
     let reply = null;
     let stopped = false;
     let lastCtx = null;
+    let _lazyProtocol = null;
+    let _leasePublisher = null;
+
+    function getProtocol() {
+      if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol) return BridgeProtocol;
+      if (_lazyProtocol) return _lazyProtocol;
+      if (typeof require === 'function') {
+        try {
+          const loadMod = require;
+          const mod = loadMod('./bridge_protocol.js');
+          if (mod && typeof mod.sameEditorSource === 'function') {
+            _lazyProtocol = mod;
+            return mod;
+          }
+        } catch (_eReq) { /* standalone VM */ }
+      }
+      if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') {
+        try {
+          const fsMod = /** @type {any} */ (process.getBuiltinModule('node:fs'));
+          const pathMod = /** @type {any} */ (process.getBuiltinModule('node:path'));
+          const vmMod = /** @type {any} */ (process.getBuiltinModule('node:vm'));
+          for (const rel of [
+            'iframe/src/js/bridge_protocol.js',
+            'jlc-extension/iframe/src/js/bridge_protocol.js',
+            'js/bridge_protocol.js',
+          ]) {
+            const candidate = pathMod.resolve(rel);
+            if (fsMod.existsSync(candidate)) {
+              const mod = vmMod.runInThisContext(
+                fsMod.readFileSync(candidate, 'utf8') + '\n;BridgeProtocol;',
+                { filename: candidate },
+              );
+              if (mod && typeof mod.sameEditorSource === 'function') {
+                _lazyProtocol = mod;
+                return mod;
+              }
+            }
+          }
+        } catch (_eVm) { /* isolated VM */ }
+      }
+      throw new Error('BridgeProtocol module is required');
+    }
+
+    function getLeasePublisher() {
+      if (!_leasePublisher) {
+        const proto = getProtocol();
+        _leasePublisher = proto.createPanelLeasePublisher({
+          clientId: typeof CLIENT_ID === 'string' ? CLIENT_ID : 'eprjphys-ui',
+          publish: (message) => {
+            try { eda.sys_MessageBus?.publish(proto.PANEL_PRESENCE_TOPIC, message); } catch (_) {}
+          },
+        });
+      }
+      return _leasePublisher;
+    }
 
     function isSolverActive() {
       if (typeof state !== 'undefined' && state) {
@@ -35,215 +89,8 @@
       }
     }
 
-    const VOLATILE_EPCB_RECORDS = new Set([
-      'HEAD', 'CANVAS', 'PREFERENCE', 'VIEWPORT', 'GRID', 'SNAPSHOT', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO',
-    ]);
-    const VOLATILE_EPCB_KEYS = new Set([
-      'updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion', 'c_para',
-    ]);
-
-    function canonicalJsonValue(val, native = false) {
-      if (val === null || typeof val !== 'object') return JSON.stringify(val);
-      if (Array.isArray(val)) return '[' + val.map(item => canonicalJsonValue(item, native)).join(',') + ']';
-      const keys = Object.keys(val).filter(k => native || !VOLATILE_EPCB_KEYS.has(k)).sort();
-      return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalJsonValue(val[k], native)).join(',') + '}';
-    }
-
-    function fillCoordinate(val) {
-      return Array.isArray(val) ? val.map(fillCoordinate) :
-        typeof val === 'number' ? Number(val.toFixed(6)) : val;
-    }
-
-    function canonicalizeEditorJsonl(text) {
-      const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-      if (lines.length === 0) return null;
-      const out = [];
-      let native = false;
-      let keyed = true;
-      const ids = new Set();
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        if (line[0] !== '[' && line[0] !== '{') return null;
-        let parsed;
-        // getDocumentSource() may omit the final record's trailing pipe.
-        if (line[0] === '{' && line.includes('||') &&
-            (line.endsWith('|') || i === lines.length - 1)) {
-          // Only a single PCB with unique primitive IDs can be compared out of order.
-          const sep = line.indexOf('||');
-          if (sep < 1) return null;
-          try {
-            const header = JSON.parse(line.slice(0, sep));
-            if (typeof header?.type !== 'string') return null;
-            native = true;
-            const kind = header.type.toUpperCase();
-            if (['CANVAS', 'VIEWPORT', 'ACTIVE_LAYER', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO'].includes(kind)) continue;
-            const raw = line.slice(sep + 2).trim().replace(/\|$/, '');
-            const payload = raw ? JSON.parse(raw) : null;
-            delete header.ticket;
-            delete header.firstTicket;
-            const key = JSON.stringify([kind, header.id]);
-            if (out.length === 0) {
-              keyed = kind === 'DOCHEAD' && payload?.docType === 'PCB' && Boolean(payload.uuid);
-            } else if (kind === 'DOCHEAD' || typeof header.id !== 'string' || ids.has(key)) {
-              keyed = false;
-            }
-            ids.add(key);
-            const fills = kind === 'POURED' ? payload?.pourFill :
-              kind === 'LAYER_FILL' ? payload?.fill : null;
-            if (Array.isArray(fills)) for (const fill of fills) {
-              if (!Array.isArray(fill?.path)) continue;
-              if (/^[0-9a-f]{16}$/i.test(fill.id)) delete fill.id;
-              fill.path = fillCoordinate(fill.path);
-            }
-            // getDocumentSource() can issue a new client ID and version on every read.
-            // Only DOCHEAD owns these session fields. Keep uuid, docType and PCB data.
-            if (kind === 'DOCHEAD' && payload && typeof payload === 'object') {
-              delete payload.client;
-              delete payload.version;
-              delete payload.editVersion;
-            }
-            for (const key of ['updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion']) {
-              delete header[key];
-              if (['DOCHEAD', 'META', 'HEAD'].includes(kind) && payload && typeof payload === 'object') {
-                delete payload[key];
-              }
-            }
-            out.push(canonicalJsonValue([header, payload], true));
-            continue;
-          } catch (_) { return null; }
-        }
-        keyed = false;
-        try { parsed = JSON.parse(line); } catch (_) { return null; }
-        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && VOLATILE_EPCB_RECORDS.has(parsed[0].toUpperCase())) {
-          continue;
-        }
-        out.push(canonicalJsonValue(parsed));
-      }
-      if (!out.length) return null;
-      if (!native || keyed) out.sort();
-      return out.join('\n');
-    }
-
-    const VOLATILE_NATIVE_TYPES = new Set([
-      'CANVAS', 'VIEWPORT', 'ACTIVE_LAYER', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO',
-    ]);
-
-    function canonicalizeSingleLine(line, isLastLine) {
-      if (!line || (line[0] !== '[' && line[0] !== '{')) return null;
-      if (line[0] === '{' && line.includes('||') && (line.endsWith('|') || isLastLine)) {
-        const sep = line.indexOf('||');
-        if (sep < 1) return null;
-        try {
-          const header = JSON.parse(line.slice(0, sep));
-          if (typeof header?.type !== 'string') return null;
-          const kind = header.type.toUpperCase();
-          if (VOLATILE_NATIVE_TYPES.has(kind)) return '';
-          const raw = line.slice(sep + 2).trim().replace(/\|$/, '');
-          const payload = raw ? JSON.parse(raw) : null;
-          delete header.ticket;
-          delete header.firstTicket;
-          const fills = kind === 'POURED' ? payload?.pourFill :
-            kind === 'LAYER_FILL' ? payload?.fill : null;
-          if (Array.isArray(fills)) for (const fill of fills) {
-            if (!Array.isArray(fill?.path)) continue;
-            if (/^[0-9a-f]{16}$/i.test(fill.id)) delete fill.id;
-            fill.path = fillCoordinate(fill.path);
-          }
-          if (kind === 'DOCHEAD' && payload && typeof payload === 'object') {
-            delete payload.client;
-            delete payload.version;
-            delete payload.editVersion;
-          }
-          for (const key of ['updateTime', 'update_time', 'lastModified', 'timestamp', 'editorVersion']) {
-            delete header[key];
-            if (['DOCHEAD', 'META', 'HEAD'].includes(kind) && payload && typeof payload === 'object') {
-              delete payload[key];
-            }
-          }
-          return canonicalJsonValue([header, payload], true);
-        } catch (_) { return null; }
-      }
-      try {
-        const parsed = JSON.parse(line);
-        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && VOLATILE_EPCB_RECORDS.has(parsed[0].toUpperCase())) {
-          return '';
-        }
-        return canonicalJsonValue(parsed);
-      } catch (_) { return null; }
-    }
-
-    function nextNonVolatileLine(text, cursor) {
-      const len = text.length;
-      while (cursor < len) {
-        let nl = text.indexOf('\n', cursor);
-        const isLast = nl < 0;
-        if (nl < 0) nl = len;
-        let start = cursor;
-        let end = nl;
-        if (end > start && text.charCodeAt(end - 1) === 13) end -= 1;
-        while (start < end && (text.charCodeAt(start) === 32 || text.charCodeAt(start) === 9)) start += 1;
-        while (end > start && (text.charCodeAt(end - 1) === 32 || text.charCodeAt(end - 1) === 9)) end -= 1;
-        cursor = isLast ? len : nl + 1;
-        if (start >= end) continue;
-        const line = text.slice(start, end);
-        // Fast-skip known volatile records without full JSON.parse when obvious.
-        if (line[0] === '{' && line.indexOf('||') > 0) {
-          const m = /^\{\s*"type"\s*:\s*"([A-Za-z_]+)"/.exec(line);
-          if (m && VOLATILE_NATIVE_TYPES.has(m[1].toUpperCase())) continue;
-        } else if (line[0] === '[') {
-          const m = /^\[\s*"([A-Za-z_]+)"/.exec(line);
-          if (m && VOLATILE_EPCB_RECORDS.has(m[1].toUpperCase())) continue;
-        }
-        return { line, next: cursor, isLast };
-      }
-      return null;
-    }
-
-    function sameEditorSourceStreaming(a, b) {
-      let ca = 0;
-      let cb = 0;
-      let compared = 0;
-      while (true) {
-        const ra = nextNonVolatileLine(a, ca);
-        const rb = nextNonVolatileLine(b, cb);
-        if (!ra && !rb) return compared > 0;
-        if (!ra || !rb) return false;
-        ca = ra.next;
-        cb = rb.next;
-        compared += 1;
-        if (ra.line === rb.line) continue;
-        const la = ra.line.endsWith('|') ? ra.line.slice(0, -1) : ra.line;
-        const lb = rb.line.endsWith('|') ? rb.line.slice(0, -1) : rb.line;
-        if (la === lb && ra.line[0] === '{' && ra.line.includes('||')) continue;
-        const fa = canonicalizeSingleLine(ra.line, ra.isLast);
-        if (fa === null) return false;
-        const fb = canonicalizeSingleLine(rb.line, rb.isLast);
-        if (fb === null) return false;
-        if (fa !== fb) return null;
-      }
-    }
-
     function sameEditorSource(a, b) {
-      if (a === b) return true;
-      if (typeof a !== 'string' || typeof b !== 'string') return false;
-      const aHasCr = a.indexOf('\r') >= 0;
-      const bHasCr = b.indexOf('\r') >= 0;
-      const na = aHasCr ? a.replace(/\r\n/g, '\n').trimEnd() : a.trimEnd();
-      const nb = bHasCr ? b.replace(/\r\n/g, '\n').trimEnd() : b.trimEnd();
-      if (na === nb) return true;
-      // Fast O(N) streaming check avoids JSON.parse on identical geometry lines
-      // and never allocates or sorts multi-MB arrays when lines match in order.
-      const streamMatch = sameEditorSourceStreaming(na, nb);
-      if (streamMatch === true) return true;
-      if (streamMatch === false) return false;
-      // Avoid synchronous multi-MB JSON.parse + full sort on the shared EasyEDA main thread.
-      if (Math.max(na.length, nb.length) > LARGE_CANONICAL_LIMIT_BYTES) {
-        return false;
-      }
-      const ca = canonicalizeEditorJsonl(na);
-      if (ca === null) return false;
-      const cb = canonicalizeEditorJsonl(nb);
-      return cb !== null && ca === cb;
+      return getProtocol().sameEditorSource(a, b);
     }
 
     function nativeRestoreInfo(text) {
@@ -316,6 +163,7 @@
 
     async function execute(command, retryRestore = false, verifyLegacyRestore = null, checkCopper = null) {
       const result = { id: command.id, ok: false };
+      const releaseBusyLease = running ? getLeasePublisher().beginBusyCommand(command) : null;
       try {
         const ctx = await readEdaProjectContext();
         assertBinding(command, ctx);
@@ -473,7 +321,8 @@
             break;
           case 'focus':
             if (!Router.order.includes(command.workspace)) throw new Error('未知工作区。');
-            if (eda.sys_IFrame?.showIFrame && await eda.sys_IFrame.showIFrame('eprjphys_main_panel') === false) {
+            if (eda.sys_IFrame?.showIFrame &&
+                await tryHostUi(() => eda.sys_IFrame.showIFrame(WORKBENCH_PANEL_ID)) !== true) {
               throw new Error('宿主未能显示工作台。');
             }
             Router.navigate(command.workspace);
@@ -592,19 +441,17 @@
         result.ok = true;
       } catch (error) {
         result.error = String(error.message || error).slice(0, 300);
+      } finally {
+        if (releaseBusyLease) releaseBusyLease();
       }
       return result;
-    }
-
-    function presence(message) {
-      try { eda.sys_MessageBus?.publish('eprjphys.panel.presence', message); } catch (_) {}
     }
 
     function beforeSwitch(nextUrl) {
       // The first remote connection can fail before onEngineReady starts polling.
       if (!running && !isLoopbackEndpointUrl(nextUrl)) start();
       if (!running) return;
-      presence((isLoopbackEndpointUrl(nextUrl) ? 'local:' : 'remote:') + CLIENT_ID);
+      getLeasePublisher().notifyEndpointMode(Boolean(isLoopbackEndpointUrl(nextUrl)));
       // Disconnect while the transport is still bound to the old local origin.
       if (registeredAt && registeredAt === getValidatedBridgeBase()) {
         bridgeRequest('/api/v1/sessions/disconnect', 'POST', {client_id: CLIENT_ID}).catch(() => {});
@@ -652,10 +499,12 @@
           document_type: 'pcb', project_uuid: ctx.projectUuid,
           is_ready: !!(ctx.hasOpenPcb && ctx.documentUuid && ctx.projectUuid),
           build_stamp: BUILD_STAMP,
+          bridge_version: typeof EXT_EFFECTIVE_VERSION === 'string' ? EXT_EFFECTIVE_VERSION : undefined,
         };
+        const lease = getLeasePublisher();
         // Do not advertise a partially initialized UI as a second, unready PCB.
         if (!payload.is_ready && !reply) {
-          presence('offline');
+          lease.releaseOffline();
           if (registeredAt === url) {
             await bridgeRequest('/api/v1/sessions/disconnect', 'POST', { client_id: CLIENT_ID });
           }
@@ -665,6 +514,7 @@
         }
         if (registeredAt !== url) {
           reply = null;
+          if (payload.is_ready) lease.claimOnline(ctx);
           registeredAt = url;
           await bridgeRequest('/api/v1/sessions/register', 'POST', payload);
         }
@@ -674,7 +524,8 @@
           workbench_result: reply,
         });
         if (url !== getValidatedBridgeBase() || generation !== state.bridgeGeneration || stopped) return;
-        presence(payload.is_ready ? 'online' : 'offline');
+        if (payload.is_ready) lease.claimOnline(ctx);
+        else lease.releaseOffline();
         reply = null;
         if (response.workbench_command && url === getValidatedBridgeBase() && !stopped) {
           const result = await execute(response.workbench_command);
@@ -686,7 +537,11 @@
         }
       } catch (_err) {
         registeredAt = '';
-        presence('offline');
+        if (isSolverActive() && typeof state !== 'undefined' && state?.connected && lastCtx?.hasOpenPcb) {
+          getLeasePublisher().claimTransientGrace(lastCtx);
+        } else {
+          getLeasePublisher().releaseOffline();
+        }
         delay = isSolverActive() ? POLL_BUSY_MS : 2500;
       } finally {
         if (!stopped) setTimeout(poll, delay);
@@ -698,10 +553,15 @@
       running = true;
       window.addEventListener('pagehide', () => {
         stopped = true;
-        presence('offline');
-        beforeSwitch(DEFAULT_BRIDGE_URL);
+        if (registeredAt && registeredAt === getValidatedBridgeBase()) {
+          bridgeRequest('/api/v1/sessions/disconnect', 'POST', {client_id: CLIENT_ID}).catch(() => {});
+        }
+        registeredAt = '';
+        reply = null;
+        lastCtx = null;
+        getLeasePublisher().releaseClosed();
       }, {once: true});
       setTimeout(poll, 0);
     }
-    return { start, assertBinding, execute, beforeSwitch, sameEditorSource };
+    return { start, assertBinding, execute, beforeSwitch, sameEditorSource, getProtocol };
   })();

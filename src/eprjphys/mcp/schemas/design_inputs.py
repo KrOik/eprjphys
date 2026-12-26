@@ -13,85 +13,85 @@ Pair = Annotated[list[str], Field(min_length=2, max_length=2)]
 
 class PadRules(McpRequestModel):
     same_net_gap_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Same-net gap warning threshold in mm."
+        None, description="Same-net gap warn (mm)."
     )
     short_error_mm: NonNegativeFloat | None = Field(
-        None, description="Short error threshold in mm."
+        None, description="Short error (mm)."
     )
     short_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Short warning threshold in mm."
+        None, description="Short warn (mm)."
     )
     pad_via_error_mm: NonNegativeFloat | None = Field(
-        None, description="Minimum pad-to-via gap in mm."
+        None, description="Min pad-via gap (mm)."
     )
     hole_pad_error_mm: NonNegativeFloat | None = Field(
-        None, description="Minimum hole-to-pad gap in mm."
+        None, description="Min hole-pad gap (mm)."
     )
     hole_hole_error_mm: NonNegativeFloat | None = Field(
-        None, description="Minimum hole-to-hole gap in mm."
+        None, description="Min hole-hole gap (mm)."
     )
     mask_dam_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Solder mask dam warning threshold in mm."
+        None, description="Mask dam warn (mm)."
     )
     edge_error_mm: NonNegativeFloat | None = Field(
-        None, description="Edge clearance error threshold in mm."
+        None, description="Edge error (mm)."
     )
     edge_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Edge clearance warning threshold in mm."
+        None, description="Edge warn (mm)."
     )
     track_clear_error_mm: NonNegativeFloat | None = Field(
-        None, description="Track clearance error threshold in mm."
+        None, description="Track clear error (mm)."
     )
     track_clear_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Track clearance warning threshold in mm."
+        None, description="Track clear warn (mm)."
     )
     intra_error_mm: NonNegativeFloat | None = Field(
-        None, description="Intra-footprint error threshold in mm."
+        None, description="Intra-part error (mm)."
     )
     intra_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Intra-footprint warning threshold in mm."
+        None, description="Intra-part warn (mm)."
     )
 
 
 class DfmRules(McpRequestModel):
-    clearance_mm: NonNegativeFloat | None = Field(None, description="Copper clearance in mm.")
-    track_width_mm: NonNegativeFloat | None = Field(None, description="Minimum track width in mm.")
+    clearance_mm: NonNegativeFloat | None = Field(None, description="Clearance (mm).")
+    track_width_mm: NonNegativeFloat | None = Field(None, description="Min track (mm).")
     edge_clearance_mm: NonNegativeFloat | None = Field(
-        None, description="Board edge clearance in mm."
+        None, description="Edge clearance (mm)."
     )
-    min_drill_mm: NonNegativeFloat | None = Field(None, description="Minimum drill diameter in mm.")
-    min_ring_mm: NonNegativeFloat | None = Field(None, description="Minimum annular ring in mm.")
-    via_min_mm: NonNegativeFloat | None = Field(None, description="Minimum via pad diameter in mm.")
-    via_max_mm: PositiveFloat | None = Field(None, description="Maximum via pad diameter in mm.")
+    min_drill_mm: NonNegativeFloat | None = Field(None, description="Min drill (mm).")
+    min_ring_mm: NonNegativeFloat | None = Field(None, description="Min annular ring (mm).")
+    via_min_mm: NonNegativeFloat | None = Field(None, description="Min via pad (mm).")
+    via_max_mm: PositiveFloat | None = Field(None, description="Max via pad (mm).")
     min_angle_deg: NonNegativeFloat | None = Field(
-        None, le=180, description="Minimum track angle in degrees."
+        None, le=180, description="Min track angle (deg)."
     )
     net_widths_mm: dict[str, PositiveFloat] | None = Field(
-        None, description="Minimum width in mm by net."
+        None, description="Min width (mm) by net."
     )
-    ground_nets: list[str] | None = Field(None, description="Ground pour nets.")
-    clearance: NonNegativeFloat | None = Field(None, description="Copper clearance in mils.")
+    ground_nets: list[str] | None = Field(None, description="Ground nets.")
+    clearance: NonNegativeFloat | None = Field(None, description="Clearance (mil).")
     track_width: PositiveFloat | dict[str, PositiveFloat] | None = Field(
-        None, alias="trackWidth", description="Default or per-net track width in mils."
+        None, alias="trackWidth", description="Track width (mil)."
     )
     min_track: NonNegativeFloat | None = Field(
-        None, alias="minTrack", description="Minimum track width in mils."
+        None, alias="minTrack", description="Min track (mil)."
     )
-    edge: NonNegativeFloat | None = Field(None, description="Edge clearance in mils.")
+    edge: NonNegativeFloat | None = Field(None, description="Edge clearance (mil).")
     min_drill: NonNegativeFloat | None = Field(
-        None, alias="minDrill", description="Minimum drill in mils."
+        None, alias="minDrill", description="Min drill (mil)."
     )
     min_ring: NonNegativeFloat | None = Field(
-        None, alias="minRing", description="Minimum annular ring in mils."
+        None, alias="minRing", description="Min ring (mil)."
     )
     via_min: NonNegativeFloat | None = Field(
-        None, alias="viaMin", description="Minimum via pad diameter in mils."
+        None, alias="viaMin", description="Min via pad (mil)."
     )
     via_max: PositiveFloat | None = Field(
-        None, alias="viaMax", description="Maximum via pad diameter in mils."
+        None, alias="viaMax", description="Max via pad (mil)."
     )
     min_angle: NonNegativeFloat | None = Field(
-        None, alias="minAngle", le=180, description="Minimum track angle in degrees."
+        None, alias="minAngle", le=180, description="Min angle (deg)."
     )
 
 
@@ -105,63 +105,63 @@ class Row(McpRequestModel):
 
 class Position(McpRequestModel):
     pose_mm: Pose | None = Field(
-        None, description="Position [x,y,optional angle] in mm and degrees."
+        None, description="Pose [x, y, deg] (mm)."
     )
     pose_mil: Pose | None = Field(
-        None, description="Position [x,y,optional angle] in mils and degrees."
+        None, description="Pose [x, y, deg] (mil)."
     )
-    x_mm: float | None = Field(None, description="X position in mm.")
-    y_mm: float | None = Field(None, description="Y position in mm.")
-    angle_deg: float | None = Field(None, description="Rotation in degrees.")
-    tolerance_mm: NonNegativeFloat | None = Field(None, description="Position tolerance in mm.")
+    x_mm: float | None = Field(None, description="X (mm).")
+    y_mm: float | None = Field(None, description="Y (mm).")
+    angle_deg: float | None = Field(None, description="Angle (deg).")
+    tolerance_mm: NonNegativeFloat | None = Field(None, description="Pos tolerance (mm).")
     angle_tolerance_deg: NonNegativeFloat | None = Field(
-        None, description="Rotation tolerance in degrees."
+        None, description="Angle tolerance (deg)."
     )
 
 
 class FixedPosition(Position):
-    ref: str = Field(description="Component designator.")
+    ref: str = Field(description="Refdes.")
 
 
 class Service(McpRequestModel):
-    from_ref: str = Field(alias="from", description="Source reference.")
-    to: str = Field(description="Service reference.")
-    name: str | None = Field(None, description="Relationship name.")
-    max_distance_mm: NonNegativeFloat = Field(description="Maximum separation in mm.")
+    from_ref: str = Field(alias="from", description="Source ref.")
+    to: str = Field(description="Target ref.")
+    name: str | None = Field(None, description="Name.")
+    max_distance_mm: NonNegativeFloat = Field(description="Max distance (mm).")
 
 
 class Edge(McpRequestModel):
-    ref: str | None = Field(None, description="Single component reference.")
-    refs: list[str] | None = Field(None, description="Component references.")
+    ref: str | None = Field(None, description="Refdes.")
+    refs: list[str] | None = Field(None, description="Refdes list.")
     edge: Literal["left", "right", "top", "bottom"] = Field(description="Board edge.")
-    max_inset_mm: NonNegativeFloat = Field(description="Maximum distance from edge in mm.")
+    max_inset_mm: NonNegativeFloat = Field(description="Max inset (mm).")
 
 
 class LengthGroup(McpRequestModel):
-    name: str | None = Field(None, description="Match group name.")
-    nets: list[str] = Field(min_length=2, description="Nets to match.")
-    tolerance_mm: NonNegativeFloat = Field(description="Maximum length difference in mm.")
+    name: str | None = Field(None, description="Group name.")
+    nets: list[str] = Field(min_length=2, description="Matched nets.")
+    tolerance_mm: NonNegativeFloat = Field(description="Max delta (mm).")
 
 
 class PlacementReview(McpRequestModel):
-    mode: str | None = Field(None, description="Use placed-only to skip routing checks.")
-    rows: list[Row] | None = Field(None, description="Alignment and pitch checks.")
+    mode: str | None = Field(None, description="'placed-only' skips routing.")
+    rows: list[Row] | None = Field(None, description="Row checks.")
     fixed: dict[str, Pose | Position] | list[FixedPosition] | None = Field(
-        None, description="Required component positions."
+        None, description="Fixed positions."
     )
     fixed_tolerance_mm: NonNegativeFloat | None = Field(
-        None, description="Default fixed position tolerance in mm."
+        None, description="Default pos tolerance (mm)."
     )
     fixed_angle_tolerance_deg: NonNegativeFloat | None = Field(
-        None, description="Default rotation tolerance in degrees."
+        None, description="Default angle tolerance (deg)."
     )
-    services: list[Service] | None = Field(None, description="Component proximity requirements.")
-    edges: list[Edge] | None = Field(None, description="Board edge placement requirements.")
-    length_groups: list[LengthGroup] | None = Field(None, description="Matched-length groups.")
+    services: list[Service] | None = Field(None, description="Proximity checks.")
+    edges: list[Edge] | None = Field(None, description="Edge checks.")
+    length_groups: list[LengthGroup] | None = Field(None, description="Length groups.")
     pair_max_skew_mm: NonNegativeFloat | None = Field(
-        None, description="Maximum differential skew in mm."
+        None, description="Max pair skew (mm)."
     )
-    pairs: list[Pair] | None = Field(None, description="Differential net pairs.")
+    pairs: list[Pair] | None = Field(None, description="Diff net pairs.")
 
 
 class SymbolPin(McpRequestModel):

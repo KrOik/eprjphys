@@ -32,77 +32,77 @@ class GateVerdictRequest(BoardSourceMixin):
 
     manifest_path: str | None = Field(
         default=None,
-        description="Optional path to `eprjphys.yaml` CI manifest.",
+        description="Path to eprjphys.yaml manifest.",
     )
     target: str = Field(
         default="pr-fast",
         min_length=1,
-        description="CI signoff target profile defined in `eprjphys.yaml` (default: 'pr-fast').",
+        description="CI signoff target profile.",
     )
     base_board: str | None = Field(
         default=None,
-        description="Optional baseline PCB path for semantic and physics ECN regression checks.",
+        description="Baseline PCB path for ECN regression checks.",
     )
     repo_root: str | None = Field(
         default=None,
-        description="Optional HardwareRepo root directory for ledger recording and ref diffs.",
+        description="HardwareRepo root directory.",
     )
     base_ref: str | None = Field(
         default=None,
-        description="Optional baseline HardwareRepo commit ID, branch, or tag.",
+        description="Baseline commit, branch, or tag.",
     )
     commit_id: str | None = Field(
         default=None,
-        description="Optional HardwareRepo commit ID to attach the CI signoff badge to.",
+        description="Commit ID to attach signoff badge to.",
     )
     out_dir: str | None = Field(
         default=None,
-        description="Optional directory to emit SARIF, JUnit XML, PR comment, and visual diff.",
+        description="Output directory for CI report files.",
     )
     write_visual_diff: bool = Field(
         default=False,
-        description="Render an offline 2D visual diff HTML artifact when a baseline is present.",
+        description="Write 2D visual diff HTML.",
     )
     write_sarif: bool = Field(
         default=False,
-        description="Include SARIF 2.1.0 report output.",
+        description="Write SARIF 2.1.0 report.",
     )
     write_junit: bool = Field(
         default=False,
-        description="Include JUnit XML test suite output.",
+        description="Write JUnit XML report.",
     )
     write_pr_comment: bool = Field(
         default=False,
-        description="Include Markdown PR signoff summary output.",
+        description="Write Markdown PR summary.",
     )
     host_drc: HostDrc | None = Field(
         default=None,
-        description="Optional native EDA DRC evidence payload from `eprjphys_workbench_drc`.",
+        description="Native host DRC payload.",
     )
     intent_path: str | None = Field(
-        None, description="Complete power intent YAML instead of inline intent."
+        None, description="Power-intent YAML path (exclusive with intent)."
     )
     intent: GateIntent | None = Field(
         default=None,
-        description="Inline rail and device settings instead of intent_path.",
+        description="Inline rail/device settings (exclusive with intent_path).",
     )
     rule_overrides: RuleOverrides | None = Field(
         default=None,
-        description="Optional rule threshold overrides.",
+        description="Rule threshold overrides.",
     )
     layout_limits: LayoutLimits | None = Field(
         default=None,
-        description="Optional layout limit overrides.",
+        description="Layout limit overrides.",
     )
     require_full_signoff: bool = Field(
         default=False,
-        description="Fail signoff when native host DRC or full physics evidence is incomplete.",
+        description="Fail if host DRC or full physics evidence is missing.",
     )
     limit: int = Field(
         default=20,
         ge=1,
         le=200,
-        description="Maximum number of top findings included inline (1..200).",
+        description="Max inline findings.",
     )
 
 
@@ -323,60 +323,60 @@ class GateFindingsRequest(ResultDetailMixin):
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Path to the HardwareRepo directory.",
+        description="HardwareRepo root directory.",
     )
     commit_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional commit ID or ref.",
+        description="Commit ID or ref.",
     )
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional archived CI report blob ID.",
+        description="CI report blob ID.",
     )
     target: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional CI target profile filter.",
+        description="CI target filter.",
     )
     job_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Active in-memory CI job ID on the connected bridge daemon.",
+        description="Active CI job ID.",
     )
     cursor: str | None = Field(
         default=None,
-        description="Opaque pagination cursor returned in `nextCursor`.",
+        description="Continuation cursor.",
     )
     offset: int = Field(
         default=0,
         ge=0,
-        description="0-based item offset when `cursor` is omitted.",
+        description="0-based item offset.",
     )
     limit: int = Field(
         default=25,
         ge=1,
         le=200,
-        description="Maximum number of findings to return per page (1..200).",
+        description="Max findings per page.",
     )
     stage: str | None = Field(
         default=None,
         min_length=1,
-        description="Filter findings by CI pipeline stage name.",
+        description="CI stage filter.",
     )
     severity: str | None = Field(
         default=None,
         min_length=1,
-        description="Filter findings by severity level.",
+        description="Severity filter.",
     )
     blocking: bool | None = Field(
         default=None,
-        description="Filter findings by `blocks_signoff` boolean flag.",
+        description="Filter by blocks_signoff.",
     )
     waived: bool | None = Field(
         default=None,
-        description="When true, page through `waived_findings` instead of active `findings`.",
+        description="Read waived_findings when true.",
     )
 
 
@@ -398,52 +398,52 @@ class GateRegressionRequest(ResultDetailMixin):
     repo_root: str = Field(
         ...,
         min_length=1,
-        description="Path to the HardwareRepo directory for the head CI report.",
+        description="Head HardwareRepo root.",
     )
     commit_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional head commit ID or ref (defaults to latest CI record).",
+        description="Head commit ID or ref.",
     )
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional head CI report blob ID.",
+        description="Head CI report ID.",
     )
     target: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional CI target profile filter.",
+        description="CI target filter.",
     )
     base_ref: str | None = Field(
         default=None,
         min_length=1,
-        description="Baseline commit ID or ref to compare against.",
+        description="Baseline commit ID or ref.",
     )
     base_report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Baseline CI report blob ID to compare against.",
+        description="Baseline CI report ID.",
     )
     base_repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional separate HardwareRepo path containing the baseline report.",
+        description="Separate baseline HardwareRepo root.",
     )
     cursor: str | None = Field(
         default=None,
-        description="Opaque pagination cursor returned in `nextCursor`.",
+        description="Continuation cursor.",
     )
     offset: int = Field(
         default=0,
         ge=0,
-        description="0-based finding-change offset when `cursor` is omitted.",
+        description="0-based delta offset.",
     )
     limit: int = Field(
         default=25,
         ge=1,
         le=200,
-        description="Maximum number of added/removed finding deltas per page (1..200).",
+        description="Max finding deltas per page.",
     )
 
 

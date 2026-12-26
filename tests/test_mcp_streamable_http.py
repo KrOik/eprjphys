@@ -4,10 +4,10 @@ import io
 import json
 import os
 import pathlib
-import secrets
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +21,8 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.message import SessionMessage
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, HEADER_MISMATCH, PROTOCOL_VERSION_META_KEY
+from mcp_types.version import LATEST_MODERN_VERSION
 from pydantic import Field
 
 from conftest import STANDARD_TOOL_NAMES
@@ -35,7 +37,6 @@ from eprjphys.mcp.middleware import ToolCallContext
 from eprjphys.mcp.resources import SYSTEM_STATUS_URI
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas import TargetRoutingMixin
-from eprjphys.mcp.session_binding import SESSION_HEADER
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
 from eprjphys.mcp.toolsets import (
     DYNAMIC_DISCOVERY_TOOL_NAMES,
@@ -269,24 +270,14 @@ async def test_streamable_http_post_get_sse_notifications_and_delete(
             assert sanity_res.structured_content == {"ok": True, "label": "VDD_1V8", "steps": 3}
             assert len(progress_events) >= 1
 
-            # Enabling 'power' triggers notifications/tools/list_changed over GET /mcp SSE stream!
-            await anyio.sleep(0.05)  # allow background GET SSE stream setup
-            enable_res = await session.call_tool(
-                KIT_TOOLS_NAME,
-                {"action": "enable", "toolsets": ["power"]},
+            assert not init_res.capabilities.tools.list_changed
+            power_res = await session.call_tool(
+                "eprjphys_kit_read",
+                {"name": "eprjphys_power_solve", "arguments": {"label": "VDD_CORE"}},
             )
-            assert enable_res.is_error is False
-
-            with anyio.move_on_after(2.0):
-                while not any(
-                    n.method == "notifications/tools/list_changed" for n in received_notifications
-                ):
-                    await anyio.sleep(0.03)
-            assert any(
+            assert not any(
                 n.method == "notifications/tools/list_changed" for n in received_notifications
             )
-
-            power_res = await session.call_tool("eprjphys_power_solve", {"label": "VDD_CORE"})
             assert power_res.is_error is False
             assert power_res.structured_content == {"ok": True, "solved_rail": "VDD_CORE"}
 
@@ -495,18 +486,13 @@ async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
                 assert res.structured_content == {"ok": True, "label": "TUNNEL_RAIL", "steps": 2}
 
                 await anyio.sleep(0.05)
-                en = await session.call_tool(
-                    KIT_TOOLS_NAME,
-                    {"action": "enable", "toolsets": ["power"]},
+                reply = await session.call_tool(
+                    "eprjphys_kit_read", {"name": "eprjphys_power_solve", "arguments": {}}
                 )
-                assert en.is_error is False
-
-                with anyio.move_on_after(2.0):
-                    while not any(
-                        n.method == "notifications/tools/list_changed" for n in notifications
-                    ):
-                        await anyio.sleep(0.03)
-                assert any(n.method == "notifications/tools/list_changed" for n in notifications)
+                assert not reply.is_error
+                assert not any(
+                    n.method == "notifications/tools/list_changed" for n in notifications
+                )
 
             # Closing client_out_send closes c2t_pipe -> tunnel exits cleanly & releases lease!
             await client_out_send.aclose()
@@ -567,7 +553,7 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
 
         # 2. Subprocess `eprjphys mcp stdio --port <port> --no-auto-start`
         #    against the SAME running default daemon exposes only the discovery tools,
-        #    unlocks `power`, and reports the same abi_fingerprint!
+        #    calls an on-demand tool, and reports the same abi_fingerprint!
         repo_src = str(pathlib.Path(__file__).resolve().parents[1] / "src")
         env = dict(os.environ)
         existing_pp = env.get("PYTHONPATH", "")
@@ -598,21 +584,36 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
                     await dyn_session.discover()
                 else:
                     await dyn_session.initialize()
-            initial_tools = {t.name for t in (await dyn_session.list_tools()).tools}
+            initial_list = await dyn_session.list_tools()
+            wire = initial_list.model_dump_json(by_alias=True, exclude_none=True)
+            assert len(wire.encode("utf-8")) <= 11_000
+            initial_tools = {t.name for t in initial_list.tools}
             assert initial_tools == DYNAMIC_DISCOVERY_TOOL_NAMES
             assert KIT_TOOLS_NAME in initial_tools
 
-            unlock = await dyn_session.call_tool(
-                KIT_TOOLS_NAME,
-                {"action": "enable", "toolsets": ["power"]},
+            # A host with a frozen registry needs no enable, schema resource,
+            # list-changed notification or second tools/list to reach a real handler.
+            found = await dyn_session.call_tool(KIT_TOOLS_NAME, {"query": "engine metrics"})
+            assert not found.is_error
+            (match,) = found.structured_content["matches"]
+            assert match["name"] == "eprjphys_engine_metrics" and match["name"] not in initial_tools
+            assert match["call_via"] in initial_tools
+            assert "limit" in match["input_schema"]["properties"]
+            metrics = await dyn_session.call_tool(
+                match["call_via"], {"name": match["name"], "arguments": {"limit": 1}}
             )
-            assert unlock.is_error is False
-            after_tools = {t.name for t in (await dyn_session.list_tools()).tools}
-            assert after_tools == initial_tools | {
-                t.name for t in std_tools if t.name.startswith("eprjphys_power_")
-            }
-            assert "eprjphys_power_solve" in after_tools
+            assert not metrics.is_error and metrics.structured_content["ok"]
+            impedance = await dyn_session.call_tool(
+                "eprjphys_kit_read",
+                {
+                    "name": "eprjphys_signal_impedance",
+                    "arguments": {"calc_width_mm": 0.2, "stackup_preset": "JLC04161H-7628"},
+                },
+            )
+            assert not impedance.is_error
+            assert impedance.structured_content["calculator_mode"] == "calculate"
 
+            assert {t.name for t in (await dyn_session.list_tools()).tools} == initial_tools
             dyn_status = await dyn_session.read_resource(SYSTEM_STATUS_URI)
             dyn_status_json = json.loads(dyn_status.contents[0].text)
             assert dyn_status_json["abi_fingerprint"] == daemon_abi
@@ -623,39 +624,147 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
         thread.join(timeout=5.0)
 
 
-@pytest.mark.anyio
-async def test_modern_http_dynamic_sessions_require_isolated_bindings(
-    tmp_path: pathlib.Path,
-) -> None:
+def test_modern_first_post_can_call_a_tool_without_discovery(tmp_path: pathlib.Path) -> None:
     with running_bridge_with_mcp(tmp_path, dynamic_toolsets=True) as bridge:
         url = f"http://127.0.0.1:{bridge.port}/mcp"
-        first = secrets.token_hex(32)
-        second = secrets.token_hex(32)
-        for index, key in enumerate((None, first, second, first)):
-            headers = {SESSION_HEADER: key} if key else {}
+        name = "eprjphys_kit_read"
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": LATEST_MODERN_VERSION,
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": name,
+        }
+        rpc = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": {"name": "eprjphys_power_solve", "arguments": {}},
+                "_meta": {
+                    PROTOCOL_VERSION_META_KEY: LATEST_MODERN_VERSION,
+                    CLIENT_CAPABILITIES_META_KEY: {},
+                },
+            },
+        }
+        body = json.dumps(rpc).encode()
+        code, response_headers, data = _no_proxy_open(
+            urllib.request.Request(url, data=body, headers=headers)
+        )
+        assert code == 200 and "mcp-session-id" not in response_headers
+        assert json.loads(data)["result"]["structuredContent"]["solved_rail"] == "VCC"
+
+        # The SDK must still reject a routing header inconsistent with the RPC body.
+        headers["Mcp-Name"] = "eprjphys_board_validate"
+        code, _, data = _no_proxy_open(urllib.request.Request(url, data=body, headers=headers))
+        assert code == 400 and json.loads(data)["error"]["code"] == HEADER_MISMATCH
+
+
+@pytest.mark.anyio
+async def test_registry_http_without_session_headers_supports_compact_and_static_catalogs(
+    tmp_path: pathlib.Path,
+) -> None:
+    descriptor = pathlib.Path(__file__).resolve().parents[1] / "server.json"
+    transport = next(
+        pkg["transport"]
+        for pkg in json.loads(descriptor.read_text("utf-8"))["packages"]
+        if pkg["transport"]["type"] == "streamable-http"
+    )
+    assert "headers" not in transport
+    path = urllib.parse.urlsplit(transport["url"]).path
+    assert path == "/mcp"
+    # Even an existing daemon with dynamic discovery enabled must work for a
+    # client using only the registry URL or a previously exported bare URL.
+    with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path, quiet=True) as bridge:
+        thread = threading.Thread(target=bridge.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            for endpoint in (path, "/mcp/dynamic", "/mcp/static"):
+                compact = endpoint != "/mcp/static"
+                url = f"http://127.0.0.1:{bridge.port}{endpoint}"
+                async with (
+                    streamable_http_client(url) as streams,
+                    ClientSession(*streams) as session,
+                ):
+                    discovery = await session.discover()
+                    assert discovery.capabilities.tools.list_changed is False
+                    assert "action=enable" not in (discovery.instructions or "")
+                    listing = await session.list_tools()
+                    listed = listing.tools
+                    if compact:
+                        wire = listing.model_dump_json(by_alias=True, exclude_none=True)
+                        assert len(wire.encode("utf-8")) <= 11_000
+                    assert {t.name for t in listed} == (
+                        DYNAMIC_DISCOVERY_TOOL_NAMES if compact else STANDARD_TOOL_NAMES
+                    )
+                    kit = next(t for t in listed if t.name == KIT_TOOLS_NAME)
+                    assert kit.annotations.read_only_hint
+                    fields = kit.input_schema["properties"]
+                    assert fields["action"]["const"] == "list" and "toolsets" not in fields
+                    schema = await session.read_resource(
+                        f"eprjphys://schemas/{KIT_TOOLS_NAME}/input"
+                    )
+                    assert json.loads(schema.contents[0].text) == kit.input_schema
+                    target = "eprjphys_engine_metrics"
+                    if compact:
+                        found = await session.call_tool(KIT_TOOLS_NAME, {"query": target})
+                        (match,) = found.structured_content["matches"]
+                        assert match["call_via"] == "eprjphys_kit_read"
+                        assert "limit" in match["input_schema"]["properties"]
+                        blocked_write = await session.call_tool(
+                            match["call_via"], {"name": "eprjphys_vcs_commit", "arguments": {}}
+                        )
+                        assert blocked_write.is_error
+                        assert blocked_write.structured_content["error_code"] == (
+                            "INVALID_DISPATCH_TARGET"
+                        )
+                        metrics = await session.call_tool(
+                            match["call_via"], {"name": target, "arguments": {"limit": 1}}
+                        )
+                        denied = await session.call_tool(
+                            KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["power"]}
+                        )
+                        assert denied.is_error
+                        assert denied.structured_content["error_code"] == "INVALID_ARGUMENT"
+                    else:
+                        metrics = await session.call_tool(target, {})
+                    assert not metrics.is_error
+                    assert metrics.structured_content["dynamic_toolsets"] is compact
+                    status = await session.read_resource(SYSTEM_STATUS_URI)
+                    state = json.loads(status.contents[0].text)
+                    assert state["dynamic_toolsets"] is compact
+                    assert "power" in state["active_toolsets"]
+                    result = await session.call_tool(KIT_TOOLS_NAME, {"query": "power solve"})
+                    assert result.structured_content["dynamic_toolsets"] is compact
+                    assert result.structured_content["visible_tool_count"] == len(listed)
+                    assert result.structured_content["matches"][0]["visible"] is not compact
+                    blocked = await session.call_tool("eprjphys_unsafe_check_eda_api", {})
+                    assert blocked.is_error
+                    assert blocked.structured_content["error_code"] == "UNSAFE_TOOLSET_DISABLED"
+                    assert (await session.list_tools()).tools == listed
+        finally:
+            bridge.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.anyio
+async def test_old_private_header_cannot_change_catalog(tmp_path: pathlib.Path) -> None:
+    with running_bridge_with_mcp(tmp_path, dynamic_toolsets=True) as bridge:
+        url = f"http://127.0.0.1:{bridge.port}/mcp"
+        for key in ("a" * 64, "b" * 64):
+            headers = {"X-EprjPhys-Mcp-Session": key}
             async with (
                 httpx2.AsyncClient(headers=headers, trust_env=False) as http,
                 streamable_http_client(url, http_client=http) as streams,
                 ClientSession(*streams) as session,
             ):
-                await session.discover()
-                names = {t.name for t in (await session.list_tools()).tools}
-                assert ("eprjphys_power_solve" in names) == (index == 3)
-                if key == second:
-                    assert "eprjphys_power_solve" not in names
-                    continue
-                changed = await session.call_tool(
-                    KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["power"]}
+                discovery = await session.discover()
+                assert not discovery.capabilities.tools.list_changed
+                tools = (await session.list_tools()).tools
+                assert "eprjphys_power_solve" not in {t.name for t in tools}
+                result = await session.call_tool(
+                    "eprjphys_kit_read", {"name": "eprjphys_power_solve", "arguments": {}}
                 )
-                assert changed.structured_content is not None
-                if key is None:
-                    assert changed.is_error
-                    assert changed.structured_content["error_code"] == "TOOLSET_SESSION_REQUIRED"
-                else:
-                    assert not changed.is_error
-                    assert "eprjphys_power_solve" in {
-                        t.name for t in (await session.list_tools()).tools
-                    }
-                    assert changed.structured_content["list_changed"] == (
-                        "eprjphys_power_solve" not in names
-                    )
+                assert not result.is_error
+                assert (await session.list_tools()).tools == tools

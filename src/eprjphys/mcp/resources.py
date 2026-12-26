@@ -14,7 +14,6 @@ import contextlib
 import json
 import re
 import urllib.parse
-from collections.abc import Callable
 from typing import Any
 
 import mcp.types as types
@@ -163,7 +162,7 @@ def list_static_and_cached_resources(runtime: McpRuntimeContext) -> list[types.R
             title="EprjPhys Daemon & Runtime Status",
             uri=SYSTEM_STATUS_URI,
             description=(
-                "Build/ABI fingerprint, active profile, session toolsets, artifact cache stats, "
+                "Build/ABI fingerprint, active profile, permitted toolsets, artifact cache stats, "
                 "and RED telemetry summary."
             ),
             mimeType=JSON_MIME_TYPE,
@@ -268,10 +267,8 @@ def list_resource_templates() -> list[types.ResourceTemplate]:
 
 def _build_system_status_payload(
     runtime: McpRuntimeContext,
-    request_ctx: Any,
     *,
     tool_catalog_hash: str,
-    active_toolsets_resolver: Callable[[Any], list[str]] | None = None,
 ) -> dict[str, Any]:
     build_info = get_build_info()
     bridge = runtime.bridge_server
@@ -295,11 +292,7 @@ def _build_system_status_payload(
             with contextlib.suppress(Exception):
                 scheduler_snapshot = scheduler.snapshot()
 
-    if active_toolsets_resolver is not None:
-        active_toolsets = active_toolsets_resolver(request_ctx)
-    else:
-        session_state = runtime.get_session_state(request_ctx)
-        active_toolsets = sorted(session_state.enabled_toolsets)
+    active_toolsets = sorted(runtime.catalog.permitted_toolsets(runtime)) if runtime.catalog else []
 
     payload: dict[str, Any] = {
         "ok": True,
@@ -392,9 +385,7 @@ def read_eprjphys_resource(
     uri: Any,
     *,
     runtime: McpRuntimeContext,
-    request_ctx: Any = None,
     tool_catalog_hash: str = "",
-    active_toolsets_resolver: Callable[[Any], list[str]] | None = None,
 ) -> types.ReadResourceResult:
     """Resolve an `eprjphys://...` URI and return `mcp.types.ReadResourceResult`."""
     uri_str = str(uri).strip()
@@ -413,9 +404,7 @@ def read_eprjphys_resource(
     if authority == "system" and raw_path.rstrip("/") == "status":
         payload = _build_system_status_payload(
             runtime,
-            request_ctx,
             tool_catalog_hash=tool_catalog_hash,
-            active_toolsets_resolver=active_toolsets_resolver,
         )
     elif authority == "peers" and raw_path.rstrip("/") == "online":
         payload = _build_peers_online_payload(runtime)
@@ -423,13 +412,21 @@ def read_eprjphys_resource(
         name, _, kind = raw_path.partition("/")
         catalog = runtime.catalog
         tool = catalog.get(name) if catalog is not None and kind == "input" else None
-        if tool is None or not catalog.is_permitted_by_runtime(tool, runtime):
+        dynamic = runtime.dynamic_toolsets
+        if catalog and dynamic and kind == "input" and name in catalog.dispatch_tools:
+            payload = catalog.dispatch_tools[name].input_schema
+        elif (
+            tool is not None
+            and catalog is not None
+            and catalog.is_permitted_by_runtime(tool, runtime)
+        ):
+            payload = tool.public_input_schema(runtime.profile)
+        else:
             raise MCPError(
                 code=types.INVALID_PARAMS,
                 message="Input schema not available in this profile.",
                 data={"uri": uri_str, "error_code": "SCHEMA_NOT_FOUND"},
             )
-        payload = tool.public_input_schema(runtime.profile)
     elif authority == "boards":
         segments = raw_path.split("/", 2)
         if len(segments) == 2 and segments[1] == "summary" and segments[0]:

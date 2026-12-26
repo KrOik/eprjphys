@@ -70,19 +70,20 @@ def rpc(server, tool, *, dynamic=False, **args):
             ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
         ):
             await session.initialize()
+            name = "eprjphys_" + tool
             if dynamic:
-                enabled = await session.call_tool(
-                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["workbench"]}
-                )
-                assert not enabled.is_error, enabled
-            res = await session.call_tool("eprjphys_" + tool, args)
+                found = await session.call_tool("eprjphys_kit_tools", {"query": name})
+                via = found.structured_content["matches"][0].get("call_via")
+                if via:
+                    name, args_for_call = via, {"name": name, "arguments": args}
+                else:
+                    args_for_call = args
+            else:
+                args_for_call = args
+            res = await session.call_tool(name, args_for_call)
             payload = parse_call_tool_dict(res)
             spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
-            if (
-                not res.is_error
-                and payload.get("truncated") is True
-                and isinstance(spill_uri, str)
-            ):
+            if not res.is_error and payload.get("truncated") is True and isinstance(spill_uri, str):
                 art = await session.read_resource(spill_uri)
                 if art.contents:
                     raw = getattr(art.contents[0], "text", "")
@@ -106,11 +107,23 @@ def saved(server):
 def test_encrypted_savepoint_and_review_probes(bridge):
     data = saved(bridge)
     selector = dict(board_ref=data["board_ref"], repo_root=data["repo_root"])
-    first = rpc(bridge, "workbench_transaction", **selector, expected_head="unborn",
-                message="round 1", review={"rise_ps": 480})
+    first = rpc(
+        bridge,
+        "workbench_transaction",
+        **selector,
+        expected_head="unborn",
+        message="round 1",
+        review={"rise_ps": 480},
+    )
     assert first["ok"] and first["created"] and first["report_id"], first
-    second = rpc(bridge, "workbench_transaction", **selector, expected_head=first["commit_id"],
-                 message="repeat", review={"rise_ps": 480})
+    second = rpc(
+        bridge,
+        "workbench_transaction",
+        **selector,
+        expected_head=first["commit_id"],
+        message="repeat",
+        review={"rise_ps": 480},
+    )
     assert second["reused"] and second["commit_id"] == first["commit_id"]
     for action in ("signal_exposure", "board_hazards"):
         report = rpc(bridge, action, board_ref=data["board_ref"], config={"limit": 2})
@@ -409,6 +422,7 @@ def test_panel_heartbeat_to_shared_engine(bridge):
         finally:
             if proc.poll() is None:
                 proc.terminate()
+
 
 def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
     path = ROOT / "src/eprjphys/demo/eprjphys_demo.epro2"
@@ -797,7 +811,8 @@ def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
 def test_background_pcb_review_without_panel(bridge, tmp_path):
     """Run the real extension entry against an isolated daemon and fixture PCB."""
     js = tmp_path / "host.cjs"
-    js.write_text("""
+    js.write_text(
+        """
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const [entry, board, endpoint] = process.argv.slice(2);
@@ -825,14 +840,23 @@ process.stdin.once('data',async () => {
   console.log(exportsRead);
   process.exit(0);
 });
-""", encoding="utf8")
+""",
+        encoding="utf8",
+    )
     ext = ROOT / "jlc-extension"
     manifest = json.loads((ext / "extension.json").read_text("utf8"))
     assert manifest["activationEvents"]["onStartupFinished"]
     with subprocess.Popen(
-        ["node", str(js), str(ext / "dist/index.js"), str(BOARD),
-         f"http://127.0.0.1:{bridge.server_port}"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        [
+            "node",
+            str(js),
+            str(ext / "dist/index.js"),
+            str(BOARD),
+            f"http://127.0.0.1:{bridge.server_port}",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as child:
         try:
@@ -842,14 +866,17 @@ process.stdin.once('data',async () => {
             assert len(peers) == 1 and peers[0]["is_ready"], peers
             peer = peers[0]
             assert peer["background"] and "mirror" in peer["actions"]
-            target = dict(target_client_id=peer["client_id"], target_document_uuid="pcb_mini2",
-                          project_uuid="project1")
+            target = dict(
+                target_client_id=peer["client_id"],
+                target_document_uuid="pcb_mini2",
+                project_uuid="project1",
+            )
             identity = rpc(bridge, "workbench_current", **target)
             assert identity["ok"] and identity["document_uuid"] == "pcb_mini2", identity
             blocked = rpc(bridge, "workbench_rules", dynamic=True, **target)
             assert blocked["error_code"] == "PANEL_REQUIRED", blocked
             data = rpc(bridge, "workbench_sync", dynamic=True, **target)
-            assert data["ok"] and data["board_ref"] and "board_token" not in data, data
+            assert data["ok"] and data["board_ref"] and data["board_token"], data
             validation = rpc(bridge, "board_validate", dynamic=True, board_ref=data["board_ref"])
             assert validation["valid_parse"], validation
         finally:
@@ -860,14 +887,20 @@ process.stdin.once('data',async () => {
 
 
 def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
-    session = dict(IDENTITY, client_id="warming", document_type="pcb", is_ready=False,
-                   workbench_protocol=1)
+    session = dict(
+        IDENTITY, client_id="warming", document_type="pcb", is_ready=False, workbench_protocol=1
+    )
     post(bridge, "/api/v1/sessions/register", session)
     beat = "/api/v1/sessions/heartbeat"
     post(bridge, beat, session)
     with ThreadPoolExecutor(1) as pool:
-        task = pool.submit(rpc, bridge, "workbench_current", target_client_id="warming",
-                           target_document_uuid=IDENTITY["document_uuid"])
+        task = pool.submit(
+            rpc,
+            bridge,
+            "workbench_current",
+            target_client_id="warming",
+            target_document_uuid=IDENTITY["document_uuid"],
+        )
         time.sleep(0.4)
         session["is_ready"] = True
         for _ in range(50):
@@ -885,7 +918,8 @@ def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
 def test_host_handoff_switch_and_reconnect(tmp_path):
     js = tmp_path / "handoff.cjs"
-    js.write_text("""
+    js.write_text(
+        """
 const assert = require('node:assert/strict');
 const source = require('node:fs').readFileSync(process.argv[2], 'utf8');
 let tick, presence, close, command, exported=0, uploaded=0, reply;
@@ -941,23 +975,28 @@ const host = new Function('eda','setTimeout','clearTimeout',source+
   assert.equal(live.size,0);
   await host.deactivate();
 })().catch(e=>{console.error(e);process.exitCode=1;});
-""", encoding="utf8")
+""",
+        encoding="utf8",
+    )
     subprocess.run(
         ["node", str(js), str(ROOT / "jlc-extension/dist/index.js")],
-        check=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=True,
+        timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
 def test_compact_mirror_preserves_followup_and_audit_access(bridge):
     data = rpc(bridge, "workbench_sync", gateway_export=str(BOARD), **IDENTITY)
-    assert set(data) == {"ok", "filename", "status", "board_ref"}, data
+    assert set(data) == {"ok", "filename", "status", "board_ref", "board_token"}, data
     assert data["status"]["head_commit_id"] is None
     assert data["status"]["state"] == "untracked"
     ref = data["board_ref"]
+    tok = data["board_token"]
     assert rpc(bridge, "board_validate", board_ref=ref)["valid_parse"]
-    assert rpc(bridge, "workbench_history", board_ref=ref)["ok"]
+    assert rpc(bridge, "workbench_history", board_ref=ref)["board_token"] == tok
     compact = rpc(bridge, "workbench_workspace", board_ref=ref)
-    assert compact["board_path"] and compact["repo_root"] and "board_token" not in compact
+    assert compact["board_path"] and compact["repo_root"] and compact["board_token"] == tok
     full = rpc(bridge, "workbench_workspace", board_ref=ref, response_detail="full")
     assert full["board_ref"] == ref and full["board_token"] and full["geometry_hash"]
     assert full["status"]["source_sha256"] and full["status"]["canonical_sha256"]
@@ -976,14 +1015,35 @@ def test_revision_detail_does_not_hide_risks_or_change_domain_record():
 
     tool = "eprjphys_workbench_sync"
     locks = [{"owner": "another editor", "target": "PCB1.epro2"}]
-    status = dict(state="metadata_only_change", head_commit_id="abc", branch="main",
-                  active_locks=locks, all_locks=locks, initialized=True, canonical_changed=False,
-                  raw_changed=True, source_sha256="x"*64, warning="review required")
-    raw = dict(ok=True, board_ref="c_123", filename="PCB1.epro2", status=status,
-               repo_root="private", board_token="t"*64, geometry_hash="g"*64)
+    status = dict(
+        state="metadata_only_change",
+        head_commit_id="abc",
+        branch="main",
+        active_locks=locks,
+        all_locks=locks,
+        initialized=True,
+        canonical_changed=False,
+        raw_changed=True,
+        source_sha256="x" * 64,
+        warning="review required",
+    )
+    raw = dict(
+        ok=True,
+        board_ref="c_123",
+        filename="PCB1.epro2",
+        status=status,
+        repo_root="private",
+        board_token="t" * 64,
+        geometry_hash="g" * 64,
+    )
     brief = result_view(tool, raw, "compact")
-    assert brief["status"] == dict(state="metadata_only_change", head_commit_id="abc",
-                                   branch="main", active_locks=locks, warning="review required")
+    assert brief["status"] == dict(
+        state="metadata_only_change",
+        head_commit_id="abc",
+        branch="main",
+        active_locks=locks,
+        warning="review required",
+    )
     assert "source_sha256" in status and "all_locks" in status
     assert result_view(tool, raw, "full") is raw
     error = dict(raw, ok=False, error_code="STALE_BOARD")

@@ -11,7 +11,6 @@ import contextlib
 import hashlib
 import json
 import queue
-import re
 import select
 import socket
 import threading
@@ -37,7 +36,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.mcp.context import PCB_PROBES_PROFILE
-from eprjphys.mcp.session_binding import SESSION_HEADER, current_session_binding
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
 from eprjphys.server.build_info import get_abi_fingerprint
 
@@ -142,12 +140,8 @@ class LoopbackOriginGuardMiddleware:
         peer = scope.get("client")
         headers = scope.get("headers", ())
         client_ids = [v for k, v in headers if k.lower() == b"x-eprjphys-client-id"]
-        session_key = SESSION_HEADER.lower().encode("ascii")
-        secrets = [v for k, v in headers if k.lower() == session_key]
         invalid_source = (
-            len(secrets) > 1
-            or any(not re.fullmatch(rb"[0-9a-fA-F]{64}", v) for v in secrets)
-            or not peer
+            not peer
             or peer[0] not in ALLOWED_LOOPBACK_HOSTNAMES
             or any(
                 k.lower() in (b"forwarded", b"x-forwarded-for", b"x-forwarded-host")
@@ -212,19 +206,10 @@ class LoopbackOriginGuardMiddleware:
             [v.hex() for v in client_ids],
             vault_key_fingerprint(),
         ]
-        binding = hashlib.sha256(
-            json.dumps(source).encode() + (secrets[0] if secrets else b"")
-        ).hexdigest()
+        binding = hashlib.sha256(json.dumps(source).encode()).hexdigest()
         if scope.get("user") is None:
             scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=binding, scopes=[]))
-        if secrets:
-            # Never forward the session credential to business handlers or SDK logs.
-            scope["headers"] = [(k, v) for k, v in headers if k.lower() != session_key]
-        token = current_session_binding.set(binding if secrets else None)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            current_session_binding.reset(token)
+        await self.app(scope, receive, send)
 
 
 def default_loopback_transport_security() -> TransportSecuritySettings:

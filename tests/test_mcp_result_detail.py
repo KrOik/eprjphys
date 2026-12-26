@@ -29,8 +29,22 @@ def test_mirror_both_channels_and_artifact():
     result, artifact = apply_payload_budget_guardrail(runtime, tool, raw)
     assert artifact is None
     assert json.loads(result.content[0].text) == result.structured_content
-    assert "board_token" not in result.structured_content
+    assert result.structured_content["board_token"] == raw["board_token"]
+    assert "repo_root" not in result.structured_content
+    assert "board_path" not in result.structured_content
     assert "source_sha256" not in result.structured_content["status"]
+    for companion in (
+        "eprjphys_workbench_workspace",
+        "eprjphys_workbench_current",
+        "eprjphys_workbench_drc",
+        "eprjphys_workbench_history",
+    ):
+        comp_view = result_view(companion, {**raw, "id": "rpc_1"}, "compact")
+        assert comp_view["board_token"] == raw["board_token"]
+        assert "id" not in comp_view or companion not in {
+            "eprjphys_workbench_current",
+            "eprjphys_workbench_drc",
+        }
     full, artifact = apply_payload_budget_guardrail(runtime, tool, raw, response_detail="full")
     assert full.structured_content["truncated"] and runtime.artifacts.get_payload(artifact) == raw
     raw["warnings"] = ["review" * 100]

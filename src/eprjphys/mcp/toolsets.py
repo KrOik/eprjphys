@@ -14,6 +14,7 @@ from typing import Any, Self
 
 import mcp.types as types
 from mcp.server import InitializationOptions, NotificationOptions, Server, ServerRequestContext
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys import __version__
 from eprjphys.mcp.context import (
@@ -21,7 +22,8 @@ from eprjphys.mcp.context import (
     McpRuntimeContext,
     McpSessionState,
 )
-from eprjphys.mcp.middleware import get_correlation_id
+from eprjphys.mcp.dispatch import DISPATCH_NAMES, dispatch_name, make_dispatch_tools
+from eprjphys.mcp.middleware import apply_payload_budget_guardrail, get_correlation_id
 from eprjphys.mcp.resources import (
     list_resource_templates,
     list_static_and_cached_resources,
@@ -37,6 +39,7 @@ DYNAMIC_DISCOVERY_TOOL_NAMES: frozenset[str] = frozenset(
         "eprjphys_kit_doctor",
         KIT_ARTIFACT_NAME,
         KIT_TOOLS_NAME,
+        *DISPATCH_NAMES,
         "eprjphys_workbench_peers",
         "eprjphys_workbench_current",
         "eprjphys_board_validate",
@@ -46,27 +49,29 @@ DYNAMIC_DISCOVERY_TOOL_NAMES: frozenset[str] = frozenset(
 DEFAULT_MCP_INSTRUCTIONS: str = (
     "Keep recommendations read-only. Use one authorized writer per edit. "
     "Check uncertain writes before retrying. Refresh refs after edits. "
-    "Use inline argument docs. For hidden tools read eprjphys://schemas/{tool}/input. "
+    "Call listed tools directly. For arguments see eprjphys://schemas/{tool}/input. "
     "Check summaries first. Read only needed eprjphys://artifacts/ slices or chunks."
 )
 
 DYNAMIC_INSTRUCTIONS = (
-    " Search eprjphys_kit_tools(query=task), then action=enable with toolsets "
-    "and refresh tools/list. Use eprjphys_kit_artifact if resources are unavailable."
+    " Search eprjphys_kit_tools(query=task). Use the returned call_via with name alone for "
+    "the schema or name and arguments to run. No enable or list refresh needed."
 )
 
 
 class ToolsetCatalog:
-    """Registry of `RegisteredTool` entries with profile and session-level toolset filtering."""
+    """Registry of `RegisteredTool` entries with profile and fixed catalog filtering."""
 
     def __init__(self, tools: Iterable[RegisteredTool] = ()) -> None:
         self._tools: dict[str, RegisteredTool] = {}
+        self._dispatch_by_target: dict[str, str] = {}
+        self.dispatch_tools: dict[str, types.Tool] = {}
         self._cached_hash: str | None = None
         for tool in tools:
             self.register(tool)
 
     def register(self, tool: RegisteredTool) -> None:
-        if tool.name in self._tools:
+        if tool.name in self._tools or tool.name in DISPATCH_NAMES:
             raise ValueError(f"Duplicate tool registered in catalog: {tool.name}")
         self._tools[tool.name] = tool
         self._cached_hash = None
@@ -83,8 +88,37 @@ class ToolsetCatalog:
         return self._tools.get(name)
 
     def get_input_schema(self, name: str) -> dict[str, Any] | None:
+        if name in self.dispatch_tools:
+            return self.dispatch_tools[name].input_schema
         tool = self._tools.get(name)
         return tool.input_schema if tool is not None else None
+
+    def configure_dispatch(self, runtime: McpRuntimeContext) -> None:
+        # Transport adapters are not domain commands or executable macro steps.
+        self._dispatch_by_target = {
+            tool.name: dispatch_name(tool)
+            for tool in self._tools.values()
+            if self.is_permitted_by_runtime(tool, runtime)
+            and tool.name not in DYNAMIC_DISCOVERY_TOOL_NAMES
+        }
+        self.dispatch_tools = make_dispatch_tools(self._dispatch_by_target)
+
+    def call_via(self, tool: RegisteredTool) -> str | None:
+        """Only route names advertised by the adapter, in this catalog."""
+        return self._dispatch_by_target.get(tool.name)
+
+    def listed_tools(self, runtime: McpRuntimeContext) -> list[types.Tool]:
+        tools = [
+            tool.to_mcp_tool(runtime.profile, documented=True)
+            for tool in self.visible_tools(runtime)
+        ]
+        if runtime.dynamic_toolsets:
+            for tool in tools:
+                if tool.name == KIT_TOOLS_NAME:
+                    # Keep the optional catalog report schema off the compact wire.
+                    tool.output_schema = None
+            tools.extend(self.dispatch_tools.values())
+        return tools
 
     def is_permitted_by_runtime(self, tool: RegisteredTool, runtime: McpRuntimeContext) -> bool:
         """Check static server-level gates (`--profile` and `--enable-unsafe`)."""
@@ -94,45 +128,13 @@ class ToolsetCatalog:
             return PCB_PROBES_PROFILE in tool.meta.profiles or tool.name in PCB_PROBES_TOOL_NAMES
         return runtime.profile in tool.meta.profiles
 
-    def is_visible_in_session(
-        self,
-        tool: RegisteredTool,
-        runtime: McpRuntimeContext,
-        request_ctx: Any = None,
-    ) -> bool:
-        """Check whether `tool` is currently visible to `request_ctx`."""
-        if not self.is_permitted_by_runtime(tool, runtime):
-            return False
-        enabled = (
-            runtime.get_session_state(request_ctx).enabled_toolsets
-            if runtime.dynamic_toolsets
-            else None
-        )
-        return self.is_active(tool, enabled)
-
-    @staticmethod
-    def is_active(tool: RegisteredTool, enabled: frozenset[str] | None) -> bool:
-        """Apply a session snapshot to a runtime-permitted tool (None means static mode)."""
-        return (
-            enabled is None
-            or tool.meta.toolset in enabled
-            or tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES
-        )
-
-    def visible_tools(
-        self,
-        runtime: McpRuntimeContext,
-        request_ctx: Any = None,
-    ) -> list[RegisteredTool]:
-        enabled = (
-            runtime.get_session_state(request_ctx).enabled_toolsets
-            if runtime.dynamic_toolsets
-            else None
-        )
+    def visible_tools(self, runtime: McpRuntimeContext) -> list[RegisteredTool]:
+        """The listing depends only on the configured profile and catalog mode."""
         return [
             tool
             for tool in self._tools.values()
-            if self.is_permitted_by_runtime(tool, runtime) and self.is_active(tool, enabled)
+            if self.is_permitted_by_runtime(tool, runtime)
+            and (not runtime.dynamic_toolsets or tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES)
         ]
 
     def permitted_toolsets(self, runtime: McpRuntimeContext) -> dict[str, list[RegisteredTool]]:
@@ -143,18 +145,6 @@ class ToolsetCatalog:
                 continue
             grouped.setdefault(tool.meta.toolset, []).append(tool)
         return grouped
-
-    def active_toolset_names(
-        self,
-        runtime: McpRuntimeContext,
-        request_ctx: Any = None,
-    ) -> list[str]:
-        permitted = self.permitted_toolsets(runtime)
-        if not runtime.dynamic_toolsets:
-            return sorted(permitted.keys())
-        return sorted(
-            runtime.get_session_state(request_ctx).enabled_toolsets.intersection(permitted)
-        )
 
     def tool_catalog_hash(self) -> str:
         """Compute deterministic SHA-256 over all registered tool schemas and annotations."""
@@ -215,7 +205,7 @@ class EprjPhysMcpServer(Server[McpSessionState | None]):
         raise_exceptions: bool = False,
     ) -> None:
         """Bind modern envelope requests to one physical stdio stream, never the server."""
-        state = McpSessionState(initial_toolsets=self.runtime.initial_dynamic_toolsets)
+        state = McpSessionState()
         token = self._stream.set(state)
         try:
             await super().run(read_stream, write_stream, initialization_options, raise_exceptions)
@@ -229,7 +219,7 @@ class EprjPhysMcpServer(Server[McpSessionState | None]):
         extensions: dict[str, dict[str, Any]] | None = None,
     ) -> InitializationOptions:
         effective_notifications = notification_options or NotificationOptions(
-            tools_changed=True,
+            tools_changed=False,
             resources_changed=True,
         )
         return super().create_initialization_options(
@@ -306,6 +296,7 @@ class McpAppBuilder:
             for tool in kit_router.tools:
                 if tool.name in {KIT_TOOLS_NAME, KIT_ARTIFACT_NAME} and not catalog.get(tool.name):
                     catalog.register(tool)
+            catalog.configure_dispatch(runtime)
         runtime.catalog = catalog
 
         catalog_hash = catalog.tool_catalog_hash()
@@ -316,19 +307,53 @@ class McpAppBuilder:
         ) -> types.SubscriptionsListenResult:
             return await runtime.get_session_state(ctx).listen(ctx, params)
 
+        async def _on_discover(
+            ctx: ServerRequestContext[McpSessionState | None],
+            _params: types.RequestParams,
+        ) -> types.DiscoverResult:
+            # The SDK infers listChanged from subscriptions/listen, which also
+            # serves resources. Both tool catalogs are fixed.
+            capabilities = server.get_capabilities(protocol_version=ctx.protocol_version)
+            if capabilities.tools is not None:
+                capabilities.tools.list_changed = False
+            return types.DiscoverResult(
+                supported_versions=list(MODERN_PROTOCOL_VERSIONS),
+                capabilities=capabilities,
+                instructions=server.instructions,
+            )
+
         async def _on_list_tools(
             ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListToolsResult:
-            visible = catalog.visible_tools(runtime, ctx)
-            return types.ListToolsResult(
-                tools=[reg.to_mcp_tool(runtime.profile, documented=True) for reg in visible]
-            )
+            return types.ListToolsResult(tools=catalog.listed_tools(runtime))
 
         async def _on_call_tool(
             ctx: ServerRequestContext[McpSessionState | None],
             params: types.CallToolRequestParams,
         ) -> types.CallToolResult:
+            via = None
+            if params.name in catalog.dispatch_tools and runtime.dynamic_toolsets:
+                via = params.name
+                envelope = params.arguments or {}
+                name = envelope.get("name")
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or envelope.keys() - {"name", "arguments"}
+                    or ("arguments" in envelope and not isinstance(envelope["arguments"], dict))
+                ):
+                    return _make_unavailable_tool_error(
+                        via,
+                        error_code="INVALID_ARGUMENT",
+                        message="Provide an exact name and optionally an arguments object.",
+                        recovery_hints=["Omit arguments to inspect. Pass {} for a no-input call."],
+                    )
+                # Keep the original MCP context. Validate and schedule only the
+                # destination, never a second invocation inside a worker lane.
+                params = params.model_copy(
+                    update={"name": name, "arguments": envelope.get("arguments")}
+                )
             tool = catalog.get(params.name)
             if tool is None:
                 return _make_unavailable_tool_error(
@@ -369,18 +394,33 @@ class McpAppBuilder:
                     ],
                 )
 
-            if not catalog.is_visible_in_session(tool, runtime, ctx):
+            if via:
+                if via != catalog.call_via(tool):
+                    return _make_unavailable_tool_error(
+                        via,
+                        error_code="INVALID_DISPATCH_TARGET",
+                        message=f"{tool.name!r} is not a target of {via}.",
+                        recovery_hints=[
+                            "Check the target name and use the matching read or write entry."
+                        ],
+                    )
+                if params.arguments is None:
+                    schema_result, _ = apply_payload_budget_guardrail(
+                        runtime,
+                        via,
+                        {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "input_schema": tool.public_input_schema(runtime.profile),
+                        },
+                    )
+                    return schema_result
+            elif runtime.dynamic_toolsets and (adapter := catalog.call_via(tool)):
                 return _make_unavailable_tool_error(
                     params.name,
-                    error_code="TOOLSET_NOT_ENABLED",
-                    message=(
-                        f"Tool {params.name!r} belongs to toolset {tool.meta.toolset!r}, which "
-                        f"is not yet enabled in this session."
-                    ),
-                    recovery_hints=[
-                        f"Call `{KIT_TOOLS_NAME}` with action=enable and "
-                        f"`toolsets=['{tool.meta.toolset}']` first.",
-                    ],
+                    error_code="TOOL_NOT_LISTED",
+                    message=f"Use {adapter} to call {tool.name} in the compact catalog.",
+                    recovery_hints=[f"Pass name={tool.name} and arguments to {adapter}."],
                 )
 
             if runtime.profile == PCB_PROBES_PROFILE:
@@ -416,12 +456,10 @@ class McpAppBuilder:
             return read_eprjphys_resource(
                 params.uri,
                 runtime=runtime,
-                request_ctx=ctx,
                 tool_catalog_hash=catalog_hash,
-                active_toolsets_resolver=lambda rctx: catalog.active_toolset_names(runtime, rctx),
             )
 
-        return EprjPhysMcpServer(
+        server = EprjPhysMcpServer(
             runtime=runtime,
             catalog=catalog,
             name=self.name,
@@ -438,6 +476,8 @@ class McpAppBuilder:
             on_list_resource_templates=_on_list_resource_templates,
             on_read_resource=_on_read_resource,
         )
+        server.add_request_handler("server/discover", types.RequestParams, _on_discover)
+        return server
 
 
 __all__ = [

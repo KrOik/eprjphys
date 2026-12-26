@@ -34,6 +34,8 @@ EXPECTED_BOARD_TOOLS = {
     "eprjphys_board_topology",
     "eprjphys_board_pinout",
     "eprjphys_board_inspect",
+    "eprjphys_board_ampacity",
+    "eprjphys_board_layout_audit",
 }
 
 EXPECTED_POWER_TOOLS = {
@@ -654,3 +656,191 @@ async def test_sanity_retains_numeric_result_if_preview_unavailable(monkeypatch)
         assert not result.is_error and result.structured_content["valid_parse"]
         assert result.structured_content["layout_unavailable"]
         assert [block.type for block in result.content] == ["text"]
+
+
+@pytest.mark.anyio
+async def test_board_ampacity_and_layout_audit_mcp_cli_parity(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from eprjphys.cli.main import main as cli_main
+
+    pcb_rev1 = tmp_path / "power_rev1.kicad_pcb"
+    pcb_rev1.write_text(
+        """(kicad_pcb (version 20240108) (generator "eprjphys_test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (36 "B.Fab" user)
+    (37 "F.Fab" user)
+    (44 "Edge.Cuts" user)
+    (46 "B.CrtYd" user)
+    (47 "F.CrtYd" user)
+  )
+  (net 0 "")
+  (net 1 "VIN")
+  (net 2 "GND")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1)) (layer "Edge.Cuts"))
+  (footprint "Connector:Conn_01x02" (layer "F.Cu") (at 5 10)
+    (property "Reference" "J1")
+    (property "Value" "Conn_01x02")
+    (fp_rect (start -2 -2) (end 2 4) (layer "F.Fab") (stroke (width 0.1)))
+    (fp_rect (start -2.5 -2.5) (end 2.5 4.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at 0 0) (size 2.0 2.0) (layers "F.Cu") (net 1 "VIN"))
+    (pad "2" smd rect (at 0 3) (size 2.0 2.0) (layers "F.Cu") (net 2 "GND"))
+  )
+  (footprint "Connector:Conn_01x02" (layer "F.Cu") (at 20 10)
+    (property "Reference" "J2")
+    (property "Value" "Conn_01x02")
+    (fp_rect (start -2 -2) (end 2 4) (layer "F.Fab") (stroke (width 0.1)))
+    (fp_rect (start -2.5 -2.5) (end 2.5 4.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at 0 0) (size 2.0 2.0) (layers "F.Cu") (net 1 "VIN"))
+    (pad "2" smd rect (at 0 3) (size 2.0 2.0) (layers "F.Cu") (net 2 "GND"))
+  )
+  (segment (start 5 10) (end 20 10) (width 0.35) (layer "F.Cu") (net 1))
+  (segment (start 5 13) (end 20 13) (width 2.0) (layer "F.Cu") (net 2))
+)
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    pcb_rev2 = tmp_path / "power_rev2.kicad_pcb"
+    pcb_rev2.write_text(
+        pcb_rev1.read_text(encoding="utf-8").replace("(width 0.35)", "(width 2.0)"),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    assert (
+        cli_main(
+            [
+                "board",
+                "ampacity",
+                str(pcb_rev1),
+                "--path",
+                "J1.1",
+                "J2.1",
+                "3.0",
+                "--local-heating",
+                "--strict",
+            ]
+        )
+        == 1
+    )
+    cli_amp = json.loads(capsys.readouterr().out)
+
+    assert (
+        cli_main(
+            [
+                "board",
+                "layout-audit",
+                str(pcb_rev1),
+                "--path",
+                "J1.1",
+                "J2.1",
+                "3.0",
+                "--trunk",
+                "J1.1",
+                "J2.1",
+                "--copper-um",
+                "35",
+                "--local-heating",
+            ]
+        )
+        == 0
+    )
+    cli_audit1 = json.loads(capsys.readouterr().out)
+    base_json = tmp_path / "baseline_audit.json"
+    base_json.write_text(json.dumps(cli_audit1), encoding="utf-8")
+
+    server = _build_server()
+    async with open_client_session(server) as session:
+        # 1. MCP ampacity matches CLI ampacity & enforces strict exit_code=1 on undersized trace.
+        amp_fail = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb_rev1),
+                "paths": [["J1.1", "J2.1", 3.0]],
+                "local_heating": True,
+                "strict": True,
+            },
+        )
+        assert not amp_fail.is_error
+        sc_fail = amp_fail.structured_content
+        assert sc_fail["status"] == cli_amp["status"] == "fail"
+        assert sc_fail["exit_code"] == 1
+        assert sc_fail["passed"] is False
+        assert sc_fail["board_sha256"] == cli_amp["board_sha256"]
+        assert sc_fail["paths"][0]["width_mm"] == pytest.approx(cli_amp["paths"][0]["width_mm"])
+        assert sc_fail["board_ref"].startswith("c_")
+
+        # Passing board with explicit copper_um returns status="pass", exit_code=0.
+        amp_pass = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(pcb_rev2),
+                "paths": [["J1.1", "J2.1", 3.0]],
+                "copper_um": 35.0,
+                "strict": True,
+            },
+        )
+        assert not amp_pass.is_error
+        assert amp_pass.structured_content["status"] == "pass"
+        assert amp_pass.structured_content["exit_code"] == 0
+        assert amp_pass.structured_content["passed"] is True
+        rev2_ref = amp_pass.structured_content["board_ref"]
+
+        # 2. MCP layout_audit matches CLI layout-audit, supports baseline JSON & gate mode.
+        aud1 = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {
+                "board_ref": sc_fail["board_ref"],
+                "paths": [["J1.1", "J2.1", 3.0]],
+                "trunks": [["J1.1", "J2.1"]],
+                "copper_um": 35.0,
+                "local_heating": True,
+            },
+        )
+        assert not aud1.is_error
+        assert aud1.structured_content["schema"] == cli_audit1["schema"]
+        assert aud1.structured_content["board_sha256"] == cli_audit1["board_sha256"]
+        assert aud1.structured_content["metrics"] == cli_audit1["metrics"]
+
+        aud2 = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {
+                "board_ref": rev2_ref,
+                "paths": [["J1.1", "J2.1", 3.0]],
+                "trunks": [["J1.1", "J2.1"]],
+                "copper_um": 35.0,
+                "local_heating": True,
+                "baseline": str(base_json),
+            },
+        )
+        assert not aud2.is_error
+        assert aud2.structured_content["comparison"]["decision"] == "prefer_candidate"
+        assert aud2.structured_content["selection"]["recommended_index"] == 0
+
+        # resolutions_path without gate=True is rejected cleanly at validation.
+        bad_gate = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {
+                "board_ref": rev2_ref,
+                "resolutions_path": str(tmp_path / "review.json"),
+            },
+        )
+        assert bad_gate.is_error
+        assert bad_gate.structured_content["error_code"] == "INVALID_ARGUMENT"
+
+        # gate=True produces structured layout-gate verdict.
+        gated = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {
+                "board_ref": rev2_ref,
+                "paths": [["J1.1", "J2.1", 3.0]],
+                "gate": True,
+            },
+        )
+        assert not gated.is_error
+        assert gated.structured_content["gate"]["schema"] == "eprjphys.layout-gate.v1"

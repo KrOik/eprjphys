@@ -408,21 +408,21 @@ COMMANDS = (
         "kit",
         "tools",
         _MCP,
-        "Find tools by task with action=list and optional query. Enable, disable or reset "
-        "toolsets in a dynamic session.",
-        ("工具", "解锁工具", "启用", "禁用", "重置"),
+        "Search by task or exact name with query. When call_via is present, use it with "
+        "name to inspect inputs or add arguments to execute.",
+        ("工具", "查找工具", "搜索工具"),
     ),
     CommandName(
         "board",
         "layout-audit",
-        _CLI,
+        _BOTH,
         "Review functional placement, body overlap and candidate regressions.",
         ("功能布局", "实体投影", "布局回归"),
     ),
     CommandName(
         "board",
         "ampacity",
-        _CLI,
+        _BOTH,
         "Screen continuous copper paths and conditional load scenarios.",
         ("载流校核", "连续铜宽"),
     ),

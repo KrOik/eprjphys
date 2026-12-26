@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import threading
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -12,7 +13,6 @@ import anyio
 import pytest
 
 from eprjphys.mcp.asgi_host import LoopbackOriginGuardMiddleware
-from eprjphys.mcp.session_binding import SESSION_HEADER, current_session_binding
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
 from eprjphys.server import build_info, daemon
 from eprjphys.server.http_bridge import BridgeServer
@@ -307,33 +307,21 @@ def test_stdio_without_autostart_still_probes(bridge):
     assert "mcp" not in bridge.life.snapshot()["clients"]
 
 
-def test_modern_session_binding_is_private_and_endpoint_specific():
-    bindings = []
-    key = SESSION_HEADER.lower().encode()
+def test_standard_session_owner_stays_bound_to_endpoint():
+    owners = []
 
     async def app(scope, receive, send):
-        assert not any(k == key for k, _ in scope["headers"])
-        bindings.append(current_session_binding.get())
+        owners.append(scope["user"].access_token.client_id)
 
     middleware = LoopbackOriginGuardMiddleware(app)
 
     async def exercise():
-        for path, secret in (
-            ("/mcp", b"a"),
-            ("/mcp", b"a"),
-            ("/mcp/dynamic", b"a"),
-            ("/mcp", b"b"),
-            ("/mcp", None),
-        ):
-            headers = [(key, secret * 64)] if secret else []
-            scope = {"type": "http", "path": path, "client": ("127.0.0.1", 123), "headers": headers}
+        for path in ("/mcp", "/mcp", "/mcp/dynamic"):
+            scope = {"type": "http", "path": path, "client": ("127.0.0.1", 123), "headers": []}
             await middleware(scope, None, None)
-            assert current_session_binding.get() is None
 
     anyio.run(exercise)
-    assert bindings[0] == bindings[1]
-    assert len(set(bindings)) == 4
-    assert bindings[-1] is None
+    assert owners[0] == owners[1] != owners[2]
 
 
 def test_status_never_follows_redirect_or_sends_control_to_foreign_port():
@@ -475,9 +463,9 @@ def test_relative_file_arguments_remain_client_scoped(tmp_path):
         "out_markdown",
     }
 
-    def anchor(args):
+    def anchor(args, name="test"):
         req = JSONRPCRequest(
-            jsonrpc="2.0", id=1, method="tools/call", params={"name": "test", "arguments": args}
+            jsonrpc="2.0", id=1, method="tools/call", params={"name": name, "arguments": args}
         )
         return _anchor_client_relative_paths(req, tmp_path).params["arguments"]
 
@@ -485,6 +473,11 @@ def test_relative_file_arguments_remain_client_scoped(tmp_path):
     anchored = anchor(files)
     assert all(anchored[key] == str(tmp_path / "demo") for key in paths)
     assert all(files[key] == "demo" for key in paths)
+    for via in ("eprjphys_kit_read", "eprjphys_kit_write"):
+        envelope = {"name": "target", "arguments": files}
+        assert anchor(envelope, via) == {"name": "target", "arguments": anchored}
+        assert anchor(envelope) == envelope
+        assert anchor({"name": "target"}, via) == {"name": "target"}
     payload = anchor(
         {
             "inputs": ["one.lib", "two.s2p"],
@@ -576,3 +569,322 @@ def test_startup_lock_serializes_forked_callers(tmp_path, monkeypatch):
         if proc.is_alive():
             proc.terminate()
             proc.join(2)
+
+
+def test_lease_begin_request_invokes_role_callback_outside_lock():
+    from eprjphys.server.broker_lease import BrokerLeaseManager
+
+    lock_free_in_callback = threading.Event()
+    callback_error: list[BaseException] = []
+
+    def on_role_change(_broadcast):
+        def probe_other_thread():
+            try:
+                if mgr._lock.acquire(timeout=1.0):
+                    mgr._lock.release()
+                    lock_free_in_callback.set()
+            except BaseException as exc:
+                callback_error.append(exc)
+
+        t = threading.Thread(target=probe_other_thread, daemon=True)
+        t.start()
+        t.join(timeout=2.0)
+
+    mgr = BrokerLeaseManager(on_role_change=on_role_change)
+    mgr.register_peer("win-1", document_uuid="doc-1", connected_at=1.0)
+    mgr.register_peer("win-2", document_uuid="doc-2", connected_at=2.0)
+    lock_free_in_callback.clear()
+
+    dispatch = mgr.begin_request(
+        "req-promote",
+        target_client_id="win-2",
+        target_document_uuid="doc-2",
+    )
+    assert dispatch.promoted is True
+    assert not callback_error
+    assert lock_free_in_callback.is_set(), (
+        "on_role_change ran while holding BrokerLeaseManager._lock"
+    )
+
+
+def test_analysis_cache_disk_io_does_not_block_memory_hits(tmp_path, monkeypatch):
+    from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION, AnalysisCache
+
+    cache = AnalysisCache(cache_dir=tmp_path, ttl_seconds=300)
+    hot_key = "1" * 64
+    cold_key = "2" * 64
+    hot_entry = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "cache_key": hot_key,
+        "geometry_hash": "g1",
+        "board_token": "t1",
+        "payload": {"ok": True},
+    }
+    cold_entry = {
+        "schema_version": CACHE_SCHEMA_VERSION,
+        "cache_key": cold_key,
+        "geometry_hash": "g2",
+        "board_token": "t2",
+        "payload": {"ok": True},
+    }
+    cache.put(hot_key, hot_entry)
+    cache.put(cold_key, cold_entry)
+    # Evict only cold_key from memory so its next get() must hit disk.
+    with cache._lock:
+        for k in [key for key in cache._entries if key.endswith(":" + cold_key)]:
+            del cache._entries[k]
+
+    entered_disk_read = threading.Event()
+    release_disk_read = threading.Event()
+    real_read_disk = cache._read_disk
+
+    def slow_read_disk(path, expected=None):
+        entered_disk_read.set()
+        release_disk_read.wait(timeout=5.0)
+        return real_read_disk(path, expected)
+
+    monkeypatch.setattr(cache, "_read_disk", slow_read_disk)
+    disk_result: list[tuple[object, str]] = []
+
+    def reader():
+        disk_result.append(cache.get(cold_key))
+
+    worker = threading.Thread(target=reader, daemon=True)
+    worker.start()
+    try:
+        assert entered_disk_read.wait(timeout=3.0)
+        # While disk decryption is paused, memory hits and stats must complete immediately.
+        val, src = cache.get(hot_key)
+        assert val is not None and src == "memory"
+        assert cache.stats()["memory_hits"] >= 1
+    finally:
+        release_disk_read.set()
+        worker.join(timeout=5.0)
+    assert disk_result and disk_result[0][1] == "disk"
+
+
+def test_http_bridge_facade_forwards_monkeypatches_and_caches_request_json(monkeypatch):
+    import sys
+
+    from eprjphys.server import http_bridge
+    from eprjphys.server.http_bridge import _BridgeRequestHandler
+
+    inspect_mod = sys.modules["eprjphys.server.bridge.inspect"]
+    orig_loader = http_bridge.load_jlc_board
+
+    def sentinel_loader(*_a, **_kw):
+        return "sentinel"
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(http_bridge, "load_jlc_board", sentinel_loader)
+        assert inspect_mod.load_jlc_board is sentinel_loader
+    assert inspect_mod.load_jlc_board is orig_loader
+
+    # Verify _decode_json_object avoids re-parsing identical body bytes within one request.
+    handler = object.__new__(_BridgeRequestHandler)
+    raw = b'{"a": 1, "nested": {"x": 2}}'
+    first = handler._decode_json_object(raw)
+    second = handler._decode_json_object(raw)
+    assert first == second == {"a": 1, "nested": {"x": 2}}
+    assert first is not second
+    first["a"] = 999
+    assert handler._decode_json_object(raw)["a"] == 1
+
+
+def test_progressive_job_registry_fast_prune_and_non_nested_cancel():
+    from eprjphys.server.progressive_jobs import ProgressiveJobRegistry, StageSpec
+
+    now = [100.0]
+    reg = ProgressiveJobRegistry(capacity=8, ttl_s=60, clock=lambda: now[0])
+    job = reg.create_job("analyze", b"v" * 32, [StageSpec("s1", "阶段1", 1.0, 10.0)])
+    reg.finish(job.job_id, {"ok": True})
+    assert len(reg) == 1
+    now[0] = 159.0
+    assert len(reg) == 1
+    now[0] = 160.0
+    assert len(reg) == 0
+
+    live = reg.create_job("analyze", b"v" * 32, [StageSpec("s1", "阶段1", 1.0, 10.0)])
+    now[0] = 250.0
+    cancelled = reg.cancel_abandoned(stale_s=60.0)
+    assert [c.job_id for c in cancelled] == [live.job_id]
+    assert live.status == "cancelled"
+
+
+def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(monkeypatch):
+    from eprjphys.server import http_bridge
+    from eprjphys.server.bridge.cache import CachedBoardEntry
+
+    board = object()
+    entry = CachedBoardEntry(
+        board_token="tok-grid",
+        filename="board.epro",
+        board=board,  # type: ignore[arg-type]
+        intent=object(),  # type: ignore[arg-type]
+    )
+
+    build_count = 0
+    build_lock = threading.Lock()
+    first_started = threading.Event()
+    release_first = threading.Event()
+    fail_next = [False]
+
+    class _FakeGrid:
+        def __init__(self, b, dx_mm, max_cells):
+            nonlocal build_count
+            self.board = b
+            self.dx_mm = dx_mm
+            self.max_cells = max_cells
+            with build_lock:
+                build_count += 1
+                n = build_count
+            if n == 1:
+                first_started.set()
+                release_first.wait(timeout=5.0)
+            if fail_next[0]:
+                fail_next[0] = False
+                raise RuntimeError("discretization failed")
+
+        def check_board(self, b):
+            if b is not self.board:
+                raise ValueError("board mismatch")
+
+    monkeypatch.setattr(http_bridge, "CachedDiscretization", _FakeGrid)
+
+    key = (0.5, 500_000)
+    results: list[object] = []
+    errors: list[BaseException] = []
+    res_lock = threading.Lock()
+
+    def _call():
+        try:
+            g = entry.get_discretization(*key)
+            with res_lock:
+                results.append(g)
+        except BaseException as exc:  # pragma: no cover - asserted below
+            with res_lock:
+                errors.append(exc)
+
+    leader = threading.Thread(target=_call, daemon=True)
+    leader.start()
+    assert first_started.wait(timeout=3.0)
+
+    # Verify cache publication occurs before build_event.set() wakes waiters.
+    inflight_ev = entry._grid_inflight[key]
+    published_before_signal: list[bool] = []
+    orig_set = inflight_ev.set
+
+    def _checked_set():
+        published_before_signal.append(key in entry.discretizations)
+        orig_set()
+
+    inflight_ev.set = _checked_set  # type: ignore[method-assign]
+
+    waiters = [threading.Thread(target=_call, daemon=True) for _ in range(3)]
+    for w in waiters:
+        w.start()
+    time.sleep(0.05)
+    release_first.set()
+    leader.join(timeout=5.0)
+    for w in waiters:
+        w.join(timeout=5.0)
+
+    assert not errors
+    assert published_before_signal == [True]
+    assert len(results) == 4
+    assert all(r is results[0] for r in results)
+    assert build_count == 1
+    assert entry.grid_misses == 1
+    assert entry.grid_hits == 3
+    assert key not in entry._grid_inflight
+
+    # Failure in leader build must release inflight slot so a waiting caller recovers cleanly.
+    err_key = (0.25, 250_000)
+    fail_next[0] = True
+    first_started.clear()
+    release_first.clear()
+    build_count = 0
+    results.clear()
+    errors.clear()
+
+    t1 = threading.Thread(target=lambda: _call_key(err_key), daemon=True)
+    t2 = threading.Thread(target=lambda: _call_key(err_key), daemon=True)
+
+    def _call_key(k):
+        try:
+            g = entry.get_discretization(*k)
+            with res_lock:
+                results.append(g)
+        except BaseException as exc:
+            with res_lock:
+                errors.append(exc)
+
+    t1.start()
+    assert first_started.wait(timeout=3.0)
+    t2.start()
+    time.sleep(0.05)
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+    assert len(results) == 1
+    assert build_count == 2
+    assert err_key in entry.discretizations
+    assert err_key not in entry._grid_inflight
+
+
+def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
+    import gc
+    import weakref
+
+    from eprjphys.server.bridge.common import _KeyLock
+    from eprjphys.server.bridge.server import BridgeServer
+
+    srv = object.__new__(BridgeServer)
+    srv._key_locks_guard = threading.Lock()
+    srv._key_locks = weakref.WeakValueDictionary()
+
+    lock_a = srv.get_key_lock("cache-key-1")
+    lock_b = srv.get_key_lock("cache-key-1")
+    assert isinstance(lock_a, _KeyLock)
+    assert lock_a is lock_b
+    assert len(srv._key_locks) == 1
+
+    # Verify genuine mutual exclusion across threads calling get_key_lock("cache-key-1").
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def _worker(is_first: bool) -> None:
+        nonlocal active, max_active
+        with srv.get_key_lock("cache-key-1"):
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+            if is_first:
+                entered_first.set()
+                release_first.wait(timeout=5.0)
+            else:
+                time.sleep(0.02)
+            with state_lock:
+                active -= 1
+
+    t1 = threading.Thread(target=_worker, args=(True,), daemon=True)
+    t2 = threading.Thread(target=_worker, args=(False,), daemon=True)
+    t1.start()
+    assert entered_first.wait(timeout=3.0)
+    t2.start()
+    time.sleep(0.05)
+    assert max_active == 1
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert max_active == 1
+
+    # Dropping all strong references allows WeakValueDictionary eviction (no leak).
+    del lock_a, lock_b
+    gc.collect()
+    assert len(srv._key_locks) == 0

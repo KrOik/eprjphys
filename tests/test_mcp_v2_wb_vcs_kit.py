@@ -134,8 +134,8 @@ KICAD_REV1 = """(kicad_pcb (version 20240108) (generator "eprjphys_test")
 """
 
 KICAD_REV2 = KICAD_REV1.replace('(property "Value" "10k")', '(property "Value" "4.7k")').replace(
-    "(width 1.0) (layer \"F.Cu\")",
-    "(width 0.4) (layer \"F.Cu\")",
+    '(width 1.0) (layer "F.Cu")',
+    '(width 0.4) (layer "F.Cu")',
 )
 
 
@@ -253,7 +253,7 @@ def test_tools_catalog_metadata_and_no_gate_leak() -> None:
     assert kit_tools_reg is not None
     assert kit_tools_reg.meta.toolset == "core"
     assert kit_tools_reg.meta.lane == "normal"
-    assert kit_tools_reg.meta.annotations.read_only_hint is False
+    assert kit_tools_reg.meta.annotations.read_only_hint is True
 
     for unsafe_name in ("eprjphys_unsafe_run_solver", "eprjphys_unsafe_check_eda_api"):
         reg = server.catalog.get(unsafe_name)
@@ -548,30 +548,16 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
         assert "unsafe" not in available
         assert "power" not in available  # This server only registered a subset of routers.
 
-        # Enable vcs, kit, engine, telemetry toolsets via kit_tools.
-        enabled = await session.call_tool(
-            "eprjphys_kit_tools",
-            {
-                "action": "enable",
-                "toolsets": ["vcs", "kit", "engine", "telemetry"],
-            },
-        )
-        assert enabled.is_error is False
-        assert enabled.structured_content["list_changed_notified"] is True  # type: ignore[index]
-        await anyio.sleep(0.02)
-        assert any(n.method == "notifications/tools/list_changed" for n in notifications)
+        async def read(name, arguments):
+            return await session.call_tool(
+                "eprjphys_kit_read", {"name": name, "arguments": arguments}
+            )
 
-        unlocked_tools = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_vcs_commit" in unlocked_tools
-        assert "eprjphys_kit_benchmark" in unlocked_tools
-        assert "eprjphys_engine_metrics" in unlocked_tools
-        assert "eprjphys_telemetry_summary" in unlocked_tools
-
-        cal_res = await session.call_tool("eprjphys_kit_benchmark", {})
+        cal_res = await read("eprjphys_kit_benchmark", {})
         assert cal_res.is_error is False
         assert cal_res.structured_content["ok"] is True  # type: ignore[index]
 
-        metrics_res = await session.call_tool("eprjphys_engine_metrics", {"limit": 10})
+        metrics_res = await read("eprjphys_engine_metrics", {"limit": 10})
         assert metrics_res.is_error is False
         m_doc = metrics_res.structured_content
         assert isinstance(m_doc, dict)
@@ -579,34 +565,22 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
         assert m_doc["metrics"]["total_calls"] >= 3
         assert "artifact_count" in m_doc["artifact_store"]
 
-        telem_sum = await session.call_tool("eprjphys_telemetry_summary", {})
+        telem_sum = await read("eprjphys_telemetry_summary", {})
         assert telem_sum.is_error is False
         assert telem_sum.structured_content["ok"] is True  # type: ignore[index]
 
         telem_priv = await session.call_tool(
-            "eprjphys_telemetry_privacy",
-            {"enabled": False, "provider": "none"},
+            "eprjphys_kit_write",
+            {
+                "name": "eprjphys_telemetry_privacy",
+                "arguments": {"enabled": False, "provider": "none"},
+            },
         )
         assert telem_priv.is_error is False
         assert telem_priv.structured_content["updated"] is True  # type: ignore[index]
 
-        # Disable vcs and then reset toolsets via kit_tools.
-        notifications.clear()
-        dis_res = await session.call_tool(
-            "eprjphys_kit_tools",
-            {"action": "disable", "toolsets": ["vcs"]},
-        )
-        assert dis_res.is_error is False
-        assert "vcs" in dis_res.structured_content["newly_disabled"]  # type: ignore[index]
-        await anyio.sleep(0.02)
-        assert any(n.method == "notifications/tools/list_changed" for n in notifications)
-        assert "eprjphys_vcs_commit" not in {
-            t.name for t in (await session.list_tools()).tools
-        }
-
-        reset_res = await session.call_tool("eprjphys_kit_tools", {"action": "reset"})
-        assert reset_res.is_error is False
-        assert reset_res.structured_content["enabled_toolsets"] == ["core"]  # type: ignore[index]
+        assert not notifications
+        assert init_tools == {t.name for t in (await session.list_tools()).tools}
 
 
 @pytest.mark.anyio
@@ -762,7 +736,7 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
 async def test_mcp_vcs_error_wrapping_and_blank_input_validation(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Regression: router VcsError wrapping preserves details/retry_safe and schemas reject blanks."""
+    """Preserve VcsError details/retry_safe and reject blank arguments."""
     repo_dir = tmp_path / "err_repo"
     repo_dir.mkdir()
     board_file = repo_dir / "board.kicad_pcb"
@@ -832,4 +806,3 @@ async def test_mcp_vcs_error_wrapping_and_blank_input_validation(
         assert del_fail.is_error is True
         assert del_fail.structured_content["error_code"] == "VCS_CANNOT_DELETE_CURRENT_BRANCH"  # type: ignore[index]
         assert del_fail.structured_content["retry_safe"] is False  # type: ignore[index]
-

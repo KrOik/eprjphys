@@ -242,12 +242,21 @@ async def test_initial_and_static_wire_budgets_and_documented_resource():
             assert full == app.catalog.get(name).input_schema
             assert full["$defs"]["LoopOptions"]["properties"]["joint_synthesis"]["description"]
             if dynamic:
-                reply = await session.call_tool(
-                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["signal"]}
-                )
+                # The two compact enums cover the entire permitted catalog once.
+                read = by_name["eprjphys_kit_read"].input_schema
+                write = by_name["eprjphys_kit_write"].input_schema
+                for adapter in (read, write):
+                    Draft202012Validator.check_schema(adapter)
+                read_names = set(read["properties"]["name"]["enum"])
+                write_names = set(write["properties"]["name"]["enum"])
+                assert read_names.isdisjoint(write_names)
+                assert read_names | write_names == set(MCP_COMMANDS) - set(by_name)
+                assert all(app.catalog.get(n).meta.annotations.read_only_hint for n in read_names)
+                assert not any(app.catalog.get(n).meta.unsafe for n in read_names)
+
+                reply = await session.call_tool("eprjphys_kit_read", {"name": name})
                 assert not reply.is_error
-                tools = {t.name: t for t in (await session.list_tools()).tools}
-                assert tools[name].input_schema == full
+                assert reply.structured_content["input_schema"] == full
             else:
                 assert by_name[name].input_schema == app.catalog.get(name).catalog_schema
 
@@ -275,3 +284,128 @@ def test_router_rejects_cross_domain_names_and_misleading_aliases():
     router.add_tool("test-action", lambda: {})
     with pytest.raises(ValueError, match="Duplicate"):
         router.add_tool("test_action", lambda: {})
+
+
+def test_field_provenance_schema_typed_and_forward_compatible():
+    from eprjphys.mcp.schemas.gate_inputs import FullIntent
+
+    catalog = create_mcp_server(enable_unsafe=True).catalog
+    for tool_name in (
+        "eprjphys_workbench_transaction",
+        "eprjphys_ci_run",
+        "eprjphys_intent_update",
+    ):
+        schema = catalog.get(tool_name).input_schema
+        assert "FieldProvenance" in schema.get("$defs", {}), tool_name
+        Draft202012Validator.check_schema(schema)
+
+    payload = {
+        "rails": [
+            {
+                "net": "3V3",
+                "field_provenance": {
+                    "nominal_voltage_v": {
+                        "value": 3.3,
+                        "source": "datasheet_catalog",
+                        "confidence": "high",
+                        "basis": "AMS1117-3.3",
+                        "future_tag": "v2",
+                    },
+                    "max_ir_drop_mv": {
+                        "source": "power_tree_derived",
+                        "basis": "2.5% of 3.3 V",
+                    },
+                },
+            }
+        ],
+        "regulators": [
+            {
+                "refdes": "U1",
+                "output_net": "3V3",
+                "voltage_v": 3.3,
+                "field_provenance": {
+                    "input_range_v": {
+                        "value": [4.5, 15.0],
+                        "source": "datasheet_catalog",
+                        "confidence": "high",
+                    },
+                    "dc_accuracy_pct_or_v": {"value": "1.5%", "source": "datasheet_catalog"},
+                },
+            }
+        ],
+    }
+    validated = FullIntent.model_validate(payload)
+    dumped = validated.model_dump(mode="json", exclude_none=True)
+    assert dumped["rails"][0]["field_provenance"]["nominal_voltage_v"]["future_tag"] == "v2"
+    assert dumped["regulators"][0]["field_provenance"]["input_range_v"]["value"] == [4.5, 15.0]
+    Draft202012Validator(catalog.get("eprjphys_intent_update").input_schema).validate(
+        {"board_path": "board.epro2", "output_yaml": "power-intent.yaml", "intent": payload}
+    )
+    with pytest.raises(ValidationError):
+        FullIntent.model_validate(
+            {"rails": [{"net": "3V3", "field_provenance": {"v": {"value": float("nan")}}}]}
+        )
+
+
+def test_wire_budget_headroom_and_packaged_skills_clean_contract():
+    import re
+
+    from eprjphys.cli.main import build_parser
+
+    checker = _checker()
+    assert checker.BUDGET_BYTES["all"] == 370_000
+    report, errors = checker.review()
+    assert errors == []
+    assert {"eprjphys_board_layout_audit", "eprjphys_board_ampacity"} <= set(MCP_COMMANDS)
+    # Require >= 20 KB headroom below the 370,000 B protocol budget even with 86+ tools.
+    assert report["bytes"]["all"] <= 350_000, report["bytes"]
+
+    # Collect every valid --flag across the real CLI parser tree.
+    parser = build_parser()
+    all_cli_flags: set[str] = {"--help", "--version"}
+    subcmd_flags: dict[str, set[str]] = {}
+
+    def _walk(p, prefix=()):
+        flags: set[str] = set()
+        for action in p._actions:  # noqa: SLF001
+            for opt in action.option_strings:
+                if opt.startswith("--"):
+                    flags.add(opt)
+                    all_cli_flags.add(opt)
+            choices = getattr(action, "choices", None)
+            if isinstance(choices, dict):
+                for sub_name, sub_parser in choices.items():
+                    _walk(sub_parser, (*prefix, sub_name))
+        if prefix:
+            subcmd_flags[" ".join(prefix)] = flags
+
+    _walk(parser)
+    external_tool_flags = {"--python", "--id", "--bin", "--with", "--write", "--tokens"}
+
+    leak_rx = re.compile(
+        r"deeppcb|(?<![a-zA-Z0-9_-])phys(?![a-zA-Z0-9_-])|pcb\s*gym|--record\b|"
+        r"交卷|作答|原题",
+        re.IGNORECASE,
+    )
+    flag_rx = re.compile(r"(?<![a-zA-Z0-9_-])(--[a-z][a-z0-9-]+)(?![a-zA-Z0-9_-])")
+    skills_dir = ROOT / "skills" / "eprjphys"
+    skill_files = sorted(p for p in skills_dir.rglob("*") if p.is_file())
+    assert skill_files
+
+    for md_path in skill_files:
+        text = md_path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            leak = leak_rx.search(line)
+            assert leak is None, (
+                f"Internal benchmark leak or hallucinated flag {leak.group(0)!r} "
+                f"in {md_path.relative_to(ROOT)}:{line_no}"
+            )
+            for flag in flag_rx.findall(line):
+                assert flag in all_cli_flags or flag in external_tool_flags, (
+                    f"Unknown CLI flag {flag!r} in {md_path.relative_to(ROOT)}:{line_no}"
+                )
+                if "layout-audit" in line and "timing" not in line:
+                    assert flag != "--compare", (
+                        f"Misused --compare on layout-audit in "
+                        f"{md_path.relative_to(ROOT)}:{line_no}"
+                    )

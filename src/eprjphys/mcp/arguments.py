@@ -40,7 +40,8 @@ def add_stdio_options(parser: argparse.ArgumentParser) -> None:
     add_boolean_flag(
         parser,
         "--dynamic-toolsets",
-        "Load toolsets on demand (standard profile default). Set false for a static catalog.",
+        "Load tool inputs on demand without a list refresh (standard default). "
+        "Set false for a static catalog.",
         default=None,
     )
     add_boolean_flag(parser, "--enable-unsafe", UNSAFE_HELP)
