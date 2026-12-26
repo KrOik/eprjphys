@@ -231,7 +231,7 @@ def cmd_daemon(
     daemon_mod = resolve("daemon_mod")
     cfg = daemon_config(host, port, enable_unsafe, dynamic_toolsets, resolve=resolve)
     if action == "start":
-        return daemon_mod.ensure_daemon(cfg, check_abi=True).to_dict()
+        return daemon_mod.ensure_daemon(cfg, check_abi=True, defer_if_busy=True).to_dict()
     if action == "status":
         return daemon_mod.status(cfg).to_dict()
     if action == "stop":

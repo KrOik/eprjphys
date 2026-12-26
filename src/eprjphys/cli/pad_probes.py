@@ -10,7 +10,7 @@ from typing import Any
 from eprjphys.naming import PAD_PROBES
 
 _FEATURE_KINDS: tuple[str, ...] = ("hull", "keepout", "pad", "via", "track", "fill")
-_VIEWS: tuple[str, ...] = ("catalog", "pads", "nets", "tiles", "outline", "space", "features")
+_VIEWS = ("catalog", "pads", "nets", "tiles", "outline", "space", "features", "labels")
 
 
 class _PoseArgument(argparse.Action):
@@ -62,7 +62,11 @@ def register_probes(dom: Any) -> None:
             p.add_argument(
                 "--pad", action="append", help="Exact REF.PIN in pads, plus all pads of --ref."
             )
-            p.add_argument("--view", choices=("boards", *_VIEWS), help="Browse the project or PCB.")
+            p.add_argument(
+                "--view",
+                choices=("boards", *_VIEWS),
+                help="Browse the project or PCB. labels returns free silkscreen text anchors.",
+            )
             p.add_argument(
                 "--column",
                 action="append",
@@ -78,7 +82,7 @@ def register_probes(dom: Any) -> None:
                 choices=_FEATURE_KINDS,
                 help="Saved features intersecting --bbox-mm. Repeat to combine kinds.",
             )
-            p.add_argument("--layer", help="Component face, pad layer or feature layer.")
+            p.add_argument("--layer", help="Component face, pad, silkscreen or feature layer.")
             p.add_argument(
                 "--bbox-mm",
                 type=float,

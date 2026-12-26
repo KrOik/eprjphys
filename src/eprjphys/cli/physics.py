@@ -207,6 +207,11 @@ def register_intent(intent_sub: Any, *, action_filter: str | None = None) -> Non
 
 
 def register_board(board_sub: Any, *, action_filter: str | None = None) -> None:
+    if action_filter in (None, "route-style", "placement-options", "layout-copy", "patterns"):
+        from eprjphys.cli.layout_tools import register
+
+        register(board_sub, action_filter)
+
     if action_filter in (None, "layout-audit"):
         from eprjphys.cli.layout_audit import add_arguments as add_layout_audit_arguments
 
@@ -943,6 +948,11 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
     dumps_canonical = resolve("dumps_canonical")
     exit_fn = resolve("result_exit_code")
 
+    if args.command in ("route-style", "placement-options", "layout-copy", "patterns"):
+        from eprjphys.cli.layout_tools import run
+
+        print(dumps_canonical(run(args), pretty=pretty))
+        return 0
     if args.command == "layout-audit":
         from eprjphys.cli.layout_audit import execute
 
@@ -959,16 +969,6 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             list_presets=args.list_stackup_presets,
             layer_count=args.layer_count,
         )
-        if (
-            args.board is not None
-            and not args.list_stackup_presets
-            and args.board.suffix.lower() in {".eprj3", ".epro2"}
-        ):
-            from eprjphys.adapters.jlc_format_audit import audit_jlc_project_format
-
-            result["format_audit"] = audit_jlc_project_format(args.board).to_compact_dict(top_n=20)
-            if result["format_audit"].get("ok") is False:
-                result["valid_parse"] = False
         print(dumps_canonical(result, pretty=pretty))
         validation = result.get("cli_format_validation")
         if validation and validation.get("ok") is False:

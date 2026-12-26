@@ -58,6 +58,10 @@ eprjphys-silent = "eprjphys.silent:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/eprjphys"]
+only-include = ["src/eprjphys", "skills/eprjphys/layout"]
+# Hatch bypasses include patterns for explicitly selected directories.
+exclude = ["skills/eprjphys/layout/**/*", "!skills/eprjphys/layout/**/*.md"]
+sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 
 [tool.hatch.build.targets.wheel.force-include]
 "jlc-extension/iframe/src/js/pcb_canvas_palette.js" = "eprjphys/mcp/pcb_canvas_palette.js"
