@@ -335,8 +335,13 @@ def test_concurrent_first_use_one_build_per_key_and_solved_overlays(monkeypatch)
     for i, result in enumerate(results):
         np.testing.assert_array_equal(result, refs[i % 3])
         assert not result.flags.writeable
-    assert refs[2][0, 5, 6] == 1.0  # unsolved S shares this pixel with solved P
-    assert refs[2][1, 13, 21] == 0.0 and base[1, 13, 21] == 1.0
+    # Two thin horizontal traces and part of a vertical branch share one clearance cell.
+    assert refs[2][0, 5, 6] == pytest.approx((0.5 * (0.1 + 0.08) + 0.04 * 0.1) / 0.25)
+    # The blind via drill removes copper only on its physical span, even on a plane.
+    annulus = 1 - Point(0, 0).buffer(0.15, quad_segs=16).area / 0.25
+    np.testing.assert_allclose(base[:, 13, 21], [1, annulus, annulus])
+    for ref in refs:
+        np.testing.assert_array_equal(ref, base)
     assert calls == {"mesh": 2, "fill": 1, "index": 1}
     assert grid.board_copper_fill() is base
     with pytest.raises(ValueError, match="lattices"):

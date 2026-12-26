@@ -9,7 +9,7 @@ from itertools import pairwise
 import shapely as sh
 from shapely.ops import nearest_points, polygonize
 
-from eprjphys.adapters import kicad_pcb as k
+from eprjphys.formats import kicad_geometry as k
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 _GRID = 1e-6  # mm, KiCad nanometre database precision

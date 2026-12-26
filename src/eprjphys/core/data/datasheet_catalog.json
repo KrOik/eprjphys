@@ -508,8 +508,7 @@
         "packages": [
           "SOT-23-5",
           "SOT-23-3"
-        ],
-        "tj_max_c": 125.0
+        ]
       },
       "notes": "500mA CMOS LDO; dropout 100mV typ @ 100mA; Iq 30-50uA typ; standby <=0.1uA.",
       "datasheet_ref": "Microne ME6211 Datasheet",

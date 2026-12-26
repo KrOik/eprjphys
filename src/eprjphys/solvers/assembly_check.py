@@ -9,7 +9,7 @@ from pathlib import Path
 import shapely as sh
 from shapely import affinity
 
-from eprjphys.adapters import kicad_pcb as k
+from eprjphys.formats import kicad_geometry as k
 
 # KiCad stores integer nanometres. Do not close gaps with a fabrication tolerance.
 _GRID = 1e-6

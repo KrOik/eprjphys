@@ -1,7 +1,6 @@
 """Concentric-arc and parallel-offset 45-deg coupled differential meander planner.
 
-Extracted from `meander_planner.py` for clean modularity while preserving full
-backwards-compatible re-exports in `eprjphys.patching.meander_planner`.
+Both planners share trace geometry and obstacle checks through `meander_common`.
 """
 
 from __future__ import annotations
@@ -9,39 +8,30 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import shapely as shp
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.ir import BoardGeometry, Point2D, TraceSegment, Via
+from eprjphys.patching import meander_common as mp
 from eprjphys.patching.corridor import Scene, _on_layer
 from eprjphys.patching.line_edits import line_values, same_line
+from eprjphys.patching.meander_common import (
+    _EPS,
+    _MIN_LEAD_MM,
+    _RETURN_GND_PAD_MIN_MM,
+    _RETURN_GND_PAD_RATIO,
+    MeanderConfig,
+    MeanderEditSummary,
+    MeanderStyle,
+    _BuiltMeander,
+    _KeepoutZone,
+)
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.solvers.stitch_coverage import pad_shape
-
-if TYPE_CHECKING:
-    from eprjphys.patching.meander_planner import (
-        MeanderConfig,
-        MeanderEditSummary,
-        MeanderStyle,
-        _BuiltMeander,
-        _KeepoutZone,
-    )
-
-_EPS = 1.0e-9
-_MIN_LEAD_MM = 0.05
-_RETURN_GND_PAD_RATIO = 2.0
-_RETURN_GND_PAD_MIN_MM = 0.45
-
-
-def _mp() -> Any:
-    """Lazy access to shared helpers in `meander_planner` without circular imports."""
-    from eprjphys.patching import meander_planner as mp
-
-    return mp
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +67,6 @@ def _find_coupled_segment_pairs(
     config: MeanderConfig,
 ) -> list[_CoupledPairCandidate]:
     """Discover parallel coupled uniform-width trunk segment pairs on `(pos_net, neg_net)`."""
-    mp = _mp()
     copper_names = {ly.name for ly in board.copper_layers()} or {t.layer for t in board.traces}
     p_restr, p_bboxes = mp._allowed_bboxes_for_net(config, pos_net)
     n_restr, n_bboxes = mp._allowed_bboxes_for_net(config, neg_net)
@@ -508,7 +497,6 @@ def _append_local_single_trace_bump(
     emit_arc: Any,
 ) -> float:
     """Append an inline single-trace skew-equalization bump at `[t_b0, t_b1]` in `(t, y)` frame."""
-    mp = _mp()
 
     def _pt(t_val: float, d_val: float) -> Point2D:
         y_val = sigma_base + float(s_bump) * d_val
@@ -547,7 +535,6 @@ def _build_inline_bump_only_meander(
     arc_angle_deg: float,
 ) -> _BuiltMeander | None:
     """Build standalone inline skew-bump meander on one leg for fast clearance pre-filtering."""
-    mp = _mp()
     seg = pair_cand.seg_p if is_pos else pair_cand.seg_n
     sigma = pair_cand.sigma_p if is_pos else pair_cand.sigma_n
     t_lo = pair_cand.p_t0 if is_pos else pair_cand.n_t0
@@ -608,7 +595,7 @@ def _build_inline_bump_only_meander(
             arcs_mm.append([pa[0], pa[1], pb[0], pb[1], sweep, nominal_w])
 
     seg_len = mp._chord_length(seg)
-    return mp._BuiltMeander(
+    return _BuiltMeander(
         lines_mm=lines_mm,
         arcs_mm=arcs_mm,
         delta_length_mm=0.0,
@@ -642,7 +629,6 @@ def _build_coupled_leg_meander(
     inter_flat: float = 0.0,
 ) -> _BuiltMeander | None:
     """Build exact `_BuiltMeander` for one leg (`pos_net` or `neg_net`) of a coupled pair."""
-    mp = _mp()
     seg = pair_cand.seg_p if is_pos else pair_cand.seg_n
     sigma = pair_cand.sigma_p if is_pos else pair_cand.sigma_n
     t_lo = pair_cand.p_t0 if is_pos else pair_cand.n_t0
@@ -774,7 +760,7 @@ def _build_coupled_leg_meander(
         if style == "45deg"
         else (180.0 if alpha_rad >= 0.5 * math.pi - 1.0e-7 else round(math.degrees(alpha_rad), 4))
     )
-    return mp._BuiltMeander(
+    return _BuiltMeander(
         lines_mm=lines_mm,
         arcs_mm=arcs_mm,
         delta_length_mm=new_len - seg_len,
@@ -794,7 +780,6 @@ def _make_partner_filtered_board(
     partner_net: str,
 ) -> tuple[BoardGeometry, Scene, int]:
     """Build a board/scene excluding `partner_net` copper so coupled legs don't self-block."""
-    mp = _mp()
     new_traces: list[TraceSegment] = []
     mapped_idx = -1
     for idx, tr in enumerate(board.traces):
@@ -822,7 +807,6 @@ def _check_partner_copper_clear_for_excursion(
     config: MeanderConfig,
 ) -> tuple[bool, str]:
     """Check one leg's meander excursion against partner-net traces, vias, and pads."""
-    mp = _mp()
     partner_net = pair_cand.seg_n.net if is_pos else pair_cand.seg_p.net
     partner_seg = pair_cand.seg_n if is_pos else pair_cand.seg_p
     own_seg = pair_cand.seg_p if is_pos else pair_cand.seg_n
@@ -917,7 +901,6 @@ def _check_coupled_pair_clear(
     enforce_avoid_nodes: bool = True,
 ) -> tuple[bool, str]:
     """Verify full corridor clearance, keepouts, return-ground pad buffer, and constant P/N gap."""
-    mp = _mp()
     eff_segs = mp._effective_patch_arc_segments(config, (*built_p.arcs_mm, *built_n.arcs_mm))
     cfg_check = (
         replace(config, arc_segments=eff_segs) if eff_segs != config.arc_segments else config
@@ -1080,7 +1063,6 @@ def _coupled_wave_candidates_with_reason(
     """Return `(candidates, fail_reason)` where each candidate is
     `(n_waves, riser_h, alpha_rad, amp_c, total_span, inter_flat)`.
     """
-    mp = _mp()
     if usable_span_mm <= 0.1:
         return [], "segment_too_short_for_coupled_wave"
 
@@ -1279,7 +1261,6 @@ def _inline_skew_bump_specs(
     config: MeanderConfig,
 ) -> list[tuple[float, float, int, int]]:
     """Return `(bump_span, bump_amp, bump_count, s_bump)` candidates for inline skew bump."""
-    mp = _mp()
     if skew_delta_mm <= config.length_tolerance_mm:
         return []
     pitch_arm = arm_gap_mm + nominal_w
@@ -1340,7 +1321,6 @@ def _search_coupled_on_pair(
     enforce_avoid_nodes: bool = True,
 ) -> tuple[tuple[_BuiltMeander, _BuiltMeander] | None, str]:
     """Search concentric coupled serpentine (plus optional inline skew bump) on `pair_cand`."""
-    mp = _mp()
     board_for_p, scene_for_p, mapped_idx_p = _make_partner_filtered_board(
         board, pair_cand.idx_p, pair_cand.seg_n.net
     )
@@ -1895,7 +1875,6 @@ def _emit_coupled_pair_patches(
     span_meta: dict[str, Any] | None = None,
 ) -> tuple[list[AdditivePatch], list[MeanderEditSummary]]:
     """Build `MEANDER_TRACE` patches and `MeanderEditSummary` entries for `(pos_net, neg_net)`."""
-    mp = _mp()
     patches: list[AdditivePatch] = []
     summaries: list[MeanderEditSummary] = []
     for idx_seg, seg, built in (
@@ -1952,7 +1931,7 @@ def _emit_coupled_pair_patches(
             )
         )
         summaries.append(
-            mp.MeanderEditSummary(
+            MeanderEditSummary(
                 net=seg.net,
                 layer=seg.layer,
                 style=config.style,
@@ -1989,7 +1968,6 @@ def _try_coupled_with_gnd_via_relocation(
     enforce_avoid_nodes: bool = True,
 ) -> tuple[list[AdditivePatch], tuple[_BuiltMeander, _BuiltMeander] | None, str]:
     """Relocate/delete 1..3 blocking standalone GND vias to unlock a coupled concentric corridor."""
-    mp = _mp()
     if not standalone_via_indices:
         return [], None, "no_standalone_gnd_vias"
     center_line = LineString(
@@ -2186,7 +2164,6 @@ def _merge_meander_patches_by_net_layer(
     config: MeanderConfig,
 ) -> list[AdditivePatch]:
     """Merge `MEANDER_TRACE` patches sharing `(net, layer)` so edits apply atomically."""
-    mp = _mp()
     merged_list = list(base_patches)
     unmerged: list[AdditivePatch] = []
     for em in extra_meanders:
@@ -2247,7 +2224,6 @@ def _plan_coupled_concentric_meander(
     Returns ``(has_coupled_pairs, patches, edits, achieved_shorter, achieved_longer,
     nominal_w, layer, warnings, blocked_reason)``.
     """
-    mp = _mp()
     coupled_pairs = _find_coupled_segment_pairs(board, pos_net, neg_net, config)
     if not coupled_pairs:
         return False, [], [], 0.0, 0.0, None, None, [], "no_parallel_coupled_segments"
