@@ -1,6 +1,6 @@
 """Validated CI and savepoint overrides."""
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import (
     AliasChoices,
@@ -20,33 +20,33 @@ from .study_inputs import ExposureOptions, HazardOptions
 
 
 class Review(ExposureOptions, HazardOptions):
-    nets: list[str] | None = Field(None, description="Victim nets to review.")
-    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Crystal keepout in mm.")
+    nets: list[str] | None = Field(None, description="Victim nets.")
+    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Crystal keepout (mm).")
 
 
 class RuleOverrides(McpRequestModel):
-    default_er: PositiveFloat | None = Field(None, description="Fallback relative permittivity.")
+    default_er: PositiveFloat | None = Field(None, description="Fallback Er.")
     se_target_ohm: PositiveFloat | None = Field(
-        None, description="Single-ended impedance target in ohms."
+        None, description="Single-ended Z0 target (ohm)."
     )
     dp_target_ohm: PositiveFloat | None = Field(
-        None, description="Differential impedance target in ohms."
+        None, description="Differential Zdiff target (ohm)."
     )
     dp_override_protocol: bool | None = Field(
-        None, description="Override protocol-specific targets."
+        None, description="Override protocol targets."
     )
     tolerance_pct: NonNegativeFloat | None = Field(
-        None, description="Impedance tolerance in percent."
+        None, description="Impedance tolerance (%)."
     )
-    max_skew_ps: NonNegativeFloat | None = Field(None, description="Pair skew limit in ps.")
+    max_skew_ps: NonNegativeFloat | None = Field(None, description="Pair skew limit (ps).")
     include_soldermask: bool | None = Field(None, description="Model solder mask.")
-    detect_cpwg: bool | None = Field(None, description="Detect coplanar waveguides.")
-    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Crystal keepout in mm.")
+    detect_cpwg: bool | None = Field(None, description="Detect CPWG.")
+    xtal_clearance_mm: PositiveFloat | None = Field(None, description="Crystal keepout (mm).")
 
 
 class LayoutLimit(McpRequestModel):
-    enabled: bool | None = Field(None, description="Enable the rule.")
-    value: NonNegativeFloat | None = Field(None, description="Threshold in the rule's native unit.")
+    enabled: bool | None = Field(None, description="Enable rule.")
+    value: NonNegativeFloat | None = Field(None, description="Rule threshold.")
 
 
 LayoutCode = Literal[
@@ -91,113 +91,129 @@ class LayoutLimits(RootModel[dict[LayoutCode, StrictBool | NonNegativeFloat | La
 
 class DrcViolation(McpRequestModel):
     severity: Literal["error", "warning", "warn", "note", "info"] | None = Field(
-        None, description="Severity, defaults to error."
+        None, description="Severity (default error)."
     )
-    rule: str | None = Field(None, description="Host rule ID.")
-    type: str | None = Field(None, description="Native violation type.")
-    message: str | None = Field(None, description="Host finding text.")
-    desc: str | None = Field(None, description="Short host description.")
-    description: str | None = Field(None, description="Full host description.")
-    net: str | None = Field(None, description="Affected net.")
-    layer: str | None = Field(None, description="Affected layer.")
-    x_mm: float | None = Field(None, description="X coordinate in mm.")
-    y_mm: float | None = Field(None, description="Y coordinate in mm.")
+    rule: str | None = Field(None, description="Rule ID.")
+    type: str | None = Field(None, description="Violation type.")
+    message: str | None = Field(None, description="Finding text.")
+    desc: str | None = Field(None, description="Short description.")
+    description: str | None = Field(None, description="Full description.")
+    net: str | None = Field(None, description="Net name.")
+    layer: str | None = Field(None, description="Layer name.")
+    x_mm: float | None = Field(None, description="X (mm).")
+    y_mm: float | None = Field(None, description="Y (mm).")
 
 
 class HostDrc(McpRequestModel):
-    ok: bool | None = Field(None, description="Host check succeeded.")
-    incomplete: bool | None = Field(None, description="Check did not finish.")
+    ok: bool | None = Field(None, description="Check succeeded.")
+    incomplete: bool | None = Field(None, description="Check incomplete.")
     count: NonNegativeInt | None = Field(None, description="Total findings.")
     errors: NonNegativeInt | None = Field(None, description="Error count.")
     warnings: NonNegativeInt | None = Field(None, description="Warning count.")
-    violations: list[DrcViolation] | None = Field(None, description="Native findings.")
+    violations: list[DrcViolation] | None = Field(None, description="Findings.")
     waived_violations: list[DrcViolation] | None = Field(None, description="Waived findings.")
+
+
+class FieldProvenance(McpRequestModel):
+    model_config = ConfigDict(
+        extra="allow",
+        allow_inf_nan=False,
+        populate_by_name=True,
+        str_strip_whitespace=False,
+    )
+
+    value: StrictBool | int | float | str | list[StrictBool | int | float | str] | None = Field(
+        None, description="Value."
+    )
+    source: str | None = Field(None, description="Source.")
+    confidence: str | None = Field(None, description="Confidence.")
+    basis: str | None = Field(None, description="Basis.")
 
 
 class Rail(McpRequestModel):
     net: str = Field(min_length=1, description="Rail net.")
-    nominal_voltage_v: float | None = Field(None, description="Nominal voltage in volts.")
-    max_current_a: NonNegativeFloat | None = Field(None, description="Operating load in amperes.")
+    nominal_voltage_v: float | None = Field(None, description="Nominal V.")
+    max_current_a: NonNegativeFloat | None = Field(None, description="Load current (A).")
     supply_limit_a: PositiveFloat | None = Field(
-        None, description="Total available rail supply in A."
+        None, description="Supply limit (A)."
     )
     load_limits_a: dict[str, PositiveFloat] | None = Field(
-        None, description="Input current limits in A by load reference."
+        None, description="Current limits (A) by load."
     )
-    source_refs: list[str] | None = Field(None, description="Source designators.")
-    load_refs: list[str] | None = Field(None, description="Load designators.")
-    max_ir_drop_mv: NonNegativeFloat | None = Field(None, description="Drop budget in mV.")
-    confirmed: StrictBool | None = Field(None, description="Rail values confirmed by the designer.")
-    note: str | None = Field(None, description="Rail notes.")
+    source_refs: list[str] | None = Field(None, description="Source refdes.")
+    load_refs: list[str] | None = Field(None, description="Load refdes.")
+    max_ir_drop_mv: NonNegativeFloat | None = Field(None, description="Drop budget (mV).")
+    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
+    note: str | None = Field(None, description="Notes.")
     decoupling_cap_refs: list[str] | None = Field(
-        None, description="Decoupling capacitor designators."
+        None, description="Decap refdes."
     )
     sink_currents: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Current in amperes by sink."
+        None, description="Sink currents (A)."
     )
     sink_weights: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Relative weights by sink."
+        None, description="Sink weights."
     )
-    return_gnd_net: str | None = Field(None, description="Return ground net.")
-    role_source: str | None = Field(None, description="Origin of assigned roles.")
-    voltage_inferred: bool | None = Field(None, description="Voltage was inferred.")
-    budget_explicit: bool | None = Field(None, description="Drop budget was explicitly supplied.")
-    optional_load_refs: list[str] | None = Field(None, description="Optional load designators.")
+    return_gnd_net: str | None = Field(None, description="Return GND net.")
+    role_source: str | None = Field(None, description="Role origin.")
+    voltage_inferred: bool | None = Field(None, description="Voltage inferred.")
+    budget_explicit: bool | None = Field(None, description="Explicit drop budget.")
+    optional_load_refs: list[str] | None = Field(None, description="Optional load refdes.")
     suggested_current_a: NonNegativeFloat | None = Field(
-        None, description="Suggested operating current in amperes."
+        None, description="Suggested current (A)."
     )
-    field_provenance: dict[str, Any] | None = Field(
-        None, description="Per-field provenance metadata."
+    field_provenance: dict[str, FieldProvenance] | None = Field(
+        None, description="Field provenance."
     )
 
 
 class Device(McpRequestModel):
-    refdes: str = Field(min_length=1, description="Component designator.")
-    dissipation_w: NonNegativeFloat | None = Field(None, description="Power dissipation in watts.")
+    refdes: str = Field(min_length=1, description="Refdes.")
+    dissipation_w: NonNegativeFloat | None = Field(None, description="Dissipation (W).")
     estimated_dissipation_w: NonNegativeFloat | None = Field(
-        None, description="Auto-estimated dissipation in watts."
+        None, description="Estimated dissipation (W)."
     )
-    power_source: str | None = Field(None, description="Dissipation provenance source.")
-    power_confidence: str | None = Field(None, description="Dissipation provenance confidence.")
-    power_basis: str | None = Field(None, description="Dissipation derivation basis.")
+    power_source: str | None = Field(None, description="Power source.")
+    power_confidence: str | None = Field(None, description="Power confidence.")
+    power_basis: str | None = Field(None, description="Power basis.")
     theta_ja_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Junction-to-ambient thermal resistance in C/W."
+        None, description="Theta JA (C/W)."
     )
-    thermal_source: str | None = Field(None, description="Thermal model provenance source.")
-    thermal_basis: str | None = Field(None, description="Thermal model derivation basis.")
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed device values.")
-    note: str | None = Field(None, description="Device notes.")
-    layer: str | None = Field(None, description="Mounted copper layer.")
+    thermal_source: str | None = Field(None, description="Thermal source.")
+    thermal_basis: str | None = Field(None, description="Thermal basis.")
+    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
+    note: str | None = Field(None, description="Notes.")
+    layer: str | None = Field(None, description="Mounted layer.")
     footprint_size_mm: tuple[PositiveFloat, PositiveFloat] | None = Field(
-        None, description="Footprint width and height in mm."
+        None, description="[width, height] (mm)."
     )
     package_family: str | None = Field(None, description="Package family.")
     theta_jb_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Junction-to-board thermal resistance in C/W."
+        None, description="Theta JB (C/W)."
     )
     theta_jc_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Junction-to-case thermal resistance in C/W."
+        None, description="Theta JC (C/W)."
     )
     heatsink_rth_c_per_w: NonNegativeFloat | None = Field(
-        None, description="Heatsink resistance in C/W."
+        None, description="Heatsink Rth (C/W)."
     )
-    tj_max_c: float | None = Field(None, description="Maximum junction temperature in Celsius.")
-    field_provenance: dict[str, Any] | None = Field(
-        None, description="Per-field provenance metadata."
+    tj_max_c: float | None = Field(None, description="Max Tj (C).")
+    field_provenance: dict[str, FieldProvenance] | None = Field(
+        None, description="Field provenance."
     )
 
 
 class Phase(McpRequestModel):
-    refdes: str = Field(description="Phase designator.")
-    pins: list[str] | None = Field(None, description="Current injection pins.")
-    resistance_ohm: NonNegativeFloat | None = Field(None, description="Series resistance in ohms.")
-    offset_v: float | None = Field(None, description="Voltage offset in volts.")
+    refdes: str = Field(description="Phase refdes.")
+    pins: list[str] | None = Field(None, description="Injection pins.")
+    resistance_ohm: NonNegativeFloat | None = Field(None, description="Series R (ohm).")
+    offset_v: float | None = Field(None, description="Offset (V).")
 
 
 class Regulator(McpRequestModel):
-    refdes: str = Field(description="Regulator designator.")
+    refdes: str = Field(description="Regulator refdes.")
     output_net: str = Field(description="Regulated net.")
-    voltage_v: float = Field(description="Output setpoint in volts.")
+    voltage_v: float = Field(description="Output setpoint (V).")
     kind: Literal["source", "ldo", "switcher", "isolated"] | None = Field(
         None, description="Regulator type."
     )
@@ -205,157 +221,157 @@ class Regulator(McpRequestModel):
     input_ground_net: str | None = Field(None, description="Input return net.")
     output_ground_net: str | None = Field(None, description="Output return net.")
     efficiency_pct: PositiveFloat | None = Field(
-        None, le=100, description="Conversion efficiency in percent."
+        None, le=100, description="Efficiency (%)."
     )
     efficiency_curve: list[tuple[float, float]] | None = Field(
-        None, description="[load amperes, efficiency percent] samples."
+        None, description="[A, %] samples."
     )
     quiescent_current_a: NonNegativeFloat | None = Field(
-        None, description="Quiescent current in amperes."
+        None, description="Iq (A)."
     )
-    dropout_v: NonNegativeFloat | None = Field(None, description="Dropout in volts.")
+    dropout_v: NonNegativeFloat | None = Field(None, description="Dropout (V).")
     input_range_v: tuple[float, float] | None = Field(
-        None, description="Minimum and maximum input voltage."
+        None, description="[min, max] Vin (V)."
     )
     dc_accuracy_pct_or_v: str | float | None = Field(
-        None, description="Accuracy in percent or volts."
+        None, description="Accuracy (% or V)."
     )
-    load_line_ohm: NonNegativeFloat | None = Field(None, description="Load line in ohms.")
-    loop_bandwidth_hz: PositiveFloat | None = Field(None, description="Loop bandwidth in Hz.")
-    sense_pins: list[str] | None = Field(None, description="Remote sense pins.")
-    ground_sense_pins: list[str] | None = Field(None, description="Remote ground sense pins.")
-    mesh_sense_points: list[list[str]] | None = Field(None, description="Mesh sense pin groups.")
-    phases: list[Phase] | None = Field(None, description="Parallel regulator phases.")
-    iout_max_a: PositiveFloat | None = Field(None, description="Maximum rated output current in A.")
-    field_provenance: dict[str, Any] | None = Field(
-        None, description="Per-field provenance metadata."
+    load_line_ohm: NonNegativeFloat | None = Field(None, description="Load line (ohm).")
+    loop_bandwidth_hz: PositiveFloat | None = Field(None, description="Loop BW (Hz).")
+    sense_pins: list[str] | None = Field(None, description="Sense pins.")
+    ground_sense_pins: list[str] | None = Field(None, description="GND sense pins.")
+    mesh_sense_points: list[list[str]] | None = Field(None, description="Mesh sense groups.")
+    phases: list[Phase] | None = Field(None, description="Parallel phases.")
+    iout_max_a: PositiveFloat | None = Field(None, description="Max Iout (A).")
+    field_provenance: dict[str, FieldProvenance] | None = Field(
+        None, description="Field provenance."
     )
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed regulator values.")
+    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
 
 
 class LoadStep(McpRequestModel):
-    step_a: PositiveFloat = Field(description="Current step in amperes.")
-    slew_a_per_us: PositiveFloat = Field(description="Slew in A/us.")
+    step_a: PositiveFloat = Field(description="Step (A).")
+    slew_a_per_us: PositiveFloat = Field(description="Slew (A/us).")
 
 
 class PinGroup(McpRequestModel):
     pins: list[str] = Field(description="Load pins.")
-    current_a: NonNegativeFloat = Field(description="Group current in amperes.")
+    current_a: NonNegativeFloat = Field(description="Current (A).")
     ground_pins: list[str] | None = Field(None, description="Return pins.")
 
 
 class Load(McpRequestModel):
-    refdes: str = Field(description="Load designator.")
+    refdes: str = Field(description="Load refdes.")
     net: str = Field(description="Supply net.")
-    current_a: NonNegativeFloat | None = Field(None, description="Load current in amperes.")
+    current_a: NonNegativeFloat | None = Field(None, description="Current (A).")
     ground_net: str | None = Field(None, description="Return net.")
-    pin_groups: list[PinGroup] | None = Field(None, description="Current allocation by pin group.")
+    pin_groups: list[PinGroup] | None = Field(None, description="Pin groups.")
     total_tolerance: float | list[float] | str | None = Field(
-        None, description="Total voltage tolerance."
+        None, description="Total V tolerance."
     )
     dc_tolerance: float | list[float] | str | None = Field(
-        None, description="DC voltage tolerance."
+        None, description="DC V tolerance."
     )
     ac_tolerance: float | list[float] | str | None = Field(
-        None, description="AC voltage tolerance."
+        None, description="AC V tolerance."
     )
-    load_step: LoadStep | None = Field(None, description="Transient load.")
-    field_provenance: dict[str, Any] | None = Field(
-        None, description="Per-field provenance metadata."
+    load_step: LoadStep | None = Field(None, description="Transient step.")
+    field_provenance: dict[str, FieldProvenance] | None = Field(
+        None, description="Field provenance."
     )
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed load values.")
+    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
 
 
 class PowerLink(McpRequestModel):
-    refdes: str = Field(description="Device reference.")
+    refdes: str = Field(description="Refdes.")
     input_net: str = Field(description="Input net.")
     output_net: str = Field(description="Output net.")
 
 
 class SeriesLink(PowerLink):
-    resistance_ohm: NonNegativeFloat | None = Field(None, description="Series resistance in ohms.")
-    esl_h: NonNegativeFloat | None = Field(None, description="Series inductance in henries.")
+    resistance_ohm: NonNegativeFloat | None = Field(None, description="Series R (ohm).")
+    esl_h: NonNegativeFloat | None = Field(None, description="Series L (H).")
     spice: str | None = Field(None, description="SPICE model key.")
     diode: str | None = Field(None, description="Diode model key.")
-    field_provenance: dict[str, Any] | None = Field(
-        None, description="Per-field provenance metadata."
+    field_provenance: dict[str, FieldProvenance] | None = Field(
+        None, description="Field provenance."
     )
-    confirmed: StrictBool | None = Field(None, description="Designer confirmed link values.")
+    confirmed: StrictBool | None = Field(None, description="Designer confirmed.")
 
 
 class Converter(PowerLink):
     efficiency: PositiveFloat | None = Field(
-        None, le=1, description="Conversion efficiency fraction."
+        None, le=1, description="Efficiency (0..1)."
     )
     quiescent_current_a: NonNegativeFloat | None = Field(
-        None, description="Quiescent current in amperes."
+        None, description="Iq (A)."
     )
 
 
 class Diode(McpRequestModel):
-    is_a: PositiveFloat | None = Field(None, description="Saturation current in amperes.")
-    n: PositiveFloat | None = Field(None, description="Emission coefficient.")
-    rs: NonNegativeFloat | None = Field(None, description="Series resistance in ohms.")
-    bv: PositiveFloat | None = Field(None, description="Breakdown voltage.")
-    ibv: PositiveFloat | None = Field(None, description="Breakdown current in amperes.")
-    cjo: NonNegativeFloat | None = Field(None, description="Junction capacitance in farads.")
-    vj: PositiveFloat | None = Field(None, description="Junction potential in volts.")
-    m: float | None = Field(None, description="Grading coefficient.")
-    fc: float | None = Field(None, description="Forward bias depletion coefficient.")
-    tt: NonNegativeFloat | None = Field(None, description="Transit time in seconds.")
+    is_a: PositiveFloat | None = Field(None, description="Saturation current (A).")
+    n: PositiveFloat | None = Field(None, description="Emission coeff.")
+    rs: NonNegativeFloat | None = Field(None, description="Series R (ohm).")
+    bv: PositiveFloat | None = Field(None, description="Breakdown V.")
+    ibv: PositiveFloat | None = Field(None, description="Breakdown I (A).")
+    cjo: NonNegativeFloat | None = Field(None, description="Junction C (F).")
+    vj: PositiveFloat | None = Field(None, description="Junction V.")
+    m: float | None = Field(None, description="Grading coeff.")
+    fc: float | None = Field(None, description="Depletion coeff.")
+    tt: NonNegativeFloat | None = Field(None, description="Transit time (s).")
 
 
 class Package(McpRequestModel):
     text: str = Field(description="Touchstone text.")
-    ports: PositiveInt | None = Field(None, description="Number of ports.")
-    roles: list[str] | None = Field(None, description="Port functions in order.")
-    ball_pins: list[str] | None = Field(None, description="Ball pin names in port order.")
+    ports: PositiveInt | None = Field(None, description="Port count.")
+    roles: list[str] | None = Field(None, description="Port roles.")
+    ball_pins: list[str] | None = Field(None, description="Ball pins in port order.")
 
 
 class IntentCapacitor(McpRequestModel):
-    nominal_f: PositiveFloat = Field(description="Nominal capacitance in farads.")
-    rated_v: PositiveFloat | None = Field(None, description="Rated voltage in volts.")
-    dielectric: str | None = Field(None, description="Dielectric code.")
-    tolerance: float | str | None = Field(None, description="Capacitance tolerance.")
+    nominal_f: PositiveFloat = Field(description="Nominal C (F).")
+    rated_v: PositiveFloat | None = Field(None, description="Rated V.")
+    dielectric: str | None = Field(None, description="Dielectric.")
+    tolerance: float | str | None = Field(None, description="Tolerance.")
     esr_ohm: NonNegativeFloat | None = Field(
-        None, description="Equivalent series resistance in ohms."
+        None, description="ESR (ohm)."
     )
     esl_h: NonNegativeFloat | None = Field(
-        None, description="Equivalent series inductance in henries."
+        None, description="ESL (H)."
     )
     bias_curve: list[tuple[float, float]] | None = Field(
-        None, description="Bias versus capacitance ratio."
+        None, description="[V, C_ratio] points."
     )
     temperature_curve: list[tuple[float, float]] | None = Field(
-        None, description="Temperature versus capacitance ratio."
+        None, description="[C, C_ratio] points."
     )
     aging_pct_decade: NonNegativeFloat | None = Field(
-        None, description="Aging loss per decade in percent."
+        None, description="Aging (%/decade)."
     )
     hours: PositiveFloat | None = Field(None, description="Elapsed hours.")
-    kappa_rated: float | None = Field(None, description="Capacitance ratio at rated voltage.")
+    kappa_rated: float | None = Field(None, description="C ratio at rated V.")
     spice: str | None = Field(None, description="SPICE model.")
-    part: str | None = Field(None, description="Part identifier.")
+    part: str | None = Field(None, description="Part ID.")
 
 
 class ComponentModels(McpRequestModel):
     capacitors: dict[str, IntentCapacitor] | None = Field(
-        None, description="Capacitor models by reference."
+        None, description="Capacitors by refdes."
     )
-    diodes: dict[str, Diode] | None = Field(None, description="Named diode models.")
-    packages: dict[str, Package] | None = Field(None, description="Package networks by reference.")
-    spice: dict[str, str] | None = Field(None, description="Named SPICE netlists.")
+    diodes: dict[str, Diode] | None = Field(None, description="Diode models.")
+    packages: dict[str, Package] | None = Field(None, description="Packages by refdes.")
+    spice: dict[str, str] | None = Field(None, description="SPICE netlists.")
 
 
 class SafetyLimits(McpRequestModel):
     max_trace_rise_c: PositiveFloat | None = Field(
-        None, description="Trace temperature rise in Celsius."
+        None, description="Max trace rise (C)."
     )
     max_via_rise_c: PositiveFloat | None = Field(
-        None, description="Via temperature rise in Celsius."
+        None, description="Max via rise (C)."
     )
     max_density_a_mm2: PositiveFloat | None = Field(
-        None, description="Maximum current density in A/mm²."
+        None, description="Max J (A/mm^2)."
     )
 
 
@@ -367,12 +383,12 @@ class Inference(McpRequestModel):
         str_strip_whitespace=False,
     )
 
-    method: str | None = Field(None, description="Inference method.")
+    method: str | None = Field(None, description="Method.")
     coverage: dict[str, NonNegativeInt] | None = Field(None, description="Coverage counts.")
     load_flow_a: dict[str, dict[str, float]] | None = Field(
-        None, description="Load current estimates per rail."
+        None, description="Load flow (A) per rail."
     )
-    primary_probe: tuple[str, str] | None = Field(None, description="Suggested [net,reference].")
+    primary_probe: tuple[str, str] | None = Field(None, description="Suggested [net, ref].")
 
 
 class IntentAnalysis(MarginOptions):
@@ -381,39 +397,39 @@ class IntentAnalysis(MarginOptions):
         None,
         validation_alias=AliasChoices("limit", "top_k"),
         serialization_alias="top_k",
-        description="Number of automatically selected victim nets.",
+        description="Auto victim net limit.",
     )
-    inference: Inference | None = Field(None, description="Auto-drafted rail evidence.")
+    inference: Inference | None = Field(None, description="Inferred rail evidence.")
     safe_current_envelope: SafetyLimits | None = Field(
-        None, description="Current screening limits."
+        None, description="Current limits."
     )
 
 
 class GateIntent(McpRequestModel):
     schema_version: str | int | float | None = Field(
-        None, description="Power intent schema version."
+        None, description="Schema version."
     )
-    ambient_temp_c: float | None = Field(None, description="Ambient temperature in Celsius.")
-    ground_nets: list[str] | None = Field(None, description="Ground net names.")
-    rails: list[Rail] | None = Field(None, description="Rail sources, loads and limits.")
+    ambient_temp_c: float | None = Field(None, description="Ambient temp (C).")
+    ground_nets: list[str] | None = Field(None, description="Ground nets.")
+    rails: list[Rail] | None = Field(None, description="Rails.")
     stackup_preset: str | None = Field(None, description="Stackup preset ID.")
-    devices: list[Device] | None = Field(None, description="Device thermal parameters.")
+    devices: list[Device] | None = Field(None, description="Device thermals.")
 
 
 class FullIntent(GateIntent):
-    provenance: list[str] | None = Field(None, description="Evidence for supplied values.")
+    provenance: list[str] | None = Field(None, description="Provenance notes.")
     dismissed_items: dict[str, str] | None = Field(
-        None, description="Dismissed hints by ID with justification."
+        None, description="Dismissed hints by ID."
     )
     c_at_bias: dict[str, float] | None = Field(
-        None, description="Effective capacitance by designator."
+        None, description="Effective C (F) by refdes."
     )
-    regulators: list[Regulator] | None = Field(None, description="Regulator and source models.")
+    regulators: list[Regulator] | None = Field(None, description="Regulators.")
     loads: list[Load] | None = Field(None, description="Load groups.")
     series_links: list[SeriesLink] | None = Field(
-        None, description="Passive or nonlinear rail links."
+        None, description="Series links."
     )
-    models: ComponentModels | None = Field(None, description="Electrical component models.")
-    analysis: IntentAnalysis | None = Field(None, description="Power analysis defaults.")
+    models: ComponentModels | None = Field(None, description="Component models.")
+    analysis: IntentAnalysis | None = Field(None, description="Analysis defaults.")
     bucks: list[Converter] | None = Field(None, description="Buck converters.")
     boosts: list[Converter] | None = Field(None, description="Boost converters.")

@@ -133,7 +133,7 @@ async def test_subprocess_mcp_stdio_ndjson_full_workflow_and_errors(tmp_path: Pa
         init_res = await session.initialize()
         assert init_res.server_info.name == "eprjphys"
         assert init_res.capabilities.tools is not None
-        assert init_res.capabilities.tools.list_changed is True
+        assert init_res.capabilities.tools.list_changed is False
         assert "eprjphys://" in (init_res.instructions or "")
 
         await session.send_ping()
@@ -289,13 +289,10 @@ async def test_subprocess_cli_mcp_standalone_enable_unsafe_and_dynamic_toolsets(
         assert "eprjphys_kit_tools" in initial_names
         assert "eprjphys_unsafe_check_eda_api" not in initial_names
 
-        unlock = await session.call_tool(
-            "eprjphys_kit_tools", {"action": "enable", "toolsets": ["unsafe"]}
-        )
-        assert unlock.is_error is False
-        after_names = {t.name for t in (await session.list_tools()).tools}
-        assert "eprjphys_unsafe_check_eda_api" in after_names
-        assert "eprjphys_unsafe_run_solver" in after_names
+        for target in ("eprjphys_unsafe_check_eda_api","eprjphys_unsafe_run_solver"):
+            schema = await session.call_tool("eprjphys_kit_write", {"name":target})
+            assert not schema.is_error
+        assert initial_names == {t.name for t in (await session.list_tools()).tools}
 
 
 def test_mcp_services_delegate_to_eprjphys_pipeline(

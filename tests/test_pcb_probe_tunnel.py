@@ -223,17 +223,16 @@ def test_generated_config_is_bound_to_current_environment_without_client_edits(
             ClientSession(read_s, write_s) as session,
         ):
             await session.initialize()
-            enabled = await session.call_tool(
-                "eprjphys_kit_tools", {"action": "enable", "toolsets": ["board"]}
-            )
-            assert not enabled.is_error
             res = await session.call_tool(
-                "eprjphys_board_inspect",
+                "eprjphys_kit_read",
                 {
-                    "board_path": str(demo_board_path()),
-                    "view": "pads",
-                    "refs": ["C18"],
-                    "columns": ["pad", "net"],
+                    "name": "eprjphys_board_inspect",
+                    "arguments": {
+                        "board_path": str(demo_board_path()),
+                        "view": "pads",
+                        "refs": ["C18"],
+                        "columns": ["pad", "net"],
+                    },
                 },
             )
             assert not res.is_error
@@ -461,6 +460,7 @@ def test_installed_probe_check_with_standalone_server(
     pytest.importorskip("jsonschema")
     root = Path(__file__).resolve().parents[1]
     check = runpy.run_path(str(root / "scripts" / "check_pcb_probe_client.py"))
+
     # Exercise the independent checker's profile selection and real CLI parser.
     # Only replace the console-script launcher, which may not be installed in CI.
     def run_cli(argv, **kwargs):

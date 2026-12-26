@@ -42,8 +42,6 @@ def _flags(reg: RegisteredTool) -> str:
         effect = "只读"
     elif reg.name in OPTIONAL_EXPORTS and not hints.destructive_hint:
         effect = "可选导出到新文件"
-    elif reg.name == "eprjphys_kit_tools":
-        effect = "管理当前会话的工具"
     elif reg.name in {"eprjphys_workbench_focus", "eprjphys_workbench_zoom"}:
         effect = "切换工作区或视图"
     else:
@@ -171,13 +169,17 @@ def review(*, write: bool = False, tokens: bool = False) -> tuple[dict[str, Any]
     app = create_mcp_server(enable_unsafe=True)
     tools = app.catalog.all_tools
     errors = review_registry(tools)
-    errors.extend(review_references({tool.name for tool in tools}))
+    errors.extend(
+        review_references({tool.name for tool in tools} | set(app.catalog.dispatch_tools))
+    )
     if not errors and not update_document(render_catalog(tools), write=write):
         errors.append("Run python scripts/check_tool_contract.py --write and review the table.")
-    initial = [tool for tool in tools if tool.name in DYNAMIC_DISCOVERY_TOOL_NAMES]
+    initial = app.catalog.listed_tools(app.runtime)
+    if {tool.name for tool in initial} != DYNAMIC_DISCOVERY_TOOL_NAMES:
+        errors.append("Unexpected initial MCP tools.")
     payloads = {
         "all": list_payload(tools),
-        "initial": list_payload(initial, documented=True),
+        "initial": ListToolsResult(tools=initial).model_dump_json(by_alias=True, exclude_none=True),
     }
     sizes = {key: len(data.encode("utf-8")) for key, data in payloads.items()}
     for key, limit in BUDGET_BYTES.items():

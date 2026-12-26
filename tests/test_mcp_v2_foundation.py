@@ -738,106 +738,83 @@ async def test_pcb_probes_profile_and_enable_unsafe_gate() -> None:
 
 
 @pytest.mark.anyio
-async def test_dynamic_toolsets_per_session_isolation_and_list_changed() -> None:
-    log_buf = io.StringIO()
+async def test_fixed_catalog_never_grows_across_sessions() -> None:
+    runtime = McpRuntimeContext(dynamic_toolsets=True, log_stream=io.StringIO())
+    app = McpAppBuilder().include_routers(_build_sample_routers()).build(runtime)
+    notifications = []
+    async with (
+        open_test_session(app, notifications=notifications) as a,
+        open_test_session(app) as b,
+    ):
+        initial = (await a.list_tools()).tools
+        assert initial == (await b.list_tools()).tools
+        listing = await a.call_tool(KIT_TOOLS_NAME, {})
+        assert listing.structured_content["visible_tool_count"] == len(initial)
+        assert "unsafe" not in {x["toolset"] for x in listing.structured_content["toolsets"]}
+        for action in ("enable", "disable", "reset"):
+            old = await a.call_tool(KIT_TOOLS_NAME, {"action": action, "toolsets": ["power"]})
+            assert old.is_error and old.structured_content["error_code"] == "INVALID_ARGUMENT"
+        for session in (a, b):
+            direct = await session.call_tool("eprjphys_power_solve", {"kind": "ok"})
+            assert direct.structured_content["error_code"] == "TOOL_NOT_LISTED"
+            result = await session.call_tool(
+                "eprjphys_kit_read", {"name": "eprjphys_power_solve", "arguments": {"kind": "ok"}}
+            )
+            assert not result.is_error
+            assert initial == (await session.list_tools()).tools
+        assert not notifications
+
+
+@pytest.mark.anyio
+async def test_cached_discovery_dispatch_preserves_permissions_and_target_scheduler() -> None:
+    bridge = FakeBridgeServer()
+    bridge.lease_manager.register_peer(
+        "eda-tab-1", document_uuid="doc-pcb-1", document_type="pcb", is_ready=True
+    )
     runtime = McpRuntimeContext(
-        profile=STANDARD_PROFILE,
-        enable_unsafe=False,
-        dynamic_toolsets=True,
-        log_stream=log_buf,
+        dynamic_toolsets=True, bridge_server=bridge, log_stream=io.StringIO()
     )
     app = McpAppBuilder().include_routers(_build_sample_routers()).build(runtime)
+    notifications = []
+    read, write = "eprjphys_kit_read", "eprjphys_kit_write"
+    target = "eprjphys_vcs_commit"
+    commit = {"name": target, "arguments": {"commit_message": "routing"}}
+    async with open_test_session(app, notifications=notifications) as session:
+        initial = {tool.name: tool for tool in (await session.list_tools()).tools}
+        assert initial[read].annotations.read_only_hint
+        assert not initial[write].annotations.read_only_hint
+        assert initial[write].annotations.destructive_hint
+        assert initial[write].input_schema["properties"]["name"]["enum"] == [target]
+        assert target not in initial[read].input_schema["properties"]["name"]["enum"]
+        assert target not in initial
+        schema = await session.read_resource(f"eprjphys://schemas/{read}/input")
+        assert json.loads(schema.contents[0].text) == initial[read].input_schema
 
-    notifications_a: list[types.ServerNotification] = []
-    notifications_b: list[types.ServerNotification] = []
-
-    async with (
-        open_test_session(app, notifications=notifications_a) as session_a,
-        open_test_session(app, notifications=notifications_b) as session_b,
-    ):
-        initial_a = {t.name for t in (await session_a.list_tools()).tools}
-        assert KIT_TOOLS_NAME in initial_a
-        assert "eprjphys_board_validate" in initial_a  # core discovery entry tool
-        assert "eprjphys_power_solve" not in initial_a
-        assert "eprjphys_vcs_commit" not in initial_a
-
-        # Calling a locked domain tool before enabling its toolset fails gracefully.
-        locked_call = await session_a.call_tool("eprjphys_power_solve", {"kind": "ok"})
-        assert locked_call.is_error is True
-        assert locked_call.structured_content["error_code"] == "TOOLSET_NOT_ENABLED"  # type: ignore[index]
-
-        # Inspect available toolsets.
-        list_res = await session_a.call_tool(KIT_TOOLS_NAME, {})
-        assert list_res.is_error is False
-        listed_toolsets = {
-            item["toolset"]: item
-            for item in list_res.structured_content["toolsets"]  # type: ignore[index]
-        }
-        assert "power" in listed_toolsets
-        assert listed_toolsets["power"]["enabled"] is False
-        assert "unsafe" not in listed_toolsets  # enable_unsafe=False
-
-        # Attempt to unlock 'unsafe' when enable_unsafe=False is rejected cleanly.
-        denied_unsafe = await session_a.call_tool(
-            KIT_TOOLS_NAME,
-            {"action": "enable", "toolsets": ["unsafe"]},
-        )
-        assert denied_unsafe.is_error is True
-        assert denied_unsafe.structured_content["error_code"] == "UNSAFE_TOOLSET_DISABLED"  # type: ignore[index]
-
-        # Unlock 'power' on session A ONLY.
-        enable_res = await session_a.call_tool(
-            KIT_TOOLS_NAME,
-            {"action": "enable", "toolsets": ["power"]},
-        )
-        assert enable_res.is_error is False
-        assert enable_res.structured_content["newly_enabled"] == ["power"]  # type: ignore[index]
-        assert enable_res.structured_content["list_changed_notified"] is True  # type: ignore[index]
-
-        # Allow notification task delivery checkpoint.
-        await anyio.sleep(0.02)
-        methods_a = [n.method for n in notifications_a]
-        assert "notifications/tools/list_changed" in methods_a
-        assert notifications_b == []
-
-        # Session A now sees power tools and can invoke them.
-        after_a = {t.name for t in (await session_a.list_tools()).tools}
-        assert "eprjphys_power_solve" in after_a
-        assert "eprjphys_power_resistance" in after_a
-        ok_power = await session_a.call_tool("eprjphys_power_solve", {"kind": "ok"})
-        assert ok_power.is_error is False
-
-        # Session B remains isolated (power toolset still locked!).
-        after_b = {t.name for t in (await session_b.list_tools()).tools}
-        assert "eprjphys_power_solve" not in after_b
-
-        # Repeating an operation and rejecting a mixed batch must not affect visibility.
-        repeated = await session_a.call_tool(
-            KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["POWER", "power"]}
-        )
-        assert repeated.structured_content is not None
-        assert repeated.structured_content["list_changed"] is False
-        assert repeated.structured_content["list_changed_notified"] is False
-        assert repeated.structured_content["visible_tool_count"] == len(after_a)
-        invalid = await session_a.call_tool(
-            KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["vcs", "missing"]}
-        )
-        assert invalid.is_error
-        assert {t.name for t in (await session_a.list_tools()).tools} == after_a
-        disabled = await session_a.call_tool(
-            KIT_TOOLS_NAME, {"action": "disable", "toolsets": ["power"]}
-        )
-        assert disabled.structured_content is not None
-        assert disabled.structured_content["list_changed_notified"] is True
-        assert {t.name for t in (await session_a.list_tools()).tools} == initial_a
-        blocked = await session_a.call_tool("eprjphys_power_solve", {"kind": "ok"})
-        assert blocked.is_error
-        reset = await session_a.call_tool(KIT_TOOLS_NAME, {"action": "reset"})
-        assert reset.structured_content is not None
-        assert reset.structured_content["list_changed_notified"] is False
-        await anyio.sleep(0.02)
-        assert [n.method for n in notifications_a] == ["notifications/tools/list_changed"] * 2
-        assert notifications_b == []
+        # Name only inspects even a write target. No scheduler or handler runs.
+        inspected = await session.call_tool(write, {"name": target})
+        assert inspected.structured_content["input_schema"] == app.catalog.get(target).input_schema
+        for via, args, code in (
+            (read, commit, "INVALID_DISPATCH_TARGET"),
+            (write, {"name": "eprjphys_power_solve"}, "INVALID_DISPATCH_TARGET"),
+            (write, {"name": KIT_TOOLS_NAME}, "INVALID_DISPATCH_TARGET"),
+            (write, {"name": "eprjphys_unsafe_invoke"}, "UNSAFE_TOOLSET_DISABLED"),
+            (read, {"name": read}, "UNKNOWN_TOOL"),
+            (write, {"name": "vcs commit"}, "UNKNOWN_TOOL"),
+            (write, {**commit, "arguments": None}, "INVALID_ARGUMENT"),
+            (write, {**commit, "arguments": []}, "INVALID_ARGUMENT"),
+            (write, {**commit, "extra": True}, "INVALID_ARGUMENT"),
+        ):
+            rejected = await session.call_tool(via, args)
+            assert rejected.is_error and rejected.structured_content["error_code"] == code
+        assert not bridge.scheduler.recent
+        bad = await session.call_tool(write, {"name": target, "arguments": {}})
+        assert bad.is_error and bad.structured_content["error_code"] == "INVALID_ARGUMENT"
+        done = await session.call_tool(write, commit)
+        assert not done.is_error and done.structured_content["committed"] == "routing"
+        assert done.structured_content["client_id"] == "eda-tab-1"
+        assert [(r["label"], r["lane"]) for r in bridge.scheduler.recent] == [(target, "write")]
+        assert {tool.name: tool for tool in (await session.list_tools()).tools} == initial
+        assert not notifications
 
 
 @pytest.mark.anyio
@@ -850,21 +827,29 @@ async def test_static_toolset_catalog_rejects_session_mutations() -> None:
         listed = await session.call_tool(KIT_TOOLS_NAME, {})
         assert listed.structured_content is not None
         assert listed.structured_content["action"] == "list"
-        assert listed.structured_content["enabled_toolsets"] == ["core", "kit"]
+        assert {entry["toolset"] for entry in listed.structured_content["toolsets"]} == {
+            "core",
+            "kit",
+        }
         assert listed.structured_content["visible_tool_count"] == len(router.tools)
+        rejected = await session.call_tool(
+            "eprjphys_kit_read", {"name": "eprjphys_kit_benchmark", "arguments": {}}
+        )
+        assert rejected.is_error and rejected.structured_content["error_code"] == "UNKNOWN_TOOL"
         attempt = await session.call_tool(
             KIT_TOOLS_NAME, {"action": "disable", "toolsets": ["kit"]}
         )
         assert attempt.is_error
         assert attempt.structured_content is not None
-        assert attempt.structured_content["error_code"] == "DYNAMIC_TOOLSETS_DISABLED"
+        assert attempt.structured_content["error_code"] == "INVALID_ARGUMENT"
 
 
 @pytest.mark.anyio
-async def test_macro_steps_follow_calling_session_tool_visibility(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("compact", [True, False])
+async def test_macro_steps_resolve_permitted_targets(tmp_path: pathlib.Path, compact) -> None:
     from eprjphys.mcp.routers.macro import router
 
-    runtime = McpRuntimeContext(dynamic_toolsets=True, log_stream=io.StringIO())
+    runtime = McpRuntimeContext(dynamic_toolsets=compact, log_stream=io.StringIO())
     app = (
         McpAppBuilder()
         .include_routers(_build_sample_routers())
@@ -872,33 +857,26 @@ async def test_macro_steps_follow_calling_session_tool_visibility(tmp_path: path
         .build(runtime)
     )
     async with open_test_session(app) as session:
-        for toolset in ("plan", "power"):
-            enabled = await session.call_tool(
-                KIT_TOOLS_NAME, {"action": "enable", "toolsets": [toolset]}
-            )
-            assert not enabled.is_error
+        arguments = {
+            "log_path": str(tmp_path / "steps.jsonl"),
+            "plan": {
+                "plan_id": "test-steps",
+                "steps": [
+                    {
+                        "id": "probe",
+                        "tool": "eprjphys_power_resistance",
+                        "arguments": {"rail": "VDD"},
+                    }
+                ],
+            },
+        }
+        if compact:
             launched = await session.call_tool(
-                "eprjphys_plan_run",
-                {
-                    "log_path": str(tmp_path / f"{toolset}.jsonl"),
-                    "plan": {
-                        "plan_id": f"test-{toolset}",
-                        "steps": [
-                            {
-                                "id": "probe",
-                                "tool": "eprjphys_power_resistance",
-                                "arguments": {"rail": "VDD"},
-                            }
-                        ],
-                    },
-                },
+                "eprjphys_kit_write", {"name": "eprjphys_plan_run", "arguments": arguments}
             )
-            assert launched.structured_content is not None
-            step = launched.structured_content["steps"]["probe"]
-            if toolset == "plan":
-                assert step["error_code"] == "TOOLSET_NOT_ENABLED"
-            else:
-                assert step["status"] == "succeeded"
+        else:
+            launched = await session.call_tool("eprjphys_plan_run", arguments)
+        assert launched.structured_content["steps"]["probe"]["status"] == "succeeded"
 
 
 def test_catalog_hash_tracks_live_routing_requirements() -> None:
@@ -916,10 +894,7 @@ def test_catalog_hash_tracks_live_routing_requirements() -> None:
         )
         return ToolsetCatalog(router.tools).tool_catalog_hash()
 
-    assert (
-        len({fingerprint(False, ()), fingerprint(True, ()), fingerprint(True, ("rail",))})
-        == 3
-    )
+    assert len({fingerprint(False, ()), fingerprint(True, ()), fingerprint(True, ("rail",))}) == 3
 
 
 @pytest.mark.anyio
@@ -933,59 +908,57 @@ async def test_kit_tools_query_is_permission_filtered_and_never_enables_tools() 
         tool = app.catalog.get(target)
         assert tool is not None
         assert target not in initial
-        for visible in (False, True):
-            if visible:
-                enabled = await session.call_tool(
-                    KIT_TOOLS_NAME, {"action": "enable", "toolsets": ["power"]}
-                )
-                assert not enabled.is_error
-            result = await session.call_tool(KIT_TOOLS_NAME, {"query": "power solve"})
-            assert not result.is_error
-            doc = result.structured_content
-            assert doc is not None
-            assert "toolsets" not in doc and "enabled_toolsets" not in doc
-            assert doc["list_changed"] is False
-            assert doc["matches"] == [
-                {
-                    "name": target,
-                    "toolset": "power",
-                    "enabled": visible,
-                    "visible": visible,
-                    "description": tool.description,
-                    "input_schema_uri": f"eprjphys://schemas/{target}/input",
-                    "read_only": tool.meta.annotations.read_only_hint,
-                    "destructive": tool.meta.annotations.destructive_hint,
-                }
-            ]
-            schema = await session.read_resource(doc["matches"][0]["input_schema_uri"])
-            assert json.loads(schema.contents[0].text) == tool.input_schema
-            if not visible:
-                assert {t.name for t in (await session.list_tools()).tools} == initial
+        result = await session.call_tool(KIT_TOOLS_NAME, {"query": "power solve"})
+        assert not result.is_error
+        doc = result.structured_content
+        assert doc is not None
+        assert "toolsets" not in doc and "enabled_toolsets" not in doc
+        assert doc["matches"] == [
+            {
+                "name": target,
+                "toolset": "power",
+                "visible": False,
+                "description": tool.description,
+                "input_schema_uri": f"eprjphys://schemas/{target}/input",
+                "call_via": "eprjphys_kit_read",
+                "input_schema": tool.input_schema,
+                "read_only": tool.meta.annotations.read_only_hint,
+                "destructive": tool.meta.annotations.destructive_hint,
+            }
+        ]
+        schema = await session.read_resource(doc["matches"][0]["input_schema_uri"])
+        assert json.loads(schema.contents[0].text) == tool.input_schema
 
         denied = await session.call_tool(KIT_TOOLS_NAME, {"query": "unsafe check-eda-api"})
         assert denied.structured_content is not None
         assert all(m["toolset"] != "unsafe" for m in denied.structured_content["matches"])
+        multiple = await session.call_tool(KIT_TOOLS_NAME, {"query": "power"})
+        choices = multiple.structured_content["matches"]
+        assert len(choices) > 1 and all("input_schema" not in m for m in choices)
+        assert all(m.get("call_via", m["name"]) in initial for m in choices)
         invalid = await session.call_tool(KIT_TOOLS_NAME, {"action": "reset", "query": "power"})
         assert invalid.is_error
-        assert target in {t.name for t in (await session.list_tools()).tools}
+        assert initial == {t.name for t in (await session.list_tools()).tools}
 
 
-def test_session_reset_restores_only_permitted_initial_toolsets() -> None:
-    from eprjphys.services.kit_service import apply_session_toolset_action
+@pytest.mark.anyio
+async def test_large_schema_keeps_the_route_available_without_resources() -> None:
+    from eprjphys.mcp.server import create_mcp_server
 
-    runtime = McpRuntimeContext(
-        dynamic_toolsets=True, initial_dynamic_toolsets=("POWER", "unsafe", "absent")
-    )
-    app = McpAppBuilder().include_routers(_build_sample_routers()).build(runtime)
-    first = pytypes.SimpleNamespace(session_id="first")
-    second = pytypes.SimpleNamespace(session_id="second")
-    disabled = apply_session_toolset_action(runtime, first, action="disable", toolsets=["power"])
-    assert disabled["enabled_toolsets"] == ["core"]
-    assert app.catalog.active_toolset_names(runtime, second) == ["core", "power"]
-    reset = apply_session_toolset_action(runtime, first, action="reset")
-    assert reset["newly_enabled"] == ["power"]
-    assert reset["enabled_toolsets"] == ["core", "power"]
-    assert reset["visible_tool_count"] == len(app.catalog.visible_tools(runtime, first))
-    assert "eprjphys_unsafe_invoke" not in {
-        tool.name for tool in app.catalog.visible_tools(runtime, first)
-    }
+    app = create_mcp_server(dynamic_toolsets=True)
+    app.runtime.max_inline_chars = 2048
+    async with open_test_session(app) as session:
+        target = "eprjphys_intent_update"
+        found = await session.call_tool(KIT_TOOLS_NAME, {"query": target})
+        (choice,) = found.structured_content["matches"]
+        assert choice["call_via"] == "eprjphys_kit_write" and "input_schema" not in choice
+        schema = await session.call_tool(choice["call_via"], {"name": target})
+        assert schema.structured_content["truncated"] is True
+        page = await session.call_tool(
+            "eprjphys_kit_artifact",
+            {
+                "artifact_id": schema.structured_content["artifact_id"],
+                "pointer": "/input_schema/type",
+            },
+        )
+        assert json.loads(page.structured_content["text"]) == "object"

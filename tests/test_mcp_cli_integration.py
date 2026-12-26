@@ -201,6 +201,7 @@ def test_mcp_v2_unsafe_gate_and_api_invoke_policy_guard() -> None:
     assert solver_raw["plugin_id"] == "return_path"
 
 
+@pytest.mark.usefixtures("enable_trace_widening")  # The handle checks need a widening proposal.
 def test_artifact_spill_short_handles_and_engine_metrics(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     fixture = _write_mini_eprj3(tmp_path / "int_board.eprj3")
@@ -661,16 +662,12 @@ def test_bridge_streamable_http_enable_unsafe_and_policy_enforcement() -> None:
                     assert err_sc["error_code"] == "UNSAFE_TOOLSET_DISABLED"
 
             # 2. BridgeServer(enable_unsafe=True) exposes unsafe tools & enforces ApiInvokePolicy.
-            unsafe_url = f"http://127.0.0.1:{srv_unsafe.server_port}/mcp"
+            unsafe_url = f"http://127.0.0.1:{srv_unsafe.server_port}/mcp/static"
             async with (
                 streamable_http_client(unsafe_url) as (ru, wu),
                 ClientSession(ru, wu, validate_tool_results=True) as sess_unsafe,
             ):
                 await sess_unsafe.initialize()
-                enabled = await sess_unsafe.call_tool(
-                    "eprjphys_kit_tools", {"action": "enable", "toolsets": ["unsafe"]}
-                )
-                assert not enabled.is_error
                 raw_names = {t.name for t in (await sess_unsafe.list_tools()).tools}
                 assert "eprjphys_unsafe_check_eda_api" in raw_names
                 assert "eprjphys_unsafe_run_solver" in raw_names

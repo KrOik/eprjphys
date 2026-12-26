@@ -57,7 +57,7 @@ def result_view(tool: str, payload: dict[str, Any], detail: str) -> dict[str, An
     if tool in _WORKSPACE:
         skip = {"geometry_hash"}
         if compact and payload.get("board_ref"):
-            skip.update(("board_token", "project_uuid", "document_uuid"))
+            skip.update(("project_uuid", "document_uuid"))
             if tool == "eprjphys_workbench_sync":
                 skip.update(("repo_root", "board_path"))
         view = {k: v for k, v in payload.items() if k not in skip}
@@ -90,7 +90,7 @@ def result_view(tool: str, payload: dict[str, Any], detail: str) -> dict[str, An
         ]
         return view
     if tool in _SESSION and compact:
-        return {k: v for k, v in payload.items() if k not in {"id", "board_token"}}
+        return {k: v for k, v in payload.items() if k != "id"}
     if tool == "eprjphys_workbench_history" and compact:
-        return {k: v for k, v in payload.items() if k not in {"geometry_hash", "board_token"}}
+        return {k: v for k, v in payload.items() if k != "geometry_hash"}
     return payload

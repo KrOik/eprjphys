@@ -277,15 +277,16 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
     monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-dynamic")
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
-    bindings = {}
+    owners = set()
     calls = []
     send = engine.httpx2.AsyncClient.send
     call_tool = engine.ClientSession.call_tool
 
     async def observe_http(client, request, *args, **kwargs):
-        if request.url.path == "/mcp":
-            owner = request.headers["X-EprjPhys-Client-Id"]
-            bindings.setdefault(owner, set()).add(request.headers[engine.SESSION_HEADER])
+        if request.url.path.startswith("/mcp"):
+            assert request.url.path == "/mcp/static"
+            assert "X-EprjPhys-Mcp-Session" not in request.headers
+            owners.add(request.headers["X-EprjPhys-Client-Id"])
         return await send(client, request, *args, **kwargs)
 
     async def observe_tool(session, name, arguments, *args, **kwargs):
@@ -293,7 +294,7 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
         if name == "eprjphys_workbench_transaction":
             # Simulate a rejected write without touching a real repository.
             return SimpleNamespace(
-                is_error=True, structured_content={"error_code": "TOOLSET_NOT_ENABLED"}
+                is_error=True, structured_content={"error_code": "WRITE_REJECTED"}
             )
         return await call_tool(session, name, arguments, *args, **kwargs)
 
@@ -309,21 +310,9 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
         for _ in range(2):
             result = engine.run_daemon(cfg, rules, {"repo_root": str(tmp_path)})
             assert result["ok"], result
-        assert engine.run_daemon(cfg, commit, {})["error_code"] == "TOOLSET_NOT_ENABLED"
-        assert [name for _, name, _ in calls] == [
-            engine.KIT_TOOLS_NAME,
-            rules,
-            engine.KIT_TOOLS_NAME,
-            rules,
-            engine.KIT_TOOLS_NAME,
-            commit,
-        ]
-        for index in range(0, len(calls), 2):
-            assert calls[index][0] is calls[index + 1][0]
-            assert calls[index][2] == {"action": "enable", "toolsets": ["workbench"]}
-        assert len(bindings) == 3
-        assert all(len(keys) == 1 for keys in bindings.values())
-        assert len(set.union(*bindings.values())) == 3
+        assert engine.run_daemon(cfg, commit, {})["error_code"] == "WRITE_REJECTED"
+        assert [name for _, name, _ in calls] == [rules, rules, commit]
+        assert len(owners) == 3
     finally:
         server.shutdown()
         server.server_close()

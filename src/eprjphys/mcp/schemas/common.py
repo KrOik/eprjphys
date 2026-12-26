@@ -45,7 +45,7 @@ class EmptyToolRequest(McpRequestModel):
 class ResultDetailMixin(McpRequestModel):
     """Selectable projection of a structured result."""
 
-    response_detail: ResponseDetail = Field(default="compact", description="Result detail.")
+    response_detail: ResponseDetail = Field(default="compact", description="Detail tier.")
 
 
 class TargetRoutingMixin(ResultDetailMixin):
@@ -53,11 +53,11 @@ class TargetRoutingMixin(ResultDetailMixin):
 
     target_client_id: str | None = Field(
         default=None,
-        description="Target EDA tab client ID.",
+        description="EDA tab client ID.",
     )
     target_document_uuid: str | None = Field(
         default=None,
-        description="Expected PCB document UUID on that tab.",
+        description="Expected PCB document UUID.",
     )
 
 
@@ -110,19 +110,19 @@ class BoardSourceMixin(ResultDetailMixin):
             }[kind]
         schema["if"] = {"properties": empty}
         schema["then"] = False
-        props["board_path"]["description"] += " Supply one of " + ", ".join(labels) + "."
+        props["board_path"]["description"] += " One of: " + ", ".join(labels) + "."
 
     board_path: str | None = Field(
         default=None,
-        description="Saved PCB file or project directory.",
+        description="Saved PCB or project path.",
     )
     board_ref: str | None = Field(
         default=None,
-        description="Unchanged PCB snapshot handle (c_*).",
+        description="PCB snapshot handle (c_*).",
     )
     board_token: str | None = Field(
         default=None,
-        description="Board token from workspace sync.",
+        description="Synced workspace token.",
     )
 
 
@@ -132,7 +132,7 @@ class IndexedBoardSourceMixin(BoardSourceMixin):
     pcb_index: int | None = Field(
         default=None,
         ge=1,
-        description="PCB index in a multi-board project (1-based).",
+        description="1-based PCB index.",
     )
 
 
@@ -141,13 +141,13 @@ class CursorPageRequest(McpRequestModel):
 
     cursor: str | None = Field(
         default=None,
-        description="Opaque continuation cursor from a previous response's nextCursor.",
+        description="Continuation cursor.",
     )
     limit: int = Field(
         default=50,
         ge=1,
         le=200,
-        description="Maximum number of items to return in this page (1..200).",
+        description="Max items per page.",
     )
 
 
@@ -286,6 +286,9 @@ def _wire_schema(model_cls: type[BaseModel], *, output: bool) -> dict[str, Any]:
     # Pydantic generates a fresh graph. Do this once at registration, never per list call.
     schema = model_cls.model_json_schema(by_alias=True)
     schema.pop("description", None)  # The tool already describes its operation.
+    for defn in schema.get("$defs", {}).values():
+        if isinstance(defn, dict):
+            defn.pop("description", None)
     schema.setdefault("type", "object")
     schema.setdefault("properties", {})
     _compact_schema(schema, output=output)

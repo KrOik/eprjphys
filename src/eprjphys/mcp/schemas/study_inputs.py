@@ -8,29 +8,29 @@ from .common import McpRequestModel
 
 
 class StudyOptions(McpRequestModel):
-    variant: str | None = Field(None, description="Assembly variant to evaluate.")
-    stackup_preset: str | None = Field(None, description="Override the board stackup preset.")
+    variant: str | None = Field(None, description="Assembly variant.")
+    stackup_preset: str | None = Field(None, description="Stackup preset ID.")
 
 
 class RankedStudy(StudyOptions):
     limit: PositiveInt | None = Field(
-        None, serialization_alias="top_n", description="Maximum ranked findings."
+        None, serialization_alias="top_n", description="Max ranked findings."
     )
 
 
 class ReadinessOptions(RankedStudy):
     category: Literal["all", "impedance", "channel", "power"] | None = Field(
-        None, description="Readiness checks to include."
+        None, description="Check category."
     )
     include_layout: bool | None = Field(None, description="Include power layout checks.")
 
 
 class InternalLink(McpRequestModel):
-    ref: str = Field(min_length=1, description="Component designator.")
+    ref: str = Field(min_length=1, description="Refdes.")
     pins: list[str | int] = Field(
-        min_length=2, max_length=2, description="Two distinct internally connected pins."
+        min_length=2, max_length=2, description="Two internally linked pins."
     )
-    evidence: str = Field(min_length=1, description="Evidence confirming the connection.")
+    evidence: str = Field(min_length=1, description="Datasheet evidence.")
 
     @model_validator(mode="after")
     def distinct_pins(self):
@@ -40,55 +40,55 @@ class InternalLink(McpRequestModel):
 
 
 class HazardOptions(RankedStudy):
-    width_mm: PositiveFloat | None = Field(None, description="Minimum copper width in mm.")
+    width_mm: PositiveFloat | None = Field(None, description="Min copper width (mm).")
     internal_links: list[InternalLink] | None = Field(
-        None, description="Confirmed connections inside components."
+        None, description="Confirmed internal pin links."
     )
 
 
 class SourceTone(McpRequestModel):
-    frequency_hz: PositiveFloat = Field(description="Excitation frequency in Hz.")
-    voltage_mv_rms: NonNegativeFloat | None = Field(None, description="RMS voltage in mV.")
-    current_ma_rms: NonNegativeFloat | None = Field(None, description="RMS current in mA.")
+    frequency_hz: PositiveFloat = Field(description="Frequency (Hz).")
+    voltage_mv_rms: NonNegativeFloat | None = Field(None, description="RMS V (mV).")
+    current_ma_rms: NonNegativeFloat | None = Field(None, description="RMS I (mA).")
 
 
 class CouplingOptions(RankedStudy):
     profile: str | None = Field(None, description="Interface profile ID.")
-    rise_ps: PositiveFloat | None = Field(None, description="Default edge rise time in ps.")
+    rise_ps: PositiveFloat | None = Field(None, description="Default rise time (ps).")
     threshold_pct: NonNegativeFloat | None = Field(
-        None, description="Crosstalk warning threshold in percent."
+        None, description="Crosstalk threshold (%)."
     )
-    refine: bool | None = Field(None, description="Refine coupling estimates.")
-    lossy: bool | None = Field(None, description="Include forward propagation loss, default true.")
+    refine: bool | None = Field(None, description="Refine coupling.")
+    lossy: bool | None = Field(None, description="Model forward loss.")
     loss_tangent: NonNegativeFloat | None = Field(
-        None, le=0.12, description="Override the stack dielectric loss tangent."
+        None, le=0.12, description="Dielectric loss tangent."
     )
     roughness: Literal["smooth", "hvlp", "standard_ed"] | None = Field(
-        None, description="Foil preset used for forward attenuation."
+        None, description="Foil roughness preset."
     )
     roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
-        None, description="Copper surface loss law."
+        None, description="Roughness model."
     )
     rq_um: NonNegativeFloat | None = Field(
-        None, description="RMS roughness in µm for Groisse or Hammerstad."
+        None, description="RMS roughness (um)."
     )
     source_edges_ps: dict[str, PositiveFloat] | None = Field(
-        None, description="Rise time in ps by source net."
+        None, description="Rise time (ps) by source net."
     )
     source_swings_mv: dict[str, PositiveFloat] | None = Field(
-        None, description="Swing in mV by source net."
+        None, description="Swing (mV) by source net."
     )
     source_tones: dict[str, SourceTone] | None = Field(
-        None, description="Sinusoidal excitation by net."
+        None, description="Sine tone by net."
     )
     v_aggressor_v: PositiveFloat | None = Field(
-        None, description="Default aggressor swing in volts."
+        None, description="Default aggressor swing (V)."
     )
     max_spacing_mm: PositiveFloat | None = Field(
-        None, description="Maximum separation for coupling in mm."
+        None, description="Max coupling gap (mm)."
     )
     min_overlap_mm: NonNegativeFloat | None = Field(
-        None, description="Minimum coupled length in mm."
+        None, description="Min coupled length (mm)."
     )
     solver: Literal["auto", "formula", "closed_form", "fem", "fvm"] | None = Field(
         None, description="Coupling solver."
@@ -96,13 +96,13 @@ class CouplingOptions(RankedStudy):
 
 
 class ExposureOptions(CouplingOptions):
-    sources: list[str] | None = Field(None, description="Additional source nets.")
-    radius_mm: PositiveFloat | None = Field(None, description="Neighborhood radius in mm.")
+    sources: list[str] | None = Field(None, description="Extra source nets.")
+    radius_mm: PositiveFloat | None = Field(None, description="Search radius (mm).")
 
 
 class SectionCandidate(McpRequestModel):
-    width_mm: PositiveFloat = Field(description="Trace width in mm.")
-    gap_mm: PositiveFloat = Field(description="Edge-to-edge gap in mm.")
+    width_mm: PositiveFloat = Field(description="Width (mm).")
+    gap_mm: PositiveFloat = Field(description="Edge gap (mm).")
 
 
 class TradeoffOptions(RankedStudy):
@@ -110,21 +110,21 @@ class TradeoffOptions(RankedStudy):
         None,
         min_length=2,
         max_length=2,
-        description="Differential pair, defaults to the two selected nets.",
+        description="Differential pair nets.",
     )
     candidates: list[SectionCandidate] | None = Field(
-        None, max_length=512, description="Sections to compare against existing traces."
+        None, max_length=512, description="Candidate sections."
     )
     solver: Literal["formula", "field_2d"] | None = Field(None, description="Impedance solver.")
     target_ohm: PositiveFloat | None = Field(
-        None, description="Target differential impedance in ohms."
+        None, description="Target Zdiff (ohm)."
     )
-    etch_delta_mm: NonNegativeFloat | None = Field(None, description="Etch variation in mm.")
-    min_gap_mm: NonNegativeFloat | None = Field(None, description="Minimum manufactured gap in mm.")
+    etch_delta_mm: NonNegativeFloat | None = Field(None, description="Etch delta (mm).")
+    min_gap_mm: NonNegativeFloat | None = Field(None, description="Min fab gap (mm).")
     min_width_mm: NonNegativeFloat | None = Field(
-        None, description="Minimum manufactured width in mm."
+        None, description="Min fab width (mm)."
     )
-    max_span_mm: PositiveFloat | None = Field(None, description="Maximum total pair width in mm.")
+    max_span_mm: PositiveFloat | None = Field(None, description="Max pair span (mm).")
 
 
 ProcessPercent = Annotated[float, Field(ge=0, lt=100)]
@@ -132,114 +132,114 @@ ProcessPercent = Annotated[float, Field(ge=0, lt=100)]
 
 class ProcessTolerance(McpRequestModel):
     h_pct: ProcessPercent | None = Field(
-        None, description="Dielectric height variation in percent."
+        None, description="Height variation (%)."
     )
-    er_pct: ProcessPercent | None = Field(None, description="Permittivity variation in percent.")
-    t_pct: ProcessPercent | None = Field(None, description="Copper thickness variation in percent.")
-    width_pct: ProcessPercent | None = Field(None, description="Trace width variation in percent.")
+    er_pct: ProcessPercent | None = Field(None, description="Er variation (%).")
+    t_pct: ProcessPercent | None = Field(None, description="Thickness variation (%).")
+    width_pct: ProcessPercent | None = Field(None, description="Width variation (%).")
 
 
 class ImpedanceOptions(RankedStudy):
     solver: Literal["auto", "formula", "field_2d"] | None = Field(
         None, description="Impedance solver."
     )
-    backend: Literal["auto", "fem", "fvm"] | None = Field(None, description="Field solver backend.")
-    resolution: int | None = Field(None, ge=3, le=60, description="Field mesh resolution.")
+    backend: Literal["auto", "fem", "fvm"] | None = Field(None, description="Field backend.")
+    resolution: int | None = Field(None, ge=3, le=60, description="Mesh resolution.")
     tolerance_pct: NonNegativeFloat | None = Field(
-        None, description="Allowed impedance deviation in percent."
+        None, description="Impedance tolerance (%)."
     )
-    se_target_ohm: PositiveFloat | None = Field(None, description="Single-ended target in ohms.")
-    include_soldermask: bool | None = Field(None, description="Model the solder mask.")
+    se_target_ohm: PositiveFloat | None = Field(None, description="SE target (ohm).")
+    include_soldermask: bool | None = Field(None, description="Model solder mask.")
 
 
 class FabBandOptions(ImpedanceOptions):
-    process: ProcessTolerance | None = Field(None, description="Symmetric process tolerances.")
+    process: ProcessTolerance | None = Field(None, description="Process tolerances.")
     compare: bool | None = Field(None, description="Compare stackups.")
-    fields: bool | None = Field(None, description="Include solved cross-section fields.")
+    fields: bool | None = Field(None, description="Include 2D fields.")
 
 
 class ReceiverSettings(McpRequestModel):
-    rise_ps: PositiveFloat | None = Field(None, description="Rise time in ps.")
+    rise_ps: PositiveFloat | None = Field(None, description="Rise time (ps).")
     equalization: Literal["off", "auto"] | None = Field(
-        None, description="Receiver equalization mode."
+        None, description="RX equalization."
     )
     ctle_max_db: NonNegativeFloat | None = Field(
-        None, le=24, description="Maximum CTLE boost in dB."
+        None, le=24, description="Max CTLE (dB)."
     )
-    dfe_taps: int | None = Field(None, ge=0, le=16, description="DFE tap count.")
-    dfe_limit: NonNegativeFloat | None = Field(None, le=1, description="DFE tap magnitude limit.")
-    rj_ps: NonNegativeFloat | None = Field(None, description="RMS random jitter in ps.")
+    dfe_taps: int | None = Field(None, ge=0, le=16, description="DFE taps.")
+    dfe_limit: NonNegativeFloat | None = Field(None, le=1, description="DFE tap limit.")
+    rj_ps: NonNegativeFloat | None = Field(None, description="RMS RJ (ps).")
     dj_ps: NonNegativeFloat | None = Field(
-        None, description="Peak-to-peak deterministic jitter in ps."
+        None, description="Peak-to-peak DJ (ps)."
     )
-    eye_ber: float | None = Field(None, ge=1e-30, lt=0.5, description="Target bit error rate.")
-    max_scd21_db: float | None = Field(None, description="Differential to common-mode limit in dB.")
-    max_sdc21_db: float | None = Field(None, description="Common to differential-mode limit in dB.")
+    eye_ber: float | None = Field(None, ge=1e-30, lt=0.5, description="Target BER.")
+    max_scd21_db: float | None = Field(None, description="Max SCD21 (dB).")
+    max_sdc21_db: float | None = Field(None, description="Max SDC21 (dB).")
 
 
 class ProfileOverrides(ReceiverSettings):
-    rate_gbps: PositiveFloat | None = Field(None, description="Lane rate in Gbit/s.")
-    tx_ohm: PositiveFloat | None = Field(None, description="Source resistance in ohms.")
-    rx_ohm: PositiveFloat | None = Field(None, description="Load resistance in ohms.")
-    rx_pf: NonNegativeFloat | None = Field(None, description="Load capacitance in pF.")
-    swing_mv: PositiveFloat | None = Field(None, description="Voltage swing in mV.")
-    max_loss_db: float | None = Field(None, description="Insertion loss budget in dB.")
-    min_return_db: float | None = Field(None, description="Minimum return loss in dB.")
-    max_skew_ps: NonNegativeFloat | None = Field(None, description="Maximum lane skew in ps.")
-    min_eye_mv: NonNegativeFloat | None = Field(None, description="Minimum eye height in mV.")
+    rate_gbps: PositiveFloat | None = Field(None, description="Rate (Gbit/s).")
+    tx_ohm: PositiveFloat | None = Field(None, description="TX R (ohm).")
+    rx_ohm: PositiveFloat | None = Field(None, description="RX R (ohm).")
+    rx_pf: NonNegativeFloat | None = Field(None, description="RX C (pF).")
+    swing_mv: PositiveFloat | None = Field(None, description="Swing (mV).")
+    max_loss_db: float | None = Field(None, description="Loss budget (dB).")
+    min_return_db: float | None = Field(None, description="Min return loss (dB).")
+    max_skew_ps: NonNegativeFloat | None = Field(None, description="Max skew (ps).")
+    min_eye_mv: NonNegativeFloat | None = Field(None, description="Min eye height (mV).")
     min_eye_ui: NonNegativeFloat | None = Field(
-        None, le=1, description="Minimum eye width in unit intervals."
+        None, le=1, description="Min eye width (UI)."
     )
 
 
 class ConnectorEnd(McpRequestModel):
     side: Literal["input", "output"] | None = Field(
-        None, description="Connector end, defaults to output."
+        None, description="Connector end."
     )
     touchstone: str | None = Field(
-        None, description="Inline Touchstone data overriding loss and delay."
+        None, description="Inline Touchstone data."
     )
-    loss_db: NonNegativeFloat | None = Field(None, description="Insertion loss in dB.")
-    delay_ps: NonNegativeFloat | None = Field(None, description="Propagation delay in ps.")
+    loss_db: NonNegativeFloat | None = Field(None, description="Loss (dB).")
+    delay_ps: NonNegativeFloat | None = Field(None, description="Delay (ps).")
 
 
 class ChannelOptions(ImpedanceOptions):
     profile: str | None = Field(None, description="Interface profile ID.")
     profile_overrides: ProfileOverrides | None = Field(
-        None, description="Override selected interface assumptions."
+        None, description="Profile overrides."
     )
     series_resistance_overrides: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Series resistance in ohms by designator."
+        None, description="Series R (ohm) by refdes."
     )
     default_series_resistance_ohm: NonNegativeFloat | None = Field(
-        None, description="Fallback series resistance in ohms."
+        None, description="Fallback series R (ohm)."
     )
     roughness: Literal["smooth", "hvlp", "standard_ed"] | None = Field(
-        None, description="Copper foil preset."
+        None, description="Foil preset."
     )
     roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
-        None, description="Surface loss law, default Huray."
+        None, description="Roughness model."
     )
     rq_um: NonNegativeFloat | None = Field(
-        None, description="Override the preset RMS roughness in µm for Groisse or Hammerstad."
+        None, description="RMS roughness (um)."
     )
-    backdrill_to_layer: str | None = Field(None, description="Layer at which backdrilling stops.")
-    points: int | None = Field(None, ge=33, le=32769, description="Frequency samples.")
-    f_max_hz: PositiveFloat | None = Field(None, le=1e12, description="Upper frequency in Hz.")
-    ref: PositiveFloat | None = Field(None, description="Reference impedance in ohms.")
+    backdrill_to_layer: str | None = Field(None, description="Backdrill stop layer.")
+    points: int | None = Field(None, ge=33, le=32769, description="Freq samples.")
+    f_max_hz: PositiveFloat | None = Field(None, le=1e12, description="Max freq (Hz).")
+    ref: PositiveFloat | None = Field(None, description="Reference Z0 (ohm).")
     connector_ends: list[ConnectorEnd] | None = Field(
-        None, description="Cascaded input and output networks."
+        None, description="Connector end models."
     )
 
 
 class WaveformOptions(ChannelOptions, ReceiverSettings):
-    spectrum: bool | None = Field(None, description="Include lane spectra.")
+    spectrum: bool | None = Field(None, description="Include spectra.")
 
 
 class NetlistOptions(ChannelOptions):
-    max_scd21_db: float | None = Field(None, description="Differential to common-mode limit in dB.")
-    max_sdc21_db: float | None = Field(None, description="Common to differential-mode limit in dB.")
+    max_scd21_db: float | None = Field(None, description="Max SCD21 (dB).")
+    max_sdc21_db: float | None = Field(None, description="Max SDC21 (dB).")
     version: Literal["1.1", "2.0"] | None = Field(None, description="Touchstone version.")
     rise_ps: PositiveFloat | None = Field(
-        None, description="Rise time in ps for automatic bandwidth selection."
+        None, description="Rise time (ps)."
     )

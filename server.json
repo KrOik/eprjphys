@@ -2,13 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.eprjphys/eprjphys",
   "title": "EprjPhys",
-  "description": "Deterministic PCB electro-thermal, PDN, return-path, impedance, topology, and layout signoff MCP server for JLC EDA Pro and KiCad.",
-  "version": "0.4.1",
+  "description": "PCB electro-thermal, PDN, return-path, impedance and layout checks for JLC EDA Pro.",
+  "version": "0.4.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "eprjphys",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -47,7 +47,7 @@
         {
           "type": "named",
           "name": "--dynamic-toolsets",
-          "description": "Start with discovery tools for the standard profile. Set false for a static list or pcb-probes.",
+          "description": "Use compact read and write tools with on-demand schemas. No list refresh needed. Set false for a static list or pcb-probes.",
           "format": "boolean",
           "default": "true"
         },
@@ -63,7 +63,7 @@
     {
       "registryType": "pypi",
       "identifier": "eprjphys",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "runtimeHint": "uvx",
       "transport": {
         "type": "streamable-http",
@@ -93,7 +93,7 @@
         {
           "type": "named",
           "name": "--dynamic-toolsets",
-          "description": "Load standard toolsets on demand at /mcp. Set false for clients with a fixed tool list.",
+          "description": "Use compact on-demand tools without a session header. Set false for a full static catalog on /mcp.",
           "format": "boolean",
           "default": "true"
         },

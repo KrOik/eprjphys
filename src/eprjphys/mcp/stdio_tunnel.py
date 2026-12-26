@@ -6,7 +6,7 @@ Transport flow:
 2. Registers a `/api/v1/lifecycle/register` (`kind="mcp"`) lease with a 15s background
    heartbeat task and releases it cleanly on `stdin` EOF or exit.
 3. Relays all JSON-RPC requests, responses, and server/client notifications
-   (`notifications/progress`, `notifications/cancelled`, `notifications/tools/list_changed`)
+   (`notifications/progress`, `notifications/cancelled`)
    bidirectionally between `mcp.server.stdio.stdio_server` and
    `mcp.client.streamable_http.streamable_http_client`.
 """
@@ -48,7 +48,7 @@ from eprjphys.mcp.asgi_host import (
     validate_client_info,
 )
 from eprjphys.mcp.context import PCB_PROBES_PROFILE, STANDARD_PROFILE
-from eprjphys.mcp.session_binding import SESSION_HEADER
+from eprjphys.mcp.dispatch import DISPATCH_NAMES
 from eprjphys.server import daemon
 from eprjphys.server.build_info import get_abi_fingerprint
 
@@ -204,7 +204,12 @@ def _anchor_client_relative_paths(msg: JSONRPCRequest, client_cwd: Path) -> JSON
     """Anchor relative file/dir arguments in `tools/call` to the stdio client's `cwd`."""
     if msg.method != "tools/call" or not isinstance(msg.params, Mapping):
         return msg
-    raw_args = msg.params.get("arguments")
+    outer = msg.params.get("arguments")
+    if not isinstance(outer, Mapping):
+        return msg
+    name = msg.params.get("name")
+    via = isinstance(name, str) and name in DISPATCH_NAMES
+    raw_args = outer.get("arguments") if via else outer
     if not isinstance(raw_args, Mapping):
         return msg
 
@@ -245,7 +250,7 @@ def _anchor_client_relative_paths(msg: JSONRPCRequest, client_cwd: Path) -> JSON
     if updated_args == raw_args:
         return msg
     new_params = dict(msg.params)
-    new_params["arguments"] = updated_args
+    new_params["arguments"] = {**outer, "arguments": updated_args} if via else updated_args
     return JSONRPCRequest(jsonrpc="2.0", id=msg.id, method=msg.method, params=new_params)
 
 
@@ -368,11 +373,9 @@ async def run_stdio_tunnel_async(
     headers: dict[str, str] = {
         "X-EprjPhys-Client-Id": tunnel_client_id,
         "X-EprjPhys-Instance-Id": instance_id,
-        SESSION_HEADER: secrets.token_hex(32),
     }
     if extra_headers:
         reserved = {
-            SESSION_HEADER.lower(),
             "host",
             "origin",
             "x-eprjphys-client-id",

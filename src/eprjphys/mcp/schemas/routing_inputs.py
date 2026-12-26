@@ -23,122 +23,118 @@ class RouteOptions(McpRequestModel):
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="Expected live JLC EDA project UUID.",
+        description="Expected JLC project UUID.",
     )
     pair: str | None = Field(
         default=None,
         min_length=1,
-        description="Differential pair name or prefix (e.g. 'USB_D').",
+        description="Diff pair name or prefix.",
     )
     nets: list[Name] | None = Field(
         default=None,
-        description="Explicit net names to length-match.",
+        description="Target net names.",
     )
     style: CornerStyle | None = Field(
         default=None,
-        description="Route corner geometry.",
+        description="Corner style.",
     )
     spacing_ratio: StrictFloat = Field(
         default=3.5,
         gt=0.0,
-        description="Leg pitch as a multiple of trace width.",
+        description="Leg pitch / trace width ratio.",
     )
     min_amplitude_mm: StrictFloat = Field(
         default=0.127,
         gt=0.0,
-        description="Minimum meander amplitude in mm.",
+        description="Min amplitude (mm).",
     )
     acceptable_tolerance_mm: StrictFloat = Field(
         default=0.254,
         ge=0.0,
-        description="Allowed residual mismatch in mm.",
+        description="Allowed length mismatch (mm).",
     )
     relocate_gnd_vias: StrictBool = Field(
         default=True,
-        description="Allow moving obstructing stitching GND vias safely.",
+        description="Move blocking stitching GND vias.",
     )
     allow_via_between_pads: StrictBool = Field(
         default=True,
-        description="Allow stitching vias between pads when DRC permits.",
+        description="Allow DRC-safe vias between pads.",
     )
     avoid_nodes_mm: list[Keepout] | None = Field(
         default=None,
-        description="Circular keepouts [x, y, radius] in mm.",
+        description="Keepouts [x, y, r] (mm).",
     )
     waive_esd_unrouted: StrictBool = Field(
         default=True,
-        description="Waive unrouted flow-through ESD pad warnings.",
+        description="Waive flow-through ESD unrouted warnings.",
     )
     include_esd_crystal_fixes: StrictBool = Field(
         default=False,
-        description="Prepend flow-through ESD split and crystal dual-layer keepout fixes.",
+        description="Prepend ESD split and crystal keepout fixes.",
     )
 
 
 class MeanderOptions(RouteOptions):
     mode: MeanderMode | None = Field(
         default=None,
-        description="Meander topology.",
+        description="Meander mode.",
     )
     coupled_topology: CoupledTopology | None = Field(
         default=None,
-        description=(
-            "Coupled differential serpentine topology ('auto', 'single_sided', or 'bidirectional')."
-        ),
+        description="Coupled serpentine topology.",
     )
     preferred_side: Literal[1, -1] | None = Field(
         default=None,
-        description=(
-            "Preferred lateral protrusion side (+1 or -1) for single-sided or initial coupled wave."
-        ),
+        description="Protrusion side (+1 or -1).",
     )
     spacing_mm: StrictFloat | None = Field(
         default=None,
         gt=0.0,
-        description="Override meander pitch in mm.",
+        description="Meander pitch override (mm).",
     )
     max_amplitude_mm: StrictFloat | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum meander amplitude in mm.",
+        description="Max amplitude (mm).",
     )
     preferred_amplitude_mm: StrictFloat | None = Field(
         default=None,
         gt=0.0,
-        description="Preferred meander amplitude in mm.",
+        description="Preferred amplitude (mm).",
     )
     arc_angle_deg: StrictFloat | None = Field(
         default=None,
         gt=0.001,
         lt=360.0,
-        description="Arc turn angle in degrees.",
+        description="Arc angle (deg).",
     )
     arc_segments: StrictInt | None = Field(
         default=None,
         ge=2,
         le=64,
-        description="Line segments per arc.",
+        description="Segments per arc.",
     )
     target_skew_ps: StrictFloat | None = Field(
         default=None,
         ge=0.0,
-        description="Target intra-pair skew in ps.",
+        description="Target skew (ps).",
     )
     target_delta_mm: StrictFloat | None = Field(
         default=None,
         ge=0.0,
-        description="Length to add in mm.",
+        description="Added length (mm).",
     )
     preferred_region_mm: list[StrictFloat] | None = Field(
         default=None,
         min_length=4,
         max_length=4,
-        description="Preferred `[xmin, ymin, xmax, ymax]` bounding box in millimeters.",
+        description="Preferred [xmin, ymin, xmax, ymax] (mm).",
     )
     max_edits_per_net: StrictInt = Field(
         default=1,
         ge=1,
-        description="Maximum meanders per net.",
+        description="Max meanders per net.",
     )
 
     @model_validator(mode="after")
@@ -157,16 +153,16 @@ class AnchorNodeModel(McpRequestModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    node_id: str = Field(..., min_length=1, description="Unique anchor ID used by spans.")
-    x_mm: StrictFloat = Field(description="Anchor X in board millimeters.")
-    y_mm: StrictFloat = Field(description="Anchor Y in board millimeters.")
-    layer: str = Field(..., min_length=1, description="Copper layer at the anchor.")
-    kind: AnchorKind | None = Field(None, description="Junction, paired via or routing portal.")
+    node_id: str = Field(..., min_length=1, description="Anchor ID.")
+    x_mm: StrictFloat = Field(description="X (mm).")
+    y_mm: StrictFloat = Field(description="Y (mm).")
+    layer: str = Field(..., min_length=1, description="Copper layer.")
+    kind: AnchorKind | None = Field(None, description="Anchor kind.")
     heading_deg: StrictFloat | None = Field(
-        None, description="Preferred routing heading in degrees."
+        None, description="Heading (deg)."
     )
     via_to_layer: str | None = Field(
-        default=None, min_length=1, description="Destination layer for paired vias."
+        default=None, min_length=1, description="Target layer for via_pair."
     )
 
 
@@ -176,79 +172,79 @@ class SpanConstraintModel(McpRequestModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     target_impedance_ohm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Target span impedance in ohms."
+        default=None, gt=0.0, description="Target Z (ohm)."
     )
     width_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Fixed width. Omit for automatic search."
+        default=None, gt=0.0, description="Fixed width (mm)."
     )
     gap_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Fixed P/N edge spacing. Omit for automatic search."
+        default=None, gt=0.0, description="Fixed P/N gap (mm)."
     )
     coplanar_gap_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Assumed lateral ground spacing for CPWG estimation only."
+        default=None, gt=0.0, description="CPWG ground gap (mm)."
     )
     clearance_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Minimum copper clearance in mm."
+        default=None, gt=0.0, description="Min clearance (mm)."
     )
-    corner_style: CornerStyle | None = Field(None, description="Override the route corner style.")
-    tune_allowed: StrictBool | None = Field(None, description="Permit meanders on this span.")
-    lock: StrictBool | None = Field(None, description="Lock routed copper after placement.")
-    profile: str | None = Field(default=None, min_length=1, description="Routing profile name.")
+    corner_style: CornerStyle | None = Field(None, description="Corner style.")
+    tune_allowed: StrictBool | None = Field(None, description="Allow meanders.")
+    lock: StrictBool | None = Field(None, description="Lock routed copper.")
+    profile: str | None = Field(default=None, min_length=1, description="Profile ID.")
 
 
 class SpanSpecModel(McpRequestModel):
     """Declarative trunk/branch/fanout span connecting two endpoints or anchors."""
 
-    span_id: str = Field(..., min_length=1, description="Unique span identifier.")
-    role: SpanRole | None = Field(None, description="Topology role of this span.")
+    span_id: str = Field(..., min_length=1, description="Span ID.")
+    role: SpanRole | None = Field(None, description="Span role.")
     start_endpoint: str = Field(
         min_length=1,
-        description="Anchor ID, REF, or pair REF.P,REF.N (e.g. USBC1.B6,USBC1.B7).",
+        description="Start anchor, REF, or REF.P,REF.N.",
     )
     end_endpoint: str = Field(
-        min_length=1, description="Anchor ID, component REF, or explicit pair REF.P,REF.N."
+        min_length=1, description="End anchor, REF, or REF.P,REF.N."
     )
-    via_anchors: list[Name] | None = Field(None, description="Ordered intermediate anchor IDs.")
+    via_anchors: list[Name] | None = Field(None, description="Ordered waypoint IDs.")
     pair: str | None = Field(
-        default=None, min_length=1, description="Differential pair name or prefix."
+        default=None, min_length=1, description="Diff pair name/prefix."
     )
-    nets: list[Name] | None = Field(None, description="Signal nets for this span.")
+    nets: list[Name] | None = Field(None, description="Span nets.")
     constraints: SpanConstraintModel | None = Field(
-        None, description="Span geometry and tuning overrides."
+        None, description="Span constraints."
     )
 
 
 class AnchorOptions(RouteOptions):
     avoid_nodes_mm: list[AnchorKeepout] | None = Field(
-        default=None, description="Circular keepouts [x, y, positive radius] in mm."
+        default=None, description="Keepouts [x, y, r>0] (mm)."
     )
     search_budget: StrictInt = Field(
         default=8,
         ge=1,
         le=24,
-        description="Maximum candidate previews per plan.",
+        description="Max candidate plans.",
     )
     impedance_tolerance_pct: StrictFloat = Field(
         default=10.0,
         gt=0,
         lt=100,
-        description="Allowed differential impedance error in percent.",
+        description="Zdiff tolerance (%).",
     )
     anchors: list[AnchorNodeModel] | None = Field(
         default=None,
-        description="Route waypoints and layer transitions.",
+        description="Route anchors.",
     )
     spans: list[SpanSpecModel] | None = Field(
         default=None,
-        description="Constrained trunk/branch/fanout spans between pads and anchors.",
+        description="Constrained route spans.",
     )
     match_scope: AnchorMatchScope | None = Field(
-        None, description="Match cumulative path length or each span independently."
+        None, description="Length match scope."
     )
     dsn_input_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Source Specctra DSN for controlled routing.",
+        description="Source DSN path.",
     )
     dsn_output_path: str | None = Field(
         default=None,
@@ -258,9 +254,9 @@ class AnchorOptions(RouteOptions):
     ses_input_path: str | None = Field(
         default=None,
         min_length=1,
-        description="SES file to import, or output destination when running Freerouting.",
+        description="SES import/output path.",
     )
     run_freerouting: StrictBool = Field(
         default=False,
-        description="Invoke headless Freerouting CLI on the compiled controlled DSN.",
+        description="Run headless Freerouting.",
     )

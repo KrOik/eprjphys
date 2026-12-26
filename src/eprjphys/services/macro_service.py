@@ -32,7 +32,7 @@ from eprjphys.mcp.middleware import (
     map_exception_to_error_result,
 )
 from eprjphys.mcp.router_base import RegisteredTool
-from eprjphys.mcp.toolsets import KIT_TOOLS_NAME, ToolsetCatalog
+from eprjphys.mcp.toolsets import ToolsetCatalog
 from eprjphys.services.intent_service import validate_output_file_path
 
 _DENIED_RECURSIVE_MACRO_TOOLS: frozenset[str] = frozenset(
@@ -218,12 +218,6 @@ def _build_step_executor(
                 "retry_safe": False,
             }
 
-        if reg_tool.name == KIT_TOOLS_NAME and step_args.get("action", "list") != "list":
-            raise DesignPlanError(
-                "Manage session toolsets directly before executing a plan.",
-                error_code="PLAN_TOOL_DENIED",
-            )
-
         if reg_tool.meta.unsafe:
             raise DesignPlanError(
                 f"Unsafe escape-hatch tool '{clean_tool}' is forbidden inside declarative plans.",
@@ -237,16 +231,6 @@ def _build_step_executor(
                 "message": (
                     f"Tool {clean_tool!r} is not permitted under profile {runtime.profile!r}."
                 ),
-                "executed": False,
-                "retry_safe": False,
-            }
-
-        request_ctx = outer_call_ctx.request_context if outer_call_ctx is not None else None
-        if not catalog.is_visible_in_session(reg_tool, runtime, request_ctx):
-            return {
-                "ok": False,
-                "error_code": "TOOLSET_NOT_ENABLED",
-                "message": f"Enable toolset {reg_tool.meta.toolset!r} before running this step.",
                 "executed": False,
                 "retry_safe": False,
             }

@@ -258,76 +258,74 @@ class WorkbenchSavepointRequest(McpRequestModel):
     board_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Path to the synchronized PCB inside its hardware repository.",
+        description="Synced PCB path.",
     )
     board_ref: str | None = Field(
         default=None,
         min_length=1,
-        description="Cached board handle (`c_*`) minted by `eprjphys_workbench_sync`.",
+        description="Synced c_* board handle.",
     )
     board_token: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional synchronized vault board token.",
+        description="Synced workspace token.",
     )
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description=(
-            "Hardware VCS repository root directory (auto-inferred for managed EPV1 boards)."
-        ),
+        description="Repository root (auto-inferred for managed boards).",
     )
     expected_head: str = Field(
         min_length=1,
-        description="Expected current HEAD commit ID, or 'unborn' before the first commit.",
+        description="Current HEAD commit ID or 'unborn'.",
     )
     message: str | None = Field(
         None,
         min_length=1,
-        description="Required for commit. Message summarizing the saved PCB layout change.",
+        description="Commit message (required for commit).",
     )
     target: str = Field(
         default="pr-fast",
         min_length=1,
-        description="CI signoff target defined in `eprjphys.yaml` (default: 'pr-fast').",
+        description="CI signoff target.",
     )
     author: str = Field(
         default="agent",
         min_length=1,
-        description="Revision author identifier.",
+        description="Author ID.",
     )
     refresh: bool = Field(
         default=False,
-        description="Force re-running CI gates even if identical commit+settings evidence exists.",
+        description="Force re-running CI gates.",
     )
     intent: GateIntent | None = Field(
         default=None,
-        description="Inline rail and device settings. Omit when using intent_path.",
+        description="Inline rail/device settings (exclusive with intent_path).",
     )
     intent_path: str | None = Field(
         None,
         min_length=1,
-        description="Full power intent YAML file, including advanced models.",
+        description="Power-intent YAML path.",
     )
     rule_overrides: RuleOverrides | None = Field(
         default=None,
-        description="Optional CI rule threshold overrides.",
+        description="Rule threshold overrides.",
     )
     layout_limits: LayoutLimits | None = Field(
         default=None,
-        description="Optional PCB layout limit overrides.",
+        description="Layout limit overrides.",
     )
     host_drc: HostDrc | None = Field(
         default=None,
-        description="Optional native JLC EDA DRC payload from `eprjphys_workbench_drc`.",
+        description="Native host DRC payload.",
     )
     review: Review | None = Field(
         default=None,
-        description="Optional design review assertions payload.",
+        description="Review settings.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
 

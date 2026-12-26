@@ -45,20 +45,17 @@ class MacroLaunchRequest(TargetRoutingMixin):
 
     plan: MacroPlan | list[MacroStep] = Field(
         ...,
-        description=(
-            "Declarative DAG plan object (`{'plan_id': ..., 'steps': [...]}`) or list of step "
-            "objects (`{'id': ..., 'tool': ..., 'arguments': {...}, 'depends_on': [...]}`)."
-        ),
+        description="DAG plan object or list of step objects.",
     )
     log_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional `.jsonl` write-ahead journal path for crash-safe recovery.",
+        description="Optional .jsonl journal path.",
     )
     run_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional explicit run identifier.",
+        description="Optional run ID.",
     )
 
 

@@ -30,49 +30,49 @@ class SignalCoverageRequest(BoardSourceMixin):
 
     scope: CoverageScopeLiteral | None = Field(
         default=None,
-        description="Net selection scope ('all_non_ground' or 'high_speed_only').",
+        description="Net scope ('all_non_ground' or 'high_speed_only').",
     )
     nets: list[str] | None = Field(
         default=None,
-        description="Explicit signal nets to evaluate return-path coverage on.",
+        description="Target signal nets.",
     )
     ground_nets: list[str] | None = Field(
         default=None,
-        description="Explicit reference ground nets.",
+        description="Reference ground nets.",
     )
     pixel_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Geodesic raster pixel pitch in mm.",
+        description="Raster pitch (mm).",
     )
     target_distance_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Target maximum return-path distance in mm.",
+        description="Max return distance (mm).",
     )
     ground_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum ground stitching via spacing radius in mm.",
+        description="Max ground stitch radius (mm).",
     )
     power_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum power pour transition radius in mm.",
+        description="Max power pour transition radius (mm).",
     )
     f_max_mhz: float | None = Field(
         default=None,
         gt=0.0,
-        description="Highest signal frequency of interest in MHz.",
+        description="Max signal frequency (MHz).",
     )
     rise_time_ns: float | None = Field(
         default=None,
         gt=0.0,
-        description="Signal 10-90% edge rise time in ns.",
+        description="10-90% rise time (ns).",
     )
     include_fields: bool | None = Field(
         default=None,
-        description="Include spatial coverage distance maps in the output.",
+        description="Include spatial distance maps.",
     )
 
 
@@ -159,93 +159,89 @@ class SignalImpedanceRequest(BoardSourceMixin):
 
     nets: list[str] | None = Field(
         default=None,
-        description="Optional subset of signal net names to scan.",
+        description="Signal nets to scan.",
     )
     default_er: float = Field(
         default=4.2,
         gt=0.0,
-        description="Fallback dielectric constant (Er) when stackup material omits Er.",
+        description="Fallback Er.",
     )
     se_target_ohm: float = Field(
         default=50.0,
         gt=0.0,
-        description="Target single-ended Z0 (or target impedance when solve_width=True) in Ohms.",
+        description="Target Z0 (ohm).",
     )
     tolerance_pct: float = Field(
         default=10.0,
         gt=0.0,
-        description="Allowed percentage deviation around target impedance.",
+        description="Impedance tolerance (%).",
     )
     max_skew_ps: float = Field(
         default=15.0,
         ge=0.0,
-        description="Maximum allowed intra-pair differential propagation skew in picoseconds.",
+        description="Max intra-pair skew (ps).",
     )
     limit: int = Field(
         default=20,
         ge=1,
         le=200,
-        description="Maximum worst violations/pairs to return inline (1..200).",
+        description="Max inline violations/pairs.",
     )
     stackup_preset: str | None = Field(
         default=None,
-        description="Optional JLCPCB stackup preset ID (e.g. 'JLC04161H-7628').",
+        description="JLCPCB stackup preset ID.",
     )
     auto_detect_stackup: bool = Field(
         default=True,
-        description="Automatically match board layer count and thickness to JLCPCB presets.",
+        description="Auto-match JLCPCB stackup preset.",
     )
     include_soldermask: bool = Field(
         default=True,
-        description="Account for outer-layer solder mask coating in Z0/Zdiff extraction.",
+        description="Model outer solder mask.",
     )
     detect_cpwg: bool = Field(
         default=True,
-        description="Detect coplanar ground pours adjacent to signal traces (CPWG).",
+        description="Detect coplanar ground pours (CPWG).",
     )
     solver: ImpedanceSolverLiteral = Field(
         default="formula",
-        description="Cross-section impedance solver mode ('auto', 'formula', or 'field_2d').",
+        description="Cross-section solver.",
     )
     include_fab_band: bool = Field(
         default=False,
-        description="Include JLCPCB etch/thickness manufacturing tolerance band.",
+        description="Include JLCPCB fab tolerance band.",
     )
     calc_width_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description=(
-            "Standalone calculator mode: trace width in mm to compute Z0/Zdiff without a board."
-        ),
+        description="Calculator mode: trace width (mm).",
     )
     solve_width: bool = Field(
         default=False,
-        description="Standalone calculator mode: synthesize trace width in mm for se_target_ohm.",
+        description="Calculator mode: solve width for se_target_ohm.",
     )
     differential: bool = Field(
         default=False,
-        description=(
-            "Standalone calculator mode: compute or synthesize edge-coupled differential Zdiff."
-        ),
+        description="Calculator mode: differential Zdiff.",
     )
     spacing_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Standalone calculator mode: edge-to-edge pair spacing in mm.",
+        description="Calculator mode: pair gap (mm).",
     )
     coplanar_gap_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Standalone calculator mode: trace-to-ground coplanar pour gap in mm.",
+        description="Calculator mode: CPWG ground gap (mm).",
     )
     signal_layer: int = Field(
         default=1,
         ge=1,
-        description="Standalone calculator mode: 1-based copper layer index.",
+        description="Calculator mode: 1-based copper layer.",
     )
     topology: str | None = Field(
         default=None,
-        description="Standalone calculator mode: explicit transmission-line topology override.",
+        description="Calculator mode: topology override.",
     )
 
 
@@ -282,87 +278,84 @@ class SignalGndnoiseRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Path to power-intent.yaml.",
     )
     gnd_net: str | None = Field(
         default=None,
-        description="Explicit ground net name to analyze (auto-detected if omitted).",
+        description="Ground net name (auto-detected if omitted).",
     )
     identify_only: bool = Field(
         default=False,
-        description=(
-            "When true, only identify candidate noise aggressors and sensitive victims without "
-            "running the AC field sweep."
-        ),
+        description="Only list candidate aggressor/victim ports without AC sweep.",
     )
     f_min_hz: float = Field(
         default=10000.0,
         gt=0.0,
-        description="Lowest AC sweep frequency in Hz (default 10 kHz).",
+        description="Sweep start (Hz).",
     )
     f_max_hz: float = Field(
         default=300000000.0,
         gt=0.0,
-        description="Highest AC sweep frequency in Hz (default 300 MHz).",
+        description="Sweep stop (Hz).",
     )
     n_points: int = Field(
         default=33,
         ge=7,
         le=81,
-        description="Number of log-spaced frequency points in the sweep (7..81).",
+        description="Log sweep points.",
     )
     dx_mm: float = Field(
         default=1.5,
         gt=0.0,
-        description="2.5D PEEC/FVM copper mesh cell pitch in mm.",
+        description="Mesh cell pitch (mm).",
     )
     ambient_temp_c: float = Field(
         default=25.0,
-        description="Copper operating temperature in Celsius.",
+        description="Copper temp (C).",
     )
     include_skin_effect: bool = Field(
         default=True,
-        description="Include frequency-dependent AC skin-depth resistance R(f).",
+        description="Model AC skin effect.",
     )
     include_inductance: bool = Field(
         default=True,
-        description="Include partial self/loop inductance j*omega*L.",
+        description="Model partial inductance.",
     )
     include_plane_capacitance: bool = Field(
         default=True,
-        description="Include parallel-plate inter-layer plane capacitance j*omega*C.",
+        description="Model inter-plane capacitance.",
     )
     include_decaps: bool = Field(
         default=True,
-        description="Include mounted decoupling capacitor RLC shunts.",
+        description="Model mounted decaps.",
     )
     include_trace_mutual: bool = Field(
         default=True,
-        description="Include trace-to-plane mutual inductive coupling.",
+        description="Model trace-plane mutual L.",
     )
     max_ac_cells: int | None = Field(
         default=None,
         ge=500,
         le=30000,
-        description="Maximum active AC mesh cells (500..30000).",
+        description="Max AC mesh cells.",
     )
     sweep_solver: SweepSolverLiteral | None = Field(
         default=None,
-        description="Linear AC frequency-sweep solver ('auto', 'direct', or 'krylov').",
+        description="Linear AC solver.",
     )
     max_refinement_points: int | None = Field(
         default=None,
         ge=0,
         le=32,
-        description="Adaptive resonance peak refinement budget (0..32).",
+        description="Peak refinement budget.",
     )
     aggressors: list[Aggressor] | None = Field(
         default=None,
-        description="Optional explicit aggressor port overrides.",
+        description="Explicit aggressor ports.",
     )
     victims: list[Victim] | None = Field(
         default=None,
-        description="Optional explicit victim receiver port overrides.",
+        description="Explicit victim ports.",
     )
 
 

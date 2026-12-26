@@ -3,7 +3,7 @@
 Provides:
 - `run_kit_preflight` / `run_doctor`
 - `run_kit_calibrate` / `run_bench`
-- `apply_session_toolset_action` (session-scoped dynamic toolset management for `kit_tools`)
+- `list_tools` (read-only tool discovery for `kit_tools`)
 - `run_engine_metrics`
 - `run_telemetry_summary` / `run_telemetry_privacy`
 """
@@ -12,7 +12,7 @@ import contextlib
 import importlib
 import importlib.util
 import inspect
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +32,8 @@ from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.handle_store import HandleStore
-from eprjphys.mcp.middleware import McpToolError
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
+from eprjphys.report.browser_runtime import inspect_browser_runtime
 from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
@@ -75,16 +75,17 @@ def resolve_runtime_handles(runtime: McpRuntimeContext | None) -> HandleStore:
     return created
 
 
-def run_doctor() -> dict[str, Any]:
-    """Inspect Python solver dependencies and optional `lceda-pro` CLI installation."""
+def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
+    """Inspect solver dependencies, optional browser renderer, and `lceda-pro` CLI."""
     pipe = _get_pipeline()
     if pipe is not None and hasattr(pipe, "run_doctor"):
-        return dict(pipe.run_doctor())
+        return dict(_call_supported(pipe.run_doctor, verify_browser=verify_browser))
     optional_pkgs = ("scikit_fem", "skfem", "pyamg", "pyclipper")
     installed = {
         name: importlib.util.find_spec(name) is not None
         for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
     }
+    browser = inspect_browser_runtime(verify_launch=verify_browser)
     cli = inspect_lceda_cli()
     cli_block = compact_value(
         {
@@ -99,6 +100,7 @@ def run_doctor() -> dict[str, Any]:
         "version": __version__,
         "packages": {
             "numpy": installed["numpy"],
+            "playwright": browser.package_installed,
             "pyamg": installed["pyamg"],
             "pyclipper": installed["pyclipper"],
             "pyyaml": installed["yaml"],
@@ -107,12 +109,13 @@ def run_doctor() -> dict[str, Any]:
             "shapely": installed["shapely"],
         },
         "lceda_cli": cli_block,
+        "browser_render": browser.to_doctor_dict(),
     }
 
 
-def run_kit_preflight() -> dict[str, Any]:
-    """Execute `eprjphys_kit_doctor` solver and CLI availability check."""
-    return {"ok": True, **run_doctor()}
+def run_kit_preflight(*, verify_browser: bool = False) -> dict[str, Any]:
+    """Execute `eprjphys_kit_doctor` solver, browser, and CLI availability check."""
+    return {"ok": True, **run_doctor(verify_browser=verify_browser)}
 
 
 def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
@@ -163,110 +166,57 @@ def run_kit_calibrate(*, reference_json: Path | str | None = None) -> dict[str, 
     return {"ok": True, **run_bench(reference_json=reference_json)}
 
 
-def apply_session_toolset_action(
-    runtime: McpRuntimeContext,
-    request_ctx: Any,
-    *,
-    action: str = "list",
-    query: str | None = None,
-    toolsets: Sequence[str] = (),
-) -> dict[str, Any]:
-    """Validate the whole request against this server before changing its session."""
+def list_tools(runtime: McpRuntimeContext, *, query: str | None = None) -> dict[str, Any]:
+    """Search only permitted targets, without changing the catalog."""
     catalog = runtime.catalog
     if catalog is None:
         raise RuntimeError("The MCP server has no registered catalog.")
     grouped = catalog.permitted_toolsets(runtime)
-    if query is not None and action != "list":
-        raise McpToolError("query is only valid for list.", error_code="INVALID_ARGUMENT")
-    requested = {name.strip().lower() for name in toolsets if name.strip()}
-    if action not in {"list", "enable", "disable", "reset"}:
-        raise McpToolError(f"Unsupported action {action!r}.", error_code="INVALID_ARGUMENT")
-    if action in {"enable", "disable"} and not requested:
-        raise McpToolError("Provide at least one toolset name.", error_code="INVALID_ARGUMENT")
-    if action in {"list", "reset"} and toolsets:
-        raise McpToolError(f"{action} takes no toolset names.", error_code="INVALID_ARGUMENT")
-    if action != "list" and not runtime.dynamic_toolsets:
-        raise McpToolError(
-            "This static profile already exposes all permitted tools.",
-            error_code="DYNAMIC_TOOLSETS_DISABLED",
-            recovery_hints=["Connect to /mcp/dynamic or use --dynamic-toolsets."],
-        )
-    if "unsafe" in requested and not runtime.enable_unsafe:
-        raise McpToolError(
-            "Toolset 'unsafe' requires explicit server authorization with --enable-unsafe.",
-            error_code="UNSAFE_TOOLSET_DISABLED",
-        )
-    unknown = sorted(requested.difference(grouped))
-    if unknown:
-        raise McpToolError(
-            f"Unknown or unavailable toolsets: {', '.join(unknown)}.",
-            error_code="UNKNOWN_TOOLSET",
-            details={"unknown_toolsets": unknown, "available_toolsets": sorted(grouped)},
-        )
-    if action == "disable" and "core" in requested:
-        raise McpToolError("Core discovery is always enabled.", error_code="INVALID_ARGUMENT")
-
-    if runtime.dynamic_toolsets:
-        session = runtime.get_session_state(request_ctx)
-        before, after = session.update_toolsets(action, requested)
-        before = before.intersection(grouped)
-        after = after.intersection(grouped)
-    else:
-        before = after = frozenset(grouped)
-
-    def visible_names(enabled: frozenset[str]) -> set[str]:
-        return {
-            tool.name
-            for tools in grouped.values()
-            for tool in tools
-            if catalog.is_active(tool, enabled)
-        }
-
-    visible = visible_names(after)
+    adapters = set(catalog.dispatch_tools)
+    visible = {tool.name for tool in catalog.visible_tools(runtime)} | adapters
     result: dict[str, Any] = {
         "ok": True,
-        "action": action,
+        "action": "list",
         "profile": runtime.profile,
         "dynamic_toolsets": runtime.dynamic_toolsets,
         "enable_unsafe": runtime.enable_unsafe,
-        "newly_enabled": sorted(after - before),
-        "newly_disabled": sorted(before - after),
         "visible_tool_count": len(visible),
-        "list_changed": before != after and visible_names(before) != visible,
     }
     if query and query.strip():
         allowed = {tool.name: tool for tools in grouped.values() for tool in tools}
         matches = match_commands(query.strip(), allowed.keys())
-        selected = (allowed[name] for name in matches if name in allowed)
-        result["matches"] = [
-            {
+        result["matches"] = []
+        for name in matches:
+            tool = allowed[name]
+            match: dict[str, Any] = {
                 "name": tool.name,
                 "toolset": tool.meta.toolset,
-                "enabled": tool.meta.toolset in after,
                 "visible": tool.name in visible,
                 "description": tool.description,
                 "input_schema_uri": f"eprjphys://schemas/{tool.name}/input",
                 "read_only": bool(tool.meta.annotations.read_only_hint),
                 "destructive": bool(tool.meta.annotations.destructive_hint),
             }
-            for tool in selected
-        ]
+            if via := catalog.call_via(tool):
+                match["call_via"] = via
+                if len(matches) == 1:
+                    match["input_schema"] = tool.public_input_schema(runtime.profile)
+            result["matches"].append(match)
         return result
 
-    result["enabled_toolsets"] = sorted(after)
-    if action == "list":
-        result["toolsets"] = [
+    result["toolsets"] = []
+    for name, tools in sorted(grouped.items()):
+        names = {tool.name for tool in tools}
+        if name == "core":
+            names.update(adapters)
+        result["toolsets"].append(
             {
                 "toolset": name,
                 "description": CANONICAL_TOOLSETS.get(name, name),
-                "enabled": name in after,
-                "tools": sorted(tool.name for tool in tools),
-                "always_visible": sorted(
-                    tool.name for tool in tools if catalog.is_active(tool, frozenset({"core"}))
-                ),
+                "tools": sorted(names),
+                "always_visible": sorted(names & visible),
             }
-            for name, tools in sorted(grouped.items())
-        ]
+        )
     return result
 
 
@@ -419,7 +369,7 @@ def run_telemetry_privacy(
 
 
 __all__ = [
-    "apply_session_toolset_action",
+    "list_tools",
     "resolve_runtime_handles",
     "run_bench",
     "run_doctor",

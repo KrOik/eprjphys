@@ -148,7 +148,7 @@
     }
     if (bar.hidden) return;
     for (const pill of list.children) {
-      const selected = pill.dataset.railNet === net;
+      const selected = /** @type {HTMLElement} */ (pill).dataset.railNet === net;
       const changed = pill.getAttribute('aria-pressed') !== String(selected);
       pill.setAttribute('aria-pressed', String(selected));
       if (changed && selected) pill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -320,63 +320,54 @@
       (a.projectUuid || '') === (b.projectUuid || ''));
   }
 
-  // Compare a ZIP's sorted member names, CRCs and sizes locally. Timestamps,
-  // order and compression can change between exports of an identical PCB.
-  // This is a change hint only. The engine owns the authoritative board token.
-  function zipMemberIndex(bytes) {
-    if (bytes.length < 22 || bytes[0] !== 80 || bytes[1] !== 75) return null;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const u32 = at => view.getUint32(at, true);
-    const u16 = at => view.getUint16(at, true);
-    let end = bytes.length - 22;
-    const min = Math.max(0, end - 65535);
-    while (end >= min && (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== bytes.length)) --end;
-    if (end < min) return null;
-    const count = u16(end + 10);
-    const cdSize = u32(end + 12);
-    const cdStart = u32(end + 16);
-    let at = cdStart;
-    if (count === 65535 || cdStart + cdSize > end) return null;
-    const entries = [];
-    const metadataFallback = [];
-    const dec = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
-    for (let i = 0; i < count; ++i) {
-      if (at + 46 > cdStart + cdSize || u32(at) !== 0x02014b50) return null;
-      const stop = at + 46 + u16(at + 28);
-      if (stop > cdStart + cdSize || u32(at + 24) === 0xffffffff) return null;
-      if (bytes[stop - 1] !== 47) {
-        const nameBytes = bytes.subarray(at + 46, stop);
-        const nameStr = dec ? dec.decode(nameBytes) : String.fromCharCode.apply(null, nameBytes);
-        const normName = nameStr.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-        if (!normName.startsWith('thumbnail/')) {
-          const item = [Array.from(nameBytes).join('.'), u32(at + 16), u32(at + 24)];
-          if (normName === 'project.json' || normName.endsWith('/project.json')) {
-            metadataFallback.push(item);
-          } else {
-            entries.push(item);
+  let _lazyBoardBridgeProtocol = null;
+
+  function _getBoardBridgeProtocol() {
+    if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol) return BridgeProtocol;
+    if (_lazyBoardBridgeProtocol) return _lazyBoardBridgeProtocol;
+    if (typeof require === 'function') {
+      try {
+        const loadMod = require;
+        const mod = loadMod('./bridge_protocol.js');
+        if (mod && typeof mod.canvasSignature === 'function') {
+          _lazyBoardBridgeProtocol = mod;
+          return mod;
+        }
+      } catch (_eReq) { /* standalone VM */ }
+    }
+    if (typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function') {
+      try {
+        const fsMod = /** @type {any} */ (process.getBuiltinModule('node:fs'));
+        const pathMod = /** @type {any} */ (process.getBuiltinModule('node:path'));
+        const vmMod = /** @type {any} */ (process.getBuiltinModule('node:vm'));
+        for (const rel of [
+          'iframe/src/js/bridge_protocol.js',
+          'jlc-extension/iframe/src/js/bridge_protocol.js',
+          'js/bridge_protocol.js',
+        ]) {
+          const candidate = pathMod.resolve(rel);
+          if (fsMod.existsSync(candidate)) {
+            const mod = vmMod.runInThisContext(
+              fsMod.readFileSync(candidate, 'utf8') + '\n;BridgeProtocol;',
+              { filename: candidate },
+            );
+            if (mod && typeof mod.canvasSignature === 'function') {
+              _lazyBoardBridgeProtocol = mod;
+              return mod;
+            }
           }
         }
-      }
-      at = stop + u16(at + 30) + u16(at + 32);
+      } catch (_eVm) { /* isolated VM */ }
     }
-    if (at !== cdStart + cdSize) return null;
-    const indexed = entries.length > 0 ? entries : metadataFallback;
-    indexed.sort((a, b) => (a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0)));
-    return new TextEncoder().encode(JSON.stringify(indexed));
+    throw new Error('BridgeProtocol module is required');
   }
 
-  async function canvasSignature(file) {
-    const bytes = await exportedFileBytes(file);
-    if (!bytes?.length) throw new Error('未读取到当前 PCB 内容。');
-    const data = zipMemberIndex(bytes) || bytes;
-    if (globalThis.crypto?.subtle) {
-      const digest = await crypto.subtle.digest('SHA-256', data);
-      return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-    }
-    // Some older iframe hosts do not expose Web Crypto.
-    let hash = 2166136261;
-    for (let i = 0; i < data.length; ++i) hash = Math.imul(hash ^ data[i], 16777619);
-    return data.length + '-' + (hash >>> 0);
+  function zipMemberIndex(bytes) {
+    return _getBoardBridgeProtocol().zipMemberIndex(bytes);
+  }
+
+  function canvasSignature(file) {
+    return _getBoardBridgeProtocol().canvasSignature(file);
   }
 
   function markCanvasDirty() {
@@ -427,48 +418,6 @@
     if (!verified || revision !== state.canvasRevision || token !== state.boardToken || state.boardDirty) {
       if (token === state.boardToken) markCanvasDirty();
       throw new Error('PCB 已变化，请同步后重新预览。');
-    }
-  }
-
-  // One transaction owns both guards until the handler has settled. Own writes
-  // may emit primitive events, so after preflight check identity, not file bytes.
-  async function beginCanvasWrite(ownsPlan = () => true) {
-    const task = eprjphysTaskModule;
-    const identity = state.loadedBoardIdentity;
-    const token = state.boardToken;
-    const read = state.boardReadVersion;
-    const owns = () => state.txRunning && !state.boardDirty && token && state.boardToken === token &&
-      state.loadedBoardIdentity === identity && state.boardReadVersion === read && ownsPlan();
-    async function live() {
-      return Boolean(owns() && sameCanvas(identity, await readEdaProjectContext()) && owns());
-    }
-    async function assertCurrent() {
-      if (!await live()) throw new Error('PCB 已切换或重新同步，已中止写入。');
-    }
-    function readResult(raw) {
-      const result = task.unpackEnvelope ? task.unpackEnvelope(raw, 'eprjphysPatchJson') : raw;
-      if (raw !== result && raw?.ok !== undefined &&
-          (isConfirmedPatchResult(raw) !== isConfirmedPatchResult(result) ||
-           raw.committed !== result?.committed || raw.rolledBack !== result?.rolledBack ||
-           raw.appliedCount !== result?.appliedCount)) {
-        throw new Error('宿主返回的改板状态不一致，请重新同步 PCB。');
-      }
-      return result;
-    }
-    if (!owns() || !identity?.documentUuid || typeof task?.setExecutionGuard !== 'function' ||
-        typeof task.setOwnershipGuard !== 'function') throw new Error('无法确认写入目标，请重新同步 PCB 并检查扩展版本。');
-    await verifyCanvasBeforeWrite();
-    await assertCurrent();
-    const release = () => {
-      try { task.setExecutionGuard(null); } finally { task.setOwnershipGuard(null); }
-    };
-    task.setExecutionGuard(live);
-    try {
-      task.setOwnershipGuard(owns);
-      return { task, assertCurrent, readResult, release };
-    } catch (err) {
-      release();
-      throw err;
     }
   }
 
@@ -997,7 +946,7 @@
     // Clickable suggested-current chip near #inputCurrent
     const iInput = $('inputCurrent');
     if (iInput && iInput.parentNode) {
-      let chip = $('inputCurrentSuggestChip');
+      let chip = /** @type {HTMLButtonElement} */ ($('inputCurrentSuggestChip'));
       if (!chip) {
         chip = document.createElement('button');
         chip.id = 'inputCurrentSuggestChip';
@@ -1075,11 +1024,7 @@
   }
 
   function sanitizeExportBaseName(rawName) {
-    const cleaned = String(rawName || '')
-      .replace(/\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i, '')
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .trim();
-    return cleaned || '当前PCB';
+    return _getBoardBridgeProtocol().sanitizeExportBaseName(rawName, '当前PCB');
   }
 
   function showNoOpenProjectGuidance(edaCtx, opts, rawErr) {

@@ -26,10 +26,7 @@ class IntentDraftRequest(BoardSourceMixin):
     output_yaml: str | None = Field(
         default=None,
         min_length=1,
-        description=(
-            "Destination `.yaml`/`.yml` path for the drafted power-intent file. When omitted, "
-            "returns the drafted intent inline without writing to disk."
-        ),
+        description="Output .yaml/.yml path (omit for inline draft).",
     )
 
     @model_validator(mode="after")
@@ -55,24 +52,21 @@ class IntentHydrateRequest(ResultDetailMixin):
     inputs: list[str] = Field(
         ...,
         min_length=1,
-        description=(
-            "One or more passive model, Touchstone, SPICE, BOM, or power-tree input paths to "
-            "import."
-        ),
+        description="Passive model, Touchstone, SPICE, BOM, or power-tree paths.",
     )
     output: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional output `.yaml`/`.yml` path to persist the hydrated power intent.",
+        description="Output .yaml/.yml path.",
     )
     intent_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional existing base `power-intent.yaml` file to merge into.",
+        description="Base power-intent.yaml to merge into.",
     )
     trust_imported: bool = Field(
         default=False,
-        description="Mark imported rail parameters and passive models as confirmed.",
+        description="Mark imported items confirmed.",
     )
 
 

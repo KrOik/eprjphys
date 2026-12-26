@@ -16,7 +16,7 @@ from eprjphys.mcp.artifacts import (
 )
 from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
 
-KitToolsAction = Literal["list", "enable", "disable", "reset"]
+KitToolsAction = Literal["list"]
 TelemetryProviderName = Literal["none", "otlp", "posthog", "umami", "webhook"]
 
 
@@ -92,23 +92,18 @@ class KitToolsRequest(McpRequestModel):
 
     action: KitToolsAction = Field(
         default="list",
-        description="List permitted toolsets or change this dynamic session's selection.",
+        description="List permitted tools. Omit this field for ordinary searches.",
     )
     query: str | None = Field(
         default=None,
         max_length=512,
         description="Optional task or keyword for list, e.g. 'IR drop'. Returns up to 8 matches.",
     )
-    toolsets: list[str] = Field(
-        default_factory=list,
-        description="Toolset names for enable or disable, e.g. ['power', 'signal'].",
-    )
 
 
 class ToolsetSummary(McpOutputModel):
     toolset: str
     description: str
-    enabled: bool
     tools: list[str]
     always_visible: list[str]
 
@@ -116,12 +111,13 @@ class ToolsetSummary(McpOutputModel):
 class ToolMatch(McpOutputModel):
     name: str
     toolset: str
-    enabled: bool
     visible: bool
     description: str
     read_only: bool
     destructive: bool
     input_schema_uri: str
+    call_via: str | None = None
+    input_schema: dict[str, Any] | None = None
 
 
 class KitToolsResponse(McpOutputModel):
@@ -134,12 +130,7 @@ class KitToolsResponse(McpOutputModel):
     enable_unsafe: bool
     toolsets: list[ToolsetSummary] | None = None
     matches: list[ToolMatch] | None = None
-    enabled_toolsets: list[str] | None = None
-    newly_enabled: list[str]
-    newly_disabled: list[str]
     visible_tool_count: int
-    list_changed: bool
-    list_changed_notified: bool
 
 
 class EngineMetricsRequest(McpRequestModel):
@@ -203,37 +194,35 @@ class TelemetryPrivacyRequest(McpRequestModel):
 
     enabled: bool | None = Field(
         default=None,
-        description="Enable or disable local/remote zero-PII telemetry collection.",
+        description="Enable zero-PII telemetry.",
     )
     provider: TelemetryProviderName | None = Field(
         default=None,
-        description=(
-            "Remote telemetry exporter provider ('none', 'otlp', 'posthog', 'umami', 'webhook')."
-        ),
+        description="Exporter provider.",
     )
     endpoint: str | None = Field(
         default=None,
-        description="HTTPS remote telemetry endpoint URL (or loopback HTTP for local testing).",
+        description="HTTPS (or local HTTP) endpoint URL.",
     )
     api_key: str | None = Field(
         default=None,
-        description="Optional API key or ingestion token for the remote telemetry provider.",
+        description="Provider API key.",
     )
     flush_interval_s: float | None = Field(
         default=None,
         ge=0.1,
         le=86400.0,
-        description="Background flush interval in seconds (0.1..86400).",
+        description="Flush interval (s).",
     )
     batch_size: int | None = Field(
         default=None,
         ge=1,
         le=200,
-        description="Maximum number of events per export batch (1..200).",
+        description="Max events per batch.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
 

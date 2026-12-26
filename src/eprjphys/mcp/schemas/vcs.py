@@ -79,49 +79,47 @@ class VcsCommitRequest(McpRequestModel):
 
     board_path: str | None = Field(
         default=None,
-        description="Filesystem path to the PCB project to snapshot.",
+        description="PCB project path to commit.",
     )
     board_ref: str | None = Field(
         default=None,
-        description="Cached board handle (`c_*`) identifying the PCB project to snapshot.",
+        description="PCB c_* handle to commit.",
     )
     message: str = Field(
         min_length=1,
-        description="Revision commit message.",
+        description="Commit message.",
     )
     repo_root: str | None = Field(
         default=None,
-        description=(
-            "Hardware VCS repository root directory (defaults to '.' or managed board root)."
-        ),
+        description="Repository root directory.",
     )
     author: str = Field(
         default="agent",
-        description="Commit author name.",
+        description="Commit author.",
     )
     owner: str | None = Field(
         default=None,
-        description="Lock owner identifier when committing under an active lock.",
+        description="Active lock owner.",
     )
     lock_token: str | None = Field(
         default=None,
-        description="Lock lease ID (`lock_id`) verifying exclusive write ownership.",
+        description="Active lock lease ID.",
     )
     require_lock: bool = Field(
         default=False,
-        description="Fail if no matching active lock lease is held for the target board.",
+        description="Require an active lock lease.",
     )
     auto_init: bool = Field(
         default=False,
-        description="Initialize `.eprjphys` automatically if the repository does not exist yet.",
+        description="Auto-initialize .eprjphys if missing.",
     )
     metadata: dict[str, JsonValue] | None = Field(
         default=None,
-        description="Optional structured metadata dictionary attached to the commit.",
+        description="Commit metadata.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
     @field_validator("message")
@@ -222,63 +220,63 @@ class VcsDiffRequest(McpRequestModel):
 
     base: str = Field(
         min_length=1,
-        description="Baseline VCS commit/branch/tag ref or filesystem PCB path.",
+        description="Base VCS ref or PCB path.",
     )
     head: str = Field(
         min_length=1,
-        description="Target VCS commit/branch/tag ref or filesystem PCB path.",
+        description="Head VCS ref or PCB path.",
     )
     repo_root: str | None = Field(
         default=None,
-        description="Hardware VCS repository root directory when resolving VCS refs.",
+        description="Repository root directory.",
     )
     limit: int = Field(
         default=20,
         ge=1,
         le=200,
-        description="Maximum top ECN change items per category (1..200).",
+        description="Max change items per category.",
     )
     move_tolerance_mm: float = Field(
         default=0.05,
         ge=0.0,
-        description="Minimum component displacement in millimeters treated as a placement move.",
+        description="Placement move threshold (mm).",
     )
     include_physics: bool = Field(
         default=False,
-        description="Run comparative physics diff (DC IR, return paths, impedance) across refs.",
+        description="Include DC IR, return, and impedance diff.",
     )
     dx_mm: float = Field(
         default=0.5,
         gt=0.0,
-        description="FVM grid pitch in millimeters when `include_physics=True`.",
+        description="FVM grid pitch (mm).",
     )
     coupled: bool = Field(
         default=False,
-        description="Enable coupled electro-thermal solve when `include_physics=True`.",
+        description="Enable coupled thermal solve.",
     )
     intent_path: str | None = Field(
         default=None,
-        description="Optional `power-intent.yaml` path for physics attribution.",
+        description="Path to power-intent.yaml.",
     )
     out_html: str | None = Field(
         default=None,
-        description="Optional output path for offline 2D interactive visual diff HTML.",
+        description="New HTML visual diff path.",
     )
     out_md: str | None = Field(
         default=None,
-        description="Optional output path for ECN Markdown summary.",
+        description="New Markdown summary path.",
     )
     out_csv: str | None = Field(
         default=None,
-        description="Optional output path for ECN CSV change table.",
+        description="New CSV change table path.",
     )
     title: str | None = Field(
         default=None,
-        description="Optional custom report title for visual diff HTML.",
+        description="Visual diff HTML title.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
     @field_validator("base", "head")
@@ -304,41 +302,41 @@ class VcsLockRequest(McpRequestModel):
 
     repo_root: str = Field(
         default=".",
-        description="Hardware VCS repository root directory.",
+        description="Repository root directory.",
     )
     target: str = Field(
         min_length=1,
-        description="Board relative path or lock target name (e.g. 'board.epro2').",
+        description="Board relpath or lock target.",
     )
     owner: str = Field(
         min_length=1,
-        description="Agent or engineer identifier acquiring the exclusive lock lease.",
+        description="Lock owner ID.",
     )
     reason: str = Field(
         default="",
-        description="Human-readable rationale for acquiring the board lock.",
+        description="Lock rationale.",
     )
     scope: str = Field(
         default="board",
-        description="Lock granularity scope (default: 'board').",
+        description="Lock scope.",
     )
     ttl_seconds: int = Field(
         default=3600,
         ge=1,
         le=604800,
-        description="Lease time-to-live in seconds (1..604800).",
+        description="Lease TTL (s).",
     )
     base_sha256: str | None = Field(
         default=None,
-        description="Optional expected SHA-256 of the target board to detect stale writes.",
+        description="Expected board SHA-256.",
     )
     force: bool = Field(
         default=False,
-        description="Steal an existing active lock held by another owner.",
+        description="Steal existing lock.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
     @field_validator("repo_root", "target", "owner")
@@ -428,39 +426,39 @@ class WatermarkEmbedRequest(McpRequestModel):
 
     src_path: str | None = Field(
         default=None,
-        description="Source file path to watermark (mutually exclusive with `text`).",
+        description="Source file path (exclusive with text).",
     )
     dst_path: str | None = Field(
         default=None,
-        description="Destination file path for watermarked file (defaults to in-place `src_path`).",
+        description="Output file path (default in-place).",
     )
     text: str | None = Field(
         default=None,
-        description="Inline text, HTML, XML, CSV, or JSON string to watermark.",
+        description="Inline text/HTML/XML/CSV/JSON to watermark.",
     )
     surface: WatermarkSurface = Field(
         default="mcp",
-        description="Provenance surface code recorded in the EPWM v1 seal.",
+        description="Provenance surface code.",
     )
     mode: WatermarkMode = Field(
         default="auto",
-        description="Watermark carrier mode ('auto', 'unicode_zw', 'struct_seal', 'html', etc.).",
+        description="Watermark carrier mode.",
     )
     channel: str | None = Field(
         default=None,
-        description="Optional release/distribution channel tag.",
+        description="Distribution channel tag.",
     )
     install_fp: str | None = Field(
         default=None,
-        description="Optional explicit installation fingerprint override.",
+        description="Installation fingerprint override.",
     )
     key: str | None = Field(
         default=None,
-        description="Optional HMAC verification key.",
+        description="HMAC key.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
-        description="Result detail.",
+        description="Detail tier.",
     )
 
 

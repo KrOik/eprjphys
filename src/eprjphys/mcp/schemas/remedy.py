@@ -43,96 +43,96 @@ class SolverOptions(McpRequestModel):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to `power-intent.yaml`.",
+        description="Path to power-intent.yaml.",
     )
     net: str | None = Field(
         default=None,
-        description="Target power rail net name (auto-selected from intent if omitted).",
+        description="Rail net (auto-selected if omitted).",
     )
     source_refs: list[str] | None = Field(
         default=None,
-        description="Explicit source component designators overriding power-intent.",
+        description="Source refdes override.",
     )
     sink_refs: list[str] | None = Field(
         default=None,
-        description="Explicit load/sink component designators overriding power-intent.",
+        description="Load refdes override.",
     )
     voltage_v: float | None = Field(
         default=None,
-        description="Nominal rail source voltage in volts.",
+        description="Nominal rail V.",
     )
     current_a: float | None = Field(
         default=None,
-        description="Total rail load current in amperes.",
+        description="Total load I (A).",
     )
     sink_currents: dict[str, float] | None = Field(
         default=None,
-        description="Explicit per-designator sink currents in amperes.",
+        description="Sink currents (A) by refdes.",
     )
     sink_weights: dict[str, float] | None = Field(
         default=None,
-        description="Relative current-sharing weights per sink designator.",
+        description="Sink sharing weights.",
     )
     device_powers_w: dict[str, float] | None = Field(
         default=None,
-        description="Per-component thermal dissipation in watts for coupled electro-thermal runs.",
+        description="Device dissipation (W) by refdes.",
     )
     dx_mm: float = Field(
         default=0.5,
         gt=0.0,
-        description="2.5D FVM grid cell pitch in millimeters (default: 0.5).",
+        description="FVM grid pitch (mm).",
     )
     coupled: bool = Field(
         default=False,
-        description="Enable coupled Joule-heating electro-thermal iteration.",
+        description="Enable coupled electro-thermal solve.",
     )
     ambient_temp_c: float | None = Field(
         default=None,
-        description="Ambient temperature in Celsius (defaults to intent or 25 C).",
+        description="Ambient temp (C).",
     )
     skip_return_path: bool = Field(
         default=False,
-        description="Skip return-path plane-split crossing scan.",
+        description="Skip return-path split scan.",
     )
     include_loop_gnd: bool = Field(
         default=False,
-        description="Include coupled supply + GND return-loop DC drop.",
+        description="Include return GND loop drop.",
     )
     gnd_net: str | None = Field(
         default=None,
-        description="Explicit reference ground net name.",
+        description="Return GND net.",
     )
     roi_zoom: bool = Field(
         default=False,
-        description="Enable local ROI mesh refinement around peak hotspots.",
+        description="Refine ROI mesh around hotspots.",
     )
     roi_bc_mode: RoiBcMode = Field(
         default="flux_matched",
-        description="Boundary condition mode for ROI hotspot refinement.",
+        description="ROI boundary mode.",
     )
     calibrate_vias: bool = Field(
         default=False,
-        description="Enable analytical contact-resistance calibration on vias.",
+        description="Calibrate via contact resistance.",
     )
     port_radius_mm: float | None = Field(
         default=None,
         gt=0,
-        description="Positive DC electrode port radius in millimeters.",
+        description="Circular DC port radius (mm).",
     )
     roi_dx_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Refined ROI grid resolution in millimeters.",
+        description="Refined ROI pitch (mm).",
     )
     stackup_preset: str | None = Field(
         default=None,
-        description="Optional JLCPCB stackup preset ID override.",
+        description="JLCPCB stackup preset ID.",
     )
     limit: StrictInt = Field(
         default=10,
         ge=1,
         le=200,
-        description="Maximum number of top hotspots/patches returned inline (1..200).",
+        description="Max inline hotspots/patches.",
     )
 
 
@@ -222,57 +222,57 @@ class StitchOptions(IndexedBoardSourceMixin):
 
     scope: StitchScope | None = Field(
         default=None,
-        description="Net selection scope ('all_non_ground' or 'high_speed_only').",
+        description="Net scope ('all_non_ground' or 'high_speed_only').",
     )
     nets: list[str] | None = Field(
         default=None,
-        description="Explicit signal/power net names to evaluate for stitching.",
+        description="Target signal/power nets.",
     )
     ground_nets: list[str] | None = Field(
         default=None,
-        description="Explicit ground net names.",
+        description="Ground nets.",
     )
     pixel_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Coverage rasterization pixel size in millimeters.",
+        description="Coverage raster pitch (mm).",
     )
     target_distance_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Maximum target return-via distance in millimeters.",
+        description="Max return-via distance (mm).",
     )
     ground_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Target ground pour stitching spacing in millimeters.",
+        description="Target ground stitch pitch (mm).",
     )
     power_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Target power pour stitching spacing in millimeters.",
+        description="Target power stitch pitch (mm).",
     )
     f_max_mhz: float | None = Field(
         default=None,
         gt=0.0,
-        description="Highest signal knee frequency in MHz used to derive stitching spacing.",
+        description="Max signal frequency (MHz).",
     )
     rise_time_ns: float | None = Field(
         default=None,
         gt=0.0,
-        description="Fastest edge rise time in nanoseconds used to derive stitching spacing.",
+        description="Fastest rise time (ns).",
     )
     steps: list[StitchStep] | None = Field(
         default=None,
-        description="Ordered subset of stitching stages ('pad', 'power', 'return', 'ground').",
+        description="Stitching stages subset.",
     )
     with_physics: bool | None = Field(
         default=None,
-        description="Run before/after return-loop and mounting inductance verification.",
+        description="Verify return/mounting inductance.",
     )
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to `power-intent.yaml`.",
+        description="Path to power-intent.yaml.",
     )
 
 
@@ -399,38 +399,35 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
 
     before_board_path: str | None = Field(
         default=None,
-        description="Filesystem path to the baseline (before-edit) PCB.",
+        description="Baseline PCB path.",
     )
     before_board_ref: str | None = Field(
         default=None,
-        description="Cached `c_*` board handle for the baseline PCB.",
+        description="Baseline c_* handle.",
     )
     after_board_path: str | None = Field(
         default=None,
-        description="Filesystem path to the updated (after-edit) PCB.",
+        description="Updated PCB path.",
     )
     after_board_ref: str | None = Field(
         default=None,
-        description="Cached `c_*` board handle for the updated PCB.",
+        description="Updated c_* handle.",
     )
     expected_whatif_ref: str | None = Field(
         default=None,
-        description=(
-            "Prior `whatif_artifact_id` (`a_*`) or `eprjphys://artifacts/a_*` URI returned by "
-            "`eprjphys_patch_preview`."
-        ),
+        description="Prior preview a_* ID or URI.",
     )
     expected_delta: ExpectedDelta | None = Field(
         default=None,
-        description="Expected after-minus-before rail drop in mV.",
+        description="Expected after-before drop (mV).",
     )
     output_html: str | None = Field(
         default=None,
-        description="Optional new file for an interactive before/after HTML report.",
+        description="New HTML comparison report path.",
     )
     applied_patches: list[PatchStatus] | None = Field(
         default=None,
-        description="Optional list of applied patch status summaries for HTML report annotation.",
+        description="Applied patch status notes.",
     )
 
     @model_validator(mode="before")
@@ -475,9 +472,7 @@ class RemedyAnchorsRequest(IndexedBoardSourceMixin, TargetRoutingMixin, AnchorOp
     writer: Literal["panel", "gateway"] = Field(
         default="panel",
         description=(
-            "Select one authorized writer for the preview. For Gateway-only edits choose "
-            "gateway. It accepts additive outer-layer lines and through vias, defaults to "
-            "45-degree unlocked tracks and never changes rules. Planning never writes the PCB."
+            "Target writer ('panel' or 'gateway' for outer-layer 45-deg additive lines/vias)."
         ),
     )
 

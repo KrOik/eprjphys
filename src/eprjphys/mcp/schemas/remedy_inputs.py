@@ -20,14 +20,14 @@ ViaKind = Literal["add_thermal_via", "add_current_via", "add_stitching_via"]
 
 class PdnOptions(McpRequestModel):
     band_hz: list[Annotated[Positive, Field(le=1e12)]] | None = Field(
-        None, min_length=2, max_length=2, description="Ascending frequency limits in Hz."
+        None, min_length=2, max_length=2, description="Ascending [f_min, f_max] (Hz)."
     )
     points: StrictInt | None = Field(
-        None, ge=3, le=8193, description="Number of frequency samples."
+        None, ge=3, le=8193, description="Sweep points."
     )
-    source_r_ohm: Positive | None = Field(None, description="Source resistance in ohms.")
+    source_r_ohm: Positive | None = Field(None, description="Source R (ohm).")
     source_l_nh: Annotated[Number, Field(ge=0)] | None = Field(
-        None, description="Source inductance in nH."
+        None, description="Source L (nH)."
     )
 
     @field_validator("band_hz")
@@ -39,24 +39,24 @@ class PdnOptions(McpRequestModel):
 
 
 class CapacitorModel(McpRequestModel):
-    manufacturer: Name = Field(description="Part manufacturer.")
-    package: Package = Field(description="EIA case size.")
-    nominal_f: Positive = Field(description="Nominal capacitance in F.")
-    rated_v: Positive = Field(description="Voltage rating in V.")
-    esr_ohm: Positive = Field(description="Series resistance in ohms.")
-    esl_h: Positive = Field(description="Series inductance in H.")
-    dielectric: Name = Field(description="Dielectric code.")
-    tolerance: Number | str | None = Field(None, description="Capacitance tolerance.")
+    manufacturer: Name = Field(description="Manufacturer.")
+    package: Package = Field(description="EIA package.")
+    nominal_f: Positive = Field(description="Nominal C (F).")
+    rated_v: Positive = Field(description="Rated V.")
+    esr_ohm: Positive = Field(description="ESR (ohm).")
+    esl_h: Positive = Field(description="ESL (H).")
+    dielectric: Name = Field(description="Dielectric.")
+    tolerance: Number | str | None = Field(None, description="Tolerance.")
     bias_curve: list[Point] | None = Field(
-        None, description="Voltage fraction and capacitance ratio pairs."
+        None, description="[V_frac, C_ratio] points."
     )
     temperature_curve: list[Point] | None = Field(
-        None, description="Temperature (C) and capacitance ratio pairs."
+        None, description="[C, C_ratio] points."
     )
-    kappa_rated: Number | None = Field(None, description="Capacitance ratio at rated voltage.")
-    aging_pct_decade: Number | None = Field(None, description="Aging loss per decade in percent.")
-    hours: Positive | None = Field(None, description="Elapsed aging time in hours.")
-    part: str | None = Field(None, description="Model part identifier.")
+    kappa_rated: Number | None = Field(None, description="C ratio at rated V.")
+    aging_pct_decade: Number | None = Field(None, description="Aging (%/decade).")
+    hours: Positive | None = Field(None, description="Aging hours.")
+    part: str | None = Field(None, description="Part ID.")
 
     @field_validator("bias_curve", "temperature_curve")
     @classmethod
@@ -81,23 +81,23 @@ class CapacitorModel(McpRequestModel):
 
 class CandidatePatch(McpRequestModel):
     kind: LineKind | ViaKind | Literal["fit_mlcc"] | None = Field(
-        None, description="Edit type. A trace index implies widen_trace."
+        None, description="Edit kind (trace_index implies widen_trace)."
     )
-    patch_id: Name | None = Field(None, max_length=128, description="Unique patch ID.")
-    net: Name | None = Field(None, description="Edited net.")
-    layer: Name | None = Field(None, description="Copper layer for coordinate-based edits.")
-    x_mm: Number | None = Field(None, description="Site X in mm.")
-    y_mm: Number | None = Field(None, description="Site Y in mm.")
-    drill_mm: Positive | None = Field(None, description="Via drill diameter in mm.")
-    pad_mm: Positive | None = Field(None, description="Via pad diameter in mm.")
-    start_layer: Name | None = Field(None, description="First via layer.")
-    end_layer: Name | None = Field(None, description="Last via layer.")
-    trace_index: Index | None = Field(None, description="Zero-based source trace index.")
-    target_width_mm: Positive | None = Field(None, description="Requested trace width in mm.")
-    start_mm: Point | None = Field(None, description="Trace start [x,y] in mm.")
-    end_mm: Point | None = Field(None, description="Trace end [x,y] in mm.")
-    refdes: Name | None = Field(None, description="Capacitor designator.")
-    mpn: Name | None = Field(None, max_length=128, description="Manufacturer part number.")
+    patch_id: Name | None = Field(None, max_length=128, description="Patch ID.")
+    net: Name | None = Field(None, description="Net.")
+    layer: Name | None = Field(None, description="Copper layer.")
+    x_mm: Number | None = Field(None, description="X (mm).")
+    y_mm: Number | None = Field(None, description="Y (mm).")
+    drill_mm: Positive | None = Field(None, description="Drill (mm).")
+    pad_mm: Positive | None = Field(None, description="Pad (mm).")
+    start_layer: Name | None = Field(None, description="Start layer.")
+    end_layer: Name | None = Field(None, description="End layer.")
+    trace_index: Index | None = Field(None, description="0-based trace index.")
+    target_width_mm: Positive | None = Field(None, description="Target width (mm).")
+    start_mm: Point | None = Field(None, description="Start [x, y] (mm).")
+    end_mm: Point | None = Field(None, description="End [x, y] (mm).")
+    refdes: Name | None = Field(None, description="Cap refdes.")
+    mpn: Name | None = Field(None, max_length=128, description="MPN.")
 
     @model_validator(mode="before")
     @classmethod
@@ -117,13 +117,13 @@ class CandidatePatch(McpRequestModel):
 
 
 class CandidateVia(McpRequestModel):
-    x_mm: Number = Field(description="Via X in mm.")
-    y_mm: Number = Field(description="Via Y in mm.")
-    net: Name | None = Field(None, description="Via net, defaulting to the solved rail.")
-    drill_mm: Positive | None = Field(None, description="Drill diameter in mm.")
-    pad_mm: Positive | None = Field(None, description="Pad diameter in mm.")
-    start_layer: Name | None = Field(None, description="First via layer.")
-    end_layer: Name | None = Field(None, description="Last via layer.")
+    x_mm: Number = Field(description="X (mm).")
+    y_mm: Number = Field(description="Y (mm).")
+    net: Name | None = Field(None, description="Via net.")
+    drill_mm: Positive | None = Field(None, description="Drill (mm).")
+    pad_mm: Positive | None = Field(None, description="Pad (mm).")
+    start_layer: Name | None = Field(None, description="Start layer.")
+    end_layer: Name | None = Field(None, description="End layer.")
 
     @model_validator(mode="before")
     @classmethod
@@ -143,45 +143,45 @@ class CandidateVia(McpRequestModel):
 
 
 class DropMetrics(McpRequestModel):
-    max_drop_mv: Number | None = Field(None, description="Maximum voltage drop in mV.")
-    drop_mv: Number | None = Field(None, description="Voltage drop in mV.")
-    delta_drop_mv: Number | None = Field(None, description="After minus before in mV.")
-    net_drop_mv: dict[str, Number] | None = Field(None, description="Per-rail drop in mV.")
+    max_drop_mv: Number | None = Field(None, description="Max drop (mV).")
+    drop_mv: Number | None = Field(None, description="Drop (mV).")
+    delta_drop_mv: Number | None = Field(None, description="After-before (mV).")
+    net_drop_mv: dict[str, Number] | None = Field(None, description="Drop (mV) by rail.")
 
 
 class TrialConditions(McpRequestModel):
-    dx_mm: Positive | None = Field(None, description="Grid pitch X in mm.")
-    dy_mm: Positive | None = Field(None, description="Grid pitch Y in mm.")
-    grid_lower_mm: Point | None = Field(None, description="Grid origin in mm.")
-    current_a: Number | None = Field(None, description="Rail load in A.")
-    voltage_v: Number | None = Field(None, description="Rail voltage in V.")
-    ambient_temp_c: Number | None = Field(None, description="Ambient temperature in C.")
-    coupled: bool | None = Field(None, description="Electrothermal coupling.")
-    source_refs: list[Name] | None = Field(None, description="Source designators.")
-    sink_refs: list[Name] | None = Field(None, description="Load designators.")
+    dx_mm: Positive | None = Field(None, description="Grid dx (mm).")
+    dy_mm: Positive | None = Field(None, description="Grid dy (mm).")
+    grid_lower_mm: Point | None = Field(None, description="Grid origin (mm).")
+    current_a: Number | None = Field(None, description="Current (A).")
+    voltage_v: Number | None = Field(None, description="Voltage (V).")
+    ambient_temp_c: Number | None = Field(None, description="Ambient (C).")
+    coupled: bool | None = Field(None, description="Coupled thermal.")
+    source_refs: list[Name] | None = Field(None, description="Source refdes.")
+    sink_refs: list[Name] | None = Field(None, description="Load refdes.")
     stackup_preset: Name | None = Field(None, description="Stackup ID.")
-    sink_currents: dict[str, Number] | None = Field(None, description="Load currents in A.")
-    sink_weights: dict[str, Number] | None = Field(None, description="Load sharing weights.")
-    device_powers_w: dict[str, Number] | None = Field(None, description="Component powers in W.")
-    skipped_sinks: list[str] | None = Field(None, description="Unsolved loads.")
-    mesh_check: str | None = Field(None, description="Mesh verification status.")
-    return_path_checked: bool | None = Field(None, description="Return path scan completed.")
-    loop_drop_computed: bool | None = Field(None, description="Loop voltage drop solved.")
+    sink_currents: dict[str, Number] | None = Field(None, description="Sink I (A).")
+    sink_weights: dict[str, Number] | None = Field(None, description="Sink weights.")
+    device_powers_w: dict[str, Number] | None = Field(None, description="Device W.")
+    skipped_sinks: list[str] | None = Field(None, description="Skipped loads.")
+    mesh_check: str | None = Field(None, description="Mesh check.")
+    return_path_checked: bool | None = Field(None, description="Return checked.")
+    loop_drop_computed: bool | None = Field(None, description="Loop drop solved.")
 
 
 class ExpectedDelta(DropMetrics, TrialConditions):
-    net: Name | None = Field(None, description="Predicted rail.")
+    net: Name | None = Field(None, description="Rail net.")
     board_fingerprint: Name | None = Field(None, description="Baseline fingerprint.")
-    mode: str | None = Field(None, description="Prediction source mode.")
-    delta: DropMetrics | None = Field(None, description="Predicted after-minus-before drop.")
-    before: DropMetrics | None = Field(None, description="Baseline voltage drop.")
+    mode: str | None = Field(None, description="Source mode.")
+    delta: DropMetrics | None = Field(None, description="After-before drop.")
+    before: DropMetrics | None = Field(None, description="Before drop.")
     baseline: DropMetrics | None = Field(None, description="Alias for before.")
-    after: DropMetrics | None = Field(None, description="Post-edit rail drops.")
-    baseline_drop_mv: Number | None = Field(None, description="Via study baseline in mV.")
-    updated_drop_mv: Number | None = Field(None, description="Via study updated drop in mV.")
-    whatif_status: str | None = Field(None, description="Virtual patch application status.")
+    after: DropMetrics | None = Field(None, description="After drop.")
+    baseline_drop_mv: Number | None = Field(None, description="Via study before (mV).")
+    updated_drop_mv: Number | None = Field(None, description="Via study after (mV).")
+    whatif_status: str | None = Field(None, description="What-if status.")
     trial_conditions: TrialConditions | None = Field(
-        None, description="Predicted operating conditions."
+        None, description="Trial conditions."
     )
 
     @model_validator(mode="after")
@@ -210,9 +210,9 @@ class ExpectedDelta(DropMetrics, TrialConditions):
 
 class PatchStatus(McpRequestModel):
     patch_id: Name | None = Field(None, description="Patch ID.")
-    kind: Name | None = Field(None, description="Applied edit kind.")
-    net: Name | None = Field(None, description="Edited net.")
-    layer: Name | None = Field(None, description="Edited layer.")
-    status: Name | None = Field(None, description="Application result.")
-    new_drc_errors: Index | None = Field(None, description="Additional DRC errors.")
-    summary: str | None = Field(None, description="Short report annotation.")
+    kind: Name | None = Field(None, description="Edit kind.")
+    net: Name | None = Field(None, description="Net.")
+    layer: Name | None = Field(None, description="Layer.")
+    status: Name | None = Field(None, description="Status.")
+    new_drc_errors: Index | None = Field(None, description="New DRC errors.")
+    summary: str | None = Field(None, description="Note.")

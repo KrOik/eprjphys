@@ -1,8 +1,6 @@
 """Run the extension's PCB canvas engine in an isolated, offline browser context."""
 
 import math
-import shutil
-import sys
 import threading
 from collections import Counter
 from pathlib import Path
@@ -12,49 +10,123 @@ import mcp.types as types
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.report.board_view import build_pcb_scene
+from eprjphys.report.browser_runtime import (
+    INSTALL_BROWSER_HINT,
+    INSTALL_RENDER_PACKAGE_HINT,
+    LayoutRenderError,
+    build_launch_candidates,
+    classify_render_exception,
+    format_layout_unavailable,
+    inspect_browser_runtime,
+)
 
 _RENDER_SLOT = threading.BoundedSemaphore(2)
+_CANVAS_ENGINE_FILES: tuple[str, ...] = (
+    "pcb_canvas_palette.js",
+    "pcb_canvas_field.js",
+    "pcb_canvas_render.js",
+    "pcb_canvas_engine.js",
+)
+
+
+def _resolve_canvas_asset(filename: str) -> Path:
+    # Wheels include the actual extension assets. Editable installs use their source.
+    packaged = Path(__file__).with_name(filename)
+    if packaged.is_file():
+        return packaged
+    return Path(__file__).resolve().parents[3] / "jlc-extension/iframe/src/js" / filename
 
 
 def engine_path() -> Path:
-    # Wheels include the actual extension asset. Editable installs use its source.
-    packaged = Path(__file__).with_name("pcb_canvas_engine.js")
-    if packaged.is_file():
-        return packaged
-    return Path(__file__).resolve().parents[3] / "jlc-extension/iframe/src/js/pcb_canvas_engine.js"
+    return _resolve_canvas_asset("pcb_canvas_engine.js")
+
+
+def engine_script_paths() -> tuple[Path, ...]:
+    return tuple(_resolve_canvas_asset(name) for name in _CANVAS_ENGINE_FILES)
 
 
 def _snapshot(options: dict[str, Any]) -> dict[str, Any]:
-    from playwright.sync_api import Error, sync_playwright
+    try:
+        from playwright.sync_api import Error, sync_playwright
+    except ImportError as exc:
+        raise LayoutRenderError(
+            "Optional Python package 'playwright' is not installed.",
+            status="playwright_missing",
+            stage="playwright_import",
+            install_hint=INSTALL_RENDER_PACKAGE_HINT,
+            cause_type=type(exc).__name__,
+        ) from exc
 
-    engine = engine_path().read_text(encoding="utf8")
+    runtime_status = inspect_browser_runtime()
+    if not runtime_status.package_installed:
+        raise LayoutRenderError(
+            "Optional Python package 'playwright' is not installed.",
+            status="playwright_missing",
+            stage="playwright_import",
+            install_hint=INSTALL_RENDER_PACKAGE_HINT,
+        )
+    if not runtime_status.browser_available:
+        raise LayoutRenderError(
+            "No Chromium, Chrome, or Edge browser executable found for headless PCB rendering.",
+            status="browser_missing",
+            stage="browser_discovery",
+            install_hint=INSTALL_BROWSER_HINT,
+        )
+
+    try:
+        scripts = [path.read_text(encoding="utf8") for path in engine_script_paths()]
+    except OSError as exc:
+        raise LayoutRenderError(
+            f"Bundled PCB canvas engine asset could not be read: {exc}",
+            status="engine_asset_missing",
+            stage="engine_load",
+            cause_type=type(exc).__name__,
+        ) from exc
+
+    candidates = build_launch_candidates()
+    launch_errors: list[str] = []
     with _RENDER_SLOT, sync_playwright() as driver:
         chromium = driver.chromium
-        candidates = [{}]
-        if sys.platform == "win32":
-            candidates += [{"channel": "msedge"}, {"channel": "chrome"}]
-        else:
-            candidates += [{"channel": "chrome"}]
-            system = shutil.which("chromium") or shutil.which("chromium-browser")
-            if system:
-                candidates.append({"executable_path": system})
         for config in candidates:
             try:
                 browser = chromium.launch(headless=True, timeout=10000, **config)
                 break
-            except Error:
+            except Error as exc:
+                first_line = str(exc).splitlines()[0][:240] if str(exc) else type(exc).__name__
+                launch_errors.append(first_line)
                 continue
         else:
-            raise ValueError("PCB image needs Edge, Chrome or Playwright Chromium.")
+            last_err = (
+                launch_errors[-1]
+                if launch_errors
+                else "PCB image needs Edge, Chrome or Playwright Chromium."
+            )
+            all_missing = bool(launch_errors) and all(
+                "executable doesn't exist" in err.lower() for err in launch_errors
+            )
+            raise LayoutRenderError(
+                last_err,
+                status="browser_missing" if all_missing else "browser_launch_failed",
+                stage="browser_launch",
+                install_hint=INSTALL_BROWSER_HINT,
+                cause_type="PlaywrightError",
+            )
         try:
             page = browser.new_page(offline=True, service_workers="block", device_scale_factor=1)
-            page.add_script_tag(content=engine)
+            for script in scripts:
+                page.add_script_tag(content=script)
             # CAD strings are serialized arguments, never interpolated into JavaScript.
             return page.evaluate(
                 "(options) => window.EprjPcbCanvasEngine.snapshot(options)", options
             )
         except Error as exc:
-            raise ValueError(str(exc).splitlines()[0][:240]) from exc
+            first_line = str(exc).splitlines()[0][:240] if str(exc) else type(exc).__name__
+            raise LayoutRenderError(
+                first_line,
+                status="render_error",
+                stage="canvas_evaluate",
+                cause_type=type(exc).__name__,
+            ) from exc
         finally:
             browser.close()
 
@@ -74,12 +146,30 @@ def render_layout(board: BoardGeometry, *, refs=None, nets=None, bbox_mm=None, l
     if signals and not set(signals) <= set(board.nets):
         raise ValueError("Unknown net. Check view=nets.")
     if sum(map(len, (board.traces, board.pads, board.components, board.vias))) > 250_000:
-        raise ValueError("Board exceeds the image budget. Use view=tiles or view=features.")
-    scene = build_pcb_scene(board)
+        raise LayoutRenderError(
+            "Board exceeds the image budget. Use view=tiles or view=features.",
+            status="budget_exceeded",
+            stage="budget_check",
+        )
+    try:
+        scene = build_pcb_scene(board)
+    except Exception as exc:
+        if isinstance(exc, LayoutRenderError):
+            raise
+        raise LayoutRenderError(
+            str(exc) or type(exc).__name__,
+            status="render_error",
+            stage="scene_build",
+            cause_type=type(exc).__name__,
+        ) from exc
     result = _snapshot(dict(scene=scene, refs=wanted, nets=signals, bbox=bbox_mm, layer=layer))
     png = result.pop("png")
     if len(png) > 1024 * 1024:
-        raise ValueError("Image exceeds budget. Use a smaller area or a single reference.")
+        raise LayoutRenderError(
+            "Image exceeds budget. Use a smaller area or a single reference.",
+            status="budget_exceeded",
+            stage="budget_check",
+        )
     parts = {c.refdes: c for c in board.components}
     rows = []
     for ref, px, py in result.pop("components"):
@@ -117,3 +207,48 @@ def illustrated_result(payload: dict[str, Any], board: BoardGeometry, **options)
         content=[types.ImageContent(type="image", mimeType="image/png", data=png)],
         structuredContent={**payload, "layout": layout},
     )
+
+
+def attach_board_sanity_layout(
+    payload: dict[str, Any],
+    board: BoardGeometry | None,
+    *,
+    include_image: bool,
+    valid_parse: bool,
+) -> dict[str, Any] | types.CallToolResult:
+    """Attach PCB layout preview to `board_sanity` or surface explicit degradation diagnostics."""
+    if not include_image:
+        return {
+            **payload,
+            "layout_status": "render_skipped",
+            "layout_diagnostics": {
+                "status": "render_skipped",
+                "stage": "request",
+                "reason": "Image rendering skipped (include_image=false).",
+            },
+        }
+    if board is None or not valid_parse:
+        return {
+            **payload,
+            "layout_status": "render_skipped",
+            "layout_diagnostics": {
+                "status": "render_skipped",
+                "stage": "board_parse",
+                "reason": "Image rendering skipped because parsed board geometry is unavailable.",
+            },
+        }
+
+    try:
+        result = illustrated_result(payload, board)
+    except Exception as exc:
+        diag = classify_render_exception(exc, default_stage="snapshot")
+        return {
+            **payload,
+            "layout_status": diag["status"],
+            "layout_diagnostics": diag,
+            "layout_unavailable": format_layout_unavailable(diag),
+        }
+
+    if isinstance(result.structured_content, dict):
+        result.structured_content["layout_status"] = "rendered"
+    return result
