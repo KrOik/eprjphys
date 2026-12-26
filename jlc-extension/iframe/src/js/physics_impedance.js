@@ -878,12 +878,12 @@
       '<div class="si-progress" style="display:none" aria-live="polite"></div>'+
       '<div class="si-results" aria-live="polite"></div>';
     host.prepend(panel);
-    const picker = panel.querySelector('.si-net-picker');
+    const picker = /** @type {HTMLSelectElement} */ (panel.querySelector('.si-net-picker'));
     if (groups.length) picker.value = '0';
     const labelPicker = () => { picker.title = picker.selectedOptions?.[0]?.textContent || ''; };
     labelPicker();
     // Populate fabband stackup preset selector lazily (from fabband r.stackups or GET /api/v1/stackup/presets on focus)
-    const fbPresetSel = panel.querySelector('[data-fb="stackup_preset"]');
+    const fbPresetSel = /** @type {HTMLSelectElement} */ (panel.querySelector('[data-fb="stackup_preset"]'));
     const fbPresetBadge = panel.querySelector('[data-fb-preset-badge]');
     const populateFabStackupPresets = async (detectedId, opts) => {
       if (!fbPresetSel) return;
@@ -940,7 +940,7 @@
     const chAutoProfileEl = panel.querySelector('[data-ch-auto-profile]');
     const updateChannelAutoProfileBadge = (laneOrProfile) => {
       if (!chAutoProfileEl) return;
-      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      const profSel = /** @type {HTMLSelectElement} */ (eqBar.querySelector('[data-ch="profile"]'));
       if (profSel && profSel.value) {
         chAutoProfileEl.innerHTML = '';
         return;
@@ -959,17 +959,17 @@
     };
     const eqBar = panel.querySelector('.si-eq-bar');
     if (eqBar) {
-      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      const profSel = /** @type {HTMLSelectElement} */ (eqBar.querySelector('[data-ch="profile"]'));
       if (profSel) profSel.onchange = () => updateChannelAutoProfileBadge(null);
     }
-    const foilBar = panel.querySelector('[data-foil-options]');
-    const foilSel = foilBar.querySelector('[data-ch="roughness"]');
-    const lawSel = foilBar.querySelector('[data-ch="roughness_model"]');
-    const rqInput = foilBar.querySelector('[data-ch="rq_um"]');
+    const foilBar = /** @type {HTMLElement} */ (panel.querySelector('[data-foil-options]'));
+    const foilSel = /** @type {HTMLSelectElement} */ (foilBar.querySelector('[data-ch="roughness"]'));
+    const lawSel = /** @type {HTMLSelectElement} */ (foilBar.querySelector('[data-ch="roughness_model"]'));
+    const rqInput = /** @type {HTMLInputElement} */ (foilBar.querySelector('[data-ch="rq_um"]'));
     const syncFoil = () => {
       const measured = foilSel.value === 'rtf';
       if (measured && lawSel.value === 'huray') lawSel.value = 'groisse';
-      lawSel.querySelector('[value="huray"]').disabled = measured;
+      /** @type {HTMLOptionElement} */ (lawSel.querySelector('[value="huray"]')).disabled = measured;
       rqInput.required = measured;
       rqInput.disabled = lawSel.value === 'huray' || foilSel.value === 'smooth';
       rqInput.placeholder = rqInput.disabled ? '—' : measured ? '必填' : foilSel.value === 'hvlp' ? '0.35' : '1.5';
@@ -977,13 +977,13 @@
     foilSel.onchange = () => { rqInput.value = ''; syncFoil(); };
     lawSel.onchange = syncFoil;
     syncFoil();
-    const eqModeSel = eqBar.querySelector('[data-eq="equalization"]');
-    const ctleInput = eqBar.querySelector('[data-eq="ctle_max_db"]');
-    const dfeInput = eqBar.querySelector('[data-eq="dfe_taps"]');
-    const rjInput = eqBar.querySelector('[data-eq="rj_ps"]');
-    const djInput = eqBar.querySelector('[data-eq="dj_ps"]');
-    const berSel = eqBar.querySelector('[data-eq="eye_ber"]');
-    const eqRunBtn = eqBar.querySelector('[data-eq-run="1"]');
+    const eqModeSel = /** @type {HTMLSelectElement} */ (eqBar.querySelector('[data-eq="equalization"]'));
+    const ctleInput = /** @type {HTMLInputElement} */ (eqBar.querySelector('[data-eq="ctle_max_db"]'));
+    const dfeInput = /** @type {HTMLInputElement} */ (eqBar.querySelector('[data-eq="dfe_taps"]'));
+    const rjInput = /** @type {HTMLInputElement} */ (eqBar.querySelector('[data-eq="rj_ps"]'));
+    const djInput = /** @type {HTMLInputElement} */ (eqBar.querySelector('[data-eq="dj_ps"]'));
+    const berSel = /** @type {HTMLSelectElement} */ (eqBar.querySelector('[data-eq="eye_ber"]'));
+    const eqRunBtn = /** @type {HTMLButtonElement} */ (eqBar.querySelector('[data-eq-run="1"]'));
     const syncEqControlState = () => {
       const off = eqModeSel.value === 'off';
       ctleInput.disabled = off;
@@ -995,14 +995,14 @@
       const cfg = {
         equalization: eqModeSel.value === 'off' ? 'off' : 'auto',
       };
-      const profSel = eqBar.querySelector('[data-ch="profile"]');
+      const profSel = /** @type {HTMLSelectElement} */ (eqBar.querySelector('[data-ch="profile"]'));
       if (profSel && profSel.value) cfg.profile = profSel.value;
-      const nFreqs = firstFinite(eqBar.querySelector('[data-ch="n_freqs"]')?.value);
+      const nFreqs = firstFinite(/** @type {HTMLInputElement} */ (eqBar.querySelector('[data-ch="n_freqs"]'))?.value);
       if (nFreqs != null && nFreqs >= 33) cfg.points = Math.round(nFreqs);
-      const defRes = firstFinite(eqBar.querySelector('[data-ch="default_series_resistance_ohm"]')?.value);
+      const defRes = firstFinite(/** @type {HTMLInputElement} */ (eqBar.querySelector('[data-ch="default_series_resistance_ohm"]'))?.value);
       if (defRes != null && defRes >= 0) cfg.default_series_resistance_ohm = defRes;
       const po = {};
-      eqBar.querySelectorAll('[data-po]').forEach((inp) => {
+      /** @type {NodeListOf<HTMLInputElement>} */ (eqBar.querySelectorAll('[data-po]')).forEach((inp) => {
         if (!inp || !inp.dataset || !inp.dataset.po) return;
         const v = firstFinite(inp.value);
         if (v != null) po[inp.dataset.po] = v;
@@ -1033,55 +1033,55 @@
         out.fields = true;
         const proc = {};
         for (const k of ['h_pct', 'er_pct', 't_pct', 'width_pct']) {
-          const v = firstFinite(bar.querySelector('[data-fb="' + k + '"]')?.value);
+          const v = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-fb="' + k + '"]'))?.value);
           if (v != null && v >= 0) proc[k] = v;
         }
         if (Object.keys(proc).length > 0) out.process = proc;
-        const solver = bar.querySelector('[data-fb="solver"]')?.value || 'auto';
+        const solver = /** @type {HTMLSelectElement} */ (bar.querySelector('[data-fb="solver"]'))?.value || 'auto';
         out.solver = solver;
-        const fb = bar.querySelector('[data-fb="field_backend"]')?.value || 'auto';
+        const fb = /** @type {HTMLSelectElement} */ (bar.querySelector('[data-fb="field_backend"]'))?.value || 'auto';
         out.backend = fb;
         out.field_backend = fb;
-        const res = firstFinite(bar.querySelector('[data-fb="field_resolution"]')?.value);
+        const res = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-fb="field_resolution"]'))?.value);
         if (res != null && res >= 2) { out.resolution = Math.round(res); out.field_resolution = Math.round(res); }
-        const preset = String(bar.querySelector('[data-fb="stackup_preset"]')?.value || '').trim();
+        const preset = String(/** @type {HTMLSelectElement} */ (bar.querySelector('[data-fb="stackup_preset"]'))?.value || '').trim();
         if (preset) out.stackup_preset = preset;
-        const sm = bar.querySelector('[data-fb="include_soldermask"]');
+        const sm = /** @type {HTMLInputElement} */ (bar.querySelector('[data-fb="include_soldermask"]'));
         if (sm) out.include_soldermask = Boolean(sm.checked);
       } else if (action === 'xtalk') {
-        const profile = bar.querySelector('[data-xt="profile"]')?.value;
+        const profile = /** @type {HTMLSelectElement} */ (bar.querySelector('[data-xt="profile"]'))?.value;
         if (profile && profile !== 'auto') out.profile = profile;
-        const rt = firstFinite(bar.querySelector('[data-xt="rise_time_ps"]')?.value);
+        const rt = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="rise_time_ps"]'))?.value);
         if (rt != null && rt > 0) { out.rise_ps = rt; out.rise_time_ps = rt; }
-        const sp = firstFinite(bar.querySelector('[data-xt="max_spacing_mm"]')?.value);
+        const sp = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="max_spacing_mm"]'))?.value);
         if (sp != null && sp > 0) out.max_spacing_mm = sp;
-        const ov = firstFinite(bar.querySelector('[data-xt="min_overlap_mm"]')?.value);
+        const ov = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="min_overlap_mm"]'))?.value);
         if (ov != null && ov > 0) out.min_overlap_mm = ov;
-        const va = firstFinite(bar.querySelector('[data-xt="v_aggressor_v"]')?.value);
+        const va = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="v_aggressor_v"]'))?.value);
         if (va != null && va > 0) out.v_aggressor_v = va;
-        const slv = bar.querySelector('[data-xt="solver"]')?.value;
-        out.lossy = bar.querySelector('[data-xt="lossy"]').checked;
-        const tan = firstFinite(bar.querySelector('[data-xt="loss_tangent"]').value);
+        const slv = /** @type {HTMLSelectElement} */ (bar.querySelector('[data-xt="solver"]'))?.value;
+        out.lossy = /** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="lossy"]')).checked;
+        const tan = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-xt="loss_tangent"]')).value);
         if (out.lossy && tan != null) out.loss_tangent = tan;
         if (slv && slv !== 'auto') out.solver = slv;
       } else if (action === 'pdntarget') {
-        const rp = firstFinite(bar.querySelector('[data-pdn="ripple_pct"]')?.value);
+        const rp = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="ripple_pct"]'))?.value);
         if (rp != null && rp > 0) out.ripple_pct = rp;
-        const sa = firstFinite(bar.querySelector('[data-pdn="step_current_a"]')?.value);
+        const sa = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="step_current_a"]'))?.value);
         if (sa != null && sa > 0) { out.step_a = sa; out.step_current_a = sa; }
-        const rt = firstFinite(bar.querySelector('[data-pdn="rise_time_ns"]')?.value);
+        const rt = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="rise_time_ns"]'))?.value);
         if (rt != null && rt > 0) out.rise_time_ns = rt;
-        const fmin = firstFinite(bar.querySelector('[data-pdn="f_min_hz"]')?.value);
+        const fmin = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="f_min_hz"]'))?.value);
         if (fmin != null && fmin > 0) out.f_min_hz = fmin;
-        const fmax = firstFinite(bar.querySelector('[data-pdn="f_max_hz"]')?.value);
+        const fmax = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="f_max_hz"]'))?.value);
         if (fmax != null && fmax > 0) out.f_max_hz = fmax;
-        const vr = firstFinite(bar.querySelector('[data-pdn="vrm_r_mohm"]')?.value);
+        const vr = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="vrm_r_mohm"]'))?.value);
         if (vr != null && vr >= 0) { out.source_r_ohm = vr / 1000; out.vrm_r_mohm = vr; }
-        const vl = firstFinite(bar.querySelector('[data-pdn="vrm_l_nh"]')?.value);
+        const vl = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="vrm_l_nh"]'))?.value);
         if (vl != null && vl >= 0) { out.source_l_nh = vl; out.vrm_l_nh = vl; }
-        const bga = firstFinite(bar.querySelector('[data-pdn="bga_loop_nh"]')?.value);
+        const bga = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="bga_loop_nh"]'))?.value);
         if (bga != null && bga >= 0) out.bga_loop_nh = bga;
-        const mRaw = String(bar.querySelector('[data-pdn="mask"]')?.value || '').trim();
+        const mRaw = String(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="mask"]'))?.value || '').trim();
         if (mRaw) {
           try {
             out.mask = JSON.parse(mRaw);
@@ -1091,15 +1091,15 @@
           }
         }
       } else if (action === 'netlist') {
-        const z0 = firstFinite(bar.querySelector('[data-nl="z0_ohm"]')?.value);
+        const z0 = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-nl="z0_ohm"]'))?.value);
         if (z0 != null && z0 > 0) { out.ref = z0; out.z0_ohm = z0; }
-        const fmax = firstFinite(bar.querySelector('[data-nl="f_max_hz"]')?.value);
+        const fmax = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-nl="f_max_hz"]'))?.value);
         if (fmax != null && fmax > 0) out.f_max_hz = fmax;
-        const fid = firstFinite(bar.querySelector('[data-nl="fidelity_budget_db"]')?.value);
+        const fid = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-nl="fidelity_budget_db"]'))?.value);
         if (fid != null && fid > 0) out.fidelity_budget_db = fid;
-        const poles = firstFinite(bar.querySelector('[data-nl="poles"]')?.value);
+        const poles = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-nl="poles"]'))?.value);
         if (poles != null && poles >= 2) out.poles = Math.round(poles);
-        const defRes = firstFinite(bar.querySelector('[data-nl="default_series_resistance_ohm"]')?.value);
+        const defRes = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-nl="default_series_resistance_ohm"]'))?.value);
         if (defRes != null && defRes >= 0) out.default_series_resistance_ohm = defRes;
       }
       return out;
@@ -1122,7 +1122,7 @@
     EDS.annotateTerms?.(panel);
     EDS.bindResultHover(main);
     const statusEl = panel.querySelector('.si-study-status');
-    const category = panel.querySelector('[data-rd="category"]');
+    const category = /** @type {HTMLSelectElement} */ (panel.querySelector('[data-rd="category"]'));
     const badge = panel.querySelector('.badge');
     const notify = action => window.EpTelemetry?.trackPrimaryAction('physics','si_'+action);
     const grid = (headers,rows) => '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+
@@ -1133,8 +1133,8 @@
     let serial = 0;
     let activeStudy = null;
     const xtalkBar = panel.querySelector('[data-study-bar="xtalk"]');
-    const lossyInput = xtalkBar.querySelector('[data-xt="lossy"]');
-    const tangentInput = xtalkBar.querySelector('[data-xt="loss_tangent"]');
+    const lossyInput = /** @type {HTMLInputElement} */ (xtalkBar.querySelector('[data-xt="lossy"]'));
+    const tangentInput = /** @type {HTMLInputElement} */ (xtalkBar.querySelector('[data-xt="loss_tangent"]'));
     const syncLossOptions = () => {
       const xtalkLoss = (activeStudy === 'xtalk' || activeStudy === 'exposure') && lossyInput.checked;
       tangentInput.disabled = !xtalkLoss;
@@ -1171,7 +1171,7 @@
         (r.skipped || []).map(x => '<p class="si-skip-note">' +
           esc((x.nets || []).join(' / ') + ' ' + formatSiSkippedReason(x.reason)) + '</p>').join('') +
         '<div class="disclaimer">线性信道、CTLE/DFE 接收机统计眼图与估算预算，仅供预检。</div>';
-      const select = main.querySelector('[data-si-lane]');
+      const select = /** @type {HTMLSelectElement} */ (main.querySelector('[data-si-lane]'));
       const detail = main.querySelector('[data-si-detail]');
       const recent = new Map();
       async function load() {
@@ -1214,7 +1214,7 @@
       select.onchange = load;
       await load();
     }
-    const studyBtns = Array.from(panel.querySelectorAll('[data-study]'));
+    const studyBtns = Array.from(/** @type {NodeListOf<HTMLButtonElement>} */ (panel.querySelectorAll('[data-study]')));
     function setActiveStudyBtn(action) {
       studyBtns.forEach((b) => {
         if (!b || !b.dataset) return;
@@ -1222,7 +1222,7 @@
         if (b.classList && typeof b.classList.toggle === 'function') b.classList.toggle('btn-primary', isCur);
         if (typeof b.setAttribute === 'function') b.setAttribute('aria-pressed', String(isCur));
       });
-      panel.querySelectorAll('[data-study-bar]').forEach((bar) => {
+      /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('[data-study-bar]')).forEach((bar) => {
         if (bar && bar.style && bar.dataset) {
           bar.style.display = bar.dataset.studyBar === (action==='exposure'?'xtalk':action) ? 'flex' : 'none';
         }
@@ -1385,6 +1385,7 @@
       setActiveStudyBtn(action);
       eqBar.classList.toggle('show', action === 'channel');
       const usesFoil = syncLossOptions();
+      /** @type {{spectrum:boolean, roughness?:string, roughness_model?:string, rq_um?:number, nets?:string[]}} */
       const config = Object.assign({spectrum:false}, readStudyBarConfig(action));
       if (!tangentInput.disabled && !tangentInput.reportValidity()) {
         statusEl.textContent = '请填写 0 到 0.12 之间的损耗角正切，或留空沿用叠层。';
@@ -1405,7 +1406,7 @@
       if (action==='channel') Object.assign(config, readChannelEqConfig());
       const domain = ['readiness','hazards'].includes(action)?'board':action==='pdntarget'?'power':'signal';
       notify(action);
-      main._mcOnRerender = null;
+      Object.assign(main, { _mcOnRerender: null });
       statusEl.textContent = '';
       try {
         const baseReqBody = {board_token:token,config};
@@ -1515,15 +1516,15 @@
                 }).join('') +
                 '</tbody></table>'
               : '<div class="cell-sub">该类别无硬性缺失项。</div>');
-            const afBtn = main.querySelector('[data-rd-autofill]');
+            const afBtn = /** @type {HTMLButtonElement} */ (main.querySelector('[data-rd-autofill]'));
             if (afBtn) afBtn.onclick = () => applySuggestedAutofill(suggestions);
-            main.querySelectorAll('[data-rd-fix]').forEach((btn) => {
+            /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-fix]')).forEach((btn) => {
               btn.onclick = () => {
                 const node = btn.getAttribute('data-rd-fix') || 'pi_intent_full';
                 if (typeof openDesignRulesModal === 'function') openDesignRulesModal(node);
               };
             });
-            main.querySelectorAll('[data-rd-dismiss]').forEach((btn) => {
+            /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-dismiss]')).forEach((btn) => {
               btn.onclick = () => dismissReadinessItem(btn.getAttribute('data-rd-dismiss'));
             });
           }
@@ -1537,7 +1538,7 @@
             '<details><summary>兼容叠层对比</summary>'+grid(['叠层','标称阻抗 Ω'],
               r.stackups.map(s=>[s.preset,Object.entries(s.checks).map(([n,c])=>n+' '+num(c.nominal_ohm)).join(' · ')]))+'</details>';
           const mode = main.querySelector('select');
-          mode.onchange = () => {
+          const renderBand = () => {
             notify('band');
             main.querySelector('div').innerHTML = grid(['网络','标称 Ω','范围 Ω','判定'],rows.map(c=>{
               const b=c.fab_band;
@@ -1545,7 +1546,8 @@
                 status[mode.value==='wc'?b.status:b.rss_status]];
             }));
           };
-          mode.onchange();
+          mode.onchange = renderBand;
+          renderBand();
           if (r.note) {
             const note=document.createElement('p');
             note.textContent=r.note;
@@ -1578,7 +1580,7 @@
             '<h4>器件通道</h4>'+(r.links.length?grid(['器件','引脚','网络','铜路径 mm','状态'],
               r.links.map(t=>[t.ref,t.pins.join(' ↔ '),(t.nets||[]).join(' / '),t.copper_mm==null?'—':num(t.copper_mm),links[t.status]||t.status])):'没有可核对的器件通道。')+
             '<p>'+esc(r.scope_note)+' 另有 '+esc(r.omitted+r.links_omitted)+' 项未显示。</p>';
-          main.querySelectorAll('tbody tr').forEach((tr,i)=>{
+          /** @type {NodeListOf<HTMLTableRowElement>} */ (main.querySelectorAll('tbody tr')).forEach((tr,i)=>{
             const t=rows[i];
             if(!t?.xy_mm) return;
             tr.className='row-clickable'; tr.tabIndex=0;
@@ -1606,7 +1608,7 @@
             (action==='exposure'?'<h4>时钟与开关节点附近</h4><p>'+esc((r.devices||[]).map(d=>d.ref+' '+d.nets.join('/')).join(' · '))+'</p>'+
               (near.length?grid(['源网络','相邻网络','源层','邻层','投影净距 mm'],near.map(t=>[t.source,t.neighbor,t.layer,t.other_layer,num(t.projected_gap_mm)])):'未找到邻近走线。')+
               '<p>'+esc(r.scope_note)+' 另有 '+esc(r.proximity_omitted)+' 项未显示。</p>':'');
-          main.querySelectorAll('tbody tr').forEach((tr,i)=>{
+          /** @type {NodeListOf<HTMLTableRowElement>} */ (main.querySelectorAll('tbody tr')).forEach((tr,i)=>{
             const p=near[i-r.segments.length];
             const t=r.segments[i]||(p&&{start_mm:p.xy_mm,victim:p.neighbor,layer:p.other_layer});
             if (!t) return;
@@ -1660,7 +1662,7 @@
       }
     }
     studyBtns.forEach(b=>{ b.onclick=()=>show(b.dataset.study); });
-    panel.querySelectorAll('[data-bar-run]').forEach((b) => {
+    /** @type {NodeListOf<HTMLButtonElement>} */ (panel.querySelectorAll('[data-bar-run]')).forEach((b) => {
       if (b && b.dataset && b.dataset.barRun) b.onclick = () => show(
         b.dataset.barRun==='xtalk' && activeStudy==='exposure' ? 'exposure' : b.dataset.barRun,
         { forceRefresh: true });
@@ -1691,7 +1693,7 @@
     main.appendChild(box);
     const picker=box.querySelector('select'), canvas=box.querySelector('canvas');
     const ctx=canvas.getContext('2d');
-    picker.onchange=()=>{
+    const renderField=()=>{
       notify('field');
       const values=f[picker.value];
       const peak=Math.max(...values.map(row=>Math.max(...row)));
@@ -1721,5 +1723,6 @@
       canvas.onpointerleave = () => { output.textContent = summary; };
       window.EpWatermark?.applyToCanvas(canvas);
     };
-    picker.onchange();
+    picker.onchange=renderField;
+    renderField();
   }

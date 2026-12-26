@@ -15,6 +15,7 @@
 
     const sourceFields = new Set(['topology','vin_v','vout_v','current_a','frequency_hz','rise_ns','fall_ns','phases','qrr_nc','dead_ns','loop_nh']);
     // Keep field visibility, validation and the submitted parameters in sync.
+    /** @type {Array<[string, string[], Array<[string, string]>]>} */
     const fieldGroups = [
       ['电源与负载', ['zprofile','margins'], [['net','电源网络'],['source_ref','电源位号'],['load_ref','负载位号']]],
       ['负载阶跃', ['zprofile'], [['step_a','阶跃 A'],['slew_a_per_us','斜率 A/µs'],['loop_bandwidth_hz','环路带宽 kHz']]],
@@ -43,7 +44,9 @@
         : '<input placeholder="使用配置" name="'+key+'" '+(/accuracy|ripple/.test(key)?'':'type="number" min="'+(key==='ambient_temp_c'?'-273.15':'0')+'" step="any"')+'>';
       return '<label data-pi-field="'+key+'"><span class="ep-field-head">'+title+'<span data-pi-prov></span></span>'+input+'</label>';
     }
-    let dialog, token, serial=0, last, active, lastCalc=null;
+    /** @type {HTMLDialogElement & {_fill(): void, _defaults(): void, _resetView(): void, _lookup(refresh?: boolean): Promise<void>, _renderAutoBanner(): void}} */
+    let dialog;
+    let token, serial=0, last, active, lastCalc=null;
     const results = new Map();
     let draftIntent = { regulators: [], loads: [], series_links: [], models: {} };
     function normalizeSeriesLink(sl) {
@@ -582,6 +585,7 @@
     }
 
     function tableIntent(form) {
+      /** @type {{capacitors?: Record<string, object>}} */
       const models={...draftIntent.models};
       if (models.capacitors) {
         models.capacitors=Object.fromEntries(Object.entries(models.capacitors).filter(([,m])=>!unresolved.has(m)));
@@ -957,7 +961,7 @@
         el.addEventListener(evt, markEdited, true);
       }
 
-      for (const [field, rows, type] of [['switch_net', draftSwitchers, 'sw'], ['victim_net', draftVictims, 'vic']]) {
+      for (const [field, rows, type] of /** @type {const} */ ([['switch_net', draftSwitchers, 'sw'], ['victim_net', draftVictims, 'vic']])) {
         form.elements[field].onchange = () => {
           const net = form.elements[field].value;
           form.elements[field].dataset.auto = String(!net);
@@ -1363,6 +1367,7 @@
       const volts=Math.abs(railVoltage(net) || 3.3);
       const mv=ratio=>Number((volts*1000*ratio).toFixed(3));
       const rowTolPct = finite(row?.total_tolerance_pct ?? afProv.total_tolerance_pct?.value);
+      /** @type {Array<[string, number]>} */
       const tolFallbacks = rowTolPct != null
         ? [['total_tolerance', rowTolPct/100], ['dc_tolerance', rowTolPct*0.6/100], ['ac_tolerance', rowTolPct*0.4/100]]
         : [['total_tolerance', 0.05], ['dc_tolerance', 0.03], ['ac_tolerance', 0.02]];
@@ -1438,7 +1443,7 @@
       if (!state.boardToken) { showBanner('请先在物理工作空间同步 PCB。','warn'); return; }
       if (dialog?.open && active===action && token===state.boardToken && boardRead===state.boardReadVersion) return;
       if (!dialog) {
-        dialog=document.createElement('dialog');
+        dialog=/** @type {typeof dialog} */ (document.createElement('dialog'));
         dialog.className='pi-study pi-dialog';
         dialog.innerHTML='<header><strong>电源完整性</strong>'+
           Object.entries(titles).map(([id,t])=>'<button type="button" data-analysis="'+id+'">'+t+'</button>').join('')+
@@ -1465,10 +1470,10 @@
             '<button type="button" data-export disabled>导出结果</button>'+
           '</footer>';
         document.body.appendChild(dialog);
-        const form=dialog.querySelector('form'), main=dialog.querySelector('.pi-main');
-        const download=dialog.querySelector('[data-export]');
-        const runBtn=dialog.querySelector('.pi-run'), status=dialog.querySelector('.pi-status');
-        const scroll=dialog.querySelector('.pi-scroll'), jump=dialog.querySelector('[data-pi-jump]');
+        const form=/** @type {HTMLFormElement & {elements: HTMLFormControlsCollection & {net: HTMLSelectElement, source_ref: HTMLSelectElement, load_ref: HTMLSelectElement, switch_net: HTMLSelectElement, victim_net: HTMLSelectElement, advanced: HTMLTextAreaElement, frequency_hz: HTMLInputElement}}} */ (dialog.querySelector('form')), main=/** @type {HTMLElement} */ (dialog.querySelector('.pi-main'));
+        const download=/** @type {HTMLButtonElement} */ (dialog.querySelector('[data-export]'));
+        const runBtn=/** @type {HTMLButtonElement} */ (dialog.querySelector('.pi-run')), status=dialog.querySelector('.pi-status');
+        const scroll=dialog.querySelector('.pi-scroll'), jump=/** @type {HTMLButtonElement} */ (dialog.querySelector('[data-pi-jump]'));
         // One scroll owner. The form stays editable above the results even on short screens.
         const atResults=()=>scroll.scrollTop + scroll.clientHeight / 2 >= main.offsetTop;
         const updateJump=()=>{
@@ -1486,7 +1491,7 @@
         // Drag the background only. Charts, text, tables and controls keep their native gestures.
         let drag;
         main.addEventListener('pointerdown',e=>{
-          if (e.pointerType!=='mouse' || e.button!==0 || !e.target.matches('.pi-stack,.pi-grid,.pi-nums,.pi-bar,.pi-section')) return;
+          if (e.pointerType!=='mouse' || e.button!==0 || !/** @type {Element} */ (e.target).matches('.pi-stack,.pi-grid,.pi-nums,.pi-bar,.pi-section')) return;
           e.preventDefault();
           main.setPointerCapture(e.pointerId);
           drag={id:e.pointerId,y:e.clientY,top:scroll.scrollTop};
@@ -1501,7 +1506,7 @@
           main.classList.remove('pi-dragging');
         });
         form.addEventListener('invalid',e=>{
-          const drawer=e.target.closest('details');
+          const drawer=/** @type {Element} */ (e.target).closest('details');
           if (drawer) drawer.open=true;
         },true);
         const clearResult=()=>{
@@ -1524,14 +1529,14 @@
           }
           const allowed = forSave ? null : (tabFields[active] || null);
           const src={}, receiver={};
-          for(const input of form.elements) if(input.name && input.name!=='advanced' && input.value.trim()) {
+          for(const input of form.elements) if((input instanceof HTMLInputElement || input instanceof HTMLSelectElement || input instanceof HTMLTextAreaElement) && input.name && input.name!=='advanced' && input.value.trim()) {
             const key=input.name;
             if (allowed && !allowed.has(key)) continue;
             const value=input.type==='number'?nativeValue(key, input.value):input.value.trim();
             if (sourceFields.has(key)) src[key]=value;
             else if (['family','high_margin_mv','low_margin_mv'].includes(key)) receiver[key]=value;
             else if (key==='ripple_mv') {
-              const peaks=value.split(/[,，]/).map(v=>v.trim()?Number(v):NaN);
+              const peaks=String(value).split(/[,，]/).map(v=>v.trim()?Number(v):NaN);
               if(peaks.some(x=>!Number.isFinite(x)||x<0)) throw Error('纹波峰值需要非负数。');
               cfg.ripple_mv=peaks;
             } else if(key!=='victim_net') cfg[key]=value;
@@ -1574,7 +1579,7 @@
           return cfg;
         };
         const captureCalcSnapshot = (act) => {
-          const fields = [...(tabFields[act] || [])].sort().map(k => [k, String(form.elements[k]?.value ?? '').trim()]);
+          const fields = [...(tabFields[act] || [])].sort().map(k => [k, String(/** @type {HTMLInputElement | HTMLSelectElement} */ (form.elements[k])?.value ?? '').trim()]);
           let cfgPart = null;
           try { cfgPart = config({ forSave: false }); }
           catch (_) { cfgPart = { __raw_adv: String(form.elements.advanced?.value ?? '') }; }
@@ -1669,7 +1674,7 @@
               else row[key]=e.target.type==='number'?nativeValue(key,e.target.value):e.target.value;
               writeDraft(form);
             }
-            const peer=form.querySelector('[data-'+type+'-i="0"][data-'+type+'-k="'+key+'"]');
+            const peer=/** @type {HTMLInputElement | HTMLSelectElement} */ (form.querySelector('[data-'+type+'-i="0"][data-'+type+'-k="'+key+'"]'));
             if (peer) peer.value=e.target.value;
           }
           showSharedInfo(form);
@@ -1698,9 +1703,9 @@
           dialog._fill();
           renderAutoBanner();
         };
-        const picker=form.querySelector('[data-model-files]');
-        dialog.querySelector('[data-import]').onclick=()=>picker.click();
-        const smartFillBtn = dialog.querySelector('[data-pi-smart-fill]');
+        const picker=/** @type {HTMLInputElement} */ (form.querySelector('[data-model-files]'));
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-import]')).onclick=()=>picker.click();
+        const smartFillBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-pi-smart-fill]'));
         if (smartFillBtn) {
           smartFillBtn.onclick = async () => {
             if (token !== state.boardToken || boardRead !== state.boardReadVersion) return;
@@ -1828,7 +1833,7 @@
             form.elements.advanced.value=JSON.stringify({...cfg,...analysis,intent},null,2);
             syncFormFromConfig(form, projectData.analysis);
             recognize();
-            const tblDrawer = form.querySelector('[data-intent-drawer]');
+            const tblDrawer = /** @type {HTMLDetailsElement} */ (form.querySelector('[data-intent-drawer]'));
             if (tblDrawer) tblDrawer.open = true;
             invalidate();
             status.textContent='已导入 '+files.length+' 个文件。请核对电源树器件表，保存后写入工程。';
@@ -1838,7 +1843,7 @@
           finally { picker.value=''; }
         };
         const renderAutoBanner=()=>{
-          const banner=form.querySelector('[data-auto-banner]');
+          const banner=/** @type {HTMLElement} */ (form.querySelector('[data-auto-banner]'));
           banner.hidden=false;
           banner.innerHTML='<span class="pi-auto-banner-msg"></span><button type="button">恢复工程默认配置</button>';
           banner.firstChild.textContent = topology
@@ -1877,7 +1882,7 @@
           draftIntent=JSON.parse(JSON.stringify({regulators:regulators || [],loads:loads || [],series_links:normalizeSeriesLinks(series_links),models:models || {}}));
           form.reset();
           for (const drawer of form.querySelectorAll('details')) drawer.open=false;
-          for (const el of form.querySelectorAll('[data-auto],[data-edited]')) {
+          for (const el of /** @type {NodeListOf<HTMLElement>} */ (form.querySelectorAll('[data-auto],[data-edited]'))) {
             delete el.dataset.auto;
             delete el.dataset.edited;
           }
@@ -1887,7 +1892,7 @@
         };
         dialog._lookup=async(refresh=false)=>{
           const id=++lookupId, board=token, read=state.boardReadVersion, intent=state.intentData;
-          const button=form.querySelector('[data-pi-refresh]');
+          const button=/** @type {HTMLButtonElement} */ (form.querySelector('[data-pi-refresh]'));
           if (button) { button.disabled=true; button.textContent='识别中…'; }
           let result;
           try { result=await TopologyWorkbench.forIntegrity(board, refresh); }
@@ -1908,18 +1913,18 @@
           if (lastCalc || refresh || runBtn.disabled) invalidate();
         };
         dialog._renderAutoBanner=renderAutoBanner;
-        dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-close]')).onclick=()=>dialog.close();
         dialog.onclose=()=>{
           if (dialog.open) return;
           serial++;
           lookupId++;
           clearResult();
         };
-        dialog.querySelectorAll('[data-analysis]').forEach(el=>el.onclick=()=>open(el.dataset.analysis));
-        dialog.querySelector('[data-save]').onclick=async()=>{
+        /** @type {NodeListOf<HTMLButtonElement>} */ (dialog.querySelectorAll('[data-analysis]')).forEach(el=>el.onclick=()=>open(el.dataset.analysis));
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-save]')).onclick=async()=>{
           if(token!==state.boardToken || boardRead!==state.boardReadVersion) return;
           const id=serial;
-          const saveBtn = dialog.querySelector('[data-save]');
+          const saveBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-save]'));
           try {
             const {intent={},...analysis}=config({ forSave: true });
             state.intentData={...state.intentData,...intent,schema_version:'0.2',analysis};
@@ -2055,8 +2060,8 @@
       }
       active=action;
       serial++;
-      dialog.querySelectorAll('[data-analysis]').forEach(el=>el.setAttribute('aria-pressed',String(action===el.dataset.analysis)));
-      dialog.querySelectorAll('fieldset[data-tabs]').forEach(group=>{
+      /** @type {NodeListOf<HTMLButtonElement>} */ (dialog.querySelectorAll('[data-analysis]')).forEach(el=>el.setAttribute('aria-pressed',String(action===el.dataset.analysis)));
+      /** @type {NodeListOf<HTMLFieldSetElement>} */ (dialog.querySelectorAll('fieldset[data-tabs]')).forEach(group=>{
         group.hidden=group.disabled=!group.dataset.tabs.split(' ').includes(action);
       });
       if (dialog._renderAutoBanner) dialog._renderAutoBanner();
@@ -2068,14 +2073,15 @@
       EpTelemetry.trackPrimaryAction('physics','integrity_'+action);
     }
     document.addEventListener('click',e=>{
-      const target=e.target.closest?.('[data-integrity-open]');
-      if(target) open(target.dataset.integrityOpen);
+      if (!(e.target instanceof Element)) return;
+      const target=e.target.closest('[data-integrity-open]');
+      if(target instanceof HTMLElement) open(target.dataset.integrityOpen);
     });
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       Bus.on('context', () => {
         if (!dialog || !dialog.open || !lastCalc || !state.boardDirty) return;
         last = null;
-        const dlBtn = dialog.querySelector('[data-export]');
+        const dlBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-export]'));
         const rBtn = dialog.querySelector('.pi-run');
         if (dlBtn) dlBtn.disabled = true;
         if (rBtn) rBtn.textContent = '重新计算';

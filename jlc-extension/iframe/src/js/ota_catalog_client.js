@@ -62,7 +62,6 @@
       const trimmed = pattern.trim();
       if (!trimmed || trimmed.length > MAX_REGEX_CHARS) return false;
       try {
-        // eslint-disable-next-line no-new
         new RegExp(trimmed, 'i');
         return true;
       } catch (_e) {
@@ -1003,7 +1002,7 @@
     };
 
     if (typeof globalThis !== 'undefined') {
-      globalThis.EpOtaCatalogs = api;
+      Object.assign(globalThis, { EpOtaCatalogs: api });
     }
     if (typeof window !== 'undefined') {
       window.EpOtaCatalogs = api;

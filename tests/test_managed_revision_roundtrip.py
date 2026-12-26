@@ -573,11 +573,28 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       }
       return data;
     });
-    await page.setContent(html.replace('EngineController.init();', `
+    // Install the adapters inside the factories before their exports are captured.
+    const fixture = html
+      .replace('function createTransportModule() {', `
+        $&
+        bridgeRequest = (...args) => window.requestFixture(...args);
+        readEdaProjectContext = async () => window.editorContext;
+        getValidatedBridgeBase = () => window.engineUrl;
+        showErrorBanner = err => window.report.errors.push(err.message);
+      `)
+      .replace('function createWorkspaceModule() {', `
+        $&
+        notifyVcsUpdated = () => window.renderVersions();
+      `)
+      .replace("Router.register('versions', WsVersions);", `
+        $&
+        window.renderVersions = () => WsVersions.render(window.testPanel, AppStore.get());
+      `);
+    await page.setContent(fixture.replace('EngineController.init();', `
       window.startTest = async ({url, a, b}) => {
         const report = window.report = {errors:[], writes:0, saves:0};
         let live = 'A';
-        const ctx = {hasOpenPcb:true, documentUuid:'d', projectUuid:'p', boardName:'test'};
+        window.editorContext = {hasOpenPcb:true, documentUuid:'d', projectUuid:'p', boardName:'test'};
         window.eda = {
           sys_FileManager: {
             getDocumentSource: async () => live,
@@ -587,11 +604,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
           pcb_Document: {save: async () => {report.saves++; return true;}},
         };
         state.connected = true;
-        readEdaProjectContext = async () => ctx;
-        getValidatedBridgeBase = () => url;
+        window.engineUrl = url;
         VaultSecurity.sealUpload = async () => true;
-        showErrorBanner = err => report.errors.push(err.message);
-        bridgeRequest = async (path, method, body) => {
+        window.requestFixture = async (path, method, body) => {
           const data = await window.request(path, body);
           if (path.endsWith('/inspect')) data.rails = [];
           if (body.action === 'restore') live = 'new unsaved edit';
@@ -600,7 +615,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
         const panel = document.createElement('div');
         panel.style.cssText = 'position:fixed;z-index:500;inset:0;background:#333;';
         document.body.appendChild(panel);
-        notifyVcsUpdated = () => WsVersions.render(panel, deriveAppContext());
+        window.testPanel = panel;
         const vcs = state.vcs;
         window.ready = () => !vcs.revisionBusy && !vcs.commitBusy && !vcs.statusBusy;
         window.inspect = () => ({...report,live,pending:state.vcs.editorPending,

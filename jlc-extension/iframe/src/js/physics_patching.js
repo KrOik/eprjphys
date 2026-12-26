@@ -1256,9 +1256,9 @@
       return;
     }
     const form = state.jointSynthForm || { K: 2, W: 2, M: 1, dropMv: '', includeReturnDc: false, includePdn: true };
-    const kVal = parseInt(form.K, 10);
-    const wVal = traceWideningEnabled() ? parseInt(form.W, 10) : 0;
-    const mVal = parseInt(form.M, 10);
+    const kVal = parseInt(String(form.K), 10);
+    const wVal = traceWideningEnabled() ? parseInt(String(form.W), 10) : 0;
+    const mVal = parseInt(String(form.M), 10);
     const K = Number.isFinite(kVal) ? Math.max(0, Math.min(32, kVal)) : 0;
     const W = Number.isFinite(wVal) ? Math.max(0, Math.min(32, wVal)) : 0;
     const M = Number.isFinite(mVal) ? Math.max(0, Math.min(32, mVal)) : 0;
@@ -1937,7 +1937,7 @@
     $('btnStitchApply').disabled = !ready || !canLocateBoardInEda();
     $('btnStitchEvaluate').disabled = !ready || !plan.preview_id ||
       !(plan.steps.pad || plan.steps.power || plan.steps.return);
-    const power = document.querySelector('[data-stitch-step="power"]').checked;
+    const power = /** @type {HTMLInputElement} */ (document.querySelector('[data-stitch-step="power"]')).checked;
     $('stitchHotspots').disabled = state.txRunning || !power;
     $('stitchPowerScope').disabled = state.txRunning || !power || !!$('stitchNets').value.trim();
   }
@@ -2026,7 +2026,7 @@
   async function runStitchPreview(action) {
     if (state.stitchRun || state.txRunning) return;
     if (!state.boardToken || state.boardDirty) return showBanner('请先同步当前 PCB。','warn');
-    const steps = [...document.querySelectorAll('[data-stitch-step]:checked')].map(el=>el.dataset.stitchStep);
+    const steps = [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-stitch-step]:checked'))].map(el=>el.dataset.stitchStep);
     if (action === 'plan' && !steps.length) return showBanner('请至少选择一个步骤。','warn');
     const req = stitchRequest();
     const plan = state.stitchPlan;
@@ -2116,7 +2116,7 @@
       overrides:net ? getActiveBoundaryOverrides(net) : {}};
     state.txRunning = true;
     setControlsLocked(true);
-    $('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select').forEach(b=>b.disabled=true);
+    /** @type {NodeListOf<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>} */ ($('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select')).forEach(b=>b.disabled=true);
     const status = $('stitchStatus');
     let committed = false;
     let write;
@@ -2171,7 +2171,7 @@
     } finally {
       try { write?.release(); } finally { state.txRunning=false; }
       setControlsLocked(false);
-      $('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select').forEach(b=>b.disabled=false);
+      /** @type {NodeListOf<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>} */ ($('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select')).forEach(b=>b.disabled=false);
       syncStitchActions();
     }
   }
@@ -2180,10 +2180,10 @@
     state.stitchVersion = 0;
     $('btnStitchToggle').onclick = ()=>toggleStitchDrawer(!$('stitchDrawer').classList.contains('show'));
     $('rightBody').addEventListener('click',ev=>{
-      if (ev.target.closest('#btnPatchStitch')) toggleStitchDrawer(true);
+      if (ev.target instanceof Element && ev.target.closest('#btnPatchStitch')) toggleStitchDrawer(true);
     });
     $('btnStitchAll').onclick=()=>{
-      document.querySelectorAll('[data-stitch-step]').forEach(c=>c.checked=true);
+      /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-stitch-step]')).forEach(c=>c.checked=true);
       invalidateStitchPreview('已选中四步，请点击规划。','plan');
     };
     $('btnStitchScan').onclick=()=>runStitchPreview('coverage');

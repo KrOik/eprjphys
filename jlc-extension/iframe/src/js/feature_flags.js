@@ -1,0 +1,1 @@
+  function traceWideningEnabled() { return false; }

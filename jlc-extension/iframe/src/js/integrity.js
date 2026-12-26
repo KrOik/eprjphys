@@ -81,6 +81,7 @@
         const x=pts.map(p=>p[0]),y=pts.map(p=>p[1]);
         const cx=(Math.max(...x)+Math.min(...x))/2,cy=(Math.max(...y)+Math.min(...y))/2;
         const scale=Math.min((W-60)/Math.max(.01,Math.max(...x)-Math.min(...x)),(H-60)/Math.max(.01,Math.max(...y)-Math.min(...y)));
+        /** @returns {[number, number]} */
         const point=p=>[(p[0]-cx)*scale+W/2,(cy-p[1])*scale+H/2];
         const max=Math.max(...noise.segment_mv.map(Math.abs))||1;
         const paths=victim.segments.map((t,i)=>{
@@ -101,9 +102,10 @@
         };
         canvas.ondblclick=()=>onSelect(selected,true);
       }
+      const host = /** @type {Window & {__epStampCanvas?: (canvas: HTMLCanvasElement) => void}} */ (window);
       if (window.EpWatermark) window.EpWatermark.applyToCanvas(canvas);
-      else if (window.__epStampCanvas) window.__epStampCanvas(canvas);
-      else window.addEventListener('load',()=>window.__epStampCanvas?.(canvas),{once:true});
+      else if (host.__epStampCanvas) host.__epStampCanvas(canvas);
+      else window.addEventListener('load',()=>host.__epStampCanvas?.(canvas),{once:true});
     }
     function mount(root,data,locate,opts) {
       EDS.bindResultHover(root);

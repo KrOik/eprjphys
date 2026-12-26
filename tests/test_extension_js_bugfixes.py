@@ -113,6 +113,7 @@ vm.runInContext(fs.readFileSync({ws_physics_path}, 'utf8'), sandbox);
 
 def test_defect2_dc_via_rebuild_required_reaches_degraded_card() -> None:
     """HTTP 200 REBUILD_REQUIRED returns soft payload and renders #dcViaStudyCard."""
+    protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
     bridge_path = json.dumps(str(SRC_JS / "bridge_client.js"))
     patching_path = json.dumps(str(SRC_JS / "physics_patching.js"))
     tabs_path = json.dumps(str(SRC_JS / "physics_tabs.js"))
@@ -226,6 +227,7 @@ const sandbox = {{
   }},
 }};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({protocol_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({bridge_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({patching_path}, 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync({tabs_path}, 'utf8'), sandbox);
@@ -865,3 +867,266 @@ def test_defect9_intent_presets_js_passes_ui_spec() -> None:
     violations = ui_spec.lint_ui_text(rel, text, "js", expected)
     assert violations == [], f"Unexpected UI-spec violations: {violations}"
     assert "5V CMOS & 5V Logic Standard" in text
+
+
+def test_task_module_concurrent_deadlines_and_rollback_execution_guard() -> None:
+    """Overlapping guarded deadlines stay isolated; compensating rollback honors executionGuard."""
+    task_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "task_module.js"))
+    script = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+let activeDoc = 'doc-A';
+let viaDeletes = 0;
+let viaCreates = 0;
+let drcCalls = 0;
+
+const sandbox = {{
+  console, Math, Number, String, Boolean, Array, Object, Map, Set, Date, Promise, Error, TypeError,
+  setTimeout, clearTimeout, JSON,
+  eda: {{
+    pcb_Drc: {{
+      checkDetailed: async () => {{
+        drcCalls += 1;
+        return drcCalls === 1
+          ? {{ count: 0, items: [] }}
+          : {{ count: 1, items: [{{ type: 'clearance', x: 100, y: 100 }}] }};
+      }},
+    }},
+    pcb_Document: {{
+      beginCommandGroup: async () => ({{ groupId: 'g1' }}),
+      rollbackCommandGroup: async () => {{
+        activeDoc = 'doc-B';
+        return false;
+      }},
+      commitCommandGroup: async () => true,
+    }},
+    pcb_PrimitiveVia: {{
+      create: async () => {{ viaCreates += 1; return {{ primitiveId: 'v1' }}; }},
+      delete: async () => {{ viaDeletes += 1; return true; }},
+    }},
+    pcb_PrimitivePour: {{ rebuildAllCopperRegions: async () => true }},
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({task_path}, 'utf8'), sandbox);
+const mod = sandbox.eprjphysTaskModule;
+
+(async () => {{
+  mod.setExecutionGuard(async () => activeDoc === 'doc-A');
+  const patchRes = await mod.handlers['/bridge/eprjphys/apply-patches']({{
+    patches: [{{ kind: 'add_stitching_via', net: 'GND', x_mil: 100, y_mil: 100,
+      hole_mil: 12, diameter_mil: 24 }}],
+  }});
+  assert.equal(patchRes.ok, false);
+  assert.equal(patchRes.rolledBack, false);
+  assert.equal(viaCreates, 1);
+  assert.equal(viaDeletes, 0, 'Compensating rollback must not delete on switched PCB doc');
+
+  // Verify overlapping guarded reads clean up activeTasks/deadlines when finishing out-of-order.
+  activeDoc = 'doc-A';
+  let relFirst, relSecond;
+  let hostCalls = 0;
+  sandbox.eda.dmt_SelectControl = {{
+    getCurrentDocumentInfo: () => {{
+      hostCalls += 1;
+      if (hostCalls === 1) return new Promise((r) => {{ relFirst = () => r({{ uuid: 'u1' }}); }});
+      return new Promise((r) => {{ relSecond = () => r({{ uuid: 'u2' }}); }});
+    }},
+  }};
+  const p1 = mod.handlers['/bridge/eprjphys/context']();
+  const p2 = mod.handlers['/bridge/eprjphys/context']();
+  assert.equal(mod.isIdle(), false);
+  relSecond();
+  const r2 = await p2;
+  assert.equal(r2.documentUuid, 'u2');
+  assert.equal(mod.isIdle(), false, 'First call is still active');
+  relFirst();
+  const r1 = await p1;
+  assert.equal(r1.documentUuid, 'u1');
+  assert.equal(mod.isIdle(), true);
+  console.log(JSON.stringify({{ ok: true, viaDeletes }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+    res = _run_node(script)
+    assert res["ok"] is True
+    assert res["viaDeletes"] == 0
+
+
+def test_gnd_preview_overlapping_calls_drain_without_deadlock() -> None:
+    """Overlapping runReturnStudyPreview calls must coalesce via previewPending without deadlock."""
+    ports_path = json.dumps(str(SRC_JS / "gnd_workbench_ports.js"))
+    curves_path = json.dumps(str(SRC_JS / "gnd_workbench_curves.js"))
+    gnd_path = json.dumps(str(SRC_JS / "gnd_workbench.js"))
+    script = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+let previewCalls = 0;
+let releaseFirst = null;
+const elems = new Map();
+const mkEl = (id) => ({{
+  id, value: '', checked: true, disabled: false, hidden: false, textContent: '', innerHTML: '',
+  dataset: {{}}, style: {{}},
+  classList: {{ toggle() {{}}, add() {{}}, remove() {{}}, contains: () => false }},
+  addEventListener() {{}}, setAttribute() {{}}, querySelectorAll: () => [],
+  querySelector: () => null,
+}});
+const getEl = (id) => {{ if (!elems.has(id)) elems.set(id, mkEl(id)); return elems.get(id); }};
+let capturedPreviewFn = null;
+const sandbox = {{
+  console, Math, Number, String, Boolean, Array, Object, Map, Set, Promise, Date, AbortController,
+  setTimeout, clearTimeout, requestAnimationFrame: (fn) => {{ fn(); return 1; }},
+  cancelAnimationFrame() {{}},
+  $: getEl,
+  document: {{ hidden: true, querySelector: () => null, querySelectorAll: () => [] }},
+  window: {{}},
+  state: {{ boardToken: 'tok-1', autoAnalyzeOnLoad: false }},
+  Bus: {{ on() {{}}, emit() {{}} }},
+  EDS: {{
+    reading: (v) => String(v), frequency: (v) => String(v),
+    MetricAtom: () => '', EmptyState: () => '', VerdictBadge: () => '',
+  }},
+  GndCharts: {{ render: () => '', renderCard: () => '' }},
+  GndField: {{ getFieldPalette: () => ({{}}) }},
+  PcbCanvasEngine: {{ levelAt: () => 0 }},
+  getPcbCanvasEngine: () => ({{}}),
+  currentPcbScene: () => null,
+  renderPcbViewport: () => null,
+  scheduleHeatmapRender() {{}},
+  showBanner() {{}},
+  showErrorBanner() {{}},
+  escapeHtml: (s) => String(s ?? ''),
+  fmtNum: (v) => String(v ?? 0),
+  formatLayerDisplay: (s) => String(s ?? ''),
+  PerformanceGuard: {{
+    confirmBeforeSolve: async () => ({{ allowed: true }}),
+    beginPerfTask: () => () => {{}},
+    applyPayload: (b) => b,
+    mergeRequestOptions: (o) => o,
+  }},
+  bridgeRequest: async (path) => {{
+    if (path === '/api/v1/study/return/preview') {{
+      previewCalls += 1;
+      if (previewCalls === 1) {{
+        await new Promise((r) => {{ releaseFirst = r; }});
+      }}
+      return {{ ok: true, board_token: 'tok-1', summary: {{}} }};
+    }}
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(
+  fs.readFileSync({ports_path}, 'utf8') + '\\nthis.GndWorkbenchPorts = GndWorkbenchPorts;',
+  sandbox,
+);
+vm.runInContext(
+  fs.readFileSync({curves_path}, 'utf8') + '\\nthis.GndWorkbenchCurves = GndWorkbenchCurves;',
+  sandbox,
+);
+// Hook renderReturnPreviewStrip to grab runReturnStudyPreview from deps
+const origStrip = sandbox.GndWorkbenchPorts.renderReturnPreviewStrip;
+sandbox.GndWorkbenchPorts.renderReturnPreviewStrip = (deps) => {{
+  capturedPreviewFn = deps.runReturnStudyPreview;
+  deps.gndState.capOverridesNf = {{ C1: 100 }};
+  deps.gndState.portsDirty = false;
+  deps.gndState.scanResult = {{ frequencies_hz: [1e6], reference_anchor: {{ x_mm: 1, y_mm: 1 }} }};
+  deps.gndState.identifiedToken = 'tok-1';
+  return origStrip(deps);
+}};
+vm.runInContext(
+  fs.readFileSync({gnd_path}, 'utf8') + '\\nthis.GndWorkbench = GndWorkbench;',
+  sandbox,
+);
+sandbox.GndWorkbench.invalidate();
+assert.equal(typeof capturedPreviewFn, 'function');
+
+(async () => {{
+  const p1 = capturedPreviewFn();
+  // Wait for first preview to enter bridgeRequest
+  for (let i = 0; i < 10 && !releaseFirst; i += 1) await Promise.resolve();
+  assert.equal(previewCalls, 1);
+  // Overlapping second call while first is busy
+  const p2 = await capturedPreviewFn();
+  assert.equal(p2, null);
+  // Release first call -> finally must drain previewPending and invoke a 2nd bridgeRequest
+  releaseFirst();
+  await p1;
+  for (let i = 0; i < 10 && previewCalls < 2; i += 1) {{
+    await new Promise((r) => setTimeout(r, 5));
+  }}
+  assert.equal(previewCalls, 2, 'Coalesced second preview must run instead of deadlocking');
+  console.log(JSON.stringify({{ ok: true, previewCalls }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+    res = _run_node(script)
+    assert res["ok"] is True
+    assert res["previewCalls"] == 2
+
+
+def test_manifest_rules_board_switch_mid_load_and_save() -> None:
+    """Switching boards mid-load or mid-save must not reuse stale load or leak dirty flag."""
+    ed_path = json.dumps(str(SRC_JS / "manifest_rules_editor.js"))
+    script = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+let readCalls = 0;
+let releaseReadA = null;
+let releaseSaveA = null;
+const sandbox = {{
+  console, Math, Number, String, Boolean, Array, Object, Map, Set, Date, Promise, JSON,
+  window: {{ localStorage: {{ getItem: () => null, setItem() {{}} }} }},
+  state: {{
+    connected: true, boardToken: 'tok-A', bridgeGeneration: 1,
+    vcs: {{ repoRoot: '/a', boardPath: 'a.epro2' }},
+  }},
+  bridgeRequest: async (path, _m, body) => {{
+    if (path === '/api/v1/ci/manifest/read') {{
+      readCalls += 1;
+      if (readCalls === 1) {{
+        await new Promise((r) => {{ releaseReadA = r; }});
+        return {{ exists: true, manifest: {{ project: {{ name: 'BoardA' }} }} }};
+      }}
+      return {{ exists: true, manifest: {{ project: {{ name: 'BoardB' }} }} }};
+    }}
+    if (path === '/api/v1/ci/manifest/save') {{
+      await new Promise((r) => {{ releaseSaveA = r; }});
+      return {{ ok: true, exists: true, manifest: body.manifest }};
+    }}
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({ed_path}, 'utf8') + '\\nthis.MRE = ManifestRulesEditor;', sandbox);
+
+(async () => {{
+  const loadA = sandbox.MRE.loadManifestFromBridge(false);
+  sandbox.state.boardToken = 'tok-B';
+  sandbox.state.vcs.boardPath = 'b.epro2';
+  const loadB = sandbox.MRE.loadManifestFromBridge(false);
+  releaseReadA();
+  await loadA;
+  const manifestB = await loadB;
+  assert.equal(readCalls, 2, 'Board switch must trigger fresh load instead of coalescing');
+  assert.equal(manifestB.project.name, 'BoardB');
+
+  sandbox.MRE.prefillWaiver({{ rule_id: 'LAY_POUR_NECK', scope: '*', reason: 'test' }});
+  assert.equal(sandbox.MRE.hasDirtyChanges(), true);
+  const saveB = sandbox.MRE.saveManifestIfDirty();
+  for (let i = 0; i < 10 && !releaseSaveA; i += 1) await Promise.resolve();
+  sandbox.state.boardToken = 'tok-C';
+  releaseSaveA();
+  const saveRes = await saveB;
+  assert.equal(saveRes.stale, true);
+  assert.equal(sandbox.MRE.hasDirtyChanges(), false, 'Stale board dirty flag must clear on switch');
+  console.log(JSON.stringify({{ ok: true, readCalls }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+    res = _run_node(script)
+    assert res["ok"] is True
+    assert res["readCalls"] == 2

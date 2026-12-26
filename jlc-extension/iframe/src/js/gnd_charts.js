@@ -1006,7 +1006,7 @@
             observer.unobserve(target);
             continue;
           }
-          const index = Number(target.dataset.plotIndex);
+          const index = Number(target.getAttribute('data-plot-index'));
           const width = target.clientWidth, height = target.clientHeight;
           if (width < 200 || height < 96) continue;
           if (sizes[index]?.width === width && sizes[index]?.height === height) continue;

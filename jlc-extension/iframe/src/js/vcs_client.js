@@ -168,6 +168,7 @@
   }
 
   function downloadTextBlob(content, filename, mimeType) {
+    if (typeof prepareWatermarkedDownload === 'function') content = prepareWatermarkedDownload(content, filename, mimeType);
     const blob = new Blob([String(content || '')], { type: mimeType || 'text/plain;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');

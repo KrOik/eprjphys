@@ -32,41 +32,229 @@
 @@include html/engine.html
 
 <script>
-(() => {
-  'use strict';
+'use strict';
+{
+  // A lexical block keeps the module interfaces private to this panel.
+@@include js/bridge_protocol.js
+
+  function createFoundationModule() {
 @@include js/core_state.js
 @@include js/vault_security.js
 @@include js/store.js
+    return {
+      MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
+      BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
+      VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
+      AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
+      DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, EXTENSION_BASE_VERSION,
+      ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
+      checkTargetLabel, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
+      classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
+      ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
+      EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
+      state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
+      translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
+      stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+    };
+  }
+  const {
+    MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
+    BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
+    VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
+    AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
+    DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, EXTENSION_BASE_VERSION,
+    ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
+    checkTargetLabel, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
+    classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
+    ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
+    EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
+    state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
+    translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
+    stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+  } = createFoundationModule();
 @@include js/core_theme.js
+
+  function createWidgetsModule() {
 @@include js/components.js
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
+    return {
+      EDS, WS_ORDER, Router
+    };
+  }
+  const {
+    EDS, WS_ORDER, Router
+  } = createWidgetsModule();
+
+  function createTransportModule() {
+@@include js/bridge_schematic_cache.js
 @@include js/bridge_client.js
 @@include js/performance_guard.js
 @@include js/progressive_runner.js
 @@include js/telemetry_watermark.js
+    return {
+      warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
+      syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
+      confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
+      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
+      normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
+      invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
+      exportedFileBytes, fileOrBlobToBase64, bridgeRequest, cancelStuckBridgeRequests,
+      updateServerCacheInfo, setConnStatus,
+      updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
+      setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
+    };
+  }
+  const {
+    warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
+    syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
+    confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
+    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
+    normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
+    invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
+    exportedFileBytes, fileOrBlobToBase64, bridgeRequest, cancelStuckBridgeRequests,
+    updateServerCacheInfo, setConnStatus,
+    updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
+    setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
+  } = createTransportModule();
+
+  function createWorkspaceModule() {
 @@include js/vcs_client.js
 @@include js/shell_chrome.js
+    return {
+      clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
+      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
+      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+      vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
+      vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, invalidateSignoff,
+      confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+      syncInspectorCollapseState, renderContextBar, openSettingsConfirmModal, openConnectDrawer,
+      handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
+    };
+  }
+  const {
+    clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
+    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
+    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+    vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
+    vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, invalidateSignoff,
+    confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+    syncInspectorCollapseState, renderContextBar, openSettingsConfirmModal, openConnectDrawer,
+    handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
+  } = createWorkspaceModule();
+  // Same-origin fallback when the extension entry cannot inspect the host dialog.
+@@panel-focus
+  (() => {
+    const layoutFrame = localPanelFrame();
+    if (!layoutFrame || !layoutFrame.closest('[id$="eprjphys_main_panel_dialog_box"], .eda-dialog, [role="dialog"]')) return;
+@@panel-layout
+    const panelId = 'eprjphys_main_panel';
+    sanitizePanelStorage(window);
+    layoutFrame.setAttribute('data-eprjphys-panel-id', panelId);
+    scheduleAttachHeaderPointerTracker(panelId);
+    window.addEventListener('pagehide', () => {
+      handlePanelCloseCleanup(panelId, { releaseFocus: false, fromPagehide: true });
+    }, { once: true });
+  })();
+  // End same-origin fallback
+
+@@include js/feature_flags.js
+
+  function createRulesModule() {
 @@include js/topology_styles.js
 @@include js/topology_style_editor.js
 @@include js/config_hot_reload.js
 @@include js/ota_catalog_client.js
 @@include js/intent_presets.js
+@@include js/manifest_rules_views.js
+@@include js/manifest_rules_intent.js
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
+    return {
+      TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+      ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+    };
+  }
+  const {
+    TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+    ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+  } = createRulesModule();
+
+  function createAnalysisModule() {
 @@include js/physics_intent.js
 @@include js/inspectable_items.js
 @@include js/physics_eda.js
+@@include js/canvas_write.js
 @@include js/physics_board.js
 @@include js/physics_pinout.js
 @@include js/physics_analysis.js
+    return {
+      seedRailRolesFromRails, getActiveBoundaryOverrides, buildIntentPayloadForSave,
+      captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
+      renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+      clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
+      switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
+      beginCanvasWrite, handleCheckBridge, getNetLayerProfile, renderRailQuickBar,
+      focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
+      canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
+      scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
+      savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
+      sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
+      handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+      getPhysicsAdvSolverOptions, getT1SolverOptions, cacheGet, cachePut,
+      invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
+      envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
+      cancelAnalysis
+    };
+  }
+  const {
+    seedRailRolesFromRails, getActiveBoundaryOverrides, buildIntentPayloadForSave,
+    captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
+    renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+    clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
+    switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
+    beginCanvasWrite, handleCheckBridge, getNetLayerProfile, renderRailQuickBar,
+    focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
+    canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
+    scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
+    savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
+    sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
+    handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+    getPhysicsAdvSolverOptions, getT1SolverOptions, cacheGet, cachePut,
+    invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
+    envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
+    cancelAnalysis
+  } = createAnalysisModule();
+
+  function createCanvasModule() {
+@@include js/pcb_canvas_palette.js
+@@include js/pcb_canvas_field.js
+@@include js/pcb_canvas_render.js
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
+    return {
+      PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+    };
+  }
+  const {
+    PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+  } = createCanvasModule();
+  function createTaskBundle() {
 @@task-module
 @@hot-update
+    return { eprjphysTaskModule, eprjphysHotUpdate };
+  }
+  let { eprjphysTaskModule, eprjphysHotUpdate } = createTaskBundle();
 @@include js/task_runtime.js
 @@stitch-canvas
+
+  function createRenderingModule() {
+@@include js/physics_heatmap_overlays.js
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
 @@include js/physics_warnings.js
@@ -79,33 +267,137 @@
 @@include js/thermal_canvas.js
 @@include js/physics_thermal.js
 @@include js/physics_comparison.js
+    return {
+      computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
+      syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+      setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
+      canvasEventToCoords, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      extractDrcInfo, updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
+      invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
+      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
+      fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+      handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
+      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+    };
+  }
+  const {
+    computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
+    syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
+    setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
+    canvasEventToCoords, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    extractDrcInfo, updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
+    invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
+    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
+    fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+    handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
+    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+  } = createRenderingModule();
+
+  function createReviewModule() {
 @@include js/ws_review.js
+@@include js/ws_signoff_dfm.js
+@@include js/ws_signoff_3d.js
+@@include js/ws_signoff_s6.js
 @@include js/ws_signoff.js
 @@include js/ws_versions.js
 @@include js/ws_analytics.js
+  }
+  createReviewModule();
+
+  function createIntegrityModule() {
 @@include js/gnd_charts.js
 @@include js/integrity.js
 @@include js/integrity_panel.js
 @@include js/gnd_field.js
+@@include js/gnd_workbench_ports.js
+@@include js/gnd_workbench_curves.js
 @@include js/gnd_workbench.js
+    return {
+      GndCharts, GndField, GndWorkbench
+    };
+  }
+  const {
+    GndCharts, GndField, GndWorkbench
+  } = createIntegrityModule();
+
+  function createTopologyModule() {
 @@include js/topology_layout.js
 @@include js/topology_blocks.js
 @@include js/topology_filters.js
 @@include js/topology_graph.js
 @@include js/topology_workbench.js
+    return {
+      TopologyWorkbench
+    };
+  }
+  const {
+    TopologyWorkbench
+  } = createTopologyModule();
+
+  function createSilkscreenModule() {
 @@include js/silkscreen_catalog.js
 @@include js/silkscreen_renderer.js
 @@include js/silkscreen_workbench.js
+    return {
+      SilkscreenWorkbench
+    };
+  }
+  const {
+    SilkscreenWorkbench
+  } = createSilkscreenModule();
+
+  function createFiltersModule() {
 @@include js/filter_esd_calc.js
 @@include js/filter_workbench.js
+    return {
+      FilterWorkbench
+    };
+  }
+  const {
+    FilterWorkbench
+  } = createFiltersModule();
+
+  function createAboutModule() {
+@@include js/about_geometry_utils.js
+@@include js/about_export_3d_catalog.js
+@@include js/about_export_3d_mesh.js
 @@include js/about_export_3d.js
+@@include js/about_panel_drawing_cutouts.js
+@@include js/about_panel_drawing_export.js
 @@include js/about_panel_drawing.js
+@@include js/about_scale_preview_scene.js
+@@include js/about_scale_preview_view.js
 @@include js/about_scale_preview.js
 @@include js/about_workbench.js
+    return {
+      AboutWorkbench
+    };
+  }
+  const {
+    AboutWorkbench
+  } = createAboutModule();
+
+  function createEngineModule() {
+@@include js/engine_version.js
+@@include js/build_trust.js
 @@include js/engine_controller.js
 @@include js/workspace_standard.js
 @@include js/workbench_bridge.js
+    return {
+      parseEngineSemver, compareEngineSemver, formatRunningEngineVersion,
+      engineVersionMismatch, computeSha256Hex, verifyBundledArchiveBuffer,
+      evaluateEngineUpgradeNeed, renderBuildTrustUi, EngineController, WorkspaceLayout,
+      WorkbenchBridge
+    };
+  }
+  const {
+    parseEngineSemver, compareEngineSemver, formatRunningEngineVersion,
+    engineVersionMismatch, computeSha256Hex, verifyBundledArchiveBuffer,
+    evaluateEngineUpgradeNeed, renderBuildTrustUi, EngineController, WorkspaceLayout,
+    WorkbenchBridge
+  } = createEngineModule();
 @@include js/boot.js
+}
 </script>
 </body>
 </html>

@@ -6,7 +6,8 @@
   // 'unlocked' (default: user can toggle and edit encode fields)
   // 'readonly' (visible in Settings but disabled/grayed out)
   // 'hidden'   (hidden from Settings drawer)
-  const WATERMARK_SETTINGS_LOCK_MODE = 'unlocked'; // 'unlocked' | 'readonly' | 'hidden'
+  /** @type {'unlocked' | 'readonly' | 'hidden'} */
+  const WATERMARK_SETTINGS_LOCK_MODE = 'unlocked';
 
   var EpWatermark = (() => {
     const OVERLAY_ID = 'epWmOverlay';
@@ -830,16 +831,17 @@
             if (id === 'bridgeUrl' || id === 'cfgRepoRoot' || id === 'cfgBoardPath' || id === 'intentPathInput') {
               return;
             }
-            const start = activeEl.selectionStart;
-            const end = activeEl.selectionEnd;
+            const field = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (activeEl);
+            const start = field.selectionStart;
+            const end = field.selectionEnd;
             if (typeof start === 'number' && typeof end === 'number' && end > start) {
-              selected = String(activeEl.value || '').slice(start, end);
+              selected = String(field.value || '').slice(start, end);
             }
           } else if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
             const selObj = window.getSelection();
             // A pasted setup command must have exactly the same bytes as the visible text.
             const node = selObj?.anchorNode;
-            const el = node?.nodeType === 1 ? node : node?.parentElement;
+            const el = node?.nodeType === 1 ? /** @type {Element} */ (node) : node?.parentElement;
             if (el?.closest?.('#engineDrawer .engineCmdCode, #engineAgentHint, #engineHint, #cfgDaemonLog')) return;
             selected = selObj ? String(selObj) : '';
           }
@@ -1026,9 +1028,9 @@
       try {
         if (typeof navigator !== 'undefined' && navigator) {
           if (navigator.doNotTrack === '1' || navigator.doNotTrack === 'yes') return true;
-          if (navigator.msDoNotTrack === '1') return true;
+          if ('msDoNotTrack' in navigator && navigator.msDoNotTrack === '1') return true;
         }
-        if (typeof window !== 'undefined' && window && window.doNotTrack === '1') return true;
+        if (typeof window !== 'undefined' && window && 'doNotTrack' in window && window.doNotTrack === '1') return true;
       } catch (_e) {
         // Ignore restricted navigator access
       }
@@ -1580,9 +1582,8 @@
       document.addEventListener('click', (ev) => {
         if (!isEnabled()) return;
         try {
-          const target = ev && ev.target && typeof ev.target.closest === 'function'
-            ? ev.target.closest('button, [role="tab"], input[type="checkbox"], [data-ep-track]')
-            : null;
+          const source = /** @type {Element | null} */ (ev.target);
+          const target = source?.closest?.('button, [role="tab"], input[type="checkbox"], [data-ep-track]');
           if (!target) return;
           const id = target.id && SAFE_ID_RE.test(target.id) ? target.id : '';
           const dataWs = target.getAttribute('data-ws');

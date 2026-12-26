@@ -113,7 +113,7 @@
     return state.pcbSceneToken === boardSceneKey(state.boardToken) ? state.pcbScene : null;
   }
 
-  function renderPcbViewport(canvas, { layer, plot, theme, highlights, target, viewOptions, scene: sceneOverride }) {
+  function renderPcbViewport(canvas, { layer, plot, theme, highlights = undefined, target = undefined, viewOptions = undefined, scene: sceneOverride = undefined }) {
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return null;
     const engine = getPcbCanvasEngine();
@@ -153,13 +153,20 @@
       const x = (xMm - ox) / hm.dx_mm;
       const y = (yMm - oy) / (hm.dy_mm || hm.dx_mm);
       const mask = engine.getCopperMask();
-      const dpr = engine.viewport.dpr;
-      const mx = Math.floor(px * dpr), my = Math.floor(py * dpr);
-      const inMask = Boolean(mask && mx >= 0 && my >= 0 && mx < mask.width && my < mask.height);
-      const pixel = inMask ? (my * mask.width + mx) : -1;
-      const onCopper = mask
-        ? (inMask && engine.copperPixels()[4 * pixel + 3] > 100)
-        : Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
+      let onCopper;
+      if (mask) {
+        if (typeof engine.isCopperAt === 'function') {
+          onCopper = engine.isCopperAt(px, py);
+        } else {
+          const dpr = engine.viewport.dpr;
+          const mx = Math.floor(px * dpr), my = Math.floor(py * dpr);
+          const inMask = Boolean(mx >= 0 && my >= 0 && mx < mask.width && my < mask.height);
+          const pixel = inMask ? (my * mask.width + mx) : -1;
+          onCopper = inMask && engine.copperPixels()[4 * pixel + 3] > 100;
+        }
+      } else {
+        onCopper = Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
+      }
       if (onCopper && x >= 0 && y >= 0 && x < hm.nx && y < hm.ny) {
         const v = PcbCanvasEngine.sampleScalar(fieldArr, hm.nx, hm.ny, x - 0.5, y - 0.5);
         if (Number.isFinite(v)) val = v;

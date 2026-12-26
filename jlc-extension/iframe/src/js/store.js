@@ -69,6 +69,7 @@
   }
 
   function deriveAppContext() {
+    /** @type {Partial<typeof state.vcs>} */
     const v = state.vcs || {};
     const summary = (state.analysis && state.analysis.summary) || {};
     const prov = (state.analysis && state.analysis.provenance) || null;

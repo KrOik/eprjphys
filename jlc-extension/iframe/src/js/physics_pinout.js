@@ -146,16 +146,16 @@
     const edaNetlist = await readHostProjectPinoutSafe();
     if (state.boardToken !== token) throw new Error('工程已切换，请重新读取引脚表。');
     if (!edaNetlist && !state.boardToken) {
-      const err = new Error('请先同步或打开 PCB 工程，再导出引脚连接表。');
-      err.error_code = 'NO_OPEN_PROJECT';
-      err.level = 'warn';
-      err.user_title = '尚未加载工程';
-      err.user_message = '请先在嘉立创 EDA 中打开工程并同步当前 PCB，或导入本地工程文件后再导出引脚表。';
-      err.hints = [
-        '在嘉立创 EDA 中打开目标工程和 PCB 页面后，点击右上角「同步并检查」。',
-        '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
-      ];
-      throw err;
+      throw Object.assign(new Error('请先同步或打开 PCB 工程，再导出引脚连接表。'), {
+        error_code: 'NO_OPEN_PROJECT',
+        level: 'warn',
+        user_title: '尚未加载工程',
+        user_message: '请先在嘉立创 EDA 中打开工程并同步当前 PCB，或导入本地工程文件后再导出引脚表。',
+        hints: [
+          '在嘉立创 EDA 中打开目标工程和 PCB 页面后，点击右上角「同步并检查」。',
+          '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
+        ],
+      });
     }
 
     const payload = {
@@ -253,7 +253,7 @@
       const pins = Array.isArray(data.pins) ? data.pins : [];
       const meta = resolvePinoutMeta(data, pins);
 
-      let dlg = $('pinoutPreviewDialog');
+      let dlg = /** @type {HTMLDialogElement} */ ($('pinoutPreviewDialog'));
       if (!dlg) {
         dlg = document.createElement('dialog');
         dlg.id = 'pinoutPreviewDialog';

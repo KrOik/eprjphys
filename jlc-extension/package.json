@@ -1,0 +1,25 @@
+{
+  "name": "eprjphys-extension",
+  "version": "0.4.2",
+  "private": true,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "uv run --no-project --python \">=3.11\" python build_eext.py --check-only --precheck",
+    "typecheck": "node tools/dom-types.mjs && tsc --checkJs --noEmit",
+    "lint": "eslint src iframe/src/js dist/index.js task_module.js hot_update.js tools tests vitest.config.mjs",
+    "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build && node tools/lint-panel.mjs",
+    "typecheck:all": "tsc --project tsconfig.all.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.27.7",
+    "eslint": "10.17.0",
+    "jsdom": "27.4.0",
+    "parse5": "8.1.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

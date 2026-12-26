@@ -46,7 +46,8 @@
         onConfirmed: renderBuildTrustUi,
       });
       otaController = manager;
-      eprjphysTaskModule = manager.taskModule;
+      // createOtaManager forwards the remaining bundled methods dynamically.
+      eprjphysTaskModule = /** @type {typeof bundledTaskModule} */ (manager.taskModule);
     }
     const manager = otaController;
     const status = manager.getStatus();

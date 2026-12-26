@@ -1,5 +1,11 @@
   // ===== Independent Full-Width Compliance & Silkscreen Studio Workbench =====
   const SilkscreenWorkbench = (() => {
+    /** @param {Event} event @param {string} selector */
+    function closestControl(event, selector) {
+      const match = event.target instanceof Element ? event.target.closest(selector) : null;
+      return match instanceof HTMLElement ? match : null;
+    }
+
     const LAYER_LABELS = {
       3: '顶层丝印 (L3)',
       4: '底层丝印 (L4)',
@@ -944,7 +950,7 @@
       const bottom = sState.layerId === 4 || sState.layerId === 2;
       const layers = (scene.layers || []).map(l => l.name).filter(Boolean);
       const side = bottom ? 'bottom' : 'top';
-      for (const btn of $('silkBoardControls').querySelectorAll('[data-silk-side]')) {
+      for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ ($('silkBoardControls').querySelectorAll('[data-silk-side]'))) {
         btn.setAttribute('aria-pressed', String(btn.dataset.silkSide === side));
       }
       // Scene order follows the physical copper stack, including named outer layers.
@@ -1167,7 +1173,7 @@
       if (!sel) return;
       const deg = ((Math.round(Number(sState.rotation) || 0) % 360) + 360) % 360;
       sState.rotation = deg;
-      const existingCustom = sel.querySelector('option[data-custom-rot="1"]');
+      const existingCustom = /** @type {HTMLOptionElement} */ (sel.querySelector('option[data-custom-rot="1"]'));
       if (deg === 0 || deg === 90 || deg === 180 || deg === 270) {
         if (existingCustom) existingCustom.remove();
         sel.value = String(deg);
@@ -1378,7 +1384,7 @@
     }
 
     function bindSplitters() {
-      const workarea = panel ? panel.querySelector('.silk-workarea') : null;
+      const workarea = panel ? /** @type {HTMLElement} */ (panel.querySelector('.silk-workarea')) : null;
       if (!workarea) return;
 
       function attachColSplitter(handleId, cssVar, storageKey, isRight) {
@@ -1613,10 +1619,10 @@
       stage.classList.toggle('show-grid', sState.showGrid);
       syncVecParamsUi();
 
-      $('silkModes').querySelectorAll('[data-mode]').forEach((b) => {
+      /** @type {NodeListOf<HTMLButtonElement>} */ ($('silkModes').querySelectorAll('[data-mode]')).forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.mode === sState.mode));
       });
-      $('silkMaskThemes').querySelectorAll('[data-mask]').forEach((b) => {
+      /** @type {NodeListOf<HTMLButtonElement>} */ ($('silkMaskThemes').querySelectorAll('[data-mask]')).forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.mask === sState.maskTheme));
       });
 
@@ -2145,19 +2151,19 @@
         '</div>';
       listEl.parentElement.insertBefore(drawer, listEl);
       const syncDfmQc = () => {
-        const ms = Number($('silkDfmMinStrokeMm').value);
+        const ms = Number(/** @type {HTMLInputElement} */ ($('silkDfmMinStrokeMm')).value);
         if (Number.isFinite(ms) && ms >= 0.05) sState.dfmOpts.minStrokeMm = ms;
-        sState.dfmOpts.checkStatutoryMinHeight = Boolean($('chkSilkDfmStatutory').checked);
-        sState.dfmOpts.statutoryMinHeightOverrideMm = $('silkDfmMinHeightMm').value.trim();
-        const fp = Number($('silkDfmFramePaddingMm').value);
+        sState.dfmOpts.checkStatutoryMinHeight = Boolean(/** @type {HTMLInputElement} */ ($('chkSilkDfmStatutory')).checked);
+        sState.dfmOpts.statutoryMinHeightOverrideMm = /** @type {HTMLInputElement} */ ($('silkDfmMinHeightMm')).value.trim();
+        const fp = Number(/** @type {HTMLInputElement} */ ($('silkDfmFramePaddingMm')).value);
         if (Number.isFinite(fp) && fp >= 0) {
           sState.dfmOpts.framePaddingMm = fp;
           sState.stripOpts.paddingMm = fp;
           if ($('silkStripPadding')) $('silkStripPadding').value = String(fp);
         }
-        const dpi = Number($('silkDfmRasterDpi').value);
+        const dpi = Number(/** @type {HTMLInputElement} */ ($('silkDfmRasterDpi')).value);
         if (Number.isFinite(dpi) && dpi >= 72) sState.dfmOpts.rasterDpi = Math.min(2400, Math.round(dpi));
-        const mx = Number($('silkDfmRasterMaxPx').value);
+        const mx = Number(/** @type {HTMLInputElement} */ ($('silkDfmRasterMaxPx')).value);
         if (Number.isFinite(mx) && mx >= 64) sState.dfmOpts.rasterMaxPixels = Math.min(4096, Math.round(mx));
         renderPreview();
       };
@@ -2182,7 +2188,7 @@
       }
 
       $('silkModes').addEventListener('click', (ev) => {
-        const btn = ev.target.closest('[data-mode]');
+        const btn = closestControl(ev, '[data-mode]');
         if (!btn) return;
         if (sState.mode === 'custom' && btn.dataset.mode !== 'custom') sState.compareMode = false;
         sState.mode = btn.dataset.mode;
@@ -2202,21 +2208,21 @@
       });
 
       $('silkPresetSelect').addEventListener('change', (ev) => {
-        if (ev.target.value) applyPreset(ev.target.value);
+        if (/** @type {HTMLSelectElement} */ (ev.target).value) applyPreset(/** @type {HTMLSelectElement} */ (ev.target).value);
       });
 
       $('silkPresetPills').addEventListener('click', (ev) => {
-        const btn = ev.target.closest('[data-preset]');
+        const btn = closestControl(ev, '[data-preset]');
         if (btn) applyPreset(btn.dataset.preset);
       });
 
       $('silkSearchInput').addEventListener('input', (ev) => {
-        sState.search = ev.target.value || '';
+        sState.search = /** @type {HTMLInputElement} */ (ev.target).value || '';
         renderMarkGrid();
       });
 
       $('silkCatTabs').addEventListener('click', (ev) => {
-        const btn = ev.target.closest('[data-cat]');
+        const btn = closestControl(ev, '[data-cat]');
         if (!btn) return;
         sState.category = btn.dataset.cat;
         if (sState.mode === 'custom') {
@@ -2229,23 +2235,23 @@
       });
 
       $('silkMarkGrid').addEventListener('click', (ev) => {
-        if (ev.target.closest('[data-custom-image]')) {
-          $('silkModes').querySelector('[data-mode="custom"]').click();
+        if (closestControl(ev, '[data-custom-image]')) {
+          /** @type {HTMLButtonElement} */ ($('silkModes').querySelector('[data-mode="custom"]')).click();
           return;
         }
-        const addBtn = ev.target.closest('[data-add-mark]');
+        const addBtn = closestControl(ev, '[data-add-mark]');
         if (addBtn) {
           ev.stopPropagation();
           addMarkToStrip(addBtn.dataset.addMark);
           return;
         }
-        const card = ev.target.closest('[data-mark-id]');
+        const card = closestControl(ev, '[data-mark-id]');
         if (card) selectMark(card.dataset.markId);
       });
 
       $('silkMarkGrid').addEventListener('keydown', (ev) => {
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
-        const card = ev.target.closest('[data-mark-id]');
+        const card = closestControl(ev, '[data-mark-id]');
         if (card) {
           ev.preventDefault();
           selectMark(card.dataset.markId);
@@ -2253,14 +2259,14 @@
       });
 
       $('silkMaskThemes').addEventListener('click', (ev) => {
-        const btn = ev.target.closest('[data-mask]');
+        const btn = closestControl(ev, '[data-mask]');
         if (!btn) return;
         sState.maskTheme = btn.dataset.mask;
         renderPreview();
       });
 
       $('chkSilkGrid').addEventListener('change', (ev) => {
-        sState.showGrid = Boolean(ev.target.checked);
+        sState.showGrid = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
         renderPreview();
       });
 
@@ -2314,7 +2320,7 @@
 
       if ($('silkVecTolerance')) {
         $('silkVecTolerance').addEventListener('input', (ev) => {
-          const v = Math.max(0, Math.min(1, Number(ev.target.value) || 0));
+          const v = Math.max(0, Math.min(1, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.tolerance = v;
           if ($('silkVecToleranceVal')) $('silkVecToleranceVal').textContent = v.toFixed(2);
           renderComparePreview();
@@ -2322,21 +2328,21 @@
       }
       if ($('silkVecSimplification')) {
         $('silkVecSimplification').addEventListener('input', (ev) => {
-          const v = Math.max(0, Math.min(1, Number(ev.target.value) || 0));
+          const v = Math.max(0, Math.min(1, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.simplification = v;
           if ($('silkVecSimplificationVal')) $('silkVecSimplificationVal').textContent = v.toFixed(2);
         });
       }
       if ($('silkVecSmoothing')) {
         $('silkVecSmoothing').addEventListener('input', (ev) => {
-          const v = Math.max(0, Math.min(1.33, Number(ev.target.value) || 0));
+          const v = Math.max(0, Math.min(1.33, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.smoothing = v;
           if ($('silkVecSmoothingVal')) $('silkVecSmoothingVal').textContent = v.toFixed(2);
         });
       }
       if ($('silkVecDespeckling')) {
         $('silkVecDespeckling').addEventListener('input', (ev) => {
-          const v = Math.max(0, Math.min(5, Number(ev.target.value) || 0));
+          const v = Math.max(0, Math.min(5, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0));
           sState.vecParams.despeckling = v;
           if ($('silkVecDespecklingVal')) $('silkVecDespecklingVal').textContent = v.toFixed(1);
         });
@@ -2344,7 +2350,7 @@
       if ($('chkSilkVecWhiteBg')) {
         $('chkSilkVecWhiteBg').addEventListener('change', (ev) => {
           const before = captureSnapshot();
-          sState.vecParams.whiteAsBackground = Boolean(ev.target.checked);
+          sState.vecParams.whiteAsBackground = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
           renderPreview();
           commitUndoIfChanged(before);
         });
@@ -2352,7 +2358,7 @@
       if ($('chkSilkVecInversion')) {
         $('chkSilkVecInversion').addEventListener('change', (ev) => {
           const before = captureSnapshot();
-          sState.vecParams.inversion = Boolean(ev.target.checked);
+          sState.vecParams.inversion = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
           renderPreview();
           commitUndoIfChanged(before);
         });
@@ -2376,7 +2382,7 @@
       });
 
       $('silkStripChips').addEventListener('click', (ev) => {
-        const del = ev.target.closest('[data-chip-del]');
+        const del = closestControl(ev, '[data-chip-del]');
         if (del) {
           const before = captureSnapshot();
           const uid = Number(del.dataset.chipDel);
@@ -2388,7 +2394,7 @@
           commitUndoIfChanged(before);
           return;
         }
-        const move = ev.target.closest('[data-chip-move]');
+        const move = closestControl(ev, '[data-chip-move]');
         if (move) {
           const uid = Number(move.dataset.uid);
           const dir = Number(move.dataset.chipMove);
@@ -2404,7 +2410,7 @@
           }
           return;
         }
-        const sel = ev.target.closest('[data-chip-select]');
+        const sel = closestControl(ev, '[data-chip-select]');
         if (sel) {
           sState.activeStripUid = Number(sel.dataset.chipSelect);
           renderStripChips();
@@ -2415,38 +2421,39 @@
 
       $('silkStripOrient').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.stripOpts.orientation = ev.target.value;
+        sState.stripOpts.orientation = /** @type {HTMLSelectElement} */ (ev.target).value;
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkStripGap').addEventListener('change', (ev) => {
         const before = lastCommittedSnap || captureSnapshot();
-        sState.stripOpts.gapMm = Math.max(0, Number(ev.target.value) || 0);
+        sState.stripOpts.gapMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkStripGap').addEventListener('input', (ev) => {
-        sState.stripOpts.gapMm = Math.max(0, Number(ev.target.value) || 0);
+        sState.stripOpts.gapMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
       });
       $('silkStripPadding').addEventListener('change', (ev) => {
         const before = lastCommittedSnap || captureSnapshot();
-        sState.stripOpts.paddingMm = Math.max(0, Number(ev.target.value) || 0);
+        sState.stripOpts.paddingMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkStripPadding').addEventListener('input', (ev) => {
-        sState.stripOpts.paddingMm = Math.max(0, Number(ev.target.value) || 0);
+        sState.stripOpts.paddingMm = Math.max(0, Number(/** @type {HTMLInputElement} */ (ev.target).value) || 0);
         renderPreview();
       });
       $('chkSilkStripBorder').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.stripOpts.border = Boolean(ev.target.checked);
+        sState.stripOpts.border = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
         renderPreview();
         commitUndoIfChanged(before);
       });
 
       $('silkParamForm').addEventListener('input', (ev) => {
+        if (!(ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLTextAreaElement)) return;
         const key = ev.target.dataset && ev.target.dataset.paramKey;
         const target = getEditableTarget();
         if (!key || !target) return;
@@ -2454,6 +2461,7 @@
         renderPreview();
       });
       $('silkParamForm').addEventListener('change', (ev) => {
+        if (!(ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement || ev.target instanceof HTMLTextAreaElement)) return;
         const key = ev.target.dataset && ev.target.dataset.paramKey;
         const target = getEditableTarget();
         if (!key || !target) return;
@@ -2529,21 +2537,21 @@
       }
 
       $('silkCustomFile').addEventListener('change', (ev) => {
-        const file = ev.target.files && ev.target.files[0];
+        const file = /** @type {HTMLInputElement} */ (ev.target).files && /** @type {HTMLInputElement} */ (ev.target).files[0];
         if (file) loadCustomImageFile(file);
       });
       $('silkCustomMode').addEventListener('change', (ev) => {
-        sState.customMode = ev.target.value;
+        sState.customMode = /** @type {HTMLSelectElement} */ (ev.target).value;
         renderCustomImage();
       });
       $('silkCustomThreshold').addEventListener('input', (ev) => {
-        sState.customThreshold = Number(ev.target.value) || 128;
+        sState.customThreshold = Number(/** @type {HTMLInputElement} */ (ev.target).value) || 128;
         $('silkCustomThresholdVal').textContent = String(sState.customThreshold);
         renderCustomImage();
       });
 
       $('silkBoardControls').addEventListener('click', (ev) => {
-        const side = ev.target.closest('[data-silk-side]')?.dataset.silkSide;
+        const side = closestControl(ev, '[data-silk-side]')?.dataset.silkSide;
         if (!side) return;
         const next = (sState.layerId <= 2 ? 1 : 3) + Number(side === 'bottom');
         if (next === sState.layerId) return;
@@ -2552,7 +2560,7 @@
       });
       $('silkLayerSelect').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        const nextLayer = Number(ev.target.value) || 3;
+        const nextLayer = Number(/** @type {HTMLSelectElement} */ (ev.target).value) || 3;
         sState.layerId = nextLayer;
         if (nextLayer === 4) {
           sState.mirror = true;
@@ -2569,53 +2577,53 @@
 
       $('silkHeightInput').addEventListener('change', (ev) => {
         const before = lastCommittedSnap || captureSnapshot();
-        const raw = Number(ev.target.value);
+        const raw = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (!Number.isFinite(raw) || raw <= 0) return;
         sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
         renderPreview();
         commitUndoIfChanged(before);
       });
       $('silkHeightInput').addEventListener('input', (ev) => {
-        const raw = Number(ev.target.value);
+        const raw = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (!Number.isFinite(raw) || raw <= 0) return;
         sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
         renderPreview();
       });
 
       $('silkUnitSelect').addEventListener('change', (ev) => {
-        sState.unit = ev.target.value === 'mil' ? 'mil' : 'mm';
+        sState.unit = /** @type {HTMLSelectElement} */ (ev.target).value === 'mil' ? 'mil' : 'mm';
         setHeightMm(sState.heightMm);
         updateDimensionReadouts();
       });
 
       $('silkRotationSelect').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.rotation = Number(ev.target.value) || 0;
+        sState.rotation = Number(/** @type {HTMLSelectElement} */ (ev.target).value) || 0;
         renderBoardPreview();
         commitUndoIfChanged(before);
       });
       $('chkSilkMirror').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.mirror = Boolean(ev.target.checked);
+        sState.mirror = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
         sState.autoMirrored = false;
         renderBoardPreview();
         commitUndoIfChanged(before);
       });
       $('chkSilkLock').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.lock = Boolean(ev.target.checked);
+        sState.lock = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
         commitUndoIfChanged(before);
       });
       $('silkAnchorSelect').addEventListener('change', (ev) => {
         const before = captureSnapshot();
-        sState.anchor = ev.target.value;
+        sState.anchor = /** @type {HTMLSelectElement} */ (ev.target).value;
         applyAnchorCoords();
         renderBoardPreview();
         commitUndoIfChanged(before);
       });
       $('silkPosX').addEventListener('change', (ev) => {
         const before = lastCommittedSnap || captureSnapshot();
-        const v = Number(ev.target.value);
+        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (Number.isFinite(v)) {
           sState.xMm = v;
           sState.anchor = 'manual';
@@ -2625,7 +2633,7 @@
         }
       });
       $('silkPosX').addEventListener('input', (ev) => {
-        const v = Number(ev.target.value);
+        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (Number.isFinite(v)) {
           sState.xMm = v;
           sState.anchor = 'manual';
@@ -2635,7 +2643,7 @@
       });
       $('silkPosY').addEventListener('change', (ev) => {
         const before = lastCommittedSnap || captureSnapshot();
-        const v = Number(ev.target.value);
+        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (Number.isFinite(v)) {
           sState.yMm = v;
           sState.anchor = 'manual';
@@ -2645,7 +2653,7 @@
         }
       });
       $('silkPosY').addEventListener('input', (ev) => {
-        const v = Number(ev.target.value);
+        const v = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         if (Number.isFinite(v)) {
           sState.yMm = v;
           sState.anchor = 'manual';
@@ -2659,19 +2667,19 @@
       $('btnSilkPlace').addEventListener('click', handlePlaceToPcb);
 
       $('silkHistoryList').addEventListener('click', (ev) => {
-        const btn = ev.target.closest('[data-hist-del]');
+        const btn = closestControl(ev, '[data-hist-del]');
         if (btn) handleDeleteHistory(Number(btn.dataset.histDel));
       });
 
       if ($('btnSilkSourceLink')) {
         $('btnSilkSourceLink').addEventListener('click', (ev) => {
-          const btn = ev.currentTarget;
+          const btn = /** @type {HTMLElement} */ (ev.currentTarget);
           if (btn.dataset.url) openExtLinkModal(btn.dataset.url, btn.dataset.label);
         });
       }
       if ($('btnSilkSpecLink')) {
         $('btnSilkSpecLink').addEventListener('click', (ev) => {
-          const btn = ev.currentTarget;
+          const btn = /** @type {HTMLElement} */ (ev.currentTarget);
           if (btn.dataset.url) openExtLinkModal(btn.dataset.url, btn.dataset.label);
         });
       }
@@ -2692,8 +2700,8 @@
         }
         if (!sState.opened || ev.altKey || !(ev.ctrlKey || ev.metaKey)) return;
         const ae = document.activeElement;
-        if (ae && (ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
-            (ae.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'file'].includes((ae.type || '').toLowerCase())))) {
+        if (ae instanceof HTMLElement && (ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
+            (ae instanceof HTMLInputElement && !['checkbox', 'radio', 'range', 'button', 'submit', 'file'].includes((ae.type || '').toLowerCase())))) {
           return;
         }
         const k = (ev.key || '').toLowerCase();

@@ -10,7 +10,7 @@ def test_physics_panel_modes_and_standard_workflow():
 PANEL_PROBE = r"""
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
-const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
+const html = require('./tests/physics_browser_fixture.cjs')({ mockBridge: true });
 (async () => {
   const browser = await chromium.launch({
     channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
@@ -18,9 +18,11 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
   try {
     const page = await browser.newPage({viewport:{width:1080,height:720}});
     const errors = [];
-    page.on('pageerror', e=>errors.push(String(e)));
+    page.on('pageerror', e=>errors.push(e.stack || String(e)));
     page.setDefaultTimeout(5000);
     const seed = () => {
+      const { renderRailOptions } = window.__analysisFixture;
+      const PhysicsComparison = window.__renderingFixture.comparison;
       traceWideningEnabled = () => true;
       const net = 'VDD', layer = 'Top Layer';
       const trace = {net,layer,x1:2,y1:3,x2:8,y2:3,w:0.2};
@@ -60,7 +62,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       });
       window.calls = [];
       PerformanceGuard.confirmBeforeSolve = async()=>({allowed:true,performanceMode:false});
-      bridgeRequest = async path=>{
+      window.__panelRequest = async path=>{
         window.calls.push(path);
         return path.endsWith('/what-if') ? result : {ok:true};
       };

@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleDetection": "legacy",
+    "types": [
+      "node"
+    ],
+    "moduleResolution": "Bundler"
+  },
+  "include": [
+    "iframe/src/js/**/*.js",
+    "dist/index.js",
+    "task_module.js",
+    "hot_update.js",
+    "tools/**/*.mjs",
+    "types/**/*.d.ts"
+  ]
+}

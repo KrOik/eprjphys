@@ -131,6 +131,7 @@
       if (ev.key === 'Escape' && !ev.isComposing && !blocked()) dismiss(true);
     }
 
+    /** @param {'addEventListener' | 'removeEventListener'} method */
     function listen(method) {
       document[method]('click', onClick, true);
       document[method]('keydown', onKey, true);
@@ -183,7 +184,10 @@
       skip.setAttribute('data-ep-track', 'spotlight_skip');
       skip.addEventListener('click', () => dismiss(true));
       next.addEventListener('click', advance);
-      active = { id, steps: visible, index: 0, opts, ring, card, copy, count, title, body, next };
+      active = { id, steps: visible, index: 0, opts, ring, card, copy, count, title, body, next,
+        resize: /** @type {ResizeObserver | null} */ (null),
+        mutations: /** @type {MutationObserver | null} */ (null),
+      };
       listen('addEventListener');
       if (window.ResizeObserver) {
         active.resize = new window.ResizeObserver(schedule);

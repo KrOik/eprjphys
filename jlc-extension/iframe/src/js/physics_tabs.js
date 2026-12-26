@@ -292,7 +292,7 @@
 
   function focusFirstOverviewRow() {
     const body = $('rightBody');
-    const first = body.querySelector('.phy-table-overview [data-finding-locate]:enabled');
+    const first = /** @type {HTMLButtonElement} */ (body.querySelector('.phy-table-overview [data-finding-locate]:enabled'));
     body.scrollTop = 0;
     if (first) first.click();
     else {

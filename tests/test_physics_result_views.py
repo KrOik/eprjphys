@@ -84,7 +84,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
 DRAWER_PROBE = r"""
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
-const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
+const html = require('./tests/physics_browser_fixture.cjs')();
 (async () => {
   const channel = process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome';
   const browser = await chromium.launch({channel});
@@ -93,6 +93,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     page.setDefaultTimeout(4000);
     // Keep the real panel boot and click handlers, supplying a long power tree offline.
     await page.setContent(html.replace('EngineController.init();', `
+      const { renderRailOptions, applyIntentResponseToState } = window.__analysisFixture;
       PhysicsPanel.setMode('advanced');
       state.boardToken = 'test';
       window.readRail = () => buildIntentPayloadForSave().rails[0];
@@ -353,18 +354,16 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
     const silk=await browser.newPage({viewport:{width:1550,height:940},deviceScaleFactor:2});
     silk.setDefaultTimeout(4500);
     silk.on('pageerror',err=>errors.push(String(err)));
-    const html=read('index.html').split("$('btnParseWarningsToggle').addEventListener")[0];
-    await silk.setContent(html+`
+    await silk.setContent(read('index.html').replace('EngineController.init();', `
       state.boardToken='silk';
       state.pcbSceneToken=boardSceneKey(state.boardToken);
       state.boardSummary={bbox_mm:[0,0,100,80]};
       state.pcbScene={bbox_mm:state.boardSummary.bbox_mm,layers:[{name:'顶层'},{name:'GND02'},{name:'底层'}],
         traces:[{layer:'顶层',x1:12,y1:15,x2:80,y2:20,w:2,net:'A'},
           {layer:'底层',x1:12,y1:50,x2:88,y2:50,w:2,net:'B'}]};
-      SilkscreenWorkbench.bind();
       SilkscreenWorkbench.open();
       window.endTask = EngineController.trackRequest('识别地回流端口',true);
-    })();</script>`);
+    `));
     assert.deepEqual(errors,[]);
     assert.match(await silk.innerText('#edsComputeHudText'),/性能模式.*识别地回流端口/);
     await silk.evaluate(()=>window.endTask());
@@ -402,7 +401,7 @@ def test_overview_local_focus_in_browser():
 OVERVIEW_PROBE = r"""
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PW_MODULE);
-const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','utf8');
+const html = require('./tests/physics_browser_fixture.cjs')({ trackLocate: true });
 (async () => {
   const browser = await chromium.launch({
     channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
@@ -427,8 +426,6 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
           finding('a','error','Top',20,30),finding('b','warn','Bottom',70,52),
           finding('c','warn','Top',0,35)
         ]};
-        window.externalCalls = 0;
-        locateInEda = () => window.externalCalls++;
         window.position = () => {
           const e = getPcbCanvasEngine(), t = e.activeTarget;
           if (!t) return [];

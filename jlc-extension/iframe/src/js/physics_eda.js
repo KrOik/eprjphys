@@ -478,13 +478,13 @@
       } else {
         objZipBase64 = exported;
       }
-    } else if (typeof fileOrBlobToBase64 === 'function' && (exported instanceof Blob || typeof exported.arrayBuffer === 'function')) {
+    } else if (typeof fileOrBlobToBase64 === 'function' && (exported instanceof Blob || ('arrayBuffer' in exported && typeof exported.arrayBuffer === 'function'))) {
       objZipBase64 = await fileOrBlobToBase64(exported);
     } else if (exported instanceof ArrayBuffer) {
       objZipBase64 = _uint8ToBase64(new Uint8Array(exported));
     } else if (ArrayBuffer.isView(exported)) {
       objZipBase64 = _uint8ToBase64(new Uint8Array(exported.buffer, exported.byteOffset, exported.byteLength));
-    } else if (exported && typeof exported === 'object') {
+    } else if (exported && typeof exported === 'object' && !(exported instanceof Blob)) {
       objZipBase64 = exported.obj_zip_base64 || exported.fileBase64 || exported.base64 || null;
       objText = exported.objText || exported.text || null;
     }

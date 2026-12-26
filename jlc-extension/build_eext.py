@@ -12,8 +12,7 @@ Supports deterministic `buildStamp` and distribution seal embedding (replacing
 DWT-DCT-SVD blind watermarking of packaged `images/logo.png`, authenticated
 ZIP Extra Field `0x4550` provenance tags, and `--precheck` sandbox validation
 of `task_module.js` via Node 22 (`precheck_task_module.mjs`). `--precheck` also
-verifies that `iframe/index.html` is up to date with `iframe/src/`
-(`build_iframe.py --check`).
+rebuilds the local iframe and checks its inline scripts and styles using esbuild.
 """
 
 from __future__ import annotations
@@ -23,10 +22,14 @@ import io
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
+import tempfile
+import tomllib
 import zipfile
 from datetime import UTC, datetime
+from email.parser import BytesParser
 from pathlib import Path
 from types import ModuleType
 from urllib.parse import urlparse
@@ -37,7 +40,10 @@ ES_EXPORT_RE = re.compile(
     re.MULTILINE,
 )
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.IGNORECASE)
-LOCALHOST_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$", re.I)
+# esbuild folds adjacent literals; a port supplied at runtime leaves a trailing colon.
+LOCALHOST_URL_RE = re.compile(
+    r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d*)?(?:/.*)?$", re.I
+)
 ALLOWED_XML_NAMESPACES = frozenset({"http://www.w3.org/2000/svg"})
 ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
     {
@@ -85,16 +91,16 @@ DEFAULT_WATERMARK_CHANNEL = "community"
 MAX_EEXT_SIZE_BYTES = 5 * 1024 * 1024  # 5.00 MiB hard budget
 
 
-def _load_minify_module(ext_dir: Path) -> ModuleType | None:
+def _load_minify_module(ext_dir: Path) -> ModuleType:
     """Load sibling `minify_bundle.py` without requiring package installation."""
     minify_path = ext_dir / "minify_bundle.py"
     if not minify_path.is_file():
-        return None
+        raise ValueError(f"Missing esbuild driver: {minify_path}")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_eprjphys_minify_bundle", minify_path)
     if spec is None or spec.loader is None:
-        return None
+        raise ValueError(f"Cannot load {minify_path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -228,7 +234,7 @@ def run_task_module_precheck(
     return parsed
 
 
-def run_iframe_build_check(ext_dir: Path) -> int:
+def run_iframe_build_check(ext_dir: Path, *, rebuild: bool = False) -> int:
     """Verify `iframe/index.html` is byte-identical to the assembly of `iframe/src/`.
 
     Returns the number of partials checked (0 when the extension has no `iframe/src/`,
@@ -246,10 +252,34 @@ def run_iframe_build_check(ext_dir: Path) -> int:
         raise ValueError(f"Cannot load {builder_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    problems = module.check(ext_dir / "iframe" / "index.html", src_dir)
+    host_src = ext_dir / "src" / "index.js"
+    protocol_src = src_dir / "js" / "bridge_protocol.js"
+    if rebuild:
+        if host_src.is_file() and hasattr(module, "write_host"):
+            module.write_host(ext_dir / "dist" / "index.js", host_src, protocol_src)
+        module.write(ext_dir / "iframe" / "index.html", src_dir)
+    problems: list[str] = []
+    if host_src.is_file() and hasattr(module, "check_host"):
+        problems.extend(module.check_host(ext_dir / "dist" / "index.js", host_src, protocol_src))
+    problems.extend(module.check(ext_dir / "iframe" / "index.html", src_dir))
     if problems:
         raise ValueError("; ".join(problems))
     return len(module.list_partials(src_dir))
+
+
+def iframe_validation_errors(html_text: str) -> list[str]:
+    """Apply the offline checks both before and after esbuild transforms the scripts."""
+    errors: list[str] = []
+    external_urls = [
+        url for url in URL_RE.findall(html_text) if not _is_allowed_iframe_url(url)
+    ]
+    if external_urls:
+        errors.append(
+            f"iframe/index.html contains forbidden external URLs: {external_urls[:5]}"
+        )
+    if "window.parent.eda" in html_text:
+        errors.append("iframe/index.html must use global `eda`, never `window.parent.eda`")
+    return errors
 
 
 def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
@@ -300,7 +330,9 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
                 items = top_menu.get("menuItems") if isinstance(top_menu, dict) else None
                 if not isinstance(items, list) or not items:
                     errors.append(
-                        f"extension.json 'headerMenus.{ctx_name}[{idx}]' must define non-empty 'menuItems' (EasyEDA Pro top-level header menus do not trigger registerFn directly)"
+                        f"extension.json 'headerMenus.{ctx_name}[{idx}]' must define non-empty "
+                        "'menuItems' (EasyEDA Pro top-level header menus do not trigger "
+                        "registerFn directly)"
                     )
 
     if not entry_js_path.is_file():
@@ -316,15 +348,7 @@ def validate_extension_dir(ext_dir: Path) -> dict[str, object]:
         errors.append(f"Missing iframe HTML: {iframe_html_path}")
     else:
         html_text = iframe_html_path.read_text(encoding="utf-8")
-        external_urls = [
-            url for url in URL_RE.findall(html_text) if not _is_allowed_iframe_url(url)
-        ]
-        if external_urls:
-            errors.append(
-                f"iframe/index.html contains forbidden external URLs: {external_urls[:5]}"
-            )
-        if "window.parent.eda" in html_text:
-            errors.append("iframe/index.html must use global `eda`, never `window.parent.eda`")
+        errors.extend(iframe_validation_errors(html_text))
 
     for aux_name in ("task_module.js", "hot_update.js"):
         aux_path = ext_dir / aux_name
@@ -364,8 +388,15 @@ def build_skills_mcp_zip_bytes(repo_root: Path, version: str) -> bytes | None:
             rel = md_file.relative_to(repo_root).as_posix()
             szf.writestr(rel, md_file.read_bytes())
         server_json_path = repo_root / "server.json"
+        http_transport = {"type": "streamable-http", "url": "http://127.0.0.1:49620/mcp"}
         if server_json_path.is_file():
-            szf.writestr("mcp/server.json", server_json_path.read_bytes())
+            descriptor = server_json_path.read_bytes()
+            szf.writestr("mcp/server.json", descriptor)
+            http_transport = next(
+                pkg["transport"]
+                for pkg in json.loads(descriptor)["packages"]
+                if pkg["transport"]["type"] == "streamable-http"
+            )
         stdio_cfg = {
             "mcpServers": {
                 "eprjphys": {
@@ -374,14 +405,7 @@ def build_skills_mcp_zip_bytes(repo_root: Path, version: str) -> bytes | None:
                 }
             }
         }
-        http_cfg = {
-            "mcpServers": {
-                "eprjphys": {
-                    "type": "streamable-http",
-                    "url": "http://127.0.0.1:49620/mcp",
-                }
-            }
-        }
+        http_cfg = {"mcpServers": {"eprjphys": http_transport}}
         codex_toml = (
             "[mcp_servers.eprjphys]\n"
             'command = "eprjphys"\n'
@@ -399,6 +423,44 @@ def build_skills_mcp_zip_bytes(repo_root: Path, version: str) -> bytes | None:
     return buf.getvalue()
 
 
+def project_engine_version(repo_root: Path) -> str:
+    """Read the release version owned by the Python project."""
+    with (repo_root / "pyproject.toml").open("rb") as stream:
+        version = tomllib.load(stream)["project"]["version"]
+    if not re.fullmatch(r"[0-9][0-9A-Za-z._+]*", version):
+        raise ValueError(f"Invalid engine version: {version!r}")
+    return version
+
+
+def validate_engine_wheel(data: bytes, version: str) -> None:
+    """Check the packaged metadata as well as the external filename."""
+    dist = f"eprjphys-{version}.dist-info"
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            metadata = BytesParser().parsebytes(archive.read(f"{dist}/METADATA"), headersonly=True)
+            wheel = BytesParser().parsebytes(archive.read(f"{dist}/WHEEL"), headersonly=True)
+            if (
+                metadata["Name"] == "eprjphys"
+                and metadata["Version"] == version
+                and metadata["Requires-Python"] == ">=3.11"
+                and wheel["Root-Is-Purelib"] == "true"
+                and wheel.get_all("Tag") == ["py3-none-any"]
+                and "eprjphys/__init__.py" in archive.namelist()
+            ):
+                return
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise ValueError("Missing or corrupt engine wheel metadata") from exc
+    raise ValueError(f"Expected universal engine wheel metadata for {version}, Python >=3.11")
+
+
+def prepare_extension(ext_dir: Path) -> int:
+    root = ext_dir.resolve().parent
+    checker = root / "scripts/check_versions.py"
+    if checker.is_file():
+        runpy.run_path(str(checker))["check_versions"](root)
+    return run_iframe_build_check(ext_dir, rebuild=True)
+
+
 def build_eext(
     ext_dir: Path,
     output_path: Path,
@@ -409,6 +471,8 @@ def build_eext(
     private_key_path: Path | None = None,
     minify: bool = True,
     embed_wheel: Path | None = None,
+    engine_version: str | None = None,
+    prepared: bool = False,
     embed_skills_mcp: bool = True,
     max_size_bytes: int | None = MAX_EEXT_SIZE_BYTES,
 ) -> Path:
@@ -419,6 +483,8 @@ def build_eext(
     official public key is the build labeled ``release``; otherwise it is forcibly labeled ``dev``.
     """
     ext_dir = ext_dir.resolve()
+    if not prepared:
+        prepare_extension(ext_dir)
     manifest = validate_extension_dir(ext_dir)
     if precheck:
         run_iframe_build_check(ext_dir)
@@ -464,18 +530,23 @@ def build_eext(
         else:
             raw_files.append((opt_path, opt_name))
 
-    bundle_manifest: dict[str, object] = {"version": version}
+    bundle_manifest: dict[str, object] = {"version": version, "extension_version": version}
     if embed_wheel is not None:
         import hashlib as _hashlib
 
         wheel_path = Path(embed_wheel).resolve()
         if not wheel_path.is_file():
             raise FileNotFoundError(f"Embedded backend wheel not found: {wheel_path}")
-        if wheel_path.suffix.lower() != ".whl" or not re.fullmatch(
-            r"eprjphys-[0-9A-Za-z._+-]+\.whl", wheel_path.name
+        if not re.fullmatch(
+            r"eprjphys-[0-9][0-9A-Za-z._+]*-(?:[0-9]\w*-)?[\w.]+-[\w.]+-[\w.]+\.whl",
+            wheel_path.name,
         ):
             raise ValueError(f"Invalid backend wheel filename: {wheel_path.name!r}")
+        if wheel_path.name != f"eprjphys-{version}-py3-none-any.whl":
+            raise ValueError(f"Expected the {version} universal engine, got {wheel_path.name}")
+        engine_version = version
         wheel_bytes = wheel_path.read_bytes()
+        validate_engine_wheel(wheel_bytes, version)
         wheel_sha = _hashlib.sha256(wheel_bytes).hexdigest()
         bundle_manifest.update(
             {
@@ -487,6 +558,14 @@ def build_eext(
         )
         # .whl is already DEFLATE-compressed; store directly without double-compression overhead
         extra_byte_members[f"bundle/{wheel_path.name}"] = (wheel_bytes, zipfile.ZIP_STORED)
+
+    if engine_version is None:
+        engine_version = project_engine_version(repo_root)
+    if not re.fullmatch(r"[0-9][0-9A-Za-z._+]*", engine_version):
+        raise ValueError(f"Invalid engine version: {engine_version!r}")
+    if engine_version != version:
+        raise ValueError(f"Version mismatch: extension {version}, engine {engine_version}")
+    bundle_manifest["engine_version"] = engine_version
 
     if embed_skills_mcp:
         import hashlib as _hashlib
@@ -628,6 +707,9 @@ def build_eext(
             # Strict fail-closed: any error forces dev build.
             attestation_doc = None
 
+    if errors := iframe_validation_errors(final_rendered["iframe/index.html"]):
+        raise ValueError("\n".join(errors))
+
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -645,31 +727,35 @@ def build_eext(
                 (json.dumps(attestation_doc, indent=2) + "\n").encode("utf-8"),
             )
 
-    if wm is not None and wm_payload is not None:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            _write_archive(zf)
-        wm.embed_zip_watermark(
-            buf.getvalue(),
-            output_path,
-            wm_payload,
-            watermark_png_members=(),
-            replace_seal_token=None,
-        )
-    else:
-        with zipfile.ZipFile(
-            output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-        ) as zf:
-            _write_archive(zf)
+    # A failed validation or interrupted write must leave the last good package intact.
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as temp:
+        candidate = Path(temp) / output_path.name
+        if wm is not None and wm_payload is not None:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                _write_archive(zf)
+            wm.embed_zip_watermark(
+                buf.getvalue(),
+                candidate,
+                wm_payload,
+                watermark_png_members=(),
+                replace_seal_token=None,
+            )
+        else:
+            with zipfile.ZipFile(
+                candidate, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+            ) as zf:
+                _write_archive(zf)
 
-    if max_size_bytes is not None and output_path.stat().st_size > max_size_bytes:
-        actual_mb = output_path.stat().st_size / (1024.0 * 1024.0)
-        limit_mb = max_size_bytes / (1024.0 * 1024.0)
-        raise ValueError(
-            f"Packaged .eext ({actual_mb:.2f} MiB) exceeds size budget ({limit_mb:.2f} MiB): "
-            f"{output_path}"
-        )
+        if max_size_bytes is not None and candidate.stat().st_size > max_size_bytes:
+            actual_mb = candidate.stat().st_size / (1024.0 * 1024.0)
+            limit_mb = max_size_bytes / (1024.0 * 1024.0)
+            raise ValueError(
+                f"Packaged .eext ({actual_mb:.2f} MiB) exceeds size budget ({limit_mb:.2f} MiB): "
+                f"{output_path}"
+            )
 
+        candidate.replace(output_path)
     return output_path
 
 
@@ -729,7 +815,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-embed-wheel",
         action="store_true",
-        help="Do not auto-embed the universal wheel when building default .local/runs/eprjphys.eext.",
+        help="Skip automatic wheel embedding when building .local/runs/eprjphys.eext.",
     )
     parser.add_argument(
         "--no-embed-skills",
@@ -739,10 +825,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        partials = prepare_extension(ext_dir)
         manifest = validate_extension_dir(ext_dir)
         precheck_info = ""
         if args.precheck:
-            partials = run_iframe_build_check(ext_dir)
+            if args.check_only and not args.no_minify:
+                compacted = _load_minify_module(ext_dir).minify_html(
+                    (ext_dir / "iframe/index.html").read_text("utf-8")
+                )
+                if errors := iframe_validation_errors(compacted):
+                    raise ValueError("\n".join(errors))
             pre = run_task_module_precheck(ext_dir)
             precheck_info = (
                 f" [precheck OK: abi={pre.get('abi')}, handlers={pre.get('handlerCount')}"
@@ -761,7 +853,7 @@ def main(argv: list[str] | None = None) -> int:
             and not args.no_embed_wheel
             and args.output.resolve() == default_out.resolve()
         ):
-            ver = str(manifest.get("version") or "").strip()
+            ver = project_engine_version(ext_dir.parent)
             auto_whl = default_out.parent / f"eprjphys-{ver}-py3-none-any.whl"
             if auto_whl.is_file():
                 wheel_to_embed = auto_whl
@@ -770,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
             ext_dir,
             args.output,
             build_stamp=args.build_stamp,
-            precheck=False,  # already executed above when args.precheck is True
+            prepared=True,
             watermark_channel=args.watermark_channel,
             private_key_path=args.sign_key,
             minify=not args.no_minify,

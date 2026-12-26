@@ -17,10 +17,10 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const read = path => fs.readFileSync(path, 'utf8');
 const js = name => read('iframe/src/js/' + name + '.js');
-const boot = js('boot');
 const template = read('iframe/src/index.tpl.html');
-assert.ok(template.replaceAll('\r','').includes(
-  '@@task-module\n@@hot-update\n@@include js/task_runtime.js'));
+const bindings = template.replaceAll('\r','').split('\n').filter(line =>
+  ['@@task-module', '@@hot-update', '@@include js/task_runtime.js'].includes(line));
+assert.deepEqual(bindings, ['@@task-module', '@@hot-update', '@@include js/task_runtime.js']);
 const nodes = {};
 const eda = {sys_ClientUrl: {},
   sch_ManufactureData: {getNetlistFile: async () => ({tag: 'fallback'})}};
@@ -30,15 +30,13 @@ const ctx = vm.createContext({
   document: {addEventListener() {}, getElementById(id) {return nodes[id] ||= {style:{}};}},
 });
 const bundle = read('task_module.js');
-const board = js('physics_board');
 vm.runInContext([
+  js('bridge_protocol'),
   js('core_state'), js('vault_security'),
-  js('bridge_client'), js('physics_pinout'), js('physics_widen'),
-  board.slice(board.indexOf('  async function beginCanvasWrite('),
-    board.indexOf('  let canvasTimer;')),
+  js('bridge_client'), js('physics_pinout'), js('feature_flags'), js('physics_widen'),
+  js('canvas_write'),
   bundle, read('hot_update.js'),
-  js('task_runtime'), boot.slice(boot.indexOf('  function engineVersionMismatch('),
-    boot.indexOf('  // Initial theme,')),
+  js('task_runtime'), js('engine_version'), js('build_trust'),
   'state.connected = true; globalThis.testState = state;',
 ].join('\n'),ctx);
 
@@ -66,9 +64,9 @@ async function main() {
   assert.match(nodes.cfgBuildTrustDetail.textContent, /版本不匹配/);
   assert.match(nodes.cfgBuildVersionText.textContent, /0\.3\.9/);
   assert.equal(nodes.cfgBuildChannelBadge.className,'pill warn');
-  state.engineVersion = vm.runInContext('EXT_EFFECTIVE_VERSION', ctx);
+  state.engineVersion = '0.4.1-dev';
   ctx.renderBuildTrustUi();
-  assert.doesNotMatch(nodes.cfgBuildTrustDetail.textContent, /不匹配/);
+  assert.match(nodes.cfgBuildTrustDetail.textContent, /引擎版本兼容/);
   const rev = publish(`
     eprjphysTaskModule.handlers['/bridge/eprjphys/read-project-pinout'] = async () =>
       eda.pinout ? {ok:true, eda_netlist:{tag:'updated'}} : {ok:false};

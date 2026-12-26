@@ -52,6 +52,7 @@
       escapeHtml(key) + '">' + escapeHtml(label) + '</span>';
 
   // Only match interface labels. Never rewrite user data, network names or controls.
+  /** @type {Array<[RegExp, string]>} */
   const studyTerms = [
     [/^均衡$/,'eq'], [/Sdd21/i,'sdd21'], [/Sdd11/i,'sdd11'], [/Scd21/i,'scd21'], [/Sdc21/i,'sdc21'],
     [/奈奎斯特/,'nyquist'], [/眼高/,'eye_h'], [/眼宽|^UI$/,'eye_w'], [/PDA/,'pda'],

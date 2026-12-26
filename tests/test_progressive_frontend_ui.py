@@ -417,6 +417,7 @@ def test_rail_batches_render_immediately_rank_and_do_not_steal_tab() -> None:
     assert.equal(state.railScanRunning,false);
     """,
         "physics_analysis",
+        "feature_flags",
         "physics_widen",
         "physics_inspector",
     )

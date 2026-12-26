@@ -348,6 +348,7 @@ select optgroup {
   flex-shrink: 0;
 }
 
+.eds-ctx-chip[hidden] { display: none; }
 .eds-ctx-chip.clickable {
   cursor: pointer;
 }
@@ -1343,6 +1344,11 @@ dialog > .eds-dialog-banner {
   border: 1px solid var(--border-seam);
   border-left-width: 3px;
   border-radius: var(--radius);
+}
+
+/* Keep the accent tint opaque while waiting for a host response. */
+dialog > .eds-dialog-banner.info {
+  background: linear-gradient(var(--accent-subtle), var(--accent-subtle)) var(--bg-dialog);
 }
 
 /* ===== Large Project Performance Mode Status Pill & Confirmation Modal ===== */
