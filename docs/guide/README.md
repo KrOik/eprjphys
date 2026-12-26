@@ -86,7 +86,7 @@ hero:
 
 ### 十三、物理预检
 
-[13.1 电源轨工况](/physics/rail-condition-bar) · [13.2 高级求解参数](/physics/advanced-solver-params) · [13.3 物理场热图](/physics/heatmap-and-layers) · [13.4 问题总览](/physics/tab-overview) · [13.5 全板电源扫描](/physics/tab-all-rails)
+[13.1 电源轨工况](/physics/rail-condition-bar) · [13.2 高级求解参数](/physics/advanced-solver-params) · [13.3 物理场热图](/physics/heatmap-and-layers) · [13.4 问题总览](/physics/tab-overview) · [13.5 全板电源扫描](/physics/tab-all-rails) · [13.6 发热源与结温分析](/physics/thermal-study)
 
 ### 十四、载流能力
 

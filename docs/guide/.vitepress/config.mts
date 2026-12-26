@@ -63,6 +63,7 @@ export default defineConfig({
         text: '物理分析',
         items: [
           { text: '物理预检与电热分析', link: '/physics/heatmap-and-layers' },
+          { text: '发热源与结温分析', link: '/physics/thermal-study' },
           { text: '电源完整性', link: '/power-integrity/modal-and-hydrate' },
           { text: '信号完整性', link: '/signal-integrity/impedance-tables' },
           { text: '地回流与噪声分析', link: '/gnd-return/controls-and-sweep' },
