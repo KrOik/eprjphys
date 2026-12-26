@@ -146,7 +146,7 @@ def add_live_command_parsers(
         reg = catalog.get(cmd.mcp)
         if reg is None:
             continue
-        parser = groups[cmd.domain].add_parser(cmd.action, help=cmd.summary)
+        parser = groups[cmd.domain].add_parser(cmd.action, help=cmd.summary.replace("%", "%%"))
         arg_keys: list[str] = []
         add_engine_args(parser, live=True)
 
@@ -166,7 +166,9 @@ def add_live_command_parsers(
             }
             desc = prop.get("description")
             if isinstance(desc, str) and desc:
-                options["help"] = desc
+                # MCP descriptions are literal. argparse applies %-interpolation
+                # when rendering help, including units such as impedance (%).
+                options["help"] = desc.replace("%", "%%")
 
             prop_type = prop.get("type")
             if prop_type == "boolean":

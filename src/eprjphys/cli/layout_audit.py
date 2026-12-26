@@ -21,6 +21,10 @@ from eprjphys.solvers.layout_audit import SCHEMA, audit
 
 def add_arguments(parser):
     parser.add_argument("board", type=Path)
+    parser.add_argument(
+        "--drc-count", type=int, action="append", dest="drc_counts",
+        help="Repeat in time order for one repair target under identical rules. Advice only.",
+    )
     parser.add_argument("--baseline", type=Path, help="Earlier layout-audit JSON for this circuit")
     parser.add_argument(
         "--candidate",
@@ -260,6 +264,12 @@ def _report(args):
         result["status"] = result["gate"]["status"]
     else:
         result["gate"] = dict(status="unchecked", reason="run --gate before handoff")
+    if reports or args.drc_counts is not None:
+        from eprjphys.solvers.layout_recovery import review_iteration
+
+        result["recovery"] = review_iteration(
+            result, reports[0] if args.baseline else None, drc_counts=args.drc_counts
+        )
     if native_audit.sha256(path) != digest or (
         args.gate and inputs != layout_gate.project_hashes(path, args.sheet)
     ):
