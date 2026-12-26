@@ -145,7 +145,16 @@ def _area(points):
     return float(sh.polygonize(sh.get_parts(edges)).area)
 
 
-def evaluate(ctx, quality, *, loops=(), max_stretch=None, max_length=None, max_area=None):
+def evaluate(
+    ctx,
+    quality,
+    *,
+    loops=(),
+    max_stretch=None,
+    max_length=None,
+    max_area=None,
+    include_inferred=True,
+):
     for n in (max_stretch, max_length, max_area):
         if n is not None and (not math.isfinite(n) or n <= 0):
             raise ValueError("positive finite loop limits required")
@@ -154,7 +163,8 @@ def evaluate(ctx, quality, *, loops=(), max_stretch=None, max_length=None, max_a
     out = []
     seen = set()
     cache = {}
-    for kind, pairs in [*_explicit(ctx, loops), *_discover(ctx, quality)]:
+    inferred = _discover(ctx, quality) if include_inferred else ()
+    for kind, pairs in [*_explicit(ctx, loops), *inferred]:
         refs = [_id(p) for pair in pairs for p in pair]
         key = tuple(refs)
         if key in seen:

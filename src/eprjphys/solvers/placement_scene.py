@@ -423,6 +423,9 @@ class LocalScene:
                 for kind, values in nearby.items()
             },
             keepout_intersections=_limited(keepouts, self.limit),
+            placement_prohibitions=sum(
+                self.index.board.keepouts[k["index"]].blocks_placement for k in keepouts
+            ),
             same_net_contacts=_limited(contacts, self.limit),
             copper_flags=_limited(conflicts, self.limit),
         )

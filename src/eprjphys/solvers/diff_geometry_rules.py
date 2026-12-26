@@ -77,6 +77,7 @@ from eprjphys.solvers.impedance import (
     detect_differential_pairs,
     detect_topology_diff_pairs,
 )
+from eprjphys.solvers.padcheck_2d import pad_copper_polygon
 from eprjphys.solvers.si_crosstalk import scan_crosstalk
 
 SI_DIFF_WIDTH_UNIFORMITY: str = "SI_DIFF_WIDTH_UNIFORMITY"
@@ -370,6 +371,17 @@ def _detect_all_diff_pairs(board: BoardGeometry) -> list[tuple[str, str, str]]:
     taken = {n for _, p, q in pairs for n in (p, q)}
     pairs.extend(detect_topology_diff_pairs(board, lines, taken))
     return pairs
+
+
+def with_declared_pairs(
+    board: BoardGeometry, declared: Sequence[tuple[str, str, str]]
+) -> list[tuple[str, str, str]]:
+    """Keep explicit routing mates and include unrelated pairs as potential aggressors."""
+    bound = {net for _, p, n in declared for net in (p, n)}
+    return [
+        *declared,
+        *(entry for entry in _detect_all_diff_pairs(board) if bound.isdisjoint(entry[1:])),
+    ]
 
 
 def _fast_and_paired_nets(board, pairs):
@@ -2248,7 +2260,7 @@ def _check_xtal_proximity(
         return [], xtal_ref_names, xtal_net_names
 
     # Build source geometries:
-    # (source_label, refdes_or_none, source_net_or_none, layer_or_none, geom)
+    # (source label, component, net, physical terminal, XY projection)
     sources: list[tuple[str, str | None, str | None, str | None, Any]] = []
     for ref, body, _ in xtal_comps:
         sources.append((ref, ref, None, None, body))
@@ -2258,11 +2270,13 @@ def _check_xtal_proximity(
             line = LineString([t.start_mm, t.end_mm]).buffer(
                 0.5 * max(t.width_mm, 0.05), cap_style="round"
             )
-            sources.append((t.net, None, t.net, t.layer, line))
+            sources.append((t.net, None, t.net, None, line))
     for p in board.pads:
         if p.net in xtal_nets and not p.is_placeholder:
-            circ = Point(p.x_mm, p.y_mm).buffer(_pad_radius(p))
-            sources.append((p.net, p.refdes or None, p.net, p.layer, circ))
+            geom = pad_copper_polygon(p)
+            if geom is not None:
+                terminal = f"{p.refdes}.{p.pin}" if p.refdes and p.pin else None
+                sources.append((p.net, p.refdes or None, p.net, terminal, geom))
 
     if not sources:
         return [], xtal_ref_names, xtal_net_names
@@ -2281,6 +2295,7 @@ def _check_xtal_proximity(
         victim_geom: Any,
         victim_kind: str,
         victim_ref: str | None = None,
+        src_pin: str | None = None,
     ) -> None:
         dist = float(src_geom.distance(victim_geom))
         if dist >= xtal_clearance_mm - 1e-6:
@@ -2297,7 +2312,11 @@ def _check_xtal_proximity(
             else (float(victim_geom.centroid.x), float(victim_geom.centroid.y))
         )
         ref_out = src_ref or victim_ref
-        src_desc = f"器件 {src_ref}" if src_ref else f"网络 {src_label}"
+        src_desc = (
+            f"网络 {src_net} 的焊盘 {src_pin}"
+            if src_pin
+            else f"网络 {src_net}" if src_net else f"器件 {src_ref}"
+        )
         best[key] = DiffGeometryFinding(
             rule_id=SI_XTAL_PROXIMITY,
             severity="error",
@@ -2316,7 +2335,8 @@ def _check_xtal_proximity(
                 "存在时钟辐射耦合与振荡停振风险。"
             ),
             details={
-                "source_kind": "component" if src_ref else "xtal_net",
+                "source_kind": "xtal_pad" if src_pin else "xtal_net" if src_net else "component",
+                "source_pin": src_pin,
                 "source_refdes": src_ref,
                 "source_net": src_net,
                 "victim_net": victim_net,
@@ -2343,8 +2363,11 @@ def _check_xtal_proximity(
             0.5 * max(t.width_mm, 0.05), cap_style="round"
         )
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
-            src_label, src_ref, src_net, _, src_geom = sources[int(s_idx)]
-            _record_victim(src_label, src_ref, src_net, src_geom, t.net, t.layer, v_geom, "走线")
+            src_label, src_ref, src_net, src_pin, src_geom = sources[int(s_idx)]
+            _record_victim(
+                src_label, src_ref, src_net, src_geom, t.net, t.layer, v_geom, "走线",
+                src_pin=src_pin,
+            )
 
     for p in board.pads:
         if not p.net or p.net in xtal_nets or p.is_placeholder:
@@ -2355,13 +2378,14 @@ def _check_xtal_proximity(
             continue
         if not _is_sensitive_or_hs_net(p.net, board, fast_nets):
             continue
-        v_geom = Point(p.x_mm, p.y_mm).buffer(_pad_radius(p))
+        v_geom = pad_copper_polygon(p)
+        if v_geom is None:
+            continue
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
-            src_label, src_ref, src_net, _, src_geom = sources[int(s_idx)]
-            # Skip pin-to-pin on the same IC package when source is a crystal net pad on that IC
-            if src_ref is None and p.refdes and src_net is not None:
-                # Only skip if source is a pad on the same IC; trace routing close to pin flags
-                pass
+            src_label, src_ref, src_net, src_pin, src_geom = sources[int(s_idx)]
+            # A package fixes the pin pitch. Nearby routed copper is checked separately.
+            if src_ref and src_ref == p.refdes and src_net is not None:
+                continue
             _record_victim(
                 src_label,
                 src_ref,
@@ -2372,6 +2396,7 @@ def _check_xtal_proximity(
                 v_geom,
                 "引脚",
                 victim_ref=p.refdes or None,
+                src_pin=src_pin,
             )
 
     findings = sorted(
@@ -2791,6 +2816,71 @@ def extract_si_keepout_zones(
 # ---------------------------------------------------------------------------
 # Rule 2b: SI_DIFF_ASYMMETRIC_FANOUT
 # ---------------------------------------------------------------------------
+def _fanout_contacts(positive: list[Pad], negative: list[Pad]) -> list[tuple[Pad, Pad]]:
+    """Repeated contacts need an unambiguous bank on *both* polarities."""
+    if len(positive) == len(negative) == 1:
+        return [(positive[0], negative[0])]
+
+    def banks(pads):
+        result = {}
+        for pad in pads:
+            match = re.fullmatch(r"([A-Za-z]+)[_-]?(\d+)", pad.pin.strip())
+            if not match or match[1].upper() in result:
+                return {}
+            result[match[1].upper()] = (pad, int(match[2]))
+        return result
+
+    pos, neg = banks(positive), banks(negative)
+    if not pos or pos.keys() != neg.keys():
+        return []
+    pairs = []
+    for bank in sorted(pos):
+        p, i = pos[bank]
+        n, j = neg[bank]
+        if (
+            abs(i - j) != 1
+            or not _layers_match(p.layer, n.layer, wildcard_all=True)
+            or not 0.20 <= math.hypot(p.x_mm - n.x_mm, p.y_mm - n.y_mm) <= 4.5
+        ):
+            return []
+        pairs.append((p, n))
+    return pairs
+
+
+def _repeated_pad_exit(pad, chains, contacts):
+    """A pad may lie inside a chain. Follow the side towards the remote component."""
+    center = Point(pad.x_mm, pad.y_mm)
+    land = _pad_geom(pad)
+    if pad.copper_polygons:
+        land = shapely.union_all([_copper_poly_geom(p) for p in pad.copper_polygons])
+    exits = []
+    for chain in chains:
+        for path in (chain, [(seg, b, a) for seg, a, b in reversed(chain)]):
+            for i, (seg, a, b) in enumerate(path):
+                axis = LineString([a, b])
+                if math.dist(b, center.coords[0]) < 1e-6:
+                    continue
+                if axis.distance(center) <= 1e-6:
+                    start = (pad.x_mm, pad.y_mm)
+                elif i == 0 and land.covers(Point(a)):
+                    # Keep the actual offset: snapping every start to the pad
+                    # center would hide severe off-center exits.
+                    start = a
+                else:
+                    continue
+                # Never continue through the local pad bridge if the other end
+                # of this path terminates at another pin of the same component.
+                end = path[-1][2]
+                if any(
+                    other is not pad and math.dist(end, (other.x_mm, other.y_mm)) < 1e-6
+                    for other in contacts
+                ):
+                    continue
+                exits.append([(seg, start, b), *path[i + 1 :]])
+                break
+    return exits[0] if len(exits) == 1 else None
+
+
 def _check_diff_asymmetric_fanout(
     board: BoardGeometry,
     pairs: Sequence[tuple[str, str, str]],
@@ -2844,20 +2934,33 @@ def _check_diff_asymmetric_fanout(
             n_pads = [p for p in cpads if p.net == neg_net]
             if not p_pads or not n_pads:
                 continue
-            # Match each pos_pad to its nearest same-layer neg_pad on this component
-            used_n: set[int] = set()
-            for pad_p in p_pads:
-                cand_n = [
-                    (idx, pn, math.hypot(pn.x_mm - pad_p.x_mm, pn.y_mm - pad_p.y_mm))
-                    for idx, pn in enumerate(n_pads)
-                    if idx not in used_n and _layers_match(pn.layer, pad_p.layer, wildcard_all=True)
-                ]
-                if not cand_n:
+            repeated = len(p_pads) > 1 or len(n_pads) > 1
+            contacts = _fanout_contacts(p_pads, n_pads)
+            if not contacts:
+                findings.append(
+                    DiffGeometryFinding(
+                        rule_id=SI_DIFF_ASYMMETRIC_FANOUT,
+                        severity="warning",
+                        blocking=False,
+                        net=pos_net,
+                        nets=(pos_net, neg_net),
+                        pair=pair_name,
+                        refdes=refdes,
+                        message=f"{refdes} 的 {pair_name} 重复触点无法唯一配对，请核对引脚分组。",
+                        details={
+                            "subrule": "ambiguous_pad_pairing",
+                            "pins_pos": sorted(p.pin for p in p_pads),
+                            "pins_neg": sorted(p.pin for p in n_pads),
+                        },
+                    )
+                )
+                continue
+            for pad_p, pad_n in contacts:
+                if not _layers_match(pad_p.layer, pad_n.layer, wildcard_all=True):
                     continue
-                n_idx, pad_n, p_pitch = min(cand_n, key=lambda item: item[2])
+                p_pitch = math.hypot(pad_p.x_mm - pad_n.x_mm, pad_p.y_mm - pad_n.y_mm)
                 if p_pitch < 0.20 or p_pitch > 4.5:
                     continue
-                used_n.add(n_idx)
 
                 # Resolve concrete routing layer shared by exiting traces
                 common_layers = {
@@ -2869,13 +2972,41 @@ def _check_diff_asymmetric_fanout(
                     for (n, lyr) in traces_by_net_layer
                     if n == neg_net and _pad_on_layer(pad_n, lyr)
                 }
-                for layer in sorted(common_layers):
-                    pos_segs = traces_by_net_layer[(pos_net, layer)]
-                    neg_segs = traces_by_net_layer[(neg_net, layer)]
+                for layer in sorted(common_layers) or ([pad_p.layer] if repeated else []):
+                    pos_segs = traces_by_net_layer.get((pos_net, layer), [])
+                    neg_segs = traces_by_net_layer.get((neg_net, layer), [])
                     pos_chains = _chain_segments_into_polylines(pos_segs)
                     neg_chains = _chain_segments_into_polylines(neg_segs)
-                    ch_p = _find_pad_exit_chain(pad_p, pos_chains)
-                    ch_n = _find_pad_exit_chain(pad_n, neg_chains)
+                    if repeated:
+                        ch_p = _repeated_pad_exit(pad_p, pos_chains, p_pads)
+                        ch_n = _repeated_pad_exit(pad_n, neg_chains, n_pads)
+                        if not ch_p or not ch_n:
+                            findings.append(
+                                DiffGeometryFinding(
+                                    rule_id=SI_DIFF_ASYMMETRIC_FANOUT,
+                                    severity="warning",
+                                    blocking=False,
+                                    layer=layer,
+                                    net=pos_net,
+                                    nets=(pos_net, neg_net),
+                                    pair=pair_name,
+                                    refdes=refdes,
+                                    at_mm=(pad_p.x_mm, pad_p.y_mm),
+                                    message=(
+                                        f"{refdes} 的 {pad_p.pin}/{pad_n.pin} 无法确定唯一出线，"
+                                        "请核对焊盘连接及通向主干的方向。"
+                                    ),
+                                    details={
+                                        "subrule": "ambiguous_pad_exit",
+                                        "pin_pos": pad_p.pin,
+                                        "pin_neg": pad_n.pin,
+                                    },
+                                )
+                            )
+                            continue
+                    else:
+                        ch_p = _find_pad_exit_chain(pad_p, pos_chains)
+                        ch_n = _find_pad_exit_chain(pad_n, neg_chains)
                     if not ch_p or not ch_n:
                         continue
 
@@ -3061,6 +3192,16 @@ def _check_diff_asymmetric_fanout(
 
                     mid_pad = (0.5 * (pad_p.x_mm + pad_n.x_mm), 0.5 * (pad_p.y_mm + pad_n.y_mm))
                     ideal_half_gather = max(0.0, 0.5 * gather_needed)
+                    advice = (
+                        "请核对重复触点之间的跨接、两路路径长度和汇合后的耦合。"
+                        if repeated
+                        else "应从焊盘中心同向等长直出"
+                        + (
+                            f"并按两侧各 {ideal_half_gather:.3f} mm 双侧对称 45°/圆弧聚合。"
+                            if ideal_half_gather > 0.0
+                            else "，复核与主干的连接。"
+                        )
+                    )
                     findings.append(
                         DiffGeometryFinding(
                             rule_id=SI_DIFF_ASYMMETRIC_FANOUT,
@@ -3076,9 +3217,8 @@ def _check_diff_asymmetric_fanout(
                             limit=0.0,
                             unit="mm",
                             message=(
-                                f"差分对 {pair_name} 在 {refdes} ({layer}) 焊盘出线不对称："
-                                f"{'；'.join(reasons)}；应从焊盘中心同向等长直出并按两侧各 "
-                                f"{ideal_half_gather:.3f} mm 双侧对称 45°/圆弧聚合。"
+                                f"差分对 {pair_name} 在 {refdes} {pad_p.pin}/{pad_n.pin} "
+                                f"({layer}) 焊盘出线不对称：{'；'.join(reasons)}。{advice}"
                             ),
                             details={
                                 "refdes": refdes,
@@ -3375,22 +3515,10 @@ def _is_candidate_flow_through_esd(
         return False
     if len(cpads) < 3 or len(cpads) > 16:
         return False
-    if has_esd_meta or _ESD_REF_RE.match(ref):
-        return True
-    # Generic 4..10 pin package (e.g. U3 = USBLC6-2SC6 with blank value):
-    # must have >=1 GND/power reference pin plus >=1 signal net assigned to 2 distinct pins.
-    if 4 <= len(cpads) <= 10:
-        has_ref_rail = any(
-            p.net
-            and (
-                is_ground_like_net(p.net)
-                or is_power_or_supply_net(p.net)
-                or _PWR_FEED_NET_RE.match(p.net)
-            )
-            for p in cpads
-        )
-        return has_ref_rail
-    return False
+    # A grounded IC with two pins on one net may be e.g. a transceiver
+    # whose DE and /RE need external copper. Package size and repeated nets
+    # alone cannot justify an internal link or an unrouted DRC exemption.
+    return has_esd_meta or bool(_ESD_REF_RE.match(ref))
 
 
 def detect_flow_through_esd_pairs(board: BoardGeometry) -> list[EsdPinPair]:
@@ -4081,6 +4209,59 @@ def _check_pwr_thin_feed(
 # ---------------------------------------------------------------------------
 # Rule 8: SI_TRACE_RIGHT_OR_ACUTE_ANGLE
 # ---------------------------------------------------------------------------
+def _connector_fork(segs, pads, arc_centers, vertex, min_angle, min_through, parts):
+    """Prove a three-leaf tree with two sibling contacts and one remote endpoint."""
+    if len(pads) != 3 or min_angle < 90.0 - 1e-6:
+        return None
+    if any(not p.refdes or not p.pin or not p.is_conductive for p in pads):
+        return None
+    if any(not t.editable and not t.is_arc for t in segs):
+        return None
+    chains = _chain_segments_into_polylines(segs)
+    if len(chains) != 3:
+        return None
+    axes = MultiLineString([[chain[0][1], *(b for _, _, b in chain)] for chain in chains])
+    if not axes.is_simple:
+        return None
+    arms = defaultdict(list)
+    for chain in chains:
+        if _pt_key(chain[-1][2]) == vertex:
+            chain = [(seg, b, a) for seg, a, b in reversed(chain)]
+        seg, a, b = chain[0]
+        if _pt_key(a) != vertex:
+            return None
+        end = chain[-1][2]
+        matches = [p for p in pads if math.dist((p.x_mm, p.y_mm), end) < 1e-6]
+        if len(matches) != 1:
+            return None
+        pad = matches[0]
+        arms[pad.refdes].append((pad.pin, _outgoing_unit_vec(seg, a, b, arc_centers)))
+    if sorted(map(len, arms.values())) != [1, 2]:
+        return None
+    ref = next(ref for ref, rays in arms.items() if len(rays) == 2)
+    from eprjphys.solvers.gnd_return import _is_connector_component
+
+    if any(parts[name].dnp for name in arms if name in parts):
+        return None
+    if not _is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
+        return None
+    remote = next(ref2 for ref2 in arms if ref2 != ref)
+    tx, ty = arms[remote][0][1]
+    through = {
+        pin: math.degrees(math.acos(max(-1.0, min(1.0, tx * x + ty * y))))
+        for pin, (x, y) in sorted(arms[ref])
+    }
+    if min(through.values()) < min_through - 1e-6:
+        return None
+    return {
+        "subrule": "connector_branch_review",
+        "connector": ref,
+        "remote": remote,
+        "through_angles_deg": {k: _r4(v) for k, v in through.items()},
+        "branch_angle_deg": _r4(min_angle),
+    }
+
+
 def _check_trace_right_or_acute_angle(
     board: BoardGeometry,
     *,
@@ -4090,6 +4271,7 @@ def _check_trace_right_or_acute_angle(
 ) -> list[DiffGeometryFinding]:
     """Flag 90-degree right-angle (<=95 deg interior) and acute/sharp (<120 deg) trace corners."""
     findings: list[DiffGeometryFinding] = []
+    parts = {c.refdes: c for c in board.components}
     pads_by_net: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
         if p.net and not p.is_placeholder:
@@ -4256,12 +4438,53 @@ def _check_trace_right_or_acute_angle(
                 continue
             if not vertex_has_editable[(vx, vy)] and min_interior > error_max_interior_deg:
                 continue
+            if (
+                len(unique_rays) == 3
+                and len(rays) == 3
+                and not vertex_has_tjunction[(vx, vy)]
+                and not net_vias
+                and not same_pours
+                and len(pads_by_net[net_name]) == len(net_pads)
+                and (
+                    fork := _connector_fork(
+                        segs,
+                        net_pads,
+                        arc_centers,
+                        (vx, vy),
+                        min_interior,
+                        warn_max_interior_deg,
+                        parts,
+                    )
+                )
+            ):
+                findings.append(
+                    DiffGeometryFinding(
+                        rule_id=SI_TRACE_RIGHT_OR_ACUTE_ANGLE,
+                        severity="warning",
+                        blocking=False,
+                        layer=layer,
+                        net=net_name,
+                        nets=(net_name,),
+                        at_mm=(vx, vy),
+                        measured=min_interior,
+                        unit="deg",
+                        details=fork,
+                        message=(
+                            f"{net_name} 在 {layer} 的 {fork['connector']} 双触点支路汇合，"
+                            f"臂间夹角 {min_interior:.1f}°，通向 {fork['remote']} 的两路内角均"
+                            f" ≥ {warn_max_interior_deg:.0f}°。请复核支路长度与阻抗变化。"
+                        ),
+                    )
+                )
+                continue
             is_blocking = min_interior <= error_max_interior_deg + 1e-6
             kind_zh = (
                 "锐角折弯"
                 if min_interior < 85.0
                 else ("90° 直角拐角" if is_blocking else "小钝角急转拐角")
             )
+            if len(unique_rays) > 2:
+                kind_zh = "多支路汇合处夹角过小"
             findings.append(
                 DiffGeometryFinding(
                     rule_id=SI_TRACE_RIGHT_OR_ACUTE_ANGLE,

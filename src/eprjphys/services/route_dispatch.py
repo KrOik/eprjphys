@@ -185,21 +185,21 @@ def gateway_actions(patches: list[dict], document: str | None = None) -> list[di
     return actions
 
 
-def prepare_execution(
+def execution_receipt(
     out: dict, args: Mapping[str, Any], board_ref: str, digest: str | None
-) -> list[dict]:
-    """Return only panel candidates for handle minting. Gateway never receives handles."""
+) -> dict:
+    """Identify a preview's source even if there is no executable change."""
     writer = args.get("writer", "panel")
-    patches = out.pop("patches", []) or []
     reserved = set(args.get("nets") or ())
+    reserved.update(out.get("target_nets") or ())
     for span in (*(args.get("spans") or ()), *(out.get("spans") or ())):
         reserved.update(span.get("nets") or ())
-    for patch in patches:
+    for patch in out.get("patches") or ():
         params = patch.get("params") or {}
         for copper in (*params.get("tracks_mm", ()), *params.get("vias_mm", ())):
             if copper.get("net"):
                 reserved.add(copper["net"])
-    execution = out["execution"] = {
+    return {
         "writer": writer,
         "state": "blocked",
         "committed": False,
@@ -209,7 +209,31 @@ def prepare_execution(
         "automatic_fallback": False,
         "reserved_nets": sorted(reserved),
     }
+
+
+def prepare_execution(
+    out: dict, args: Mapping[str, Any], board_ref: str, digest: str | None
+) -> list[dict]:
+    """Return only panel candidates for handle minting. Gateway never receives handles."""
+    execution = out["execution"] = execution_receipt(out, args, board_ref, digest)
+    writer = execution["writer"]
+    patches = out.pop("patches", []) or []
     if out.get("status") != "planned" or not out.get("rule_check_passed", False) or not patches:
+        # A geometric path may exist while the physical rule check rejects it.
+        # The public result describes what the selected writer can actually use.
+        if out.get("status") == "planned":
+            out["topology_status"] = "planned"
+            out["status"] = "blocked"
+        if not out.get("blocked_reason"):
+            finding = next(
+                (f for f in out.get("rule_check_findings") or () if f.get("blocking")), {}
+            )
+            out["blocked_reason"] = finding.get("rule_id") or (
+                "Route rule check failed." if not out.get("rule_check_passed")
+                else "No complete executable route."
+            )
+        out["rule_check_passed"] = False
+        execution["reason"] = out["blocked_reason"]
         return []
     execution["batch_id"] = uuid.uuid4().hex
     if writer == "gateway":
@@ -217,7 +241,7 @@ def prepare_execution(
             actions = gateway_actions(patches, args.get("target_document_uuid"))
         except ValueError as exc:
             out.pop("meander_plan", None)
-            out.update(status="blocked", blocked_reason=str(exc))
+            out.update(status="blocked", blocked_reason=str(exc), rule_check_passed=False)
             execution["reason"] = "unsupported_gateway_operation"
             return []
         execution.update(
@@ -245,6 +269,8 @@ def prepare_execution(
         }
     # Replanning after a confirmed rollback must preserve the preview's original constraints.
     patches[0]["_route_batch"]["request"] = routing_args(args)
+    # The empty list is significant: no equalization was requested for this batch.
+    patches[0]["_route_batch"]["equal_groups"] = out.get("equal_groups") or []
     return patches
 
 

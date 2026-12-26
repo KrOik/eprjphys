@@ -17,7 +17,6 @@ from typing import Any
 import shapely as shp
 from shapely.geometry import Polygon
 
-from eprjphys.core.capacitor_derating import capacitor_properties
 from eprjphys.core.ir import (
     BoardGeometry,
     CopperPolygon,
@@ -27,6 +26,7 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.core.net_classification import is_ground_like_net
+from eprjphys.core.passive_fields import matches_capacitor_site
 from eprjphys.patching.corridor import Scene, _on_layer
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.line_edits import is_line_plan, parse_routes, same_line
@@ -261,7 +261,7 @@ def _apply_mlcc(board: BoardGeometry, patch: AdditivePatch) -> str | None:
         p.get("component_id") != old.component_id
         or old.value != p.get("original_value")
         or p.get("action") != ("populate" if old.dnp else "replace")
-        or capacitor_properties(old)[2] != p.get("package")
+        or not matches_capacitor_site(old, p.get("package"))
         or len(pads) != 2
         or {q.net for q in pads} != {patch.net, p.get("gnd_net")}
         or not all(p.get(k) for k in ("mpn", "manufacturer", "value", "dielectric", "rated_v"))

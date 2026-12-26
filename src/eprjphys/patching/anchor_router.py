@@ -32,9 +32,11 @@ from eprjphys.core.ir import BoardGeometry, Pad, Point2D, Via
 from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.patching.anchor_geometry import (
     _compute_diff_impedance,
+    _grid_dimension,
     _is_repourable_gnd_polygon,
     _solve_diff_width,
 )
+from eprjphys.patching.anchor_landings import span_layer as resolve_span_layer
 from eprjphys.patching.corridor import Feature, Scene, _on_layer, _region
 from eprjphys.patching.meander_planner import (
     MeanderConfig,
@@ -51,6 +53,7 @@ from eprjphys.solvers.diff_geometry_rules import (
     EsdPinPair,
     detect_flow_through_esd_pairs,
     evaluate_diff_geometry_rules,
+    with_declared_pairs,
 )
 from eprjphys.solvers.impedance import (
     _resolve_layer_transmission_geometry,
@@ -557,9 +560,10 @@ def resolve_span_geometry(
             width_mm = (
                 max(min_w, min(1.5, float(solved))) if solved is not None else max(min_w, 0.20)
             )
-        width_mm, gap_mm = round(width_mm, 4), round(gap_mm, 4)
+        width_mm = _grid_dimension(width_mm, min_w)
+        gap_mm = _grid_dimension(gap_mm, min_clr)
         computed_z = _compute_diff_impedance(geom, width_mm, gap_mm, constraints.coplanar_gap_mm)
-        return round(width_mm, 4), round(gap_mm, 4), target_z, computed_z
+        return width_mm, gap_mm, target_z, computed_z
 
     # Single-ended / multi-bit bus
     target_z = constraints.target_impedance_ohm
@@ -577,8 +581,9 @@ def resolve_span_geometry(
         if constraints.gap_mm is not None and constraints.gap_mm > 0.0
         else max(min_clr, round(width_mm * 1.5, 4), 0.20)
     )
+    width_mm = _grid_dimension(width_mm, min_w)
     computed_z = _compute_se_impedance(geom, width_mm)
-    return round(width_mm, 4), round(gap_mm, 4), target_z, computed_z
+    return width_mm, _grid_dimension(gap_mm, min_clr), target_z, computed_z
 
 
 # ---------------------------------------------------------------------------
@@ -593,6 +598,10 @@ class _ResolvedDiffEndpoint:
     anchor: AnchorNode | None = None
     esd_refdes: str | None = None
 
+    @property
+    def pads(self) -> tuple[Pad, ...]:
+        return tuple(p for p in (self.pad_p, self.pad_n) if p is not None)
+
 
 @dataclass(slots=True)
 class _ResolvedSeEndpoint:
@@ -601,6 +610,10 @@ class _ResolvedSeEndpoint:
     pads_by_net: dict[str, Pad] = field(default_factory=dict)
     anchor: AnchorNode | None = None
     esd_refdes: str | None = None
+
+    @property
+    def pads(self) -> tuple[Pad, ...]:
+        return tuple(self.pads_by_net.values())
 
 
 def _all_board_nets(board: BoardGeometry) -> list[str]:
@@ -622,10 +635,8 @@ def _all_board_nets(board: BoardGeometry) -> list[str]:
 
 
 def _find_pad_for_pin(board: BoardGeometry, refdes: str, pin: str) -> Pad | None:
-    for p in board.pads:
-        if p.refdes == refdes and str(p.pin) == pin:
-            return p
-    return None
+    hits = [p for p in board.pads if p.refdes == refdes and str(p.pin) == pin]
+    return hits[0] if len(hits) == 1 else None
 
 
 def _select_esd_pad(
@@ -654,9 +665,7 @@ def _explicit_pair_pads(board: BoardGeometry, endpoint: str) -> tuple[Pad, Pad] 
     b = _find_pad_for_pin(board, ref, second)
     if a is None or b is None or a is b or a.net == b.net:
         return None
-    if a.layer != b.layer and all(
-        p.layer and p.layer.lower() not in ("*", "all", "multilayer") for p in (a, b)
-    ):
+    if a.layer != b.layer and not (a.drill_mm or b.drill_mm):
         return None
     return a, b
 
@@ -765,6 +774,8 @@ def _resolve_diff_endpoint(
     p_pads = [p for p in board.pads if p.refdes == ep_str and p.net == pos_net]
     n_pads = [p for p in board.pads if p.refdes == ep_str and p.net == neg_net]
     if p_pads and n_pads:
+        if (len(p_pads) > 1 or len(n_pads) > 1) and any(p.drill_mm for p in (*p_pads, *n_pads)):
+            return None
         # Pick closest pair (and closest to toward_pt if multiple pairs exist)
         best_pair: tuple[Pad, Pad] | None = None
         best_score = math.inf
@@ -815,16 +826,16 @@ def _resolve_se_endpoint(
     if "." in ep_str:
         refdes, pin = ep_str.split(".", 1)
         pad = _find_pad_for_pin(board, refdes.strip(), pin.strip())
-        if pad is not None:
+        if pad is not None and len(nets) == 1 and are_same_assigned_net(pad.net, nets[0]):
             layer = (
                 pad.layer
                 if pad.layer and pad.layer.lower() not in ("*", "all", "multilayer")
                 else None
             )
-            pads_map = {pad.net: pad} if pad.net else ({nets[0]: pad} if nets else {})
             return _ResolvedSeEndpoint(
-                center_mm=(pad.x_mm, pad.y_mm), layer=layer, pads_by_net=pads_map
+                center_mm=(pad.x_mm, pad.y_mm), layer=layer, pads_by_net={pad.net: pad}
             )
+        return None
 
     pads_by_net: dict[str, Pad] = {}
     esd_ref: str | None = None
@@ -838,10 +849,12 @@ def _resolve_se_endpoint(
                 continue
         cands = [p for p in board.pads if p.refdes == ep_str and p.net == net]
         if cands:
+            if len(cands) > 1 and any(p.drill_mm for p in cands):
+                return None
             if toward_pt is not None and len(cands) > 1:
                 cands.sort(key=lambda p: math.hypot(p.x_mm - toward_pt[0], p.y_mm - toward_pt[1]))
             pads_by_net[net] = cands[0]
-    if pads_by_net:
+    if pads_by_net and set(pads_by_net) == set(nets):
         pts = [(p.x_mm, p.y_mm) for p in pads_by_net.values()]
         center = (sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts))
         first_pad = next(iter(pads_by_net.values()))
@@ -862,11 +875,53 @@ def _resolve_se_endpoint(
 # ---------------------------------------------------------------------------
 # Symmetric differential pad fanout (SI_DIFF_ASYMMETRIC_FANOUT compliant)
 # ---------------------------------------------------------------------------
+def _normal_lead(pad_p: Pad, pad_n: Pad) -> float:
+    smallest = min(
+        pad_p.width_mm or 0.3,
+        pad_p.height_mm or 0.3,
+        pad_n.width_mm or 0.3,
+        pad_n.height_mm or 0.3,
+    )
+    return max(0.35, 0.65 * smallest)
+
+
+def _opposed_leads(
+    start: _ResolvedDiffEndpoint, end: _ResolvedDiffEndpoint, pitch: float, width: float
+) -> tuple[float | None, float | None]:
+    """Fit both 45-degree gathers between facing pad banks without folding back.
+
+    Keep the drill clear of the bend. Leave a straight portion between gathers,
+    and let the ordinary copper, angle and impedance checks judge the candidate.
+    """
+    original = (None, None)
+    span = math.dist(start.center_mm, end.center_mm)
+    if span < 1e-4 or len(start.pads) != 2 or len(end.pads) != 2:
+        return original
+    dx = (end.center_mm[0] - start.center_mm[0]) / span
+    dy = (end.center_mm[1] - start.center_mm[1]) / span
+    room = span - width / 2
+    required, margins = [], []
+    for a, b in (start.pads, end.pads):
+        x, y = b.x_mm - a.x_mm, b.y_mm - a.y_mm
+        if abs(x * dx + y * dy) > 1e-5:
+            return original
+        room -= abs(math.hypot(x, y) - pitch) / 2
+        minimum = max(width, a.drill_mm or 0, b.drill_mm or 0) / 2
+        required.append(minimum)
+        margins.append(max(0.0, _normal_lead(a, b) - minimum))
+    free = room - sum(required)
+    if free < 0 or free >= sum(margins):
+        return original
+    scale = free / sum(margins)
+    return required[0] + scale * margins[0], required[1] + scale * margins[1]
+
+
 def _build_symmetric_diff_fanout(
     pad_p: Pad,
     pad_n: Pad,
     toward_pt: Point2D,
     coupled_pitch_mm: float,
+    lead_mm: float | None = None,
 ) -> tuple[list[Point2D], list[Point2D], Point2D, Point2D]:
     """Build strictly symmetric pad-center exit + two-sided 45-deg gather.
 
@@ -885,16 +940,7 @@ def _build_symmetric_diff_fanout(
     if (toward_pt[0] - mid[0]) * fwd_x + (toward_pt[1] - mid[1]) * fwd_y < 0.0:
         fwd_x, fwd_y = -fwd_x, -fwd_y
 
-    min_dim = max(
-        0.15,
-        min(
-            float(pad_p.width_mm) or 0.3,
-            float(pad_p.height_mm) or 0.3,
-            float(pad_n.width_mm) or 0.3,
-            float(pad_n.height_mm) or 0.3,
-        ),
-    )
-    stub_len = max(0.35, 0.65 * min_dim)
+    stub_len = lead_mm if lead_mm is not None else _normal_lead(pad_p, pad_n)
     half_gather = 0.5 * (p_pitch - coupled_pitch_mm)
 
     p1 = (px + stub_len * fwd_x, py + stub_len * fwd_y)
@@ -2119,6 +2165,8 @@ def _plan_once(
     bottlenecks: list[BottleneckGradient] = []
     routed_nets_all: set[str] = set()
     diff_pairs_meta: dict[str, dict[str, Any]] = {}
+    pair_assignments: dict[str, tuple[str, str]] = {}
+    assigned_mates: dict[str, str] = {}
     span_ledgers: list[dict[str, Any]] = []
 
     for span in spans_to_route:
@@ -2154,18 +2202,44 @@ def _plan_once(
 
         if eff_pair and (not is_diff or (eff_nets and set(resolved_nets) != set(eff_nets))):
             resolved_nets = ()
-        if not resolved_nets:
+        if is_diff and resolved_nets and pair_name:
+            p, n = resolved_nets
+            if (
+                pair_assignments.get(pair_name.casefold(), (p, n)) != (p, n)
+                or assigned_mates.get(p, n) != n
+                or assigned_mates.get(n, p) != p
+            ):
+                resolved_nets = ()
+            else:
+                pair_assignments[pair_name.casefold()] = (p, n)
+                assigned_mates.update({p: n, n: p})
+        needs_pair = (
+            not is_diff
+            and len(resolved_nets) == 2
+            and any(
+                isinstance(ep, str)
+                and ("," in ep or "|" in ep or "/" in ep)
+                and ep not in anchor_map
+                for ep in (span.start_endpoint, span.end_endpoint)
+            )
+        )
+        if not resolved_nets or needs_pair:
             span_reports.append(
                 SpanReport(
                     span_id=span.span_id,
                     role=span.role,
-                    nets=(),
+                    nets=resolved_nets,
                     layer=default_layer,
                     status="blocked",
                     width_mm=0.2,
                     tune_allowed=span.constraints.tune_allowed,
                     lock=span.constraints.lock,
-                    blocked_reason="Unable to resolve target nets or differential pair for span.",
+                    differential=needs_pair,
+                    blocked_reason=(
+                        "Explicit paired pads need a pair name (--pair) and two nets."
+                        if needs_pair
+                        else "Unable to resolve target nets or differential pair for span."
+                    ),
                 )
             )
             continue
@@ -2257,24 +2331,9 @@ def _plan_once(
                 )
                 continue
 
-            span_layer = (
-                (via_nodes[0].layer if via_nodes else None)
-                or ep_start.layer
-                or ep_end.layer
-                or default_layer
+            span_layer, layer_error = resolve_span_layer(
+                working_board, ep_start, ep_end, via_nodes, default_layer
             )
-            current_layer = ep_start.layer or span_layer
-            layer_error = None
-            for node in via_nodes:
-                if node.layer != current_layer:
-                    layer_error = (
-                        f"Anchor {node.node_id} is on {node.layer}, expected {current_layer}."
-                    )
-                    break
-                if node.kind == "via_pair" and node.via_to_layer:
-                    current_layer = node.via_to_layer
-            if ep_end.layer and ep_end.layer != current_layer:
-                layer_error = f"Need via_pair from {current_layer} to {ep_end.layer}."
             if ep_start.center_mm == ep_end.center_mm and not via_nodes:
                 layer_error = "Start and end coincide. Select distinct endpoints."
             if layer_error:
@@ -2287,6 +2346,8 @@ def _plan_once(
                         status="blocked",
                         width_mm=0.0,
                         differential=True,
+                        tune_allowed=span.constraints.tune_allowed,
+                        lock=span.constraints.lock,
                         blocked_reason=layer_error,
                     )
                 )
@@ -2323,11 +2384,16 @@ def _plan_once(
             end_fwd: Point2D | None = None
             p_side_start = 1.0
             p_side_end = 1.0
+            start_lead, end_lead = (
+                (None, None)
+                if via_nodes
+                else _opposed_leads(ep_start, ep_end, coupled_pitch, width_mm)
+            )
 
             if ep_start.pad_p is not None and ep_start.pad_n is not None:
                 tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else ep_end.center_mm
                 start_p_fan, start_n_fan, start_c, start_fwd = _build_symmetric_diff_fanout(
-                    ep_start.pad_p, ep_start.pad_n, tgt, coupled_pitch
+                    ep_start.pad_p, ep_start.pad_n, tgt, coupled_pitch, start_lead
                 )
                 # Left normal of start_fwd is (-fwd_y, fwd_x)
                 lnx, lny = -start_fwd[1], start_fwd[0]
@@ -2339,7 +2405,7 @@ def _plan_once(
             if ep_end.pad_p is not None and ep_end.pad_n is not None:
                 tgt = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
                 end_p_fan, end_n_fan, end_c, end_fwd = _build_symmetric_diff_fanout(
-                    ep_end.pad_p, ep_end.pad_n, tgt, coupled_pitch
+                    ep_end.pad_p, ep_end.pad_n, tgt, coupled_pitch, end_lead
                 )
                 # End fanout points *toward* start_c, so forward along the span is -end_fwd
                 efx, efy = -end_fwd[0], -end_fwd[1]
@@ -2808,12 +2874,24 @@ def _plan_once(
                 )
                 continue
 
-            span_layer = (
-                (via_nodes[0].layer if via_nodes else None)
-                or ep_start_se.layer
-                or ep_end_se.layer
-                or default_layer
+            span_layer, layer_error = resolve_span_layer(
+                working_board, ep_start_se, ep_end_se, via_nodes, default_layer
             )
+            if layer_error:
+                span_reports.append(
+                    SpanReport(
+                        span_id=span.span_id,
+                        role=span.role,
+                        nets=resolved_nets,
+                        layer=span_layer,
+                        status="blocked",
+                        width_mm=0.0,
+                        tune_allowed=span.constraints.tune_allowed,
+                        lock=span.constraints.lock,
+                        blocked_reason=layer_error,
+                    )
+                )
+                continue
             width_mm, gap_mm_opt, target_z, computed_z = resolve_span_geometry(
                 working_board,
                 span_layer,
@@ -3080,6 +3158,8 @@ def _plan_once(
     # Tune only explicitly eligible portions of fully routed paths.
     meander_plan_dict: dict[str, Any] | None = None
     equal_groups_meta: list[dict[str, Any]] = []
+    tuning_errors: list[dict[str, Any]] = []
+    tuning_blocked = False
     routed_spans = [s for s in span_reports if s.status == "routed"]
 
     if (
@@ -3087,16 +3167,23 @@ def _plan_once(
         and len(routed_spans) == len(span_reports)
         and any(s.tune_allowed for s in routed_spans)
     ):
-        # Never equalize independent USB ports as if they were lanes of one bus.
-        groups = [
+        # A shared route request does not make independent single-net spans a bus.
+        # Keep each explicit multi-lane span set separate from the differential pairs.
+        groups: list[tuple[str | None, tuple[str, ...]]] = [
             (pair["pair"], (pair["pos_net"], pair["neg_net"])) for pair in diff_pairs_meta.values()
         ]
-        if not groups:
-            groups = [(config.pair, tuple(sorted(routed_nets_all)))]
+        buses = dict.fromkeys(
+            tuple(sorted(set(s.nets)))
+            for s in routed_spans
+            if not s.differential and len(s.nets) > 1
+        )
+        groups.extend((None, nets) for nets in buses if len(nets) > 1)
         configs = []
         for pair, nets in groups:
             ledgers = tuple(
-                row for row in span_ledgers if not diff_pairs_meta or row["group_id"] == pair
+                row
+                for row in span_ledgers
+                if set(row["nets"]) == set(nets) and (not pair or row["group_id"] == pair)
             )
             boxes = tuple(tuple(row["bbox_mm"]) for row in ledgers if row["tune_allowed"])
             if not boxes:
@@ -3105,9 +3192,7 @@ def _plan_once(
                 MeanderConfig(
                     nets=nets,
                     pair=pair,
-                    mode="intra_pair_bump"
-                    if diff_pairs_meta
-                    else ("bus_group" if len(nets) >= 2 else "single_net"),
+                    mode="intra_pair_bump" if pair else "bus_group",
                     style=config.style,
                     spacing_ratio=config.spacing_ratio,
                     min_amplitude_mm=config.min_amplitude_mm,
@@ -3121,7 +3206,23 @@ def _plan_once(
                     span_ledgers=ledgers,
                 )
             )
-        plans = plan_multi_pair_meanders(working_board, configs)
+        plans = plan_multi_pair_meanders(working_board, configs) if configs else []
+        for plan in plans:
+            failed = plan.status not in ("planned", "already_matched")
+            tuning_blocked |= failed
+            if failed or not plan.rule_check_passed:
+                tuning_errors.append(
+                    {
+                        "rule_id": "PAIR_TUNING" if plan.mode != "bus_group" else "BUS_TUNING",
+                        "blocking": True,
+                        "severity": "error",
+                        "nets": list(plan.target_nets),
+                        "message": plan.blocked_reason or "Length matching failed rule checks.",
+                    }
+                )
+        if tuning_errors:
+            # A failed sibling must not leak executable edits through nested summaries.
+            plans = []
         if len(plans) == 1:
             meander_plan_dict = plans[0].to_compact_dict()
         elif plans:
@@ -3136,13 +3237,29 @@ def _plan_once(
     rule_check_passed = True
     rule_findings_dicts: list[dict[str, Any]] = []
     if routed_nets_all:
-        report = evaluate_diff_geometry_rules(working_board, nets=sorted(routed_nets_all))
+        # An explicitly bound pair can have no naming convention at all. Retain
+        # unrelated pairs for aggressor checks, but never re-pair a selected leg.
+        pairs = [(row["pair"], row["pos_net"], row["neg_net"]) for row in diff_pairs_meta.values()]
+        report = evaluate_diff_geometry_rules(
+            working_board,
+            nets=sorted(routed_nets_all),
+            pairs=with_declared_pairs(working_board, pairs) if pairs else None,
+        )
         rule_findings_dicts = [f.to_dict() for f in report.findings]
         rule_check_passed = not any(f.blocking for f in report.findings)
 
     n_routed = len(routed_spans)
     n_total = len(span_reports)
-    if n_routed == n_total and n_total > 0:
+    if tuning_errors:
+        # Non-differential topology can be complete but fail its self-check.
+        # Preserve that distinction, withholding the entire batch in either case.
+        overall_status = "blocked" if tuning_blocked else "planned"
+        blocked_reason = "; ".join(error["message"] for error in tuning_errors)
+        rule_findings_dicts.extend(tuning_errors)
+        rule_check_passed = False
+        all_patches.clear()
+        meander_plan_dict = None
+    elif n_routed == n_total and n_total > 0:
         overall_status = "planned"
         blocked_reason = None
     elif n_routed > 0:
@@ -3164,7 +3281,7 @@ def _plan_once(
         patches=tuple(all_patches),
         bottleneck_gradients=tuple(bottlenecks),
         meander_plan=meander_plan_dict,
-        rule_check_passed=rule_check_passed,
+        rule_check_passed=rule_check_passed and overall_status == "planned",
         rule_check_findings=tuple(rule_findings_dicts),
         diff_pairs=tuple(diff_pairs_meta.values()),
         equal_groups=tuple(equal_groups_meta),

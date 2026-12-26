@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from functools import cached_property
 from typing import Any
 
 from eprjphys.core.ir import BoardGeometry, Component, Pad
+from eprjphys.core.net_classification import paired_routing_nets
 
 from .layout_copper import physical_lands
 
@@ -64,6 +66,10 @@ class PadIndex:
         for p in self.lands:
             self.by_label[label(p)] = p
             self.by_ref[p.refdes].append(p)
+
+    @cached_property
+    def paired_nets(self) -> frozenset[str]:
+        return paired_routing_nets(self.board)
 
     def part(self, ref: str) -> Component:
         if not isinstance(ref, str) or not ref.strip() or ref not in self.parts:

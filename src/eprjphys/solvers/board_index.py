@@ -15,7 +15,7 @@ from eprjphys.core.query_index import DEFAULT_PAGE_SIZE, PostingIndex, search_te
 from .board_features import FEATURE_KINDS, BoardFeatures
 from .pad_probes import MAX_PARTS, PadIndex, items, label, number
 
-VIEWS = ("catalog", "pads", "nets", "tiles", "outline", "space", "features")
+VIEWS = ("catalog", "pads", "nets", "tiles", "outline", "space", "features", "labels")
 
 
 def _names(values, field):
@@ -108,6 +108,42 @@ class BoardIndex:
     @cached_property
     def features(self):
         return BoardFeatures(self.index, self.space.scene)
+
+    @cached_property
+    def _label_x(self):
+        return sorted((s.x_mm, i) for i, s in enumerate(self.index.board.silkscreen_texts))
+
+    def _labels(self, bounds, layer, needle, **paging):
+        # Keep source order and repeated strings. A label is data, never a part or net selector.
+        texts = self.index.board.silkscreen_texts
+        positions: range | list[int] = range(len(texts))
+        if bounds:
+            positions = _window_positions(self._label_x, positions, texts, bounds)
+        if layer:
+            face = layer.casefold()
+            positions = [i for i in positions if texts[i].layer.casefold() == face]
+        if needle:
+            positions = [i for i in positions if needle in texts[i].text.casefold()]
+
+        def row(i):
+            s = texts[positions[i]]
+            return [
+                s.text,
+                s.layer,
+                round(s.x_mm, 6),
+                round(s.y_mm, 6),
+                round(s.angle_deg % 360, 6),
+                s.origin,
+                round(s.font_size_mm, 6),
+            ]
+
+        return table_page(
+            "labels",
+            "text layer x_mm y_mm angle_deg origin font_size_mm",
+            len(positions),
+            row,
+            **paging,
+        )
 
     def _part_row(self, c):
         ambiguous = c.refdes in self.index.duplicates
@@ -231,6 +267,10 @@ class BoardIndex:
         needle = search_text(search)
         paging = dict(offset=offset, limit=page_size, full=full, projection=columns)
         header = dict(evaluation_kind="saved_geometry", summary=self.summary.copy())
+        if view == "labels":
+            if refs is not None or nets is not None:
+                raise ValueError("view=labels cannot be filtered by refs or nets.")
+            return {**header, **self._labels(bounds, layer, needle, **paging)}
         if view == "features":
             if bounds is None:
                 raise ValueError("view=features needs bbox_mm [xmin, ymin, xmax, ymax].")

@@ -9,6 +9,7 @@ from copy import copy
 import shapely as sh
 from shapely import affinity
 
+from .padcheck_2d import placement_faces
 from .stitch_coverage import pad_shape
 
 # Engineering policy for compact switching loops, independent of task scoring.
@@ -65,7 +66,7 @@ def _trials(board, placement, a, b, peer, gaps):
         return dict(reason="no nominal placement or board outline", candidates=[])
     if target["locked"]:
         return dict(reason="locked", candidates=[])
-    face = b.layer[:1]
+    face = placement_faces(b.layer)
     shapes = target["shapes"]
     if (face, "courtyard") not in shapes or (face, "fab") not in shapes:
         return dict(reason="incomplete moving contours", candidates=[])
@@ -91,7 +92,7 @@ def _trials(board, placement, a, b, peer, gaps):
         forbidden.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if k.layer in (side + ".Cu", "*.Cu") and "FOOTPRINTS" in k.prohibit_types
+            if side in placement_faces(k.layer) and k.blocks_placement
         )
         forbidden.extend(
             sh.Point(*_xy(p)).buffer(p.drill_mm / 2)

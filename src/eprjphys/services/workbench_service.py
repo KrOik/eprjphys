@@ -7,6 +7,8 @@ route through `runtime.bridge_server` (or active `current_bridge()` scope).
 """
 
 import contextlib
+import json
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -17,7 +19,12 @@ from eprjphys.mcp.handle_store import HandleStoreError
 from eprjphys.mcp.middleware import McpToolError
 from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
-from eprjphys.server.panel import current_bridge
+from eprjphys.services.board_snapshot import (
+    _cached_board_entry,
+    _require_bridge,
+    _resolve_active_bridge,
+    bound_live_snapshot,
+)
 from eprjphys.services.kit_service import resolve_runtime_handles
 from eprjphys.services.route_dispatch import layer_name_to_id as _layer_name_to_id
 from eprjphys.services.vcs_service import (
@@ -50,28 +57,6 @@ NO_ONLINE_PANEL_NEXT_STEP: str = (
 )
 
 
-def _resolve_active_bridge(runtime: McpRuntimeContext | None) -> Any:
-    if runtime is not None and runtime.bridge_server is not None:
-        return runtime.bridge_server
-    return current_bridge()
-
-
-def _require_bridge(runtime: McpRuntimeContext | None, *, action: str) -> Any:
-    bridge = _resolve_active_bridge(runtime)
-    if bridge is None:
-        raise McpToolError(
-            f"Workbench action '{action}' requires an attached local daemon BridgeServer.",
-            error_code="BRIDGE_OFFLINE",
-            recovery_hints=[
-                "Connect through the shared local daemon (`eprjphys mcp stdio` or Streamable HTTP "
-                "on `http://127.0.0.1:49620/mcp`) with the EprjPhys extension enabled "
-                "and the target PCB active.",
-            ],
-            retry_safe=True,
-        )
-    return bridge
-
-
 def _identity(entry: Any) -> dict[str, Any]:
     return {
         "board_token": entry.board_token,
@@ -80,44 +65,6 @@ def _identity(entry: Any) -> dict[str, Any]:
         "filename": entry.filename,
         "geometry_hash": entry.geometry_hash,
     }
-
-
-def _cached_board_entry(
-    bridge: Any,
-    *,
-    board_token: str | None = None,
-    project_uuid: str | None = None,
-    document_uuid: str | None = None,
-) -> Any:
-    if not board_token and not (project_uuid and document_uuid):
-        raise McpToolError(
-            "Supply `board_token` or both `project_uuid` and `document_uuid`.",
-            error_code="INVALID_ARGUMENT",
-            recovery_hints=[
-                "Call `eprjphys_workbench_peers` to inspect synchronized `board_token`, "
-                "`project_uuid`, and `document_uuid` values.",
-            ],
-        )
-    board_cache = getattr(bridge, "board_cache", None)
-    if board_cache is None or not hasattr(board_cache, "latest"):
-        raise McpToolError(
-            "Active bridge does not expose a board cache.",
-            error_code="BOARD_NOT_FOUND",
-        )
-    entry = board_cache.latest(
-        board_token=board_token,
-        project_uuid=project_uuid,
-        document_uuid=document_uuid,
-    )
-    if entry is None:
-        raise McpToolError(
-            "No synchronized PCB matches this selection.",
-            error_code="BOARD_NOT_FOUND",
-            recovery_hints=[
-                "Synchronize the PCB first with `eprjphys_workbench_sync`.",
-            ],
-        )
-    return entry
 
 
 def _resolve_directory_payload(
@@ -166,29 +113,10 @@ def resolve_bound_live_board(
     target_document_uuid: str | None = None,
 ) -> str:
     """Resolve the synchronized `board_path` bound to a live JLC EDA panel tab."""
-    bridge = _require_bridge(runtime, action="bound_board")
-    peer, _, _ = bridge.lease_manager.resolve_target(
-        panel_rows=bridge.panel_mailbox.peers(bridge.lease_manager),
-        target_client_id=target_client_id,
-        target_document_uuid=target_document_uuid,
+    _, entry = bound_live_snapshot(
+        runtime, target_client_id=target_client_id, target_document_uuid=target_document_uuid
     )
-    for panel in bridge.panel_mailbox.peers(bridge.lease_manager):
-        if panel.get("client_id") == peer.client_id and panel.get("board_token"):
-            entry = _cached_board_entry(
-                bridge,
-                board_token=panel.get("board_token"),
-                project_uuid=panel.get("project_uuid"),
-                document_uuid=panel.get("document_uuid"),
-            )
-            return str(_resolve_directory_payload(runtime, entry)["board_path"])
-    raise McpToolError(
-        "Synchronize the selected PCB with `eprjphys_workbench_sync` first.",
-        error_code="BOARD_NOT_SYNCHRONIZED",
-        recovery_hints=[
-            "Run `eprjphys_workbench_sync` on the active JLC EDA tab before planning or "
-            "applying live routing patches.",
-        ],
-    )
+    return str(_resolve_directory_payload(runtime, entry)["board_path"])
 
 
 def run_workbench_savepoint(
@@ -717,7 +645,7 @@ def _resolve_patch_handles(
         try:
             rec = handles.resolve(ref, expected_prefix="p")
         except HandleStoreError as exc:
-            if exc.details.get("reason") == "route_dispatched":
+            if exc.details.get("reason") in {"route_dispatched", "length_dispatched"}:
                 raise McpToolError(
                     "This routing batch was already dispatched. Do not replay it.",
                     error_code=exc.code,
@@ -1113,125 +1041,99 @@ def _extract_conflict_keepouts_mm(
     *,
     radius_mm: float = 0.5,
 ) -> list[tuple[float, float, float]]:
+    """Accept host DRC fingerprints and legacy coordinate samples as one complete set."""
+    if not isinstance(samples, (list, tuple)):
+        return []
     keepouts: list[tuple[float, float, float]] = []
-    for sample in samples or ():
-        x_mm: float | None = None
-        y_mm: float | None = None
-        if isinstance(sample, dict):
-            if "x_mm" in sample and "y_mm" in sample:
-                x_mm, y_mm = float(sample["x_mm"]), float(sample["y_mm"])
-            elif "x_mil" in sample and "y_mil" in sample:
-                x_mm, y_mm = float(sample["x_mil"]) * 0.0254, float(sample["y_mil"]) * 0.0254
-            elif "x" in sample and "y" in sample:
-                x_mm, y_mm = float(sample["x"]) * 0.0254, float(sample["y"]) * 0.0254
-        elif isinstance(sample, str):
-            parts = sample.split("|")
-            if len(parts) >= 5:
-                try:
-                    x_mm = float(parts[-2]) * 0.0254
-                    y_mm = float(parts[-1]) * 0.0254
-                except ValueError:
-                    x_mm = y_mm = None
-        if x_mm is not None and y_mm is not None:
-            keepouts.append((round(x_mm, 4), round(y_mm, 4), float(radius_mm)))
+    for sample in samples:
+        scale = 0.0254
+        try:
+            if isinstance(sample, dict):
+                if "x_mm" in sample or "y_mm" in sample:
+                    x, y, scale = sample["x_mm"], sample["y_mm"], 1.0
+                elif "x_mil" in sample or "y_mil" in sample:
+                    x, y = sample["x_mil"], sample["y_mil"]
+                else:
+                    x, y = sample["x"], sample["y"]
+            elif isinstance(sample, str):
+                # task_module.buildDrcFingerprint serializes six fields, ending in mil.
+                if sample.lstrip().startswith("["):
+                    fields = json.loads(sample)
+                    if not isinstance(fields, list) or len(fields) != 6:
+                        return []
+                else:
+                    fields = sample.split("|")
+                    if len(fields) < 5:
+                        return []
+                x, y = fields[-2:]
+            else:
+                return []
+            if isinstance(x, bool) or isinstance(y, bool):
+                return []
+            x_mm, y_mm = float(x) * scale, float(y) * scale
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return []
+        if not math.isfinite(x_mm) or not math.isfinite(y_mm):
+            return []
+        keepouts.append((round(x_mm, 4), round(y_mm, 4), float(radius_mm)))
     return keepouts
 
 
+def _routing_receipt(
+    reply: Mapping[str, Any], patches: Sequence[Mapping[str, Any]]
+) -> tuple[bool, list[tuple[float, float, float]]]:
+    """Return confirmed commit or retry coordinates. Uncertain replies authorize neither."""
+    if (
+        reply.get("ok") is not True
+        or reply.get("drcIncomplete", False) is not False
+        or reply.get("drcComplete", True) is not True
+        or any(reply.get(k) for k in ("error", "error_code", "tx_error", "cancelled", "uncertain"))
+    ):
+        return False, []
+    # Older panels sent only transaction flags. Check all supplied counts and
+    # per-patch identities, including attempts undone by a confirmed DRC rollback.
+    for key in ("skippedCount", "prunedCount", "appliedCount", "newErrors"):
+        if key in reply and (type(reply[key]) is not int or reply[key] < 0):
+            return False, []
+    if reply.get("skippedCount") or reply.get("prunedCount"):
+        return False, []
+    if "results" in reply:
+        results = reply["results"]
+        if not isinstance(results, list) or len(results) != len(patches):
+            return False, []
+        for i, (item, patch) in enumerate(zip(results, patches, strict=True)):
+            if (
+                not isinstance(item, dict)
+                or item.get("status") != "applied"
+                or item.get("error")
+                or type(item.get("index")) is not int
+                or item["index"] != i
+                or item.get("kind") != patch.get("kind")
+                or (patch.get("patch_id") and item.get("patchId") != patch["patch_id"])
+            ):
+                return False, []
+    if (
+        reply.get("committed") is True
+        and reply.get("rolledBack", False) is False
+        and reply.get("appliedCount", len(patches)) == len(patches)
+        and not reply.get("newErrors")
+        and not reply.get("newErrorSamples")
+    ):
+        return True, []
+    if (
+        reply.get("committed") is False
+        and reply.get("rolledBack") is True
+        and not reply.get("appliedCount")
+        and reply.get("newErrors", 1) > 0
+    ):
+        return False, _extract_conflict_keepouts_mm(reply.get("newErrorSamples"))
+    return False, []
+
+
 def _extract_esd_pin_pairs_payload(board: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    pairs: list[Any] = []
-    try:
-        from eprjphys.solvers import diff_geometry_rules as dgr
+    from eprjphys.services.remedy_service import _extract_esd_pin_pairs_payload as extract
 
-        if hasattr(dgr, "detect_flow_through_esd_pairs"):
-            pairs = list(dgr.detect_flow_through_esd_pairs(board) or ())
-    except Exception:
-        pairs = []
-    if not pairs:
-        try:
-            from eprjphys.patching import meander_planner as mp
-
-            if hasattr(mp, "_detect_esd_pin_pairs"):
-                pairs = list(mp._detect_esd_pin_pairs(board) or ())
-        except Exception:
-            pairs = []
-    mm_to_mil = 1.0 / 0.0254
-    mm_items: list[dict[str, Any]] = []
-    mil_items: list[dict[str, Any]] = []
-    for ep in pairs:
-        refdes = str(getattr(ep, "refdes", "") or "")
-        net = str(getattr(ep, "net", "") or "")
-        pin_a = str(getattr(ep, "pin_a", "") or "")
-        pin_b = str(getattr(ep, "pin_b", "") or "")
-        pad_a = tuple(float(v) for v in getattr(ep, "pad_a_mm", (0.0, 0.0)))
-        pad_b = tuple(float(v) for v in getattr(ep, "pad_b_mm", (0.0, 0.0)))
-        bbox = tuple(
-            float(v)
-            for v in (
-                getattr(ep, "bbox_mm", None)
-                or (
-                    min(pad_a[0], pad_b[0]),
-                    min(pad_a[1], pad_b[1]),
-                    max(pad_a[0], pad_b[0]),
-                    max(pad_a[1], pad_b[1]),
-                )
-            )
-        )
-        mm_items.append(
-            {
-                "refdes": refdes,
-                "net": net,
-                "pin_a": pin_a,
-                "pin_b": pin_b,
-                "pad_a_mm": [round(pad_a[0], 4), round(pad_a[1], 4)],
-                "pad_b_mm": [round(pad_b[0], 4), round(pad_b[1], 4)],
-                "bbox_mm": [round(v, 4) for v in bbox],
-            }
-        )
-        mil_items.append(
-            {
-                "refdes": refdes,
-                "net": net,
-                "pin_a": pin_a,
-                "pin_b": pin_b,
-                "pad_a_mil": [round(pad_a[0] * mm_to_mil, 4), round(pad_a[1] * mm_to_mil, 4)],
-                "pad_b_mil": [round(pad_b[0] * mm_to_mil, 4), round(pad_b[1] * mm_to_mil, 4)],
-                "bbox_mil": [round(v * mm_to_mil, 4) for v in bbox],
-            }
-        )
-    return mm_items, mil_items
-
-
-def _plan_with_optional_esd_xtal_fixes(
-    board: Any,
-    args: Mapping[str, Any],
-    *,
-    extra_keepouts_mm: Sequence[Any] = (),
-) -> tuple[Any, dict[str, Any], list[Any]]:
-    from eprjphys.patching import meander_planner as mp
-    from eprjphys.patching.virtual_apply import apply_patches_to_geometry
-
-    include_fixes = bool(args.get("include_esd_crystal_fixes", False))
-    fix_patches: list[Any] = []
-    planning_board = board
-    if include_fixes and hasattr(mp, "plan_esd_and_crystal_fixes"):
-        fix_patches = list(mp.plan_esd_and_crystal_fixes(board) or ())
-        if fix_patches:
-            applied_res = apply_patches_to_geometry(board, fix_patches)
-            planning_board = applied_res[0] if isinstance(applied_res, tuple) else applied_res
-    plan = mp.plan_meander(
-        planning_board,
-        _build_meander_config(args, extra_keepouts_mm=extra_keepouts_mm),
-    )
-    out = dict(plan.to_compact_dict())
-    if fix_patches:
-        fix_dicts = [p.to_compact_dict() for p in fix_patches]
-        existing_ids = {p.get("patch_id") for p in fix_dicts if p.get("patch_id")}
-        merged = fix_dicts + [
-            p for p in out.get("patches", []) if p.get("patch_id") not in existing_ids
-        ]
-        out["patches"] = merged
-        out["esd_crystal_fix_count"] = len(fix_dicts)
-    return plan, out, fix_patches
+    return extract(board)
 
 
 def run_workbench_equalize(
@@ -1239,7 +1141,17 @@ def run_workbench_equalize(
     args: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Apply length-matching meander patches and sync diff/equal-length rules in live JLC EDA."""
-    from eprjphys.pipeline import load_board_cached
+    from eprjphys.services.remedy_service import checked_length_plan
+    from eprjphys.services.route_dispatch import panel_batch_error, route_source, snapshot_digest
+
+    def blocked(reason: str) -> dict[str, Any]:
+        return {"ok": False, "status": "blocked", "error": reason}
+
+    refs = args.get("patch_refs")
+    if args.get("writer", "panel") != "panel" or (
+        refs is not None and (not isinstance(refs, (list, tuple)) or not refs)
+    ):
+        return blocked("Supply a complete panel length-matching plan.")
 
     bridge = _require_bridge(runtime, action="equalize")
     peer, _, _ = bridge.lease_manager.resolve_target(
@@ -1253,156 +1165,117 @@ def run_workbench_equalize(
     max_retries = int(args["max_retries"]) if args.get("max_retries") is not None else 1
     waive_esd_unrouted = _routing_flag(args, "waive_esd_unrouted")
 
-    resolved_board_obj = resolve_board_path_from_selectors(
+    path = resolve_board_path_from_selectors(
         runtime,
         board_path=args.get("board_path"),
         board_ref=args.get("board_ref"),
         required=False,
     )
-    board_path = str(resolved_board_obj) if resolved_board_obj is not None else None
-    board: Any = None
-    patch_dicts: list[dict[str, Any]] = []
-    diff_pairs: list[dict[str, Any]] = []
-    equal_groups: list[dict[str, Any]] = []
-    plan_dict: dict[str, Any] | None = None
-    extra_keepouts: list[tuple[float, float, float]] = []
-
-    raw_patch_refs = args.get("patch_refs")
-    has_patch_refs = (
-        isinstance(raw_patch_refs, Sequence)
-        and not isinstance(raw_patch_refs, str)
-        and bool(raw_patch_refs)
-    )
-    if has_patch_refs:
-        assert isinstance(raw_patch_refs, Sequence)
-        patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs, token)
-        if any(p.get("_route_batch") or p.get("kind") == "route_anchor_span" for p in patch_dicts):
-            return {"ok": False, "status": "blocked", "error": "Use orchestrate for route batches."}
-        if not board_path and inferred_bp:
-            board_path = inferred_bp
-        if board_path and Path(board_path).is_file():
-            board = load_board_cached(Path(board_path))
-            if args.get("include_esd_crystal_fixes"):
-                from eprjphys.patching import meander_planner as mp
-
-                if hasattr(mp, "plan_esd_and_crystal_fixes"):
-                    fix_dicts = [
-                        p.to_compact_dict() for p in (mp.plan_esd_and_crystal_fixes(board) or ())
-                    ]
-                    seen_ids = {p.get("patch_id") for p in patch_dicts if p.get("patch_id")}
-                    patch_dicts = [
-                        p for p in fix_dicts if p.get("patch_id") not in seen_ids
-                    ] + patch_dicts
-        nets_in_patches = sorted(
-            {
-                str(p.get("net"))
-                for p in patch_dicts
-                if p.get("net") and str(p.get("kind") or "meander_trace") == "meander_trace"
-            }
+    request = dict(args)
+    document = getattr(peer, "document_uuid", None) or args.get("target_document_uuid")
+    client = getattr(peer, "client_id", None) or args.get("target_client_id")
+    if not 0 <= max_retries <= 3:
+        return blocked("Expected zero to three retries.")
+    plan: dict[str, Any] | None = None
+    if refs:
+        patches, source = _resolve_patch_handles(runtime, refs, token)
+        if not source or not patches or any(not p.get("_length_batch") for p in patches):
+            return blocked("Use fresh patch_refs from eprjphys_patch_plan_length_match.")
+        if path and path.resolve() != Path(source).resolve():
+            return blocked("Length preview belongs to another PCB.")
+        path = Path(source)
+        tags = [p.pop("_length_batch") for p in patches]
+        error = panel_batch_error(
+            [{"_route_batch": tag} for tag in tags],
+            dict(args, target_document_uuid=document, target_client_id=client),
+            str(path),
         )
-        if args.get("pair") and len(nets_in_patches) == 2:
-            diff_pairs = [
-                {
-                    "name": str(args["pair"]),
-                    "positive_net": nets_in_patches[0],
-                    "negative_net": nets_in_patches[1],
-                }
-            ]
-        if len(nets_in_patches) >= 2:
-            equal_groups = [
-                {
-                    "name": str(args.get("pair") or "EPRJPHYS_EQ"),
-                    "nets": nets_in_patches,
-                }
-            ]
+        if error:
+            return blocked(error)
+        first = tags[0]
+        request = first["request"]
+        digest = first["digest"]
+        _check_snapshot({"workspace_token": request.get("board_token")}, token)
+        if args.get("include_esd_crystal_fixes") and not request.get("include_esd_crystal_fixes"):
+            return blocked("Preview the auxiliary fixes before applying them.")
+        if any(args.get(k) and args[k] != request.get(k) for k in ("pair", "nets", "project_uuid")):
+            return blocked("Length-matching targets changed. Refresh the preview.")
+        waive_esd_unrouted &= _routing_flag(request, "waive_esd_unrouted")
+        diff_pairs = first["diff_pairs"]
+        equal_groups = first["equal_groups"]
     else:
-        if not board_path:
-            board_path = resolve_bound_live_board(
-                runtime,
-                target_client_id=args.get("target_client_id"),
-                target_document_uuid=args.get("target_document_uuid"),
+        if not path:
+            path = Path(
+                resolve_bound_live_board(
+                    runtime, target_client_id=client, target_document_uuid=document
+                )
             )
-        board = load_board_cached(Path(board_path))
-        plan, plan_dict, fix_patches = _plan_with_optional_esd_xtal_fixes(board, args)
-        diff_pairs = list(plan.diff_pairs)
-        equal_groups = list(plan.equal_groups)
-        patch_dicts = list(plan_dict.get("patches", []))
-        if plan.status == "blocked" and not fix_patches:
-            return {
-                "ok": False,
-                "status": "blocked",
-                "error": plan.blocked_reason or "Meander planning blocked.",
-                "plan": plan_dict,
-            }
-
-    _, esd_pin_pairs_mil = (
-        _extract_esd_pin_pairs_payload(board)
-        if (board is not None and waive_esd_unrouted)
-        else ([], [])
-    )
+        digest = snapshot_digest(path)
 
     if args.get("board_ref"):
-        _check_snapshot(resolve_runtime_board_record(runtime, args["board_ref"]).metadata, token)
-    clean_args = {k: v for k, v in args.items() if v is not None}
-    reply: dict[str, Any] | None = None
-    attempts = 0
+        record = resolve_runtime_board_record(runtime, args["board_ref"])
+        _check_snapshot(record.metadata, token)
+        if not refs:
+            request["pcb_index"] = record.payload.get("pcb_index")
+    if not digest:
+        return blocked("Missing PCB snapshot. Refresh the preview.")
+    board, source_document = route_source(path, request.get("pcb_index"))
+    if document and source_document and document != source_document:
+        return blocked("Wrong target PCB.")
+    _, esd_pin_pairs_mil = _extract_esd_pin_pairs_payload(board) if waive_esd_unrouted else ([], [])
+    extra_keepouts: list[tuple[float, float, float]] = []
+    reply: dict[str, Any] = {}
     for attempt in range(max_retries + 1):
-        attempts = attempt + 1
-        native_patches = [_meander_patch_to_native_mil(p) for p in patch_dicts]
+        if not refs or attempt:
+            plan = checked_length_plan(board, request, extra_keepouts_mm=extra_keepouts)
+            if plan["status"] != "planned":
+                matched = plan["status"] == "already_matched"
+                return {
+                    **reply,
+                    "ok": matched,
+                    "status": plan["status"],
+                    "committed": False,
+                    "attempts": attempt,
+                    "extra_keepouts_mm": [list(k) for k in extra_keepouts],
+                    "plan": plan,
+                    **({} if matched else {"error": plan["blocked_reason"]}),
+                }
+            patches = plan["patches"]
+            diff_pairs = plan.get("diff_pairs", [])
+            equal_groups = plan.get("equal_groups", [])
         ask_args = {
             "board_token": token,
-            "patches": native_patches,
+            "patches": [_meander_patch_to_native_mil(p) for p in patches],
             "sync_rules": sync_rules and attempt == 0,
             "diff_pairs": diff_pairs,
             "equal_groups": equal_groups,
             "waive_esd_unrouted": waive_esd_unrouted,
             "esd_pin_pairs_mil": esd_pin_pairs_mil,
         }
+        if request.get("project_uuid"):
+            ask_args["project_uuid"] = request["project_uuid"]
+        if snapshot_digest(path) != digest:
+            return blocked("Source changed. Refresh the PCB.")
+        if refs and not attempt:
+            # Claim the ordered batch before sending. A lost reply can hide a successful edit.
+            handles = resolve_runtime_handles(runtime)
+            for ref in refs:
+                if not handles.invalidate(str(ref).strip(), reason="length_dispatched"):
+                    return blocked("Length match already dispatched.")
         reply = dict(bridge.panel_mailbox.ask(peer, "equalize", ask_args))
-        if not reply.get("ok"):
+        committed, conflicts = _routing_receipt(reply, ask_args["patches"])
+        if not conflicts or attempt == max_retries:
             break
-        if (
-            reply.get("rolledBack")
-            and reply.get("newErrorSamples")
-            and attempt < max_retries
-            and board_path
-        ):
-            new_keepouts = _extract_conflict_keepouts_mm(reply.get("newErrorSamples"))
-            if new_keepouts:
-                extra_keepouts.extend(new_keepouts)
-                board = load_board_cached(Path(board_path))
-                retry_args = dict(clean_args)
-                if not retry_args.get("pair") and not retry_args.get("nets") and patch_dicts:
-                    retry_nets = sorted(
-                        {
-                            str(p.get("net"))
-                            for p in patch_dicts
-                            if p.get("net")
-                            and str(p.get("kind") or "meander_trace") == "meander_trace"
-                        }
-                    )
-                    if retry_nets:
-                        retry_args["nets"] = retry_nets
-                plan, plan_dict, fix_patches = _plan_with_optional_esd_xtal_fixes(
-                    board,
-                    retry_args,
-                    extra_keepouts_mm=extra_keepouts,
-                )
-                if plan.patches or fix_patches:
-                    patch_dicts = list(plan_dict.get("patches", []))
-                    continue
-        break
+        extra_keepouts.extend(conflicts)
 
-    final_reply = reply or {"ok": False, "error": "No reply from panel."}
-    ok = bool(final_reply.get("committed")) if patch_dicts else bool(final_reply.get("ok"))
-    result: dict[str, Any] = {
-        **final_reply,
-        "ok": ok,
-        "attempts": attempts,
+    result = {
+        **reply,
+        "ok": committed,
+        "attempts": attempt + 1,
         "extra_keepouts_mm": [list(k) for k in extra_keepouts],
     }
-    if plan_dict is not None:
-        result["plan"] = plan_dict
+    if plan is not None:
+        result["plan"] = plan
     return result
 
 
@@ -1430,7 +1303,11 @@ def run_workbench_orchestrate(
     from eprjphys.services.remedy_service import _plan_anchor_routes_with_optional_dsn
     from eprjphys.services.route_dispatch import panel_batch_error, route_source, snapshot_digest
 
-    if args.get("writer", "panel") != "panel" or args.get("patch_refs") == []:
+    raw_patch_refs = args.get("patch_refs")
+    if args.get("writer", "panel") != "panel" or (
+        raw_patch_refs is not None
+        and (not isinstance(raw_patch_refs, (list, tuple)) or not raw_patch_refs)
+    ):
         return {"ok": False, "status": "blocked", "error": "Missing a panel routing plan."}
     preview_request = None
     preview_digest = None
@@ -1442,8 +1319,12 @@ def run_workbench_orchestrate(
         target_document_uuid=args.get("target_document_uuid"),
     )
     token = bridge.panel_mailbox.write_token(peer, args.get("board_token"))
+    document = getattr(peer, "document_uuid", None) or args.get("target_document_uuid")
+    client = getattr(peer, "client_id", None) or args.get("target_client_id")
     sync_rules = _routing_flag(args, "sync_rules")
     max_retries = int(args["max_retries"]) if args.get("max_retries") is not None else 1
+    if not 0 <= max_retries <= 3:
+        return {"ok": False, "status": "blocked", "error": "Expected zero to three retries."}
     waive_esd_unrouted = _routing_flag(args, "waive_esd_unrouted")
 
     resolved_board_obj = resolve_board_path_from_selectors(
@@ -1460,31 +1341,46 @@ def run_workbench_orchestrate(
     plan_dict: dict[str, Any] | None = None
     extra_keepouts: list[tuple[float, float, float]] = []
 
-    raw_patch_refs = args.get("patch_refs")
-    has_patch_refs = (
-        isinstance(raw_patch_refs, Sequence)
-        and not isinstance(raw_patch_refs, str)
-        and bool(raw_patch_refs)
-    )
-    if has_patch_refs:
-        assert isinstance(raw_patch_refs, Sequence)
+    if raw_patch_refs:
         patch_dicts, inferred_bp = _resolve_patch_handles(runtime, raw_patch_refs, token)
-        if not board_path and inferred_bp:
-            board_path = inferred_bp
-        selected = dict(args)
-        selected.setdefault("target_document_uuid", getattr(peer, "document_uuid", None))
-        selected.setdefault("target_client_id", getattr(peer, "client_id", None))
+        if any("_length_batch" in p for p in patch_dicts) or not any(
+            p.get("kind") == "route_anchor_span" for p in patch_dicts
+        ):
+            return {"ok": False, "status": "blocked", "error": "Supply a route preview."}
+        if board_path and inferred_bp and Path(board_path).resolve() != Path(inferred_bp).resolve():
+            return {"ok": False, "status": "blocked", "error": "Route belongs to another PCB."}
+        board_path = board_path or inferred_bp
+        selected = dict(args, target_document_uuid=document, target_client_id=client)
         error = panel_batch_error(patch_dicts, selected, board_path)
         if error:
             return {"ok": False, "status": "blocked", "error": error}
-        if patch_dicts:
-            tag = patch_dicts[0].get("_route_batch") or {}
-            preview_request = tag.get("request")
-            preview_digest = tag.get("digest")
+
+    pcb_index = None
+    if args.get("board_ref"):
+        record = resolve_runtime_board_record(runtime, args["board_ref"])
+        _check_snapshot(record.metadata, token)
+        pcb_index = record.payload.get("pcb_index")
+
+    if raw_patch_refs:
+        tag = patch_dicts[0].get("_route_batch") or {}
+        preview_request = tag.get("request")
+        preview_digest = tag.get("digest")
+        if preview_request is not None:
+            _check_snapshot({"workspace_token": preview_request.get("board_token")}, token)
+            waive_esd_unrouted &= _routing_flag(preview_request, "waive_esd_unrouted")
+            if any(
+                args.get(k) and args[k] != preview_request.get(k)
+                for k in ("pair", "nets", "project_uuid")
+            ):
+                return {"ok": False, "status": "blocked", "error": "Route targets changed."}
         for patch in patch_dicts:
             patch.pop("_route_batch", None)
         if board_path and Path(board_path).exists():
-            board, _ = route_source(Path(board_path), (preview_request or {}).get("pcb_index"))
+            board, source_document = route_source(
+                Path(board_path), (preview_request or {}).get("pcb_index")
+            )
+            if document and source_document and source_document != document:
+                return {"ok": False, "status": "blocked", "error": "Wrong target PCB."}
         nets_in_patches = _infer_nets_from_patches(patch_dicts)
         # Sorted net names put USB_N before USB_P. Preserve the planner's polarity.
         by_pair = {}
@@ -1494,7 +1390,7 @@ def run_workbench_orchestrate(
                 by_pair[meta["pair"]] = meta
         if by_pair:
             diff_pairs = list(by_pair.values())
-        elif args.get("pair") and len(nets_in_patches) == 2:
+        elif preview_request is None and args.get("pair") and len(nets_in_patches) == 2:
             from eprjphys.solvers.impedance import detect_differential_pairs
 
             detected = detect_differential_pairs(nets_in_patches)
@@ -1503,12 +1399,15 @@ def run_workbench_orchestrate(
                 diff_pairs = [
                     {"name": str(args["pair"]), "positive_net": positive, "negative_net": negative}
                 ]
-        if len(by_pair) > 1:
+        if "equal_groups" in tag:
+            equal_groups = list(tag["equal_groups"])
+        elif by_pair:
+            # Legacy handles only carry pair metadata. Never combine unrelated nets.
             equal_groups = [
                 {"name": pair["pair"], "nets": [pair["pos_net"], pair["neg_net"]]}
                 for pair in diff_pairs
             ]
-        elif len(nets_in_patches) >= 2:
+        elif diff_pairs:
             equal_groups = [
                 {
                     "name": str(args.get("pair") or "EPRJPHYS_ORCH"),
@@ -1519,18 +1418,22 @@ def run_workbench_orchestrate(
         if not board_path:
             board_path = resolve_bound_live_board(
                 runtime,
-                target_client_id=args.get("target_client_id"),
-                target_document_uuid=args.get("target_document_uuid"),
+                target_client_id=client,
+                target_document_uuid=document,
             )
-        board, document = route_source(Path(board_path))
-        target_doc = args.get("target_document_uuid") or getattr(peer, "document_uuid", None)
-        if document and target_doc and document != target_doc:
+        preview_digest = snapshot_digest(Path(board_path))
+        board, source_document = route_source(Path(board_path), pcb_index)
+        if document and source_document and source_document != document:
             return {"ok": False, "status": "blocked", "error": "Wrong target PCB."}
         plan, plan_dict = _plan_anchor_routes_with_optional_dsn(board, args)
         diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
         equal_groups = list(getattr(plan, "equal_groups", ()) or ())
         patch_dicts = list(plan_dict.get("patches", []))
-        if not patch_dicts or plan_dict.get("status") != "planned":
+        if (
+            not patch_dicts
+            or plan_dict.get("status") != "planned"
+            or plan_dict.get("rule_check_passed") is not True
+        ):
             return {
                 "ok": False,
                 "status": "blocked",
@@ -1544,10 +1447,9 @@ def run_workbench_orchestrate(
         else ([], [])
     )
 
-    if args.get("board_ref"):
-        _check_snapshot(resolve_runtime_board_record(runtime, args["board_ref"]).metadata, token)
-    clean_args = {k: v for k, v in args.items() if v is not None and k != "gateway_ops"}
-    reply: dict[str, Any] | None = None
+    request = preview_request if preview_request is not None else args
+    reply: dict[str, Any] = {}
+    committed = False
     attempts = 0
     for attempt in range(max_retries + 1):
         attempts = attempt + 1
@@ -1562,6 +1464,8 @@ def run_workbench_orchestrate(
             "esd_pin_pairs_mm": esd_pin_pairs_mm,
             "esd_pin_pairs_mil": esd_pin_pairs_mil,
         }
+        if request.get("project_uuid"):
+            ask_args["project_uuid"] = request["project_uuid"]
         if preview_digest and (
             not board_path or snapshot_digest(Path(board_path)) != preview_digest
         ):
@@ -1575,46 +1479,40 @@ def run_workbench_orchestrate(
             for ref in raw_patch_refs[1:]:
                 handles.invalidate(str(ref).strip(), reason="route_dispatched")
         reply = dict(bridge.panel_mailbox.ask(peer, "orchestrate", ask_args))
-        if not reply.get("ok"):
-            break
+        committed, new_keepouts = _routing_receipt(reply, native_patches)
         if (
-            reply.get("rolledBack")
-            and not reply.get("committed")
-            and reply.get("newErrorSamples")
-            and attempt < max_retries
-            and board_path
+            not new_keepouts
+            or attempt == max_retries
+            or board is None
+            or (raw_patch_refs and preview_request is None)
         ):
-            new_keepouts = _extract_conflict_keepouts_mm(reply.get("newErrorSamples"))
-            if new_keepouts:
-                extra_keepouts.extend(new_keepouts)
-                retry_args = dict(preview_request or clean_args)
-                board, _ = route_source(Path(board_path), retry_args.get("pcb_index"))
-                retry_args.pop("patch_refs", None)
-                if not retry_args.get("pair") and not retry_args.get("nets") and patch_dicts:
-                    retry_nets = _infer_nets_from_patches(patch_dicts)
-                    if retry_nets:
-                        retry_args["nets"] = retry_nets
-                plan, plan_dict = _plan_anchor_routes_with_optional_dsn(
-                    board,
-                    retry_args,
-                    extra_keepouts_mm=extra_keepouts,
-                )
-                if (
-                    plan_dict.get("patches")
-                    and plan_dict.get("status") == "planned"
-                    and plan_dict.get("rule_check_passed", True)
-                ):
-                    diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
-                    equal_groups = list(getattr(plan, "equal_groups", ()) or ())
-                    patch_dicts = list(plan_dict.get("patches", []))
-                    continue
-        break
+            break
+        # A retry must not replay exports or import a changed external session.
+        if any(request.get(k) for k in ("dsn_input_path", "ses_input_path", "run_freerouting")):
+            reply["error"] = "Refresh the external routing inputs and replan."
+            break
+        extra_keepouts.extend(new_keepouts)
+        plan, plan_dict = _plan_anchor_routes_with_optional_dsn(
+            board, request, extra_keepouts_mm=extra_keepouts
+        )
+        if (
+            not plan_dict.get("patches")
+            or plan_dict.get("status") != "planned"
+            or plan_dict.get("rule_check_passed") is not True
+        ):
+            plan_dict["patches"] = []
+            reply.update(
+                status="blocked", error=plan_dict.get("blocked_reason") or "Route replan failed."
+            )
+            break
+        diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
+        equal_groups = list(getattr(plan, "equal_groups", ()) or ())
+        patch_dicts = list(plan_dict["patches"])
 
     final_reply = reply or {"ok": False, "error": "No reply from panel."}
-    ok = bool(final_reply.get("committed")) if patch_dicts else bool(final_reply.get("ok"))
     result: dict[str, Any] = {
         **final_reply,
-        "ok": ok,
+        "ok": committed,
         "attempts": attempts,
         "extra_keepouts_mm": [list(k) for k in extra_keepouts],
     }

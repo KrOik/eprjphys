@@ -7,18 +7,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
-from shapely.geometry import LineString
 
 from eprjphys.core.ir import TraceSegment
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.gnd_return import _build_trace_mutual_stencils, _sheet_admittances
 from eprjphys.solvers.mesh_25d import (
     _WIDTH_SCALED_TRACE_CELLS,
-    _rasterize_geometry,
-    _rasterize_trace_supercover,
+    _rasterize_rects_and_disks_and_traces,
     _sub_cell_copper_fraction,
     _trace_to_polygon,
 )
+from eprjphys.solvers.raster_ops import rasterize_traces_supercover_batch
 from eprjphys.solvers.return_planes import EPS_0, SheetCoupling
 
 
@@ -54,15 +53,15 @@ def _trace_cells(mesh, trace: TraceSegment, width: float):
     c0, c1 = np.searchsorted(x, (left - dx, right + dx))
     r0, r1 = np.searchsorted(y, (bottom - dy, top + dy))
     xs, ys = x[c0:c1], y[r0:r1]
-    mask = _rasterize_geometry(outline, xs, ys, dx, dy)
-    _rasterize_trace_supercover(changed, mask, xs, ys, dx, dy)
+    # Match the round-trace lattice path. Polygon edge hits would change the
+    # number of cells sharing the centreline conductance at grid corners.
+    segments = np.array([[*trace.start_mm, *trace.end_mm, width]], dtype=float)
+    mask = np.zeros((len(ys), len(xs)), dtype=bool)
+    _rasterize_rects_and_disks_and_traces(None, None, segments, mask, xs, ys, dx, dy)
+    rasterize_traces_supercover_batch([changed], mask, xs, ys, dx, dy)
     factors = None
     if width < _WIDTH_SCALED_TRACE_CELLS * min(dx, dy):
-        line = LineString((trace.start_mm, trace.end_mm))
-        sx, sy = np.abs(np.subtract(trace.end_mm, trace.start_mm))
-        factors = _sub_cell_copper_fraction(
-            mask[None], [[(outline, line, sx, sy, width)]], [[]], xs, ys, dx, dy
-        )
+        factors = _sub_cell_copper_fraction(mask[None], [segments], [[]], xs, ys, dx, dy)
     result = {}
     for r, c in zip(*np.nonzero(mask), strict=True):
         pos = layer, r0 + r, c0 + c

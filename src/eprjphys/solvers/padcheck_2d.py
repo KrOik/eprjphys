@@ -97,6 +97,14 @@ def layer_side(name: str) -> str | None:
     return None
 
 
+def placement_faces(layer: str) -> str:
+    """Use the F/B keys of assembly contours for lands and placement keepouts."""
+    canonical = canonical_layer(layer)
+    if canonical in ("*.Cu", "F&B.Cu", "Multi-Layer", "*"):
+        return "FB"
+    return {"Top Layer": "F", "Bottom Layer": "B"}.get(canonical, "")
+
+
 def ordered_copper_layers(board: BoardGeometry) -> list[str]:
     """Return ordered canonical copper layer names present on the board."""
     copper = [canonical_layer(layer.name) for layer in board.copper_layers()]

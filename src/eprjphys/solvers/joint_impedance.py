@@ -8,10 +8,11 @@ from dataclasses import asdict, replace
 
 import numpy as np
 
-from eprjphys.core.capacitor_derating import capacitor_properties, resolve_capacitor_derating
+from eprjphys.core.capacitor_derating import resolve_capacitor_derating
 from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.ota_registry import get_ota_domain
+from eprjphys.core.passive_fields import matches_capacitor_site
 from eprjphys.solvers.gnd_return import DecapElement, _auto_detect_decaps, parse_capacitance_farads
 
 # Engineering fits to TDK's characterization plots, not guaranteed vendor parameters.
@@ -65,7 +66,7 @@ def series_model(mpn, supplied, component, volts, temp):
         raise ValueError("Manufacturer required.")
     if package not in ("0201", "0402", "0603", "0805", "1206", "1210"):
         raise ValueError("Unknown EIA package.")
-    if capacitor_properties(component)[2] != package:
+    if not matches_capacitor_site(component, package):
         raise ValueError("footprint_mismatch")
     required = {"rated_v", "esr_ohm", "esl_h", "nominal_f", "dielectric"}
     if not required <= spec.keys() or any(

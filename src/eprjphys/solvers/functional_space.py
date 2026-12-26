@@ -11,6 +11,7 @@ import shapely as sh
 from shapely import affinity
 from shapely.ops import nearest_points
 
+from .padcheck_2d import placement_faces
 from .stitch_coverage import pad_shape
 
 _GUARD = re.compile(
@@ -21,7 +22,8 @@ _CHASSIS_GUARD = re.compile(
 )
 _BARRIER_PART = re.compile(
     r"(?:^|[^A-Z0-9])(?:"
-    r"ISOLAT(?:ED|OR|ION)?|OPTO(?:COUPLER)?|PHOTOCOUPLER|"
+    r"ISOLAT(?:ED|OR|ION)?|(?<!NON[_ -])ISO[_ -]?DC[/_ -]?DC|"
+    r"OPTO(?:COUPLER)?|PHOTOCOUPLER|"
     r"TRANSFORMER|XFMR|FLYBACK|"
     r"ADUM\d+|ISO\d{3,4}|SI8[246]\d*|CA-?IS\d+|NSI\d+|"
     r"PC817|EL817|LTV-?8\d{2}|6N13\d|TLP\d{3,4}|HCPL-?\d+|ACPL-?\d+|"
@@ -30,7 +32,8 @@ _BARRIER_PART = re.compile(
     re.I,
 )
 _YCAP_DESC = re.compile(
-    r"(?:^|[^A-Z0-9])(?:(?:CLASS[_ -]?)?Y[12](?:[_ -]?CAP)?|Y[_ -]?CAP|SAFETY(?:[_ -]?CAP)?)(?:$|[^A-Z0-9])|安规",
+    r"(?:^|[^A-Z0-9])(?:(?:CLASS[_ -]?)?Y[12](?:[_ -]?CAP)?|Y[_ -]?CAP|"
+    r"SAFETY(?:[_ -]?CAP)?)(?:$|[^A-Z0-9])|安规",
     re.I,
 )
 
@@ -67,7 +70,9 @@ def _contours(ctx, placement):
     shapes = defaultdict(dict)
     pads = defaultdict(list)
     for p in ctx.board.pads:
-        for side in "FB" if p.drill_mm else p.layer[:1]:
+        if p.is_placeholder:
+            continue
+        for side in "FB" if p.drill_mm else placement_faces(p.layer):
             pads[side, p.refdes].append((p.pin, pad_shape(p)))
     for ref, part in placement.items():
         for (face, kind), shape in part["shapes"].items():
@@ -119,8 +124,8 @@ def _evacuate(ctx, placement, band, side, hits):
         fixed.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if k.layer in (face + ".Cu", "*.Cu")
-            and (not k.prohibit_types or "FOOTPRINTS" in k.prohibit_types)
+            if face in placement_faces(k.layer)
+            and k.blocks_placement
         )
         if face == side:
             fixed.append(band)
@@ -188,7 +193,7 @@ def corridors(ctx, quality, placement, requested):
             if (s, a) in shapes
             and (s, b) in shapes
             and all(
-                any(p.layer.startswith(s) for p in ctx.pads_for(ref))
+                any(placement_faces(p.layer) == s for p in ctx.pads_for(ref))
                 or shapes[s, ref][0] != "pad_hull"
                 for ref in key
             )
@@ -473,7 +478,7 @@ def copper_shapes(ctx, net, layer):
     lands = [
         pad_shape(p)
         for p in ctx.board.pads
-        if p.net == net and (p.layer == layer or (p.plated and p.drill_mm > 0))
+        if p.net == net and p.is_conductive and (p.layer == layer or p.drill_mm > 0)
     ]
     for v in ctx.board.vias:
         if v.net != net or v.is_tht_pad or v.start_layer not in stack or v.end_layer not in stack:
@@ -482,8 +487,48 @@ def copper_shapes(ctx, net, layer):
         if lo <= stack.index(layer) <= hi:
             lands.append(sh.Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2, quad_segs=32))
     return dict(
-        track=sh.union_all(tracks), land=sh.union_all(lands), fill=ctx.copper.plane(net, layer)
+        track=sh.union_all(tracks),
+        land=sh.union_all(lands),
+        fill=ctx.copper._fill_union((net, layer)),
     )
+
+
+def _isolation_layers(shapes, layers, a, b, limit):
+    measured = []
+    for layer in layers:
+        p, q = shapes[a, layer], shapes[b, layer]
+        gaps = sorted(
+            (u.distance(v), i, j)
+            for i, u in p.items()
+            for j, v in q.items()
+            if not u.is_empty and not v.is_empty
+        )
+        if not gaps:
+            continue
+        _, i, j = gaps[0]
+        first, second = p[i], q[j]
+        x, y = nearest_points(first, second)
+        d = x.distance(y)
+        overlap = first.intersection(second).area if d < 1e-8 else 0.0
+        deficit = max(0.0, limit - d) if limit is not None else None
+        direction = (
+            [(v - u) / d for u, v in zip(x.coords[0], y.coords[0], strict=True)]
+            if d > 1e-8
+            else None
+        )
+        measured.append(
+            dict(
+                layer=layer,
+                gap_mm=round(d, 7),
+                witness_mm=[list(x.coords[0]), list(y.coords[0])],
+                deficit_mm=round(deficit, 7) if deficit is not None else None,
+                overlap_mm2=round(overlap, 9),
+                away_vector=direction,
+                copper_types=[i, j],
+                by_type_mm={f"{m}/{n}": round(g, 7) for g, m, n in gaps},
+            )
+        )
+    return measured
 
 
 def isolation(ctx, requested, default):
@@ -515,68 +560,74 @@ def isolation(ctx, requested, default):
     if default and not auto:
         raise ValueError("no automatic isolation pair, use --isolate NET NET MM")
     rows = []
-    cache = {}
-
-    def shapes(n, layer):
-        if (n, layer) not in cache:
-            cache[n, layer] = copper_shapes(ctx, n, layer)
-        return cache[n, layer]
-
-    for a, b in sorted(auto | set(selected)):
-        limit = selected.get((a, b), default)
-        layers = []
+    outline = ctx.copper.outline
+    has_outline = outline is not None and outline.is_valid and outline.area > 0
+    placeholders = {p.net for p in ctx.board.pads if p.is_placeholder}
+    raw = {}
+    inside = {}
+    outside = defaultdict(list)
+    pairs = sorted(auto | set(selected))
+    for net in sorted({n for pair in pairs for n in pair}):
         for layer in ctx.copper.layers:
-            p, q = shapes(a, layer), shapes(b, layer)
-            gaps = sorted(
-                (u.distance(v), i, j)
-                for i, u in p.items()
-                for j, v in q.items()
-                if not u.is_empty and not v.is_empty
-            )
-            if not gaps:
+            key = net, layer
+            raw[key] = copper_shapes(ctx, net, layer)
+            inside[key] = {}
+            if not has_outline:
                 continue
-            _, i, j = gaps[0]
-            first, second = p[i], q[j]
-            x, y = nearest_points(first, second)
-            d = x.distance(y)
-            overlap = first.intersection(second).area if d < 1e-8 else 0.0
-            deficit = max(0.0, limit - d) if limit is not None else None
-            direction = (
-                [(v - u) / d for u, v in zip(x.coords[0], y.coords[0], strict=True)]
-                if d > 1e-8
-                else None
-            )
-            layers.append(
-                dict(
-                    layer=layer,
-                    gap_mm=round(d, 7),
-                    witness_mm=[list(x.coords[0]), list(y.coords[0])],
-                    deficit_mm=round(deficit, 7) if deficit is not None else None,
-                    overlap_mm2=round(overlap, 9),
-                    away_vector=direction,
-                    copper_types=[i, j],
-                    by_type_mm={f"{m}/{n}": round(g, 7) for g, m, n in gaps},
-                )
-            )
-        if not layers and (a, b) not in selected:
+            for kind, geom in raw[key].items():
+                extends_outside = not geom.is_empty and not outline.covers(geom)
+                if extends_outside:
+                    outside[net].append(dict(net=net, layer=layer, copper_type=kind))
+                if kind == "fill":
+                    # The atlas plane also subtracts non-plated holes.
+                    geom = ctx.copper.plane(net, layer)
+                elif extends_outside:
+                    geom = geom.intersection(outline)
+                if geom.geom_type not in ("Polygon", "MultiPolygon") and not geom.is_empty:
+                    # Tangencies from outside leave no copper on the board.
+                    geom = sh.union_all([g for g in sh.get_parts(geom) if g.area > 0])
+                inside[key][kind] = geom
+
+    for a, b in pairs:
+        limit = selected.get((a, b), default)
+        off_board = outside[a] + outside[b]
+        layers = _isolation_layers(inside, ctx.copper.layers, a, b, limit)
+        original = []
+        if off_board or not has_outline:
+            original = _isolation_layers(raw, ctx.copper.layers, a, b, limit)
+        if not layers and not original and (a, b) not in selected:
             continue
         minimum = min((r["gap_mm"] for r in layers), default=None)
-        rows.append(
-            dict(
-                nets=[a, b],
-                limit_mm=limit,
-                minimum_mm=minimum,
-                layers=layers,
-                inferred=(a, b) not in selected,
-                status="unchecked"
-                if minimum is None
-                else "blocked"
-                if limit is not None and minimum < limit - 1e-6
-                else "review"
-                if limit is None
-                else "pass",
-            )
+        reasons = []
+        if not has_outline:
+            reasons.append("missing_board_outline")
+        if off_board:
+            reasons.append("off_board_copper")
+        if placeholders.intersection((a, b)):
+            reasons.append("placeholder_pad")
+        if minimum is None:
+            reasons.append("no_measured_board_gap")
+        if minimum is not None and limit is not None and minimum < limit - 1e-6:
+            status = "blocked"
+        elif reasons:
+            status = "unchecked"
+        else:
+            status = "review" if limit is None else "pass"
+        row = dict(
+            nets=[a, b],
+            limit_mm=limit,
+            minimum_mm=minimum,
+            layers=layers,
+            inferred=(a, b) not in selected,
+            status=status,
         )
+        if reasons:
+            row["coverage_issues"] = reasons
+        if off_board:
+            row["off_board_copper"] = off_board
+        if original:
+            row["unclipped_witness"] = min(original, key=lambda r: r["gap_mm"])
+        rows.append(row)
     return rows
 
 
