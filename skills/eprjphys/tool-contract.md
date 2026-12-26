@@ -1,21 +1,22 @@
 # EprjPhys 工具与服务接口约定
 
+[命令清单](#当前命令清单)列出 CLI 和 MCP 的对应关系。实际会话可用的操作由连接配置和权限决定。首次接入见[客户端接入](AGENT-SETUP.md)，板级分析见[任务入口](SKILL.md)。
+
 ## 布局优化与签核输入
 
-- `--balanced-vias` 要求差分主路径的物理过孔等数。`--pair-max-vias N` 是每条主线的上限，允许为零。`--pair-max-skew-mm MM` 限制两条主线长度差。主线取连通走线树最短路，垂直长度计入总长，`physical_vias` 对同一孔跨越多层只计一次，排除通孔焊盘和旁支。无可量主线时返回未核实。
-- `--keep-clear REF REF` 可重复。用同面器件相对的本体边界建立通道，斜向无共同投影时按凸包连接带估算。可确认的显式禁布区侵入阻断。自动推断只要求复核，替代边界不能替代 Fab 覆盖。`functional_space.corridors[].group_search` 给出不改变组内位置关系的平移试算，不能自动写回。
-- `--isolate NET NET MM` 可重复。按层核对焊盘与过孔、走线和实铺铜，保存类型组合、间距和最近点。自动隔离识别依据隔离器件（隔离变换器、光耦、变压器、安规电容等）划分初级、次级与独立第三域（如屏蔽/机壳），核对跨垒域间全部网络对并剔除同侧误配。`--isolation-mm MM` 作为自动识别跨垒网络对的默认下限，显式 `--isolate` 逐对指定值优先。明确限值超限由门禁阻断。仅测同层几何净距，不能用于认证爬电距离或耐压。
-- `repair_plan.pair_search` 联合探索同层无过孔主干，`return_search` 从实际开关返回端探索连续回流路径。返回候选折线、宽度、目标、冲突和分支长度下界。`--search-clearance-mm` 只控制搜索，缺省参考项目最小间距和默认网络类或现有线宽。搜索保留固定铜障碍，铺铜须重填后验证。结果仅供试布，不能代替规则检查。
+不同工具的比较对象可能是板文件、布局审查报告或预测结果。按对象选择输入，能够保留原来测量时的条件。
 
-- `layout-audit` 自动输出 `functional_loops.loops` 和 `repair_plan`。可重复的 `--functional-loop A.1,B.1,B.2,A.2` 按顺序指定同网端点对，最后一对是回程。引脚须唯一。可选 `--loop-max-length-mm`、`--loop-max-area-mm2` 与 `--loop-max-stretch` 限制每个回路的总铜长、投影面积和各段铜长与端点直距之比。超限阻断，开路未核实，自动间隙和绕行提示须复核。铜长取连通铜上最短路径，面积把器件内部用直线闭合后累加投影区域，不能据此推断实际电流分配、电感或阻抗。
-- `repair_plan.moves[].candidates` 给出锚点、转角、位移和逐端距离。`reroute` 给出重新接入目标，`widen` 给出基于材料和工况的条件宽度或孔数。均为只读试算。参考[优化流程](workflows/post-edit-review.md#闭合回路与候选筛选)。
-- `--candidate FILE` 可重复，连同 `--baseline FILE` 最多 32 份同工况报告，当前板索引为 0，基线优先编号。`selection` 列出被支配关系、丢失路径、非支配集合和优先候选。只有基线触发 `comparison`。门禁把候选报告的哈希纳入证据范围。已通过的载流路径失效、已知余量缺失或非负转负均阻断。并联铜估计用于防止退步，不能据此豁免载流核查。多解取舍和未采用优选版进入复核。
-
-这份文档统一维护 CLI、MCP 和扩展的公共行为。命令的机器定义在 `src/eprjphys/naming.py`，参数和执行条件由实际注册的模型与路由给出。本文末尾的表由这些定义生成。操作指南只解释具体任务和工程假设，修改公共规则时在本页更新一次。
+| 目的 | 输入 | 可取得的结果 |
+| --- | --- | --- |
+| 用相同端点复测 | `board patterns` 的 `--recipe` 和 `--before-board`，MCP 对应 `recipe_path`、`before_board_path` | 各工况的路径变化，见[连接关系](layout/patterns.md) |
+| 比较走线形态 | `board route-style` 的 `--before-board` 指向较早的 PCB | 各类问题增减和本地断连分组，见[几何清理](layout/practices.md#几何清理) |
+| 比较布局候选 | `board layout-audit` 的 `--baseline`、`--candidate` 接受同工况审查 JSON，合计最多 32 份 | `comparison` 比较基线，`selection` 比较候选，当前板编号 0。`--drc-count` 可另附同规则下的历史计数，见[修复停滞](layout/review.md#修复停滞) |
+| 对照改前预测 | `eprjphys_patch_compare` 或 `eprjphys_board_diff` 传两版板来源，按需关联 `expected_whatif_ref` | `prediction_vs_actual` 可核实预测与复算是否可比，见[改版回归](workflows/post-edit-review.md#改版回归检查) |
+| 核实交付版本 | `board layout-audit --gate` 绑定板文件、条件和相关报告，在线工作区按宿主选用原生检查 | 复核时按 `board_sha256` 和 `scope_sha256` 对照证据，见[签核范围](workflows/post-edit-review.md#全板装配与同网回环门禁) |
 
 ## 找到正确的操作
 
-使用领域与动作组成的完整路径。CLI 写作 `eprjphys workbench apply-length-match`，MCP 写作 `eprjphys_workbench_apply_length_match`。领域用小写英文，动作优先采用用户熟悉的动词或行业缩写，多词动作在 CLI 用连字符，在 MCP 用下划线。全路径在各自入口唯一，MCP 工具名最长 64 个字符。不同领域可以共用 `status`、`commit`、`diff` 等词。首字母、前缀、编辑距离和单词黑名单不参与命名判断。旧名称没有别名。
+命令名由领域和动作组成。CLI 用 `eprjphys workbench apply-length-match`，对应 MCP 工具为 `eprjphys_workbench_apply_length_match`。同名动作在不同领域操作的对象可能不同。
 
 | 用户目标 | 选择 | 区分依据 |
 | --- | --- | --- |
@@ -30,11 +31,11 @@
 | 看状态和历史 | `eprjphys_vcs_status`、`eprjphys_vcs_log`、`eprjphys_ci_status` | 区分工作树、提交记录和签核任务 |
 | 比较两版 | `eprjphys_vcs_diff`、`eprjphys_board_diff`、`eprjphys_ci_diff` | 分别比较版本、板级物理结果、签核报告 |
 
-`eprjphys_kit_tools` 用于检索获准工具。`action=list` 可带中文或英文 `query`，例如“存储的 DRC”“等长应用”“IR drop”。优先匹配规范全名，再用任务短语、动作与领域排序，只返回当前配置允许的候选。检索不会启用工具或执行任务。若请求只说“检查”“提交”或“比较”，结合对象、写权限和期望产物选择，避免用排序代替授权。
+`eprjphys_kit_tools` 支持用 `query` 检索完整名称、中文或英文任务词。返回的 `name` 标识实际操作，`call_via` 指向当前会话的调用入口。检索只显示获准的候选，具体选择还需结合对象、期望产物和写入范围。
 
 ## 工程版本与自动化事务
 
-优先从 MCP 操作。清单中缺少某项工具时，按检索结果的 `call_via` 和 `name` 调用。仅在 MCP 无法使用且已核对上次写入结果后改用对应 CLI。超时后查 `eprjphys_vcs_status`、`eprjphys_vcs_log` 和事务日志，避免再提交一次。
+版本工具读取仓库和历史，事务工具把保存、检查、回滚与编辑器同步联系起来。若写入后连接中断，可用 `eprjphys_vcs_status`、`eprjphys_vcs_log` 和事务日志确定已完成的动作，再决定从哪个入口继续。
 
 | 目标 | MCP 调用 | CLI 对应操作 |
 | --- | --- | --- |
@@ -49,7 +50,7 @@
 - `action=commit` 传 `message`，记录板文件、配置和门禁条件，再运行 CI。新提交失败或报告不完整时默认恢复父版本并追加反向提交。无父版本、复用已有提交或策略选择保留时不会自动生成反向提交。
 - `action=revert` 传 `ref`，只恢复同一 PCB 的已提交历史。遇到 HEAD、工作文件或已跟踪 YAML 变化时中止。`action=verify` 强制重新运行 HEAD 检查，复验失败不会触发第二次回滚。旧版宿主 DRC 不传给新版本。
 - `action=sync` 用于继续确认待同步的工作区。恢复时前台面板核对项目、文档、板令牌与当前源码，调用宿主写入、保存、回读和重新导出。只有导出与目标内容相符才解除托管工作区保护。历史版本无对应源码、手动改板或面板离线时，检查 `editor_error`，重新打开正确版本后执行 `eprjphys_workbench_sync`。未经确认不宣称宿主已经落盘。
-- 看 `transaction_id`、`transaction_state` 和 `head_commit_id` 确认最终状态。CI 失败后 `commit_id` 指向原提交，`rollback.commit_id` 指向反向提交，`rollback.revalidation` 包含新报告和独立结论。原操作仍按失败处理。仓库内 `.eprjphys/transactions/<id>.json` 保存阶段和恢复依据。
+- 用 `transaction_id`、`transaction_state` 和 `head_commit_id` 确认最终状态。CI 失败后 `commit_id` 指向原提交，`rollback.commit_id` 指向反向提交，`rollback.revalidation` 包含新报告和独立结论。原操作仍按失败处理。仓库内 `.eprjphys/transactions/<id>.json` 保存阶段和恢复依据。
 
 显式初始化会生成 `eprjphys-transaction.yaml`。省略文件时使用下列默认值。仅接受版本 1，未知字段和错误类型会在写入前拒绝。
 
@@ -65,13 +66,17 @@ yaml_lifecycle: restore
 
 ## 连接和按需加载
 
-- [首次安装和验收](AGENT-SETUP.md)也可通过 `eprjphys kit info --agent-setup` 查看。`server.json`、扩展导出和配置生成器的 HTTP 默认入口均为 `/mcp`，无需私有会话头。全量清单使用 `/mcp/static`。
-- 精简模式首次列出 8 个工具。`eprjphys_kit_read` 和 `eprjphys_kit_write` 的 `name` 分别枚举只读工具及可能产生副作用的工具。只传 `name` 查看参数，明确附加 `arguments` 对象才执行。例如 `eprjphys_kit_read` 接收 `{"name":"eprjphys_engine_metrics","arguments":{"limit":1}}`。检索命中单个按需工具且结果长度允许时直接给出 `input_schema`。无需启用或刷新，授权规则不变。
-- 工具清单固定。检索只传 `query`，按候选的 `call_via` 调用，无需管理工具组。探针配置固定提供三项只读工具。
-- 生成 JSON 用 `eprjphys kit info --mcp-config stdio`，Codex TOML 改用 `--codex-config stdio`。需要静态目录时加 `--dynamic-toolsets false`，仅需三项探针时加 `--profile pcb-probes`。`stdio` 和 `http` 的生成命令支持 `--host` 和 `--port`。
-- `/mcp` 跟随服务启动设置。`mcp serve-http` 与 `daemon start` 默认按需加载。现代 HTTP 客户端仅带标准头时使用固定的 8 个入口。`/mcp/pcb-probes` 始终只提供三项探针。切换连接后重新读板，不在不同端点或工作区间传递句柄。
-- `/mcp/dynamic` 固定使用精简清单，`/mcp/static` 固定列出全部获准工具。两种连接配置均可复用。
-- `--enable-unsafe` 独立控制底层入口。工具发现不会扩大权限。`eprjphys_unsafe_check_eda_api` 只做参数策略检查。服务限定本机回环访问，探测服务名、进程归属、协议、ABI 和所需配置。重启和排空核对实例标识。`/health` 和 `/status` 统一报告 `eprjphys-daemon`。若共享服务权限不匹配，离线任务选 `standalone`，在线任务使用权限匹配的独立端口。不要为了接通而放宽权限或停止其他会话。
+`eprjphys kit info --agent-setup` 可读取接入说明。`--mcp-config stdio` 和 `--codex-config stdio` 分别生成 JSON 与 TOML。把传输改为 `http` 时可用 `--host` 和 `--port` 指向对应的本机服务。
+
+| 连接方式 | 可见范围与调用 |
+| --- | --- |
+| 默认精简目录 | `stdio` 与默认 `/mcp` 首次列出 8 个入口。`eprjphys_kit_read` 和 `eprjphys_kit_write` 只传 `name` 时返回参数说明，传入 `arguments` 对象才执行。无参数操作传空对象。 |
+| 显式精简或静态目录 | `/mcp/dynamic` 固定使用精简模式，`/mcp/static` 列出全部获准工具。生成静态配置可加 `--dynamic-toolsets false`。 |
+| `pcb-probes` | `--profile pcb-probes` 或 `/mcp/pcb-probes` 提供板卡检索、引脚查询和固定端点直流三项只读工具。 |
+
+例如精简模式用 `eprjphys_kit_read` 传 `{"name":"eprjphys_engine_metrics","arguments":{"limit":1}}` 可读取引擎指标。布线规划支持文件导出，所以其 `call_via` 可能为写入入口。仅试算时可省略导出路径，实际应用另有接口。
+
+`/health` 与 `/status` 可核对 `eprjphys-daemon` 的服务身份。切换连接需要重新读取板，快照与批次引用只在对应会话有效。`--enable-unsafe` 单独控制底层入口，`eprjphys_unsafe_check_eda_api` 只检查参数策略。共享服务与任务配置不一致时，本地文件分析可用 `standalone`，在线任务可选匹配的独立回环端口，避免打断现有会话。
 
 ## 参数与结果
 
@@ -87,9 +92,9 @@ yaml_lifecycle: restore
 
 动态和静态 `tools/list` 均保留嵌套字段说明、单位和约束。检索候选的 `input_schema_uri` 可用 `resources/read` 读取。按字段提示提供一项可用板源，工具明确提供替代输入时可省略板文件。对 `INVALID_ARGUMENT` 检查 `details.source_fields` 或 `details.validation_errors`。
 
-原生资源读取使用 `eprjphys://artifacts/{artifact_id}/chunk/{offset}/{limit}`。标准会话调用 `eprjphys_kit_artifact` 时传 `artifact_id`。优先用 `pointer` 只取所需字段，例如 `/findings/0`。每段默认 4,096、最多 8,192 个 Unicode 字符，转义后可能提前结束。`offset` 从 0 开始，选定子树时仅相对于该子树，续读时保留同一 `pointer`，将返回的 `next_offset` 传入 `offset`。`next_offset` 为 `null` 时到达末尾。未选子树时也可直接读取 `first_chunk_uri` 并按需访问 `next_uri`。需要完整 JSON 时在客户端按序拼接 `text` 再解析。过期的 `c_*` 从原路径或在线同步重新取得，`p_*` 要依据新快照重新规划。写操作的结果丢失时先复核，禁止盲目重放。
+原生资源读取使用 `eprjphys://artifacts/{artifact_id}/chunk/{offset}/{limit}`。标准会话调用 `eprjphys_kit_artifact` 时传 `artifact_id`。优先用 `pointer` 只取所需字段，例如 `/findings/0`。每段默认 4,096、最多 8,192 个 Unicode 字符，转义后可能提前结束。`offset` 从 0 开始，选定子树时仅相对于该子树，续读时保留同一 `pointer`，将返回的 `next_offset` 传入 `offset`。`next_offset` 为 `null` 时到达末尾。未选子树时也可直接读取 `first_chunk_uri` 并按需访问 `next_uri`。需要完整 JSON 时在客户端按序拼接 `text` 再解析。过期的 `c_*` 从原路径或在线同步重新取得，`p_*` 要依据新快照重新规划。写操作的回执丢失时，可从当前文档和版本记录核实实际改动，避免重复提交。
 
-### 0.5 写入迁移
+### 内置预演与执行入口
 
 | 任务 | 只读预演 | 获得授权后执行 |
 | --- | --- | --- |
@@ -100,31 +105,28 @@ yaml_lifecycle: restore
 
 ## 何时需要在线数据和复核
 
-根据用户目标选择检查。单项测量、压降、信号完整性、制造检查可以独立进行。并行读取使用同一快照。只有任务存在数据依赖、进入写入事务或特定签核目标要求证据时才有前置步骤。
+`_meta` 中的 `eprjphys/requiresLiveEda` 表示在线依赖，`eprjphys/offlineIfPresent` 列出可替代的输入。保存版测量、规划和本地制造检查可独立运行。当前画布、面板应用和宿主 DRC 可通过[工作区](workflows/workbench.md)查找目标。多个在线面板同时存在时，客户端与文档标识共同限定写入对象。
 
-1. 在线操作按 `_meta.eprjphys/requiresLiveEda` 判断。`eprjphys/offlineIfPresent` 列出可替代在线数据的字段。缺少目标面板时，用 `eprjphys_workbench_peers` 定位。多面板时指定目标。离线文件和仓库查询无需先连接画布。
-2. 建议类任务止于测量或规划。`readOnlyHint=false` 表示可能写文件、改板、变更仓库或会话。`destructiveHint=true` 表示可能覆盖、移除或修改已有内容。工具默认只做预览时，提示仍按其可执行的最大影响标记。
-3. 写入只交给获授权的一方。核对活动文档、版本和基线，按原顺序使用同一版 `patch_refs`。若由 Gateway 执行，按 `execution.actions` 原样交给它。写入结果不确定时，先检查实际板、提交记录及 DRC，无依据时禁止重放。
-4. 画布事件、切板、切引擎或内容变化会使关联快照或报告失效。非零 DRC 缺少完整明细、检查退化、新增违规或文档变化均阻止自动提交。保存后读取新快照再做相关复测。只将同版证据用于签核。
-5. 提交时带 `expected_head`，空仓首提交传 `unborn`。区分提交成功、CI 通过和发布证据完整性。执行计划由注册表判定只读性，恢复日志不得把已经开始的写步骤改成可自动重试。
+`readOnlyHint=false` 包括可能导出文件、改变工作区、修改工程或提交版本的工具。`destructiveHint=true` 提示操作可能覆盖、移除或改变已有内容。提示按最大影响范围标记，实际执行以调用参数和用户授权为准。
 
-扩展由同一个 OTA 管理器分派实际任务。候选版本须经真实业务结果确认，失败回退，拒绝过的版本在该来源的面板会话内不再自动安装。版本不兼容、离线、主动取消和超时分别显示。切换引擎后重新读取板卡，禁止将上个来源缓存的文件发往新来源。
+同一次在线应用使用同一快照和一个写入方。面板接收原序的 `patch_refs`，Gateway 使用对应的 `execution.actions`。切板、改板或切换引擎后，先前的规划与报告只对应原版本。通信中断时可从当前文档、规则、提交记录和 DRC 确定执行进度。恢复日志中的已开始写步骤需要核实后再处理。
+
+扩展更新可对照实际任务的版本、失败回退和连接状态。版本不匹配、用户取消、离线和超时对应不同恢复路径。切换服务来源时重新选择输入，保留原缓存的来源边界。
 
 ## 布局与交付检查的 CLI 约定
 
-`layout-audit` 的 `route_quality` 含 `trunks`、`pairs`、`crossings` 和 `returns`。可重复传 `--signal-pair POS NEG`、`--trunk FROM TO` 和 `--return-path SIGNAL RETURN`。端点为唯一的位号与引脚号，用点连接。自动差分对发现排除供电/大电流铺铜母线与无共享非分流器件的异拓扑对，显式 `--signal-pair` 始终无条件保留。可选 `--pair-gap-mm` 是目标边距，`--unpaired-mm`、`--stub-mm`、`--return-gap-mm` 和去耦单焊盘出线上限 `--decap-escape-max-mm` 为正数上限。`layout-audit` 同步输出 `decap_escape`，逐焊盘记录 `connection_kind`、`center_to_via_mm`、`edge_to_via_mm`、`escape_width_mm`、`shared_via` 与电容级 `via_pair_pitch_mm`，并将单焊盘值写入版本对比指标。上限超出时 `route_limit/` 不允许复核放行。分项及其条件进入版本比较和签核指纹。
+`eprjphys board layout-audit BOARD` 返回 `eprjphys.layout-audit.v1`。普通查询退出 0 表示报告已生成。`functional_findings`、`functional_unknown`、`assembly`、`copper_loops` 与 `ampacity` 可分别核实功能、装配、铜和载流范围。坐标用毫米，Y 向上，线段索引属于本次导入。
 
-`layout-audit` 同步输出 `diff_geometry`（包含 `pairs_checked`、`passed`、`blocking_count`、`error_count`、`warning_count`、`counts_by_rule` 与 `findings`），作用域严格限定为 `route_quality.pairs` 确认的高速差分对与显式 `--trunk` 中的非电源/非地/非去耦高速网络；无受检网络时返回 `pairs_checked=0`、`passed=true`、`findings=[]`，且不向 `metrics` 或 `findings` 注入新键，避免误伤纯电源、隔离电源或去耦板卡。受检网络执行 5 项通用差分几何规则（`SI_MEANDER_GEOMETRY` 强制切线圆弧蛇形且 `spacing_ratio >= 3.5`、`SI_DIFF_ASYMMETRIC_FANOUT`、`SI_DIFF_WIDTH_UNIFORMITY`、`SI_DIFF_GAP_UNIFORMITY`、`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`）。严重违规统一归入 `route_limit/diff_geometry/RULE_ID/SCOPE` 并在 `--gate` 下触发不可经 `--resolutions` 豁免的 `blocked`（包括全部折线/锯齿蛇形与自耦合超限、内角不超过 95° 的直角/锐角、严重不对称/偏心扇出、显著干线线宽突变及显著分叉或双边外扩）；轻度项归入 `diff_geometry/RULE_ID/SCOPE` 进入 `review`。受检板卡的 `diff_geometry/blocking` 与 `diff_geometry/warnings` 写入版本比较指标（越低越优）。
+| 测量 | CLI 参数 | 报告位置与含义 |
+| --- | --- | --- |
+| 线对、支路、返回 | `--signal-pair`、`--trunk`、`--return-path` 可重复 | `route_quality` 按 `pairs`、`trunks`、`returns` 和 `crossings` 分组。`--pair-gap-mm` 指定目标边距，`--unpaired-mm`、`--stub-mm`、`--return-gap-mm` 给出上限。 |
+| 主线过孔与偏斜 | `--balanced-vias`、`--pair-max-vias`、`--pair-max-skew-mm` | 实体孔跨多层只计一次，通孔焊盘与旁支另计。结合实际主路径和 `diff_geometry.findings` 判读[差分几何](workflows/post-edit-review.md#差分几何纪律与切线圆弧蛇形落地)。 |
+| 组间通道与隔离 | `--keep-clear`、`--isolate`、`--isolation-mm` | `functional_space` 记录轮廓来源、通道占用和逐层隔离。`--search-clearance-mm` 用于 `repair_plan` 搜索，项目规则保持原值。 |
+| 回路与去耦 | `--functional-loop`、`--loop-max-length-mm`、`--loop-max-area-mm2`、`--loop-max-stretch`、`--decap-escape-max-mm` | `functional_loops` 描述完整回路，`decap_escape` 描述[焊盘到换层点](workflows/decoupling-mlcc.md#高密度封装去耦逐焊盘出线审计)的局部接入。 |
+| 逐层载流 | `--path`、`--copper-um`、`--layer-um`、`--plating-um` | 与 `board ampacity` 共用。逐层厚度优先，`paths[].multilayer` 提供[并联层和串接孔壁](workflows/post-edit-review.md#逐层载流与换层证据)的测量依据。 |
+| 装配与原生检查 | `--fab-gap-mm`、`--courtyard-gap-mm`、`--gate` | 前两项默认 0。原生交叉检查依赖 KiCad 板和相应工具，其他来源可从 `native_drc.failure` 了解未覆盖原因。 |
 
-`eprjphys patch plan-length-match`（MCP `eprjphys_patch_plan_length_match`）为只读规划接口，传入 `--board-path`时在本地进程内完全离线执行，无须连接守护进程或在线编辑器。规划等宽单段切线圆弧蛇形时，使用 `style="arc"`、`spacing_ratio >= 3.5`，检查 `rule_check_passed` 和 `arc_3pt_mm` 中的起点、中点、终点与宽度。规划结果不写回磁盘，落地后须重填铺铜并用 `board layout-audit --gate` 复验。
-
-`ampacity` 和 `layout-audit` 共用 `--copper-um`、可重复的 `--layer-um LAYER=UM` 与 `--plating-um`。逐层值优先。`--path` 支持同号多焊盘等电位功率端子（`REF.PAD`，同号全部焊盘须属同一非空网络，异网拒绝），多焊盘路径附 `terminal_pads` 与 `connected_pads`。通孔和换层路径视可用证据附 `paths[].multilayer`，区分独立并联层与串接孔壁（内层仅计真实通孔孔环，不投影表层贴片焊盘）。对隔离、升压或升降压级，显式 `--path` 完整覆盖全部必需输入供端与回流端后自动消解输入未覆盖项，并在 `stages[]` 标注 `input_coverage=explicit_paths`。理想容量之和与单路径孔壁近似仅用于筛查，原始门禁仍保留。详见[逐层载流与换层证据](workflows/post-edit-review.md#逐层载流与换层证据)。
-
-`eprjphys board layout-audit BOARD` 返回 `eprjphys.layout-audit.v1`。普通查询的退出码 0 仅表示生成了报告。新增字段 `assembly`、`copper_loops`、`ampacity`、`decap_escape`、`diff_geometry`、`functional_findings`、`functional_unknown` 保留分项结论。坐标为毫米，Y 向上。线段索引从 0 开始，按 IR 顺序，对照 `line_mm` 和宽度定位。装配净距参数为 `--fab-gap-mm` 和 `--courtyard-gap-mm`，默认均为 0。`assembly.coverage` 与 EMI 投影体只认合法闭合轮廓；对仅缺轮廓或非闭合线框的旧库正常封装，采用焊盘并集与代理外包络保守回退碰撞筛查（真实焊盘/本体重叠仍 `blocked`，无重叠转 `review` 并在 `--resolutions` 强制校验 `fallback_envelope` 与定量净距证据）；非法图元、空封装及缺 `Fab` 的干扰源保持未检查。
-
-交付前运行 `eprjphys board layout-audit BOARD --gate`（或 MCP `eprjphys_board_layout_audit` 设 `gate=true`）。原生 DRC 复核要求宿主支持工程规则读取与重填保存，缺少前提时按未检查处理。门禁读取原件，在临时副本运行普通及加严 DRC，原工程不写回。核对 `native_drc.original`、`strict`、`native_pairs`、`disagreement`、`fill_matches` 和 `gate`。`native_drc` 原样保留原生 `errors`、`warnings`、`unconnected` 与 `violations`，不篡改工程规则或扣减计数（附加 `error_attribution` 仅作只读归因）；原生 `error` 维持门禁阻断。只有进程退出 0、`gate.schema=eprjphys.layout-gate.v1`、`gate.status=pass`、`gate.pending=[]`、`board_sha256` 与 `gate.board_sha256` 都等于实板 SHA-256，且复核依据经核验，才能冻结。退出 1 为阻断，2 为未检查或无效请求，3 为待复核。缺报告、执行失败、输入变化均不得交付。`--strict` 仍用于普通检查和版本比较。
-
-`--resolutions FILE` 只随 `--gate` 使用，格式见[复核证据](workflows/post-edit-review.md#逐项复核证据)。`scope_sha256` 绑定输入和工况，`issues` 不删除原判，`accepted` 逐项列明证据。带例外放行的报告将 `conditional` 置为 true。逐个复核实际理由和测量，不能只检查字段存在。签核方应在冻结前重新执行并匹配哈希。
+`--strict` 对普通审查的发现、退步或未采用推荐版可返回 1，证据不足可返回 2。`--gate` 单独按 `gate.exit_code` 返回，0、1、2、3 对应通过、阻断、未检查与待复核。`--resolutions FILE` 只随 `--gate` 使用。`issues` 保留原判，`accepted` 与 `conditional` 标明有依据的逐项复核，格式见[复核证据](workflows/post-edit-review.md#逐项复核证据)。
 
 ## CLI 排错
 
@@ -136,12 +138,15 @@ yaml_lifecycle: restore
 
 支持共享引擎的命令可选 `--engine auto|local|daemon`。显式传 `--host` 或 `--port` 要求使用指定守护进程，`--repo-root` 仍作为业务参数传递。`local` 与显式端点冲突。仅自动模式且请求尚未派发时允许可离线的任务回落，并在标准错误中说明原因。输出越界时核对 `EPRJPHYS_MCP_OUTPUT_ROOT` 和实际输出路径。vault 不匹配时核对工作区及原有密钥，避免用新密钥覆盖原文件。
 
+## 其他布局测量
+
+- `commutation.loops[]` 的 `legs` 与 `searches` 可对照[换流路径与试摆](workflows/post-edit-review.md#换流回路搜索与绕行检查)。`stretch` 仅在可计算平面路径与中心直距时有值。
+- `sense_pairs[]` 中的 `segments` 和 `filter_contacts` 描述[差分采样](workflows/post-edit-review.md#差分采样与串联滤波)。未找到自动功率通道时，`power_scope` 需另核对供电范围。
+- `thermal_escape[]` 与 `parallel_terminals` 可核实[裸焊盘和并联端子](workflows/post-edit-review.md#散热通道与并联端子)。裸测试焊盘的装配依据见 `assembly.no_body`，自定义铜形缺少完整轮廓时保留未检查状态。
+
 ## 增量更新与评审
 
-1. 在命令表登记领域、动作、可用入口、一句用途和可用于检索的任务词。新增模型和路由时声明参数、读写能力、在线条件和受限配置。更改规则时修改本文相关小节即可。
-2. 在仓库根目录运行 `uv run python scripts/check_tool_contract.py --write`。脚本只更新下方标记之间的表。核对名称、使用场景、写入和在线条件，检查受影响的工作流和 CLI 帮助。
-3. 运行 `uv run python scripts/check_tool_contract.py` 和 `uv run pytest tests/test_naming_policy.py tests/test_tool_contract.py`。用 `uv run --with tiktoken python scripts/check_tool_contract.py --tokens` 复测相同紧凑 JSON 的 `o200k_base` 体积，记录全量和初始目录。预算变化须审查具体增加的字段及替代方式。
-4. 变更 CLI、服务或扩展时补测失败分支、配置冲突、会话隔离、跨版本握手和回滚。合并前核对一次真实协议返回、构建产物与当前源文件。
+命令清单来自 `src/eprjphys/naming.py` 和注册模型。仓库维护时用 `uv run python scripts/check_tool_contract.py` 核对名称、字段、在线条件、读写标记及目录体积。`--write` 只更新生成标记内的表。需要核对分词预算时可用 `uv run --with tiktoken python scripts/check_tool_contract.py --tokens`。相关回归覆盖见 `tests/test_naming_policy.py` 和 `tests/test_tool_contract.py`。
 
 ## 当前命令清单
 
@@ -155,9 +160,13 @@ yaml_lifecycle: restore
 | `eprjphys board diff` | `eprjphys_board_diff` | Compare two saved boards for power, return-path and impedance regressions. MCP out_markdown exports require a new file. compare boards、物理回归、板卡对比、两块板 | 可选导出到新文件 |
 | `eprjphys board hazards` | `eprjphys_board_hazards` | Find copper necks, thin remnants, isolated pours and same-net bridges. 孤岛、铜皮、咽喉 | 只读 |
 | `eprjphys board inspect` | `eprjphys_board_inspect` | Inspect a PCB image (view=layout) or directory (e.g. view=pads). Omit view for local refs, pad distances (pairs) or virtual component moves. 图片、图像、截图、看板、测距、焊盘、尺寸、预移 | 只读 |
-| `eprjphys board layout-audit` | `eprjphys_board_layout_audit` | Review functional placement, body overlap and candidate regressions. 功能布局、实体投影、布局回归 | 只读 |
+| `eprjphys board layout-audit` | `eprjphys_board_layout_audit` | Review functional placement, body overlap and candidate regressions. 功能布局、实体投影、布局回归、修复停滞、回退建议 | 只读 |
+| `eprjphys board layout-copy` | `eprjphys_board_layout_copy` | Write a new single-PCB .epro2 from a source-pinned layout plan. Never overwrites. 离线绘板、摆件写入、布线副本 | 写入 |
+| `eprjphys board patterns` | `eprjphys_board_patterns` | Find and measure connection patterns. Preview local traces without writing. 连接模式、去耦、串阻、翻转接口、复用走线 | 只读 |
 | `eprjphys board pinout` | `eprjphys_board_pinout` | Query schematic pages, parts, nets and pins or check parity with the PCB. MCP out_path exports require a new file. 原理图、引脚、管脚、网络表 | 可选导出到新文件 |
+| `eprjphys board placement-options` | `eprjphys_board_placement_options` | Compare four rotations of a two-pad part at a trial position without moving copper. 摆件、四向旋转、摆放方向、器件朝向 | 只读 |
 | `eprjphys board readiness` | `eprjphys_board_readiness` | Audit missing stackup, interface and power inputs. 缺失输入、就绪 | 只读 |
+| `eprjphys board route-style` | `eprjphys_board_route_style` | Locate routing geometry issues. Compare saved boards with copper connectivity checks. 走线质量、碎线、丑线、几何清理、悬空线头 | 只读 |
 | `eprjphys board topology` | `eprjphys_board_topology` | Trace power, clock and data-flow paths across components. 拓扑、电源树、时钟树 | 只读 |
 | `eprjphys board validate` | `eprjphys_board_validate` | Validate PCB geometry and stackup. Includes a labeled board image unless include_image=false. 检查板、板图、全板图片、层叠、解析 | 只读 |
 | `eprjphys ci assertions` | `eprjphys_ci_assertions` | Verify placement, routing and electrical design assertions. 断言、设计意图 | 只读 |
@@ -253,15 +262,3 @@ yaml_lifecycle: restore
 | `eprjphys daemon drain` | — | 服务与传输 | — |
 
 <!-- /generated:commands -->
-
-### 换流路径字段
-
-`layout-audit` 随板返回 `commutation.loops[]`。每组按 `stage` 和 `device` 标识。检查 `complete`、`legs[]` 和 `searches[]`。每段 `stretch=planar_mm/center_mm`，不能测量时为 null。已搜索的位置仅供试摆，`dominant` 指铜边间距改善超过端子跨度的十分之一、总中心距缩短且已知的对端距离不增加。候选输出绝对坐标、角度、预计间距，冲突统计保留锁定状态。未知对端不计入估算，必须补查。`critical_loop/` 和 `planar_loop/` 分别触发阻断和未检查，禁止用 --resolutions 覆盖。判据与复核证据绑定本次板和工况。
-
-### 差分测量路径
-
-`sense_pairs[]` 依正负输入端的功能和共同分流器匹配直连或各串一级电阻的路径。分支的 `segments` 列出铜长、同层中心线、换层次数及端点；`filter_contacts` 为跨接电容。无路径或歧义返回 unchecked。无自动功率通道时保存独立 ampacity 空报告并要求复核 power_scope，功率拓扑或显式路径缺失仍未核验。
-
-### 裸焊盘、并脚与自定义铜形
-
-`layout-audit.thermal_escape[]` 列出接地裸焊盘和各层同一连通铜岛的理想并联孔壁估计。核对 inside_count、connected_count、minimum_pitch_mm、drill_area_fraction、via_centroid_offset_mm、assumed_stackup 和 sinks。孔壁导热和电阻使用假设铜参数，不包含铺铜扩散、封装和外界换热。无有效通道触发复核。并联电源脚通过 parallel_terminals 保留所有同类端点，每脚单独承受全负载，不叠加额定值。裸测试焊盘的非装配证据见 assembly.no_body。自定义贴片焊盘仅在锚点和全部填充多边形可完整解码时接受，复杂或未知图元保留未核验。

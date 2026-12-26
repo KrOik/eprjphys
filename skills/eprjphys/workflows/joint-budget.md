@@ -1,62 +1,42 @@
-# 多目标有限预算联合组合寻优
-
-当工程改版受限于严格的局部变更预算（仅允许新增有限数量通孔、调整有限段走线宽度或补强铜带、更换或补装有限颗同封装去耦电容），且需要同时兼顾直流压降、频域 PDN 阻抗、并联反谐振抑制、交流地回路阻抗与地弹转移阻抗时，使用多物理场联合综合引擎一次性搜寻最具协同收益的修改组合。
+# 有限改动预算下的联合试算
 
 ## 能力定位与工程意义
 
-在实际 PCB 迭代与工程变更（ECO）中，单维度局部修补经常遭遇两类物理失效：一是**串联双瓶颈锁死**，例如供电通路上游存在平面细线、下游换层处又仅有单颗过孔，此时单独加宽走线或单独并联过孔的单项试算收益都微乎其微，唯有两者同步实施才能打通导流卡口；二是**跨物理场顾此失彼**，例如单换一颗超低 ESR 电容虽压低了目标频点阻抗，却在邻频激起严峻的反谐振尖峰，或加宽电源铜皮时侵占了返回地通道反而推高了包含地回路的总压降与高频转移阻抗。
-
-本工作流通过 `eprjphys_power_via_study` 或 `eprjphys_signal_return_study` 下的 `config.joint_synthesis` 统一调度交直流多物理场求解器，在给定变更名额内完成候选生成、几何净距预检、精确子集枚举或邻域交换寻优，产出经过协同增益量化校验的虚拟补丁组合，并清晰界定“局部微调即可达标”与“预算耗尽仍存缺口、必须升级为结构性改板”的工程决策边界。
+同一处电流分流、同一片参考铜或同一个谐振峰可能同时受到几种改动影响。两项单独有效的改动可能互相替代，也可能只有同时实施才能打通连续路径。联合试算在同一块板和同一组工况下比较候选组合，返回使用的名额、实际选项、目标差距和未覆盖的组合。
 
 ## 调用方式与结构化字段
 
-两项宿主工具共享完全一致的 `config.joint_synthesis` 契约，在 MCP、HTTP Bridge 与 CLI（传入 `--config` 配置文件及可选 `--intent` 意图文件）三大入口下保持确定性的相同工况语义：
+`eprjphys_power_via_study` 和 `eprjphys_signal_return_study` 共用 `config.joint_synthesis`。前者适合从[供电压降](dc-ir-drop.md)进入，后者适合从[参考地与转移阻抗](ground-return.md)进入。CLI 对应 `power via-study` 与 `signal return-study`。板来源和 `intent_path` 在 MCP 请求顶层。`config` 中的 `net`、`source_refs`、`sink_refs`、`current_a` 与 `voltage_v` 选定工作点。
 
-| 入口工具（MCP / CLI） | 主导评估场景 | 典型关联工作流 |
-| :--- | :--- | :--- |
-| `eprjphys_power_via_study` / `eprjphys power via-study` | 以电源轨直流压降、层间导流过孔分流及负载端 PDN 去耦优化为主导 | [整轨直流压降与电热分析](dc-ir-drop.md)、[局部走线加宽与铜带搭桥](copper-neck-strap.md)、[同封装去耦电容换料](decoupling-mlcc.md) |
-| `eprjphys_signal_return_study` / `eprjphys signal return-study` | 以参考地回流缝合地孔、平面转移阻抗抑制及交直流回流+去耦协同为主导 | [地回流与缝合地孔分析](ground-return.md)、[改板后实板对账与回归复核](post-edit-review.md) |
+### 预算与候选范围
 
-`config` 及嵌套的 `config.joint_synthesis` 由以下六大结构化字段域组成：
+以下字段相对于 `config.joint_synthesis`。`budget` 各项取 0 至 32 的整数，合计最多 48。预算是可用上限，最终用量见 `used`。
 
-1. **变更预算约束域（`joint_synthesis.budget`，必填）**：
-   - `K`：允许新增的通孔名额上限（供电导流过孔或参考地缝合过孔），非负整数，上限 `32`。
-   - `W`：允许执行的铜皮几何拓宽名额上限（走线加宽或跨细颈补强铜带），非负整数，上限 `32`。
-   - `M`：允许执行的同封装两焊盘电容换料或已布通 DNP 补装名额上限，非负整数，上限 `32`。
-   - **总额度硬约束**：三类预算之和（`K + W + M`）至多为 `48`；省略某键或置为 `0` 即禁止消耗该类别变更名额。
-2. **候选空间与生成策略域（`joint_synthesis.candidates` 与 `via_source`）**：
-   - 四类候选族（每族至多 `128` 项）：
-     - `vias`：候选通孔列表，每项含坐标 `x_mm` / `y_mm`、可选网络 `net`、钻孔直径 `drill_mm`、焊盘直径 `pad_mm` 及起止层 `start_layer` / `end_layer`。
-     - `widths`：候选走线拓宽列表，每项含当前板内走线索引 `trace_index` 与目标线宽 `target_width_mm`（注意走线索引仅对当前板卡快照有效，绝不可跨板或跨版本硬套）。
-     - `straps`：候选跨细颈补强铜带列表，每项含所在层 `layer`、咽喉中心坐标 `x_mm` / `y_mm`、可选网络 `net` 与目标桥接宽度 `target_width_mm`。
-     - `mlcc`：候选同封装电容列表，每项含既有两焊盘位号 `refdes` 与目标真实料号 `mpn`；同一 `refdes` 下的多个候选料号在组合搜索中自动互斥。
-   - **显式指定、省略自动发现、空数组禁用及 `widths` / `straps` 互斥生成规则**：当某类预算大于零时，**显式传入非空列表**将搜索严格锁定在给定候选中；**省略该候选族字段**将触发引擎结合场热点自动生成候选（条数受 `auto_limit` 控制，上限 `64`）；**显式传入空数组 `[]`** 则强制禁用该候选族。务必注意：**显式提供 `widths` 或 `straps` 中的任意一类，会自动抑制另一类的隐式自动生成**（若需走线加宽与铜带搭桥同时参与，须同时显式给出或同时省略）。
-   - **过孔自动布点源 `via_source`**：可选 `"field"`（按直流电流密度与压降场梯度布点）、`"stitch"`（按高频回流覆盖缺口与缝合规则布点）或 `"hybrid"`（交直流混合布点）。
-3. **多目标验收门限域（`joint_synthesis.targets`）**：
-   - `drop_mv`：最大允许直流压降门限（正数，单位毫伏）。
-   - `pdn_mask`、`loop_mask`、`transfer_mask`：依次对应负载端 PDN 阻抗、交流地回路自阻抗与端口间互转移阻抗的频域验收上限掩模；每项均为**按频率严格升序排列的正数频率（Hz）与阻抗上限（Ω）二元点列**。
-4. **多物理场目标权重域（`joint_synthesis.weights`）**：
-   - 包含 `dc`（直流压降）、`pdn`（PDN 频带峰值与掩模超标量）、`antiresonance`（多电容并联反谐振尖峰惩罚）、`loop`（交流回路自阻抗）与 `transfer`（地弹互转移阻抗）五项非负权重（范围 `0` 至 `1000000`）。**仅对当次配置已实际启用的物理指标赋予正权重**，未启用场保持为零或省略。
-5. **交直流耦合工况与物料支撑域**：
-   - 直流与热环境项：顶层或 `config` 传入 `net`、`gnd_net`、`dx_mm`、`ambient_temp_c` / `temp_c`、`current_a`、`voltage_v`、`source_refs`、`sink_refs`、`sink_currents` / `sink_weights`；开启 `include_return_dc=true` 时，将返回地平面的直流压降一并纳入联合直流指标。
-   - 频域与物料项：`ac` 对象固定交流参考点 `reference_point`、攻击端 `aggressors`、受扰端 `victims` 及扫频采样网格；`pdn` 对象固定评估频带 `band_hz`、频点数 `points` 与上游源阻抗 `source_r_ohm` / `source_l_nh`；`catalog` 提供以 `mpn` 为键的二类介质偏压/温度降额物料参数。
-6. **搜索深度与摘要控制域**：`include_singleton_summary`（默认 `true`，输出各单项独立试算摘要）、`singleton_top_n`（单项摘要保留条数）、`include_curves`（是否附带完整频响曲线）、`max_exact_sets`（精确穷举子集数上限，最高 `10000`）及 `swap_passes`（超出精确穷举规模时的贪心邻域交换轮数）。
+| 名额 | 候选数组 | 定位信息 |
+| --- | --- | --- |
+| `K` | `candidates.vias` | `net`、`x_mm`、`y_mm`、`drill_mm`、`pad_mm` 和适用的起止层 |
+| `W` | `candidates.straps` | `layer`、`net`、`x_mm`、`y_mm` 和 `target_width_mm`，用于[同层跨接](copper-neck-strap.md) |
+| `W` | `candidates.widths` | 当前快照的 `trace_index` 与 `target_width_mm`。走线加宽在当前默认构建中关闭，实际参与范围见 `candidate_kinds` |
+| `M` | `candidates.mlcc` | 已布通两焊盘位号的 `refdes` 和候选 `mpn`，可结合[物料模型](decoupling-mlcc.md) |
+
+预算可用时，省略候选族可让引擎自动发现，`auto_limit` 控制每族规模，最高 64。显式数组限定搜索范围，每族至多 128 项。空数组关闭该族。`widths` 与 `straps` 共用名额，显式给出其中一类会抑制另一类的自动生成。`via_source` 可选 `field`、`stitch` 或 `hybrid`，分别利用直流场、回流覆盖或两者生成孔位。
+
+### 目标、权重和工况
+
+`targets.drop_mv` 是压降上限。`pdn_mask`、`loop_mask` 与 `transfer_mask` 分别约束负载阻抗、回路阻抗和转移阻抗，每项按频率递增给出频率与上限的点列，单位 Hz 和 Ω。`weights` 的 `dc`、`pdn`、`antiresonance`、`loop`、`transfer` 调整相对排序。权重描述偏好，项目限值放在 `targets`。
+
+- **直流**。`sink_currents` 或 `sink_weights` 描述分流，`include_return_dc` 选择是否考虑返回侧，`gnd_net`、`dx_mm`、`temp_c` 指定返回网、网格与温度。`assumptions.dc_metric` 可核实合并口径，各网最大值可能出现在不同位置。
+- **交流**。`ac.reference_point`、`aggressors`、`victims` 固定参考、激励与观测端。`pdn.band_hz`、`points`、`source_r_ohm` 和 `source_l_nh` 给出频带与源模型。`catalog` 绑定物料。`include_curves` 可保留各频点结果。
+- **搜索**。`max_exact_sets` 控制精确枚举规模，最高 10000。规模较大时可用 `swap_passes` 控制交换搜索。`include_singleton_summary` 和 `singleton_top_n` 控制保留的单项对照。
 
 ## 指标参数与可信边界解读
 
-- **`targets_met` 三态判据与采样点覆盖边界**：
-  - `targets_met=true`：表示在所配置的全部硬门限（`drop_mv` 及各频域掩模）和离散采样频点上均已达标。若零修改基线 `baseline` 本身已全部达标，返回的最优补丁集 `patches` / `used` 可为空列表，无需浪费工程改版名额。
-  - `targets_met=false`：表示即便用尽当前预算与有效候选集，至少仍有一项指标存在未闭合缺口。
-  - `targets_met=null`：表示请求未设置任何 `targets` 硬门限，结果仅反映给定 `weights` 权重下的目标函数相对最优组合，**严禁将其解读或汇报为“已满足规范门限”**。汇报时必须同步写明所用的 `weights`、采样频点及实际生效的候选子集。
-- **`synergy_vs_singleton`（为何多物理场组合收益严禁由单项收益简单线性相加）**：审阅结果时须联合比对 `baseline`、`after`、实际入选集合 `used`、仅按单项排名硬凑的前 K 项 `independent_top_k` 以及单项摘要 `singleton_summaries`。在真实 2.5D 导电平面与频域谐振网络中，电流分流与电磁耦合高度非线性：并联拓宽两条相邻支路会产生边际收益递减（次可加性，直接把单项节省毫伏数相加会严重虚报收益）；反之，同步打通上下游串联卡口或“补地孔降回路电感 + 换低 ESL 电容”则会激发出远超单项之和的超可加增益；而多颗电容组合不当激起新反谐振峰时甚至会出现负协同。`synergy_vs_singleton` 精确量化了联合优选组合相对于单项叠加预期的目标函数净协同增益差。
-- **`certified_minimum` 的有限候选与固定网格前提**：当有效组合总数落在精确搜索范围内时，引擎可标记 `certified_minimum` 最优性证明。必须明确其生效边界：**该全局最优证明仅在报告声明的有限候选集合、指定离散采样频点与当前固定网格步长（`dx_mm`）内部成立**，既不覆盖未纳入候选空间的结构性版图改动，也不排除加密网格后局部排名的细微翻转。若改变 `dx_mm` 导致赢家组合易位，必须同时保留两套网格结果并要求精细复核；若 `search.unsupported_sets` 非空，须如实说明未覆盖的组合子集。
-- **`blocked_details` 与 `degraded_metrics` 阻断及副作用排查**：`blocked_details` 详列因同层异网净距不足、落孔端未接通有效铜皮、走线锚点陈旧或物料降额信息缺失而被几何/物理门禁拦截的无效候选；当请求中存在部分跳过项时，只允许报告实际已应用子集的收益。`degraded_metrics` 则显式警示“加权总分改善、但某项子指标发生退步”的权衡冲突（如直流压降或主峰改善的同时，某邻频段转移阻抗或反谐振峰恶化），汇报时必须将该退步项单列呈现，严禁隐瞒副作用。
+`candidate_count` 与 `candidate_kinds` 显示实际候选池，`blocked` 与 `search.unsupported_sets` 可追踪被筛掉的候选和组合。`patches` 是入选动作，`used` 仅按预算类型计数。`baseline` 与 `after` 给出组合前后状态，`degraded_metrics` 标出伴随的退步。
+
+`targets_met=true` 表示在给定模型与采样点满足已设目标。`false` 表示当前找到的组合仍有缺口，可看 `max_target_excess`。`null` 表示没有设置硬目标。`search.certified_minimum` 的范围受候选池、约束和模型限制。`search.evaluated_sets` 和 `search.shortlisted` 可帮助判断搜索覆盖。`verification` 说明模型复算状态，`transaction.status=dry_run` 表示工程尚未修改。
 
 ## Layout 与仿真优化方向
 
-| 联合试算结果特征 | 揭示的底层物理结构问题 | 协同改板策略与工程决策方向 |
-| :--- | :--- | :--- |
-| 单项 `W` 与单项 `K` 收益均极小，但 **`K + W` 联合组合呈现显著正向 `synergy_vs_singleton`** | 供电或回流路径存在**“平面细走线/铺铜咽喉 + 换层单过孔”串联双瓶颈**，单改一处仍被另一处限流卡死 | 放弃零敲碎打的单点修补，按 `used` 组合**同步拓宽限流走线（或搭接跨细颈补强铜带）并在其层间切换端紧贴电流主方向成组并联导流过孔**，一次性打通平面与垂直互连串联卡口 |
-| 高频 PDN 或地弹单靠换电容 `M` 收益触顶，而 **`K + M` 组合大幅压低高频阻抗峰值** | 去耦焊盘周边缺乏近距返回地孔，导致安装回路电感 `mounting_esl_nh` 锁死了电容高频去耦能力 | 采用**“先补近端伴随地孔缩减环路电感 + 再在低电感位号换装/补装同封装低 ESL 电容”**的协同策略；若同时关注全回路直流压降，开启 `include_return_dc=true` 让新增地孔兼顾交直流双收益 |
-| 某候选压低了 PDN 主峰，但 **`degraded_metrics` 提示反谐振或邻频转移阻抗退步** | 单一低 ESR 电容与既有去耦网络形成高 Q 值并联谐振，或缝合地孔使平面腔体谐振频点迁移至另一敏感频带 | 调高 `weights.antiresonance`（或同时纳入 `transfer_mask` / `loop_mask` 约束），利用 `M` 不小于 2 的**不同容值/适度 ESR 梯队组合**阻尼反谐振峰，或在谐振波腹位置增配缝合地孔将该模式推离敏感工作频带 |
-| **预算耗尽后 `targets_met` 仍为 `false`**，或有效候选大量落入 `blocked_details` | 既有版图净距已锁死局部拓宽空间，或电源树拓扑距离过远、叠层平面电感过大，超出局部 ECO 微调能力上限 | **严禁擅自放宽 `drop_mv` 或频域掩模目标、严禁删减最差采样频点**；应如实输出当前预算下的最优可达值、剩余物理缺口及每步修改的收益与代价（严格区分同模型虚拟预测与改板后实测验证），并建议升级为**结构性改板**：缩短稳压源与主负载布局距离、将细长供电线升级为独立电源平面层、减薄电源/地平面间介质层厚度，或重构多路电源树与扇出布局 |
+`singleton_summaries` 展示各项独立表现，`independent_top_k` 提供按独立收益选择的对照。`steps[].synergy_vs_singleton` 是该步在已有组合上的边际收益减去它单独实施的收益。正值可沿 `current_redistribution` 查看此前受限的路径是否开始分流。负值可能来自两个动作作用在同一瓶颈，也可能来自其他频段的退步。
+
+当候选集中在同一局部且收益趋于饱和，可用新的通道、端点或摆位构造另一组候选，沿用原预算比较。若峰值移动，结合频响曲线复核受影响频带。实际实施后用[改版回归](post-edit-review.md#改版回归检查)检验保留的收益。

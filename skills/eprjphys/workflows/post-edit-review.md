@@ -1,198 +1,162 @@
-# 改板保存后预测对账、跨轨回归与制造性复核
+# 布局筛选、改版回归与签核证据
 
-在工程师完成实际改板并保存后，将新保存实板快照与改前基线及改前虚拟预测（`whatif`、过孔研究或联合综合试算）进行严格同工况复测对账，量化物理预测达成率，筛查全板其他电源轨、电热温升、回流与阻抗是否引入意外退步，并执行真实焊盘多边形与制造性（DFM）门禁核查。
+`board layout-audit` 从同一份板文件提取功能端点、铜路径、占用空间和装配信息。未布线时可利用焊盘与通道数据选择摆位，已有铜时可比较不同版本的实际路径。验证求解预测时可直接参阅[改版回归检查](#改版回归检查)，需要签核时见[全板装配与同网回环门禁](#全板装配与同网回环门禁)。
 
 ## 联合布线与功能空间
 
-1. 布局前按信号链和供电拓扑列出成对端点、支路器件、实际回流端、功率开关对、屏蔽与独立参考域。核对连接器翻面后的引脚顺序、接插件方向和多层孔的可用面。先试几个朝向，选能让最长支线、层切换差和回流距离同时缩短的摆位。保留原始规则和约束来源，禁止为通过检查降低设计电流、提高允许温升或自行放宽间距。
-2. 对称差分通道优先同层、同换层顺序、实体过孔等数。按要求启用 `--balanced-vias`、`--pair-max-vias`、`--pair-max-skew-mm`、`--stub-mm`、`--pair-gap-mm` 和 `--unpaired-mm`。先核对 `physical_vias` 坐标，通孔焊盘、主路径过孔和分支过孔分开。支路逐点核对，优先让主线经过接入焊盘，不能以无用过孔凑对称。用 `pair_search` 同时试两根线，关注最长连续失配、分支下界与阻挡物。没有可行方案时改变扇出方向、端点可用面或沿线器件位置，再试共同换层。只在双线都实际接通后判断收益。
-3. 对共同开关节点的上下管、强耦合功率端等检查 `functional_space.corridors`。先让载流端相向并保留必要的导通宽度。控制、旁路和其他第三方焊盘、本体尽量移出两器件间的直通区域。核对 `intrusions`、`models`、`region_mm` 和 `group_search`。采用组平移时重新检查所有关联回路和供电，器件组不能一起侵入另一个通道。明确要求的禁布通道用 `--keep-clear` 指定。缺少本体时根据封装图、机械资料和宿主复核，不能凭替代轮廓放行。
-4. 屏蔽、机壳、隔离电源和独立参考域按实际功能与跨隔离器件（隔离 DC-DC、光耦、变压器、安规电容）边界识别分域。跨隔离器件应沿隔离边界对齐摆放，表层与全部内层铺铜对跨隔离走廊严格退让，确保隔离带内无铜皮、无孤岛、无跨层走线或过孔侵入。逐层独立核验初级域全部网络到次级域全部网络（以及独立屏蔽/机壳域）在 `functional_space.isolation[].layers` 中的 `by_type_mm`、最小铜边间距、最近点和重叠。按设计要求或适用规范显式传入 `--isolate` 验证，补齐漏识别的初级或次级网络，同时核查是否混入同侧网络或遗漏非地名供电轨。没有隔离规范时仍应检查是否有增加间距的空间，尤其是走线与默认填铜之间。必要时在授权范围内移动铜线或调整局部填充边界，重填后测量，保持原有地回流连续。不能用普通 DRC 通过证明隔离合格。
-5. 从源极、发射极或实际供电返回端向驱动端验证连通。对每条开通和关断支路寻找回流最远点，再检查 `return_search` 的连续替代路径。候选为空时结合阻挡物重排器件、换层或重新安排回流通道，不能仅在最远点附近加一块独立铜。对存在多个独立岛的显式参考，补充源端与接地连续性证据。评审时保留最坏距离和投影面积。
-6. 每轮保存完整的候选板及同工况报告。优先消除明确违规与载流退步，再对比实体过孔不平衡、功能通道占用和最坏路径。若局部目标改善而其他指标退步，试另一种摆位或走线并记录未解决的取舍。最后在原始工程规则下重跑门禁，保留全部未处理项和签核证据。
+`functional_space.corridors[]` 描述相对器件之间的通道。用 `region_mm` 查看范围，`models` 核实轮廓来源，`intrusions` 列出进入通道的第三方焊盘和本体。进入通道的器件若与两端属于同一功能组，可沿引脚连接辨认它承担的作用。单纯移出几何窗口，有时会延长真正承载脉冲电流的路径。
+
+- **通道预留**。`--keep-clear REF_A REF_B` 可重复声明项目要求的禁布通道。显式约束与工具自动推断的通道有不同的门禁含义。`group_search` 可给出保持组内位置关系的平移候选，适合与单件旋转比较。
+- **参考域隔离**。`--isolate NET_A NET_B MM` 指定一对网络的板内净距，`--isolation-mm` 用于自动推断的跨域网络对。实际分域以电路功能和跨域器件资料为依据。`functional_space.isolation[].layers` 的 `by_type_mm` 与最近点可区分走线、孔环、焊盘和填充造成的限制。`coverage_issues` 提示缺失或板外证据。二维结果不能覆盖装配高度、材料和沿面路径。
+- **受限通道试走**。`repair_plan.pair_search` 对需要复核的线对试算同层主干。`repair_plan.return_search` 针对已识别驱动和开关返回端的部分异常给出候选。可比较 `path_mm`、`predicted_gap_mm` 与 `within_target`。搜索保留已有焊盘、走线和过孔，`--search-clearance-mm` 只作用于探索。空结果也可能源于端点未识别或不在搜索范围。
 
 ## 闭合回路与候选筛选
 
-1. 首次保存前备份原始工程与文件哈希。先在临时副本重填保存，再将允许变化的板文件放回原规则环境重载。核对项目规则、原理图和库表哈希。重填改变配置时保留原配置，检查原规则下再次重填的一致性。不得以空白项目或迁移后的宽松规则替代。
-2. 按原理图从引脚列出脉冲驱动、分立开通和关断支路、浮动储能和本地旁路的完整去程与回程。对照 `functional_loops.loops` 逐端检查每段实际铜长、焊盘间隙、换层数、最长绕行和投影面积。多电源脚、并联回流点、串联链和隔离域要人工核对。漏识别时重复传 `--functional-loop A.1,B.1,B.2,A.2`，每两项为同网铜段，相邻段通过同一个器件换网闭合。仅按设计依据设置全局回路限值。缺少返回路径或未测得长度不可判优。
-3. 优先修复 `repair_plan.widen` 的连续窄颈和跨层瓶颈，检查并联分流、孔壁和热证据。在此基础上试验 `moves` 的平移旋转和 `reroute` 的分叉、回流、绕行目标。每个建议相对本次实板独立计算，Y 轴朝上，导入宿主前核实坐标和角度。多个建议不能直接叠加。保持两端接入、固定器件、间距和配对关系，重走受影响的线，重新铺铜和运行两种 DRC。无轮廓时焊盘凸包只能帮助探索，装配仍需核实。没有可行解时记录阻挡物和已试方案。
-4. 在同一拓扑、端点、工况和限值下对所有可行版重复传 `--candidate 前版.json`，或用 `--baseline` 兼做逐项比较。先排除新增硬违规和 `lost_paths`，再核对最坏电流余量、大电流串联与回流链轴向跨距（`ampacity_span/*` 及各段 `pad_gap_mm` 总和）、最长支线、回流间隔、铜长和面积。按 `recommended_sha256` 找回实板，逐项复核非支配解之间的取舍，重新跑最终签核。没有安全候选时继续改板。推荐本身不能放行。
-5. 交付时 `layout-audit --gate` 保留可访问的同工况 `--candidate` 报告，归档原始报告和实板。逐份传入同工况 `--baseline` 与 `--candidate` 报告（或 MCP `baseline` / `candidates`）保留比较证据，并运行最终门禁。不得借拆分命令跳过退步。出现 `unsafe_regression`、显式回路超限、未闭合或证据缺失时停止交付，恢复候选或修复后再测。
+`functional_loops.loops[]` 用 `legs` 描述电流经过的同网铜段。`--functional-loop` 可指定按实际顺序排列的端点对，最后一对为回程。[闭合回路测量](../layout/boards/physics.md#测量闭合回路)说明端点绑定、铜长与投影面积。多个并联返回脚、不同开关状态或串联元件两侧的路径可以分别建模。`complete=false` 表示某段未闭合或无法测量。
+
+项目对总铜长、投影面积或绕行比例有明确预算时，可分别传 `--loop-max-length-mm`、`--loop-max-area-mm2`、`--loop-max-stretch`。自动产生的间距和转层提示可用于排序。显式超限、开路及缺段各自保留状态。
+
+`repair_plan.moves[].candidates` 给出位置和转角试算，`reroute` 指向需要重新接入的位置，`widen` 给出按材料与工况估算的宽度或孔数。各建议以本次保存版为起点。合并改动时，同一出口可能同时分配给多条路径，可在副本试走后重新比较。候选坐标用毫米，Y 轴向上。
 
 ## 主线、支路、耦合与回流
 
-布线前列出每对驱动和接收端、保护和端接焊盘的位置、参考层、驱动与回流端点。用 `route_quality` 核对漏识别与多义端点。必要时重复传 `--signal-pair 正网 负网`、`--trunk 起点位号.引脚 终点位号.引脚`、`--return-path 信号网 回流网`。一个网络只指定一条主线。跨串联元件分段测，核对各段接口和完整时延，避免强行合并异网。匿名信号和多点总线要人工补充端点。
+`route_quality` 可按实际工作路径复核端点。`--trunk FROM TO` 每网指定一条主线，`--signal-pair POS NEG` 绑定成对网络，`--return-path SIGNAL RETURN` 指定返回网。多个有效起点可按工况分别调用。串联器件两侧各用对应网络的端点，器件内部延迟另外计入。
 
-1. 先摆放两端和沿线器件。让数据主线实际经过保护焊盘和端接接入点。用 `trunks[].branches` 逐端核对分叉位置、平面距离、含垂直跨度的支路长及换层次数。无负载的线尾用 `dangling` 定位。优先调整支路起点和器件朝向，不靠延长主线稀释占比。
-2. 对比 `pairs[].legs` 的最长连续失配段、起点、累计失配长度和典型铜边间距，交叉核对线宽、层序、过孔和偏斜。先成对走，再做局部扇出。长距离单走、单边换层、间距突变都要比较另一版。按阻抗设计和器件约束设置 `--pair-gap-mm`、`--unpaired-mm` 和 `--stub-mm`。自动间距从同层平行投影估算，容差为典型线宽的十分之一。未给上限时按五倍典型线宽提示连续失配，三倍线宽提示支路。启发值只供复核，焊盘过渡和扇出也包含在内。不能据此宣称阻抗达标。
-3. 逐项检查 `crossings` 的信号全宽投影与其他层走线交叠，依据实际中间地层填充和 `bounds_mm` 避开平面边缘、分割、钻孔和过孔反焊盘。检查同一参考域连通性、换层回流过孔和不相邻平面，不把别的地网或浮铜算成可靠屏蔽。缺口优先移线、移孔，重铺并复测。
-4. 对每个脉冲驱动核对驱动输出、串联网络、关断旁路及开关器件控制端。以该器件的源极或发射极为回流起点，检查驱动器对应参考脚。高电位浮动参考和系统地分别处理。按 `returns[].witness_mm` 找最远的铜边，优先让去程与回程并行，必要时重排整组器件和支路。自动提示距离采用控制端与回流端的焊盘中心跨度。有明确设计上限用 `--return-gap-mm`。投影只能估算空间接近程度，另核实路径连通和共用负载。
-5. 高密度 IC 或 BGA 区域的去耦电容须结合 `decap_escape` 逐颗、分电源脚与地脚核查焊盘边到最近有效过孔的沿铜距离（`edge_to_via_mm`）、出线宽度（`escape_width_mm`）、是否独享局部过孔（`shared_via`）、正负过孔配对间距（`via_pair_pitch_mm`，用于互感抵消）以及过孔反焊盘是否合并掏空参考平面。严禁只凭包含固定板厚垂直跨度的 3D 总回路均值 `route_mm` 判断出线质量。有明确扇出上限时传 `--decap-escape-max-mm`，并在候选对比中守住 `decap_escape/` 指标不退步。详见[高密度封装去耦逐焊盘出线审计](decoupling-mlcc.md#高密度封装去耦逐焊盘出线审计)。
+| 返回位置 | 可观察的关系 |
+| --- | --- |
+| `trunks[].branches[]` | `split` 定位分叉，`stub_mm`、`planar_mm` 和 `layer_changes` 区分水平绕行与垂直跨度。`dangling` 可定位缺少终端的线尾。 |
+| `pairs[]` | `via_counts` 与 `via_imbalance` 反映主线实体过孔，`skew_mm` 表示路径长度差。各腿的 `longest_uncoupled_mm` 和 `start` 可将连续分离定位到出口或中途障碍。 |
+| `crossings` | `bounds_mm` 可用于框选跨层投影。结合中间层实铜、开槽和反焊盘区分有效屏蔽与局部缺口。 |
+| `returns[]` | `witness_mm` 与 `reference_mm` 标出最大投影间隔两侧的位置。邻近的返回铜还要能接到工作端，换层可联用[回流覆盖](ground-return.md)。 |
+
+`--pair-gap-mm` 表达目标边距，`--unpaired-mm`、`--stub-mm` 和 `--return-gap-mm` 表达相应上限。`--balanced-vias`、`--pair-max-vias`、`--pair-max-skew-mm` 分别限制过孔平衡、每腿过孔数和长度差。未设项目限值时，工具可按局部几何产生提示，实际容差来自叠层、器件和链路预算。
 
 ### 差分几何纪律与切线圆弧蛇形落地
 
-高速差分线与受检高速主线均须严格遵守以下通用几何硬纪律，再执行等长补偿与门禁复测：
+`diff_geometry` 汇总受检路径的几何规则。`pairs_checked`、`counts_by_rule` 和 `findings` 需结合显式主线及识别出的线对读取。没有匹配路径时，空列表也可能伴随 `passed=true`。
 
-- **双侧对称扇出（`SI_DIFF_ASYMMETRIC_FANOUT`）**：正负线从两焊盘中心沿同轴等长直出；当焊盘中心距大于差分耦合中心距时，以双侧对称 45° 折角或同心圆弧按单侧半差值同时向中心线汇合（进终端焊盘及穿行直通式保护器件时同理对称散开），严禁偏心出线、反向出线或一根直走而另一根单侧斜拉；换层过孔必须成对对称布置。
-- **全程恒定线宽与耦合间距（`SI_DIFF_WIDTH_UNIFORMITY` / `SI_DIFF_GAP_UNIFORMITY`）**：汇合后主干全程锁死标称线宽与标称耦合间距，严禁干线局部加粗缩窄；除不大于 1.5 mm 的对称扇出过渡与合法单边切线圆弧等长段外，不得无故分离或双边外扩；主干拐角采用同心圆弧或标准 45° 双折角。
-- **零 90°/锐角拐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE`）**：受检高速差分线与高速单端主线全程严禁 90° 直角或锐角拐角（内角不得小于等于 95°）。
-- **强制切线圆弧蛇形等长（`SI_MEANDER_GEOMETRY`）**：**严禁用 45° 锯齿、45° 梯形或 90° 方形折线做蛇形等长**；等长补偿应集中在较短一线的单一连续直段上（默认 `max_edits_per_net=1`），必须采用首尾切向连续的**切线圆弧蛇形**（`style="arc"`、`spacing_ratio >= 3.5`，保证相邻波臂净距不小于 3.5 倍线宽/介质高度要求以防自耦合），多组差分对的绕线区须错位布置（可用 `--avoid-nodes-mm` 避让已有蛇形中心），并与邻近异网焊盘留足共面回流地通道。
+- `SI_DIFF_ASYMMETRIC_FANOUT` 定位不对称出口。可将焊盘节距、耦合间距和过孔位置对照，区分封装约束与中途避让。
+- `SI_DIFF_WIDTH_UNIFORMITY` 和 `SI_DIFF_GAP_UNIFORMITY` 定位截面变化。局部收窄或分离的影响还与该段长度、参考铜和传播速度有关。
+- `SI_TRACE_RIGHT_OR_ACUTE_ANGLE` 和 `SI_MEANDER_GEOMETRY` 分别检查拐角与补偿几何。内置圆弧规划可用 `style=arc` 和 `spacing_ratio` 控制波臂间隔，结合附近异网和并行长度比较自耦合风险。
 
-保存等宽主干后，用 `eprjphys_patch_plan_length_match` 规划候选。核对 `rule_check_passed`、`after_delta_mm` 和 `after_skew_ps`。获得写板授权后，通过面板应用候选，重填、保存并同步，再用原工况复核差分几何和原生 DRC。
-
-**`layout-audit --gate` 中的 `diff_geometry` 阻断规则**：`layout-audit` 以 `route_quality.pairs` 确认的高速差分对（自动排除供电母线、大面积铺铜及无共享非分流器件的异拓扑对）与显式 `--trunk` 中的非电源/非地/非去耦高速网络为作用域（无此类网络的纯电源或普通板自动跳过，`diff_geometry.pairs_checked=0`）。以下严重违规生成 `route_limit/diff_geometry/RULE_ID/SCOPE` 并在 `--gate` 下触发**不可豁免阻断（`blocked`，退出码 1，严禁写入 `review.json` 放行）**：全部 `SI_MEANDER_GEOMETRY` 违规（含 `non_arc_meander` 折线/锯齿蛇形、非规范拐角、自耦合臂距不足及绕线变宽）、内角小于等于 95° 的直角/锐角（`SI_TRACE_RIGHT_OR_ACUTE_ANGLE` 严重项）、严重不对称/偏心/单边斜拉扇出（`SI_DIFF_ASYMMETRIC_FANOUT` 严重项）、显著干线线宽突变（`SI_DIFF_WIDTH_UNIFORMITY` 相对偏差超 15%、绝对偏差超 0.03 mm 或估算差分阻抗突变达 5 Ω 以上）以及显著分叉或双边外扩（`SI_DIFF_GAP_UNIFORMITY` 跨度超 2.5 mm、最大间距超 2.5 倍标称值或双边鼓包）。轻度项（如 95° 至 120° 钝角、密集小节距轻度扇出偏差、10% 至 15% 线宽波动、1.0 至 2.5 mm 短距单边避让）记为 `diff_geometry/RULE_ID/SCOPE` 进入 `review`。
-
-显式的分离、支路、去耦出线、回流间距上限超出或触发严重差分几何违规时，门禁均产生 `route_limit/` 阻断。不得通过移除上限、减少检查范围或更改端点消除失败。用同一工况比较候选，记录个别目标的取舍和仍未覆盖的区域。
+[调长规划](../layout/routing.md#在已有走线上规划等长)的 `after_delta_mm` 与 `after_skew_ps` 为预测。保存后可重读实际弧段、分离长度和回流。`route_limit/diff_geometry/` 下的严重违规在门禁中阻断，普通 `diff_geometry/` 提示进入复核。实现方式可选，判定以实际受检几何和原项目条件为准。
 
 ## 逐层载流与换层证据
 
-从原理图和器件资料分清输入、负载、开关期、回流和纹波电流。缺参数时分别列出持续、峰值和占空比假设，不把储能支路的压力测试当作实际负载。若制作文件明确铜厚，两次命令都传相同的 `--layer-um 层名=微米`，孔壁用 `--plating-um 微米`。标出未核实的默认铜厚。每个候选先对照温升目标检查最窄出口，再考虑额外铜层。
+`board ampacity` 和布局审查共用 `--path FROM TO AMPS`、`--copper-um`、`--layer-um LAYER=UM`、`--plating-um` 与 `--rise-c`。`--sheet` 在适用时读取同目录的原理图页，`--rating` 和 `--load` 分别描述额定值和负载。不同支路的有效电流可按[逐段载流](dc-ir-drop.md#逐段电流推断与载流校核)确定。
 
-- `independent_layers` 只统计两端都接入该层的连续铜。核对截面、均分时各层需求、最小宽度和裕量。共用颈部、回流、热耦合、负载注入面、孔壁和接触电阻都可能限制分流。若理想和仍小于需求，优先加宽瓶颈、改善孔阵列或调整器件方向。大电流设计须遵循欧姆定律 $R = \rho L / (W t)$ 的双目标——不能只追求铜宽 $W$ 与过孔数量，还必须同步压短串联器件间的轴向焊盘边到边跨距 $L$（`pad_gap_mm` 及 `layout-audit` 的 `ampacity_span/*`）：正向开关链与负向回流/分流采样链同等重要，输入/输出大电流端子、电流采样分流电阻与并联功率开关管等串联件应在工艺与装配允许的安全间隙内首尾紧邻排布，切忌为在两器件之间塞入宽过孔区而把端子与分流电阻轴向拉远；并联换层过孔阵应布置在母线走廊两侧边缘（侧翼）或焊盘外侧/旁侧，既避免中轴“瑞士奶酪”颈缩，又绝不以牺牲串联器件轴向紧凑度为代价；大电流铺铜外角适当做 45° 倒角以改善制造与电场分布。
-- `series_witness` 给出一条由铜岛与镀孔串接的路径。检查每段宽度及孔壁等效截面、起止层和最小余量。单条路径不能代表整个过孔阵列，不能把共用入口重复相加。针对同号多焊盘等电位功率端子可直接传 `REF.PAD` 给 `--path` 做载流与局部发热核查；内层并联铜仅计实际通孔孔环，不将表层贴片焊盘投影至内层，多焊盘路径同步核对 `terminal_pads` 与 `connected_pads`。按实际端点电流和层叠做直流与热复核。
-- 初筛仍保留单层结论，附加分析不自动消除失败或未知。保存初始项目设置的逐文件哈希，宿主保存时若改写设置，在原始工程配置的独立副本上只替换 PCB，再复跑载流、门禁和原生 DRC。保留迁移差异与原版文件，不能更改规则争取通过。
+`paths[].multilayer.model` 反映计算可见的连接方式。
+
+- `independent_layers` 表示两端都接入对应层的连续铜。`branches` 给出各层证据，`ideal_sum_a` 和 `ideal_margin_a` 是理想加和。端子注入位置、孔壁和热耦合会影响实际分流。
+- `series_witness` 沿一条路径给出 `spans` 与 `barrels`。`witness_limit_a` 反映沿途较弱的截面。其他过孔能分担的电流还取决于两端的扩散铜。
+
+同号多焊盘端子可用 `terminal_pads` 和 `connected_pads` 核实实际接入。`pad_gap_mm` 描述焊盘边距，`ampacity_span/*` 可比较串联与回流路径的跨度。若铜宽增加却拉长共用段，可进一步比较[固定端点铜阻](fixed-port-dc.md)。附加估算不会覆盖原始载流判定。
 
 ## 功能布局审查与版本比较
 
-调用 MCP `eprjphys_board_layout_audit` 或在 CLI 使用 `eprjphys board layout-audit BOARD --pretty`。先看 links 的功能端点，未布线时用 gap_mm 和 center_mm 规划相对位置。结合原理图核对自动提取的关系，漏识别时可重复指定 `--sensitive 网络名` 与 `--emitter 位号`。功率板使用与 ampacity 相同的 `--sheet`、`--rating`、`--load` 和 `--rise-c` 工况。检查顺序如下。
+`eprjphys_board_layout_audit` 的 `links[]` 按 `role`、`start`、`end` 和 `net` 描述功能关系。未走线时可比较 `gap_mm` 和 `center_mm`。已有铜时，`route_mm` 测连通铜路径，`trace_centerline_mm` 用于有可解析中心线的敏感路径。`overlaps`、`findings` 和 `unknown` 分别帮助定位空间关系、异常和缺失证据。
 
-1. 先为局部换流、旁路和控制引脚留位。换流对的相连焊盘优先面对面，避免需要紧邻的两个端点之间隔着其他器件。检查整个功能回路各段，不能仅靠放宽铜线来补偿距离。大电流串联主链与负向回流/分流采样链同样适用轴向紧凑原则：结合 `ampacity` 的 `pad_gap_mm` 与 `layout-audit` 的 `ampacity_span/*`，使大电流端子、分流采样电阻与并联功率开关管贴近安全装配间隙首尾紧邻，并联换层过孔阵布置在走廊两侧（侧翼）或焊盘外侧/旁侧，切忌为在器件间塞入宽过孔区而拉远串联跨距。review_spacing 用较大焊盘的跨度提醒检查，可按拓扑、热隔离和制造约束解释取舍。
-2. 布通后逐项看 route_mm（铜面内路径）和 trace_centerline_mm（同层走线中心线含焊盘接入）。高阻本地节点优先缩短**最远**接入路径，复查全部分支。中心线缺失时用宿主分段量测。long_control 来自通用布局建议，不能当作器件硬性规范。
-3. 检查 overlaps、findings 和 unknown。检查制造层闭合轮廓时计入线宽。若采样线或敏感铜与干扰器件投影相交，先重排路径，按铜边为制造误差留余量。只有中间层同一地铜面完整覆盖重叠区域才记录屏蔽候选。另查回流连通与平面开口，缺失本体、复杂分支或跨层未能确认时用宿主几何复查。
-4. 用 `eprjphys board layout-audit BOARD > initial.json`（或 MCP `eprjphys_board_layout_audit`）保存基线报告，同时独立备份对应板文件。每轮改后沿用原工况参数，带上 `--baseline initial.json`（及可选 `--candidate`；MCP 对应 `baseline` 与 `candidates`）执行逐项比较。
-5. 查看 comparison 中 regressed、new_findings、unverified。prefer_candidate 表示可比指标没有退步且有改进，keep_baseline 建议回退，review_tradeoff 要逐项复查，incomplete 表示信息不全。先排除断路、新 DRC 错误、无屏蔽重叠及已确认的负余量，再平衡软目标。多候选布局比较时，须同时核对载流余量与 `ampacity_span/*`（即每一段串联路径含正向开关链、负向回流与分流采样支路的 `pad_gap_mm` 之和），优先选择铜宽达标且总轴向跨距最短的紧凑方案，避免局部调优拉大串联或回流跨距。禁止用总分抵消单项硬违规。提交前重跑两项后端检查与原生 DRC。严格模式 `--strict` 对复核项或退步返回 1，证据不足返回 2。工具仅提供建议，不自动覆写工程。
+```sh
+eprjphys board layout-audit ORIGINAL > baseline.json
+eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alternative.json
+```
+
+`--baseline` 和可重复的 `--candidate` 接受同工况的布局审查 JSON。仅比较两版时可省略 `--candidate`。MCP 对应 `baseline` 与 `candidates`。生成各份报告时保持拓扑、端点、材料和限值可比，保存文件与报告的对应关系。
+
+`comparison` 对照基线给出 `improved`、`regressed`、`unverified`、`new_findings` 和 `lost_paths`。`selection.candidates` 的索引 0 为当前板。`pareto` 给出非支配候选，`recommended_sha256` 可定位推荐文件。出现 `tradeoff` 时，可将最差载流余量、支路、耦合、回流和通道占用分别对照项目预算。`no_safe_choice` 表示当前参与比较的版本中没有可推荐项。筛选结果不授予签核。
 
 ## 散热通道与并联端子
 
-1. 先核对原理图、焊盘功能、额定值和发热工况。线性稳压器给出压差乘负载电流的损耗估计并说明静态电流等遗漏。区分电源引脚、绑带、使能、回授、信号地及散热焊盘。每组同名电源脚都要实际布通，优先就近贴放输入、输出去耦电容，检查每个电源脚到最近电容的路径和电容地至裸焊盘的连续回流。
-2. 依据板厂孔径、环宽、间距和焊盘尺寸试排多种均匀、居中的导热孔阵列。优先焊盘内直接接大面积同网铜，检查过孔实际跨度、内层连接和孔间绝缘。避免以细颈、热焊盘辐条、孤立圆环或远端地过孔代替直接散热。无填孔盖镀或塞孔工艺资料时明确记录吸锡、空洞与钢网分窗风险，不能假定可量产。
-3. 重填铜后读 `thermal_escape`。比较孔数、有效孔数、最小孔距、开孔面积比例、阵列中心偏移和各层受热铜岛面积。理想孔壁热阻只用于方案对照，不得把不同层重叠的孔壁段重复并联，不能据此计算完整结温。缺失热参数、铺铜割裂及无焊盘内孔时核对封装资料和替代散热依据。
-4. 对同网并脚按每脚单独承受全工况作保守筛查，不能假定均分。核对每个电容的接入和回流，必要时补显式 --path。将跨层真实回流与同层初筛分列。反馈采样从稳定输出点独立引出，降噪与回授器件就近放置。测试点留足探针空间。无 Fab 的裸铜测试点需有明确的非装配属性和测试焊盘属性，仍逐一检查 Courtyard。
+`thermal_escape[]` 按裸露焊盘列出 `inside_count`、`connected_count`、`minimum_pitch_mm`、`drill_area_fraction` 与 `via_centroid_offset_mm`。结合 `sinks` 可核对过孔实际连接的各层铜岛。孔数增加但有效连接数不变时，可检查孔的层跨度和开窗。孔阵列还会改变可焊面积和邻层参考铜。
+
+`assumed_stackup` 表示材料依据的局限。理想孔壁热阻仅覆盖局部传导，铺铜扩散、封装和外界换热需结合功耗与热模型。`parallel_terminals` 保留并联端子集合，逐脚按全负载筛查可暴露薄弱出口。实际各脚分流还需知道端子接触和走线电阻。
 
 ## 差分采样与串联滤波
 
-1. 从引脚功能和原理图识别分流器、专用正负采样焊盘、串联阻容和接收端。先确认封装方向，确保功率铜不与采样引线共用窄段；分流电阻的功率焊盘须与相连的大电流端子或功率开关管贴近工艺与装配间隙首尾紧邻排布，压短 `pad_gap_mm`，切忌为在功率端子与分流电阻之间塞入宽过孔区而拉远回流/采样串联链。未分配网络的主端保持原样，不能给无网焊盘添网或替代专用采样端。
-2. 先试排至少两个方向。让采样端朝向接收器，串联电阻及跨线电容靠接收端放置，保持滤波拓扑。比较最远滤波点和串联电阻至输入脚的距离。避免长支线，保证采样线在同层紧耦合、平行且等宽，尽量少换层，远离开关铜。检查走线下方的连续参考面。不能靠蛇形拉长短线来掩盖绕行。
-3. 复测 `layout-audit` 的 `sense_pairs`。铜最短路径和走线中心线分列，串联器件内部不计入铜长。检查两侧的铜长差和中心线差、沿程分离、跨层次数、滤波点及首尾展开段。投影面积以实际铜路径和元件端点间直线闭合估算，仅用于比较。超过 10% 相对铜长差、未解析中心线、滤波不对称和换层均需复核。查原理图补足多级滤波或歧义通道。
-4. 若保存片段只含高阻测量且自动载流路径为空，仍需运行同工况 ampacity 与门禁。仅在逐网确认无可用功率支路并提供原理图、焊盘网络、工况依据后复核 power_scope。存在功率通道时按实际需求补充 --path，不能用低电流替代主电流或宣称自动校核已通过。
+`sense_pairs` 可沿正负采样输入追到共同取样器件，识别直连和带一级串联电阻的路径。`segments` 给出各段端点、铜长与换层，`filter_contacts` 定位跨接电容。多级滤波或歧义端点可按原理图分段核实。
+
+两条采样线长度相近时，取样位置仍可能位于不同电位。将两侧拾取点与主电流汇入位置叠看，可判断哪些负载铜段上的压降会进入读数。再对照沿线分离、滤波次序和干扰源投影，区分共用铜造成的误差与空间耦合。自动功率路径为空时，单列未覆盖的供电范围。
 
 ## 换流回路搜索与绕行检查
 
-1. 布线前读原理图和 `commutation.loops`，核对开关端、换流器件、输入旁路和返回端。按焊盘边距选择最近输入电容，核对它与载流分析按最短已布铜选择的储能器件是否一致。无识别结果或 `complete=false` 时按实际拓扑另查，不能据此推断所有换流路径已合格。
-2. 从 `searches` 读取候选。坐标为毫米，Y 向上，角度为绝对逆时针角。写入前先核实宿主坐标系，保留锁定件与所在面。先放紧邻开关端的换流器件，再搜索输入旁路，逐次重算。对比至少两种可行方向或平移位置，记录铜边间距、回流中心距和实际重布后的最长绕行率。无可选位置时读 `conflicts`，先尝试移动未锁的外围阻挡件或旋转换流组合。搜索只检查标称轮廓、板边与切口、禁放区和已知孔，不能保证布线可行或全局最优。
-3. 在同层铜上为每条换流支路留直接通道，避免经第三器件折返。核对 `legs` 的 `gap_mm`、`center_mm`、`planar_mm` 和 `stretch`。默认工程预算为平面最短铜路径不超过中心距的 1.20 倍。保留小间距和低绕行率两个目标，不能通过拉远端点改善比值。若存在明显更近、回流不变长的候选且间距超过端子跨度，或绕行超预算，门禁阻断。缺少可核验的平面路径时不得用跨层捷径替代。只有已确认真实约束、无可行替代的待复核项才可提交证据。
-4. 保存各候选后重载并复测。对比 `--baseline`，检查回流、装配、功率宽度、开关铜面积、反馈距离和敏感投影。最终重新运行同工况载流和门禁。所有 blocked、unchecked 项必须解决，不能写进复核清单。
+`commutation.loops[]` 用 `stage` 和 `device` 标识换流关系。`complete=false` 时，`legs[]` 的 `gap_mm`、`center_mm` 可用于摆位。已有路径的 `planar_mm` 和 `stretch` 有助于区分端点本来就远与中途绕行。`stretch` 为平面路径长与中心直距之比，缺测时为空。
+
+`searches[]` 可比较候选位置和朝向，`conflicts` 标出搜索受限的原因。`dominant` 反映已知端点下的几何改善，未知对端、回流和新增孔的影响还需另测。用真实摆位及重填后的铜重新查看换流路径、开关铜面积、反馈距离和载流余量，可发现被转移的瓶颈。
 
 ## 全板装配与同网回环门禁
 
-初版和每个候选先运行普通 `layout-audit`，保留板和报告。对所有层和拟安装器件执行检查。不要按网名、器件类型或工程 DRC 开关跳过。
+普通查询保留各检查的覆盖范围。当前实现从 KiCad 板读取标称本体和装配区，其他来源缺少相应轮廓时，`assembly.status=unchecked`。可结合宿主、封装资料和 `eprjphys_ci_collision` 的模型覆盖核实装配。
 
-- `assembly.coverage` 对 Fab 和 Courtyard 分列应检查、已检查和覆盖率。查看 `unknown` 与 `skipped`，核对装配状态。正反面分别解析，核实反面局部几何的镜像方向。实际通孔按钻孔穿透和显式反面轮廓检查，不把正面器件整体投到背面。缺轮廓、破损、重复位号或无法解析时补齐真实证据。严禁为消除告警私改原始封装轮廓。对仅因旧库缺失或非闭合 `Fab`/`CrtYd` 线框而未闭合的正常封装，`assembly` 在不虚增 `coverage` 与 EMI 投影体的前提下，采用同面焊盘并集与代理外包络做保守回退碰撞筛查：真实焊盘或本体正面积交叠（`fallback_fab`）仍严格 `blocked`，无真实碰撞时输出 `review` 并须提供定量净距核查证据；非法图元、空封装、重复位号及缺 `Fab` 的 EMI 干扰源仍严格 `unchecked`。没有可靠来源时报告阻断。
-- 从 `assembly.findings` 按位号对、面和来源复核 `overlap` 正面积交叠、`touch` 接触、`insufficient_clearance` 净距不足以及 `penetration` 穿孔。查看区域、面积与净距，按实际装配要求设置两个净距下限。优先调整摆位、方向和装配顺序。查对三维高度及公差，二维检查不覆盖这些因素。
-- `copper_loops.groups` 按网络、铜层统计。检查 `findings` 的真实孔隙面积、几何位置、线段、焊盘、过孔及阻挡物。分清有限宽度的分叉汇合、实铜完全并合、异网避让和有意环形。`land_envelope_only` 表示只有矩形包络会闭合，`area_mm2` 为零，另看 `envelope_area_mm2` 和 `open_gaps`。单独的钻孔、铺铜开窗、热焊盘辐条不构成走线回环。过孔仅在实际跨度内提供本层连接。跨层闭合需另查桶壁、换层连通和环路电流。
-- 对多余路径先保存候选，再核查所有端点、回流及分流。确认为冗余才在授权内改线，不能自动删铜。合法并联给出每支电流、瓶颈与温升依据，有意环形说明功能与回流影响。不可确认的项保留待复核。
+`assembly.coverage` 分列 Fab 与 Courtyard。`assembly.findings` 中的 `overlap`、`touch`、`insufficient_clearance` 和 `penetration` 区分面积交叠、边界接触、净距不足和穿孔。`--fab-gap-mm` 与 `--courtyard-gap-mm` 表达相应净距。正反面轮廓、孔位穿透和实际装配状态分别核实。
+
+旧库轮廓未闭合时，工具可用同面焊盘与代理包络筛查。真实正面积碰撞仍会阻断，代理结果也不增加真实轮廓覆盖率。仅代理筛查且没有碰撞时，可在 `review` 项中附机械净距依据。无法解析的图元、空封装或缺失的干扰源轮廓仍有未核实范围。
+
+`copper_loops.groups` 按网络和铜层归组。结合 `findings` 的焊盘、过孔、线段及障碍物判断分流与真实孔隙。`land_envelope_only` 表示只有包络闭合，可对照 `area_mm2`、`envelope_area_mm2` 和 `open_gaps`。孔洞、热焊盘辐条和铺铜开窗各有用途。移除疑似冗余铜之前，沿所有端点检查实际分流、回流与跨层连接。
 
 ### 冻结前执行
 
-使用 `--local-heating` 时核对每条路径的 `window_mm`、`budget_limited` 和两档网格结果。预算受限时两档共用缩小的绝热边界，仅计入窗口内的铜，保留端子范围与原网格精度。若端子范围过大、裁剪后路径断开或求解失败，保留未核验状态，另行求证。局部温升仅相对端子，不能推定整板对环境温升合格。
+`eprjphys board layout-audit BOARD --gate` 或 MCP `gate=true` 可绑定当前文件、工况与候选报告。若采用局部铜自热证据，`board ampacity` 与布局审查使用相同的 `--local-heating`、端点和材料数据。用过的 `--baseline` 和 `--candidate` 保留原报告，便于复验。
 
-在有写板授权的环境用原生工具填铜并保存原名 PCB。没有写权限时只在隔离副本中复测，发现交付文件陈旧则退回整改。以下命令用实际文件和原先确定的工况替换参数。保留失败报告。原规则以及独立副本的 `courtyards_overlap=error` 都由门禁执行，不能改交付工程的检查级别。
+该门禁的原生交叉检查依赖可用的 KiCad 工程环境。`native_drc.original` 与 `strict` 分别记录原规则和临时副本的加严检查，`native_pairs`、`disagreement` 与 `fill_matches` 反映装配对照和重填一致性。嘉立创原生 DRC 由[工作区](workbench.md)的 `eprjphys_workbench_drc` 获取。离线文件的本地 DFM 结果可独立提供，未执行的原生检查按未核实记录。
 
-```sh
-eprjphys board ampacity BOARD --rise-c RISE --local-heating > current.json
-eprjphys board layout-audit BOARD --rise-c RISE --local-heating --gate > gate.json
-```
-
-每个命令都重新读取文件。布局及载流使用一致的 `--rating`、`--load`、`--path`，保持布局的 `--sensitive`、`--emitter` 和已确认净距。遗漏功率路径时显式补查。无供电责任需说明电路依据。深度检查见[逐段电流推断与载流校核](dc-ir-drop.md#逐段电流推断与载流校核)。
-
-MCP 会话可直接调用 `eprjphys_board_ampacity`（`local_heating=true`）与 `eprjphys_board_layout_audit`（`local_heating=true`、`gate=true`）。非零退出或门禁未通过时仍须检查完整 JSON 报告。交付前核对最终哈希与原始工程约束，再交由获授权的负责人冻结。改板、变更工况或补铜后重新执行全套流程。
+`gate.status` 的 `pass`、`blocked`、`unchecked`、`review` 对应退出码 0、1、2、3。签核时核实 `gate.schema=eprjphys.layout-gate.v1`、板与报告的 `board_sha256`、`gate.pending` 和实际证据。`blocked` 与 `unchecked` 不能通过评审清单放行。缺少条件的版本可作为未签核候选交付。
 
 ### 逐项复核证据
 
-门禁中 `blocked` 与 `unchecked` 不能豁免。先解决真实碰撞、断路、DRC 错误、未屏蔽投影、证据缺失或失效。对 `review` 项先尝试可行整改，保留取舍数据。仍有充分理由保留的，逐项写入独立证据文件。禁止通配、批量默认接受、把无依据判断当作实测，或用总分抵消违规。
+`--resolutions FILE` 与 `--gate` 配合使用，MCP 对应 `resolutions_path`。每个 `review` 决策关联本次报告的一项具体发现。
 
-1. 从本次 `gate` 复制 `board_sha256`、`scope_sha256` 和各项 `issues[].id`。在评审清单同目录写 UTF-8 文本证据（.md、.txt 或 .json），包含板 SHA-256、问题 ID、逐项理由原文、实测值、依据、替代方案与残余风险。每项理由须可复算。有原生警告时按类别列清全部受影响对象，核对与初始工程是否一致。
-2. 保存证据后计算文件 SHA-256，另建 JSON 评审清单。所有字段均使用本次复核的真实内容。
-   - 顶层 `schema` 固定为 `eprjphys.review.v1`。`board_sha256` 和 `scope_sha256` 取自本次门禁，`decisions` 为逐项决策数组。
-   - 每项填写问题 `id`、实际核查人 `reviewer`、可复算的具体理由 `reason`、同目录证据文件名 `evidence`（如 `measurements.md`）及该文件的 `evidence_sha256`。
-3. 对有独立短段复算支持的载流复核项，另填 `boundary`，取该路径 `local_heating.required_boundary`。证据须含相同的边界名、`demand_a`、`rise_limit_c` 数值和接触散热条件依据。注明原连续宽度余量及模型局限。不能证明边界合理时保留阻断。
-4. 对旧库缺失 `Fab` 或 `CrtYd` 经保守回退输出 `review` 的 `assembly` 复核项，决策 JSON 另填 `fallback_envelope`（与该条目 `fallback.proxy_source` 一致），证据文本须写明器件位号、轮廓来源、`fallback_envelope` 及逐件机械与净距核查实测依据。严禁私改原始封装轮廓，空白泛化豁免一律拒绝，真实焊盘或本体碰撞阻断严禁豁免。
-5. 原生 DRC 特殊项按类别严格处置：
-   - `starved_thermal`：屏蔽脚或大焊盘在内层地平面因周围孔隙挤占辐条触发告警或错误时，可通过合法局部实连同网铺铜区（或优化周边过孔让位）改善接地并消除热焊盘缺辐条，重填铺铜复测。
-   - `footprint_type_mismatch`：未改动锁定混合封装（贴片属性含通孔固定或屏蔽脚）触发此项时，严禁修改原封装 `attr` 或篡改 工程规则级别；`warning` 级核实与未改动基线逐项一致后写入 `review.json` 留证；`error` 级维持门禁阻断，必须停机上报并附未改动基线逐条比对证明（确认 0 新增错误、0 未连线，并结合 `native_drc` 归因信息区分锁定封装元数据错误与真实铜/间距错误）。
-6. 原门禁命令加 `--resolutions review.json`（MCP 为 `resolutions_path="review.json"`）复跑。核对退出码、`gate.status`、`gate.pending`、`gate.accepted` 和实板、工况、证据哈希。缺任何关键证据时不交付。逐项独立确认依据。有例外时必须报告其条件及原始警告，禁止宣称工程全通过。
+| 位置 | 字段与核对依据 |
+| --- | --- |
+| 清单 | `schema=eprjphys.review.v1`，从当前门禁取 `board_sha256` 和 `scope_sha256`，`decisions` 存放逐项决策。 |
+| 决策 | `id` 对应 `issues[].id`。`reviewer`、`reason` 记录实际核查人和依据。`evidence` 引用同目录独立的 UTF-8 文本文件，扩展名为 .md、.txt 或 .json。`evidence_sha256` 绑定文件内容。 |
+| 证据正文 | 包含板摘要、问题 ID、理由原文、实测值与来源。列明适用条件、替代方案和剩余风险。 |
+| 局部发热 | `boundary` 与 `local_heating.required_boundary` 一致，正文含边界名、`demand_a` 和 `rise_limit_c` 数值以及接触散热依据。 |
+| 代理包络 | `fallback_envelope` 取 `fallback.proxy_source`。正文注明位号、轮廓来源、代理包络和量化机械净距。 |
+
+`starved_thermal` 可沿热焊盘辐条检查孔列与反焊盘的挤占。`footprint_type_mismatch` 可按锁定件的原封装属性和基线对照。`error_attribution` 用于解释来源，原生错误和未连接仍保留原判。复跑后查看 `gate.accepted`、`pending` 和 `conditional`，报告条件性结论时保留原警告。
 
 ## 敏感网络识别与多目标布局
 
 ### 从引脚建立端点清单
 
-1. 用原理图、器件功能、`board pinout`、`board topology` 和实际焊盘交叉核对。从接收引脚向外追踪同网每个支路及相邻无源器件，再追到信号来源和返回端。匿名网络、跨页标签、串联器件两侧和多单元封装都要核实。网名只能提供线索。记录每个引脚的功能证据和未确定的角色。
-2. 按电气机制分组。反馈、补偿、基准、振荡、复位、模拟输入等高阻或敏感节点，关注各支路长度、过孔、回流和噪声耦合。分流器、远端采样和差分测量，关注真实取样点、成对路径、共用阻抗和对称性。开关边沿、时钟、磁性元件及大电流回路，标出干扰铜面、器件本体投影、跨层重叠和邻近并行区。按实际电路选取适用项，不把所有数字网视为同一风险。
-3. 区分本地敏感节点与远端被测网络。例如分压、偏置或滤波链中，靠近接收引脚布置直接相连的整组无源件，让各自相连的焊盘朝向该引脚或共同汇合点。分别测接收引脚至每个同网焊盘的完整铜路，共用段要计入每条路径。另查取样线是否从正确负载点引出，不能为缩短本地路径而把取样点移到噪声源。对需要源端终端、隔离或匹配的网络，按实际拓扑和器件要求调整优先级。
+`board pinout` 和 `board topology` 可按器件功能追踪反馈、采样、偏置和时钟等节点。`--sensitive NET` 和 `--emitter REF` 可补充未识别的敏感网与干扰器件。MCP 分别使用 `sensitive`、`emitters`。同一测量链中，远端被测网络与分压或滤波后的本地高阻节点可能承受不同干扰。按引脚功能划分区段，保留各自的接入点和返回域。
 
 ### 在布线前比较候选
 
-- 为每项登记目标、单位、方向、来源和最坏工况。区分项目硬限制、器件应用建议和相对优化目标。没有数值上限时比较实际可行方案的最坏值，不能编造合格阈值。用[逐段电流推断](dc-ir-drop.md#逐段电流推断与载流校核)预留足宽铜路、焊盘出口与回流通道。
-- 固定不可动对象，先为最受限引脚保留邻近空间。多目标冲突时至少比较两种可行摆放，改变组内次序、朝向、分支汇合点或通道位置。用 `board inspect` 预演焊盘位置，按实际封装、禁布区和所需铜宽估算可行路径。先试布最拥挤的局部功能组和返回路径，再铺开其余网络。仅用中心直线距离或飞线交叉数不能确认可布。
-- 对照每个候选的最远敏感端点、最长并行段、最近干扰间距、关键回路面积、参考面连续性、最小载流余量和制造净距。分别记录关键端点，禁止用总长或平均值抵消局部退步。先排除违反硬约束的方案，再优先保留没有其他指标退步的改进。若所有方案均冲突，先重新分配空间或改变出线路径，仍无解时明确列出取舍与缺口。
+`board inspect` 的 `moves` 可比较摆位对最远端点、可用通道和相邻干扰源的影响。将端点距离、近邻间距、投影重叠和装配条件分开记录。布线后再补实际平行长度、换层、参考面和最差余量。`long_control` 等自动提示提供复查位置，项目或器件资料中的限值决定实际约束。
 
 ## 改版回归检查
 
-1. **建立基线。** 保存原始工程、规则和当前最佳候选的独立副本。记录工况、层叠、端点、测量算法及单位。初始未连接的路径标记为未布通，用首个连通方案建立长度基线。不可把未连通视作零长度或把未测项当通过。
-2. **每轮复测。** 移动器件时复查所有引脚分支和相邻元件，改变铜宽时复查逃线、挤占的通道、邻网间隙和剩余铜颈，换层、改过孔或覆铜时复查返回路径、跨层投影、分流和参考面。保存后重填并重新载入，刷新板引用。用 `board inspect` 或宿主几何逐段核对，测实际路径时区分铜边间隙、中心距和沿铜长度。按项目约定处理焊盘内路径及过孔。检查绕行、支路和共享段。
-3. **决定保留或回退。** 若修复引入新违规、原本可用的支路断开或证据失效，先回到最佳可行副本再尝试其他方案。无硬阈值时也要复查最差支路是否可通过调换朝向、重排周边或改变汇合点缩短，并重新检查其他目标。不得通过放宽规则、删减端点或更换负载假设制造改进。
-4. **最终复核。** 对落盘工程重新执行全部适用检查和宿主重填铜 DRC，核对锁定件、网表、设计规则、板框和层叠。逐行记录「端点或区域 | 指标与单位 | 依据或目标 | 基线 | 候选 | 最终实测 | 最坏余量或变化 | 结论」。有明确上下限时按对应方向计算余量，只有相对目标时报告变化与依据。保留失败与未验证项。独立检查者应能从交付文件复算。
+以改动实际影响的路径组织比较。移动器件会影响它的其他引脚，加宽铜带会改变邻网间距，增孔会改变跨层投影。保留原版、约束来源和可复算的工况，将候选保存并重新读板。已有多份候选时可从[版本比较](#功能布局审查与版本比较)选取同工况报告。
 
 ## 能力定位与工程意义
 
-- **预测与实板复测严格对账**：在完全一致的边界条件与离散网格下对比改前虚拟预测增量与改后实板重算增量，自动识别“文件未实质保存”“求解器口径不同”“网格原点漂移”等不可比陷阱，阻断失真达成率声明。
-- **全板多物理场防回退筛查**：局部加宽某条电源轨或推挤走线极易挤压相邻电源铜皮、割裂参考地平面或改变邻近高速线共面间距；全板回归对比可在封版前一次性暴露跨轨压降、温升、地回流与特征阻抗的附带退步。
-- **制造门禁与四级证据闭环**：叠加真实多边形焊盘阻焊桥/悬出检查与板厂级 DFM 预检，明确区分“内存虚拟预测、改后文件重算、宿主原生 DRC、实体硬件实测”四级证据——文件重算通过绝不能替代宿主 DRC 或声称实体硬件实测已通过。
+`eprjphys_patch_compare` 将单轨预测与改版求解对照，`eprjphys_board_diff` 可进一步检查其他轨、返回与阻抗。`eprjphys_ci_pads` 和 `eprjphys_ci_dfm` 补充焊盘几何和制造证据。保存版复算反映所读取的铜几何和模型，硬件实测另列。
 
 ## 调用方式与结构化字段
 
-每次实际保存后，优先按[工作区同步与签核](workbench.md)完成铺铜重灌、快照同步与版本归档（保留改前基线文件、工况配置与虚拟试算制品引用 `whatif_artifact_id` / `resource_uri`，严禁未归档直接覆盖唯一基线；仓库内版本间语义与物理差异亦可查 `eprjphys_vcs_diff` 开启 `include_physics=true`）。若向工程师或原生编辑工具交接改板参数，须明确目标文档、器件位号、原锚点、角度与位移（注意原生走线长度若以 mil 计量须乘 0.0254 换算为毫米，焊盘、过孔与大铜皮未计入的走线段保持未知，保存后重新回读确认）。局部落点与单对焊盘铜阻复测分别按[焊盘测量](pad-measurements.md)与[固定端点直流](fixed-port-dc.md)执行；涉及去耦换料时，还须用相同频带、端口与电容模型复跑 PDN 频响（参见[去耦电容选型与安装电感](decoupling-mlcc.md)）。
+### 单轨预测与复算
 
-### 1. 单轨预测与实板复测对账域（`eprjphys_patch_compare`，MCP 专用）
+两个保存版分别用 `before_board_path` 和 `after_board_path`，或对应的 `before_board_ref` 和 `after_board_ref`。这两个比较入口不接受 `pcb_index`，多板工程可先取得明确的单板快照。`expected_whatif_ref` 可引用 `eprjphys_patch_preview` 的 `whatif_artifact_id`。若仅有先前保存的预测差值，可用 `expected_delta` 和原单位关联，保留预测来源和缺失的校验条件。
 
-- **双版本单板快照定位域**：传入改前基线 `before_board_path`（或绑定改前单板快照的 `before_board_ref`）与改后实板路径 `after_board_path`；改板保存后必须从磁盘新路径或新导出单板重新加载新快照，切勿复用旧句柄充当新板；多板工程须先分别导出目标单板文件（该工具不支持保留多板 `pcb_index` 作用域）。
-- **预测基准关联域**：优先传入同一会话内 `eprjphys_patch_preview` 返回的 `expected_whatif_ref`（即 `whatif_artifact_id` `a_*` 或 `eprjphys://artifacts/{artifact_id}`）；若跨会话导致内存制品过期，则改传当时记录的 `expected_delta`（显式给出对应电源轨预计的最大压降变化量 `max_drop_mv`，按改后减改前约定，负值代表预计压降下降；严禁跨测点或从未知单位臆测换算），可选附带 `applied_patches`。
-- **同工况电热与离散网格域**：`net`、`current_a`、`voltage_v`、`source_refs`、`sink_refs`、`sink_currents`、`sink_weights`、`intent_path`、`gnd_net`、`include_loop_gnd`、`skip_return_path`、`coupled`、`ambient_temp_c`、`device_powers_w`、`stackup_preset`、`dx_mm`、`port_radius_mm`、`calibrate_vias`、`roi_zoom`、`roi_dx_mm`、`roi_bc_mode`、`limit`、`response_detail`，各项工况必须与改前预测严格对齐。
+`eprjphys_patch_compare` 的 `net`、`source_refs`、`sink_refs`、`current_a`、`voltage_v` 和负载分配沿用预测值。`intent_path`、`include_loop_gnd`、`gnd_net`、`coupled`、`ambient_temp_c`、`device_powers_w`、`dx_mm` 与局部加密条件共同影响可比性。实际动作有记录时可附 `applied_patches`。
 
-### 2. 全板跨轨多物理场回归筛查域（`eprjphys_board_diff` / CLI `eprjphys board diff`）
+### 跨轨与制造复查
 
-- **双板与预测关联域**：同样接收 `before_board_path`（或单板 `before_board_ref`）、`after_board_path`，以及可选 `expected_whatif_ref` 或 `expected_delta`。
-- **多轨电热、回流与阻抗扫描域**：`dx_mm`、`intent_path`、`coupled`、`ambient_temp_c`、`include_loop_gnd`、`include_return_path`（扫描信号地回流绕行变化）、`include_impedance`（扫描特征阻抗与差分对偏斜变化）、`max_rails`、`drop_regression_tol_mv`（压降退步判定容差）、`temp_regression_tol_c`（温升退步判定容差）、`limit`、`out_markdown`。
+`eprjphys_board_diff` 可用 `max_rails` 限定轨数，`include_return_path`、`include_loop_gnd` 和 `include_impedance` 分别控制回流、闭合压降和阻抗分析。`drop_regression_tol_mv` 与 `temp_regression_tol_c` 描述退步容差。`regressed` 提示存在超出判据的变化，具体影响可追到各轨和各项指标。
 
-### 3. 焊盘几何、制造门禁与审计资源切片域（`eprjphys_ci_pads`、`eprjphys_ci_dfm`、`resources/read`）
-
-- **焊盘与制造性门禁调用域**：在 `standard` 档位下直接调用 `eprjphys_ci_pads`（真实多边形焊盘、阻焊坝、内部挖空与器件本体净距检查）与 `eprjphys_ci_dfm`（局部铜面 DRC、板厂制造预检规则集及铺铜覆盖核验），传入 `board_ref` 或 `board_path` 加 `pcb_index`，可选配置 `rules`、`design_path`、`strict`、`min_score`。若当前连接仅挂载轻量 `pcb-probes` 三项探针工具，可通过 CLI 运行 `eprjphys ci pads` 与 `eprjphys ci dfm`（配合 `--pcb-index` 与 `--summary`），执行前先核对板名。
-- **违例与回路明细切片域**：先审阅默认摘要中的 `summary`、`by_code` 与 `examples`；当大报告超出 24,000 个字符的内联预算自动转存并返回 `resource_uri`（`eprjphys://artifacts/{artifact_id}`）时，按需调用标准 MCP `resources/read`：
-  - 访问 `eprjphys://artifacts/{artifact_id}/slice/findings`（或单条 `.../slice/findings/0`）读取具体违例坐标与修复建议；
-  - 当存在未解析焊盘时，访问 `eprjphys://artifacts/{artifact_id}/slice/unresolved_pads` 提取缺失几何的焊盘与所属网络；
-  - 若同一会话已有整板布局审查制品，可访问 `eprjphys://artifacts/{artifact_id}/slice/layout_audit/decoupling_loops` 提取芯片电源脚、地脚及对应去耦电容双端引脚配对，再用 `eprjphys_board_inspect` 开启 `include_routes=true` 复核 `power_mm` 与 `return_mm`（两者之和仅表征板级铜路，不含封装内部闭合段）。
+`eprjphys_ci_pads` 与 `eprjphys_ci_dfm` 可用 `board_path`、`pcb_index` 或单板引用，按项目选用 `rules`、`strict`。后者还支持 `design_path` 和 `min_score`。从 `summary`、`by_code` 和 `examples` 定位异常，完整结果可按[制品切片](../tool-contract.md#参数与结果)读取 `/findings` 或 `/unresolved_pads`。若 `summary.unresolved_pad_records` 非零，单列未解析焊盘对净距和连通判断的影响。
 
 ## 指标参数与可信边界解读
 
-- **`board_changed`、`geometry_changed` 与 `bom_changed` 三维变更指纹**：在 `actual_board_recheck` 评估模式下，三项布尔标志分别验证两份快照的整体内容、导电铜皮/器件几何位姿以及物料属性是否发生实质改变。纯布线拓宽、移孔或重铺铜应呈现 `board_changed=true`、`geometry_changed=true`、`bom_changed=false`；原位同封装换料则呈现 `bom_changed=true`。若 `board_changed=false`，说明读入的两份快照完全相同，绝不能声称改板已实施。
-- **`prediction_vs_actual` 增量约定与达成率定义**：全部差值统一采用**改后减改前（after minus before）**符号方向。对于压降优化目标，预期的压降下降表现为负数 `predicted_delta_drop_mv`，实板压降下降表现为负数 `actual_delta_drop_mv`；`deviation_mv` 为实测增量减预测增量（负偏差代表实测降幅优于预测，正偏差代表实测改善不及预期）；`achievement_pct`（100 倍 `achievement_ratio`）量化实测改善幅度占预期改善幅度的百分比。
-- **`comparison_warnings` 阻断达成率声称的硬边界**：只要 `comparison_warnings` 列表出现任一告警码，引擎会自动将 `achievement_pct` 与 `achievement_ratio` 置为空值（`null`），**此时严禁自行手工相除声称预测达成率**，必须按告警码排查不可比根因：
-  - `unchanged_board_snapshot`（或 `unknown_before_snapshot`）：改后快照与改前毫无变化，常见于编辑器修改后未保存、未重新导出或复用了旧缓存路径；
-  - `different_dc_solver`：预测基准源自多目标联合综合（`joint_synthesis`）或过孔分流研究（`dc_via_study`）模型，而实板复测运行的是完整 2.5D 直流有限体积求解器；两类求解器的端口离散与回路耦合假设不同，须先在同一直流求解器下建立同口径预测再对比；
-  - `different_grid_origin` 与 `changed_between_revisions_grid_origin`：单轨直流求解网格原点随网络铜皮外包络变动，或电热耦合沿用整板网格时因局部拓宽引发半格采样偏移；当网格原点发生漂移时，离散采样误差会混入微小压降差值，必须先锁定共享网格边界对齐重测；
-  - `different_baseline`、`incomplete_prediction`、`no_matching_rail` 以及 `different_*` / `changed_between_revisions_*`（如总电流、环境温度、源/负载列表、电热耦合开关或网格步长 `dx_mm` 不一致）：提示预测阶段存在跳过补丁（`whatif_status` 非 `all_applied`）或前后激励工况失配，必须披露差异并在完全一致的工况下重算。
-- **`regressed` 退步标志与 `unresolved_pad_records` 制造门禁边界**：`eprjphys_board_diff` 返回 `regressed=true` 表明至少一项跨轨压降、峰值温升、回流覆盖或阻抗指标恶化并越过容差阈值。在 `eprjphys_ci_pads` 与 `eprjphys_ci_dfm` 中，只要 `runnable=true` 且 `ok=false` 即必须保留检查未通过的结论；当 `summary.unresolved_pad_records` 非零时，尽管已解析的真实铜面仍会完成几何扫描，但**缺失几何定义的焊盘部分绝不能算作检查通过**，必须补齐封装库几何后重检（若 `details_omitted=true` 且无引用则经 CLI 拉取完整报告），并始终叠加宿主原生 DRC 与后续硬件实测。
+`evaluation_kind=actual_board_recheck` 表示两版复算。`board_changed`、`geometry_changed` 与 `bom_changed` 分别描述快照、几何和物料的变化。`prediction_vs_actual` 的 `predicted_delta_drop_mv` 和 `actual_delta_drop_mv` 均取改后减改前，`deviation_mv` 为实际差值减预测差值。
+
+只有预测压降下降且没有 `comparison_warnings` 时，`achievement_ratio` 与 `achievement_pct` 才有可解释的值。常见提示包括以下几类。
+
+- `unchanged_board_snapshot`、`unknown_before_snapshot` 或 `different_baseline` 可从保存路径、原版哈希和板引用核查。
+- `different_dc_solver`、`different_grid_origin` 及 `changed_between_revisions_grid_origin` 提示求解器或网格位置变化。局部铜边缘落入不同单元也会改变结果。
+- `incomplete_prediction`、`no_matching_rail` 和其他 `different_*`、`changed_between_revisions_*` 可从候选应用情况、端点和工况输入核对。缺失的达成率保留为空。
 
 ## Layout 与仿真优化方向
 
-### 1. 实测改善不及预期（`achievement_pct` 偏低或压降反升）的版图溯源与二次调优
-
-- **改板后漏做多边形铺铜重灌（Repour）**：走线加宽、推挤、挪动过孔或旋转器件后，若未在宿主 EDA 中重新灌注受影响层的电源与地铺铜，铺铜仍保留旧版避让空洞甚至退化为不连通的死铜孤岛，导致有效导流截面不增反降。修复策略：在 EDA 中对全板所有铺铜区执行重新灌注、保存并重新同步复测。
-- **推挤拓宽割裂了相邻参考地平面（返回路径恶化）**：若单看纯电源网络压降已下降，但开启 `include_loop_gnd=true` 后总回路压降改善微弱甚至恶化，说明表层/内层推挤粗线或密集新打的导流过孔反焊盘（antipad）切断了返回地平面的主通道。修复策略：适度回调过宽线段或改走相邻电源层，调整过孔排布间距留出连续地铜走廊，并在源与负载接地端就近补打伴随地过孔（参见[地回流与缝合过孔](ground-return.md)）。
-- **上下游串联瓶颈未同步解除**：仅加宽了中间某段走线，而稳压源出口细颈、换层单过孔或小焊盘十字花焊盘（热焊盘）细辐条仍卡住总电导（单改一处收益被串联高阻段吞噬）。修复策略：结合[整轨压降与电热分析](dc-ir-drop.md)、[局部铜颈与搭桥补强](copper-neck-strap.md)与[多物理场联合预算](joint-budget.md)，对“平面细线 + 换层单孔”实施线宽拓宽与并联过孔协同补强，并在大电流引脚处用渐变泪滴铺铜替代细窄引线。
-- **改版走线重编号导致补强偏离主干**：改板保存后内部走线序号会重新排列，若按过期序号手工修改可能误加宽了无电流的旁路支线；应使用 `eprjphys_board_inspect` 框选热点坐标并开启 `include_routes=true` 核实真实主干导流路径。
-
-### 2. 跨轨物理退步与 DFM 制造缺陷消缺方向
-
-- **消除跨轨压降、温升与阻抗附带退步**：对照 `eprjphys_board_diff` 的退步明细，若补强某电源轨时挤压了邻近另一电源轨的铺铜通道，应改为向净距宽裕侧偏心让位加宽（`shove_trace`）或换层分流；若补强铜带逼近高速单端/差分线导致特征阻抗跌落或串扰抬升（参见[物理复核](physical-review.md)），必须退回高速线共面安全间距之外并恢复完整参考面。
-- **修复焊盘与可制造性（DFM）违例**：针对 `eprjphys_ci_pads` 与 `eprjphys_ci_dfm` 报告的坐标点，将粗线直连小焊盘造成的圆头铜皮悬出改为渐变泪滴过渡；微调密集过孔或焊盘外扩尺寸以恢复最小阻焊桥（防止回流焊连锡桥接）；平滑T字或锐角走线交汇消除酸角（acid traps），对大电流铺铜外角适当做 45° 倒角以改善制造与局部电场分布，清除铺铜边缘极细碎铜丝与悬空孤岛死铜，确保电气性能提升与板厂良率同步收敛。
+实际改善小于预测时，先对照目标位置的保存铜、重填状态和 `board inspect` 的 `include_routes=true` 路径。若目标段已经改善，可沿上下游寻找新瓶颈，并对照返回侧压降。邻轨出现退步时，将新增铜的边缘与参考层开窗、邻网阻抗变化和制造检查坐标叠看。这样可以区分修改没有按计划落地、物理瓶颈发生转移和计算条件改变三类情况。
