@@ -8,7 +8,6 @@ import json
 import tempfile
 import zipfile
 from collections.abc import Mapping
-from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +52,6 @@ from .common import (
     _q0,
     _sanitize_upload_filename,
 )
-from .worker import _LARGE_BOARD_WORKER
 from .workspace import (
     _canonical_upload_digest,
     _fast_detect_git_revision,
@@ -249,25 +247,22 @@ def _inspect_board_bytes(
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
     safe_name = _sanitize_upload_filename(raw_filename)
     safe_suffix = Path(safe_name).suffix.lower()
-    early_fut_pins: Future[Any] | None = None
-    if (
-        (force_refresh or len(cache) == 0)
-        and safe_suffix in {".epro2", ".eprj3"}
-        and len(raw_bytes) >= 1_500_000
-    ):
-        with contextlib.suppress(Exception):
-            early_fut_pins = _LARGE_BOARD_WORKER.submit(
-                "pinout", raw_bytes, safe_name, project_name
-            )
     if document_uuid == DEMO_PCB_UUID:
         intent_text = demo_intent_text()
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
     token_hash = hashlib.sha256(seed.encode("utf-8") + b"\0")
     token_hash.update(vault_key_fingerprint().encode())
+    if safe_suffix in {".epro2", ".eprj3"}:
+        # The seed includes the selected document. Retire tokens for archives
+        # whose previous draft could have been built from all board variants.
+        token_hash.update(b"selected-pcb-pinout-v1\0")
     token_hash.update(_canonical_upload_digest(raw_bytes))
     board_token = token_hash.hexdigest()
 
-    try:
+    # Check the LRU after acquiring the per-token lock. Only the builder may
+    # extract the selected PCB pinout. Every upload still verifies its document
+    # and updates authenticated workspace bytes, including repacked archives.
+    with cache.inspect_lock(board_token):
         if verify_document:
             from eprjphys.adapters.pcb_documents import pcb_documents
 
@@ -286,19 +281,28 @@ def _inspect_board_bytes(
                 tmp_path = Path(tmpdir) / safe_name
                 tmp_path.write_bytes(raw_bytes)
                 is_kicad = safe_suffix == ".kicad_pcb"
-                fut_pins: Future[Any] | None = early_fut_pins
-                if (
-                    fut_pins is None
-                    and not is_kicad
-                    and safe_suffix in {".epro2", ".eprj3"}
-                    and len(raw_bytes) >= 1_500_000
-                ):
-                    with contextlib.suppress(Exception):
-                        fut_pins = _LARGE_BOARD_WORKER.submit(
-                            "pinout", raw_bytes, safe_name, project_name
-                        )
                 try:
-                    board = load_kicad_board(tmp_path) if is_kicad else load_jlc_board(tmp_path)
+                    if is_kicad:
+                        board = load_kicad_board(tmp_path)
+                    elif (
+                        document_uuid and not verify_document
+                        and safe_suffix in {".epro2", ".eprj3"}
+                    ):
+                        from eprjphys.adapters.pcb_documents import load_document, pcb_documents
+
+                        docs = pcb_documents(tmp_path)
+                        matches = [d for d in docs if d.document_uuid == document_uuid]
+                        if len(docs) > 1 and len(matches) != 1:
+                            raise BridgeValidationError(
+                                "Unable to select a unique PCB matching document_uuid.",
+                                error_code="TARGET_DOCUMENT_MISMATCH",
+                            )
+                        board = (
+                            load_document(tmp_path, matches[0])
+                            if len(docs) > 1 else load_jlc_board(tmp_path)
+                        )
+                    else:
+                        board = load_jlc_board(tmp_path)
                 except (
                     zipfile.BadZipFile,
                     KeyError,
@@ -306,16 +310,12 @@ def _inspect_board_bytes(
                     json.JSONDecodeError,
                     FileNotFoundError,
                 ) as exc:
-                    if fut_pins is not None:
-                        fut_pins.cancel()
                     eda_label = "KiCad" if is_kicad else "JLC EDA"
                     raise BridgeValidationError(
                         f"Failed to parse uploaded {eda_label} file '{safe_name}': {exc}",
                         error_code="INVALID_FILE",
                     ) from exc
                 except ValueError as exc:
-                    if fut_pins is not None:
-                        fut_pins.cancel()
                     if is_kicad:
                         raise BridgeValidationError(
                             f"Failed to parse uploaded KiCad file '{safe_name}': {exc}",
@@ -323,18 +323,18 @@ def _inspect_board_bytes(
                         ) from exc
                     raise
 
+                # Only the loaded PCB knows the selected META.board. Parsing its
+                # sheets here avoids the shared layout worker queue, cold imports
+                # and an extra archive transfer on every large upload.
                 pins = None
-                if fut_pins is not None:
-                    with contextlib.suppress(Exception):
-                        pins = fut_pins.result(timeout=15.0)
-                    early_fut_pins = None
-                if pins is None and safe_suffix in {".epro2", ".eprj3"}:
+                if safe_suffix in {".epro2", ".eprj3"}:
                     with contextlib.suppress(ValueError, KeyError, OSError, zipfile.BadZipFile):
                         pins = extract_project_pinout(
                             tmp_path,
                             board=board,
                             project_name=project_name,
                             include_pcb_parity=False,
+                            enrich_board=True,
                         )
                 intent = draft_power_intent_from_board(board, pinout=pins)
                 geometry_hash = compute_geometry_hash(board)
@@ -392,45 +392,42 @@ def _inspect_board_bytes(
                 entry.project_name = project_name
             if not entry.workspace_seed:
                 entry.workspace_seed = seed
-    finally:
-        if early_fut_pins is not None and not early_fut_pins.done():
-            early_fut_pins.cancel()
 
-    board = entry.board
-    bbox_list = _board_bbox_list(board)
-    large_assessment = assess_large_project(board, bbox_mm=bbox_list, dx_mm=0.5)
-    workspace_info = _sync_managed_workspace(
-        raw_bytes,
-        safe_name,
-        project_uuid=project_uuid or entry.project_uuid,
-        document_uuid=document_uuid,
-        project_name=project_name or entry.project_name,
-        intent_text=intent_text,
-        defer_baseline_commit=defer_baseline or bool(large_assessment.is_large),
-        restore_transaction_id=restore_transaction_id,
-        accepted_copper=accepted_copper,
-        editor_text=editor_text,
-    )
-    entry.pending_board_path = workspace_info.get("pending_workspace", {}).get("board_path")
-    entry.managed_source_sha256 = workspace_info.get("source_sha256")
-    entry.workspace_error = workspace_info.get("workspace_error")
-    entry.workspace_error_detail = workspace_info.get("workspace_error_detail")
-    if entry.workspace_error:
-        entry.managed_workspace_root = None
-        entry.managed_board_path = None
-    else:
-        entry.managed_workspace_root = workspace_info["repo_root"]
-        entry.managed_board_path = workspace_info["board_path"]
-        if carried is None and entry.intent_path is None and workspace_info.get("intent_path"):
-            entry.intent_path = workspace_info["intent_path"]
-            _load_intent_into_entry(entry, Path(entry.intent_path))
-    if carried is None and intent_text is not None and entry.intent_path is None:
-        # Workspace unavailable (read-only home, …): still apply the shipped intent in memory.
-        with tempfile.TemporaryDirectory(prefix="eprjphys_intent_") as tmpdir:
-            tmp_intent = Path(tmpdir) / "power-intent.yaml"
-            tmp_intent.write_text(intent_text, encoding="utf-8")
-            _load_intent_into_entry(entry, tmp_intent)
-        entry.intent_path = None
+        board = entry.board
+        bbox_list = _board_bbox_list(board)
+        large_assessment = assess_large_project(board, bbox_mm=bbox_list, dx_mm=0.5)
+        workspace_info = _sync_managed_workspace(
+            raw_bytes,
+            safe_name,
+            project_uuid=project_uuid or entry.project_uuid,
+            document_uuid=document_uuid,
+            project_name=project_name or entry.project_name,
+            intent_text=intent_text,
+            defer_baseline_commit=defer_baseline or bool(large_assessment.is_large),
+            restore_transaction_id=restore_transaction_id,
+            accepted_copper=accepted_copper,
+            editor_text=editor_text,
+        )
+        entry.pending_board_path = workspace_info.get("pending_workspace", {}).get("board_path")
+        entry.managed_source_sha256 = workspace_info.get("source_sha256")
+        entry.workspace_error = workspace_info.get("workspace_error")
+        entry.workspace_error_detail = workspace_info.get("workspace_error_detail")
+        if entry.workspace_error:
+            entry.managed_workspace_root = None
+            entry.managed_board_path = None
+        else:
+            entry.managed_workspace_root = workspace_info["repo_root"]
+            entry.managed_board_path = workspace_info["board_path"]
+            if carried is None and entry.intent_path is None and workspace_info.get("intent_path"):
+                entry.intent_path = workspace_info["intent_path"]
+                _load_intent_into_entry(entry, Path(entry.intent_path))
+        if carried is None and intent_text is not None and entry.intent_path is None:
+            # Workspace unavailable (read-only home, …): still apply the shipped intent in memory.
+            with tempfile.TemporaryDirectory(prefix="eprjphys_intent_") as tmpdir:
+                tmp_intent = Path(tmpdir) / "power-intent.yaml"
+                tmp_intent.write_text(intent_text, encoding="utf-8")
+                _load_intent_into_entry(entry, tmp_intent)
+            entry.intent_path = None
 
     rails_payload, default_rail = _build_rails_payload(
         board, entry.intent, profiles=entry.net_layer_profiles

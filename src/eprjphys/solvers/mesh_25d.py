@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -129,8 +130,8 @@ def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
     cleaned = geom
     if not cleaned.is_valid:
         cleaned = shapely.make_valid(cleaned)
-    if not cleaned.is_valid:
-        cleaned = cleaned.buffer(0.0)
+        if not cleaned.is_valid:
+            cleaned = cleaned.buffer(0.0)
     if isinstance(cleaned, (Polygon, MultiPolygon)):
         return cleaned
     if hasattr(cleaned, "geoms"):
@@ -848,14 +849,42 @@ class _LayerGeometry:
     round_traces: np.ndarray | None = None
 
 
+def _distinct_layer_map(fn, groups, key, *, parallel):
+    """Compute read-only results once per distinct input in this grid snapshot."""
+    unique = []
+    positions = {}
+    order = []
+    for group in groups:
+        slot = positions.setdefault(key(group), len(unique))
+        if slot == len(unique):
+            unique.append(group)
+        order.append(slot)
+    del positions  # Release potentially large WKB keys before meshing.
+    results = geometry_map(fn, unique, parallel=parallel)
+    return [results[i] for i in order]
+
+
+def _void_key(group):
+    # Through drills share objects across layers. All operands stay live in
+    # the caller; preserve order and multiplicity, including blind/buried vias.
+    return tuple(map(id, group))
+
+
+def _antipad_union(items):
+    check_solver_cancelled()
+    voids = [g for g in map(_to_polygon_geom, items) if not g.is_empty]
+    return _extract_polygonal(unary_union(voids)) if voids else Polygon()
+
+
 def _prepare_layer(
     spec: LayerCopperSpec,
     narrow_limit: float,
     cap_style: str,
     *,
     need_union: bool = True,
+    antipads: BaseGeometry | None = None,
 ) -> _LayerGeometry:
-    """Clean/union one layer without sharing mutable GEOS or Python state."""
+    """Build copper using the optional read-only antipad union from this snapshot."""
     if not need_union and not spec.antipads and cap_style == "round":
         # Lattice fast path: avoid expensive GEOS unary_union of hundreds of via disks,
         # rectangular pads, and hatched traces when antipads are absent.
@@ -1010,8 +1039,8 @@ def _prepare_layer(
             (x0, y0), (x1, y1) = ends[i]
             narrow.append((outlines[i], lines[i], abs(x1 - x0), abs(y1 - y0), width[i]))
     copper = _extract_polygonal(unary_union(parts)) if parts else Polygon()
-    voids = [g for g in map(_to_polygon_geom, spec.antipads) if not g.is_empty]
-    antipads = _extract_polygonal(unary_union(voids)) if voids else Polygon()
+    if antipads is None:
+        antipads = _antipad_union(spec.antipads)
     if not antipads.is_empty and not copper.is_empty:
         copper = _extract_polygonal(copper.difference(antipads))
     return _LayerGeometry(
@@ -1032,6 +1061,7 @@ def _recover_layer_features(
     y: np.ndarray,
     dx: float,
     dy: float,
+    ap_mask: np.ndarray | None,
 ) -> None:
     """Restore thin features hidden by a union, respecting physical antipad cuts."""
     if layer.rects is not None or layer.disks is not None or layer.round_traces is not None:
@@ -1040,14 +1070,11 @@ def _recover_layer_features(
         )
     small = small_parts(layer.polygons, dx, dy)
     index = None
-    ap_mask = None
     if not layer.antipads.is_empty:
         index = LayerSpatialIndex(shapely.get_parts(layer.antipads))
         if len(small):
             small = index.subtract_polygon_parts(small)
             small = small[~shapely.is_empty(small)]
-        if spec.traces:
-            ap_mask = rasterize_layers_parallel([layer.antipads], x, y, dx, dy)[0]
     rasterize_small_parts(small, mask, x, y, dx, dy)
     rasterize_traces_supercover_batch(
         spec.traces, mask, x, y, dx, dy, antipads=index, antipad_mask=ap_mask
@@ -1298,6 +1325,21 @@ class _FoilGraph:
     primary_parts: np.ndarray
 
 
+def _foil_window_operands(g, windows, ids):
+    """Restrict overlays to component/cell pairs, keeping GEOS component order."""
+    if isinstance(g, MultiPolygon) and len(windows) >= 4 and 4 <= len(g.geoms) <= 4096:
+        parts = shapely.get_parts(g)
+        cells, indices = shapely.STRtree(parts).query(windows)
+        # Keep the ordinary overlay for dense overlapping envelopes. A valid
+        # MultiPolygon has disjoint interiors, so sparse hits can be clipped
+        # independently. Stable ordering matters for equal-area copper islands.
+        if len(cells) <= 4 * len(windows):
+            order = np.lexsort((indices, cells))
+            owners = cells[order]
+            return parts[indices[order]], windows[owners], ids[owners]
+    return g, windows, ids
+
+
 def _foil_graph(
     geom: BaseGeometry, area: np.ndarray, x: np.ndarray, y: np.ndarray, dx: float, dy: float
 ) -> _FoilGraph:
@@ -1309,6 +1351,11 @@ def _foil_graph(
     y_edges = y[0] + (np.arange(ny + 1) - 0.5) * dy
     pieces = []
     cells = []
+    # Thermal foil only. GEOS' rectangle clipper is fast but can return
+    # invalid rings at tangencies. Validate against independent Green's
+    # theorem cell areas and keep exact overlay for questionable cells.
+    clip_rect = getattr(getattr(shapely, "lib", None), "clip_by_rect", None)
+    fast_clip = area.size >= 4096 and clip_rect is not None
 
     def boxes(ids):
         r, c = np.divmod(ids, nx)
@@ -1321,21 +1368,75 @@ def _foil_graph(
         if not np.any(mask):
             return
         check_solver_cancelled()
-        if mask.size > 256:
+        if fast_clip and mask.size <= 1024:
+            r, c = np.nonzero(mask)
+            r += r0
+            c += c0
+            ids = r * nx + c
+            try:
+                clipped = clip_rect(
+                    g, x_edges[c], y_edges[r], x_edges[c + 1], y_edges[r + 1]
+                )
+                ok = (
+                    shapely.is_valid(clipped)
+                    & (np.abs(shapely.area(clipped) / (dx * dy) - area[r, c]) < 1e-10)
+                )
+                if np.any(ok):
+                    parts, owner = shapely.get_parts(clipped[ok], return_index=True)
+                    keep = shapely.area(parts) > dx * dy * 1e-12
+                    cells.append(ids[ok][owner[keep]])
+                    pieces.append(parts[keep])
+                    ids = ids[~ok]
+                    if not len(ids):
+                        return
+            except (shapely.errors.GEOSException, TypeError):
+                pass
+        elif mask.size > 256:
             if r1 - r0 > c1 - c0:
                 h = (r0 + r1) // 2
                 halves = ((r0, h, c0, c1), (h, r1, c0, c1))
             else:
                 h = (c0 + c1) // 2
                 halves = ((r0, r1, c0, h), (r0, r1, h, c1))
+            xmin, ymin, xmax, ymax = g.bounds
             for a, b, c, d in halves:
-                if np.any(partial[a:b, c:d]):
-                    window = box(x_edges[c], y_edges[a], x_edges[d], y_edges[b])
-                    clip(g.intersection(window), a, b, c, d)
+                if not np.any(partial[a:b, c:d]):
+                    continue
+                left, bottom, right, top = x_edges[c], y_edges[a], x_edges[d], y_edges[b]
+                if xmax <= left or xmin >= right or ymax <= bottom or ymin >= top:
+                    continue
+                # Skipping an overlay can rotate the first vertex of each
+                # ring. Keep the original order for split cells: their exact
+                # centroids enter substrate coupling. Rectangles cannot split.
+                if (
+                    left <= xmin and bottom <= ymin and right >= xmax and top >= ymax
+                    and isinstance(g, Polygon) and shapely.get_num_coordinates(g) == 5
+                    and g.equals(g.envelope)
+                ):
+                    child = g
+                else:
+                    window = box(left, bottom, right, top)
+                    if (
+                        xmin <= left and ymin <= bottom and xmax >= right and ymax >= top
+                        and g.covers(window)
+                    ):
+                        child = window
+                    elif fast_clip:
+                        try:
+                            child = shapely.clip_by_rect(g, left, bottom, right, top)
+                        except shapely.errors.GEOSException:
+                            child = None
+                        if child is None or not child.is_valid or child.is_empty:
+                            child = g.intersection(window)
+                    else:
+                        child = g.intersection(window)
+                clip(child, a, b, c, d)
             return
-        r, c = np.nonzero(mask)
-        ids = (r + r0) * nx + c + c0
-        parts, owner = shapely.get_parts(shapely.intersection(g, boxes(ids)), return_index=True)
+        else:
+            r, c = np.nonzero(mask)
+            ids = (r + r0) * nx + c + c0
+        local, windows, ids = _foil_window_operands(g, boxes(ids), ids)
+        parts, owner = shapely.get_parts(shapely.intersection(local, windows), return_index=True)
         # Geometry collections can contain a MultiPolygon and tangential lines.
         parts, nested = shapely.get_parts(parts, return_index=True)
         keep = shapely.area(parts) > dx * dy * 1e-12
@@ -1359,8 +1460,36 @@ def _foil_graph(
     width = np.sqrt(sizes[extra])
     substrate = width / np.maximum(distance, width)
 
+    # Clipped parts can only meet along a common cell face. Extract exact
+    # boundary segments once instead of overlaying two polygons for every
+    # neighbour. Keep all disjoint openings (including holes and split cells).
+    rings, part_ids = shapely.get_rings(parts, return_index=True)
+    vertices, ring_ids = shapely.get_coordinates(rings, return_index=True)
+    edge = np.flatnonzero(ring_ids[:-1] == ring_ids[1:])
+    owner = part_ids[ring_ids[edge]]
+
+    def face_intervals(axis, direction):
+        normal = vertices[:, axis]
+        tangent = vertices[:, 1 - axis]
+        pos = cell % nx if axis == 0 else cell // nx
+        face = (x_edges if axis == 0 else y_edges)[pos + (direction > 0)]
+        aligned = (normal[edge] == face[owner]) & (normal[edge + 1] == face[owner])
+        starts = edge[aligned]
+        ids = owner[aligned]
+        a, b = tangent[starts], tangent[starts + 1]
+        lo, hi = np.minimum(a, b), np.maximum(a, b)
+        widths = np.bincount(ids, weights=hi - lo, minlength=len(cell))
+        counts = np.bincount(ids, minlength=len(cell))
+        # Most fragments have a single interval. Preserve the exact GEOS
+        # intersection for multi-interval pairs instead of spanning any gaps.
+        bounds = np.zeros((len(cell), 2))
+        bounds[ids, 0], bounds[ids, 1] = lo, hi
+        return widths, counts, bounds
+
     uu, vv, factors = [], [], []
     for axis, step, pitch, span in ((0, 1, dx, dy), (1, nx, dy, dx)):
+        check_solver_cancelled()
+        faces = {side: face_intervals(axis, side) for side in (-1, 1)}
         regular = np.zeros_like(full)
         if axis == 0:
             regular[:, :-1] = full[:, :-1] & full[:, 1:]
@@ -1381,7 +1510,7 @@ def _foil_graph(
             i = source[solid]
             j = target[solid]
             # Use the same edge coordinates for both boxes, even at non-binary pitches.
-            length = shapely.length(shapely.intersection(parts[i], boxes(j)))
+            length = faces[direction][0][i]
             hit = length > 0
             uu.append(nodes[i[hit]])
             vv.append(j[hit])
@@ -1394,7 +1523,14 @@ def _foil_graph(
             indices = np.repeat(np.arange(len(target)), count)
             i = source[indices]
             j = lo[indices] + np.arange(len(i)) - (np.cumsum(count) - count)[indices]
-            length = shapely.length(shapely.intersection(parts[i], parts[j]))
+            _, left_count, left = faces[1]
+            _, right_count, right = faces[-1]
+            length = np.minimum(left[i, 1], right[j, 1]) - np.maximum(left[i, 0], right[j, 0])
+            complex_face = (left_count[i] > 1) | (right_count[j] > 1)
+            if complex_face.any():
+                length[complex_face] = shapely.length(shapely.intersection(
+                    parts[i[complex_face]], parts[j[complex_face]]
+                ))
             hit = length > 0
             uu.append(nodes[i[hit]])
             vv.append(nodes[j[hit]])
@@ -1493,6 +1629,9 @@ def _rasterize_board_copper_fill(
             outline.exterior_mm, [h for h in outline.cutouts_mm if len(h) >= 3]
         ))
 
+    parallel = len(board.traces) + len(board.pads) >= 128 or fill.size >= 65536
+    holes = _distinct_layer_map(shapely.union_all, drills, _void_key, parallel=parallel)
+
     def integrate(i: int) -> None:
         check_solver_cancelled()
         if traces[i]:
@@ -1503,13 +1642,12 @@ def _rasterize_board_copper_fill(
         # Physical drills then remove material from every overlapping primitive.
         copper = shapely.union_all(shapes[i])
         if drills[i]:
-            copper = copper.difference(shapely.union_all(drills[i]))
+            copper = copper.difference(holes[i])
         if laminate is not None:
             copper = _extract_polygonal(copper.intersection(laminate))
         fill.foils[i].polygon = copper
         fill[i] = _polygon_cell_areas(copper, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
 
-    parallel = len(board.traces) + len(board.pads) >= 128 or fill.size >= 65536
     geometry_map(integrate, layers, parallel=parallel)
     fill.setflags(write=False)
     return fill
@@ -2164,11 +2302,18 @@ class CopperMesh:
         if not has_direct_masks:
             narrow_limit = _WIDTH_SCALED_TRACE_CELLS * min(dx_mm, dy_mm)
             n_parts = sum(len(s.polygons) + len(s.traces) + len(s.antipads) for s in layer_specs)
+            voids = _distinct_layer_map(
+                _antipad_union, [s.antipads for s in layer_specs], _void_key, parallel=n_parts >= 64
+            )
             prepared = geometry_map(
-                lambda spec: _prepare_layer(
-                    spec, narrow_limit, trace_cap_style, need_union=bool(use_cut_cells)
+                lambda i: _prepare_layer(
+                    layer_specs[i],
+                    narrow_limit,
+                    trace_cap_style,
+                    need_union=bool(use_cut_cells),
+                    antipads=voids[i],
                 ),
-                layer_specs,
+                range(n_layers),
                 parallel=n_parts >= 64,
             )
             layer_geoms = [layer.copper for layer in prepared]
@@ -2228,15 +2373,32 @@ class CopperMesh:
                     dx_mm,
                     dy_mm,
                 )
+
+            # A GEOS prepared polygon must have one owner during sampling.
+            # Share the resulting read-only mask, never concurrent queries.
+            def void_mask(geom):
+                if geom is None:
+                    return None
+                return rasterize_layers_parallel([geom], x_coords_mm, y_coords_mm, dx_mm, dy_mm)[0]
+
             def recover(i: int) -> None:
                 _recover_layer_features(
                     layer_specs[i], prepared[i], copper_mask[i],
-                    x_coords_mm, y_coords_mm, dx_mm, dy_mm,
+                    x_coords_mm, y_coords_mm, dx_mm, dy_mm, void_masks[i],
                 )
 
             with geometry_stage("solver.copper_raster", n_layers * ny * nx):
                 copper_mask = rasterize_layers_parallel(
                     layer_geoms, x_coords_mm, y_coords_mm, dx_mm, dy_mm
+                )
+                void_masks = _distinct_layer_map(
+                    void_mask,
+                    [
+                        v if spec.traces and not v.is_empty else None
+                        for spec, v in zip(layer_specs, voids, strict=True)
+                    ],
+                    id,
+                    parallel=n_parts >= 64,
                 )
                 geometry_map(recover, range(n_layers), parallel=n_parts >= 64)
 
@@ -2416,18 +2578,33 @@ class CopperMesh:
         n_layers = len(layer_specs)
         ny, nx = len(y_coords_mm), len(x_coords_mm)
         thicknesses_m = np.array([spec.thickness_m for spec in layer_specs], dtype=np.float64)
-        parts = geometry_map(
+        # Only identical, ordered geometry on this same grid can reuse a cut.
+        # Thickness, via stencils and node numbering remain layer-specific.
+        counts = Counter(shapely.get_num_coordinates(layer_geoms))
+
+        def cut_key(geom):
+            size = shapely.get_num_coordinates(geom)
+            if counts[size] == 1:
+                return size
+            return shapely.get_precision(geom), geom.wkb
+
+        parts = _distinct_layer_map(
             lambda geom: discretize_layer_cut_cells(geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm),
             layer_geoms,
+            cut_key,
             parallel=n_layers * ny * nx >= 65536,
         )
         copper_mask = np.zeros((n_layers, ny, nx), dtype=bool)
         area_map = np.zeros((n_layers, ny, nx), dtype=np.float64)
-        for l_idx, d in enumerate(parts):
+
+        def fill_layer(l_idx):
+            d = parts[l_idx]
             copper_mask[l_idx] = d.full
             copper_mask[l_idx, d.piece_rows, d.piece_cols] = True
             area_map[l_idx][d.full] = dx_mm * dy_mm
             np.add.at(area_map[l_idx], (d.piece_rows, d.piece_cols), d.piece_areas_mm2)
+
+        geometry_map(fill_layer, range(n_layers), parallel=n_layers * ny * nx >= 65536)
         if not np.any(copper_mask):
             raise EmptyCopperError("Rasterized copper mask is empty on all layers.")
 

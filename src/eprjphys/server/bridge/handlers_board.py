@@ -61,6 +61,7 @@ from eprjphys.server.progressive_jobs import (
     progressive_tracker_scope,
 )
 from eprjphys.solvers.gnd_return import parse_gnd_scan_config
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import validate_worker_timeout_ms
 
 from .analysis import (
@@ -93,7 +94,11 @@ from .common import (
     _vcs_opt_str,
 )
 from .findings import _audit_geometry_key, _extract_layout_limit_overrides, _layout_input_hash
-from .heatmaps import _scan_board_impedance_cached, _serialize_impedance_summary
+from .heatmaps import (
+    _impedance_cache_key,
+    _scan_board_impedance_cached,
+    _serialize_impedance_summary,
+)
 from .inspect import _inspect_board_bytes, _resolve_cached_rail_inputs
 from .studies import _study_board
 from .worker_analysis import _analyze_cached_board_via_worker
@@ -107,6 +112,46 @@ from .workspace import (
 
 if TYPE_CHECKING:
     from .server import BridgeServer
+
+
+def _integrity_sweep_config(config, analysis=None):
+    """Translate the panel's inclusive point count into pdn_ac's log density."""
+    import numpy as np
+
+    if config is not None and not isinstance(config, Mapping):
+        raise BridgeValidationError("Expected an integrity config object.")
+    cfg = dict(config or {})
+    defaults = analysis if isinstance(analysis, Mapping) else {}
+    aliases = ("f_min_hz", "f_max_hz", "n_points")
+    if not any(k in cfg or k in defaults for k in aliases):
+        return config
+    # An explicit native range takes precedence over stored UI defaults.
+    bounds = cfg.get("frequency_hz", defaults.get("frequency_hz", (100, 1e9)))
+    if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+        raise BridgeValidationError("frequency_hz requires [start, stop] in Hz.")
+    lo, hi = bounds
+    if "frequency_hz" not in cfg:
+        lo = cfg.get("f_min_hz", defaults.get("f_min_hz", lo))
+        hi = cfg.get("f_max_hz", defaults.get("f_max_hz", hi))
+    lo = _parse_finite_float(lo, "f_min_hz", min_val=0, exclusive_min=True)
+    hi = _parse_finite_float(hi, "f_max_hz", min_val=lo, exclusive_min=True, max_val=1e12)
+    cfg["frequency_hz"] = [lo, hi]
+    count = cfg.get("n_points")
+    if count is None and "points_per_decade" not in cfg:
+        count = defaults.get("n_points")
+    if count is not None:
+        if not math.isfinite(hi / lo):
+            raise BridgeValidationError("Invalid frequency span.")
+        decades = float(np.log10(hi / lo))
+        lower, upper = math.ceil(2 * decades) + 1, math.ceil(1000 * decades) + 1
+        n = _parse_bounded_int(count, "n_points", min_val=lower, max_val=upper)
+        # pdn_ac uses ceil(decades * density) + 1. Avoid an extra point
+        # when the round trip through a non-integer decade rounds upward.
+        density = min(1000.0, (n - 1) / decades)
+        if decades * density > n - 1:
+            density = math.nextafter(density, 0.0)
+        cfg["points_per_decade"] = max(2.0, density)
+    return cfg
 
 
 class _BoardHandlersMixin:
@@ -493,6 +538,7 @@ class _BoardHandlersMixin:
             elif entry.managed_board_path and Path(entry.managed_board_path).is_file():
                 netlist = extract_project_pinout(
                     Path(entry.managed_board_path),
+                    board=entry.board,
                     filename=entry.filename,
                     project_name=resolved_proj,
                     include_pcb_parity=include_pcb_parity,
@@ -602,7 +648,9 @@ class _BoardHandlersMixin:
                         job.owner,
                         stages[-1].label_zh if kind.startswith("study/") else labels[kind],
                         execute,
-                        "interactive",
+                        "normal" if kind.startswith("study/") or kind in (
+                            "scan-rails", "gnd-return/scan"
+                        ) else "interactive",
                         job_id=job.scheduler_id,
                         cancel_event=job.cancel_event,
                     )
@@ -682,11 +730,18 @@ class _BoardHandlersMixin:
         rp_key = f"{audit_key}:perf" if budget else audit_key
         if self.server.return_path_cache.get(rp_key) is not None:
             hits.add("return_path")
-        if (
-            not data.get("rule_overrides")
-            and self.server.impedance_cache.get(audit_key) is not None
-        ):
-            hits.add("impedance")
+        rules = data.get("rule_overrides") or {}
+        if isinstance(rules, Mapping):
+            imp_options = {
+                k: rules[k]
+                for k in (
+                    "default_er", "se_target_ohm", "dp_target_ohm", "dp_override_protocol",
+                    "tolerance_pct", "max_skew_ps", "include_soldermask", "detect_cpwg",
+                )
+                if rules.get(k) is not None
+            }
+            if self.server.impedance_cache.get(_impedance_cache_key(audit_key, **imp_options)):
+                hits.add("impedance")
         board = entry.board
         if entry.intent.stackup_preset:
             board = apply_stackup_preset(board, entry.intent.stackup_preset)
@@ -710,6 +765,20 @@ class _BoardHandlersMixin:
         coalesce = bool(data.get("coalesce", False))
         use_cache = bool(data.get("use_cache", False))
         cached_board = self.server.board_cache.get(str(data.get("board_token", "")))
+        if (
+            use_worker
+            and "use_worker" not in data
+            and data.get("coupled")
+            and (
+                data.get("device_thermal_overrides") is not None
+                or data.get("devices") is not None
+                or data.get("thermal_env") is not None
+                or data.get("convection") is not None
+                or data.get("airflow_m_per_s") is not None
+                or (cached_board is not None and cached_board.intent.thermal_env is not None)
+            )
+        ):
+            use_worker = False
         try:
             dx_for_gate = float(data.get("dx_mm", 0.5))
             if not math.isfinite(dx_for_gate) or dx_for_gate <= 0.0:
@@ -772,7 +841,7 @@ class _BoardHandlersMixin:
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
             progressive = data.get("progressive") is True
-            if progressive and use_worker and data.get("worker_timeout_ms") is not None:
+            if use_worker and data.get("worker_timeout_ms") is not None:
                 validate_worker_timeout_ms(data["worker_timeout_ms"], **(
                     {"max_timeout_ms": perf_budget.worker_timeout_ms} if perf_budget else {}
                 ))
@@ -1031,6 +1100,10 @@ class _BoardHandlersMixin:
             clear_studies = getattr(board_studies, "clear_board_study_cache", None)
             if clear_studies is not None:
                 clear_studies(gh_clean, **self._solver_cache_options(clear_studies, clear=True))
+        if tok_clean is None and gh_clean is None or clear_boards:
+            from eprjphys.server.thermal_study import clear_thermal_study_cache
+
+            clear_thermal_study_cache()
 
         payload = {
             "ok": True,
@@ -1145,39 +1218,107 @@ class _BoardHandlersMixin:
         )
 
     def _handle_thermal(self, body):
-        from eprjphys.server.thermal_study import thermal_catalog, thermal_trial
+        from eprjphys.pipeline import compute_geometry_hash
+        from eprjphys.server.thermal_study import (
+            THERMAL_MESH_MAX_CELLS,
+            cached_thermal_catalog,
+            cached_thermal_trial,
+        )
 
         data = self._decode_json_object(body)
+        # Transport hints must not fragment the physical result cache.
+        data.pop("priority", None)
+        data.pop("supersede_key", None)
         entry = self._require_cached_entry(data.get("board_token"))
         board = _study_board(entry)
-        with self._maybe_enforce_session_routing(data), self.server.solve_semaphore:
-            if data.get("catalog") is True:
-                cat_kwargs: dict[str, Any] = {}
-                if (
-                    entry._pins is not None
-                    and "pinout" in inspect.signature(thermal_catalog).parameters
-                ):
-                    cat_kwargs["pinout"] = entry._pins
+        # Inspect sealed this geometry under the board token. A stack-up
+        # override creates a different board and needs its own signature.
+        geom_hash = entry.geometry_hash if board is entry.board else ""
+        if not geom_hash:
+            geom_hash = compute_geometry_hash(board)
+        force_refresh = bool(data.get("force_refresh", False))
+        catalog = data.get("catalog") is True
+        with (
+            self._maybe_enforce_session_routing(data),
+            contextlib.nullcontext() if catalog else self.server.solve_semaphore,
+        ):
+            if catalog:
+                cat = cached_thermal_catalog(
+                    board,
+                    geometry_hash=geom_hash,
+                    pinout=entry._pins,
+                    intent=entry.intent,
+                    force_refresh=force_refresh,
+                )
                 return dict(
                     ok=True,
                     board_token=entry.board_token,
-                    **thermal_catalog(board, **cat_kwargs),
+                    **cat,
                 )
+            eff_data = dict(data)
+            if "ambient_temp_c" not in eff_data and entry.intent is not None:
+                eff_data["ambient_temp_c"] = entry.intent.ambient_temp_c
+            if entry.intent is not None and entry.intent.thermal_env is not None:
+                te = entry.intent.thermal_env
+                if "convection" not in eff_data:
+                    eff_data["convection"] = te.convection
+                eff_mode = str(eff_data.get("convection") or "horizontal").strip().lower()
+                same_or_inherited = "convection" not in data or eff_mode == te.convection
+                if eff_mode == "forced" and same_or_inherited:
+                    if (
+                        "airflow" not in eff_data
+                        and "airflow_m_per_s" not in eff_data
+                        and te.airflow_m_per_s is not None
+                    ):
+                        eff_data["airflow"] = te.airflow_m_per_s
+                    for k in ("airflow_side", "airflow_char_length_mm"):
+                        if k not in eff_data and getattr(te, k, None) is not None:
+                            eff_data[k] = getattr(te, k)
+                if eff_mode in {"forced", "constant"} and same_or_inherited:
+                    for k in ("h_conv_top_w_per_m2k", "h_conv_bottom_w_per_m2k"):
+                        if k not in eff_data and getattr(te, k, None) is not None:
+                            eff_data[k] = getattr(te, k)
+                for k in (
+                    "radiation",
+                    "emissivity",
+                    "edge_cooling",
+                    "connector_cooling",
+                    "small_board_convection",
+                ):
+                    if k not in eff_data and getattr(te, k, None) is not None:
+                        eff_data[k] = getattr(te, k)
+                if (
+                    eff_data.get("connector_cooling") is True
+                    and "connector_conductance_w_per_k" not in eff_data
+                    and te.connector_conductance_w_per_k
+                ):
+                    eff_data["connector_conductance_w_per_k"] = dict(
+                        te.connector_conductance_w_per_k
+                    )
             dc = None
-            if data.get("joule") is True:
-                if not data.get("net") or data.get("current_a") is None:
+            if eff_data.get("joule") is True:
+                if not eff_data.get("net") or eff_data.get("current_a") is None:
                     raise BridgeValidationError("计入焦耳热需要指定网络和实际负载电流。")
-                net, sources, sinks, voltage, current = _resolve_cached_rail_inputs(entry, data)
-                opts = _extract_phase3_request_options(entry, data, net)
+                net, sources, sinks, voltage, current = _resolve_cached_rail_inputs(entry, eff_data)
+                opts = _extract_phase3_request_options(entry, eff_data, net)
                 dc = dict(net=net, source_refs=sources, sink_refs=sinks, v_source=voltage,
                           total_current_a=current, sink_currents=opts["sink_currents"],
                           sink_weights=opts["sink_weights"])
             try:
                 grid_for_trial = entry.power_grid
-                if data.get("mesh_check") is True and dc is None:
+                if eff_data.get("mesh_check") is True and dc is None:
                     def grid_for_trial(dx):
-                        return entry.power_grid(dx, limit=1_000_000)
-                result = thermal_trial(board, data, grid_for_trial, dc, pinout=entry._pins)
+                        return entry.power_grid(dx, limit=THERMAL_MESH_MAX_CELLS)
+                result = cached_thermal_trial(
+                    board,
+                    eff_data,
+                    grid_for_trial,
+                    dc,
+                    geometry_hash=geom_hash,
+                    pinout=entry._pins,
+                    intent=entry.intent,
+                    force_refresh=force_refresh,
+                )
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
             return dict(ok=True, board_token=entry.board_token, **result)
@@ -1427,9 +1568,9 @@ class _BoardHandlersMixin:
         )
         with (
             self._maybe_enforce_session_routing(data),
-            self.server.solve_semaphore,
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
+            check_solver_cancelled()
             if is_autofill:
                 result = preview_autofill(
                     entry.board,
@@ -1442,9 +1583,18 @@ class _BoardHandlersMixin:
             elif is_hydrate:
                 result = preview_hydrate(files, entry.intent, data.get("intent"))
             else:
-                result = run_integrity(
-                    entry.board, action, intent=entry.intent, config=data.get("config")
-                )
+                config = data.get("config")
+                if action == "zprofile":
+                    config = _integrity_sweep_config(
+                        config, getattr(entry.intent, "analysis", None)
+                    )
+                # The outer scheduler binds current_cancel and current_deadline.
+                # Keep the solve on this context so every sweep, geometry and
+                # linear algebra checkpoint observes the same request event.
+                with self.server.solve_semaphore:
+                    check_solver_cancelled()
+                    result = run_integrity(entry.board, action, intent=entry.intent, config=config)
+            check_solver_cancelled()
         result["board_token"] = entry.board_token
         if isinstance(result, dict):
             _stamp_performance_metadata(result, perf_budget)

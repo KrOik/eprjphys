@@ -30,7 +30,13 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.adapters.jlc_eprj3 import (
+    PCBSource,
+    _check_zip_archive_metadata,
     _is_jlc_zip_file,
+    _iter_guarded_zip_lines,
+    _scan_jlc_pcb_stream,
+    _validate_zip_member,
+    _ZipByteBudget,
     load_jlc_board,
     lookup_loaded_board_id,
 )
@@ -115,6 +121,38 @@ def _extract_pcb_fallback_pins(
     return _board_pins(board)
 
 
+def _pinout_documents(source: Path | bytes) -> list[PCBSource]:
+    """Use PCB discovery order even for sealed uploads without a filesystem path."""
+    if isinstance(source, Path):
+        from eprjphys.adapters.pcb_documents import pcb_documents
+
+        return [doc for doc in pcb_documents(source) if not doc.kicad] if source.exists() else []
+    if not zipfile.is_zipfile(io.BytesIO(source)):
+        return list(_scan_jlc_pcb_stream(io.BytesIO(source), None, standalone=False))
+    # The schematic stream deliberately skips .epcb2 members. Read PCB
+    # metadata separately with the same ZIP guards as load_jlc_board.
+    with zipfile.ZipFile(io.BytesIO(source)) as archive:
+        infos = archive.infolist()
+        for item in infos:
+            _validate_zip_member(item.filename)
+        budget = _ZipByteBudget()
+        for suffix in (".epru", ".epcb2"):
+            members = [i for i in infos if i.filename.lower().endswith(suffix)]
+            _check_zip_archive_metadata(members)
+            docs = [
+                doc
+                for item in members
+                for doc in _scan_jlc_pcb_stream(
+                    _iter_guarded_zip_lines(archive, item, budget),
+                    item.filename,
+                    standalone=suffix == ".epcb2",
+                )
+            ]
+            if docs:
+                return docs
+    return []
+
+
 def _infer_schematic_board_id(
     board: BoardGeometry | None,
     source: Path | bytes,
@@ -125,15 +163,10 @@ def _infer_schematic_board_id(
     cached = lookup_loaded_board_id(source, board)
     if cached:
         return cached
-    if isinstance(source, Path) and source.exists():
-        from eprjphys.adapters.pcb_documents import pcb_documents
-
-        try:
-            docs = [d for d in pcb_documents(source) if not d.kicad]
-        except Exception:
-            return None
-        if len(docs) <= 1:
-            return (docs[0].board_id or "").strip() or None if docs else None
+    docs = _pinout_documents(source)
+    if docs:
+        if len(docs) == 1:
+            return (docs[0].board_id or "").strip() or None
         n_comp = len(board.components)
         exact = [
             d
@@ -141,27 +174,37 @@ def _infer_schematic_board_id(
             if d.title == board.name and (d.components is None or d.components == n_comp)
         ]
         if len(exact) == 1:
-            return (exact[0].board_id or "").strip() or None
-        by_title = [d for d in docs if d.title == board.name and d.board_id]
+            return (exact[0].board_id or "").strip()
+        by_title = [d for d in docs if d.title == board.name]
         if len(by_title) == 1:
-            return by_title[0].board_id.strip() or None
+            return (by_title[0].board_id or "").strip()
+        # Empty means a multi-PCB selection without a unique schematic.
+        # None denotes a legacy single board where unscoped sheets are valid.
+        return ""
     return None
 
 
 def enrich_component_fields(board: BoardGeometry, source: Path | bytes) -> None:
     """Join sanitized schematic fields by designator while retaining PCB overrides."""
     inferred_board = _infer_schematic_board_id(board, source)
+    if inferred_board == "":
+        return
     devices: dict[str, dict[str, str]] = {}
     pins, _, _ = _parse_jlc_schematic_documents(
         _iter_archive_record_streams(source),
         devices,
         schematic_board=inferred_board,
     )
-    if inferred_board and not pins and not devices:
+    if inferred_board and not pins and not devices and len(_pinout_documents(source)) == 1:
         devices = {}
         pins, _, _ = _parse_jlc_schematic_documents(
             _iter_archive_record_streams(source), devices
         )
+    _apply_component_fields(board, pins, devices)
+
+
+def _apply_component_fields(board, pins, devices):
+    """Share the same selected schematic metadata between archive and HTTP imports."""
     names: dict[str, dict[str, str]] = {}
     types: dict[str, dict[str, str]] = {}
     for pin in pins:
@@ -200,6 +243,7 @@ def extract_project_pinout(
     board: BoardGeometry | None = None,
     board_loader: Callable[[], BoardGeometry | None] | None = None,
     page_pins: list[PinRecord] | None = None,
+    enrich_board: bool = False,
     schematic_board: str | None = None,
 ) -> ProjectPinNetlist:
     """Extract universal pinout & netlist from ``.epro2``/``.eprj3``/``.esch2`` or EDA netlist."""
@@ -241,7 +285,10 @@ def extract_project_pinout(
     if effective_board is None and board is not None:
         inferred_board = _infer_schematic_board_id(board, src_obj)
         effective_board = inferred_board
-    streams = _iter_archive_record_streams(src_obj, filename=filename)
+    streams = (
+        iter(()) if effective_board == ""
+        else _iter_archive_record_streams(src_obj, filename=filename)
+    )
     devices: dict[str, dict[str, str]] = {}
     sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
         streams,
@@ -250,7 +297,7 @@ def extract_project_pinout(
         schematic_board=effective_board,
         infer_single_board=effective_board is None and board_loader is None and board is None,
     )
-    if inferred_board and not sch_pins:
+    if inferred_board and not sch_pins and len(_pinout_documents(src_obj)) == 1:
         # Auto-inferred board_id matched no schematic (e.g. unlinked single schematic); fall back.
         devices = {}
         sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
@@ -259,6 +306,8 @@ def extract_project_pinout(
             unique_labels=page_pins is not None,
             schematic_board=None,
         )
+    if enrich_board and board is not None:
+        _apply_component_fields(board, sch_pins, devices)
     if page_pins is not None and len(page_titles) > 1:
         # A directory may need more rows than a canonical electrical netlist.
         # Hand off the already parsed records without scanning the archive again.
@@ -292,7 +341,7 @@ def extract_project_pinout(
     if pcb_pins:
         warnings.append(
             "No linked schematic sheets; using only the selected PCB pads."
-            if schematic_board is not None
+            if effective_board is not None
             else "Archive contains no schematic sheets; extracted pad-level pinout from PCB layout."
         )
         return build_project_pin_netlist(

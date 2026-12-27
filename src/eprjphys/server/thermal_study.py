@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import math
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from dataclasses import asdict, replace
 from functools import lru_cache
@@ -11,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import psutil
 
 from eprjphys.core.component_catalog import (
     ComponentSpecMatch,
@@ -19,6 +25,7 @@ from eprjphys.core.component_catalog import (
 from eprjphys.core.intent import (
     DevicePowerIntent,
     PowerIntent,
+    ThermalEnvironmentIntent,
     draft_power_intent_from_board,
 )
 from eprjphys.core.ir import copper_layer_z_mm
@@ -35,6 +42,8 @@ from eprjphys.core.thermal_packages import (
     resolve_component_thermal_spec,
 )
 from eprjphys.core.thermal_ratings import rating_for
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.thermal_runtime import ThermalCache, prolong_delta
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     ThermalLayerSpec,
@@ -2796,17 +2805,46 @@ def _assess_device(row, info, raw, notes):
     row.update(review_reasons=reasons, rating_violations=violations, mesh_delta_c=None)
 
 
-def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
-    """Check spatial sensitivity independently from convergence of the boundary iteration."""
+_OPERATORS = ThermalCache()
+THERMAL_MESH_MAX_CELLS = 1_600_000
+
+
+def _stage(data, stage, include_thermal_resistance=None):
+    include = (data.get("include_thermal_resistance") if include_thermal_resistance is None
+               else include_thermal_resistance)
+    if include is not None and not isinstance(include, bool):
+        raise ValueError("include_thermal_resistance must be a boolean")
+    default = "temperature" if include is False else "full"
+    value = stage if stage is not None else data.get("stage", default)
+    if value not in ("full", "temperature", "resistance"):
+        raise ValueError("stage must be full, temperature or resistance")
+    if include is not None and include != (value != "temperature"):
+        raise ValueError("stage and include_thermal_resistance disagree")
+    return value
+
+
+def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
+                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False):
+    """Solve temperature alone or return a complete study, reusing the last working point."""
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+    from eprjphys.orchestration.board_cache import compute_geometry_hash
     from eprjphys.solvers.mesh_25d import GridLimitError
 
+    stage = _stage(data, stage, include_thermal_resistance)
     tolerance = _number(data.get("mesh_tolerance_c", 1.0), "网格温差容差", 0.01, 5)
     metadata_board = _merge_pinout_into_components(board, pinout)
-    trial = _thermal_trial(board, data, get_grid, dc, metadata_board)
+    signature = (vault_key_fingerprint(), geometry_hash or compute_geometry_hash(board),
+                 _components_digest(board), _active_grid_budget())
+    projection = []
+    trial = _thermal_trial(board, data, get_grid, dc, metadata_board, signature=signature,
+                           resistance=stage != "temperature", projection=projection,
+                           refresh=force_refresh)
     selected = {r["refdes"]: r for r in trial["devices"]}
-    enabled = data.get("mesh_check", False)
+    mesh_pending = stage == "temperature" and data.get("mesh_check", False)
+    enabled = data.get("mesh_check", False) and not mesh_pending
     history = []
     trial.update(
+        mesh_pending=mesh_pending,
         mesh_delta_c=None,
         mesh_reference_mm=None,
         mesh_history=history,
@@ -2846,6 +2884,7 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
     current = trial
     stable = 0
     for _ in range(6 if enabled else 0):
+        check_solver_cancelled()
         if not balanced(current):
             trial["mesh_stop_reason"] = "热平衡误差过大，网格对照无效"
             break
@@ -2854,12 +2893,17 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
             break
         dx = current["dx_mm"]
         count = current["nx"] * current["ny"] * layers
-        # Quadruple small grids, then double the unknowns per pass. Never
-        # declare stability by comparing nearly identical cell counts.
-        ratio = 2.0 if count <= 125000 else math.sqrt(2)
+        # Prefer exact pitch halving through 0.125 mm. Refuse an
+        # unaffordable grid rather than silently changing its resolution.
+        halve = dx >= 0.25 and 4 * count <= THERMAL_MESH_MAX_CELLS
+        ratio = 2.0 if halve or count <= 125000 else math.sqrt(2)
         pitch = max(0.05, dx / ratio)
-        if pitch > dx / 1.25 + 1e-12 or count * (dx / pitch) ** 2 > 1000000:
+        estimate = count * (dx / pitch) ** 2
+        if pitch > dx / 1.25 + 1e-12 or estimate > THERMAL_MESH_MAX_CELLS:
             trial["mesh_stop_reason"] = "达到最小步长或网格预算，无法继续有效加密"
+            break
+        if estimate > 250_000 and estimate * 1152 > psutil.virtual_memory().available * .8:
+            trial["mesh_stop_reason"] = "可用内存不足以安全加密网格"
             break
         try:
             grid = get_grid(pitch)
@@ -2873,8 +2917,10 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
         last_peak = current["peak_temp_c"]
         del current
         current = _thermal_trial(
-            board, dict(data, dx_mm=pitch), lambda _, g=grid: g, dc, metadata_board, comparison=True
+            board, dict(data, dx_mm=pitch), lambda _, g=grid: g, dc, metadata_board,
+            comparison=True, projection=projection, resistance=False
         )
+        del grid
         step = abs(current["peak_temp_c"] - last_peak)
         for other in current["devices"]:
             ref = other["refdes"]
@@ -2908,13 +2954,120 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None):
                 mesh_stop_reason="连续两次加密的板峰、器件板温和结温变化均在容差内",
             )
             break
-    if not trial["mesh_converged"]:
+    if mesh_pending:
+        trial["mesh_stop_reason"] = "等待完整求解时复核网格"
+    elif not trial["mesh_converged"]:
         for row in selected.values():
             row["review_reasons"].append(trial["mesh_stop_reason"])
     return trial
 
 
-def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False):
+def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):
+    """Only the same physical snapshot and lattice can share the coverage array."""
+    cached = getattr(grid, "board_copper_fill", None)
+    validate = getattr(grid, "check_board", None)
+    if (
+        callable(cached)
+        and callable(validate)
+        and getattr(grid, "_layer_names", None) == layer_names
+        and grid.dx_mm == dx
+        and getattr(grid, "dy_mm", dx) == dx
+        and np.array_equal(grid.x_coords_mm, xx)
+        and np.array_equal(grid.y_coords_mm, yy)
+    ):
+        try:
+            validate(board)
+        except ValueError:
+            pass  # A trial may have overridden the stackup.
+        else:
+            fill = cached()
+            if isinstance(fill, np.ndarray) and fill.shape == (len(layer_names), len(yy), len(xx)):
+                return fill
+    return compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)
+
+
+def _build_trial_model(board, data, grid, materials, sources, ambient):
+    dx = grid.dx_mm
+    xx, yy = grid.x_coords_mm, grid.y_coords_mm
+    cu_layers = board.copper_layers()
+    layer_names = tuple(s.name for s in cu_layers)
+    mode = data.get("convection", "horizontal")
+    fill = (
+        _trial_copper_fill(board, grid, layer_names, xx, yy, dx)
+        if data.get("copper", True)
+        else None
+    )
+    z = copper_layer_z_mm(board)
+    layer_k = _extract_stackup_layer_thermal_k(board, layer_names, materials)
+    layers = [
+        ThermalLayerSpec(
+            s.name,
+            s.thickness_m,
+            fill[i] if fill is not None else 0.0,
+            z[s.name],
+            k_cu_w_per_mk=layer_k.get(s.name, (None, None, None))[0],
+            k_diel_xy_w_per_mk=layer_k.get(s.name, (None, None, None))[1],
+            k_diel_z_w_per_mk=layer_k.get(s.name, (None, None, None))[2],
+        )
+        for i, s in enumerate(cu_layers)
+    ]
+    board_area_frac, edge_perim_m = compute_board_outline_and_edge(board, xx, yy, dx, dx)
+    thermal_vias = extract_board_thermal_vias(board) if data.get("vias", True) else ()
+    connectors = data.get("connector_cooling", data.get("board_end_cooling", False))
+    edges = data.get("edge_cooling", data.get("board_end_cooling", True))
+    board_sinks = extract_board_end_heat_sinks(board) if connectors else ()
+    # Externally characterized total conductance per connector, shared among its contacts.
+    conductances = data.get("connector_conductance_w_per_k")
+    if conductances is not None:
+        if not isinstance(conductances, dict) or not connectors:
+            raise ValueError("请启用端子散热并按位号指定热导")
+        totals = {}
+        for sink in board_sinks:
+            ref = sink.name.split(".")[0]
+            totals[ref] = totals.get(ref, 0.0) + sink.conductance_w_per_k
+        if set(conductances) - set(totals):
+            raise ValueError("存在未知散热端子")
+        for ref in conductances:
+            if totals[ref] <= 0.0:
+                raise ValueError(f"散热端子 {ref} 基准热导无效")
+        board_sinks = [
+            replace(
+                sink,
+                conductance_w_per_k=sink.conductance_w_per_k
+                * _number(conductances[ref], "端子热导 W/K", 0, 10000)
+                / totals[ref],
+            )
+            for sink in board_sinks
+            if (ref := sink.name.split(".")[0]) in conductances
+        ]
+    # Preserve the geometric characteristic length when side convection is disabled.
+    if not edges and mode == "horizontal" and edge_perim_m.sum() > 0:
+        materials = replace(
+            materials,
+            convection_char_length_m=float(
+                board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
+            ),
+        )
+    return CachedThermalModel.from_specs(
+        layers=layers,
+        x_coords_mm=xx,
+        y_coords_mm=yy,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=ambient,
+        materials=materials,
+        default_board_thickness_mm=_board_thickness_mm(board),
+        thermal_vias=thermal_vias,
+        heat_sources=sources,
+        max_grid_cells=grid.max_grid_cells,
+        board_area_fraction=board_area_frac,
+        edge_perimeter_m=edge_perim_m if edges else None,
+        board_sinks=board_sinks,
+    )
+
+
+def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
+                   signature=None, projection=None, resistance=True, refresh=False):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -2924,22 +3077,25 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         "edge_cooling",
         "connector_cooling",
         "mesh_check",
+        "all_layers",
     ):
-        if not isinstance(data.get(flag, True), bool):
+        if not isinstance(data.get(flag, False if flag == "all_layers" else True), bool):
             raise ValueError(f"{flag} 必须为布尔值")
+    if "small_board_convection" in data and not isinstance(data["small_board_convection"], bool):
+        raise ValueError("small_board_convection 必须为布尔值")
     ambient = _number(data.get("ambient_temp_c", 25), "室温 (°C)", -40, 150)
     pitch = _number(data.get("dx_mm", 0.5), "网格 (mm)", 0.05, 5)
     emissivity = _number(data.get("emissivity", 0.85), "发射率", 0.0, 1.0)
     mode = data.get("convection", "horizontal")
-    if mode not in ("horizontal", "vertical", "forced"):
+    if mode not in ("horizontal", "vertical", "forced", "constant"):
         raise ValueError("未知对流边界")
-    speed = _number(data.get("airflow"), "风速 (m/s)", 0.01, 50) if mode == "forced" else None
+    airflow_raw = data.get("airflow") if data.get("airflow") is not None else data.get("airflow_m_per_s")
     airflow_side = data.get("airflow_side", "both")
     if airflow_side not in ("both", "top", "bottom"):
         raise ValueError("吹风面仅支持 both / top / bottom")
     char_len_raw = data.get("airflow_char_length_mm")
-    char_len_m = (
-        _number(char_len_raw, "风道特征长度 (mm)", 1.0, 2000.0) * 1.0e-3
+    char_len_mm = (
+        _number(char_len_raw, "风道特征长度 (mm)", 1.0, 2000.0)
         if mode == "forced" and char_len_raw is not None
         else None
     )
@@ -2947,27 +3103,41 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     h_bot_raw = data.get("h_conv_bottom_w_per_m2k")
     h_top_override = (
         _number(h_top_raw, "顶面换热系数 (W/m²·K)", 1.0, 2000.0)
-        if mode == "forced" and h_top_raw is not None
+        if mode in ("forced", "constant") and h_top_raw is not None
         else None
     )
     h_bot_override = (
         _number(h_bot_raw, "底面换热系数 (W/m²·K)", 1.0, 2000.0)
-        if mode == "forced" and h_bot_raw is not None
+        if mode in ("forced", "constant") and h_bot_raw is not None
         else None
     )
-    materials = replace(
-        default_thermal_material_props(),
-        use_temp_dependent_convection=mode != "forced",
-        small_board_convection=True,
-        convection_orientation="vertical" if mode == "vertical" else "horizontal",
-        convection_char_length_m=char_len_m,
+    if mode == "forced":
+        if h_top_override is not None or h_bot_override is not None:
+            speed = (
+                _number(airflow_raw, "风速 (m/s)", 0.0, 50)
+                if airflow_raw is not None
+                else None
+            )
+        else:
+            speed = _number(airflow_raw, "风速 (m/s)", 0.01, 50)
+    else:
+        speed = None
+    from eprjphys.orchestration.analysis import build_shared_thermal_materials
+
+    trial_env = ThermalEnvironmentIntent(
+        convection=mode,
         airflow_m_per_s=speed,
         airflow_side=airflow_side if mode == "forced" else "both",
-        forced_h_conv_top_override_w_per_m2k=h_top_override,
-        forced_h_conv_bottom_override_w_per_m2k=h_bot_override,
-        include_radiation=data.get("radiation", True),
+        airflow_char_length_mm=char_len_mm,
+        h_conv_top_w_per_m2k=h_top_override,
+        h_conv_bottom_w_per_m2k=h_bot_override,
+        radiation=bool(data.get("radiation", True)),
         emissivity=emissivity,
-    ).with_coatings(board)
+        edge_cooling=bool(data.get("edge_cooling", data.get("board_end_cooling", True))),
+        connector_cooling=bool(data.get("connector_cooling", data.get("board_end_cooling", False))),
+        small_board_convection=bool(data.get("small_board_convection", mode != "constant")),
+    )
+    materials = build_shared_thermal_materials(board, trial_env, ambient_temp_c=ambient)
     devices = _devices(board, data.get("devices", []))
     if not devices and not dc:
         raise ValueError("请启用至少一个热源或打开焦耳热")
@@ -3030,88 +3200,86 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     xx, yy = grid.x_coords_mm, grid.y_coords_mm
     cu_layers = board.copper_layers()
     layer_names = tuple(s.name for s in cu_layers)
-    fill = (
-        compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)
-        if data.get("copper", True)
-        else None
-    )
-    z = copper_layer_z_mm(board)
-    layer_k = _extract_stackup_layer_thermal_k(board, layer_names, materials)
-    layers = [
-        ThermalLayerSpec(
-            s.name,
-            s.thickness_m,
-            fill[i] if fill is not None else 0.0,
-            z[s.name],
-            k_cu_w_per_mk=layer_k.get(s.name, (None, None, None))[0],
-            k_diel_xy_w_per_mk=layer_k.get(s.name, (None, None, None))[1],
-            k_diel_z_w_per_mk=layer_k.get(s.name, (None, None, None))[2],
-        )
-        for i, s in enumerate(cu_layers)
-    ]
-    board_area_frac, edge_perim_m = compute_board_outline_and_edge(board, xx, yy, dx, dx)
-    thermal_vias = extract_board_thermal_vias(board) if data.get("vias", True) else ()
     connectors = data.get("connector_cooling", data.get("board_end_cooling", False))
     edges = data.get("edge_cooling", data.get("board_end_cooling", True))
-    board_sinks = extract_board_end_heat_sinks(board) if connectors else ()
-    # Externally characterized total conductance per connector, shared among its contacts.
     conductances = data.get("connector_conductance_w_per_k")
-    if conductances is not None:
-        if not isinstance(conductances, dict) or not connectors:
-            raise ValueError("请启用端子散热并按位号指定热导")
-        totals = {}
-        for sink in board_sinks:
-            ref = sink.name.split(".")[0]
-            totals[ref] = totals.get(ref, 0.0) + sink.conductance_w_per_k
-        if set(conductances) - set(totals):
-            raise ValueError("存在未知散热端子")
-        board_sinks = [
-            replace(
-                sink,
-                conductance_w_per_k=sink.conductance_w_per_k
-                * _number(conductances[ref], "端子热导 W/K", 0, 10000)
-                / totals[ref],
-            )
-            for sink in board_sinks
-            if (ref := sink.name.split(".")[0]) in conductances
-        ]
-    # Preserve the geometric characteristic length when side convection is disabled.
-    if not edges and mode == "horizontal" and edge_perim_m.sum() > 0:
-        materials = replace(
-            materials,
-            convection_char_length_m=float(
-                board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
-            ),
-        )
-    model = CachedThermalModel.from_specs(
-        layers=layers,
-        x_coords_mm=xx,
-        y_coords_mm=yy,
-        dx_mm=dx,
-        dy_mm=dx,
-        ambient_temp_c=ambient,
-        materials=materials,
-        default_board_thickness_mm=_board_thickness_mm(board),
-        thermal_vias=thermal_vias,
-        heat_sources=sources,
-        max_grid_cells=grid.max_grid_cells,
-        board_area_fraction=board_area_frac,
-        edge_perimeter_m=edge_perim_m if edges else None,
-        board_sinks=board_sinks,
-    )
-    ir = None
-    iterations, feedback_ok = 0, True
-    if dc:
-        from .thermal_feedback import solve_feedback
+    key = None
+    if not comparison and len(xx) * len(yy) * len(cu_layers) <= 200_000:
+        key = _json_digest((
+            signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
+            ambient, materials, connectors, edges, conductances, data.get("vias", True),
+            data.get("copper", True), [replace(s, power_w=1.) for s in sources], dc,
+        ))
 
-        ir, result, iterations, feedback_ok = solve_feedback(board, dc, grid, model, ambient)
-    else:
-        result = model.solve_with_joule(joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32)
+    def build():
+        return _build_trial_model(board, data, grid, materials, sources, ambient)
+
+    with _OPERATORS.lease(key, build, refresh=refresh) as state:
+        model = state.model
+        power = {source.name: source.power_w for source in sources}
+        changed = any(
+            power[r] != w for r, w in zip(model.port_refs, model.port_power_w, strict=True)
+        )
+        if changed or state.result is None:
+            initial_delta = None
+            if comparison and projection:
+                initial_delta = prolong_delta(projection.pop(), model)
+            if changed:
+                if state.result is not None:
+                    initial_delta = model._last_delta_t_flat
+                    if model._port_solutions is not None and not model._last_converged_clamped:
+                        delta = np.array([power[r] for r in model.port_refs]) - model.port_power_w
+                        predicted = initial_delta + np.einsum(
+                            "ij,j->i", model._port_solutions, delta
+                        )
+                        if np.all(predicted > -1.e-6):
+                            initial_delta = predicted
+                model.set_device_powers(power)
+            if dc:
+                from .thermal_feedback import solve_feedback
+
+                ir, result, state.iterations, state.feedback_ok = solve_feedback(
+                    board, dc, grid, model, ambient, initial_delta=initial_delta
+                )
+                state.joule_power_w = float(ir.joule_power_map_w.sum())
+                state.drop_mv = 1000 * ir.max_ir_drop_v
+            else:
+                if initial_delta is None and model.n_grid >= 30_000:
+                    # Approximate the mean rise for the first boundary evaluation
+                    # only. The converged solve still evaluates both faces and
+                    # each package at its own local temperature.
+                    area = model.cell_area_m2 * model.board_area_fraction.sum()
+                    mean_rise = min(80., sum(power.values()) / max(28. * area, 1.e-12))
+                    initial_delta = np.full(model.n_total, mean_rise)
+                result = model.solve_with_joule(
+                    joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32,
+                    _initial_delta_t_full=initial_delta, _refinement=comparison,
+                )
+            state.result = result if result.boundary_converged and state.feedback_ok else None
+        else:
+            result = state.result
+        iterations, feedback_ok = state.iterations, state.feedback_ok
+        joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
+        self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
+        matrix = None
+        if resistance and model.thermal_resistance_matrix is not None:
+            response = model.thermal_resistance_matrix
+            cross = response * model.port_power_w[None, :]
+            np.fill_diagonal(cross, 0.)
+            matrix = dict(
+                refdes=list(model.port_refs),
+                c_per_w=response.tolist(),
+                cross_heating_c=cross.tolist(),
+            )
+        board_area_frac = model.board_area_fraction
+        half_short_side_m = model.half_short_side_m
+    if projection is not None and data.get("mesh_check"):
+        projection[:] = [result]
     notes = []
     ra_down = None
-    if mode == "horizontal" and model.half_short_side_m and board_area_frac.sum() > 0:
+    if mode == "horizontal" and half_short_side_m and board_area_frac.sum() > 0:
         rise = float(np.average(result.temperature_c[-1], weights=board_area_frac)) - ambient
-        ra_down = plate_rayleigh(rise, model.half_short_side_m, ambient)
+        ra_down = plate_rayleigh(rise, half_short_side_m, ambient)
         if 0 < ra_down < 1e6:
             notes.append(f"底面自然对流 Ra≈{ra_down:.2g}，低于关联式验证范围，换热量为外推估算")
     if connectors and conductances is None:
@@ -3122,7 +3290,6 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
         raise ValueError("温度场无效，请核对边界和功耗")
-    self_rth_map = {} if comparison else model.compute_device_self_rth_c_per_w()
 
     source_map = {s.name: s for s in sources}
     rows = []
@@ -3155,9 +3322,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             if row["junction_temp_c"] is not None
             else float(device.board_temp_c)
         )
-        if comparison:
-            row.update(max_power_at_ambient_w=None, derating_curve=[])
+        if not resistance:
+            row.update(theta_ja_self_c_per_w=None, theta_ja_effective_c_per_w=None,
+                       cross_heating_rise_c=None, max_power_at_ambient_w=None, derating_curve=[])
         else:
+            theta = self_rth_map[device.refdes]
+            if not math.isfinite(theta):
+                raise ValueError(f"{device.refdes} 自身热阻计算未收敛")
             row.update(
                 _build_device_derating(
                     role=role,
@@ -3165,7 +3336,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     ambient_c=ambient,
                     eval_temp_c=eval_temp_c,
                     tj_max_c=source.tj_max_c,
-                    theta_self_c_per_w=self_rth_map.get(device.refdes, 1.0),
+                    theta_self_c_per_w=theta,
                 )
             )
         _assess_device(row, c_info, raw[device.refdes], notes)
@@ -3191,13 +3362,18 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         min_temp_c = float(result.temperature_c.min())
 
     device_power_w = math.fsum(s.power_w for s in sources)
-    joule_power_w = float(ir.joule_power_map_w.sum()) if ir else 0.0
 
-    # Bound transport independently of the solve. Only the exposed faces are displayed.
+    # Bound transport independently of the solve. Expose all layers on opt-in (`all_layers=True`).
+    all_layers = bool(data.get("all_layers", False))
+    layer_indices = (
+        []
+        if comparison
+        else (list(range(len(cu_layers))) if all_layers else sorted({0, len(cu_layers) - 1}))
+    )
     fields = []
-    for i in [] if comparison else sorted({0, len(layers) - 1}):
+    for i in layer_indices:
         temp = result.temperature_c[i]
-        fields.append(dict(layer=layers[i].name, temp_c=np.round(temp.ravel(), 4).tolist()))
+        fields.append(dict(layer=layer_names[i], temp_c=np.round(temp.ravel(), 4).tolist()))
     return dict(
         devices=rows,
         fields=fields,
@@ -3229,7 +3405,12 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         device_power_w=device_power_w,
         joule_power_w=joule_power_w,
         total_thermal_power_w=device_power_w + joule_power_w,
-        drop_mv=1000 * ir.max_ir_drop_v if ir else None,
+        drop_mv=drop_mv,
+        stage="full" if resistance else "temperature",
+        thermal_stage="full" if resistance else "temperature",
+        resistance_pending=not resistance,
+        thermal_resistance_included=resistance,
+        thermal_resistance_matrix=matrix,
         connector_cooling=connectors,
         edge_cooling=edges,
         feedback_iterations=iterations,
@@ -3248,3 +3429,206 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
         bottom_rayleigh=ra_down,
     )
+
+
+_THERMAL_CACHE_LOCK = threading.Lock()
+_THERMAL_CATALOG_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_THERMAL_TRIAL_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_MAX_CATALOG_CACHE = 24
+_MAX_TRIAL_CACHE = 16
+_MAX_CACHED_TRIAL_FIELD_SAMPLES = 1_000_000
+
+
+def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
+    out = {k: (v if k == "fields" else copy.deepcopy(v)) for k, v in payload.items()}
+    if isinstance(payload.get("fields"), list):
+        out["fields"] = [
+            {"layer": f["layer"], "temp_c": list(f["temp_c"])}
+            for f in payload["fields"]
+        ]
+    return out
+
+
+def _pinout_digest(pinout: Any) -> str:
+    if pinout is None:
+        return ""
+    comps = getattr(pinout, "components", None) or ()
+    rows = [
+        (
+            str(getattr(c, "designator", "")),
+            str(getattr(c, "value", "")),
+            str(getattr(c, "symbol", "")),
+            str(getattr(c, "footprint", "")),
+            sorted((str(k), str(v)) for k, v in (getattr(c, "device", None) or {}).items() if v),
+        )
+        for c in comps
+    ]
+    rows.sort()
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _intent_digest(intent: PowerIntent | None) -> str:
+    if intent is None:
+        return ""
+    return hashlib.sha256(
+        json.dumps(intent.to_compact_dict(), sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _json_digest(obj: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _components_digest(board) -> str:
+    rows = [
+        (
+            str(c.refdes or ""),
+            str(c.value or ""),
+            str(c.footprint_name or ""),
+            str(c.footprint or ""),
+            bool(c.dnp),
+            round(float(c.x_mm), 4),
+            round(float(c.y_mm), 4),
+            str(c.layer or ""),
+            sorted((str(k), str(v)) for k, v in (c.attributes or {}).items() if v is not None),
+        )
+        for c in (getattr(board, "components", ()) or ())
+    ]
+    rows.sort()
+    return _json_digest(rows)
+
+
+def _active_grid_budget() -> int | None:
+    from eprjphys.core.performance_mode import current_performance_budget
+
+    budget = current_performance_budget()
+    if budget is not None and budget.enabled:
+        return int(budget.max_grid_cells)
+    return None
+
+
+def clear_thermal_study_cache() -> None:
+    """Clear in-memory LRU caches for `thermal_catalog` and `thermal_trial`."""
+    with _THERMAL_CACHE_LOCK:
+        _THERMAL_CATALOG_CACHE.clear()
+        _THERMAL_TRIAL_CACHE.clear()
+        _OPERATORS.clear()
+
+
+def cached_thermal_catalog(
+    board,
+    *,
+    geometry_hash: str,
+    pinout: Any = None,
+    intent: PowerIntent | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Return a deep-copied `thermal_catalog` response cached by `(vault, geometry, components, pinout, intent)`."""
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    key = _json_digest(
+        {
+            "v": vault_key_fingerprint(),
+            "g": geometry_hash,
+            "c": _components_digest(board),
+            "p": _pinout_digest(pinout),
+            "i": _intent_digest(intent),
+        }
+    )
+    if not force_refresh:
+        with _THERMAL_CACHE_LOCK:
+            hit = _THERMAL_CATALOG_CACHE.get(key)
+            if hit is not None:
+                _THERMAL_CATALOG_CACHE.move_to_end(key)
+                return copy.deepcopy(hit)
+    computed = thermal_catalog(board, pinout=pinout, intent=intent)
+    with _THERMAL_CACHE_LOCK:
+        _THERMAL_CATALOG_CACHE[key] = copy.deepcopy(computed)
+        _THERMAL_CATALOG_CACHE.move_to_end(key)
+        while len(_THERMAL_CATALOG_CACHE) > _MAX_CATALOG_CACHE:
+            _THERMAL_CATALOG_CACHE.popitem(last=False)
+    return computed
+
+
+def cached_thermal_trial(
+    board,
+    data: Mapping[str, Any],
+    get_grid,
+    dc=None,
+    *,
+    geometry_hash: str,
+    pinout: Any = None,
+    intent: PowerIntent | None = None,
+    force_refresh: bool = False,
+    stage: str | None = None,
+    include_thermal_resistance: bool | None = None,
+) -> dict[str, Any]:
+    """Cache a complete study or a temperature preview under separate keys.
+
+    The keyword overrides data["stage"]. "resistance" and "full" populate
+    the same complete entry. A preview defers any requested grid refinement.
+    """
+    from eprjphys.core.vault_crypto import vault_key_fingerprint
+
+    stage = _stage(data, stage, include_thermal_resistance)
+    trial_params = {
+        k: v
+        for k, v in data.items()
+        if k not in {
+            "stage", "include_thermal_resistance", "priority", "supersede_key",
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid"
+        }
+    }
+    if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
+        trial_params["airflow"] = trial_params.pop("airflow_m_per_s")
+    if isinstance(trial_params.get("devices"), list) and all(
+        isinstance(d, Mapping) for d in trial_params["devices"]
+    ):
+        trial_params["devices"] = sorted(
+            trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
+        )
+    key = _json_digest(
+        {
+            "v": vault_key_fingerprint(),
+            "g": geometry_hash,
+            "c": _components_digest(board),
+            "p": _pinout_digest(pinout),
+            "i": _intent_digest(intent),
+            "b": _active_grid_budget(),
+            "t": trial_params,
+            "dc": dc,
+        }
+    )
+    full_key = key
+    preview_key = full_key + ":temperature"
+    preview = stage == "temperature"
+    key = preview_key if preview else full_key
+    if not force_refresh:
+        with _THERMAL_CACHE_LOCK:
+            for candidate in ((full_key, preview_key) if preview else (full_key,)):
+                hit = _THERMAL_TRIAL_CACHE.get(candidate)
+                if hit is not None:
+                    _THERMAL_TRIAL_CACHE.move_to_end(candidate)
+                    return _clone_trial_response(hit)
+    computed = thermal_trial(board, dict(data), get_grid, dc, pinout=pinout, stage=stage,
+                             geometry_hash=geometry_hash, force_refresh=force_refresh)
+    field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
+    if computed["thermal_resistance_matrix"] is not None:
+        field_samples += 2 * len(computed["devices"]) ** 2
+    if field_samples <= _MAX_CACHED_TRIAL_FIELD_SAMPLES:
+        with _THERMAL_CACHE_LOCK:
+            if force_refresh:
+                _THERMAL_TRIAL_CACHE.pop(full_key, None)
+            if not preview or force_refresh:
+                _THERMAL_TRIAL_CACHE.pop(preview_key, None)
+            elif full_key in _THERMAL_TRIAL_CACHE:
+                # A concurrent completion won the race while this preview was running.
+                return _clone_trial_response(_THERMAL_TRIAL_CACHE[full_key])
+            _THERMAL_TRIAL_CACHE[key] = _clone_trial_response(computed)
+            _THERMAL_TRIAL_CACHE.move_to_end(key)
+            while len(_THERMAL_TRIAL_CACHE) > _MAX_TRIAL_CACHE:
+                _THERMAL_TRIAL_CACHE.popitem(last=False)
+    return computed
