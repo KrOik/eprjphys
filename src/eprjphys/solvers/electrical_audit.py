@@ -34,13 +34,15 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any
 
 from eprjphys.core.gate_findings import GateFinding, GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_classification import is_unassigned_net_name
+from eprjphys.core.net_parity import PinNetIndex, pcb_terminals
 from eprjphys.core.schematic_ir import BBox, SchematicLayoutSnapshot
 
 GATE_NAME = "electrical"
@@ -228,12 +230,16 @@ class _Schematic:
     name: str
     sheets: list[_Sheet]
     no_connect: set[str]
+    net_aliases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class _Pcb:
     name: str
     pads: list[tuple[str, str, str]]  # (ref, pin, net or "")
+    non_pin_count: int = 0
+    net_aliases: dict[str, str] = field(default_factory=dict)
+    superseded_pad_net_count: int = 0
 
 
 @dataclass(slots=True)
@@ -413,6 +419,8 @@ def _sheet_from_snapshot(snapshot: SchematicLayoutSnapshot, page: str) -> _Sheet
     pins.sort(key=lambda p: (p.refdes, p.pin_number))
     for pin in pins:
         sheet.pin_numbers.setdefault(pin.refdes, []).append(pin.pin_number)
+        if pin.no_connect and NC_NET_RE.fullmatch(pin.net):
+            continue
         if pin.net:
             net = sheet.nets.setdefault(pin.net, _Net(pin.net))
             net.pins.append(_PinRef(pin.refdes, pin.pin_number, pin.pin_name))
@@ -459,7 +467,10 @@ def _schematic_view(
         sheets = [s for s in sheets if s.pin_count or s.component_count or s.segments]
         no_connect = {f"{p.refdes}.{p.pin_number}" for p in snapshot.pins if p.no_connect}
         return _Schematic(
-            name=snapshot.name, sheets=sheets or [_Sheet("sheet")], no_connect=no_connect
+            name=snapshot.name,
+            sheets=sheets or [_Sheet("sheet")],
+            no_connect=no_connect,
+            net_aliases=snapshot.net_aliases,
         )
     if isinstance(netlist, Mapping) and netlist:
         sheet = _Sheet(label="netlist")
@@ -486,17 +497,12 @@ def _pcb_view(
     pcb_netlist: Mapping[str, Mapping[str, Any]] | None,
 ) -> _Pcb | None:
     if isinstance(board, BoardGeometry) and board.pads:
-        pads: dict[tuple[str, str], str] = {}
-        for pad in board.pads:
-            if not pad.refdes:
-                continue
-            key = (pad.refdes, str(pad.pin))
-            net = "" if is_unassigned_net_name(pad.net) else pad.net
-            # a THT pad appears once per layer; keep the first assigned net
-            if not pads.get(key):
-                pads[key] = net
         return _Pcb(
-            name=board.name or "pcb", pads=[(r, p, n) for (r, p), n in sorted(pads.items())]
+            name=board.name or "pcb",
+            pads=pcb_terminals(board),
+            non_pin_count=sum(not p.is_netlist_pin for p in board.pads),
+            net_aliases=board.net_aliases,
+            superseded_pad_net_count=board.superseded_pad_net_count,
         )
     if isinstance(pcb_netlist, Mapping) and pcb_netlist:
         rows: list[tuple[str, str, str]] = []
@@ -524,6 +530,61 @@ def _ref_normalizer(pcb: _Pcb | None, unit_base: Mapping[str, str]):
         return base if base and base != ref and base in pcb_refs else ref
 
     return norm
+
+
+@dataclass(slots=True)
+class _PinParity:
+    schematic: dict[str, str]
+    pcb: dict[str, str]
+    renames: dict[str, str]
+    conflicts: set[str]
+    stats: dict[str, int]
+
+    def matches(self, pin: str) -> bool:
+        net = self.schematic[pin]
+        return pin not in self.conflicts and self.pcb[pin] == self.renames.get(net, net)
+
+
+def _pin_parity(sch: _Schematic, pcb: _Pcb, norm: Callable[[str], str]) -> _PinParity:
+    """Compare complete normalized terminal groups before matching individual pins."""
+    connected = (
+        (norm(p.ref), p.num, name)
+        for sheet in sch.sheets
+        for name, net in sheet.nets.items()
+        for p in net.pins
+        if p.ref != "?"
+    )
+    # An explicit NC on one unit/page cannot silently disappear behind a
+    # named assignment of that very terminal on another unit/page.
+    no_connect = (
+        (norm(ref), pin, "")
+        for key in sch.no_connect
+        for ref, pin in [key.split(".", 1)]
+    )
+    schematic = PinNetIndex(chain(connected, no_connect))
+    layout = PinNetIndex((norm(r), p, n) for r, p, n in pcb.pads)
+    renames = schematic.proven_renames(layout, sch.net_aliases, pcb.net_aliases)
+    auto = {
+        s for s, b in renames.items()
+        if sch.net_aliases.get(b) != s and pcb.net_aliases.get(s) != b
+    }
+
+    def by_pin(index: PinNetIndex) -> dict[str, str]:
+        rows = {f"{r}.{p}": n for (r, p), n in index.names.items() if n}
+        for (r, p), names in index.conflicts.items():
+            rows[f"{r}.{p}"] = " / ".join(sorted(n or "(no net)" for n in names))
+        return rows
+
+    stats = {
+        "auto_rename_net_count": len(auto),
+        "auto_rename_pin_count": sum(len(schematic.groups[n]) for n in auto),
+        "explicit_alias_count": len(sch.net_aliases),
+        "pcb_alias_count": len(pcb.net_aliases),
+        "superseded_pad_net_count": pcb.superseded_pad_net_count,
+        "non_pin_count": pcb.non_pin_count,
+    }
+    conflicts = {f"{r}.{p}" for r, p in schematic.conflicts.keys() | layout.conflicts.keys()}
+    return _PinParity(by_pin(schematic), by_pin(layout), renames, conflicts, stats)
 
 
 def _coerce_inputs(
@@ -873,13 +934,8 @@ def _erc_findings(
 
     # E005 / E006 PCB agreement
     if check_pcb and pcb is not None:
-        sch_by_pin: dict[str, str] = {}
-        for sheet in sch.sheets:
-            for name, net in sheet.nets.items():
-                for p in net.pins:
-                    if p.ref != "?":
-                        sch_by_pin[f"{norm(p.ref)}.{p.num}"] = name
-        pcb_by_pin = {f"{norm(r)}.{n}": net for r, n, net in pcb.pads if net}
+        parity = _pin_parity(sch, pcb, norm)
+        sch_by_pin, pcb_by_pin = parity.schematic, parity.pcb
         pcb_refs = {norm(r) for r, _n, _net in pcb.pads}
         for pin in sorted(sch_by_pin):
             net = sch_by_pin[pin]
@@ -899,7 +955,7 @@ def _erc_findings(
                         )
                     )
                 continue
-            if pcb_net != net:
+            if not parity.matches(pin):
                 out.append(
                     GateFinding(
                         "E006",
@@ -969,16 +1025,9 @@ def _netcheck(
     no_connect = (design.no_connect_pins() if design else set()) | {
         f"{norm(k.split('.', 1)[0])}.{k.split('.', 1)[1]}" for k in sch.no_connect
     }
-    sch_by_pin: dict[str, str] = {}
-    sch_nets: dict[str, set[str]] = {}
-    for sheet in sch.sheets:
-        for name, net in sheet.nets.items():
-            for p in net.pins:
-                if p.ref == "?":
-                    continue
-                key = f"{norm(p.ref)}.{p.num}"
-                sch_by_pin[key] = name
-                sch_nets.setdefault(name, set()).add(key)
+    parity = _pin_parity(sch, pcb, norm)
+    sch_by_pin, pcb_by_pin = parity.schematic, parity.pcb
+    sch_nets = {name for sheet in sch.sheets for name in sheet.nets}
     sch_refs = {k.split(".", 1)[0] for k in (*sch_by_pin, *no_connect)}
     unconnected: list[tuple[str, str, str]] = []
     for sheet in sch.sheets:
@@ -987,15 +1036,11 @@ def _netcheck(
                 unconnected.append((u.ref, u.num, sheet.label))
 
     issues: list[dict[str, Any]] = []
-    pcb_by_pin: dict[str, str] = {}
     netless: list[str] = []
     for ref, num, net in pcb.pads:
         key = f"{norm(ref)}.{num}"
-        if not net:
-            if key not in no_connect:
-                netless.append(key)
-            continue
-        pcb_by_pin[key] = net
+        if not net and key not in no_connect:
+            netless.append(key)
     raw_pcb_refs = {ref for ref, _n, _net in pcb.pads}
 
     for key in sorted(sch_by_pin):
@@ -1029,14 +1074,19 @@ def _netcheck(
                 )
             continue
         pcb_net = pcb_by_pin[key]
-        if pcb_net != net:
+        if not parity.matches(key):
+            message = (
+                f"{key} has conflicting assignments (schematic '{net}', PCB '{pcb_net}')."
+                if key in parity.conflicts
+                else f"{key}: schematic net '{net}' differs from PCB net '{pcb_net}'."
+            )
             issues.append(
                 {
                     "code": "NET_MISMATCH",
                     "pin": key,
                     "net": net,
                     "pcbNet": pcb_net,
-                    "msg": f"{key}: schematic net '{net}' differs from PCB net '{pcb_net}'.",
+                    "msg": message,
                     "fix": (
                         f"Re-import the schematic changes; if it persists fix the pin map of {ref}."
                     ),
@@ -1123,6 +1173,7 @@ def _netcheck(
             )
         )
     summary = {
+        **parity.stats,
         "schematic": {"pins": len(sch_by_pin), "nets": len(sch_nets), "parts": len(sch_refs)},
         "pcb": [{"pcb": pcb.name, "pads": len(pcb.pads)}],
         "unconnected": len(unconnected),

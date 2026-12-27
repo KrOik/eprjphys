@@ -208,6 +208,7 @@ def _read_project_index(
     device_symbols: dict[str, str],
     device_footprints: dict[str, str],
     sheet_titles: dict[str, str],
+    device_flag_nets: dict[str, str] | None = None,
     warnings: list[str] | None = None,
 ) -> None:
     """Collect device bindings and sheet titles from `project.json`, if it is readable."""
@@ -251,6 +252,10 @@ def _read_project_index(
         for uid, entry in entries(container, "devices"):
             if uid:
                 attrs = entry.get("attributes")
+                if device_flag_nets is not None and (
+                    flag_net := _text_of(attrs, "Global Net Name")
+                ):
+                    device_flag_nets[uid] = flag_net
                 bind(
                     uid,
                     _text_of(entry, "symbol", "symbolUuid") or _text_of(attrs, "Symbol"),
@@ -323,7 +328,9 @@ def _ingest_symbol_record(
     symbols: dict[str, _SymbolDef],
     symbol_parts: dict[str, list[str]],
 ) -> None:
-    if rtype == "PART" and rid:
+    if rtype == "CANVAS":
+        cur_sym.origin = (_safe_float(body.get("originX")), _safe_float(body.get("originY")))
+    elif rtype == "PART" and rid:
         scoped_rid = _scoped_part_key(doc_uuid, rid)
         part_sym = symbols.setdefault(scoped_rid, _SymbolDef(uuid=scoped_rid))
         part_sym.doc_uuid = doc_uuid
@@ -331,11 +338,13 @@ def _ingest_symbol_record(
         part_sym.symbol_type = cur_sym.symbol_type
         raw_pbbox = body.get("BBOX") or body.get("bbox")
         if isinstance(raw_pbbox, list) and len(raw_pbbox) >= 4:
+            # Native PART.BBOX uses screen Y, opposite to PIN and CANVAS Y.
+            y_sign = -1 if body.get("BBOX") else 1
             part_sym.bbox = _norm_bbox(
                 _safe_float(raw_pbbox[0]),
-                _safe_float(raw_pbbox[1]),
+                y_sign * _safe_float(raw_pbbox[1]),
                 _safe_float(raw_pbbox[2]),
-                _safe_float(raw_pbbox[3]),
+                y_sign * _safe_float(raw_pbbox[3]),
             )
             if cur_sym.bbox is None:
                 cur_sym.bbox = part_sym.bbox
@@ -728,6 +737,7 @@ def _module_pages(
         groups.setdefault((parent_id, uid), {}).setdefault(cid, []).append(path)
 
     for (parent_id, uid), explicit in groups.items():
+        parent = pages[parent_id]
         child_ids = {path.split("_$")[-1] for paths in explicit.values() for path in paths}
         if len(child_ids) != 1 or any(len(paths) != 1 for paths in explicit.values()):
             warnings.append(f"Ambiguous child pages for module {uid} on {parent_id}")
@@ -741,7 +751,6 @@ def _module_pages(
         ):
             warnings.append(f"Missing or independently owned module page for {uid}")
             continue
-        parent = pages[parent_id]
         blocks = [
             cid
             for cid, comp in parent["components"].items()
@@ -812,6 +821,8 @@ def _solve_page_connectivity(
     warnings: list[str],
     device_symbols: dict[str, str],
     device_footprints: dict[str, str],
+    device_flag_nets: dict[str, str],
+    short_groups: list[list[str]],
     library: dict[str, dict[str, str]],
     devices: dict[str, dict[str, str]],
     all_pins: list[PinRecord],
@@ -898,6 +909,8 @@ def _solve_page_connectivity(
         sym = _resolve_comp_symbol(comp, symbols, symbol_parts, device_symbols, unique_parts)
         if sym is None:
             continue
+        # PARTs share their containing symbol's CANVAS even if it follows PIN.
+        comp.symbol_origin = symbols.get(sym.doc_uuid, sym).origin
         merged_attrs = {**sym.default_attrs, **comp.attrs}
         raw_des = (merged_attrs.get("Designator") or merged_attrs.get("Name") or "").strip()
         net_attr = (merged_attrs.get("Net") or merged_attrs.get("NET") or "").strip()
@@ -929,7 +942,18 @@ def _solve_page_connectivity(
         )
 
         if is_net_flag:
-            flag_net = net_attr or raw_des or sym.title
+            # A library title (e.g. Ground-GND) is not the electrical label.
+            # Overrides on this instance win over device and symbol defaults.
+            flag_net = (
+                _text_of(comp.attrs, "Net", "NET", "Global Net Name", "Name")
+                or device_flag_nets.get(
+                    comp.device_uuid or _extract_device_uuid_from_attrs(merged_attrs), ""
+                )
+                or _text_of(sym.default_attrs, "Global Net Name")
+                or net_attr
+                or raw_des
+                or sym.title
+            )
             for pdef in sym.pins.values():
                 px, py = _transform_pin_tip(pdef, comp)
                 _attach_net(_point_node(px, py), flag_net)
@@ -1040,6 +1064,7 @@ def _solve_page_connectivity(
         for cid, a, _ in shorts:
             names = aliases.get(uf.find(a), [])
             if len(names) > 1:
+                short_groups.append(names)
                 warnings.append(f"{title}: Short-Symbol {cid} joins " + " / ".join(names))
 
     # Propagate net names to final Union-Find roots
@@ -1153,6 +1178,17 @@ def _solve_page_connectivity(
             )
 
 
+def _short_aliases(groups: list[list[str]]) -> dict[str, str]:
+    """Transitive closure of explicit Short-Symbol labels, in source order."""
+    labels = list(dict.fromkeys(name for group in groups for name in group))
+    uf = _UnionFind()
+    ids = {name: uf.add(i) for i, name in enumerate(labels)}
+    for group in groups:
+        for name in group[1:]:
+            uf.union(ids[group[0]], ids[name])
+    return {name: labels[uf.find(i)] for name, i in ids.items() if uf.find(i) != i}
+
+
 def _parse_jlc_schematic_documents(
     streams: Iterable[tuple[str, Iterator[bytes]]],
     devices: dict[str, dict[str, str]],
@@ -1161,12 +1197,14 @@ def _parse_jlc_schematic_documents(
     unique_labels: bool = False,
     schematic_board: str | None = None,
     infer_single_board: bool = False,
+    net_aliases: dict[str, str] | None = None,
 ) -> tuple[list[PinRecord], list[str], list[str]]:
     """Parse JLCEDA Pro SYMBOL + SCH_PAGE + INSTANCE records into pin records."""
     symbols: dict[str, _SymbolDef] = {}
     symbol_parts: dict[str, list[str]] = {}
     device_symbols: dict[str, str] = {}
     device_footprints: dict[str, str] = {}
+    device_flag_nets: dict[str, str] = {}
     sheet_title_overrides: dict[str, str] = {}
     library: dict[str, dict[str, str]] = {}
     pages_data: list[dict[str, Any]] = []
@@ -1174,6 +1212,7 @@ def _parse_jlc_schematic_documents(
     schematic_owners: dict[str, str] = {}
     instances: dict[str, dict[str, dict[str, Any]]] = {}
     pcb_owners: dict[str, str] = {}
+    populated_pcbs: set[str] = set()
     warnings: list[str] = []
     with_layout = layout_out is not None
     skipped_first: dict[str, str] = {}
@@ -1186,6 +1225,7 @@ def _parse_jlc_schematic_documents(
                 library=library,
                 device_symbols=device_symbols,
                 device_footprints=device_footprints,
+                device_flag_nets=device_flag_nets,
                 sheet_titles=sheet_title_overrides,
                 warnings=warnings,
             )
@@ -1199,10 +1239,18 @@ def _parse_jlc_schematic_documents(
 
         for line_no, raw_line in enumerate(lines, 1):
             if doc_type in _SKIP_DOC_TYPES and b'"DOCHEAD"' not in raw_line:
-                if infer_single_board and doc_type == "PCB" and b'"META"' in raw_line:
-                    meta = parse_record(raw_line, frozenset({"META"}))
-                    if meta and meta[2] and meta[2].get("board"):
-                        pcb_owners[doc_uuid] = str(meta[2]["board"])
+                if infer_single_board and doc_type == "PCB":
+                    if b'"META"' in raw_line:
+                        meta = parse_record(raw_line, frozenset({"META"}))
+                        if meta and meta[2] and meta[2].get("board"):
+                            pcb_owners[doc_uuid] = str(meta[2]["board"])
+                    elif (
+                        layout_out is not None and doc_uuid not in populated_pcbs
+                        and b'"COMPONENT"' in raw_line
+                    ):
+                        part = parse_record(raw_line, frozenset({"COMPONENT"}))
+                        if part and part[2]:
+                            populated_pcbs.add(doc_uuid)
                 continue
             record = parse_record(raw_line, wanted)
             if record is None:
@@ -1280,6 +1328,8 @@ def _parse_jlc_schematic_documents(
                     if rtype in {"META", "DEVICE"} and eff_dev_uuid:
                         attrs = body.get("attributes")
                         info = _device_attributes(attrs) if isinstance(attrs, Mapping) else {}
+                        if flag_net := _text_of(attrs, "Global Net Name"):
+                            device_flag_nets[eff_dev_uuid] = flag_net
                         title = str(body.get("title") or "").strip()
                         if title and not _HEX_UUID_RE.fullmatch(title):
                             info["title"] = title[:160]
@@ -1305,6 +1355,8 @@ def _parse_jlc_schematic_documents(
                         v_dev = str(body.get("value") or "").strip()
                         if k_dev.upper() == "SYMBOL" and v_dev:
                             device_symbols[eff_dev_uuid] = v_dev
+                        elif k_dev.upper() == "GLOBAL NET NAME" and v_dev:
+                            device_flag_nets[eff_dev_uuid] = v_dev
                         elif k_dev.upper() in {"FOOTPRINT", "PACKAGE"} and v_dev:
                             device_footprints[eff_dev_uuid] = v_dev
                 elif doc_type == "SYMBOL" and cur_sym is not None:
@@ -1348,6 +1400,18 @@ def _parse_jlc_schematic_documents(
         owner = next(iter(pcb_owners.values()))
         if owner and owner in schematic_owners.values():
             schematic_board = owner
+    if schematic_board is None and layout_out is not None and len(pcb_owners) > 1:
+        # Follow the board loader's default choice, including an empty mechanical
+        # faceplate preceding populated boards. Unscoped project pinout queries
+        # still retain all variants. Never join unrelated sheets for signoff.
+        selected = next(iter(pcb_owners))
+        if selected not in populated_pcbs and populated_pcbs:
+            choices = [uid for uid in pcb_owners if uid in populated_pcbs]
+            selected = next((uid for uid in choices if pcb_owners[uid]), choices[0])
+        schematic_board = pcb_owners[selected]
+        if not schematic_board or schematic_board not in schematic_owners.values():
+            warnings.append("No unique schematic owner for the selected PCB.")
+            pages_data = []
     if schematic_board is not None and schematic_owners:
         pages_data = [
             page
@@ -1364,6 +1428,7 @@ def _parse_jlc_schematic_documents(
 
     all_pins: list[PinRecord] = []
     page_titles: list[str] = []
+    short_groups: list[list[str]] = []
     titles = _page_labels(pages_data) if unique_labels else (str(p["title"]) for p in pages_data)
 
     def solve(page: dict[str, Any], title: str, **kwargs: Any) -> None:
@@ -1377,6 +1442,8 @@ def _parse_jlc_schematic_documents(
             warnings=warnings,
             device_symbols=device_symbols,
             device_footprints=device_footprints,
+            device_flag_nets=device_flag_nets,
+            short_groups=short_groups,
             library=library,
             devices=devices,
             all_pins=all_pins,
@@ -1393,6 +1460,28 @@ def _parse_jlc_schematic_documents(
         for cid, child in children.items():
             if module_ports[cid]:
                 solve(child, f"{title}/{cid}/{child['title']}", bindings=module_ports[cid])
+
+    # A short on one page can join two remote labels on other pages. Never
+    # propagate that relationship into an unrelated board or schematic.
+    owners = {
+        schematic_owners.get(p.get("schematic"), p.get("schematic", "")) for p in pages_data
+    }
+    if short_groups and len(owners) == 1:
+        aliases = _short_aliases(short_groups)
+        if net_aliases is not None:
+            net_aliases.update(aliases)
+
+        def resolve(rows: list[Any]) -> None:
+            for index, row in enumerate(rows):
+                if row.net in aliases:
+                    rows[index] = replace(row, net=aliases[row.net])
+
+        resolve(all_pins)
+        if layout_out is not None:
+            layout_out.net_aliases.update(aliases)
+            resolve(layout_out.pins)
+            resolve(layout_out.wires)
+            resolve(layout_out.labels)
 
     if layout_out is not None and warnings:
         layout_out.parse_warnings.extend(warnings)

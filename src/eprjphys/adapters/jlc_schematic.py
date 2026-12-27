@@ -97,6 +97,7 @@ def _extract_pcb_fallback_pins(
     source: Path | bytes,
     *,
     filename: str | None = None,
+    pcb_aliases: dict[str, str] | None = None,
 ) -> list[PinRecord]:
     """Fallback: extract pad-level pinout from PCB geometry when no schematic pages exist."""
     tmp_path: Path | None = None
@@ -118,6 +119,8 @@ def _extract_pcb_fallback_pins(
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
 
+    if pcb_aliases is not None:
+        pcb_aliases.update(board.net_aliases)
     return _board_pins(board)
 
 
@@ -230,7 +233,13 @@ def _apply_component_fields(board, pins, devices):
 def with_pcb_parity(netlist: ProjectPinNetlist, board: BoardGeometry) -> ProjectPinNetlist:
     """Compare cached schematic pins to an already parsed board, without opening the archive."""
     if netlist.source_kind == "jlc_epro2_schematic" and (pins := _board_pins(board)):
-        return replace(netlist, pcb_parity=_compute_pcb_parity(netlist.iter_pins(), pins))
+        return replace(
+            netlist,
+            pcb_parity=_compute_pcb_parity(
+                netlist.iter_pins(include_duplicates=True), pins,
+                net_aliases=netlist.net_aliases, pcb_aliases=board.net_aliases,
+            ),
+        )
     return netlist
 
 
@@ -290,21 +299,25 @@ def extract_project_pinout(
         else _iter_archive_record_streams(src_obj, filename=filename)
     )
     devices: dict[str, dict[str, str]] = {}
+    net_aliases: dict[str, str] = {}
     sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
         streams,
         devices,
         unique_labels=page_pins is not None,
         schematic_board=effective_board,
         infer_single_board=effective_board is None and board_loader is None and board is None,
+        net_aliases=net_aliases,
     )
     if inferred_board and not sch_pins and len(_pinout_documents(src_obj)) == 1:
         # Auto-inferred board_id matched no schematic (e.g. unlinked single schematic); fall back.
         devices = {}
+        net_aliases = {}
         sch_pins, page_titles, warnings = _parse_jlc_schematic_documents(
             _iter_archive_record_streams(src_obj, filename=filename),
             devices,
             unique_labels=page_pins is not None,
             schematic_board=None,
+            net_aliases=net_aliases,
         )
     if enrich_board and board is not None:
         _apply_component_fields(board, sch_pins, devices)
@@ -313,13 +326,19 @@ def extract_project_pinout(
         # Hand off the already parsed records without scanning the archive again.
         page_pins.extend(sch_pins)
 
+    pcb_aliases: dict[str, str] = {}
+
     def fallback() -> list[PinRecord]:
         if board is not None:
+            pcb_aliases.update(board.net_aliases)
             return _board_pins(board)
         if board_loader is not None:
             loaded = board_loader()
-            return _board_pins(loaded) if loaded is not None else []
-        return _extract_pcb_fallback_pins(src_obj, filename=filename)
+            if loaded is None:
+                return []
+            pcb_aliases.update(loaded.net_aliases)
+            return _board_pins(loaded)
+        return _extract_pcb_fallback_pins(src_obj, filename=filename, pcb_aliases=pcb_aliases)
 
     if sch_pins:
         netlist = build_project_pin_netlist(
@@ -329,10 +348,14 @@ def extract_project_pinout(
             pages=page_titles,
             parse_warnings=warnings,
             devices=devices,
+            net_aliases=net_aliases,
         )
         if include_pcb_parity and (pcb_pins := fallback()):
             return replace(
-                netlist, pcb_parity=_compute_pcb_parity(netlist.iter_pins(), pcb_pins)
+                netlist,
+                pcb_parity=_compute_pcb_parity(
+                    sch_pins, pcb_pins, net_aliases=net_aliases, pcb_aliases=pcb_aliases
+                ),
             )
         return netlist
 
@@ -367,6 +390,7 @@ def extract_schematic_layout_snapshot(
     *,
     filename: str | None = None,
     project_name: str | None = None,
+    schematic_board: str | None = None,
 ) -> SchematicLayoutSnapshot:
     """Extract per-page schematic layout geometry and pin connectivity into a snapshot."""
     src_obj: Path | bytes
@@ -389,7 +413,10 @@ def extract_schematic_layout_snapshot(
     snapshot = SchematicLayoutSnapshot(name=resolved_name)
     streams = _iter_archive_record_streams(src_obj, filename=filename)
     devices: dict[str, dict[str, str]] = {}
-    _parse_jlc_schematic_documents(streams, devices, layout_out=snapshot)
+    _parse_jlc_schematic_documents(
+        streams, devices, layout_out=snapshot, unique_labels=True,
+        schematic_board=schematic_board, infer_single_board=True,
+    )
     return snapshot
 
 
@@ -500,6 +527,7 @@ def extract_schematic_snapshot_from_host_payload(
     fallback_path: Path | str | None = None,
     project_name: str | None = None,
     host_diag: Mapping[str, Any] | None = None,
+    schematic_board: str | None = None,
 ) -> tuple[SchematicLayoutSnapshot | None, dict[str, Any]]:
     """Resolve multi-sheet schematic pins from live EasyEDA host harvest or board archive."""
     diag: dict[str, Any] = {}
@@ -551,6 +579,7 @@ def extract_schematic_snapshot_from_host_payload(
                     raw_bytes,
                     filename=str(host_payload.get("archive_filename") or "project.epro2"),
                     project_name=resolved_proj,
+                    schematic_board=schematic_board,
                 )
                 attempts.append(
                     {
@@ -589,7 +618,11 @@ def extract_schematic_snapshot_from_host_payload(
                         )
                 if src_streams:
                     snap_sheets = SchematicLayoutSnapshot(name=resolved_proj)
-                    _parse_jlc_schematic_documents(src_streams, {}, layout_out=snap_sheets)
+                    _parse_jlc_schematic_documents(
+                        src_streams, {}, layout_out=snap_sheets, unique_labels=True,
+                        infer_single_board=True,
+                        schematic_board=schematic_board,
+                    )
                     attempts.append(
                         {
                             "method": "host_sheets_source",
@@ -648,7 +681,9 @@ def extract_schematic_snapshot_from_host_payload(
         fb_p = Path(fallback_path)
         if fb_p.exists():
             try:
-                snap_fb = extract_schematic_layout_snapshot(fb_p, project_name=resolved_proj)
+                snap_fb = extract_schematic_layout_snapshot(
+                    fb_p, project_name=resolved_proj, schematic_board=schematic_board
+                )
                 attempts.append(
                     {
                         "method": "board_archive",

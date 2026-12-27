@@ -33,7 +33,7 @@ _RECORDS_BY_DOCUMENT: dict[str, frozenset[str]] = {
     "SCH": frozenset({"META"}),
     "SCH_PAGE": _PAGE_RECORDS,
     "SCHEMATIC": _PAGE_RECORDS,
-    "SYMBOL": frozenset({"PART", "META", "PIN", "ATTR"}),
+    "SYMBOL": frozenset({"CANVAS", "PART", "META", "PIN", "ATTR"}),
     "DEVICE": frozenset({"META", "ATTR"}),
     "INSTANCE": frozenset({"INSTANCE_ATTR"}),
 }
@@ -202,6 +202,7 @@ class _SymbolDef:
     local_points: list[tuple[float, float]] = field(default_factory=list)
     bbox: BBox | None = None  # V4 ``PART.BBOX`` in symbol-local units (normalised)
     doc_uuid: str = ""
+    origin: tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass(slots=True)
@@ -220,6 +221,7 @@ class _PageComp:
     pin_num_overrides: dict[str, str] = field(default_factory=dict)
     pin_name_overrides: dict[str, str] = field(default_factory=dict)
     no_connect_pins: set[str] = field(default_factory=set)
+    symbol_origin: tuple[float, float] = (0.0, 0.0)
 
 
 class _UnionFind:
@@ -259,6 +261,9 @@ def _transform_local_point(
     comp: _PageComp,
 ) -> tuple[float, float]:
     """Transform a symbol-local point ``(lx, ly)`` into schematic page coordinates."""
+    # The sheet placement is the SYMBOL canvas origin, not coordinate (0, 0).
+    lx -= comp.symbol_origin[0]
+    ly -= comp.symbol_origin[1]
     # Positive JLC component angles rotate clockwise in schematic coordinates.
     rad = math.radians(-comp.rotation_deg)
     cos_a = math.cos(rad)

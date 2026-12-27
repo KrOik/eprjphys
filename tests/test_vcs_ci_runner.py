@@ -940,7 +940,9 @@ def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
     from eprjphys.solvers import electrical_audit
 
     monkeypatch.setattr(
-        jlc_schematic, "extract_schematic_layout_snapshot", lambda _: SimpleNamespace(pins=[1])
+        jlc_schematic,
+        "extract_schematic_layout_snapshot",
+        lambda _, *, schematic_board: SimpleNamespace(pins=[1]),
     )
     issue = GateFinding("PAD_NET", "error", "U1.1 mismatch", refdes=("U1",), nets=("VDD",))
     monkeypatch.setattr(

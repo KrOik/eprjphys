@@ -17,6 +17,11 @@ from eprjphys.adapters.pcb_documents import load_document, pcb_documents
 from eprjphys.core.json_snapshot import JsonSnapshot, encode_json
 from eprjphys.core.pinout import build_project_pin_netlist
 from eprjphys.core.pinout_index import PinoutIndex
+from eprjphys.core.topology import (
+    DEFAULT_DECAP_PROXIMITY_MM,
+    extract_board_topology,
+    validate_decap_proximity_mm,
+)
 
 _KICAD = (".kicad_pcb", ".kicad_pro", ".kicad_sch")
 _PROJECT_FILES = {
@@ -100,6 +105,7 @@ class Project:
         self._dc_ports: OrderedDict[bytes, bytes] = OrderedDict()
         self._port_bytes = 0
         self._pinouts: dict[bool, PinoutIndex] = {}
+        self._topology = None
 
     def confirm_current(self):
         """Fail if any input changed while a consumer was analyzing this snapshot."""
@@ -237,7 +243,13 @@ class Project:
                             and p.refdes not in pads.duplicates
                         }
                         index = index.with_parity(
-                            _compute_pcb_parity(index.netlist.iter_pins(), pins), pcb_nets=nets
+                            _compute_pcb_parity(
+                                index.netlist.iter_pins(include_duplicates=True),
+                                pins,
+                                net_aliases=index.netlist.net_aliases,
+                                pcb_aliases=board.net_aliases,
+                            ),
+                            pcb_nets=nets,
                         )
                 self._pinouts[True] = index
             return self._pinouts[parity]
@@ -248,12 +260,25 @@ class Project:
             return {"topology_scope": "project_pages", "pcb_count": len(self.documents)}
         return self.scope
 
-    @_snapshot_property
+    @property
     def topology(self):
+        return self.topology_for_radius(DEFAULT_DECAP_PROXIMITY_MM)
+
+    def topology_for_radius(self, decap_proximity_mm: float):
+        """Retain one graph per project. A changed radius reuses the parsed board and pins."""
+        radius = validate_decap_proximity_mm(decap_proximity_mm)
+        with self._lock:
+            if self._topology is None or self._topology[0].decap_proximity_mm != radius:
+                pins, board = self._topology_inputs
+                graph = extract_board_topology(pins, board, decap_proximity_mm=radius)
+                self._topology = graph, board
+            return self._topology
+
+    @_snapshot_property
+    def _topology_inputs(self):
         from dataclasses import replace
 
         from eprjphys.adapters.topology import primary_pcb
-        from eprjphys.core.topology import extract_board_topology
 
         if len(self.documents) > 1:
             doc = (
@@ -278,7 +303,7 @@ class Project:
                 if board is None:
                     note = f"按器件数选择 {doc.title} 的原理图，指定 pcb_index 可切换板卡。"
                     pins = replace(pins, parse_warnings=(*pins.parse_warnings, note))
-                return extract_board_topology(pins, board), board
+                return pins, board
 
         # The topology reader ignores parity. Reuse a previously indexed pin directory.
         index = self._pinouts.get(True) or self.pinout(False)
@@ -287,7 +312,7 @@ class Project:
             # an explicit selection, only the project pages can describe a graph.
             if not index.netlist.components:
                 self.require_single()
-            return extract_board_topology(index.netlist), None
+            return index.netlist, None
 
         board = None
         if self.path.suffix.lower() not in {".json", ".esch2", ".esch"}:
@@ -296,7 +321,7 @@ class Project:
             except (ValueError, FileNotFoundError):
                 if not index.netlist.components:
                     raise
-        return extract_board_topology(index.netlist, board), board
+        return index.netlist, board
 
     def _trim_ports(self):
         # Individual readings use the space left by whole measurement snapshots.

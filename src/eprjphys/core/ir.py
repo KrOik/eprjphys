@@ -123,6 +123,16 @@ class Pad:
     # Connectivity known, physical footprint missing (e.g. JLC PAD_NET at part origin).
     # Keep the pin for the netlist, never use its placeholder coordinates as a probe.
     is_placeholder: bool = False
+    # A library VIA shares the PAD_NET transport with physical pins, but its ID
+    # identifies a copper barrel or a drill, never a schematic terminal.
+    is_footprint_via: bool = False
+
+    @property
+    def is_netlist_pin(self) -> bool:
+        """Keep real terminal assignments, including unresolved PAD_NET placeholders."""
+        return not self.is_footprint_via and not (
+            self.drill_mm > 0 and not self.plated and not self.net
+        )
 
     @property
     def is_conductive(self) -> bool:
@@ -295,7 +305,7 @@ class PourRegion:
     order: int = 0
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, weakref_slot=True)
 class BoardGeometry:
     """Canonical board representation consumed by all deterministic solvers."""
 
@@ -323,6 +333,9 @@ class BoardGeometry:
     variants: list[AssemblyVariantSpec] = field(default_factory=list)
     design_rules: BoardDesignRules | None = None
     silkscreen_texts: list[SilkscreenText] = field(default_factory=list)
+    # Verified legacy pad label -> unique native PCB NET spelling.
+    net_aliases: dict[str, str] = field(default_factory=dict)
+    superseded_pad_net_count: int = 0
 
     def net_class(self, net: str) -> NetClassSpec | None:
         return next((c for c in self.net_classes if net in c.nets), None)

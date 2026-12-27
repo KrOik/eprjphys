@@ -106,6 +106,8 @@ class SchematicLayoutSnapshot:
     texts: list[SheetTextBox] = field(default_factory=list)
     frames: list[SheetFrameBox] = field(default_factory=list)
     parse_warnings: list[str] = field(default_factory=list)
+    # Alternate label -> canonical label, sourced only from explicit short symbols.
+    net_aliases: dict[str, str] = field(default_factory=dict)
 
     def pins_by_net(self) -> dict[str, list[SheetPinTip]]:
         out: dict[str, list[SheetPinTip]] = {}

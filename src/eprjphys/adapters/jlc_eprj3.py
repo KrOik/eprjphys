@@ -18,6 +18,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Lock
+from weakref import ReferenceType, ref
 
 from eprjphys.adapters.copper_contours import (
     _classify_net,
@@ -51,16 +52,19 @@ _ZIP_RATIO_MIN_BYTES: int = 64 * 1024
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _JLC_ARCHIVE_SUFFIXES: frozenset[str] = frozenset({".epro2", ".zip"})
 _JLC_STREAM_SUFFIXES: frozenset[str] = frozenset({".epcb2", ".epru"})
-_LOADED_BOARD_IDS: OrderedDict[tuple[str, str, int, int], str] = OrderedDict()
+_LOADED_BOARD_IDS: OrderedDict[tuple[str, int], tuple[ReferenceType[BoardGeometry], str]] = (
+    OrderedDict()
+)
 _LOADED_BOARD_IDS_LOCK = Lock()
 
 
-def _board_id_cache_key(path: Path | str, board: BoardGeometry) -> tuple[str, str, int, int]:
+def _board_id_cache_key(path: Path | str, board: BoardGeometry) -> tuple[str, int]:
     try:
         resolved = str(Path(path).resolve())
     except OSError:
         resolved = str(path)
-    return (resolved, board.name, len(board.components), len(board.pads))
+    # Revisions in one archive can have identical titles and terminal counts.
+    return resolved, id(board)
 
 
 def _register_loaded_board_id(path: Path | str, board: BoardGeometry, board_id: str) -> None:
@@ -69,7 +73,7 @@ def _register_loaded_board_id(path: Path | str, board: BoardGeometry, board_id: 
         return
     key = _board_id_cache_key(path, board)
     with _LOADED_BOARD_IDS_LOCK:
-        _LOADED_BOARD_IDS[key] = bid
+        _LOADED_BOARD_IDS[key] = (ref(board), bid)
         _LOADED_BOARD_IDS.move_to_end(key)
         while len(_LOADED_BOARD_IDS) > 128:
             _LOADED_BOARD_IDS.popitem(last=False)
@@ -81,7 +85,8 @@ def lookup_loaded_board_id(path: Path | str | bytes, board: BoardGeometry) -> st
         return None
     key = _board_id_cache_key(path, board)
     with _LOADED_BOARD_IDS_LOCK:
-        return _LOADED_BOARD_IDS.get(key)
+        entry = _LOADED_BOARD_IDS.get(key)
+        return entry[1] if entry and entry[0]() is board else None
 
 
 def _peek_pcb_board_id(state: _ParsedBoardState) -> str:

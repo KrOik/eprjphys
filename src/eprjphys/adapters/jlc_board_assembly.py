@@ -8,12 +8,14 @@ therefore never hides the rest of the board, and never disappears silently.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any
 
+from shapely import STRtree
 from shapely.errors import ShapelyError
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, snap, unary_union
 from shapely.validation import make_valid
 
@@ -242,7 +244,7 @@ def _via_mask_mm(pl: dict[str, Any]) -> float | None:
 
 
 def _footprint_via_shape(pl: dict[str, Any]) -> _PadShape:
-    """Only a fully specified through via can be represented by a component pad."""
+    """Decode a library through via or an unconnected drill without a copper ring."""
     span = (pl.get("startLayerId"), pl.get("endLayerId"))
     if (
         pl.get("viaType") != "NORMAL"
@@ -264,19 +266,25 @@ def _footprint_via_shape(pl: dict[str, Any]) -> _PadShape:
             raise ValueError(f"invalid {key}")
     diameter = pl["viaDiameter"]
     drill = pl["holeDiameter"]
-    if not 0 < _mm(drill) < _mm(diameter) or _mm(diameter) < 0.001:
+    # Some library mounting holes are VIA records with exactly zero annulus.
+    # Preserve the drill outline without inventing a conducting barrel. The
+    # placed PAD_NET must also be unassigned (checked in _add_pad_net).
+    drill_mm, diameter_mm = _mm(drill), _mm(diameter)
+    drill_only = drill_mm == diameter_mm
+    if (
+        not 0 < drill_mm <= diameter_mm or diameter_mm < 0.001
+        or (drill_only and pl.get("netName"))
+    ):
         raise ValueError("invalid footprint via diameters")
-    return replace(
-        _decode_pad_shape({
-            "centerX": pl["centerX"],
-            "centerY": pl["centerY"],
-            "layerId": _MULTI_LAYER,
-            "defaultPad": {"padType": "ELLIPSE", "width": diameter, "height": diameter},
-            "hole": {"holeType": "ROUND", "width": drill, "height": drill},
-            "plated": True,
-        }),
-        solder_mask_mm=_via_mask_mm(pl),
-    )
+    shape = _decode_pad_shape({
+        "centerX": pl["centerX"],
+        "centerY": pl["centerY"],
+        "layerId": _MULTI_LAYER,
+        "defaultPad": {"padType": "ELLIPSE", "width": diameter, "height": diameter},
+        "hole": {"holeType": "ROUND", "width": drill, "height": drill},
+        "plated": not drill_only,
+    })
+    return replace(shape, paths=() if drill_only else shape.paths, solder_mask_mm=_via_mask_mm(pl))
 
 
 class _Footprint:
@@ -288,6 +296,7 @@ class _Footprint:
         self.graphics: list[tuple[int, tuple[tuple[Point2D, ...], ...], float, bool]] = []
         self._pads: dict[str, _PadShape] = {}
         self._pads_by_number: dict[str, _PadShape | None] = {}
+        self._unique_pad_ids: dict[str, str] = {}
         self.vias: dict[str, _PadShape | None] = {}
         pad_ids: set[str] = set()
         placeable = True
@@ -307,6 +316,9 @@ class _Footprint:
                     number = str(pl.get("num") or "")
                     if number:
                         self._pads_by_number.setdefault(number, None)
+                        self._unique_pad_ids[number] = (
+                            "" if number in self._unique_pad_ids else rid
+                        )
                     shape = _decode_pad_shape(pl)
                     self._pads[rid] = shape
                     if number and self._pads_by_number[number] is None:
@@ -329,6 +341,14 @@ class _Footprint:
 
     def pad(self, pad_id: str, number: str) -> _PadShape | None:
         return self._pads.get(pad_id) or self._pads_by_number.get(number)
+
+    def unique_pad_id(self, number: str) -> str:
+        """Return a usable current ID only for a one-to-one pad number."""
+        pad_id = self._unique_pad_ids.get(number, "")
+        return pad_id if pad_id in self._pads and pad_id not in self.vias else ""
+
+    def has_pad_id(self, pad_id: str) -> bool:
+        return pad_id in self._pads
 
 
 class _BoardAssembler:
@@ -355,6 +375,7 @@ class _BoardAssembler:
         self._footprints: dict[str, _Footprint] = {}
         self._placed: dict[str, tuple[Component, _FootprintPlacement, int, _Footprint]] = {}
         self._placeholder_pads = 0
+        self._superseded_pad_nets = 0
 
     # -- Shared helpers ------------------------------------------------------
 
@@ -734,14 +755,28 @@ class _BoardAssembler:
         self.components.append(component)
         self._placed[rid] = (component, placement, lid, footprint)
 
-    def _add_pad_net(self, rid: str, pl: dict[str, Any]) -> None:
+    def _read_pad_nets(self) -> None:
+        # Library replacements can leave PAD_NET records for retired pad IDs.
+        # First inspect *all* live IDs. A current, unique primitive takes
+        # precedence over a number-only fallback regardless of stream order.
+        exact: set[tuple[str, str]] = set()
+        for rid in self.state.records["PAD_NET"]:
+            key = _parse_keyed_id(rid)
+            if len(key) != 4:
+                continue
+            component_id, pin, pad_id = map(str, key[1:])
+            placed = self._placed.get(component_id)
+            if placed and pad_id and placed[3].unique_pad_id(pin) == pad_id:
+                exact.add((component_id, pin))
+        self._each("PAD_NET", lambda rid, pl: self._add_pad_net(rid, pl, exact))
+
+    def _add_pad_net(
+        self, rid: str, pl: dict[str, Any], exact: set[tuple[str, str]]
+    ) -> None:
         key = _parse_keyed_id(rid)
         if len(key) < 3:
             return
         pin = str(key[2])
-        net = self._net_of(pl, "padNet")
-        if net:
-            self.net_names.add(net)
         placed = self._placed.get(str(key[1]))
         if placed is None:
             return
@@ -750,8 +785,24 @@ class _BoardAssembler:
         # Native via bindings repeat the primitive ID in both PAD_NET slots.
         # Never fall back to a numbered pad for an unresolved or ambiguous via.
         is_via = pad_id in footprint.vias or pin in footprint.vias
+        if (
+            not is_via
+            and (component.component_id, pin) in exact
+            and not footprint.has_pad_id(pad_id)
+        ):
+            self._superseded_pad_nets += 1
+            return
+        net = self._net_of(pl, "padNet")
+        if net:
+            self.net_names.add(net)
         if is_via:
             shape = footprint.vias.get(pad_id) if pin == pad_id and len(key) == 4 else None
+            if shape is not None and not shape.plated and net:
+                self.warnings.append(
+                    f"Unresolved footprint VIA {component.refdes}.{pin}: "
+                    "assigned net on a drill without a copper ring."
+                )
+                shape = None
         else:
             shape = footprint.pad(pad_id, pin)
         if shape is None:
@@ -796,6 +847,8 @@ class _BoardAssembler:
     ) -> None:
         """Add the pad, and the barrel of a plated through-hole pad as a synthetic via."""
         pad = shape.place(placement, ref=ref, pin=pin, net=net, layer=self.layer_name(lid))
+        if is_via:
+            pad = replace(pad, is_footprint_via=True)
         self.pads.append(pad)
         is_through = pad.plated and (lid == _MULTI_LAYER or pad.drill_mm > 0.0)
         if is_through and (net or is_via) and self.multilayer:
@@ -815,6 +868,63 @@ class _BoardAssembler:
                 )
             )
 
+    def _resolve_pad_aliases(
+        self, declared: set[str], routed: set[str]
+    ) -> dict[str, str]:
+        """Resolve stale PAD_NET casing only with registry and physical evidence.
+
+        No case folding in the general netlist. Both independently named copper
+        and multiple NET declarations veto the repair. Every affected pad must
+        be a real SMD land on copper with the registered name and matching side.
+        """
+        candidates: dict[str, set[str]] = defaultdict(set)
+        for name in declared | routed:
+            if name.isascii():
+                candidates[name.lower()].add(name)
+        groups: dict[str, list[int]] = defaultdict(list)
+        for i, pad in enumerate(self.pads):
+            if pad.net and pad.net not in declared and pad.net not in routed and pad.net.isascii():
+                groups[pad.net].append(i)
+        aliases: dict[str, str] = {}
+        for old, indices in groups.items():
+            choices = candidates.get(old.lower(), set())
+            if len(choices) != 1 or not choices <= declared:
+                continue
+            target = next(iter(choices))
+            lands = [self.pads[i] for i in indices]
+            if any(p.drill_mm or not p.is_conductive for p in lands):
+                continue
+            try:
+                copper: dict[str, list[Polygon]] = defaultdict(list)
+                for t in self.traces:
+                    if t.net == target:
+                        line = LineString((t.start_mm, t.end_mm))
+                        copper[t.layer].append(line.buffer(t.width_mm / 2))
+                for poly in self.polygons:
+                    if poly.net == target:
+                        shape = Polygon(poly.exterior_mm, poly.holes_mm)
+                        if shape.is_valid:
+                            copper[poly.layer].append(shape)
+                trees = {layer: STRtree(shapes) for layer, shapes in copper.items()}
+                if not all(
+                    p.layer in trees
+                    and trees[p.layer].query(Point(p.x_mm, p.y_mm), predicate="within").size
+                    for p in lands
+                ):
+                    continue
+            except _UNREADABLE:
+                # Insufficient geometry cannot prove an alias. Retain the input.
+                continue
+            aliases[old] = target
+            self.net_names.discard(old)
+            for i, pad in zip(indices, lands, strict=True):
+                self.pads[i] = replace(
+                    pad,
+                    net=target,
+                    copper_polygons=tuple(replace(p, net=target) for p in pad.copper_polygons),
+                )
+        return aliases
+
     # -- Assembly ------------------------------------------------------------
 
     def build(self, default_name: str) -> BoardGeometry:
@@ -827,6 +937,7 @@ class _BoardAssembler:
         self._report_other_pcbs()
         self.read_layers()
         self._each("NET", self._add_net)
+        declared_nets = self.net_names.copy()
         self._each("LINE", self._add_line)
         self._each("ARC", self._add_arc)
         self._each("VIA", self._add_via)
@@ -841,8 +952,10 @@ class _BoardAssembler:
         self._each("STRING", self._add_string)
         self._each("ATTR", self._add_attribute)
         self._each("COMPONENT", self._add_component)
-        self._each("PAD_NET", self._add_pad_net)
+        routed_nets = self.net_names - declared_nets
+        self._read_pad_nets()
         self._each("PAD", self._add_free_pad)
+        pad_aliases = self._resolve_pad_aliases(declared_nets, routed_nets)
         if self._placeholder_pads:
             self.warnings.append(
                 f"Footprint library missing for {self._placeholder_pads} pads; fell back to "
@@ -869,6 +982,8 @@ class _BoardAssembler:
             stackup_preset=(preset.strip() or None) if isinstance(preset, str) else None,
             design_rules=_parse_board_design_rules(rule_records),
             silkscreen_texts=self.texts,
+            net_aliases=pad_aliases,
+            superseded_pad_net_count=self._superseded_pad_nets,
         )
         board.net_classes = self._net_classes(rule_records)
         summary = summarize_unassigned_copper(board)

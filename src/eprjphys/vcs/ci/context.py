@@ -137,21 +137,34 @@ class CiRunContext:
     def load_schematic(self) -> tuple[Any, dict[str, Any]]:
         """Schematic of this project and host diagnostics; parsed once for all stages."""
         if self._schematic is None:
+            from eprjphys.adapters.jlc_eprj3 import lookup_loaded_board_id
             from eprjphys.adapters.jlc_schematic import (
                 extract_schematic_layout_snapshot,
                 extract_schematic_snapshot_from_host_payload,
             )
 
+            # A project can contain multiple populated PCB revisions with
+            # identical sheet names and refdes. pr-fast can run S6 before S0.
+            selected = self.board
+            inspected = self.inspected_board
+            if selected is None and inspected and inspected[0] == self.source_sha256:
+                selected = inspected[1]
+            owner = (
+                lookup_loaded_board_id(self.board_path, selected)
+                if selected is not None and self.is_jlc_container
+                else None
+            )
             if self.host_schematic is not None:
                 self._schematic = extract_schematic_snapshot_from_host_payload(
                     self.host_schematic,
                     fallback_path=self.board_path if self.is_jlc_container else None,
                     project_name=self.manifest.project.name,
                     host_diag=self.host_schematic_diag,
+                    schematic_board=owner,
                 )
             else:
                 snapshot = (
-                    extract_schematic_layout_snapshot(self.board_path)
+                    extract_schematic_layout_snapshot(self.board_path, schematic_board=owner)
                     if self.is_jlc_container
                     else None
                 )

@@ -120,6 +120,10 @@ class _RawRecords:
     def __bool__(self) -> bool:
         return bool(self._items)
 
+    def __iter__(self) -> Iterator[Any]:
+        """Inspect live identifiers without decoding or consuming record bodies."""
+        return iter(self._items)
+
     def store(
         self, key: Any, member: str, line_no: int, rec_type: str, rid: str, raw: bytes
     ) -> None:

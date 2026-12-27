@@ -298,6 +298,10 @@ class ProjectPinNetlist:
     parse_warnings: tuple[str, ...] = ()
     pcb_parity: dict[str, Any] | None = None
     content_hash: str = field(default="")
+    net_aliases: dict[str, str] = field(default_factory=dict)
+    # Keep noncanonical occurrences for parity. A directory's preferred row
+    # cannot by itself establish a unique terminal for an electrical check.
+    duplicate_pins: tuple[PinRecord, ...] = ()
 
     def pinout_ref(self) -> str:
         return f"pin_{self.content_hash[:12]}"
@@ -332,10 +336,12 @@ class ProjectPinNetlist:
             digest["pages"] = list(self.pages)
         return digest
 
-    def iter_pins(self) -> list[PinRecord]:
+    def iter_pins(self, *, include_duplicates: bool = False) -> list[PinRecord]:
         rows: list[PinRecord] = []
         for comp in self.components:
             rows.extend(comp.pins)
+        if include_duplicates:
+            rows.extend(self.duplicate_pins)
         return rows
 
     def to_csv(
@@ -371,11 +377,13 @@ def build_project_pin_netlist(
     pcb_parity: dict[str, Any] | None = None,
     devices: dict[str, dict[str, str]] | None = None,
     separate_pages: bool = False,
+    net_aliases: dict[str, str] | None = None,
 ) -> ProjectPinNetlist:
     """Normalize, classify, sort, deduplicate, and content-hash raw pin records."""
     # The project netlist has one electrical endpoint per designator and pin.
     # A page directory instead preserves an occurrence on each sheet.
     by_key: dict[tuple[str, str, str], PinRecord] = {}
+    duplicate_pins: list[PinRecord] = []
     for rec in raw_pins:
         des = rec.designator.strip()
         pin = rec.pin_number.strip()
@@ -399,6 +407,7 @@ def build_project_pin_netlist(
             bool(rec.footprint.strip()),
             bool(rec.value.strip()),
         )
+        duplicate_pins.append(prev if score_new > score_prev else rec)
         if score_new > score_prev:
             by_key[key] = PinRecord(
                 designator=des,
@@ -559,6 +568,12 @@ def build_project_pin_netlist(
     }
     if devices:
         hash_payload["devices"] = {c.designator: c.device for c in components if c.device}
+    if net_aliases:
+        hash_payload["net_aliases"] = net_aliases
+    if duplicate_pins:
+        hash_payload["duplicate_pins"] = sorted(
+            (p.designator, p.pin_number, p.net, p.no_connect) for p in duplicate_pins
+        )
     canonical_bytes = json.dumps(
         hash_payload,
         ensure_ascii=False,
@@ -577,6 +592,8 @@ def build_project_pin_netlist(
         parse_warnings=unique_warnings,
         pcb_parity=pcb_parity,
         content_hash=content_hash,
+        net_aliases=dict(net_aliases or {}),
+        duplicate_pins=tuple(duplicate_pins),
     )
 
 

@@ -49,6 +49,7 @@ def test_component_via_uses_instance_net_and_exact_barrel(tmp_path):
     assert len(board.vias) == len(board.pads) == 2
     for pad, via, x, net in zip(board.pads, board.vias, (92, 108), ("GND", "AGND"), strict=True):
         assert pad.plated and not pad.is_placeholder and via.is_tht_pad
+        assert pad.is_footprint_via and not pad.is_netlist_pin
         assert pad.copper_polygons and pad.drill_outline_mm
         assert (pad.x_mm, pad.y_mm) == pytest.approx((x * MIL_TO_MM, 202 * MIL_TO_MM))
         assert (via.x_mm, via.y_mm) == (pad.x_mm, pad.y_mm)
@@ -90,3 +91,18 @@ def test_unassigned_via_does_not_inherit_library_net(tmp_path):
     assert len(board.vias) == 2
     assert all(v.is_tht_pad and not v.net for v in board.vias)
     assert all(not p.net for p in board.pads)
+
+
+def test_bare_footprint_drill_retains_geometry_without_inventing_copper_or_pin(tmp_path):
+    fields = {"holeDiameter": 125.9842, "viaDiameter": 125.9842, "netName": ""}
+    board = _load(tmp_path, fields=fields, unassigned=True)
+    assert len(board.pads) == 2 and not board.vias
+    for pad, x in zip(board.pads, (92, 108), strict=True):
+        assert pad.drill_mm == pytest.approx(3.2)
+        assert (pad.x_mm, pad.y_mm) == pytest.approx((x * MIL_TO_MM, 202 * MIL_TO_MM))
+        assert pad.drill_outline_mm and not pad.copper_polygons and not pad.is_placeholder
+        assert not pad.is_conductive and not pad.is_netlist_pin
+    # A declared net on a ringless hole is ambiguous and must stay visible.
+    assigned = _load(tmp_path, fields=fields)
+    assert all(p.is_placeholder and p.is_netlist_pin for p in assigned.pads)
+    assert any("assigned net" in w for w in assigned.parse_warnings)

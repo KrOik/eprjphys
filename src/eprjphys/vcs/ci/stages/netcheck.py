@@ -89,6 +89,13 @@ def _compare_nets(
     errors = result.error_count
     sch_pages = list(getattr(schematic, "pages", ()) or ())
     stage.metrics["electrical_netcheck_errors"] = errors
+    for key in (
+        "auto_rename_net_count", "auto_rename_pin_count",
+        "explicit_alias_count", "pcb_alias_count",
+        "superseded_pad_net_count", "non_pin_count",
+    ):
+        if result.stats.get(key):
+            stage.metrics[key] = result.stats[key]
     stage.metrics["schematic_sheets_count"] = len(sch_pages) or int(
         sch_diag.get("sheet_count") or 1
     )
@@ -103,6 +110,11 @@ def _compare_nets(
         stage.note = (
             f"已核对 {len(sch_pages)} 张原理图图页"
             f"（{', '.join(sch_pages[:6])}），共 {len(schematic.pins)} 个引脚。"
+        )
+    if auto_pins := result.stats.get("auto_rename_pin_count"):
+        stage.note += (
+            f"已验证 {result.stats['auto_rename_net_count']} 个自动命名网络"
+            f"（{auto_pins} 个引脚）的完整端点集合一致。"
         )
     ctx.metrics["electrical_errors"] = errors
     for item in result.findings:
