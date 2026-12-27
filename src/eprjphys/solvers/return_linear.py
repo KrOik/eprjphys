@@ -284,14 +284,48 @@ def seeded_preview_inverse(pattern, matrix, weights, seed, real_seed):
 
     pre = LinearOperator(a.shape, matvec=precondition, dtype=complex)
 
+    def verified(x, b, loads):
+        # A small preconditioned residual (or info == 0) does not guarantee
+        # that the original node currents, including floating modes, balance.
+        if not np.isfinite(x).all():
+            return None
+        residual = np.max(np.abs(a @ x - b))
+        if not np.isfinite(residual) or residual > 1e-8:
+            return None
+        voltage, local = pattern.recover(x)
+        kcl = pattern.residual(matrix, weights, loads, voltage, local)
+        if not np.isfinite(kcl) or kcl > 1e-8 or not np.isfinite(voltage).all():
+            return None
+        return voltage
+
     def solve(rhs):
-        b = pattern.restrict(rhs.reshape(pattern.n, -1))
+        loads = rhs.reshape(pattern.n, -1)
+        b = pattern.restrict(loads)
         x = np.empty_like(b, dtype=complex)
         for i, col in enumerate(b.T):
-            x[:, i], info = gmres(a, col, M=pre, restart=30, maxiter=6, rtol=2e-12, atol=1e-14)
-            if info:
-                raise RebuildRequiredError("Seeded branch solve did not converge.")
-        voltage, _ = pattern.recover(x)
+            check_solver_cancelled()
+            x[:, i], info = gmres(a, col, M=pre, restart=30, maxiter=2, rtol=2e-12, atol=1e-14)
+            if info or not np.isfinite(x[:, i]).all():
+                break
+        else:
+            voltage = verified(x, b, loads)
+            if voltage is not None:
+                return voltage.reshape(rhs.shape)
+
+        # The baseline anchor may poorly condition a different branch load.
+        # Refactor just this point for all columns, without artificial shunts.
+        check_solver_cancelled()
+        try:
+            factor = ScaledLU(a)
+            x = factor.solve(b)
+            voltage = verified(x, b, loads)
+            if voltage is None and np.isfinite(x).all():
+                x += factor.solve(b - a @ x)
+                voltage = verified(x, b, loads)
+        except RuntimeError as exc:
+            raise RebuildRequiredError("Singular branch system.") from exc
+        if voltage is None:
+            raise RebuildRequiredError("Branch solve failed residual verification.")
         return voltage.reshape(rhs.shape)
 
     return solve

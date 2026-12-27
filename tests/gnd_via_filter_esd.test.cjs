@@ -9,18 +9,21 @@ function mount(ids) {
   const elements = {};
   for (const id of ids) elements[id] = {
     value: '', querySelectorAll: () => [], addEventListener(type, fn) { this[type] = fn; },
+    setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; },
   };
   return id => elements[id] || null;
 }
 
-function gnd() {
+function gnd(reply) {
   const $ = mount(['gndPortListHost', 'gndChartsHost', 'btnGndAddPreviewVia', 'gndPrevViaBatch',
-    'gndPrevViaX', 'gndPrevViaY', 'gndPrevViaDrill', 'gndMapModeSelect']);
-  const messages = [], requests = [];
+    'gndPrevViaX', 'gndPrevViaY', 'gndPrevViaDrill', 'gndMapModeSelect', 'gndReturnPreviewStrip',
+    'btnGndJumpRes', 'gndKpiResonance']);
+  const messages = [], requests = [], titles = [];
   const deps = {
     $, window: {}, state: { boardToken: 'board' }, escapeHtml: String,
-    EDS: { EmptyState: () => '', TermText: (_, s) => s, frequency: String },
-    showBanner: msg => messages.push(msg), showErrorBanner: err => { throw err; },
+    EDS: { EmptyState: () => '', TermText: (_, s) => s, frequency: String, MetricAtom: o => o },
+    showBanner: (msg, kind, options) => { messages.push(msg); titles.push(options?.title); },
+    showErrorBanner: err => { throw err; },
     PerformanceGuard: {
       confirmBeforeSolve: async () => ({ allowed: true }), beginPerfTask: () => () => {},
       applyPayload: body => body, mergeRequestOptions: o => o,
@@ -30,11 +33,12 @@ function gnd() {
       assert.equal(method, 'POST');
       assert.ok(body.include_fields && body.full_sweep);
       requests.push(structuredClone(body));
+      if (reply) return reply(body);
       return { ok: true, field_snapshots: { grid: { via_segments: [] } } };
     },
   };
   const main = source('gnd_workbench').replace('isOpen: () => gndState.open,',
-    'gndState, toggleViaPlacement, renderPortList, renderCurveCards,');
+    'gndState, toggleViaPlacement, renderPortList, renderCurveCards, renderKpis, runReturnStudyPreview,');
   const wb = Function(...Object.keys(deps), source('gnd_workbench_ports') + source('gnd_workbench_curves') +
     main + '\nreturn GndWorkbench;')(...Object.values(deps));
   // Nonzero origin, rectangular cells, increasing Y. The point at (21.91, 9.86)
@@ -53,11 +57,78 @@ function gnd() {
   Object.assign(wb.gndState, { identifiedToken: 'board', consoleTab: 'decaps', viewMode: 'matrix', scanResult: scan });
   wb.renderPortList();
   $('gndPrevViaDrill').value = '0.3';
-  return { wb, $, requests, messages, scan, add: text => {
+  return { wb, $, requests, messages, titles, scan, add: text => {
     $('gndPrevViaBatch').value = text;
     return $('btnGndAddPreviewVia').click();
   } };
 }
+
+test('cap-only failures identify the attempted parameters in both the banner and strip', async () => {
+  for (const field of ['capOverridesNf', 'capEsrOverridesMohm', 'capEslOverridesNh']) {
+    const { wb, $, requests, messages, titles } = gnd(() => ({
+      ok: false, rebuild_required: true, error: '1e6 Hz: Branch solve failed residual verification.',
+    }));
+    wb.gndState[field].C1 = 22;
+    await wb.runReturnStudyPreview();
+    assert.equal(requests.length, 1);
+    assert.equal(titles.at(-1), '去耦电容试算失败');
+    assert.match(messages.at(-1), /去耦电容.*寄生参数/);
+    const strip = $('gndReturnPreviewStrip');
+    assert.equal(strip.role, 'alert');
+    assert.match(strip.innerHTML, /去耦电容试算失败/);
+    assert.doesNotMatch(strip.innerHTML, /地孔|过孔|落点/);
+  }
+});
+
+test('a rejected via remains a via error after rollback, including thrown bridge errors', async () => {
+  for (const reject of [false, true]) {
+    const { wb, add, titles, messages } = gnd(() => {
+      const e = { ok: false, error_code: 'REBUILD_REQUIRED', error: 'Via needs new copper.' };
+      if (reject) throw e;
+      return e;
+    });
+    await add('22.5, 9.85');
+    assert.equal(wb.gndState.previewVias.length, 0);
+    assert.equal(titles.at(-1), '地回流过孔补偿试算失败');
+    assert.match(messages.at(-1), /候选地孔坐标/);
+  }
+  const { wb, add, titles, messages } = gnd(() => ({
+    ok: false, rebuild_required: true, error: 'Singular branch system.',
+  }));
+  wb.gndState.capEsrOverridesMohm.C1 = 85;
+  await add('22.5, 9.85');
+  assert.equal(titles.at(-1), '地回流过孔与去耦电容试算失败');
+  assert.match(messages.at(-1), /去耦电容.*候选地孔/);
+});
+
+test('peak KPI and jump describe the same AC sample and suppress unverified resonance', () => {
+  const { wb, scan, $ } = gnd();
+  scan.frequencies_hz = [0, 1e6, 2e6, 5e6, 100e6];
+  scan.curves.transfer_z = { series: [{ kind: 'self', values_mohm: [200, 1, 8, 3, 100] }] };
+  scan.markers = { antiresonance_index: null, default_cursor_index: 1 };
+  scan.summary = { balance_passed: true, gnd_peak_resonance_mhz: null, z_peak_self_mohm: 100 };
+  const jump = $('btnGndJumpRes'), kpi = $('gndKpiResonance');
+  wb.renderKpis();
+  assert.equal(jump.textContent, '阻抗峰值');
+  assert.equal(jump.disabled, false);
+  assert.equal(kpi.outerHTML.metricKey, 'gnd_impedance_peak_mhz');
+  assert.equal(kpi.outerHTML.value, 100);
+  assert.equal(kpi.outerHTML.termKey, null);
+  scan.markers.impedance_peak_index = 4;
+  scan.markers.antiresonance_index = 2;
+  wb.renderKpis();
+  assert.equal(jump.textContent, '反谐振峰');
+  assert.equal(kpi.outerHTML.value, 2);
+  assert.equal(kpi.outerHTML.termKey, 'f_anti');
+  assert.match(kpi.outerHTML.subtext, /8\.0 mΩ/);
+  scan.markers.antiresonance_index = 4;
+  wb.renderKpis();
+  assert.equal(jump.textContent, '阻抗峰值');
+  scan.summary.balance_passed = false;
+  wb.renderKpis();
+  assert.equal(jump.disabled, true);
+  assert.equal(kpi.outerHTML.value, null);
+});
 
 test('table to manual and one-click preview produce the same mm centre and use baseline after redraw', async () => {
   const manual = gnd(), auto = gnd();

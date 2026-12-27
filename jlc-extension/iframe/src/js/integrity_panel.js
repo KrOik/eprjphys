@@ -13,6 +13,32 @@
       return displayFactors.has(key) ? Number((Number(value) / displayFactors.get(key)).toPrecision(15)) : Number(value);
     }
 
+    const sweepFields = new Set(['f_min_hz','f_max_hz','n_points']);
+    function effectiveSweep(cfg) {
+      // Match pdn_ac's defaults and inclusive frequency count. The bridge accepts
+      // both native ranges and individual form bounds. Keep the wire format intact.
+      if (cfg.frequency_hz!=null && (!Array.isArray(cfg.frequency_hz) || cfg.frequency_hz.length!==2)) return cfg;
+      const [lo,hi] = Array.isArray(cfg.frequency_hz) ? cfg.frequency_hz :
+        [cfg.f_min_hz ?? 100, cfg.f_max_hz ?? 1e9];
+      if (!(lo>0 && hi>lo) || !Number.isFinite(hi/lo)) return cfg;
+      const n = cfg.n_points ?? Math.ceil(Math.log10(hi/lo)*(cfg.points_per_decade ?? 200))+1;
+      const normalized = {...cfg};
+      for (const key of [...sweepFields,'frequency_hz','points_per_decade']) delete normalized[key];
+      return {...normalized,frequency_hz:[lo,hi],n_points:n};
+    }
+    function solveError(err) {
+      // Earlier engines label both failures INVALID_PARAM. Read only the
+      // recognized details and keep other diagnostics from the engine intact.
+      if (!err.error_code || ['INVALID_PARAM','SOLVER_ERROR'].includes(err.error_code)) {
+        const detail=String(err.technical_detail || err.message || '');
+        const grid=detail.match(/=(\d+)\s+exceeds max_grid_cells=(\d+)/i);
+        if (grid) return '当前网格共 '+grid[1]+' 格，超出上限 '+grid[2]+' 格。请增大网格步长后重算。';
+        if (/disconnected (?:or stale )?hot loop/i.test(detail))
+          return '高频电流回路断开或电源草稿已过期。请同步 PCB，重新识别并核对开关节点及回流连接。';
+      }
+      return err.user_message || err.message;
+    }
+
     const sourceFields = new Set(['topology','vin_v','vout_v','current_a','frequency_hz','rise_ns','fall_ns','phases','qrr_nc','dead_ns','loop_nh']);
     // Keep field visibility, validation and the submitted parameters in sync.
     /** @type {Array<[string, string[], Array<[string, string]>]>} */
@@ -160,7 +186,11 @@
           indexPart({ref, capValues:values});
         }
         add(power, s.rail_net);
-        for (const ref of s.load_refs || []) load(s.rail_net, ref);
+        // Topology paths can reach a load through a resistor or switch.
+        // Only advertise direct probes on a net with a known pad directory.
+        const terminals = topology.net_directory?.[s.rail_net]?.pins;
+        const direct = terminals?.length && new Set(terminals.map(pin=>pin.split('.')[0]));
+        for (const ref of s.load_refs || []) if (!direct || direct.has(ref)) load(s.rail_net, ref);
         for (const ref of s.decoupling_cap_refs || []) add(caps, ref);
         for (const ref of s.inductor_or_bead_refs || []) add(series, ref);
         if (seriesStage(s)) add(series, s.feeder_ref);
@@ -390,22 +420,9 @@
         if (Number.isFinite(value) && value>0) return Number(value.toPrecision(12));
       }
     }
-    function importDevices(form) {
-      const d = draftIntent, f = form.elements;
-      for (const rows of [d.regulators,d.loads,d.series_links,draftSwitchers,draftVictims]) {
-        for (let i=rows.length-1;i>=0;i--) if (generated.has(rows[i])) rows.splice(i,1);
-      }
-      const models = d.models.capacitors ||= {};
-      for (const [ref,model] of Object.entries(models)) if (generated.has(model)) delete models[ref];
-      choices = boardChoices();
-      const c = choices, analysis = projectData.analysis || {};
+    function importTopologyTree(d, c, add) {
       const ground = net => c.rails.get(net)?.return_gnd_net || projectData.ground_nets?.[0] || 'GND';
       const driven = new Set([...d.regulators,...d.series_links].map(r=>r.output_net));
-      const add = (rows,type,row) => {
-        if (omitted.has(identity(type,row))) return;
-        generated.add(row);
-        rows.push(row);
-      };
       const converters = new Set();
       const inductorOutputs = new Set();
       for (const s of c.stages) {
@@ -500,6 +517,7 @@
           if (existing) { assigned+=Number(existing.current_a || 0); continue; }
           const groups=pinsByRef.get(refdes);
           const amps=groups ? roundedAmps(groups.reduce((a,g)=>a+g.current_a,0),15) : knownCurrent(net,refdes);
+          if (!rail?.confirmed && !groups && c.pins.has(refdes) && !c.pins.get(refdes).has(net)) continue;
           if (converters.has(net+'\n'+refdes) || c.feeds.get(net)?.has(refdes) || c.caps.has(refdes) ||
               c.series.has(refdes) || isGround(net) || c.switches.has(net)) continue;
           if (amps==null && (rail?.optional_load_refs?.includes(refdes) ||
@@ -521,6 +539,26 @@
           if (budget==null || unknown.length>1) estimates.add(row);
         }
       }
+    }
+    function importDevices(form) {
+      const d = draftIntent, f = form.elements;
+      for (const rows of [d.regulators,d.loads,d.series_links,draftSwitchers,draftVictims]) {
+        for (let i=rows.length-1;i>=0;i--) if (generated.has(rows[i])) rows.splice(i,1);
+      }
+      const models = d.models.capacitors ||= {};
+      for (const [ref,model] of Object.entries(models)) if (generated.has(model)) delete models[ref];
+      choices = boardChoices();
+      const c = choices, analysis = projectData.analysis || {};
+      const add = (rows,type,row) => {
+        if (omitted.has(identity(type,row))) return;
+        generated.add(row);
+        rows.push(row);
+      };
+      // The engine has already followed converter paths and reflected branch currents.
+      // Keep unrelated topology suggestions available in pickers, not as extra DC loads.
+      const hasTree = analysis.inference?.method === 'auto_power_v1' &&
+        projectData.regulators?.length && projectData.loads?.length;
+      if (!hasTree) importTopologyTree(d, c, add);
       const decaps = new Set([...c.rails.values(),...c.stages].flatMap(r=>r.decoupling_cap_refs || []));
       for (const ref of c.caps) {
         const nets=[...(c.pins.get(ref) || [])];
@@ -884,7 +922,27 @@
         '</tr>';
       }).join('');
 
-      host.innerHTML =
+      const pending = new Set();
+      if (projectData.analysis?.inference?.method==='auto_power_v1') {
+        const devices = [...regs,...seriesLinks];
+        for (const stage of c.stages) {
+          const net=stage.rail_net;
+          const driven=devices.some(row=>row.output_net===net);
+          if (!driven) pending.add(net+' · '+(stage.feeder_ref || '供电端')+' · 供电路径待核对');
+          for (const ref of stage.load_refs || []) {
+            if (loads.some(row=>row.net===net && row.refdes===ref)) continue;
+            const reason = devices.some(row=>row.refdes===ref && row.input_net===net)
+              ? '已按下游支路折算，避免重复加载'
+              : c.pins.has(ref) && !c.pins.get(ref).has(net) ? '本网络没有该位号的直连焊盘'
+              : !driven ? '上游路径待核对' : '负载电流和回流连接待核对';
+            pending.add(net+' · '+ref+' · '+reason);
+          }
+        }
+      }
+      host.innerHTML = (pending.size ?
+        '<details data-pi-pending><summary>未单独加载的拓扑候选（'+pending.size+'）</summary>'+
+        '<p class="pi-hint">核对后可在下方添加电源和负载。间接连接的器件需按实际供电网络建模。</p>'+
+        '<div class="pi-intent-tbl-wrap">'+[...pending].map(s=>escapeHtml(s)).join('<br>')+'</div></details>' : '')+
         '<div class="pi-intent-grid">' +
           '<div class="pi-intent-card">' +
             '<div class="pi-intent-card-hd"><span>稳压器 (' + regs.length + ')</span><span class="pi-card-hd-btns"><button type="button" data-confirm-all-intent title="将当前电源树所有稳压器、负载与串联器件标记为已核对">全部标记已核对</button><button type="button" data-add-reg>+ 添加稳压器</button></span></div>' +
@@ -1569,13 +1627,17 @@
           }
           if (forSave || active === 'zprofile') {
             const bounds = Array.isArray(cfg.frequency_hz) ? cfg.frequency_hz : null;
-            const rangeEdited = form.elements.f_min_hz.dataset.edited || form.elements.f_max_hz.dataset.edited;
+            const rangeEdited = [form.elements.f_min_hz, form.elements.f_max_hz]
+              .some(field => field.dataset.edited && field.value.trim() !== '');
             if (rangeEdited || (!bounds && cfg.f_min_hz != null && cfg.f_max_hz != null)) {
               cfg.frequency_hz = [cfg.f_min_hz ?? bounds?.[0] ?? 100, cfg.f_max_hz ?? bounds?.[1] ?? 1e9];
             }
             // Keep the imported density exact until the user edits the count.
             // The bridge converts inclusive point counts using pdn_ac rounding.
-            if (form.elements.n_points.dataset.edited) delete cfg.points_per_decade;
+            const count = form.elements.n_points;
+            const importedCount = bounds && cfg.points_per_decade!=null
+              ? Math.ceil(Math.log10(bounds[1]/bounds[0])*cfg.points_per_decade)+1 : null;
+            if (count.dataset.edited && count.value && count.valueAsNumber!==importedCount) delete cfg.points_per_decade;
             else if (cfg.points_per_decade != null) delete cfg.n_points;
           }
           const includeNoise = forSave || active === 'crosstalk';
@@ -1616,9 +1678,17 @@
           return cfg;
         };
         const captureCalcSnapshot = (act) => {
-          const fields = [...(tabFields[act] || [])].sort().map(k => [k, String(/** @type {HTMLInputElement | HTMLSelectElement} */ (form.elements[k])?.value ?? '').trim()]);
+          const fields = [...(tabFields[act] || [])].sort().map(k => {
+            const input = /** @type {HTMLInputElement | HTMLSelectElement} */ (form.elements[k]);
+            if (input?.validity?.badInput) return [k,'invalid'];
+            if (act==='zprofile' && sweepFields.has(k)) return [k,null];
+            return [k, input?.type==='number' && input.value ? Number(input.value) : String(input?.value ?? '').trim()];
+          });
           let cfgPart = null;
-          try { cfgPart = config({ forSave: false }); }
+          try {
+            cfgPart = config({ forSave: false });
+            if (act==='zprofile') cfgPart = effectiveSweep(cfgPart);
+          }
           catch (_) { cfgPart = { __raw_adv: String(form.elements.advanced?.value ?? '') }; }
           const swPart = act === 'crosstalk' ? draftSwitchers.map(r => ({
             net: r.net || '', topology: r.topology || '', vin_v: r.vin_v ?? null, vout_v: r.vout_v ?? null,
@@ -2115,7 +2185,7 @@
           } catch(err) {
             if (id===serial) {
               clearResult();
-              status.textContent=err.message;
+              status.textContent=solveError(err);
             }
           }
           finally {

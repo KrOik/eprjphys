@@ -39,14 +39,8 @@
       return String(reason || '').trim();
     }
 
-    function formatReturnPreviewError(rs) {
-      const mod = portsMod();
-      if (mod && typeof mod.formatReturnPreviewError === 'function') {
-        return mod.formatReturnPreviewError(rs);
-      }
-      if (!rs || typeof rs !== 'object') return '地回流过孔补偿试算失败，请调整落点位置后重试。';
-      const raw = String(rs.error || rs.user_message || rs.message || rs.technical_detail || '').trim();
-      return raw && /[\u4e00-\u9fff]/.test(raw) ? raw : '地回流过孔补偿试算未通过，请调整落点至有效参考地铜皮内后重试。';
+    function formatReturnPreviewError(rs, context = portsMod().previewContext(gndState)) {
+      return portsMod().formatReturnPreviewError(rs, context.viaCount > 0, context.capCount > 0);
     }
 
     function isReturnPreviewDomainError(err) {
@@ -97,6 +91,7 @@
         renderPortSummary,
         renderPortList,
         renderCurveCards,
+        peakTarget: portsMod().peakTarget,
       };
     }
 
@@ -492,8 +487,8 @@
         ? dxCustom
         : Number(($('gndDxSelect') && $('gndDxSelect').value) || 1.5);
       const nPtsCustom = $('gndAdvNPoints') && $('gndAdvNPoints').value.trim() ? Math.round(Number($('gndAdvNPoints').value)) : null;
-      const nPts = (nPtsCustom != null && Number.isFinite(nPtsCustom) && nPtsCustom >= 5)
-        ? Math.min(201, nPtsCustom)
+      const nPts = (nPtsCustom != null && Number.isFinite(nPtsCustom) && nPtsCustom > 0)
+        ? Math.max(7, Math.min(81, nPtsCustom))
         : (fmaxMhz >= 500 ? 41 : 33);
       const ambCustom = $('gndAdvAmbientTempC') && $('gndAdvAmbientTempC').value.trim() ? Number($('gndAdvAmbientTempC').value) : null;
       const ambTemp = (ambCustom != null && Number.isFinite(ambCustom))
@@ -542,13 +537,11 @@
       }
       const reqBoardToken = state.boardToken;
       const version = gndState.previewVersion = (gndState.previewVersion || 0) + 1;
-      const hasEdits = Object.keys(gndState.capOverridesNf).length > 0
-        || Object.keys(gndState.capEsrOverridesMohm).length > 0
-        || Object.keys(gndState.capEslOverridesNh).length > 0
-        || gndState.previewVias.length > 0;
-      if (!hasEdits) {
+      // Keep the attempted edit type even when we roll back a rejected draft via.
+      const context = portsMod().previewContext(gndState);
+      if (!context.capCount && !context.viaCount) {
         resetReturnStudyPreview();
-        showBanner('请先修改电容值或添加候选地孔。', 'warn');
+        if (!opts?.afterEdit) showBanner('请先修改电容参数或添加候选地孔。', 'warn');
         return null;
       }
       let guard = null;
@@ -613,16 +606,16 @@
           signal: controller ? controller.signal : undefined,
         }, guard);
         const data = await bridgeRequest('/api/v1/study/return/preview', 'POST', body, reqOpts);
-        if (!isCurrent() || body.board_token !== state.boardToken) return null;
+        if (!isCurrent() || gndState.previewPending || body.board_token !== state.boardToken) return null;
         gndState.returnStudyResult = data;
         gndState.fieldView = data.ok && data.field_snapshots ? 'delta' : 'before';
         if (data.ok === false || data.rebuild_required) {
           if (rollbackDraftVia()) {
             gndState.returnStudyResult = null;
           }
-          const friendlyMsg = formatReturnPreviewError(data);
+          const friendlyMsg = formatReturnPreviewError(data, context);
           showBanner(friendlyMsg, 'warn', {
-            title: '地回流过孔补偿试算失败',
+            title: context.title,
             detail: [data.error_code, data.error].filter(Boolean).join(': '),
           });
         } else if (data.ok && data.field_snapshots && body.candidate_vias.length) {
@@ -637,7 +630,7 @@
         renderCurveCards();
         return data;
       } catch (err) {
-        if (!isCurrent() || (err && (err.cancelled || err.name === 'AbortError'))) return null;
+        if (!isCurrent() || gndState.previewPending || (err && (err.cancelled || err.name === 'AbortError'))) return null;
         rollbackDraftVia();
         gndState.returnStudyResult = null;
         syncTrialBar();
@@ -645,12 +638,12 @@
         renderReturnPreviewStrip();
         renderCurveCards();
         if (isReturnPreviewDomainError(err)) {
-          showBanner(formatReturnPreviewError(err), 'warn', {
-            title: '地回流过孔补偿试算失败',
+          showBanner(formatReturnPreviewError(err, context), 'warn', {
+            title: context.title,
             detail: [err.error_code, err.message || err.technical_detail].filter(Boolean).join(': '),
           });
         } else {
-          showErrorBanner(err, '回流阻抗预览失败');
+          showErrorBanner(err, context.title);
         }
         return null;
       } finally {
@@ -665,7 +658,7 @@
           if (!gndState.returnStudyResult) renderReturnPreviewStrip();
           if (gndState.previewPending && reqBoardToken === state.boardToken && (!controller || !controller.signal.aborted)) {
             gndState.previewPending = false;
-            Promise.resolve(runReturnStudyPreview()).catch(() => null);
+            Promise.resolve(runReturnStudyPreview({ afterEdit: true })).catch(() => null);
           } else {
             gndState.previewPending = false;
           }
@@ -1495,11 +1488,10 @@
       const canvas = $('gndFieldCanvas');
       if (canvas) canvas.classList.toggle('is-placing', Boolean(placing));
       if (!bar) return;
-      const viaCnt = Array.isArray(gndState.previewVias) ? gndState.previewVias.length : 0;
-      const capCnt = Object.keys(gndState.capOverridesNf || {}).length;
+      const { viaCount: viaCnt, capCount: capCnt } = portsMod().previewContext(gndState);
       const rs = gndState.returnStudyResult;
       const hasFailedPreview = Boolean(rs && (rs.ok === false || rs.rebuild_required));
-      const showBar = Boolean(placing || viaCnt > 0 || hasFailedPreview);
+      const showBar = Boolean(placing || viaCnt > 0 || capCnt > 0 || hasFailedPreview);
       bar.hidden = !showBar;
       bar.classList.toggle('is-error', hasFailedPreview);
       const hint = $('gndTrialHint');
@@ -1507,13 +1499,14 @@
         if (hasFailedPreview && !placing) {
           hint.textContent = '试算失败：' + formatReturnPreviewError(rs);
         } else {
+          const edits = [viaCnt && viaCnt + ' 颗地孔', capCnt && capCnt + ' 颗去耦电容'].filter(Boolean).join('、');
           hint.textContent = placing && !gndState.returnStudyBusy && !rs?.field_snapshots
             ? (trialGrid(getDefaultTrialViaSpec())?.allowed.size
               ? '点击绿色网格选择地回流过孔 · 已选 ' + viaCnt + ' 颗'
               : '没有可用孔位，请检查两端地铜、间距和孔径')
             : gndState.returnStudyBusy ? '正在计算补偿前后的回流场…'
-            : rs?.field_snapshots ? '已试算 ' + viaCnt + ' 颗 · 可切换改前、改后或差分并播放对比'
-            : '已选择 ' + viaCnt + ' 颗候选地回流过孔，请运行补偿对比';
+            : rs?.field_snapshots ? '已试算 ' + edits + ' · 可切换改前、改后或差分并播放对比'
+            : '已选择 ' + edits + '，请运行补偿对比';
         }
       }
       if (hint && viaCnt) {
@@ -2719,6 +2712,9 @@
         if (!el) continue;
         el.addEventListener('change', () => {
           gndState.portsDirty = true;
+          if (id === 'gndAdvNPoints' && el instanceof HTMLInputElement && el.value.trim()) {
+            el.value = String(scanParams().n_points);
+          }
           if (id === 'chkGndDecaps') renderPortSummary();
           if (id === 'gndFmaxSelect' || id === 'gndAdvFmaxHz') {
             const sp = scanParams();
@@ -2812,8 +2808,8 @@
       }
       if ($('btnGndJumpRes')) {
         $('btnGndJumpRes').addEventListener('click', () => {
-          const mk = gndState.scanResult && gndState.scanResult.markers;
-          if (mk && mk.antiresonance_index != null) setCursorIndex(mk.antiresonance_index);
+          const peak = portsMod().peakTarget(gndState.scanResult);
+          if (peak) setCursorIndex(peak.index);
         });
       }
 

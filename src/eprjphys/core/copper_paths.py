@@ -836,24 +836,18 @@ class CopperPaths:
         req_box = (min(x) - req_pad, min(y) - req_pad, max(x) + req_pad, max(y) + req_pad)
         port_layers = {k[2] for k in pad_radii}
 
-        # Check if a cached refs-independent base region covers req_box + port_layers.
+        # Clipping and visibility depend on the requested region and layer set.
+        # A wider cached region may select a different pin/path on an unchanged PCB.
+        exp = 3.5
+        box = (req_box[0] - exp, req_box[1] - exp, req_box[2] + exp, req_box[3] + exp)
         hit_region = None
         for entry in region_graphs[net]:
             rb, cached_port_layers = entry[0], entry[1]
-            if (
-                rb[0] <= req_box[0]
-                and rb[1] <= req_box[1]
-                and rb[2] >= req_box[2]
-                and rb[3] >= req_box[3]
-                and port_layers.issubset(cached_port_layers)
-            ):
+            if rb == box and port_layers == cached_port_layers:
                 hit_region = entry
                 break
 
         if hit_region is None:
-            exp = 3.5
-            box = (req_box[0] - exp, req_box[1] - exp, req_box[2] + exp, req_box[3] + exp)
-
             def local(pt, box=box):
                 return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
 

@@ -103,11 +103,35 @@
       return key;
     }
 
-    function formatReturnPreviewError(rs) {
-      if (!rs || typeof rs !== 'object') return '地回流过孔补偿试算失败，请调整落点位置后重试。';
+    function previewContext(gndState) {
+      const viaCount = gndState.previewVias?.length || 0;
+      const capCount = new Set([
+        ...Object.keys(gndState.capOverridesNf || {}),
+        ...Object.keys(gndState.capEsrOverridesMohm || {}),
+        ...Object.keys(gndState.capEslOverridesNh || {}),
+      ]).size;
+      const title = viaCount && capCount ? '地回流过孔与去耦电容试算失败'
+        : viaCount ? '地回流过孔补偿试算失败' : '去耦电容试算失败';
+      return { viaCount, capCount, title };
+    }
+
+    function formatReturnPreviewError(rs, hasVias = true, hasCaps = !hasVias) {
       const raw = String(
-        rs.error || rs.user_message || rs.message || rs.technical_detail || ''
+        rs?.error || rs?.user_message || rs?.message || rs?.technical_detail || ''
       ).trim();
+      const numerical = /residual|converge|singular|ill-conditioned|nonfinite|KCL|未收敛|残差|病态/i.test(raw);
+      if (/unbound capacitor port|capacitor port|mounting pair|cavity|enabled capacitor/i.test(raw)) {
+        return '修改的电容端口未接入当前扫频网格，请确认已启用去耦电容并核对连接后重新扫频。';
+      }
+      if (hasVias && hasCaps && numerical) {
+        return '联合试算未通过数值校验，请分别核对去耦电容参数和候选地孔落点后重新试算。';
+      }
+      if (!hasVias) {
+        return numerical
+          ? '去耦电容局部求解未收敛，请核对容值及寄生参数，重新扫频后再试算。'
+          : '请核对去耦电容参数与连接，重新运行频域扫描后再试算。';
+      }
+      if (!rs || typeof rs !== 'object') return '地回流过孔补偿试算失败，请调整落点位置后重试。';
       const code = String(rs.error_code || rs.code || '').trim().toUpperCase();
       if (/outside the existing mesh|needs new copper|outside the study lattice/i.test(raw)) {
         return '候选地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
@@ -118,11 +142,11 @@
       if (/belongs to another net/i.test(raw)) {
         return '候选地孔归属网络与当前目标地网络不一致，请检查地网络选择。';
       }
-      if (/residual|converge|singular|ill-conditioned|nonfinite/i.test(raw)) {
+      if (numerical) {
         return '该落点局部求解未收敛或矩阵病态，请略微调整候选地孔坐标后重试。';
       }
-      if (/remeshing|capacitor port|mounting pair|cavity/i.test(raw)) {
-        return '修改的电容端口超出当前固定网格范围，请重新运行频域扫描后再试算。';
+      if (/remeshing/i.test(raw)) {
+        return '修改超出当前固定网格范围，请重新运行频域扫描后再试算。';
       }
       if (rs.rebuild_required || code === 'REBUILD_REQUIRED') {
         return '候选地孔坐标未命中有效铺铜/焊盘网格，请调整坐标或直接在铜区点击放置';
@@ -136,7 +160,7 @@
       const code = String(err.error_code || err.code || '').trim().toUpperCase();
       if (err.rebuild_required || code === 'REBUILD_REQUIRED') return true;
       const raw = String(err.error || err.user_message || err.message || err.technical_detail || '');
-      return /outside the existing mesh|needs new copper|outside the study lattice|changes the active island|floating|belongs to another net|residual|converge|singular|ill-conditioned|nonfinite|remeshing|capacitor port|mounting pair|cavity/i.test(raw);
+      return /outside the existing mesh|needs new copper|outside the study lattice|changes the active island|floating|belongs to another net|residual|converge|singular|ill-conditioned|nonfinite|KCL|remeshing|capacitor port|mounting pair|cavity|未收敛|残差|病态/i.test(raw);
     }
 
     function padCatalogPriority(pad) {
@@ -253,6 +277,31 @@
       updateText('gndCntCap', String(caps.length));
     }
 
+    function peakTarget(res) {
+      if (!res || res.partial || res.summary?.balance_passed === false || res.field_snapshots?.diagnostic_only) return null;
+      const freqs = res.frequencies_hz || [];
+      const valid = i => Number.isInteger(i) && i >= 0 && i < freqs.length && Number.isFinite(freqs[i]) && freqs[i] > 0;
+      const mk = res.markers || {};
+      const z = res.curves?.transfer_z?.series?.find(s => s.kind === 'self')?.values_mohm
+        || res.curves?.impedance_components?.series?.find(s => s.id === 'z_mag')?.values || [];
+      const anti = mk.antiresonance_index;
+      if (valid(anti) && valid(anti - 1) && valid(anti + 1)) {
+        return { index: anti, hz: freqs[anti], resonance: true, mohm: res.summary?.z_antiresonance_mohm ?? z[anti] };
+      }
+      // Older engines may omit the peak marker or specify only a user cursor.
+      // Recover a sample maximum from |Z11| without inventing a resonance.
+      let index = mk.impedance_peak_index;
+      if (!valid(index)) {
+        index = null;
+        z.forEach((value, i) => {
+          if (valid(i) && Number.isFinite(value) && (index == null || value >= z[index])) index = i;
+        });
+      }
+      return index == null ? null : {
+        index, hz: freqs[index], resonance: false, mohm: z[index] ?? res.summary?.z_peak_self_mohm,
+      };
+    }
+
     function renderKpis(deps) {
       const d = resolveDeps(deps);
       const { $, gndState, EDS, fmtNum } = d;
@@ -265,6 +314,14 @@
         source: res ? (res.cache_hit ? 'cache_memory' : 'computed') : 'none',
       };
 
+      const peak = peakTarget(res);
+      const jump = $('btnGndJumpRes');
+      if (jump) {
+        jump.disabled = !peak;
+        jump.textContent = peak?.resonance ? '反谐振峰' : '阻抗峰值';
+        jump.title = !peak ? '等待有效的完整扫频结果'
+          : peak.resonance ? '跳转到主反谐振峰频率' : '跳转到交流扫频范围内 |Z11| 最大的频点';
+      }
       if (res?.partial) {
         // A peak among available samples is not yet a resonance diagnosis.
         const label = res.stopped ? '未完成' : '计算中…';
@@ -304,14 +361,15 @@
         const srfTxt = s.gnd_srf_mhz != null ? ('去耦谷 ' + EDS.frequency(s.gnd_srf_mhz == null ? null : s.gnd_srf_mhz * 1e6) + ' · ') : '';
         elRes.outerHTML = EDS.MetricAtom({
           id: 'gndKpiResonance',
-          metricKey: 'gnd_peak_resonance_mhz',
-          termKey: 'f_anti', label: '主谐振峰 f_anti',
-          value: s.gnd_peak_resonance_mhz,
+          metricKey: peak?.resonance ? 'gnd_peak_resonance_mhz' : 'gnd_impedance_peak_mhz',
+          termKey: peak?.resonance ? 'f_anti' : null,
+          label: peak?.resonance ? '主反谐振峰 f_anti' : '扫频阻抗峰值频率',
+          value: peak ? peak.hz / 1e6 : null,
           unit: 'MHz',
           digits: 1,
           compact: true,
-          subtermKey: s.z_peak_self_mohm != null ? 'z_mag' : null,
-          subtext: s.z_peak_self_mohm != null ? (srfTxt + '峰值 |Z| ' + fmtNum(s.z_peak_self_mohm, 1) + ' mΩ') : '含分布电容与退耦回路',
+          subtermKey: peak?.mohm != null ? 'z_mag' : null,
+          subtext: peak?.mohm != null ? (srfTxt + '峰值 |Z| ' + fmtNum(peak.mohm, 1) + ' mΩ') : '等待有效的完整扫频结果',
           provenance: prov,
         });
       }
@@ -575,6 +633,8 @@
             const curNf = Object.prototype.hasOwnProperty.call(gndState.capOverridesNf, c.refdes) ? gndState.capOverridesNf[c.refdes] : c.capacitance_nf;
             const curEsr = Object.prototype.hasOwnProperty.call(gndState.capEsrOverridesMohm, c.refdes) ? gndState.capEsrOverridesMohm[c.refdes] : c.esr_mohm;
             const curEsl = Object.prototype.hasOwnProperty.call(gndState.capEslOverridesNh, c.refdes) ? gndState.capEslOverridesNh[c.refdes] : c.esl_nh;
+            const unavailable = c.unbound && !gndState.portsDirty;
+            const srf = curNf > 0 && curEsl > 0 ? 1e9 / (2 * Math.PI * Math.sqrt(curNf * curEsl)) : null;
             const nomNf = Number(c.nominal_nf);
             const effNf = Number(c.derated_nf ?? c.capacitance_nf);
             const diel = String(c.dielectric || '').trim();
@@ -589,30 +649,30 @@
                 '<div class="gnd-port-head">' +
                   '<span class="gnd-port-name mono" title="' + esc(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '">' + esc(c.refdes + ' (' + (c.value || (fmtNum(c.capacitance_nf, 1) + ' nF')) + ')') + '</span>' +
                   decapPill +
-                  '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">SRF ' + EDS.frequency(c.srf_mhz == null ? null : c.srf_mhz * 1e6) + '</span>' +
+                  '<span class="gnd-port-kind mono" data-term="srf" tabindex="0">' + (hasOvr ? '试算 ' : '') + (curNf === 0 ? '开路' : 'SRF ' + EDS.frequency(srf)) + '</span>' +
                 '</div>' +
                 (capDerateLine ? ('<div class="gnd-port-meta mono">' + esc(capDerateLine) + '</div>') : '') +
                 '<div class="gnd-port-meta mono">' +
-                  esc(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + EDS.inductance(c.esl_nh) + ' · ESR ' + fmtNum(c.esr_mohm, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
+                  esc(c.power_net + ' ↔ ' + c.gnd_net + ' · ESL ' + EDS.inductance(curEsl) + ' · ESR ' + fmtNum(curEsr, 1) + ' mΩ · (' + fmtNum(c.x_mm, 1) + ', ' + fmtNum(c.y_mm, 1) + ' mm)') +
                 '</div>' +
-                '<div class="gnd-port-meta">' + (c.unbound
-                  ? '未接入本次扫描网格'
+                '<div class="gnd-port-meta">' + (unavailable
+                  ? '未接入本次扫描网格，请核对连接或减小网格后重新扫频。'
                   : c.mounting_area_mm2 > 0
                   ? '安装回路 ' + fmtNum(c.mounting_area_mm2, 3) + ' mm² · 附加 ESL ' + EDS.inductance(c.mounting_esl_nh)
                   : '') + '</div>' +
-                '<div class="gnd-decap-edit-row">' +
+                (unavailable ? '' : '<div class="gnd-decap-edit-row">' +
                   '<span class="field-label">试算容值(nF)</span>' +
                   '<input type="number" step="1" min="0" class="gnd-decap-nf-input" data-ref="' + esc(c.refdes) + '" value="' + esc(curNf) + '" />' +
                   '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + esc(c.refdes) + '" data-nf="0">开路</button>' +
                   '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + esc(c.refdes) + '" data-nf="22">22n</button>' +
                   '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + esc(c.refdes) + '" data-nf="100">100n</button>' +
                   '<button type="button" class="btn btn-xs gnd-decap-preset" data-ep-track="return_cap_preset" data-ref="' + esc(c.refdes) + '" data-nf="1000">1µ</button>' +
-                  (hasOvr ? '<button type="button" class="btn btn-xs btn-ghost gnd-decap-reset" data-ref="' + esc(c.refdes) + '">恢复</button>' : '') +
                 '</div>' +
                 '<div class="gnd-decap-edit-row" style="margin-top:3px;">' +
-                  '<label class="gnd-mini-field"><span>ESR(mΩ)</span><input type="number" step="1" min="0" class="gnd-decap-esr-input" style="width:54px;" data-ref="' + esc(c.refdes) + '" value="' + esc(curEsr != null ? Number(curEsr) : '') + '" /></label>' +
-                  '<label class="gnd-mini-field"><span>ESL(nH)</span><input type="number" step="0.05" min="0" class="gnd-decap-esl-input" style="width:54px;" data-ref="' + esc(c.refdes) + '" value="' + esc(curEsl != null ? Number(curEsl) : '') + '" /></label>' +
-                '</div>' +
+                  '<label class="gnd-mini-field" title="等效串联电阻，求解下限 0.1 mΩ"><span>ESR(mΩ)</span><input type="number" step="any" min="0" class="gnd-decap-esr-input" style="width:54px;" data-ref="' + esc(c.refdes) + '" value="' + esc(curEsr != null ? Number(curEsr) : '') + '" /></label>' +
+                  '<label class="gnd-mini-field" title="总等效串联电感，包含安装回路"><span>总 ESL(nH)</span><input type="number" step="any" min="0" class="gnd-decap-esl-input" style="width:54px;" data-ref="' + esc(c.refdes) + '" value="' + esc(curEsl != null ? Number(curEsl) : '') + '" /></label>' +
+                '</div>') +
+                (hasOvr ? '<button type="button" class="btn btn-xs btn-ghost gnd-decap-reset" data-ref="' + esc(c.refdes) + '">恢复</button>' : '') +
               '</div>'
             );
           }).join('');
@@ -654,17 +714,28 @@
         }
       }
 
-      host.querySelectorAll('.gnd-decap-nf-input').forEach((el) => {
-        el.addEventListener('change', () => {
-          const ref = el.getAttribute('data-ref');
-          const v = Number(el.value);
-          if (ref && Number.isFinite(v) && v >= 0) {
-            gndState.capOverridesNf[ref] = v;
+      for (const [selector, overrides] of [
+        ['.gnd-decap-nf-input', gndState.capOverridesNf],
+        ['.gnd-decap-esr-input', gndState.capEsrOverridesMohm],
+        ['.gnd-decap-esl-input', gndState.capEslOverridesNh],
+      ]) {
+        host.querySelectorAll(selector).forEach((el) => {
+          el.addEventListener('change', () => {
+            const ref = el.getAttribute('data-ref');
+            if (!ref) return;
+            const v = Number(el.value);
+            if (el.validity?.badInput || !Number.isFinite(v) || v < 0) {
+              showBanner('去耦电容参数需为非负数。', 'warn');
+              rerenderList();
+              return;
+            }
+            if (el.value.trim() === '') delete overrides[ref];
+            else overrides[ref] = v;
             rerenderList();
-            runReturnStudyPreview();
-          }
+            runReturnStudyPreview({ afterEdit: true });
+          });
         });
-      });
+      }
       host.querySelectorAll('.gnd-decap-preset').forEach((el) => {
         el.addEventListener('click', () => {
           const ref = el.getAttribute('data-ref');
@@ -684,29 +755,7 @@
             delete gndState.capEsrOverridesMohm[ref];
             delete gndState.capEslOverridesNh[ref];
             rerenderList();
-            runReturnStudyPreview();
-          }
-        });
-      });
-      host.querySelectorAll('.gnd-decap-esr-input').forEach((el) => {
-        el.addEventListener('change', () => {
-          const ref = el.getAttribute('data-ref');
-          const v = Number(el.value);
-          if (ref && Number.isFinite(v) && v >= 0) {
-            gndState.capEsrOverridesMohm[ref] = v;
-            rerenderList();
-            runReturnStudyPreview();
-          }
-        });
-      });
-      host.querySelectorAll('.gnd-decap-esl-input').forEach((el) => {
-        el.addEventListener('change', () => {
-          const ref = el.getAttribute('data-ref');
-          const v = Number(el.value);
-          if (ref && Number.isFinite(v) && v >= 0) {
-            gndState.capEslOverridesNh[ref] = v;
-            rerenderList();
-            runReturnStudyPreview();
+            runReturnStudyPreview({ afterEdit: true });
           }
         });
       });
@@ -716,7 +765,7 @@
           if (Number.isInteger(idx) && idx >= 0) {
             gndState.previewVias.splice(idx, 1);
             rerenderList();
-            runReturnStudyPreview();
+            runReturnStudyPreview({ afterEdit: true });
           }
         });
       });
@@ -754,7 +803,8 @@
       const strip = $('gndReturnPreviewStrip');
       if (!strip) return;
       const rs = gndState.returnStudyResult;
-      if (!rs && gndState.returnStudyBusy && (gndState.previewVias.length || Object.keys(gndState.capOverridesNf).length)) {
+      const context = previewContext(gndState);
+      if (!rs && gndState.returnStudyBusy && (context.viaCount || context.capCount)) {
         strip.hidden = false;
         strip.className = 'gnd-preview-strip';
         strip.textContent = '正在计算改前与改后场分布…';
@@ -767,11 +817,11 @@
       }
       strip.hidden = false;
       if (rs.rebuild_required || rs.ok === false) {
-        const msg = formatReturnPreviewError(rs);
+        const msg = formatReturnPreviewError(rs, context.viaCount > 0, context.capCount > 0);
         strip.className = 'gnd-preview-strip is-warn';
         strip.setAttribute('role', 'alert');
         strip.innerHTML =
-          '<strong>地回流过孔补偿试算失败</strong>' +
+          '<strong>' + esc(context.title) + '</strong>' +
           '<span>' + esc(msg) + '</span>' +
           '<span class="spacer"></span>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPreview">清除试算</button>';
@@ -804,6 +854,8 @@
       gndProvPill,
       resolveAggConfidenceLevel,
       localizeLocalReturnReason,
+      previewContext,
+      peakTarget,
       formatReturnPreviewError,
       isReturnPreviewDomainError,
       padCatalogPriority,

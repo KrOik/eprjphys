@@ -404,7 +404,13 @@ def _return_coupon():
         name="mixed_references",
         stackup=_stack(6),
         polygons=[
-            CopperPolygon("GND", "L1", _outline(0, 0, 45, 32), (_outline(18, 7, 22, 13),)),
+            CopperPolygon(
+                "GND",
+                "L1",
+                _outline(0, 0, 45, 32),
+                # A bare slot and a compact opening around the buried VCC via.
+                (_outline(18, 7, 22, 13), _outline(36.65, 9.65, 37.35, 10.35)),
+            ),
             CopperPolygon("GND", "L1", _outline(48, 0, 65, 32)),
             CopperPolygon("GND", "L3", _outline(0, 0, 65, 32), (_outline(26, 3, 34, 7),)),
         ],
@@ -425,7 +431,10 @@ def _return_coupon():
             TraceSegment("CLK_0", "L0", (82, 34), (83, 35), 0.12),
             TraceSegment("SKIP", "L0", (2, 2), (65, 2), 0.18),
         ],
-        vias=[Via("CLK_0", 8, 2, 0.3, 0.55, "L0", "L5")],
+        vias=[
+            Via("CLK_0", 8, 2, 0.3, 0.55, "L0", "L5"),
+            Via("VCC", 37, 10, 0.25, 0.5, "L1", "L2"),
+        ],
     )
 
 
@@ -441,6 +450,23 @@ def test_return_audit_keeps_width_buckets_stable_ties_and_layer_order(three_work
     with performance_budget_scope(False):
         reference = scan_board_return_paths(board, **options)
     assert {item.kind for item in reference.crossings} == set(ReturnPathIssueKind)
+    (void,) = [c for c in reference.crossings if c.kind == ReturnPathIssueKind.ANTIPAD_VOID]
+    (via,) = void.antipad_vias
+    assert (via.net, via.ref_layer, via.x_mm, via.y_mm) == ("VCC", "L1", 37, 10)
+    assert (void.net, void.layer, void.ref_layer) == ("CLK_0", "L0", "L1")
+    assert void.length_mm == pytest.approx(0.7 + 0.18)
+    assert reference.reference_layer_map["L2"] == ("L1", "L3")
+    eligible = [
+        t for t in board.traces if t.net in options["high_speed_nets"] and t.start_mm != t.end_mm
+    ]
+    for trace, result in zip(eligible, reference.trace_results, strict=True):
+        assert (result.net, result.layer) == (trace.net, trace.layer)
+        if trace.end_mm[0] == 63 and trace.start_mm[1] >= 14:
+            # Away from the holes, only the 3 mm split on L1 affects these traces.
+            # L3 bridges it for L2 unless both stripline references are required.
+            bridged = trace.layer == "L2" and not require_all
+            expected = 0.0 if bridged else 3.0 + trace.width_mm
+            assert result.uncovered_length_mm == pytest.approx(expected, abs=1e-9)
     assert not three_workers
     with performance_budget_scope(True):
         for _ in range(3):
@@ -456,10 +482,21 @@ def test_missing_reference_preserves_short_uncovered_traces(three_workers):
     ] * 32
     options = dict(high_speed_nets=["CLK"], field_frequency_hz=None, min_gap_mm=0.0)
     with performance_budget_scope(False):
-        reference = scan_board_return_paths(board, **options)
-    assert len(reference.crossings) == 64
+        raw = scan_board_return_paths(board, **options, merge_radius_mm=0.0)
+        merged = scan_board_return_paths(board, **options)
+    # Below 1e-9 mm the trace is degenerate. All longer spans are fully uncovered.
+    assert [r.uncovered_length_mm for r in raw.trace_results] == [1.0e-7, 1.0] * 32
+    assert all(r.coverage_ratio == 0 and len(r.crossings) == 1 for r in raw.trace_results)
+    assert len(raw.crossings) == 64
+    assert sorted(c.length_mm for c in raw.crossings) == [1.0e-7] * 32 + [1.0] * 32
+    # Default grouping collapses repeated triggers without altering per-trace evidence.
+    assert merged.trace_results == raw.trace_results
+    (finding,) = merged.crossings
+    assert finding.kind == ReturnPathIssueKind.SPLIT_CROSSING
+    assert finding.merged_count == len(raw.crossings)
     with performance_budget_scope(True):
-        assert scan_board_return_paths(board, **options) == reference
+        assert scan_board_return_paths(board, **options, merge_radius_mm=0.0) == raw
+        assert scan_board_return_paths(board, **options) == merged
 
 
 def test_prepared_geos_objects_never_shared_between_tile_workers(three_workers, monkeypatch):

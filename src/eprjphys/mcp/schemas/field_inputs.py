@@ -368,6 +368,12 @@ class LoopOptions(TrialOptions, AcOptions):
     capacitance_nf: dict[str, NonNegativeFloat] | None = Field(
         None, description="Revised C (nF) by refdes."
     )
+    esr_mohm: dict[str, NonNegativeFloat] | None = Field(
+        None, description="Revised ESR (mohm) by refdes."
+    )
+    esl_nh: dict[str, NonNegativeFloat] | None = Field(
+        None, description="Revised total ESL (nH) by refdes."
+    )
 
     @model_validator(mode="after")
     def check_loop_mode(self):

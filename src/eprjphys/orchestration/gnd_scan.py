@@ -27,7 +27,7 @@ from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
-_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=5)
+_GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=6)
 
 
 def identify_board_gnd_noise(

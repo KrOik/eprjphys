@@ -41,6 +41,7 @@ from eprjphys.solvers.mesh_25d import (
     _CachedViaMeta,
     via_stencils,
 )
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_linear import (
     KrylovSweep,
     local_inverse,
@@ -393,6 +394,7 @@ class ReturnStudy:
         budget = config.max_refinement_points if frequency_hz is None else 0
         loops = []
         for freq in freqs:
+            check_solver_cancelled()
             _, response = self._get_or_factor(freq)
             if budget:
                 loops.append(self._loop(response.base, use_cav=mesh.has_cavity and freq > 0))
@@ -806,17 +808,21 @@ class ReturnStudy:
             }
 
         for fi, freq in enumerate(freqs):
-            p = self._evaluate_frequency(
-                freq,
-                via_u,
-                via_v,
-                contacts,
-                cap_changes,
-                fields,
-                copper.get(freq > 0),
-                power_contacts,
-                barrel_peaks,
-            )
+            check_solver_cancelled()
+            try:
+                p = self._evaluate_frequency(
+                    freq,
+                    via_u,
+                    via_v,
+                    contacts,
+                    cap_changes,
+                    fields,
+                    copper.get(freq > 0),
+                    power_contacts,
+                    barrel_peaks,
+                )
+            except RebuildRequiredError as exc:
+                raise RebuildRequiredError(f"{freq:.9g} Hz: {exc}") from exc
             base_loop[fi] = p.baseline_loop_ohm
             upd_loop[fi] = p.updated_loop_ohm
             base_tr[fi] = p.baseline_transfer_ohm

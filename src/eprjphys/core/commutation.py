@@ -60,16 +60,24 @@ def commutation_paths(board, stage, rails, models):
         if not sw:
             return [], f"{prefix}; disconnected external commutation leg"
         common = [dict(sw, weight=1.0)]
-    power_graph = CopperPaths(board, supply, {positive, *candidates})
-    return_graph = CopperPaths(board, ground, {ret, *candidates})
-    branches = []
-    for cap in candidates:
-        feed = power_graph.route(cap, positive) if buck else power_graph.route(positive, cap)
-        back = return_graph.route(ret, cap) if buck else return_graph.route(cap, ret)
-        if not feed or not back:
-            continue
-        y = _admittance((feed, back), models.get(cap, {}))
-        branches.append((feed, dict(back, return_path=True), cap, y))
+    # The solver replays routes from the closed branches only. Failed candidates
+    # can change the region and visibility graph even when they carry no current.
+    # Rebuild on the final contact set so replay checks the very same geometry.
+    active = candidates
+    while active:
+        power_graph = CopperPaths(board, supply, {positive, *active})
+        return_graph = CopperPaths(board, ground, {ret, *active})
+        branches = []
+        for cap in active:
+            feed = power_graph.route(cap, positive) if buck else power_graph.route(positive, cap)
+            back = return_graph.route(ret, cap) if buck else return_graph.route(cap, ret)
+            if not feed or not back:
+                continue
+            y = _admittance((feed, back), models.get(cap, {}))
+            branches.append((feed, dict(back, return_path=True), cap, y))
+        if len(branches) == len(active):
+            break
+        active = [branch[2] for branch in branches]
     if not branches:
         return [], f"{prefix}; no closed copper branch, check filled ground and via spans"
     legs = []

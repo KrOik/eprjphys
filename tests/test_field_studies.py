@@ -180,6 +180,10 @@ def test_floating_return_reports_no_dc_instead_of_a_synthetic_via():
     )
     assert not no_return.summary["balance_passed"]
     assert no_return.summary["z_peak_self_mohm"] is None
+    assert no_return.summary["gnd_impedance_peak_mhz"] is None
+    assert no_return.summary["gnd_peak_resonance_mhz"] is None
+    assert no_return.markers["impedance_peak_index"] is None
+    assert no_return.markers["antiresonance_index"] is None
     assert no_return.field_snapshots["diagnostic_only"]
     assert not no_return.coupling_matrix
     assert {item["rule_code"] for item in no_return.findings} == {
@@ -423,6 +427,90 @@ def test_return_study_full_band_sweep_reuses_fixed_pattern_and_factorizations(mo
             )
 
 
+def test_return_preview_series_edits_match_rebuilt_capacitor_without_changing_baseline():
+    from eprjphys.server.bridge.cache import CachedBoardEntry
+    from eprjphys.server.bridge.common import BridgeValidationError
+    from eprjphys.server.bridge.studies import _preview_return
+
+    board, cfg = board_case(), scan_config()
+    entry = CachedBoardEntry("test", "board", board, None)
+    freqs = [0.0, 3.5e6, 17e6, 100e6]
+    request = dict(
+        dx_mm=cfg.dx_mm,
+        gnd_net="GND",
+        frequencies_hz=freqs,
+        reference_point=dict(layer="Top", x_mm=1.5, y_mm=3.5),
+        aggressors=[cfg.aggressors[0].to_dict()],
+        victims=[cfg.victims[0].to_dict()],
+        decaps=[cfg.decaps[0].to_dict()],
+    )
+    original = _preview_return(entry, request)
+    assert original["ok"] and original["candidate_count"] == 0
+    for changes, expected in [
+        (dict(esr_mohm={"C1": 150.0}), dict(esr_ohm=0.15)),
+        (dict(esl_nh={"C1": 2.5}), dict(esl_h=2.5e-9)),
+        (
+            dict(capacitance_nf={"C1": 22}, esr_mohm={"C1": 80}, esl_nh={"C1": 1.5}),
+            dict(capacitance_f=22e-9, esr_ohm=0.08, esl_h=1.5e-9),
+        ),
+    ]:
+        result = _preview_return(entry, {**request, **changes})
+        assert result["ok"] and result["study_cache_hit"] and result["candidate_count"] == 1
+        assert result["max_residual"] < 1e-8
+        assert result["input_sources"]["decap_overrides"] == "explicit"
+        assert result["trial_conditions"]["decap_overrides"]["C1"] == pytest.approx(expected)
+        assert result["baseline_loop_mohm"] == original["baseline_loop_mohm"]
+        assert result["updated_loop_mohm"] != result["baseline_loop_mohm"]
+        rebuilt = replace(cfg, decaps=[replace(cfg.decaps[0], **expected)])
+        direct = ReturnStudy(board, freqs, rebuilt).preview_sweep()
+        np.testing.assert_allclose(
+            result["updated_loop_mohm"], abs(direct.baseline_loop_ohm[:, 0]) * 1e3, atol=5e-5
+        )
+    reset = _preview_return(entry, request)
+    assert reset["updated_loop_mohm"] == original["baseline_loop_mohm"]
+    single = {**request, "frequency_hz": freqs[-1], "esl_nh": {"C1": 2.5}}
+    del single["frequencies_hz"]
+    result = _preview_return(entry, single)
+    assert result["ok"] and result["updated_loop_mohm"] != result["baseline_loop_mohm"]
+    missing = _preview_return(entry, {**request, "esr_mohm": {"C2": 45}})
+    assert not missing["ok"] and missing["rebuild_required"] and "C2" in missing["error"]
+    for bad in (
+        {"esr_mohm": {"C1": -5}},
+        {"esl_nh": {"C1": float("nan")}},
+        {"capacitance_nf": {"C1": 22}, "capacitance_f": {"C1": 0}},
+    ):
+        with pytest.raises(BridgeValidationError):
+            _preview_return(entry, {**request, **bad})
+
+
+def test_return_preview_accepts_adaptive_scan_points_beyond_base_grid_limit():
+    from eprjphys.server.bridge.cache import CachedBoardEntry
+    from eprjphys.server.bridge.common import BridgeValidationError
+    from eprjphys.server.bridge.studies import _preview_return
+
+    board, cfg = board_case(), replace(scan_config(), n_points=81, max_refinement_points=2)
+    scan = solve_gnd_return_noise_scan(board, cfg)
+    assert len(scan.frequencies_hz) > cfg.n_points
+    entry = CachedBoardEntry("test", "board", board, None)
+    request = dict(
+        dx_mm=cfg.dx_mm,
+        gnd_net="GND",
+        n_points=cfg.n_points,
+        max_refinement_points=cfg.max_refinement_points,
+        frequencies_hz=scan.frequencies_hz,
+        reference_point=scan.reference_anchor,
+        aggressors=[cfg.aggressors[0].to_dict()],
+        victims=[cfg.victims[0].to_dict()],
+        decaps=[cfg.decaps[0].to_dict()],
+        capacitance_nf={"C1": 22},
+    )
+    preview = _preview_return(entry, request)
+    assert preview["ok"] and preview["frequencies_hz"] == scan.frequencies_hz
+    assert preview["max_residual"] < 1e-8
+    with pytest.raises(BridgeValidationError, match="at most"):
+        _preview_return(entry, {**request, "frequencies_hz": list(range(90))})
+
+
 def test_native_return_fields_and_paired_preview_match_refactored_solution():
     def unpack(frame, layer):
         return np.frombuffer(base64.b64decode(frame["layers"][layer]), "<f4").reshape(-1, 5)
@@ -490,7 +578,11 @@ def test_return_preview_accepts_eleven_sites_from_native_grid():
     grid = fields["grid"]
     ox, oy = grid["origin_mm"]
     trial = fields["trial_vias"]
-    assert trial["outline_mm"]["exterior"] == board.outline.exterior_mm
+    # Fresh and JSON-restored trial meshes expose the same nested lists.
+    assert trial["outline_mm"] == {
+        "exterior": [list(point) for point in board.outline.exterior_mm],
+        "cutouts": [],
+    }
     candidates = [
         {
             "x_mm": ox + (idx % grid["nx"] + 0.5) * grid["dx_mm"],

@@ -8,7 +8,7 @@ import json
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -392,14 +392,21 @@ def _study_board(entry: CachedBoardEntry) -> BoardGeometry:
 
 
 def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
-    from dataclasses import replace
-
     from eprjphys.adapters.jlc_schematic import enrich_component_fields
     from eprjphys.patching.joint_synthesis import plan_joint_synthesis
     from eprjphys.server.trial_inputs import attach_inputs, field_evidence, joint_inputs
 
-    legacy = ("candidate_vias", "patch_ids", "candidate_patches", "copper_cells",
-              "capacitance_nf", "apply")
+    legacy = (
+        "candidate_vias",
+        "patch_ids",
+        "candidate_patches",
+        "copper_cells",
+        "capacitance_nf",
+        "capacitance_f",
+        "esr_mohm",
+        "esl_nh",
+        "apply",
+    )
     if any(k in data for k in legacy):
         raise BridgeValidationError("Use joint_synthesis.candidates only; previews are read-only.")
     terminals = _resolve_cached_rail_inputs(entry, data)
@@ -651,6 +658,29 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     return payload
 
 
+def _return_decap_edits(data: Mapping[str, Any]) -> dict[str, dict[str, float]]:
+    """Collect each site's series-model changes in SI, including open-circuit C=0."""
+    edits: dict[str, dict[str, float]] = {}
+    for key, field, scale in (
+        ("capacitance_f", "capacitance_f", 1.0),
+        ("capacitance_nf", "capacitance_f", 1e-9),
+        ("esr_mohm", "esr_ohm", 1e-3),
+        ("esl_nh", "esl_h", 1e-9),
+    ):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, Mapping):
+            raise BridgeValidationError(f"Parameter '{key}' must be an object.")
+        for ref, val in raw.items():
+            name = str(ref).strip()
+            if not name or field in edits.get(name, {}):
+                raise BridgeValidationError(f"Expected one '{field}' per capacitor reference.")
+            value = _parse_finite_float(val, f"{key}[{name}]", min_val=0.0)
+            edits.setdefault(name, {})[field] = value * scale
+    return edits
+
+
 def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
     from eprjphys.server.trial_inputs import field_evidence, return_inputs
 
@@ -676,8 +706,16 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     raw_freqs = data.get("frequencies_hz")
     explicit_freqs: tuple[float, ...] | None = None
     if raw_freqs is not None:
-        if not full_sweep or (isinstance(raw_freqs, list) and len(raw_freqs) > 81):
-            raise BridgeValidationError("frequencies_hz requires a sweep with at most 81 points.")
+        # A workbench replay includes the base grid, up to six decap SRFs, a
+        # cursor and the bounded adaptive samples. Preserve their exact indices.
+        limit = 81
+        if "n_points" in data:
+            extra = (6 if cfg.include_decaps else 0) + int(cfg.cursor_freq_hz is not None)
+            limit = max(limit, cfg.n_points + extra + cfg.max_refinement_points)
+        if not full_sweep or (isinstance(raw_freqs, list) and len(raw_freqs) > limit):
+            raise BridgeValidationError(
+                f"frequencies_hz requires a sweep with at most {limit} points."
+            )
         if not isinstance(raw_freqs, list) or not raw_freqs:
             raise BridgeValidationError("Parameter 'frequencies_hz' must be a non-empty list.")
         explicit_freqs = tuple(
@@ -685,24 +723,10 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             for i, f in enumerate(raw_freqs)
         )
 
-    # Parse capacitance edits (accepts capacitance_f in Farads and/or capacitance_nf in nF).
-    cap_changes: dict[str, float] = {}
-    raw_cap_f = data.get("capacitance_f")
-    if raw_cap_f is not None:
-        if not isinstance(raw_cap_f, Mapping):
-            raise BridgeValidationError("Parameter 'capacitance_f' must be an object.")
-        for ref, val in raw_cap_f.items():
-            cap_changes[str(ref).strip()] = _parse_finite_float(
-                val, f"capacitance_f[{ref}]", min_val=0.0
-            )
-    raw_cap_nf = data.get("capacitance_nf")
-    if raw_cap_nf is not None:
-        if not isinstance(raw_cap_nf, Mapping):
-            raise BridgeValidationError("Parameter 'capacitance_nf' must be an object.")
-        for ref, val in raw_cap_nf.items():
-            cap_changes[str(ref).strip()] = (
-                _parse_finite_float(val, f"capacitance_nf[{ref}]", min_val=0.0) * 1.0e-9
-            )
+    cap_changes = _return_decap_edits(data)
+    if cap_changes:
+        origins["decap_overrides"] = "explicit"
+        conditions["decap_overrides"] = cap_changes
 
     key_obj = {
         "config": asdict(cfg),
@@ -748,19 +772,31 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 default_net=study.gnd_net,
             )
             cells, widths = _study_copper_edits(entry.board, data, study.gnd_net)
+            # Apply edits to the actual mounted parts in the cached lattice. ESL
+            # is the total series inductance displayed in the workbench. A
+            # trial must never modify the baseline or add the mounting L twice.
+            models = {
+                cap.refdes: replace(cap, **cap_changes[cap.refdes])
+                for cap in study._setup.mesh.decap_specs
+                if cap.refdes in cap_changes
+            }
+            missing = sorted(cap_changes.keys() - models.keys())
+            if missing:
+                raise RebuildRequiredError(f"Unbound capacitor port: {', '.join(missing)}.")
+            candidate_count = len(via_specs) + len(cells) + len(widths) + len(models)
             if full_sweep:
                 sweep = study.preview_sweep(
                     copper_cells=cells,
                     trace_widths_mm=widths,
                     include_fields=include_fields,
-                    capacitance_f=cap_changes or None,
+                    decap_models=models or None,
                     vias=via_specs,
                 )
             else:
                 one = study.preview(
                     copper_cells=cells,
                     trace_widths_mm=widths,
-                    capacitance_f=cap_changes or None,
+                    decap_models=models or None,
                     vias=via_specs,
                 )
                 sweep = None
@@ -818,7 +854,7 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             "rebuild_required": False,
             "board_token": entry.board_token,
             "gnd_net": study.gnd_net,
-            "candidate_count": len(via_specs) + len(cells) + len(widths),
+            "candidate_count": candidate_count,
             "study_cache_hit": study_cache_hit,
             "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
             "frequencies_hz": list(sweep.frequencies_hz),
@@ -848,7 +884,7 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
             "rebuild_required": False,
             "board_token": entry.board_token,
             "gnd_net": study.gnd_net,
-            "candidate_count": len(via_specs) + len(cells) + len(widths),
+            "candidate_count": candidate_count,
             "study_cache_hit": study_cache_hit,
             "elapsed_ms": round((time.perf_counter() - t0) * 1e3, 3),
             "frequencies_hz": [one.frequency_hz],

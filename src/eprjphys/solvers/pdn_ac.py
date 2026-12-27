@@ -388,7 +388,7 @@ def _solve_anchor(model, f: float) -> np.ndarray:
         base_data,
         contact_slots,
         inc,
-        inc_complex,
+        panel_size,
     ) = model
     w = 2.0 * np.pi * f
     internal = np.array(
@@ -419,7 +419,14 @@ def _solve_anchor(model, f: float) -> np.ndarray:
         )
     except RuntimeError:
         lu = splu(matrix)
-    return inc.T @ lu.solve(inc_complex)
+    # Incidence columns touch only port cells. Keep them sparse in the worker
+    # snapshot and materialize a bounded block per solve, sharing the same LU.
+    response = np.empty((inc.shape[1], inc.shape[1]), dtype=complex)
+    for start in range(0, inc.shape[1], panel_size):
+        panel = slice(start, start + panel_size)
+        rhs = inc[:, panel].astype(complex).toarray(order="F")
+        response[:, panel] = inc.T @ lu.solve(rhs)
+    return response
 
 
 def _solve_anchor_band(model, band):
@@ -733,7 +740,8 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
 
     n_voltage = len(inc)
     inc, base_total = _stamp_port_branches(inc, base, diff_aux)
-    inc_complex = inc.astype(complex)
+    inc = csc_matrix(inc)
+    panel_size = max(1, min(inc.shape[1], (32 * 2**20) // (16 * inc.shape[0])))
     via_r_arr = np.asarray(via_r, dtype=float)
     via_l_arr = np.asarray(via_l, dtype=float)
     via_p_arr = np.asarray(via_p, dtype=float)
@@ -765,14 +773,15 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         base_data,
         contact_slots,
         inc,
-        inc_complex,
+        panel_size,
     )
-    # Coupled multilayer SuperLU factors can take ~1.6 GiB per 225k unknowns,
-    # in addition to the port block and interpreter. Thread workers share one
-    # interpreter, so only reserve per-process interpreter RAM under process budgets.
+    # Coupled-layer separator fill can dominate even a single complex LU.
+    # Reserve more per worker on deep stacks and retain the exact requested mesh.
     base_worker_mb = 192 if current_performance_budget() is not None else 64
-    worker_mb = base_worker_mb + (8192 * len(inc) + 3 * inc_complex.nbytes) // (1024 * 1024)
-    shared_mb = (inc.nbytes + inc_complex.nbytes + 16 * gather.nnz) // (1024 * 1024)
+    n = inc.shape[0]
+    factor_bytes = n * max(8192, int(8 * n_cu * math.sqrt(n)))
+    worker_mb = base_worker_mb + (factor_bytes + 48 * n * panel_size) // 2**20
+    shared_mb = (16 * inc.nnz + 16 * gather.nnz) // 2**20
     executor = ParallelSweepExecutor(
         thread_threshold=500 * len(frequencies),
         worker_memory_mb=worker_mb,
@@ -780,7 +789,9 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         max_blas_threads=1,
         uniform_cost=True,
     )
-    work_size = len(inc) * len(frequencies)
+    if n > 120_000 and executor.available_mb < min(1024, worker_mb // 4):
+        raise ValueError("PI AC memory pressure: insufficient RAM for a single factorization")
+    work_size = n * len(frequencies)
     plan = executor.plan(len(frequencies), work_size)
     # The thread and process backends already limit BLAS. Low-memory
     # serial fallback must not launch a full BLAS team for each LU panel.
@@ -1239,6 +1250,8 @@ def sweep(
             full_prefix=depth,
         )
         stats["dx_mm"] = ac_grid.dx_mm
+        stats["dc_dx_mm"] = grid.dx_mm
+        stats["requested_dx_mm"] = config.get("dx_mm")
         stats["full_return_anchors"] = len(anchors)
         if stats["coarse_anchors"]:
             low, full = _copper(

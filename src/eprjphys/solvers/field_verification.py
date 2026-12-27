@@ -368,11 +368,16 @@ def verify_thermal_grid(
     for ref in sorted(set(c_devs) & set(f_devs)):
         pairs.append(
             (
-                f"junction_rise_c/{ref}",
-                c_devs[ref].junction_temp_c - ambient_temp_c,
-                f_devs[ref].junction_temp_c - ambient_temp_c,
+                f"board_rise_c/{ref}",
+                c_devs[ref].board_temp_c - ambient_temp_c,
+                f_devs[ref].board_temp_c - ambient_temp_c,
             )
         )
+        cj, fj = c_devs[ref].junction_temp_c, f_devs[ref].junction_temp_c
+        if cj is not None and fj is not None:
+            pairs.append((f"junction_rise_c/{ref}", cj - ambient_temp_c, fj - ambient_temp_c))
+        elif (cj is None) != (fj is None):
+            issues.append(f"device_model_changed/{ref}")
 
     for name, a, b in pairs:
         changes[name] = b - a

@@ -61,7 +61,8 @@
       if (mk.rl_crossover_index != null) freqMarkers.push({ xIndex: mk.rl_crossover_index, label: 'f_RL 交越' });
       if (mk.srf_index != null) freqMarkers.push({ xIndex: mk.srf_index, label: '去耦 SRF' });
       if (mk.shunt_crossover_index != null) freqMarkers.push({ xIndex: mk.shunt_crossover_index, label: '分流交越' });
-      if (mk.antiresonance_index != null) freqMarkers.push({ xIndex: mk.antiresonance_index, label: '谐振峰' });
+      const peak = d.peakTarget?.(res);
+      if (peak) freqMarkers.push({ xIndex: peak.index, label: peak.resonance ? '反谐振峰' : '阻抗峰值' });
 
       const isSingle = gndState.viewMode !== 'grid' && gndState.viewMode !== 'matrix';
       // Avoid building SVG for hidden series when moving the frequency cursor.

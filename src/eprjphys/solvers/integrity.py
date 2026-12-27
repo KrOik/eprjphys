@@ -2,6 +2,7 @@
 
 import math
 from copy import deepcopy
+from dataclasses import replace
 
 import numpy as np
 
@@ -23,10 +24,10 @@ from eprjphys.core.intent import (
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import get_telemetry_tracker
 
-from .mesh_25d import BoardDiscretization
+from .mesh_25d import BoardDiscretization, GridLimitError
 from .pdn_ac import mask_verdict, smith_target, sweep
 from .pdn_transient import scope_filter
-from .power_tree import apply_materials, solve_power_tree, tree_entries
+from .power_tree import DisconnectedLoadsError, apply_materials, solve_power_tree, tree_entries
 from .switcher_noise import _NoiseIndex, solve_crosstalk, suggest_victim_receivers
 from .tolerance_stack import limits, stack
 
@@ -110,7 +111,7 @@ def _draft(board, config):
     )
 
 
-def _path(intent, regs, net):
+def _path(intent, regs, net, source_ref=None):
     links = []
     while incoming := [s for s in intent.series_links if s.output_net == net]:
         if len(incoming) > 1 or incoming[0] in links:
@@ -120,6 +121,8 @@ def _path(intent, regs, net):
     reg = next((r for r in regs if r.output_net == net), None)
     if not reg:
         raise ValueError(f"DISCONNECTED no source for {net}")
+    if source_ref and source_ref not in {item.refdes for item in (reg, *reg.phases, *links)}:
+        raise ValueError(f"No matching source probe: {source_ref} on path driven by {reg.refdes}")
     # Keep decoupling and series elements on sister branches in the same AC group.
     group = {reg.output_net}
     for _ in intent.series_links:
@@ -127,6 +130,55 @@ def _path(intent, regs, net):
             if link.input_net in group:
                 group.add(link.output_net)
     return reg, [link for link in intent.series_links if link.input_net in group]
+
+
+def _probe_matches(load, cfg):
+    return (not cfg.get("load_ref") or cfg["load_ref"] == load.refdes) and (
+        not cfg.get("net") or cfg["net"] == load.net
+    )
+
+
+def _solve_bias(board, intent, grid, options, draft_preview):
+    """Keep connected sibling loads in the bias. Never drop a requested probe."""
+    try:
+        return solve_power_tree(board, intent, grid=grid, **options)
+    except DisconnectedLoadsError as exc:
+        if not draft_preview or not options.get("load_ref"):
+            raise
+        detached = {(item["net"], item["refdes"]) for item in exc.failures}
+        kept = []
+        for load in intent.loads:
+            if (load.net, load.refdes) not in detached:
+                kept.append(load)
+            elif _probe_matches(load, options) or load.confirmed:
+                raise
+        if not any(_probe_matches(load, options) for load in kept):
+            raise
+        # Rebuild the port registry from scratch so a rejected island leaves no
+        # floating gauge in the linear system. The discretized copper is reused.
+        reduced = replace(intent, loads=kept)
+        dc, fields, temperature = solve_power_tree(board, reduced, grid=grid, **options)
+        dc["excluded_loads"] = exc.failures
+        return dc, fields, temperature
+
+
+def _bias_failure(result, exc):
+    if "VRM_OUT_OF_REGULATION" in str(exc):
+        status = "VRM_OUT_OF_REGULATION"
+    elif "disconnect" in str(exc).lower():
+        status = "DISCONNECTED"
+    else:
+        raise exc
+    failures = getattr(exc, "failures", ())
+    result["warnings"].append(
+        "；".join(item["reason"] for item in failures) if failures else str(exc)
+    )
+    # A failed solve does not prove that every other load is disconnected.
+    result.update(
+        status=status,
+        dc=dict(loads=[dict(item, status=status) for item in failures], regulators=[]),
+    )
+    return result
 
 
 def _ripple(noise, profile, config, load):
@@ -571,7 +623,10 @@ def analyze(board, action, intent=None, config=None):
     if inferred:
         result["inference"] = inference
         cfg.setdefault("infer_supply_pins", True)
-        warnings.append("自动推断的电源拓扑、负载与器件参数仅供初筛，请逐项核对。")
+        if action == "crosstalk" or any(
+            not row.confirmed for row in (*intent.regulators, *intent.loads, *intent.series_links)
+        ):
+            warnings.append("自动推断的电源拓扑、负载与器件参数仅供初筛，请逐项核对。")
         if action == "crosstalk" and not cfg.get("switchers") and not explicit_switch:
             warnings.append("未识别到可追踪的开关节点，未以普通直流轨冒充开关源。")
             result.update(status="INCOMPLETE", noise=dict(preview=True, sources=[]))
@@ -597,6 +652,17 @@ def analyze(board, action, intent=None, config=None):
         for reg in intent.regulators:
             if cfg.get("net") == reg.output_net and cfg.get("voltage_v") and not reg.confirmed:
                 reg.voltage_v = float(cfg["voltage_v"])
+        if action == "margins" and not explicit_switch and cfg.get("net") and cfg.get("switchers"):
+            # _ripple only applies spectra that name this output and load. Running
+            # unrelated switching nodes can reject the request on a different
+            # rail's loop or grid limit without contributing to the budget.
+            cfg["switchers"] = [
+                sw for sw in cfg["switchers"]
+                if sw.get("ripple_net") == cfg["net"] and sw.get("ripple_ref")
+                and (not cfg.get("load_ref") or sw["ripple_ref"] == cfg["load_ref"])
+            ]
+            if not cfg["switchers"]:
+                warnings.append("没有与目标负载匹配的开关纹波模型，请核对输入的纹波峰值。")
     if action == "crosstalk" or (action == "margins" and cfg.get("switchers")):
         _track("switcher_noise")
         rail_voltages = {
@@ -816,8 +882,12 @@ def analyze(board, action, intent=None, config=None):
                 f"按预览电流 {fallback_i:g} A 试算；请核对后签核。"
             )
     regs, loads = tree_entries(board, intent, unconfirmed_current_a=fallback_i)
+    if cfg.get("load_ref") and not any(_probe_matches(load, cfg) for load in loads):
+        raise ValueError("No matching load probe")
     default_step_warned = False
     for load in loads:
+        if not _probe_matches(load, cfg):
+            continue
         if cfg.get("step_a") is not None:
             load.load_step = LoadStep(cfg["step_a"], cfg.get("slew_a_per_us", 5))
         elif legacy_preview and load.load_step is None:
@@ -828,7 +898,17 @@ def analyze(board, action, intent=None, config=None):
         for key in ("total_tolerance", "ac_tolerance", "dc_tolerance"):
             if key in cfg:
                 setattr(load, key, cfg[key])
+    try:
+        probe_paths = {
+            net: _path(intent, regs, net, cfg.get("source_ref") if cfg.get("net") else None)
+            for net in dict.fromkeys(load.net for load in loads if _probe_matches(load, cfg))
+        }
+    except ValueError as exc:
+        return _bias_failure(result, exc)
+    active_sources = {reg.output_net for reg, _ in probe_paths.values()}
     for reg in regs:
+        if reg.output_net not in active_sources:
+            continue
         for key in ("loop_bandwidth_hz", "load_line_ohm", "dc_accuracy_pct_or_v"):
             if key in cfg:
                 setattr(reg, key, cfg[key])
@@ -837,7 +917,8 @@ def analyze(board, action, intent=None, config=None):
     intent.rails = [r for r in intent.rails if r.net in {item.net for item in loads}]
     dx = float(cfg.get("dx_mm", 0.5))
     draft_preview = inferred and not any(
-        obj.confirmed for obj in (*intent.regulators, *intent.loads, *intent.series_links)
+        obj.confirmed
+        for obj in (*intent.rails, *intent.regulators, *intent.loads, *intent.series_links)
     )
     if "dx_mm" not in cfg and (draft or legacy_preview or draft_preview):
         bbox = board.bounding_box_mm()
@@ -862,94 +943,84 @@ def analyze(board, action, intent=None, config=None):
             dx = round(dx * 1.25, 4)
     solve_cfg = cfg if "dx_mm" in cfg else {**cfg, "dx_mm": dx}
     if inferred:
-        result["inference"] = {**inference, "dx_mm": dx}
+        result["inference"] = {**inference, "dx_mm": dx, "auto_grid": "dx_mm" not in cfg}
     _track("power_tree")
     try:
-        dc, fields, temp = solve_power_tree(board, intent, grid=grid, **solve_cfg)
+        dc, fields, temp = _solve_bias(board, intent, grid, solve_cfg, draft_preview)
     except ValueError as exc:
-        if (
-            "spans disconnected copper" in str(exc).lower()
-            and "dx_mm" not in cfg
-            and dx > 0.25
-        ):
-            fine_dx = min(0.25, max(0.2, round(dx * 0.5, 4)))
+        unresolved_copper = "spans disconnected copper" in str(exc).lower() or (
+            isinstance(exc, DisconnectedLoadsError)
+            and any("copper" in item["detail"] for item in exc.failures)
+        )
+        if unresolved_copper and "dx_mm" not in cfg and dx > 0.1:
+            fine_dx = 0.1 if draft else min(0.25, max(0.1, round(dx * 0.5, 4)))
             try:
                 fine_grid = BoardDiscretization(board, fine_dx, grid_limit)
                 fine_cfg = {**cfg, "dx_mm": fine_dx}
-                dc, fields, temp = solve_power_tree(board, intent, grid=fine_grid, **fine_cfg)
+                dc, fields, temp = _solve_bias(board, intent, fine_grid, fine_cfg, draft_preview)
+                warnings.append(f"初始网格未解析铜路，已从 {dx:g} mm 细化至 {fine_dx:g} mm。")
                 dx, grid, solve_cfg = fine_dx, fine_grid, fine_cfg
                 if inferred:
-                    result["inference"] = {**inference, "dx_mm": dx}
+                    result["inference"] = {**inference, "dx_mm": dx, "auto_grid": True}
                 exc = None
+            except GridLimitError:
+                warnings.append("进一步细化将超过网格上限，请检查焊盘、走线、过孔及铜皮连通性。")
             except ValueError as fine_exc:
                 exc = fine_exc
         if exc is not None:
-            if not (
-                draft or legacy_preview or (draft_preview and "ideal_return" not in cfg)
-            ) or not ("disconnect" in str(exc).lower() or "return" in str(exc)):
-                if "disconnect" in str(exc).lower() or "VRM_OUT_OF_REGULATION" in str(exc):
-                    status = (
-                        "VRM_OUT_OF_REGULATION"
-                        if "VRM_OUT_OF_REGULATION" in str(exc)
-                        else "DISCONNECTED"
-                    )
-                    warnings.append(str(exc))
-                    result.update(
-                        status=status,
-                        dc=dict(
-                            loads=[
-                                dict(refdes=entry.refdes, net=entry.net, status=status)
-                                for entry in loads
-                            ],
-                            regulators=[],
-                        ),
-                    )
-                    return result
-                raise
+            if (
+                isinstance(exc, DisconnectedLoadsError)
+                or not (draft or legacy_preview or draft_preview)
+                or "ideal_return" in cfg
+                or not ("disconnect" in str(exc).lower() or "return" in str(exc))
+            ):
+                return _bias_failure(result, exc)
             try:
-                dc, fields, temp = solve_power_tree(
-                    board, intent, grid=grid, **{**solve_cfg, "ideal_return": True}
+                dc, fields, temp = _solve_bias(
+                    board, intent, grid, {**solve_cfg, "ideal_return": True}, draft_preview
                 )
                 warnings.append("地回路断连，仅预览理想回流下的供电侧响应。")
                 if inferred:
                     result["inference"]["return_diagnostic"] = str(exc)
             except ValueError as retry_exc:
-                if (
-                    "disconnect" in str(retry_exc).lower()
-                    or "VRM_OUT_OF_REGULATION" in str(retry_exc)
-                ):
-                    status = (
-                        "VRM_OUT_OF_REGULATION"
-                        if "VRM_OUT_OF_REGULATION" in str(retry_exc)
-                        else "DISCONNECTED"
-                    )
-                    warnings.append(str(retry_exc))
-                    result.update(
-                        status=status,
-                        dc=dict(
-                            loads=[
-                                dict(refdes=entry.refdes, net=entry.net, status=status)
-                                for entry in loads
-                            ],
-                            regulators=[],
-                        ),
-                    )
-                    return result
-                raise
+                return _bias_failure(result, retry_exc)
     result["dc"] = dc
+    excluded = dc.get("excluded_loads", [])
+    if excluded:
+        examples = "；".join(item["reason"] for item in excluded[:3])
+        warnings.append(
+            f"已排除 {len(excluded)} 个未连通的草稿旁支，直流偏置未计入其电流。{examples}。"
+        )
+        detached = {(item["net"], item["refdes"]) for item in excluded}
+        loads = [item for item in loads if (item.net, item.refdes) not in detached]
+    missing_limits = [
+        row["refdes"] for row in dc["regulators"] if row.get("missing_regulation_params")
+    ]
     confirmed = (
-        all(x.confirmed for x in [*regs, *loads, *intent.series_links]) and not dc["ideal_return"]
+        all(x.confirmed for x in [*regs, *loads, *intent.series_links])
+        and not dc["ideal_return"]
+        and not excluded
+        and not missing_limits
     )
     if not confirmed:
-        warnings.append("存在未确认输入或理想回流假设，禁止用于签核。")
+        reasons = []
+        for label, rows in (("电源", regs), ("负载", loads), ("串联支路", intent.series_links)):
+            pending = list(dict.fromkeys(row.refdes for row in rows if not row.confirmed))
+            if pending:
+                examples = "、".join(pending[:3])
+                count = f" 等 {len(pending)} 项" if len(pending) > 3 else ""
+                reasons.append(f"{label} {examples}{count}未确认")
+        if dc["ideal_return"]:
+            reasons.append("使用理想回流，未计入地网阻抗")
+        if missing_limits:
+            reasons.append("、".join(missing_limits[:3]) + " 缺少输入电压范围或压差参数")
+        warnings.append("；".join(reasons) + "。仅供同工况下比较阻抗与阶跃响应，禁止用于签核。")
     verdicts = []
     ac_disconnected = False
     for load in loads:
-        if (cfg.get("load_ref") and cfg["load_ref"] != load.refdes) or (
-            cfg.get("net") and cfg["net"] != load.net
-        ):
+        if not _probe_matches(load, cfg):
             continue
-        reg, links = _path(intent, regs, load.net)
+        reg, links = probe_paths[load.net]
         pins = [
             row for row in dc["loads"] if row["net"] == load.net and row["refdes"] == load.refdes
         ]
@@ -980,12 +1051,24 @@ def analyze(board, action, intent=None, config=None):
                     return result
                 continue
             raise
-        profile.update(net=load.net, refdes=load.refdes, status="INCOMPLETE")
+        profile.update(
+            net=load.net,
+            refdes=load.refdes,
+            source_ref=reg.refdes,
+            ground_net=load.ground_net,
+            load_current_a=load.current_a,
+            source_confirmed=reg.confirmed,
+            load_confirmed=load.confirmed,
+            status="INCOMPLETE",
+        )
         result["profiles"].append(profile)
         mask = cfg.get("mask")
         accuracy = reg.accuracy_mv()
         total = limits(load.total_tolerance, reg.voltage_v)
         if load.load_step:
+            profile.update(
+                step_a=load.load_step.step_a, slew_a_per_us=load.load_step.slew_a_per_us
+            )
             _track("pdn_transient")
             if accuracy is not None and total:
                 target, upper_f = smith_target(
@@ -1010,6 +1093,9 @@ def analyze(board, action, intent=None, config=None):
             if profile["transient"]["samples_per_rise"] < 2:
                 warnings.append("阶跃上升时间采样不足，请调整环路带宽或斜率。")
                 valid = False
+            if profile["transient"].get("extrapolated"):
+                warnings.append("阶跃所需频率超出扫频范围，请提高终止频率后再评估瞬态裕量。")
+                valid = False
         if mask:
             profile.update(
                 mask_verdict(
@@ -1020,6 +1106,19 @@ def analyze(board, action, intent=None, config=None):
                     cfg.get("mask_upper_hz"),
                 )
             )
+        if action == "zprofile":
+            if not mask and "target_ohm" not in profile:
+                profile["missing_inputs"] = [
+                    name
+                    for name, value in (
+                        ("load_step", load.load_step),
+                        ("dc_accuracy_pct_or_v", accuracy),
+                        ("total_tolerance", total),
+                    )
+                    if value is None
+                ]
+            elif mask and profile.get("margin_db") is None:
+                warnings.append("扫频与阻抗判定频段没有重叠，请核对环路带宽和扫频范围。")
         if not valid:
             profile["invalid_input"] = True
             profile["status"] = "INCOMPLETE"
@@ -1044,11 +1143,12 @@ def analyze(board, action, intent=None, config=None):
                     profile.get("transient", {}).get(bw),
                     valid,
                 )
-            if draft_preview:
+            if draft_preview or budget[mode]["status"] == "INCOMPLETE":
                 # Do not fabricate a pass margin, a setpoint accuracy, or zero input ripple.
                 budget["missing_inputs"] = [
                     name
                     for name, value in (
+                        ("load_step", load.load_step),
                         ("dc_accuracy_pct_or_v", accuracy),
                         ("ripple_mv", ripple),
                         ("total_tolerance", load.total_tolerance),
@@ -1079,6 +1179,10 @@ def analyze(board, action, intent=None, config=None):
         metrics["tolerance_stack_worst_margin_mv"] = min(
             b[mode]["worst_margin_mv"] for b in result["budgets"]
         )
+    if ac_disconnected:
+        warnings.append("部分负载的交流端口断连。其余曲线仅适用于各自的负载，不能代表整板。")
+        metrics.clear()
+        verdicts.append("INCOMPLETE")
     if "FAIL" in verdicts or any(r["status"] == "VRM_OUT_OF_REGULATION" for r in dc["loads"]):
         result["status"] = "FAIL"
     else:

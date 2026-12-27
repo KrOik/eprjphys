@@ -66,7 +66,7 @@
       <div class="gnd-adv-fields">
         <label class="field-group"><span>起始频率</span><input id="gndAdvFminHz" class="num-input" type="number" step="any" min="1" placeholder="10000" style="width:72px;" /><span>Hz</span></label>
         <label class="field-group"><span>自定义终止频率</span><input id="gndAdvFmaxHz" class="num-input" type="number" step="any" min="1000" placeholder="沿用下拉" style="width:84px;" /><span>Hz</span></label>
-        <label class="field-group"><span>频点数</span><input id="gndAdvNPoints" class="num-input" type="number" step="1" min="5" max="201" placeholder="自动" style="width:52px;" /></label>
+        <label class="field-group"><span>频点数</span><input id="gndAdvNPoints" class="num-input" type="number" step="1" min="7" max="81" title="基础频点数为 7 至 81，求解器会按需增加谐振附近的采样点" placeholder="自动" style="width:52px;" /></label>
         <label class="field-group"><span>自定义网格</span><input id="gndAdvDxMm" class="num-input" type="number" step="0.1" min="0.2" max="10" placeholder="沿用下拉" style="width:62px;" /><span>mm</span></label>
         <label class="field-group"><span>环境温度</span><input id="gndAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" style="width:58px;" /><span>°C</span></label>
         <label class="field-group"><span>反焊盘净空</span><input id="gndAdvAntipadClearanceMm" class="num-input" type="number" step="0.05" min="0" max="5" placeholder="规则默认" style="width:58px;" /><span>mm</span></label>
@@ -232,7 +232,7 @@
           <span class="gnd-cursor-chip" id="gndCursorBadge" title="当前同步游标频率">游标: --</span>
           <button type="button" class="btn btn-xs" id="btnGndJumpDc" title="跳转到 DC (0 Hz) 观察直流铺开分布">DC</button>
           <button type="button" class="btn btn-xs" id="btnGndJumpRl" data-term="f_rl" title="跳转到阻感交越频率 f_RL">交越 f_RL</button>
-          <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="跳转到平面反谐振峰频率">谐振峰</button>
+          <button type="button" class="btn btn-xs" id="btnGndJumpRes" title="等待有效的完整扫频结果" disabled>阻抗峰值</button>
         </div>
       </div>
       <div class="gnd-preview-strip" id="gndReturnPreviewStrip" hidden></div>

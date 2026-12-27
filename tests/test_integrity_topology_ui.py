@@ -50,6 +50,7 @@ def pi_page():
             };
             if (body.action==='hydrate') return {board_token:'pcb',intent:window.imported};
             window.sent=body.config;
+            if (window.solveError) throw window.solveError;
             return {board_token:body.board_token,...window.result};
           };
         """
@@ -335,3 +336,96 @@ def test_pi_repeating_current(pi_page):
     inputs.first.fill("1.23456789e-7")
     page.click(".pi-run")
     assert page.evaluate("sent.intent.loads[0].current_a") == 1.23456789e-7
+
+
+def test_pi_sweep_restoring_effective_defaults_restores_export(pi_page):
+    page = pi_page
+    page.evaluate("IntegrityView.mount=()=>({setStale:value=>window.stale=value})")
+    page.click("[data-integrity-open]")
+    page.click(".pi-run")
+    export = page.locator("[data-export]")
+    assert export.is_enabled()
+    for key, changed, default in (
+        ("f_max_hz", "200", "1000"),
+        ("f_min_hz", "1000", "100"),
+        ("n_points", "41", "1401"),
+    ):
+        field = page.locator(f"[name={key}]")
+        assert field.input_value() == ""
+        field.fill(changed)
+        assert export.is_disabled() and page.evaluate("!!window.stale")
+        field.fill("")
+        assert export.is_enabled() and page.evaluate("window.stale===null")
+        field.fill(default)
+        assert export.is_enabled()
+        field.fill("")
+    page.fill("[name=step_a]", "0.5")
+    page.fill("[name=f_max_hz]", "200")
+    page.fill("[name=f_max_hz]", "")
+    assert export.is_disabled()
+
+
+def test_pi_native_sweep_preserves_imported_point_density(pi_page):
+    page = pi_page
+    page.evaluate("""Object.assign(state.intentData.analysis,
+      {frequency_hz:[333,3e6],points_per_decade:12.75})""")
+    page.click("[data-integrity-open]")
+    count = page.locator("[name=n_points]")
+    original = count.input_value()
+    assert original == "52"
+    page.click(".pi-run")
+    assert page.evaluate("sent.points_per_decade") == 12.75
+    count.fill("41")
+    assert page.is_disabled("[data-export]")
+    count.fill(original)
+    assert page.is_enabled("[data-export]")
+    page.click(".pi-run")
+    assert page.evaluate("sent.points_per_decade") == 12.75
+    assert page.evaluate("sent.frequency_hz") == [333, 3e6]
+    assert page.evaluate("!('n_points' in sent)")
+
+
+def test_pi_structured_draft_does_not_expand_indirect_topology_loads(pi_page):
+    page = pi_page
+    page.evaluate("""() => {
+      state.intentData.analysis.inference.method='auto_power_v1';
+      state.intentData.regulators=[{refdes:'U1',output_net:'3V3',kind:'source',voltage_v:3.3}];
+      window.board={
+        nodes:[{refdes:'LED1'},{refdes:'U2'},{refdes:'U1'}],
+        power_tree:[
+          {rail_net:'3V3',feeder_ref:'U1',feeder_kind:'connector',load_refs:['LED1','U2']},
+          {rail_net:'5V',feeder_ref:'J1',feeder_kind:'connector',load_refs:['U3']}],
+        net_directory:{'3V3':{pins:['U1.2','U2.1']},'5V':{pins:['J1.1','U3.1']},
+          ANODE:{pins:['R1.1','LED1.1']},GND:{net_class:'ground'}}};
+    }""")
+    page.click("[data-integrity-open]")
+    assert page.input_value("[name=load_ref]") == "U2"
+    assert not page.locator("[name=load_ref] optgroup[label=智能识别] option[value=LED1]").count()
+    page.click("[data-intent-drawer] > summary")
+    page.click("[data-pi-pending] > summary")
+    assert "LED1 · 本网络没有该位号的直连焊盘" in page.inner_text("[data-pi-pending]")
+    assert "U3 · 上游路径待核对" in page.inner_text("[data-pi-pending]")
+    page.fill("[data-load-k=current_a]", "0.267")
+    page.click(".pi-run")
+    assert page.evaluate("sent.intent.regulators.map(x=>x.refdes)") == ["U1"]
+    assert page.evaluate("sent.intent.loads.map(x=>[x.refdes,x.current_a])") == [["U2", 0.267]]
+
+
+def test_pi_distinguishes_grid_and_loop_errors_from_earlier_engines(pi_page):
+    page = pi_page
+    page.click("[data-integrity-open]")
+    page.click("[data-analysis=margins]")
+    page.evaluate("""window.solveError={
+      message:'检查参数填写有误',error_code:'INVALID_PARAM',
+      technical_detail:'Grid size 12x173x242=502392 exceeds max_grid_cells=500000.'}""")
+    page.click(".pi-run")
+    status = page.locator(".pi-status")
+    assert all(value in status.inner_text() for value in ("502392", "500000", "增大网格步长"))
+    page.evaluate("""window.solveError.technical_detail=
+        'DISCONNECTED or stale hot loop. Regenerate the intent draft.'""")
+    page.click(".pi-run")
+    assert "重新识别" in status.inner_text() and "网格" not in status.inner_text()
+    page.evaluate("window.solveError={error_code:'PI_PROBE_MISMATCH',user_message:'请核对电源树'}")
+    page.click(".pi-run")
+    assert status.inner_text() == "请核对电源树"
+    assert page.is_disabled("[data-export]")

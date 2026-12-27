@@ -13,6 +13,7 @@
       STALE:'结果已过期（待重算）',
     };
     const missingFieldLabels = {
+      load_step: '负载阶跃和斜率',
       dc_accuracy_pct_or_v: '稳压精度',
       ripple_mv: '纹波峰值',
       total_tolerance: '总容差',
@@ -121,7 +122,7 @@
             (r.kind == null || /^(?:(?:USB|P|J|CN|CON|DC|PWR|BAT|BT|FPC)\d+|XT(?:30|60|90)(?:[_-]?\d+)?)$/i.test(String(r.refdes || '').trim())))
         )
       );
-      const regRoleLabel = r => isExternalEntry(r) ? '外部输入端口'
+      const regRoleLabel = r => isExternalEntry(r) ? (r.role_label_zh || '外部输入端口')
         : (r.role_label_zh || ({ldo:'线性稳压器 (LDO)',switcher:'开关稳压器',isolated:'隔离电源'})[r.kind] || '有源稳压器');
       const render=()=>{
         root.classList.toggle('pi-results-stale', Boolean(stale));
@@ -139,8 +140,9 @@
           victim?select('state','保持状态',[['high','高电平'],['low','低电平']],ui.state):'',
           source?select('field','近场',[['e_v_m','电场 E'],['h_a_m','磁场 H']],ui.field):'',
         ];
-        const verdict=b?.status || (data.action==='crosstalk' && wave && !data.noise.preview && victim.connected && data.status!=='INCOMPLETE' ?
+        const probeVerdict=b?.status || (data.action==='crosstalk' && wave && !data.noise.preview && victim.connected && data.status!=='INCOMPLETE' ?
           (wave.margin_pct>=0?'PASS':'FAIL') : p?.status||data.status);
+        const verdict = probeVerdict==='PASS' && data.status==='INCOMPLETE' ? 'INCOMPLETE' : probeVerdict;
         const sections=[];
         if (stale) {
           sections.push('<div class="pi-stale-banner" data-pi-stale-banner role="status" aria-live="polite">'+
@@ -151,11 +153,30 @@
         }
         sections.push('<div class="pi-bar">'+(stale ? EDS.VerdictBadge('warn',{label:'结果已过期（待重算）',title:stale.message}) : badge(verdict))+tools.join('')+'</div>');
         if (data.warnings.length) sections.push('<div class="pi-notes">'+data.warnings.map(esc).join('<br>')+'</div>');
+        if (data.action==='zprofile' && !p) {
+          sections.push('<div class="pi-warn-callout">未生成阻抗曲线。请核对目标电源与负载的焊盘、供电铜路及回流连接后重算。</div>');
+        }
+        if (p?.source_ref && dc) {
+          const info = [
+            esc(p.source_ref+' → '+p.refdes+' · '+p.net),
+            dc.ideal_return ? '理想回流' : 'PCB 回流网 '+esc(p.ground_net),
+            '直流负载 '+EDS.currents([p.load_current_a]),
+          ];
+          if (p.step_a!=null) info.push('阶跃 '+EDS.currents([p.step_a]));
+          if (p.mesh?.dx_mm!=null) info.push('交流网格 '+n(p.mesh.dx_mm,3)+' mm');
+          sections.push('<div class="pi-inf-badges" data-pi-probe-info>'+
+            info.map(item=>'<span class="pi-inf-badge">'+item+'</span>').join('')+'</div>');
+        }
+        if (dc?.excluded_loads?.length) {
+          sections.push('<details class="pi-section" data-pi-excluded-loads><summary>未纳入偏置的草稿旁支（'+
+            dc.excluded_loads.length+'）</summary>'+table(['网络','位号','原因'],dc.excluded_loads.map(row=>
+              [esc(row.net),esc(row.refdes),esc(row.reason)]))+'</details>');
+        }
         if (data.inference && typeof data.inference === 'object') {
           const inf = data.inference;
           const cov = inf.coverage && typeof inf.coverage === 'object' ? inf.coverage : {};
           const items = [];
-          if (inf.dx_mm != null) items.push('<span class="pi-inf-badge">自动细化网格 <strong>'+n(inf.dx_mm,3)+' mm</strong></span>');
+          if (inf.dx_mm != null) items.push('<span class="pi-inf-badge">'+(inf.auto_grid===false?'指定直流网格':'自动直流网格')+' <strong>'+n(inf.dx_mm,3)+' mm</strong></span>');
           if (Array.isArray(inf.primary_probe) && inf.primary_probe.length >= 2) {
             items.push('<span class="pi-inf-badge">默认探针 <strong>'+esc(inf.primary_probe[0]+' · '+inf.primary_probe[1])+'</strong></span>');
           }
@@ -181,14 +202,13 @@
           }
         }
         const curBudgetEntry = data.budgets?.[ui.probe];
-        const missingList = Array.isArray(curBudgetEntry?.missing_inputs) && curBudgetEntry.missing_inputs.length
-          ? curBudgetEntry.missing_inputs
-          : Array.from(new Set((data.budgets || []).flatMap(item => Array.isArray(item?.missing_inputs) ? item.missing_inputs : [])));
+        const missingList = curBudgetEntry?.missing_inputs || p?.missing_inputs || [];
         if (missingList.length) {
           const labelsZh = missingList.map(k => '<span class="pi-missing-chip">'+esc(missingFieldLabels[k] || k)+'</span>').join('');
+          const impedance = data.action==='zprofile';
           sections.push('<div class="pi-missing-callout">'+
-            EDS.VerdictBadge('skipped', { label: '待补容差参数' })+
-            '<span class="pi-missing-text">自动初筛未补齐以下容差输入：</span>'+
+            EDS.VerdictBadge('skipped', { label: impedance?'尚无阻抗目标':'待补容差参数' })+
+            '<span class="pi-missing-text">'+(impedance?'曲线可用于比较阻抗趋势。判定裕量需提供阻抗限值曲线，或补齐以下参数':'请为当前负载补齐以下参数')+'</span>'+
             '<span class="pi-missing-list">'+labelsZh+'</span></div>');
         }
         const isSignoffIncomplete = Boolean(
@@ -250,7 +270,7 @@
           const activeRegs = regs.filter(r => !isExternalEntry(r));
           if (externalEntries.length) {
             const noRegNote = activeRegs.length === 0
-              ? '<div class="pi-hint">当前供电支路直连外部输入端口（连接器 / USB），无板载有源稳压器，稳压与相间均流不适用。</div>'
+              ? '<div class="pi-hint">本次从给定电源端口开始计算。未建模上游稳压器，无法判断其稳压与相间均流。</div>'
               : '';
             sections.push(panel('外部供电输入边界',subTrialNotice+table(['端口位号','角色','供电网络','端口电压 V','注入电流','稳压判定'],
               externalEntries.map(r=>[

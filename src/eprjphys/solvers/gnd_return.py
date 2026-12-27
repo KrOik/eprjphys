@@ -6914,6 +6914,28 @@ class _ScanProgress:
         )
 
 
+def _impedance_peaks(
+    frequencies_hz: Sequence[float], loop_ohm: np.ndarray
+) -> tuple[int, int | None]:
+    """Return the largest AC sample and any independently supported parallel resonance.
+
+    Endpoints and low-frequency capacitive roll-off count for the measured
+    band maximum. A resonance additionally needs an interior local maximum
+    bracketed by inductive and capacitive reactance at adjacent AC samples.
+    Never compare neighbors of a filtered curve across abandoned samples.
+    """
+    magnitude = np.abs(loop_ohm)
+    ac = [i for i, f in enumerate(frequencies_hz) if f > 0]
+    peak = max(ac, key=lambda i: (magnitude[i], i))
+    candidates = (
+        i
+        for i in ac[1:-1]
+        if magnitude[i] > max(magnitude[i - 1], magnitude[i + 1])
+        and loop_ohm[i - 1].imag > 0 > loop_ohm[i + 1].imag
+    )
+    return peak, max(candidates, key=lambda i: magnitude[i], default=None)
+
+
 @sweep_threads.limit()
 def solve_gnd_return_noise_scan(
     board: BoardGeometry,
@@ -7341,37 +7363,12 @@ def solve_gnd_return_noise_scan(
                 best_dip_val = float(z_mag_mohm[i_cur])
                 srf_idx = i_cur
 
-    # Find highest impedance peak (parallel anti-resonance or high-frequency inductive peak).
-    # Exclude DC (0 Hz) and any low-frequency 1/(omega*C) capacitive open-circuit boundary roll-off
-    # before the first series resonance / inductive transition so 10 kHz 1/(wC) is never mistaken
-    # for a high-frequency resonance peak!
+    # A cursor target always exists for a complete AC scan, even with no resonance.
     ac_only_indices = [i for i, f in enumerate(frequencies_hz) if f > 0.0]
-    inductive_or_post_srf = [
-        i
-        for i in ac_only_indices
-        if (srf_idx is not None and i >= srf_idx)
-        or x_im_mohm[i] >= -1.0e-6
-        or (i > ac_only_indices[0] and z_mag_mohm[i] > z_mag_mohm[i - 1])
-    ]
-    cand_peak_indices = inductive_or_post_srf or ac_only_indices or [0]
-    peak_idx = max(cand_peak_indices, key=lambda i: (float(z_mag_mohm[i]), i))
-    # Prefer true local maximum (anti-resonance) if one exists above 500 kHz.
-    anti_idx: int | None = None
-    hi_indices = [i for i in cand_peak_indices if frequencies_hz[i] >= 5.0e5]
-    if len(hi_indices) >= 3:
-        best_pk = -1.0
-        for k in range(1, len(hi_indices) - 1):
-            i_prev, i_cur, i_next = hi_indices[k - 1], hi_indices[k], hi_indices[k + 1]
-            if (
-                z_mag_mohm[i_cur] > z_mag_mohm[i_prev]
-                and z_mag_mohm[i_cur] >= z_mag_mohm[i_next]
-                and z_mag_mohm[i_cur] > best_pk
-            ):
-                best_pk = float(z_mag_mohm[i_cur])
-                anti_idx = i_cur
+    peak_idx, anti_idx = _impedance_peaks(frequencies_hz, z0)
     res_peak_idx = anti_idx if anti_idx is not None else peak_idx
     res_peak_hz = float(frequencies_hz[res_peak_idx])
-    band_peak_self_mohm = float(np.max(z_mag_mohm[cand_peak_indices]))
+    band_peak_self_mohm = float(z_mag_mohm[peak_idx])
 
     # Detect decap -> plane-capacitance shunt crossover above f_SRF (where plane displacement
     # share overtakes discrete decap return share).
@@ -7489,6 +7486,7 @@ def solve_gnd_return_noise_scan(
         {
             0,
             rl_cross_idx,
+            peak_idx,
             res_peak_idx,
             cursor_idx,
             *([] if srf_idx is None else [srf_idx]),
@@ -7621,15 +7619,17 @@ def solve_gnd_return_noise_scan(
                 trace_layer=profile_trace_layer,
             )
             profile_dists_mm = dists
-            tag = (
-                "DC (0 Hz)"
-                if freq_val == 0.0
-                else (
-                    f"阻感交越 ({_format_freq_label(freq_val)})"
-                    if fi == rl_cross_idx
-                    else f"谐振/高频 ({_format_freq_label(freq_val)})"
-                )
-            )
+            if freq_val == 0.0:
+                tag = "DC (0 Hz)"
+            else:
+                kind = "扫频样点"
+                if fi == anti_idx and balance_passed:
+                    kind = "反谐振峰"
+                elif fi == peak_idx and balance_passed:
+                    kind = "阻抗峰值"
+                elif fi == rl_cross_idx and rl_crossover_hz is not None and balance_passed:
+                    kind = "阻感交越"
+                tag = f"{kind} ({_format_freq_label(freq_val)})"
             profile_v_series.append(
                 {"id": f"prof_v_{fi}", "label": tag, "freq_hz": freq_val, "values": pv}
             )
@@ -7669,7 +7669,7 @@ def solve_gnd_return_noise_scan(
                     ),
                 }
             )
-    if anti_idx is not None and float(z_mag_mohm[anti_idx]) > max(
+    if balance_passed and anti_idx is not None and float(z_mag_mohm[anti_idx]) > max(
         3.0 * float(z_mag_mohm[0]), 250.0
     ):
         findings.append(
@@ -7686,7 +7686,8 @@ def solve_gnd_return_noise_scan(
                 "y_mm": round(active_aggs[0].y_mm, 3),
                 "layer": active_aggs[0].layer,
                 "explanation": (
-                    "去耦电容寄生电感与层间分布电容形成并联反谐振，导致局部地阻抗在该频点显著抬升。"
+                    "阻抗幅值出现局部峰值，邻近采样点的电抗由感性转为容性。"
+                    "请加密该频段，核对回路电感、去耦支路和层间电容的影响。"
                 ),
                 "fix_suggestion": (
                     "组合不同容值（如 100 nF + 10 nF + 1 nF）小封装电容并在热点处加密缝合地过孔。"
@@ -7976,7 +7977,9 @@ def solve_gnd_return_noise_scan(
         "gnd_shunt_crossover_mhz": round(shunt_crossover_hz * 1.0e-6, 4)
         if shunt_crossover_hz is not None
         else None,
-        "gnd_peak_resonance_mhz": round(res_peak_hz * 1.0e-6, 3),
+        "gnd_impedance_peak_mhz": float(frequencies_hz[peak_idx]) * 1.0e-6,
+        "gnd_peak_resonance_mhz": res_peak_hz * 1.0e-6 if anti_idx is not None else None,
+        "z_antiresonance_mohm": float(z_mag_mohm[anti_idx]) if anti_idx is not None else None,
         "gnd_srf_mhz": round(float(frequencies_hz[srf_idx]) * 1.0e-6, 3)
         if srf_idx is not None
         else None,
@@ -8000,6 +8003,8 @@ def solve_gnd_return_noise_scan(
         else None,
         "antiresonance_hz": res_peak_hz if anti_idx is not None else None,
         "antiresonance_index": anti_idx,
+        "impedance_peak_hz": float(frequencies_hz[peak_idx]),
+        "impedance_peak_index": int(peak_idx),
         "default_cursor_index": int(cursor_idx),
         "default_cursor_hz": float(frequencies_hz[cursor_idx]),
     }
@@ -8008,7 +8013,9 @@ def solve_gnd_return_noise_scan(
         for key in (
             "z_peak_self_mohm",
             "gnd_rl_crossover_mhz",
+            "gnd_impedance_peak_mhz",
             "gnd_peak_resonance_mhz",
+            "z_antiresonance_mohm",
             "gnd_srf_mhz",
             "peak_gnd_transfer_z_mohm",
             "peak_victim_gnd_noise_mv",

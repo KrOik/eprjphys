@@ -89,6 +89,41 @@ def test_extremely_weak_capacitive_island_and_disconnected_gauge():
         assert pat.residual(a, weights, rhs, voltage, local) >= 1
 
 
+@pytest.mark.parametrize("info", [0, 2])
+def test_seeded_branch_rechecks_each_rhs_and_recovers_from_bad_anchor(monkeypatch, info):
+    """Both a false success and a failed GMRES must retry on the original operator."""
+    from eprjphys.solvers import return_linear
+
+    pat = ReturnPattern(3, np.array([0, 1]), np.array([1, 2]), np.arange(3) == 0, 2, [])
+    weights = np.array([2.0 + 1j, 0.25 - 2j])
+    matrix = pat.assemble(weights)
+    loads = np.array([[0, 0], [1, 0], [-1, 1j]])
+    inverse = return_linear.seeded_preview_inverse(pat, matrix, weights, ScaledLU(matrix), False)
+    monkeypatch.setattr(return_linear, "gmres", lambda a, b, **kw: (np.zeros_like(b), info))
+    actual = inverse(loads)
+    np.testing.assert_allclose(actual, np.linalg.solve(matrix.toarray(), loads), atol=1e-12)
+    np.testing.assert_allclose(matrix @ actual, loads, atol=1e-12)
+    monkeypatch.setattr(ScaledLU, "solve", lambda self, b: np.zeros_like(b))
+    with pytest.raises(RebuildRequiredError, match="residual"):
+        inverse(loads)
+
+
+def test_seeded_branch_rejects_unbalanced_floating_current():
+    from eprjphys.solvers.return_linear import seeded_preview_inverse
+
+    # The projected system is solvable even though a net current injected into
+    # the floating pair cannot return to the reference node.
+    pat = ReturnPattern(3, np.array([1]), np.array([2]), np.arange(3) == 0, 1, [])
+    weights = np.array([1.0 + 1j])
+    matrix = pat.assemble(weights)
+    seed = ScaledLU(pat.project(matrix, weights))
+    inverse = seeded_preview_inverse(pat, matrix, weights, seed, False)
+    balanced = np.array([0, 1, -1], complex)
+    np.testing.assert_allclose(matrix @ inverse(balanced), balanced, atol=1e-12)
+    with pytest.raises(RebuildRequiredError, match="residual"):
+        inverse(np.array([0, 1, 0], complex))
+
+
 def test_resonance_refinement_finds_unsampled_high_q_peak():
     resonance = 1.137e7
     f = [0, 4e6, 9e6, 16e6, 30e6]
@@ -97,6 +132,23 @@ def test_resonance_refinement_finds_unsampled_high_q_peak():
         z = 1 / (0.001 + 1j * (ratio - 1 / ratio))
         f.extend(peak_samples(f, z[:, None], 2))
     assert min(abs(x / resonance - 1) for x in f) < 1e-4
+
+
+@pytest.mark.parametrize(
+    "loop, peak, anti",
+    [
+        ([1j, 2j, 3j, 4j], 4, None),  # inductive endpoint
+        ([-10j, -2j, 2j, 5j], 1, None),  # low-frequency capacitive endpoint
+        ([1j, 3j, 2j, 4j], 4, None),  # local maximum without a phase reversal
+        ([1j, 2, 2, -1j], 3, None),  # unresolved plateau
+        ([1j, 4, -1j, 6j], 4, 2),  # resonance and band maximum differ
+        ([1j, 5, -1j, 2j, 6, -1j], 5, 5),  # select largest supported resonance
+    ],
+)
+def test_impedance_band_maximum_and_antiresonance_are_independent(loop, peak, anti):
+    # Ignore the DC point for both the AC maximum and resonance bracketing.
+    z = np.array([100, *loop], complex)
+    assert gnd._impedance_peaks(np.arange(len(z)) * 1e6, z) == (peak, anti)
 
 
 def test_reduced_scan_matches_fresh_lu_at_every_frequency():
@@ -194,6 +246,15 @@ def test_rl_crossing_single_uniform_sheet():
     result = gnd.solve_gnd_return_noise_scan(board, cfg)
     assert result.summary["max_leakage_a_per_amp"] == 0
     assert result.markers["rl_crossover_hz"] == pytest.approx(expected, rel=1e-8)
+    assert result.markers["impedance_peak_index"] == len(result.frequencies_hz) - 1
+    assert result.markers["impedance_peak_hz"] == cfg.f_max_hz
+    assert result.summary["gnd_impedance_peak_mhz"] == 100.0
+    assert result.markers["antiresonance_index"] is None
+    assert result.summary["gnd_peak_resonance_mhz"] is None
+    assert result.summary["z_antiresonance_mohm"] is None
+    assert all(
+        "谐振" not in row["label"] for row in result.spatial_profile_curves["voltage_mv_series"]
+    )
     cropped = gnd.solve_gnd_return_noise_scan(board, replace(cfg, f_max_hz=expected / 5))
     assert cropped.markers["rl_crossover_hz"] is None
 

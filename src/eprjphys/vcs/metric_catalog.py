@@ -405,6 +405,16 @@ _SPECS: tuple[MetricSpec, ...] = (
         condition_sensitive=True,
     ),
     _m(
+        "gnd_impedance_peak_mhz",
+        "扫频阻抗峰值频率",
+        "GND Sweep Peak Impedance Frequency",
+        "MHz",
+        "neutral",
+        scope="net",
+        digits=2,
+        condition_sensitive=True,
+    ),
+    _m(
         "gnd_peak_resonance_mhz",
         "平面反谐振峰",
         "GND Plane Anti-Resonance",

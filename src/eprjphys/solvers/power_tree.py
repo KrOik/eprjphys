@@ -7,7 +7,7 @@ import numpy as np
 
 from eprjphys.core.intent import LoadGroupIntent, PhasePinSpec, PinGroup, RegulatorIntent
 from eprjphys.core.ir import ThermalEdgeClamp, ViaPlatingRule
-from eprjphys.core.power_components import supply_contacts
+from eprjphys.core.power_components import is_external_power_entry_ref, supply_contacts
 from eprjphys.core.spice_passive import DiodeModel, parse_spice
 
 from .dc_ir_core import resolve_board_terminals
@@ -19,6 +19,14 @@ from .thermal_25d import (
     extract_device_heat_sources_from_board,
     solve_thermal_25d,
 )
+
+
+class DisconnectedLoadsError(ValueError):
+    """Loads with missing pads or an island that has no device branch."""
+
+    def __init__(self, failures):
+        self.failures = failures
+        super().__init__("DISCONNECTED " + "；".join(f["reason"] for f in failures))
 
 
 def apply_materials(board, config):
@@ -203,15 +211,46 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
             resistance += z.real
         links.append((len(branches), link, diode, resistance))
         branches.append((port(link.output_net, link.refdes), port(link.input_net, link.refdes)))
+    # An island containing only current sinks cannot satisfy KCL. Diagnose these
+    # here, before a singular Schur system obscures which branch caused it.
+    branch_islands = {ports[i].island for pair in branches for i in pair if i >= 0}
     sinks = []
+    failures = []
     for load in loads:
-        for group in load.pin_groups or [PinGroup([], load.current_a)]:
-            pins = group.pins or contacts.get((load.refdes, load.net), ())
-            terms = terminals(board, load.net, load.refdes, pins)
-            for t in terms:
-                i = port(load.net, load.refdes, [t.name])
-                g = port(load.ground_net, load.refdes, group.ground_pins, True)
-                sinks.append((load, t.name, i, g, group.current_a / len(terms)))
+        try:
+            for group in load.pin_groups or [PinGroup([], load.current_a)]:
+                path = "supply"
+                pins = group.pins or contacts.get((load.refdes, load.net), ())
+                terms = terminals(board, load.net, load.refdes, pins)
+                for t in terms:
+                    path = "supply"
+                    i = port(load.net, load.refdes, [t.name])
+                    if ports[i].island not in branch_islands:
+                        raise ValueError(f"DISCONNECTED copper island at {t.name}")
+                    path = "return"
+                    g = port(load.ground_net, load.refdes, group.ground_pins, True)
+                    if g >= 0 and ports[g].island not in branch_islands:
+                        raise ValueError(f"DISCONNECTED copper island at {load.refdes}")
+                    sinks.append((load, t.name, i, g, group.current_a / len(terms)))
+        except ValueError as exc:
+            detail = str(exc)
+            if not detail.startswith("DISCONNECTED") and "does not overlap copper" not in detail:
+                raise
+            terminal_net = load.net if path == "supply" else load.ground_net
+            side = "供电" if path == "supply" else "回流"
+            reason = "当前网格未连通" if "copper" in detail else "未匹配到焊盘"
+            failures.append(
+                dict(
+                    net=load.net,
+                    refdes=load.refdes,
+                    path=path,
+                    terminal_net=terminal_net,
+                    reason=f"{load.net} · {load.refdes} 的{side}端（{terminal_net}）{reason}",
+                    detail=detail,
+                )
+            )
+    if failures:
+        raise DisconnectedLoadsError(failures)
     # Last row is an ideal external return only in exploratory mode.
     n, b = len(ports) + 1, len(branches)
     injection = np.zeros((n, b))
@@ -376,7 +415,11 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
                     net=r.output_net,
                     kind=r.kind,
                     role="external_input" if is_ext else "regulator",
-                    role_label_zh=role_labels.get(r.kind, "稳压器"),
+                    role_label_zh=(
+                        "等效供电边界"
+                        if is_ext and not is_external_power_entry_ref(r.refdes)
+                        else role_labels.get(r.kind, "稳压器")
+                    ),
                     confirmed=reg_confirmed,
                     trial=not reg_confirmed,
                     regulation_applicable=not is_ext,
