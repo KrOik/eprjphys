@@ -289,6 +289,13 @@ class Scheduler:
         with self.cv:
             return next(iter(self.active.values()), None)
 
+    def counts(self) -> tuple[int, int, int]:
+        """Fast O(1) `(running, queued, total)` count without building job summaries."""
+        with self.cv:
+            running = len(self.active)
+            queued = len(self.waiting)
+            return running, queued, running + queued
+
     def snapshot(self, owner=""):
         with self.cv:
             c_grace = self.cancel_reclaim_grace_s
@@ -332,7 +339,8 @@ class Scheduler:
                         job.cancelled.set()
                         if job.cancel_requested_at is None:
                             job.cancel_requested_at = now
-            self.cv.notify_all()
+            if changed:
+                self.cv.notify_all()
         return changed
 
     def cancel_request(self, owner: str, request_id: str) -> bool:
@@ -466,15 +474,22 @@ class Scheduler:
             # Only replace queued, unshared work after the last write. The
             # original waiter owns removal and terminal state publication.
             if replacement and not (cancel_event is not None and cancel_event.is_set()):
+                replaced_any = False
                 for prior in reversed(self.waiting):
                     if prior.lane == "write":
                         break
                     if (
-                        prior.client == owner and prior.vault == vault
+                        prior.client == owner
+                        and prior.vault == vault
                         and prior.replacement == replacement
+                        and not prior.cancelled.is_set()
                     ):
                         prior.cancelled.set()
-                        self.cv.notify_all()
+                        if prior.cancel_requested_at is None:
+                            prior.cancel_requested_at = time.monotonic()
+                        replaced_any = True
+                if replaced_any:
+                    self.cv.notify_all()
             if sum(j.resource == resource and not j.cancelled.is_set() for j in self.waiting) >= 64:
                 raise JobRejectedError("QUEUE_FULL")
             job = Job(
@@ -491,20 +506,43 @@ class Scheduler:
             self.waiting.append(job)
             deadline = job.created + (budget.worker_timeout_ms / 1000 if budget else 90)
             while self._next() is not job:
-                # A waiter can expire another job and then itself be cancelled.
-                # Deliver cleanup immediately, outside the queue lock, even if
-                # this waiter never reaches RUNNING.
-                self.cv.release()
-                try:
-                    self.enforce_deadlines()
-                finally:
-                    self.cv.acquire()
+                # Check overdue running jobs directly while holding cv; only
+                # drop cv to deliver on_reclaim callbacks when a job was wedged.
+                _, reclaimed_jobs = self._enforce_deadlines_locked()
+                if reclaimed_jobs and self.on_reclaim is not None:
+                    self.cv.release()
+                    try:
+                        for rjob in reclaimed_jobs:
+                            with contextlib.suppress(Exception):
+                                self.on_reclaim(rjob)
+                    finally:
+                        self.cv.acquire()
                 if self._next() is job:
                     break
                 remaining = deadline - time.monotonic()
                 if job.cancelled.is_set() or remaining <= 0:
                     break
-                self.cv.wait(min(remaining, 0.25))
+                next_check = remaining
+                now_wait = time.monotonic()
+                for active_job in self.active.values():
+                    if active_job.lane == "write":
+                        continue
+                    if active_job.run_deadline is not None:
+                        if not active_job.timed_out.is_set():
+                            rem_dl = active_job.run_deadline - now_wait
+                            next_check = min(next_check, max(0.01, rem_dl))
+                        rem_stuck = (
+                            active_job.run_deadline + self.stuck_reclaim_grace_s - now_wait
+                        )
+                        next_check = min(next_check, max(0.01, rem_stuck))
+                    if active_job.cancel_requested_at is not None:
+                        rem_cancel = (
+                            active_job.cancel_requested_at + self.cancel_reclaim_grace_s - now_wait
+                        )
+                        next_check = min(next_check, max(0.01, rem_cancel))
+                if self._fixed_capacity is None:
+                    next_check = min(next_check, 0.25)
+                self.cv.wait(min(remaining, next_check))
             self.waiting.remove(job)
             if job.cancelled.is_set() or time.monotonic() >= deadline:
                 job.state = "CANCELLED" if job.cancelled.is_set() else "TIMED_OUT"

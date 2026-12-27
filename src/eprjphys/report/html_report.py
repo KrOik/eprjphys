@@ -40,7 +40,7 @@ from eprjphys.core.watermark import (
     strip_text_watermark,
 )
 from eprjphys.patching.generator import DowngradedRecommendation
-from eprjphys.report._html_assets import HTML_REPORT_APP_JS, HTML_REPORT_CSS
+from eprjphys.report.html_assets import HTML_REPORT_APP_JS, HTML_REPORT_CSS
 from eprjphys.report.summary import build_executive_summary
 from eprjphys.version import __version__
 
@@ -270,7 +270,11 @@ def _q0(val: float, decimals: int) -> float:
 def _sorted_hotspots(hotspots: Sequence[HotspotEntry]) -> list[HotspotEntry]:
     return sorted(
         hotspots,
-        key=lambda h: (h.category, h.rank, hotspot_sort_key(h)),
+        key=lambda h: (
+            h.category,
+            (0, h.rank) if isinstance(h.rank, (int, float)) else (1, str(h.rank)),
+            hotspot_sort_key(h),
+        ),
     )
 
 
@@ -333,7 +337,7 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
     hotspots_payload: list[dict[str, Any]] = []
     for h in _sorted_hotspots(data.hotspots):
         h_item: dict[str, Any] = {
-            "rank": h.rank,
+            "rank": int(h.rank),
             "category": h.category,
             "net": h.net,
             "layer": h.layer,
@@ -355,7 +359,8 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
         "hotspots": hotspots_payload,
     }
     if data.adaptive_dc:
-        payload["adaptive_dc"] = data.adaptive_dc
+        from eprjphys.core.payload import _json_sanitize
+        payload["adaptive_dc"] = _json_sanitize(data.adaptive_dc)
     if data.patch_vias:
         sorted_pv = sorted(
             data.patch_vias,
@@ -638,7 +643,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
             f"<td>{html.escape(p.net)}</td>"
             f"<td>{html.escape(p.layer)}</td>"
             f'<td><span class="badge {st_cls}">{html.escape(p.status)}</span></td>'
-            f"<td>{p.new_drc_errors}</td>"
+            f"<td>{html.escape(str(p.new_drc_errors))}</td>"
             f"<td>{html.escape(p.summary)}</td>"
             "</tr>"
         )
@@ -738,7 +743,7 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
             f'<tr class="locatable" data-locate-layer="{html.escape(hs.layer, quote=True)}" '
             f'data-locate-x="{_q0(hs.x_mm, PREC_MM)}" data-locate-y="{_q0(hs.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
-            f"<td>#{hs.rank}</td>"
+            f"<td>#{html.escape(str(hs.rank))}</td>"
             f"<td>{html.escape(hs.category)}</td>"
             f"<td><code>{html.escape(hs.net)}</code></td>"
             f"<td>{html.escape(hs.layer)}</td>"
@@ -1137,10 +1142,10 @@ def _render_si_section(
 </section>"""
 
 
-def _json_for_script_tag(obj: Any) -> str:
+def _json_for_script_tag(obj: Any, *, already_sanitized: bool = False) -> str:
     """Serialize JSON safely for inline embedding inside an HTML `<script>` element."""
     return (
-        dumps_canonical(obj)
+        dumps_canonical(obj, already_sanitized=already_sanitized)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -1157,7 +1162,7 @@ def render_interactive_html_report(
 
     If `out_path` is provided, writes the UTF-8 HTML document to disk as well.
     """
-    payload_json = _json_for_script_tag(_build_embedded_payload(data))
+    payload_json = _json_for_script_tag(_build_embedded_payload(data), already_sanitized=True)
     wm_payload = _build_html_watermark_payload()
     board_title = html.escape(data.board_name)
     disclaimer_clean = strip_text_watermark(data.modeling_disclaimer)

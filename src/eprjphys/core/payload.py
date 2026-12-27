@@ -78,6 +78,19 @@ def quantize_float(
     return rounded
 
 
+def round_array(values, decimals):
+    """Match Python round at decimal ties and outside the exact integer range."""
+    scale = float(10**decimals)
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled = values * scale
+        nearest = np.rint(scaled)
+        result = nearest / scale
+        ambiguous = (np.abs(scaled - nearest) == 0.5) | (np.abs(scaled) >= 2**52)
+    if ambiguous.any():
+        result[ambiguous] = [round(float(x), decimals) for x in values[ambiguous]]
+    return result
+
+
 def quantize_grid(
     grid: np.ndarray | Sequence[Sequence[float | None]] | None,
     decimals: int = PREC_GRID,
@@ -93,6 +106,15 @@ def quantize_grid(
     if isinstance(grid, np.ndarray):
         if grid.ndim != 2 or grid.size == 0:
             return None
+        if grid.dtype.kind in "biuf" and 0 <= decimals <= 12:
+            values = grid.astype(float, copy=False)
+            valid = np.isfinite(values)
+            rounded = round_array(np.where(valid, values, 0.0), decimals)
+            rounded[rounded == 0] = 0.0
+            if not valid.all():
+                rounded = rounded.astype(object)
+                rounded[~valid] = None
+            return (rounded.ravel() if flatten else rounded).tolist()
         if flatten:
             return [quantize_float(v, decimals) for v in grid.ravel()]
         return [
@@ -523,9 +545,10 @@ def dumps_canonical(
     *,
     pretty: bool = False,
     sort_keys: bool = True,
+    already_sanitized: bool = False,
 ) -> str:
     """Serialize payload to deterministic, strict JSON (compact single-line by default)."""
-    sanitized = _json_sanitize(payload)
+    sanitized = payload if already_sanitized else _json_sanitize(payload)
     if pretty:
         return json.dumps(
             sanitized,

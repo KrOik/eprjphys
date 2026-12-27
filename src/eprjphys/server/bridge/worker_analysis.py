@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from typing import Any
 
 from eprjphys.core.dc_precheck import EnvelopePolicy, envelope_spec
 from eprjphys.core.envelope import canonical_json_fingerprint
-from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.payload import PREC_MM, PREC_TEMP_C, quantize_float
+from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
@@ -23,6 +25,7 @@ from eprjphys.patching.generator import (
     ThermalHotspot as PatchThermalHotspot,
 )
 from eprjphys.pipeline import compute_geometry_hash
+from eprjphys.report.summary import build_overall_assessment
 from eprjphys.solvers.dc_ir_25d import ViaCurrentResult
 from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.plugin_contract import board_geometry_to_dict
@@ -41,7 +44,14 @@ from .analysis import (
     _extract_phase3_request_options,
     _screening_context,
 )
-from .cache import BoardCache, _deferred_layout_audit_stub, _ImpedanceCache, _LayoutAuditCache
+from .cache import (
+    BoardCache,
+    _deferred_layout_audit_stub,
+    _ImpedanceCache,
+    _LayoutAuditCache,
+    _restore_trace,
+    _ReturnPathCache,
+)
 from .common import (
     CACHE_ITEM_CAP,
     BoardTokenNotFoundError,
@@ -55,7 +65,10 @@ from .findings import (
     _append_manual_layout_findings,
     _audit_geometry_key,
     _bridge_constraints,
+    _build_rule_thresholds,
+    _call_with_thresholds,
     _extract_layout_limit_overrides,
+    _filter_low_speed_crossings,
     _format_patches_payload,
     _layout_input_hash,
     _resolve_device_xy_mm,
@@ -121,6 +134,8 @@ def _reconstruct_return_path_crossings(
             0.5 * (float(start[0]) + float(end[0])),
             0.5 * (float(start[1]) + float(end[1])),
         ]
+        raw_field_res = cr.get("field_result")
+        field_result = dict(raw_field_res) if isinstance(raw_field_res, dict) else {}
         out.append(
             BoardReturnPathCrossing(
                 net=str(cr["net"]),
@@ -138,6 +153,10 @@ def _reconstruct_return_path_crossings(
                     str(layer) for layer in cr.get("reference_layers_checked", ())
                 ),
                 note=str(cr.get("note", "")),
+                end_ref_layer=str(cr.get("end_ref_layer", "")),
+                field_result=field_result,
+                candidate_drill_mm=float(cr.get("candidate_drill_mm", 0.3)),
+                candidate_pad_mm=float(cr.get("candidate_pad_mm", 0.6)),
                 merged_count=int(cr.get("merged_count", 1)),
                 antipad_vias=tuple(AntipadVia(**v) for v in cr.get("antipad_vias", ())),
                 max_transition_via_dist_mm=float(cr.get("max_transition_via_dist_mm", 2.5)),
@@ -151,8 +170,11 @@ def _analyze_cached_board_via_worker(
     req: dict[str, Any],
     *,
     solver_runner: TerminableSolverRunner,
+    return_path_cache: _ReturnPathCache | None = None,
     impedance_cache: _ImpedanceCache | None = None,
     layout_audit_cache: _LayoutAuditCache | None = None,
+    prepared_board: PreparedBoard | None = None,
+    precomputed_safe_current: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run `/api/v1/analyze` through the isolated `TerminableSolverRunner`."""
     t0 = time.perf_counter()
@@ -189,7 +211,13 @@ def _analyze_cached_board_via_worker(
     board = entry.board
     if entry.intent.stackup_preset:
         board = apply_stackup_preset(board, entry.intent.stackup_preset)
-    board_dict = PreparedBoard(board_geometry_to_dict(board))
+    geometry_hash = entry.geometry_hash or compute_geometry_hash(board)
+    entry.geometry_hash = geometry_hash
+    board_dict = (
+        prepared_board
+        if prepared_board is not None
+        else PreparedBoard(board_geometry_to_dict(board))
+    )
 
     solver_payload: dict[str, Any] = {
         "board": board_dict,
@@ -209,7 +237,148 @@ def _analyze_cached_board_via_worker(
     if perf_budget is not None and perf_budget.enabled:
         solver_payload["max_grid_cells"] = perf_budget.max_grid_cells
 
-    thermal_dict: dict[str, Any] | None = None
+    rail = entry.intent.get_rail(target_net)
+    if not rail and entry.draft_intent:
+        rail = entry.draft_intent.get_rail(target_net)
+    spec_dict: dict[str, Any] | None = None
+    if precomputed_safe_current is None:
+        spec = envelope_spec(
+            board,
+            rail,
+            plan,
+            net=target_net,
+            source_refs=srcs,
+            sink_refs=snks,
+            sink_currents=options["sink_currents"],
+            sink_weights=options["sink_weights"],
+            policy=EnvelopePolicy(**screening["policy"]),
+            dx_mm=dx_mm,
+            nominal_currents=screening["nominal_currents"],
+            include_loop_gnd=options["include_loop_gnd"],
+            gnd_net=options["gnd_net"],
+        )
+        spec_dict = asdict(spec)
+
+    force_refresh_worker = bool(req.get("force_refresh", False))
+    perf_active = bool(perf_budget is not None and perf_budget.enabled)
+    audit_key = _audit_geometry_key(geometry_hash, entry.intent)
+    rp_cache_key = f"{audit_key}:perf" if perf_active else audit_key
+
+    def _run_primary_solve() -> tuple[
+        dict[str, Any] | None,
+        dict[str, Any],
+        dict[str, Any] | None,
+        list[dict[str, Any]],
+        int,
+        int,
+        float | None,
+    ]:
+        if coupled:
+            c_dict = solver_runner.run(
+                "thermal_25d",
+                "solve_coupled_from_board",
+                solver_payload,
+                timeout_ms=worker_timeout_ms,
+                include_fields=True,
+            )
+            c_ir = c_dict["final_ir_result"]
+            c_th = c_dict["thermal_result"]
+            v_rep = c_dict["via_check"]
+            v_top = list(v_rep.get("top_overloaded", ()))
+            v_cnt = int(v_rep.get("overloaded_count", 0))
+            w_cnt = int(v_rep.get("warning_count", 0))
+            p_temp = (
+                round(float(c_th["peak_temp_c"]), 3)
+                if c_th.get("peak_temp_c") is not None
+                else None
+            )
+            return c_dict, c_ir, c_th, v_top, v_cnt, w_cnt, p_temp
+        d_ir = solver_runner.run(
+            "dc_ir_25d",
+            "solve_from_board",
+            solver_payload,
+            timeout_ms=worker_timeout_ms,
+            include_fields=True,
+        )
+        v_objs = _reconstruct_via_currents(list(d_ir.get("via_currents", ())))
+        rule_ov = req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else {}
+        via_kw: dict[str, float] = {}
+        if rule_ov.get("via_target_temp_rise_c") is not None:
+            via_kw["target_temp_rise_c"] = float(rule_ov["via_target_temp_rise_c"])
+        if rule_ov.get("via_warn_util_pct") is not None:
+            via_kw["warning_utilization"] = float(rule_ov["via_warn_util_pct"]) / 100.0
+        if rule_ov.get("via_error_util_pct") is not None:
+            via_kw["overload_utilization"] = float(rule_ov["via_error_util_pct"]) / 100.0
+        v_rep_obj = check_via_currents(
+            v_objs, ambient_temp_c=ambient_temp_c, top_n=top_n, **via_kw
+        )
+        return (
+            None,
+            d_ir,
+            None,
+            [asdict(v) for v in v_rep_obj.top_overloaded],
+            int(v_rep_obj.overloaded_count),
+            int(v_rep_obj.warning_count),
+            None,
+        )
+
+    def _run_safe_envelope() -> dict[str, Any]:
+        if precomputed_safe_current is not None:
+            return precomputed_safe_current
+        assert spec_dict is not None
+        return solver_runner.run(
+            "dc_ir_25d",
+            "safe_current_envelope",
+            {"board": board_dict, "spec": spec_dict},
+            timeout_ms=worker_timeout_ms,
+            include_fields=False,
+        )
+
+    def _run_rp_worker() -> tuple[int, int, list[BoardReturnPathCrossing]]:
+        if return_path_cache is not None and not force_refresh_worker:
+            rp_hit = return_path_cache.get(rp_cache_key)
+            if rp_hit is not None:
+                return (
+                    int(rp_hit.total_crossings),
+                    int(rp_hit.screened_via_escapes),
+                    list(rp_hit.crossings),
+                )
+        raw_rp = solver_runner.run(
+            "return_path",
+            "scan_board",
+            {"board": board_dict},
+            timeout_ms=worker_timeout_ms,
+        )
+        crossings = _reconstruct_return_path_crossings(list(raw_rp.get("crossings", ())))
+        total_cr = int(raw_rp.get("total_crossings", 0))
+        screened_esc = int(raw_rp.get("screened_via_escapes", 0))
+        if return_path_cache is not None:
+            from eprjphys.solvers.return_path import BoardReturnPathReport
+
+            trace_results = [
+                _restore_trace({k: v for k, v in t.items() if k != "passed"})
+                for t in raw_rp.get("trace_results", ())
+                if isinstance(t, dict)
+            ]
+            return_path_cache.put(
+                rp_cache_key,
+                BoardReturnPathReport(
+                    board_name=str(raw_rp.get("board_name") or board.name),
+                    scanned_nets=[str(n) for n in raw_rp.get("scanned_nets", ())],
+                    screened_via_escapes=screened_esc,
+                    trace_results=trace_results,
+                    crossings=crossings,
+                    layer_transitions=_reconstruct_return_path_crossings(
+                        list(raw_rp.get("layer_transitions", ()))
+                    ),
+                    reference_layer_map={
+                        str(k): tuple(str(x) for x in v)
+                        for k, v in (raw_rp.get("reference_layer_map") or {}).items()
+                    },
+                ),
+            )
+        return total_cr, screened_esc, crossings
+
     if coupled:
         from eprjphys.orchestration.analysis import (
             apply_device_thermal_overrides,
@@ -269,8 +438,12 @@ def _analyze_cached_board_via_worker(
                 "convection_orientation": mats.convection_orientation,
                 "airflow_m_per_s": mats.airflow_m_per_s,
                 "airflow_side": mats.airflow_side,
-                "forced_h_conv_top_override_w_per_m2k": mats.forced_h_conv_top_override_w_per_m2k,
-                "forced_h_conv_bottom_override_w_per_m2k": mats.forced_h_conv_bottom_override_w_per_m2k,
+                "forced_h_conv_top_override_w_per_m2k": (
+                    mats.forced_h_conv_top_override_w_per_m2k
+                ),
+                "forced_h_conv_bottom_override_w_per_m2k": (
+                    mats.forced_h_conv_bottom_override_w_per_m2k
+                ),
                 "coating_top_m2k_per_w": mats.coating_top_m2k_per_w,
                 "coating_bottom_m2k_per_w": mats.coating_bottom_m2k_per_w,
                 "small_board_convection": mats.small_board_convection,
@@ -282,75 +455,81 @@ def _analyze_cached_board_via_worker(
                     eff_env.connector_conductance_w_per_k
                 )
         solver_payload["ambient_temp_c"] = ambient_temp_c
-        coupled_dict = solver_runner.run(
-            "thermal_25d",
-            "solve_coupled_from_board",
-            solver_payload,
-            timeout_ms=worker_timeout_ms,
-            include_fields=True,
-        )
-        ir_dict = coupled_dict["final_ir_result"]
-        thermal_dict = coupled_dict["thermal_result"]
-        via_rep_dict = coupled_dict["via_check"]
-        via_top_overloaded = list(via_rep_dict.get("top_overloaded", ()))
-        overloaded_vias_count = int(via_rep_dict.get("overloaded_count", 0))
-        peak_temp_c = (
-            round(float(thermal_dict["peak_temp_c"]), 3)
-            if thermal_dict.get("peak_temp_c") is not None
-            else None
-        )
     else:
         solver_payload["temp_c"] = ambient_temp_c
-        ir_dict = solver_runner.run(
-            "dc_ir_25d",
-            "solve_from_board",
-            solver_payload,
-            timeout_ms=worker_timeout_ms,
-            include_fields=True,
-        )
-        via_objs = _reconstruct_via_currents(list(ir_dict.get("via_currents", ())))
-        via_rep = check_via_currents(via_objs, ambient_temp_c=ambient_temp_c, top_n=top_n)
-        via_top_overloaded = [asdict(v) for v in via_rep.top_overloaded]
-        overloaded_vias_count = int(via_rep.overloaded_count)
-        peak_temp_c = None
 
-    rail = entry.intent.get_rail(target_net)
-    if not rail and entry.draft_intent:
-        rail = entry.draft_intent.get_rail(target_net)
-    spec = envelope_spec(
-        board,
-        rail,
-        plan,
-        net=target_net,
-        source_refs=srcs,
-        sink_refs=snks,
-        sink_currents=options["sink_currents"],
-        sink_weights=options["sink_weights"],
-        policy=EnvelopePolicy(**screening["policy"]),
-        dx_mm=dx_mm,
-        nominal_currents=screening["nominal_currents"],
-        include_loop_gnd=options["include_loop_gnd"],
-        gnd_net=options["gnd_net"],
+    eff_max_workers = max(
+        solver_runner.max_workers,
+        perf_budget.solve_slots if perf_active and perf_budget is not None else 1,
     )
-    safe_current = solver_runner.run(
-        "dc_ir_25d",
-        "safe_current_envelope",
-        {"board": board_dict, "spec": asdict(spec)},
-        timeout_ms=worker_timeout_ms,
-        include_fields=False,
+    free_slots = max(0, eff_max_workers - solver_runner.active_workers)
+    idle_warm = getattr(solver_runner, "idle_workers", 0)
+    # Only spawn additional parallel worker processes in Performance Mode or when
+    # multiple warm workers are already resident; otherwise reuse one warm worker
+    # sequentially to avoid ~1.3s Windows cold-spawn + extra RAM overhead.
+    parallel_slots = min(3, free_slots) if perf_active else min(3, free_slots, idle_warm)
+    rp_needs_worker = not skip_return_path and (
+        return_path_cache is None
+        or force_refresh_worker
+        or return_path_cache.get(rp_cache_key) is None
     )
-    rp_dict: dict[str, Any] | None = None
+    needed_actions = (
+        1 + int(precomputed_safe_current is None) + int(rp_needs_worker)
+    )
+    can_parallelize_actions = parallel_slots >= 2 and needed_actions >= 2
+
+    rp_screened_escapes = 0
     rp_crossings_objs: list[BoardReturnPathCrossing] = []
-    if not skip_return_path:
-        rp_dict = solver_runner.run(
-            "return_path",
-            "scan_board",
-            {"board": board_dict},
-            timeout_ms=worker_timeout_ms,
-        )
-        rp_crossings_objs = _reconstruct_return_path_crossings(
-            list(rp_dict.get("crossings", ()))
-        )
+
+    if can_parallelize_actions:
+        max_parallel = min(needed_actions, parallel_slots)
+        with ThreadPoolExecutor(
+            max_workers=max_parallel, thread_name_prefix="worker-stage"
+        ) as pool:
+            fut_primary = pool.submit(contextvars.copy_context().run, _run_primary_solve)
+            fut_env = (
+                pool.submit(contextvars.copy_context().run, _run_safe_envelope)
+                if precomputed_safe_current is None
+                else None
+            )
+            fut_rp = (
+                pool.submit(contextvars.copy_context().run, _run_rp_worker)
+                if not skip_return_path
+                else None
+            )
+            try:
+                (
+                    coupled_dict,
+                    ir_dict,
+                    thermal_dict,
+                    via_top_overloaded,
+                    overloaded_vias_count,
+                    warning_vias_count,
+                    peak_temp_c,
+                ) = fut_primary.result()
+                safe_current = (
+                    fut_env.result() if fut_env is not None else precomputed_safe_current
+                )
+                if fut_rp is not None:
+                    _, rp_screened_escapes, rp_crossings_objs = fut_rp.result()
+            except BaseException:
+                for f in (fut_primary, fut_env, fut_rp):
+                    if f is not None:
+                        f.cancel()
+                raise
+    else:
+        (
+            coupled_dict,
+            ir_dict,
+            thermal_dict,
+            via_top_overloaded,
+            overloaded_vias_count,
+            warning_vias_count,
+            peak_temp_c,
+        ) = _run_primary_solve()
+        safe_current = _run_safe_envelope()
+        if not skip_return_path:
+            _, rp_screened_escapes, rp_crossings_objs = _run_rp_worker()
 
     ir_hs = [
         IrDropHotspot(
@@ -404,13 +583,17 @@ def _analyze_cached_board_via_worker(
         for v in via_top_overloaded
         if v.get("status") in {"WARNING", "OVERLOAD"}
     ]
+    rule_ov_for_patches = (
+        req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else None
+    )
+    rp_crossings_objs = _filter_low_speed_crossings(rp_crossings_objs, rule_ov_for_patches)
     patch_res = generate_additive_patches(
         board,
         ir_hotspots=ir_hs,
         thermal_hotspots=th_hs,
         overloaded_vias=ov_specs,
         return_path_crossings=rp_crossings_objs,
-        constraints=_bridge_constraints(entry, req.get("rule_overrides")),
+        constraints=_bridge_constraints(entry, rule_ov_for_patches),
     )
 
     hotspots_payload = [
@@ -454,7 +637,13 @@ def _analyze_cached_board_via_worker(
             }
         )
 
-    rp_rows = _return_violations(rp_crossings_objs, patch_res)
+    rule_overrides_map = (
+        req.get("rule_overrides") if isinstance(req.get("rule_overrides"), dict) else None
+    )
+    thresholds = _build_rule_thresholds(rule_overrides_map)
+    rp_rows = _return_violations(
+        rp_crossings_objs, patch_res, thresholds=thresholds, rule_overrides=rule_overrides_map
+    )
     rp_payload = rp_rows[:top_n]
     if not skip_return_path:
         with entry._rail_cache_lock:
@@ -463,13 +652,11 @@ def _analyze_cached_board_via_worker(
 
     impedance_payload: dict[str, Any] | None = None
     if not skip_return_path:
-        geometry_hash = entry.geometry_hash or compute_geometry_hash(board)
-        entry.geometry_hash = geometry_hash
         imp_rep, _ = _scan_board_impedance_cached(
             board,
-            _audit_geometry_key(geometry_hash, entry.intent),
+            audit_key,
             impedance_cache=impedance_cache,
-            force_refresh=bool(req.get("force_refresh", False)),
+            force_refresh=force_refresh_worker,
         )
         impedance_payload = _serialize_impedance_summary(imp_rep, top_n=top_n)
 
@@ -480,12 +667,9 @@ def _analyze_cached_board_via_worker(
     if skip_board_audits:
         layout = _deferred_layout_audit_stub()
     else:
-        geometry_hash = entry.geometry_hash or compute_geometry_hash(board)
-        entry.geometry_hash = geometry_hash
         layout_limit_overrides = _extract_layout_limit_overrides(req)
         layout_hash = _layout_input_hash(board, entry.intent)
         overrides_fp = canonical_json_fingerprint(dict(layout_limit_overrides or {}))
-        force_refresh_worker = bool(req.get("force_refresh", False))
         full_layout = (
             layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
             if (layout_audit_cache is not None and not force_refresh_worker)
@@ -502,17 +686,26 @@ def _analyze_cached_board_via_worker(
                 )
             if layout_audit_cache is not None:
                 layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, full_layout)
-        layout = copy.deepcopy(full_layout)
+        layout = dict(full_layout)
         for key, omitted in (("findings", "omitted"), ("decoupling_loops", "loops_omitted")):
-            items = list(layout.get(key) or ())
-            layout[key] = items[:top_n]
-            layout[omitted] = int(layout.get(omitted, 0)) + (len(items) - len(layout[key]))
+            items = full_layout.get(key) or ()
+            sliced = copy.deepcopy(list(items[:top_n]))
+            layout[key] = sliced
+            layout[omitted] = int(full_layout.get(omitted, 0)) + (len(items) - len(sliced))
     findings: list[dict] = []
     device_junctions_payload: list[dict[str, Any]] | None = None
     max_junction_temp_c: float | None = None
     over_temp_devices: int | None = None
-    thermal_runaway_risk = bool(coupled_dict.get("thermal_runaway_risk", False)) if coupled else False
-    coupled_converged = bool(coupled_dict.get("converged", False)) if coupled else None
+    thermal_runaway_risk = (
+        bool(coupled_dict.get("thermal_runaway_risk", False))
+        if coupled and coupled_dict is not None
+        else False
+    )
+    coupled_converged = (
+        bool(coupled_dict.get("converged", False))
+        if coupled and coupled_dict is not None
+        else None
+    )
     if thermal_dict is not None:
         from eprjphys.report.rule_catalog import (
             TEMP_ERROR_C,
@@ -542,7 +735,11 @@ def _analyze_cached_board_via_worker(
                 top_th = th_hotspots[0] if th_hotspots else None
                 tx = float(top_th["x_mm"]) if top_th is not None else 0.0
                 ty = float(top_th["y_mm"]) if top_th is not None else 0.0
-                tlayer = str(top_th.get("layer") or default_th_layer) if top_th is not None else default_th_layer
+                tlayer = (
+                    str(top_th.get("layer") or default_th_layer)
+                    if top_th is not None
+                    else default_th_layer
+                )
                 tlayer_cn = layer_display_name(tlayer)
                 rise = th_peak - float(ambient_temp_c)
                 is_err = t_sev == "error"
@@ -587,7 +784,10 @@ def _analyze_cached_board_via_worker(
                         "limit_text": rule_limit_text("PHY_TEMP"),
                         "why": rule_why("PHY_TEMP"),
                         "fix_steps": [
-                            f"在{tlayer_cn} ({tx:.1f}, {ty:.1f}) mm 附近扩大 {target_net} 铺铜面积，帮助散热",
+                            (
+                                f"在{tlayer_cn} ({tx:.1f}, {ty:.1f}) mm 附近扩大 "
+                                f"{target_net} 铺铜面积，帮助散热"
+                            ),
                             "在发热区域加几个散热过孔，把热量导到其他铜层",
                             "核对面板里填写的工作电流是否偏大",
                         ],
@@ -652,9 +852,15 @@ def _analyze_cached_board_via_worker(
             dlayer = str(dr.get("layer") or default_th_layer)
             dlayer_cn = layer_display_name(dlayer)
             t_meas = float(
-                dr["junction_temp_c"] if dr.get("junction_temp_c") is not None else dr["board_temp_c"]
+                dr["junction_temp_c"]
+                if dr.get("junction_temp_c") is not None
+                else dr["board_temp_c"]
             )
-            t_lim = float(dr["tj_max_c"]) if dr.get("tj_max_c") is not None else float(TEMP_ERROR_C)
+            t_lim = (
+                float(dr["tj_max_c"])
+                if dr.get("tj_max_c") is not None
+                else float(TEMP_ERROR_C)
+            )
             t_board = float(dr["board_temp_c"])
             p_w = float(dr["power_w"])
             temp_label = "结温" if dr.get("junction_temp_c") is not None else "表面温度"
@@ -665,7 +871,9 @@ def _analyze_cached_board_via_worker(
                     "rule": "器件结温超限",
                     "rule_code": "PHY_DEVICE_TJ",
                     "refdes": ref,
-                    "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
+                    "headline": (
+                        f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C"
+                    ),
                     "measured": round(t_meas, 2),
                     "limit": round(t_lim, 2),
                     "unit": "°C",
@@ -676,9 +884,18 @@ def _analyze_cached_board_via_worker(
                     "limit_text": f"器件允许工作{temp_label} ≤ {t_lim:g} °C",
                     "why": "半导体结温超过额定工作上限会加速老化、引发热关断甚至导致永久失效。",
                     "fix_steps": [
-                        f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，将热量导通至内层/底层完整地平面",
-                        f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm 附近散热铺铜或加装顶部散热片",
-                        f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，必要时降低压差或分担负载电流",
+                        (
+                            f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，"
+                            "将热量导通至内层/底层完整地平面"
+                        ),
+                        (
+                            f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm "
+                            "附近散热铺铜或加装顶部散热片"
+                        ),
+                        (
+                            f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，"
+                            "必要时降低压差或分担负载电流"
+                        ),
                     ],
                     "severity_level": "error",
                     "title": f"器件 {ref} {temp_label}超限（{t_meas:.1f}°C > {t_lim:g}°C）",
@@ -705,15 +922,48 @@ def _analyze_cached_board_via_worker(
         _append_manual_layout_findings(findings, layout)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    heatmaps = _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict)
+    heatmaps = _build_heatmaps_payload_from_dicts(
+        ir_dict, thermal_dict, coupled_requested=coupled
+    )
+    actual_dx_mm = _q0(float(ir_dict.get("dx_mm") or dx_mm), 4)
+    auto_coarsened = actual_dx_mm > (dx_mm * 1.01)
+    split_crossings_total = len(rp_rows)
+    overall = _call_with_thresholds(
+        build_overall_assessment,
+        net=target_net,
+        voltage_v=voltage_v,
+        max_drop_mv=max_drop_mv,
+        peak_j_a_per_mm2=float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0),
+        peak_temp_c=peak_temp_c,
+        ambient_temp_c=ambient_temp_c,
+        overloaded_vias_count=overloaded_vias_count,
+        warning_vias_count=warning_vias_count,
+        split_crossings_count=split_crossings_total,
+        proposed_patches_count=len(patches_payload),
+        island_count=int(ir_dict.get("island_count") or 0),
+        thermal_runaway_risk=thermal_runaway_risk,
+        auto_coarsened=auto_coarsened,
+        actual_dx_mm=actual_dx_mm,
+        thresholds=thresholds,
+    )
+    if layout["finding_count"] and overall["health_level"] == "ok":
+        overall["health_level"] = "warn"
+    base_health = envelope_health(overall["health_level"], safe_current or {})
     worker_summary: dict[str, Any] = {
         "net": target_net,
         "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps),
         "safe_current_envelope": safe_current,
         "health_basis": plan.current_purpose,
-        "overall_summary": safe_current["summary_zh"],
-        **({"health_level": envelope_health("ok", safe_current)}
-           if safe_current.get("decision") in {"exceeds", "allocation_sensitive"} else {}),
+        "health_level": base_health,
+        "overall_summary": (
+            safe_current["summary_zh"]
+            if safe_current
+            and (
+                plan.current_purpose == "unit_current_trial"
+                or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
+            )
+            else overall["overall_summary"]
+        ),
         "precheck": plan.result(
             coupled_dict.get("cold_dc") if coupled else ir_dict.get("dc_reference"),
             coupled=coupled,
@@ -721,6 +971,7 @@ def _analyze_cached_board_via_worker(
         "voltage_v": round(voltage_v, 4),
         "current_a": round(current_a, 4),
         "max_drop_mv": round(max_drop_mv, 3),
+        "voltage_drop_pct": overall["voltage_drop_pct"],
         "min_voltage_v": round(min_voltage_v, 5),
         "peak_j_a_per_mm2": round(
             float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0), 3
@@ -733,8 +984,9 @@ def _analyze_cached_board_via_worker(
         "coupled_converged": coupled_converged,
         "solver_backend": str(ir_dict.get("solver_used") or "worker"),
         "overloaded_vias_count": overloaded_vias_count,
-        "split_crossings_count": int(rp_dict.get("total_crossings", 0)) if rp_dict else 0,
-        "screened_via_escapes": int(rp_dict.get("screened_via_escapes", 0)) if rp_dict else 0,
+        "warning_vias_count": warning_vias_count,
+        "split_crossings_count": split_crossings_total,
+        "screened_via_escapes": rp_screened_escapes if not skip_return_path else 0,
         "proposed_patches_count": len(patches_payload),
         "skipped_sinks": list(ir_dict.get("skipped_sinks", ())),
         "elapsed_ms": elapsed_ms,

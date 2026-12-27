@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from eprjphys.adapters import load_board
+from eprjphys.core.board_memo import memoized_board_value
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_classification import signal_pin_roles
 from eprjphys.orchestration.common import _q0
@@ -87,6 +88,10 @@ def _feed_canonical_hash(update: Any, obj: Any) -> None:
 
 
 def compute_geometry_hash(board: BoardGeometry) -> str:
+    return memoized_board_value(board, _geometry_digest)
+
+
+def _geometry_digest(board: BoardGeometry) -> str:
     """Compute a deterministic SHA-256 hash of solver-relevant `BoardGeometry`."""
     _rb = _ring_bytes_5
     _iq = _iq_scaled
@@ -111,6 +116,8 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
                 if layer.thermal_k_z_w_per_mk is not None
                 else None
             ),
+            _iq(layer.tcr_per_c, 1_000_000_000.0) if layer.tcr_per_c is not None else None,
+            _iq(layer.coverage, 1_000_000.0) if layer.coverage != 1.0 else None,
         )
         for layer in sorted(board.stackup, key=lambda item: (item.index, item.name))
     ]
@@ -165,6 +172,9 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
                 _iq(v.pad_mm, 100_000.0),
                 _iq(v.plating_m, 1_000_000_000.0),
             ),
+            v.hole_type if v.hole_type != "through" else None,
+            _iq(v.fill_sigma_s_per_m, 1_000.0) if v.fill_sigma_s_per_m else None,
+            _iq(v.fill_k_w_per_mk, 1_000_000.0) if v.fill_k_w_per_mk else None,
         )
         for v in board.vias
     )
@@ -293,6 +303,11 @@ def compute_geometry_hash(board: BoardGeometry) -> str:
             ),
             _iq(t.width_mm, 100_000.0),
             _iq(t.arc_length_mm, 100_000.0) if t.arc_length_mm is not None else None,
+            (
+                (_iq(t.arc_mid_mm[0], 100_000.0), _iq(t.arc_mid_mm[1], 100_000.0))
+                if t.arc_mid_mm is not None
+                else None
+            ),
         )
         for t in board.traces
         if t.is_arc
@@ -333,7 +348,7 @@ def _revision_digest(parts: tuple[str, str]) -> str:
 
 def compute_board_revision_fingerprint(board: BoardGeometry) -> str:
     """A source revision is independent of the filename and the caller's simulation settings."""
-    return _revision_digest(_revision_parts(board))
+    return _revision_digest(memoized_board_value(board, _revision_parts))
 
 
 def _revision_comparison(before, after):
@@ -541,18 +556,9 @@ class BoardGeometryCache:
             return len(self._entries)
 
 
-class _HashSink:
-    """File-like target that hashes a pickle stream without holding it in memory."""
-
-    def __init__(self) -> None:
-        self._hash = hashlib.sha256()
-
-    def write(self, data: Any) -> int:
-        self._hash.update(data)
-        return len(data)
-
-    def hexdigest(self) -> str:
-        return self._hash.hexdigest()
+def _draft_identity(board):
+    # A fresh token per complete, mutation-checked board state.
+    return object()
 
 
 class _DraftCache:
@@ -572,13 +578,12 @@ class _DraftCache:
     def _key(self, board: BoardGeometry, path: Path | None, draft: Any) -> tuple[Any, ...] | None:
         from eprjphys.core.vault_crypto import vault_key_fingerprint
 
-        sink = _HashSink()
         try:
             source = _path_signature(path) if path is not None else ("",)
-            pickle.Pickler(sink, protocol=5).dump(board)
+            token = memoized_board_value(board, _draft_identity)
         except (OSError, pickle.PicklingError, TypeError, AttributeError):
             return None
-        return (*source, vault_key_fingerprint(), sink.hexdigest(), draft)
+        return (*source, vault_key_fingerprint(), token, draft)
 
     def _lookup(self, key: tuple[Any, ...]) -> Any | None:
         with self._lock:

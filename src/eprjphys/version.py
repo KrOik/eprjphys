@@ -1,6 +1,5 @@
 """Resolve the version from this checkout or its installed wheel, without importing the engine."""
 
-from importlib import metadata
 from pathlib import Path
 from tomllib import load
 
@@ -23,6 +22,8 @@ def package_version() -> str:
             ver = str(info.get("version") or "").strip()
             if ver:
                 return ver
+    from importlib import metadata
+
     try:
         dist_ver = metadata.version("eprjphys").strip()
         if dist_ver:

@@ -196,6 +196,8 @@ def _build_heatmaps_payload(
 def _build_heatmaps_payload_from_dicts(
     ir_dict: Mapping[str, Any],
     thermal_dict: Mapping[str, Any] | None,
+    *,
+    coupled_requested: bool = False,
 ) -> list[dict[str, Any]]:
     x_coords = ir_dict.get("x_coords_mm")
     y_coords = ir_dict.get("y_coords_mm")
@@ -223,30 +225,49 @@ def _build_heatmaps_payload_from_dicts(
     for idx, lname in enumerate(ir_dict.get("layer_names", ())):
         lname_str = str(lname)
         v_map = voltage_arr[idx]
+        orig_ny, orig_nx = v_map.shape
+        true_w = float(orig_nx) * dx_mm
+        true_h = float(orig_ny) * dy_mm
         drop_mv = (ref_v - v_map) * 1.0e3
         j_map = j_arr[idx]
 
-        drop_ds, dx_ds, dy_ds, _, _ = _downsample_grid_2d(drop_mv, dx_mm, dy_mm)
+        drop_ds, dx_ds, dy_ds, sx, sy = _downsample_grid_2d(drop_mv, dx_mm, dy_mm)
         j_ds, _, _, _, _ = _downsample_grid_2d(j_map, dx_mm, dy_mm)
         ny_ds, nx_ds = drop_ds.shape
 
         temp_flat: list[float | None] | None = None
+        temp_null_reason: str | None = None
         if lname_str in thermal_by_layer:
             t_ds, _, _, _, _ = _downsample_grid_2d(thermal_by_layer[lname_str], dx_mm, dy_mm)
             if t_ds.shape == (ny_ds, nx_ds):
                 temp_flat = _flatten_grid_rounded(t_ds)
+            else:
+                temp_null_reason = (
+                    f"温度场网格尺寸 ({t_ds.shape[1]}x{t_ds.shape[0]}) 与压降场 "
+                    f"({nx_ds}x{ny_ds}) 不一致，无法叠加显示。"
+                )
+        elif coupled_requested or thermal_dict is not None:
+            temp_null_reason = f"该层 ({layer_display_name(lname_str)}) 未生成稳态温度场数据。"
+        else:
+            temp_null_reason = "未勾选「同时评估温升」，勾选后重新检查即可查看温度场。"
 
         heatmaps.append(
             {
                 "layer": lname_str,
+                "layer_display": layer_display_name(lname_str),
                 "nx": int(nx_ds),
                 "ny": int(ny_ds),
-                "origin_mm": [round(x0, 3), round(y0, 3)],
-                "dx_mm": round(float(dx_ds), 4),
-                "dy_mm": round(float(dy_ds), 4),
+                "orig_shape": [int(orig_nx), int(orig_ny)],
+                "downsample": [int(sx), int(sy)],
+                "origin_mm": [_q0(x0, PREC_MM), _q0(y0, PREC_MM)],
+                "extent_mm": [_q0(true_w, 4), _q0(true_h, 4)],
+                "dx_mm": _q0(dx_ds, 4),
+                "dy_mm": _q0(dy_ds, 4),
+                "dx_mm_effective": _q0(dx_mm, 4),
                 **_drop_fields(_flatten_grid_rounded(drop_ds)),
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
                 "temp_c": temp_flat,
+                "temp_c_null_reason": temp_null_reason,
             }
         )
     return heatmaps

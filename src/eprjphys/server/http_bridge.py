@@ -526,50 +526,62 @@ from eprjphys.server.progressive_jobs import (
 )
 from eprjphys.server.release_trust import BuildTrustResult, get_runtime_build_trust
 from eprjphys.server.result_pages import ResultPages
-from eprjphys.solvers.board_studies import ChannelCache
-from eprjphys.solvers.collision_3d import audit_collision_3d
-from eprjphys.solvers.copper_dfm import run_copper_dfm
-from eprjphys.solvers.copper_preview import CopperCellEdit
-from eprjphys.solvers.dc_ir_25d import CachedDCIRModel, DcIr25DResult, ViaCurrentResult, ViaSpec
-from eprjphys.solvers.decap_mounting import MountingCache
-from eprjphys.solvers.declarative_assertions import run_declarative_assertions
-from eprjphys.solvers.electrical_audit import run_electrical_audit
-from eprjphys.solvers.field_operator import RebuildRequiredError
-from eprjphys.solvers.field_whatif import DcViaStudy, ReturnStudy, evaluate_whatif_local_roi
-from eprjphys.solvers.gnd_return import GndPortCache, parse_gnd_scan_config
-from eprjphys.solvers.impedance import (
-    BoardImpedanceReport,
-    DiffPairCheck,
-    ImpedanceTraceCheck,
-    scan_board_impedance,
-)
-from eprjphys.solvers.layout_review import LayoutCache
-from eprjphys.solvers.operator_cache import CachedDiscretization
-from eprjphys.solvers.padcheck_2d import run_padcheck
-from eprjphys.solvers.plugin_contract import board_geometry_to_dict
-from eprjphys.solvers.return_path import (
-    BoardReturnPathCrossing,
-    BoardReturnPathReport,
-    ReturnPathCheckResult,
-    ReturnPathIssueKind,
-    SplitCrossing,
-    scan_board_return_paths,
-)
-from eprjphys.solvers.return_voids import AntipadVia
-from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
-from eprjphys.solvers.thermal_25d import (
-    CoupledElectroThermal25DResult,
-    solve_coupled_electro_thermal_from_board,
-)
-from eprjphys.solvers.via_check import check_via_currents
-from eprjphys.solvers.worker_frame import PreparedBoard
-from eprjphys.solvers.worker_runner import (
-    SolverWorkerError,
-    TerminableSolverRunner,
-    current_cancel,
-    current_deadline,
-    validate_worker_timeout_ms,
-)
+from importlib import import_module
+
+_LAZY_EXPORTS = {
+    "ChannelCache": "eprjphys.solvers.board_studies",
+    "audit_collision_3d": "eprjphys.solvers.collision_3d",
+    "run_copper_dfm": "eprjphys.solvers.copper_dfm",
+    "CopperCellEdit": "eprjphys.solvers.copper_preview",
+    "CachedDCIRModel": "eprjphys.solvers.dc_ir_25d",
+    "DcIr25DResult": "eprjphys.solvers.dc_ir_25d",
+    "ViaCurrentResult": "eprjphys.solvers.dc_ir_25d",
+    "ViaSpec": "eprjphys.solvers.dc_ir_25d",
+    "MountingCache": "eprjphys.solvers.decap_mounting",
+    "run_declarative_assertions": "eprjphys.solvers.declarative_assertions",
+    "run_electrical_audit": "eprjphys.solvers.electrical_audit",
+    "RebuildRequiredError": "eprjphys.solvers.field_operator",
+    "DcViaStudy": "eprjphys.solvers.field_whatif",
+    "ReturnStudy": "eprjphys.solvers.field_whatif",
+    "evaluate_whatif_local_roi": "eprjphys.solvers.field_whatif",
+    "GndPortCache": "eprjphys.solvers.gnd_return",
+    "parse_gnd_scan_config": "eprjphys.solvers.gnd_return",
+    "BoardImpedanceReport": "eprjphys.solvers.impedance",
+    "DiffPairCheck": "eprjphys.solvers.impedance",
+    "ImpedanceTraceCheck": "eprjphys.solvers.impedance",
+    "scan_board_impedance": "eprjphys.solvers.impedance",
+    "LayoutCache": "eprjphys.solvers.layout_review",
+    "CachedDiscretization": "eprjphys.solvers.operator_cache",
+    "run_padcheck": "eprjphys.solvers.padcheck_2d",
+    "board_geometry_to_dict": "eprjphys.solvers.plugin_contract",
+    "BoardReturnPathCrossing": "eprjphys.solvers.return_path",
+    "BoardReturnPathReport": "eprjphys.solvers.return_path",
+    "ReturnPathCheckResult": "eprjphys.solvers.return_path",
+    "ReturnPathIssueKind": "eprjphys.solvers.return_path",
+    "SplitCrossing": "eprjphys.solvers.return_path",
+    "scan_board_return_paths": "eprjphys.solvers.return_path",
+    "AntipadVia": "eprjphys.solvers.return_voids",
+    "envelope_health": "eprjphys.solvers.safe_current_envelope",
+    "solve_safe_current_envelope": "eprjphys.solvers.safe_current_envelope",
+    "CoupledElectroThermal25DResult": "eprjphys.solvers.thermal_25d",
+    "solve_coupled_electro_thermal_from_board": "eprjphys.solvers.thermal_25d",
+    "check_via_currents": "eprjphys.solvers.via_check",
+    "PreparedBoard": "eprjphys.solvers.worker_frame",
+    "SolverWorkerError": "eprjphys.solvers.worker_runner",
+    "TerminableSolverRunner": "eprjphys.solvers.worker_runner",
+    "current_cancel": "eprjphys.solvers.worker_runner",
+    "current_deadline": "eprjphys.solvers.worker_runner",
+    "validate_worker_timeout_ms": "eprjphys.solvers.worker_runner",
+}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        value = getattr(import_module(_LAZY_EXPORTS[name]), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(name)
+
 from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
 from eprjphys.vcs.ci_runner import (
     emit_junit_xml,

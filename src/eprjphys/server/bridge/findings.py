@@ -7,10 +7,13 @@ import hashlib
 import inspect
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from dataclasses import fields as dataclass_fields
 from typing import Any
+
+import numpy as np
 
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import PowerIntent
@@ -435,17 +438,112 @@ def _link_findings_to_patches(
 _HOTSPOT_MERGE_RADIUS_MM: float = 6.0
 
 
+def _compile_low_speed_net_regex(
+    rule_overrides: Mapping[str, Any] | None,
+) -> re.Pattern[str] | None:
+    if not isinstance(rule_overrides, Mapping):
+        return None
+    raw = rule_overrides.get("low_speed_net_pattern")
+    if not isinstance(raw, str):
+        return None
+    pat = raw.strip()
+    if not pat or len(pat) > 512:
+        return None
+    with contextlib.suppress(re.error):
+        return re.compile(pat, re.IGNORECASE)
+    return None
+
+
+def _filter_low_speed_crossings(
+    crossings: Sequence[BoardReturnPathCrossing],
+    rule_overrides: Mapping[str, Any] | None,
+) -> list[BoardReturnPathCrossing]:
+    rx = _compile_low_speed_net_regex(rule_overrides)
+    if rx is None:
+        return list(crossings)
+    return [cr for cr in crossings if not rx.search(str(cr.net or ""))]
+
+
+class _LayerTraceLookup:
+    """Vectorized per-layer trace bbox + segment projection lookup for fast O(1)/O(k) hotspot keys."""
+
+    __slots__ = ("_by_layer",)
+
+    def __init__(self, traces: Sequence[TraceSegment]) -> None:
+        buckets: dict[str, list[tuple[int, float, float, float, float, float]]] = {}
+        for idx, t in enumerate(traces):
+            (x0, y0), (x1, y1) = t.start_mm, t.end_mm
+            tol = max(0.5 * float(t.width_mm) + 0.6, 0.8)
+            buckets.setdefault(t.layer, []).append(
+                (idx, float(x0), float(y0), float(x1), float(y1), tol)
+            )
+        by_layer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        for layer, rows in buckets.items():
+            arr = np.asarray(rows, dtype=np.float64)
+            idxs = arr[:, 0].astype(np.int64)
+            x0 = arr[:, 1]
+            y0 = arr[:, 2]
+            x1 = arr[:, 3]
+            y1 = arr[:, 4]
+            tol = arr[:, 5]
+            minx = np.minimum(x0, x1) - tol
+            maxx = np.maximum(x0, x1) + tol
+            miny = np.minimum(y0, y1) - tol
+            maxy = np.maximum(y0, y1) + tol
+            by_layer[layer] = (idxs, x0, y0, x1, y1, tol, minx, maxx, miny, maxy)
+        self._by_layer = by_layer
+
+    def query(self, layer: str, hx: float, hy: float) -> tuple[str, int] | None:
+        entry = self._by_layer.get(layer)
+        if entry is None:
+            return None
+        idxs, x0, y0, x1, y1, tol, minx, maxx, miny, maxy = entry
+        cand = np.flatnonzero((hx >= minx) & (hx <= maxx) & (hy >= miny) & (hy <= maxy))
+        if not cand.size:
+            return None
+        cx0 = x0[cand]
+        cy0 = y0[cand]
+        dx = x1[cand] - cx0
+        dy = y1[cand] - cy0
+        seg_len2 = dx * dx + dy * dy
+        u = np.where(
+            seg_len2 <= 1e-12,
+            0.0,
+            np.clip(((hx - cx0) * dx + (hy - cy0) * dy) / np.where(seg_len2 <= 1e-12, 1.0, seg_len2), 0.0, 1.0),
+        )
+        px = cx0 + u * dx
+        py = cy0 + u * dy
+        dists = np.hypot(hx - px, hy - py)
+        within = dists <= tol[cand]
+        if not np.any(within):
+            return None
+        valid_cand = cand[within]
+        valid_dists = dists[within]
+        # Preserve deterministic lowest-index tie-breaking on equal minimum distance.
+        best_pos = int(np.argmin(valid_dists))
+        min_d = float(valid_dists[best_pos])
+        tied = valid_cand[valid_dists <= min_d + 1e-15]
+        best_idx = int(np.min(idxs[tied])) if tied.size > 1 else int(idxs[valid_cand[best_pos]])
+        return (layer, best_idx)
+
+
 def _hotspot_trace_key(
-    h: Mapping[str, Any], traces: Sequence[TraceSegment] | None
+    h: Mapping[str, Any],
+    traces: Sequence[TraceSegment] | None,
+    *,
+    _lookup: _LayerTraceLookup | None = None,
 ) -> tuple[str, int] | None:
     """Index of the (same-layer) trace segment a hotspot lies on, if any."""
-    if not traces:
+    if not traces and _lookup is None:
         return None
     try:
         hx, hy = float(h["x_mm"]), float(h["y_mm"])
     except (KeyError, TypeError, ValueError):
         return None
     layer = str(h.get("layer") or "")
+    if _lookup is not None:
+        return _lookup.query(layer, hx, hy)
+    assert traces is not None
     best: tuple[float, int] | None = None
     for idx, t in enumerate(traces):
         if t.layer != layer:
@@ -481,6 +579,7 @@ def _merge_nearby_hotspots(
     radius = float(merge_radius_mm)
     kept: list[dict[str, Any]] = []
     by_trace: dict[tuple[str, int], dict[str, Any]] = {}
+    lookup = _LayerTraceLookup(traces) if (traces and radius > 0.0 and hotspots) else None
     for h in hotspots:
         if not include_ok and h.get("severity_level") == "ok":
             continue
@@ -494,7 +593,7 @@ def _merge_nearby_hotspots(
         except (KeyError, TypeError, ValueError):
             kept.append(dict(h))
             continue
-        tkey = _hotspot_trace_key(h, traces)
+        tkey = _hotspot_trace_key(h, traces, _lookup=lookup)
         host = by_trace.get(tkey) if tkey is not None else None
         for k in [] if host is not None else kept:
             if k.get("layer") != h.get("layer"):
@@ -1019,10 +1118,12 @@ def _return_violations(
     patch_res: PatchGenerationResult,
     *,
     thresholds: Any | None = None,
+    rule_overrides: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    eff_crossings = _filter_low_speed_crossings(crossings, rule_overrides)
     fixes = patch_res.return_fixes()
     rp_payload = []
-    for cr in crossings:
+    for cr in eff_crossings:
         mx = 0.5 * (cr.start_mm[0] + cr.end_mm[0])
         my = 0.5 * (cr.start_mm[1] + cr.end_mm[1])
         patch = fixes.get(cr.finding_id)
@@ -1254,10 +1355,25 @@ def _generate_bridge_patches(
     bundle: BoardAnalysisBundle,
     rule_overrides: dict[str, Any] | None = None,
 ) -> PatchGenerationResult:
+    target_bundle = bundle
+    if bundle.return_path_report is not None and _compile_low_speed_net_regex(rule_overrides) is not None:
+        from dataclasses import replace
+
+        filtered_cr = _filter_low_speed_crossings(
+            bundle.return_path_report.crossings, rule_overrides
+        )
+        if len(filtered_cr) != len(bundle.return_path_report.crossings):
+            filtered_rp = replace(
+                bundle.return_path_report,
+                crossings=filtered_cr,
+                total_crossings=len(filtered_cr),
+                passed=(len(filtered_cr) == 0),
+            )
+            target_bundle = replace(bundle, return_path_report=filtered_rp)
     constraints = _bridge_constraints(entry, rule_overrides)
     if constraints is not None:
-        return generate_patches_for_bundle(bundle, constraints=constraints)
-    return generate_patches_for_bundle(bundle)
+        return generate_patches_for_bundle(target_bundle, constraints=constraints)
+    return generate_patches_for_bundle(target_bundle)
 
 
 def _is_widen_patch_dict(item: Mapping[str, Any]) -> bool:

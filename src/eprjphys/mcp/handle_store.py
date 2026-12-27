@@ -65,7 +65,7 @@ class HandleStoreError(ValueError):
         self.message = message
         self.handle = handle
         self.executed = False
-        self.details = dict(details) if details is not None else {}
+        self.details = copy.deepcopy(details) if details is not None else {}
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -77,7 +77,7 @@ class HandleStoreError(ValueError):
         if self.handle is not None:
             out["handle"] = self.handle
         if self.details:
-            out["details"] = dict(self.details)
+            out["details"] = copy.deepcopy(self.details)
         return out
 
 

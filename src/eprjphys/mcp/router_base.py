@@ -5,6 +5,7 @@ or any `routers/*.py` module so runtime type annotations stay concrete classes a
 Cython `.pyd` compilation.
 """
 
+from functools import cached_property
 import inspect
 import re
 from collections.abc import Callable, Mapping
@@ -58,6 +59,15 @@ def _count_positional_params(fn: Callable[..., Any]) -> tuple[int, bool]:
     return positional, has_varargs
 
 
+class _LazySchema:
+    def __init__(self, make):
+        self.make = make
+
+    @cached_property
+    def value(self):
+        return self.make()
+
+
 @dataclass(frozen=True, slots=True)
 class RegisteredTool:
     """Immutable descriptor binding a tool's MCP schema, execution metadata, and handler."""
@@ -77,6 +87,12 @@ class RegisteredTool:
     is_async: bool = False
     handler_arity: int = 1
     handler_has_varargs: bool = False
+
+    def __getattribute__(self, name):
+        value = object.__getattribute__(self, name)
+        if isinstance(value, _LazySchema):
+            return value.value
+        return value
 
     def public_input_schema(
         self, profile: str = STANDARD_PROFILE, *, documented: bool = True
@@ -310,19 +326,20 @@ class DomainRouter:
         resolved_input_schema = (
             dict(input_schema)
             if input_schema is not None
-            else build_tool_input_schema(request_model)
+            else _LazySchema(lambda: build_tool_input_schema(request_model))
         )
         resolved_output_schema = (
             dict(output_schema)
             if output_schema is not None
-            else build_tool_output_schema(
-                response_model,
-                allow_artifact_spill=allow_artifact_spill_in_schema,
-            )
+            else _LazySchema(lambda: build_tool_output_schema(
+                response_model, allow_artifact_spill=allow_artifact_spill_in_schema,
+            ))
         )
 
         for key in offline_fields:
-            if key not in resolved_input_schema.get("properties", {}):
+            schema = (resolved_input_schema.value if isinstance(resolved_input_schema, _LazySchema)
+                      else resolved_input_schema)
+            if key not in schema.get("properties", {}):
                 raise ValueError(f"{full_name}: unknown offline selector {key!r}")
 
         arity, has_varargs = _count_positional_params(handler)
@@ -339,7 +356,8 @@ class DomainRouter:
             request_model=request_model,
             response_model=response_model,
             input_schema=resolved_input_schema,
-            catalog_schema=catalog_input_schema(resolved_input_schema),
+            catalog_schema=(resolved_input_schema if isinstance(resolved_input_schema, _LazySchema)
+                            else catalog_input_schema(resolved_input_schema)),
             output_schema=resolved_output_schema,
             is_async=is_async,
             handler_arity=arity,

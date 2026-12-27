@@ -2,119 +2,117 @@
 
 from __future__ import annotations
 
-from eprjphys.solvers.analytical import (
-    TraceAnalyticalResult,
-    copper_resistivity,
-    ipc2152_approx_current_a,
-    trace_dc_resistance_ohm,
-    trace_ir_drop_and_power,
-    via_barrel_resistance_ohm,
-)
-from eprjphys.solvers.copper_preview import CopperCellEdit
-from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
-from eprjphys.solvers.dc_ir_25d import (
-    CachedDCIRModel,
-    CurrentHotspot,
-    DcIr25DResult,
-    LayerCopperSpec,
-    RoiBcMode,
-    RoiBox,
-    RoiRefinedIrResult,
-    RoiSubmodelResult,
-    TerminalSpec,
-    ViaCurrentResult,
-    ViaSpec,
-    select_hotspot_rois,
-    solve_dc_ir_25d,
-    solve_dc_ir_from_board,
-    solve_roi_refined_ir,
-)
-from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig
-from eprjphys.solvers.electro_thermal import (
-    ElectroThermalResult,
-    solve_coupled_electro_thermal,
-)
-from eprjphys.solvers.field_operator import AdmittancePattern, RebuildRequiredError
-from eprjphys.solvers.field_verification import compare_field_reference, verify_dc_grid
-from eprjphys.solvers.field_whatif import (
-    DcPreview,
-    DcViaStudy,
-    ReturnPreview,
-    ReturnStudy,
-    ReturnSweepPreview,
-)
-from eprjphys.solvers.impedance import (
-    BoardImpedanceReport,
-    DiffPairCheck,
-    ImpedanceTraceCheck,
-    LayerTransmissionGeometry,
-    detect_differential_pairs,
-    edge_coupled_diff_impedance,
-    infer_target_diff_impedance_ohm,
-    microstrip_z0_ohm,
-    propagation_delay_ps,
-    scan_board_impedance,
-    stripline_z0_ohm,
-)
-from eprjphys.solvers.loop_ir import (
-    ComponentLoopDrop,
-    LoopIr25DResult,
-    solve_loop_ir_from_board,
-)
-from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh
-from eprjphys.solvers.pdn_activity import LoopEnvelope
-from eprjphys.solvers.pdn_coupling import CouplingStatus
-from eprjphys.solvers.pdn_multirail import (
-    MultiRailPdnResult,
-    RailLoopResult,
-    RailSolveSpec,
-    device_intents_to_heat_sources,
-    solve_multirail_pdn,
-)
-from eprjphys.solvers.pdn_network import BridgeResult, LdoSpec, ResistiveBridgeSpec
-from eprjphys.solvers.return_path import (
-    BoardReturnPathCrossing,
-    BoardReturnPathReport,
-    ReturnPathCheckResult,
-    ReturnPathIssueKind,
-    SplitCrossing,
-    adjacent_copper_layers,
-    check_trace_return_path,
-    is_high_speed_net,
-    scan_board_return_paths,
-)
-from eprjphys.solvers.roi_refine import (
-    RoiRefinementResult,
-    refine_dc_ir_hotspot_roi,
-)
-from eprjphys.solvers.thermal_25d import (
-    IPC2152_TEST_BOARD_PROPS,
-    IPC2152_TEST_BOARD_THICKNESS_MM,
-    CachedThermalModel,
-    CoupledElectroThermal25DResult,
-    ElectroThermalIteration,
-    HeatSourceSpec,
-    Thermal25DResult,
-    ThermalHotspot,
-    ThermalLayerSpec,
-    ThermalMaterialProps,
-    ThermalViaSpec,
-    extract_device_heat_sources_from_board,
-    ipc2152_natural_convection_h,
-    linearized_radiation_h,
-    solve_coupled_electro_thermal_25d,
-    solve_coupled_electro_thermal_from_board,
-    solve_thermal_25d,
-)
-from eprjphys.solvers.via_check import (
-    ViaAssessment,
-    ViaCheckReport,
-    ViaLoadSpec,
-    check_via_currents,
-    estimate_via_temp_rise_c,
-    via_barrel_area_m2,
-    via_rated_current_a,
-)
+from importlib import import_module
+
+_LAZY_EXPORTS = {
+    "TraceAnalyticalResult": "eprjphys.solvers.analytical",
+    "copper_resistivity": "eprjphys.solvers.analytical",
+    "ipc2152_approx_current_a": "eprjphys.solvers.analytical",
+    "trace_dc_resistance_ohm": "eprjphys.solvers.analytical",
+    "trace_ir_drop_and_power": "eprjphys.solvers.analytical",
+    "via_barrel_resistance_ohm": "eprjphys.solvers.analytical",
+    "CopperCellEdit": "eprjphys.solvers.copper_preview",
+    "DcIrGridResult": "eprjphys.solvers.dc_ir",
+    "solve_dc_ir_grid": "eprjphys.solvers.dc_ir",
+    "CachedDCIRModel": "eprjphys.solvers.dc_ir_25d",
+    "CurrentHotspot": "eprjphys.solvers.dc_ir_25d",
+    "DcIr25DResult": "eprjphys.solvers.dc_ir_25d",
+    "LayerCopperSpec": "eprjphys.solvers.dc_ir_25d",
+    "RoiBcMode": "eprjphys.solvers.dc_ir_25d",
+    "RoiBox": "eprjphys.solvers.dc_ir_25d",
+    "RoiRefinedIrResult": "eprjphys.solvers.dc_ir_25d",
+    "RoiSubmodelResult": "eprjphys.solvers.dc_ir_25d",
+    "TerminalSpec": "eprjphys.solvers.dc_ir_25d",
+    "ViaCurrentResult": "eprjphys.solvers.dc_ir_25d",
+    "ViaSpec": "eprjphys.solvers.dc_ir_25d",
+    "select_hotspot_rois": "eprjphys.solvers.dc_ir_25d",
+    "solve_dc_ir_25d": "eprjphys.solvers.dc_ir_25d",
+    "solve_dc_ir_from_board": "eprjphys.solvers.dc_ir_25d",
+    "solve_roi_refined_ir": "eprjphys.solvers.dc_ir_25d",
+    "ContactCalibration": "eprjphys.solvers.dc_types",
+    "CoupledRoiConfig": "eprjphys.solvers.dc_types",
+    "ElectroThermalResult": "eprjphys.solvers.electro_thermal",
+    "solve_coupled_electro_thermal": "eprjphys.solvers.electro_thermal",
+    "AdmittancePattern": "eprjphys.solvers.field_operator",
+    "RebuildRequiredError": "eprjphys.solvers.field_operator",
+    "compare_field_reference": "eprjphys.solvers.field_verification",
+    "verify_dc_grid": "eprjphys.solvers.field_verification",
+    "DcPreview": "eprjphys.solvers.field_whatif",
+    "DcViaStudy": "eprjphys.solvers.field_whatif",
+    "ReturnPreview": "eprjphys.solvers.field_whatif",
+    "ReturnStudy": "eprjphys.solvers.field_whatif",
+    "ReturnSweepPreview": "eprjphys.solvers.field_whatif",
+    "BoardImpedanceReport": "eprjphys.solvers.impedance",
+    "DiffPairCheck": "eprjphys.solvers.impedance",
+    "ImpedanceTraceCheck": "eprjphys.solvers.impedance",
+    "LayerTransmissionGeometry": "eprjphys.solvers.impedance",
+    "detect_differential_pairs": "eprjphys.solvers.impedance",
+    "edge_coupled_diff_impedance": "eprjphys.solvers.impedance",
+    "infer_target_diff_impedance_ohm": "eprjphys.solvers.impedance",
+    "microstrip_z0_ohm": "eprjphys.solvers.impedance",
+    "propagation_delay_ps": "eprjphys.solvers.impedance",
+    "scan_board_impedance": "eprjphys.solvers.impedance",
+    "stripline_z0_ohm": "eprjphys.solvers.impedance",
+    "ComponentLoopDrop": "eprjphys.solvers.loop_ir",
+    "LoopIr25DResult": "eprjphys.solvers.loop_ir",
+    "solve_loop_ir_from_board": "eprjphys.solvers.loop_ir",
+    "BoardDiscretization": "eprjphys.solvers.mesh_25d",
+    "CopperMesh": "eprjphys.solvers.mesh_25d",
+    "LoopEnvelope": "eprjphys.solvers.pdn_activity",
+    "CouplingStatus": "eprjphys.solvers.pdn_coupling",
+    "MultiRailPdnResult": "eprjphys.solvers.pdn_multirail",
+    "RailLoopResult": "eprjphys.solvers.pdn_multirail",
+    "RailSolveSpec": "eprjphys.solvers.pdn_multirail",
+    "device_intents_to_heat_sources": "eprjphys.solvers.pdn_multirail",
+    "solve_multirail_pdn": "eprjphys.solvers.pdn_multirail",
+    "BridgeResult": "eprjphys.solvers.pdn_network",
+    "LdoSpec": "eprjphys.solvers.pdn_network",
+    "ResistiveBridgeSpec": "eprjphys.solvers.pdn_network",
+    "BoardReturnPathCrossing": "eprjphys.solvers.return_path",
+    "BoardReturnPathReport": "eprjphys.solvers.return_path",
+    "ReturnPathCheckResult": "eprjphys.solvers.return_path",
+    "ReturnPathIssueKind": "eprjphys.solvers.return_path",
+    "SplitCrossing": "eprjphys.solvers.return_path",
+    "adjacent_copper_layers": "eprjphys.solvers.return_path",
+    "check_trace_return_path": "eprjphys.solvers.return_path",
+    "is_high_speed_net": "eprjphys.solvers.return_path",
+    "scan_board_return_paths": "eprjphys.solvers.return_path",
+    "RoiRefinementResult": "eprjphys.solvers.roi_refine",
+    "refine_dc_ir_hotspot_roi": "eprjphys.solvers.roi_refine",
+    "IPC2152_TEST_BOARD_PROPS": "eprjphys.solvers.thermal_25d",
+    "IPC2152_TEST_BOARD_THICKNESS_MM": "eprjphys.solvers.thermal_25d",
+    "CachedThermalModel": "eprjphys.solvers.thermal_25d",
+    "CoupledElectroThermal25DResult": "eprjphys.solvers.thermal_25d",
+    "ElectroThermalIteration": "eprjphys.solvers.thermal_25d",
+    "HeatSourceSpec": "eprjphys.solvers.thermal_25d",
+    "Thermal25DResult": "eprjphys.solvers.thermal_25d",
+    "ThermalHotspot": "eprjphys.solvers.thermal_25d",
+    "ThermalLayerSpec": "eprjphys.solvers.thermal_25d",
+    "ThermalMaterialProps": "eprjphys.solvers.thermal_25d",
+    "ThermalViaSpec": "eprjphys.solvers.thermal_25d",
+    "extract_device_heat_sources_from_board": "eprjphys.solvers.thermal_25d",
+    "ipc2152_natural_convection_h": "eprjphys.solvers.thermal_25d",
+    "linearized_radiation_h": "eprjphys.solvers.thermal_25d",
+    "solve_coupled_electro_thermal_25d": "eprjphys.solvers.thermal_25d",
+    "solve_coupled_electro_thermal_from_board": "eprjphys.solvers.thermal_25d",
+    "solve_thermal_25d": "eprjphys.solvers.thermal_25d",
+    "ViaAssessment": "eprjphys.solvers.via_check",
+    "ViaCheckReport": "eprjphys.solvers.via_check",
+    "ViaLoadSpec": "eprjphys.solvers.via_check",
+    "check_via_currents": "eprjphys.solvers.via_check",
+    "estimate_via_temp_rise_c": "eprjphys.solvers.via_check",
+    "via_barrel_area_m2": "eprjphys.solvers.via_check",
+    "via_rated_current_a": "eprjphys.solvers.via_check",
+}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        value = getattr(import_module(_LAZY_EXPORTS[name]), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(name)
+
 
 __all__ = [
     "compare_field_reference",

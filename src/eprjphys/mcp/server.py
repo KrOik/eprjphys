@@ -10,7 +10,8 @@ from mcp_types import JSONRPCRequest
 from mcp_types.jsonrpc import INVALID_PARAMS, ErrorData, JSONRPCError
 
 from eprjphys.mcp.arguments import add_stdio_options, resolve_dynamic
-from eprjphys.mcp.asgi_host import McpAsgiHost, validate_client_info
+from eprjphys.mcp.asgi_host import McpAsgiHost
+from eprjphys.mcp.constants import validate_client_info
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     STANDARD_PROFILE,

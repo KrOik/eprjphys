@@ -413,6 +413,7 @@ def _inspect_board_bytes(
         workspace_info = _sync_managed_workspace(
             raw_bytes,
             safe_name,
+            parsed_board=board,
             project_uuid=project_uuid or entry.project_uuid,
             document_uuid=document_uuid,
             project_name=project_name or entry.project_name,
@@ -513,8 +514,6 @@ def _inspect_board_bytes(
     )
     if git_rev is None and entry.managed_workspace_root:
         git_rev = _fast_detect_git_revision(entry.managed_workspace_root)
-    if git_rev is None and not large_assessment.is_large:
-        git_rev = _fast_detect_git_revision(Path.cwd())
     if git_rev is not None:
         payload["git_revision"] = git_rev
     entry.last_inspect_payload = dict(payload)

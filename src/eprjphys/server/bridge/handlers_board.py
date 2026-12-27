@@ -783,20 +783,32 @@ class _BoardHandlersMixin:
         coalesce = bool(data.get("coalesce", False))
         use_cache = bool(data.get("use_cache", False))
         cached_board = self.server.board_cache.get(str(data.get("board_token", "")))
-        if (
-            use_worker
-            and "use_worker" not in data
-            and data.get("coupled")
-            and (
-                data.get("device_thermal_overrides") is not None
-                or data.get("devices") is not None
-                or data.get("thermal_env") is not None
-                or data.get("convection") is not None
-                or data.get("airflow_m_per_s") is not None
-                or (cached_board is not None and cached_board.intent.thermal_env is not None)
+        if use_worker and "use_worker" not in data:
+            requires_local_geometry = (
+                bool(data.get("include_loop_gnd"))
+                or bool(data.get("roi_zoom"))
+                or bool(data.get("calibrate_vias"))
+                or str(data.get("roi_bc_mode") or "flux_matched").strip() != "flux_matched"
+                or data.get("port_radius_mm") is not None
+                or data.get("roi_dx_mm") is not None
             )
-        ):
-            use_worker = False
+            use_worker = not (
+                requires_local_geometry
+                or (
+                    data.get("coupled")
+                    and (
+                        data.get("device_thermal_overrides") is not None
+                        or data.get("devices") is not None
+                        or data.get("thermal_env") is not None
+                        or data.get("convection") is not None
+                        or data.get("airflow_m_per_s") is not None
+                        or (
+                            cached_board is not None
+                            and cached_board.intent.thermal_env is not None
+                        )
+                    )
+                )
+            )
         try:
             dx_for_gate = float(data.get("dx_mm", 0.5))
             if not math.isfinite(dx_for_gate) or dx_for_gate <= 0.0:
@@ -809,7 +821,14 @@ class _BoardHandlersMixin:
             dx_mm=dx_for_gate,
         )
 
-        def _run_analysis(*, probe=False, stream=None, worker_preview=False):
+        def _run_analysis(
+            *,
+            probe=False,
+            stream=None,
+            worker_preview=False,
+            prepared_board=None,
+            precomputed_safe_current=None,
+        ):
             if use_worker and not probe:
                 worker_data = (
                     {**data, "coupled": False, "skip_board_audits": True}
@@ -821,12 +840,15 @@ class _BoardHandlersMixin:
                         self.server.board_cache,
                         worker_data,
                         solver_runner=self.server.solver_runner,
+                        return_path_cache=self.server.return_path_cache,
                         impedance_cache=self.server.impedance_cache,
                         layout_audit_cache=self.server.layout_audit_cache,
+                        prepared_board=prepared_board,
+                        precomputed_safe_current=precomputed_safe_current,
                     ),
                     {},
                 )
-            return _analyze_cached_board_with_headers(
+            result, headers = _analyze_cached_board_with_headers(
                 self.server.board_cache,
                 data,
                 analysis_cache=None if use_worker else self.server.analysis_cache,
@@ -839,6 +861,20 @@ class _BoardHandlersMixin:
                 key_lock_getter=self.server.get_key_lock,
                 seal=False,
             )
+            # A requested, open return is different from a loop that was never solved.
+            # Preserve its explicit null in the wire summary without changing cached results.
+            loop = result.get("loop_ir")
+            summary = result.get("summary")
+            if (
+                isinstance(loop, dict)
+                and loop.get("gnd_return_open") is True
+                and "loop_drop_mv" in loop
+                and loop["loop_drop_mv"] is None
+                and isinstance(summary, dict)
+                and "loop_drop_mv" not in summary
+            ):
+                result = {**result, "summary": {**summary, "loop_drop_mv": None}}
+            return result, headers
 
         coord_key: str | None = None
         if coalesce or use_cache:
@@ -931,11 +967,27 @@ class _BoardHandlersMixin:
                     def _compute(job):
                         stream = _AnalysisStream(job, prog_top_n, entry=entry)
                         if use_worker:
+                            from eprjphys.solvers.plugin_contract import board_geometry_to_dict
+                            from eprjphys.solvers.worker_frame import PreparedBoard
+
                             # Never silently downgrade an isolated solve to in-process.
                             with self.server.solve_semaphore:
                                 stream.begin("grid_roles")
+                                eff_board = entry.board
+                                if entry.intent.stackup_preset:
+                                    eff_board = apply_stackup_preset(
+                                        eff_board, entry.intent.stackup_preset
+                                    )
+                                shared_prepared = PreparedBoard(board_geometry_to_dict(eff_board))
+                                cached_env = None
                                 if data.get("coupled"):
-                                    cold, _ = _run_analysis(worker_preview=True)
+                                    cold, _ = _run_analysis(
+                                        worker_preview=True,
+                                        prepared_board=shared_prepared,
+                                    )
+                                    cached_env = cold.get("summary", {}).get(
+                                        "safe_current_envelope"
+                                    )
                                     # Only the preview suppressed board audits. A
                                     # shallow summary merge cannot later delete keys.
                                     if not data.get("skip_board_audits"):
@@ -947,7 +999,10 @@ class _BoardHandlersMixin:
                                     ):
                                         stream.publish(name, cold)
                                     stream.begin("thermal_coupled")
-                                result, _ = _run_analysis()
+                                result, _ = _run_analysis(
+                                    prepared_board=shared_prepared,
+                                    precomputed_safe_current=cached_env,
+                                )
                             job.check()
                             self.server.analysis_cache.put(
                                 worker_key,
@@ -1466,15 +1521,31 @@ class _BoardHandlersMixin:
 
         geometry_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
         entry.geometry_hash = geometry_hash
-        perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board)
+        raw_preset = data.get("stackup_preset")
+        eff_preset = (
+            str(raw_preset).strip()
+            if isinstance(raw_preset, str) and raw_preset.strip()
+            else (entry.intent.stackup_preset if entry.intent else None)
+        )
+        eff_board = (
+            apply_stackup_preset(entry.board, eff_preset)
+            if eff_preset and entry.board.stackup_preset != eff_preset
+            else entry.board
+        )
+        imp_geom_key = (
+            f"{geometry_hash}:{canonical_json_fingerprint(eff_preset)}"
+            if eff_preset
+            else geometry_hash
+        )
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, eff_board)
 
         with (
             self._maybe_enforce_session_routing(data),
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
             report, cache_hit = _scan_board_impedance_cached(
-                entry.board,
-                geometry_hash,
+                eff_board,
+                imp_geom_key,
                 impedance_cache=self.server.impedance_cache,
                 nets=nets,
                 default_er=default_er,

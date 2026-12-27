@@ -95,7 +95,16 @@ class _BridgeRequestHandler(
     BaseHTTPRequestHandler,
 ):
     server: BridgeServer
-    # Limit idle socket I/O, not computation time or long-lived MCP streams.
+    protocol_version = "HTTP/1.1"
+    timeout = 15
+    disable_nagle_algorithm = True
+
+    def handle_one_request(self):
+        self._body_consumed = False
+        self._last_http_status = None
+        super().handle_one_request()
+
+
     post_io_timeout_s = 60.0
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -237,7 +246,9 @@ class _BridgeRequestHandler(
             if chunk_size == 0:
                 while True:
                     trailer = self.rfile.readline(65536)
-                    if not trailer or trailer in (b"\r\n", b"\n"):
+                    if not trailer or not trailer.endswith(b"\n"):
+                        raise BridgeValidationError("Incomplete chunk trailer.")
+                    if trailer in (b"\r\n", b"\n"):
                         break
                 break
             total += chunk_size
@@ -256,10 +267,16 @@ class _BridgeRequestHandler(
 
     def _read_body(self) -> bytes:
         try:
-            return self._read_body_bytes()
+            body = self._read_body_bytes()
+            self._body_consumed = True
+            return body
         except TimeoutError as exc:
             self.close_connection = True
             raise BridgeValidationError("Request body timed out.") from exc
+        except (BridgeValidationError, OverflowError):
+            # Framing failed; never reuse a connection with unread body bytes.
+            self.close_connection = True
+            raise
 
     def _read_body_bytes(self) -> bytes:
         transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
@@ -528,6 +545,17 @@ class _BridgeRequestHandler(
         if b"x-content-type-options" not in headers:
             self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Pragma", "no-cache")
+        # Never interpret an unread or ambiguous body as the next request.
+        if getattr(self, "headers", None) is not None:
+            lengths = self.headers.get_all("Content-Length", [])
+            transfer = self.headers.get("Transfer-Encoding")
+            if ((not self._body_consumed and (transfer or any(n != "0" for n in lengths)))
+                    or len(lengths) > 1 or (transfer and lengths)):
+                self.close_connection = True
+        if b"content-length" not in headers and b"transfer-encoding" not in headers:
+            self.close_connection = True
+        if self.close_connection and b"connection" not in headers:
+            self.send_header("Connection", "close")
         super().end_headers()
 
     def _resolve_request_vault_key(self) -> bytes:

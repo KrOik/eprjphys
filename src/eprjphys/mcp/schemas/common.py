@@ -5,6 +5,8 @@ or any sibling `schemas/*.py` module so runtime type annotations stay concrete c
 after Cython `.pyd` compilation.
 """
 
+from copy import deepcopy
+from functools import lru_cache
 import base64
 import binascii
 import json
@@ -282,6 +284,7 @@ def _compact_schema(node: dict[str, Any], *, output: bool = False) -> None:
         node["enum"] = [*value["enum"], None]
 
 
+@lru_cache(maxsize=512)
 def _wire_schema(model_cls: type[BaseModel], *, output: bool) -> dict[str, Any]:
     # Pydantic generates a fresh graph. Do this once at registration, never per list call.
     schema = model_cls.model_json_schema(by_alias=True)
@@ -299,7 +302,7 @@ def build_tool_input_schema(model_cls: type[BaseModel] | None) -> dict[str, Any]
     """Expose the validation constraints, defaults and per-argument help."""
     if model_cls is None:
         return {"type": "object", "properties": {}}
-    schema = _wire_schema(model_cls, output=False)
+    schema = deepcopy(_wire_schema(model_cls, output=False))
     if issubclass(model_cls, BoardSourceMixin):
         model_cls.describe_sources(schema)
     return schema
@@ -323,7 +326,7 @@ def build_tool_output_schema(
     """
     if model_cls is None:
         return None
-    schema = _wire_schema(model_cls, output=True)
+    schema = deepcopy(_wire_schema(model_cls, output=True))
     if not allow_artifact_spill:
         return schema
 

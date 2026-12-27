@@ -22,6 +22,7 @@ import codecs
 import contextlib
 import importlib
 import json
+import os
 import re
 import sys
 from typing import TYPE_CHECKING, Any
@@ -34,7 +35,7 @@ from eprjphys.solvers.plugin_contract import (
     serialize_solver_result,
 )
 
-from .worker_frame import read_worker_input
+from .worker_frame import read_persistent_input, read_worker_input, write_persistent_frame
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -95,14 +96,19 @@ def _encode_envelope(envelope: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
-def _make_error_envelope(error: str, error_code: str) -> bytes:
+def _make_error_envelope(
+    error: str, error_code: str, *, fatal_worker: bool = False
+) -> bytes:
     msg = error.strip() if isinstance(error, str) and error.strip() else "Solver worker failed."
     code = (
         error_code.strip()
         if isinstance(error_code, str) and error_code.strip()
         else "SOLVER_WORKER_ERROR"
     )
-    return _encode_envelope({"ok": False, "error": msg, "error_code": code})
+    env: dict[str, Any] = {"ok": False, "error": msg, "error_code": code}
+    if fatal_worker:
+        env["fatal_worker"] = True
+    return _encode_envelope(env)
 
 
 def execute_worker_bytes(
@@ -214,7 +220,67 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Optional dotted module exposing register_plugins(registry).",
     )
     parser.add_argument("--shared-input", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--persistent", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
+
+
+def _run_persistent_loop(
+    registry: SolverPluginRegistry,
+    *,
+    max_in: int,
+    max_out: int,
+    plugin_modules: Sequence[str],
+) -> int:
+    """Serve multiple framed solver requests on a dedicated protocol fd while redirecting stdout."""
+    proto_in = sys.stdin.buffer
+    proto_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    try:
+        plugin_err_bytes: bytes | None = None
+        if plugin_modules:
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    _load_extra_plugins(registry, plugin_modules)
+            except PluginError as exc:
+                plugin_err_bytes = _make_error_envelope(
+                    str(exc), exc.error_code, fatal_worker=True
+                )
+            except Exception as exc:
+                plugin_err_bytes = _make_error_envelope(
+                    f"{type(exc).__name__}: {exc}",
+                    "SOLVER_WORKER_ERROR",
+                    fatal_worker=True,
+                )
+
+        while True:
+            with read_persistent_input(proto_in, max_in) as raw:
+                if raw is None:
+                    return 0
+                if plugin_err_bytes is not None:
+                    out_bytes = plugin_err_bytes
+                else:
+                    try:
+                        out_bytes = execute_worker_bytes(
+                            raw,
+                            registry=registry,
+                            max_input_bytes=max_in,
+                            max_output_bytes=max_out,
+                        )
+                    except PluginError as exc:
+                        out_bytes = _make_error_envelope(str(exc), exc.error_code)
+                    except Exception as exc:
+                        out_bytes = _make_error_envelope(
+                            f"{type(exc).__name__}: {exc}",
+                            "SOLVER_WORKER_ERROR",
+                        )
+            write_persistent_frame(proto_out, out_bytes)
+            if plugin_err_bytes is not None:
+                return 0
+    except (EOFError, BrokenPipeError):
+        return 0
+    finally:
+        with contextlib.suppress(OSError):
+            proto_out.close()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -227,6 +293,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     max_out = max(1, int(args.max_output_bytes))
 
     registry = create_default_solver_registry()
+    if args.persistent:
+        return _run_persistent_loop(
+            registry,
+            max_in=max_in,
+            max_out=max_out,
+            plugin_modules=args.plugin_module,
+        )
+
     try:
         if args.plugin_module:
             with contextlib.redirect_stdout(sys.stderr):

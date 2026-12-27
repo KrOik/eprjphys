@@ -28,21 +28,19 @@ from mcp.server.streamable_http_manager import (
     StreamableHTTPSessionManager,
 )
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp_types import CLIENT_INFO_META_KEY
 from mcp_types.version import SUPPORTED_PROTOCOL_VERSIONS
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
-from eprjphys.mcp.context import PCB_PROBES_PROFILE
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
 from eprjphys.server.build_info import get_abi_fingerprint
 
-DEFAULT_MCP_PATH: str = "/mcp"
-DEFAULT_DYNAMIC_MCP_PATH: str = "/mcp/dynamic"
-DEFAULT_STATIC_MCP_PATH: str = "/mcp/static"
-DEFAULT_PCB_PROBES_PATH: str = "/mcp/pcb-probes"
+from eprjphys.mcp.constants import (
+    DEFAULT_MCP_PATH, DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_STATIC_MCP_PATH,
+    DEFAULT_PCB_PROBES_PATH, PCB_PROBES_PROFILE, validate_client_info,
+)
 
 ALLOWED_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -60,26 +58,6 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 )
 
 
-def validate_client_info(method: str, params: Any) -> tuple[str, str] | None:
-    """Check initialize identity and optional per-request MCP client metadata."""
-    params = params if isinstance(params, Mapping) else {}
-    meta = params.get("_meta")
-    if method == "initialize":
-        info = params.get("clientInfo")
-    elif isinstance(meta, Mapping) and CLIENT_INFO_META_KEY in meta:
-        info = meta[CLIENT_INFO_META_KEY]
-    else:
-        return None
-    if isinstance(info, Mapping):
-        name, version = info.get("name"), info.get("version")
-        if all(
-            isinstance(v, str) and v.strip() and v.isprintable() and len(v) <= 256
-            for v in (name, version)
-        ):
-            return name, version
-    raise ValueError(
-        "MCP clientInfo requires a nonempty printable name and version (max 256 characters)."
-    )
 
 
 def is_mcp_origin_allowed(origin: str | None) -> bool:
@@ -789,7 +767,8 @@ class McpAsgiHost:
         headers: list[tuple[str, str]],
         body: bytes,
     ) -> None:
-        handler.close_connection = True
+        if status_code >= 400:
+            handler.close_connection = True
         try:
             handler.send_response(status_code)
             for k, v in headers:
@@ -799,7 +778,8 @@ class McpAsgiHost:
                 handler.send_header(k, v)
             effective_body = b"" if status_code in (204, 304) else body
             handler.send_header("Content-Length", str(len(effective_body)))
-            handler.send_header("Connection", "close")
+            if handler.close_connection:
+                handler.send_header("Connection", "close")
             handler.end_headers()
             if effective_body:
                 handler.wfile.write(effective_body)

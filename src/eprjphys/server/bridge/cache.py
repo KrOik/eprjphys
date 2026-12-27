@@ -274,6 +274,24 @@ class CachedBoardEntry:
         preset = (intent or self.intent).stackup_preset
         return self.get_discretization(dx_mm, limit, preset=preset)
 
+    def invalidate_intent_caches(self) -> None:
+        """Clear intent-dependent rail solves, study caches, and port/mounting caches."""
+        self.last_bundles.clear()
+        self.last_patches.clear()
+        self.port_cache = GndPortCache()
+        self.mountings = MountingCache()
+        self.channels = ChannelCache()
+        self.layout_review = LayoutCache()
+        with self._rail_cache_lock:
+            self.rail_solves.clear()
+            self.rail_scan_cache.clear()
+            self.rp_violations_cache.clear()
+            self.last_rp_crossings = []
+            self.impedance_summary_cache.clear()
+        with self.study_lock:
+            self.dc_via_studies.clear()
+            self.return_studies.clear()
+
     def clear_operators(self) -> int:
         self.port_cache = GndPortCache()
         self.mountings = MountingCache()

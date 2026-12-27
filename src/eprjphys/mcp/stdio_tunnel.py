@@ -11,13 +11,16 @@ Transport flow:
    `mcp.client.streamable_http.streamable_http_client`.
 """
 
+from __future__ import annotations
+
 import codecs
 import io
 import os
 import secrets
+import stat
 import sys
 import threading
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -26,35 +29,33 @@ from typing import Any
 import anyio
 import anyio.from_thread
 import httpx2
-from mcp.client.streamable_http import streamable_http_client
-from mcp.server.stdio import stdio_server
-from mcp.shared.inbound import (
-    MCP_METHOD_HEADER,
-    MCP_NAME_HEADER,
-    MCP_PROTOCOL_VERSION_HEADER,
-    NAME_BEARING_METHODS,
-    encode_header_value,
-)
-from mcp.shared.message import ClientMessageMetadata, SessionMessage
-from mcp_types import JSONRPCRequest, JSONRPCResponse, RequestId
-from mcp_types.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, ErrorData, JSONRPCError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mcp_types import JSONRPCRequest
 
 from eprjphys.mcp.arguments import resolve_dynamic
-from eprjphys.mcp.asgi_host import (
-    DEFAULT_DYNAMIC_MCP_PATH,
-    DEFAULT_MCP_PATH,
-    DEFAULT_PCB_PROBES_PATH,
-    DEFAULT_STATIC_MCP_PATH,
+from eprjphys.mcp.constants import (
+    DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_MCP_PATH, DEFAULT_PCB_PROBES_PATH,
+    DEFAULT_STATIC_MCP_PATH, DISPATCH_NAMES, PCB_PROBES_PROFILE, STANDARD_PROFILE,
     validate_client_info,
 )
-from eprjphys.mcp.context import PCB_PROBES_PROFILE, STANDARD_PROFILE
-from eprjphys.mcp.dispatch import DISPATCH_NAMES
 from eprjphys.server import daemon
 from eprjphys.server.build_info import get_abi_fingerprint
 
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 15.0
 DEFAULT_HTTP_CONNECT_TIMEOUT_S: float = 30.0
 DEFAULT_HTTP_SSE_READ_TIMEOUT_S: float = 300.0
+def stdio_server(*args, **kwargs):
+    from mcp.server.stdio import stdio_server as create
+    return create(*args, **kwargs)
+
+
+def streamable_http_client(*args, **kwargs):
+    from mcp.client.streamable_http import streamable_http_client as create
+    return create(*args, **kwargs)
+
+
 _SDK_STDIO_SERVER = stdio_server
 
 
@@ -80,6 +81,43 @@ def _stdin_fileno() -> int | None:
         return sys.stdin.buffer.fileno()
     except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
         return None
+
+
+def _stdin_chunks(fd: int, stopped: threading.Event) -> Iterator[bytes]:
+    """Yield input without leaving an idle pipe read blocked after relay shutdown."""
+    limit = 65536
+    if stat.S_ISFIFO(os.fstat(fd).st_mode):
+        if os.name == "nt":
+            import _winapi
+            import msvcrt
+
+            # Reading only the reported byte count must not block on CRT text-mode
+            # CRLF lookahead. Newline normalization is done by the line decoder.
+            msvcrt.setmode(fd, os.O_BINARY)
+            handle = msvcrt.get_osfhandle(fd)
+            while not stopped.is_set():
+                try:
+                    available, _ = _winapi.PeekNamedPipe(handle, 0)
+                except BrokenPipeError:
+                    yield b""
+                    return
+                if available:
+                    yield os.read(fd, min(available, limit))
+                else:
+                    stopped.wait(0.05)
+            return
+
+        import selectors
+
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            while not stopped.is_set():
+                if selector.select(0.05):
+                    yield os.read(fd, limit)
+        return
+
+    while not stopped.is_set():
+        yield os.read(fd, limit)
 
 
 @asynccontextmanager
@@ -117,11 +155,7 @@ async def _cancellable_process_stdin(
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             buf = ""
             try:
-                while not stop_event.is_set():
-                    try:
-                        chunk = os.read(wire_fd, 65536)
-                    except OSError:
-                        break
+                for chunk in _stdin_chunks(wire_fd, stop_event):
                     if not chunk:
                         tail = decoder.decode(b"", final=True)
                         buf += tail
@@ -142,6 +176,8 @@ async def _cancellable_process_stdin(
                             portal.call(send_stream.send, line)
                         except Exception:
                             return
+            except OSError:
+                pass  # Disconnected or invalid process input.
             finally:
                 with suppress(Exception):
                     portal.call(send_stream.aclose)
@@ -153,7 +189,11 @@ async def _cancellable_process_stdin(
             name="eprjphys-mcp-stdio-stdin",
             daemon=True,
         )
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            os.close(wire_fd)
+            raise
         try:
             yield recv_stream
         finally:
@@ -251,6 +291,8 @@ def _anchor_client_relative_paths(msg: JSONRPCRequest, client_cwd: Path) -> JSON
         return msg
     new_params = dict(msg.params)
     new_params["arguments"] = {**outer, "arguments": updated_args} if via else updated_args
+    from mcp_types import JSONRPCRequest
+
     return JSONRPCRequest(jsonrpc="2.0", id=msg.id, method=msg.method, params=new_params)
 
 
@@ -329,6 +371,14 @@ async def run_stdio_tunnel_async(
     extra_headers: Mapping[str, str] | None = None,
 ) -> int:
     """Run the bidirectional `stdio` <-> Streamable HTTP relay until `stdin` closes."""
+    from mcp.shared.inbound import (
+        MCP_METHOD_HEADER, MCP_NAME_HEADER, MCP_PROTOCOL_VERSION_HEADER,
+        NAME_BEARING_METHODS, encode_header_value,
+    )
+    from mcp.shared.message import ClientMessageMetadata, SessionMessage
+    from mcp_types import JSONRPCRequest, JSONRPCResponse, RequestId
+    from mcp_types.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, ErrorData, JSONRPCError
+
     cfg = daemon_config if daemon_config is not None else daemon.DaemonConfig(host=host, port=port)
     if profile not in (STANDARD_PROFILE, PCB_PROBES_PROFILE):
         raise ValueError(f"Unknown MCP profile: {profile!r}")

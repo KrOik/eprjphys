@@ -8,6 +8,9 @@ Provides:
 - `run_telemetry_summary` / `run_telemetry_privacy`
 """
 
+import time
+from copy import deepcopy
+from functools import lru_cache
 import contextlib
 import importlib
 import importlib.util
@@ -113,9 +116,15 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=4)
+def _doctor_probe(probe, verify_browser, period):
+    return probe(verify_browser=verify_browser)
+
+
 def run_kit_preflight(*, verify_browser: bool = False) -> dict[str, Any]:
     """Execute `eprjphys_kit_doctor` solver, browser, and CLI availability check."""
-    return {"ok": True, **run_doctor(verify_browser=verify_browser)}
+    report = _doctor_probe(run_doctor, verify_browser, int(time.monotonic() // 30))
+    return {"ok": True, **deepcopy(report)}
 
 
 def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:

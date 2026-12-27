@@ -230,6 +230,7 @@ class BridgeServer(ThreadingHTTPServer):
         # numerical imports. Share the scheduler deadline across all stages
         # instead of giving the coupled solve the standalone plugin's 10 s.
         board_timeout_ms = int(self.scheduler.default_run_timeout_s * 1000)
+        self._owns_solver_runner: bool = solver_runner is None
         self.solver_runner: TerminableSolverRunner = (
             solver_runner if solver_runner is not None else TerminableSolverRunner(
                 # Scheduler owns live admission, including mixed-mode requests.
@@ -583,6 +584,9 @@ class BridgeServer(ThreadingHTTPServer):
                 self.mcp_host.close()
         for job in self.progressive_jobs.cancel_all():
             self.scheduler.cancel(job.owner, job.scheduler_id)
+        if getattr(self, "_owns_solver_runner", False) and hasattr(self.solver_runner, "shutdown"):
+            with contextlib.suppress(Exception):
+                self.solver_runner.shutdown()
         self._flush_result_caches()
         if hasattr(self, "runtime"):
             self.runtime.close()
@@ -651,13 +655,17 @@ class BridgeServer(ThreadingHTTPServer):
             active_http = len(self._active_request_tokens)
         with self._ci_jobs_lock:
             async_ci = sum(j.get("status") == "running" for j in self.ci_jobs.values())
-        jobs = self.scheduler.snapshot()
+        jobs_total = self.scheduler.counts()[2]
         return (
             max(
-                admitted, active_http, jobs["running"] + jobs["queued"],
-                getattr(self.solver_runner, "active_workers", 0), self.coordinator.pending_count,
+                admitted,
+                active_http,
+                jobs_total,
+                getattr(self.solver_runner, "active_workers", 0),
+                self.coordinator.pending_count,
             )
-            + async_ci + self.lease_manager.pending_count()
+            + async_ci
+            + self.lease_manager.pending_count()
         )
 
     def is_busy_for_upgrade(self) -> bool:

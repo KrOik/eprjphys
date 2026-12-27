@@ -6,6 +6,7 @@ in-process fallback when worker startup, validation, or execution fails.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import ctypes
 import importlib.util
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +36,12 @@ from eprjphys.core.telemetry import (
     get_telemetry_tracker,
 )
 
-from .worker_frame import request_parts, worker_input
+from .worker_frame import (
+    read_persistent_response,
+    request_parts,
+    worker_input,
+    write_persistent_frame,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -46,8 +53,59 @@ DEFAULT_WORKER_TIMEOUT_MS: int = 10_000
 MIN_WORKER_TIMEOUT_MS: int = 1
 MAX_WORKER_TIMEOUT_MS: int = 15_000
 DEFAULT_MEMORY_LIMIT_MB: int = 1024
+DEFAULT_WORKER_IDLE_TIMEOUT_S: float = 45.0
 
 _WORKER_MODULE = "eprjphys.solvers.worker_entry"
+_STDLIB_POPEN = subprocess.Popen
+_LIVE_RUNNERS: weakref.WeakSet[TerminableSolverRunner] = weakref.WeakSet()
+
+
+def _shutdown_all_runners() -> None:
+    for runner in list(_LIVE_RUNNERS):
+        with contextlib.suppress(Exception):
+            runner.shutdown()
+
+
+atexit.register(_shutdown_all_runners)
+
+
+class _PersistentWorkerSlot:
+    """One leased warm `worker_entry --persistent` subprocess with its Job Object."""
+
+    __slots__ = ("proc", "job_guard", "spec_key", "last_used")
+
+    def __init__(
+        self,
+        proc: subprocess.Popen[bytes],
+        job_guard: _Win32JobGuard | None,
+        spec_key: tuple[Any, ...],
+    ) -> None:
+        self.proc = proc
+        self.job_guard = job_guard
+        self.spec_key = spec_key
+        self.last_used = time.monotonic()
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def kill_and_close(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                if self.job_guard is not None:
+                    self.job_guard.terminate()
+                with contextlib.suppress(OSError):
+                    self.proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                self.proc.wait(timeout=3.0)
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                if self.proc.stdin is not None:
+                    self.proc.stdin.close()
+            with contextlib.suppress(OSError, ValueError):
+                if self.proc.stdout is not None:
+                    self.proc.stdout.close()
+            if self.job_guard is not None:
+                self.job_guard.close()
 
 
 class SolverWorkerError(RuntimeError):
@@ -280,7 +338,8 @@ def _parse_worker_envelope(stdout_bytes: bytes, max_output_bytes: int) -> Any:
         if isinstance(error_code, str) and error_code.strip()
         else "SOLVER_WORKER_ERROR"
     )
-    raise SolverWorkerError(error_msg, error_code=resolved_code)
+    details = {"fatal_worker": True} if envelope.get("fatal_worker") is True else None
+    raise SolverWorkerError(error_msg, error_code=resolved_code, details=details)
 
 
 current_cancel = ContextVar("current_cancel", default=None)
@@ -311,6 +370,8 @@ class TerminableSolverRunner:
         worker_module: str = _WORKER_MODULE,
         plugin_modules: Sequence[str] = (),
         extra_env: Mapping[str, str] | None = None,
+        persistent: bool = True,
+        idle_timeout_s: float = DEFAULT_WORKER_IDLE_TIMEOUT_S,
     ) -> None:
         if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
             raise ValueError("max_workers must be a positive integer.")
@@ -348,14 +409,71 @@ class TerminableSolverRunner:
         self.worker_module = worker_module
         self.plugin_modules = tuple(plugin_modules)
         self.extra_env = dict(extra_env) if extra_env is not None else {}
+        self.persistent = bool(persistent)
+        self.idle_timeout_s = max(0.0, float(idle_timeout_s))
 
         self._lock = threading.Lock()
         self._active_workers = 0
+        self._idle_pool: list[_PersistentWorkerSlot] = []
+        self._reaper: threading.Timer | None = None
+        self._generation = 0
+        _LIVE_RUNNERS.add(self)
 
     @property
     def active_workers(self) -> int:
         with self._lock:
             return self._active_workers
+
+    @property
+    def idle_workers(self) -> int:
+        with self._lock:
+            return len(self._idle_pool)
+
+    def _cancel_reaper_locked(self) -> None:
+        timer, self._reaper = self._reaper, None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_reaper_locked(self) -> None:
+        self._cancel_reaper_locked()
+        if self.idle_timeout_s <= 0.0 or not self._idle_pool:
+            return
+        gen = self._generation
+        oldest = min(s.last_used for s in self._idle_pool)
+        delay = max(0.05, self.idle_timeout_s - (time.monotonic() - oldest))
+        timer = threading.Timer(delay, self._reap_if_idle, args=(gen,))
+        timer.daemon = True
+        timer.name = "eprjphys-solver-worker-reaper"
+        self._reaper = timer
+        timer.start()
+
+    def _reap_if_idle(self, expected_gen: int) -> None:
+        stale: list[_PersistentWorkerSlot] = []
+        with self._lock:
+            if self._generation != expected_gen and not self._idle_pool:
+                return
+            now = time.monotonic()
+            kept: list[_PersistentWorkerSlot] = []
+            for slot in self._idle_pool:
+                if not slot.alive() or (now - slot.last_used + 1e-3 >= self.idle_timeout_s):
+                    stale.append(slot)
+                else:
+                    kept.append(slot)
+            self._idle_pool = kept
+            self._generation += 1
+            if self._idle_pool:
+                self._arm_reaper_locked()
+        for slot in stale:
+            slot.kill_and_close()
+
+    def shutdown(self) -> None:
+        """Terminate all idle persistent solver workers immediately."""
+        with self._lock:
+            self._cancel_reaper_locked()
+            self._generation += 1
+            slots, self._idle_pool = self._idle_pool, []
+        for slot in slots:
+            slot.kill_and_close()
 
     def _verify_worker_packaged(self) -> None:
         if importlib.util.find_spec(self.worker_module) is None:
@@ -363,6 +481,229 @@ class TerminableSolverRunner:
                 f"Isolated solver worker module {self.worker_module!r} is not available.",
                 error_code="SOLVER_WORKER_NOT_PACKAGED",
             )
+
+    def _can_use_persistent(self) -> bool:
+        return (
+            self.persistent
+            and self.worker_module == _WORKER_MODULE
+            and subprocess.Popen is _STDLIB_POPEN
+        )
+
+    def _acquire_persistent_slot_locked(
+        self, spec_key: tuple[Any, ...]
+    ) -> tuple[_PersistentWorkerSlot | None, list[_PersistentWorkerSlot]]:
+        stale: list[_PersistentWorkerSlot] = []
+        matched: _PersistentWorkerSlot | None = None
+        kept: list[_PersistentWorkerSlot] = []
+        for slot in reversed(self._idle_pool):
+            if not slot.alive():
+                stale.append(slot)
+            elif matched is None and slot.spec_key == spec_key:
+                matched = slot
+            else:
+                kept.append(slot)
+        kept.reverse()
+        self._idle_pool = kept
+        return matched, stale
+
+    def _return_persistent_slot(
+        self, slot: _PersistentWorkerSlot, eff_max_workers: int
+    ) -> None:
+        evicted: list[_PersistentWorkerSlot] = []
+        if not slot.alive():
+            slot.kill_and_close()
+            return
+        slot.last_used = time.monotonic()
+        with self._lock:
+            self._idle_pool.append(slot)
+            while len(self._idle_pool) > eff_max_workers:
+                evicted.append(self._idle_pool.pop(0))
+            self._generation += 1
+            self._arm_reaper_locked()
+        for old in evicted:
+            old.kill_and_close()
+
+    def _run_persistent_call(
+        self,
+        *,
+        parts: Sequence[bytes],
+        input_len: int,
+        eff_max_input_bytes: int,
+        eff_max_output_bytes: int,
+        eff_memory_limit_mb: int | None,
+        eff_max_workers: int,
+        resolved_timeout_ms: int,
+        budget: PerformanceBudget | None,
+        slot_active: int,
+        check_solver_cancelled: Any,
+    ) -> Any:
+        env = self._build_env(performance_budget=budget, active_workers=slot_active)
+        blas_threads = env.get("OPENBLAS_NUM_THREADS", "1")
+        spec_key = (
+            self.python_executable,
+            self.worker_module,
+            self.plugin_modules,
+            tuple(sorted(self.extra_env.items())),
+            eff_max_input_bytes,
+            eff_max_output_bytes,
+            eff_memory_limit_mb,
+            blas_threads,
+        )
+        with self._lock:
+            slot, stale_slots = self._acquire_persistent_slot_locked(spec_key)
+        for stale in stale_slots:
+            stale.kill_and_close()
+
+        if slot is None:
+            creationflags = 0
+            if sys.platform == "win32":
+                creationflags = (
+                    getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
+                    | getattr(
+                        subprocess,
+                        "BELOW_NORMAL_PRIORITY_CLASS",
+                        BELOW_NORMAL_PRIORITY_CLASS,
+                    )
+                )
+            check_solver_cancelled()
+            try:
+                proc = subprocess.Popen(
+                    self._build_command(
+                        max_input_bytes=eff_max_input_bytes,
+                        max_output_bytes=eff_max_output_bytes,
+                        memory_limit_mb=eff_memory_limit_mb,
+                    )
+                    + ["--persistent"],
+                    creationflags=creationflags,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                )
+            except OSError as exc:
+                raise SolverWorkerError(
+                    f"Failed to start isolated solver worker subprocess: {exc}",
+                    error_code="SOLVER_WORKER_START_FAILED",
+                ) from exc
+            job_guard = _Win32JobGuard.attach(proc, eff_memory_limit_mb)
+            slot = _PersistentWorkerSlot(proc, job_guard, spec_key)
+
+        proc = slot.proc
+        job_guard = slot.job_guard
+        timeout_s = resolved_timeout_ms / 1000.0
+        deadline_mono = time.monotonic() + timeout_s
+        inherited_dl = current_deadline.get()
+        if inherited_dl is not None:
+            deadline_mono = min(deadline_mono, inherited_dl)
+            timeout_s = max(0.0, deadline_mono - time.monotonic())
+            resolved_timeout_ms = max(1, int(timeout_s * 1000))
+
+        event = current_cancel.get()
+        finished = threading.Event()
+        aborted: list[str] = []
+
+        def _kill_slot(reason: str) -> None:
+            if finished.is_set():
+                return
+            aborted.append(reason)
+            if job_guard is not None:
+                job_guard.terminate()
+            with contextlib.suppress(OSError):
+                if proc.poll() is None:
+                    proc.kill()
+
+        def _watchdog() -> None:
+            while True:
+                if finished.is_set():
+                    return
+                if event is not None and event.is_set():
+                    _kill_slot("CANCELLED")
+                    return
+                rem = deadline_mono - time.monotonic()
+                if rem <= 0.0:
+                    _kill_slot("TIMEOUT")
+                    return
+                wait_s = min(0.05, max(0.005, rem))
+                if event is not None:
+                    if event.wait(wait_s):
+                        _kill_slot("CANCELLED")
+                        return
+                elif finished.wait(wait_s):
+                    return
+
+        watcher = threading.Thread(target=_watchdog, daemon=True)
+        watcher.start()
+
+        keep_alive = False
+        try:
+            with worker_input(parts, input_len, allow_shared=True) as (input_bytes, flags):
+                assert proc.stdin is not None and proc.stdout is not None
+                write_persistent_frame(proc.stdin, input_bytes, shared=bool(flags))
+                stdout_bytes = read_persistent_response(proc.stdout, eff_max_output_bytes)
+            finished.set()
+            if aborted:
+                if aborted[0] == "CANCELLED" or (event is not None and event.is_set()):
+                    raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+                raise SolverWorkerError(
+                    f"Solver worker timed out after {resolved_timeout_ms} ms and was killed.",
+                    error_code="SOLVER_WORKER_TIMEOUT",
+                    details={"timeout_ms": resolved_timeout_ms},
+                )
+            if event is not None and event.is_set():
+                raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+            keep_alive = proc.poll() is None
+            return _parse_worker_envelope(stdout_bytes, eff_max_output_bytes)
+        except SolverWorkerError as exc:
+            keep_alive = (
+                keep_alive
+                and not aborted
+                and (event is None or not event.is_set())
+                and not exc.details.get("fatal_worker")
+                and exc.error_code != "SOLVER_WORKER_INVALID_PLUGIN_MODULE"
+            )
+            raise
+        except OverflowError as exc:
+            keep_alive = False
+            raise SolverWorkerError(
+                (
+                    f"Solver worker output exceeded {eff_max_output_bytes} UTF-8 bytes "
+                    f"({exc})."
+                ),
+                error_code="SOLVER_RESULT_SIZE_LIMIT",
+            ) from exc
+        except Exception as exc:
+            finished.set()
+            keep_alive = False
+            if aborted:
+                if aborted[0] == "CANCELLED" or (event is not None and event.is_set()):
+                    raise SolverWorkerError("Cancelled", error_code="CANCELLED") from exc
+                raise SolverWorkerError(
+                    f"Solver worker timed out after {resolved_timeout_ms} ms and was killed.",
+                    error_code="SOLVER_WORKER_TIMEOUT",
+                    details={"timeout_ms": resolved_timeout_ms},
+                ) from exc
+            if event is not None and event.is_set():
+                raise SolverWorkerError("Cancelled", error_code="CANCELLED") from exc
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=1.0)
+            rc = proc.returncode
+            if rc is not None and rc != 0:
+                raise SolverWorkerError(
+                    f"Solver worker exited unexpectedly with code {rc}.",
+                    error_code=f"SOLVER_WORKER_EXIT:{rc}",
+                    details={"exit_code": rc},
+                ) from exc
+            raise SolverWorkerError(
+                f"Solver worker returned invalid JSON envelope: {exc}",
+                error_code="SOLVER_WORKER_INVALID_RESULT",
+            ) from exc
+        finally:
+            finished.set()
+            watcher.join(timeout=0.2)
+            if keep_alive and proc.poll() is None:
+                self._return_persistent_slot(slot, eff_max_workers)
+            else:
+                slot.kill_and_close()
 
     def _build_command(
         self,
@@ -517,6 +858,24 @@ class TerminableSolverRunner:
                 self._active_workers += 1
                 slot_active = self._active_workers
 
+            if self._can_use_persistent():
+                try:
+                    return self._run_persistent_call(
+                        parts=parts,
+                        input_len=input_len,
+                        eff_max_input_bytes=eff_max_input_bytes,
+                        eff_max_output_bytes=eff_max_output_bytes,
+                        eff_memory_limit_mb=eff_memory_limit_mb,
+                        eff_max_workers=eff_max_workers,
+                        resolved_timeout_ms=resolved_timeout_ms,
+                        budget=budget,
+                        slot_active=slot_active,
+                        check_solver_cancelled=check_solver_cancelled,
+                    )
+                finally:
+                    with self._lock:
+                        self._active_workers -= 1
+
             proc: subprocess.Popen[bytes] | None = None
             job_guard: _Win32JobGuard | None = None
             transport = contextlib.ExitStack()
@@ -571,12 +930,13 @@ class TerminableSolverRunner:
                 finished = threading.Event()
 
                 def interrupt():
-                    while not finished.wait(0.1):
-                        if event.is_set():
-                            if job_guard is not None:
-                                job_guard.terminate()
-                            proc.kill()
+                    while not event.wait(0.05):
+                        if finished.is_set():
                             return
+                    if not finished.is_set():
+                        if job_guard is not None:
+                            job_guard.terminate()
+                        proc.kill()
 
                 if event is not None:
                     threading.Thread(target=interrupt, daemon=True).start()

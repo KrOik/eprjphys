@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import contextlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import math
 import os
 import tempfile
 import threading
+import time
 from collections.abc import Mapping
 from http import HTTPStatus
 from pathlib import Path
@@ -24,11 +26,13 @@ from eprjphys.core.performance_mode import (
     assess_large_project,
     compute_performance_budget,
 )
+from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import EphemeralSecretBox
 from eprjphys.naming import PCB_MCP_PATH
 from eprjphys.patching.models import PatchKind
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.worker_runner import current_cancel, current_deadline
 
 DEFAULT_HOST: str = "127.0.0.1"
 
@@ -379,14 +383,29 @@ class BridgeValidationError(ValueError):
 
 
 class SolveSemaphore(threading.Semaphore):
-    """Abort a blocked solve before it can consume a reclaimed slot."""
+    """Abort a blocked solve immediately on cancellation or deadline expiry."""
 
     def acquire(self, blocking=True, timeout=None):
         if not blocking or timeout is not None:
             return super().acquire(blocking, timeout)
         check_solver_cancelled()
-        while not super().acquire(timeout=0.05):
-            check_solver_cancelled()
+        cancel_ev = current_cancel.get()
+        tracker = current_progressive_tracker()
+        local_ev = tracker.cancel_event if tracker is not None else None
+        deadline = current_deadline.get()
+        while True:
+            wait_s = 0.05
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    check_solver_cancelled()
+                wait_s = min(wait_s, max(0.005, rem))
+            if (cancel_ev is not None and cancel_ev.is_set()) or (
+                local_ev is not None and local_ev.is_set()
+            ):
+                check_solver_cancelled()
+            if super().acquire(timeout=wait_s):
+                break
         try:
             check_solver_cancelled()
         except BaseException:
@@ -416,8 +435,23 @@ class _KeyLock:
 
     def __enter__(self) -> bool:
         check_solver_cancelled()
-        while not self.lock.acquire(timeout=0.05):
-            check_solver_cancelled()
+        cancel_ev = current_cancel.get()
+        tracker = current_progressive_tracker()
+        local_ev = tracker.cancel_event if tracker is not None else None
+        deadline = current_deadline.get()
+        while True:
+            wait_s = 0.05
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    check_solver_cancelled()
+                wait_s = min(wait_s, max(0.005, rem))
+            if (cancel_ev is not None and cancel_ev.is_set()) or (
+                local_ev is not None and local_ev.is_set()
+            ):
+                check_solver_cancelled()
+            if self.lock.acquire(timeout=wait_s):
+                break
         try:
             check_solver_cancelled()
         except BaseException:
@@ -613,6 +647,11 @@ def _sanitize_upload_filename(raw_name: Any) -> str:
 
 
 def _solver_stack_status() -> dict[str, bool]:
+    return _cached_solver_stack().copy()
+
+
+@lru_cache(maxsize=1)
+def _cached_solver_stack():
     pkgs = ("numpy", "scipy", "shapely", "yaml", "pyamg", "skfem", "scikit_fem", "pyclipper")
     found = {name: importlib.util.find_spec(name) is not None for name in pkgs}
     return {

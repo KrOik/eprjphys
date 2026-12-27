@@ -482,6 +482,7 @@ def _screening_context(entry: CachedBoardEntry, req: Mapping[str, Any], net: str
         "policy": asdict(policy),
         "optional_load_refs": list(rail.optional_load_refs) if rail else [],
         "return_gnd_net": rail.return_gnd_net if rail else None,
+        "ground_nets": list(entry.intent.ground_nets) if entry.intent else [],
         "nominal_currents": nominal_loads(entry.intent.analysis, net),
     }
 
@@ -1158,13 +1159,25 @@ def _compute_full_analysis_payload(
         device_thermal_overrides=device_thermal_overrides,
         request_thermal_env=thermal_env,
     )
+    resolved_loop_gnd: str | None = None
+    if include_loop_gnd:
+        rail_intent = entry.intent.get_rail(target_net) if entry.intent else None
+        resolved_loop_gnd = (
+            gnd_net
+            or (rail_intent.return_gnd_net if rail_intent else None)
+            or (entry.intent.primary_ground_net() if entry.intent else None)
+        )
+    rail_req_ctx: dict[str, Any] = {}
+    if isinstance(rule_overrides, Mapping) and rule_overrides:
+        rail_req_ctx["rule_overrides"] = dict(rule_overrides)
     rail_solve_key = _build_analysis_cache_key(
         context={
             "rail_only": True,
-            "screening": _screening_context(entry, {}, target_net),
+            "screening": _screening_context(entry, rail_req_ctx, target_net),
             "precheck": dc_plan.inputs() if dc_plan is not None else None,
             "policy": dict(envelope_policy or {}),
             "stackup": entry.intent.stackup_preset,
+            "ground_nets": list(entry.intent.ground_nets) if entry.intent else [],
         },
         geometry_hash=geometry_hash,
         target_net=target_net,
@@ -1182,7 +1195,7 @@ def _compute_full_analysis_payload(
         device_powers_w=device_powers_w,
         thermal_context=thermal_ctx,
         include_loop_gnd=include_loop_gnd,
-        gnd_net=gnd_net,
+        gnd_net=resolved_loop_gnd,
         roi_zoom=roi_zoom,
         roi_bc_mode=roi_bc_mode,
         calibrate_vias=calibrate_vias,
@@ -1497,7 +1510,17 @@ def _compute_full_analysis_payload(
                 if thresholds is not None and hasattr(thresholds, "return_path_error_score")
                 else ""
             )
-            rp_viol_key = f"{rp_cache_key}{rp_err_tag}:" + canonical_json_fingerprint(
+            low_speed_pat = (
+                str(rule_overrides.get("low_speed_net_pattern")).strip()
+                if isinstance(rule_overrides, Mapping)
+                and isinstance(rule_overrides.get("low_speed_net_pattern"), str)
+                and str(rule_overrides.get("low_speed_net_pattern")).strip()
+                else ""
+            )
+            low_speed_tag = (
+                f":ls{canonical_json_fingerprint(low_speed_pat)}" if low_speed_pat else ""
+            )
+            rp_viol_key = f"{rp_cache_key}{rp_err_tag}{low_speed_tag}:" + canonical_json_fingerprint(
                 {
                     fid: [
                         p.patch_id,
@@ -1518,7 +1541,10 @@ def _compute_full_analysis_payload(
                 rp_payload = rp_payload_cached
             else:
                 all_rp_rows = _return_violations(
-                    rp_rep.crossings, patch_res, thresholds=thresholds
+                    rp_rep.crossings,
+                    patch_res,
+                    thresholds=thresholds,
+                    rule_overrides=rule_overrides,
                 )
                 rp_payload = all_rp_rows[:CACHE_ITEM_CAP]
                 rp_cached_copy = [dict(row) for row in rp_payload]
@@ -1528,16 +1554,21 @@ def _compute_full_analysis_payload(
                     while len(entry.rp_violations_cache) > 8:
                         entry.rp_violations_cache.popitem(last=False)
             if rp_payload_cached is not None and (
-                len(entry.last_rp_crossings) != len(rp_rep.crossings)
+                (not low_speed_pat and len(entry.last_rp_crossings) != len(rp_rep.crossings))
                 or entry.last_rp_crossings[:CACHE_ITEM_CAP] != rp_payload
             ):
                 all_rp_rows = _return_violations(
-                    rp_rep.crossings, patch_res, thresholds=thresholds
+                    rp_rep.crossings,
+                    patch_res,
+                    thresholds=thresholds,
+                    rule_overrides=rule_overrides,
                 )
                 with entry._rail_cache_lock:
                     entry.last_rp_crossings = all_rp_rows
+            split_total = len(entry.last_rp_crossings) if low_speed_pat else int(rp_rep.total_crossings)
         else:
             rp_payload = []
+            split_total = 0
         patches_payload, downgraded_payload = (
             _format_patches_payload(patch_res) if patch_res is not None else ([], [])
         )
@@ -1560,7 +1591,6 @@ def _compute_full_analysis_payload(
             bool(coupled_res.thermal_runaway_risk) if coupled_res is not None else False
         )
         coupled_converged = bool(coupled_res.converged) if coupled_res is not None else None
-        split_total = int(rp_rep.total_crossings) if rp_rep is not None else 0
 
         device_junctions_payload: list[dict[str, Any]] | None = None
         max_junction_temp_c: float | None = None
@@ -2310,7 +2340,17 @@ def _analyze_cached_board_with_headers(
         device_powers_w=p3["device_powers_w"],
         thermal_context=thermal_ctx,
         include_loop_gnd=p3["include_loop_gnd"],
-        gnd_net=p3["gnd_net"],
+        gnd_net=(
+            p3["gnd_net"]
+            or (
+                entry.intent.get_rail(target_net).return_gnd_net
+                if (entry.intent and entry.intent.get_rail(target_net))
+                else None
+            )
+            or (entry.intent.primary_ground_net() if entry.intent else None)
+        )
+        if p3["include_loop_gnd"]
+        else p3["gnd_net"],
         roi_zoom=p3["roi_zoom"],
         roi_bc_mode=p3["roi_bc_mode"],
         calibrate_vias=p3["calibrate_vias"],

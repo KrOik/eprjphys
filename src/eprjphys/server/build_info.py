@@ -8,6 +8,8 @@ the HTTP bridge server and standalone packaging scripts.
 from __future__ import annotations
 
 import hashlib
+import time
+from functools import lru_cache
 import importlib
 import importlib.metadata
 import os
@@ -113,11 +115,32 @@ def get_git_short_hash(repo_root: Path | str | None = None) -> str:
     cwd = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     if not cwd.is_dir():
         return NOGIT_LABEL
+    return _git_hash(cwd, subprocess.run, _head_stamp(cwd))
+
+
+def _head_stamp(cwd):
+    for folder in (cwd, *cwd.parents):
+        head = folder / ".git" / "HEAD"
+        try:
+            stat = head.stat()
+            marker = head.read_text(encoding="utf-8", errors="replace").strip()
+            if marker.startswith("ref: "):
+                ref = head.parent / marker[5:]
+                if ref.is_file():
+                    return stat.st_mtime_ns, ref.stat().st_mtime_ns
+            return stat.st_mtime_ns, stat.st_size
+        except OSError:
+            continue
+    return None
+
+
+@lru_cache(maxsize=32)
+def _git_hash(cwd, run, stamp):
 
     # A transient Git timeout during a cold start must not split client/daemon ABI.
     for attempt in range(2):
         try:
-            proc = subprocess.run(
+            proc = run(
                 ["git", "rev-parse", "--short", "HEAD"],
                 cwd=str(cwd),
                 # A live MCP reader owns stdin. Git for Windows may block on that pipe.
@@ -156,55 +179,35 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
     cwd = target if target.is_dir() else target.parent
     if not cwd.is_dir():
         return None
+    result = _git_status(cwd, subprocess.run, _head_stamp(cwd), int(time.monotonic() / 3))
+    return result.copy() if result else None
 
+
+@lru_cache(maxsize=64)
+def _git_status(cwd, run, stamp, period):
+    options = dict(cwd=str(cwd), stdin=subprocess.DEVNULL,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                   capture_output=True, text=True, encoding="utf-8", errors="replace",
+                   timeout=5.0, check=False)
     try:
-        sha_proc = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=str(cwd),
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5.0,
-            check=False,
-        )
-        if sha_proc.returncode != 0:
+        proc = run(["git", "status", "--porcelain=v2", "--branch"], **options)
+        if proc.returncode:
             return None
-        short_commit = sha_proc.stdout.strip().lower()
-        if not _GIT_HEX_RE.match(short_commit):
+        lines = proc.stdout.splitlines()
+        fields = dict(line[2:].split(" ", 1) for line in lines
+                      if line.startswith("# branch.") and " " in line[2:])
+        if "branch.oid" in fields:
+            short_commit = fields["branch.oid"][:7].lower()
+            branch = fields.get("branch.head", "HEAD")
+            if branch == "(detached)":
+                branch = "HEAD"
+        else:
+            # Some Git-compatible clients do not emit branch headers.
+            short_commit = run(["git", "rev-parse", "--short", "HEAD"], **options).stdout.strip()
+            branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], **options).stdout.strip()
+        if not _GIT_HEX_RE.fullmatch(short_commit):
             return None
-
-        branch_proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(cwd),
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5.0,
-            check=False,
-        )
-        branch = (branch_proc.stdout.strip() if branch_proc.returncode == 0 else "") or "HEAD"
-
-        dirty = False
-        st_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=str(cwd),
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5.0,
-            check=False,
-        )
-        if st_proc.returncode == 0 and st_proc.stdout.strip():
-            dirty = True
+        dirty = any(line and not line.startswith("# ") for line in lines)
 
         display = f"{branch} @{short_commit}" + ("*" if dirty else "")
         return {
@@ -371,10 +374,18 @@ def get_abi_fingerprint(
         return f"abi1-{digest[:24]}"
 
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
+    compiled_module = sys.modules.get("eprjphys.server._compiled_build_info")
+    calculate = _abi if repo_root is None else _abi.__wrapped__
+    return calculate(tool_catalog_hash, resolved_root, _load_compiled_build_constants,
+                     _compute_source_tree_digest, compiled_module)
+
+
+@lru_cache(maxsize=32)
+def _abi(tool_catalog_hash, resolved_root, load_constants, source_digest, _compiled_module):
     version = _resolve_package_version(resolved_root)
     # Clients communicate over HTTP. Pure Python installs of the same source
     # share a protocol identity across supported Python minor versions.
-    compiled = _load_compiled_build_constants()
+    compiled = load_constants()
     hasher = hashlib.sha256()
     if compiled is not None:
         hasher.update(b"mode:compiled\n")
@@ -388,13 +399,18 @@ def get_abi_fingerprint(
         hasher.update(f"git_commit:{compiled['git_commit']}\n".encode())
         hasher.update(f"build_ts:{compiled['build_timestamp_utc']}\n".encode())
     else:
-        tree_digest = _compute_source_tree_digest(resolved_root)
+        tree_digest = source_digest(resolved_root)
         hasher.update(b"mode:source\n")
         hasher.update(f"version:{version}\n".encode())
         hasher.update(f"tree_digest:{tree_digest}\n".encode())
 
     hasher.update(f"catalog:{tool_catalog_hash.strip()}\n".encode())
     return f"abi1-{hasher.hexdigest()[:24]}"
+
+
+get_abi_fingerprint.cache_clear = _abi.cache_clear
+get_git_short_hash.cache_clear = _git_hash.cache_clear
+detect_git_revision.cache_clear = _git_status.cache_clear
 
 
 __all__ = [

@@ -25,17 +25,37 @@ from eprjphys.core.telemetry import bucket_count
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.solvers.collision_3d import audit_collision_3d
-from eprjphys.solvers.copper_dfm import run_copper_dfm
-from eprjphys.solvers.declarative_assertions import run_declarative_assertions
-from eprjphys.solvers.electrical_audit import run_electrical_audit
-from eprjphys.solvers.padcheck_2d import run_padcheck
 
 from .cache import CachedBoardEntry
 from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
 
 if TYPE_CHECKING:
     from .server import BridgeServer
+
+
+def audit_collision_3d(*args, **kwargs):
+    from eprjphys.solvers.collision_3d import audit_collision_3d as run
+    return run(*args, **kwargs)
+
+
+def run_copper_dfm(*args, **kwargs):
+    from eprjphys.solvers.copper_dfm import run_copper_dfm as run
+    return run(*args, **kwargs)
+
+
+def run_declarative_assertions(*args, **kwargs):
+    from eprjphys.solvers.declarative_assertions import run_declarative_assertions as run
+    return run(*args, **kwargs)
+
+
+def run_electrical_audit(*args, **kwargs):
+    from eprjphys.solvers.electrical_audit import run_electrical_audit as run
+    return run(*args, **kwargs)
+
+
+def run_padcheck(*args, **kwargs):
+    from eprjphys.solvers.padcheck_2d import run_padcheck as run
+    return run(*args, **kwargs)
 
 
 class _GateHandlersMixin:

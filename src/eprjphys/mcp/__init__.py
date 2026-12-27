@@ -1,31 +1,46 @@
 """Clean-slate EprjPhys MCP v2 package."""
 
-from eprjphys.mcp.artifacts import (
-    ArtifactNotFoundError,
-    ArtifactRecord,
-    ArtifactResourceStore,
-    ArtifactSliceError,
-    ArtifactStoreError,
-)
-from eprjphys.mcp.asgi_host import McpAsgiHost, create_mcp_asgi_app, is_mcp_origin_allowed
-from eprjphys.mcp.context import (
-    PCB_PROBES_PROFILE,
-    STANDARD_PROFILE,
-    McpMetricsRegistry,
-    McpRuntimeContext,
-    McpSessionState,
-    ToolExecutionMeta,
-)
-from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, compile_plan
-from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext, execute_tool_pipeline
-from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
-from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel, run_stdio_tunnel_async
-from eprjphys.mcp.toolsets import EprjPhysMcpServer, McpAppBuilder, ToolsetCatalog
+from importlib import import_module
+
+_LAZY_EXPORTS = {
+    "ArtifactNotFoundError": "eprjphys.mcp.artifacts",
+    "ArtifactRecord": "eprjphys.mcp.artifacts",
+    "ArtifactResourceStore": "eprjphys.mcp.artifacts",
+    "ArtifactSliceError": "eprjphys.mcp.artifacts",
+    "ArtifactStoreError": "eprjphys.mcp.artifacts",
+    "McpAsgiHost": "eprjphys.mcp.asgi_host",
+    "create_mcp_asgi_app": "eprjphys.mcp.asgi_host",
+    "is_mcp_origin_allowed": "eprjphys.mcp.asgi_host",
+    "PCB_PROBES_PROFILE": "eprjphys.mcp.context",
+    "STANDARD_PROFILE": "eprjphys.mcp.context",
+    "McpMetricsRegistry": "eprjphys.mcp.context",
+    "McpRuntimeContext": "eprjphys.mcp.context",
+    "McpSessionState": "eprjphys.mcp.context",
+    "ToolExecutionMeta": "eprjphys.mcp.context",
+    "DesignPlanError": "eprjphys.mcp.design_plan",
+    "DesignPlanRunner": "eprjphys.mcp.design_plan",
+    "compile_plan": "eprjphys.mcp.design_plan",
+    "HandleRecord": "eprjphys.mcp.handle_store",
+    "HandleStore": "eprjphys.mcp.handle_store",
+    "HandleStoreError": "eprjphys.mcp.handle_store",
+    "McpToolError": "eprjphys.mcp.middleware",
+    "ToolCallContext": "eprjphys.mcp.middleware",
+    "execute_tool_pipeline": "eprjphys.mcp.middleware",
+    "DomainRouter": "eprjphys.mcp.router_base",
+    "RegisteredTool": "eprjphys.mcp.router_base",
+    "run_stdio_tunnel": "eprjphys.mcp.stdio_tunnel",
+    "run_stdio_tunnel_async": "eprjphys.mcp.stdio_tunnel",
+    "EprjPhysMcpServer": "eprjphys.mcp.toolsets",
+    "McpAppBuilder": "eprjphys.mcp.toolsets",
+    "ToolsetCatalog": "eprjphys.mcp.toolsets",
+}
 
 
 def __getattr__(name: str):
-    """Keep CLI imports of project_cache independent of the routers that use board_service."""
+    if name in _LAZY_EXPORTS:
+        value = getattr(import_module(_LAZY_EXPORTS[name]), name)
+        globals()[name] = value
+        return value
     if name == "ALL_DOMAIN_ROUTERS":
         from eprjphys.mcp.routers import ALL_DOMAIN_ROUTERS
 

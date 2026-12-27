@@ -161,7 +161,7 @@ def resolve_runtime_board_record(
     raw_path = rec.payload.get("board_path")
     if expected_fp is not None and isinstance(raw_path, str) and raw_path:
         try:
-            current_fp = compute_board_snapshot_fingerprint(Path(raw_path), refresh=True)
+            current_fp = compute_board_snapshot_fingerprint(Path(raw_path), refresh=False)
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             raise McpToolError(
                 "Board snapshot cannot be reloaded.",

@@ -18,7 +18,12 @@ from typing import Any
 from eprjphys.adapters.jlc_schematic import extract_project_pinout
 from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.solvers.layout_review import LayoutCache
-from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel, current_deadline
+from eprjphys.solvers.worker_runner import (
+    SolverWorkerError,
+    _Win32JobGuard,
+    current_cancel,
+    current_deadline,
+)
 
 from .findings import _run_layout_audit_with_overrides
 
@@ -131,6 +136,7 @@ class _LargeBoardWorker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._job_guard: _Win32JobGuard | None = None
         self._queue: queue.Queue[
             tuple[str, tuple[Any, ...], Future[Any], threading.Event | None, float | None] | None
         ] = queue.Queue()
@@ -159,12 +165,25 @@ class _LargeBoardWorker:
             env["PYTHONPATH"] = (
                 f"{py_path}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else py_path
             )
+        base = getattr(sys, "_base_executable", None)
+        direct_venv = (
+            sys.platform == "win32"
+            and not getattr(sys, "frozen", False)
+            and sys.prefix != sys.base_prefix
+            and bool(base)
+            and base != sys.executable
+        )
+        if direct_venv:
+            env["__PYVENV_LAUNCHER__"] = sys.executable
+        if self._job_guard is not None:
+            self._job_guard.close()
+            self._job_guard = None
         self._proc = subprocess.Popen(
             [
-                sys.executable,
+                base if direct_venv else sys.executable,
                 "-u",
                 "-c",
-                "from eprjphys.server.http_bridge import _large_board_worker_loop; "
+                "from eprjphys.server.bridge.worker import _large_board_worker_loop; "
                 "_large_board_worker_loop()",
             ],
             creationflags=_large_board_worker_creationflags(),
@@ -173,32 +192,56 @@ class _LargeBoardWorker:
             stderr=subprocess.DEVNULL,
             env=env,
         )
+        self._job_guard = _Win32JobGuard.attach(self._proc, None)
         return self._proc
 
     @staticmethod
-    def _terminate_proc(proc: subprocess.Popen[bytes] | None) -> None:
+    def _terminate_proc(
+        proc: subprocess.Popen[bytes] | None,
+        job_guard: _Win32JobGuard | None = None,
+        *,
+        force: bool = False,
+    ) -> None:
         if proc is None:
+            if job_guard is not None:
+                job_guard.close()
             return
-        with contextlib.suppress(OSError):
-            if proc.poll() is None:
-                proc.terminate()
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=0.5)
+        try:
+            with contextlib.suppress(OSError):
                 if proc.poll() is None:
-                    proc.kill()
+                    if job_guard is not None:
+                        job_guard.terminate()
+                    if force:
+                        proc.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.5)
+                    else:
+                        proc.terminate()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.5)
+                        if proc.poll() is None:
+                            proc.kill()
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                proc.wait(timeout=1.0)
+                else:
                     with contextlib.suppress(subprocess.TimeoutExpired):
-                        proc.wait(timeout=1.0)
-        with contextlib.suppress(OSError, ValueError):
-            if proc.stdin is not None:
-                proc.stdin.close()
-        with contextlib.suppress(OSError, ValueError):
-            if proc.stdout is not None:
-                proc.stdout.close()
+                        proc.wait(timeout=0.1)
+            with contextlib.suppress(OSError, ValueError):
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            with contextlib.suppress(OSError, ValueError):
+                if proc.stdout is not None:
+                    proc.stdout.close()
+        finally:
+            if job_guard is not None:
+                job_guard.close()
 
     def _kill_proc_locked(self) -> None:
         proc = self._proc
+        guard = self._job_guard
         self._proc = None
-        self._terminate_proc(proc)
+        self._job_guard = None
+        self._terminate_proc(proc, guard)
 
     def _call_sync(
         self,
@@ -219,23 +262,40 @@ class _LargeBoardWorker:
         # without deadlocking against _pipe_read_exact().
         with self._lock:
             proc = self._ensure_proc_locked()
+            job_guard = self._job_guard
         assert proc.stdin is not None and proc.stdout is not None
         done = threading.Event()
         aborted: list[str] = []
 
+        def _abort_now(code: str) -> None:
+            if done.is_set():
+                return
+            aborted.append(code)
+            if job_guard is not None:
+                job_guard.terminate()
+            with contextlib.suppress(OSError):
+                if proc.poll() is None:
+                    proc.kill()
+
         def _watch() -> None:
-            while not done.wait(0.05):
-                if cancel_event is not None and cancel_event.is_set():
-                    aborted.append("CANCELLED")
-                    with contextlib.suppress(OSError):
-                        if proc.poll() is None:
-                            proc.kill()
+            while True:
+                if done.is_set():
                     return
-                if deadline is not None and time.monotonic() >= deadline:
-                    aborted.append("SOLVER_WORKER_TIMEOUT")
-                    with contextlib.suppress(OSError):
-                        if proc.poll() is None:
-                            proc.kill()
+                if cancel_event is not None and cancel_event.is_set():
+                    _abort_now("CANCELLED")
+                    return
+                wait_s = 0.05
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        _abort_now("SOLVER_WORKER_TIMEOUT")
+                        return
+                    wait_s = min(wait_s, max(0.005, rem))
+                if cancel_event is not None:
+                    if cancel_event.wait(wait_s):
+                        _abort_now("CANCELLED")
+                        return
+                elif done.wait(wait_s):
                     return
 
         watcher: threading.Thread | None = None
@@ -257,10 +317,13 @@ class _LargeBoardWorker:
                 raise EOFError("Truncated reply from large-board worker")
         except Exception:
             done.set()
+            guard_to_close: _Win32JobGuard | None = None
             with self._lock:
                 if self._proc is proc:
                     self._proc = None
-            self._terminate_proc(proc)
+                    guard_to_close = self._job_guard
+                    self._job_guard = None
+            self._terminate_proc(proc, guard_to_close, force=bool(aborted))
             if aborted:
                 code = aborted[0]
                 raise SolverWorkerError(
@@ -314,8 +377,10 @@ class _LargeBoardWorker:
     def shutdown(self) -> None:
         with self._lock:
             proc = self._proc
+            guard = self._job_guard
             self._proc = None
-        self._terminate_proc(proc)
+            self._job_guard = None
+        self._terminate_proc(proc, guard)
         while True:
             try:
                 queued = self._queue.get_nowait()

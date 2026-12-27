@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 import eprjphys.mcp.project_cache as project_cache
-from eprjphys.adapters import load_board
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
 from eprjphys.adapters.lceda_cli import LcedaCliClient
 from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot

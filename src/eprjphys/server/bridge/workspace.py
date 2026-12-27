@@ -197,6 +197,7 @@ def _sync_managed_workspace(
     raw_bytes: bytes,
     safe_name: str,
     *,
+    parsed_board=None,
     project_uuid: str | None = None,
     document_uuid: str | None = None,
     project_name: str | None = None,
@@ -321,6 +322,7 @@ def _sync_managed_workspace(
                         board_file,
                         f"自动基线：首次读取 {Path(safe_name).stem}",
                         author=owner,
+                        board=parsed_board,
                     )
             else:
                 with contextlib.suppress(OSError):

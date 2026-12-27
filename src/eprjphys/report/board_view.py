@@ -896,15 +896,20 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
         for poly in sorted(board.polygons, key=lambda poly: poly.layer)
         if len(poly.exterior_mm) >= 3
     ]
+    from eprjphys.core.payload import round_array
+    from eprjphys.core.board_memo import memoized_board_value
+
+    coords = np.asarray([(*t.start_mm, *t.end_mm) for t in board.traces], dtype=float)
+    coords = round_array(np.where(np.isfinite(coords), coords, 0.0), 3).tolist()
     traces = [
         {
             "id": f"T{idx}",
             "net": tr.net,
             "layer": tr.layer,
-            "x1": _fast_r3(tr.start_mm[0]),
-            "y1": _fast_r3(tr.start_mm[1]),
-            "x2": _fast_r3(tr.end_mm[0]),
-            "y2": _fast_r3(tr.end_mm[1]),
+            "x1": coords[idx][0],
+            "y1": coords[idx][1],
+            "x2": coords[idx][2],
+            "y2": coords[idx][3],
             "w": _round(tr.width_mm, 5),
         }
         for idx, tr in sorted(enumerate(board.traces), key=lambda item: item[1].layer)
@@ -1041,7 +1046,7 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
             }
         )
 
-    ratlines_total, ratlines_unconnected = _compute_ratline_counts(board)
+    ratlines_total, ratlines_unconnected = memoized_board_value(board, _compute_ratline_counts)
 
     return {
         "board_name": board.name,

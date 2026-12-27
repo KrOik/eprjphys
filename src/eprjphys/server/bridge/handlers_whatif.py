@@ -22,6 +22,7 @@ from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.orchestration.comparison import _comparison_origin
 from eprjphys.patching.line_edits import LINE_KINDS
 from eprjphys.patching.models import PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
@@ -126,7 +127,7 @@ class _WhatIfHandlersMixin:
         )
         coupled = bool(data.get("coupled", False))
         ambient_temp_c = _parse_finite_float(
-            data.get("ambient_temp_c", 25.0),
+            data.get("ambient_temp_c", entry.intent.ambient_temp_c),
             "ambient_temp_c",
             min_val=MIN_AMBIENT_TEMP_C,
             max_val=MAX_AMBIENT_TEMP_C,
@@ -251,11 +252,14 @@ class _WhatIfHandlersMixin:
                     calibrate_vias=p3["calibrate_vias"],
                     port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
+                    thermal_env=p3["thermal_env"],
+                    device_thermal_overrides=p3["device_thermal_overrides"],
                 )
                 patched_board, vsummary = apply_patches_to_geometry(entry.board, virtual_patches)
                 injected_vias = list(patched_board.vias[len(entry.board.vias) :])
                 after_bundle = run_board_analysis(
                     patched_board,
+                    dc_grid_origin_mm=_comparison_origin(before_bundle, coupled),
                     net=before_bundle.target_net,
                     intent=entry.intent,
                     source_refs=before_bundle.source_refs,
@@ -277,6 +281,8 @@ class _WhatIfHandlersMixin:
                     calibrate_vias=p3["calibrate_vias"],
                     port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
+                    thermal_env=p3["thermal_env"],
+                    device_thermal_overrides=p3["device_thermal_overrides"],
                 )
 
             before_m = _bundle_metrics_dict(before_bundle)
@@ -344,12 +350,46 @@ class _WhatIfHandlersMixin:
             self.server.solve_semaphore,
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
+            baseline_for_via: BoardAnalysisBundle | None = None
+            if p3["thermal_env"] is not None or p3["device_thermal_overrides"] is not None:
+                baseline_for_via = run_board_analysis(
+                    entry.board,
+                    discretization=entry.power_grid(dx_mm),
+                    net=target_net,
+                    intent=entry.intent,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    voltage_v=voltage_v,
+                    current_a=current_a,
+                    sink_currents=p3["sink_currents"],
+                    sink_weights=p3["sink_weights"],
+                    device_powers_w=p3["device_powers_w"],
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=True,
+                    top_n=top_n,
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                    thermal_env=p3["thermal_env"],
+                    device_thermal_overrides=p3["device_thermal_overrides"],
+                )
             wf = run_what_if(
                 entry.board,
                 candidate_vias,
                 discretization=entry.power_grid(dx_mm),
+                baseline_bundle=baseline_for_via,
                 net=target_net,
-                intent=entry.intent,
+                intent=(
+                    baseline_for_via.layout_intent
+                    if baseline_for_via is not None and baseline_for_via.layout_intent is not None
+                    else entry.intent
+                ),
                 source_refs=srcs,
                 sink_refs=snks,
                 voltage_v=voltage_v,
@@ -370,6 +410,39 @@ class _WhatIfHandlersMixin:
                 port_radius_mm=p3["port_radius_mm"],
                 roi_dx_mm=p3["roi_dx_mm"],
             )
+            if p3["thermal_env"] is not None or p3["device_thermal_overrides"] is not None:
+                patched_after = run_board_analysis(
+                    wf.after_bundle.board,
+                    dc_grid_origin_mm=_comparison_origin(wf.before_bundle, coupled),
+                    net=wf.before_bundle.target_net,
+                    intent=entry.intent,
+                    source_refs=wf.before_bundle.source_refs,
+                    sink_refs=wf.before_bundle.sink_refs,
+                    voltage_v=wf.before_bundle.voltage_v,
+                    current_a=wf.before_bundle.current_a,
+                    sink_currents=wf.before_bundle.sink_currents,
+                    sink_weights=wf.before_bundle.sink_weights,
+                    device_powers_w=wf.before_bundle.device_powers_w,
+                    dx_mm=dx_mm,
+                    coupled=coupled,
+                    ambient_temp_c=ambient_temp_c,
+                    skip_return_path=True,
+                    top_n=top_n,
+                    include_loop_gnd=p3["include_loop_gnd"],
+                    gnd_net=p3["gnd_net"],
+                    roi_zoom=p3["roi_zoom"],
+                    roi_bc_mode=p3["roi_bc_mode"],
+                    calibrate_vias=p3["calibrate_vias"],
+                    port_radius_mm=p3["port_radius_mm"],
+                    roi_dx_mm=p3["roi_dx_mm"],
+                    thermal_env=p3["thermal_env"],
+                    device_thermal_overrides=p3["device_thermal_overrides"],
+                )
+                wf.after_bundle = patched_after
+                wf.after_metrics = _bundle_metrics_dict(patched_after)
+                wf.delta_metrics = _compute_what_if_delta_metrics(
+                    wf.before_metrics, wf.after_metrics
+                )
 
         wf_rules = (
             data.get("rule_overrides") if isinstance(data.get("rule_overrides"), dict) else None
@@ -444,8 +517,13 @@ class _WhatIfHandlersMixin:
         top_n = _parse_bounded_int(
             data.get("top_n", 10), "top_n", min_val=MIN_TOP_N, max_val=MAX_TOP_N
         )
+        default_recheck_temp = (
+            after_entry.intent.ambient_temp_c
+            if after_entry.intent is not None
+            else (before_entry.intent.ambient_temp_c if before_entry is not None else 25.0)
+        )
         ambient_temp_c = _parse_finite_float(
-            data.get("ambient_temp_c", 25.0),
+            data.get("ambient_temp_c", default_recheck_temp),
             "ambient_temp_c",
             min_val=MIN_AMBIENT_TEMP_C,
             max_val=MAX_AMBIENT_TEMP_C,
@@ -460,6 +538,11 @@ class _WhatIfHandlersMixin:
             if before_entry is not None:
                 before_obj = before_entry.last_bundles.get(target_net)
                 if before_obj is None:
+                    before_temp_c = (
+                        ambient_temp_c
+                        if "ambient_temp_c" in data
+                        else float(before_entry.intent.ambient_temp_c)
+                    )
                     before_obj = run_board_analysis(
                         before_entry.board,
                         net=target_net,
@@ -473,7 +556,7 @@ class _WhatIfHandlersMixin:
                         device_powers_w=p3["device_powers_w"],
                         dx_mm=dx_mm,
                         coupled=coupled,
-                        ambient_temp_c=ambient_temp_c,
+                        ambient_temp_c=before_temp_c,
                         skip_return_path=skip_return_path,
                         top_n=top_n,
                         include_loop_gnd=p3["include_loop_gnd"],
@@ -483,6 +566,8 @@ class _WhatIfHandlersMixin:
                         calibrate_vias=p3["calibrate_vias"],
                         port_radius_mm=p3["port_radius_mm"],
                         roi_dx_mm=p3["roi_dx_mm"],
+                        thermal_env=p3["thermal_env"],
+                        device_thermal_overrides=p3["device_thermal_overrides"],
                     )
             elif isinstance(data.get("before_summary"), Mapping):
                 before_obj = data["before_summary"]
@@ -584,7 +669,7 @@ class _WhatIfHandlersMixin:
         )
         coupled = bool(data.get("coupled", False))
         ambient_temp_c = _parse_finite_float(
-            data.get("ambient_temp_c", 25.0),
+            data.get("ambient_temp_c", after_entry.intent.ambient_temp_c),
             "ambient_temp_c",
             min_val=MIN_AMBIENT_TEMP_C,
             max_val=MAX_AMBIENT_TEMP_C,
@@ -618,6 +703,8 @@ class _WhatIfHandlersMixin:
                 calibrate_vias=p3["calibrate_vias"],
                 port_radius_mm=p3["port_radius_mm"],
                 roi_dx_mm=p3["roi_dx_mm"],
+                thermal_env=p3["thermal_env"],
+                device_thermal_overrides=p3["device_thermal_overrides"],
             )
             after_entry.last_bundles[target_net] = after_bundle
 
@@ -627,6 +714,11 @@ class _WhatIfHandlersMixin:
             before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
             found_b = before_entry.last_bundles.get(target_net)
             if found_b is None:
+                before_cmp_temp = (
+                    ambient_temp_c
+                    if "ambient_temp_c" in data
+                    else float(before_entry.intent.ambient_temp_c)
+                )
                 found_b = run_board_analysis(
                     before_entry.board,
                     net=target_net,
@@ -640,7 +732,7 @@ class _WhatIfHandlersMixin:
                     device_powers_w=p3["device_powers_w"],
                     dx_mm=dx_mm,
                     coupled=coupled,
-                    ambient_temp_c=ambient_temp_c,
+                    ambient_temp_c=before_cmp_temp,
                     skip_return_path=bool(data.get("skip_return_path", False)),
                     include_loop_gnd=p3["include_loop_gnd"],
                     gnd_net=p3["gnd_net"],
@@ -649,6 +741,8 @@ class _WhatIfHandlersMixin:
                     calibrate_vias=p3["calibrate_vias"],
                     port_radius_mm=p3["port_radius_mm"],
                     roi_dx_mm=p3["roi_dx_mm"],
+                    thermal_env=p3["thermal_env"],
+                    device_thermal_overrides=p3["device_thermal_overrides"],
                 )
             before_obj = found_b
         elif isinstance(data.get("before_summary"), Mapping):
@@ -859,8 +953,7 @@ class _WhatIfHandlersMixin:
             entry.intent_path = None
             source = "draft"
             self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
-            entry.last_bundles.clear()
-            entry.last_patches.clear()
+            entry.invalidate_intent_caches()
             self.server.analysis_cache.clear(
                 geometry_hash=entry.geometry_hash,
                 board_token=entry.board_token,
@@ -1020,8 +1113,7 @@ class _WhatIfHandlersMixin:
             )
             # Invalidate cached analyses so updated roles/currents/powers take effect.
             self.server.coordinator.clear_cache(prefix=f"analyze:{vault_key_fingerprint()}:")
-            entry.last_bundles.clear()
-            entry.last_patches.clear()
+            entry.invalidate_intent_caches()
             self.server.analysis_cache.clear(
                 geometry_hash=entry.geometry_hash,
                 board_token=entry.board_token,

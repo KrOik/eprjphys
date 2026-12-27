@@ -17,8 +17,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from eprjphys.adapters import LcedaCliAdapter, inspect_lceda_cli, load_board
+from eprjphys.adapters import LcedaCliAdapter, inspect_lceda_cli
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.pipeline import load_board_cached as load_board
 from eprjphys.pipeline import run_board_diff, run_impedance_scan, scan_all_rails
 from eprjphys.vcs.ci import stages as _stages
 from eprjphys.vcs.ci.board_inputs import (  # noqa: F401 - compatible re-exports

@@ -581,9 +581,15 @@ class ProgressiveJobRegistry:
         if ended_at is not None:
             self._note_ended(ended_at)
 
-    def _cancel_job(self, job: ProgressiveJob) -> ProgressiveJob:
+    def _cancel_job(
+        self, job: ProgressiveJob, *, stale_before: float | None = None
+    ) -> ProgressiveJob | None:
         ended_at: float | None = None
         with job.lock:
+            if stale_before is not None and (
+                job.ended is not None or job.last_polled > stale_before
+            ):
+                return None
             if job.ended is None:
                 job.cancel_event.set()
                 # A solver can still be unwinding. Freeze the visible cursor
@@ -648,7 +654,8 @@ class ProgressiveJobRegistry:
                 for job in self._jobs.values()
                 if job.ended is None and job.last_polled <= cutoff
             ]
-        return [self._cancel_job(job) for job in candidates]
+        return [cancelled for job in candidates
+                if (cancelled := self._cancel_job(job, stale_before=cutoff)) is not None]
 
     def cancel_all(self):
         """Signal all unfinished work on server shutdown."""
