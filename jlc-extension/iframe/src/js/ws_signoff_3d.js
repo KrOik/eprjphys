@@ -39,6 +39,8 @@
     function boardKeyOf(st) {
       return JSON.stringify({
         t: (st && st.boardToken) || null,
+        rev: st?.canvasRevision ?? null,
+        dirty: Boolean(st?.boardDirty),
         p: (st && st.vcs && st.vcs.boardPath) || null,
         f: (st && st.filename) || null,
       });
@@ -223,9 +225,12 @@
         ? Math.round(covRaw <= 1 ? covRaw * 100 : covRaw)
         : (totalComps != null && totalComps > 0 && coveredComps != null
             ? Math.round((coveredComps / totalComps) * 100)
-            : (missingModelCount === 0 ? 100 : null));
+            : null);
       if (covPctNum != null) covPctNum = Math.max(0, Math.min(100, covPctNum));
-      const covPctText = covPctNum != null ? (covPctNum + '%') : '—';
+      const fullCoverage = totalComps > 0 && coveredComps === totalComps &&
+        (covRaw == null || covRaw === 1 || covRaw === 100);
+      const covPctText = !fullCoverage && covPctNum === 100 ? '未确认全覆盖' :
+        covPctNum != null ? (covPctNum + '%') : '—';
 
       const labels = {
         overlap: '实体交叠干涉 ' + overlapCount + ' 项',
@@ -244,6 +249,7 @@
         notExportedSubCount,
         totalComps,
         coveredComps,
+        fullCoverage,
         covPctNum,
         covPctText,
         labels,
@@ -282,6 +288,7 @@
       );
 
       ui.collision3dBusy = true;
+      ui.collision3dResult = null;
       ui.collision3dError = null;
       ui.collision3dFilter = 'all';
       ui.collision3dCollapsed = false;
@@ -302,29 +309,31 @@
         } else if (st.vcs && st.vcs.boardPath) {
           body.board_path = st.vcs.boardPath;
         }
-        if (inEda && typeof d.collectHost3DMeshForCollision === 'function') {
-          try {
-            const hostMesh = await d.collectHost3DMeshForCollision();
-            if (!isCurrent()) return;
-            if (hostMesh && hostMesh.ok) {
-              if (hostMesh.obj_zip_base64) {
-                body.obj_zip_base64 = hostMesh.obj_zip_base64;
-              } else if (hostMesh.obj_text) {
-                body.obj_text = hostMesh.obj_text;
-              }
-              if (Array.isArray(hostMesh.eda_components) && hostMesh.eda_components.length > 0) {
-                body.eda_components = hostMesh.eda_components;
-              }
-            }
-          } catch (_collectErr) {
-            // Fall back to cached .tmp/audit3d/board.obj or bridge-side CLI export.
+        if (inEda) {
+          const hostMesh = await d.collectHost3DMeshForCollision?.();
+          if (!isCurrent()) return;
+          // Never substitute an unverified project cache for a failed live export.
+          if (!hostMesh?.ok || !(hostMesh.obj_zip_base64 || hostMesh.obj_text)) {
+            throw new Error(hostMesh?.message || '未取得活动 PCB 的原生器件网格，无法核验干涉。请检查嘉立创版本与模型绑定。');
+          }
+          if (hostMesh.obj_zip_base64) body.obj_zip_base64 = hostMesh.obj_zip_base64;
+          else body.obj_text = hostMesh.obj_text;
+          if (Array.isArray(hostMesh.eda_components) && hostMesh.eda_components.length > 0) {
+            body.eda_components = hostMesh.eda_components;
           }
         }
         if (!isCurrent()) return;
         const reqOpts = controller ? { timeoutMs: 120000, signal: controller.signal } : { timeoutMs: 120000 };
         const resp = await d.bridgeRequest('/api/v1/gate/collision', 'POST', body, reqOpts);
         if (!isCurrent()) return;
-        ui.collision3dResult = resp && typeof resp === 'object' ? resp : null;
+        // Older summary responses omit mesh counts, but still identify covered
+        // components and findings. An explicit empty mesh is never a valid pass.
+        const summary = resp?.covered_components > 0 || resp?.findings?.length > 0;
+        if (resp?.ok !== true || !(resp.face_count == null ? summary : resp.face_count > 0) ||
+          !(resp.solids_count == null ? summary : resp.solids_count > 0)) {
+          throw new Error(resp?.message || '未读取到可用的器件实体，无法核验干涉。');
+        }
+        ui.collision3dResult = resp;
         const stats = summarizeCollision3D(ui.collision3dResult, d);
         const errCnt = stats.normalized.filter((x) => String(x.severity || '').toLowerCase() === 'error').length;
         if (d.EpTelemetry && typeof d.EpTelemetry.track === 'function') {
@@ -344,9 +353,10 @@
           stats.labels.missing_model,
           stats.labels.unmapped,
         ].join(' · ');
-        if (stats.overlapCount > 0 || errCnt > 0) {
+        if (stats.overlapCount > 0 || errCnt > 0 || resp.verdict_status === 'fail') {
           d.showBanner?.('3D 实体干涉核验完成：' + breakdownSummary + '。点击条目可在画布定位。', 'warn');
-        } else if (stats.contactCount > 0 || stats.missingModelCount > 0 || stats.unmappedCount > 0) {
+        } else if (stats.contactCount > 0 || stats.missingModelCount > 0 || stats.unmappedCount > 0 ||
+          resp.verdict_status !== 'pass' || !stats.fullCoverage) {
           d.showBanner?.('3D 实体干涉核验完成（未发现硬穿透）：' + breakdownSummary + '。', 'info');
         } else {
           d.showBanner?.('3D 实体干涉核验通过：' + breakdownSummary + '。', 'ok');
@@ -427,20 +437,23 @@
         || (Boolean(ui.collision3dStrict) && COLLISION3D_STRICT_CODES.has(String(f.code || '').toUpperCase()))
       ).length;
       const hasAnyWarn = stats.contactCount > 0 || stats.missingModelCount > 0 || stats.unmappedCount > 0;
-      const strictFail = Boolean(ui.collision3dStrict) && hasAnyWarn;
+      const strictFail = (Boolean(ui.collision3dStrict) && hasAnyWarn) || res.verdict_status === 'fail';
+      const partial = stats.missingModelCount > 0 || stats.unmappedCount > 0 ||
+        res.verdict_status !== 'pass' || !stats.fullCoverage;
       const verdictLvl = stats.overlapCount > 0
         ? 'fail'
         : ((errCnt > 0 || strictFail)
             ? 'fail'
-            : (stats.missingModelCount > 0 || stats.unmappedCount > 0
+            : (partial
                 ? 'conditional'
                 : (hasAnyWarn ? 'warn' : 'full')));
       const verdictLabel = stats.overlapCount > 0
         ? '存在实体干涉'
         : ((errCnt > 0 || strictFail)
             ? '严格模式未通过'
-            : (stats.missingModelCount > 0
-                ? '有条件通过（模型未全覆盖）'
+            : (partial
+                ? (stats.missingModelCount > 0 && stats.coveredComps > 0
+                    ? '有条件通过（模型未全覆盖）' : '仅检查已匹配的模型')
                 : (hasAnyWarn ? '存在间距/归属告警' : '3D 核验通过')));
 
       const activeFilter = ['all', 'overlap', 'contact', 'missing_model', 'unmapped'].includes(ui.collision3dFilter)
@@ -453,7 +466,7 @@
       }
       if (stats.noModelSubCount > 0) missingSubParts.push('未绑模型 ' + stats.noModelSubCount + ' 项');
       if (stats.notExportedSubCount > 0) missingSubParts.push('已绑未导出 ' + stats.notExportedSubCount + ' 项');
-      const missingSubText = missingSubParts.join(' · ') || '所有贴装器件均已导出 3D 实体';
+      const missingSubText = missingSubParts.join(' · ') || '未取得完整的器件覆盖信息';
 
       const summaryCardsHtml = '<div class="so-c3d-summary-grid" role="group" aria-label="3D 核验分类统计">' +
         '<button type="button" class="so-c3d-stat-card ' + (stats.overlapCount > 0 ? 'is-fail' : 'is-ok') + (activeFilter === 'overlap' ? ' active' : '') + '" data-c3d-filter="overlap">' +
@@ -491,7 +504,7 @@
 
       const totalCategoryCount = stats.overlapCount + stats.contactCount + stats.missingModelCount + stats.unmappedCount;
       let rowsHtml = '';
-      if (stats.normalized.length === 0 && totalCategoryCount === 0) {
+      if (stats.normalized.length === 0 && totalCategoryCount === 0 && !partial && !strictFail) {
         rowsHtml = '<div class="so-pass-notice"><span>✓ 所有贴装器件均已绑定并导出 3D 实体，无交叠干涉、表面接触、浮高下沉或未归属实体。</span><span class="mono">' + esc('模型覆盖率 ' + stats.covPctText) + '</span></div>';
       } else if (stats.normalized.length === 0) {
         rowsHtml = '<div class="so-caveat-notice"><span>⚠ 当前核验汇总检出：' +

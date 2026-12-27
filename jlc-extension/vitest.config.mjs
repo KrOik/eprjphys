@@ -84,8 +84,10 @@ const groups = {
       'syncStitchActions'],
   },
   'panel:thermal': {
-    files: ['core_state', 'physics_thermal'],
-    exports: ['state', 'ThermalStudy'],
+    files: ['core_state', 'shell_chrome', 'intent_presets', 'physics_intent', 'physics_heatmap_overlays', 'physics_thermal'],
+    exports: ['state', 'ThermalStudy', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
+      'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip'],
+    mocks: ['renderIntentDrawer', 'renderDevicePowerEditor'],
   },
   'panel:bridge': {
     files: ['core_state', 'vault_security', 'core_theme', 'components', 'bridge_client', 'engine_version'],

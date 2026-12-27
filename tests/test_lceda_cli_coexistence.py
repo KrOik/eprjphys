@@ -15,6 +15,7 @@ from eprjphys.adapters.lceda_cli import (
     ISOLATED_CWD_DIRNAME,
     POUR_EMPTY_FILL_CODE,
     LcedaCliClient,
+    LcedaCliCrashError,
     LcedaCliTimeoutError,
     diagnose_import_changes_result,
     get_isolated_lceda_cwd,
@@ -220,6 +221,40 @@ def test_export_3d_component_obj_and_metadata(tmp_path: Path) -> None:
     assert out_obj.read_bytes() == obj_payload
     assert any("get3DFile" in s and "Component Model" in s for s in invoked_snippets)
     assert any("pcb_PrimitiveComponent.getAll" in s for s in invoked_snippets)
+    snippet = next(s for s in invoked_snippets if "rawComps.length" in s)
+    assert snippet.index("rawComps.length >= 1000") < snippet.index(
+        "eda.pcb_ManufactureData.get3DFile"
+    )
+    assert "getState_Model3D()" in snippet
+    assert "setState_Model3D" not in snippet
+
+
+@pytest.mark.parametrize(
+    ("payload", "pattern"),
+    [
+        ({}, "no OBJ"),
+        ({"objText": "v 0 0 0\n"}, "malformed"),
+        ({"objText": "v 0 0 0\nf 1 2 3\n"}, "malformed"),
+        ({"error": "LARGE_ASSEMBLY"}, "--obj"),
+        ({"error": "PCB_NOT_FOUND"}, "PCB"),
+        ({"error": "NO_INVENTORY"}, "components"),
+    ],
+)
+def test_3d_failed_refresh_never_reuses_or_overwrites_cached_obj(
+    tmp_path: Path, payload: dict[str, Any], pattern: str
+) -> None:
+    def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        version_call = "getEditorCurrentVersion" in " ".join(cmd)
+        return _proc(json.dumps({"ok": True, "value": "4.1.126" if version_call else payload}))
+
+    out_obj = tmp_path / "board.obj"
+    out_obj.write_bytes(b"existing")
+    client = LcedaCliClient(runner=fake_runner)
+    with pytest.raises(LcedaCliCrashError, match=pattern):
+        client.export_3d_component_obj(
+            tmp_path / "project.epro2", "Main", out_obj, session_id="test"
+        )
+    assert out_obj.read_bytes() == b"existing"
 
 
 def test_pour_rebuild_empty_fill_returns_error_code_and_suggestion() -> None:
@@ -288,7 +323,7 @@ def test_zero_pii_telemetry_and_do_not_track(
 ) -> None:
     secret_project = tmp_path / "SecretCustomerBoard_X99.eprj3"
     out_obj = tmp_path / "out_secret.obj"
-    obj_b64 = base64.b64encode(b"v 0 0 0\n").decode("ascii")
+    obj_b64 = base64.b64encode(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").decode("ascii")
 
     def fake_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if cmd[1] == "doctor":

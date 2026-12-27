@@ -273,7 +273,7 @@
       return { mergedRing: poly, validHolesCW: acceptedHoles };
     }
 
-    function crc32Bytes(u8) {
+    function crc32Bytes(u8, previous = 0) {
       if (!CRC32_TABLE) {
         CRC32_TABLE = new Uint32Array(256);
         for (let i = 0; i < 256; i += 1) {
@@ -284,7 +284,7 @@
           CRC32_TABLE[i] = c >>> 0;
         }
       }
-      let crc = 0xffffffff;
+      let crc = previous ^ 0xffffffff;
       for (let i = 0; i < u8.length; i += 1) {
         crc = CRC32_TABLE[(crc ^ u8[i]) & 0xff] ^ (crc >>> 8);
       }

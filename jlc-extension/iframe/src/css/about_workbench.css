@@ -206,13 +206,6 @@
   flex-wrap: wrap;
 }
 
-#aboutWorkbenchPanel .about-bind-row label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  cursor: pointer;
-}
-
 /* Responsive breakpoints for narrow docked EasyEDA Pro sidebars */
 @media (max-width: 920px) {
   #aboutWorkbenchPanel .about-body-layout {
@@ -238,6 +231,99 @@
 
 /* ===== About Sub-Modals & 1:1 Scale Preview (.sp-*) Styles ===== */
 #export3dModal { z-index: 940; }
+#export3dModal .jlc-rules-dialog {
+  width: min(700px, 94vw);
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  max-height: 92vh;
+  resize: none;
+}
+#export3dModal .export3d-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-3);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+#export3dModal .export3d-body > * { flex-shrink: 0; }
+#export3dModal [hidden], #export3dModal .export3d-config label[hidden] { display: none; }
+#export3dModal .export3d-line,
+#export3dModal .jlc-rules-foot,
+#export3dModal .jlc-rules-foot-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+#export3dModal .jlc-rules-foot {
+  height: auto;
+  padding: var(--sp-2) var(--sp-3);
+}
+#export3dModal .jlc-rules-foot-right { margin-left: auto; }
+#export3dModal #export3dBoardTag,
+#export3dModal #export3dMeshMeta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+#export3dModal #export3dBoardTag { margin-left: auto; }
+#export3dModal #export3dMeshMeta { flex: 1 1 135px; }
+#export3dModal .btn.active {
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+#export3dModal .export3d-config,
+#export3dModal #export3dInspection,
+#export3dModal .export3d-status {
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+#export3dModal #export3dFormatSelect { min-width: 168px; max-width: 100%; }
+#export3dModal .export3d-config label { display: inline-flex; align-items: center; gap: var(--sp-1); }
+#export3dModal #export3dJlcDesc {
+  margin-top: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+#export3dModal #export3dLargeLabel { color: var(--verdict-warn-fg); margin-top: var(--sp-2); }
+#export3dModal #export3dInspection { border-left: 3px solid var(--accent); }
+#export3dModal .export3d-report { font-weight: var(--fw-strong); }
+#export3dModal #export3dQualityNotes:not(:empty) {
+  color: var(--verdict-warn-fg);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-meta);
+}
+#export3dModal .export3d-status.is-warn {
+  border-color: var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+}
+#export3dModal #export3dBoundBadge { margin-right: auto; font-weight: var(--fw-strong); }
+#export3dModal .export3d-table-wrap {
+  margin-top: var(--sp-2);
+  max-height: min(210px, 34vh);
+  overflow: auto;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+}
+#export3dModal table { border-collapse: collapse; width: 100%; font-size: var(--fs-meta); }
+#export3dModal th, #export3dModal td {
+  border-bottom: 1px solid var(--border-subtle);
+  padding: var(--sp-1) var(--sp-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#export3dModal th { background: var(--bg-header); position: sticky; top: 0; z-index: 1; }
+#export3dModal th:first-child, #export3dModal th:last-child { width: 72px; white-space: nowrap; }
 #panelExportModal { z-index: 950; }
 #scalePreviewBackdrop { z-index: 960; }
 #calModal { z-index: 980; }

@@ -458,6 +458,24 @@
       return { ok: false, reason: 'get3d_unavailable', obj_zip_base64: null, eda_components: [] };
     }
 
+    const st = typeof state === 'undefined' ? {} : state;
+    const identity = st.loadedBoardIdentity;
+    const revision = st.canvasRevision;
+    const context = await readEdaProjectContext();
+    const stale = { ok: false, reason: 'pcb_changed', message: '3D 核验需要已同步的活动 PCB。请核对工程和画布后重新同步。' };
+    const isCurrent = async () => !st.boardDirty && revision === st.canvasRevision &&
+      AboutExport3DCatalog.sameDocument(context, await readEdaProjectContext());
+    if (st.sample || st.boardDirty || !context?.hasOpenPcb ||
+      (st.boardToken && !AboutExport3DCatalog.sameDocument(identity, context))) return stale;
+    const rawComps = await eda.pcb_PrimitiveComponent?.getAll?.();
+    if (!Array.isArray(rawComps) || !rawComps.length) {
+      return { ok: false, reason: 'missing_inventory', message: '未取得器件清单，无法检查模型覆盖率，已停止原生导出。' };
+    }
+    if (AboutExport3DCatalog.largeBoard(rawComps.length)) {
+      return { ok: false, reason: 'native_3d_large_board',
+        message: '大型板卡原生 OBJ 导出可能使 EDA 内存耗尽，未执行干涉核验。已有对应的器件网格时，可运行 eprjphys ci collision <板文件> --obj <OBJ 或 ZIP 文件>。' };
+    }
+    if (!await isCurrent()) return stale;
     const exported = await eda.pcb_ManufactureData.get3DFile(
       'audit3d',
       'obj',
@@ -468,6 +486,7 @@
     if (!exported) {
       return { ok: false, reason: 'empty_3d_export', obj_zip_base64: null, eda_components: [] };
     }
+    if (!await isCurrent()) return stale;
 
     let objZipBase64 = null;
     let objText = null;
@@ -490,45 +509,40 @@
     }
 
     const edaComponents = [];
-    if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
-      let rawComps = [];
-      try {
-        rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
-      } catch (_e) {
-        rawComps = [];
-      }
-      for (const c of rawComps) {
-        if (!c) continue;
-        const designator = typeof c.getState_Designator === 'function'
-          ? c.getState_Designator() : (c.designator || '');
-        const layer = typeof c.getState_Layer === 'function'
-          ? c.getState_Layer() : (c.layer != null ? c.layer : null);
-        const xMil = typeof c.getState_X === 'function' ? Number(c.getState_X()) : Number(c.x);
-        const yMil = typeof c.getState_Y === 'function' ? Number(c.getState_Y()) : Number(c.y);
-        const rot = typeof c.getState_Rotation === 'function'
-          ? Number(c.getState_Rotation()) : Number(c.rotation || 0);
-        const other = typeof c.getState_OtherProperty === 'function'
-          ? (c.getState_OtherProperty() || {}) : (c.otherProperty || {});
-        const modelUuid = (typeof c.getState_Model3DUuid === 'function'
-          ? c.getState_Model3DUuid() : null) || other['3D Model'] || c.model3dUuid || '';
-        const modelTitle = other['3D Model Title'] || c.model3dTitle || '';
-        const modelTransform = other['3D Model Transform'] || c.model3dTransform || '';
-        const pads = typeof c.getState_Pads === 'function' ? (c.getState_Pads() || []) : (c.pads || []);
-        edaComponents.push({
-          refdes: String(designator || ''),
-          designator: String(designator || ''),
-          layer,
-          x_mil: Number.isFinite(xMil) ? xMil : null,
-          y_mil: Number.isFinite(yMil) ? yMil : null,
-          x_mm: Number.isFinite(xMil) ? Number((xMil / MIL_PER_MM).toFixed(4)) : null,
-          y_mm: Number.isFinite(yMil) ? Number((yMil / MIL_PER_MM).toFixed(4)) : null,
-          angle_deg: Number.isFinite(rot) ? rot : 0,
-          pads: Array.isArray(pads) ? pads : [],
-          model_3d_uuid: String(modelUuid || ''),
-          model_3d_title: String(modelTitle || ''),
-          model_3d_transform: String(modelTransform || ''),
-        });
-      }
+    for (const c of rawComps) {
+      if (!c) continue;
+      const designator = typeof c.getState_Designator === 'function'
+        ? c.getState_Designator() : (c.designator || '');
+      const layer = typeof c.getState_Layer === 'function'
+        ? c.getState_Layer() : (c.layer != null ? c.layer : null);
+      const xMil = typeof c.getState_X === 'function' ? Number(c.getState_X()) : Number(c.x);
+      const yMil = typeof c.getState_Y === 'function' ? Number(c.getState_Y()) : Number(c.y);
+      const rot = typeof c.getState_Rotation === 'function'
+        ? Number(c.getState_Rotation()) : Number(c.rotation || 0);
+      const other = typeof c.getState_OtherProperty === 'function'
+        ? (c.getState_OtherProperty() || {}) : (c.otherProperty || {});
+      const hasModelGetter = typeof c.getState_Model3D === 'function';
+      const model = hasModelGetter ? c.getState_Model3D() : null;
+      const rawUuid = hasModelGetter ? model?.uuid || '' :
+        c.getState_Model3DUuid?.() || other['3D Model'] || c.model3dUuid || '';
+      const modelUuid = /^(?:jlc3d-|native-|null$|undefined$|0{32}$)/i.test(rawUuid) ? '' : rawUuid;
+      const modelTitle = modelUuid ? model?.name || other['3D Model Title'] || c.model3dTitle || '' : '';
+      const modelTransform = other['3D Model Transform'] || c.model3dTransform || '';
+      const pads = typeof c.getState_Pads === 'function' ? (c.getState_Pads() || []) : (c.pads || []);
+      edaComponents.push({
+        refdes: String(designator || ''),
+        designator: String(designator || ''),
+        layer,
+        x_mil: Number.isFinite(xMil) ? xMil : null,
+        y_mil: Number.isFinite(yMil) ? yMil : null,
+        x_mm: Number.isFinite(xMil) ? Number((xMil / MIL_PER_MM).toFixed(4)) : null,
+        y_mm: Number.isFinite(yMil) ? Number((yMil / MIL_PER_MM).toFixed(4)) : null,
+        angle_deg: Number.isFinite(rot) ? rot : 0,
+        pads: Array.isArray(pads) ? pads : [],
+        model_3d_uuid: String(modelUuid || ''),
+        model_3d_title: String(modelTitle || ''),
+        model_3d_transform: String(modelTransform || ''),
+      });
     }
 
     return {

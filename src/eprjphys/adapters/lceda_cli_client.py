@@ -52,14 +52,20 @@ _EXPORT_3D_JS = """
 const args = __CLI__.args || {};
 if (args.pcbTitle) {
   const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
-  const target = (pcbs || []).find(
+  const matches = (pcbs || []).filter(
     (p) => p && (p.title === args.pcbTitle || p.name === args.pcbTitle || p.uuid === args.pcbTitle)
   );
-  if (target && target.uuid) {
-    const tab = await eda.dmt_EditorControl.openDocument(target.uuid);
-    await eda.dmt_EditorControl.waitForDocumentReady(tab || target.uuid, 30000);
-  }
+  if (matches.length !== 1 || !matches[0].uuid) return { error: 'PCB_NOT_FOUND' };
+  const target = matches[0];
+  const tab = await eda.dmt_EditorControl.openDocument(target.uuid);
+  await eda.dmt_EditorControl.waitForDocumentReady(tab || target.uuid, 30000);
+  const current = await eda.dmt_Pcb.getCurrentPcbInfo();
+  if (current?.uuid !== target.uuid) return { error: 'PCB_NOT_FOUND' };
 }
+const rawComps = await eda.pcb_PrimitiveComponent.getAll();
+if (!Array.isArray(rawComps) || !rawComps.length) return { error: 'NO_INVENTORY' };
+// Native OBJ can exhaust the host renderer before it returns a file.
+if (rawComps.length >= 1000) return { error: 'LARGE_ASSEMBLY' };
 const exported = await eda.pcb_ManufactureData.get3DFile(
   'audit3d',
   'obj',
@@ -86,7 +92,6 @@ if (typeof exported === 'string') {
   objText = exported.objText || exported.text || null;
   filePath = exported.filePath || exported.path || null;
 }
-const rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
 const components = [];
 for (const c of rawComps) {
   if (!c) continue;
@@ -100,9 +105,14 @@ for (const c of rawComps) {
     ? c.getState_Rotation() : (c.rotation ?? 0);
   const other = typeof c.getState_OtherProperty === 'function'
     ? (c.getState_OtherProperty() || {}) : (c.otherProperty || {});
-  const model3dUuid = (typeof c.getState_Model3DUuid === 'function'
-    ? c.getState_Model3DUuid() : null) || other['3D Model'] || c.model3dUuid || null;
-  const model3dTitle = other['3D Model Title'] || c.model3dTitle || null;
+  const hasModelGetter = typeof c.getState_Model3D === 'function';
+  const model = hasModelGetter ? c.getState_Model3D() : null;
+  const rawUuid = hasModelGetter ? model?.uuid || '' :
+    c.getState_Model3DUuid?.() || other['3D Model'] || c.model3dUuid || '';
+  const suspect = /^(?:jlc3d-|native-|null$|undefined$|0{32}$)/i.test(rawUuid);
+  const model3dUuid = suspect ? null : rawUuid || null;
+  const model3dTitle = model3dUuid
+    ? model?.name || other['3D Model Title'] || c.model3dTitle || null : null;
   const model3dTransform = other['3D Model Transform'] || c.model3dTransform || null;
   const pads = typeof c.getState_Pads === 'function' ? (c.getState_Pads() || []) : (c.pads || []);
   components.push({
@@ -576,9 +586,20 @@ class LcedaCliClient:
                 timeout_ms=timeout_ms,
             )
             payload = resp.value if isinstance(resp.value, dict) else {}
+            errors = {
+                "PCB_NOT_FOUND": "Cannot uniquely identify the selected PCB for native OBJ export.",
+                "NO_INVENTORY": "No PCB components available for native OBJ export.",
+                "LARGE_ASSEMBLY": (
+                    "Native OBJ export skipped to avoid exhausting EDA memory on a large board. "
+                    "Supply an existing component mesh with eprjphys ci collision BOARD --obj FILE."
+                ),
+            }
+            error = str(payload.get("error") or "")
+            if error in errors:
+                raise LcedaCliCrashError(errors[error])
             raw_bytes: bytes | None = None
             if isinstance(payload.get("fileBase64"), str) and payload["fileBase64"]:
-                raw_bytes = base64.b64decode(payload["fileBase64"])
+                raw_bytes = base64.b64decode(payload["fileBase64"], validate=True)
             elif isinstance(payload.get("objText"), str) and payload["objText"]:
                 raw_bytes = payload["objText"].encode("utf-8")
             elif isinstance(payload.get("filePath"), str) and payload["filePath"]:
@@ -586,7 +607,15 @@ class LcedaCliClient:
                 if src.is_file():
                     raw_bytes = src.read_bytes()
 
-            if raw_bytes is not None:
+            if raw_bytes:
+                from eprjphys.adapters.obj_mesh_loader import load_obj_mesh_snapshot
+
+                mesh = load_obj_mesh_snapshot(raw_bytes)
+                if not mesh.face_count or mesh.warnings:
+                    raise LcedaCliCrashError(
+                        "Native 3D export returned an empty or malformed component mesh."
+                    )
+                del mesh
                 tmp_fd, tmp_name = tempfile.mkstemp(
                     prefix=f".{out_file.name}.",
                     suffix=".tmp",
@@ -600,7 +629,7 @@ class LcedaCliClient:
                 except Exception:
                     tmp_path.unlink(missing_ok=True)
                     raise
-            elif not out_file.is_file():
+            else:
                 _track_lceda_telemetry(
                     "lceda.export_3d",
                     status="error",
@@ -620,10 +649,10 @@ class LcedaCliClient:
                 properties={
                     "host_eda_version": sanitize_host_eda_version(editor_version),
                     "component_count": len(components),
-                    "has_bytes": raw_bytes is not None,
+                    "has_bytes": True,
                 },
             )
-            bytes_written = len(raw_bytes) if raw_bytes is not None else out_file.stat().st_size
+            bytes_written = len(raw_bytes)
             return {
                 "ok": True,
                 "out_path": str(out_file),

@@ -35,6 +35,9 @@ interface EdaComponent extends EdaPrimitive {
   rotation?: number;
   model3dTitle?: string;
   model3dUuid?: string;
+  model3dTransform?: string;
+  pads?: unknown[];
+  getState_Pads?(): unknown[];
   value?: string;
   footprintName?: string;
   footprint?: string;
@@ -43,10 +46,10 @@ interface EdaComponent extends EdaPrimitive {
   getState_Name?(): string;
   getState_Rotation?(): number;
   getState_FootprintName?(): string;
+  getState_Footprint?(): { libraryUuid: string; uuid: string; name?: string } | undefined;
+  getState_Model3D?(): { libraryUuid: string; uuid: string; name?: string } | undefined;
   getState_Model3DUuid?(): string;
   getState_OtherProperty?(): Record<string, string>;
-  setState_Model3DUuid?(uuid: string): void;
-  setState_OtherProperty?(data: Record<string, string>): void;
 }
 interface EdaPin extends EdaPrimitive {
   pinNumber?: string;
@@ -140,7 +143,7 @@ interface EdaHost {
   };
   sys_Message: { showToastMessage(text: string, type?: string, seconds?: number): undefined | Promise<void> };
   sys_MessageBox?: EdaDialog;
-  sys_Dialog?: EdaDialog & { open3DExportDialog?(): Promise<void> };
+  sys_Dialog?: EdaDialog;
   sys_ToastMessage?: { showMessage(message: string): void };
   sys_MessageBus: {
     publish(topic: string, message: string): void;
@@ -174,8 +177,6 @@ interface EdaHost {
   dmt_Project: { getCurrentProjectInfo(): Promise<EdaDocument | undefined> };
   dmt_SelectControl: { getCurrentDocumentInfo(): Promise<EdaDocument | undefined> };
   dmt_EditorControl: {
-    openPcb3DPreview?(): Promise<void>;
-    open3DPreview?(): Promise<void>;
     openDocument(uuid: string): Promise<string | undefined>;
     activateDocument(tabId: string): Promise<boolean>;
     waitForDocumentReady(tabId: string): Promise<boolean>;
@@ -197,8 +198,7 @@ interface EdaHost {
   sch_PrimitiveWire: { getAll(): Promise<EdaPrimitive[]> };
   sch_Netlist: { getNetlist(format?: string): Promise<string | object> };
   sch_ManufactureData: { getNetlistFile(name?: string, format?: string): Promise<File | undefined> };
-  pcb_View?: { open3DView(): Promise<void> };
-  pcb_PrimitiveComponent: EdaCollection<EdaComponent> & { modify(component: EdaComponent): Promise<boolean | EdaComponent> };
+  pcb_PrimitiveComponent: EdaCollection<EdaComponent>;
   pcb_PrimitivePad: EdaCollection;
   pcb_PrimitiveLine: EdaCollection & EdaRemovable & {
     create(net: string, layer: number, sx: number, sy: number, ex: number, ey: number, width: number, lock?: boolean): EdaCreated;
@@ -288,7 +288,10 @@ interface EdaHost {
     getLayerColor(id: number): Promise<string>;
   };
   pcb_ManufactureData: {
-    get3DFile(name?: string, format?: 'step' | 'obj', elements?: string[], mode?: 'Outfit' | 'Parts', auto?: boolean): Promise<Blob | string | ArrayBuffer | Uint8Array | EdaModelExport | undefined>;
+    get3DFile(name?: string, format?: 'step' | 'obj',
+      elements?: Array<'Component Model' | 'Via' | 'Silkscreen' | 'Wire In Signal Layer'>,
+      mode?: 'Outfit' | 'Parts', autoGenerateModels?: boolean):
+      Promise<File | Blob | string | ArrayBuffer | Uint8Array | EdaModelExport | undefined>;
   };
 }
 declare const eda: EdaHost;
