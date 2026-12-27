@@ -346,7 +346,13 @@
             theta_jb_c_per_w: numOrNull(d.theta_jb_c_per_w),
             theta_jc_c_per_w: numOrNull(d.theta_jc_c_per_w),
             heatsink_rth_c_per_w: numOrNull(d.heatsink_rth_c_per_w),
+            heatsink_fin_density_per_cm: numOrNull(d.heatsink_fin_density_per_cm),
+            heatsink_conductivity_w_per_mk: numOrNull(d.heatsink_conductivity_w_per_mk),
+            heatsink_fin_height_mm: numOrNull(d.heatsink_fin_height_mm),
             tj_max_c: numOrNull(d.tj_max_c),
+            thermal_model_source: d.thermal_model_source != null
+              ? String(d.thermal_model_source)
+              : (d.thermal_basis != null ? String(d.thermal_basis) : ''),
             package_family: d.package_family != null ? String(d.package_family) : '',
             layer: d.layer != null ? String(d.layer) : '',
             footprint_size_mm: fp && fp.every(Number.isFinite) ? fp : null,
@@ -407,9 +413,73 @@
       }
     }
     state.intentDirty = false;
+    if (targetNet) syncDeclaredRailTotal(targetNet, state.intentData?.rails?.find(r => r.net === targetNet));
     updateIntentToggleLabel();
     renderIntentDrawer();
     if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
+  }
+
+  function collectDeviceThermalEntries() {
+    const devMap = {};
+    const devThermalOverrides = {};
+    for (const d of (state.devicePowers || [])) {
+      const ref = String(d.refdes || '').trim();
+      if (!ref) continue;
+      const pw = parseFloat(d.dissipation_w);
+      if (Number.isFinite(pw) && pw > 0) {
+        devMap[ref] = pw;
+      }
+      const spec = {};
+      if (Number.isFinite(pw) && pw >= 0) spec.dissipation_w = pw;
+      for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
+        if (d[nk] != null && d[nk] !== '' && Number.isFinite(Number(d[nk])) && Number(d[nk]) > 0) {
+          spec[nk] = Number(d[nk]);
+        }
+      }
+      if (d.package_family && String(d.package_family).trim()) spec.package_family = String(d.package_family).trim();
+      if (d.layer && String(d.layer).trim()) spec.layer = String(d.layer).trim();
+      if (Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2 &&
+          d.footprint_size_mm.every((x) => Number.isFinite(Number(x)) && Number(x) > 0)) {
+        spec.footprint_size_mm = [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])];
+      }
+      const srcStr = String(d.thermal_model_source || d.thermal_basis || '').trim();
+      if (srcStr) spec.thermal_model_source = srcStr;
+      if (d.pad_heat_only === true) spec.pad_heat_only = true;
+      const hasThermalModelFields = Object.keys(spec).some((k) => k !== 'dissipation_w');
+      if (hasThermalModelFields || (state.intentDirty && Object.keys(spec).length > 0)) {
+        devThermalOverrides[ref] = spec;
+      }
+    }
+    return { devMap, devThermalOverrides };
+  }
+
+  function getDeviceThermalOverridesSignature() {
+    const { devMap, devThermalOverrides } = collectDeviceThermalEntries();
+    const keys = Array.from(new Set([...Object.keys(devMap), ...Object.keys(devThermalOverrides)])).sort();
+    if (!keys.length) return '';
+    return JSON.stringify(keys.map((ref) => [ref, devMap[ref] ?? null, devThermalOverrides[ref] ?? null]));
+  }
+
+  // A complete load map defines the operating current until the total is edited.
+  // Unknown loads stay unknown (the blank toolbar input requests a unit-current trial).
+  function declaredRailTotal(rail) {
+    const loads = rail?.load_refs || rail?.sink_refs;
+    const currents = rail?.sink_currents;
+    if (!loads?.length || !currents || !loads.every(ref => Number(currents[ref]) > 0)) return null;
+    return loads.reduce((sum, ref) => sum + Number(currents[ref]), 0);
+  }
+
+  function scaledLoadCurrents(refs, currents, requested) {
+    const total = declaredRailTotal({ load_refs: refs, sink_currents: currents });
+    if (!total || !(requested > 0) || Math.abs(requested - total) < 1e-12) return null;
+    return Object.fromEntries(refs.map(ref => [ref, currents[ref] * requested / total]));
+  }
+
+  function syncDeclaredRailTotal(net, rail) {
+    const input = $('inputCurrent');
+    if (!input || input.dataset?.userEdited || $('railSelect')?.value !== net) return;
+    const total = declaredRailTotal(rail) ?? rail?.max_current_a;
+    if (Number(total) > 0) input.value = String(Number(Number(total).toPrecision(12)));
   }
 
   function getActiveBoundaryOverrides(net) {
@@ -449,18 +519,60 @@
       if (Object.keys(sinkCurrents).length > 0) out.sink_currents = sinkCurrents;
       if (Object.keys(sinkWeights).length > 0) out.sink_weights = sinkWeights;
     }
-    const devMap = {};
-    for (const d of (state.devicePowers || [])) {
-      const ref = String(d.refdes || '').trim();
-      const pw = parseFloat(d.dissipation_w);
-      if (ref && Number.isFinite(pw) && pw > 0) {
-        devMap[ref] = pw;
-      }
-    }
+    // Preserve the per-load proportions when a toolbar total replaces a saved total.
+    const saved = state.intentData?.rails?.find(r => r.net === net);
+    const refs = out.sink_refs || saved?.load_refs;
+    const currents = out.sink_currents || saved?.sink_currents;
+    const requested = net === $('railSelect')?.value ? Number($('inputCurrent')?.value) : 0;
+    const scaled = scaledLoadCurrents(refs, currents, requested);
+    if (scaled) out.sink_currents = scaled;
+    const { devMap, devThermalOverrides } = collectDeviceThermalEntries();
     if (Object.keys(devMap).length > 0) {
       out.device_powers_w = devMap;
     }
+    if (Object.keys(devThermalOverrides).length > 0) {
+      out.device_thermal_overrides = devThermalOverrides;
+    }
     return out;
+  }
+
+  // Non-persistent snapshot shared by the scan, review and CI. Do not mark
+  // auto-filled estimates as confirmed or write the user's intent file here.
+  function livePhysicsIntent(ambientTempC) {
+    const saved = state.intentData;
+    const net = $('railSelect')?.value;
+    if (!saved && !net) return null;
+    const rails = (saved?.rails || state.rails || []).map(rail => ({ ...rail }));
+    const overrides = getActiveBoundaryOverrides(net);
+    let active = rails.find(rail => rail.net === net);
+    if (!active && net && (state.rails || []).some(r => r.net === net)) {
+      active = { net };
+      rails.push(active);
+    }
+    if (active) {
+      const voltage = Number($('inputVoltage')?.value);
+      const current = Number($('inputCurrent')?.value);
+      if (voltage > 0) active.nominal_voltage_v = voltage;
+      if (current > 0) active.max_current_a = current;
+      if (overrides.source_refs) active.source_refs = overrides.source_refs;
+      if (overrides.sink_refs) active.load_refs = active.sink_refs = overrides.sink_refs;
+      if (overrides.sink_currents) active.sink_currents = overrides.sink_currents;
+      if (overrides.sink_weights) active.sink_weights = overrides.sink_weights;
+      if (!current && $('inputCurrent')?.dataset?.userEdited) {
+        delete active.max_current_a;
+        if (active.sink_currents) active.sink_weights = active.sink_currents;
+        delete active.sink_currents;
+        active.confirmed = false;
+      }
+    }
+    const devices = new Map((saved?.devices || []).map(d => [d.refdes, { ...d }]));
+    for (const [refdes, power] of Object.entries(overrides.device_powers_w || {})) {
+      devices.set(refdes, { ...devices.get(refdes), refdes, dissipation_w: power });
+    }
+    for (const [refdes, spec] of Object.entries(overrides.device_thermal_overrides || {})) {
+      devices.set(refdes, { ...devices.get(refdes), refdes, ...spec });
+    }
+    return { schema_version: 1, ...saved, ambient_temp_c: ambientTempC, rails, devices: [...devices.values()] };
   }
 
   function buildIntentPayloadForSave() {
@@ -532,8 +644,11 @@
         const vVal = parseFloat($('inputVoltage').value);
         const iVal = parseFloat($('inputCurrent').value);
         if (Number.isFinite(vVal) && vVal > 0) entry.nominal_voltage_v = vVal;
-        if (Number.isFinite(iVal) && iVal > 0) entry.max_current_a = iVal;
-        else if (!$('inputCurrent').value.trim()) delete entry.max_current_a;
+        if (Number.isFinite(iVal) && iVal > 0) {
+          entry.max_current_a = iVal;
+          const scaled = scaledLoadCurrents(snkRefs, sinkCurrents, iVal);
+          if (scaled) entry.sink_currents = scaled;
+        } else if (!$('inputCurrent').value.trim()) delete entry.max_current_a;
       }
       if (isReviewedRail) entry.confirmed = true;
       railsByNet.set(net, entry);
@@ -558,9 +673,18 @@
           confirmed: true,
           note: String(d.note || '').trim(),
         });
-        for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
+        for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w',
+            'heatsink_fin_density_per_cm', 'heatsink_conductivity_w_per_mk', 'heatsink_fin_height_mm', 'tj_max_c']) {
           if (out[nk] != null && out[nk] !== '' && Number.isFinite(Number(out[nk]))) out[nk] = Number(out[nk]);
           else delete out[nk];
+        }
+        if (out.thermal_model_source && String(out.thermal_model_source).trim()) {
+          const basisStr = String(out.thermal_model_source).trim();
+          out.thermal_model_source = basisStr;
+          out.thermal_basis = basisStr;
+          out.thermal_source = 'user';
+        } else {
+          delete out.thermal_model_source;
         }
         if (out.package_family && String(out.package_family).trim()) out.package_family = String(out.package_family).trim();
         else delete out.package_family;
@@ -910,6 +1034,11 @@
         comps[idx].current_a = inp.value.trim();
         comps[idx]._autoEstimatedCurrent = false;
         comps[idx]._clearedCurrent = comps[idx].current_a === '';
+        const sinks = comps.filter(c => c.role === 'sink');
+        syncDeclaredRailTotal(net, {
+          load_refs: sinks.map(c => c.refdes),
+          sink_currents: Object.fromEntries(sinks.map(c => [c.refdes, c.current_a])),
+        });
         setManualPillNear(inp, '已指定负载电流');
         markManualParamEdited();
       };
@@ -991,6 +1120,14 @@
       '</div>';
     }).join('');
 
+    const markDeviceThermalDirty = (rerender = false) => {
+      state.intentDirty = true;
+      state.paramsEditedSinceSolve = true;
+      if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
+      updateIntentToggleLabel();
+      if (rerender) renderDevicePowerEditor();
+    };
+
     /** @type {NodeListOf<HTMLSelectElement>} */ (bodyEl.querySelectorAll('.dev-2r-preset')).forEach((sel) => {
       sel.addEventListener('change', () => {
         const idx = Number(sel.getAttribute('data-idx'));
@@ -1008,9 +1145,7 @@
         if (Array.isArray(p.footprint_size_mm) && p.footprint_size_mm.length >= 2) {
           dev.footprint_size_mm = [Number(p.footprint_size_mm[0]), Number(p.footprint_size_mm[1])];
         }
-        state.intentDirty = true;
-        updateIntentToggleLabel();
-        renderDevicePowerEditor();
+        markDeviceThermalDirty(true);
       });
     });
 
@@ -1019,8 +1154,7 @@
         const idx = Number(inp.getAttribute('data-idx'));
         if (!state.devicePowers[idx]) return;
         state.devicePowers[idx].refdes = inp.value.trim();
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-watt')).forEach((inp) => {
@@ -1031,9 +1165,7 @@
         state.devicePowers[idx]._autoEstimatedPower = false;
         state.devicePowers[idx].power_source = 'user';
         state.devicePowers[idx].power_basis = '用户手动输入';
-        state.intentDirty = true;
-        updateIntentToggleLabel();
-        renderDevicePowerEditor();
+        markDeviceThermalDirty(true);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-theta')).forEach((inp) => {
@@ -1043,8 +1175,7 @@
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
         state.devicePowers[idx].theta_ja_c_per_w = (raw !== '' && Number.isFinite(numVal) && numVal > 0) ? numVal : null;
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-note')).forEach((inp) => {
@@ -1064,8 +1195,7 @@
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
         state.devicePowers[idx][k] = (raw !== '' && Number.isFinite(numVal) && numVal >= 0) ? numVal : null;
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-txt')).forEach((inp) => {
@@ -1074,8 +1204,7 @@
         const k = inp.getAttribute('data-k');
         if (!state.devicePowers[idx] || !k) return;
         state.devicePowers[idx][k] = inp.value.trim();
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-fp')).forEach((inp) => {
@@ -1086,17 +1215,14 @@
         state.devicePowers[idx].footprint_size_mm = (parts.length >= 2 && Number.isFinite(parts[0]) && parts[0] > 0 && Number.isFinite(parts[1]) && parts[1] > 0)
           ? [parts[0], parts[1]]
           : null;
-        state.intentDirty = true;
-        updateIntentToggleLabel();
+        markDeviceThermalDirty(false);
       });
     });
     bodyEl.querySelectorAll('.dev-del').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-idx'));
         state.devicePowers.splice(idx, 1);
-        state.intentDirty = true;
-        updateIntentToggleLabel();
-        renderDevicePowerEditor();
+        markDeviceThermalDirty(true);
       });
     });
   }

@@ -115,6 +115,7 @@
       // A single run still has useful values. Explain missing history once,
       // keeping the metric buttons available to inspect the first revision.
       const single = charts.querySelectorAll('[data-single-value]');
+      const merged = $('chkWsaMergeRev')?.checked;
       const canCompare = /** @type {HTMLSelectElement} */ ($('wsaRevA')).options.length > 1;
       if (single.length || !canCompare) {
         const hint = charts.querySelector('.wsa-sec-meta');
@@ -122,7 +123,7 @@
         note.className = 'wb-only wsa-sec-meta';
         note.textContent = canCompare
           ? '只有一条记录的指标显示该次签核值。点击指标查看明细。'
-          : '再签核一个版本即可查看趋势和版本对比。点击指标查看明细。';
+          : merged ? '再签核一个版本即可查看版本对比。' : '再运行一次签核即可对比两次记录。';
         hint.classList.add('wb-inactive');
         hint.after(note);
         single.forEach(card=>{
@@ -136,7 +137,7 @@
       if (!canCompare) views.delete('wbTrends');
       const bar = sections('wbTrends','质量趋势视图',[
         ['chart','指标趋势',charts,picker],
-        ['compare','版本对比',compare],
+        ['compare',merged ? '版本对比' : '签核对比',compare],
       ],()=>{root.querySelector('.wsa-scroll').scrollTop=0;});
       /** @type {HTMLButtonElement} */ (bar.querySelector('#wbTrends-compare')).disabled = !canCompare;
       picker.before(bar);

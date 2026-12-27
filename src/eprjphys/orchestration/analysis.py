@@ -15,6 +15,7 @@ from typing import Any
 
 from eprjphys.adapters.topology import complete_rail_roles
 from eprjphys.core.dc_precheck import (
+    DEFAULT_POWER_GRID_CELLS,
     DCPrecheck,
     EnvelopePolicy,
     EnvelopeSpec,
@@ -394,7 +395,7 @@ def _run_loop_ir_if_requested(
     intent: PowerIntent | None = None,
     sink_currents: dict[str, float] | None = None,
     sink_weights: dict[str, float] | None = None,
-    max_grid_cells: int = 500_000,
+    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
     refine_hotspots: bool = False,
     roi_dx_mm: float | None = None,
     adaptive_kwargs: Mapping[str, Any] | None = None,
@@ -567,6 +568,226 @@ class _SolveSettings:
     adaptive: dict[str, Any]
     discretization: BoardDiscretization | None
     grid_origin_mm: tuple[float, float] | None
+    thermal_env: Any | None = None
+
+
+def apply_device_thermal_overrides(
+    intent: PowerIntent,
+    overrides: Mapping[str, Mapping[str, Any]] | None,
+) -> PowerIntent:
+    """Return a copy of *intent* with unsaved per-device 2R/heatsink/package overrides merged."""
+    if not overrides:
+        return intent
+    if not isinstance(overrides, Mapping):
+        raise ValueError("device_thermal_overrides must be a mapping keyed by refdes.")
+    from eprjphys.core.intent import DevicePowerIntent
+
+    def _valid_float(val: Any, label: str, *, min_val: float, strict_gt: bool = False) -> float:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ValueError(f"{label} must be a finite number.")
+        fv = float(val)
+        if not math.isfinite(fv) or (fv <= min_val if strict_gt else fv < min_val):
+            op = ">" if strict_gt else ">="
+            raise ValueError(f"{label} must be {op} {min_val}.")
+        return fv
+
+    by_ref = {d.refdes: d for d in intent.devices if d.refdes}
+    ordered_refs = [d.refdes for d in intent.devices if d.refdes]
+    for raw_ref, raw_spec in overrides.items():
+        ref = str(raw_ref or "").strip()
+        if not ref:
+            raise ValueError("device_thermal_overrides keys must be non-empty refdes.")
+        if not isinstance(raw_spec, Mapping):
+            raise ValueError(f"device_thermal_overrides[{ref!r}] must be a mapping.")
+        cur = by_ref.get(ref) or DevicePowerIntent(refdes=ref)
+        updates: dict[str, Any] = {}
+        for fkey in (
+            "dissipation_w",
+            "theta_ja_c_per_w",
+            "theta_jb_c_per_w",
+            "theta_jc_c_per_w",
+            "heatsink_rth_c_per_w",
+            "tj_max_c",
+        ):
+            if fkey in raw_spec and raw_spec[fkey] is not None:
+                is_diss = fkey == "dissipation_w"
+                updates[fkey] = _valid_float(
+                    raw_spec[fkey],
+                    f"device_thermal_overrides.{ref}.{fkey}",
+                    min_val=0.0,
+                    strict_gt=not is_diss,
+                )
+        for skey in ("package_family", "layer", "thermal_source", "thermal_basis"):
+            if skey in raw_spec and raw_spec[skey] is not None:
+                if not isinstance(raw_spec[skey], str):
+                    raise ValueError(f"device_thermal_overrides.{ref}.{skey} must be a string.")
+                sval = raw_spec[skey].strip()
+                updates[skey] = sval or None
+        if "footprint_size_mm" in raw_spec and raw_spec["footprint_size_mm"] is not None:
+            fp = raw_spec["footprint_size_mm"]
+            if not isinstance(fp, (list, tuple)) or len(fp) != 2:
+                raise ValueError(
+                    f"device_thermal_overrides.{ref}.footprint_size_mm must be [width, height]."
+                )
+            updates["footprint_size_mm"] = (
+                _valid_float(fp[0], f"device_thermal_overrides.{ref}.footprint_size_mm[0]", min_val=0.0, strict_gt=True),
+                _valid_float(fp[1], f"device_thermal_overrides.{ref}.footprint_size_mm[1]", min_val=0.0, strict_gt=True),
+            )
+        if raw_spec.get("thermal_model_source") is not None:
+            if not isinstance(raw_spec["thermal_model_source"], str):
+                raise ValueError(f"device_thermal_overrides.{ref}.thermal_model_source must be a string.")
+            tms = raw_spec["thermal_model_source"].strip()
+            if tms:
+                updates["thermal_basis"] = tms
+                updates.setdefault("thermal_source", "user")
+        if "pad_heat_only" in raw_spec and raw_spec["pad_heat_only"] is not None:
+            if not isinstance(raw_spec["pad_heat_only"], bool):
+                raise ValueError(f"device_thermal_overrides.{ref}.pad_heat_only must be a boolean.")
+            if raw_spec["pad_heat_only"] is True:
+                updates.update(
+                    theta_ja_c_per_w=None,
+                    theta_jb_c_per_w=None,
+                    theta_jc_c_per_w=None,
+                    heatsink_rth_c_per_w=None,
+                    tj_max_c=None,
+                    package_family=None,
+                    thermal_source="pad_flux",
+                )
+        if updates:
+            by_ref[ref] = replace(cur, **updates)
+            if ref not in ordered_refs:
+                ordered_refs.append(ref)
+    return replace(intent, devices=[by_ref[r] for r in ordered_refs])
+
+
+def resolve_effective_thermal_env(
+    intent: PowerIntent | None,
+    *,
+    thermal_env: Any | None = None,
+    convection: str | None = None,
+    airflow_m_per_s: float | None = None,
+):
+    """Merge `intent.thermal_env` with per-call thermal boundary overrides."""
+    from eprjphys.core.intent import ThermalEnvironmentIntent
+
+    base = (
+        intent.thermal_env
+        if intent is not None and getattr(intent, "thermal_env", None) is not None
+        else ThermalEnvironmentIntent()
+    )
+    merged = base.to_compact_dict()
+    if thermal_env is not None:
+        ov = (
+            thermal_env.to_compact_dict()
+            if isinstance(thermal_env, ThermalEnvironmentIntent)
+            else dict(thermal_env)
+        )
+        for k, v in ov.items():
+            if v is not None:
+                if k == "airflow" and "airflow_m_per_s" not in ov:
+                    merged["airflow_m_per_s"] = v
+                else:
+                    merged[k] = v
+    if convection is not None:
+        merged["convection"] = convection
+    if airflow_m_per_s is not None:
+        merged["airflow_m_per_s"] = float(airflow_m_per_s)
+        if convection is None and merged.get("convection") != "forced":
+            merged["convection"] = "forced"
+    return ThermalEnvironmentIntent.from_dict(merged) or ThermalEnvironmentIntent()
+
+
+def build_shared_thermal_materials(
+    board: BoardGeometry,
+    env: Any,
+    *,
+    ambient_temp_c: float = 25.0,
+    char_length_override_m: float | None = None,
+):
+    """Construct `ThermalMaterialProps` via `thermal_25d.build_thermal_material_props` (or fallback)."""
+    import eprjphys.solvers.thermal_25d as th25d
+
+    mode = str(getattr(env, "convection", "horizontal") or "horizontal").strip().lower()
+    speed = getattr(env, "airflow_m_per_s", None) if mode == "forced" else None
+    airflow_side = getattr(env, "airflow_side", "both") if mode == "forced" else "both"
+    char_len_mm = (
+        char_length_override_m * 1.0e3
+        if char_length_override_m is not None
+        else getattr(env, "airflow_char_length_mm", None)
+    )
+    h_top = getattr(env, "h_conv_top_w_per_m2k", None)
+    h_bot = getattr(env, "h_conv_bottom_w_per_m2k", None)
+    radiation = bool(getattr(env, "radiation", True))
+    emissivity = float(getattr(env, "emissivity", 0.85))
+    small_board = bool(getattr(env, "small_board_convection", True))
+
+    builder = getattr(th25d, "build_thermal_material_props", None)
+    if callable(builder):
+        sig = inspect.signature(builder).parameters
+        cand_kwargs: dict[str, Any] = {
+            "board": board,
+            "ambient_temp_c": ambient_temp_c,
+            "convection": mode,
+            "convection_mode": mode,
+            "airflow_m_per_s": speed,
+            "airflow": speed,
+            "airflow_side": airflow_side,
+            "airflow_char_length_mm": char_len_mm if mode == "forced" or char_length_override_m is not None else None,
+            "convection_char_length_m": (
+                char_len_mm * 1.0e-3
+                if char_len_mm is not None and (mode == "forced" or char_length_override_m is not None)
+                else None
+            ),
+            "h_conv_top_w_per_m2k": h_top,
+            "h_conv_bottom_w_per_m2k": h_bot,
+            "radiation": radiation,
+            "include_radiation": radiation,
+            "emissivity": emissivity,
+            "small_board_convection": small_board,
+            "edge_cooling": bool(getattr(env, "edge_cooling", True)),
+        }
+        accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.values())
+        call_kw = cand_kwargs if accepts_kw else {k: v for k, v in cand_kwargs.items() if k in sig}
+        mats = builder(**call_kw)
+        if board is not None and getattr(mats, "coating_top_m2k_per_w", 0) == 0 and getattr(
+            mats, "coating_bottom_m2k_per_w", 0
+        ) == 0:
+            mats = mats.with_coatings(board)
+        return mats
+
+    base = th25d.default_thermal_material_props()
+    if mode == "constant":
+        mats = replace(
+            base,
+            use_temp_dependent_convection=False,
+            small_board_convection=False,
+            h_conv_top_w_per_m2k=float(h_top) if h_top is not None else base.h_conv_top_w_per_m2k,
+            h_conv_bottom_w_per_m2k=(
+                float(h_bot) if h_bot is not None else base.h_conv_bottom_w_per_m2k
+            ),
+            include_radiation=radiation,
+            emissivity=emissivity,
+        )
+    else:
+        char_len_m = (
+            char_len_mm * 1.0e-3
+            if char_len_mm is not None and (mode == "forced" or char_length_override_m is not None)
+            else None
+        )
+        mats = replace(
+            base,
+            use_temp_dependent_convection=mode != "forced",
+            small_board_convection=small_board,
+            convection_orientation="vertical" if mode == "vertical" else "horizontal",
+            convection_char_length_m=char_len_m,
+            airflow_m_per_s=float(speed if speed is not None else 1.0) if mode == "forced" else None,
+            airflow_side=airflow_side,
+            forced_h_conv_top_override_w_per_m2k=float(h_top) if mode == "forced" and h_top is not None else None,
+            forced_h_conv_bottom_override_w_per_m2k=float(h_bot) if mode == "forced" and h_bot is not None else None,
+            include_radiation=radiation,
+            emissivity=emissivity,
+        )
+    return mats.with_coatings(board) if board is not None else mats
 
 
 @dataclass(slots=True)
@@ -707,6 +928,24 @@ def _solve_rail(
             kwargs["device_powers"] = load.device_powers_w
         if "intent" in accepted:
             kwargs["intent"] = intent
+        if settings.thermal_env is not None:
+            eff_env = settings.thermal_env
+            if "materials" in accepted:
+                kwargs["materials"] = build_shared_thermal_materials(
+                    board, eff_env, ambient_temp_c=settings.ambient_temp_c
+                )
+            if "edge_cooling" in accepted:
+                kwargs["edge_cooling"] = bool(eff_env.edge_cooling)
+            elif "include_board_outline" in accepted:
+                kwargs["include_board_outline"] = bool(eff_env.edge_cooling)
+            if "include_connector_sinks" in accepted:
+                kwargs["include_connector_sinks"] = bool(eff_env.connector_cooling)
+            if "connector_cooling" in accepted:
+                kwargs["connector_cooling"] = bool(eff_env.connector_cooling)
+            if eff_env.connector_conductance_w_per_k and "connector_conductance_w_per_k" in accepted:
+                kwargs["connector_conductance_w_per_k"] = dict(
+                    eff_env.connector_conductance_w_per_k
+                )
         result = _call_with_supported_kwargs(solver, board, load.net, **kwargs)
         return result.final_ir_result, result, result.via_check
 
@@ -761,7 +1000,7 @@ def run_board_analysis(
     ambient_temp_c: float | None = None,
     skip_return_path: bool = False,
     top_n: int = 10,
-    max_grid_cells: int = 500_000,
+    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
@@ -778,18 +1017,22 @@ def run_board_analysis(
     max_via_rise_c: float | None = None,
     max_density_a_mm2: float | None = None,
     dc_plan: DCPrecheck | None = None,
+    convection: str | None = None,
+    airflow_m_per_s: float | None = None,
+    thermal_env: Any | None = None,
+    device_thermal_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> BoardAnalysisBundle:
     """Run deterministic 2.5D DC IR + Via + optional Thermal / Return-Path / Loop / ROI analysis."""
     started_ns = time.perf_counter_ns()
     # 1. Inputs: grid budget, board, intent, stack-up and rail terminals.
     envelope_max_grid_cells = max_grid_cells
     budget = current_performance_budget()
-    if budget is not None and max_grid_cells == 500_000:
+    if budget is not None and max_grid_cells == DEFAULT_POWER_GRID_CELLS:
         max_grid_cells = max(max_grid_cells, budget.max_grid_cells)
     board = _ensure_board(board_or_path, force_refresh=force_refresh)
     if (
         budget is not None
-        and envelope_max_grid_cells == 500_000
+        and envelope_max_grid_cells == DEFAULT_POWER_GRID_CELLS
         and len(board.copper_layers()) >= 6
     ):
         envelope_max_grid_cells = min(envelope_max_grid_cells, 12_000)
@@ -802,6 +1045,24 @@ def run_board_analysis(
         supplied_intent,
         net=net,
         has_explicit_endpoints=bool(source_refs) and bool(sink_refs),
+    )
+    if device_thermal_overrides:
+        resolved_intent = apply_device_thermal_overrides(resolved_intent, device_thermal_overrides)
+    has_explicit_thermal_env = (
+        getattr(resolved_intent, "thermal_env", None) is not None
+        or thermal_env is not None
+        or convection is not None
+        or airflow_m_per_s is not None
+    )
+    eff_thermal_env = (
+        resolve_effective_thermal_env(
+            resolved_intent,
+            thermal_env=thermal_env,
+            convection=convection,
+            airflow_m_per_s=airflow_m_per_s,
+        )
+        if coupled and has_explicit_thermal_env
+        else None
     )
     requested_temp = ambient_temp_c
     if ambient_temp_c is None:
@@ -834,6 +1095,15 @@ def run_board_analysis(
     device_powers = dict(intent_powers)
     if device_powers_w:
         device_powers.update(_clean_float_map(device_powers_w))
+    if device_thermal_overrides:
+        for raw_ref, raw_spec in device_thermal_overrides.items():
+            ref = str(raw_ref or "").strip()
+            if ref and isinstance(raw_spec, Mapping) and "dissipation_w" in raw_spec and raw_spec["dissipation_w"] is not None:
+                pw = float(raw_spec["dissipation_w"])
+                if pw <= 0.0:
+                    device_powers.pop(ref, None)
+                else:
+                    device_powers[ref] = pw
 
     # 2. Plan: excitation, screening limits and the deferred safe-current request.
     if drop_pct is not None:
@@ -900,6 +1170,7 @@ def run_board_analysis(
         adaptive=dc_options(roi_bc_mode, calibrate_vias, port_radius_mm),
         discretization=discretization,
         grid_origin_mm=dc_grid_origin_mm,
+        thermal_env=eff_thermal_env,
     )
 
     # 3. Solve: the rail itself, then the optional return-path, loop and ROI studies.
@@ -988,3 +1259,77 @@ def run_board_analysis(
 
 
 analyze_board = run_board_analysis
+
+
+def run_analyze_with_thermal_overrides(
+    board_path: Path,
+    *,
+    net: str | None = None,
+    intent_path: Path | None = None,
+    source_refs: list[str] | None = None,
+    sink_refs: list[str] | None = None,
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
+    device_powers_w: Mapping[str, float] | None = None,
+    dx_mm: float = 0.5,
+    coupled: bool = False,
+    ambient_temp_c: float | None = None,
+    convection: str | None = None,
+    airflow_m_per_s: float | None = None,
+    thermal_env: Any | None = None,
+    device_thermal_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    skip_return_path: bool = False,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
+    roi_zoom: bool = False,
+    roi_bc_mode: str = "flux_matched",
+    calibrate_vias: bool = False,
+    port_radius_mm: float | None = None,
+    roi_dx_mm: float | None = None,
+    stackup_preset: str | None = None,
+    top_n: int = 10,
+    out_json: Path | None = None,
+    pretty: bool = False,
+    analysis_mode: str = "auto",
+    max_ir_drop_mv: float | None = None,
+    drop_pct: float | None = None,
+    max_trace_rise_c: float | None = None,
+    max_via_rise_c: float | None = None,
+    max_density_a_mm2: float | None = None,
+    surface: str = "cli",
+) -> dict[str, Any]:
+    """Run `run_board_analysis` + compact serialization with thermal BC & device overrides."""
+    from eprjphys.orchestration.common import _seal_pipeline_dict, _write_json_result
+    from eprjphys.orchestration.comparison import _trial_conditions
+    from eprjphys.orchestration.summaries import bundle_to_compact_dict
+    from eprjphys.patching.models import PatchKind, widening_disabled
+    from eprjphys.pipeline import run_layout_audit
+
+    bundle = run_board_analysis(
+        board_path,
+        **forward_arguments(
+            locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS, *SCREENING_ARGUMENTS
+        ),
+        convection=convection,
+        airflow_m_per_s=airflow_m_per_s,
+        thermal_env=thermal_env,
+        device_thermal_overrides=device_thermal_overrides,
+    )
+    summary = bundle_to_compact_dict(bundle, top_n=top_n)
+    if surface == "mcp":
+        from eprjphys.patching.semantic_candidates import link_hotspots
+
+        summary.update(_trial_conditions(bundle, dx_mm, kind="baseline_diagnosis"))
+        summary["editable_targets"] = link_hotspots(
+            bundle.board, bundle.target_net, summary.get("top_hotspots", []), bundle.ir_result
+        )
+        if not widening_disabled(PatchKind.WIDEN_TRACE):
+            summary["editable_candidates_hint"] = (
+                "Nearby objects only. Width ranges are trial inputs, "
+                "pending clearance and re-solve."
+            )
+    summary["layout_audit"] = run_layout_audit(bundle.board, bundle.layout_intent, top_n=top_n)
+    summary = _seal_pipeline_dict(summary, surface)
+    return _write_json_result(summary, out_json, pretty=pretty)

@@ -1185,8 +1185,13 @@ table.eds-table tr.row-active,
   font-weight: var(--fw-strong);
 }
 
+.eds-drawer-head, .eds-drawer-foot, .eds-drawer-body > * { flex-shrink: 0; }
+.eds-drawer .eds-drawer-foot { flex-wrap: wrap; }
 .eds-drawer-body {
-  padding: var(--sp-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  padding: var(--sp-3) var(--sp-3) var(--sp-4);
   overflow-y: auto;
   display: flex;
   flex-direction: column;

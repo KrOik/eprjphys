@@ -199,7 +199,8 @@
       const o = opts && typeof opts === 'object' ? opts : {};
       const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
       const rawLabel = o.label || (o.metricKey && METRIC_FALLBACK_LABELS[o.metricKey]) || (spec ? spec.label_zh : (o.metricKey || '指标'));
-      const label = String(rawLabel || '指标').replace(/高危/g, '高风险'); // eds-allow: copy
+      const displayRaw = typeof checkDisplayText === 'function' ? checkDisplayText(rawLabel || '指标') : String(rawLabel || '指标');
+      const label = displayRaw.replace(/高危/g, '高风险'); // eds-allow: copy
       let unit = o.unit != null ? o.unit : (spec ? spec.unit : '');
       const digits = o.digits != null ? o.digits : (spec && spec.digits != null ? spec.digits : 1);
       const isDelta = o.kind === 'delta' || (spec && spec.kind === 'delta');

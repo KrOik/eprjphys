@@ -1212,7 +1212,7 @@
         showBanner(
           '压降预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
             fmtNum(data.baseline_drop_mv, 2) + ' → ' + fmtNum(data.updated_drop_mv, 2) +
-            ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
+            ' mV（' + safeSavedQuantity(data.saved_mv, 2, 'mV') + '）。',
           'ok'
         );
       } else {
@@ -1418,7 +1418,7 @@
         const used = data.used || {};
         showBanner(
           '联合预算寻优完成（已用 K=' + (used.K || 0) + (traceWideningEnabled() ? ' / W=' + (used.W || 0) : '') + ' / M=' + (used.M || 0) + '）：压降 ' +
-          fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（节省 ' + fmtNum(data.saved_mv, 2) + ' mV）。',
+          fmtNum(bDrop, 2) + ' → ' + fmtNum(aDrop, 2) + ' mV（' + safeSavedQuantity(data.saved_mv, 2, 'mV') + '）。',
           'ok'
         );
       }
@@ -1839,8 +1839,8 @@
       : '';
     bar.innerHTML =
       '<span>智能频率提示：<strong>' + escapeHtml(String(hint.fMaxMhz)) + ' MHz</strong> · 上升沿 <strong>' + escapeHtml(String(hint.riseNs)) + ' ns</strong>' +
-      (hint.lambda20Mm ? (' · λ/20 ≈ ' + escapeHtml(String(hint.lambda20Mm)) + ' mm') : '') + '</span>' +
-      provPill +
+      (hint.lambda20Mm ? (' · λ/20 ≈ ' + escapeHtml(String(hint.lambda20Mm)) + ' mm') : '') + '</span> ' +
+      provPill + ' ' +
       '<button type="button" class="btn btn-xs" id="btnStitchApplyHint">填入建议</button>';
     const applyBtn = $('btnStitchApplyHint');
     if (applyBtn) {
@@ -1908,16 +1908,25 @@
     return info.join(' · ');
   }
 
+  function safeSavedQuantity(value, digits, unit) {
+    if (typeof savedQuantity === 'function') return savedQuantity(value, digits, unit);
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return '暂无可比数据';
+    const n = Number(value);
+    const amount = fmtNum(Math.abs(n), digits) + (unit === '%' ? '' : ' ') + unit;
+    if (!n) return '无变化（' + amount + '）';
+    return (n > 0 ? '减少 ' : '增加 ') + amount;
+  }
+
   function stitchPhysicsSummary(plan) {
     const ph = plan.physics || {}, info = [];
-    if (ph.delta_l_mount_nh != null) info.push('安装电感减少 ' + fmtNum(ph.delta_l_mount_nh,3) + ' nH');
+    if (ph.delta_l_mount_nh != null) info.push('安装电感' + safeSavedQuantity(ph.delta_l_mount_nh, 3, 'nH'));
     for (const row of ph.power || []) {
-      info.push(row.net+' 压降减少 '+fmtNum(row.delta_v_drop_mv,3)+' mV，过孔利用率 '+
+      info.push(row.net+' 压降'+safeSavedQuantity(row.delta_v_drop_mv, 3, 'mV')+'，过孔利用率 '+
         fmtNum(row.before_utilization*100,1)+'% → '+fmtNum(row.after_utilization*100,1)+'%');
     }
     for (const port of ph.return_ports || []) {
-      if (port.status==='compared') info.push(port.patch_id+' 回路电感减少 '+
-        fmtNum(port.saved_loop_nh,3)+' nH，转移阻抗减少 '+fmtNum(port.saved_transfer_mohm,2)+' mΩ');
+      if (port.status==='compared') info.push(port.patch_id+' 回路电感'+
+        safeSavedQuantity(port.saved_loop_nh, 3, 'nH')+'，转移阻抗'+safeSavedQuantity(port.saved_transfer_mohm, 2, 'mΩ'));
     }
     const unavailEntries = Object.entries(ph.power_unavailable || {});
     if (unavailEntries.length) {

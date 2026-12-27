@@ -57,6 +57,7 @@
       critical_ecn: 'signoff',
       high_ecn: 'signoff',
       floating_nets_count: 'signoff',
+      electrical_errors: 'signoff',
       native_drc_errors: 'signoff',
       format_audit_errors: 'signoff',
       format_audit_warnings: 'signoff',
@@ -224,6 +225,12 @@
 
     let activeCategory = 'core'; // 'core' | 'all' | 'physics' | 'signoff' | 'counts'
     let mergeByRevision = true;
+
+    function sampleCount(samples) {
+      const revisions = new Set(samples.map(p => p.commitId || p.sha)).size;
+      if (mergeByRevision) return revisions + ' 个版本';
+      return samples.length + ' 次签核' + (revisions < samples.length ? '（' + revisions + ' 个版本）' : '');
+    }
     let revAKey = '';
     let revBKey = '';
     let busBound = false;
@@ -321,7 +328,7 @@
       if (metricKey === 'worst_temp_rise_c' || metricKey === 'peak_temp_rise_c') {
         return {
           key: metricKey,
-          label: (spec && spec.label_zh) || '最大温升 ΔT',
+          label: '最大温升 ΔT',
           unit: 'K',
           digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 1,
           kind: 'delta',
@@ -340,39 +347,11 @@
           condition_sensitive: condSensitive,
         };
       }
-      const fallbackLabels = {
-        floating_nets_count: '悬空网络',
-        low_ecn: '低风险变更',
-        medium_ecn: '中风险变更',
-        high_ecn: '高风险变更',
-        critical_ecn: '严重风险变更',
-        return_path_delta: '回流跨分割变化',
-        total_changes: '变更总数',
-        layout_checks_count: '版图检查项数',
-        layout_findings_count: '版图发现数',
-        layout_skipped_count: '版图跳过项数',
-        layout_unwaived_count: '未豁免发现数',
-        format_audit_errors: '格式审计错误',
-        format_audit_warnings: '格式审计警告',
-        padcheck_errors: '焊盘检查错误',
-        padcheck_warnings: '焊盘检查警告',
-        dfm_errors: '制造预检错误',
-        dfm_warnings: '制造预检警告',
-        dfm_score: '制造预检得分',
-        assertions_errors: '设计断言错误',
-        assertions_checked: '已检设计断言',
-        assertions_skipped: '跳过设计断言',
-        collision_3d_errors: '3D 干涉错误',
-        collision_3d_warnings: '3D 干涉警告',
-        diff_geometry_blocking: '差分几何阻断',
-        diff_geometry_errors: '差分几何错误',
-        diff_geometry_warnings: '差分几何警告',
-        native_drc_errors: '原生 DRC 错误',
-        drc_warnings: '原生 DRC 警告',
-      };
+      const metricLabelsDict = typeof CHECK_METRIC_LABELS !== 'undefined' && CHECK_METRIC_LABELS ? CHECK_METRIC_LABELS : {};
+      const rawMetricLabel = (spec && spec.label_zh) || metricLabelsDict[metricKey] || metricKey;
       return {
         key: metricKey,
-        label: (spec && spec.label_zh) || fallbackLabels[metricKey] || metricKey.replace(/_/g, ' '),
+        label: typeof checkDisplayText === 'function' ? checkDisplayText(rawMetricLabel) : String(rawMetricLabel),
         unit: spec && spec.unit != null ? spec.unit : '',
         digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 0,
         kind: (spec && spec.kind) || (isStepDeltaMetric(metricKey) ? 'delta' : 'absolute'),
@@ -539,7 +518,7 @@
         lines.push(row.map(escCsv).join(','));
       }
       downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_qor_trends.csv', 'text/csv;charset=utf-8');
-      showBanner('已导出 QoR 历史趋势 CSV（共 ' + entries.length + ' 条版本记录）。', 'ok');
+      showBanner('已导出 QoR 历史趋势 CSV（共 ' + sampleCount(entries) + '）。', 'ok');
     }
 
     function renderComparisonSection(entries, keys, sel) {
@@ -636,7 +615,7 @@
         '</tr>';
       }).filter(Boolean).join('');
 
-      return '<section class="wsa-section" aria-label="任意两版本回归对比">' +
+      return '<section class="wsa-section" aria-label="两次签核回归对比">' +
         '<div class="wsa-sec-head">' +
           '<h3 class="wsa-sec-title">回归对比表</h3>' +
           '<span class="wsa-sec-meta">质量箭头按指标极性着色，中性计数保持灰色</span>' +
@@ -645,18 +624,19 @@
           '<div class="wsa-cmp-toolbar">' +
             '<div class="wsa-cmp-pickers">' +
               EDS.RoleBadge('A', 'A') +
-              '<select id="wsaRevA" aria-label="选择基线版本 A">' + optsA + '</select>' +
+              '<select id="wsaRevA" aria-label="选择基线记录 A">' + optsA + '</select>' +
               '<span class="wsa-cmp-arrow" aria-hidden="true">→</span>' +
               EDS.RoleBadge('B', 'B') +
-              '<select id="wsaRevB" aria-label="选择目标版本 B">' + optsB + '</select>' +
+              '<select id="wsaRevB" aria-label="选择目标记录 B">' + optsB + '</select>' +
               '<button type="button" class="btn btn-xs" id="btnWsaSwap" title="交换基线与目标">⇄</button>' +
             '</div>' +
-            '<button type="button" class="btn btn-xs" id="btnWsaOpenReview" title="在审查工作空间打开这两个版本的 2D Diff">前往审查 2D 对比</button>' +
+            '<button type="button" class="btn btn-xs" id="btnWsaOpenReview"' + (entryA.commitId === entryB.commitId
+              ? ' disabled title="同一提交的签核记录仅支持指标对比"' : ' title="在审查工作空间打开这两个版本的 2D Diff"') + '>前往审查 2D 对比</button>' +
           '</div>' +
           (!sameScope
-            ? '<div class="wsa-cmp-warn" role="status">⚠ 所选版本计算范围不一致，数值不可直接比较</div>'
+            ? '<div class="wsa-cmp-warn" role="status">⚠ 所选记录计算范围不一致，数值不可直接比较</div>'
             : (hasCondSensitiveMismatch
-                ? '<div class="wsa-cmp-warn" role="status">⚠ 所选版本工况不一致，工况敏感指标不可直接比较</div>'
+                ? '<div class="wsa-cmp-warn" role="status">⚠ 所选记录工况不一致，工况敏感指标不可直接比较</div>'
                 : '')) +
           '<div class="wsa-table-wrap">' +
             '<table class="wsa-table">' +
@@ -667,7 +647,7 @@
                 '<th class="col-num">目标 B (' + escapeHtml(entryA.label === entryB.label ? optLabelByKey[entryB.rowKey] : entryB.label) + ')</th>' +
                 '<th class="col-num">变化 (质量方向)</th>' +
               '</tr></thead>' +
-              '<tbody>' + (rowsHtml || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">所选版本间暂无可比指标</td></tr>') + '</tbody>' +
+              '<tbody>' + (rowsHtml || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">所选记录间暂无可比指标</td></tr>') + '</tbody>' +
             '</table>' +
           '</div>' +
         '</div>' +
@@ -718,7 +698,7 @@
           '<dt>质量极性</dt><dd><span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span></dd>' +
           '<dt>数值语义</dt><dd>' + escapeHtml(getMetricSemanticsLabel(metricKey, meta)) + '</dd>' +
           '<dt>检查阈值</dt><dd class="mono">' + (th ? escapeHtml(th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '未配置') + '</dd>' +
-          '<dt>历史样本</dt><dd class="num">' + pts.length + ' 个版本</dd>' +
+          '<dt>历史样本</dt><dd class="num">' + sampleCount(pts) + '</dd>' +
         '</dl>';
 
       const historyParts = [];
@@ -752,14 +732,14 @@
       }
 
       const techEntries = [
-        { label: '规范指标键', value: metricKey },
+        { label: '指标名称', value: meta.label },
         { label: '最新提交号', value: latest.sha || '' },
-        { label: '计算范围', value: latest.scope || 'board' },
+        { label: '计算范围', value: ({ board: '整板', rail: '电源网络', project: '工程' })[latest.scope || 'board'] || latest.scope },
         { label: '最新工况指纹', value: latest.rawConditionsHash || '未记录（历史行）' },
       ];
 
       return EDS.InspectorSection('最新指标概览', atomHtml + metaKv) +
-        EDS.InspectorSection('版本演进明细', '<div class="wsa-ins-rev-list">' + historyParts.join('') + '</div>') +
+        EDS.InspectorSection('签核历史明细', '<div class="wsa-ins-rev-list">' + historyParts.join('') + '</div>') +
         EDS.InspectorSection('', EDS.TechDetails('技术详情', techEntries));
     }
 
@@ -785,7 +765,7 @@
         if (!ctx.project.connected) return '未连接工程';
         const entries = normalizeLedgerRevisions();
         if (entries.length === 0) return '暂无历史记录';
-        return entries.length + ' 个版本 · 指标趋势与回归对比';
+        return sampleCount(entries) + ' · 指标趋势与回归对比';
       },
       getPrimaryAction() {
         // Read-only analytics workspace: no primary button (docs/design/ui-spec.md section 8)
@@ -921,7 +901,7 @@
                 chartHtml +
                 '<div class="wsa-chart-foot">' +
                   '<span class="wsa-polarity-tag' + (pol.isNeutral ? ' is-neutral' : '') + '">' + escapeHtml(pol.label) + '</span>' +
-                  '<span>' + pts.length + ' 个版本' + (th ? (' · ' + th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
+                  '<span>' + sampleCount(pts) + (th ? (' · ' + th.label + ' ' + EDS.reading(th.value, meta.digits) + (meta.unit ? (' ' + meta.unit) : '')) : '') + '</span>' +
                 '</div>' +
               '</div>';
             }).join('') + '</div>';
@@ -939,14 +919,14 @@
               '</div>' +
               '<div class="wsa-bar-right">' +
                 '<label class="check-wrap" title="按提交版本去重，每个版本只保留最新一条运行记录"><input type="checkbox" id="chkWsaMergeRev"' + (mergeByRevision ? ' checked' : '') + ' /><span>按版本合并</span></label>' +
-                '<span class="num">' + entries.length + ' 点 / ' + rawCount + ' 条记录</span>' +
+                '<span class="num">' + sampleCount(entries) + ' / ' + rawCount + ' 条记录</span>' +
               '</div>' +
             '</div>' +
             '<div class="wsa-scroll">' +
               '<section class="wsa-section" aria-label="QoR 指标趋势图">' +
                 '<div class="wsa-sec-head">' +
                   '<h3 class="wsa-sec-title">QoR 指标趋势</h3>' +
-                  '<span class="wsa-sec-meta">点击任意曲线在右侧检查器查看版本演进明细</span>' +
+                  '<span class="wsa-sec-meta">点击任意曲线在右侧检查器查看签核历史明细</span>' +
                 '</div>' +
                 chartsHtml +
               '</section>' +
@@ -1021,7 +1001,7 @@
           btnOpenRev.addEventListener('click', () => {
             const eA = entries.find((e) => e.rowKey === revAKey);
             const eB = entries.find((e) => e.rowKey === revBKey);
-            if (!eA || !eB) return;
+            if (!eA || !eB || eA.commitId === eB.commitId) return;
             state.vcs.diffBaseRef = eA.commitId;
             state.vcs.diffHeadRef = eB.commitId;
             AppStore.refresh();

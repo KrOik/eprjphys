@@ -54,6 +54,7 @@
         scheduleField: () => {},
         getDefaultTrialViaSpec: () => ({ drill_mm: 0.3, pad_mm: 0.5 }),
         trialGrid: () => null,
+        describeTrialVia: v => '(' + v.x_mm + ', ' + v.y_mm + ') mm',
         hasViaData: () => false,
         runReturnStudyPreview: () => {},
         resetReturnStudyPreview: () => {},
@@ -71,7 +72,7 @@
       if (!src && !extraLabel) return '';
       const map = {
         user: ['手动', 'ep-prov-user'],
-        datasheet_catalog: ['手册校验', 'ep-prov-datasheet'],
+        datasheet_catalog: ['手动校验', 'ep-prov-datasheet'],
         interface_profile: ['接口规范', 'ep-prov-derived'],
         power_tree_derived: ['功率树', 'ep-prov-derived'],
         board_attribute: ['板卡拓扑', 'ep-prov-derived'],
@@ -352,6 +353,31 @@
       }
     }
 
+    function parseTrialPoints(text) {
+      const normalized = text.trim().replaceAll('（', '(').replaceAll('）', ')')
+        .replaceAll('，', ',').replaceAll('；', ';');
+      const number = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.source;
+      const separator = /(?:\s*[,;]\s*|\s+)/y;
+      const pair = '(' + number + ')' + separator.source + '(' + number + ')';
+      const pattern = new RegExp('\\(\\s*' + pair + '\\s*\\)|' + pair, 'iy');
+      const points = [];
+      let index = 0;
+      while (index < normalized.length) {
+        pattern.lastIndex = index;
+        const m = pattern.exec(normalized);
+        if (!m) return null;
+        const xy = [Number(m[1] ?? m[3]), Number(m[2] ?? m[4])];
+        if (!xy.every(Number.isFinite)) return null;
+        points.push(xy);
+        index = pattern.lastIndex;
+        if (index === normalized.length) break;
+        separator.lastIndex = index;
+        if (!separator.test(normalized)) return null;
+        index = separator.lastIndex;
+      }
+      return points.length ? points : null;
+    }
+
     function renderPortList(deps) {
       const d = resolveDeps(deps);
       const {
@@ -594,7 +620,7 @@
       const viaListHtml = gndState.previewVias.length
         ? '<div class="gnd-prev-via-list mono">' +
             gndState.previewVias.map((v, i) =>
-              '<span class="gnd-prev-via-chip">V+' + (i + 1) + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm · Ø' + fmtNum(v.drill_mm, 2) + ')' +
+              '<span class="gnd-prev-via-chip">V+' + (i + 1) + ' ' + esc(d.describeTrialVia(v)) + ' · Ø' + fmtNum(v.drill_mm, 3) +
               '<button type="button" class="btn btn-xs btn-ghost gnd-prev-via-del" data-vidx="' + i + '" title="移除候选孔">✕</button></span>'
             ).join('') +
           '</div>'
@@ -606,6 +632,7 @@
           '<div class="gnd-port-head"><span class="gnd-port-name">地孔与去耦电容试算</span>' +
             '<button type="button" class="btn btn-xs btn-primary" id="btnGndRunReturnStudy" data-ep-track="return_preview"' + (gndState.returnStudyBusy ? ' disabled' : '') + '>' + (gndState.returnStudyBusy ? '预览中…' : '全频段试算') + '</button>' +
           '</div>' +
+          '<textarea id="gndPrevViaBatch" rows="2" style="width:100%;box-sizing:border-box" aria-label="批量候选孔坐标 (mm)" placeholder="批量坐标 (mm)，如 (21.91, 9.86)；每行一组。留空则使用下方 X、Y"></textarea>' +
           '<div class="gnd-decap-edit-row">' +
             '<label class="gnd-mini-field"><span>X(mm)</span><input type="number" step="any" id="gndPrevViaX" placeholder="—" /></label>' +
             '<label class="gnd-mini-field"><span>Y(mm)</span><input type="number" step="any" id="gndPrevViaY" placeholder="—" /></label>' +
@@ -620,12 +647,7 @@
       const source = gndState.aggressors.find((a) => a.enabled);
       if (source && !gndState.portsDirty && hasViaData()) {
         const grid = trialGrid(defTrialVia);
-        let nearest;
-        let distance = Infinity;
-        for (const site of grid?.allowed.values() || []) {
-          const dist = Math.hypot(site.x_mm - source.x_mm, site.y_mm - source.y_mm);
-          if (dist < distance) { nearest = site; distance = dist; }
-        }
+        const nearest = grid?.nearest(source.x_mm, source.y_mm);
         if (nearest) {
           if ($('gndPrevViaX')) $('gndPrevViaX').value = nearest.x_mm;
           if ($('gndPrevViaY')) $('gndPrevViaY').value = nearest.y_mm;
@@ -698,25 +720,26 @@
           }
         });
       });
+      // Pasting a complete coordinate list into either numeric input is also supported.
+      for (const id of ['gndPrevViaX', 'gndPrevViaY']) {
+        $(id)?.addEventListener('paste', event => {
+          const text = event.clipboardData?.getData('text')?.trim();
+          if (!text || !/[,;，；()\s（）]/.test(text)) return;
+          event.preventDefault();
+          $('gndPrevViaBatch').value = text;
+        });
+      }
       const btnAddVia = $('btnGndAddPreviewVia');
       if (btnAddVia) {
         btnAddVia.addEventListener('click', () => {
-          const xVal = $('gndPrevViaX').valueAsNumber;
-          const yVal = $('gndPrevViaY').valueAsNumber;
-          const defSpec = getDefaultTrialViaSpec();
-          const dVal = Number(($('gndPrevViaDrill') && $('gndPrevViaDrill').value) || defSpec.drill_mm);
-          if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) {
-            showBanner('请输入有效的候选地孔 X / Y 坐标 (mm)。', 'warn');
-            return;
-          }
-          const addedVia = trialGrid(getDefaultTrialViaSpec(dVal))?.at(xVal, yVal);
-          if (!addedVia) {
-            showBanner('请先完成扫描并输入可放孔网格内的坐标，孔位将吸附到网格中心。', 'warn');
-            return;
-          }
-          gndState.previewVias.push(addedVia);
-          rerenderList();
-          runReturnStudyPreview({ rollbackVia: addedVia });
+          const reason = d.viaPlacementBlocker();
+          if (reason) return showBanner(reason, 'warn');
+          const batch = $('gndPrevViaBatch')?.value.trim();
+          const points = parseTrialPoints(batch || ($('gndPrevViaX').value + ', ' + $('gndPrevViaY').value));
+          if (!points) return showBanner('坐标文本格式无法解析，请输入成对的 X、Y 毫米坐标，例如 (21.91, 9.86)。', 'warn');
+          const drill = Number($('gndPrevViaDrill').value);
+          if (!Number.isFinite(drill) || drill < 0.1 || drill > 10) return showBanner('请输入 0.1 至 10 mm 的孔径。', 'warn');
+          return d.addTrialPoints(points, getDefaultTrialViaSpec(drill));
         });
       }
       const btnRunRs = $('btnGndRunReturnStudy');
@@ -762,7 +785,7 @@
         const hitTag = rs.study_cache_hit ? '复用分解' : '首次全频段分解';
         strip.innerHTML =
           '<strong>回流阻抗预览 (' + hitTag + ' · ' + fmtNum(rs.elapsed_ms, 1) + ' ms · ' + (rs.frequencies_hz || []).length + ' 频点)</strong>' +
-          '<span class="mono">干扰源 ' + esc(gndState.aggressors.find((a) => a.port_id === rs.preview_aggressor_id)?.refdes || rs.preview_aggressor_id || '') + ' · 游标 |Z_loop| ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ' + (Number.isFinite(curSave) ? ' · Δ ' + fmtNum(-curSave, 4) + ' mΩ' : '') + '</span>' +
+          '<span class="mono">干扰源 ' + esc(gndState.aggressors.find((a) => a.port_id === rs.preview_aggressor_id)?.refdes || rs.preview_aggressor_id || '') + ' · 游标 |Z_loop| ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ' + (Number.isFinite(curSave) ? ' · ' + (typeof savedQuantity === 'function' ? savedQuantity(curSave, 4, 'mΩ') : ((Number(curSave) >= 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(curSave)), 4) + ' mΩ')) : '') + '</span>' +
           '<span class="mono" data-term="z_mag" tabindex="0">全频段最大 |Z| ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
           '<span class="mono">残差 ' + (rs.max_residual != null ? Number(rs.max_residual).toExponential(1) : '--') + '</span>' +
           '<span class="spacer"></span>' +

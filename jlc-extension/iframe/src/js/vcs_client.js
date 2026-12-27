@@ -1,6 +1,7 @@
   // ===== Shared VCS & CI Bridge Client (exact http_bridge.py POST contract) =====
   let vcsRefreshSeq = 0;
   let vcsDiffSeq = 0;
+  let ciStartSeq = 0;
 
   function readProjectWorkspaceOverride(projectKey) {
     if (!projectKey) return null;
@@ -121,7 +122,7 @@
     }
     if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) return true;
     if (state.lastBoardSyncError) {
-      vcsShowErrorBanner(state.lastBoardSyncError, '同步当前 PCB 失败');
+      vcsShowErrorBanner(state.lastBoardSyncError, '同步当前 PCB 失败', { recovery: 'board-sync' });
     } else {
       showBanner('无法确认当前 PCB 内容，请重新同步后再试。', 'warn');
     }
@@ -299,6 +300,7 @@
   function vcsSanitizeError(err) {
     if (!err || typeof err !== 'object') return err;
     const clone = Object.assign(new Error(err.message || ''), err);
+    if (err.name) clone.name = err.name;
     if (vcsIsEmptyDetailText(clone.technical_detail)) {
       clone.technical_detail = '';
     }
@@ -444,7 +446,15 @@
       }
       state.vcs.headCommit = st.head_commit || null;
       state.vcs.boardStatus = st.board_status || null;
+      const wasPending = state.vcs.editorPending;
       state.vcs.editorPending = Boolean(st.editor_pending);
+      if (st.editor_pending === false && (wasPending || /EDITOR_SYNC_PENDING/.test(state.workspaceErrorDetail))) {
+        if (/EDITOR_SYNC_PENDING/.test(state.workspaceErrorDetail)) {
+          state.workspaceError = '';
+          state.workspaceErrorDetail = '';
+        }
+        if (typeof clearRecoveredBanner === 'function') clearRecoveredBanner('editor-sync');
+      }
       state.vcs.locks = Array.isArray(st.locks) ? st.locks : [];
       state.vcs.branches = Array.isArray(st.branches) ? st.branches : [];
       state.vcs.tags = Array.isArray(st.tags) ? st.tags : [];
@@ -1095,6 +1105,7 @@
       if (state.intentData && typeof state.intentData === 'object') {
         diffExtra.intent = state.intentData;
       }
+      if (typeof applyPhysicsOperatingPoint === 'function') applyPhysicsOperatingPoint(diffExtra);
       const body = vcsBuildDiffRequestBody(diffExtra);
       const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
       if (
@@ -1107,7 +1118,7 @@
       }
       if (live && (state.boardDirty || syncedToken !== state.boardToken)) throw new Error('PCB 内容已变化，请重新对比。');
       state.vcs.diffData = data;
-      state.vcs.ecnSevFilter = 'all';
+      if (!opts?.swap) state.vcs.ecnSevFilter = 'all';
       state.vcs.diffBoardBbox = vcsComputeDiffBoardBbox(data);
       state.vcs.diffFocusBox = null;
       const sum = data.summary || {};
@@ -1151,6 +1162,7 @@
         include_physics: true,
         return_html: true,
       });
+      if (typeof applyPhysicsOperatingPoint === 'function') applyPhysicsOperatingPoint(body);
       const resp = await bridgeRequest('/api/v1/vcs/visual-diff', 'POST', body);
       if (resp && typeof resp.html === 'string' && resp.html.length > 0) {
         const fname = 'eprjphys_visual_diff_' + safeBase + '_vs_' + safeHead + '.html';
@@ -1206,12 +1218,21 @@
     };
   }
 
+  function selectCiTarget(target) {
+    if (state.vcs.ciBusy || target === state.vcs.ciTarget) return;
+    // Discard pending preflight callbacks, but keep the last successful
+    // snapshot. Its target binding prevents export under another profile.
+    ++ciStartSeq;
+    state.vcs.ciTarget = target;
+  }
+
   function invalidateSignoff(opts) {
     const vcs = state.vcs;
     if (!vcs) return;
     const keepReport = Boolean(opts && opts.keepReport);
     const hadReport = Boolean(vcs.ciReport || vcs.ciProgress);
     vcs.ciGeneration = (vcs.ciGeneration || 0) + 1;
+    vcs.ciBusy = false;
     vcs.ciBinding = null;
     if (!keepReport) {
       vcs.ciReport = null;
@@ -1260,7 +1281,10 @@
 
   async function vcsRunCiPipeline(opts) {
     if (state.vcs.ciBusy) return null;
-    if (!await ensureFreshBoardSyncedForVcs()) return null;
+    const attempt = ++ciStartSeq;
+    const initialTarget = state.vcs.ciTarget;
+    if (!await ensureFreshBoardSyncedForVcs() || attempt !== ciStartSeq ||
+        state.vcs.ciTarget !== initialTarget || state.vcs.ciBusy) return null;
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
       showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
@@ -1270,26 +1294,29 @@
     persistVcsInputs();
     const o = opts && typeof opts === 'object' ? opts : {};
     if (o.target && state.vcs.ciTarget !== o.target) {
-      invalidateSignoff();
       state.vcs.ciTarget = o.target;
     }
     const targetName = state.vcs.ciTarget || 'pr-fast';
     const binding = captureSignoffBinding();
-    const requireCurrent = () => {
-      if (!signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
-    };
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '硬件签核（' + checkTargetLabel(targetName) + '）',
       triggerSource: o.triggerSource || 'manual',
       onResume: () => vcsRunCiPipeline(Object.assign({}, o, { triggerSource: 'manual' })),
     });
-    if (!guard.allowed || state.vcs.ciBusy || !signoffBindingCurrent(binding)) return null;
-    invalidateSignoff();
-    binding.generation = state.vcs.ciGeneration;
+    if (!guard.allowed || attempt !== ciStartSeq || state.vcs.ciBusy || !signoffBindingCurrent(binding)) return null;
+    // Keep the last completed report and its binding until a replacement is ready.
+    const runId = (state.vcs.ciRunId || 0) + 1;
+    state.vcs.ciRunId = runId;
+    const ownsRun = () => state.vcs.ciRunId === runId && state.vcs.ciBusy;
+    const requireCurrent = () => {
+      if (!ownsRun() || !signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
+    };
+    const checkStages = selectedCheckStages();
+    const budgetMs = Math.max(guard.timeoutMs || 0, checkStages.includes('physics') ? 1800000 : 300000);
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
+    let clockTimer = null;
     state.vcs.ciBusy = true;
     state.vcs.ciJobId = null;
-    const checkStages = selectedCheckStages();
     state.vcs.ciProgress = {
       state: 'running',
       current_stage_index: 0,
@@ -1306,7 +1333,6 @@
       partial_findings: [],
       partial_metrics: {},
     };
-    notifyVcsUpdated('ci-start');
 
     // Repeated GETs can return the very same frame for a long physical solve.
     // Anchor elapsed/remaining to the frame, not the most recent poll.
@@ -1322,7 +1348,7 @@
       };
     }
     function applyProgress(frame) {
-      if (!frame || typeof frame !== 'object') return;
+      if (!ownsRun() || !frame || typeof frame !== 'object') return;
       if (frame.progress_seq != null) {
         if (frame.progress_seq <= lastSeq) return;
         lastSeq = frame.progress_seq;
@@ -1339,14 +1365,14 @@
       state.vcs.ciProgress = Object.assign({}, frame, clockAt(now));
       notifyVcsUpdated('ci-progress');
     }
-    const clockTimer = setInterval(() => {
-      const frame = state.vcs.ciProgress;
-      if (!state.vcs.ciBusy || !frame || frame.state === 'done') return;
-      state.vcs.ciProgress = Object.assign({}, frame, clockAt(Date.now()));
-      // A timer tick changes the clock only, never rebuild the entire inspector.
-      Bus.emit('vcs:ci-tick', state.vcs.ciProgress);
-    }, 1000);
     try {
+      notifyVcsUpdated('ci-start');
+      clockTimer = setInterval(() => {
+        const frame = state.vcs.ciProgress;
+        if (!ownsRun() || !frame || frame.state === 'done') return;
+        state.vcs.ciProgress = Object.assign({}, frame, clockAt(Date.now()));
+        Bus.emit('vcs:ci-tick', state.vcs.ciProgress);
+      }, 1000);
       const repoRoot = String(state.vcs.repoRoot || '').trim();
       const body = PerformanceGuard.applyPayload({
         target: targetName,
@@ -1362,6 +1388,9 @@
       }
       if (state.intentData && typeof state.intentData === 'object') {
         body.intent = state.intentData;
+      }
+      if (checkStages.includes('physics') && typeof applyPhysicsOperatingPoint === 'function') {
+        applyPhysicsOperatingPoint(body);
       }
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
@@ -1383,26 +1412,36 @@
         '/api/v1/ci/run',
         'POST',
         body,
-        PerformanceGuard.mergeRequestOptions({ timeoutMs: 180000 }, guard)
+        PerformanceGuard.mergeRequestOptions({ timeoutMs: budgetMs }, guard)
       );
       requireCurrent();
       let finalResp = initResp;
       if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
         state.vcs.ciJobId = initResp.job_id;
         applyProgress(initResp.progress);
-        const pollDeadline = Date.now() + (guard.performanceMode ? Math.max(360000, guard.timeoutMs || 300000) : 240000);
+        const pollDeadline = Date.now() + budgetMs;
+        let retryDelay = 350;
         while (Date.now() < pollDeadline) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
+          await new Promise((resolve) => setTimeout(resolve, retryDelay));
           requireCurrent();
-          const pollResp = await bridgeRequest(
-            '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
-            'GET',
-            null,
-            { timeoutMs: 15000 }
-          );
+          let pollResp;
+          try {
+            pollResp = await bridgeRequest(
+              '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
+              'GET', null, { timeoutMs: 60000 }
+            );
+            retryDelay = 350;
+          } catch (err) {
+            requireCurrent();
+            // A slow progress read must never resubmit the underlying job.
+            if (!(err.timedOut || err.name === 'TimeoutError' || err.code === 'TIMEOUT' ||
+                  [408, 429, 502, 503, 504].includes(err.httpStatus))) throw err;
+            retryDelay = Math.min(5000, retryDelay * 2);
+            continue;
+          }
           requireCurrent();
           if (pollResp) applyProgress(pollResp.progress);
-          if (!pollResp || pollResp.status === 'running') {
+          if (!pollResp || (pollResp.status === 'running' && !pollResp.report)) {
             continue;
           }
           if (pollResp.status === 'error') {
@@ -1411,15 +1450,16 @@
           finalResp = pollResp;
           break;
         }
-        if (!finalResp || finalResp.status === 'running') {
-          throw new Error('签核进度轮询超时，请稍后重试。');
+        if (!finalResp || (finalResp.status === 'running' && !finalResp.report)) {
+          throw Object.assign(new Error('签核进度轮询超时，请稍后重试。'), { name: 'TimeoutError' });
         }
       }
       requireCurrent();
-      if (hasEda()) await verifyCanvasBeforeWrite();
-      requireCurrent();
+      if (!finalResp?.report) throw new Error(finalResp?.error || '签核未返回完整报告，请重新运行。');
+      // The report belongs to this snapshot. confirmSignoffExport independently
+      // rechecks the live host before any export, even if the editor misses edits.
       state.vcs.ciBinding = binding;
-      state.vcs.ciReport = (finalResp && finalResp.report) || null;
+      state.vcs.ciReport = finalResp.report;
       state.vcs.ciEmitters = (finalResp && finalResp.emitters) || null;
       if (finalResp && finalResp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {
         state.vcs.ciReport.provenance = finalResp.provenance;
@@ -1429,19 +1469,24 @@
       const perfTag = (guard.performanceMode || (finalResp && finalResp.performance_mode)) ? '（性能模式 · 全量求解）' : '';
       showBanner('签核流水线 [' + checkTargetLabel(body.target) + '] 已完成' + perfTag + '。', (lvl === 'fail' || lvl === 'error') ? 'err' : (lvl === 'warn' ? 'warn' : 'ok'));
       if (repoRoot && state.vcs.initialized) {
-        await vcsRefreshAll({ silent: true, keepAlert: true });
+        // Refresh ledger metadata independently of the completed job.
+        void vcsRefreshAll({ silent: true, keepAlert: true }).catch(() => {});
       }
       return finalResp;
     } catch (err) {
-      vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
+      if (state.vcs.ciRunId === runId) vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
-      clearInterval(clockTimer);
-      endPerfTask();
-      state.vcs.ciBusy = false;
-      state.vcs.ciJobId = null;
-      state.vcs.ciProgress = null;
-      notifyVcsUpdated('ci-end');
+      if (clockTimer !== null) clearInterval(clockTimer);
+      const current = ownsRun();
+      if (current) {
+        state.vcs.ciBusy = false;
+        state.vcs.ciJobId = null;
+        state.vcs.ciProgress = null;
+      }
+      try { endPerfTask(); } finally {
+        if (current) notifyVcsUpdated('ci-end');
+      }
     }
   }
 

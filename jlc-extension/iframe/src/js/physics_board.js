@@ -207,6 +207,7 @@
       opt.value = r.net;
       const tag = r.analyzable === false ? ' [' + (r.unanalysable_reason || '元件不足，无法形成回路') + ']' : '';
       opt.textContent = r.net + (Number.isFinite(railMagnitude(r)) ? ' ' + r.nominal_voltage_v + ' V' : '') + tag;
+      opt.title = opt.textContent;
       opt.selected = r.net === selected;
       sel.appendChild(opt);
     }
@@ -231,6 +232,7 @@
     state.railSelectionVersion += 1;
     state.userPickedLayerNet = null;
     sel.value = net;
+    sel.title = net;
     if (!sameResult) {
       clearRailAnalysisState();
       // A net-only target highlights the copper without inventing a hotspot.
@@ -508,6 +510,9 @@
       if (o.readVersion != null && o.identity?.documentUuid &&
           !sameCanvas(o.identity, await readEdaProjectContext())) return null;
       if (!current()) return null;
+      const keepInputs = state.boardToken && (sameCanvas(identity, state.loadedBoardIdentity) ||
+        (!identity && state.boardToken === data.board_token));
+      const selectedNet = keepInputs && $('railSelect')?.value;
       const keepAnalysis = o.keepAnalysis && !state.boardDirty &&
         (o.replayingUpload || (state.boardToken === data.board_token && o.signature === state.canvasSignature &&
           sameCanvas(identity, state.loadedBoardIdentity)));
@@ -553,7 +558,17 @@
         } else if (data.history_workspace) {
           applyAutoWorkspaceFromInspect(data.history_workspace, { silent: true });
         } else clearAutoWorkspaceBinding();
-        showBanner(state.workspaceError, 'warn', { detail: data.workspace_error_detail });
+        showBanner(state.workspaceError, 'warn', {
+          detail: data.workspace_error_detail,
+          recovery: data.pending_workspace || /EDITOR_SYNC_PENDING/.test(data.workspace_error_detail || '') ? 'editor-sync' : '',
+        });
+      } else if (!o.replayingUpload) {
+        state.lastBoardSyncError = null;
+        if (data.workspace && state.vcs) state.vcs.editorPending = false;
+        if (typeof clearRecoveredBanner === 'function') {
+          clearRecoveredBanner('board-sync');
+          if (data.workspace) clearRecoveredBanner('editor-sync');
+        }
       }
 
       if (typeof updateServerCacheInfo === 'function') {
@@ -568,6 +583,10 @@
       }
 
       AppStore.clearSelection('physics');
+      if (!keepInputs) {
+        state.intentData = null;
+        state.devicePowers = [];
+      }
       resetBoardAnalysisState();
 
       const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
@@ -584,6 +603,7 @@
       if (state.rails.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
+        sel.title = '';
         opt.textContent = '未识别到电源网络';
         sel.appendChild(opt);
         sel.disabled = true;
@@ -602,7 +622,8 @@
         return data;
       }
 
-      const defaultNet = data.default_rail || (state.rails.find((r) => r.analyzable) || state.rails[0]).net;
+      const defaultNet = selectedNet && state.rails.some(r => r.net === selectedNet)
+        ? selectedNet : data.default_rail || (state.rails.find((r) => r.analyzable) || state.rails[0]).net;
       renderRailOptions(sel, defaultNet);
       sel.disabled = false;
       if ($('btnAnalyze')) $('btnAnalyze').disabled = false;
@@ -613,7 +634,7 @@
       state.railRolesByNet = seedRailRolesFromRails(state.rails);
       state.intentDirty = false;
       state.intentSource = 'draft';
-      syncRailInputs();
+      syncRailInputs(Boolean(selectedNet && defaultNet === selectedNet));
       const selection = state.railSelectionVersion;
       state.activeTarget = { net: sel.value };
       focusRailPrimaryLayer();
@@ -822,6 +843,7 @@
       if (state.rails.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
+        sel.title = '';
         opt.textContent = '未识别到电源网络';
         sel.appendChild(opt);
         sel.disabled = true;
@@ -975,8 +997,9 @@
     }
   }
 
-  function syncRailInputs() {
+  function syncRailInputs(preserveEdits = false) {
     const net = $('railSelect').value;
+    $('railSelect').title = net;
     const r = state.rails.find((x) => x.net === net);
     const hintEl = $('railHint');
     if (!r) {
@@ -985,14 +1008,18 @@
       syncRailProvenanceChips();
       return;
     }
-    // Reset cleanly on every rail switch so stale values never linger
-    delete $('inputVoltage').dataset.userEdited;
-    $('inputVoltage').value = (r.nominal_voltage_v && Number(r.nominal_voltage_v) > 0)
-      ? String(r.nominal_voltage_v)
-      : '3.3';
-    $('inputCurrent').value = (r.max_current_a && Number(r.max_current_a) > 0)
-      ? String(r.max_current_a)
-      : '';
+    const voltage = $('inputVoltage');
+    const current = $('inputCurrent');
+    const intent = state.intentData?.rails?.find(rail => rail.net === net);
+    if (!preserveEdits || !voltage.dataset.userEdited) {
+      delete voltage.dataset.userEdited;
+      voltage.value = String(intent?.nominal_voltage_v || r.nominal_voltage_v || 3.3);
+    }
+    if (!preserveEdits || !current.dataset?.userEdited) {
+      if (current.dataset) delete current.dataset.userEdited;
+      current.value = Number(r.max_current_a) > 0 ? String(r.max_current_a) : '';
+      if (typeof syncDeclaredRailTotal === 'function') syncDeclaredRailTotal(net, intent);
+    }
     syncRailProvenanceChips();
 
     const parts = [];
@@ -1066,7 +1093,7 @@
     if (state.txRunning || (state.requireManualBoardRead && o.auto)) return null;
     if (!state.connected && !o.silent) {
       showBanner('求解器引擎未连接，请先启动服务或检查求解器引擎端口后再同步 PCB。', 'warn', {
-        actionLabel: '打开引擎状态',
+        recovery: 'engine', actionLabel: '打开引擎状态',
         onAction: () => EngineController.open(),
       });
       return null;
@@ -1185,13 +1212,14 @@
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : Boolean(o.auto),
       });
     } catch (err) {
+      if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision) return null;
       state.lastBoardSyncError = err;
       if (!edaCtx.hasOpenPcb) {
         if (!o.silent || o.guideIfEmpty) {
           showNoOpenProjectGuidance(edaCtx, o, err);
         }
       } else if (!o.silent) {
-        showErrorBanner(err, o.auto ? '自动加载当前 PCB 失败' : '读取当前 PCB 失败');
+        showErrorBanner(err, o.auto ? '自动加载当前 PCB 失败' : '读取当前 PCB 失败', { recovery: 'board-sync' });
       }
       return null;
     } finally {
@@ -1239,6 +1267,8 @@
         auto: true,
         silent: Boolean(o.silent),
         guideIfEmpty: Boolean(o.guideIfEmpty),
+        keepAnalysis: Boolean(o.keepAnalysis),
+        keepGen: Boolean(o.keepAnalysis),
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true,
       });
     } finally {

@@ -39,6 +39,25 @@
     };
   }
 
+  function physicsOperatingConditions(adv = getPhysicsAdvSolverOptions()) {
+    const rules = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : {};
+    const ambient = adv.ambient_temp_c ?? rules?.ambient_temp_c ?? state.intentData?.ambient_temp_c ?? 25;
+    return {
+      ambient_temp_c: ambient,
+      rule_overrides: { ...rules, ambient_temp_c: ambient },
+    };
+  }
+
+  function applyPhysicsOperatingPoint(body) {
+    const conditions = physicsOperatingConditions();
+    Object.assign(body, conditions);
+    const intent = livePhysicsIntent(conditions.ambient_temp_c);
+    if (intent) body.intent = intent;
+    const dx = Number($('dxSelect')?.value);
+    if (dx > 0) body.dx_mm = dx;
+    if ($('chkCoupled')) body.coupled = Boolean($('chkCoupled').checked);
+  }
+
   function getT1SolverOptions() {
     const roiZoom = Boolean($('chkRoiZoom') && $('chkRoiZoom').checked);
     const calibrateVias = Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked);
@@ -66,7 +85,7 @@
     let advSig = '';
     if (t1.adv) {
       try {
-        advSig = JSON.stringify(t1.adv);
+        advSig = JSON.stringify([t1.adv, t1.conditions, t1.intent]);
       } catch (_e) {
         advSig = '';
       }
@@ -75,9 +94,9 @@
       String(geomKey || ''),
       typeof traceWideningEnabled === 'function' && traceWideningEnabled() ? '1' : '0',
       String(net || ''),
-      Number(voltageV).toFixed(6),
-      currentA == null ? 'normalized' : Number(currentA).toFixed(6),
-      Number(dxMm).toFixed(6),
+      String(voltageV),
+      currentA == null ? 'normalized' : String(currentA),
+      String(dxMm),
       coupled ? '1' : '0',
       loopGnd ? '1' : '0',
       roiZoom ? '1' : '0',
@@ -318,6 +337,9 @@
         coupled: Boolean(coupled),
         includeLoopGnd: $('chkLoopGnd') ? Boolean($('chkLoopGnd').checked) : undefined,
         roiZoom: $('chkRoiZoom') ? Boolean($('chkRoiZoom').checked) : undefined,
+        deviceThermalSig: typeof getDeviceThermalOverridesSignature === 'function'
+          ? getDeviceThermalOverridesSignature()
+          : '',
       };
       if (ds.peak_j_a_per_mm2 != null && Number.isFinite(Number(ds.peak_j_a_per_mm2))) {
         const solvedNet = String(ds.net || net || '');
@@ -483,20 +505,30 @@
     }
     const vPct = computeDropPct(s);
     const pctStr = vPct != null ? ' (' + vPct.toFixed(1) + '%)' : '';
+    const djOverList = (Array.isArray(data.device_junctions) ? data.device_junctions
+      : (Array.isArray(s.device_junctions) ? s.device_junctions
+        : (Array.isArray(data.electro_thermal?.device_junctions) ? data.electro_thermal.device_junctions : [])))
+      .filter((d) => d && d.over_temp);
+    const overTempDevs = Array.isArray(data.over_temp_devices) && data.over_temp_devices.length
+      ? data.over_temp_devices
+      : (Array.isArray(s.over_temp_devices) && s.over_temp_devices.length ? s.over_temp_devices : djOverList);
+    const overTempNote = overTempDevs.length > 0
+      ? ' · 器件结温超限 (' + overTempDevs.slice(0, 3).map((r) => typeof r === 'string' ? r : (r?.refdes || '')).filter(Boolean).join(', ') + ')'
+      : '';
     const sce = s.safe_current_envelope;
     const review = ['exceeds', 'allocation_sensitive'].includes(sce?.decision);
-    const level = review || ['warn', 'error'].includes(s.health_level) ? 'warn'
+    const level = review || overTempDevs.length > 0 || ['warn', 'error'].includes(s.health_level) ? 'warn'
       : sce?.decision === 'unknown' ? 'info' : 'ok';
     if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active() && level === 'ok' &&
-        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote) {
+        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote && !overTempNote) {
       if ($('banner').matches('.info,.ok')) hideBanner();
       return;
     }
     if ((review || s.health_basis === 'unit_current_trial') && sce && sce.summary_zh) {
-      showBanner(completion + envelopeSummaryText(sce) + skipNote + coarsenNote, level);
+      showBanner(completion + envelopeSummaryText(sce) + overTempNote + skipNote + coarsenNote, level);
     } else {
       showBanner(
-        completion + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + skipNote + coarsenNote,
+        completion + net + ' 最大压降 ' + fmtNum(s.max_drop_mv, 1) + ' mV' + pctStr + loopNote + roiNote + overTempNote + skipNote + coarsenNote,
         level
       );
     }
@@ -524,7 +556,12 @@
     const dxMm = parseFloat($('dxSelect').value);
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
-    const t1 = getT1SolverOptions();
+    const solverOptions = getT1SolverOptions();
+    const t1 = {
+      ...solverOptions,
+      conditions: physicsOperatingConditions(solverOptions.adv),
+      intent: state.intentData,
+    };
     const roiZoom = t1.roiZoom;
     const overrides = getActiveBoundaryOverrides(net);
 
@@ -609,11 +646,7 @@
     );
 
     const buildAnalyzePayload = () => {
-      const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
-      const adv = (t1 && t1.adv) || getPhysicsAdvSolverOptions();
-      const effectiveAmb = adv.ambient_temp_c != null
-        ? adv.ambient_temp_c
-        : (ruleOverrides && Number.isFinite(ruleOverrides.ambient_temp_c) ? ruleOverrides.ambient_temp_c : 25.0);
+      const adv = t1.adv;
       const basePayload = {
         board_token: state.boardToken,
         net,
@@ -632,18 +665,13 @@
         top_n: adv.top_n || DEFAULT_TOP_N,
         force_refresh: forceRefresh,
         include_timing: true,
-        ambient_temp_c: effectiveAmb,
-        rule_overrides: ruleOverrides || undefined,
+        ...t1.conditions,
       };
       if (adv.return_path_config) {
         Object.assign(basePayload, adv.return_path_config);
       }
-      if (isNormalized) {
-        basePayload.analysis_mode = 'normalized';
-      } else {
-        basePayload.current_a = currentA;
-      }
-      return Object.assign(basePayload, overrides);
+      const excitation = isNormalized ? { analysis_mode: 'normalized' } : { current_a: currentA };
+      return Object.assign(basePayload, excitation, overrides);
     };
 
     const runRequestWithRecovery = async (path, method, body, reqOpts) => {

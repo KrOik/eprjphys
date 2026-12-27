@@ -211,8 +211,8 @@
   const EpProvenance = (() => {
     const SOURCE_META = {
       user: { label: '手动', cls: 'ep-prov-user' },
-      datasheet_catalog: { label: '手册校验', cls: 'ep-prov-datasheet' },
-      datasheet: { label: '手册校验', cls: 'ep-prov-datasheet' },
+      datasheet_catalog: { label: '手动校验', cls: 'ep-prov-datasheet' },
+      datasheet: { label: '手动校验', cls: 'ep-prov-datasheet' },
       board_attribute: { label: '板卡拓扑', cls: 'ep-prov-derived' },
       schematic_divider: { label: '板卡拓扑', cls: 'ep-prov-derived' },
       board_topology: { label: '板卡拓扑', cls: 'ep-prov-derived' },

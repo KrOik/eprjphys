@@ -48,7 +48,7 @@
       AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
       DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, EXTENSION_BASE_VERSION,
       ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
-      checkTargetLabel, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
+      savedQuantity, checkTargetLabel, checkDisplayText, CHECK_METRIC_LABELS, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
       classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
       ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
       EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
@@ -64,7 +64,7 @@
     AUTO_HOT_RELOAD_STORAGE_KEY, BRIDGE_TIMEOUT_STORAGE_KEY, PERF_MODE_STORAGE_KEY,
     DEFAULT_BRIDGE_URL, MIN_ENGINE_VERSION, MIN_THERMAL_VERSION, EXTENSION_BASE_VERSION,
     ENGINE_PACKAGE_VERSION, GLOSSARY, CHECK_TARGET_LABELS, selectedCheckStages,
-    checkTargetLabel, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
+    savedQuantity, checkTargetLabel, checkDisplayText, CHECK_METRIC_LABELS, canLocateBoardInEda, parseEngineEndpointUrl, isLoopbackEndpointUrl,
     classifyEngineEndpoint, buildLoopbackFallbackOrigins, EDA_PERMISSION_HINT, daemonLogHint,
     ANALYSIS_CACHE_MAX, DEFAULT_TOP_N, BUILD_STAMP, EXT_ATTESTATION_FP, EXT_IS_VERIFIED_RELEASE,
     EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
@@ -97,7 +97,7 @@
       warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
       syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
       confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
-      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
+      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -110,7 +110,7 @@
     warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
     syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
     confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
-    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner,
+    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -127,7 +127,7 @@
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, invalidateSignoff,
+      vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, openSettingsConfirmModal, openConnectDrawer,
       handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
@@ -138,7 +138,7 @@
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, invalidateSignoff,
+    vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, openSettingsConfirmModal, openConnectDrawer,
     handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
@@ -192,7 +192,8 @@
 @@include js/physics_pinout.js
 @@include js/physics_analysis.js
     return {
-      seedRailRolesFromRails, getActiveBoundaryOverrides, buildIntentPayloadForSave,
+      seedRailRolesFromRails, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
+      buildIntentPayloadForSave,
       captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
       renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
       clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
@@ -204,14 +205,15 @@
       savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
       sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
       handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
-      getPhysicsAdvSolverOptions, getT1SolverOptions, cacheGet, cachePut,
+      getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
       cancelAnalysis
     };
   }
   const {
-    seedRailRolesFromRails, getActiveBoundaryOverrides, buildIntentPayloadForSave,
+    seedRailRolesFromRails, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
+    buildIntentPayloadForSave,
     captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
     renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
     clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
@@ -223,7 +225,7 @@
     savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
     sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
     handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
-    getPhysicsAdvSolverOptions, getT1SolverOptions, cacheGet, cachePut,
+    getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
     cancelAnalysis

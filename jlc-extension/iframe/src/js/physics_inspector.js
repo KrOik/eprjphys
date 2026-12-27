@@ -684,7 +684,7 @@
         }
         const tempTxt = r.peak_temp_c != null && Number.isFinite(Number(r.peak_temp_c))
           ? Number(r.peak_temp_c).toFixed(1) + '°C' +
-            (r.peak_temp_rise_c != null ? ' (+' + fmtNum(r.peak_temp_rise_c, 1) + ' K)' : '')
+            (r.peak_temp_rise_c != null ? ' (+' + fmtNum(r.peak_temp_rise_c, 2) + ' K)' : '')
           : '--';
         const viaPct = r.via_max_utilization != null && Number.isFinite(Number(r.via_max_utilization))
           ? (Number(r.via_max_utilization) * 100).toFixed(0) + '%'
@@ -696,9 +696,9 @@
         return '<tr class="row-clickable' + activeCls + '" data-rail-net="' + escapeHtml(r.net) + '">' +
           '<td class="mono">' + escapeHtml(displayRank) + '</td>' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
-          '<td class="mono"><div class="cell-main">' + escapeHtml(r.net) + '</div>' +
+          '<td class="mono phy-net-cell" title="' + escapeHtml(r.net) + '"><div class="cell-main">' + escapeHtml(r.net) + '</div>' +
             '<div class="cell-sub">' + fmtNum(r.nominal_voltage_v, 2) + ' V · ' + EDS.currents([r.current_a]) + '</div></td>' +
-          '<td class="mono"><div class="cell-main">' + fmtNum(r.max_drop_mv, 2) + ' mV (' + dropPct + ')</div>' +
+          '<td class="mono"><div class="cell-main">' + fmtNum(r.max_drop_mv, 3) + ' mV (' + dropPct + ')</div>' +
             '<div class="cell-sub">' + escapeHtml(limitStr + loopSub) + '</div></td>' +
           '<td class="mono">' + jCellHtml + '</td>' +
           '<td class="mono">' + escapeHtml(tempTxt) + '</td>' +

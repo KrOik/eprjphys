@@ -479,6 +479,39 @@ def test_native_return_fields_and_paired_preview_match_refactored_solution():
             )
 
 
+def test_return_preview_accepts_eleven_sites_from_native_grid():
+    from eprjphys.core.ir import BoardOutline
+    from eprjphys.server.bridge.studies import _parse_study_via_specs
+
+    board = board_case()
+    board.outline = BoardOutline(board.polygons[0].exterior_mm)
+    cfg = scan_config()
+    fields = solve_gnd_return_noise_scan(board, cfg).field_snapshots
+    grid = fields["grid"]
+    ox, oy = grid["origin_mm"]
+    trial = fields["trial_vias"]
+    assert trial["outline_mm"]["exterior"] == board.outline.exterior_mm
+    candidates = [
+        {
+            "x_mm": ox + (idx % grid["nx"] + 0.5) * grid["dx_mm"],
+            "y_mm": oy + (idx // grid["nx"] + 0.5) * grid["dy_mm"],
+            "drill_mm": 0.3,
+            "pad_mm": 0.5,
+        }
+        for idx, cu, free, edge in trial["sites"]
+        if cu >= 250 and free >= 400 and edge >= 500
+    ][:11]
+    vias = _parse_study_via_specs(candidates, board=board, default_net="GND")
+    assert len(vias) == 11
+    sweep = ReturnStudy.for_sweep(board, cfg, frequencies_hz=[0, 1e6]).preview_sweep(
+        vias=vias, include_fields=True
+    )
+    fields = sweep.field_snapshots
+    assert sum(s["candidate"] for s in fields["grid"]["via_segments"]) == 11
+    assert len(fields["before"]) == len(fields["after"]) == 2
+    assert fields["before"][1]["layers"]["Bot"] != fields["after"][1]["layers"]["Bot"]
+
+
 def test_trial_sites_exclude_internal_obstacles_and_require_both_contacts():
     from eprjphys.core.ir import BoardOutline, KeepoutRegion, Pad, TraceSegment
 

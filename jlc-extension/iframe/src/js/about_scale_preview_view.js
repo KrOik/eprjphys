@@ -635,7 +635,7 @@
                 '<button type="button" class="btn btn-xs" data-cal-mode="card_h">银行卡横放</button>' +
                 '<button type="button" class="btn btn-xs" data-cal-mode="card_v">银行卡竖放</button>' +
                 '<button type="button" class="btn btn-xs" data-cal-mode="coin">1元硬币</button>' +
-                '<button type="button" class="btn btn-xs" data-cal-mode="ruler50">50mm标尺</button>' +
+                '<button type="button" class="btn btn-xs" data-cal-mode="ruler50">50 mm 标尺</button>' +
               '</div>' +
             '</div>' +
             '<div class="sp-cal-spec-line">' +

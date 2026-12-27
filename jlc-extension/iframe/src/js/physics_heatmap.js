@@ -131,6 +131,10 @@
       if (roiEl && typeof roiEl.checked === 'boolean' && snap.roiZoom !== undefined && Boolean(roiEl.checked) !== Boolean(snap.roiZoom)) {
         return '参数已修改（未重新计算）';
       }
+      if (snap.deviceThermalSig !== undefined && typeof getDeviceThermalOverridesSignature === 'function' &&
+          getDeviceThermalOverridesSignature() !== snap.deviceThermalSig) {
+        return '参数已修改（未重新计算）';
+      }
     }
     return null;
   }
@@ -236,9 +240,9 @@
       : '';
     mountMetricCard('kpiCardDrop', {
       metricKey: 'max_drop_mv', termKey: 'ir_drop',
-      label: '最大压降',
+      label: '正极最大压降',
       unit: 'mV',
-      digits: 1,
+      digits: 3,
       value: drop,
       severity: dropSev,
       stale: paramStale,
@@ -273,7 +277,20 @@
     const hm0 = getActiveHeatmap();
     const nullReason = (hm0 && hm0.temp_c_null_reason) || (coupledRequested ? '温度场未生成' : '未勾选「同时评估温升」');
     const runaway = Boolean(s.thermal_runaway_risk);
-    const tSev = t == null ? null : ((runaway || t >= tempFail) ? 'fail' : (t >= tempWarn ? 'warn' : 'pass'));
+    const maxTjRaw = state.analysis?.max_junction_temp_c ?? s.max_junction_temp_c ?? state.analysis?.electro_thermal?.max_junction_temp_c;
+    const maxTj = maxTjRaw != null && Number.isFinite(Number(maxTjRaw)) ? Number(maxTjRaw) : null;
+    const djOverDevs = (Array.isArray(state.analysis?.device_junctions) ? state.analysis.device_junctions
+      : (Array.isArray(s.device_junctions) ? s.device_junctions
+        : (Array.isArray(state.analysis?.electro_thermal?.device_junctions) ? state.analysis.electro_thermal.device_junctions : [])))
+      .filter((d) => d && d.over_temp);
+    const rawOverDevs = Array.isArray(state.analysis?.over_temp_devices) && state.analysis.over_temp_devices.length
+      ? state.analysis.over_temp_devices
+      : (Array.isArray(s.over_temp_devices) && s.over_temp_devices.length ? s.over_temp_devices : djOverDevs);
+    const overTempRefs = rawOverDevs.map((d) => typeof d === 'string' ? d : (d?.refdes || '')).filter(Boolean);
+    const hasTjOverTemp = overTempRefs.length > 0;
+    const tSev = t == null
+      ? (hasTjOverTemp ? 'fail' : null)
+      : ((runaway || hasTjOverTemp || t >= tempFail) ? 'fail' : (t >= tempWarn ? 'warn' : 'pass'));
     const dtSev = rise == null ? null : ((runaway || rise >= riseFail) ? 'fail' : (rise >= riseWarn ? 'warn' : 'pass'));
     const viaPeak = summarizeViaIpcTempRise(state.analysis);
     const viaScopeNote = viaPeak && viaPeak.rise > 0
@@ -281,6 +298,9 @@
       : ' · 不含单孔绝热保守估算';
     const dtTitle = '总览温升由 2.5D 板级铜皮/走线电热耦合场求解（含铺铜横向导热与自然对流散热），不含「过孔载流」中的单孔孤立绝热保守估算' +
       (viaPeak && viaPeak.rise > 0 ? ('；当前网络单孔绝热估算峰值 +' + EDS.reading(viaPeak.rise, 2) + ' K (' + viaPeak.id + ')') : '');
+    const tjNote = hasTjOverTemp
+      ? (' · 结温超限: ' + overTempRefs.slice(0, 3).join(', ') + (maxTj != null ? ' (Tj ' + fmtNum(maxTj, 1) + ' °C)' : ''))
+      : (maxTj != null ? (' · 最高结温 Tj ' + fmtNum(maxTj, 1) + ' °C') : '');
 
     mountMetricCard('kpiCardTmax', {
       metricKey: 'peak_temp_c', termKey: 'tmax',
@@ -291,7 +311,7 @@
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
       stale: paramStale,
-      subtext: stalePrefix + (t == null ? nullReason : (runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C')),
+      subtext: stalePrefix + (t == null ? (hasTjOverTemp ? tjNote.slice(3) : nullReason) : ((runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C') + tjNote)),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -301,7 +321,7 @@
       label: '铜皮/走线场最大温升 ΔT',
       unit: 'K',
       kind: 'delta',
-      digits: 1,
+      digits: 2,
       value: rise,
       displayValue: rise == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: dtSev,
@@ -569,9 +589,14 @@
   }
 
   function syncModeTabs() {
-    for (const b of $('modeTabs').querySelectorAll('.tab')) {
-      b.classList.toggle('active', b.getAttribute('data-mode') === state.activeMode);
+    const wrap = $('modeTabs');
+    if (wrap) {
+      for (const b of wrap.querySelectorAll('.tab')) {
+        b.classList.toggle('active', b.getAttribute('data-mode') === state.activeMode);
+      }
     }
+    const lockLbl = $('lblLockTempScale');
+    if (lockLbl) lockLbl.hidden = state.activeMode !== 'temp_c';
   }
 
   let cachedHeatStops = null;
@@ -973,6 +998,21 @@
     if (state.hoveredComponentRef) {
       addComp(state.hoveredComponentRef);
     }
+    if (state.activeMode === 'temp_c' && state.analysis) {
+      const djOver = (Array.isArray(state.analysis.device_junctions) ? state.analysis.device_junctions
+        : (Array.isArray(state.analysis.summary?.device_junctions) ? state.analysis.summary.device_junctions
+          : (Array.isArray(state.analysis.electro_thermal?.device_junctions) ? state.analysis.electro_thermal.device_junctions : [])))
+        .filter((d) => d && d.over_temp);
+      const otList = Array.isArray(state.analysis.over_temp_devices) && state.analysis.over_temp_devices.length
+        ? state.analysis.over_temp_devices
+        : (Array.isArray(state.analysis.summary?.over_temp_devices) && state.analysis.summary.over_temp_devices.length
+          ? state.analysis.summary.over_temp_devices
+          : djOver);
+      for (const d of otList) {
+        const ref = typeof d === 'string' ? d : (d && d.refdes);
+        if (ref) addComp(ref);
+      }
+    }
     if (netSeen.size === 0 && state.analysis && state.analysis.summary && state.analysis.summary.net) {
       addNet(state.analysis.summary.net);
     }
@@ -987,8 +1027,48 @@
     return result;
   }
 
+  function resolveHotspotTempC(hs) {
+    if (!hs || typeof hs !== 'object') return null;
+    if (hs.temp_c != null && Number.isFinite(Number(hs.temp_c))) return Number(hs.temp_c);
+    if (hs.temperature_c != null && Number.isFinite(Number(hs.temperature_c))) return Number(hs.temperature_c);
+    const heatmaps = state.analysis && Array.isArray(state.analysis.heatmaps) ? state.analysis.heatmaps : null;
+    if (!heatmaps || !heatmaps.length) return null;
+    const hm = (hs.layer ? heatmaps.find((h) => h && h.layer === hs.layer) : null) || getActiveHeatmap();
+    if (!hm || !Array.isArray(hm.temp_c) || !(hm.nx > 0) || !(hm.ny > 0) || !(hm.dx_mm > 0) || !Array.isArray(hm.origin_mm)) {
+      return null;
+    }
+    const xMm = Number(hs.x_mm);
+    const yMm = Number(hs.y_mm);
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) return null;
+    const ox = Number(hm.origin_mm[0]);
+    const oy = Number(hm.origin_mm[1]);
+    const dx = Number(hm.dx_mm);
+    const dy = Number(hm.dy_mm || hm.dx_mm);
+    if (!Number.isFinite(ox) || !Number.isFinite(oy) || !(dx > 0) || !(dy > 0)) return null;
+    if (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && typeof PcbCanvasEngine.sampleScalar === 'function') {
+      const sampled = PcbCanvasEngine.sampleScalar(hm.temp_c, hm.nx, hm.ny, (xMm - ox) / dx - 0.5, (yMm - oy) / dy - 0.5);
+      if (Number.isFinite(sampled)) return sampled;
+    }
+    const gx = Math.max(0, Math.min(hm.nx - 1, Math.floor((xMm - ox) / dx)));
+    const gy = Math.max(0, Math.min(hm.ny - 1, Math.floor((yMm - oy) / dy)));
+    const val = hm.temp_c[gy * hm.nx + gx];
+    return Number.isFinite(val) ? Number(val) : null;
+  }
+
   function scalarPlot(hm) {
     const mode = state.activeMode;
+    const lockLbl = typeof $ === 'function' ? $('lblLockTempScale') : null;
+    if (lockLbl) lockLbl.hidden = mode !== 'temp_c';
+    const lockEl = /** @type {(HTMLInputElement & {_tempScaleBound?: boolean}) | null} */ (
+      typeof $ === 'function' ? $('chkLockTempScale') : null
+    );
+    if (lockEl && !lockEl._tempScaleBound && typeof lockEl.addEventListener === 'function') {
+      lockEl._tempScaleBound = true;
+      lockEl.addEventListener('change', () => {
+        if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+        else renderHeatmap();
+      });
+    }
     const fieldArr = hm && hm[mode];
     if (!Array.isArray(fieldArr)) {
       $('legendMin').textContent = $('legendMax').textContent = hm ? '--' : '0';
@@ -1001,6 +1081,18 @@
       if (v > vmax) vmax = v;
     }
     const hasData = Number.isFinite(vmin);
+    if (hasData && mode === 'temp_c' && (!lockEl || lockEl.checked) &&
+        state.analysis && Array.isArray(state.analysis.heatmaps)) {
+      for (const otherHm of state.analysis.heatmaps) {
+        const arr = otherHm && otherHm.temp_c;
+        if (!Array.isArray(arr) || arr === fieldArr) continue;
+        for (const v of arr) {
+          if (!Number.isFinite(v)) continue;
+          if (v < vmin) vmin = v;
+          if (v > vmax) vmax = v;
+        }
+      }
+    }
     if (!hasData) { vmin = 0; vmax = 1; }
     const unit = mode === 'drop_mv' ? 'mV' : mode === 'j_a_mm2' ? 'A/mm²' : '°C';
     $('legendMin').textContent = hasData ? EDS.reading(vmin, 2) + ' ' + unit : '—';
@@ -1225,9 +1317,11 @@
       row('单击选中列表 · 双击在 EDA 中定位聚焦', '', true);
     } else if (hb.kind === 'hotspot' && hb.item) {
       const hs = hb.item;
+      const hsTempC = resolveHotspotTempC(hs);
+      const tempPart = hsTempC != null ? (' · 温度 ' + fmtNum(hsTempC, 1) + ' °C') : '';
       row('热点 #' + (hs.rank || (hb.idx + 1)) + ' · ' + (hs.layer || hb.layer || ''), 'canvas-tooltip-title');
       row('压降 ' + fmtNum(hs.drop_mv, 1) + ' mV · 电流密度 ' +
-        fmtNum(hs.current_density_a_mm2, 1) + ' A/mm²', 'canvas-tooltip-meta');
+        fmtNum(hs.current_density_a_mm2, 1) + ' A/mm²' + tempPart, 'canvas-tooltip-meta');
       row('单击选中列表 · 双击在 EDA 中定位聚焦', '', true);
     } else {
       const p = hb.patch;

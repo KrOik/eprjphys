@@ -97,8 +97,8 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.deepEqual(await checked(), ['netcheck','native_drc']);
     await visible('#mfTgtDx',false);
     await page.click('[data-mf-tgt="physics-full"]');
-    assert.deepEqual(await checked(), ['semantic_diff','constraints']);
-    await visible('#mfTgtImp',false);
+    assert.deepEqual(await checked(), ['semantic_diff','physics','constraints']);
+    await visible('#mfTgtImp',true);
     await page.click('[data-mf-tgt="tapeout-signoff"]');
     assert.ok(await page.isChecked('#mfTgtCoupled'));
     for (const tab of ['power','signal','via','signoff','intent']) {

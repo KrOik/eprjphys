@@ -12,6 +12,9 @@ from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import ProjectPinNetlist
 from eprjphys.core.topology_parts import fuse_parts
 
+# Identical pitch requests must coarsen at the same threshold on every surface.
+DEFAULT_POWER_GRID_CELLS = 500_000
+
 
 def _positive(value: Any, key: str) -> float:
     value_f = float(value)

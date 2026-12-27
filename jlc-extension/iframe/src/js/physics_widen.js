@@ -450,6 +450,13 @@
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
+    const req = { board_token: state.boardToken, dx_mm: dxMm, coupled, include_loop_gnd: includeLoopGnd };
+    if (typeof applyPhysicsOperatingPoint === 'function') {
+      applyPhysicsOperatingPoint(req);
+      const maxRails = getPhysicsAdvSolverOptions().max_rails;
+      if (maxRails != null) req.max_rails = maxRails;
+    }
+    if (pathInput) req.intent_path = pathInput;
 
     const board = state.boardToken;
     const guard = await PerformanceGuard.confirmBeforeSolve({
@@ -464,6 +471,7 @@
       controller: new AbortController(), progress: { percent: 0 }, done: 0, skipped: 0,
       total: state.rails.filter((r) => r.analyzable !== false).length,
     };
+    const previousReport = state.railScanReport;
     state.railScanRun = run;
     state.railScanRunning = true;
     state.railScanReport = { rails: [], skipped_envelopes: [] };
@@ -478,8 +486,6 @@
       'info'
     );
     try {
-      const req = { board_token: state.boardToken, dx_mm: dxMm, coupled, include_loop_gnd: includeLoopGnd };
-      if (pathInput) req.intent_path = pathInput;
       await ProgressiveRunner.run({
         endpoint: '/api/v1/scan-rails', payload: req, guard, signal: run.controller.signal,
         onProgress(progress) {
@@ -565,13 +571,14 @@
               net: r.net,
               voltage_v: Number(r.nominal_voltage_v),
               current_a: Number(r.current_a),
+              ambient_temp_c: req.ambient_temp_c,
               dx_mm: dxMm,
               coupled: false,
               include_loop_gnd: false,
               skip_return_path: true,
               skip_board_audits: true,
               top_n: 1,
-              rule_overrides: ruleOverrides || undefined,
+              rule_overrides: req.rule_overrides || ruleOverrides || undefined,
             };
             const dcPayload = (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.applyPayload === 'function')
               ? PerformanceGuard.applyPayload(rawDcPayload, guard)
@@ -639,11 +646,14 @@
       }
     } catch (err) {
       if (state.railScanRun !== run || !state.railScanReport) return;
-      state.railScanReport.incomplete = true;
+      const restorePrevious = previousReport && board === state.boardToken &&
+        !state.boardDirty && !state.railScanReport.rails?.length;
+      if (restorePrevious) state.railScanReport = previousReport;
+      else state.railScanReport.incomplete = true;
       if (run.controller.signal.aborted || err.cancelled) {
         showBanner('已停止扫描，已完成的电源轨仍可查看。', 'info');
       } else {
-        showErrorBanner(err, '全板电源扫描失败');
+        showErrorBanner(err, restorePrevious ? '全板电源扫描失败，保留上次扫描结果' : '全板电源扫描失败');
       }
     } finally {
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);

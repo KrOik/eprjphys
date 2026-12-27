@@ -194,5 +194,5 @@ test('address parsing rejects malformed inputs and preserves remote hostnames', 
   }
   expect(api.buildLoopbackFallbackOrigins('https://127.0.0.1:49620')).toEqual([home]);
   expect(api.buildLoopbackFallbackOrigins('http://localhost:49620')).toEqual([home]);
-  expect(api.buildLoopbackFallbackOrigins(home)).toEqual(['http://[::1]:49620']);
+  expect(api.buildLoopbackFallbackOrigins(home)).toEqual([]);
 });

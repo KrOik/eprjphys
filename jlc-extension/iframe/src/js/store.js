@@ -26,13 +26,13 @@
   })();
 
   const DEFAULT_METRIC_CATALOG = {
-    worst_ir_drop_mv: { key: 'worst_ir_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 2, condition_sensitive: true },
-    max_drop_mv: { key: 'max_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 2, condition_sensitive: true },
+    worst_ir_drop_mv: { key: 'worst_ir_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 3, condition_sensitive: true },
+    max_drop_mv: { key: 'max_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 3, condition_sensitive: true },
     peak_j_a_per_mm2: { key: 'peak_j_a_per_mm2', label_zh: '峰值电流密度', unit: 'A/mm²', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 1, condition_sensitive: true },
     peak_temp_c: { key: 'peak_temp_c', label_zh: '最高温度 Tmax', unit: '°C', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 1, condition_sensitive: true },
     worst_peak_temp_c: { key: 'worst_peak_temp_c', label_zh: '最高温度 Tmax', unit: '°C', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 1, condition_sensitive: true },
-    peak_temp_rise_c: { key: 'peak_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'net', digits: 1, condition_sensitive: true },
-    worst_temp_rise_c: { key: 'worst_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'board', digits: 1, condition_sensitive: true },
+    peak_temp_rise_c: { key: 'peak_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'net', digits: 2, condition_sensitive: true },
+    worst_temp_rise_c: { key: 'worst_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'board', digits: 2, condition_sensitive: true },
     overloaded_vias_count: { key: 'overloaded_vias_count', label_zh: '过载过孔', unit: '个', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 0, condition_sensitive: true },
     split_crossings_count: { key: 'split_crossings_count', label_zh: '地平面跨分割', unit: '处', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 0, condition_sensitive: true },
     return_path_crossings: { key: 'return_path_crossings', label_zh: '地平面跨分割', unit: '处', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: true },

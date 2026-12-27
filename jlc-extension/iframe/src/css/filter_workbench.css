@@ -643,12 +643,16 @@
 
 /* Tab 2: ESD Workbench */
 #fltDetectedPortsBar {
-  max-height: 68px;
+  max-height: min(32vh, 14em);
+  padding-bottom: var(--sp-2);
+  scroll-padding-block: var(--sp-1);
   overflow-y: auto;
   align-items: flex-start;
 }
 
 .flt-detected-head {
+  max-width: 100%;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
@@ -674,6 +678,7 @@
 }
 
 .flt-port-pill {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);

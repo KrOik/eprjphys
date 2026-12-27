@@ -30,6 +30,9 @@
     if (/** @type {Element} */ (ev.target).closest('button.tab')) state.userPickedLayerNet = $('railSelect').value;
   }, true);
   $('inputVoltage').addEventListener('change', () => AppStore.refresh());
+  $('inputCurrent').addEventListener('input', () => {
+    $('inputCurrent').dataset.userEdited = 'true';
+  });
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
   if ($('btnScanRails')) $('btnScanRails').addEventListener('click', handleScanAllRails);
   if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
@@ -652,13 +655,16 @@
       });
     } else if (hasEda()) {
       if (isLoopback) {
-        // Reconnecting on focus must not re-export an already loaded document.
+        // Only retry a failed local sync. Normal focus events must not reopen
+        // the host export UI for an already loaded document.
+        const retrySync = Boolean(state.lastBoardSyncError && $('banner')?.dataset?.recovery === 'board-sync');
         autoLoadOpenPcbIfReady({
-          onlyOnChange: Boolean(state.boardToken),
+          onlyOnChange: Boolean(state.boardToken) && !retrySync,
+          keepAnalysis: retrySync,
           auto: true,
           silent: true,
           guideIfEmpty: !state.boardToken,
-          autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+          autoAnalyze: !retrySync && Boolean(state.autoAnalyzeOnLoad),
         });
       } else if (!warnedRemoteAutoUploadOrigins.has(activeOrigin)) {
         warnedRemoteAutoUploadOrigins.add(activeOrigin);

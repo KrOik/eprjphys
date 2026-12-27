@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.dc_precheck import (
+    DEFAULT_POWER_GRID_CELLS,
     EnvelopePolicy,
     envelope_spec,
     most_valuable_question,
@@ -169,8 +170,8 @@ def scan_all_rails(
     intent_path: Path | None = None,
     dx_mm: float = 0.5,
     coupled: bool = False,
-    ambient_temp_c: float | None = 25.0,
-    max_grid_cells: int = 200_000,
+    ambient_temp_c: float | None = None,
+    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
     include_loop_gnd: bool = False,
     max_rails: int | None = None,
     max_ir_drop_mv: float | None = None,
@@ -192,7 +193,7 @@ def scan_all_rails(
         tracker.start_stage("rails_init")
     _perf_budget = current_performance_budget()
     if _perf_budget is not None:
-        if max_grid_cells == 200_000:
+        if max_grid_cells == DEFAULT_POWER_GRID_CELLS:
             max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
         if max_rails == 20 and _perf_budget.max_rails is None:
             max_rails = None

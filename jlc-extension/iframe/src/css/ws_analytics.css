@@ -91,6 +91,8 @@
 }
 
 .wsa-section {
+  min-width: 0;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
@@ -189,6 +191,8 @@
 
 /* Regression Comparison Panel */
 .wsa-cmp-card {
+  min-width: 0;
+  flex: none;
   display: flex;
   flex-direction: column;
   background: var(--bg-recessed);
@@ -241,11 +245,21 @@
 }
 
 .wsa-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+  flex: none;
   width: 100%;
   overflow-x: auto;
 }
 
+@media (max-width: 480px) {
+  .wsa-scroll .wsa-table :is(th, td) { padding-inline: var(--sp-1); }
+  .wsa-scroll .wsa-cmp-pickers { min-width: 0; max-width: 100%; }
+  .wsa-scroll .wsa-cmp-pickers select { max-width: 75%; }
+}
+
 .wsa-table {
+  min-width: max-content;
   width: 100%;
   border-collapse: collapse;
   font-size: var(--fs-body);

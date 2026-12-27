@@ -98,7 +98,7 @@
     }
     const RULE_METRIC_MAP = {
       ...INTEGRITY_GATES,
-      GATE_MAX_IR_DROP_MV: { key: 'worst_ir_drop_mv', label: '最大压降', unit: 'mV', digits: 2, kind: 'absolute' },
+      GATE_MAX_IR_DROP_MV: { key: 'worst_ir_drop_mv', label: '正极最大压降', unit: 'mV', digits: 3, kind: 'absolute' },
       GATE_MAX_TEMP_RISE_C: { key: 'worst_temp_rise_c', label: '最大温升 ΔT', unit: 'K', digits: 2, kind: 'delta' },
       PHY_IR_DROP: { key: null, label: '压降占比', unit: '%', digits: 2, kind: 'absolute' },
       PHY_VIA_LOAD: { key: null, label: '过孔负载率', unit: '%', digits: 2, kind: 'absolute' },
@@ -320,6 +320,7 @@
       locateTarget(
         {
           id: f._fid || f.code || f.rule_id || 'signoff_finding',
+          _fid: f._fid,
           net: primaryNet,
           layer: f.layer || null,
           x_mm: xMm,
@@ -577,8 +578,8 @@
         stagesTotal: raw && raw.stages_total != null ? Number(raw.stages_total) : stages.length,
         optionalSkipped: optSkipped,
         requiredSkipped: reqSkipped,
-        waivedCount: raw && raw.waived_count != null ? Number(raw.waived_count) : waived.length,
-        blockingCount: raw && raw.blocking_count != null ? Number(raw.blocking_count) : blockers.length,
+        waivedCount: Array.isArray(report.waived_findings) ? waived.length : Number(raw?.waived_count || 0),
+        blockingCount: Array.isArray(report.findings) ? blockers.length : Number(raw?.blocking_count || 0),
         blockingPolicy: (raw && raw.blocking_policy) || 'severity>=error',
         requireFullSignoff: Boolean(raw && raw.require_full_signoff),
       };
@@ -607,8 +608,14 @@
       return (f && f.severity_text) || (rawSev === 'info' || rawSev === 'note' ? '提示' : '警告');
     }
 
+    function completedSignoffReport() {
+      const { ciReport, ciBinding, ciTarget } = state.vcs;
+      const target = ciReport?.target || ciBinding?.target;
+      return target && ciTarget && target !== ciTarget ? null : ciReport;
+    }
+
     function currentSignoffReport() {
-      if (!state.vcs.ciBusy) return state.vcs.ciReport;
+      if (!state.vcs.ciBusy) return completedSignoffReport();
       const p = state.vcs.ciProgress;
       if (!p || !Array.isArray(p.partial_stages) || !p.partial_stages.length) return null;
       // Never blend data or a verdict from a previous run into a live report.
@@ -638,10 +645,16 @@
       };
       const taggedActive = active.map((f) => tag(f, false));
       const taggedWaived = waivedRaw.map((f) => tag(f, true));
+      const activeByStage = new Map();
+      for (const finding of taggedActive) {
+        const id = String(finding.stage || '');
+        activeByStage.set(id, (activeByStage.get(id) || 0) + 1);
+      }
       const blockers = taggedActive.filter((f) => isFindingBlocking(f));
-      const nonBlockers = taggedActive.filter((f) => !isFindingBlocking(f)).concat(taggedWaived);
+      const nonBlockers = taggedActive.filter((f) => !isFindingBlocking(f));
       return {
         all: blockers.concat(nonBlockers),
+        activeByStage,
         blockers,
         nonBlockers,
         waived: taggedWaived,
@@ -755,7 +768,7 @@
 
     async function exportSignoffReport() {
       if (!await confirmSignoffExport()) return;
-      const rep = state.vcs.ciReport;
+      const rep = completedSignoffReport();
       if (!rep) {
         showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
         return;
@@ -773,7 +786,7 @@
     }
 
     function focusFirstBlocker(panel) {
-      const rep = state.vcs.ciReport;
+      const rep = completedSignoffReport();
       const groups = collectFindings(rep);
       const first = groups.blockers[0] || groups.all[0];
       if (!first) return;
@@ -795,11 +808,12 @@
       }
     }
 
+    function safeCheckDisplayText(text) {
+      return typeof checkDisplayText === 'function' ? checkDisplayText(text) : String(text == null ? '' : text);
+    }
+
     function sanitizeSignoffCopy(text) {
-      return String(text || '')
-        .replace(/\btapeout-signoff\b/gi, '投板终审') // eds-allow: term
-        .replace(/\bphysics-full\b/gi, '物理检查') // eds-allow: term
-        .replace(/\bpr-fast\b/gi, '快速检查') // eds-allow: term
+      return safeCheckDisplayText(text)
         .replace(/约束即代码/g, '项目规则校验') // eds-allow: copy
         .replace(/台账/g, '记录') // eds-allow: copy
         .replace(/门禁/g, '规则检查') // eds-allow: copy
@@ -838,7 +852,7 @@
           waiverRows.push(
             '<div class="so-waiver-item">' +
               '<span class="badge waived">⚑ ' + escapeHtml(findingRuleName(wf.rule_id ? wf : wb)) + '</span>' +
-              '<span>' + escapeHtml(wb.reason || wf.message || '已登记豁免') + '</span>' +
+              '<span>' + escapeHtml(sanitizeSignoffCopy(wb.reason || wf.message || '已登记豁免')) + '</span>' +
               (wb.approved_by ? '<span class="so-verdict-chip">审批：' + escapeHtml(EDS.formatOwnerShort(wb.approved_by)) + '</span>' : '') +
               '<span class="so-waiver-exp">到期：' + escapeHtml(wb.expires_on || '未设定') + '</span>' +
             '</div>'
@@ -893,7 +907,7 @@
       return st && st.status !== 'running' && st.status !== 'pending';
     }
 
-    function renderStagePipeline(stages, sel) {
+    function renderStagePipeline(stages, sel, groups) {
       const selStageId = sel && sel.kind === 'stage' ? sel.id : null;
       const executedCount = stages.filter((s) =>
         stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
@@ -903,7 +917,7 @@
         const sid = String(st.id || st.stage_id || st.name || '');
         const executed = st.executed !== undefined ? Boolean(st.executed) : String(st.status || '').toLowerCase() !== 'skipped';
         const rawStatus = String(st.status || (executed ? 'pass' : 'skipped')).toLowerCase();
-        const fCnt = st.finding_count != null ? st.finding_count : (st.findings_count != null ? st.findings_count : 0);
+        const fCnt = groups.activeByStage.get(sid) || 0;
         const cardData = {
           id: stageShortCode(sid),
           stage_id: sid,
@@ -1085,7 +1099,7 @@
             '<button type="button" class="btn btn-xs so-jump-btn" data-fid="' + escapeHtml(f._fid) + '">' + escapeHtml(link.label) + '</button>' +
           '</span>' +
         '</div>' +
-        '<div class="so-finding-msg">' + escapeHtml(msgSummary) + '</div>' +
+        '<div class="so-finding-msg">' + escapeHtml(sanitizeSignoffCopy(msgSummary)) + '</div>' +
         (metaParts ? '<div class="so-finding-foot"><span class="so-finding-meta">' + escapeHtml(metaParts) + '</span></div>' : '') +
       '</div>';
     }
@@ -1103,8 +1117,8 @@
       const filterBar = '<div class="so-findings-controls">' +
         '<button type="button" class="so-filter-pill' + (!ui.stageFilter ? ' active' : '') + '" data-stage-filter="">全部阶段（' + groups.all.length + '）</button>' +
         stages.map((st) => {
-          const sid = String(st.id || st.name || '');
-          const cnt = groups.all.filter((f) => String(f.stage || '') === sid).length;
+          const sid = String(st.id || st.stage_id || st.name || '');
+          const cnt = groups.activeByStage.get(sid) || 0;
           if (cnt === 0 && ui.stageFilter !== sid) return '';
           return '<button type="button" class="so-filter-pill' + (ui.stageFilter === sid ? ' active' : '') + '" data-stage-filter="' + escapeHtml(sid) + '">' +
             escapeHtml(stageShortCode(sid)) + '（' + cnt + '）</button>';
@@ -1150,7 +1164,7 @@
         if (nonBlockers.length > 0) {
           bodyHtml += '<div class="so-finding-group">' +
             '<div class="so-group-label is-nonblocking">' +
-              '<span>非阻断发现与豁免项</span>' +
+              '<span>非阻断发现</span>' +
               '<span class="mono">' + nonBlockers.length + ' 项</span>' +
             '</div>' +
             '<div class="so-finding-list">' +
@@ -1160,6 +1174,11 @@
         }
       }
 
+      const waived = groups.waived.filter(filterFn);
+      if (waived.length) {
+        bodyHtml += '<details class="so-finding-group"><summary>已豁免（' + waived.length +
+          '）</summary>' + waived.map(f => renderFindingRow(f, targetName, selFid === f._fid)).join('') + '</details>';
+      }
       return '<section class="so-section">' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">发现与阻断项清单</h3>' +
@@ -1198,7 +1217,7 @@
       const total = Number(prog.total_stages) || pendingStages.length;
       const done = Math.min(total, Math.max(0, Number(prog.completed_stages) || 0));
       const curStageId = prog.current_stage_id || prog.current_stage || '';
-      const curLabel = curStageId ? stageDisplayName(curStageId) : '准备中';
+      const curLabel = pct >= 100 ? '整理签核报告' : (curStageId ? stageDisplayName(curStageId) : '准备中');
       const rawStages = Array.isArray(prog.stages) && prog.stages.length > 0
         ? prog.stages
         : pendingStages;
@@ -1409,7 +1428,7 @@
         if (key === 'schematic_fetch_diag') continue;
         const val = stageMetrics[key];
         if (key.includes('sha') || key.includes('hash') || typeof val === 'boolean') {
-          techEntries.push({ label: key, value: String(val != null ? val : '') });
+          techEntries.push({ label: safeCheckDisplayText(key), value: String(val != null ? val : '') });
           continue;
         }
         const num = edsNum(val);
@@ -1425,15 +1444,16 @@
             } else {
               serialized = String(val);
             }
-            if (serialized) techEntries.push({ label: key, value: serialized });
+            if (serialized) techEntries.push({ label: safeCheckDisplayText(key), value: serialized });
           }
           continue;
         }
         // Deduplicate high_risk_changes when high_ecn is already rendered in the same stage
         if (key === 'high_risk_changes' && stageMetrics.high_ecn != null) continue;
         const spec = AppStore.getMetricSpec(key);
-        if (!stageMetricLabels[key] && !spec && /^[a-z0-9_]+$/i.test(key)) {
-          techEntries.push({ label: key, value: String(val) });
+        const metricLabelsDict = typeof CHECK_METRIC_LABELS !== 'undefined' && CHECK_METRIC_LABELS ? CHECK_METRIC_LABELS : {};
+        if (!stageMetricLabels[key] && !metricLabelsDict[key] && !spec && /^[a-z0-9_]+$/i.test(key)) {
+          techEntries.push({ label: safeCheckDisplayText(key), value: String(val) });
           continue;
         }
         const rawLabel = stageMetricLabels[key] || (spec ? spec.label_zh : key);
@@ -1559,7 +1579,7 @@
         '<div class="so-ins-reason-box' + (f._waived ? ' is-waived' : (blocking ? ' is-blocking' : '')) + '">' +
           escapeHtml(reasonText) +
         '</div>' +
-        '<div style="color:var(--text-primary);font-weight:var(--fw-strong);word-break:break-word;">' + escapeHtml(insHeadline) + '</div>' +
+        '<div style="color:var(--text-primary);font-weight:var(--fw-strong);word-break:break-word;">' + escapeHtml(sanitizeSignoffCopy(insHeadline)) + '</div>' +
         (f.measured_text ? '<div class="mono" style="font-size:var(--fs-meta);color:var(--text-secondary);margin-top:var(--sp-1);">' + escapeHtml(f.measured_text) + '</div>' : '') +
         (fixText ? '<div class="cell-fix" style="margin-top:var(--sp-1);">' + escapeHtml(fixText) + '</div>' : '') +
         (whyText
@@ -1789,7 +1809,7 @@
       EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], () => {
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-        if (hasBoard && state.vcs.ciReport && !state.vcs.ciBusy) {
+        if (hasBoard && completedSignoffReport() && !state.vcs.ciBusy) {
           vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
         } else if (Router.current() === 'signoff') {
           Router.refreshActive();
@@ -1801,7 +1821,7 @@
       title: '硬件签核',
       getSubtitle(ctx) {
         if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 签核中';
-        const rep = state.vcs.ciReport;
+        const rep = completedSignoffReport();
         if (!rep) {
           return ctx.board.displayName
             ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行签核')
@@ -1820,10 +1840,10 @@
           return {
             label: '运行签核',
             busy: true,
-            busyLabel: pct != null ? ('签核中 ' + pct + '%…') : '签核运行中…',
+            busyLabel: pct >= 100 ? '正在整理签核报告…' : (pct != null ? ('签核中 ' + pct + '%…') : '签核运行中…'),
           };
         }
-        const rep = state.vcs.ciReport;
+        const rep = completedSignoffReport();
         if (!rep) {
           return {
             label: '运行签核',
@@ -1868,7 +1888,7 @@
       },
       getBadge() {
         if (state.vcs.ciBusy) return { text: '…', level: 'info' };
-        const rep = state.vcs.ciReport;
+        const rep = completedSignoffReport();
         if (!rep) return null;
         const so = deriveSignoffInfo(rep);
         if (!so) return null;
@@ -1881,8 +1901,8 @@
         return null;
       },
       renderSecondaryActions(slotEl) {
-        const rep = state.vcs.ciReport;
-        const hasEmitters = !state.vcs.ciBusy && Boolean(state.vcs.ciEmitters);
+        const rep = completedSignoffReport();
+        const hasEmitters = !state.vcs.ciBusy && Boolean(rep && state.vcs.ciEmitters);
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
         const targetOptsHtml = getDynamicTargetOptions().map((o) =>
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
@@ -1913,8 +1933,12 @@
         const sel = slotEl.querySelector('#soTargetSelect');
         if (sel) {
           sel.addEventListener('change', () => {
-            invalidateSignoff();
-            state.vcs.ciTarget = sel.value;
+            if (state.vcs.ciBusy || sel.value === state.vcs.ciTarget) return;
+            selectCiTarget(sel.value);
+            ui.stageFilter = null;
+            ui.lastReportRef = null;
+            if (AppStore.selection?.ws === 'signoff') AppStore.selection = null;
+            Router.refreshActive();
             Router.updateToolbar();
           });
         }
@@ -2010,9 +2034,11 @@
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
-              title: hasBoard ? '尚未运行硬件签核' : '请先连接工程与板文件',
+              title: hasBoard ? '尚未运行当前方案' : '请先连接工程与板文件',
               description: hasBoard
-                ? '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。'
+                ? (state.vcs.ciReport
+                  ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
+                  : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
                 : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
@@ -2034,7 +2060,7 @@
         }
 
         const groups = collectFindings(rep);
-        const byFindingId = new Map(groups.all.map((f) => [f._fid, f]));
+        const byFindingId = new Map(groups.all.concat(groups.waived).map((f) => [f._fid, f]));
         const stages = Array.isArray(rep.stages) ? rep.stages : [];
         const continuing = rep._live || (ui.lastReportRef && ui.lastReportRef._live);
         const previousRoot = continuing && panel.querySelector('.so-root');
@@ -2076,7 +2102,7 @@
             (skippedS6 ? renderS6SkippedDiagnosticCard(skippedS6, rep, false) : '');
         panel.innerHTML = '<div class="so-root">' +
           header +
-          renderStagePipeline(stages, sel) +
+          renderStagePipeline(stages, sel, groups) +
           renderReportMetricsStrip(rep, ctx) +
           renderFindingsSection(rep, groups, sel) +
           (rep._live ? '' : renderPipelineGuideCard(panel) + renderGeometryGates() + renderCollision3DSection()) +
@@ -2123,21 +2149,23 @@
           });
         }
 
+        function pickFinding(fid, finding) {
+          AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
+          panel.querySelectorAll('.so-finding-row').forEach(r => r.classList.toggle('selected', r.getAttribute('data-fid') === fid));
+          panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach(c => c.classList.remove('selected'));
+        }
         // Finding row selection + deep-link button
         panel.querySelectorAll('.so-finding-row[data-fid]').forEach((row) => {
           const fid = row.getAttribute('data-fid');
           const finding = byFindingId.get(fid);
           if (!finding) return;
-          const pick = () => {
-            AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
-            panel.querySelectorAll('.so-finding-row').forEach((r) => r.classList.toggle('selected', r === row));
-            panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach((c) => c.classList.remove('selected'));
-          };
+          const pick = () => pickFinding(fid, finding);
           row.addEventListener('click', (ev) => {
             if (ev.target && ev.target.closest('.so-jump-btn, .so-locate-btn')) return;
             pick();
           });
           row.addEventListener('keydown', (ev) => {
+            if (ev.target !== row) return;
             if (ev.key === 'Enter' || ev.key === ' ') {
               ev.preventDefault();
               pick();
@@ -2150,7 +2178,9 @@
             ev.stopPropagation();
             const fid = btn.getAttribute('data-fid');
             const finding = byFindingId.get(fid);
-            if (finding) locateSignoffFindingInEda(finding);
+            if (!finding) return;
+            pickFinding(fid, finding);
+            locateSignoffFindingInEda(finding);
           });
         });
 

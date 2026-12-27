@@ -54,7 +54,7 @@
       },
       ruler50: {
         key: 'ruler50',
-        label: '50mm标尺',
+        label: '50 mm 标尺',
         specText: '标准毫米直尺 0–50.00 mm 刻度段对齐屏幕标尺两端',
         badgeText: '50.00 mm',
         wMm: RULER_SPAN_MM,

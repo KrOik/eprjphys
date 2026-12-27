@@ -142,10 +142,20 @@
           console.error('[EprjPhys inspector]', activeWs, err);
         }
       }
-      body.innerHTML = EDS.EmptyState({
-        title: '未选中对象',
-        description: '在画布或列表中选择一个对象以查看详细数值、凭据、归因与操作。',
-      });
+      if (titleEl) titleEl.textContent = '检查器';
+      const hints = {
+        versions: !ctx.project.connected ? '连接工程后可查看提交详情。'
+          : state.vcs.commits?.length ? '选择一条提交记录，查看变更与签核结果。' : '保存首个版本后可查看提交详情。',
+        analytics: !ctx.project.connected ? '连接工程后可查看历史趋势。'
+          : state.vcs.ledger?.length ? '选择趋势图或对比表中的指标，查看签核明细。' : '运行签核后可查看指标明细。',
+        signoff: state.vcs.ciReport ? '选择检查阶段或问题，查看检查依据。' : '运行签核后可查看检查依据。',
+        physics: state.boardToken ? '选择电源网络并运行分析，查看物理量。' : '读取 PCB 后可查看电源网络的分析结果。',
+        review: state.vcs.diffData ? '选择变更项，查看对比详情。' : '选择对比范围并运行审查后，可查看变更详情。',
+      };
+      body.innerHTML = hints[activeWs] ? EDS.EmptyState({
+        title: mod?.title || '检查器',
+        description: hints[activeWs],
+      }) : '';
     }
 
     function renderActive(opts) {

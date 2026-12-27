@@ -36,6 +36,8 @@
       activePortPreset: 'usb2',
       esdCfg: {
         portType: 'usb2',
+        portTraceMm: 2,
+        gndViaTraceMm: 0.5,
         workingVoltageV: 5,
         maxCapacitancePf: 3,
         channelCount: 2,
@@ -1116,7 +1118,7 @@
       const netsSet = new Set();
       const mergedNets = [];
       const mergedComps = [];
-      const seenCompRefs = new Set();
+      const byRef = new Map();
 
       const pushNet = (n) => {
         if (!n) return;
@@ -1128,9 +1130,21 @@
       const pushComp = (c) => {
         if (!c || typeof c !== 'object') return;
         const ref = String(c.refdes || c.ref || c.designator || '').trim();
-        if (ref && seenCompRefs.has(ref)) return;
-        if (ref) seenCompRefs.add(ref);
-        mergedComps.push(c);
+        const id = ref.toUpperCase();
+        const existing = byRef.get(id);
+        if (!existing) {
+          const copy = { ...c };
+          if (c.net) copy.nets = [...(Array.isArray(c.nets) ? c.nets : []), c.net];
+          if (id) byRef.set(id, copy);
+          mergedComps.push(copy);
+          return;
+        }
+        if (c.net) existing.nets = [...new Set([...(existing.nets || []), c.net])];
+        for (const [field, value] of Object.entries(c)) {
+          if (['nets', 'pads', 'pins'].includes(field) && Array.isArray(value)) {
+            existing[field] = [...new Set([...(existing[field] || []), ...value])];
+          } else if (value != null && value !== '') existing[field] = value;
+        }
       };
 
       if (typeof state !== 'undefined' && state) {
@@ -1161,7 +1175,7 @@
             if (!p) return;
             pushNet(p.pos_net);
             pushNet(p.neg_net);
-            pushNet(p.pair_name);
+            if (!p.pos_net && !p.neg_net) pushNet(p.pair_name);
           });
           (Array.isArray(impChecks.se) ? impChecks.se : []).forEach((t) => {
             if (t && t.net) pushNet(t.net);
@@ -1170,20 +1184,26 @@
             if (!p) return;
             pushNet(p.pos_net);
             pushNet(p.neg_net);
-            pushNet(p.pair_name);
+            if (!p.pos_net && !p.neg_net) pushNet(p.pair_name);
           });
           (Array.isArray(impChecks.single_ended) ? impChecks.single_ended : []).forEach((t) => {
             if (t && t.net) pushNet(t.net);
           });
         }
-        if (state.pcbScene && Array.isArray(state.pcbScene.components)) {
+        const scene = typeof currentPcbScene === 'function' ? currentPcbScene() : state.pcbScene;
+        if (scene) {
+          for (const field of ['pads', 'vias']) {
+            if (Array.isArray(scene[field])) {
+              summary[field] = [...(Array.isArray(summary[field]) ? summary[field] : []), ...scene[field]];
+            }
+          }
           const padNetsByRef = new Map();
-          (Array.isArray(state.pcbScene.pads) ? state.pcbScene.pads : []).forEach((pad) => {
+          (Array.isArray(scene.pads) ? scene.pads : []).forEach((pad) => {
             if (!pad || !pad.ref || !pad.net) return;
             if (!padNetsByRef.has(pad.ref)) padNetsByRef.set(pad.ref, new Set());
             padNetsByRef.get(pad.ref).add(pad.net);
           });
-          state.pcbScene.components.forEach((c) => {
+          (Array.isArray(scene.components) ? scene.components : []).forEach((c) => {
             if (!c) return;
             const ref = String(c.refdes || c.ref || '').trim();
             const nets = ref && padNetsByRef.has(ref) ? Array.from(padNetsByRef.get(ref)) : (Array.isArray(c.nets) ? c.nets : []);
@@ -1282,6 +1302,10 @@
       refreshDetectedFilters();
       const listEl = $('fltDetectedPortsList');
       if (!listEl) return;
+      if (fState.opened && fState.mode === 'esd' && typeof ensureBoardScene === 'function' &&
+          typeof currentPcbScene === 'function' && state.boardToken && !currentPcbScene()) {
+        ensureBoardScene(state.boardToken);
+      }
       const summary = buildMergedBoardSummary();
       const ports = FilterEsdCalc.detectBoardExternalPorts(summary);
       fState.detectedPorts = ports;
@@ -1304,7 +1328,7 @@
             : '';
           return '<button type="button" class="flt-port-pill" data-detected-idx="' + idx + '" title="' + esc(p.detail) + '">' +
             '<strong>' + esc(p.sourceLabel) + '</strong>' +
-            '<span>' + esc(p.presetName) + ' · 载入</span>' +
+            '<span>' + esc(p.presetName) + ' · ' + p.profile.channelCount + ' 路 · 载入</span>' +
             stHtml +
             '</button>';
         })
@@ -1316,6 +1340,8 @@
       if ($('fltEsdVoltage')) $('fltEsdVoltage').value = String(c.workingVoltageV);
       if ($('fltEsdCap')) $('fltEsdCap').value = String(c.maxCapacitancePf);
       if ($('fltEsdChannels')) $('fltEsdChannels').value = String(c.channelCount);
+      if ($('fltEsdPortTrace')) $('fltEsdPortTrace').value = String(c.portTraceMm);
+      if ($('fltEsdGndViaTrace')) $('fltEsdGndViaTrace').value = String(c.gndViaTraceMm);
       if ($('fltEsdBidir')) $('fltEsdBidir').value = c.bidirectional ? '1' : '0';
       if ($('fltEsdLevel')) $('fltEsdLevel').value = String(c.esdLevelKv);
       if ($('fltEsdPkg')) $('fltEsdPkg').value = c.packagePref || '不限';
@@ -1329,6 +1355,15 @@
       fState.esdCfg.workingVoltageV = Number.isFinite(v) && v > 0 ? v : 5;
       fState.esdCfg.maxCapacitancePf = Number.isFinite(cap) && cap > 0 ? cap : 3;
       fState.esdCfg.channelCount = Number(($('fltEsdChannels') && $('fltEsdChannels').value) || 2);
+      for (const [id, field] of [['fltEsdPortTrace', 'portTrace'], ['fltEsdGndViaTrace', 'gndViaTrace']]) {
+        const el = /** @type {HTMLInputElement | null} */ ($(id));
+        if (!el) continue;
+        const mm = Number(el.value);
+        if (el.value !== '' && Number.isFinite(mm) && mm >= 0 && mm !== fState.esdCfg[field + 'Mm']) {
+          fState.esdCfg[field + 'Mm'] = mm;
+          fState.esdCfg[field + 'Source'] = 'manual';
+        }
+      }
       fState.esdCfg.bidirectional = ($('fltEsdBidir') && $('fltEsdBidir').value) === '1';
       fState.esdCfg.esdLevelKv = Number(($('fltEsdLevel') && $('fltEsdLevel').value) || 15);
       fState.esdCfg.packagePref = ($('fltEsdPkg') && $('fltEsdPkg').value) || '不限';
@@ -1411,7 +1446,8 @@
 
       const recHost = $('fltEsdRecList');
       if (recHost) {
-        recHost.innerHTML = res.recommendations
+        recHost.innerHTML = (res.hasMatchingTvs ? '' :
+          '<p>没有同时满足接口、极性、电压、电容和静电等级的 TVS。请核对参数或补充自定义型号。</p>') + res.recommendations
           .map((rec) =>
             '<article class="flt-rec-card">' +
             '<div class="flt-rec-head">' +
@@ -1422,6 +1458,7 @@
             '<span class="flt-spec-tag" title="反向截止工作电压">V_RWM ' + esc(rec.vrwm) + '</span>' +
             '<span class="flt-spec-tag" title="单线寄生结电容">Cj ' + esc(rec.cjPf) + '</span>' +
             (rec.vcClamp ? '<span class="flt-spec-tag" title="钳位电压 Vc">Vc ' + esc(rec.vcClamp) + '</span>' : '') +
+            (rec.dynamicClampV != null ? '<span class="flt-spec-tag" title="目录 Vc 加走线感应电压，非实测 IC 端电压">8 kV 路径残压估算 ≈ ' + rec.dynamicClampV.toFixed(1) + ' V</span>' : '') +
             '<span class="flt-spec-tag" title="通道数与极性">' + esc(rec.channels) + '</span>' +
             '<span class="flt-spec-tag" title="推荐常用标准封装">常用封装：' + esc(rec.pkg) + '</span>' +
             '<span class="flt-spec-tag" title="静电防护等级">' + esc(rec.esdKv) + '</span>' +
@@ -1433,6 +1470,15 @@
           .join('');
       }
 
+      const estimate = $('fltEsdTraceEstimate');
+      if (estimate) {
+        const source = ref => ref === 'manual' ? '手动' : ref ? ref + ' 直线估算' : '默认';
+        const p = res.parasitics;
+        estimate.textContent = '端口侧 ' + source(fState.esdCfg.portTraceSource) + '，接地侧 ' +
+          source(fState.esdCfg.gndViaTraceSource) + '。按 0.9 nH/mm 估算两段走线共 ' +
+          p.traceInductanceNh.toFixed(2) + ' nH。IEC 8 kV 接触放电参考前沿（30 A / 0.8 ns）下，' +
+          '路径残压增量约 ' + p.extraClampV.toFixed(1) + ' V。请用实际布线长度校正，结果仅用于布局比较。';
+      }
       const tipsHost = $('fltEsdTipsList');
       if (tipsHost) {
         tipsHost.innerHTML = res.layoutTips.map((tip) => '<li>' + esc(tip) + '</li>').join('');
@@ -1831,7 +1877,7 @@
       };
 
       ['fltEsdVoltage', 'fltEsdCap', 'fltEsdChannels', 'fltEsdBidir',
-        'fltEsdLevel', 'fltEsdPkg', 'chkFltSeriesR', 'chkFltCmc'].forEach((id) => {
+        'fltEsdPortTrace', 'fltEsdGndViaTrace', 'fltEsdLevel', 'fltEsdPkg', 'chkFltSeriesR', 'chkFltCmc'].forEach((id) => {
         const el = /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id));
         if (!el) return;
         el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', onEsdParamChange);
@@ -1897,6 +1943,9 @@
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
         Bus.on('navigate', close);
         Bus.on('context', refreshDetectedPorts);
+        Bus.on('pcb-scene-ready', () => {
+          if (fState.opened && fState.mode === 'esd') refreshDetectedPorts();
+        });
       }
 
       if (typeof ResizeObserver !== 'undefined') {

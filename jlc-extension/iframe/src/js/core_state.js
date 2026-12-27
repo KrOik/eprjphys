@@ -26,17 +26,95 @@
     preview: '比较应用选中建议前后的计算结果。',
   };
   const CHECK_TARGET_LABELS = {
+    'quick-drc': '快速设计规则检查',
+    'signoff': '硬件签核',
     'pr-fast': '快速检查',
     'physics-full': '物理检查',
     'tapeout-signoff': '投板终审',
   };
+  // Display aliases only. Ledger keys and exported column names stay unchanged.
+  const CHECK_METRIC_LABELS = {
+    floating_nets_count: '悬空网络',
+    low_ecn: '低风险变更',
+    medium_ecn: '中风险变更',
+    high_ecn: '高风险变更',
+    critical_ecn: '严重风险变更',
+    return_path_delta: '回流跨分割变化',
+    total_changes: '变更总数',
+    layout_checks_count: '版图检查项数',
+    layout_findings_count: '版图发现数',
+    layout_skipped_count: '版图跳过项数',
+    layout_unwaived_count: '未豁免发现数',
+    format_audit_errors: '格式审计错误',
+    format_audit_warnings: '格式审计警告',
+    padcheck_errors: '焊盘检查错误',
+    padcheck_warnings: '焊盘检查警告',
+    dfm_errors: '制造预检错误',
+    dfm_warnings: '制造预检警告',
+    dfm_score: '制造预检得分',
+    assertions_errors: '设计断言错误',
+    assertions_checked: '已检设计断言',
+    assertions_skipped: '跳过设计断言',
+    collision_3d_errors: '3D 干涉错误',
+    collision_3d_warnings: '3D 干涉警告',
+    diff_geometry_blocking: '差分几何阻断',
+    diff_geometry_errors: '差分几何错误',
+    diff_geometry_warnings: '差分几何警告',
+    native_drc_errors: '原生 DRC 错误',
+    drc_warnings: '原生 DRC 警告',
+    electrical_errors: '电气检查错误',
+    electrical_warnings: '电气检查警告',
+    electrical_erc_errors: '电气规则检查错误',
+    electrical_netcheck_errors: '网络连接检查错误',
+    drc_errors: '设计规则检查错误',
+    native_drc_warnings: '原生 DRC 警告',
+    native_drc_waived_esd_open_links: '已豁免的 ESD 开路数',
+    worst_temp_rise_c: '最大温升 ΔT',
+    peak_temp_rise_c: '最大温升 ΔT',
+    worst_ir_drop_mv: '最大压降',
+    worst_max_drop_mv: '最大压降',
+    worst_peak_temp_c: '最高温度 Tmax',
+    impedance_violations: '阻抗违例',
+    min_voltage_v: '最低电压',
+    total_overloaded_vias: '过载过孔总数',
+    collision_3d_coverage_ratio: '3D 干涉检查覆盖率',
+    dfm_unresolved_pad_records: '制造预检未解析焊盘数',
+    padcheck_unresolved_pad_records: '焊盘检查未解析记录数',
+    padcheck_skipped: '跳过的焊盘检查数',
+    pads_checked: '已检查焊盘数',
+    default_base_rules_active: '默认基础规则启用状态',
+    format_audit_ok: '格式审计通过状态',
+    schematic_pins_count: '原理图引脚数',
+    schematic_sheets_count: '原理图页数',
+    single_pin_nets_count: '单引脚网络数',
+    duplicate_refdes_count: '重复位号数',
+    parse_warnings_count: '解析警告数',
+    rails_scanned: '已扫描电源网络数',
+    traces: '走线数',
+    vias: '过孔数',
+    pads: '焊盘数',
+  };
+
+  function checkDisplayText(value) {
+    return String(value || '').replace(/\b(?:[a-z]+(?:-[a-z]+)+|[a-z0-9]+(?:_[a-z0-9]+)+|[a-z]+ (?:errors|warnings))\b/gi, token => {
+      const key = token.toLowerCase();
+      return CHECK_TARGET_LABELS[key] || CHECK_METRIC_LABELS[key.replace(/ /g, '_')] || token;
+    });
+  }
+
   function selectedCheckStages() {
     const target = state.vcs.ciTarget || 'pr-fast';
     const configured = (state.vcs.manifestTargets || {})[target];
-    if (Array.isArray(configured)) return configured;
-    if (configured && Array.isArray(configured.stages)) return configured.stages;
+    const stages = Array.isArray(configured) ? configured : configured?.stages;
+    if (Array.isArray(stages)) {
+      if (target !== 'physics-full' || stages.includes('physics')) return stages;
+      const index = stages.indexOf('constraints');
+      const copy = stages.slice();
+      copy.splice(index < 0 ? copy.length : index, 0, 'physics');
+      return copy;
+    }
     if (target === 'pr-fast') return ['netcheck', 'native_drc'];
-    if (target === 'physics-full') return ['semantic_diff', 'constraints'];
+    if (target === 'physics-full') return ['semantic_diff', 'physics', 'constraints'];
     return ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc'];
   }
 
@@ -137,8 +215,6 @@
       }
     } else if (host === 'localhost' || host === '[::1]' || host === '::1') {
       pushUnique('http://' + '127.0.0.1:' + port);
-    } else if (host === '127.0.0.1') {
-      pushUnique('http://' + '[::1]:' + port);
     }
     return candidates;
   }
@@ -435,6 +511,7 @@
       ciProgress: null,
       ciReport: null,
       ciGeneration: 0,
+      ciRunId: 0,
       ciBinding: null,
       gitRevision: null,
       ciEmitters: null,
@@ -489,6 +566,14 @@
   function fmtNum(v, digits) {
     if (v == null || v === '' || !Number.isFinite(Number(v))) return '--';
     return EDS.reading(v, digits != null ? digits : 2);
+  }
+
+  function savedQuantity(value, digits, unit) {
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return '暂无可比数据';
+    const n = Number(value);
+    const amount = fmtNum(Math.abs(n), digits) + (unit === '%' ? '' : ' ') + unit;
+    if (!n) return '无变化（' + amount + '）';
+    return (n > 0 ? '减少 ' : '增加 ') + amount;
   }
 
   function formatLayerDisplay(layerName, providedDisplay) {

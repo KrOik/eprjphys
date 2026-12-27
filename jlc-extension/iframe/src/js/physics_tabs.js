@@ -382,11 +382,13 @@
         layout: isLayoutFinding, electrical: isElectrical };
       const grouped = matches[activeFilter] ? visibleFindings.filter(matches[activeFilter]) : visibleFindings;
       const ruleNameMap = {
-        ir_drop:'压降与载流', via:'过孔载流', thermal:'温升风险', return_path:'地平面跨分割', layout:'布局布线',
+        ir_drop:'压降与载流', via:'过孔载流', thermal:'温升风险', device_thermal:'器件结温',
+        return_path:'地平面跨分割', layout:'布局布线',
       };
       const splitTypes = { SI_SPLIT_CROSSING:'split_crossing', SI_ANTIPAD_VOID:'antipad_void', SI_MISSING_STITCH:'layer_transition' };
       const issueKind = f => {
         if (isLayoutFinding(f)) return classifyLayoutFindingBadge(f);
+        if (f.rule_code === 'PHY_DEVICE_TJ') return f.rule || '器件结温';
         const kind = f.kind || splitTypes[f.rule_code];
         if (f.category === 'return_path' && kind) return f.kind_label || translateSplitKind(kind);
         return f.rule || ruleNameMap[f.category] || '物理预检';
@@ -438,6 +440,24 @@
           '粗网格 ' + fmtNum(cVal, 1) + ' mV → ' + (isCoupled ? '耦合后 ' : '局部细网格 ') + '<strong>' +
           fmtNum(rVal, 1) + ' mV</strong>' +
           (rr.dx_fine_mm ? ' (dx=' + fmtNum(rr.dx_fine_mm, 2) + ' mm)' : '')
+        );
+      }
+      const djList = Array.isArray(state.analysis.device_junctions)
+        ? state.analysis.device_junctions
+        : (Array.isArray(state.analysis.electro_thermal?.device_junctions) ? state.analysis.electro_thermal.device_junctions : []);
+      const maxTjVal = state.analysis.max_junction_temp_c ?? summary.max_junction_temp_c ??
+        (djList.length ? Math.max(...djList.map((d) => Number(d?.junction_temp_c)).filter(Number.isFinite)) : null);
+      const rawOverDevs = Array.isArray(state.analysis.over_temp_devices) && state.analysis.over_temp_devices.length
+        ? state.analysis.over_temp_devices
+        : djList.filter((d) => d && d.over_temp);
+      const overRefs = rawOverDevs.map((d) => typeof d === 'string' ? d : (d?.refdes || '')).filter(Boolean);
+      if (djList.length > 0 || overRefs.length > 0 || (maxTjVal != null && Number.isFinite(Number(maxTjVal)))) {
+        p3Parts.push(
+          '<span class="badge ' + (overRefs.length > 0 ? 'err' : 'info') + '">器件 2R 结温</span> ' +
+          (maxTjVal != null && Number.isFinite(Number(maxTjVal))
+            ? '最高结温 <strong>' + fmtNum(maxTjVal, 1) + ' °C</strong>'
+            : ('已评估 ' + djList.length + ' 个器件')) +
+          (overRefs.length > 0 ? ' · 超温器件 <strong>' + escapeHtml(overRefs.join(', ')) + '</strong>' : '')
         );
       }
       const phase3Html = p3Parts.length > 0
@@ -549,10 +569,13 @@
           const coordText = fPt
             ? '(' + fmtNum(fPt[0], 1) + ', ' + fmtNum(fPt[1], 1) + ')'
             : '-';
+          const objTitle = (f.rule_code === 'PHY_DEVICE_TJ' && (f.refdes || f.component))
+            ? ((f.refdes || f.component) + (f.net ? ' · ' + f.net : ''))
+            : (f.net || f.refdes || f.component || netName);
           return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(severity(f)) + '</td>' +
             '<td>' + ruleCellHtml + '</td>' +
-            '<td class="mono"><div class="cell-main">' + escapeHtml(f.net || netName) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
+            '<td class="mono"><div class="cell-main">' + escapeHtml(objTitle) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
             '<td><div class="finding-summary">' + findingGuidanceHtml(f) + findingActionsHtml(f, targetId) + '</div></td>' +
             '<td class="mono">' + escapeHtml(coordText) + '</td>' +
             '</tr>';
@@ -647,9 +670,15 @@
         return InspectableItems.from('hotspot', h, { index: i, net: h.net || netName });
       };
 
+      const hsTemps = rows.map((h) => (typeof resolveHotspotTempC === 'function'
+        ? resolveHotspotTempC(h)
+        : (h && h.temp_c != null && Number.isFinite(Number(h.temp_c)) ? Number(h.temp_c) : null)));
+      const anyHsTemp = hsTemps.some((t) => t != null);
+      const metricHeaderLabel = anyHsTemp ? '压降 / |J| / 温度' : '压降 / 电流密度';
+
       body.innerHTML =
         metaBar +
-        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>压降 / 电流密度</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>' + metricHeaderLabel + '</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
         rows.map((h, i) => {
           const hsEnt = hotspotEntityAt(i);
           const targetId = hsEnt ? hsEnt.id : ('hs_' + (h.rank || (i + 1)) + '_' + (h.layer || ''));
@@ -677,11 +706,12 @@
           const actHtml = hsEnt && typeof InspectableController !== 'undefined' && InspectableController
             ? InspectableController.renderActionButtons(hsEnt, { dataIdx: i, extraHtml: widenBtnHtml })
             : ('<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>' + widenBtnHtml);
+          const hsTempText = hsTemps[i] != null ? (' · ' + fmtNum(hsTemps[i], 1) + ' °C') : '';
           return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td class="mono">' + escapeHtml(h.rank || (i + 1)) + '</td>' +
             '<td>' + severityBadgeHtml(sev) + '</td>' +
             '<td>' + escapeHtml(formatLayerDisplay(h.layer, h.layer_display)) + '</td>' +
-            '<td class="mono"><div class="cell-main">' + fmtNum(h.drop_mv, 1) + ' mV</div><div class="cell-sub">' + fmtNum(h.current_density_a_mm2, 1) + ' A/mm²</div></td>' +
+            '<td class="mono"><div class="cell-main">' + fmtNum(h.drop_mv, 1) + ' mV</div><div class="cell-sub">' + fmtNum(h.current_density_a_mm2, 1) + ' A/mm²' + escapeHtml(hsTempText) + '</div></td>' +
             '<td><div class="cell-main">' + escapeHtml(hsTitle) + hsMergeBadge + '</div>' +
             hsSub +
             (h.fix_suggestion ? '<div class="cell-fix">建议：' + escapeHtml(h.fix_suggestion) + '</div>' : '') +
@@ -882,7 +912,7 @@
           : '<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>';
         return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(s) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
-          '<td class="mono">' + escapeHtml(s.net) + '</td>' +
+          '<td class="mono phy-net-cell" title="' + escapeHtml(s.net) + '">' + escapeHtml(s.net) + '</td>' +
           '<td><div class="cell-main">' + escapeHtml(formatLayerDisplay(s.layer, s.layer_display)) + '</div>' +
           '<div class="cell-sub">参考: ' + escapeHtml(formatLayerDisplay(s.ref_layer, s.ref_layer_display)) + '</div></td>' +
           '<td><div class="cell-main">' + escapeHtml(kindLabel + lenNote) + mergeBadge + '</div>' +
@@ -1392,7 +1422,7 @@
         '</div>' +
         '<div class="mono" style="margin-top:4px;font-size:12px">' +
         '压降: <strong>' + fmtNum(ds.baseline_drop_mv, 2) + ' → ' + fmtNum(ds.updated_drop_mv, 2) + ' mV</strong>' +
-        ' (节省 ' + fmtNum(ds.saved_mv, 2) + ' mV / ' + fmtNum(ds.saved_pct, 1) + '%)' +
+        ' (' + (typeof savedQuantity === 'function' ? savedQuantity(ds.saved_mv, 2, 'mV') : ((Number(ds.saved_mv) >= 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(ds.saved_mv)), 2) + ' mV')) + ' / ' + (typeof savedQuantity === 'function' ? savedQuantity(ds.saved_pct, 1, '%') : ((Number(ds.saved_pct) >= 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(ds.saved_pct)), 1) + '%')) + ')' +
         ' · 焦耳损耗: ' + fmtNum(ds.baseline_loss_w, 4) + ' → ' + fmtNum(ds.updated_loss_w, 4) + ' W' +
         ' · 残差: ' + (ds.residual != null ? Number(ds.residual).toExponential(1) : '--') +
         '</div>' +
@@ -1471,7 +1501,7 @@
             '<td><input type="checkbox" class="chk-patch" data-pid="' + escapeHtml(p.patch_id) + '"' +
             checked + (canApply ? '' : ' disabled') + ' /></td>' +
             '<td><span class="badge ' + (isPatchSelectable(p) ? 'info' : 'warn') + '">P' + (i + 1) + ' ' + escapeHtml(kindLabel) + '</span>' + priTag + appliedTag + '</td>' +
-            '<td class="mono">' + escapeHtml(p.net) + '</td>' +
+            '<td class="mono phy-net-cell" title="' + escapeHtml(p.net) + '">' + escapeHtml(p.net) + '</td>' +
             '<td><div class="cell-main mono">' + escapeHtml(specLine) + '</div>' +
             (desc ? '<div class="cell-sub">' + escapeHtml(desc) + '</div>' : '') +
             '</td>' +
