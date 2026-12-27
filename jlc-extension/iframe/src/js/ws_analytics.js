@@ -154,6 +154,7 @@
       'peak_gnd_transfer_z_mohm',
       'peak_victim_gnd_noise_mv',
       'gnd_rl_crossover_mhz',
+      'gnd_impedance_peak_mhz',
       'gnd_peak_resonance_mhz',
       'error_rails',
       'warn_rails',
@@ -1002,11 +1003,8 @@
             const eA = entries.find((e) => e.rowKey === revAKey);
             const eB = entries.find((e) => e.rowKey === revBKey);
             if (!eA || !eB || eA.commitId === eB.commitId) return;
-            state.vcs.diffBaseRef = eA.commitId;
-            state.vcs.diffHeadRef = eB.commitId;
-            AppStore.refresh();
+            // Review owns the pair, invalidates the previous result and runs the diff.
             Router.navigate('review', { baseRef: eA.commitId, headRef: eB.commitId });
-            vcsRunDiff({ baseRef: eA.commitId, headRef: eB.commitId });
           });
         }
       },

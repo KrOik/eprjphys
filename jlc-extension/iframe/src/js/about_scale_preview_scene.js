@@ -709,8 +709,9 @@
     }
 
     function buildBlankVectorFrameScene(label, wMm, hMm) {
-      const w = Math.max(MIN_BOARD_MM, Number(wMm) || DEFAULT_EMPTY_W_MM);
-      const h = Math.max(MIN_BOARD_MM, Number(hMm) || DEFAULT_EMPTY_H_MM);
+      // Manual inputs are clamped on commit. Respect the other axis of a narrow live PCB.
+      const w = Number(wMm) > 0 ? Number(wMm) : DEFAULT_EMPTY_W_MM;
+      const h = Number(hMm) > 0 ? Number(hMm) : DEFAULT_EMPTY_H_MM;
       const r = Math.min(1.6, w * 0.04, h * 0.04);
       const segs = 5;
       const exterior = [];

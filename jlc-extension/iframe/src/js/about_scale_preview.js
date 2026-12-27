@@ -361,16 +361,16 @@
         }
       }
 
-      function syncInputsFromDims() {
+      function syncInputsFromDims(commit = false) {
         if (!hasDom) return;
         const wEl = document.getElementById('inputWidthMm');
         const hEl = document.getElementById('inputHeightMm');
         const unitEl = document.getElementById('spUnitSelect');
         if (unitEl) unitEl.value = previewState.unit;
-        if (wEl && document.activeElement !== wEl) {
+        if (wEl && (commit || document.activeElement !== wEl)) {
           wEl.value = formatInUnit(previewState.rawW, previewState.unit);
         }
-        if (hEl && document.activeElement !== hEl) {
+        if (hEl && (commit || document.activeElement !== hEl)) {
           hEl.value = formatInUnit(previewState.rawH, previewState.unit);
         }
       }
@@ -715,16 +715,17 @@
       }
 
       function applyCustomDimensionsMm(wMm, hMm, nextUnit) {
-        const clampedW = AboutGeometryUtils.clampNum(Number(wMm) || previewState.rawW, MIN_BOARD_MM, MAX_BOARD_MM);
-        const clampedH = AboutGeometryUtils.clampNum(Number(hMm) || previewState.rawH, MIN_BOARD_MM, MAX_BOARD_MM);
+        // Omitted axes retain the PCB measurement, even outside the manual input range.
+        const dimension = (value, previous) => value == null ? previous :
+          Number(AboutGeometryUtils.clampNum(Number(value) || previous, MIN_BOARD_MM, MAX_BOARD_MM).toFixed(3));
         if (nextUnit) {
           previewState.unit = normalizeUnitToken(nextUnit, previewState.unit);
         }
         previewState.isCustomDims = true;
         previewState.preset = 'custom';
         previewState.boardName = '自定义尺寸';
-        previewState.rawW = Number(clampedW.toFixed(3));
-        previewState.rawH = Number(clampedH.toFixed(3));
+        previewState.rawW = dimension(wMm, previewState.rawW);
+        previewState.rawH = dimension(hMm, previewState.rawH);
         previewState.rawBbox = [0, 0, previewState.rawW, previewState.rawH];
         previewState.rawScene = buildBlankVectorFrameScene('自定义尺寸', previewState.rawW, previewState.rawH);
         previewState.rawCutouts = [];
@@ -732,7 +733,7 @@
         fieldOverlayCache.scene = null;
 
         if (hasDom) {
-          syncInputsFromDims();
+          syncInputsFromDims(true);
           updateDriftUI();
           cancelRenderRafs();
           render();
@@ -747,23 +748,15 @@
         const rawText = which === 'h' ? hEl.value : wEl.value;
         const parsed = parseDimensionInput(rawText, previewState.unit);
         if (!parsed) {
-          syncInputsFromDims();
+          syncInputsFromDims(true);
           return;
         }
         if (parsed.kind === 'pair') {
           applyCustomDimensionsMm(parsed.wMm, parsed.hMm, parsed.explicitUnit ? parsed.unit : previewState.unit);
           return;
         }
-        const nextUnit = parsed.explicitUnit ? parsed.unit : previewState.unit;
-        if (which === 'w') {
-          const otherParsed = parseDimensionInput(hEl.value, nextUnit);
-          const nextH = (otherParsed && otherParsed.kind === 'single') ? otherParsed.mm : previewState.rawH;
-          applyCustomDimensionsMm(parsed.mm, nextH, nextUnit);
-        } else {
-          const otherParsed = parseDimensionInput(wEl.value, nextUnit);
-          const nextW = (otherParsed && otherParsed.kind === 'single') ? otherParsed.mm : previewState.rawW;
-          applyCustomDimensionsMm(nextW, parsed.mm, nextUnit);
-        }
+        // A suffix converts this entry only. The selector controls the display unit.
+        applyCustomDimensionsMm(which === 'w' ? parsed.mm : null, which === 'h' ? parsed.mm : null);
       }
 
       function unbindDprWatcher() {
@@ -1101,22 +1094,16 @@
         const hInput = document.getElementById('inputHeightMm');
         const unitSelect = document.getElementById('spUnitSelect');
 
-        wInput.addEventListener('change', () => handleDimInputCommit('w'));
-        hInput.addEventListener('change', () => handleDimInputCommit('h'));
-        wInput.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') {
-            ev.preventDefault();
-            handleDimInputCommit('w');
-            wInput.blur();
-          }
-        });
-        hInput.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') {
-            ev.preventDefault();
-            handleDimInputCommit('h');
-            hInput.blur();
-          }
-        });
+        for (const input of [wInput, hInput]) {
+          input.addEventListener('change', () => handleDimInputCommit(input === wInput ? 'w' : 'h'));
+          input.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' && !ev.isComposing) {
+              ev.preventDefault();
+              // Blurring dispatches change, so a rounded display is never committed twice.
+              input.blur();
+            }
+          });
+        }
         const onPairPaste = (ev) => {
           const pasted = ev.clipboardData && ev.clipboardData.getData('text');
           const parsed = parseDimensionInput(pasted, previewState.unit);

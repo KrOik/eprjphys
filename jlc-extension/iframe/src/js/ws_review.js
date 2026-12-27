@@ -13,6 +13,7 @@
       lastDiffBase: null,
       lastDiffHead: null,
       lastHandledOpts: null,
+      pendingDeepDiff: false,
       pendingSelect: null,
       preset: null,
       project: null,
@@ -1225,31 +1226,29 @@
         revUi.preset = null;
         revUi.lastDiffBase = null;
         revUi.lastDiffHead = null;
+        revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
         revUi.pendingSelect = null;
       }
-      // Handle incoming deep-link options once per navigation (from Sign-off or Versions)
-      let needDiffForDeepLink = false;
+      // Only the review workspace starts a diff for a deep link, once per navigation.
       if (opts && typeof opts === 'object' && opts !== revUi.lastHandledOpts) {
         revUi.lastHandledOpts = opts;
+        revUi.pendingDeepDiff = false;
+        revUi.pendingSelect = null;
         if (opts.baseRef || opts.headRef) {
           revUi.preset = 'custom';
-          if (!isDiffCurrent()) needDiffForDeepLink = true;
-        }
-        if (opts.baseRef && opts.baseRef !== state.vcs.diffBaseRef) {
-          state.vcs.diffBaseRef = opts.baseRef;
-          needDiffForDeepLink = true;
-        }
-        if (opts.headRef && opts.headRef !== state.vcs.diffHeadRef) {
-          state.vcs.diffHeadRef = opts.headRef;
-          needDiffForDeepLink = true;
+          setPair(opts.baseRef || v.diffBaseRef, opts.headRef || v.diffHeadRef);
+          if (!isDiffCurrent()) {
+            v.diffData = null;
+            revUi.pendingDeepDiff = true;
+          }
         }
         if (opts.select) {
-          if (state.vcs.diffData && !needDiffForDeepLink) {
+          if (isDiffCurrent()) {
             resolveDeepSelect(opts.select);
           } else {
             revUi.pendingSelect = opts.select;
-            needDiffForDeepLink = true;
+            revUi.pendingDeepDiff = true;
             if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
               AppStore.selection = null;
             }
@@ -1266,7 +1265,6 @@
         setPair('HEAD', WORK);
       }
       const choices = reviewChoices();
-      if (needDiffForDeepLink && (opts.baseRef || opts.headRef)) v.diffData = null;
       if (!v.diffBusy && !opts?.select && revUi.preset !== 'custom') {
         const auto = !revUi.preset && !v.diffData && (revUi.autoPair ||
           (v.diffBaseRef === 'HEAD' && v.diffHeadRef === WORK));
@@ -1277,8 +1275,17 @@
           if (!recent && revUi.preset === 'recent') revUi.preset = null;
         }
       }
-      if (needDiffForDeepLink && ctx.project.connected && !state.vcs.diffBusy) {
-        setTimeout(() => runReviewDiff(), 0);
+      // A comparison for a previous pair may still be finishing. Its diff-end
+      // refresh will pick up the new pair. Never start a second in-flight request.
+      if (revUi.pendingDeepDiff && ctx.project.connected && !v.diffBusy) {
+        revUi.pendingDeepDiff = false;
+        const { repoRoot, diffBaseRef, diffHeadRef } = v;
+        setTimeout(() => {
+          if (Router.current() !== 'review' || revUi.lastHandledOpts !== opts ||
+              repoRoot !== v.repoRoot || diffBaseRef !== v.diffBaseRef || diffHeadRef !== v.diffHeadRef ||
+              v.diffBusy || isDiffCurrent()) return;
+          runReviewDiff();
+        }, 0);
       }
 
       const diff = state.vcs.diffData;
