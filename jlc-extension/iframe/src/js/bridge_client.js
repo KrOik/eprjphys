@@ -522,6 +522,7 @@
     const actions = $('bannerActions');
     const o = opts || {};
     el.className = 'banner show ' + (level || 'info');
+    if (el.dataset) el.dataset.recovery = o.recovery || '';
 
     const safeTitle = o.title ? truncateErrorText(o.title, MAX_ERROR_TITLE_CHARS) : '';
     const safeMsg = truncateErrorText(msg || '', MAX_ERROR_MESSAGE_CHARS);
@@ -581,6 +582,7 @@
     if (modal && modal.id !== 'engineDrawer') {
       const mirror = ensureDialogBanner(modal);
       mirror.className = 'banner eds-dialog-banner show ' + (level || 'info');
+      mirror.dataset.recovery = o.recovery || '';
       fill(mirror.querySelector('.banner-body'), mirror.querySelector('.banner-actions'), false);
     }
 
@@ -617,6 +619,18 @@
   document.addEventListener('beforetoggle', clearDialogBanner, true);
   document.addEventListener('close', clearDialogBanner, true);
 
+  function clearRecoveredBanner(cause) {
+    const el = $('banner');
+    if (el?.dataset?.recovery === cause) {
+      el.dataset.recovery = '';
+      el.className = 'banner';
+      scheduleHeatmapRender();
+    }
+    document.querySelectorAll('.eds-dialog-banner').forEach(mirror => {
+      if (mirror.getAttribute('data-recovery') === cause) mirror.remove();
+    });
+  }
+
   function hideBanner() {
     $('banner').className = 'banner';
     document.querySelectorAll('.eds-dialog-banner').forEach((el) => el.remove());
@@ -635,7 +649,9 @@
     const low = rawInfo.scanText.toLowerCase();
 
     const code = err?.error_code || err?.code;
-    const timeout = err?.name === 'TimeoutError' || err?.timedOut === true || code === 'TIMEOUT' || code === 'ETIMEDOUT';
+    const timeout = err?.name === 'TimeoutError' || err?.timedOut === true ||
+      ['TIMEOUT', 'ETIMEDOUT', 'ERR_TIMED_OUT', 'SOLVER_TIMEOUT', 'WORKER_TIMEOUT'].includes(code) ||
+      [408, 504].includes(err?.httpStatus) || code === 'SOLVER_WORKER_TIMEOUT' || code === 'TIMED_OUT';
     if (!timeout && (err?.cancelled || err?.canceled || err?.name === 'AbortError' ||
         ['ABORT_ERR', 'ERR_CANCELED', 'CANCELLED', 'CANCELED'].includes(code) ||
         /^(?:已取消|用户取消|用户已取消|操作已取消|已停止计算|(?:(?:user|operation|request) )?cancell?ed\b|(?:operation|request) was cancell?ed\b)/i.test(low))) {
@@ -644,7 +660,8 @@
         detail: rawInfo.fullDetail, code: 'CANCELLED', level: 'info',
       };
     }
-    if (timeout || (!err?.user_message && !err?.httpStatus && /\b(?:timeout|timed out)\b|超时/.test(low))) {
+    if (timeout || /(?:timeout|timed out|超时)/i.test(err?.message || '') ||
+        (!err?.user_message && !err?.httpStatus && /\b(?:timeout|timed out)\b|超时/.test(low))) {
       return {
         title: '求解器引擎响应超时',
         message: '计算耗时超出预期，已自动取消本次等待。',
@@ -655,6 +672,18 @@
         detail: rawInfo.fullDetail,
         code: 'TIMEOUT',
         level: 'warn',
+      };
+    }
+    if ([429, 503].includes(err?.httpStatus) || ['ENGINE_BUSY', 'SOLVER_BUSY', 'SERVER_BUSY'].includes(code)) {
+      return {
+        title: '求解器繁忙', message: err.user_message || '请等待当前计算完成后重试。',
+        hints: [], detail: rawInfo.fullDetail, code: 'ENGINE_BUSY', level: 'warn',
+      };
+    }
+    if (err?.httpStatus >= 500 && (!code || code === 'CONNECTION_FAILED')) {
+      return {
+        title: '后端计算异常', message: '引擎返回 HTTP ' + err.httpStatus + '，请查看技术详情。',
+        hints: [], detail: rawInfo.fullDetail, code: 'SERVER_ERROR', level: 'err',
       };
     }
     if (err && err.error_code === 'ORIGIN_FORBIDDEN') {
@@ -755,14 +784,15 @@
         level: 'warn',
       };
     }
-    if (
-      low.includes('failed to fetch') ||
-      low.includes('load failed') ||
-      low.includes('networkerror') ||
-      low.includes('econnrefused') ||
-      low.includes('err_connection') ||
-      low.includes('空响应')
-    ) {
+    if (!err?.httpStatus && /failed to fetch|load failed|networkerror|err_connection_reset|空响应/.test(low) &&
+        !/econnrefused|err_connection_refused/.test(low)) {
+      return {
+        title: '请求未收到有效响应', message: '网络请求中断，请稍后重试。',
+        hints: [], detail: rawInfo.fullDetail, code: 'TRANSPORT_ERROR', level: 'warn',
+      };
+    }
+    if (!err?.httpStatus && (code === 'CONNECTION_FAILED' || code === 'ECONNREFUSED' ||
+        /econnrefused|err_connection_refused|连接被拒绝/.test(low))) {
       const start = engineSetupCommands(getValidatedBridgeBase())?.start;
       const hints = [
         start || '请在服务端核对地址、端口和网络连接。',
@@ -874,6 +904,7 @@
     const eo = extraOpts || {};
     const level = eo.level || info.level || 'err';
     const baseOpts = {
+      recovery: info.code === 'CONNECTION_FAILED' ? 'engine' : '',
       title: info.title,
       hints: info.hints,
       detail: info.detail,
@@ -1459,7 +1490,7 @@
         error_code: 'FEATURE_UNAVAILABLE', user_message: state.thermalUnavailableReason, level: 'warn',
       });
     }
-    if (!state.engineBlockReason ||
+    if (!state.engineBlockReason || path.startsWith('/api/v1/ci/progress?') ||
         /^\/(?:health|status|control\/(?:stop|drain|upgrade)|api\/v1\/(?:jobs\/(?:list|cancel|progress(?:\/cancel)?)|lifecycle\/(?:register|heartbeat|release)|sessions\/(?:disconnect|complete)))(?:$|[?])/.test(path)) return;
     throw Object.assign(new Error(state.engineBlockReason), {
       error_code: 'ENGINE_UNAVAILABLE', user_message: state.engineBlockReason, level: 'warn',
@@ -1708,6 +1739,8 @@
     });
   }
 
+  let solveRequestSequence = 0;
+
   async function sendBridgeRequest(path, method, bodyObj, options) {
     checkEngineAdmission(path);
     const opts = normalizeBridgeOptions(options);
@@ -1715,7 +1748,8 @@
     const requestGeneration = state.bridgeGeneration;
     const url = baseUrl + path;
     const controlPost = /^\/control\/(?:stop|drain|upgrade)(?:$|[?])/.test(path);
-    const control = controlPost || /^\/(health|status|api\/v1\/(jobs|lifecycle|sessions)\/|api\/v1\/gnd-return\/frame(?:$|[/?]))/.test(path);
+    const ciPoll = path.startsWith('/api/v1/ci/progress?');
+    const control = controlPost || ciPoll || /^\/(health|status|api\/v1\/(jobs|lifecycle|sessions)\/|api\/v1\/gnd-return\/frame(?:$|[/?]))/.test(path);
     if (
       !control &&
       !state.connected &&
@@ -1763,15 +1797,24 @@
     for (const name of Object.keys(headers)) {
       if (name.toLowerCase() === 'x-eprjphys-vault-key') delete headers[name];
     }
-    if (!control && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
+    if ((!control || ciPoll) && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
       headers['X-EprjPhys-Instance-Id'] = state.engineInstanceId;
     }
     if (!isLoopbackEndpointUrl(baseUrl)) {
       headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
       if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
     }
-    if (docUuid) {
-      headers['X-EprjPhys-Document-Uuid'] = docUuid;
+    // The host URL transport has no AbortSignal. Closing a fetch connection
+    // also leaves the server computing until its next cancellation check.
+    const cancellableSolve = method === 'POST' && isLoopbackEndpointUrl(baseUrl) &&
+      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify))(?:$|[?])/.test(path);
+    const requestId = cancellableSolve
+      ? 'solve-' + Date.now().toString(36) + '-' + (++solveRequestSequence).toString(36)
+      : null;
+    if (requestId) headers['X-Request-Id'] = requestId;
+    const requestDoc = ciPoll ? state.loadedDocumentUuid : docUuid;
+    if (requestDoc) {
+      headers['X-EprjPhys-Document-Uuid'] = requestDoc;
     }
     const defaultTimeoutMs = Math.max(
       15000,
@@ -1814,6 +1857,11 @@
             controller.abort(error);
           } catch (_eAbort) {
             try { controller.abort(); } catch (_eAbort2) { /* ignore */ }
+          }
+          if (requestId) {
+            // Independent signal and original endpoint, even during a reconnect.
+            sendBridgeRequest('/api/v1/jobs/cancel', 'POST', { request_id: requestId },
+              { baseUrl, timeoutMs: 3000 }).catch(() => {});
           }
           reject(error);
         }
@@ -1899,6 +1947,14 @@
       const parsePromise = parseHttpResponse(resp, { signal: controller.signal });
       parsePromise.catch(() => {});
       rawData = await Promise.race([parsePromise, interrupted]);
+    } catch (err) {
+      if (controller.signal.aborted && controller.signal.reason?.name === 'TimeoutError') {
+        throw controller.signal.reason;
+      }
+      if (resp?.status >= 400 && err && typeof err === 'object') {
+        throw Object.assign(new Error(err.message), { httpStatus: resp.status, name: err.name });
+      }
+      throw err;
     } finally {
       if (timerId !== null) {
         clearTimeout(timerId);
@@ -1997,6 +2053,7 @@
     if (expectedGen !== undefined && expectedGen !== state.bridgeGeneration) return;
     const wasConnected = Boolean(state.connected);
     state.connected = Boolean(ok);
+    if (ok) clearRecoveredBanner('engine');
     if (ok && healthData && typeof healthData === 'object') {
       if (typeof healthData.version === 'string' && healthData.version.trim()) {
         state.engineVersion = healthData.version.trim();

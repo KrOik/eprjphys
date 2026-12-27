@@ -630,6 +630,91 @@ def test_solver_failure_after_first_frame_does_not_poison_cache(server, rail, mo
     assert _merge(frames, meta)["layout_audit"]["deferred"]
 
 
+def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_path):
+    """One operating point, one supply drop and field rise on every surface."""
+    from eprjphys.vcs.store import HardwareRepo
+
+    board = tmp_path / "trial.epcb2"
+    board.write_bytes(_make_connected_epcb2_bytes())
+    repo = HardwareRepo(tmp_path)
+    repo.init()
+    revision = repo.commit(board, "Trial PCB")
+    net = rail["net"]
+
+    def trial(current, ambient):
+        return {
+            "board_token": rail["board_token"],
+            "dx_mm": 0.5,
+            "ambient_temp_c": ambient,
+            "coupled": True,
+            "intent": {
+                "schema_version": 1,
+                "ambient_temp_c": ambient,
+                "rails": [{
+                    "net": net,
+                    "source_refs": ["U1"], "load_refs": ["U2"],
+                    "sink_currents": {"U2": current},
+                    "nominal_voltage_v": 3.3,
+                    "max_current_a": current,
+                }],
+            },
+        }
+
+    point = trial(1.5, 55)
+    single = _request(server, "analyze", dict(
+        rail, current_a=1.5, coupled=True, ambient_temp_c=55,
+        sink_currents={"U2": 1.5}, skip_board_audits=True,
+    ))["summary"]
+    assert single["current_a"] == 1.5
+    scan = _request(server, "scan-rails", point)
+    assert scan["ambient_temp_c"] == 55
+    row = next(r for r in scan["rails"] if r["net"] == net)
+    assert row["current_a"] == 1.5
+    assert row["max_drop_mv"] == single["max_drop_mv"]
+    assert row["peak_temp_rise_c"] == single["peak_temp_rise_c"]
+    assert row["peak_temp_c"] == pytest.approx(55 + row["peak_temp_rise_c"], abs=0.02)
+    assert _request(server, "scan-rails", point)["cache_hit"]
+    for current, ambient in [(2, 55), (1.5, 25)]:
+        other = _request(server, "scan-rails", trial(current, ambient))
+        assert not other.get("cache_hit")
+        assert other["rails"][0]["current_a"] == current
+        assert other["rails"][0]["max_drop_mv"] != row["max_drop_mv"]
+    diff = _request(server, "vcs/diff", dict(
+        point, base_path=str(board), head_path=str(board), include_physics=True,
+        include_impedance=False, include_return_path=False,
+    ))
+    attr = {a["metric"]: a["head_value"] for a in diff["physics_attribution"] if a["target"] == net}
+    assert attr["ir_drop_mv"] == single["max_drop_mv"]
+    assert attr["peak_temp_rise_c"] == single["peak_temp_rise_c"]
+    ci = _request(server, "ci/run", dict(
+        point, repo_root=str(tmp_path), board_path=str(board), target="physics-full",
+        commit_id=revision["commit_id"],
+        include_emitters=True,
+    ))
+    s3 = next(s for s in ci["report"]["stages"] if s["name"] == "physics")
+    assert s3["executed"] and ci["emitters"]["pr_comment_md"]
+    with vault_key_scope(bytes.fromhex(KEY)):
+        ledger = repo.read_ledger(limit=1)
+    for metrics in [s3["metrics"], ci["report"]["metrics"], ledger[0]["metrics"]]:
+        assert metrics["worst_ir_drop_mv"] == single["max_drop_mv"]
+        assert metrics["worst_temp_rise_c"] == single["peak_temp_rise_c"]
+
+    # A client can submit a new total without knowing the individual load map.
+    _request(server, "intent", dict(point, save_to_disk=False))
+    updated = _request(server, "analyze", dict(
+        rail, current_a=2, coupled=True, ambient_temp_c=55, skip_board_audits=True,
+    ))["summary"]
+    expected = _request(server, "scan-rails", trial(2, 55))["rails"][0]
+    assert updated["max_drop_mv"] == expected["max_drop_mv"]
+    assert updated["peak_temp_rise_c"] == expected["peak_temp_rise_c"]
+    # The temporary 2 A solve must not change the stored 1.5 A intent.
+    saved = _request(server, "scan-rails", {
+        "board_token": rail["board_token"], "dx_mm": 0.5, "coupled": True,
+    })["rails"][0]
+    assert saved["current_a"] == 1.5
+    assert saved["max_drop_mv"] == single["max_drop_mv"]
+
+
 def test_progressive_rail_scan_cache_clear_and_reproject(server, rail):
     params = dict(board_token=rail["board_token"], progressive=True, dx_mm=0.5)
     first, _ = _drain(server, _request(server, "scan-rails", params))

@@ -20,7 +20,7 @@ const node = id => id === 'edsComputeHud' ? null : (nodes[id] ||= Object.assign(
   dataset:{}, style:{}, classList:{toggle(){},contains(){return false}},
   setAttribute(){}, replaceChildren(){},
 }));
-let ready = 0;
+let ready = 0, failedHealth = null;
 let health = {ok:true, service:'eprjphys', version:'0.3.9', protocol_version:1,
               instance_id:'old', jobs:{running:0,queued:0}, lifecycle_state:'READY'};
 const ctx = vm.createContext({
@@ -31,6 +31,7 @@ const ctx = vm.createContext({
   eda:{sys_ClientUrl:{request: async (url, method, body, {headers}) => {
     const path = new URL(url).pathname;
     calls.push({path,headers});
+    if (path === '/health' && failedHealth) throw failedHealth;
     if (path === '/control/stop') return {status:409,data:{ok:false,error_code:'DAEMON_BUSY'}};
     return {data:path === '/status' ? {...health,service:'eprjphys-daemon'} : health};
   }}},
@@ -94,6 +95,17 @@ const engine = vm.runInContext([
   assert.equal(calls.filter(c=>c.path==='/api/v1/lifecycle/release').length,2);
   await ctx.bridgeRequest('/api/v1/board/thermal','POST',{});
   assert.equal(calls.at(-1).headers['X-EprjPhys-Instance-Id'],'new');
+  ctx.s.vcs.ciBusy = true;
+  for (const failure of [{name:'TimeoutError'}, {httpStatus:503}, {name:'AbortError'}]) {
+    failedHealth = Object.assign(new Error('probe interrupted'),failure);
+    await engine.retryNow();
+    assert.equal(ctx.s.connected,true);
+    assert.equal(ctx.s.engineBlockReason,'');
+    assert.equal(ctx.s.engineInstanceId,'new');
+  }
+  failedHealth = null;
+  await engine.retryNow();
+  assert.equal(engine.phase,'READY');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     subprocess.run(["node", "-"], input=script, encoding="utf-8", cwd=SRC, check=True)

@@ -28,6 +28,7 @@ from eprjphys.core.units import MIL_TO_MM
 from eprjphys.core.vault_crypto import EphemeralSecretBox
 from eprjphys.naming import PCB_MCP_PATH
 from eprjphys.patching.models import PatchKind
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 DEFAULT_HOST: str = "127.0.0.1"
 
@@ -377,6 +378,25 @@ class BridgeValidationError(ValueError):
         self.recoverable = recoverable
 
 
+class SolveSemaphore(threading.Semaphore):
+    """Abort a blocked solve before it can consume a reclaimed slot."""
+
+    def acquire(self, blocking=True, timeout=None):
+        if not blocking or timeout is not None:
+            return super().acquire(blocking, timeout)
+        check_solver_cancelled()
+        while not super().acquire(timeout=0.05):
+            check_solver_cancelled()
+        try:
+            check_solver_cancelled()
+        except BaseException:
+            self.release()
+            raise
+        return True
+
+    __enter__ = acquire
+
+
 class _KeyLock:
     """Weak-referenceable lock wrapper for per-cache-key single-flight deduplication."""
 
@@ -395,7 +415,15 @@ class _KeyLock:
         return self.lock.locked()
 
     def __enter__(self) -> bool:
-        return self.lock.acquire()
+        check_solver_cancelled()
+        while not self.lock.acquire(timeout=0.05):
+            check_solver_cancelled()
+        try:
+            check_solver_cancelled()
+        except BaseException:
+            self.lock.release()
+            raise
+        return True
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.lock.release()
@@ -614,6 +642,8 @@ def _lease_error_http_status(code: str) -> int:
 
 
 def _worker_error_http_status(code: str) -> int:
+    if code == "CANCELLED":
+        return int(HTTPStatus.CONFLICT)
     if code == "SOLVER_WORKER_TIMEOUT":
         return int(HTTPStatus.GATEWAY_TIMEOUT)
     if code == "SOLVER_WORKER_BUSY":

@@ -69,12 +69,17 @@ def configure_daemon_blas_env(
     *,
     max_threads: int | None = None,
 ) -> int:
-    """Cap default BLAS/OpenMP thread environment variables via setdefault."""
+    """Cap inherited BLAS/OpenMP teams once at startup, preserving smaller limits."""
     target = os.environ if env is None else env
     cap = max(1, int(max_threads)) if max_threads is not None else default_daemon_blas_threads()
     cap_str = str(cap)
     for var in _DAEMON_BLAS_ENV_VARS:
-        target.setdefault(var, cap_str)
+        try:
+            existing = int(target.get(var, "0"))
+        except ValueError:
+            existing = 0
+        if not 1 <= existing <= cap:
+            target[var] = cap_str
     return cap
 
 
@@ -84,7 +89,7 @@ def apply_daemon_blas_limits(*, max_threads: int | None = None) -> int:
     try:
         from threadpoolctl import threadpool_limits
 
-        threadpool_limits(limits=cap, user_api="blas")
+        threadpool_limits(limits=cap)
     except Exception:
         pass
     return cap

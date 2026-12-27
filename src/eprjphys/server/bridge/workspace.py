@@ -13,6 +13,7 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
 import zipfile
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -46,7 +47,7 @@ from eprjphys.vcs.lifecycle import (
 from eprjphys.vcs.store import HardwareRepo, VcsError, _atomic_write_bytes, _atomic_write_json
 
 from .cache import CachedBoardEntry
-from .common import WORKSPACES_DIR_ENV, _sanitize_upload_filename
+from .common import WORKSPACES_DIR_ENV, _KeyLock, _sanitize_upload_filename
 
 
 def _default_owner_identity() -> str:
@@ -588,37 +589,43 @@ _GIT_REV_CACHE_LOCK = threading.Lock()
 _GIT_REV_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
 
-def _has_git_ancestor(path: str | Path) -> bool:
-    with contextlib.suppress(OSError, ValueError):
+_GIT_REV_LOCKS: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
+
+
+def _git_ancestor(path: str | Path) -> Path | None:
+    try:
         p = Path(path).resolve()
         cur = p if p.is_dir() else p.parent
-        for d in (cur, *cur.parents):
-            if (d / ".git").exists():
-                return True
-    return False
+        root = next((d for d in (cur, *cur.parents) if (d / ".git").exists()), None)
+    except (OSError, ValueError):
+        return None
+    return root
+
+
+def _has_git_ancestor(path: str | Path) -> bool:
+    return _git_ancestor(path) is not None
 
 
 def _fast_detect_git_revision(path: str | Path | None) -> dict[str, Any] | None:
-    if not path:
+    """One revision probe per working tree, including nested repositories and worktrees."""
+    root = _git_ancestor(path) if path else None
+    if root is None:
         return None
-    if not _has_git_ancestor(path):
-        return None
-    try:
-        p = Path(path).resolve()
-        key = str(p if p.is_dir() else p.parent)
-    except (OSError, ValueError):
-        return detect_git_revision(path)
-    now = time.monotonic()
+    key = os.path.normcase(str(root))
     with _GIT_REV_CACHE_LOCK:
-        hit = _GIT_REV_CACHE.get(key)
-        if hit is not None and (now - hit[0]) < 60.0:
-            return dict(hit[1]) if hit[1] is not None else None
-    rev = detect_git_revision(path)
-    with _GIT_REV_CACHE_LOCK:
-        if len(_GIT_REV_CACHE) > 32:
-            _GIT_REV_CACHE.clear()
-        _GIT_REV_CACHE[key] = (now, dict(rev) if isinstance(rev, Mapping) else None)
-    return rev
+        probe = _GIT_REV_LOCKS.setdefault(key, _KeyLock())
+    with probe:
+        with _GIT_REV_CACHE_LOCK:
+            hit = _GIT_REV_CACHE.get(key)
+            if hit is not None and time.monotonic() - hit[0] < 60.0:
+                return dict(hit[1]) if hit[1] is not None else None
+        rev = detect_git_revision(root)
+        with _GIT_REV_CACHE_LOCK:
+            if len(_GIT_REV_CACHE) > 32:
+                _GIT_REV_CACHE.clear()
+            snapshot = dict(rev) if isinstance(rev, Mapping) else None
+            _GIT_REV_CACHE[key] = (time.monotonic(), snapshot)
+        return rev
 
 
 _VOLATILE_PROJECT_JSON_KEYS: frozenset[str] = frozenset(

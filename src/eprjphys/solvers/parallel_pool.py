@@ -30,6 +30,7 @@ from threadpoolctl import threadpool_limits
 from eprjphys.core.performance_mode import (
     DEFAULT_UI_RAM_HEADROOM_MB,
     _detect_system_memory_mb,
+    active_solve_count,
     current_performance_budget,
     lower_current_process_priority,
 )
@@ -349,6 +350,10 @@ class _ResidentPool:
         self._generation += 1
         workers, self.workers = self.workers, []
         self.plan = None
+        self._retire(workers)
+
+    @staticmethod
+    def _retire(workers):
         # Kill all first, before joining any. No uninterruptible pool feeder
         # thread or replacement worker can hide a crashed or hung factorization.
         for proc, _ in workers:
@@ -363,9 +368,10 @@ class _ResidentPool:
         with self.lock:
             self._stop()
 
-    def _collect(self, deadline, on_result=None, on_progress=None, *, extra=None):
-        pending = {pipe: i for i, (_, pipe) in enumerate(self.workers)}
-        pipe_to_proc = {pipe: proc for proc, pipe in self.workers}
+    def _collect(self, deadline, on_result=None, on_progress=None, *, extra=None, start_at=0):
+        workers = self.workers[start_at:]
+        pending = {pipe: i for i, (_, pipe) in enumerate(workers)}
+        pipe_to_proc = {pipe: proc for proc, pipe in workers}
         result = [None] * (len(pending) + (len(extra) if extra else 0))
         # Optional work queue. Only the leasing thread touches the pipes.
         next_batch = len(pending)
@@ -425,9 +431,19 @@ class _ResidentPool:
         return result
 
     def _start(self, plan, deadline):
-        if self.plan == plan and all(proc.is_alive() for proc, _ in self.workers):
+        # Serial streaming and parallel bands commonly alternate on the same
+        # board. Keep compatible interpreters, but immediately retire surplus
+        # ones when the CPU or memory budget shrinks. The lease is exclusive.
+        if (self.plan is None or self.plan.blas_threads != plan.blas_threads
+                or any(not proc.is_alive() for proc, _ in self.workers)):
+            self._stop()
+        if len(self.workers) > plan.workers:
+            self._retire(self.workers[plan.workers:])
+            del self.workers[plan.workers:]
+        ready = len(self.workers)
+        if ready == plan.workers:
+            self.plan = plan
             return
-        self._stop()
         # NumPy/SciPy may already be imported by the time a spawn initializer
         # runs. Pass limits at process creation, restoring the parent's env
         # before any work is submitted. The lifecycle is serialized by lock.
@@ -435,7 +451,7 @@ class _ResidentPool:
         saved = {key: os.environ.get(key) for key in _THREAD_ENV}
         try:
             _set_thread_env(plan.blas_threads)
-            for _ in range(plan.workers):
+            for _ in range(ready, plan.workers):
                 _check(deadline)
                 parent, child = ctx.Pipe()
                 proc = ctx.Process(target=_serve, args=(child, plan.blas_threads), daemon=True)
@@ -453,7 +469,7 @@ class _ResidentPool:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
-        self._collect(deadline)  # all interpreters and numerical libraries ready
+        self._collect(deadline, start_at=ready)  # only new children send startup messages
         self.plan = plan
 
     def run(
@@ -545,6 +561,11 @@ class ParallelSweepExecutor:
             cpu = max(1, min(self.budget.cpu_threads, budget_cap))
         else:
             cpu = max(1, min(6, cpu_total // 2 - 1)) if cpu_total >= 4 else 1
+        count = active_solve_count.get()
+        self.concurrent_solves = max(1, count()) if count else 1
+        if self.concurrent_solves > 1:
+            host_cpu = self.budget.cpu_threads if self.budget else max(1, cpu_total - 2)
+            cpu = min(cpu, max(1, host_cpu // self.concurrent_solves))
         self.cpu_threads = max(1, min(cpu, max_workers or cpu))
         self.max_blas_threads = max(1, max_blas_threads or self.cpu_threads)
         self.uniform_cost = uniform_cost
@@ -554,11 +575,25 @@ class ParallelSweepExecutor:
 
     def plan(self, count: int, work_size: int) -> SweepPlan:
         workers = min(self.cpu_threads, max(1, count))
+        hard_stop = (
+            self.timeout_s is not None
+            or current_cancel.get() is not None
+            or current_deadline.get() is not None
+        )
         ram = self.available_mb
         if self.budget:
             ram = min(ram, self.budget.memory_limit_mb, self.budget.available_ram_mb)
         else:
             ram = max(0, ram - DEFAULT_UI_RAM_HEADROOM_MB)
+        if self.concurrent_solves > 1:
+            room = max(0, self.available_mb - DEFAULT_UI_RAM_HEADROOM_MB)
+            ram = min(ram, room)
+            if work_size >= self.process_threshold and hard_stop:
+                # Process sweeps lease the same pool exclusively. Reserve space for
+                # each other request's mesh/results, not another full set of LU workers.
+                ram = max(0, ram - 512 * (self.concurrent_solves - 1))
+            else:
+                ram //= self.concurrent_solves
         # The operator snapshot and primary field output live once, not
         # once per worker. Reserve them before budgeting private LU fill.
         workers = min(workers, max(1, (ram - self.shared_memory_mb) // self.worker_memory_mb))
@@ -566,11 +601,6 @@ class ParallelSweepExecutor:
             # On a fixed sparse pattern ten factors on seven workers still
             # need two rounds. Five workers finish in two rounds with less LU fill.
             workers = math.ceil(count / math.ceil(count / workers))
-        hard_stop = (
-            self.timeout_s is not None
-            or current_cancel.get() is not None
-            or current_deadline.get() is not None
-        )
         if work_size >= self.process_threshold and (hard_stop or (self.budget and workers > 1)):
             threads = max(1, min(self.max_blas_threads, self.cpu_threads // workers))
             return SweepPlan("process", workers, threads)
@@ -644,7 +674,12 @@ class ParallelSweepExecutor:
             n = min(len(items), n * chunks_per_worker)
         batches = [items[i * len(items) // n : (i + 1) * len(items) // n] for i in range(n)]
         if plan.backend == "serial":
-            value = fn(state, items)
+            # The low-memory plan is one worker with one BLAS thread. Share
+            # the process-wide limiter with overlapping threaded sweeps.
+            with sweep_threads.limit():
+                _check(deadline)
+                value = fn(state, items)
+            _check(deadline)
             if on_batch_done is not None:
                 on_batch_done(items, value)
             return [value]
@@ -677,6 +712,7 @@ class ParallelSweepExecutor:
                             result[index] = job.result()
                             on_batch_done(batches[index], result[index])
                         _check(deadline)
+            _check(deadline)
             status = "ok"
             return result
         except SolverWorkerError as exc:

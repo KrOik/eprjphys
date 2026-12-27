@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
+from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.payload import PREC_GRID, PREC_MM, PREC_RATIO, quantize_float
 from eprjphys.report.summary import layer_display_name
@@ -364,6 +367,49 @@ def _is_default_impedance_params(
     )
 
 
+def _impedance_cache_key(
+    geometry_hash: str, *, nets=None, default_er=DEFAULT_IMPEDANCE_ER,
+    se_target_ohm=DEFAULT_SE_TARGET_OHM, dp_target_ohm=None, dp_override_protocol=False,
+    tolerance_pct=DEFAULT_IMPEDANCE_TOL_PCT, max_skew_ps=DEFAULT_MAX_SKEW_PS,
+    include_soldermask=True, detect_cpwg=True, top_n=CACHE_ITEM_CAP,
+) -> str:
+    # None selects automatic high-speed detection; [] explicitly selects no nets.
+    options = {
+        "nets": None if nets is None else sorted({n for n in nets if n}),
+        "default_er": float(default_er),
+        "se_target_ohm": float(se_target_ohm),
+        "dp_target_ohm": None if dp_target_ohm is None else float(dp_target_ohm),
+        "dp_override_protocol": bool(dp_override_protocol),
+        "tolerance_pct": float(tolerance_pct),
+        "max_skew_ps": float(max_skew_ps) or 0.0,
+        "include_soldermask": bool(include_soldermask),
+        "detect_cpwg": bool(detect_cpwg),
+        "capacity": max(CACHE_ITEM_CAP, top_n),
+    }
+    # Keep the original geometry prefix for board-wide invalidation, including
+    # when the caller has already appended a stackup preset fingerprint.
+    return f"{geometry_hash}:imp-v2:{canonical_json_fingerprint(options)}"
+
+
+def _limit_impedance_report(report: BoardImpedanceReport, top_n: int) -> BoardImpedanceReport:
+    """Slice a request's view only. Keep full-scan violation counts and ranking."""
+    se, dp = report.single_ended_checks, report.diff_pair_checks
+    extra_se, extra_dp = max(0, len(se) - top_n), max(0, len(dp) - top_n)
+    if not (extra_se or extra_dp):
+        return report
+    note = report.note
+    omitted = re.search(r"(?:^|；)另有 (\d+) 条单端线、(\d+) 对差分线未列出$", note)
+    if omitted:
+        extra_se += int(omitted[1])
+        extra_dp += int(omitted[2])
+        note = note[:omitted.start()]
+    suffix = f"另有 {extra_se} 条单端线、{extra_dp} 对差分线未列出"
+    return replace(
+        report, single_ended_checks=se[:top_n], diff_pair_checks=dp[:top_n],
+        note=f"{note}；{suffix}" if note else suffix,
+    )
+
+
 def _scan_board_impedance_cached(
     board: BoardGeometry,
     geometry_hash: str,
@@ -382,25 +428,16 @@ def _scan_board_impedance_cached(
     force_refresh: bool = False,
     schedule=None,
 ) -> tuple[BoardImpedanceReport, bool]:
-    use_cache = (
-        impedance_cache is not None
-        and dp_target_ohm is None
-        and not dp_override_protocol
-        and include_soldermask
-        and detect_cpwg
-        and _is_default_impedance_params(
-            nets=nets,
-            default_er=default_er,
-            se_target_ohm=se_target_ohm,
-            tolerance_pct=tolerance_pct,
-            max_skew_ps=max_skew_ps,
-        )
+    cache_key = _impedance_cache_key(
+        geometry_hash, nets=nets, default_er=default_er, se_target_ohm=se_target_ohm,
+        dp_target_ohm=dp_target_ohm, dp_override_protocol=dp_override_protocol,
+        tolerance_pct=tolerance_pct, max_skew_ps=max_skew_ps,
+        include_soldermask=include_soldermask, detect_cpwg=detect_cpwg, top_n=top_n,
     )
-    if use_cache and not force_refresh:
-        assert impedance_cache is not None
-        cached = impedance_cache.get(geometry_hash)
+    if impedance_cache is not None and not force_refresh:
+        cached = impedance_cache.get(cache_key)
         if cached is not None:
-            return cached, True
+            return _limit_impedance_report(cached, top_n), True
 
     imp_kwargs: dict[str, Any] = {
         "nets": nets,
@@ -408,7 +445,7 @@ def _scan_board_impedance_cached(
         "se_target_ohm": se_target_ohm,
         "tolerance_pct": tolerance_pct,
         "max_skew_ps": max_skew_ps,
-        "top_n": CACHE_ITEM_CAP if use_cache else top_n,
+        "top_n": max(CACHE_ITEM_CAP, top_n) if impedance_cache is not None else top_n,
     }
     sig_params = inspect.signature(scan_board_impedance).parameters
     if dp_target_ohm is not None and "dp_target_ohm" in sig_params:
@@ -421,11 +458,15 @@ def _scan_board_impedance_cached(
         imp_kwargs["detect_cpwg"] = bool(detect_cpwg)
 
     def solve():
+        # Another queued request can have populated this key during admission.
+        if schedule and impedance_cache is not None and not force_refresh:
+            cached = impedance_cache.get(cache_key)
+            if cached is not None:
+                return _limit_impedance_report(cached, top_n), True
         report = scan_board_impedance(board, **imp_kwargs)
-        if use_cache:
-            assert impedance_cache is not None
-            impedance_cache.put(geometry_hash, report)
-        return report, False
+        if impedance_cache is not None:
+            impedance_cache.put(cache_key, report)
+        return _limit_impedance_report(report, top_n), False
 
     return schedule(solve) if schedule else solve()
 

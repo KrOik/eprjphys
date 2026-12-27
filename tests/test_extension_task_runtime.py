@@ -187,6 +187,21 @@ async function main() {
   assert.equal(ctx.normalizeError({cancelled:true,message:'超时或已取消'}).code,'CANCELLED');
   assert.match(ctx.normalizeError({
     message:'Board is locked',technical_detail:'E_LOCK'}).detail,/E_LOCK/);
+  ctx.refreshDocumentUuid = async () => null;
+  const seen = [];
+  ctx.window.fetch = (url, opts) => {
+    seen.push([url, opts]);
+    if (url.endsWith('/jobs/cancel')) return Promise.resolve({ok:true,status:200,data:{ok:true}});
+    return new Promise(() => {});
+  };
+  await assert.rejects(ctx.sendBridgeRequest('/api/v1/integrity','POST',{}, {timeoutMs:20}),
+    e => ctx.normalizeError(e).code === 'TIMEOUT');
+  assert.equal(seen.length, 2);
+  const id = seen[0][1].headers['X-Request-Id'];
+  assert.match(id, /^solve-/);
+  assert.ok(seen[1][0].endsWith('/api/v1/jobs/cancel'));
+  assert.equal(JSON.parse(seen[1][1].body).request_id, id);
+  assert.ok(!seen[1][1].signal.aborted);
   for (const host of [true,false]) {
     ctx.eda = host ? eda : null;
     eda.sys_ClientUrl.request = ctx.window.fetch = () => new Promise(() => {});

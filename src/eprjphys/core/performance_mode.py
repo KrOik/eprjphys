@@ -11,7 +11,7 @@ import ctypes
 import math
 import os
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +35,11 @@ LARGE_NETS_THRESHOLD: int = 300
 PERFORMANCE_MODE_RATIO: float = 0.75
 DEFAULT_PERF_MAX_AC_CELLS: int = 60_000
 DEFAULT_UI_RAM_HEADROOM_MB: int = 2560
+MAX_SOLVE_SLOTS = 8
+# Count only independent top-level jobs, never the threads of a nested sweep.
+active_solve_count: ContextVar[Callable[[], int] | None] = ContextVar(
+    "active_solve_count", default=None
+)
 DEFAULT_PERF_MAX_FIELD_CROSSINGS: int = 24
 DEFAULT_PERF_WORKER_TIMEOUT_MS: int = 900_000
 DEFAULT_PERF_MAX_INPUT_BYTES: int = 64_000_000
@@ -181,7 +186,8 @@ class PerformanceBudget:
     @property
     def solve_slots(self) -> int:
         """Share one host limit between request admission and the worker launcher."""
-        return max(2, min(64, self.cpu_threads, self.memory_limit_mb // 1024))
+        # A sparse solve also has inner parallelism and private factorization fill.
+        return max(2, min(MAX_SOLVE_SLOTS, self.cpu_threads // 2, self.memory_limit_mb // 1024))
 
     def to_public_dict(self) -> dict[str, Any]:
         return {

@@ -69,7 +69,8 @@ def wait_for(fn):
 
 
 def test_coalesce_cancel_and_fairness():
-    s = Scheduler()
+    # A single permit makes the order in which queued readers start observable.
+    s = Scheduler(capacity=1)
     gate = threading.Event()
     seen = []
     with ThreadPoolExecutor(10) as pool:

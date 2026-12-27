@@ -44,7 +44,7 @@ from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
 from eprjphys.server.coordinator import CoordinatorError
 from eprjphys.server.daemon import validate_drain_request, validate_stop_request
 from eprjphys.server.engine_upgrade import EngineUpgradeError, validate_upgrade_request
-from eprjphys.server.jobs import JobRejectedError
+from eprjphys.server.jobs import JobRejectedError, current_request_id
 from eprjphys.server.ota import OTA_RESPONSE_HEADERS, is_loopback_host
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.metric_catalog import catalog_as_dict
@@ -886,7 +886,20 @@ class _BridgeRequestHandler(
         try:
             if path not in _MCP_PATHS:
                 self.connection.settimeout(self.post_io_timeout_s)
-            self._with_vault(self._serve_post)
+            # Only opt-in solve requests can be cancelled by transport id.
+            # Do not propagate this capability into writes, control or CI.
+            raw_id = (self.headers.get("X-Request-Id") or "").strip()
+            ticket = raw_id if (
+                path in {
+                    "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
+                    "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
+                } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
+            ) else None
+            request_token = current_request_id.set(ticket)
+            try:
+                self._with_vault(self._serve_post)
+            finally:
+                current_request_id.reset(request_token)
         finally:
             with life.lock:
                 life.active -= 1
@@ -1034,9 +1047,20 @@ class _BridgeRequestHandler(
             def schedule_read(owner, label, fn, lane="interactive"):
                 # Some handlers are scheduled before their own solve scope.
                 # Admit them with the same budget as progressive and cached reads.
-                enabled, ratio = _parse_performance_mode_params(self._decode_json_object(body))
+                data = self._decode_json_object(body)
+                enabled, ratio = _parse_performance_mode_params(data)
+                # Priority ("interactive") also covers long solves. Only known
+                # metadata/preview paths may use the reserved light queue.
+                light = (
+                    (label == "integrity" and data.get("action") in ("autofill", "hydrate"))
+                    or (label == "thermal" and data.get("catalog") is True)
+                    or (label == "gnd_return_identify" and data.get("preview") is True)
+                )
                 with performance_budget_scope(enabled, ratio=ratio):
-                    return self.server.scheduler.run(owner, label, fn, lane)
+                    return self.server.scheduler.run(
+                        owner, label, fn, lane, resource="light" if light else "solve",
+                        payload=data,
+                    )
 
             if path == "/api/v1/jobs/progress/cancel":
                 if not is_loopback_host(self.client_address[0]):
@@ -1051,6 +1075,15 @@ class _BridgeRequestHandler(
                     self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
                     return
                 data = self._decode_json_object(body, allow_empty=True)
+                request_id = data.get("request_id")
+                if request_id is not None:
+                    if not isinstance(request_id, str) or not re.fullmatch(
+                        r"solve-[A-Za-z0-9-]{1,80}", request_id
+                    ):
+                        raise BridgeValidationError("Invalid solve request id")
+                    matched = self.server.scheduler.cancel_request(session_id, request_id)
+                    self._send_json(200, {"ok": True, "matched": matched})
+                    return
                 jid = data.get("id") or data.get("job_id")
                 if not isinstance(jid, str) or not jid.strip():
                     raise BridgeValidationError("Missing job id")
@@ -1143,7 +1176,10 @@ class _BridgeRequestHandler(
 
             if path == "/api/v1/inspect":
                 with self.server.track_active_request(), collector.span("inspect_board"):
-                    payload = self._handle_inspect(body)
+                    payload = self.server.scheduler.run(
+                        session_id, "inspect", lambda: self._handle_inspect(body),
+                        "interactive", resource="parse",
+                    )
                     obs_result = {
                         "ok": True,
                         "board_token_prefix": str(payload.get("board_token", ""))[:12],
@@ -1161,7 +1197,10 @@ class _BridgeRequestHandler(
 
             if path == "/api/v1/topology/extract":
                 with self.server.track_active_request(), collector.span("topology_extract"):
-                    counts, hit = self._handle_topology_extract(body)
+                    counts, hit = self.server.scheduler.run(
+                        session_id, "topology", lambda: self._handle_topology_extract(body),
+                        "interactive", resource="parse",
+                    )
                     obs_result = {"ok": True, "cache_hit": hit}
                     telemetry_props = {
                         "nodes_bucket": bucket_count(counts["core_nodes"]),
@@ -1173,7 +1212,10 @@ class _BridgeRequestHandler(
 
             if path == "/api/v1/pinout/extract":
                 with self.server.track_active_request(), collector.span("pinout_extract"):
-                    payload = self._handle_pinout_extract(body, query)
+                    payload = self.server.scheduler.run(
+                        session_id, "pinout", lambda: self._handle_pinout_extract(body, query),
+                        "interactive", resource="parse",
+                    )
                     obs_result = {
                         "ok": True,
                         "pinout_ref": payload.get("project_digest", {}).get("pinout_ref"),
@@ -1583,6 +1625,10 @@ class _BridgeRequestHandler(
                     "可在「高级」选项中将检查精度调整为「标准 (0.5 mm)」或「快速 (1.0 mm)」。",
                     "也可以先取消「同时评估温升」或「热点区域精算」后重试。",
                 ]
+            elif exc.error_code == "CANCELLED":
+                env["user_title"] = "已取消"
+                env["user_message"] = "求解已取消。"
+                env["hints"] = []
             elif exc.error_code == "SOLVER_WORKER_BUSY":
                 env["user_title"] = "求解进程正忙"
                 env["user_message"] = "本地求解引擎正在处理前一个计算任务，请稍候再试。"

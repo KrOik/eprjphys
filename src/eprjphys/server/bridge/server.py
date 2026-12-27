@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from eprjphys.core.observability import ExecutionHistory
 from eprjphys.core.payload import dumps_canonical
+from eprjphys.core.performance_mode import DEFAULT_PERF_MAX_OUTPUT_BYTES, MAX_SOLVE_SLOTS
 from eprjphys.core.telemetry import TelemetryTracker, bucket_count, get_telemetry_tracker
 from eprjphys.core.topology import BoardTopology
 from eprjphys.core.vault_crypto import (
@@ -70,6 +71,7 @@ from .common import (
     MAX_BODY_BYTES,
     MAX_RECENT_TIMINGS,
     OTA_ROOT_ENV,
+    SolveSemaphore,
     _default_disk_cache_dir,
     _KeyLock,
     _ttl_seconds,
@@ -167,10 +169,14 @@ class BridgeServer(ThreadingHTTPServer):
         self._active_request_tokens: set[object] = set()
         self._job_request_tokens: dict[str, tuple[object, threading.Thread]] = {}
         self.scheduler = Scheduler(
+            # Leave one of the physical semaphore permits for short thermal trials.
+            max_regular_solves=MAX_SOLVE_SLOTS - Scheduler.FAST_SLOTS,
             on_reclaim=self._on_scheduler_job_reclaimed,
             on_job_start=self._on_scheduler_job_started,
         )
-        self.solve_semaphore = threading.Semaphore(self.scheduler.capacity)
+        # Live admission belongs to Scheduler. Do not freeze a low startup
+        # sample into the safety ceiling for in-flight solver calls.
+        self.solve_semaphore = SolveSemaphore(MAX_SOLVE_SLOTS)
         self._key_locks_guard = threading.Lock()
         self._key_locks: weakref.WeakValueDictionary[str, _KeyLock] = weakref.WeakValueDictionary()
         self.max_body_bytes: int = int(max_body_bytes)
@@ -220,8 +226,19 @@ class BridgeServer(ThreadingHTTPServer):
         self.execution_history: ExecutionHistory = (
             execution_history if execution_history is not None else ExecutionHistory()
         )
+        # An isolated board solve includes Windows interpreter startup and
+        # numerical imports. Share the scheduler deadline across all stages
+        # instead of giving the coupled solve the standalone plugin's 10 s.
+        board_timeout_ms = int(self.scheduler.default_run_timeout_s * 1000)
         self.solver_runner: TerminableSolverRunner = (
-            solver_runner if solver_runner is not None else TerminableSolverRunner()
+            solver_runner if solver_runner is not None else TerminableSolverRunner(
+                # Scheduler owns live admission, including mixed-mode requests.
+                max_workers=MAX_SOLVE_SLOTS,
+                default_timeout_ms=board_timeout_ms,
+                max_timeout_ms=board_timeout_ms,
+                # Coupled board fields exceed the standalone plugin envelope.
+                max_output_bytes=DEFAULT_PERF_MAX_OUTPUT_BYTES,
+            )
         )
         self.enable_worker_isolation: bool = bool(enable_worker_isolation)
         self.telemetry_tracker: TelemetryTracker = (

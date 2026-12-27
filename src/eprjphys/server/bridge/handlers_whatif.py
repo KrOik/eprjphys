@@ -15,6 +15,7 @@ import yaml
 
 import eprjphys.pipeline as _pipeline
 from eprjphys.adapters.topology import complete_rail_roles, draft_project_intent
+from eprjphys.core.dc_precheck import DEFAULT_POWER_GRID_CELLS
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import PREC_MM, dumps_canonical
 from eprjphys.core.performance_mode import performance_budget_scope
@@ -686,12 +687,6 @@ class _WhatIfHandlersMixin:
             data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
         )
         coupled = bool(data.get("coupled", False))
-        ambient_temp_c = _parse_finite_float(
-            data.get("ambient_temp_c", 25.0),
-            "ambient_temp_c",
-            min_val=MIN_AMBIENT_TEMP_C,
-            max_val=MAX_AMBIENT_TEMP_C,
-        )
         include_loop_gnd = bool(data.get("include_loop_gnd", False))
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board, dx_mm=dx_mm)
         raw_max_rails = data.get("max_rails")
@@ -712,8 +707,21 @@ class _WhatIfHandlersMixin:
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
             intent = entry.intent
-            if intent_path is not None:
+            if data.get("intent") is not None:
+                if not isinstance(data["intent"], Mapping):
+                    raise BridgeValidationError("Parameter 'intent' must be an object.")
+                # A panel trial is local to this request. Never publish it into
+                # the board cache or re-import stale loads from a sidecar file.
+                intent, _ = intent_from_dict(data["intent"])
+                intent_path = None
+            elif intent_path is not None:
                 intent, _ = load_or_draft_intent(entry.board, intent_path=intent_path)
+            ambient_temp_c = _parse_finite_float(
+                data.get("ambient_temp_c", intent.ambient_temp_c),
+                "ambient_temp_c",
+                min_val=MIN_AMBIENT_TEMP_C,
+                max_val=MAX_AMBIENT_TEMP_C,
+            )
             options = dict(
                 **_screening_limits(data),
                 intent=intent,
@@ -727,7 +735,9 @@ class _WhatIfHandlersMixin:
 
             # The board entry is vault-local, and is discarded on replacement.
             # Key the resolved intent (not just its path) and physical grid cap.
-            cap = max(200_000, perf_budget.max_grid_cells) if perf_budget else 200_000
+            cap = DEFAULT_POWER_GRID_CELLS
+            if perf_budget:
+                cap = max(cap, perf_budget.max_grid_cells)
             scan_inputs = {k: v for k, v in options.items() if k != "intent_path"}
             if intent_path is not None:
                 # Legacy files can contain per-load extras outside the intent dataclass.
@@ -745,7 +755,10 @@ class _WhatIfHandlersMixin:
             scan_key = hashlib.sha256(dumps_canonical(scan_inputs).encode()).hexdigest()
 
             def _response(result):
-                payload = {"ok": True, "board_token": entry.board_token, **result}
+                payload = {
+                    "ok": True, "board_token": entry.board_token,
+                    "ambient_temp_c": ambient_temp_c, **result,
+                }
                 _stamp_performance_metadata(payload, perf_budget)
                 return self._seal_power_result(payload)
 
@@ -753,7 +766,7 @@ class _WhatIfHandlersMixin:
                 with self.server.solve_semaphore:
                     if job is not None:
                         job.start("rails_init")
-                    grid = entry.power_grid(dx_mm, 200_000, intent=intent)
+                    grid = entry.power_grid(dx_mm, cap, intent=intent)
                     if job is not None:
                         job.check()
                     if (

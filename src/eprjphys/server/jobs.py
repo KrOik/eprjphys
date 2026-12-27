@@ -5,14 +5,24 @@ import contextvars
 import threading
 import time
 import uuid
-from collections import Counter, deque
-from collections.abc import Callable
+from collections import Counter, OrderedDict, deque
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from eprjphys.core.performance_mode import compute_performance_budget, current_performance_budget
+from eprjphys.core.performance_mode import (
+    DEFAULT_UI_RAM_HEADROOM_MB,
+    active_solve_count,
+    compute_performance_budget,
+    current_performance_budget,
+)
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
 
+# A progressive POST returns before its worker starts, so propagate the original
+# transport id separately from both the scheduler id and the job timing collector.
+current_request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "scheduler_request_id", default=None
+)
 current_job_heartbeat: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
     "current_job_heartbeat", default=None
 )
@@ -25,6 +35,47 @@ class JobRejectedError(RuntimeError):
     pass
 
 
+def _solve_policy(label: str, lane: str, payload: Mapping[str, object]) -> tuple[str, str]:
+    """Only short thermal trials may claim the reserved slot, even with a hint."""
+    priority = payload.get("priority")
+    if priority == "bulk" or payload.get("batch") is True:
+        return "normal", "solve"
+    if label == "thermal":
+        try:
+            pitch = float(payload.get("dx_mm", 0.5))
+        except (TypeError, ValueError, OverflowError):
+            return "normal", "solve"  # Leave validation to the endpoint.
+        if (
+            payload.get("mesh_check") or payload.get("joule")
+            or payload.get("adaptive") or not 0.5 <= pitch <= 5
+        ):
+            return "normal", "solve"
+        # The panel requests the resistance follow-up at normal priority.
+        # Let temperature previews overtake it within the reserved resource.
+        if priority == "normal":
+            return "normal", "fast" if payload.get("stage") == "resistance" else "solve"
+        return "fast", "fast"
+    if priority == "normal" or label in (
+        "integrity", "gnd_return_scan", "scan_rails", "channel", "pdntarget"
+    ):
+        return "normal", "solve"
+    return lane, "solve"
+
+
+def _replacement_scope(payload: Mapping[str, object]) -> tuple[str, str, str] | None:
+    # Job.client and vault are matched separately. Never infer a view from a
+    # shared board token, and keep independently requested stages separate.
+    board = payload.get("board_token")
+    key = payload.get("supersede_key")
+    stage = payload.get("stage", "")
+    if (
+        isinstance(board, str) and board.strip() and isinstance(stage, str)
+        and isinstance(key, str) and key.strip() and len(key) <= 128
+    ):
+        return board, key, stage
+    return None
+
+
 @dataclass
 class Job:
     client: str
@@ -34,6 +85,7 @@ class Job:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created: float = field(default_factory=time.monotonic)
     subscribers: Counter = field(default_factory=Counter)
+    requests: set[tuple[str, str]] = field(default_factory=set, repr=False)
     cancelled: threading.Event = field(default_factory=threading.Event)
     timed_out: threading.Event = field(default_factory=threading.Event)
     state: str = "QUEUED"
@@ -41,11 +93,13 @@ class Job:
     result: object = None
     vault: str | None = field(default=None, repr=False)
     performance: bool = False
+    resource: str = "solve"
     started: float | None = None
     run_deadline: float | None = None
     last_heartbeat: float = field(default_factory=time.monotonic)
     cancel_requested_at: float | None = None
     reclaimed: bool = False
+    replacement: tuple[str, str, str] | None = field(default=None, repr=False)
 
     def touch(self) -> None:
         self.last_heartbeat = time.monotonic()
@@ -76,8 +130,10 @@ class Job:
             id=self.id,
             label=self.label,
             lane=self.lane,
+            resource=self.resource,
             state=self.state,
             position=position,
+            queue_wait_s=round(max(0.0, (self.started or now) - self.created), 6),
             elapsed_s=round(max(0.0, now - self.created), 1),
             heartbeat_age_s=round(max(0.0, now - self.last_heartbeat), 1),
             cancelling=cancelling,
@@ -88,19 +144,27 @@ class Job:
 
 
 class Scheduler:
+    LIGHT_SLOTS = 4
+    FAST_SLOTS = 1
+
     def __init__(
         self,
         capacity=None,
         *,
+        max_regular_solves: int | None = None,
         default_run_timeout_s: float = 180.0,
         cancel_reclaim_grace_s: float = 8.0,
         stuck_reclaim_grace_s: float = 15.0,
         on_reclaim: Callable[[Job], None] | None = None,
         on_job_start: Callable[[Job], None] | None = None,
     ):
-        # All queues share one admission limit. Leave headroom for the host
-        # and account for the memory cost of simultaneous sparse solves.
-        self.capacity = capacity or compute_performance_budget().solve_slots
+        # Capacity pins the regular pool. Fast, parse and light have separate permits.
+        if max_regular_solves is not None and max_regular_solves < 1:
+            raise ValueError("At least one regular solve slot is required.")
+        self._fixed_capacity = capacity
+        self._max_regular_solves = max_regular_solves
+        self._sample_at = 0.0
+        self._budget = None
         self.default_run_timeout_s = max(0.0, float(default_run_timeout_s))
         self.cancel_reclaim_grace_s = max(0.05, float(cancel_reclaim_grace_s))
         self.stuck_reclaim_grace_s = max(0.05, float(stuck_reclaim_grace_s))
@@ -112,6 +176,51 @@ class Scheduler:
         self.recent = deque(maxlen=12)
         self.turns = {}
         self.streak = 0
+        self._early_cancels: OrderedDict[tuple[str, str, str], float] = OrderedDict()
+
+    def _limits(self) -> tuple[int, int, int]:
+        """Called under cv. Shrinking only affects new admissions, never running work."""
+        if self._fixed_capacity is not None:
+            capacity = self._fixed_capacity
+            if self._max_regular_solves is not None:
+                capacity = min(capacity, self._max_regular_solves)
+            return min(2, capacity), capacity, 2
+        now = time.monotonic()
+        if self._budget is None or now >= self._sample_at:
+            self._budget = compute_performance_budget()
+            self._sample_at = now + 0.25
+        free = self._budget.available_ram_mb
+        normal = 1 if free < DEFAULT_UI_RAM_HEADROOM_MB // 2 else 2
+        parse = 1 if free < DEFAULT_UI_RAM_HEADROOM_MB else 2
+        capacity = self._budget.solve_slots
+        if self._max_regular_solves is not None:
+            capacity = min(capacity, self._max_regular_solves)
+        return normal, capacity, parse
+
+    @property
+    def capacity(self):
+        with self.cv:
+            return self._limits()[1]
+
+    @capacity.setter
+    def capacity(self, value):
+        with self.cv:
+            self._fixed_capacity = value
+            self.cv.notify_all()
+
+    def _active_solves(self) -> int:
+        with self.cv:
+            return sum(j.resource in ("solve", "fast") for j in self.active.values())
+
+    def limits(self) -> dict[str, int]:
+        with self.cv:
+            normal, performance, parse = self._limits()
+            limits = dict(
+                normal=normal, performance=performance, parse=parse, light=self.LIGHT_SLOTS
+            )
+            if self._max_regular_solves is not None:
+                limits["fast"] = self.FAST_SLOTS
+            return limits
 
     def _enforce_deadlines_locked(self) -> tuple[int, list[Job]]:
         now = time.monotonic()
@@ -211,11 +320,13 @@ class Scheduler:
                     continue
                 if force and job_id is not None:
                     job.subscribers.clear()
+                    job.requests.clear()
                     job.cancelled.set()
                     if job.cancel_requested_at is None:
                         job.cancel_requested_at = now
                     changed = True
                 elif job.subscribers.pop(owner, None):
+                    job.requests = {ticket for ticket in job.requests if ticket[0] != owner}
                     changed = True
                     if not job.subscribers:
                         job.cancelled.set()
@@ -224,27 +335,65 @@ class Scheduler:
             self.cv.notify_all()
         return changed
 
+    def cancel_request(self, owner: str, request_id: str) -> bool:
+        """Detach only this HTTP subscriber, even if other requests share its job."""
+        vault = vault_key_fingerprint()
+        ticket = (owner, request_id)
+        with self.cv:
+            for job in [*self.active.values(), *self.waiting]:
+                if job.lane == "write" or job.vault != vault or ticket not in job.requests:
+                    continue
+                job.requests.remove(ticket)
+                if job.subscribers[owner] <= 1:
+                    job.subscribers.pop(owner, None)
+                else:
+                    job.subscribers[owner] -= 1
+                if not job.subscribers:
+                    job.cancelled.set()
+                    job.cancel_requested_at = time.monotonic()
+                self.cv.notify_all()
+                return True
+            # An abort can overtake POST decoding, a cache probe or the thread
+            # starting a progressive job. Keep bounded, short-lived tombstones.
+            key = (vault, owner, request_id)
+            self._early_cancels[key] = time.monotonic() + 60.0
+            self._early_cancels.move_to_end(key)
+            while len(self._early_cancels) > 256:
+                self._early_cancels.popitem(last=False)
+            return False
+
     def _next(self):
         jobs = self.waiting
-        if (
-            not jobs
-            or len(self.active) >= self.capacity
-            or any(j.lane == "write" for j in self.active.values())
-        ):
+        if not jobs or any(j.lane == "write" for j in self.active.values()):
             return None
         # A write acts as a barrier. No later requests can overtake it.
         stop = next((i for i, j in enumerate(jobs) if j.lane == "write"), len(jobs))
         if stop == 0:
             return None if self.active else jobs[0]
-        jobs = jobs[:stop]
-        if self.active:
-            jobs = [j for j in jobs if j.performance]
-            if not jobs:
-                return None
-        lower = [j for j in jobs if j.lane != "interactive"]
+        normal, performance, parse = self._limits()
+        used = Counter(j.resource for j in self.active.values())
+        ordinary = sum(j.resource == "solve" and not j.performance for j in self.active.values())
+
+        def eligible(j):
+            if j.resource == "fast":
+                return used["fast"] < self.FAST_SLOTS
+            if j.resource == "light":
+                return used["light"] < self.LIGHT_SLOTS
+            if j.resource == "parse":
+                return used["parse"] < parse
+            # Performance slots include ordinary solves. Never add the two limits.
+            return used["solve"] < performance and (j.performance or ordinary < normal)
+
+        jobs = [j for j in jobs[:stop] if not j.cancelled.is_set() and eligible(j)]
+        if not jobs:
+            return None
+        fast = [j for j in jobs if j.lane == "fast"]
+        lower = [j for j in jobs if j.lane not in ("interactive", "fast")]
         high = [j for j in jobs if j.lane == "interactive"]
         if self.streak >= 4 and lower:
             lane = lower[0].lane
+        elif fast:
+            lane = "fast"
         elif high:
             lane = "interactive"
         else:
@@ -254,14 +403,39 @@ class Scheduler:
         chosen = min(clients, key=lambda c: history.index(c) if c in history else -1)
         return next(j for j in jobs if j.lane == lane and j.client == chosen)
 
-    def run(self, owner, label, fn, lane="normal", key=None, *, job_id=None, cancel_event=None):
+    def run(
+        self,
+        owner,
+        label,
+        fn,
+        lane="normal",
+        key=None,
+        *,
+        job_id=None,
+        cancel_event=None,
+        resource="solve",
+        payload: Mapping[str, object] | None = None,
+    ):
+        if resource not in ("solve", "light", "parse"):
+            raise ValueError("Unknown scheduler resource")
+        replacement = None
+        if resource == "solve" and lane != "write":
+            lane, resource = _solve_policy(label, lane, payload or {})
+            if resource == "fast" and payload and not key:
+                replacement = _replacement_scope(payload)
         # Progressive jobs have individual streams. Share the event with the
         # caller before enqueue, including cancellations racing thread startup.
         if key and (job_id is not None or cancel_event is not None):
             raise ValueError("An individually cancellable job cannot be coalesced.")
         budget = current_performance_budget()
         vault = vault_key_fingerprint()
+        request_id = current_request_id.get() if lane != "write" else None
+        ticket = (owner, request_id) if request_id else None
         with self.cv:
+            if request_id and (
+                self._early_cancels.pop((vault, owner, request_id), 0) > time.monotonic()
+            ):
+                raise JobRejectedError("CANCELLED")
             if key:
                 # Never reuse results from before an intervening write.
                 for shared in reversed([*self.active.values(), *self.waiting]):
@@ -273,25 +447,47 @@ class Scheduler:
                         and not shared.cancelled.is_set()
                     ):
                         shared.subscribers[owner] += 1
+                        if ticket:
+                            shared.requests.add(ticket)
                         self.cv.wait_for(
                             lambda shared=shared: (
                                 shared.state not in {"QUEUED", "RUNNING"}
                                 or not shared.subscribers[owner]
+                                or (ticket and ticket not in shared.requests)
                             )
                         )
-                        if not shared.subscribers[owner]:
+                        if not shared.subscribers[owner] or (
+                            ticket and ticket not in shared.requests
+                        ):
                             raise JobRejectedError("CANCELLED")
                         if shared.error:
                             raise shared.error
                         return shared.result
-            if len(self.waiting) >= 64:
+            # Only replace queued, unshared work after the last write. The
+            # original waiter owns removal and terminal state publication.
+            if replacement and not (cancel_event is not None and cancel_event.is_set()):
+                for prior in reversed(self.waiting):
+                    if prior.lane == "write":
+                        break
+                    if (
+                        prior.client == owner and prior.vault == vault
+                        and prior.replacement == replacement
+                    ):
+                        prior.cancelled.set()
+                        self.cv.notify_all()
+            if sum(j.resource == resource and not j.cancelled.is_set() for j in self.waiting) >= 64:
                 raise JobRejectedError("QUEUE_FULL")
-            job = Job(owner, label, lane, key, performance=budget is not None, vault=vault)
+            job = Job(
+                owner, label, lane, key, performance=budget is not None,
+                vault=vault, resource=resource, replacement=replacement,
+            )
             if job_id is not None:
                 job.id = job_id
             if cancel_event is not None:
                 job.cancelled = cancel_event
             job.subscribers[owner] += 1
+            if ticket:
+                job.requests.add(ticket)
             self.waiting.append(job)
             deadline = job.created + (budget.worker_timeout_ms / 1000 if budget else 90)
             while self._next() is not job:
@@ -308,7 +504,7 @@ class Scheduler:
                 remaining = deadline - time.monotonic()
                 if job.cancelled.is_set() or remaining <= 0:
                     break
-                self.cv.wait(min(remaining, 0.5))
+                self.cv.wait(min(remaining, 0.25))
             self.waiting.remove(job)
             if job.cancelled.is_set() or time.monotonic() >= deadline:
                 job.state = "CANCELLED" if job.cancelled.is_set() else "TIMED_OUT"
@@ -330,7 +526,7 @@ class Scheduler:
             job.run_deadline = (
                 job.started + run_limit if lane != "write" and run_limit > 0 else None
             )
-            self.streak = self.streak + 1 if lane == "interactive" else 0
+            self.streak = self.streak + 1 if lane in ("interactive", "fast") else 0
             self.turns[lane] = [c for c in self.turns.get(lane, []) if c != owner][-63:] + [owner]
             self.cv.notify_all()
         if self.on_job_start is not None:
@@ -340,12 +536,24 @@ class Scheduler:
         deadline_token = current_deadline.set(job.run_deadline if lane != "write" else None)
         hb_token = current_job_heartbeat.set(job.touch)
         jid_token = current_scheduler_job_id.set(job.id)
+        count_token = active_solve_count.set(
+            self._active_solves if resource in ("solve", "fast") else None
+        )
         try:
-            job.result = fn()
+            if resource == "fast":
+                # Reuse the reference-counted process-wide BLAS limiter. A
+                # nested or overlapping sweep must not restore limits early.
+                from eprjphys.solvers.parallel_pool import sweep_threads
+
+                with sweep_threads.limit():
+                    job.result = fn()
+            else:
+                job.result = fn()
         except BaseException as exc:
             job.error = exc
             raise
         finally:
+            active_solve_count.reset(count_token)
             current_scheduler_job_id.reset(jid_token)
             current_job_heartbeat.reset(hb_token)
             current_deadline.reset(deadline_token)
@@ -374,6 +582,7 @@ class Scheduler:
                 self.cv.notify_all()
         if job.timed_out.is_set():
             raise JobRejectedError("TIMED_OUT")
-        if job.cancelled.is_set() or not job.subscribers[owner]:
+        if (job.cancelled.is_set() or not job.subscribers[owner]
+                or (ticket and ticket not in job.requests)):
             raise JobRejectedError("CANCELLED")
         return job.result

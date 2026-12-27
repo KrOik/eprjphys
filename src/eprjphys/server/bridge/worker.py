@@ -33,14 +33,24 @@ def _pipe_read_exact(stream: Any, nbytes: int) -> bytes:
     return bytes(buf)
 
 
-def _subproc_extract_pinout(raw_bytes: bytes, safe_name: str, project_name=None) -> Any:
+def _subproc_extract_pinout(
+    raw_bytes: bytes, safe_name: str, project_name=None, schematic_board=None
+) -> Any:
+    # A worker cannot infer the selected PCB from a path in the parent's
+    # process-local registry. Decline ambiguous legacy calls instead of
+    # merging variants; the caller already owns the board for local fallback.
+    if not schematic_board:
+        return None
     with contextlib.suppress(ValueError, KeyError, OSError, zipfile.BadZipFile):
-        return extract_project_pinout(
+        pins = extract_project_pinout(
             raw_bytes,
+            schematic_board=schematic_board,
+            board_loader=lambda: None,
             filename=safe_name,
             project_name=project_name,
             include_pcb_parity=False,
         )
+        return pins if pins.source_kind == "jlc_epro2_schematic" else None
     return None
 
 
@@ -272,20 +282,33 @@ class _LargeBoardWorker:
             if item is None:
                 return
             op, args, fut, cancel_event, deadline = item
-            if fut.cancelled():
+            # Mark the transition atomically. Cancelling a pending Future during
+            # IPC used to make both set_result and set_exception raise, killing
+            # the only queue reader and stranding subsequent submissions.
+            if not fut.set_running_or_notify_cancel():
                 continue
             try:
-                fut.set_result(self._call_sync(op, args, cancel_event, deadline))
+                result = self._call_sync(op, args, cancel_event, deadline)
             except BaseException as exc:
                 fut.set_exception(exc)
+            else:
+                fut.set_result(result)
+            finally:
+                # Release the completed payload before the queue blocks again.
+                del item, fut, args
+                result = None
 
     def submit(self, op: str, *args: Any) -> Future[Any]:
         fut: Future[Any] = Future()
         cancel_event = current_cancel.get()
         deadline = current_deadline.get()
+        if op == "pinout":
+            # Bound legacy pinout requests so they cannot strand layout audits.
+            cutoff = time.monotonic() + 15.0
+            deadline = cutoff if deadline is None else min(deadline, cutoff)
         with self._lock:
             self._ensure_thread_locked()
-        self._queue.put((op, args, fut, cancel_event, deadline))
+            self._queue.put((op, args, fut, cancel_event, deadline))
         return fut
 
     def shutdown(self) -> None:
@@ -300,7 +323,7 @@ class _LargeBoardWorker:
                 break
             if queued is not None:
                 _, _, fut, _, _ = queued
-                if not fut.done():
+                if fut.set_running_or_notify_cancel():
                     fut.set_exception(RuntimeError("Large-board worker shut down"))
         self._queue.put(None)
 

@@ -12,6 +12,7 @@ import queue
 import re
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -23,6 +24,7 @@ from eprjphys.adapters.jlc_schematic import (
     extract_project_pinout,
     with_pcb_parity,
 )
+from eprjphys.core.dc_precheck import DEFAULT_POWER_GRID_CELLS
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
@@ -48,6 +50,7 @@ from eprjphys.solvers.gnd_return import GndPortCache
 from eprjphys.solvers.impedance import BoardImpedanceReport, DiffPairCheck, ImpedanceTraceCheck
 from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import (
     BoardReturnPathCrossing,
     BoardReturnPathReport,
@@ -62,6 +65,7 @@ from .common import (
     CACHE_SCHEMA_VERSION,
     VaultAccessDeniedError,
     _fast_dumps_canonical,
+    _KeyLock,
 )
 
 
@@ -214,7 +218,7 @@ class CachedBoardEntry:
             return self._net_layer_profiles
 
     def get_discretization(
-        self, dx_mm: float, max_grid_cells: int = 500_000, *, preset: str | None = None
+        self, dx_mm: float, max_grid_cells: int = DEFAULT_POWER_GRID_CELLS, *, preset: str | None = None
     ) -> CachedDiscretization:
         """Look up by requested pitch and effective cap, never by pitch alone."""
         key = float(dx_mm), int(max_grid_cells)
@@ -242,7 +246,9 @@ class CachedBoardEntry:
                     self._grid_inflight[key] = build_event
                     build_gen = self._grid_generation
             if wait_event is not None:
-                wait_event.wait()
+                while not wait_event.wait(0.05):
+                    check_solver_cancelled()
+                check_solver_cancelled()
                 continue
             assert build_event is not None
             built_grid: CachedDiscretization | None = None
@@ -261,7 +267,7 @@ class CachedBoardEntry:
             assert built_grid is not None
             return built_grid
 
-    def power_grid(self, dx_mm: float, limit: int = 500_000, *, intent=None):
+    def power_grid(self, dx_mm: float, limit: int = DEFAULT_POWER_GRID_CELLS, *, intent=None):
         budget = current_performance_budget()
         if budget is not None:
             limit = max(limit, budget.max_grid_cells)
@@ -305,6 +311,9 @@ class BoardCache:
             raise ValueError("max_entries must be positive.")
         if max_saved_intents <= 0:
             raise ValueError("max_saved_intents must be positive.")
+        self._inspect_locks: weakref.WeakValueDictionary[str, _KeyLock] = (
+            weakref.WeakValueDictionary()
+        )
         self._max_entries = int(max_entries)
         self._max_saved_intents = int(max_saved_intents)
         self._lock = threading.Lock()
@@ -312,6 +321,11 @@ class BoardCache:
         self._saved_intents: OrderedDict[
             tuple[str, str], tuple[PowerIntent, dict[str, dict[str, Any]], str | None]
         ] = OrderedDict()
+
+    def inspect_lock(self, board_token: str) -> _KeyLock:
+        """Serialize concurrent imports of one vault-scoped snapshot, never the whole LRU."""
+        with self._lock:
+            return self._inspect_locks.setdefault(board_token, _KeyLock())
 
     def remember_saved_intent(
         self,
@@ -703,7 +717,8 @@ def _wait_for_analysis_disk_path(disk_path: Path, timeout: float = 10.0) -> bool
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     return False
-                _ANALYSIS_DISK_COND.wait(timeout=rem)
+                check_solver_cancelled()
+                _ANALYSIS_DISK_COND.wait(timeout=min(rem, 0.05))
     return True
 
 

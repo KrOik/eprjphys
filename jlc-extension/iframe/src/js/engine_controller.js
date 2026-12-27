@@ -1147,7 +1147,8 @@
           Number(state.activeBusyTasks) > 0 ||
           Number(state.activePerfModeTasks) > 0 ||
           state.analysisRun ||
-          state.railScanRunning
+          state.railScanRunning ||
+          state.vcs?.ciBusy
         ) {
           return true;
         }
@@ -1692,6 +1693,8 @@
             const pInfo = typeof normalizeError === 'function' ? normalizeError(primaryErr, '引擎连接异常') : null;
             const pRaw = String((primaryErr && primaryErr.message) || primaryErr || '');
             const nonFallbackable =
+              ['TIMEOUT', 'CANCELLED', 'ENGINE_BUSY'].includes(pInfo?.code) ||
+              primaryErr?.httpStatus >= 500 ||
               pInfo?.code === 'PERMISSION_DENIED' ||
               pInfo?.code === 'ORIGIN_FORBIDDEN' ||
               (!primaryErr?.httpStatus && /permission|权限/i.test(pRaw)) ||
@@ -1884,12 +1887,26 @@
             schedule(450);
             return;
           }
+          const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎连接异常') : null;
+          const transient = ['TIMEOUT', 'CANCELLED', 'ENGINE_BUSY'].includes(info?.code) ||
+            ['TimeoutError', 'AbortError'].includes(err?.name) || err?.httpStatus >= 500 ||
+            (info?.code === 'TRANSPORT_ERROR' && current && retry < 2);
+          if (transient) {
+            // Heartbeat latency during a solve does not invalidate the daemon or its board token.
+            if (info?.code === 'TRANSPORT_ERROR') retry += 1;
+            if (!current || !state.connected) {
+              state.engineBlockReason = info?.message || '引擎暂未响应，正在重试。';
+              render('PROBING', state.engineBlockReason);
+            }
+            forceHealthProbe = true;
+            schedule(3000);
+            return;
+          }
           finishRolloverWindow(lastAddress);
           resolveReadyWaiters(false, err);
           const wasOnline = !!current;
           current = null;
           state.engineBlockReason = '求解器引擎未连接，请先启动服务或检查端口。';
-          const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎连接异常') : null;
           const rawReason = typeof truncateErrorText === 'function'
             ? truncateErrorText((err && err.message) || err, 400)
             : String((err && err.message) || err).slice(0, 400);

@@ -21,7 +21,9 @@ from typing import TYPE_CHECKING, Any
 from eprjphys.core.performance_mode import (
     BELOW_NORMAL_PRIORITY_CLASS,
     CREATE_NO_WINDOW,
+    MAX_SOLVE_SLOTS,
     PerformanceBudget,
+    active_solve_count,
     current_performance_budget,
     lower_current_process_priority,
 )
@@ -404,10 +406,15 @@ class TerminableSolverRunner:
             "OPENBLAS_NUM_THREADS",
             "OMP_NUM_THREADS",
             "MKL_NUM_THREADS",
+            "BLIS_NUM_THREADS",
             "VECLIB_MAXIMUM_THREADS",
             "NUMEXPR_NUM_THREADS",
         )
         if performance_budget is not None and performance_budget.enabled:
+            if active_solve_count.get() is not None:
+                # A child cannot resize its BLAS team when the next job starts.
+                slots = min(MAX_SOLVE_SLOTS, performance_budget.solve_slots + 1)
+                active_workers = max(active_workers, slots)
             threads_per_worker = max(1, performance_budget.cpu_threads // max(1, active_workers))
             thread_str = str(threads_per_worker)
             for blas_var in blas_vars:
@@ -416,7 +423,7 @@ class TerminableSolverRunner:
             # Prevent OpenBLAS/OMP/MKL from spawning dozens of thread arenas that blow
             # past Windows Job Object ProcessMemoryLimit on multi-core machines.
             for blas_var in blas_vars:
-                env.setdefault(blas_var, "1")
+                env[blas_var] = "1"
         if self._direct_venv:
             env["__PYVENV_LAUNCHER__"] = sys.executable
         if self.extra_env:
@@ -471,6 +478,9 @@ class TerminableSolverRunner:
                 resolved_timeout_ms,
                 max_timeout_ms=eff_max_timeout_ms,
             )
+            from .progressive_hooks import check_solver_cancelled
+
+            check_solver_cancelled()
             self._verify_worker_packaged()
 
             request = {
@@ -527,6 +537,7 @@ class TerminableSolverRunner:
                                 BELOW_NORMAL_PRIORITY_CLASS,
                             )
                         )
+                    check_solver_cancelled()
                     proc = subprocess.Popen(
                         self._build_command(
                             max_input_bytes=eff_max_input_bytes,
@@ -552,6 +563,10 @@ class TerminableSolverRunner:
                 if job_guard is not None:
                     transport.callback(job_guard.close)
                 timeout_s = resolved_timeout_ms / 1000.0
+                deadline = current_deadline.get()
+                if deadline is not None:
+                    timeout_s = min(timeout_s, max(0.0, deadline - time.monotonic()))
+                    resolved_timeout_ms = max(1, int(timeout_s * 1000))
                 event = current_cancel.get()
                 finished = threading.Event()
 

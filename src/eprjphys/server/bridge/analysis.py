@@ -21,6 +21,7 @@ from typing import Any
 
 import eprjphys.pipeline as _pipeline
 from eprjphys.core.dc_precheck import (
+    DEFAULT_POWER_GRID_CELLS,
     DCPrecheck,
     EnvelopePolicy,
     dc_reference,
@@ -62,6 +63,7 @@ from eprjphys.report.summary import build_overall_assessment, describe_hotspot, 
 from eprjphys.server.progressive_jobs import ProgressiveJob
 from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
 from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
 from eprjphys.solvers.thermal_25d import solve_coupled_electro_thermal_from_board
@@ -173,6 +175,148 @@ def _parse_device_powers_from_req(req: Mapping[str, Any]) -> dict[str, float] | 
     return powers
 
 
+def _parse_device_thermal_overrides_from_req(
+    req: Mapping[str, Any],
+) -> dict[str, dict[str, Any]] | None:
+    raw_ov = req.get("device_thermal_overrides")
+    raw_list = req.get("devices")
+    if raw_ov is None and raw_list is None:
+        return None
+    out: dict[str, dict[str, Any]] = {}
+
+    def _ingest(ref: str, spec: Mapping[str, Any]) -> None:
+        row: dict[str, Any] = dict(out.get(ref) or {})
+        for fkey in (
+            "dissipation_w",
+            "theta_ja_c_per_w",
+            "theta_jb_c_per_w",
+            "theta_jc_c_per_w",
+            "heatsink_rth_c_per_w",
+            "tj_max_c",
+        ):
+            if fkey in spec and spec[fkey] is not None:
+                val = spec[fkey]
+                if isinstance(val, bool):
+                    raise BridgeValidationError(
+                        f"Parameter 'device_thermal_overrides.{ref}.{fkey}' must be a number."
+                    )
+                min_v = 0.0 if fkey == "dissipation_w" else 0.001
+                row[fkey] = _parse_finite_float(
+                    val, f"device_thermal_overrides.{ref}.{fkey}", min_val=min_v
+                )
+        for skey in ("package_family", "layer", "thermal_model_source", "thermal_source", "thermal_basis"):
+            if skey in spec and spec[skey] is not None:
+                val = spec[skey]
+                if not isinstance(val, str):
+                    raise BridgeValidationError(
+                        f"Parameter 'device_thermal_overrides.{ref}.{skey}' must be a string."
+                    )
+                if val.strip():
+                    row[skey] = val.strip()[:512]
+        if "footprint_size_mm" in spec and spec["footprint_size_mm"] is not None:
+            fp = spec["footprint_size_mm"]
+            if not isinstance(fp, (list, tuple)) or len(fp) != 2 or any(
+                isinstance(x, bool) for x in fp
+            ):
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}.footprint_size_mm' must be [w, h]."
+                )
+            row["footprint_size_mm"] = [
+                _parse_finite_float(fp[0], f"device_thermal_overrides.{ref}.w", min_val=0.001),
+                _parse_finite_float(fp[1], f"device_thermal_overrides.{ref}.h", min_val=0.001),
+            ]
+        if "pad_heat_only" in spec and spec["pad_heat_only"] is not None:
+            if not isinstance(spec["pad_heat_only"], bool):
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}.pad_heat_only' must be a boolean."
+                )
+            row["pad_heat_only"] = bool(spec["pad_heat_only"])
+        if row:
+            out[ref] = row
+
+    if raw_ov is not None:
+        if not isinstance(raw_ov, Mapping):
+            raise BridgeValidationError("Parameter 'device_thermal_overrides' must be an object.")
+        for k, v in raw_ov.items():
+            ref = str(k or "").strip() if isinstance(k, str) else ""
+            if not ref:
+                raise BridgeValidationError(
+                    "Parameter 'device_thermal_overrides' keys must be non-empty refdes."
+                )
+            if not isinstance(v, Mapping):
+                raise BridgeValidationError(
+                    f"Parameter 'device_thermal_overrides.{ref}' must be an object."
+                )
+            _ingest(ref, v)
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if not isinstance(item, Mapping):
+                raise BridgeValidationError("Each item in 'devices' must be an object.")
+            ref = str(item.get("refdes") or "").strip()
+            if ref:
+                _ingest(ref, item)
+    return out or None
+
+
+def _canonical_thermal_cache_context(
+    intent: PowerIntent,
+    *,
+    device_thermal_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    request_thermal_env: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    ctx: dict[str, Any] = {}
+    dev_specs: dict[str, dict[str, Any]] = {}
+    for d in sorted(intent.devices, key=lambda x: x.refdes):
+        if not d.refdes:
+            continue
+        row: dict[str, Any] = {}
+        for fk in (
+            "theta_ja_c_per_w",
+            "theta_jb_c_per_w",
+            "theta_jc_c_per_w",
+            "heatsink_rth_c_per_w",
+            "tj_max_c",
+        ):
+            val = getattr(d, fk, None)
+            if val is not None:
+                row[fk] = round(float(val), 6)
+        for sk in ("package_family", "layer", "thermal_source"):
+            sval = getattr(d, sk, None)
+            if isinstance(sval, str) and sval.strip():
+                row[sk] = sval.strip()
+        if d.footprint_size_mm is not None and len(d.footprint_size_mm) == 2:
+            row["footprint_size_mm"] = [
+                round(float(d.footprint_size_mm[0]), 4),
+                round(float(d.footprint_size_mm[1]), 4),
+            ]
+        if row:
+            dev_specs[d.refdes] = row
+    if dev_specs:
+        ctx["intent_devices"] = dev_specs
+    if getattr(intent, "thermal_env", None) is not None:
+        ctx["intent_thermal_env"] = intent.thermal_env.to_compact_dict()
+    if device_thermal_overrides:
+        norm_ov: dict[str, dict[str, Any]] = {}
+        for ref in sorted(device_thermal_overrides):
+            spec = device_thermal_overrides[ref]
+            row = {}
+            for k in sorted(spec):
+                v = spec[k]
+                if isinstance(v, float):
+                    row[k] = round(v, 6)
+                elif isinstance(v, (list, tuple)):
+                    row[k] = [round(float(x), 4) for x in v]
+                else:
+                    row[k] = v
+            if row:
+                norm_ov[ref] = row
+        if norm_ov:
+            ctx["device_thermal_overrides"] = norm_ov
+    if request_thermal_env:
+        ctx["request_thermal_env"] = dict(sorted(request_thermal_env.items()))
+    return ctx or None
+
+
 def _dc_port_radius(req: Mapping[str, Any]) -> float | None:
     value = req.get("port_radius_mm")
     if value is None:
@@ -192,14 +336,44 @@ def _extract_phase3_request_options(
     )
     req_sw = _parse_optional_float_map(raw_sw, "sink_weights")
     req_dev = _parse_device_powers_from_req(req)
+    req_dev_th_ov = _parse_device_thermal_overrides_from_req(req)
+    raw_th_env = req.get("thermal_env")
+    req_th_env: dict[str, Any] = {}
+    if raw_th_env is not None:
+        if not isinstance(raw_th_env, Mapping):
+            raise BridgeValidationError("Parameter 'thermal_env' must be an object.")
+        req_th_env.update({str(k): v for k, v in raw_th_env.items() if v is not None})
+    if req.get("convection") is not None:
+        if not isinstance(req.get("convection"), str) or not req["convection"].strip():
+            raise BridgeValidationError("Parameter 'convection' must be a non-empty string.")
+        req_th_env["convection"] = req["convection"].strip()
+    if req.get("airflow_m_per_s") is not None:
+        req_th_env["airflow_m_per_s"] = _parse_finite_float(
+            req["airflow_m_per_s"], "airflow_m_per_s", min_val=0.0
+        )
+    if req_th_env:
+        from eprjphys.core.intent import ThermalEnvironmentIntent
+
+        try:
+            te_norm = ThermalEnvironmentIntent.from_dict(req_th_env)
+        except (ValueError, TypeError) as exc:
+            raise BridgeValidationError(str(exc)) from exc
+        req_th_env = te_norm.to_compact_dict() if te_norm is not None else {}
 
     # Merge cached per-board intent extras when request did not override them.
     extra = entry.extra_rail_fields.get(target_net) or {}
     rail = entry.intent.get_rail(target_net)
-    if req_sc is None:
+    if req_sc is None and req_sw is None:
         req_sc = extra.get("sink_currents") or (rail.sink_currents if rail else None)
-    if req_sw is None:
         req_sw = extra.get("sink_weights") or (rail.sink_weights if rail else None)
+        # The bridge passes the merged maps to both solvers as explicit inputs.
+        # A new total must keep only the proportions of a complete inherited map.
+        refs = req.get("sink_refs") or (rail.load_refs if rail else None)
+        if req.get("current_a") is not None and refs and req_sc and set(refs) == set(req_sc):
+            total = sum(req_sc.values())
+            if total > 0:
+                scale = float(req["current_a"]) / total
+                req_sc = {ref: value * scale for ref, value in req_sc.items()}
 
     if req_dev is None and entry.intent.devices:
         intent_devs = {
@@ -209,6 +383,16 @@ def _extract_phase3_request_options(
         }
         if intent_devs:
             req_dev = intent_devs
+    if req_dev_th_ov:
+        merged_dev = dict(req_dev or {})
+        for ov_ref, ov_spec in req_dev_th_ov.items():
+            if "dissipation_w" in ov_spec and ov_spec["dissipation_w"] is not None:
+                pw = float(ov_spec["dissipation_w"])
+                if pw <= 0.0:
+                    merged_dev.pop(ov_ref, None)
+                else:
+                    merged_dev[ov_ref] = pw
+        req_dev = merged_dev or None
 
     include_loop_gnd = bool(req.get("include_loop_gnd", False))
     gnd_raw = req.get("gnd_net")
@@ -240,6 +424,8 @@ def _extract_phase3_request_options(
         "sink_currents": req_sc or None,
         "sink_weights": req_sw or None,
         "device_powers_w": req_dev or None,
+        "device_thermal_overrides": req_dev_th_ov,
+        "thermal_env": req_th_env or None,
         "include_loop_gnd": include_loop_gnd,
         "gnd_net": gnd_net,
         "roi_zoom": roi_zoom,
@@ -361,6 +547,7 @@ def _build_analysis_cache_key(
     sink_currents: Mapping[str, float] | None = None,
     sink_weights: Mapping[str, float] | None = None,
     device_powers_w: Mapping[str, float] | None = None,
+    thermal_context: Mapping[str, Any] | None = None,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
@@ -383,23 +570,25 @@ def _build_analysis_cache_key(
         "source_refs": sorted(srcs),
         "sink_refs": sorted(snks),
         "explicit_sinks": bool(explicit_sinks),
-        "voltage_v": round(float(voltage_v), 6),
-        "current_a": round(float(current_a), 6),
-        "dx_mm": round(float(dx_mm), 6),
+        "voltage_v": float(voltage_v),
+        "current_a": float(current_a),
+        "dx_mm": float(dx_mm),
         "coupled": bool(coupled),
         "skip_return_path": bool(skip_return_path),
-        "ambient_temp_c": round(float(ambient_temp_c), 4),
+        "ambient_temp_c": float(ambient_temp_c),
     }
     if sink_currents:
         canonical["sink_currents"] = {
-            k: round(float(v), 6) for k, v in sorted(sink_currents.items())
+            k: float(v) for k, v in sorted(sink_currents.items())
         }
     if sink_weights:
-        canonical["sink_weights"] = {k: round(float(v), 6) for k, v in sorted(sink_weights.items())}
+        canonical["sink_weights"] = {k: float(v) for k, v in sorted(sink_weights.items())}
     if device_powers_w:
         canonical["device_powers_w"] = {
-            k: round(float(v), 6) for k, v in sorted(device_powers_w.items())
+            k: float(v) for k, v in sorted(device_powers_w.items())
         }
+    if coupled and thermal_context:
+        canonical["thermal_context"] = dict(thermal_context)
     if include_loop_gnd:
         canonical["include_loop_gnd"] = True
         if gnd_net:
@@ -492,7 +681,7 @@ def _scan_rails_compat(
     dx_mm: float = 0.5,
     coupled: bool = False,
     ambient_temp_c: float = 25.0,
-    max_grid_cells: int = 200_000,
+    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
     include_loop_gnd: bool = False,
     max_rails: int | None = None,
     max_ir_drop_mv: float | None = None,
@@ -504,7 +693,7 @@ def _scan_rails_compat(
     """Compatibility with the pre-callback pipeline: same scoring and skip policy."""
     _perf_budget = current_performance_budget()
     if _perf_budget is not None:
-        if max_grid_cells == 200_000:
+        if max_grid_cells == DEFAULT_POWER_GRID_CELLS:
             max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
         if max_rails == 20 and _perf_budget.max_rails is None:
             max_rails = None
@@ -792,6 +981,7 @@ class _AnalysisStream:
             "hotspots",
             "overloaded_vias",
             "findings",
+            "device_junctions",
             "contact_calibration",
         ),
         "loop_and_roi": ("loop_ir", "roi_refinement"),
@@ -894,6 +1084,8 @@ def _compute_full_analysis_payload(
     sink_currents: Mapping[str, float] | None = None,
     sink_weights: Mapping[str, float] | None = None,
     device_powers_w: Mapping[str, float] | None = None,
+    device_thermal_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    thermal_env: Mapping[str, Any] | None = None,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
     roi_zoom: bool = False,
@@ -964,6 +1156,11 @@ def _compute_full_analysis_payload(
         if layout_audit_cache is not None and not force_refresh:
             cached_layout = layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
 
+    thermal_ctx = _canonical_thermal_cache_context(
+        entry.intent,
+        device_thermal_overrides=device_thermal_overrides,
+        request_thermal_env=thermal_env,
+    )
     rail_solve_key = _build_analysis_cache_key(
         context={
             "rail_only": True,
@@ -986,6 +1183,7 @@ def _compute_full_analysis_payload(
         sink_currents=sink_currents,
         sink_weights=sink_weights,
         device_powers_w=device_powers_w,
+        thermal_context=thermal_ctx,
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,
         roi_zoom=roi_zoom,
@@ -1071,6 +1269,8 @@ def _compute_full_analysis_payload(
                         entry.layout_review.snapshot = (eff_board, *measurements)
                 if isinstance(res_layout, dict):
                     computed_layout = res_layout
+        # An abandoned helper must not restart the audit locally after cancellation.
+        check_solver_cancelled()
         if computed_layout is None:
             review = LayoutCache() if force_refresh else entry.layout_review
             with review.scope(eff_board), entry.mountings.inputs.scope(eff_board):
@@ -1130,6 +1330,8 @@ def _compute_full_analysis_payload(
             sink_currents=sink_currents,
             sink_weights=sink_weights,
             device_powers_w=device_powers_w,
+            device_thermal_overrides=device_thermal_overrides,
+            thermal_env=thermal_env,
             dx_mm=dx_mm,
             coupled=with_thermal,
             ambient_temp_c=ambient_temp_c,
@@ -1363,6 +1565,49 @@ def _compute_full_analysis_payload(
         coupled_converged = bool(coupled_res.converged) if coupled_res is not None else None
         split_total = int(rp_rep.total_crossings) if rp_rep is not None else 0
 
+        device_junctions_payload: list[dict[str, Any]] | None = None
+        max_junction_temp_c: float | None = None
+        over_temp_devices: int | None = None
+        if coupled_res is not None:
+            raw_dev_results = getattr(coupled_res.thermal_result, "device_results", None) or []
+            device_junctions_payload = [
+                {
+                    "refdes": dr.refdes,
+                    "layer": dr.layer,
+                    "power_w": _q0(float(dr.power_w), 4),
+                    "board_temp_c": quantize_float(dr.board_temp_c, PREC_TEMP_C),
+                    "junction_temp_c": (
+                        quantize_float(dr.junction_temp_c, PREC_TEMP_C)
+                        if dr.junction_temp_c is not None
+                        else None
+                    ),
+                    "tj_max_c": (
+                        quantize_float(dr.tj_max_c, PREC_TEMP_C)
+                        if dr.tj_max_c is not None
+                        else None
+                    ),
+                    "margin_c": (
+                        quantize_float(dr.margin_c, PREC_TEMP_C)
+                        if dr.margin_c is not None
+                        else None
+                    ),
+                    "over_temp": bool(dr.over_temp),
+                    "heat_to_board_w": _q0(float(dr.heat_to_board_w), 4),
+                    "heat_to_top_w": _q0(float(dr.heat_to_top_w), 4),
+                    "heat_to_board_ratio": _q0(float(dr.heat_to_board_ratio), 4),
+                    "model_kind": str(dr.model_kind),
+                }
+                for dr in raw_dev_results
+            ]
+            junc_temps = [
+                float(dr.junction_temp_c)
+                for dr in raw_dev_results
+                if dr.junction_temp_c is not None
+            ]
+            if junc_temps:
+                max_junction_temp_c = quantize_float(max(junc_temps), PREC_TEMP_C)
+            over_temp_devices = sum(1 for dr in raw_dev_results if dr.over_temp)
+
         overall = _call_with_thresholds(
             build_overall_assessment,
             net=target_net,
@@ -1392,6 +1637,7 @@ def _compute_full_analysis_payload(
             coupled_res=coupled_res,
             traces=target_net_traces,
             thresholds=thresholds,
+            board=board,
         )
         rail_drop = _rail_drop_finding(
             target_net=target_net,
@@ -1422,6 +1668,10 @@ def _compute_full_analysis_payload(
             if n > 1 and f.get("category") != "return_path" and f.get("measured_text"):
                 f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
+        if over_temp_devices:
+            overall["health_level"] = "error"
+            overall["overall_summary"] += f"另有 {over_temp_devices} 颗器件预测结温超过上限。"
+
         normalized = bundle.precheck.get("mode") == "normalized"
         loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
         roi_payload = _serialize_optional_solver_result(bundle.roi_result)
@@ -1442,6 +1692,9 @@ def _compute_full_analysis_payload(
             "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
             "peak_temp_c": peak_temp_c,
             "peak_temp_rise_c": peak_temp_rise_c,
+            "max_junction_temp_c": max_junction_temp_c,
+            "over_temp_devices": over_temp_devices,
+            "device_junctions": device_junctions_payload,
             "actual_dx_mm": actual_dx_mm,
             "auto_coarsened": auto_coarsened,
             "island_count": int(ir_res.island_count),
@@ -1506,6 +1759,7 @@ def _compute_full_analysis_payload(
             "patches": patches_payload,
             "downgraded": downgraded_payload,
             "findings": findings_payload,
+            "device_junctions": device_junctions_payload,
             "layout_audit": layout,
             "heatmaps": heatmaps_payload,
         }
@@ -1574,7 +1828,7 @@ def _compute_full_analysis_payload(
                 ),
                 max_grid_cells=12_000
                 if perf_active and len(board.copper_layers()) >= 6
-                else 500_000,
+                else DEFAULT_POWER_GRID_CELLS,
             ),
         )
         _emit_dc(preview, _dc_fields(preview), _build_heatmaps_payload(ir_cold, None))
@@ -1910,6 +2164,7 @@ def _materialize_analysis_response(
         "patches": full["patches"],
         "downgraded": full["downgraded"],
         "findings": findings,
+        "device_junctions": full.get("device_junctions"),
         "heatmaps": heatmaps,
         "layout_audit": layout,
     }
@@ -2018,6 +2273,11 @@ def _analyze_cached_board_with_headers(
     perf_mode_active = bool(req.get("performance_mode", False)) or (
         active_perf_budget is not None and active_perf_budget.enabled
     )
+    thermal_ctx = _canonical_thermal_cache_context(
+        entry.intent,
+        device_thermal_overrides=p3["device_thermal_overrides"],
+        request_thermal_env=p3["thermal_env"],
+    )
     cache_key = _build_analysis_cache_key(
         context={
             "precheck": plan.inputs(),
@@ -2047,6 +2307,7 @@ def _analyze_cached_board_with_headers(
         sink_currents=p3["sink_currents"],
         sink_weights=p3["sink_weights"],
         device_powers_w=p3["device_powers_w"],
+        thermal_context=thermal_ctx,
         include_loop_gnd=p3["include_loop_gnd"],
         gnd_net=p3["gnd_net"],
         roi_zoom=p3["roi_zoom"],
@@ -2172,6 +2433,8 @@ def _analyze_cached_board_with_headers(
                 sink_currents=p3["sink_currents"],
                 sink_weights=p3["sink_weights"],
                 device_powers_w=p3["device_powers_w"],
+                device_thermal_overrides=p3["device_thermal_overrides"],
+                thermal_env=p3["thermal_env"],
                 include_loop_gnd=p3["include_loop_gnd"],
                 gnd_net=p3["gnd_net"],
                 roi_zoom=p3["roi_zoom"],

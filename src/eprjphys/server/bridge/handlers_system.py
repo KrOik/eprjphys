@@ -207,6 +207,7 @@ class _SystemHandlersMixin:
             "draining": self.server.draining,
             "vault_mode": "header" if self.headers.get("X-EprjPhys-Vault-Key") else "local",
             "jobs": self.server.scheduler.snapshot(self._request_session_id()),
+            "scheduler_limits": self.server.scheduler.limits(),
             "update_state": (
                 upg.effective_update_state(base_update_state)
                 if upg is not None
