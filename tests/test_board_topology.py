@@ -132,6 +132,80 @@ def test_intent_and_reversed_supply():
     assert next(s for s in topo.power_tree if s.rail_net == rail.net).nominal_voltage_v == 2.9
 
 
+def test_decoupling_uses_placed_centers_and_keeps_schematic_candidates_separate():
+    pins, board = topology_sources(PUBLIC / "mini_4layer.eprj3")
+
+    def nearby(radius):
+        graph = extract_board_topology(pins, board, decap_proximity_mm=radius)
+        assert graph.decap_proximity_mm == radius
+        assert graph.power_tree == default.power_tree  # Rail membership is independent of distance.
+        return {n.refdes: n.local_decoupling_refs for n in graph.nodes}
+
+    default = extract_board_topology(pins, board)
+    assert default.decap_proximity_mm == 10
+    assert nearby(5.079) == {"J1": (), "U1": ()}
+    assert nearby(5.08) == {"J1": (), "U1": ("C1",)}
+    assert nearby(7.62) == {"J1": ("C1",), "U1": ("C1",)}
+    for invalid in (0.49, 100.01, -1, False, True, "5", float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="decap_proximity_mm"):
+            extract_board_topology(pins, board, decap_proximity_mm=invalid)
+
+    schematic = build_project_pin_netlist(
+        [
+            PinRecord("U1", "1", "VCC", net="+3V3", page_title="Power"),
+            PinRecord("U1", "2", "GND", net="GND", page_title="Power"),
+            PinRecord("C1", "1", "1", net="+3V3", page_title="Power"),
+            PinRecord("C1", "2", "2", net="GND", page_title="Power"),
+        ],
+        project_name="unplaced",
+        source_kind="jlc_epro2_schematic",
+    )
+    node = extract_board_topology(schematic, decap_proximity_mm=100).nodes[0]
+    assert node.refdes == "U1"
+    assert node.local_decoupling_refs == ()
+    assert node.same_page_decoupling_refs == ("C1",)
+
+
+def test_cli_and_mcp_decoupling_radius_share_the_same_project_scope(capsys):
+    board = PUBLIC / "mini_4layer.eprj3"
+    args = ["board", "topology", str(board), "--decap-proximity-mm", "5.08", "--full"]
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    graph = load_project_topology(board, decap_proximity_mm=5.08)
+    assert result["decap_proximity_mm"] == graph.decap_proximity_mm == 5.08
+    assert result["nodes"] == graph.to_canonical_dict()["nodes"]
+
+    client = McpSyncTestClient(telemetry_tracker=get_telemetry_tracker())
+    first = client.call_dict(
+        TOOL,
+        {
+            "board_path": str(board),
+            "decap_proximity_mm": 5.08,
+            "view": "devices",
+            "columns": ["refdes", "local_decouplers"],
+            "limit": 1,
+        },
+    )
+    assert first["rows"] == [["J1", 0]]
+    source = {"board_ref": first["board_ref"]}
+    default = client.call_dict(TOOL, {**source, "view": "devices"})
+    assert default["columns"] == ["refdes", "category", "model", "layer", "x_mm", "y_mm"]
+    selected = client.call_dict(
+        TOOL, {**source, "view": "devices", "columns": ["local_decouplers"]}
+    )
+    assert selected["rows"] == [[1], [1]]
+    assert not client.call_dict(TOOL, {**source, "view": "devices", "cursor": first["nextCursor"]})[
+        "ok"
+    ]
+    for radius, counts in ((5.08, [0, 1]), (0.5, [0, 0]), (100, [1, 1]), (None, [1, 1])):
+        options = {} if radius is None else {"decap_proximity_mm": radius}
+        full = client.call_dict(TOOL, {**source, **options, "response_detail": "full"})
+        assert full["decap_proximity_mm"] == (radius or 10)
+        assert [len(n["local_decoupling_refs"]) for n in full["nodes"]] == counts
+    for invalid in (0.1, 101, True, "10"):
+        assert not client.call_dict(TOOL, {**source, "decap_proximity_mm": invalid})["ok"]
+
+
 def test_live_device_properties_and_category_provenance():
     netlist = _sample_eda_netlist()
     props = netlist["components"]["u10"]["props"]
@@ -463,7 +537,8 @@ def test_fpga_bucks_oscillator_hdmi_and_esd():
 
 def test_rk3588_bounded_extraction():
     start = time.perf_counter()
-    t = load_project_topology(export("A01"))
+    pins, board = topology_sources(export("A01"))
+    t = extract_board_topology(pins, board)
     assert time.perf_counter() - start < 90
     assert len(t.power_tree) > 30 and len(t.nodes) > 100
     assert len(t.data_paths) <= 128
@@ -472,6 +547,19 @@ def test_rk3588_bounded_extraction():
     dp = [e for e in t.edges if "D+/D-" in e.signal_groups]
     assert dp and all(not re.search("AUX|SSTX|SSRX|SBU", net) for e in dp for net in e.nets)
     check_graph(t)
+    placements = {part.refdes: part for part in board.components}
+    soc = placements["U139"]
+    local = []
+    for radius in (0.5, 10, 100):
+        graph = (
+            t if radius == 10 else extract_board_topology(pins, board, decap_proximity_mm=radius)
+        )
+        refs = next(n.local_decoupling_refs for n in graph.nodes if n.refdes == "U139")
+        for ref in refs:
+            cap = placements[ref]
+            assert (cap.x_mm - soc.x_mm) ** 2 + (cap.y_mm - soc.y_mm) ** 2 <= radius**2
+        local.append(set(refs))
+    assert local[0] < local[1] < local[2]
 
 
 @pytest.mark.parametrize("real", [False, True])
@@ -538,6 +626,47 @@ def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
     )
     assert dnt_client.call_dict(TOOL, {"board_ref": compact["board_ref"]})["ok"]
     assert log == json.dumps(spool.read_recent_events())
+
+
+def test_bridge_decoupling_radius_scopes_cached_graph_queries_and_exports(tmp_path):
+    board = PUBLIC / "mini_4layer.eprj3/PCB/board.epcb2"
+    with _running_bridge(tmp_path) as base:
+        status, info = _http_json(
+            base + "/api/v1/inspect",
+            method="POST",
+            body=board.read_bytes(),
+            headers={"X-Filename": board.name},
+        )
+        assert status == 200
+
+        def post(**kwargs):
+            return _http_json(
+                base + ROUTE, method="POST", body={"board_token": info["board_token"], **kwargs}
+            )
+
+        for invalid in (0.49, 100.01, "7", False, True, None):
+            assert post(decap_proximity_mm=invalid)[0] == 400
+        hashes = set()
+        for radius, expected in ((10, ["C1"]), (0.5, []), (100, ["C1"])):
+            status, graph = post(**({} if radius == 10 else {"decap_proximity_mm": radius}))
+            assert status == 200 and not graph["cache_hit"]
+            assert graph["decap_proximity_mm"] == radius
+            hashes.add(graph["content_hash"])
+            node = next(n for n in graph["nodes"] if n["refdes"] == "U1")
+            assert node["local_decoupling_refs"] == expected
+            status, query = post(
+                from_ref="J1", to_ref="U1", query_only=True, decap_proximity_mm=float(radius)
+            )
+            assert status == 200 and query["cache_hit"]
+            assert query["content_hash"] == graph["content_hash"]
+            assert query["decap_proximity_mm"] == radius
+        assert len(hashes) == 3
+        status, report = post(decap_proximity_mm=0.5, export_format="json")
+        assert status == 200 and report["cache_hit"]
+        assert report["report"]["decap_proximity_mm"] == 0.5
+        assert all(not n["local_decoupling_refs"] for n in report["report"]["nodes"])
+        assert "≤ 0.5 mm" in post(decap_proximity_mm=0.5, export_format="md")[1]["report"]
+        assert post()[1]["decap_proximity_mm"] == 10
 
 
 @pytest.mark.parametrize("real", [False, True])

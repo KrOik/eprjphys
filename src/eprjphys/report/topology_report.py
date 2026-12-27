@@ -63,8 +63,11 @@ def render_topology_markdown(
             "",
             "## 器件分类",
             "",
-            "| 类目 | 位号 | 型号 | 厂商 | 立创编号 | 封装 |",
-            "|---|---|---|---|---|---|",
+            f"附近去耦按器件中心间距 ≤ {topo.decap_proximity_mm:g} mm 筛选。"
+            "电源树列出整条电源轨的去耦。",
+            "",
+            "| 类目 | 位号 | 型号 | 厂商 | 立创编号 | 封装 | 附近去耦 | 同页候选（缺坐标） |",
+            "|---|---|---|---|---|---|---|---|",
         ]
     )
     for node in sorted(topo.nodes, key=lambda n: n.category_zh):
@@ -75,6 +78,8 @@ def render_topology_markdown(
             node.manufacturer,
             node.supplier_part,
             node.package or node.footprint,
+            _refs(node.local_decoupling_refs),
+            _refs(node.same_page_decoupling_refs),
         ]
         lines.append("| " + " | ".join(_md(cell or "—") for cell in cells) + " |")
     lines.extend(["", "## 时钟与晶振", ""])

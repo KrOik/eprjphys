@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.mcp.schemas.common import (
     BoardSourceMixin,
     IndexedBoardSourceMixin,
@@ -334,6 +335,13 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
     include_power_in_query: bool = Field(
         default=False,
         description="Allow path walk across power rails.",
+    )
+    decap_proximity_mm: float = Field(
+        default=DEFAULT_DECAP_PROXIMITY_MM,
+        strict=True,
+        ge=0.5,
+        le=100,
+        description="Local decoupling radius, mm between component centers.",
     )
 
 

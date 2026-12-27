@@ -18,6 +18,7 @@ import mcp.types as types
 
 from eprjphys import pipeline
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.mcp.artifacts import ArtifactNotFoundError
 from eprjphys.mcp.context import PCB_PROBES_PROFILE, STANDARD_PROFILE, McpRuntimeContext
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
@@ -775,6 +776,8 @@ def handle_board_topology(
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     scope = f"board.topology:{req.view or 'summary'}:{req.domain or 'all'}"
+    if req.decap_proximity_mm != DEFAULT_DECAP_PROXIMITY_MM:
+        scope += f":{req.decap_proximity_mm}"
     offset = resolve_cursor_offset(req.cursor, req.offset, scope=scope)
     source = resolve_request_board_source(
         runtime,
@@ -799,6 +802,7 @@ def handle_board_topology(
         max_hops=req.max_hops,
         limit=req.limit,
         include_power_in_query=req.include_power_in_query,
+        decap_proximity_mm=req.decap_proximity_mm,
         response_detail=req.response_detail,
     )
     if board is not None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from .query_index import compact_titles, finish_page, table_page
-from .topology import BoardTopology, topology_view
+from .topology import DEFAULT_DECAP_PROXIMITY_MM, BoardTopology, topology_view
 
 TOPOLOGY_VIEWS = ("devices", "rails", "clocks", "edges", "paths")
 _PATH_LIMIT = 200
@@ -22,9 +22,18 @@ def _rows(graph, view, queried, **paging):
     if view == "devices":
         items = graph.nodes
         columns = "refdes category model layer x_mm y_mm"
+        # Preserve the six default positional columns used by existing consumers.
+        include_local = graph.decap_proximity_mm != DEFAULT_DECAP_PROXIMITY_MM or (
+            "local_decouplers" in (paging.get("projection") or ())
+        )
+        if include_local:
+            columns += " local_decouplers"
 
         def row(n):
-            return [n.refdes, n.category_zh, n.model or n.value, n.layer, n.x_mm, n.y_mm]
+            cells = [n.refdes, n.category_zh, n.model or n.value, n.layer, n.x_mm, n.y_mm]
+            if include_local:
+                cells.append(len(n.local_decoupling_refs) if n.x_mm is not None else None)
+            return cells
     elif view == "rails":
         items = graph.power_tree
         columns = "rail_net nominal_voltage_v parent_rail_net feeder_ref loads decouplers"
@@ -136,6 +145,7 @@ def topology_response(
     header = dict(
         project_name=graph.project_name,
         source_kind=graph.source_kind,
+        decap_proximity_mm=graph.decap_proximity_mm,
         summary=graph.summary.copy(),
         warning_count=len(graph.parse_warnings),
     )

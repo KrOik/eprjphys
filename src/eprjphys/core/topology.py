@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 SCHEMA_VERSION = "eprjphys/topology/v1"
 DOMAINS = ("all", "data", "power", "clock")
+DEFAULT_DECAP_PROXIMITY_MM = 10.0
 NodeKind = Literal[
     "connector",
     "power_converter",
@@ -57,6 +58,13 @@ PortDirection = Literal[
     "input", "output", "bidirectional", "power_in", "power_out", "ground", "passive"
 ]
 Domain = Literal["power", "clock", "data"]
+
+
+def validate_decap_proximity_mm(value: object) -> float:
+    """Normalize before looking up a cached graph or testing PCB distances."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.5 <= value <= 100:
+        raise ValueError("decap_proximity_mm must be between 0.5 and 100 mm.")
+    return float(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +101,7 @@ class TopologyNode:
     part_name: str
     description: str
     package: str
+    same_page_decoupling_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +199,7 @@ class BoardTopology:
     query_paths: tuple[CascadePath, ...] = ()
     schema_version: str = SCHEMA_VERSION
     content_hash: str = ""
+    decap_proximity_mm: float = DEFAULT_DECAP_PROXIMITY_MM
 
     def to_canonical_dict(self) -> dict[str, Any]:
         return json.loads(_json(self))
@@ -875,8 +885,10 @@ def refine_draft_boundaries(
     return parts
 
 
-def _nodes(parts, classes, mates, shunts, power, indicator_legs):
+def _nodes(parts, classes, mates, shunts, power, indicator_legs, decap_proximity_mm):
     drivers = {(s.feeder_ref, s.rail_net) for s in power}
+    # Allow for coordinate round-off when a mil conversion lands on the boundary.
+    radius_sq = (decap_proximity_mm + 1e-9) ** 2
     nodes = []
     terminals = defaultdict(list)
     for c in parts.values():
@@ -892,6 +904,7 @@ def _nodes(parts, classes, mates, shunts, power, indicator_legs):
         }
         ports = defaultdict(list)
         local = set()
+        same_page = set()
         for p in c.pins:
             if not p.net:
                 continue
@@ -916,12 +929,13 @@ def _nodes(parts, classes, mates, shunts, power, indicator_legs):
                     if location and other:
                         if (location.x_mm - other.x_mm) ** 2 + (
                             location.y_mm - other.y_mm
-                        ) ** 2 <= 100:
+                        ) ** 2 <= radius_sq:
                             local.add(ref)
                     elif p.page_title and any(
                         k.page_title == p.page_title for k in parts[ref].pins
                     ):
-                        local.add(ref)
+                        # A schematic page alone cannot establish a distance in mm.
+                        same_page.add(ref)
             else:
                 direction = signal_direction(c, p)
                 group = bus_group(p.net, p.pin_name, mates)
@@ -964,6 +978,7 @@ def _nodes(parts, classes, mates, shunts, power, indicator_legs):
                 c.device.get("part_name", ""),
                 c.device.get("description", ""),
                 c.device.get("package", ""),
+                ordered(same_page),
             )
         )
     return tuple(nodes), terminals
@@ -1132,14 +1147,21 @@ def _clock_branches(parts, edges):
 
 
 def extract_board_topology(
-    pinout: ProjectPinNetlist, board: BoardGeometry | None = None, intent: PowerIntent | None = None
+    pinout: ProjectPinNetlist,
+    board: BoardGeometry | None = None,
+    intent: PowerIntent | None = None,
+    *,
+    decap_proximity_mm: float = DEFAULT_DECAP_PROXIMITY_MM,
 ) -> BoardTopology:
+    decap_proximity_mm = validate_decap_proximity_mm(decap_proximity_mm)
     parts = fuse_parts(pinout, board)
     classes, mates = _classify(parts, board, intent)
     signals, supply, shunts = _channels(parts, classes)
     indicator_legs = _indicator_legs(parts, classes, shunts)
     power, feeds = _power_tree(parts, classes, supply, shunts, intent, indicator_legs)
-    nodes, terminals = _nodes(parts, classes, mates, shunts, power, indicator_legs)
+    nodes, terminals = _nodes(
+        parts, classes, mates, shunts, power, indicator_legs, decap_proximity_mm
+    )
     edges = []
 
     def connect(domain, a, b, bidir, label, nets, pairs, series):
@@ -1211,5 +1233,6 @@ def extract_board_topology(
         tuple(paths),
         directory,
         pinout.parse_warnings,
+        decap_proximity_mm=decap_proximity_mm,
     )
     return replace(topo, content_hash=hashlib.sha256(_json(topo).encode()).hexdigest())

@@ -21,6 +21,36 @@
     const exports = { md:'Md', csv:'Csv', json:'Json' };
     const request = (payload, opts) => bridgeRequest('/api/v1/topology/extract', 'POST', payload, Object.assign({ timeoutMs:60000 }, opts || {}));
     const passSeries = () => $('chkTopoPassSeries').checked;
+    const defaultRadiusMm = 10;
+    let findAfterExtract = false, pendingFind = null;
+
+    function radiusMm() {
+      const field = /** @type {HTMLInputElement} */ ($('topoDecapRadiusMm'));
+      if (field?.validity?.badInput) return NaN;
+      return field?.value?.trim() ? Number(field.value) : defaultRadiusMm;
+    }
+    function radiusChanged() {
+      return radiusMm() !== (data?.decap_proximity_mm ?? defaultRadiusMm);
+    }
+    function updateExport() {
+      const btn = $('btnTopoExport');
+      if (!btn) return;
+      const waiting = extracting || pendingFind === generation;
+      const changed = radiusChanged();
+      btn.disabled = !data || waiting || changed;
+      btn.title = !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
+        waiting ? '拓扑解析与寻路完成后可导出' : changed ? '请按新的去耦邻近半径重新解析' :
+          '导出拓扑报告（Markdown / CSV / JSON）';
+      btn.setAttribute('aria-label', btn.disabled ? btn.title : '导出拓扑报告');
+    }
+    function setExtracting(active) {
+      extracting = active;
+      $('btnTopoExtract').disabled = active;
+      const field = /** @type {HTMLInputElement} */ ($('topoDecapRadiusMm'));
+      if (field) field.disabled = active;
+      if (!active) findAfterExtract = false;
+      updateExport();
+    }
 
     function metrics() {
       const s = data && data.summary;
@@ -124,7 +154,12 @@
             html += '<details><summary>器件属性</summary>' + list([n.description,n.footprint,n.symbol].filter(Boolean)) + '</details>';
           }
           const ports = [...n.input_ports,...n.output_ports,...n.bidir_ports,...n.power_ports];
-          html += '<div class="topo-note">附近去耦 ' + list(n.local_decoupling_refs) + '</div>' +
+          const nearby = n.local_decoupling_refs || [];
+          const radius = data.decap_proximity_mm ?? defaultRadiusMm;
+          html += '<div class="topo-note">附近去耦（中心距 ≤ ' + esc(String(radius)) + ' mm）· ' +
+            (n.x_mm == null || n.y_mm == null ? '缺少 PCB 坐标' : nearby.length + ' 颗 ' + list(nearby)) + '</div>' +
+            (n.same_page_decoupling_refs?.length
+              ? '<div class="topo-note">同页候选（缺坐标，未计入附近去耦）' + list(n.same_page_decoupling_refs) + '</div>' : '') +
             '<table><thead><tr><th>方向</th><th>引脚</th><th>网络</th></tr></thead><tbody>' +
             ports.map(p => '<tr><td>' + esc(directions[p.direction]) + '</td><td>' + esc(p.pin_number+' '+p.pin_name) +
               '</td><td>' + esc(p.net) + '</td></tr>').join('') + '</tbody></table>';
@@ -198,6 +233,7 @@
         const parts = [query.from_ref + ' → ' + query.to_ref, '≤' + query.max_hops + ' 跳', results.length + ' 条通路'];
         if (query.net_filter) parts.push('网络 ' + query.net_filter);
         if (query.include_power_in_query) parts.push('含电源');
+        if (source?.decap_proximity_mm != null) parts.push('去耦半径 ' + source.decap_proximity_mm + ' mm');
         el.textContent = parts.join(' · ');
       } else {
         const from = ($('topoFromSelect')?.value || '').trim();
@@ -239,12 +275,7 @@
       $('topoListTitle').textContent = directory ? '器件目录' : domains[mode];
       $('btnTopoDirectory').textContent = directory ? '返回通路' : '器件目录';
       $('btnTopoDirectory').setAttribute('aria-pressed',String(directory));
-      const btnExport = $('btnTopoExport');
-      if (btnExport) {
-        btnExport.disabled = !data;
-        btnExport.title = data ? '导出拓扑报告（Markdown / CSV / JSON）' : '请先点击「解析板级拓扑」生成拓扑后再导出';
-        btnExport.setAttribute('aria-label', data ? '导出拓扑报告' : '导出拓扑（请先解析板级拓扑）');
-      }
+      updateExport();
       const badge = $('railBadgeTopology');
       badge.textContent = data ? String(data.nodes.length) : '';
       badge.className = 'eds-rail-badge' + (data ? ' show info' : '');
@@ -328,15 +359,14 @@
     function invalidate() {
       integrityCache = null;
       generation++;
-      extracting = false;
       data = source = query = null;
+      setExtracting(false);
       center = '';
       layers.load({edges:[],power_tree:[]});
       graph.setRoles(null);
       graph.setTopology(null);
       results = [];
       $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
-      $('btnTopoExtract').disabled = false;
       $('btnTopoExtract').textContent = '解析板级拓扑';
       $('topoFromSelect').value = $('topoSearchInput').value = '';
       $('topoStarts').innerHTML = $('topoToSelect').innerHTML = '';
@@ -351,28 +381,32 @@
     function markStale() {
       integrityCache = null;
       generation++;
-      if (extracting) {
-        extracting = false;
-        const btn = $('btnTopoExtract');
-        if (btn) btn.disabled = false;
-      }
+      setExtracting(false);
       if (data && $('topoSource')) {
         $('topoSource').textContent = '⚠ 画布已变更 · 显示上次拓扑结果（同步 PCB 后可重新解析）';
       }
     }
     async function extract(opts) {
       if (extracting) return;
-      extracting = true;
+      const radius = radiusMm();
+      if (!Number.isFinite(radius) || radius < 0.5 || radius > 100) {
+        updateExport();
+        showBanner('去耦邻近半径范围为 0.5 至 100 mm。', 'warn');
+        return;
+      }
+      const keepEndpoints = opts?.radiusOnly && data && currentToken === state.boardToken;
+      setExtracting(true);
+      findAfterExtract = Boolean(opts?.find ||
+        (keepEndpoints && mode === 'query' && (query || pendingFind === generation)));
+      let success = false;
       const ticket = ++generation;
-      const btnExtract = $('btnTopoExtract');
-      if (btnExtract) btnExtract.disabled = true;
       let endPerfTask = () => {};
       try {
         const o = opts && typeof opts === 'object' ? opts : {};
         const guard = await PerformanceGuard.confirmBeforeSolve({
           taskLabel: '板级拓扑提取',
           triggerSource: o.triggerSource || 'manual',
-          onResume: () => extract({ triggerSource: 'manual' }),
+          onResume: () => extract({ ...o, triggerSource: 'manual' }),
         });
         if (ticket !== generation) return;
         if (!guard.allowed) {
@@ -389,20 +423,20 @@
           if (live) input.eda_netlist = live;
         }
         if (token) input.board_token = token;
-        const decapRadEl = /** @type {HTMLInputElement} */ ($('topoDecapRadiusMm'));
-        if (decapRadEl && String(decapRadEl.value || '').trim() !== '') {
-          const rad = Number(decapRadEl.value);
-          if (Number.isFinite(rad) && rad > 0) input.decap_proximity_mm = rad;
-        }
+        if (radius !== defaultRadiusMm) input.decap_proximity_mm = radius;
         if (!token && !input.eda_netlist) throw new Error('请先同步当前 PCB 或打开本地工程。');
         const reply = await request(
           PerformanceGuard.applyPayload(Object.assign({}, input), guard),
           PerformanceGuard.mergeRequestOptions({ timeoutMs:60000 }, guard)
         );
         if (ticket !== generation || token !== state.boardToken) return;
+        if ((reply.decap_proximity_mm ?? defaultRadiusMm) !== radius) {
+          $('topoSource').textContent = '求解引擎未确认所选去耦邻近半径，请更新引擎后重新解析。';
+          return;
+        }
         data = reply;
         graph.setTopology(data);
-        if (token && read === state.boardReadVersion && intent === state.intentData) {
+        if (token && input.decap_proximity_mm == null && read === state.boardReadVersion && intent === state.intentData) {
           cacheTopology(token, read, intent, Promise.resolve(data));
         }
         center = '';
@@ -426,11 +460,13 @@
           .map(([name,count]) => '<option value="'+esc(name)+'">'+esc(name)+' ('+count+')</option>').join('');
         const option = v => '<option value="'+esc(v)+'">'+esc(v)+'</option>';
         $('topoStarts').innerHTML = refs.concat(Object.keys(data.net_directory).filter(n => data.net_directory[n].net_class !== 'ground')).map(option).join('');
+        const previousTo = keepEndpoints && $('topoToSelect').value;
         $('topoToSelect').innerHTML = data.nodes.map(n => '<option value="'+esc(n.refdes)+'">'+esc(n.refdes+' · '+n.category_zh)+'</option>').join('');
         const chain = data.data_paths[0]?.node_chain || refs;
-        $('topoFromSelect').value = chain[0] || '';
-        $('topoToSelect').value = chain[chain.length-1] || '';
+        if (!keepEndpoints) $('topoFromSelect').value = chain[0] || '';
+        $('topoToSelect').value = previousTo && refs.includes(previousTo) ? previousTo : chain[chain.length-1] || '';
         render();
+        success = true;
       } catch (err) {
         if (ticket === generation) {
           const info = typeof normalizeError === 'function' ? normalizeError(err, '拓扑解析失败') : null;
@@ -439,15 +475,22 @@
       } finally {
         endPerfTask();
         if (ticket === generation) {
-          extracting = false;
-          if (btnExtract) btnExtract.disabled = false;
+          const rerun = success && findAfterExtract && mode === 'query';
+          setExtracting(false);
+          if (rerun && $('topoFromSelect').value.trim() && $('topoToSelect').value) find();
         }
       }
     }
     async function find() {
       if (!data) return;
-      if ($('btnTopoExtract').disabled) return;
+      if (extracting) {
+        findAfterExtract = true;
+        return;
+      }
+      if (radiusChanged()) return extract({radiusOnly:true, find:true});
       const ticket = ++generation;
+      pendingFind = ticket;
+      updateExport();
       const limitRaw = /** @type {HTMLInputElement} */ ($('topoQueryLimit')) ? Math.round(Number(/** @type {HTMLInputElement} */ ($('topoQueryLimit')).value)) : 50;
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
       const netFilter = /** @type {HTMLInputElement} */ ($('topoQueryNetFilter')) ? String(/** @type {HTMLInputElement} */ ($('topoQueryNetFilter')).value || '').trim() : '';
@@ -469,10 +512,17 @@
         query = params;
         results = reply.query_paths;
         render();
-      } catch (err) { showErrorBanner(err,'寻路失败'); }
+      } catch (err) {
+        if (ticket === generation) showErrorBanner(err,'寻路失败');
+      } finally {
+        if (pendingFind === ticket) {
+          pendingFind = null;
+          updateExport();
+        }
+      }
     }
     async function download(ext) {
-      if (!data) return;
+      if (!data || extracting || pendingFind === generation || radiusChanged()) return;
       try {
         const reply = await request({ ...source, ...(mode === 'query' ? query : {domain:mode}),
           pass_series:passSeries(), export_format:ext });
@@ -752,7 +802,7 @@
         extraWrap.innerHTML =
           '<label class="field-group"><span>返回条数</span><input id="topoQueryLimit" class="num-input" type="number" min="1" max="200" step="1" value="50" style="width:54px;" aria-label="最大返回条数" /></label>' +
           '<label class="field-group"><span>网络筛选</span><input id="topoQueryNetFilter" class="num-input" type="text" placeholder="可选网络名" style="width:96px;" aria-label="寻路网络筛选" /></label>' +
-          '<label class="field-group"><span>去耦邻近半径(mm)</span><input id="topoDecapRadiusMm" class="num-input" type="number" min="0.5" max="100" step="0.5" placeholder="默认" style="width:58px;" aria-label="去耦邻近半径毫米" /></label>';
+          '<label class="field-group" title="以器件中心距筛选同一供电网络的附近去耦。留空为 10 mm，不改变电源轨去耦总数。"><span>去耦邻近半径(mm)</span><input id="topoDecapRadiusMm" class="num-input" type="number" min="0.5" max="100" step="any" placeholder="10" style="width:58px;" aria-label="去耦邻近半径毫米" /></label>';
         const collapseBtn = $('btnTopoQueryCollapse');
         if (collapseBtn && collapseBtn.parentNode === qForm) {
           qForm.insertBefore(extraWrap, collapseBtn);
@@ -766,8 +816,9 @@
         };
         $('topoQueryLimit').addEventListener('change', rerunQueryIfActive);
         $('topoQueryNetFilter').addEventListener('change', rerunQueryIfActive);
+        $('topoDecapRadiusMm').addEventListener('input', updateExport);
         $('topoDecapRadiusMm').addEventListener('change', () => {
-          if (data && !$('btnTopoExtract').disabled) extract();
+          if (data && radiusChanged()) extract({radiusOnly:true});
         });
       }
       $('topoQuery').addEventListener('submit',ev => { ev.preventDefault(); find(); });

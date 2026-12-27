@@ -15,7 +15,7 @@ from eprjphys.adapters.pcb_documents import PCBSource, load_document, pcb_docume
 from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pinout import ProjectPinNetlist
-from eprjphys.core.topology import BoardTopology, extract_board_topology
+from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM, BoardTopology, extract_board_topology
 
 _JLC_CONTAINER_SUFFIXES: frozenset[str] = frozenset({".epro2", ".eprj3", ".zip", ".epru", ".epcb2"})
 _SCHEMATIC_ONLY_SUFFIXES: frozenset[str] = frozenset({".json", ".esch2", ".esch"})
@@ -199,5 +199,7 @@ def merge_device_attributes(
     )
 
 
-def load_project_topology(path: Path) -> BoardTopology:
-    return extract_board_topology(*topology_sources(path))
+def load_project_topology(
+    path: Path, *, decap_proximity_mm: float = DEFAULT_DECAP_PROXIMITY_MM
+) -> BoardTopology:
+    return extract_board_topology(*topology_sources(path), decap_proximity_mm=decap_proximity_mm)

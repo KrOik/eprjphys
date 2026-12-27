@@ -23,6 +23,7 @@ from eprjphys.core.payload import (
 from eprjphys.core.query_index import finish_page, search_text, table_page
 from eprjphys.core.stackup_presets import list_stackup_presets
 from eprjphys.core.telemetry import get_telemetry_tracker
+from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.core.topology_index import select_topology, topology_response
 from eprjphys.mcp.compact_views import compact_probe
 from eprjphys.mcp.project_cache import Project, read_project
@@ -472,11 +473,12 @@ def run_board_topology(
     max_hops: int = 6,
     limit: int = 20,
     include_power_in_query: bool = False,
+    decap_proximity_mm: float = DEFAULT_DECAP_PROXIMITY_MM,
     response_detail: str = "compact",
 ) -> tuple[dict[str, Any], Project, BoardGeometry | None]:
     """Extract power tree, clock tree, data-flow cascades, or paginated topology views."""
     resolved_proj = project.select(pcb_index) if project else read_project(board_path, pcb_index)
-    graph, board = resolved_proj.topology
+    graph, board = resolved_proj.topology_for_radius(decap_proximity_mm)
 
     params: dict[str, Any] = {
         "max_hops": int(max_hops),
