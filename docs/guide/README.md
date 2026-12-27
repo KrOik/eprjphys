@@ -64,9 +64,9 @@ hero:
 
 [8.1 查看电源树](/interface/power-intent) · [8.2 设置供电端](/interface/roles) · [8.3 配置负载](/interface/load) · [8.4 器件发热功耗](/interface/heat) · [8.5 供电配置文件](/interface/yaml) · [8.6 折算电流表](/interface/current)
 
-### 九、引脚连接表
+### 九、引脚连接表与板卡导出
 
-[9.1 预览引脚连接](/interface/pinout-modal) · [9.2 导出 CSV](/interface/csv) · [9.3 导出 JSON](/interface/json)
+[9.1 预览引脚连接](/interface/pinout-modal) · [9.2 导出 CSV](/interface/csv) · [9.3 导出 JSON](/interface/json) · [9.4 导出 3D 模型](/interface/export-3d) · [9.5 导出顶板与背板图纸](/interface/panel-drawing)
 
 <span id="三、规则与偏好配置"></span>
 

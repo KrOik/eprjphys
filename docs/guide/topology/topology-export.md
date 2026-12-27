@@ -4,11 +4,9 @@
 
 ## 25.4.1 功能概述 {#功能简介}
 
-完成板级拓扑解析或定向通路寻路后，板级拓扑工作台顶栏提供 **「导出 ▾」** 多格式报告导出菜单，支持将当前激活视图的数据结构离线保存为 **Markdown**、**CSV** 或 **JSON** 文件。同时，本地命令行工具（CLI）也支持在不打开图形界面的情况下对 `.epro2` 板文件批量提取并导出同构拓扑报告。
+在内置的**立创·地阔星 STM32F103C8T6 示例板**上完成 [USB1 到 U1 的定向寻路](view-pathfinding.md#操作步骤)，保留当前视图，点击右上角的 **「导出 ▾」**。同一条 USB 通路可以用 Markdown 评审、用 CSV 筛选，也可以用 JSON 核对逐跳引脚。
 
-![板级拓扑顶栏多格式导出菜单与工作台界面](../assets/topology/filters-directory-export.png)
-
-> 图中标出：`①` 顶栏右上角展开的「导出 ▾」菜单（含 Markdown / CSV / JSON 三项）、`②` 右侧器件目录与通路列表、`③` 选中对象详情、`④` 底栏统计指标。
+![地阔星示例板 USB1 到 U1 查询完成后展开导出菜单](../assets/topology/dikouxing-one-export.png)
 
 ## 25.4.2 功能入口 {#功能入口}
 
@@ -23,33 +21,28 @@
 
 ### 25.4.3.1 按目标作用域切换拓扑视图 {#按目标作用域切换拓扑视图}
 
-1. 在点击导出前，先在板级拓扑工作台顶部视图栏确认本次拟导出的视图作用域：
-   - 选中 **「全板总览」**：导出整板全部功能域的核心器件、电源轨、时钟分支与数据流级联通路；
-   - 选中 **「电源树」**、**「数据流级联」** 或 **「时钟与晶振」**：仅按当前专项视图对应的单一电路域过滤导出数据；
-   - 选中 **「通路寻路」**（且已执行查找）：仅导出当前起终点寻路参数与检索出的候选可达路径明细。
+1. 进入「通路寻路」，将起点设为 `USB1`、终点设为 `U1`，最多选 `4` 跳，返回条数设为 `10`，不勾选「包含电源」。
+2. 点击「查找通路」，确认右侧出现 `USB1 → U1`，详情中列出并联元件 `R11`。
+3. 保持当前视图，点击右上角 **「导出 ▾」**。每选一次格式会下载一个文件，要保存三种格式就分别打开菜单选择三次。
 
-![顶栏导出下拉菜单三格式选项特写](../assets/topology/filters-directory-export-step-action.png)
-
-> 图中标出：`①` 顶栏「导出 ▾」下拉菜单中的 `Markdown`、`CSV`、`JSON` 三个格式选项、`②` 右侧目录计数、`③` 当前工程器件列表。
+![导出菜单中的 Markdown、CSV 和 JSON](../assets/topology/dikouxing-menu-detail.png)
 
 ### 25.4.3.2 选择目标格式导出本地文件 {#选择目标格式导出本地文件}
 
-1. 点击工作台顶栏右上角的 **「导出 ▾」** 按钮展开格式菜单。
-2. 按文档归档或数据处理需求点击目标格式：
-   - 点击 **「Markdown」**：下载 `.md` 结构化可读报告，包含工程元信息、统计摘要表、分级电源轨、时钟分支及逐跳通路串并联元件清单；
-   - 点击 **「CSV」**：下载 `.csv` 逗号分隔表格文件，便于在电子表格软件中按列筛选、排序与比对器件位号、网络名及串并联件；
-   - 点击 **「JSON」**：下载 `.json` 完整拓扑数据树，保留节点属性、引脚端口方向、电源树层级、时钟树及边连接矩阵。
+| 下载文件 | 打开后如何核对 |
+| --- | --- |
+| `board_topology.md` | 找到「寻路结果」，核对 `USB1 → U1` 共 3 颗器件、串联 0 颗、并联 1 颗。报告还保留全板摘要与数据通路。 |
+| `board_topology.csv` | 按 `chain` 筛选 `USB1 → U1`，检查 `nets` 中的两条 USB 数据线与 `shunt_refs` 中的 `R11`。表中也包含其他通路及连接边，按 `path_id` 区分记录。 |
+| `board_topology.json` | 在 `query_paths` 中查找 `node_chain` 为 `["USB1", "U1"]` 的记录，展开 `hops` 查看逐跳网络和引脚对。 |
 
 ### 25.4.3.3 批量导出报告 {#使用-cli-命令行批量导出多格式拓扑报告}
 
 在持续集成流水线或本地批处理终端中，可通过单条 CLI 命令同时输出三种格式的报告文件：
 
 ```powershell
-# 提取全板拓扑并同时写出 Markdown、CSV 与 JSON 报告
-eprjphys board topology daplink.epro2 --domain all --out-md topo.md --out-csv topo.csv --out-json topo.json
+# 查询 USB1 到 U1 的通路并同时写出 Markdown、CSV 与 JSON 报告
+eprjphys board topology eprjphys_demo.epro2 --from-ref USB1 --to-ref U1 --max-hops 4 --limit 10 --out-md topo.md --out-csv topo.csv --out-json topo.json
 
-# 仅针对器件目录视图导出 CSV 清单供 BOM 核对
-eprjphys board topology daplink.epro2 --view devices --out-csv topo-devices.csv
 ```
 
 ## 25.4.4 参数说明 {#参数与界面说明}
@@ -60,7 +53,7 @@ eprjphys board topology daplink.epro2 --view devices --out-csv topo-devices.csv
 | --- | --- | --- | --- |
 | **Markdown** | `.md` | 工程名、数据来源、核心统计、电源轨层级表、数据通路与串并联位号摘要 | 嵌入硬件设计评审纪要、Git PR 描述或架构说明文档 |
 | **CSV** | `.csv` | 按视图扁平化的行记录（器件位号/类目/立创编号，或链路起点/终点/网络/串并联位号） | 导入 Excel / 表格工具做接口逐项打勾签核与 BOM 交叉校验 |
-| **JSON** | `.json` | `devices`、`ports`、`power_rails`、`clock_branches`、`data_paths`、`warnings` 等完整树 | Python 自动化检查脚本、自定义网表比对与第三方 PLM 归档 |
+| **JSON** | `.json` | `nodes`、`edges`、`power_tree`、`clock_tree`、`data_paths`、`query_paths`、`parse_warnings` 等完整树 | Python 自动化检查脚本、自定义网表比对与第三方 PLM 归档 |
 
 ### 25.4.4.2 视图状态与导出数据集映射关系 {#视图状态与导出数据集映射关系}
 
@@ -70,14 +63,14 @@ eprjphys board topology daplink.epro2 --view devices --out-csv topo-devices.csv
 | **电源树** | 电源域关联器件 + 分级电源轨列表（含电感/磁珠、保护、去耦、负载清单） |
 | **数据流级联** | 数据域关联器件 + 端到端数据通路列表（含逐跳网络与串并联元件） |
 | **时钟与晶振** | 时钟源与受控芯片 + 时钟分支列表（含时钟网络、负载电容、阻尼电阻） |
-| **通路寻路** | 当前寻路表单起终点约束 + 匹配的候选可达路径逐跳明细 |
+| **通路寻路** | 已执行的查询结果和全板上下文，仅读取候选通路时使用 JSON 的 `query_paths` |
 
 ## 25.4.5 结果解读 {#结果解读与导出联动}
 
 - **隐式水印配置联动**：当在 [导出隐式水印配置](../rules/telemetry-and-watermark.md) 中启用了导出水印策略时，导出的结构化报告会按全局合规配置附带相应的溯源元信息标识。
 - **结果分析与配置建议**：
   - **原理图冻结基线留存**：在原理图评审冻结与转入 PCB 布局前，建议在「全板总览」下导出一份 `Markdown` 与 `JSON` 拓扑报告存入版本库，作为后续 [BOM 与网表差异对比](../review/tab-bom-netlist.md) 的架构参考基线；
-  - **核查 JSON / Markdown 末尾解析告警**：导出的报告中包含 `warnings`（解析详情告警）段落；若报告中记录了未识别供电来源或孤立功能引脚，建议在投板签核前对照原理图逐条复核确认。
+  - **核查 JSON / Markdown 末尾解析告警**：导出的JSON 中的 `parse_warnings` 列出解析提示；若报告中记录了未识别供电来源或孤立功能引脚，建议在投板签核前对照原理图逐条复核确认。
 
 ## 25.4.6 常见问题 {#注意事项与常见问题}
 
