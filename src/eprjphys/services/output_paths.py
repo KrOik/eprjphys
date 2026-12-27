@@ -22,8 +22,16 @@ def staged_output(path: Path) -> Iterator[Path]:
         yield staged
         if staged.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
-            with staged.open("rb") as source, path.open("xb") as target:
-                shutil.copyfileobj(source, target)
+            # Copy on the destination filesystem before publishing. Readers never
+            # observe a partial export, and a competing creator must always win.
+            with tempfile.TemporaryDirectory(prefix=".eprjphys-", dir=path.parent) as local:
+                ready = Path(local) / "export"
+                with staged.open("rb") as source, ready.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                if os.name == "nt":
+                    os.rename(ready, path)  # Windows rename refuses an existing destination.
+                else:
+                    os.link(ready, path)  # Atomic create-if-absent (not replace).
 
 
 def check_output_root(resolved: Path, allowed_roots: tuple[Path, ...] | None) -> Path:

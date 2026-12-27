@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from eprjphys.core.file_lock import sidecar_write_lock
 from eprjphys.vcs.store_errors import (
     LOCKS_SCHEMA_VERSION,
     LockConflictError,
@@ -73,49 +74,51 @@ class _HardwareRepoLocksMixin:
 
         norm_target = self._normalize_target(target)
         norm_scope = scope.strip() or "board"
-        now = _utc_now()
-        locks = self._read_locks_raw()
+        with sidecar_write_lock(self.locks_file):
+            now = _utc_now()
+            locks = self._read_locks_raw()
 
-        remaining: list[dict[str, Any]] = []
-        stolen_from: str | None = None
-        for existing in locks:
-            expired = self._is_lock_expired(existing, now)
-            if existing.get("target") != norm_target:
-                remaining.append(existing)
-                continue
-            if expired:
-                continue
-            if not _scopes_conflict(str(existing.get("scope", "board")), norm_scope):
-                remaining.append(existing)
-                continue
-            if existing.get("owner") != clean_owner:
-                if not force:
-                    raise LockConflictError(
-                        f"Target {norm_target!r} is already locked by {existing.get('owner')!r} "
-                        f"until {existing.get('expires_at_utc')}.",
-                        lock=existing,
-                    )
-                stolen_from = str(existing.get("owner") or "")
-                continue
-            # Same owner renewing lock on same target/scope: replace with fresh lease.
+            remaining: list[dict[str, Any]] = []
+            stolen_from: str | None = None
+            for existing in locks:
+                expired = self._is_lock_expired(existing, now)
+                if existing.get("target") != norm_target:
+                    remaining.append(existing)
+                    continue
+                if expired:
+                    continue
+                if not _scopes_conflict(str(existing.get("scope", "board")), norm_scope):
+                    remaining.append(existing)
+                    continue
+                if existing.get("owner") != clean_owner:
+                    if not force:
+                        raise LockConflictError(
+                            f"Target {norm_target!r} is already locked by "
+                            f"{existing.get('owner')!r} "
+                            f"until {existing.get('expires_at_utc')}.",
+                            lock=existing,
+                        )
+                    stolen_from = str(existing.get("owner") or "")
+                    continue
+                # Same owner renewing lock on same target/scope: replace with fresh lease.
 
-        new_lock: dict[str, Any] = {
-            "lock_id": f"lock_{uuid.uuid4().hex[:16]}",
-            "target": norm_target,
-            "owner": clean_owner,
-            "scope": norm_scope,
-            "base_sha256": base_sha256,
-            "reason": reason.strip(),
-            "acquired_at_utc": _utc_iso(now),
-            "expires_at_utc": _utc_iso(now + timedelta(seconds=int(ttl_seconds))),
-            "ttl_seconds": int(ttl_seconds),
-        }
-        if stolen_from:
-            new_lock["stolen_from"] = stolen_from
+            new_lock: dict[str, Any] = {
+                "lock_id": f"lock_{uuid.uuid4().hex[:16]}",
+                "target": norm_target,
+                "owner": clean_owner,
+                "scope": norm_scope,
+                "base_sha256": base_sha256,
+                "reason": reason.strip(),
+                "acquired_at_utc": _utc_iso(now),
+                "expires_at_utc": _utc_iso(now + timedelta(seconds=int(ttl_seconds))),
+                "ttl_seconds": int(ttl_seconds),
+            }
+            if stolen_from:
+                new_lock["stolen_from"] = stolen_from
 
-        remaining.append(new_lock)
-        self._write_locks_raw(remaining)
-        return dict(new_lock)
+            remaining.append(new_lock)
+            self._write_locks_raw(remaining)
+            return dict(new_lock)
 
     def release_lock(
         self,
@@ -128,35 +131,36 @@ class _HardwareRepoLocksMixin:
         """Release a lock on *target* (or by *lock_id*). Returns released lock or `None`."""
         self._require_initialized()
         norm_target = self._normalize_target(target)
-        now = _utc_now()
-        locks = self._read_locks_raw()
+        with sidecar_write_lock(self.locks_file):
+            now = _utc_now()
+            locks = self._read_locks_raw()
 
-        released: dict[str, Any] | None = None
-        kept: list[dict[str, Any]] = []
-        for existing in locks:
-            is_target = existing.get("target") == norm_target
-            is_id_match = lock_id is not None and existing.get("lock_id") == lock_id
-            matched = is_id_match if lock_id is not None else is_target
-            if not matched or released is not None:
-                kept.append(existing)
-                continue
+            released: dict[str, Any] | None = None
+            kept: list[dict[str, Any]] = []
+            for existing in locks:
+                is_target = existing.get("target") == norm_target
+                is_id_match = lock_id is not None and existing.get("lock_id") == lock_id
+                matched = is_id_match if lock_id is not None else is_target
+                if not matched or released is not None:
+                    kept.append(existing)
+                    continue
 
-            if (
-                not force
-                and not self._is_lock_expired(existing, now)
-                and owner is not None
-                and existing.get("owner") != owner.strip()
-            ):
-                raise LockConflictError(
-                    f"Cannot release lock held by {existing.get('owner')!r} as {owner!r} "
-                    "without force=True.",
-                    lock=existing,
-                )
-            released = dict(existing)
+                if (
+                    not force
+                    and not self._is_lock_expired(existing, now)
+                    and owner is not None
+                    and existing.get("owner") != owner.strip()
+                ):
+                    raise LockConflictError(
+                        f"Cannot release lock held by {existing.get('owner')!r} as {owner!r} "
+                        "without force=True.",
+                        lock=existing,
+                    )
+                released = dict(existing)
 
-        if released is not None:
-            self._write_locks_raw(kept)
-        return released
+            if released is not None:
+                self._write_locks_raw(kept)
+            return released
 
     def list_locks(self, include_expired: bool = False) -> list[dict[str, Any]]:
         """Return active locks (or all locks when `include_expired=True`)."""

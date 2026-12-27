@@ -18,6 +18,10 @@ class JsonSnapshot:
     data: bytes
     codec: str = "plain"
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, bytes):
+            object.__setattr__(self, "data", bytes(memoryview(self.data)))
+
     def __len__(self) -> int:
         return len(self.data)
 

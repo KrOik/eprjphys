@@ -385,7 +385,9 @@ class BrokerLeaseManager:
                         cancelled.append(req)
 
             if peer.uncertain_request_id is not None:
-                self._uncertain_terms.pop(peer.uncertain_request_id, None)
+                for rid, (owner, _) in tuple(self._uncertain_terms.items()):
+                    if owner == client_id:
+                        del self._uncertain_terms[rid]
 
             if self._active_client_id == client_id:
                 self._active_client_id = None
@@ -720,7 +722,7 @@ class BrokerLeaseManager:
         ts = float(self._clock() if now is None else now)
 
         with self._lock:
-            if rid in self._pending:
+            if rid in self._pending or rid in self._uncertain_terms:
                 raise LeaseRoutingError(
                     "DUPLICATE_REQUEST_ID",
                     f"Request '{rid}' is already in flight.",
@@ -792,10 +794,7 @@ class BrokerLeaseManager:
                 cleared_uncertain = False
                 if peer is not None:
                     peer.last_seen_at = float(self._clock())
-                    if peer.uncertain_request_id == request_id:
-                        peer.uncertain_request_id = None
-                        self._uncertain_terms.pop(request_id, None)
-                        cleared_uncertain = True
+                    cleared_uncertain = self._clear_uncertain_locked(peer, request_id)
                 return CompletionOutcome(
                     accepted=True,
                     request_id=request_id,
@@ -817,10 +816,9 @@ class BrokerLeaseManager:
                         lease_term=lease_term,
                         reason="STALE_LEASE_FENCE",
                     )
-                self._uncertain_terms.pop(request_id, None)
                 peer = self._peers.get(client_id)
-                if peer is not None and peer.uncertain_request_id == request_id:
-                    peer.uncertain_request_id = None
+                if peer is not None:
+                    self._clear_uncertain_locked(peer, request_id)
                     peer.last_seen_at = float(self._clock())
                 return CompletionOutcome(
                     accepted=True,
@@ -853,17 +851,27 @@ class BrokerLeaseManager:
             self._uncertain_terms[request_id] = (pending.client_id, pending.lease_term)
             return True
 
+    def _clear_uncertain_locked(self, peer: PeerRecord, request_id: str) -> bool:
+        term = self._uncertain_terms.get(request_id)
+        if term is None or term[0] != peer.client_id:
+            return False
+        del self._uncertain_terms[request_id]
+        if peer.uncertain_request_id == request_id:
+            peer.uncertain_request_id = next(
+                (rid for rid, (owner, _) in self._uncertain_terms.items()
+                 if owner == peer.client_id),
+                None,
+            )
+        return True
+
     def clear_uncertain(self, client_id: str, *, request_id: str | None = None) -> bool:
         """Manually clear quarantine on a peer after operator/client reconciliation."""
         with self._lock:
             peer = self._peers.get(client_id)
             if peer is None or peer.uncertain_request_id is None:
                 return False
-            if request_id is not None and peer.uncertain_request_id != request_id:
-                return False
-            self._uncertain_terms.pop(peer.uncertain_request_id, None)
-            peer.uncertain_request_id = None
-            return True
+            rid = peer.uncertain_request_id if request_id is None else request_id
+            return self._clear_uncertain_locked(peer, rid)
 
     def verify_ownership(self, client_id: str, lease_term: int) -> bool:
         """Return True iff ``client_id`` currently holds active lease ``lease_term``."""

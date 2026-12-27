@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from eprjphys.core.file_lock import sidecar_write_lock as _lock_key_creation
+
 MAGIC_EPV1 = b"EPV1"
 NONCE_LEN = 24
 TAG_LEN = 32
@@ -50,28 +52,6 @@ def _read_local_key(path: Path) -> bytes:
         if os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o600:
             os.fchmod(source.fileno(), 0o600)
     return key
-
-
-@contextmanager
-def _lock_key_creation(path: Path):
-    # The sidecar stays in place: unlinking it while another starter is waiting
-    # would let a third process lock a different inode and replace the winner.
-    lock_path = path.with_name(path.name + ".lock")
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(lock_path, flags, 0o600)
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            # Windows permits locking a range extending beyond EOF.
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)  # Also releases the OS lock if a process exits abnormally.
 
 
 def load_or_create_local_vault_key(path: Path | str | None = None) -> bytes:

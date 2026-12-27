@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.envelope import canonical_json
+from eprjphys.core.file_lock import sidecar_write_lock
 from eprjphys.core.vault_crypto import (
     VaultDecryptionError,
     current_vault_key,
@@ -185,15 +186,19 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         if not self.head_file.is_file():
             _atomic_write_bytes(self.head_file, f"ref: refs/heads/{branch}\n".encode())
         if not self.locks_file.is_file():
-            _atomic_write_json(
-                self.locks_file,
-                {"schema_version": LOCKS_SCHEMA_VERSION, "locks": []},
-            )
+            with sidecar_write_lock(self.locks_file):
+                if not self.locks_file.is_file():
+                    _atomic_write_json(
+                        self.locks_file,
+                        {"schema_version": LOCKS_SCHEMA_VERSION, "locks": []},
+                    )
         if not self.experiments_file.is_file():
-            _atomic_write_json(
-                self.experiments_file,
-                {"schema_version": EXPERIMENTS_SCHEMA_VERSION, "experiments": []},
-            )
+            with sidecar_write_lock(self.experiments_file):
+                if not self.experiments_file.is_file():
+                    _atomic_write_json(
+                        self.experiments_file,
+                        {"schema_version": EXPERIMENTS_SCHEMA_VERSION, "experiments": []},
+                    )
         if not self.tag_meta_file.is_file():
             _atomic_write_json(self.tag_meta_file, {})
         if not self.ledger_file.is_file():
@@ -443,7 +448,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
     # Core VCS Operations: status, commit, log, branch, tag, checkout
     # ------------------------------------------------------------------
 
-    def status(self, board_path: str | Path) -> dict[str, Any]:
+    def status(self, board_path: str | Path, *, snapshot_out=None) -> dict[str, Any]:
         """Inspect read-only working board status relative to HEAD and active locks."""
         self._require_initialized()
         target = Path(board_path)
@@ -478,6 +483,8 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
 
         with materialized_board_path(target, vault_key=key) as source:
             snapshot = extract_board_snapshot(source)
+            if snapshot_out is not None:
+                snapshot_out.update(snapshot)
 
         if head_id is None:
             return {
@@ -530,6 +537,8 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         settings_blob: str | None = None,
         expected_source: str | None = None,
         editor_source_blob: str | None = None,
+        board=None,
+        precomputed_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Snapshot and commit a board revision into the content-addressed store."""
         self._require_initialized()
@@ -566,7 +575,10 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         # Strictly read-only extraction and CAS blob storage.
         key = self._encryption_key()
         with materialized_board_path(target, vault_key=key) as source:
-            snapshot = extract_board_snapshot(source)
+            snapshot = precomputed_snapshot
+            if snapshot is None or source.is_dir():
+                snapshot = (extract_board_snapshot(source) if board is None
+                            else extract_board_snapshot(source, board=board))
             if source.is_dir():
                 raw_bytes = _pack_directory_zip_bytes(source)
                 raw_kind = "directory_zip"
@@ -685,15 +697,16 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         # lock holder can continue editing and committing without releasing/re-acquiring.
         if matched_lock is not None:
             new_base_sha = snapshot["source_sha256"]
-            locks = self._read_locks_raw()
-            updated = False
-            for item in locks:
-                if item.get("lock_id") == matched_lock.get("lock_id"):
-                    item["base_sha256"] = new_base_sha
-                    updated = True
-                    break
-            if updated:
-                self._write_locks_raw(locks)
+            with sidecar_write_lock(self.locks_file):
+                locks = self._read_locks_raw()
+                updated = False
+                for item in locks:
+                    if item.get("lock_id") == matched_lock.get("lock_id"):
+                        item["base_sha256"] = new_base_sha
+                        updated = True
+                        break
+                if updated:
+                    self._write_locks_raw(locks)
 
         return commit_record
 
@@ -833,41 +846,42 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         if not ref_path.is_file() and branch != current:
             raise RefNotFoundError(branch, "branch does not exist")
 
-        if (self.config_file.parent / "editor-restore.json").exists() or any(
-            str(item.get("owner", "")).startswith("transaction-") for item in self.list_locks()
-        ):
-            raise VcsError(
-                "Finish the active hardware transaction before switching.",
-                error_code="VCS_TRANSACTION_BUSY",
-            )
-        now = _utc_now()
-        locks = self._read_locks_raw()
-        prev_heads: dict[str, str | None] = {}
-        for item in locks:
-            if not self._is_lock_expired(item, now):
-                tgt = str(item.get("target") or "")
-                if tgt and tgt not in prev_heads:
-                    prev_heads[tgt] = self._head_source_sha256_for_target(tgt)
-
-        _atomic_write_bytes(self.head_file, f"ref: refs/heads/{branch}\n".encode())
-
-        if prev_heads:
-            updated = False
+        with sidecar_write_lock(self.locks_file):
+            if (self.config_file.parent / "editor-restore.json").exists() or any(
+                str(item.get("owner", "")).startswith("transaction-") for item in self.list_locks()
+            ):
+                raise VcsError(
+                    "Finish the active hardware transaction before switching.",
+                    error_code="VCS_TRANSACTION_BUSY",
+                )
+            now = _utc_now()
+            locks = self._read_locks_raw()
+            prev_heads: dict[str, str | None] = {}
             for item in locks:
-                if self._is_lock_expired(item, now):
-                    continue
-                tgt = str(item.get("target") or "")
-                lock_base = item.get("base_sha256")
-                if not tgt or not lock_base:
-                    continue
-                prev_sha = prev_heads.get(tgt)
-                if prev_sha is None or lock_base == prev_sha:
-                    new_sha = self._head_source_sha256_for_target(tgt)
-                    if new_sha != lock_base:
-                        item["base_sha256"] = new_sha
-                        updated = True
-            if updated:
-                self._write_locks_raw(locks)
+                if not self._is_lock_expired(item, now):
+                    tgt = str(item.get("target") or "")
+                    if tgt and tgt not in prev_heads:
+                        prev_heads[tgt] = self._head_source_sha256_for_target(tgt)
+
+            _atomic_write_bytes(self.head_file, f"ref: refs/heads/{branch}\n".encode())
+
+            if prev_heads:
+                updated = False
+                for item in locks:
+                    if self._is_lock_expired(item, now):
+                        continue
+                    tgt = str(item.get("target") or "")
+                    lock_base = item.get("base_sha256")
+                    if not tgt or not lock_base:
+                        continue
+                    prev_sha = prev_heads.get(tgt)
+                    if prev_sha is None or lock_base == prev_sha:
+                        new_sha = self._head_source_sha256_for_target(tgt)
+                        if new_sha != lock_base:
+                            item["base_sha256"] = new_sha
+                            updated = True
+                if updated:
+                    self._write_locks_raw(locks)
 
         return {"branch": branch, "commit_id": self._read_ref_file(ref_path)}
 

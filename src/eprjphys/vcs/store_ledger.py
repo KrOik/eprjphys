@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.envelope import canonical_json
+from eprjphys.core.file_lock import sidecar_write_lock
 from eprjphys.vcs.store_errors import (
     EXPERIMENTS_SCHEMA_VERSION,
     RefNotFoundError,
@@ -153,9 +154,10 @@ class _HardwareRepoLedgerMixin:
             "metrics": dict(metrics),
             "notes": notes.strip(),
         }
-        experiments = self._read_experiments_raw()
-        experiments.append(record)
-        self._write_experiments_raw(experiments)
+        with sidecar_write_lock(self.experiments_file):
+            experiments = self._read_experiments_raw()
+            experiments.append(record)
+            self._write_experiments_raw(experiments)
         return dict(record)
 
     def list_experiments(self) -> list[dict[str, Any]]:

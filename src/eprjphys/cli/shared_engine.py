@@ -130,8 +130,10 @@ async def _call_via_daemon_http(
         trust_env=False,
     ) as client:
         lifecycle = cfg.base_url + "/api/v1/lifecycle/"
-        registration = await client.post(lifecycle + "register", json={"kind": "cli"}, timeout=10)
         try:
+            registration = await client.post(
+                lifecycle + "register", json={"kind": "cli"}, timeout=10
+            )
             registration.raise_for_status()
             lease = unpack(registration.json())
             if lease.get("ok") is not True or lease.get("instance_id") != instance:
@@ -160,7 +162,9 @@ async def _call_via_daemon_http(
                     raise ValueError("MCP artifact did not contain a JSON object.")
                 return full
         finally:
-            with contextlib.suppress(Exception):
+            # Registration may have taken effect even if its response was lost.
+            # Release only this invocation's unique lease, including on cancellation.
+            with _lazy("anyio").move_on_after(5, shield=True), contextlib.suppress(Exception):
                 await client.post(lifecycle + "release", json={"kind": "cli"}, timeout=5)
 
 

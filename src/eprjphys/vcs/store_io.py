@@ -68,8 +68,8 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
                     raise
                 time.sleep(delay)
         os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path is not None and tmp_path.exists():
+    except BaseException:
+        if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         raise
 
