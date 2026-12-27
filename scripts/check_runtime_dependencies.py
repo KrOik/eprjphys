@@ -20,14 +20,48 @@ from pathlib import Path
 from typing import Any
 
 # Explicit reverse-layer bans matching EprjPhys clean architecture:
-# core -> solvers / adapters -> patching -> report -> server -> mcp -> cli
+# core/formats -> solvers/adapters -> patching -> report/vcs -> orchestration -> server/mcp -> cli
 FORBIDDEN_LAYER_IMPORTS: dict[str, frozenset[str]] = {
-    "core": frozenset({"adapters", "solvers", "patching", "report", "server", "mcp", "cli"}),
-    "solvers": frozenset({"adapters", "patching", "report", "server", "mcp", "cli"}),
-    "adapters": frozenset({"solvers", "report", "server", "mcp", "cli"}),
-    "patching": frozenset({"report", "server", "mcp", "cli"}),
-    "report": frozenset({"server", "mcp", "cli"}),
-    "vcs": frozenset({"server", "mcp", "cli"}),
+    "core": frozenset(
+        {
+            "formats",
+            "adapters",
+            "solvers",
+            "patching",
+            "report",
+            "orchestration",
+            "services",
+            "server",
+            "mcp",
+            "cli",
+        }
+    ),
+    "formats": frozenset(
+        {
+            "adapters",
+            "solvers",
+            "patching",
+            "report",
+            "vcs",
+            "orchestration",
+            "services",
+            "server",
+            "mcp",
+            "cli",
+        }
+    ),
+    "solvers": frozenset(
+        {"adapters", "patching", "report", "orchestration", "services", "server", "mcp", "cli"}
+    ),
+    "adapters": frozenset(
+        {"solvers", "report", "vcs", "orchestration", "services", "server", "mcp", "cli"}
+    ),
+    "patching": frozenset({"report", "vcs", "orchestration", "services", "server", "mcp", "cli"}),
+    "report": frozenset({"orchestration", "services", "server", "mcp", "cli"}),
+    "vcs": frozenset({"orchestration", "services", "server", "mcp", "cli"}),
+    "orchestration": frozenset({"services", "server", "mcp", "cli"}),
+    "demo": frozenset({"services", "server", "mcp", "cli"}),
+    "services": frozenset({"cli"}),
     "server": frozenset({"mcp", "cli"}),
     "mcp": frozenset({"cli"}),
 }
