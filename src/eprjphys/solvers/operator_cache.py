@@ -202,19 +202,32 @@ class CachedDiscretization(BoardDiscretization):
         if not b_first and b_job is not None:
             return _await_build(b_job)
         try:
+            from .mesh_25d import _rasterize_board_copper_fill as _fast_copper_fill
             from .thermal_25d import _rasterize_board_copper_fill
 
             size = len(layer_names) * len(x_coords_mm) * len(y_coords_mm)
             with geometry_stage("solver.copper_ownership", size):
-                base_arr = _rasterize_board_copper_fill(
-                    self._snapshot,
-                    layer_names,
-                    x_coords_mm,
-                    y_coords_mm,
-                    dx_mm,
-                    dy_mm,
-                    None,
-                )
+                if _rasterize_board_copper_fill is _fast_copper_fill:
+                    base_arr = _fast_copper_fill(
+                        self._snapshot,
+                        layer_names,
+                        x_coords_mm,
+                        y_coords_mm,
+                        dx_mm,
+                        dy_mm,
+                        None,
+                        _poly_cache=self._geometry_index().polygon,
+                    )
+                else:
+                    base_arr = _rasterize_board_copper_fill(
+                        self._snapshot,
+                        layer_names,
+                        x_coords_mm,
+                        y_coords_mm,
+                        dx_mm,
+                        dy_mm,
+                        None,
+                    )
             base_arr.setflags(write=False)
             with self._ownership_lock:
                 self._base_fills[key] = base_arr

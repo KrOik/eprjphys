@@ -506,10 +506,26 @@ def rasterize_ownership(
 
     if polygons:
         labels, shapes = (np.asarray(a) for a in zip(*polygons, strict=True))
-        buffered = shapely.buffer(shapes, 1.0e-9, quad_segs=16)
+        n_coords = shapely.get_num_coordinates(shapes)
+        large = n_coords > 8192
+        buffered = np.empty(len(shapes), dtype=object)
+        large_idx = np.flatnonzero(large)
+        if len(large_idx):
+            # Private WKB clone so concurrent layer workers never share GEOS ptr_prepared.
+            buffered[large_idx] = shapely.from_wkb(shapely.to_wkb(shapes[large_idx]))
+        small_idx = np.flatnonzero(~large)
+        if len(small_idx):
+            buffered[small_idx] = shapely.buffer(shapes[small_idx], 1.0e-9, quad_segs=16)
         shapely.prepare(buffered)
         for ids, r, c in window_cells(*grid_windows(shapes, x, y, dx, dy)):
-            inside = shapely.contains_xy(buffered[ids], x[c], y[r])
+            px, py = x[c], y[r]
+            inside = shapely.contains_xy(buffered[ids], px, py)
+            if np.any(large):
+                rem = np.flatnonzero((~inside) & large[ids])
+                if len(rem):
+                    on_b = shapely.intersects_xy(buffered[ids[rem]], px[rem], py[rem])
+                    if np.any(on_b):
+                        inside[rem[on_b]] = True
             stamp(r[inside], c[inside], labels[ids[inside]])
     if traces:
         labels = np.asarray([net for net, _ in traces], dtype=np.int32)

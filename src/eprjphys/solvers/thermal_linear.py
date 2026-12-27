@@ -46,24 +46,33 @@ class GridFactor:
         cells[model.sec_all_nodes] = model.sec_all_cells
         y, x = np.divmod(cells, model.nx)
 
-        def order(ids):
-            xx, yy = x[ids], y[ids]
-            axis = xx if np.ptp(xx) >= np.ptp(yy) else yy
-            lo, hi = axis.min(), axis.max()
-            if hi - lo <= 4:
-                return ids[np.argsort(cells[ids])]
-            mid = (lo + hi) // 2
-            return np.concatenate(
-                (
-                    order(ids[axis < mid]),
-                    order(ids[axis > mid]),
-                    ids[axis == mid],
-                )
-            )
+        chunks: list[np.ndarray] = []
 
-        p = self.order = np.concatenate(
-            (order(np.flatnonzero(cells >= 0)), np.flatnonzero(cells < 0))
-        )
+        def emit_order(ids: np.ndarray) -> None:
+            if len(ids) == 0:
+                return
+            xx, yy = x[ids], y[ids]
+            x_lo, x_hi = int(xx.min()), int(xx.max())
+            y_lo, y_hi = int(yy.min()), int(yy.max())
+            if (x_hi - x_lo) >= (y_hi - y_lo):
+                axis, lo, hi = xx, x_lo, x_hi
+            else:
+                axis, lo, hi = yy, y_lo, y_hi
+            if hi - lo <= 4:
+                chunks.append(ids[np.argsort(cells[ids])])
+                return
+            mid = (lo + hi) // 2
+            emit_order(ids[axis < mid])
+            emit_order(ids[axis > mid])
+            sep = ids[axis == mid]
+            if len(sep):
+                chunks.append(sep)
+
+        emit_order(np.flatnonzero(cells >= 0))
+        neg = np.flatnonzero(cells < 0)
+        if len(neg):
+            chunks.append(neg)
+        p = self.order = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.int64)
         self.inverse = np.argsort(p)
         self.lu = splu(
             matrix[p][:, p].tocsc(),

@@ -164,23 +164,43 @@ class TriangleBlock:
         self.vias = edges
 
     def reduce(self, temperature, currents):
-        local = temperature[self.mesh.copper_mask]
+        local = self.mesh.node_values(temperature)
         blocks = []
         for k, spec, mapping in self.sheets:
             alpha = spec.tcr_per_c if spec.tcr_per_c is not None else 0.00393
-            g = (
+            g_nodes = (
                 spec.thickness_m
                 / copper_resistivity(20)
-                / (1 + alpha * (local[mapping].mean() - 20))
+                / (1.0 + alpha * (local[mapping] - 20.0))
             )
-            blocks.append(k * g)
+            kc = k.tocoo()
+            off = kc.row != kc.col
+            r_off = kc.row[off]
+            c_off = kc.col[off]
+            v_off = kc.data[off] * 0.5 * (g_nodes[r_off] + g_nodes[c_off])
+            n_sh = len(g_nodes)
+            diag = np.zeros(n_sh, dtype=np.float64)
+            np.subtract.at(diag, r_off, v_off)
+            idx_d = np.arange(n_sh, dtype=r_off.dtype)
+            blocks.append(
+                coo_matrix(
+                    (np.r_[v_off, diag], (np.r_[r_off, idx_d], np.r_[c_off, idx_d])),
+                    shape=(n_sh, n_sh),
+                ).tocsr()
+            )
         a = block_diag(blocks, format="csr")
         if self.vias:
-            u, v, g = np.asarray(self.vias).T
+            t_all = local[self.map]
+            vias_arr = np.asarray(self.vias, dtype=np.float64)
+            u = vias_arr[:, 0].astype(int)
+            v = vias_arr[:, 1].astype(int)
+            g_20c = vias_arr[:, 2]
+            t_via = 0.5 * (t_all[u] + t_all[v])
+            g = g_20c / (1.0 + 0.00393 * (t_via - 20.0))
             a += coo_matrix(
                 (
                     np.r_[g, g, -g, -g],
-                    (np.r_[u, v, u, v].astype(int), np.r_[u, v, v, u].astype(int)),
+                    (np.r_[u, v, u, v], np.r_[u, v, v, u]),
                 ),
                 shape=a.shape,
             ).tocsr()

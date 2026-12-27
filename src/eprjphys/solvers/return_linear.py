@@ -9,6 +9,7 @@ from scipy.sparse.csgraph import connected_components, reverse_cuthill_mckee
 from scipy.sparse.linalg import LinearOperator, gmres, splu
 
 from eprjphys.solvers.field_operator import AdmittancePattern, RebuildRequiredError
+from eprjphys.solvers.parallel_pool import sweep_threads
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 
@@ -103,6 +104,22 @@ class ReturnPattern(AdmittancePattern):
         self._rows = (keys % size).astype(self.indices.dtype)
         self._ptr = np.searchsorted(keys, np.arange(size + 1) * size).astype(self.indptr.dtype)
 
+        # Pre-index the common-mode tail rows in CSR order so KrylovSweep checks
+        # |a[-count:, :]| @ |x| in O(nnz_tail) without slicing an O(N + nnz) CSC matrix.
+        count = self.modes.shape[1]
+        tail_mask = self._rows >= n_local
+        tail_slots = np.flatnonzero(tail_mask)
+        tail_rows = (self._rows[tail_mask] - n_local).astype(np.int64)
+        tail_cols = (keys[tail_mask] // size).astype(self.indices.dtype)
+        order = np.argsort(tail_rows * size + tail_cols, kind="mergesort")
+        self._tail_csr_slots = tail_slots[order]
+        self._tail_csr_indices = tail_cols[order]
+        t_cnt = np.bincount(tail_rows[order], minlength=count)
+        t_ptr = np.empty(count + 1, dtype=self.indptr.dtype)
+        t_ptr[0] = 0
+        np.cumsum(t_cnt, out=t_ptr[1:])
+        self._tail_csr_indptr = t_ptr
+
     @staticmethod
     def _indicators(labels, keep):
         ids = np.flatnonzero(keep)
@@ -118,7 +135,23 @@ class ReturnPattern(AdmittancePattern):
         data[self._block_slots] = matrix.data[self._block_source]
         np.add.at(data, self._cap_slots, self._cap_signs * weights[self._cap_edges])
         size = len(self._ptr) - 1
-        return csc_matrix((data, self._rows, self._ptr), shape=(size, size))
+        out = csc_matrix((data, self._rows, self._ptr), shape=(size, size), copy=False)
+        out.has_canonical_format = True
+        return out
+
+    def tail_abs_product(self, projected_matrix: csc_matrix, abs_x: np.ndarray) -> np.ndarray:
+        """Compute ``abs(a[-count:, :]) @ abs_x`` in O(nnz_tail) without CSC row slicing."""
+        count = self.modes.shape[1]
+        tail_abs = csr_matrix(
+            (
+                np.abs(projected_matrix.data[self._tail_csr_slots]),
+                self._tail_csr_indices,
+                self._tail_csr_indptr,
+            ),
+            shape=(count, projected_matrix.shape[0]),
+            copy=False,
+        )
+        return tail_abs @ abs_x
 
     def restrict(self, rhs):
         if self.modes is None:
@@ -157,9 +190,26 @@ class ScaledLU:
     def __init__(self, matrix, *, prefer_symmetric=False):
         d = np.abs(matrix.diagonal())
         self.scale = 1.0 / np.sqrt(np.where(d > 0, d, 1.0))
-        a = matrix.tocsc(copy=True)
-        a.data *= self.scale[a.indices] * np.repeat(self.scale, np.diff(a.indptr))
-        a.eliminate_zeros()
+        if isinstance(matrix, csc_matrix) and matrix.has_canonical_format:
+            col_scale = np.repeat(self.scale, np.diff(matrix.indptr))
+            data = matrix.data * (self.scale[matrix.indices] * col_scale)
+            if np.all(data):
+                a = csc_matrix(
+                    (data, matrix.indices, matrix.indptr), shape=matrix.shape, copy=False
+                )
+                a.has_canonical_format = True
+            else:
+                a = csc_matrix(
+                    (data, matrix.indices.copy(), matrix.indptr.copy()),
+                    shape=matrix.shape,
+                    copy=False,
+                )
+                a.has_canonical_format = True
+                a.eliminate_zeros()
+        else:
+            a = matrix.tocsc(copy=True)
+            a.data *= self.scale[a.indices] * np.repeat(self.scale, np.diff(a.indptr))
+            a.eliminate_zeros()
         # Large reciprocal sheets have thousands of near-equal diagonal
         # candidates. Unrestricted row swaps can make the LU nearly dense.
         # Allow off-diagonal pivots for weak diagonals; retain the original
@@ -490,6 +540,10 @@ class KrylovSweep:
         return self.rank > initial
 
     def solve(self, matrix, rhs, weights, freq):
+        with sweep_threads.limit():
+            return self._solve_limited(matrix, rhs, weights, freq)
+
+    def _solve_limited(self, matrix, rhs, weights, freq):
         p = self.pattern
         a, b = p.project(matrix, weights), p.restrict(rhs)
         if p.gauges and np.max(np.abs(p.unbalanced.T @ rhs)) > self.tolerance:
@@ -562,7 +616,7 @@ class KrylovSweep:
                         count = p.modes.shape[1]
                         # For many islands ensure an unresolved O(omega*C)
                         # mode cannot pass solely because its current is small.
-                        size = abs(a[-count:, :]) @ np.abs(x) + np.abs(b[-count:])
+                        size = p.tail_abs_product(a, np.abs(x)) + np.abs(b[-count:])
                         if np.any(np.abs(residual[-count:]) > 1e-8 * size):
                             break
                     voltage, local = p.recover(x)

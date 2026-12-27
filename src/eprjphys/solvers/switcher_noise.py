@@ -1,10 +1,12 @@
 """Periodic converter spectra and reciprocal lossy-line receiver analysis."""
 
+import math
 import re
 from dataclasses import dataclass, field, fields
 from typing import Any
 
 import numpy as np
+import shapely
 from scipy.spatial.distance import cdist
 from shapely import STRtree, linestrings, prepare, union_all
 from shapely.geometry import LineString, MultiPoint
@@ -57,15 +59,33 @@ def _ground_planes(board, z):
     # Never bridge a slot by merging different nets or a projected layer stack.
     groups = {}
     thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    twin_cache: dict[tuple, list[tuple[Any, bytes]]] = {}
     for p in board.polygons:
         if p.layer in z and (
             is_ground_net_name(p.net) or (p.net in board.nets and board.nets[p.net].is_ground)
         ):
-            groups.setdefault((p.layer, p.net), []).append(_to_polygon_geom(p))
+            geom = None
+            if len(p.holes_mm) >= 16 and len(p.exterior_mm) >= 3:
+                sig = (
+                    len(p.exterior_mm),
+                    len(p.holes_mm),
+                    p.exterior_mm[0],
+                    p.holes_mm[0][0] if p.holes_mm[0] else None,
+                )
+                for prev_p, prev_wkb in twin_cache.get(sig, ()):
+                    if prev_p.exterior_mm == p.exterior_mm and prev_p.holes_mm == p.holes_mm:
+                        geom = shapely.from_wkb(prev_wkb)
+                        break
+                if geom is None:
+                    geom = _to_polygon_geom(p)
+                    twin_cache.setdefault(sig, []).append((p, shapely.to_wkb(geom)))
+            else:
+                geom = _to_polygon_geom(p)
+            groups.setdefault((p.layer, p.net), []).append(geom)
     planes = []
     clearance = getattr(board.design_rules, "min_clearance_mm", None) or 0.1
     for (layer, net), pieces in groups.items():
-        copper = union_all(pieces)
+        copper = pieces[0] if len(pieces) == 1 else union_all(pieces)
         vias = [
             v
             for v in board.vias
@@ -1026,36 +1046,122 @@ def _line_params(
             # A mesh crossing or using the plane already has a return
             # current. Never add an image to just half of that circuit.
             use_image = np.all(side > 0) or np.all(side < 0)
+    w_v, h_v, _, gap_v, w_a, _, upper_v = key
     mutual = image = transmitted = 0.0
-    for c, e, weight, size in segments:
-        # With no specified loop the switching net can have traces on
-        # both sides. The closest electric source cannot classify all of them.
-        side_product = (c[2] - ref.z_mm * 1e-3) * (a[2] - plane_z) if use_image else 0
-        if (
-            size is not None
-            and length > 0
-            and np.linalg.norm(e - c) > 0
-            and np.linalg.norm(np.cross(b - a, e - c)) < 1e-18
-        ):
-            axis = (b - a) / length
-            other = np.linalg.norm(e - c)
-            offset = min((c - a) @ axis, (e - a) @ axis)
-            side = abs(np.cross(axis, c - a)[2])
-            args = length, t.width_mm * 1e-3, thick, other, *size, offset, side
-            scale = weight * np.sign(axis @ (e - c))
-            direct = scale * rectangular_mutual_h(*args, abs(c[2] - a[2]))
-            if side_product > 0:
-                image += scale * rectangular_mutual_h(*args, abs(c[2] + a[2] - 2 * plane_z))
-        else:
-            direct = weight * mutual_h(a, b, c, e, t.width_mm * 0.00025)
-            if side_product > 0:
-                ci, ei = mirror_z([c, e], plane_z)
-                image += weight * mutual_h(a, b, ci, ei, t.width_mm * 0.00025)
-        if side_product < 0:
-            transmitted += direct
-        else:
-            mutual += direct
-    magnetic = mutual - image * gamma + transmitted * transmission
+    # In a uniform two-plane TEM section L = mu0*eps0*C_vac^-1.
+    # Use the same conductors and return planes as the capacitive solution;
+    # a free-space PEEC mutual paired with a stripline Cm invents FEXT.
+    use_2d_lm = (
+        upper_v is not None and use_image and not between and flow is None
+        and not bars and length > 0 and geom.geom_type == "LineString"
+        and any(
+            (z[p.layer] - z[t.layer]) * (z[ref.layer] - z[t.layer]) < 0
+            and p.copper.covers(footprint)
+            for p in nearby
+        )
+    )
+    if use_2d_lm:
+        axis = (b - a) / length
+        signed_overlap = total_overlap = 0.0
+        for tr in board.traces_on_net(src.net):
+            c, e = _xyz(tr, z)
+            delta = e - c
+            other = float(np.linalg.norm(delta))
+            if not other:
+                continue
+            offset_mm = 1e3 * np.linalg.norm(np.cross(axis, c - a))
+            expected_mm = (w_v + w_a) / 2 + gap_v
+            if (
+                tr.layer != t.layer or abs(tr.width_mm - w_a) > 1e-4
+                or np.linalg.norm(np.cross(axis, delta / other)) > 1e-8
+                or abs(offset_mm - expected_mm) > 6e-4
+            ):
+                use_2d_lm = False
+                break
+            left, right = sorted((float((c - a) @ axis), float((e - a) @ axis)))
+            overlap = max(0.0, min(length, right) - max(0.0, left))
+            signed_overlap += math.copysign(overlap, axis @ delta)
+            total_overlap += overlap
+        use_2d_lm = use_2d_lm and 0 < total_overlap <= length * (1 + 1e-8)
+        if use_2d_lm:
+            vac = cross_section(w_v, h_v, 1.0, gap_v, w_a, 0.0, upper_v)
+            other_vac = cross_section(w_a, h_v, 1.0, gap_v, w_v, 0.0, upper_v)
+            det = vac["c_f_per_m"] * other_vac["c_f_per_m"] - vac["cm_f_per_m"] ** 2
+            use_2d_lm = det > 0
+            if use_2d_lm:
+                lm = MU * EPS * vac["cm_f_per_m"] / det
+                magnetic = np.full(freq.shape, signed_overlap * lm, dtype=complex)
+                cm = cs["cm_f_per_m"] * total_overlap
+    if not use_2d_lm:
+        opp_planes = (
+            [
+                p
+                for p in nearby
+                if (z[p.layer] - z[t.layer]) * (z[ref.layer] - z[t.layer]) < 0
+                and p.copper.covers(footprint)
+            ]
+            if use_image
+            else []
+        )
+        opp_ref = min(opp_planes, key=lambda p: abs(p.z_mm - z[t.layer]), default=None)
+        for c, e, weight, size in segments:
+            # With no specified loop the switching net can have traces on
+            # both sides. The closest electric source cannot classify all of them.
+            side_product = (c[2] - ref.z_mm * 1e-3) * (a[2] - plane_z) if use_image else 0
+            if (
+                size is not None
+                and length > 0
+                and np.linalg.norm(e - c) > 0
+                and np.linalg.norm(np.cross(b - a, e - c)) < 1e-18
+            ):
+                axis = (b - a) / length
+                other = np.linalg.norm(e - c)
+                offset = min((c - a) @ axis, (e - a) @ axis)
+                side = abs(np.cross(axis, c - a)[2])
+                args = length, t.width_mm * 1e-3, thick, other, *size, offset, side
+                scale = weight * np.sign(axis @ (e - c))
+                direct = scale * rectangular_mutual_h(*args, abs(c[2] - a[2]))
+                if side_product > 0:
+                    if opp_ref is not None:
+                        z_opp = opp_ref.surface_m(a[2])
+                        z_bot, z_top = sorted((plane_z, z_opp))
+                        if z_bot < c[2] < z_top and z_bot < a[2] < z_top:
+                            h_cav = z_top - z_bot
+                            k_pairs = 16
+                            pos_z = (
+                                [
+                                    z_src + 2 * m * h_cav
+                                    for m in range(1, k_pairs + 1)
+                                    for z_src in (c[2],)
+                                ]
+                                + [c[2] - 2 * m * h_cav for m in range(1, k_pairs + 1)]
+                            )
+                            neg_z = (
+                                [2 * z_bot - c[2] - 2 * m * h_cav for m in range(0, k_pairs + 1)]
+                                + [2 * z_top - c[2] + 2 * m * h_cav for m in range(0, k_pairs)]
+                            )
+                            img_sum = sum(
+                                rectangular_mutual_h(*args, abs(zp - a[2])) for zp in neg_z
+                            ) - sum(
+                                rectangular_mutual_h(*args, abs(zp - a[2])) for zp in pos_z
+                            )
+                            image += scale * img_sum
+                        else:
+                            image += scale * rectangular_mutual_h(
+                                *args, abs(c[2] + a[2] - 2 * plane_z)
+                            )
+                    else:
+                        image += scale * rectangular_mutual_h(*args, abs(c[2] + a[2] - 2 * plane_z))
+            else:
+                direct = weight * mutual_h(a, b, c, e, t.width_mm * 0.00025)
+                if side_product > 0:
+                    ci, ei = mirror_z([c, e], plane_z)
+                    image += weight * mutual_h(a, b, ci, ei, t.width_mm * 0.00025)
+            if side_product < 0:
+                transmitted += direct
+            else:
+                mutual += direct
+        magnetic = mutual - image * gamma + transmitted * transmission
     dipole = 0
     if src.coil_mm:
         axis = np.asarray(src.winding_axis, float)
@@ -1276,7 +1382,7 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
                     voltage_gain = (adj[j] - adj[i]) * transfer[k]
                     contributions[m, :, k] = [
                         current_gain * cm * s[k] * voltage[k],
-                        voltage_gain * s[k] * (magnetic[k] * hot[k] + dipole * coil[k]),
+                        -voltage_gain * s[k] * (magnetic[k] * hot[k] + dipole * coil[k]),
                         voltage_gain * common * hot[k] * (1 if has_field else line_len / length),
                     ]
         states = {}

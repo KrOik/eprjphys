@@ -21,6 +21,7 @@ from eprjphys.solvers.dc_ir_core import (
     resolve_board_terminals,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh, NodeSet
+from eprjphys.solvers.parallel_linalg import rhs_block_size
 
 
 @dataclass(slots=True)
@@ -253,7 +254,47 @@ class _CopperBlock:
         # Stream only nonzero excitation columns. Memory does not grow as cells x rails.
         response = np.zeros_like(currents)
         self.barrel = np.zeros((len(self.segments), currents.shape[1]))
-        for j in np.flatnonzero(np.any(currents, axis=0)):
+        nz_cols = np.flatnonzero(np.any(currents, axis=0))
+        if len(nz_cols) == 0:
+            return response
+        if self.amg is None and len(nz_cols) > 1 and matrix.shape[0] > 0:
+            # Bound all node-by-port arrays, not just the factor solve's staging buffer.
+            width = rhs_block_size(model.n_copper)
+            for start in range(0, len(nz_cols), width):
+                cols = nz_cols[start : start + width]
+                rhs_panel = np.asarray(self.free @ currents[:, cols], dtype=np.float64)
+                live_mask = np.any(rhs_panel != 0.0, axis=0)
+                if np.any(live_mask):
+                    live_cols = cols[live_mask]
+                    rhs_live = rhs_panel[:, live_mask]
+                    values_live = model._spd_solver.solve_multi_rhs(
+                        matrix,
+                        rhs_live,
+                        solver="pardiso" if model.default_solver == "pardiso" else "spsolve",
+                        x0=np.zeros_like(rhs_live),
+                        immutable_operator=True,
+                    )
+                    self.method = model._spd_solver.last_method
+                    err = model._spd_solver.last_residual
+                    if not np.isfinite(err) or err > 1e-8:
+                        raise ValueError("Copper port reduction failed its residual check.")
+                    response[:, live_cols] = self.free.T @ values_live
+                    if self.segments:
+                        proj_vals = (
+                            self.projection @ values_live
+                            if self.projection is not None
+                            else values_live
+                        )
+                        v_mat = np.zeros((model.n_copper, len(live_cols)), dtype=np.float64)
+                        v_mat[model.unknown_cell_ids] = proj_vals
+                        g_via_arr = self.conductances[3]
+                        for s, (_, sign, seg) in enumerate(self.segments):
+                            conductance = g_via_arr[seg.edge_start : seg.edge_end]
+                            self.barrel[s, live_cols] = sign * (
+                                conductance @ (v_mat[seg.u_cells] - v_mat[seg.v_cells])
+                            )
+            return response
+        for j in nz_cols:
             values, _ = self._solve(currents[:, j])
             response[:, j] = self.free.T @ values
             if self.segments:

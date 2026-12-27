@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import InitVar, dataclass, field, replace
@@ -31,6 +32,7 @@ from eprjphys.core.payload import crossing_sort_key, make_finding_id
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
+from eprjphys.solvers.mesh_25d import _repair_polygon_with_holes
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
 from eprjphys.solvers.return_voids import AntipadVia, PlaneSources, screen_reference_gaps
 from eprjphys.solvers.stitch_coverage import (
@@ -147,7 +149,12 @@ def _clean_polygon(
     poly = Polygon(exterior_mm, valid_holes)
     if poly.is_empty:
         return None
-    cleaned = poly if poly.is_valid else make_valid(poly)
+    if poly.is_valid:
+        return poly
+    if len(valid_holes) >= 16:
+        cleaned = _repair_polygon_with_holes(exterior_mm, valid_holes)
+    else:
+        cleaned = make_valid(poly)
     return None if cleaned.is_empty else cleaned
 
 
@@ -342,9 +349,14 @@ class _FastCopperScene(CopperScene):
                 poly_to_uid.append((p, uid_found))
 
         def _build_unique_poly(cp: CopperPolygon) -> tuple[BaseGeometry, bool]:
-            raw_g = Polygon(cp.exterior_mm, cp.holes_mm)
+            valid_holes = [h for h in cp.holes_mm if len(h) >= 3]
+            raw_g = Polygon(cp.exterior_mm, valid_holes)
             ok_g = bool(raw_g.is_valid)
-            return (raw_g if ok_g else raw_g.buffer(0)), ok_g
+            if ok_g:
+                return raw_g, True
+            if len(valid_holes) >= 16:
+                return _repair_polygon_with_holes(cp.exterior_mm, valid_holes), False
+            return raw_g.buffer(0), False
 
         if len(unique_polys) >= 3:
             # Sort heaviest-first so multi-thousand-hole reference planes run concurrently.
@@ -366,13 +378,25 @@ class _FastCopperScene(CopperScene):
 
         groups: dict[tuple[str, str], list[BaseGeometry]] = defaultdict(list)
         all_built_by_id: dict[int, BaseGeometry] = {}
+        self._repaired_poly_by_id: dict[int, BaseGeometry] = {}
+        seen_uids: set[int] = set()
+        built_wkb_cache: dict[int, bytes] = {}
         for p, uid in poly_to_uid:
             reused_g, reused_ok = built_u[uid]
-            groups[p.net, p.layer].append(reused_g)
+            if uid in seen_uids:
+                wkb_u = built_wkb_cache.get(uid)
+                if wkb_u is None:
+                    wkb_u = built_wkb_cache[uid] = shapely.to_wkb(reused_g)
+                poly_g = shapely.from_wkb(wkb_u)
+            else:
+                seen_uids.add(uid)
+                poly_g = reused_g
+            groups[p.net, p.layer].append(poly_g)
+            self._repaired_poly_by_id[id(p)] = poly_g
             if not any(len(h) < 3 for h in p.holes_mm):
-                all_built_by_id[id(p)] = reused_g
+                all_built_by_id[id(p)] = poly_g
             if reused_ok:
-                self._valid_poly_by_id[id(p)] = reused_g
+                self._valid_poly_by_id[id(p)] = poly_g
         register_clean_board_polygons(board, all_built_by_id)
 
         regions: dict[tuple[str, str], list[tuple[int, BaseGeometry]]] = defaultdict(list)
@@ -898,6 +922,8 @@ class _TraceClearance:
         return blocked
 
 
+_RETURN_GEOMETRY_CACHE_LOCK = threading.RLock()
+
 _OBSTACLE_INDEX_CACHE: list[
     tuple[tuple[Any, ...], BoardGeometry, _ForeignObstacleIndex]
 ] = []
@@ -923,9 +949,10 @@ def _via_audit_board_sig(board: BoardGeometry) -> tuple[Any, ...]:
 def get_cached_return_via_audit(board: BoardGeometry) -> Any:
     """Return the most recent `measure_board_return_vias` audit for an unchanged `board`."""
     sig = _via_audit_board_sig(board)
-    for c_sig, c_board, c_audit in reversed(_RECENT_VIA_AUDITS):
-        if c_sig == sig and c_board is board:
-            return c_audit
+    with _RETURN_GEOMETRY_CACHE_LOCK:
+        for c_sig, c_board, c_audit in reversed(_RECENT_VIA_AUDITS):
+            if c_sig == sig and c_board is board:
+                return c_audit
     return None
 
 
@@ -945,9 +972,13 @@ def alias_foreign_obstacle_index(src_board: BoardGeometry, alias_board: BoardGeo
         len(alias_board.keepouts),
         round(0.25, 6),
     )
-    if len(_OBSTACLE_INDEX_CACHE) >= 4:
-        _OBSTACLE_INDEX_CACHE.pop(0)
-    _OBSTACLE_INDEX_CACHE.append((sig, alias_board, src_idx))
+    with _RETURN_GEOMETRY_CACHE_LOCK:
+        for c_sig, c_board, _ in _OBSTACLE_INDEX_CACHE:
+            if c_sig == sig and c_board is alias_board:
+                return
+        if len(_OBSTACLE_INDEX_CACHE) >= 4:
+            _OBSTACLE_INDEX_CACHE.pop(0)
+        _OBSTACLE_INDEX_CACHE.append((sig, alias_board, src_idx))
 
 
 class _ForeignObstacleIndex:
@@ -956,7 +987,7 @@ class _ForeignObstacleIndex:
     def __new__(cls, board: BoardGeometry, clearance_mm: float = 0.25) -> _ForeignObstacleIndex:
         if len(board.traces) + len(board.pads) + len(board.vias) < 512:
             inst = super().__new__(cls)
-            inst._initialized = False  # type: ignore[attr-defined]
+            inst._init_fields(board, clearance_mm)
             return inst
         sig = (
             id(board),
@@ -969,20 +1000,20 @@ class _ForeignObstacleIndex:
             len(board.keepouts),
             round(float(clearance_mm), 6),
         )
-        for c_sig, c_board, c_inst in _OBSTACLE_INDEX_CACHE:
-            if c_sig == sig and c_board is board:
-                return c_inst
-        inst = super().__new__(cls)
-        inst._initialized = False  # type: ignore[attr-defined]
-        if len(_OBSTACLE_INDEX_CACHE) >= 3:
-            _OBSTACLE_INDEX_CACHE.pop(0)
-        _OBSTACLE_INDEX_CACHE.append((sig, board, inst))
-        return inst
+        with _RETURN_GEOMETRY_CACHE_LOCK:
+            for c_sig, c_board, c_inst in _OBSTACLE_INDEX_CACHE:
+                if c_sig == sig and c_board is board:
+                    return c_inst
+            inst = super().__new__(cls)
+            inst._init_fields(board, clearance_mm)
+            if len(_OBSTACLE_INDEX_CACHE) >= 3:
+                _OBSTACLE_INDEX_CACHE.pop(0)
+            _OBSTACLE_INDEX_CACHE.append((sig, board, inst))
+            return inst
 
-    def __init__(self, board: BoardGeometry, clearance_mm: float = 0.25) -> None:
-        if getattr(self, "_initialized", False):
-            return
+    def _init_fields(self, board: BoardGeometry, clearance_mm: float) -> None:
         self._initialized = True
+        self._lock = threading.RLock()
         self._board = board
         self._clearance_mm = clearance_mm
         self._global_geoms: list[tuple[BaseGeometry, str | None]] | None = None
@@ -998,104 +1029,121 @@ class _ForeignObstacleIndex:
         self._keepouts_by_layer: dict[str, list] | None = None
         self._track_clearances: dict[str, _TraceClearance] = {}
 
+    def __init__(self, board: BoardGeometry, clearance_mm: float = 0.25) -> None:
+        if getattr(self, "_initialized", False):
+            return
+        self._init_fields(board, clearance_mm)
+
     def _ensure_grouped(self) -> None:
-        if self._pads_by_layer is None:
-            pads_map: dict[str, list] = {}
-            for pad in self._board.pads:
-                key = "multilayer" if pad.layer.lower() == "multilayer" else pad.layer
-                pads_map.setdefault(key, []).append(pad)
-            self._pads_by_layer = pads_map
-        if self._keepouts_by_layer is None:
-            ko_map: dict[str, list] = {}
-            for ko in self._board.keepouts:
-                key = "all" if ko.layer.lower() in {"all", "*", "multilayer"} else ko.layer
-                ko_map.setdefault(key, []).append(ko)
-            self._keepouts_by_layer = ko_map
+        if self._pads_by_layer is not None and self._keepouts_by_layer is not None:
+            return
+        with self._lock:
+            if self._pads_by_layer is None:
+                pads_map: dict[str, list] = {}
+                for pad in self._board.pads:
+                    key = "multilayer" if pad.layer.lower() == "multilayer" else pad.layer
+                    pads_map.setdefault(key, []).append(pad)
+                self._pads_by_layer = pads_map
+            if self._keepouts_by_layer is None:
+                ko_map: dict[str, list] = {}
+                for ko in self._board.keepouts:
+                    key = "all" if ko.layer.lower() in {"all", "*", "multilayer"} else ko.layer
+                    ko_map.setdefault(key, []).append(ko)
+                self._keepouts_by_layer = ko_map
 
     def _ensure_global(self) -> tuple[list[tuple[BaseGeometry, str | None]], STRtree | None]:
         if self._global_geoms is not None:
             return self._global_geoms, self._global_tree
-        self._ensure_grouped()
-        assert self._pads_by_layer is not None and self._keepouts_by_layer is not None
-        entries: list[tuple[BaseGeometry, str | None]] = []
-        clr = self._clearance_mm
-        for ko in self._keepouts_by_layer.get("all", ()):
-            cleaned = _clean_polygon(ko.exterior_mm)
-            if cleaned is not None:
-                entries.append((cleaned.buffer(clr), None))
-        for pad in self._pads_by_layer.get("multilayer", ()):
-            hx = pad.width_mm / 2.0 + clr
-            hy = pad.height_mm / 2.0 + clr
-            entries.append(
-                (
-                    Polygon(
-                        [
-                            (pad.x_mm - hx, pad.y_mm - hy),
-                            (pad.x_mm + hx, pad.y_mm - hy),
-                            (pad.x_mm + hx, pad.y_mm + hy),
-                            (pad.x_mm - hx, pad.y_mm + hy),
-                        ]
-                    ),
-                    pad.net,
+        with self._lock:
+            if self._global_geoms is not None:
+                return self._global_geoms, self._global_tree
+            self._ensure_grouped()
+            assert self._pads_by_layer is not None and self._keepouts_by_layer is not None
+            entries: list[tuple[BaseGeometry, str | None]] = []
+            clr = self._clearance_mm
+            for ko in self._keepouts_by_layer.get("all", ()):
+                cleaned = _clean_polygon(ko.exterior_mm)
+                if cleaned is not None:
+                    entries.append((cleaned.buffer(clr), None))
+            for pad in self._pads_by_layer.get("multilayer", ()):
+                hx = pad.width_mm / 2.0 + clr
+                hy = pad.height_mm / 2.0 + clr
+                entries.append(
+                    (
+                        Polygon(
+                            [
+                                (pad.x_mm - hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm + hy),
+                                (pad.x_mm - hx, pad.y_mm + hy),
+                            ]
+                        ),
+                        pad.net,
+                    )
                 )
-            )
-        self._global_via_start = len(entries)
-        vias = self._board.vias
-        if vias:
-            vxy = np.asarray([(v.x_mm, v.y_mm) for v in vias], dtype=float)
-            radii = np.asarray([v.pad_mm for v in vias], dtype=float) * 0.5 + clr
-            vboxes = shapely.box(
-                vxy[:, 0] - radii,
-                vxy[:, 1] - radii,
-                vxy[:, 0] + radii,
-                vxy[:, 1] + radii,
-            )
-            self._global_via_xy = vxy
-            self._global_via_radii = radii
-            entries.extend(zip(vboxes.tolist(), (v.net for v in vias), strict=True))
-        self._global_geoms = entries
-        self._global_tree = STRtree([g for g, _ in entries]) if entries else None
-        return entries, self._global_tree
+            self._global_via_start = len(entries)
+            vias = self._board.vias
+            if vias:
+                vxy = np.asarray([(v.x_mm, v.y_mm) for v in vias], dtype=float)
+                radii = np.asarray([v.pad_mm for v in vias], dtype=float) * 0.5 + clr
+                vboxes = shapely.box(
+                    vxy[:, 0] - radii,
+                    vxy[:, 1] - radii,
+                    vxy[:, 0] + radii,
+                    vxy[:, 1] + radii,
+                )
+                self._global_via_xy = vxy
+                self._global_via_radii = radii
+                entries.extend(zip(vboxes.tolist(), (v.net for v in vias), strict=True))
+            tree = STRtree([g for g, _ in entries]) if entries else None
+            self._global_tree = tree
+            self._global_geoms = entries
+            return entries, tree
 
     def _ensure_layer(
         self, layer: str
     ) -> tuple[list[tuple[BaseGeometry, str | None]], STRtree | None]:
         if layer in self._layer_entries:
             return self._layer_entries[layer], self._layer_trees[layer]
-        self._ensure_grouped()
-        assert self._pads_by_layer is not None and self._keepouts_by_layer is not None
-        entries: list[tuple[BaseGeometry, str | None]] = []
-        clr = self._clearance_mm
-        for ko in self._keepouts_by_layer.get(layer, ()):
-            cleaned = _clean_polygon(ko.exterior_mm)
-            if cleaned is not None:
-                entries.append((cleaned.buffer(clr), None))
-        if self._traces is None:
-            self._traces = {}
-            for trace in self._board.traces:
-                self._traces.setdefault(trace.layer, []).append(trace)
-        tracks = self._traces.get(layer, ())
-        if tracks:
-            self._track_clearances[layer] = _TraceClearance(tracks, clr)
-        for pad in self._pads_by_layer.get(layer, ()):
-            hx = pad.width_mm / 2.0 + clr
-            hy = pad.height_mm / 2.0 + clr
-            entries.append(
-                (
-                    Polygon(
-                        [
-                            (pad.x_mm - hx, pad.y_mm - hy),
-                            (pad.x_mm + hx, pad.y_mm - hy),
-                            (pad.x_mm + hx, pad.y_mm + hy),
-                            (pad.x_mm - hx, pad.y_mm + hy),
-                        ]
-                    ),
-                    pad.net,
+        with self._lock:
+            if layer in self._layer_entries:
+                return self._layer_entries[layer], self._layer_trees[layer]
+            self._ensure_grouped()
+            assert self._pads_by_layer is not None and self._keepouts_by_layer is not None
+            entries: list[tuple[BaseGeometry, str | None]] = []
+            clr = self._clearance_mm
+            for ko in self._keepouts_by_layer.get(layer, ()):
+                cleaned = _clean_polygon(ko.exterior_mm)
+                if cleaned is not None:
+                    entries.append((cleaned.buffer(clr), None))
+            if self._traces is None:
+                traces_by_layer: dict[str, list[TraceSegment]] = {}
+                for trace in self._board.traces:
+                    traces_by_layer.setdefault(trace.layer, []).append(trace)
+                self._traces = traces_by_layer
+            tracks = self._traces.get(layer, ())
+            if tracks:
+                self._track_clearances[layer] = _TraceClearance(tracks, clr)
+            for pad in self._pads_by_layer.get(layer, ()):
+                hx = pad.width_mm / 2.0 + clr
+                hy = pad.height_mm / 2.0 + clr
+                entries.append(
+                    (
+                        Polygon(
+                            [
+                                (pad.x_mm - hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm - hy),
+                                (pad.x_mm + hx, pad.y_mm + hy),
+                                (pad.x_mm - hx, pad.y_mm + hy),
+                            ]
+                        ),
+                        pad.net,
+                    )
                 )
-            )
-        self._layer_entries[layer] = entries
-        self._layer_trees[layer] = STRtree([g for g, _ in entries]) if entries else None
-        return entries, self._layer_trees[layer]
+            tree = STRtree([g for g, _ in entries]) if entries else None
+            self._layer_trees[layer] = tree
+            self._layer_entries[layer] = entries
+            return entries, tree
 
     def blocks_point(self, pt: Point, allowed_net: str, layers: Sequence[str]) -> bool:
         g_entries, g_tree = self._ensure_global()
@@ -1121,10 +1169,13 @@ class _ForeignObstacleIndex:
                         return True
                     disk = self._global_via_disks.get(vi)
                     if disk is None:
-                        disk = Point(float(v_xy[vi, 0]), float(v_xy[vi, 1])).buffer(
-                            rv, quad_segs=16
-                        )
-                        self._global_via_disks[vi] = disk
+                        with self._lock:
+                            disk = self._global_via_disks.get(vi)
+                            if disk is None:
+                                disk = Point(float(v_xy[vi, 0]), float(v_xy[vi, 1])).buffer(
+                                    rv, quad_segs=16
+                                )
+                                self._global_via_disks[vi] = disk
                     if disk.intersects(pt):
                         return True
                 elif geom_g.intersects(pt):
@@ -1180,10 +1231,13 @@ class _ForeignObstacleIndex:
                         continue
                     disk = self._global_via_disks.get(vi)
                     if disk is None:
-                        disk = Point(float(v_xy[vi, 0]), float(v_xy[vi, 1])).buffer(
-                            rv, quad_segs=16
-                        )
-                        self._global_via_disks[vi] = disk
+                        with self._lock:
+                            disk = self._global_via_disks.get(vi)
+                            if disk is None:
+                                disk = Point(float(v_xy[vi, 0]), float(v_xy[vi, 1])).buffer(
+                                    rv, quad_segs=16
+                                )
+                                self._global_via_disks[vi] = disk
                     if disk.intersects(sub_pts[p_sub]):
                         alive[p_sub] = False
                 elif geom_g.intersects(sub_pts[p_sub]):
@@ -1631,7 +1685,7 @@ def scan_return_geometry(
         if (need_via_audit or len(board.polygons) >= 6)
         else None
     )
-    shared_poly_cache = fast_scene._valid_poly_by_id if fast_scene is not None else None
+    shared_poly_cache = fast_scene._repaired_poly_by_id if fast_scene is not None else None
 
     # Pre-collect reference copper polygons per copper layer without full-board `unary_union`.
     ref_geoms_by_layer: dict[str, list[BaseGeometry]] = {}
@@ -2028,9 +2082,10 @@ def scan_return_geometry(
             )
             via_audit = audit
             if len(board.traces) + len(board.vias) >= 256:
-                if len(_RECENT_VIA_AUDITS) >= 3:
-                    _RECENT_VIA_AUDITS.pop(0)
-                _RECENT_VIA_AUDITS.append((_via_audit_board_sig(board), board, audit))
+                with _RETURN_GEOMETRY_CACHE_LOCK:
+                    if len(_RECENT_VIA_AUDITS) >= 3:
+                        _RECENT_VIA_AUDITS.pop(0)
+                    _RECENT_VIA_AUDITS.append((_via_audit_board_sig(board), board, audit))
             prepared_fills: set[int] = set()
             if include_all_non_ground_vias:
                 target_nets = sorted(target_net_set | {t.via.net for t in audit.targets})

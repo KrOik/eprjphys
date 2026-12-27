@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Lock
@@ -123,8 +123,8 @@ class ViaSpec:
     fill_k_w_per_mk: float = 0
 
 
-def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
-    """Clean dirty geometry via make_valid / buffer(0) and keep polygonal parts only."""
+def _extract_polygonal_direct(geom: BaseGeometry | None) -> BaseGeometry:
+    """Repair dirty geometry directly via make_valid / buffer(0) without hole decomposition."""
     if geom is None or geom.is_empty:
         return Polygon()
     cleaned = geom
@@ -142,6 +142,81 @@ def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
             return Polygon()
         return unary_union(polys)
     return Polygon()
+
+
+def _repair_polygon_with_holes(
+    exterior_mm: Sequence[Point2D],
+    holes_mm: Sequence[Sequence[Point2D]],
+) -> BaseGeometry:
+    """Repair perforated pours in O(H_dirty) instead of O(H^2) full-plane linework noding.
+
+    Overlapping or exterior-touching antipad cutouts make a Multi-hole Polygon invalid,
+    causing GEOS `make_valid` (linework) to node every hole ring against the entire plane
+    AND invert even-parity overlaps into spurious copper islands. Isolating only overlapping
+    or boundary-crossing holes keeps clean interior rings intact and subtracts dirty cutouts.
+    """
+    ext_raw = Polygon(exterior_mm)
+    ext = _extract_polygonal_direct(ext_raw)
+    if ext.is_empty or not holes_mm:
+        return ext
+    h_polys = np.asarray([Polygon(h) for h in holes_mm], dtype=object)
+    bad_h = ~shapely.is_valid(h_polys)
+    if np.any(bad_h):
+        h_polys[bad_h] = [_extract_polygonal_direct(g) for g in shapely.make_valid(h_polys[bad_h])]
+    empty_h = shapely.is_empty(h_polys)
+    if np.all(empty_h):
+        return ext
+    dirty = bad_h | empty_h
+    h_tree = shapely.STRtree(h_polys)
+    ia, ib = h_tree.query(h_polys)
+    diff_pairs = ia < ib
+    if np.any(diff_pairs):
+        u_h, v_h = ia[diff_pairs], ib[diff_pairs]
+        ov = shapely.intersects(h_polys[u_h], h_polys[v_h])
+        if np.any(ov):
+            dirty[u_h[ov]] = True
+            dirty[v_h[ov]] = True
+    ext_bnd = ext.boundary
+    shapely.prepare(ext_bnd)
+    shapely.prepare(ext)
+    undirty = np.flatnonzero(~dirty)
+    if len(undirty):
+        sub_h = h_polys[undirty]
+        cross_ext = shapely.intersects(ext_bnd, sub_h) | ~shapely.covers(
+            ext, shapely.point_on_surface(sub_h)
+        )
+        if np.any(cross_ext):
+            dirty[undirty[cross_ext]] = True
+    clean_idx = np.flatnonzero(~dirty)
+    if isinstance(ext, Polygon) and len(ext.interiors) == 0 and len(clean_idx):
+        base: BaseGeometry = Polygon(ext.exterior, [holes_mm[i] for i in clean_idx.tolist()])
+        if not base.is_valid:
+            base = _extract_polygonal_direct(
+                ext.difference(shapely.union_all(h_polys[clean_idx]))
+            )
+    else:
+        base = ext
+        if len(clean_idx):
+            base = _extract_polygonal_direct(
+                base.difference(shapely.union_all(h_polys[clean_idx]))
+            )
+    dirty_valid = h_polys[dirty & ~empty_h]
+    if len(dirty_valid):
+        base = _extract_polygonal_direct(
+            base.difference(shapely.union_all(dirty_valid))
+        )
+    return base
+
+
+def _extract_polygonal(geom: BaseGeometry | None) -> BaseGeometry:
+    """Clean dirty geometry via make_valid / buffer(0) and keep polygonal parts only."""
+    if geom is None or geom.is_empty:
+        return Polygon()
+    if not geom.is_valid and isinstance(geom, Polygon) and len(geom.interiors) >= 32:
+        ext_pts = list(geom.exterior.coords)
+        hole_pts = [list(r.coords) for r in geom.interiors]
+        return _repair_polygon_with_holes(ext_pts, hole_pts)
+    return _extract_polygonal_direct(geom)
 
 
 class ViaClearances:
@@ -173,7 +248,12 @@ def _to_polygon_geom(item: Any) -> BaseGeometry:
         if len(item.exterior_mm) < 3:
             return Polygon()
         holes = [h for h in item.holes_mm if len(h) >= 3]
-        return _extract_polygonal(Polygon(item.exterior_mm, holes=holes))
+        raw_poly = Polygon(item.exterior_mm, holes=holes)
+        if raw_poly.is_valid:
+            return raw_poly
+        if len(holes) >= 16:
+            return _repair_polygon_with_holes(item.exterior_mm, holes)
+        return _extract_polygonal(raw_poly)
     if (
         isinstance(item, tuple)
         and len(item) == 3
@@ -228,6 +308,7 @@ def _coerce_layer_spec(spec: LayerCopperSpec | Mapping[str, Any]) -> LayerCopper
         if thickness_m is None:
             weight_oz = float(spec.get("copper_oz", 1.0))
             thickness_m = oz_to_m(weight_oz)
+        tcr_raw = spec.get("tcr_per_c")
         return LayerCopperSpec(
             name=str(spec["name"]),
             thickness_m=float(thickness_m),
@@ -236,6 +317,7 @@ def _coerce_layer_spec(spec: LayerCopperSpec | Mapping[str, Any]) -> LayerCopper
             antipads=spec.get("antipads", ()),
             z_mm=float(spec["z_mm"]) if spec.get("z_mm") is not None else None,
             copper_mask=spec.get("copper_mask"),
+            tcr_per_c=float(tcr_raw) if tcr_raw is not None else None,
         )
     raise TypeError(f"Unsupported layer specification type: {type(spec)!r}")
 
@@ -677,10 +759,14 @@ def _narrow_trace_cover(
         lengths = np.hypot(sx, sy)
         rad_all = 0.5 * widths
         x0, y0 = float(x[0]) - 0.5 * dx, float(y[0]) - 0.5 * dy
-        r0 = np.clip(np.floor((np.minimum(ay_all, by_all) - rad_all - y0) / dy).astype(np.intp) - 1, 0, ny)
-        r1 = np.clip(np.ceil((np.maximum(ay_all, by_all) + rad_all - y0) / dy).astype(np.intp) + 1, 0, ny)
-        c0 = np.clip(np.floor((np.minimum(ax_all, bx_all) - rad_all - x0) / dx).astype(np.intp) - 1, 0, nx)
-        c1 = np.clip(np.ceil((np.maximum(ax_all, bx_all) + rad_all - x0) / dx).astype(np.intp) + 1, 0, nx)
+        ymin_t = np.minimum(ay_all, by_all) - rad_all - y0
+        ymax_t = np.maximum(ay_all, by_all) + rad_all - y0
+        xmin_t = np.minimum(ax_all, bx_all) - rad_all - x0
+        xmax_t = np.maximum(ax_all, bx_all) + rad_all - x0
+        r0 = np.clip(np.floor(ymin_t / dy).astype(np.intp) - 1, 0, ny)
+        r1 = np.clip(np.ceil(ymax_t / dy).astype(np.intp) + 1, 0, ny)
+        c0 = np.clip(np.floor(xmin_t / dx).astype(np.intp) - 1, 0, nx)
+        c1 = np.clip(np.ceil(xmax_t / dx).astype(np.intp) + 1, 0, nx)
         windows = (r0, r1, c0, c1)
         outlines = None
         lines = None
@@ -759,7 +845,7 @@ def _narrow_trace_cover(
                     boxes = shapely.box(bxmin[side], bymin[side], bxmax[side], bymax[side])
                     touches[sl][side] = shapely.intersects(outlines[seg_i[side]], boxes)
         n_hit = np.bincount(t[on], minlength=len(ids))
-        scale = (widths[ids] / math.sqrt(dx * dy)) * ((sx[ids] + sy[ids]) / lengths[ids])
+        scale = (widths[ids] / lengths[ids]) * (sx[ids] / dy + sy[ids] / dx)
         scale *= np.minimum(1.0, n_path / np.maximum(1, n_hit))
         np.maximum.at(cover, (rr[on], cc[on]), scale[t[on]])
         touches &= n_hit[t] > 0
@@ -956,10 +1042,14 @@ def _prepare_layer(
             b_ymax = max(b_ymax, float(np.max(disks[:, 1] + disks[:, 2])))
         if round_traces is not None:
             tr_r = 0.5 * round_traces[:, 4]
-            b_xmin = min(b_xmin, float(np.min(np.minimum(round_traces[:, 0], round_traces[:, 2]) - tr_r)))
-            b_xmax = max(b_xmax, float(np.max(np.maximum(round_traces[:, 0], round_traces[:, 2]) + tr_r)))
-            b_ymin = min(b_ymin, float(np.min(np.minimum(round_traces[:, 1], round_traces[:, 3]) - tr_r)))
-            b_ymax = max(b_ymax, float(np.max(np.maximum(round_traces[:, 1], round_traces[:, 3]) + tr_r)))
+            tx_lo = np.minimum(round_traces[:, 0], round_traces[:, 2]) - tr_r
+            tx_hi = np.maximum(round_traces[:, 0], round_traces[:, 2]) + tr_r
+            ty_lo = np.minimum(round_traces[:, 1], round_traces[:, 3]) - tr_r
+            ty_hi = np.maximum(round_traces[:, 1], round_traces[:, 3]) + tr_r
+            b_xmin = min(b_xmin, float(np.min(tx_lo)))
+            b_xmax = max(b_xmax, float(np.max(tx_hi)))
+            b_ymin = min(b_ymin, float(np.min(ty_lo)))
+            b_ymax = max(b_ymax, float(np.max(ty_hi)))
         layer_bounds = (b_xmin, b_ymin, b_xmax, b_ymax) if math.isfinite(b_xmin) else None
 
         narrow_segs: Any = ()
@@ -990,7 +1080,9 @@ def _prepare_layer(
                         np.stack((wide_tr[:, :2], wide_tr[:, 2:4]), axis=1)
                     )
                     wide.extend(
-                        shapely.buffer(w_lines, 0.5 * wide_tr[:, 4], quad_segs=16, cap_style="round")
+                        shapely.buffer(
+                            w_lines, 0.5 * wide_tr[:, 4], quad_segs=16, cap_style="round"
+                        )
                     )
 
         return _LayerGeometry(
@@ -1379,10 +1471,11 @@ def _foil_graph(
     # boxes, avoiding repeated scans of large planes with thousands of holes.
     def clip(g, r0, r1, c0, c1):
         mask = partial[r0:r1, c0:c1]
-        if not np.any(mask):
+        if not mask.any():
             return
         check_solver_cancelled()
-        if fast_clip and mask.size <= 128:
+        n_partial = int(np.count_nonzero(mask)) if fast_clip else 0
+        if fast_clip and (mask.size <= 256 or n_partial <= 32):
             r, c = np.nonzero(mask)
             r += r0
             c += c0
@@ -1395,7 +1488,7 @@ def _foil_graph(
                     shapely.is_valid(clipped)
                     & (np.abs(shapely.area(clipped) / (dx * dy) - area[r, c]) < 1e-10)
                 )
-                if np.any(ok):
+                if ok.any():
                     parts, owner = shapely.get_parts(clipped[ok], return_index=True)
                     keep = shapely.area(parts) > dx * dy * 1e-12
                     cells.append(ids[ok][owner[keep]])
@@ -1414,7 +1507,7 @@ def _foil_graph(
                 halves = ((r0, r1, c0, h), (r0, r1, h, c1))
             xmin, ymin, xmax, ymax = g.bounds
             for a, b, c, d in halves:
-                if not np.any(partial[a:b, c:d]):
+                if not partial[a:b, c:d].any():
                     continue
                 left, bottom, right, top = x_edges[c], y_edges[a], x_edges[d], y_edges[b]
                 if xmax <= left or xmin >= right or ymax <= bottom or ymin >= top:
@@ -1429,24 +1522,25 @@ def _foil_graph(
                 ):
                     child = g
                 else:
-                    window = box(left, bottom, right, top)
                     if fast_clip:
                         # Intermediate rectangles serve only as a spatial
                         # index. Check the final cell's topology and area,
                         # not each ancestor with thousands of drill rings.
                         try:
-                            child = shapely.clip_by_rect(g, left, bottom, right, top)
-                        except shapely.errors.GEOSException:
+                            child = clip_rect(g, left, bottom, right, top)
+                        except (shapely.errors.GEOSException, TypeError):
                             child = None
                         if child is None or child.is_empty:
-                            child = geom.intersection(window)
-                    elif (
-                        xmin <= left and ymin <= bottom and xmax >= right and ymax >= top
-                        and g.covers(window)
-                    ):
-                        child = window
+                            child = geom.intersection(box(left, bottom, right, top))
                     else:
-                        child = g.intersection(window)
+                        window = box(left, bottom, right, top)
+                        if (
+                            xmin <= left and ymin <= bottom and xmax >= right and ymax >= top
+                            and g.covers(window)
+                        ):
+                            child = window
+                        else:
+                            child = g.intersection(window)
                 clip(child, a, b, c, d)
             return
         else:
@@ -1474,10 +1568,21 @@ def _foil_graph(
     nodes[extra] = area.size + np.arange(extra.sum())
     # Approximate in-cell substrate spreading between disjoint fragments by a
     # dielectric strip of equivalent square width over centroid separation.
-    centers = shapely.centroid(parts)
-    distance = shapely.distance(centers[extra], centers[first[extra]])
-    width = np.sqrt(sizes[extra])
-    substrate = width / np.maximum(distance, width)
+    if np.any(extra):
+        extra_idx = np.flatnonzero(extra)
+        first_idx = first[extra_idx]
+        uniq_needed, inv_needed = np.unique(
+            np.concatenate((extra_idx, first_idx)), return_inverse=True
+        )
+        sub_centers = shapely.centroid(parts[uniq_needed])
+        n_ex = len(extra_idx)
+        distance = shapely.distance(
+            sub_centers[inv_needed[:n_ex]], sub_centers[inv_needed[n_ex:]]
+        )
+        width = np.sqrt(sizes[extra_idx])
+        substrate = width / np.maximum(distance, width)
+    else:
+        substrate = np.empty(0, dtype=np.float64)
 
     # Clipped parts can only meet along a common cell face. Extract exact
     # boundary segments once instead of overlaying two polygons for every
@@ -1560,6 +1665,210 @@ def _foil_graph(
     )
 
 
+def _union_and_cut_drills(
+    shapes_list: Sequence[BaseGeometry],
+    drills_list: Sequence[BaseGeometry],
+    preunioned_holes: BaseGeometry | None = None,
+) -> BaseGeometry:
+    """Component-partitioned copper union and localized hole subtraction.
+
+    Disjoint traces/pads never enter a board-wide topological sweep against a
+    perforated reference plane, and non-intersecting interior rings of large
+    reference pours are temporarily detached during local boolean overlays.
+    """
+    items = [g for g in shapes_list if g is not None and not g.is_empty]
+    if not items:
+        return Polygon()
+    if len(items) == 1:
+        copper: BaseGeometry = items[0]
+    else:
+        n = len(items)
+        items_arr = np.asarray(items, dtype=object)
+        n_coords = shapely.get_num_coordinates(items_arr)
+        if n <= 16 and int(n_coords.max()) <= 256:
+            copper = shapely.union_all(items_arr)
+        else:
+            tree = shapely.STRtree(items_arr)
+            ia, ib = tree.query(items_arr)
+            pair_mask = ia < ib
+            u_arr, v_arr = ia[pair_mask], ib[pair_mask]
+            parent = list(range(n))
+
+            def _find(x: int) -> int:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            if len(u_arr):
+                swap = n_coords[u_arr] < n_coords[v_arr]
+                a_idx = np.where(swap, v_arr, u_arr)
+                b_idx = np.where(swap, u_arr, v_arr)
+                for big_i in np.unique(a_idx[n_coords[a_idx] > 256]).tolist():
+                    # Private WKB clone so concurrent layer threads never share GEOS prepared state.
+                    items[big_i] = shapely.from_wkb(shapely.to_wkb(items[big_i]))
+                    items_arr[big_i] = items[big_i]
+                    shapely.prepare(items[big_i])
+                hits = shapely.intersects(items_arr[a_idx], items_arr[b_idx])
+                for u, v in zip(a_idx[hits].tolist(), b_idx[hits].tolist(), strict=True):
+                    ru, rv = _find(u), _find(v)
+                    if ru != rv:
+                        parent[rv] = ru
+
+            comps: dict[int, list[BaseGeometry]] = {}
+            for idx in range(n):
+                comps.setdefault(_find(idx), []).append(items[idx])
+
+            polys: list[Polygon] = []
+            other: list[BaseGeometry] = []
+            for group in comps.values():
+                if len(group) == 1:
+                    merged = group[0]
+                else:
+                    big_idx = -1
+                    big_holes = 31
+                    for gi, gg in enumerate(group):
+                        if isinstance(gg, Polygon):
+                            nh = len(gg.interiors)
+                            if nh > big_holes:
+                                big_holes = nh
+                                big_idx = gi
+                    if big_idx >= 0 and int(shapely.get_num_coordinates(group[big_idx])) >= 1024:
+                        big = group[big_idx]
+                        rest = [gg for gi, gg in enumerate(group) if gi != big_idx]
+                        rest_u = (
+                            shapely.from_wkb(shapely.to_wkb(rest[0]))
+                            if len(rest) == 1
+                            else shapely.union_all(rest)
+                        )
+                        shapely.prepare(rest_u)
+                        h_rings = tuple(big.interiors)
+                        h_polys = np.asarray([Polygon(r) for r in h_rings], dtype=object)
+                        _, cand_hi = shapely.STRtree(h_polys).query(shapely.get_parts(rest_u))
+                        cand_mask = np.zeros(len(h_rings), dtype=bool)
+                        if len(cand_hi):
+                            cand_u = np.unique(cand_hi)
+                            cand_mask[cand_u] = shapely.intersects(rest_u, h_polys[cand_u])
+                        if int(np.count_nonzero(~cand_mask)) >= 16:
+                            hit_holes = [h_rings[k] for k in np.flatnonzero(cand_mask).tolist()]
+                            disjoint_holes = [
+                                h_rings[k] for k in np.flatnonzero(~cand_mask).tolist()
+                            ]
+                            slim_big = Polygon(big.exterior, hit_holes)
+                            merged_slim = slim_big.union(rest_u)
+                            if isinstance(merged_slim, Polygon):
+                                merged = Polygon(
+                                    merged_slim.exterior,
+                                    [*merged_slim.interiors, *disjoint_holes],
+                                )
+                            else:
+                                merged = big.union(rest_u)
+                        else:
+                            merged = big.union(rest_u)
+                    else:
+                        merged = shapely.union_all(group)
+                for part in shapely.get_parts(merged):
+                    if part.is_empty:
+                        continue
+                    if isinstance(part, Polygon):
+                        polys.append(part)
+                    else:
+                        other.append(part)
+            if other:
+                copper = shapely.union_all([*polys, *other])
+            elif not polys:
+                copper = Polygon()
+            elif len(polys) == 1:
+                copper = polys[0]
+            else:
+                copper = MultiPolygon(polys)
+
+    if drills_list and not copper.is_empty:
+        drills_arr = np.asarray([d for d in drills_list if not d.is_empty], dtype=object)
+        if len(drills_arr):
+            parts = shapely.get_parts(copper)
+            if len(parts) == 1 and not (
+                isinstance(parts[0], Polygon)
+                and len(parts[0].interiors) >= 32
+                and int(shapely.get_num_coordinates(parts[0])) >= 1024
+            ):
+                holes_u = (
+                    preunioned_holes
+                    if preunioned_holes is not None
+                    else shapely.union_all(drills_arr)
+                )
+                return copper.difference(holes_u)
+            p_tree = shapely.STRtree(parts)
+            d_idx, p_idx = p_tree.query(drills_arr)
+            if len(d_idx):
+                order = np.lexsort((d_idx, p_idx))
+                p_sorted = p_idx[order]
+                d_sorted = d_idx[order]
+                uniq_p, first_p, counts_p = np.unique(
+                    p_sorted, return_index=True, return_counts=True
+                )
+                new_parts = list(parts)
+                for up, fp, cp in zip(
+                    uniq_p.tolist(), first_p.tolist(), counts_p.tolist(), strict=True
+                ):
+                    part = shapely.from_wkb(shapely.to_wkb(parts[up]))
+                    sub_drills = drills_arr[d_sorted[fp : fp + cp]]
+                    shapely.prepare(part)
+                    sub_drills = sub_drills[shapely.intersects(part, sub_drills)]
+                    if not len(sub_drills):
+                        continue
+                    cutter = (
+                        shapely.from_wkb(shapely.to_wkb(sub_drills[0]))
+                        if len(sub_drills) == 1
+                        else shapely.union_all(sub_drills)
+                    )
+                    if (
+                        isinstance(part, Polygon)
+                        and len(part.interiors) >= 32
+                        and int(shapely.get_num_coordinates(part)) >= 1024
+                    ):
+                        shapely.prepare(cutter)
+                        h_rings = tuple(part.interiors)
+                        h_polys = np.asarray([Polygon(r) for r in h_rings], dtype=object)
+                        _, cand_hi = shapely.STRtree(h_polys).query(shapely.get_parts(cutter))
+                        cand_mask = np.zeros(len(h_rings), dtype=bool)
+                        if len(cand_hi):
+                            cand_u = np.unique(cand_hi)
+                            cand_mask[cand_u] = shapely.intersects(cutter, h_polys[cand_u])
+                        if int(np.count_nonzero(~cand_mask)) >= 16:
+                            disjoint_idx = np.flatnonzero(~cand_mask)
+                            if len(disjoint_idx):
+                                inside_cutter = shapely.covers(
+                                    cutter, shapely.point_on_surface(h_polys[disjoint_idx])
+                                )
+                                keep_disjoint = disjoint_idx[~inside_cutter]
+                            else:
+                                keep_disjoint = disjoint_idx
+                            hit_holes = [h_rings[k] for k in np.flatnonzero(cand_mask).tolist()]
+                            disjoint_holes = [h_rings[k] for k in keep_disjoint.tolist()]
+                            slim_part = Polygon(part.exterior, hit_holes)
+                            diff_slim = slim_part.difference(cutter)
+                            if isinstance(diff_slim, Polygon):
+                                new_parts[up] = Polygon(
+                                    diff_slim.exterior,
+                                    [*diff_slim.interiors, *disjoint_holes],
+                                )
+                                continue
+                    new_parts[up] = part.difference(cutter)
+                out_polys = [
+                    sub_p
+                    for np_g in new_parts
+                    for sub_p in shapely.get_parts(np_g)
+                    if isinstance(sub_p, Polygon) and not sub_p.is_empty
+                ]
+                copper = (
+                    Polygon()
+                    if not out_polys
+                    else (out_polys[0] if len(out_polys) == 1 else MultiPolygon(out_polys))
+                )
+    return copper
+
+
 def _rasterize_board_copper_fill(
     board: BoardGeometry,
     layer_names: tuple[str, ...],
@@ -1568,6 +1877,8 @@ def _rasterize_board_copper_fill(
     dx_mm: float,
     dy_mm: float,
     solved_copper: Mapping[str, DcIr25DResult] | None = None,
+    *,
+    _poly_cache: Callable[[CopperPolygon], BaseGeometry] | None = None,
 ) -> np.ndarray:
     """Physical copper area per cell, independent of the electrically excited nets."""
     for result in (solved_copper or {}).values():
@@ -1586,16 +1897,42 @@ def _rasterize_board_copper_fill(
     drills: list[list[BaseGeometry]] = [[] for _ in layers]
     traces: list[list[Any]] = [[] for _ in layers]
     poured = set()
+    to_poly = _poly_cache or _to_polygon_geom
+    # Deduplicate identical inner reference plane polygons via WKB for private GEOS instances.
+    local_twin_polys: dict[tuple, list[tuple[CopperPolygon, bytes]]] = {}
     for poly in board.polygons:
         if poly.layer in positions:
             poured.add((poly.net, poly.layer))
-            shapes[positions[poly.layer]].append(_to_polygon_geom(poly))
+            if _poly_cache is not None:
+                geom_p = _poly_cache(poly)
+            elif len(poly.holes_mm) >= 16 and len(poly.exterior_mm) >= 3:
+                sig = (
+                    len(poly.exterior_mm),
+                    len(poly.holes_mm),
+                    poly.exterior_mm[0],
+                    poly.holes_mm[0][0] if poly.holes_mm[0] else None,
+                )
+                geom_p = None
+                for prev_cp, prev_wkb in local_twin_polys.get(sig, ()):
+                    if (
+                        prev_cp.exterior_mm == poly.exterior_mm
+                        and prev_cp.holes_mm == poly.holes_mm
+                    ):
+                        geom_p = shapely.from_wkb(prev_wkb)
+                        break
+                if geom_p is None:
+                    geom_p = _to_polygon_geom(poly)
+                    local_twin_polys.setdefault(sig, []).append((poly, shapely.to_wkb(geom_p)))
+            else:
+                geom_p = _to_polygon_geom(poly)
+            shapes[positions[poly.layer]].append(geom_p)
     for pour in getattr(board, "pours", ()) or ():
         if pour.layer in positions and (pour.net, pour.layer) not in poured:
             shapes[positions[pour.layer]].append(_to_polygon_geom(pour.exterior_mm))
     for tr in board.traces:
         if tr.layer in positions and tr.width_mm > 0:
             traces[positions[tr.layer]].append(tr)
+    tht_poly_layers: list[list[BaseGeometry]] = [[] for _ in layers]
     for pad in board.pads:
         if pad.is_placeholder:
             continue
@@ -1612,12 +1949,17 @@ def _rasterize_board_copper_fill(
         multi = _is_multilayer_pad(pad, positions)
         if pad.copper_polygons:
             for cp in pad.copper_polygons:
-                geom = _to_polygon_geom(cp)
+                geom = to_poly(cp)
                 if cp.layer in positions:
-                    shapes[positions[cp.layer]].append(geom)
+                    li = positions[cp.layer]
+                    shapes[li].append(geom)
+                    if multi or pad.drill_mm > 0:
+                        tht_poly_layers[li].append(geom)
                 elif cp.layer.strip().lower() in _MULTILAYER_NAMES or multi:
                     for i in layers:
                         shapes[i].append(geom)
+                        if multi or pad.drill_mm > 0:
+                            tht_poly_layers[i].append(geom)
         else:
             rect = _to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
             if pad.layer in positions:
@@ -1625,16 +1967,40 @@ def _rasterize_board_copper_fill(
             elif multi:
                 for i in layers:
                     shapes[i].append(rect)
+                    tht_poly_layers[i].append(rect)
 
-    for via in board.vias:
-        if via.start_layer not in positions or via.end_layer not in positions:
-            continue
+    land_trees = [shapely.STRtree(gs) if gs else None for gs in tht_poly_layers]
+    active_vias = [
+        v for v in board.vias if v.start_layer in positions and v.end_layer in positions
+    ]
+    if active_vias:
+        centers = shapely.points([(v.x_mm, v.y_mm) for v in active_vias])
+        pad_r = np.asarray([max(0.0, v.pad_mm * 0.5) for v in active_vias], dtype=np.float64)
+        drl_r = np.asarray([max(0.0, v.drill_mm * 0.5) for v in active_vias], dtype=np.float64)
+        disks = np.full(len(active_vias), Polygon(), dtype=object)
+        pos_pad = pad_r > 0.0
+        if np.any(pos_pad):
+            disks[pos_pad] = shapely.buffer(centers[pos_pad], pad_r[pos_pad], quad_segs=16)
+        bores = np.full(len(active_vias), Polygon(), dtype=object)
+        pos_drl = drl_r > 0.0
+        if np.any(pos_drl):
+            bores[pos_drl] = shapely.buffer(centers[pos_drl], drl_r[pos_drl], quad_segs=16)
+    for vi, via in enumerate(active_vias):
         lo, hi = sorted((positions[via.start_layer], positions[via.end_layer]))
-        disk = _to_polygon_geom((via.x_mm, via.y_mm, via.pad_mm / 2))
-        hole = _to_polygon_geom((via.x_mm, via.y_mm, via.drill_mm / 2))
+        disk, hole = disks[vi], bores[vi]
+        via_pt = centers[vi] if via.is_tht_pad else None
+        via_tol = max(0.5 * via.drill_mm, 0.05)
         for i in range(lo, hi + 1):
-            shapes[i].append(disk)
             drills[i].append(hole)
+            # On span ends the actual THT land, not a synthetic disk, owns the copper.
+            if (
+                via_pt is not None
+                and i in (lo, hi)
+                and land_trees[i] is not None
+                and land_trees[i].query(via_pt, predicate="dwithin", distance=via_tol).size
+            ):
+                continue
+            shapes[i].append(disk)
 
     fill = np.zeros((len(layer_names), len(y_coords_mm), len(x_coords_mm))).view(_BoardCopperFill)
     fill.foils = [
@@ -1649,7 +2015,7 @@ def _rasterize_board_copper_fill(
         ))
 
     parallel = len(board.traces) + len(board.pads) >= 128 or fill.size >= 65536
-    holes = _distinct_layer_map(shapely.union_all, drills, _void_key, parallel=parallel)
+    laminate_wkb = shapely.to_wkb(laminate) if (parallel and laminate is not None) else None
 
     def integrate(i: int) -> None:
         check_solver_cancelled()
@@ -1659,15 +2025,15 @@ def _rasterize_board_copper_fill(
             shapes[i].extend(shapely.buffer(lines, radii, quad_segs=16))
         # Union first: overlaps count once, and a trace may cross a pour clearance.
         # Physical drills then remove material from every overlapping primitive.
-        copper = shapely.union_all(shapes[i])
-        if drills[i]:
-            copper = copper.difference(holes[i])
-        if laminate is not None and not laminate.covers(copper.envelope):
-            copper = copper.intersection(laminate)
-            # Inputs were made valid before union and overlay. Only a
-            # tangency can leave lower-dimensional members to discard.
-            if not isinstance(copper, (Polygon, MultiPolygon)):
-                copper = _extract_polygonal(copper)
+        copper = _union_and_cut_drills(shapes[i], drills[i])
+        if laminate is not None:
+            lam = shapely.from_wkb(laminate_wkb) if laminate_wkb is not None else laminate
+            if not lam.covers(copper.envelope):
+                copper = copper.intersection(lam)
+                # Inputs were made valid before union and overlay. Only a
+                # tangency can leave lower-dimensional members to discard.
+                if not isinstance(copper, (Polygon, MultiPolygon)):
+                    copper = _extract_polygonal(copper)
         fill.foils[i].polygon = copper
         fill[i] = _polygon_cell_areas(copper, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
 
@@ -1733,10 +2099,45 @@ class _BoardGeometryIndex:
 
     def polygon(self, p: CopperPolygon) -> BaseGeometry:
         # The immutable board snapshot keeps each source object alive.
+        pid = id(p)
         with self._polygon_lock:
-            if id(p) not in self._polygons:
-                self._polygons[id(p)] = _to_polygon_geom(p)
-            return self._polygons[id(p)]
+            cached = self._polygons.get(pid)
+        if cached is not None:
+            return cached
+        sig = None
+        if len(p.holes_mm) >= 16 and len(p.exterior_mm) >= 3:
+            sig = (
+                len(p.exterior_mm),
+                len(p.holes_mm),
+                p.exterior_mm[0],
+                p.holes_mm[0][0] if p.holes_mm[0] else None,
+            )
+            twin_wkb = None
+            with self._polygon_lock:
+                for prev_cp, prev_wkb in getattr(self, "_twin_polys_wkb", {}).get(sig, ()):
+                    if prev_cp.exterior_mm == p.exterior_mm and prev_cp.holes_mm == p.holes_mm:
+                        twin_wkb = prev_wkb
+                        break
+            if twin_wkb is not None:
+                cloned = shapely.from_wkb(twin_wkb)
+                with self._polygon_lock:
+                    existing = self._polygons.get(pid)
+                    if existing is not None:
+                        return existing
+                    self._polygons[pid] = cloned
+                    return cloned
+        built = _to_polygon_geom(p)
+        built_wkb = shapely.to_wkb(built) if sig is not None else None
+        with self._polygon_lock:
+            existing = self._polygons.get(pid)
+            if existing is not None:
+                return existing
+            self._polygons[pid] = built
+            if sig is not None and built_wkb is not None:
+                if not hasattr(self, "_twin_polys_wkb"):
+                    self._twin_polys_wkb: dict[tuple, list[tuple[CopperPolygon, bytes]]] = {}
+                self._twin_polys_wkb.setdefault(sig, []).append((p, built_wkb))
+            return built
 
     def cut_foreign_vias(self, pour: BaseGeometry, net: str, layer: int) -> BaseGeometry:
         if self.index is None or pour.is_empty:
@@ -1838,7 +2239,7 @@ def build_board_layer_specs(
                     x_mm=x,
                     y_mm=y,
                     drill_mm=drill,
-                    pad_mm=max(pad.width_mm, pad.height_mm, drill + 0.2),
+                    pad_mm=max(drill + 0.2, min(pad.width_mm, pad.height_mm)),
                     start_layer=top_name,
                     end_layer=bot_name,
                     is_tht_pad=True,
@@ -1899,10 +2300,14 @@ def build_board_layer_specs(
                     continue
             traces.append(t)
 
+        tht_pad_geoms_on_layer: list[BaseGeometry] = []
         for pad in net_pads:
+            is_multi = _is_multilayer_pad(pad, layer_idx_map)
             on_this_layer = pad.layer == layer.name or (
-                _is_multilayer_pad(pad, layer_idx_map) and l_i in (0, n_layers - 1)
+                is_multi and l_i in (0, n_layers - 1)
             )
+            if not on_this_layer and pad.copper_polygons:
+                on_this_layer = any(cp.layer == layer.name for cp in pad.copper_polygons)
             if not on_this_layer:
                 continue
             if clip_bounds_mm is not None:
@@ -1913,15 +2318,30 @@ def build_board_layer_specs(
                 ):
                     continue
             if pad.copper_polygons:
-                polys.extend(index.polygon(p) for p in pad.copper_polygons)
+                has_explicit_layers = any(cp.layer in layer_idx_map for cp in pad.copper_polygons)
+                for cp in pad.copper_polygons:
+                    if has_explicit_layers and cp.layer in layer_idx_map and cp.layer != layer.name:
+                        continue
+                    g = index.polygon(cp)
+                    polys.append(g)
+                    if is_multi or pad.drill_mm > 0.0:
+                        tht_pad_geoms_on_layer.append(g)
             else:
-                polys.append((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+                rect_spec = (pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm)
+                polys.append(rect_spec)
+                if is_multi or pad.drill_mm > 0.0:
+                    tht_pad_geoms_on_layer.append(_to_polygon_geom(rect_spec))
 
         for via in net_vias:
             if via.start_layer in layer_idx_map and via.end_layer in layer_idx_map:
                 lo = min(layer_idx_map[via.start_layer], layer_idx_map[via.end_layer])
                 hi = max(layer_idx_map[via.start_layer], layer_idx_map[via.end_layer])
                 if l_i in (lo, hi) and via.pad_mm > 0.0:
+                    if via.is_tht_pad and tht_pad_geoms_on_layer:
+                        via_pt = Point(via.x_mm, via.y_mm)
+                        via_tol = max(0.5 * via.drill_mm, 0.05)
+                        if any(g.distance(via_pt) <= via_tol for g in tht_pad_geoms_on_layer):
+                            continue
                     polys.append((via.x_mm, via.y_mm, 0.5 * via.pad_mm))
 
         return LayerCopperSpec(
@@ -1999,6 +2419,8 @@ def via_stencils(
     via_u_list: list[int] = []
     via_v_list: list[int] = []
     via_meta: list[_CachedViaMeta] = []
+    x0_grid = float(x_coords_mm[0]) if nx else 0.0
+    y0_grid = float(y_coords_mm[0]) if ny else 0.0
 
     for via in via_specs:
         if via.start_layer not in layer_index or via.end_layer not in layer_index:
@@ -2012,8 +2434,8 @@ def via_stencils(
         direction_sign = 1.0 if i_start <= i_end else -1.0
 
         radius_mm = max(0.5 * via.pad_mm, 0.5 * via.drill_mm, 0.0)
-        c_center = int(np.clip(np.argmin(np.abs(x_coords_mm - via.x_mm)), 0, nx - 1))
-        r_center = int(np.clip(np.argmin(np.abs(y_coords_mm - via.y_mm)), 0, ny - 1))
+        c_center = min(max(int(math.floor((via.x_mm - x0_grid) / dx_mm + 0.5)), 0), nx - 1)
+        r_center = min(max(int(math.floor((via.y_mm - y0_grid) / dy_mm + 0.5)), 0), ny - 1)
 
         c_rad = int(math.ceil((radius_mm + 0.5 * dx_mm) / dx_mm))
         r_rad = int(math.ceil((radius_mm + 0.5 * dy_mm) / dy_mm))
@@ -2230,6 +2652,12 @@ class CopperMesh:
     cut_cells: CutCellPieces = field(default_factory=dict)
     open_x_lo_mm: np.ndarray | None = None
     open_y_lo_mm: np.ndarray | None = None
+
+    # Per-solve, private mesh view: do not mutate a shared discretization.
+    # Rows index copper pieces, not raster cells (several may occupy a cell).
+    piece_temperature_c: tuple[np.ndarray, np.ndarray] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def n_nodes(self) -> int:
@@ -2538,12 +2966,19 @@ class CopperMesh:
         alpha = np.array(self.tcr or [CU_ALPHA_20C])[:, None, None]
         sigma_field = 1.0 / (copper_resistivity(20.0) * (1.0 + alpha * (temp_field - 20.0)))
         sigma_flat = self.node_values(sigma_field)
+        if self.piece_temperature_c is not None:
+            ids, temps = self.piece_temperature_c
+            alpha_piece = np.broadcast_to(alpha[:, 0, 0], (len(self.layer_names),))[self.copper_coords[ids, 0]]
+            sigma_flat[ids] = 1 / (copper_resistivity(20.) * (1 + alpha_piece * (temps - 20.)))
         if not np.all(np.isfinite(sigma_flat)) or np.any(sigma_flat <= 0.0):
             raise ValueError("Invalid temperature field produced non-positive copper conductivity.")
         return sigma_field, sigma_flat
 
     def _via_conductances(self, temp_field: np.ndarray) -> tuple[np.ndarray, list[list[float]]]:
         temp_flat = self.node_values(temp_field)
+        if self.piece_temperature_c is not None:
+            ids, temps = self.piece_temperature_c
+            temp_flat[ids] = temps
         g_via = np.empty(len(self.u_via), dtype=np.float64)
         via_seg_r: list[list[float]] = []
         for meta in self.via_meta:
@@ -3114,8 +3549,13 @@ class BoardDiscretization:
 
     def _build_ownership(self) -> np.ndarray:
         return _rasterize_board_copper_fill(
-            self._snapshot, self._layer_names, self.x_coords_mm, self.y_coords_mm,
-            self.dx_mm, self.dx_mm,
+            self._snapshot,
+            self._layer_names,
+            self.x_coords_mm,
+            self.y_coords_mm,
+            self.dx_mm,
+            self.dx_mm,
+            _poly_cache=self._geometry_index().polygon,
         )
 
     def board_copper_fill(self, solved_copper: Mapping[str, Any] | None = None) -> np.ndarray:

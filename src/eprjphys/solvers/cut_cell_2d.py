@@ -10,18 +10,20 @@ section 1 is assembled on all boundary segments (unit sheet conductance)::
     T_K = N N^T / A_K + P^T W P,      S_K = [-1, I]^T T_K [-1, I]
 
 Insulated segments carry zero flux and are condensed inside the piece. Face potentials on
-openings towards a full cell are condensed exactly against the full cell's half-cell
-conductance. Face potentials shared by two cut pieces are reconstructed from the two piece
-potentials by projecting the opening midpoint on the centroid line, which keeps every node
-physical, preserves linear fields to machine precision, and keeps the stencil local. The
-symmetric, zero-row-sum local matrix is split into pairwise branches ``w_ab = -S_ab`` that may
-be negative. The sum of one piece's branch powers is its non-negative local quadratic form,
-so it is credited to that piece's cell.
+openings towards a full cell are condensed against the full cell's half-cell conductance.
+Face potentials shared by two cut pieces are reconstructed from the two piece potentials by
+projecting the opening midpoint onto the two-centroid chord, keeping every node physical and
+the stencil compact (2-node local) with second-order accuracy on general skewed cuts (exact on
+axis-aligned linear patches where the face midpoint lies on the centroid line). The symmetric,
+zero-row-sum local matrix is split into pairwise branches ``w_ab = -S_ab`` that may be negative.
+The sum of one piece's branch powers is its non-negative local quadratic form, so it is credited
+to that piece's cell.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import shapely
@@ -112,6 +114,16 @@ def _as_polygonal(geom: BaseGeometry) -> BaseGeometry:
     return MultiPolygon(parts)
 
 
+def _canonical_ring_coords(ring: Any) -> Any:
+    pts = np.asarray(ring.coords, dtype=np.float64)[:-1]
+    if len(pts) <= 1:
+        return ring
+    k = int(np.lexsort((pts[:, 1], pts[:, 0]))[0])
+    if k == 0:
+        return ring
+    return np.vstack((pts[k:], pts[:k], pts[k : k + 1]))
+
+
 def _clean_parts(geom: BaseGeometry, min_area: float) -> list[Polygon]:
     out = []
     for p in _polygon_parts(geom):
@@ -119,38 +131,149 @@ def _clean_parts(geom: BaseGeometry, min_area: float) -> list[Polygon]:
             continue
         q = shapely.remove_repeated_points(p, 1.0e-10)
         if isinstance(q, Polygon) and not q.is_empty and q.area >= min_area:
-            out.append(orient(q, sign=1.0))
+            oq = orient(q, sign=1.0)
+            ext = _canonical_ring_coords(oq.exterior)
+            holes = [_canonical_ring_coords(h) for h in oq.interiors]
+            if ext is oq.exterior and all(
+                h is orig for h, orig in zip(holes, oq.interiors, strict=True)
+            ):
+                out.append(oq)
+            else:
+                out.append(Polygon(ext, holes))
     return out
 
 
+def _green_cell_areas(
+    copper: BaseGeometry, x0: float, y0: float, dx: float, dy: float, ny: int, nx: int
+) -> np.ndarray:
+    """Exact cell coverage fractions in [0, 1] via Green's theorem line integral."""
+    area = np.zeros((ny, nx), dtype=np.float64)
+    if copper.is_empty or not nx or not ny:
+        return area
+    rings, parents = shapely.get_rings(shapely.get_parts(copper), return_index=True)
+    if not len(rings):
+        return area
+    exterior = np.r_[True, parents[1:] != parents[:-1]]
+    sign = np.where(shapely.is_ccw(rings) == exterior, 1.0, -1.0)
+    points, ids = shapely.get_coordinates(rings, return_index=True)
+    points[:, 0] = (points[:, 0] - x0) / dx
+    points[:, 1] = (points[:, 1] - y0) / dy
+    same_ring = (ids[1:] == ids[:-1]) & (points[1:, 0] != points[:-1, 0])
+    edges = np.flatnonzero(same_ring)
+    strips = np.zeros_like(area)
+    for start in range(0, len(edges), 65536):
+        check_solver_cancelled()
+        e = edges[start : start + 65536]
+        p = points[e]
+        q = points[e + 1]
+        delta = q - p
+        sources = [np.arange(len(e))]
+        params = [np.zeros(len(e))]
+        for axis, limit in enumerate((nx, ny)):
+            lo = np.minimum(p[:, axis], q[:, axis])
+            hi = np.maximum(p[:, axis], q[:, axis])
+            first = np.clip(np.floor(lo) + 1, 0, limit + 1).astype(np.intp)
+            stop = np.clip(np.ceil(hi), 0, limit + 1).astype(np.intp)
+            count = np.maximum(stop - first, 0)
+            idx = np.repeat(sources[0], count)
+            line = first[idx] + np.arange(len(idx)) - (np.cumsum(count) - count)[idx]
+            sources.append(idx)
+            params.append((line - p[idx, axis]) / delta[idx, axis])
+        source, t = np.concatenate(sources), np.concatenate(params)
+        order = np.lexsort((t, source))
+        source, t = source[order], t[order]
+        end = np.r_[t[1:], 1.0]
+        end[:-1][source[:-1] != source[1:]] = 1.0
+        mid = p[source] + (0.5 * (t + end))[:, None] * delta[source]
+        inside = (mid[:, 0] >= 0) & (mid[:, 0] < nx) & (mid[:, 1] > 0)
+        col = mid[inside, 0].astype(np.intp)
+        height = np.minimum(mid[inside, 1], ny)
+        row = np.ceil(height).astype(np.intp) - 1
+        width = ((t - end) * delta[source, 0] * sign[ids[e[source]]])[inside]
+        np.add.at(area, (row, col), width * (height - row))
+        above = row > 0
+        np.add.at(strips, (row[above] - 1, col[above]), width[above])
+    np.cumsum(strips[::-1], axis=0, out=strips[::-1])
+    area += strips
+    return np.clip(area, 0.0, 1.0, out=area)
+
+
 class _Classifier:
-    """Recursive bisection: empty and fully covered blocks never reach per-cell clipping."""
+    """Green's theorem pre-classification + sparse bisection over partial cells only."""
 
     def __init__(self, x0: float, y0: float, dx: float, dy: float, ny: int, nx: int) -> None:
         self.x0, self.y0, self.dx, self.dy = x0, y0, dx, dy
+        self.ny, self.nx = ny, nx
         self.full = np.zeros((ny, nx), dtype=bool)
         self.cut: dict[tuple[int, int], list[Polygon]] = {}
         self.min_area = PIECE_AREA_TOL * dx * dy
 
-    def _box(self, r0: int, r1: int, c0: int, c1: int) -> Polygon:
-        return box(
-            self.x0 + c0 * self.dx,
-            self.y0 + r0 * self.dy,
-            self.x0 + c1 * self.dx,
-            self.y0 + r1 * self.dy,
-        )
-
     def walk(self, geom: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
+        area = _green_cell_areas(
+            geom, self.x0, self.y0, self.dx, self.dy, self.ny, self.nx
+        )
+        self.full[r0:r1, c0:c1] = area[r0:r1, c0:c1] >= (1.0 - _FULL_TOL)
+        partial = (area > PIECE_AREA_TOL * 0.5) & ~self.full
+        if not np.any(partial[r0:r1, c0:c1]):
+            return
+        x_edges = self.x0 + np.arange(self.nx + 1, dtype=np.float64) * self.dx
+        y_edges = self.y0 + np.arange(self.ny + 1, dtype=np.float64) * self.dy
+        cell_area = self.dx * self.dy
+        clip_rect = getattr(getattr(shapely, "lib", None), "clip_by_rect", None)
+
         stack = [(geom, r0, r1, c0, c1)]
         while stack:
             check_solver_cancelled()
             g, a0, a1, b0, b1 = stack.pop()
-            n_cells = (a1 - a0) * (b1 - b0)
-            if g.area >= n_cells * self.dx * self.dy * (1.0 - _FULL_TOL):
-                self.full[a0:a1, b0:b1] = True
+            sub_p = partial[a0:a1, b0:b1]
+            if not np.any(sub_p):
                 continue
-            if n_cells <= _LEAF_CELLS:
-                self._leaf(g, a0, a1, b0, b1)
+            n_cells = (a1 - a0) * (b1 - b0)
+            n_partial = int(np.count_nonzero(sub_p))
+            if n_cells <= _LEAF_CELLS or n_partial <= 16:
+                rr, cc = np.nonzero(sub_p)
+                rr_g = rr + a0
+                cc_g = cc + b0
+                if not g.is_valid:
+                    g = _as_polygonal(
+                        geom.intersection(
+                            box(x_edges[b0], y_edges[a0], x_edges[b1], y_edges[a1])
+                        )
+                    )
+                boxes = shapely.box(
+                    x_edges[cc_g], y_edges[rr_g], x_edges[cc_g + 1], y_edges[rr_g + 1]
+                )
+                clipped = None
+                if clip_rect is not None and n_partial >= 4:
+                    try:
+                        cand = clip_rect(
+                            g,
+                            x_edges[cc_g],
+                            y_edges[rr_g],
+                            x_edges[cc_g + 1],
+                            y_edges[rr_g + 1],
+                        )
+                        ok = shapely.is_valid(cand) & (
+                            np.abs(shapely.area(cand) / cell_area - area[rr_g, cc_g]) < 1.0e-10
+                        )
+                        if np.all(ok):
+                            clipped = cand
+                        elif np.any(ok):
+                            clipped = cand.copy()
+                            bad = ~ok
+                            clipped[bad] = shapely.intersection(g, boxes[bad])
+                    except (shapely.errors.GEOSException, TypeError):
+                        clipped = None
+                if clipped is None:
+                    clipped = shapely.intersection(g, boxes)
+                for r, c, piece in zip(rr_g.tolist(), cc_g.tolist(), clipped, strict=True):
+                    parts = _clean_parts(piece, self.min_area)
+                    if not parts:
+                        continue
+                    if len(parts) == 1 and parts[0].area >= cell_area * (1.0 - _FULL_TOL):
+                        self.full[r, c] = True
+                        continue
+                    self.cut[(r, c)] = parts
                 continue
             if (b1 - b0) >= (a1 - a0):
                 bm = (b0 + b1) // 2
@@ -158,34 +281,21 @@ class _Classifier:
             else:
                 am = (a0 + a1) // 2
                 halves = ((a0, am, b0, b1), (am, a1, b0, b1))
-            for h in halves:
-                sub = _as_polygonal(g.intersection(self._box(*h)))
+            xmin_g, ymin_g, xmax_g, ymax_g = g.bounds
+            for h0, h1, k0, k1 in halves:
+                if not np.any(partial[h0:h1, k0:k1]):
+                    continue
+                left, bottom, right, top = x_edges[k0], y_edges[h0], x_edges[k1], y_edges[h1]
+                if xmax_g <= left or xmin_g >= right or ymax_g <= bottom or ymin_g >= top:
+                    continue
+                try:
+                    sub = shapely.clip_by_rect(g, left, bottom, right, top)
+                except shapely.errors.GEOSException:
+                    sub = None
+                if sub is None or sub.is_empty:
+                    sub = _as_polygonal(g.intersection(box(left, bottom, right, top)))
                 if not sub.is_empty:
-                    stack.append((sub, *h))
-
-    def _leaf(self, g: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
-        # Broadcast cell bounds, but keep the same GEOS overlay and cleaning:
-        # even a changed ring start can perturb the condensed branch weights.
-        x = self.x0 + np.arange(c0, c1 + 1) * self.dx
-        y = self.y0 + np.arange(r0, r1 + 1)[:, None] * self.dy
-        boxes = shapely.box(x[:-1], y[:-1], x[1:], y[1:])
-        shapely.prepare(g)
-        covered = shapely.covers(g, boxes)
-        self.full[r0:r1, c0:c1] = covered
-        touch = (~covered) & shapely.intersects(g, boxes)
-        if not np.any(touch):
-            return
-        clipped = shapely.intersection(g, boxes[touch])
-        cell_area = self.dx * self.dy
-        rr, cc = np.nonzero(touch)
-        for r, c, piece in zip(rr + r0, cc + c0, clipped, strict=True):
-            parts = _clean_parts(piece, self.min_area)
-            if not parts:
-                continue
-            if len(parts) == 1 and parts[0].area >= cell_area * (1.0 - _FULL_TOL):
-                self.full[r, c] = True
-                continue
-            self.cut[(int(r), int(c))] = parts
+                    stack.append((sub, h0, h1, k0, k1))
 
 
 def _ring_edges(poly: Polygon) -> tuple[np.ndarray, np.ndarray]:
@@ -519,6 +629,7 @@ def discretize_layer_cut_cells(
     open_f: list[float] = []
     open_lo: list[float] = []
     open_axis: list[int] = []
+    global_neigh_cache: dict[tuple[int, int, int], list[tuple[float, float, int]]] = {}
 
     for k in range(n_pieces):
         if k % 256 == 0:
@@ -526,46 +637,62 @@ def discretize_layer_cut_cells(
         node_k = n_full + k
         r, c = lay.rows[k], lay.cols[k]
         p, q, side = lay.piece_edges[k]
-        xk = lay.centroids[k]
-        sub_p: list[np.ndarray] = []
-        sub_q: list[np.ndarray] = []
+        xk0 = float(lay.centroids[k, 0])
+        xk1 = float(lay.centroids[k, 1])
+        sub_p: list[tuple[float, float]] = []
+        sub_q: list[tuple[float, float]] = []
         kind: list[int] = []  # 0 insulated, 1 full neighbour, 2 cut neighbour
         ref: list[int] = []
         extra: list[float] = []  # stub factor (kind 1) or interpolation weight (kind 2)
-        neigh_cache: dict[int, list[tuple[float, float, int]]] = {}
-        for e in range(len(p)):
-            s = int(side[e])
+        p_list = p.tolist()
+        q_list = q.tolist()
+        side_list = side.tolist()
+        for pe, qe, s in zip(p_list, q_list, side_list, strict=True):
             if s < 0:
-                sub_p.append(p[e])
-                sub_q.append(q[e])
+                sub_p.append((pe[0], pe[1]))
+                sub_q.append((qe[0], qe[1]))
                 kind.append(0)
                 ref.append(-1)
                 extra.append(0.0)
                 continue
-            if s not in neigh_cache:
-                neigh_cache[s] = lay.neighbor_intervals(r, c, s)
+            nkey = (r, c, s)
+            other_ivs = global_neigh_cache.get(nkey)
+            if other_ivs is None:
+                other_ivs = lay.neighbor_intervals(r, c, s)
+                global_neigh_cache[nkey] = other_ivs
             axis = 1 if s < 2 else 0
-            a, b = float(p[e, axis]), float(q[e, axis])
-            lo, hi = min(a, b), max(a, b)
-            overlaps = _interval_overlaps(lo, hi, neigh_cache[s], len_tol)
+            a, b = pe[axis], qe[axis]
+            lo, hi = (a, b) if a <= b else (b, a)
+            overlaps = _interval_overlaps(lo, hi, other_ivs, len_tol)
+            if not overlaps:
+                sub_p.append((pe[0], pe[1]))
+                sub_q.append((qe[0], qe[1]))
+                kind.append(0)
+                ref.append(-1)
+                extra.append(0.0)
+                continue
             # Split [lo, hi] into open/insulated pieces, then restore edge direction.
             segments: list[tuple[float, float, int]] = []
             cursor = lo
             for s0, s1, node in overlaps:
                 if s0 - cursor > len_tol:
                     segments.append((cursor, s0, -1))
-                segments.append((max(s0, cursor), s1, node))
+                segments.append((s0 if s0 > cursor else cursor, s1, node))
                 cursor = s1
             if hi - cursor > len_tol:
                 segments.append((cursor, hi, -1))
             if a > b:
                 segments = [(s1, s0, node) for s0, s1, node in reversed(segments)]
-            fixed = float(p[e, 1 - axis])
+            fixed = pe[1 - axis]
+            flow_h = dx_mm if s < 2 else dy_mm
+            lattice_axis = 0 if s < 2 else 1
             for s0, s1, node in segments:
-                start = np.empty(2)
-                end = np.empty(2)
-                start[axis], start[1 - axis] = s0, fixed
-                end[axis], end[1 - axis] = s1, fixed
+                if axis == 1:
+                    start = (fixed, s0)
+                    end = (fixed, s1)
+                else:
+                    start = (s0, fixed)
+                    end = (s1, fixed)
                 sub_p.append(start)
                 sub_q.append(end)
                 length = abs(s1 - s0)
@@ -574,8 +701,6 @@ def discretize_layer_cut_cells(
                     ref.append(-1)
                     extra.append(0.0)
                     continue
-                flow_h = dx_mm if s < 2 else dy_mm
-                lattice_axis = 0 if s < 2 else 1
                 if node < n_full:
                     kind.append(1)
                     ref.append(node)
@@ -585,14 +710,22 @@ def discretize_layer_cut_cells(
                     open_v.append(hi_node)
                     open_f.append(length / flow_h)
                     open_axis.append(lattice_axis)
-                    open_lo.append(min(s0, s1))
+                    open_lo.append(s0 if s0 <= s1 else s1)
                 else:
                     xo = lay.centroids[node - n_full]
-                    mid = 0.5 * (start + end)
-                    d = xo - xk
-                    dd = float(d @ d)
-                    t = float((mid - xk) @ d / dd) if dd > 1.0e-24 else 0.5
-                    t = min(max(t, 0.0), 1.0)
+                    dx_c = float(xo[0]) - xk0
+                    dy_c = float(xo[1]) - xk1
+                    dd = dx_c * dx_c + dy_c * dy_c
+                    if dd > 1.0e-24:
+                        mx = 0.5 * (start[0] + end[0]) - xk0
+                        my = 0.5 * (start[1] + end[1]) - xk1
+                        t = (mx * dx_c + my * dy_c) / dd
+                        if t < 0.0:
+                            t = 0.0
+                        elif t > 1.0:
+                            t = 1.0
+                    else:
+                        t = 0.5
                     kind.append(2)
                     ref.append(node)
                     # lambda = (1 - t) u_K + t u_K'  =>  lambda - u_K = t (u_K' - u_K)
@@ -602,7 +735,7 @@ def discretize_layer_cut_cells(
                         open_v.append(node)
                         open_f.append(length / flow_h)
                         open_axis.append(lattice_axis)
-                        open_lo.append(min(s0, s1))
+                        open_lo.append(s0 if s0 <= s1 else s1)
         n_open = len(kind) - kind.count(0)
         if not n_open:
             continue

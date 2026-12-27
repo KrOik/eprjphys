@@ -6,6 +6,7 @@ import math
 import re
 from collections import OrderedDict
 from contextlib import nullcontext
+from threading import RLock
 
 import numpy as np
 from scipy.sparse import bmat, coo_matrix, csc_matrix, csr_matrix, diags, vstack
@@ -47,6 +48,7 @@ _NON_CAP_FP_RE = re.compile(
     r"R0201|R0402|R0603|R0805|R1206|R2512|RES|IND|SOD|SOT|QFN|QFP|SOIC|SOP|DIP)(?:$|[\s_./\d-])",
     re.I,
 )
+_CACHE_LOCK = RLock()
 _AC_GRID_CACHE: OrderedDict[tuple[int, float], tuple[object, BoardDiscretization]] = OrderedDict()
 _RAIL_CU_CACHE: OrderedDict[tuple, tuple[object, object, dict[str, int], int, np.ndarray, dict]] = (
     OrderedDict()
@@ -71,18 +73,19 @@ def _get_ac_discretization(
     board, dc_grid: BoardDiscretization, dx_mm: float
 ) -> BoardDiscretization:
     key = (id(dc_grid), dx_mm)
-    hit = _AC_GRID_CACHE.get(key)
-    if hit is not None and hit[0] is dc_grid:
-        try:
-            hit[1].check_board(board)
-            _AC_GRID_CACHE.move_to_end(key)
-            return hit[1]
-        except ValueError:
-            _AC_GRID_CACHE.pop(key, None)
-    ac_grid = BoardDiscretization(board, dx_mm=dx_mm)
-    _AC_GRID_CACHE[key] = (dc_grid, ac_grid)
-    while len(_AC_GRID_CACHE) > 4:
-        _AC_GRID_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        hit = _AC_GRID_CACHE.get(key)
+        if hit is not None and hit[0] is dc_grid:
+            try:
+                hit[1].check_board(board)
+                _AC_GRID_CACHE.move_to_end(key)
+                return hit[1]
+            except ValueError:
+                _AC_GRID_CACHE.pop(key, None)
+        ac_grid = BoardDiscretization(board, dx_mm=dx_mm)
+        _AC_GRID_CACHE[key] = (dc_grid, ac_grid)
+        while len(_AC_GRID_CACHE) > 4:
+            _AC_GRID_CACHE.popitem(last=False)
     return ac_grid
 
 
@@ -424,7 +427,7 @@ def _solve_anchor(model, f: float) -> np.ndarray:
     response = np.empty((inc.shape[1], inc.shape[1]), dtype=complex)
     for start in range(0, inc.shape[1], panel_size):
         panel = slice(start, start + panel_size)
-        rhs = inc[:, panel].astype(complex).toarray(order="F")
+        rhs = inc[:, panel].toarray(order="F")
         response[:, panel] = inc.T @ lu.solve(rhs)
     return response
 
@@ -479,7 +482,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
             via_p_net = np.full(len(m.u_via), 20.0e-6, dtype=float)
             for meta in m.via_meta:
                 plating_m = max(
-                    float(getattr(meta.via, "plating_thickness_m", None) or 20.0e-6),
+                    float(getattr(meta.via, "plating_m", None) or 20.0e-6),
                     1.0e-6,
                 )
                 drill_mm = max(float(meta.via.drill_mm), 0.05)
@@ -740,7 +743,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
 
     n_voltage = len(inc)
     inc, base_total = _stamp_port_branches(inc, base, diff_aux)
-    inc = csc_matrix(inc)
+    inc = csc_matrix(inc, dtype=complex)
     panel_size = max(1, min(inc.shape[1], (32 * 2**20) // (16 * inc.shape[0])))
     via_r_arr = np.asarray(via_r, dtype=float)
     via_l_arr = np.asarray(via_l, dtype=float)
@@ -826,70 +829,72 @@ def _interpolate_copper_response(
     pole spikes and captures physical Lorentzian cavity damping.
     """
     n_anchors, count, _ = cu.shape
-    y_cu = np.empty_like(cu)
-    y_valid = np.zeros(n_anchors, dtype=bool)
-    for k in range(n_anchors):
-        try:
-            if np.linalg.cond(cu[k]) < 1.0e11:
-                y_cu[k] = np.linalg.inv(cu[k])
-                y_valid[k] = True
-        except np.linalg.LinAlgError:
-            y_valid[k] = False
+    blas_guard = sweep_threads.limit() if count >= 16 else nullcontext()
+    with blas_guard:
+        y_cu = np.empty_like(cu)
+        y_valid = np.zeros(n_anchors, dtype=bool)
+        for k in range(n_anchors):
+            try:
+                if np.linalg.cond(cu[k]) < 1.0e11:
+                    y_cu[k] = np.linalg.inv(cu[k])
+                    y_valid[k] = True
+            except np.linalg.LinAlgError:
+                y_valid[k] = False
 
-    # Classify each anchor interval [k, k+1]: use Y-space when approaching/crossing a cavity pole.
-    use_y_interval = np.zeros(max(1, n_anchors - 1), dtype=bool)
-    diag_idx = np.arange(count)
-    for k in range(n_anchors - 1):
-        if not (y_valid[k] and y_valid[k + 1]):
-            continue
-        im0 = cu[k, diag_idx, diag_idx].imag
-        im1 = cu[k + 1, diag_idx, diag_idx].imag
-        if np.any(im0 <= 0.0) or np.any(im1 <= 0.0):
-            use_y_interval[k] = True
-            continue
-        l0 = im0 / anchors[k]
-        l1 = im1 / anchors[k + 1]
-        # Parallel plane capacitance causes apparent series L = Im(Z)/w = L0 / (1 - (w/w0)^2) to rise.
-        # Below 5 MHz skin-effect current redistribution can slightly shift L on narrow ports while
-        # Z(f) = R(f) + j*w*L(f) remains smooth; only switch to Y-space above 5 MHz (or on sign flip).
-        if anchors[k + 1] >= 5.0e6 and np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
-            use_y_interval[k] = True
+        # Interpolate each anchor interval in Y-space when approaching a cavity pole.
+        use_y_interval = np.zeros(max(1, n_anchors - 1), dtype=bool)
+        diag_idx = np.arange(count)
+        for k in range(n_anchors - 1):
+            if not (y_valid[k] and y_valid[k + 1]):
+                continue
+            im0 = cu[k, diag_idx, diag_idx].imag
+            im1 = cu[k + 1, diag_idx, diag_idx].imag
+            if np.any(im0 <= 0.0) or np.any(im1 <= 0.0):
+                use_y_interval[k] = True
+                continue
+            l0 = im0 / anchors[k]
+            l1 = im1 / anchors[k + 1]
+            # Plane capacitance raises apparent L: Im(Z)/w = L0 / (1 - (w/w0)^2).
+            # Skin effect below 5 MHz can shift narrow-port L even when Z stays smooth.
+            # Switch to Y-space only above 5 MHz (or on a sign flip).
+            if anchors[k + 1] >= 5.0e6 and np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
+                use_y_interval[k] = True
 
-    # Every port loads the system, but only the probe (or package balls)
-    # needs an excitation and a returned response. Bound dense temporaries
-    # independently of sweep length, including the 192-port case.
-    selected = len(range(count)[ports])
-    out = np.empty((len(f), selected, selected), dtype=np.complex128)
-    interval_idx = np.clip(np.searchsorted(anchors, f, side="right") - 1, 0, n_anchors - 2)
-    y_mask = use_y_interval[interval_idx]
-    eye = np.eye(count, dtype=np.complex128)
-    batch = max(1, 262_144 // (count * count))  # 4 MiB per complex matrix batch
-    for use_y in (False, True):
-        indices = np.flatnonzero(y_mask == use_y)
-        for start in range(0, len(indices), batch):
-            idx = indices[start : start + batch]
-            iv = interval_idx[idx]
-            freq = f[idx, None, None]
-            f0 = anchors[iv, None, None]
-            f1 = anchors[iv + 1, None, None]
-            alpha = (freq - f0) / (f1 - f0)
-            if use_y:
-                # For parallel RLC, f * Im(Y) is affine in f squared.
-                beta = (freq**2 - f0**2) / (f1**2 - f0**2)
-                y0, y1 = y_cu[iv], y_cu[iv + 1]
-                real = (1 - alpha) * y0.real + alpha * y1.real
-                imag = ((1 - beta) * (f0 * y0.imag) + beta * (f1 * y1.imag)) / freq
-                system = real + 1j * imag
-                system[:, diag_idx, diag_idx] += delta[idx]
-                rhs = np.broadcast_to(eye[:, ports], (len(idx), count, selected))
-            else:
-                z0, z1 = cu[iv], cu[iv + 1]
-                real = (1 - alpha) * z0.real + alpha * z1.real
-                imag = freq * ((1 - alpha) * (z0.imag / f0) + alpha * (z1.imag / f1))
-                dense_z = real + 1j * imag
-                system = eye + dense_z * delta[idx, None, :]
-                rhs = dense_z[:, :, ports]
-            out[idx] = np.linalg.solve(system, rhs)[:, ports, :]
+        # Every port loads the system, but only the probe (or package balls)
+        # needs an excitation and a returned response. Bound dense temporaries
+        # independently of sweep length, including the 192-port case.
+        selected = len(range(count)[ports])
+        out = np.empty((len(f), selected, selected), dtype=np.complex128)
+        interval_idx = np.clip(np.searchsorted(anchors, f, side="right") - 1, 0, n_anchors - 2)
+        y_mask = use_y_interval[interval_idx]
+        eye = np.eye(count, dtype=np.complex128)
+        batch = max(1, 262_144 // (count * count))  # 4 MiB per complex matrix batch
+        for use_y in (False, True):
+            indices = np.flatnonzero(y_mask == use_y)
+            for start in range(0, len(indices), batch):
+                idx = indices[start : start + batch]
+                iv = interval_idx[idx]
+                freq = f[idx, None, None]
+                f0 = anchors[iv, None, None]
+                f1 = anchors[iv + 1, None, None]
+                alpha = (freq - f0) / (f1 - f0)
+                if use_y:
+                    # For parallel RLC, f * Im(Y) is affine in f squared.
+                    beta = (freq**2 - f0**2) / (f1**2 - f0**2)
+                    y0, y1 = y_cu[iv], y_cu[iv + 1]
+                    real = (1 - alpha) * y0.real + alpha * y1.real
+                    imag = ((1 - beta) * (f0 * y0.imag) + beta * (f1 * y1.imag)) / freq
+                    system = real + 1j * imag
+                    system[:, diag_idx, diag_idx] += delta[idx]
+                    rhs = np.broadcast_to(eye[:, ports], (len(idx), count, selected))
+                else:
+                    z0, z1 = cu[iv], cu[iv + 1]
+                    real = (1 - alpha) * z0.real + alpha * z1.real
+                    imag = freq * ((1 - alpha) * (z0.imag / f0) + alpha * (z1.imag / f1))
+                    dense_z = real + 1j * imag
+                    system = eye + dense_z * delta[idx, None, :]
+                    rhs = dense_z[:, :, ports]
+                out[idx] = np.linalg.solve(system, rhs)[:, ports, :]
 
     return out
 
@@ -1198,9 +1203,11 @@ def sweep(
             round(temp, 3),
             config.get("dx_mm"),
         )
-    hit = _RAIL_CU_CACHE.get(shared_key) if shared_key is not None else None
+    with _CACHE_LOCK:
+        hit = _RAIL_CU_CACHE.get(shared_key) if shared_key is not None else None
+        if hit is not None:
+            _RAIL_CU_CACHE.move_to_end(shared_key)
     if hit is not None and hit[0] is grid and hit[1] is dc and load.refdes in hit[2]:
-        _RAIL_CU_CACHE.move_to_end(shared_key)
         probe_idx = hit[2][load.refdes]
         m_shared = hit[3]
         cu_shared = hit[4]
@@ -1262,16 +1269,17 @@ def sweep(
             stats["full_return_workers"] = full["sweep_workers"]
             stats["full_return_unknowns"] = full["unknowns"]
         if shared_key is not None and len(probe_map) > 1:
-            _RAIL_CU_CACHE[shared_key] = (
-                grid,
-                dc,
-                probe_map,
-                n_base_ports,
-                cu_all,
-                dict(stats),
-            )
-            while len(_RAIL_CU_CACHE) > 4:
-                _RAIL_CU_CACHE.popitem(last=False)
+            with _CACHE_LOCK:
+                _RAIL_CU_CACHE[shared_key] = (
+                    grid,
+                    dc,
+                    probe_map,
+                    n_base_ports,
+                    cu_all,
+                    dict(stats),
+                )
+                while len(_RAIL_CU_CACHE) > 4:
+                    _RAIL_CU_CACHE.popitem(last=False)
         cu = cu_all[:, :n_base_ports, :n_base_ports]
 
     delta = np.array(admittance).T - base

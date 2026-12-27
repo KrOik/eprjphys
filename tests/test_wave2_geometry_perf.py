@@ -179,3 +179,217 @@ def test_repeated_antipads_sampled_once_and_scoped_to_one_grid(monkeypatch):
         assert grid.n_comp == 6
         np.testing.assert_array_equal(grid.copper_mask[0], grid.copper_mask[2])
     assert len(samples) == 2
+
+
+def test_perforated_pour_localized_hole_repair_preserves_overlapping_cutouts():
+    outer = tuple(box(0, 0, 30, 20).exterior.coords[:-1])
+    holes = [
+        tuple(
+            Point(2 + (i % 8) * 3.0, 2 + (i // 8) * 3.0)
+            .buffer(0.4, quad_segs=6)
+            .exterior.coords[:-1]
+        )
+        for i in range(24)
+    ]
+    # Overlapping BGA antipad holes must stay subtracted, never inverted by even-parity linework.
+    ov_a = Point(15.0, 10.0).buffer(0.6, quad_segs=8)
+    ov_b = Point(15.45, 10.0).buffer(0.6, quad_segs=8)
+    holes.extend(
+        [
+            tuple(ov_a.exterior.coords[:-1]),
+            tuple(ov_b.exterior.coords[:-1]),
+        ]
+    )
+    from eprjphys.core.ir import CopperPolygon
+    from eprjphys.solvers.return_geometry import _clean_polygon
+
+    cp = CopperPolygon("GND", "L1", outer, tuple(holes))
+    repaired = mesh._to_polygon_geom(cp)
+    cleaned_rg = _clean_polygon(cp.exterior_mm, cp.holes_mm)
+    expected = box(0, 0, 30, 20).difference(
+        shapely.union_all([shapely.Polygon(h) for h in holes])
+    )
+    assert repaired.is_valid and cleaned_rg is not None and cleaned_rg.is_valid
+    assert repaired.symmetric_difference(expected).area < 1e-12
+    assert cleaned_rg.symmetric_difference(expected).area < 1e-12
+
+
+def test_ownership_large_perforated_polygon_matches_buffered_membership():
+    from eprjphys.solvers import raster_ops as ops
+
+    holes = [
+        Point(2 + (i % 25) * 1.5, 2 + (i // 25) * 1.5).buffer(0.35, quad_segs=16)
+        for i in range(300)
+    ]
+    plane = box(0.5, 0.5, 40.5, 22.5).difference(shapely.union_all(holes))
+    assert shapely.get_num_coordinates(plane) > 8192
+    x = np.arange(0.25, 41.0, 0.5)
+    y = np.arange(0.25, 23.0, 0.5)
+    own = ops.rasterize_ownership([(3, plane)], [], [], x, y, 0.5, 0.5)
+    buf = plane.buffer(1.0e-9, quad_segs=16)
+    shapely.prepare(buf)
+    expected = np.where(shapely.contains_xy(buf, x[None, :], y[:, None]), 3, 0)
+    np.testing.assert_array_equal(own.primary, expected)
+
+
+def test_cut_cell_green_bisection_preserves_operator_on_perforated_plane():
+    from eprjphys.solvers import cut_cell_2d
+
+    holes = [Point(1.5 + i * 1.3, 2.1).buffer(0.38, quad_segs=12) for i in range(6)]
+    geom = box(0.2, 0.3, 10.7, 4.4).difference(shapely.union_all(holes))
+    x = np.arange(0.25, 11.0, 0.5)
+    y = np.arange(0.25, 4.75, 0.5)
+    disc = cut_cell_2d.discretize_layer_cut_cells(geom, x, y, 0.5, 0.5)
+    area = mesh._polygon_cell_areas(geom, x, y, 0.5, 0.5)
+    cell_cov = disc.full.astype(float)
+    np.add.at(cell_cov, (disc.piece_rows, disc.piece_cols), disc.piece_areas_mm2 / 0.25)
+    # Dropped redundant corner slivers are bounded by SLIVER_DROP_FRACTION.
+    np.testing.assert_allclose(cell_cov, area, atol=cut_cell_2d.SLIVER_DROP_FRACTION)
+    assert len(disc.cut_w) > 0 and np.all(np.isfinite(disc.cut_w))
+
+
+def test_repair_polygon_with_self_looping_exterior_and_32_plus_holes():
+    # Self-looping C-shaped exterior whose repair introduces an interior courtyard hole,
+    # combined with 36 antipad holes (including overlapping holes and a hole inside the courtyard).
+    self_loop_ext = [
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 30.0),
+        (0.0, 30.0),
+        (0.0, 12.0),
+        (8.0, 12.0),
+        (8.0, 22.0),
+        (16.0, 22.0),
+        (16.0, 8.0),
+        (8.0, 8.0),
+        (8.0, 12.0),
+        (0.0, 12.0),
+    ]
+    holes = [
+        tuple(
+            Point(20.0 + (i % 6) * 3.0, 4.0 + (i // 6) * 4.0)
+            .buffer(0.45, quad_segs=6)
+            .exterior.coords[:-1]
+        )
+        for i in range(36)
+    ]
+    # Add overlapping holes + a hole inside the courtyard void (10..14, 10..20)
+    holes.append(tuple(Point(23.35, 8.0).buffer(0.45, quad_segs=6).exterior.coords[:-1]))
+    holes.append(tuple(Point(12.0, 15.0).buffer(0.5, quad_segs=6).exterior.coords[:-1]))
+
+    from eprjphys.core.ir import CopperPolygon
+    from eprjphys.solvers.return_geometry import _clean_polygon
+
+    cp = CopperPolygon("GND", "L1", tuple(self_loop_ext), tuple(holes))
+    repaired = mesh._to_polygon_geom(cp)
+    raw_invalid = shapely.Polygon(self_loop_ext, holes)
+    assert not raw_invalid.is_valid and len(raw_invalid.interiors) >= 32
+    extracted = mesh._extract_polygonal(raw_invalid)
+    cleaned_rg = _clean_polygon(self_loop_ext, holes)
+
+    ext_clean = mesh._extract_polygonal_direct(shapely.Polygon(self_loop_ext))
+    assert len(ext_clean.interiors) == 1  # courtyard hole preserved!
+    expected = ext_clean.difference(shapely.union_all([shapely.Polygon(h) for h in holes]))
+    for actual in (repaired, extracted, cleaned_rg):
+        assert actual is not None and actual.is_valid
+        assert actual.symmetric_difference(expected).area < 1e-12
+
+
+def test_parallel_copper_fill_and_ownership_isolate_geos_prepared_instances():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from eprjphys.core.ir import CopperPolygon, StackupLayer
+    from eprjphys.core.performance_mode import performance_budget_scope
+    from eprjphys.solvers import raster_ops as ops
+
+    outer = tuple(box(0.0, 0.0, 40.0, 30.0).exterior.coords[:-1])
+    # >8192 vertices across twin planes so both _rasterize_board_copper_fill (without _poly_cache)
+    # and rasterize_ownership exercise large-polygon sharing and through-via pad/drill sharing.
+    holes = tuple(
+        tuple(
+            Point(2.0 + (i % 24) * 1.55, 2.0 + (i // 24) * 1.55)
+            .buffer(0.35, quad_segs=20)
+            .exterior.coords[:-1]
+        )
+        for i in range(408)
+    )
+    layers = tuple(f"L{i}" for i in range(6))
+    board = BoardGeometry(
+        name="thread_safety",
+        stackup=[StackupLayer(name, i, "copper", 35e-6) for i, name in enumerate(layers)],
+        polygons=[CopperPolygon("GND", name, outer, holes) for name in layers],
+        pads=[Pad("J1", "1", "VCC", "Multi-Layer", 10.0, 10.0, 1.4, 1.4, drill_mm=0.7)],
+        vias=[
+            Via("VCC", 20.0, 15.0, 0.3, 0.65, "L0", "L5"),
+            Via("SIG", 25.0, 18.0, 0.25, 0.55, "L0", "L5"),
+        ],
+    )
+    # Exceed the layer-dispatch threshold: the previous 28,800-cell fixture
+    # silently took the serial fill path even with the performance budget on.
+    pitch = 0.3125
+    x = np.arange(pitch / 2, 40.0, pitch)
+    y = np.arange(pitch / 2, 30.0, pitch)
+    assert len(layers) * len(x) * len(y) >= 65536
+
+    with performance_budget_scope(False):
+        serial_fill = mesh._rasterize_board_copper_fill(board, layers, x, y, pitch, pitch)
+    with performance_budget_scope(True):
+        parallel_fill = mesh._rasterize_board_copper_fill(board, layers, x, y, pitch, pitch)
+    np.testing.assert_allclose(parallel_fill, serial_fill, rtol=0, atol=1e-12)
+    # Each layer foil must hold a distinct GEOS object even across twin planes.
+    assert len({id(f.polygon) for f in parallel_fill.foils}) == len(layers)
+
+    shared_large_plane = parallel_fill.foils[0].polygon
+    assert shapely.get_num_coordinates(shared_large_plane) > 8192
+    assert not shapely.is_prepared(shared_large_plane)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        owns = list(
+            pool.map(
+                lambda _: ops.rasterize_ownership(
+                    [(2, shared_large_plane)], [], [], x, y, pitch, pitch
+                ),
+                range(12),
+            )
+        )
+    # The caller's shared geometry must remain unprepared and identical across all workers.
+    assert not shapely.is_prepared(shared_large_plane)
+    for own in owns[1:]:
+        np.testing.assert_array_equal(own.primary, owns[0].primary)
+
+
+@pytest.mark.parametrize(
+    ("is_tht", "drill", "pad_xmin", "skip_top_disk"),
+    [
+        (True, 0.25, -0.2, True),  # the drill must still cut the explicit land
+        (True, 0.25, 0.125, True),  # exactly half the drill diameter
+        (True, 0.02, 0.04, True),  # the 0.05 mm floor controls a small drill
+        (True, 0.25, 0.126, False),  # just outside the match radius
+        (False, 0.25, -0.2, False),  # ordinary vias never suppress their disks
+    ],
+)
+def test_via_disk_respects_tht_polygons_per_layer(is_tht, drill, pad_xmin, skip_top_disk):
+    from eprjphys.core.ir import CopperPolygon
+
+    layers = ("top", "inner", "bottom")
+    land = box(pad_xmin, -0.25, 0.875, 0.25)
+    outline = tuple(land.exterior.coords[:-1])
+    pad = Pad(
+        "J1", "1", "V", "Multi-Layer", 0, 0, 1.0, 0.5,
+        copper_polygons=tuple(CopperPolygon("V", layer, outline) for layer in layers[:2]),
+    )
+    # A distinct via primitive provides the drill. A matching polygon exists
+    # on the inner layer too, but it must never suppress an interior annulus.
+    via = Via("V", 0, 0, drill, 1.0, "bottom", "top", is_tht_pad=is_tht)
+    board = BoardGeometry("per-layer THT", pads=[pad], vias=[via])
+    pitch = 0.25
+    axis = np.arange(-1 + pitch / 2, 1, pitch)
+    fill = mesh._rasterize_board_copper_fill(board, layers, axis, axis, pitch, pitch)
+
+    center = Point(0, 0)
+    disk = center.buffer(0.5, quad_segs=16)
+    hole = center.buffer(drill / 2, quad_segs=16)
+    expected = (land if skip_top_disk else land.union(disk), land.union(disk), disk)
+    for i, raw in enumerate(expected):
+        copper = raw.difference(hole)
+        assert fill.foils[i].polygon.symmetric_difference(copper).area < 1e-12
+        assert fill[i].sum() * pitch**2 == pytest.approx(copper.area, abs=1e-12, rel=0)

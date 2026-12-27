@@ -36,6 +36,22 @@ _METHODS = {"auto", "spsolve", "splu", "pardiso", "pyamg", "pcg"}
 _MIB = 1024**2
 
 
+class _ModelStateLock:
+    """Reentrant per-model lock; a spawned worker gets its own fresh lock."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+    def __reduce__(self):
+        return type(self), ()
+
+
 def _is_nested_pool_context() -> bool:
     """Detect when called inside an outer thread/process pool to prevent oversubscription."""
     if threading.current_thread().name.startswith(_NESTED_THREAD_PREFIXES):
@@ -180,7 +196,23 @@ def _extract_3d_stencil_arrays(mat: csr_matrix):
         gz[lz, yz, rem - yz * nx] = -gud[mz]
 
     tail_edges = (ur[~in_grid], uc[~in_grid], ud[~in_grid]) if nt else None
-    return nl, ny, nx, nt, d_main, gx, gy, gz, d_tail, tail_edges
+    is_diag = rows == cols
+    diag_slots = np.flatnonzero(is_diag)
+    offdiag_slots = np.flatnonzero(~is_diag)
+    return (
+        nl,
+        ny,
+        nx,
+        nt,
+        d_main,
+        gx,
+        gy,
+        gz,
+        d_tail,
+        tail_edges,
+        diag_slots,
+        offdiag_slots,
+    )
 
 
 def _coarsen_xy_2x2(d_main: np.ndarray, gx: np.ndarray, gy: np.ndarray, gz: np.ndarray):
@@ -306,16 +338,28 @@ class _ZLineStencilLevel:
 
     def apply_z_inv(self, v: np.ndarray) -> np.ndarray:
         out = v.copy()
-        y = out.reshape(self.nl, self.sz)
         ls = self.ls
-        if ls is not None:
-            for k in range(self.nl - 1):
-                y[k + 1] -= ls[k] * y[k]
-            y *= self.widp
-            for k in range(self.nl - 2, -1, -1):
-                y[k] -= ls[k] * y[k + 1]
+        if v.ndim == 1:
+            y = out.reshape(self.nl, self.sz)
+            if ls is not None:
+                for k in range(self.nl - 1):
+                    y[k + 1] -= ls[k] * y[k]
+                y *= self.widp
+                for k in range(self.nl - 2, -1, -1):
+                    y[k] -= ls[k] * y[k + 1]
+            else:
+                y *= self.widp
         else:
-            y *= self.widp
+            m = v.shape[1]
+            y = out.reshape(self.nl, self.sz, m)
+            if ls is not None:
+                for k in range(self.nl - 1):
+                    y[k + 1] -= ls[k, :, None] * y[k]
+                y *= self.widp[:, :, None]
+                for k in range(self.nl - 2, -1, -1):
+                    y[k] -= ls[k, :, None] * y[k + 1]
+            else:
+                y *= self.widp[:, :, None]
         return out
 
 
@@ -342,63 +386,117 @@ class _Coarse3DMg:
             self.levels.append((lvl, sz_step, cd.shape[0], cd.shape[1], cd.shape[2]))
         self.coarse_mat = _stencil_to_csr(cd, cgx, cgy, cgz)
         self.coarse_lu = splu(self.coarse_mat.tocsc())
+        self._lu_lock = threading.Lock()
 
     def solve(self, idx: int, b: np.ndarray) -> np.ndarray:
         if idx == len(self.levels):
-            return self.coarse_lu.solve(b)
+            with self._lu_lock:
+                if b.ndim == 2:
+                    return np.ascontiguousarray(self.coarse_lu.solve(np.asfortranarray(b)))
+                return self.coarse_lu.solve(b)
         lvl, sz_step, nl_c, ny_c, nx_c = self.levels[idx]
         x = lvl.apply_z_inv(b)
         r = b - lvl.mat @ x
-        r3 = r.reshape(lvl.nl, lvl.ny, lvl.nx)
-        if sz_step == 2:
-            ez = (lvl.nl // 2) * 2
-            rz = r3[0:ez:2] + r3[1:ez:2]
-            if lvl.nl & 1:
-                rz = np.concatenate([rz, r3[-1:]], axis=0)
-        else:
-            rz = r3
         ey = (lvl.ny // 2) * 2
         ex = (lvl.nx // 2) * 2
-        ry = rz[:, 0:ey:2, :] + rz[:, 1:ey:2, :]
-        if lvl.ny & 1:
-            ry = np.concatenate([ry, rz[:, -1:, :]], axis=1)
-        rx = ry[:, :, 0:ex:2] + ry[:, :, 1:ex:2]
-        if lvl.nx & 1:
-            rx = np.concatenate([rx, ry[:, :, -1:]], axis=2)
-        r_c = rx.ravel()
-
-        e_c = self.solve(idx + 1, r_c)
-        if idx >= 1 and idx + 1 < len(self.levels):
-            a_c = self.levels[idx + 1][0].mat
-            e_c = e_c + self.solve(idx + 1, r_c - a_c @ e_c)
-
-        e3 = e_c.reshape(nl_c, ny_c, nx_c)
-        if sz_step == 2:
-            ez_f = np.empty((lvl.nl, ny_c, nx_c), dtype=np.float64)
-            ez_c = lvl.nl // 2
-            ez_f[0 : 2 * ez_c : 2] = e3[:ez_c]
-            ez_f[1 : 2 * ez_c : 2] = e3[:ez_c]
-            if lvl.nl & 1:
-                ez_f[-1] = e3[-1]
-        else:
-            ez_f = e3
-
-        x3 = x.reshape(lvl.nl, lvl.ny, lvl.nx)
         ey_c = lvl.ny // 2
         ex_c = lvl.nx // 2
-        core = ez_f[:, :ey_c, :ex_c]
-        x3[:, 0:ey:2, 0:ex:2] += core
-        x3[:, 0:ey:2, 1:ex:2] += core
-        x3[:, 1:ey:2, 0:ex:2] += core
-        x3[:, 1:ey:2, 1:ex:2] += core
-        if lvl.ny & 1:
-            x3[:, -1, 0:ex:2] += ez_f[:, -1, :ex_c]
-            x3[:, -1, 1:ex:2] += ez_f[:, -1, :ex_c]
-        if lvl.nx & 1:
-            x3[:, 0:ey:2, -1] += ez_f[:, :ey_c, -1]
-            x3[:, 1:ey:2, -1] += ez_f[:, :ey_c, -1]
-        if (lvl.ny & 1) and (lvl.nx & 1):
-            x3[:, -1, -1] += ez_f[:, -1, -1]
+
+        if b.ndim == 1:
+            r3 = r.reshape(lvl.nl, lvl.ny, lvl.nx)
+            if sz_step == 2:
+                ez = (lvl.nl // 2) * 2
+                rz = r3[0:ez:2] + r3[1:ez:2]
+                if lvl.nl & 1:
+                    rz = np.concatenate([rz, r3[-1:]], axis=0)
+            else:
+                rz = r3
+            ry = rz[:, 0:ey:2, :] + rz[:, 1:ey:2, :]
+            if lvl.ny & 1:
+                ry = np.concatenate([ry, rz[:, -1:, :]], axis=1)
+            rx = ry[:, :, 0:ex:2] + ry[:, :, 1:ex:2]
+            if lvl.nx & 1:
+                rx = np.concatenate([rx, ry[:, :, -1:]], axis=2)
+            r_c = rx.ravel()
+
+            e_c = self.solve(idx + 1, r_c)
+            if idx >= 1 and idx + 1 < len(self.levels):
+                a_c = self.levels[idx + 1][0].mat
+                e_c = e_c + self.solve(idx + 1, r_c - a_c @ e_c)
+
+            e3 = e_c.reshape(nl_c, ny_c, nx_c)
+            if sz_step == 2:
+                ez_f = np.empty((lvl.nl, ny_c, nx_c), dtype=np.float64)
+                ez_c = lvl.nl // 2
+                ez_f[0 : 2 * ez_c : 2] = e3[:ez_c]
+                ez_f[1 : 2 * ez_c : 2] = e3[:ez_c]
+                if lvl.nl & 1:
+                    ez_f[-1] = e3[-1]
+            else:
+                ez_f = e3
+
+            x3 = x.reshape(lvl.nl, lvl.ny, lvl.nx)
+            core = ez_f[:, :ey_c, :ex_c]
+            x3[:, 0:ey:2, 0:ex:2] += core
+            x3[:, 0:ey:2, 1:ex:2] += core
+            x3[:, 1:ey:2, 0:ex:2] += core
+            x3[:, 1:ey:2, 1:ex:2] += core
+            if lvl.ny & 1:
+                x3[:, -1, 0:ex:2] += ez_f[:, -1, :ex_c]
+                x3[:, -1, 1:ex:2] += ez_f[:, -1, :ex_c]
+            if lvl.nx & 1:
+                x3[:, 0:ey:2, -1] += ez_f[:, :ey_c, -1]
+                x3[:, 1:ey:2, -1] += ez_f[:, :ey_c, -1]
+            if (lvl.ny & 1) and (lvl.nx & 1):
+                x3[:, -1, -1] += ez_f[:, -1, -1]
+        else:
+            m = b.shape[1]
+            r4 = r.reshape(lvl.nl, lvl.ny, lvl.nx, m)
+            if sz_step == 2:
+                ez = (lvl.nl // 2) * 2
+                rz = r4[0:ez:2] + r4[1:ez:2]
+                if lvl.nl & 1:
+                    rz = np.concatenate([rz, r4[-1:]], axis=0)
+            else:
+                rz = r4
+            ry = rz[:, 0:ey:2, :, :] + rz[:, 1:ey:2, :, :]
+            if lvl.ny & 1:
+                ry = np.concatenate([ry, rz[:, -1:, :, :]], axis=1)
+            rx = ry[:, :, 0:ex:2, :] + ry[:, :, 1:ex:2, :]
+            if lvl.nx & 1:
+                rx = np.concatenate([rx, ry[:, :, -1:, :]], axis=2)
+            r_c = rx.reshape(-1, m)
+
+            e_c = self.solve(idx + 1, r_c)
+            if idx >= 1 and idx + 1 < len(self.levels):
+                a_c = self.levels[idx + 1][0].mat
+                e_c = e_c + self.solve(idx + 1, r_c - a_c @ e_c)
+
+            e4 = e_c.reshape(nl_c, ny_c, nx_c, m)
+            if sz_step == 2:
+                ez_f = np.empty((lvl.nl, ny_c, nx_c, m), dtype=np.float64)
+                ez_c = lvl.nl // 2
+                ez_f[0 : 2 * ez_c : 2] = e4[:ez_c]
+                ez_f[1 : 2 * ez_c : 2] = e4[:ez_c]
+                if lvl.nl & 1:
+                    ez_f[-1] = e4[-1]
+            else:
+                ez_f = e4
+
+            x4 = x.reshape(lvl.nl, lvl.ny, lvl.nx, m)
+            core = ez_f[:, :ey_c, :ex_c, :]
+            x4[:, 0:ey:2, 0:ex:2, :] += core
+            x4[:, 0:ey:2, 1:ex:2, :] += core
+            x4[:, 1:ey:2, 0:ex:2, :] += core
+            x4[:, 1:ey:2, 1:ex:2, :] += core
+            if lvl.ny & 1:
+                x4[:, -1, 0:ex:2, :] += ez_f[:, -1, :ex_c, :]
+                x4[:, -1, 1:ex:2, :] += ez_f[:, -1, :ex_c, :]
+            if lvl.nx & 1:
+                x4[:, 0:ey:2, -1, :] += ez_f[:, :ey_c, -1, :]
+                x4[:, 1:ey:2, -1, :] += ez_f[:, :ey_c, -1, :]
+            if (lvl.ny & 1) and (lvl.nx & 1):
+                x4[:, -1, -1, :] += ez_f[:, -1, -1, :]
 
         r = b - lvl.mat @ x
         x += lvl.apply_z_inv(r)
@@ -414,14 +512,35 @@ class _BuiltinSchurStencilHierarchy:
     """
 
     def __init__(self, matrix: csr_matrix, st: tuple, alpha: float = 1.3):
-        nl, ny, nx, nt, d_main, gx, gy, gz, d_tail, tail_edges = st
+        if len(st) == 12:
+            (
+                nl,
+                ny,
+                nx,
+                nt,
+                d_main,
+                gx,
+                gy,
+                gz,
+                d_tail,
+                tail_edges,
+                diag_slots,
+                offdiag_slots,
+            ) = st
+            self._diag_slots = diag_slots
+            self._offdiag_slots = offdiag_slots
+        else:
+            nl, ny, nx, nt, d_main, gx, gy, gz, d_tail, tail_edges = st
+            row_counts = np.diff(matrix.indptr)
+            row_ids = np.repeat(np.arange(matrix.shape[0], dtype=np.int32), row_counts)
+            is_diag = row_ids == matrix.indices
+            self._diag_slots = np.flatnonzero(is_diag)
+            self._offdiag_slots = np.flatnonzero(~is_diag)
         self._base_data = matrix.data.copy()
+        # Slot offsets are meaningful only for the exact same CSR graph.
+        self._base_indptr = matrix.indptr.copy()
+        self._base_indices = matrix.indices.copy()
         self.nl, self.ny, self.nx, self.nt = nl, ny, nx, nt
-        row_counts = np.diff(matrix.indptr)
-        row_ids = np.repeat(np.arange(matrix.shape[0], dtype=np.int32), row_counts)
-        is_diag = row_ids == matrix.indices
-        self._diag_slots = np.flatnonzero(is_diag)
-        self._offdiag_slots = np.flatnonzero(~is_diag)
         self._base_offdiag = matrix.data[self._offdiag_slots].copy()
         self.alpha = alpha
         self.sz = sz = ny * nx
@@ -599,33 +718,49 @@ class _BuiltinSchurStencilHierarchy:
 
     @staticmethod
     def _solve_z_inplace(y2d: np.ndarray, ls: np.ndarray | None, idp: np.ndarray) -> None:
-        if ls is not None:
-            nl = y2d.shape[0]
-            for k in range(nl - 1):
-                y2d[k + 1] -= ls[k] * y2d[k]
-            y2d *= idp
-            for k in range(nl - 2, -1, -1):
-                y2d[k] -= ls[k] * y2d[k + 1]
+        if y2d.ndim == 2:
+            if ls is not None:
+                nl = y2d.shape[0]
+                for k in range(nl - 1):
+                    y2d[k + 1] -= ls[k] * y2d[k]
+                y2d *= idp
+                for k in range(nl - 2, -1, -1):
+                    y2d[k] -= ls[k] * y2d[k + 1]
+            else:
+                y2d *= idp
         else:
-            y2d *= idp
+            if ls is not None:
+                nl = y2d.shape[0]
+                for k in range(nl - 1):
+                    y2d[k + 1] -= ls[k, :, None] * y2d[k]
+                y2d *= idp[:, :, None]
+                for k in range(nl - 2, -1, -1):
+                    y2d[k] -= ls[k, :, None] * y2d[k + 1]
+            else:
+                y2d *= idp[:, :, None]
+
+    def _same_graph(self, matrix: csr_matrix) -> bool:
+        return (
+            matrix.shape == (self.n, self.n)
+            and np.array_equal(matrix.indptr, self._base_indptr)
+            and np.array_equal(matrix.indices, self._base_indices)
+        )
 
     def matches_base(self, matrix: csr_matrix) -> bool:
-        return matrix.data.shape == self._base_data.shape and bool(
-            np.array_equal(matrix.data, self._base_data)
-        )
+        return self._same_graph(matrix) and np.array_equal(matrix.data, self._base_data)
 
     def try_update_diagonal(self, matrix: csr_matrix) -> bool:
         """Fast O(N) exact Schur update when only diagonal boundary/radiation terms changed."""
-        if self.matches_base(matrix):
+        if not self._same_graph(matrix):
+            return False
+        if np.array_equal(matrix.data, self._base_data):
             return True
-        if (
-            matrix.data.shape != self._base_data.shape
-            or len(self._diag_slots) != self.n
-            or not np.array_equal(matrix.data[self._offdiag_slots], self._base_offdiag)
+        if len(self._diag_slots) != self.n or not np.array_equal(
+            matrix.data[self._offdiag_slots], self._base_offdiag
         ):
             return False
         new_diag = matrix.data[self._diag_slots]
-        if np.any(new_diag <= 0.0):
+        if not np.isfinite(new_diag).all() or np.any(new_diag <= 0.0):
             return False
         dm_2d = new_diag[: self.ng].reshape(self.nl, self.sz)
         self.dr_diag = np.ascontiguousarray(dm_2d[:, self.red_xy])
@@ -661,16 +796,29 @@ class _BuiltinSchurStencilHierarchy:
 
     def precond_b(self, r_b: np.ndarray) -> np.ndarray:
         x_b = r_b.copy()
+        if r_b.ndim == 1:
+            self._solve_z_inplace(
+                x_b[: self.n_b_grid].reshape(self.nl, self.nb), self.ls_b, self.idp_b
+            )
+            if self.nt:
+                x_b[self.n_b_grid :] *= self.inv_d_tail
+            r_c1 = self.pbt_mat @ r_b[: self.n_b_grid]
+            e_c1 = self.coarse_mg.solve(0, r_c1)
+            if self.alpha != 1.0:
+                e_c1 *= self.alpha
+            x_b[: self.n_b_grid] += e_c1[self.blk_agg]
+            return x_b
+        m = r_b.shape[1]
         self._solve_z_inplace(
-            x_b[: self.n_b_grid].reshape(self.nl, self.nb), self.ls_b, self.idp_b
+            x_b[: self.n_b_grid].reshape(self.nl, self.nb, m), self.ls_b, self.idp_b
         )
         if self.nt:
-            x_b[self.n_b_grid :] *= self.inv_d_tail
+            x_b[self.n_b_grid :] *= self.inv_d_tail[:, None]
         r_c1 = self.pbt_mat @ r_b[: self.n_b_grid]
         e_c1 = self.coarse_mg.solve(0, r_c1)
         if self.alpha != 1.0:
             e_c1 *= self.alpha
-        x_b[: self.n_b_grid] += self.pb_mat @ e_c1
+        x_b[: self.n_b_grid] += e_c1[self.blk_agg]
         return x_b
 
     def _solve_one_exact(
@@ -714,9 +862,6 @@ class _BuiltinSchurStencilHierarchy:
             if self.oz_b is not None
             else None
         )
-        xb_buf = np.empty(self.n_b_tot, dtype=np.float64)
-        xb_buf_g = xb_buf[: self.n_b_grid].reshape(self.nl, self.nb)
-
         def local_schur(x_b: np.ndarray) -> np.ndarray:
             cx = self.c_mat @ x_b
             self._solve_z_inplace(cx.reshape(self.nl, self.nr), self.ls_r, self.idp_r)
@@ -731,23 +876,21 @@ class _BuiltinSchurStencilHierarchy:
                 np.multiply(self.d_tail, x_b[self.n_b_grid :], out=out_buf[self.n_b_grid :])
                 if self.b_extra_csr is not None:
                     out_buf[:] += self.b_extra_csr @ x_b
-            ct_cx = self.ct_mat @ cx
-            return out_buf - ct_cx
+            return out_buf - (self.ct_mat @ cx)
 
         def local_precond(r_b: np.ndarray) -> np.ndarray:
-            np.copyto(xb_buf, r_b)
-            self._solve_z_inplace(xb_buf_g, self.ls_b, self.idp_b)
+            out_z = r_b.copy()
+            self._solve_z_inplace(
+                out_z[: self.n_b_grid].reshape(self.nl, self.nb), self.ls_b, self.idp_b
+            )
             if self.nt:
-                xb_buf[self.n_b_grid :] *= self.inv_d_tail
+                out_z[self.n_b_grid :] *= self.inv_d_tail
             r_c1 = self.pbt_mat @ r_b[: self.n_b_grid]
             e_c1 = self.coarse_mg.solve(0, r_c1)
             if self.alpha != 1.0:
                 e_c1 *= self.alpha
-            return xb_buf + (
-                self.pb_mat @ e_c1
-                if not self.nt
-                else np.concatenate([self.pb_mat @ e_c1, np.zeros(self.nt, dtype=np.float64)])
-            )
+            out_z[: self.n_b_grid] += e_c1[self.blk_agg]
+            return out_z
 
         s_op = LinearOperator((self.n_b_tot, self.n_b_tot), matvec=local_schur, dtype=np.float64)
         m_op = LinearOperator((self.n_b_tot, self.n_b_tot), matvec=local_precond, dtype=np.float64)
@@ -816,13 +959,14 @@ class _BuiltinSchurStencilHierarchy:
             return iters, residual
 
         width = rhs.shape[1]
-        if workers == 1:
+        if workers <= 1 or width <= 1:
             return result, *solve_chunk(range(width))
+        eff_workers = min(workers, width)
         with (
             sweep_threads.limit(),
-            ThreadPoolExecutor(max_workers=workers, thread_name_prefix="spd") as pool,
+            ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="spd") as pool,
         ):
-            chunks = np.array_split(np.arange(width), workers)
+            chunks = np.array_split(np.arange(width), eff_workers)
             futures = [pool.submit(copy_context().run, solve_chunk, c) for c in chunks]
             stats = [f.result() for f in futures]
         return result, max(i for i, _ in stats), max(r for _, r in stats)
@@ -986,6 +1130,7 @@ class _BuiltinPairwiseHierarchy:
         self.coarse_mat = cur
         diag_c = np.abs(cur.diagonal())
         self.coarse_lu = None
+        self._lu_lock = threading.Lock()
         if cur.shape[0] > 0 and cur.shape[0] <= max(min_coarse, 2400):
             try:
                 self.coarse_lu = splu(cur.tocsc())
@@ -996,7 +1141,8 @@ class _BuiltinPairwiseHierarchy:
     def _solve(self, lvl: int, b: np.ndarray) -> np.ndarray:
         if lvl == len(self.levels):
             if self.coarse_lu is not None:
-                return self.coarse_lu.solve(b)
+                with self._lu_lock:
+                    return self.coarse_lu.solve(b)
             return self.coarse_inv_diag * b
         a, w_d_inv, p_mat, pt_mat = self.levels[lvl]
         x = w_d_inv * b
@@ -1157,6 +1303,7 @@ class ParallelSpdSolver:
         self.maxiter = maxiter
         self._amg_factory = amg_factory or amg_hierarchy
         self._lu_factory = lu_factory or splu
+        self._state_lock = _ModelStateLock()
         self._graph: tuple[np.ndarray, np.ndarray] | None = None
         self._last_sol: np.ndarray | None = None
         self._factored_operator = None
@@ -1274,11 +1421,15 @@ class ParallelSpdSolver:
             error = _relative_error(matrix, sol, rhs)
             if np.isfinite(error) and error < 1e-9:
                 return sol, 0, error
-        elif self._lu is not None and rhs.ndim == 1:
-            # Preserve the original thermal-sweep fast path on small systems.
+        elif self._lu is not None:
+            # Preserve the thermal/electro-thermal sweep fast path on drifted matrices.
             precond = LinearOperator(matrix.shape, matvec=self._lu.solve, dtype=np.float64)
             try:
-                return _pcg(matrix, rhs, precond, guess, min(25, self.maxiter), self.rtol)
+                if rhs.ndim == 1:
+                    return _pcg(matrix, rhs, precond, guess, min(25, self.maxiter), self.rtol)
+                return _pcg_columns(
+                    matrix, rhs, precond, guess, min(25, self.maxiter), self.rtol, 1
+                )
             except ArithmeticError:
                 pass
 
@@ -1417,8 +1568,9 @@ class ParallelSpdSolver:
         """Solve a single load; never use the previous matrix for the residual."""
         if np.ndim(rhs) != 1:
             raise ValueError("Expected a vector. Use solve_multi_rhs for columns.")
-        sol = self._run(mat_csr, rhs, solver, amg_threshold, x0, immutable_operator, None)
-        return sol, self.last_method, self.last_residual
+        with self._state_lock:
+            sol = self._run(mat_csr, rhs, solver, amg_threshold, x0, immutable_operator, None)
+            return sol, self.last_method, self.last_residual
 
     def solve_multi_rhs(
         self,
@@ -1434,9 +1586,10 @@ class ParallelSpdSolver:
         """Solve a dense n × p set of loads with independent PCG histories."""
         if np.ndim(rhs_matrix) != 2:
             raise ValueError("Expected a two-dimensional RHS block.")
-        return self._run(
-            mat_csr, rhs_matrix, solver, amg_threshold, x0, immutable_operator, block_size
-        )
+        with self._state_lock:
+            return self._run(
+                mat_csr, rhs_matrix, solver, amg_threshold, x0, immutable_operator, block_size
+            )
 
 
 def solve_multi_rhs(
@@ -1543,7 +1696,10 @@ class WoodburyUpdater:
             raise ValueError("Expected k finite fixed endpoint differences.")
         if b.ndim == 2:
             drop = drop[:, None]
-        with _stage("solver.woodbury_update", self.n, k, self._recorded):
+        with (
+            sweep_threads.limit() if k >= 16 else nullcontext(),
+            _stage("solver.woodbury_update", self.n, k, self._recorded),
+        ):
             return self._correct(b, u, v, c, drop, base_solution, offset is not None)
 
     def _correct(self, b, u, v, c, drop, base_solution, has_offset):

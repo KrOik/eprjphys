@@ -3244,13 +3244,9 @@ def auto_identify_gnd_noise_setup(
         ld_datasheet_ref = ""
         ld_f_hz = 5.0e6
 
-        if load_step is not None and getattr(load_step, "step_a", 0) > 0:
-            i_est = max(0.01, float(load_step.step_a))
-            tr_ns = (
-                max(0.1, float(load_step.rise_time_s) * 1.0e9)
-                if getattr(load_step, "rise_time_s", 0) > 0
-                else 2.0
-            )
+        if load_step is not None and abs(load_step.step_a) > 0 and load_step.slew_a_per_us > 0:
+            i_est = abs(float(load_step.step_a))
+            tr_ns = i_est / float(load_step.slew_a_per_us) * 1.0e3
             ld_wf_source: WaveformSource = "user"
             ld_wf_assumed = False
             ld_wf_conf: ConfidenceLevel = "high"
@@ -5606,12 +5602,45 @@ def _field_grid(
     }
 
 
+def _via_segment_sums(
+    metas: Sequence[_CachedViaMeta],
+    currents: np.ndarray | None,
+    bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Sum each barrel locally; a large upstream current must not erase a small via."""
+    if bounds is None:
+        starts_l = [seg.edge_start for meta in metas for seg in meta.segments]
+        if not starts_l:
+            return np.empty(0, dtype="<c8")
+        starts = np.asarray(starts_l, dtype=np.intp)
+        ends = np.asarray([seg.edge_end for meta in metas for seg in meta.segments], dtype=np.intp)
+    else:
+        starts, ends = bounds
+        if len(starts) == 0:
+            return np.empty(0, dtype="<c8")
+    if currents is None or len(currents) == 0:
+        return np.zeros(len(starts), dtype="<c8")
+    if np.all(ends > starts) and np.array_equal(ends[:-1], starts[1:]):
+        summed = np.add.reduceat(
+            currents[starts[0] : ends[-1]], starts - starts[0], dtype=np.complex128
+        )
+    else:
+        # Empty, overlapping or noncontiguous contact ranges retain independent sums.
+        summed = [
+            np.sum(currents[i:j], dtype=np.complex128) for i, j in zip(starts, ends, strict=True)
+        ]
+    return np.asarray(summed, dtype="<c8")
+
+
 def _pack_field_frame(
     mesh: _GndMesh,
     fields: tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray],
     via_currents: np.ndarray,
     candidates: tuple[_CachedViaMeta, ...] = (),
     added_currents: np.ndarray | None = None,
+    *,
+    layer_counts: Sequence[int] | None = None,
+    via_bounds: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Pack one 1 A excitation. Sum complex contacts per barrel segment before projection."""
     v, _, jx, jy = fields
@@ -5626,18 +5655,23 @@ def _pack_field_frame(
     layers = {}
     start = 0
     for i, name in enumerate(mesh.layer_names):
-        end = start + np.count_nonzero(mesh.active_mask[i])
+        cnt = (
+            layer_counts[i]
+            if layer_counts is not None
+            else int(np.count_nonzero(mesh.active_mask[i]))
+        )
+        end = start + cnt
         layers[name] = base64.b64encode(data[start:end].ravel()).decode("ascii")
         start = end
-    segments = [
-        np.sum(current[seg.edge_start : seg.edge_end]) if current is not None else 0j
-        for metas, current in ((mesh.via_meta, via_currents), (candidates, added_currents))
-        for meta in metas
-        for seg in meta.segments
-    ]
+    base_segs = _via_segment_sums(mesh.via_meta, via_currents, via_bounds)
+    if candidates:
+        cand_segs = _via_segment_sums(candidates, added_currents)
+        seg_arr = np.concatenate((base_segs, cand_segs)) if len(base_segs) else cand_segs
+    else:
+        seg_arr = base_segs
     return {
         "layers": layers,
-        "via_a": base64.b64encode(np.asarray(segments, dtype="<c8").tobytes()).decode("ascii"),
+        "via_a": base64.b64encode(seg_arr.tobytes()).decode("ascii"),
     }
 
 
@@ -6549,11 +6583,28 @@ class _BandSweep:
         self.anchors = []
         self.fallbacks = []
         self.reused = 0
+        self._consecutive_misses = 0
+        self._last_anchor_freq = 0.0
+        self._direct_run = 0
 
     def solve(self, matrix, rhs, weights, freq):
         pat = self.pattern
         a, b = pat.project(matrix, weights), pat.restrict(rhs)
-        if self.factor is not None:
+        wide_step = (
+            self._last_anchor_freq > 0.0
+            and freq > 0.0
+            and max(freq / self._last_anchor_freq, self._last_anchor_freq / freq) > 1.12
+        )
+        # Back off on difficult jumps, but periodically retry after anchoring.
+        # Otherwise three misses forever disable recycling on later, smooth bands.
+        backoff = self._consecutive_misses >= 2 and (wide_step or self._consecutive_misses >= 3)
+        try_gmres = (
+            self.factor is not None
+            and self.previous.shape == b.shape
+            and (not backoff or self._direct_run >= 4)
+        )
+        if try_gmres:
+            self._direct_run = 0
             pre = LinearOperator(a.shape, matvec=self.factor.solve, dtype=a.dtype)
             x = np.empty_like(b)
             for j in range(b.shape[1]):
@@ -6575,13 +6626,29 @@ class _BandSweep:
                     if np.isfinite(sol).all() and residual < 5e-13:
                         self.previous = x
                         self.reused += 1
+                        self._consecutive_misses = 0
                         return sol, local, residual
             self.fallbacks.append(freq)
+            self._consecutive_misses += 1
+        self._direct_run += 1
         self.factor = ScaledLU(a)
+        self._last_anchor_freq = float(freq)
         self.anchors.append(freq)
         self.previous = self.factor.solve(b)
         sol, local = pat.recover(self.previous)
-        return sol, local, pat.residual(matrix, weights, rhs, sol, local)
+        residual = pat.residual(matrix, weights, rhs, sol, local)
+        if not np.isfinite(residual) or not np.isfinite(sol).all():
+            raise ArithmeticError("Non-finite return sweep LU result")
+        # Keep direct-solve diagnostics for genuinely unbalanced floating loads.
+        # An approximate (GMRES) result never crosses the 5e-13 A gate above.
+        if residual >= 5e-13:
+            trial = self.previous + self.factor.solve(b - a @ self.previous)
+            voltage, local_trial = pat.recover(trial)
+            refined = pat.residual(matrix, weights, rhs, voltage, local_trial)
+            if np.isfinite(voltage).all() and refined < residual:
+                self.previous = trial
+                return voltage, local_trial, refined
+        return sol, local, residual
 
 
 @dataclass(slots=True)
@@ -6754,6 +6821,30 @@ def _write_frequency_band(args, batch):
     return _solve_frequency_band(state, (f for _, f in batch), rows=rows)
 
 
+def _ordered_sweep(state, frequencies, sweep, start):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    for i, freq in enumerate(frequencies):
+        check_solver_cancelled()
+        if sweep is not None and sweep.direct_only and len(frequencies) - i > 4:
+            # Direct solves share only the immutable pattern. Merge diagnostics in order.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for j in range(i, len(frequencies), 4):
+                    batch = frequencies[j:j+4]
+                    jobs = [pool.submit(copy_context().run, _frequency_point, state, f, None)
+                            for f in batch]
+                    for f, job in zip(batch, jobs, strict=True):
+                        check_solver_cancelled()
+                        start(f)
+                        point = job.result()
+                        if f > 0:
+                            sweep.fallbacks.append(f)
+                        yield f, point
+            return
+        start(freq)
+        yield freq, _frequency_point(state, freq, sweep)
+
 def _run_serial_sweep_worker(args, payload, emit=None):
     """Run stateful Krylov/serial sweep (with adaptive refinement) in a killable worker."""
     state, layout = args
@@ -6766,13 +6857,14 @@ def _run_serial_sweep_worker(args, payload, emit=None):
     z_self_loop = np.zeros((n_f, n_agg), dtype=np.complex128)
     worst_residual = 0.0
     fi = 0
+
+    def start(freq):
+        if emit is not None:
+            emit(("start", fi, freq))
+
     while fi < len(frequencies_hz):
         pending = frequencies_hz[fi:]
-        for freq in pending:
-            check_solver_cancelled()
-            if emit is not None:
-                emit(("start", fi, freq))
-            point = _frequency_point(state, freq, sweep)
+        for freq, point in _ordered_sweep(state, pending, sweep, start):
             z_self_loop[fi] = point.z_loop
             worst_residual = max(worst_residual, point.residual)
             if rows is not None:
@@ -6945,6 +7037,7 @@ def solve_gnd_return_noise_scan(
     pinout: ProjectPinNetlist | None = None,
     discretization: BoardDiscretization | None = None,
     port_cache: GndPortCache | None = None,
+    return_geometry=None,
 ) -> GndReturnScanResult:
     """Run full 2.5D ``R(f) + j*omega*L + j*omega*C`` copper GND return and noise coupling scan."""
     tracker = current_progressive_tracker()
@@ -7209,7 +7302,7 @@ def solve_gnd_return_noise_scan(
             progress.flush(n_f)
 
     def serial_points(freqs):
-        for freq in freqs:
+        def start(freq):
             check_solver_cancelled()
             if tracker:
                 tracker.update_subprogress(
@@ -7217,7 +7310,8 @@ def solve_gnd_return_noise_scan(
                     fi / n_f,
                     f"正在求解第 {fi + 1} 个频点 · {_format_freq_label(freq)}",
                 )
-            yield _frequency_point(state, freq, sweep)
+        for _, point in _ordered_sweep(state, freqs, sweep, start):
+            yield point
 
     killable_serial = (
         not parallel and (current_cancel.get() is not None or executor.timeout_s is not None)
@@ -7573,14 +7667,34 @@ def solve_gnd_return_noise_scan(
     snapshot_indices.sort()
 
     frames = []
+    frame_layer_counts = tuple(
+        int(np.count_nonzero(mesh.active_mask[i])) for i in range(len(mesh.layer_names))
+    )
+    frame_via_bounds = (
+        np.asarray(
+            [seg.edge_start for meta in mesh.via_meta for seg in meta.segments], dtype=np.intp
+        ),
+        np.asarray(
+            [seg.edge_end for meta in mesh.via_meta for seg in meta.segments], dtype=np.intp
+        ),
+    )
+    snapshot_set = set(snapshot_indices)
     for fi in range(n_f):
-        if fi in snapshot_indices:
+        if fi in snapshot_set:
             fields = _compute_2d_fields_for_freq(mesh, primary_v_cols[fi], primary_ih_cols[fi])
         else:
             jx, jy = _cell_current_density(mesh, primary_ih_cols[fi])
             fields = (np.abs(primary_v_cols[fi]) * 1e3, None, jx, jy)
-        frames.append(_pack_field_frame(mesh, fields, primary_via_cols[fi]))
-        if fi not in snapshot_indices:
+        frames.append(
+            _pack_field_frame(
+                mesh,
+                fields,
+                primary_via_cols[fi],
+                layer_counts=frame_layer_counts,
+                via_bounds=frame_via_bounds,
+            )
+        )
+        if fi not in snapshot_set:
             continue
         freq_val = float(frequencies_hz[fi])
         v_mv_3d, j_3d, jx_3d, jy_3d = fields
@@ -8060,7 +8174,9 @@ def solve_gnd_return_noise_scan(
         selected = geometry.crossings[:12]
         # Local 1 A probes are independent of the driver/supply ports used for Z21.
         # Never evaluate high-speed return crossings at DC or 10 kHz capacitive tail unless requested.
-        if cfg.cursor_freq_hz is not None and cfg.cursor_freq_hz > 0.0:
+        geometry = return_geometry
+        if geometry is None:
+            geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
         elif frequencies_hz[-1] >= 1.0e6:
             target_lf = min(100.0e6, float(frequencies_hz[-1]))

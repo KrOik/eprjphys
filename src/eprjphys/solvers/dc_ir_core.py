@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from copy import copy
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 import numpy as np
@@ -20,8 +22,10 @@ from eprjphys.solvers.dc_types import (
     DcBalance,
     DcIr25DResult,
     TerminalSpec,
-    ViaCurrentResult,
     _extract_top_hotspots,
+)
+from eprjphys.solvers.dc_types import (
+    ViaCurrentResult as _ViaCurrentResult,
 )
 from eprjphys.solvers.field_operator import DirichletPattern
 from eprjphys.solvers.mesh_25d import (
@@ -76,6 +80,70 @@ __all__ = [
     "_to_polygon_geom",
     "_trace_to_polygon",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ViaCurrentResult(_ViaCurrentResult):
+    """Temperature reference for the solved, segment-integrated barrel loss."""
+
+    ref_temp_c: float | None = None
+    resistance_ref_temp_c: float | None = None
+
+
+def _trace_via_references(model, adaptive, result, temperatures):
+    """Recover the reference of segment-integrated trace losses, using native fine nodes."""
+    coarse = adaptive.coarse
+    mean_t = float(np.mean(temperatures))
+    node_t = model.mesh.node_values(temperatures)
+
+    def recover(dc, net, *, local):
+        parent = net.grid.parent
+        temp = node_t[parent]
+        voltage = dc.node_voltage_v if local else dc.node_voltage_v[parent]
+        records = {(v.via_id, v.x_mm, v.y_mm): v for v in dc.via_currents}
+        refs = {}
+        for idx, meta in net.grid.vias.items():
+            via = meta.via
+            key = (via.via_id, via.x_mm, via.y_mm)
+            if key not in records:
+                continue
+            record = records[key]
+            sum_r = sum_rt = sum_p = sum_pt = 0.0
+            for seg in meta.segments:
+                labels = (model.layer_names[seg.l_a], model.layer_names[seg.l_b])
+                if labels not in record.segment_currents_a:
+                    continue
+                u, v = seg.u_cells, seg.v_cells
+                t = float(np.mean(temp[u] + temp[v]) * 0.5)
+                r20 = seg.r_seg_20c
+                if idx in net.calibrated_vias:
+                    p20 = record.segment_currents_a[labels] ** 2 * r20
+                else:
+                    # Native barrels stamp parallel equal-area paths. Do not square
+                    # only their sum when those paths have unequal voltage drops.
+                    ratio = 1.0 + CU_ALPHA_20C * (t - 20.0)
+                    p20 = float(np.mean(((voltage[u] - voltage[v]) / ratio) ** 2)) / r20
+                sum_r += r20
+                sum_rt += r20 * t
+                sum_p += p20
+                sum_pt += p20 * t
+            refs[key] = (
+                sum_pt / sum_p if sum_p > 0 else mean_t,
+                sum_rt / sum_r if sum_r > 0 else mean_t,
+            )
+        return refs
+
+    ref = result.roi_refinement
+    combined = recover(result, coarse, local=False)
+    refs = {id(result): combined}
+    if ref is not None:
+        refs[id(ref.coarse_result)] = recover(ref.coarse_result, coarse, local=False)
+        refs[id(ref.coupled_result)] = combined
+        for patch, roi in zip(adaptive.selection[0], ref.rois, strict=True):
+            fine = recover(roi.fine_result, patch.fine, local=True)
+            refs[id(roi.fine_result)] = fine
+            combined.update(fine)
+    return refs
 
 
 class _CachedSpdFactorSolver(ParallelSpdSolver):
@@ -349,6 +417,7 @@ class CachedDCIRModel:
         self.mesh = mesh
         self.source_terms: tuple[TerminalSpec, ...] = ()
         self._adaptive_dc: AdaptiveDC | None = None
+        self._adaptive_rail_view = None
         self.net: str | None = None
         self.layer_names = mesh.layer_names
         self.thicknesses_m = mesh.thicknesses_m
@@ -371,7 +440,7 @@ class CachedDCIRModel:
         self.is_dirichlet_cell = is_dirichlet_cell
         self.dirichlet_val_cell = dirichlet_val_cell
         self.source_voltages = source_voltages
-        self.v_ref = max(source_voltages)
+        self.v_ref = min(source_voltages) if max(source_voltages) < 0 else max(source_voltages)
         self.unknown_cell_ids = unknown_cell_ids
         self.unknown_idx = unknown_idx
         self.n_unknown = len(unknown_cell_ids)
@@ -432,6 +501,7 @@ class CachedDCIRModel:
         self.jx_denom = np.maximum(self.jx_cnt, 1).astype(np.float64)
         self.jy_denom = np.maximum(self.jy_cnt, 1).astype(np.float64)
 
+        self._density_stencil = None
         self._spd_solver = _CachedSpdFactorSolver()
 
     @classmethod
@@ -602,8 +672,10 @@ class CachedDCIRModel:
         else:
             current_scale = 1.0
 
+        # Load specifications are magnitudes relative to the rail, not conventional current.
+        polarity = -1.0 if max(source_voltages) < 0 else 1.0
         for term, nodes, weights in bound:
-            np.add.at(cell_current_inj, nodes, -(float(term.current_a) * current_scale) * weights)
+            np.add.at(cell_current_inj, nodes, -polarity * float(term.current_a) * current_scale * weights)
 
         unknown_mask_1d = active_copper_flags & (~is_dirichlet_cell)
         unknown_cell_ids = np.flatnonzero(unknown_mask_1d)
@@ -804,11 +876,76 @@ class CachedDCIRModel:
         """
         temp_field = self._prepare_temp_field(temp_c)
         if coupled_roi is not None or contact_calibration is not None:
+            # Trace subdomains work in a positive-rail frame. Mirror *all* fixed
+            # potentials together; I^2R, drop magnitudes and KCL norms are invariant.
+            native = self
+            negative = self.v_ref < 0
+            if negative:
+                if self._adaptive_rail_view is None:
+                    native = copy(self)
+                    native.v_ref = -self.v_ref
+                    native.source_terms = tuple(
+                        replace(t, voltage_v=-t.voltage_v) for t in self.source_terms
+                    )
+                    native._terminal_nodes = dict(self._terminal_nodes)
+                    self._adaptive_rail_view = native
+                native = self._adaptive_rail_view
             adaptive = self._adaptive_dc
             if (adaptive is None or adaptive.config != coupled_roi
                     or adaptive.calibration != contact_calibration):
-                adaptive = self._adaptive_dc = AdaptiveDC(self, coupled_roi, contact_calibration)
-            return adaptive.solve(self, temp_field, top_n_hotspots)
+                adaptive = self._adaptive_dc = AdaptiveDC(native, coupled_roi, contact_calibration)
+            result = adaptive.solve(native, temp_field, top_n_hotspots)
+            # Convert the trace solver's legacy result contract at this public boundary.
+            uniform = (
+                float(temp_field.flat[0]) if np.all(temp_field == temp_field.flat[0]) else None
+            )
+
+            by_domain = (
+                _trace_via_references(self, adaptive, result, temp_field)
+                if uniform is None and self.via_meta
+                else {}
+            )
+            default_ref = uniform if uniform is not None else float(np.mean(temp_field))
+
+            def physical(dc):
+                if negative:
+                    dc.reference_voltage_v = -dc.reference_voltage_v
+                    dc.voltage_v = -dc.voltage_v
+                    dc.node_voltage_v = -dc.node_voltage_v
+                    dc.sink_voltages_v = {k: -v for k, v in dc.sink_voltages_v.items()}
+                    dc.hotspots = [replace(h, voltage_v=-h.voltage_v) for h in dc.hotspots]
+                signed = -1 if negative else 1
+                records = []
+                for via in dc.via_currents:
+                    data = {f.name: getattr(via, f.name) for f in fields(_ViaCurrentResult)}
+                    data.update(
+                        current_a=signed * via.current_a,
+                        segment_currents_a={
+                            k: signed * v for k, v in via.segment_currents_a.items()
+                        },
+                    )
+                    ref_t, resistance_t = by_domain.get(id(dc), {}).get(
+                        (via.via_id, via.x_mm, via.y_mm), (default_ref, default_ref)
+                    )
+                    records.append(
+                        ViaCurrentResult(
+                            **data, ref_temp_c=ref_t, resistance_ref_temp_c=resistance_t
+                        )
+                    )
+                dc.via_currents = records
+
+            physical(result)
+            ref = result.roi_refinement
+            if ref is not None:
+                physical(ref.coarse_result)
+                physical(ref.coupled_result)
+                for roi in ref.rois:
+                    physical(roi.fine_result)
+                    roi.hotspots = roi.fine_result.hotspots
+                    if negative:
+                        roi.interface_currents_a = tuple(-i for i in roi.interface_currents_a)
+                        roi.interface_voltages_v = tuple(-v for v in roi.interface_voltages_v)
+            return result
         sigma_field, g_x, g_y, g_via, via_seg_r = self.update_sigma(temp_field)
 
         mat_csr, rhs = self.pattern.assemble(
@@ -842,19 +979,27 @@ class CachedDCIRModel:
         to its non-negative local quadratic form and are credited to that piece's cell.
         """
         n = len(self.eu_in)
-        cell_joule = np.zeros(self.n_copper, dtype=np.float64)
         inplane = edge_power[:n]
         shared = self.owner_in < 0
         if np.all(shared):
-            np.add.at(cell_joule, self.eu_in, 0.5 * inplane)
-            np.add.at(cell_joule, self.ev_in, 0.5 * inplane)
+            half = 0.5 * inplane
+            cell_joule = np.bincount(
+                self.eu_in, weights=half, minlength=self.n_copper
+            ) + np.bincount(self.ev_in, weights=half, minlength=self.n_copper)
         else:
-            np.add.at(cell_joule, self.eu_in[shared], 0.5 * inplane[shared])
-            np.add.at(cell_joule, self.ev_in[shared], 0.5 * inplane[shared])
-            np.add.at(cell_joule, self.owner_in[~shared], inplane[~shared])
-        power = np.zeros(self.copper_mask.shape, dtype=np.float64)
+            half_sh = 0.5 * inplane[shared]
+            cell_joule = (
+                np.bincount(self.eu_in[shared], weights=half_sh, minlength=self.n_copper)
+                + np.bincount(self.ev_in[shared], weights=half_sh, minlength=self.n_copper)
+                + np.bincount(
+                    self.owner_in[~shared], weights=inplane[~shared], minlength=self.n_copper
+                )
+            )
         coords = self.copper_coords
-        np.add.at(power, (coords[:, 0], coords[:, 1], coords[:, 2]), cell_joule)
+        flat_idx = (coords[:, 0] * self.ny + coords[:, 1]) * self.nx + coords[:, 2]
+        power = np.bincount(
+            flat_idx, weights=cell_joule, minlength=int(np.prod(self.copper_mask.shape))
+        ).reshape(self.copper_mask.shape)
         if not len(self.u_via):
             return power
         barrel = np.zeros(len(self.u_via))
@@ -893,6 +1038,7 @@ class CachedDCIRModel:
         all_g = np.concatenate([g_x, g_y, g_via])
         eg = all_g[self.edge_active]
         v_ref = self.v_ref if reference_v is None else reference_v
+        polarity = -1.0 if v_ref < 0.0 else 1.0
         entries = self.active_sink_entries if terminals is None else terminals
         voltage_v = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         coords = self.copper_coords
@@ -922,7 +1068,7 @@ class CachedDCIRModel:
 
         j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         if self.has_cut_cells:
-            j_mag = self._piece_current_density(cell_voltage, sigma_field)
+            j_mag = self._piece_current_density(cell_voltage, eg[:len(self.eu_in)])
         else:
             j_mag = self._lattice_current_density(voltage_v, sigma_field)
 
@@ -933,6 +1079,7 @@ class CachedDCIRModel:
             sign = meta.direction_sign
             seg_currents: dict[tuple[str, str], float] = {}
             via_power = 0.0
+            power_20c = 0.0
             total_r = 0.0
             connected = False
 
@@ -954,6 +1101,7 @@ class CachedDCIRModel:
                 key = (self.layer_names[seg.l_a], self.layer_names[seg.l_b])
                 seg_currents[key] = i_seg
                 via_power += p_seg
+                power_20c += p_seg * seg.r_seg_20c / r_seg
                 total_r += r_seg
 
             if not meta.segments:
@@ -977,12 +1125,24 @@ class CachedDCIRModel:
                     resistance_ohm=total_r,
                     current_a=float(peak_seg_current),
                     joule_power_w=float(via_power),
+                    ref_temp_c=(
+                        20.0 + (via_power / power_20c - 1.0) / CU_ALPHA_20C
+                        if power_20c > 0
+                        else mean_t
+                    ),
+                    resistance_ref_temp_c=(
+                        20.0
+                        + (total_r / sum(seg.r_seg_20c for seg in meta.segments) - 1.0)
+                        / CU_ALPHA_20C
+                        if meta.segments
+                        else mean_t
+                    ),
                     connected=connected,
                     segment_currents_a=seg_currents,
                 )
             )
 
-        ir_drops = v_ref - cell_voltage[self.active_copper_flags]
+        ir_drops = polarity * (v_ref - cell_voltage[self.active_copper_flags])
         max_ir_drop_v = float(np.max(ir_drops))
 
         sink_voltages_v: dict[str, float] = {}
@@ -1013,8 +1173,10 @@ class CachedDCIRModel:
                 if w_sum > 0.0
                 else comp_pad_v_sum[ref] / float(comp_pad_count[ref])
             )
-            component_ir_drops_mv[ref] = float((v_ref - v_comp) * 1.0e3)
+            component_ir_drops_mv[ref] = float(polarity * (v_ref - v_comp) * 1.0e3)
 
+        # Report source and load currents in the same rail-relative convention.
+        source_current_a *= polarity
         total_current = self.total_sink_current
         if injections is not None:
             total_current = float(np.maximum(-injections, 0).sum())
@@ -1028,7 +1190,7 @@ class CachedDCIRModel:
                 )
                 / sink_current
             )
-            sink_avg_ir_drop_v = float(v_ref - weighted_sink_v)
+            sink_avg_ir_drop_v = float(polarity * (v_ref - weighted_sink_v))
         else:
             sink_avg_ir_drop_v = 0.0
         effective_r = float(total_joule_w / total_current**2) if total_current else 0.0
@@ -1047,6 +1209,9 @@ class CachedDCIRModel:
             top_n=self.default_top_n_hotspots if top_n_hotspots is None else top_n_hotspots,
             min_separation_mm=self.min_hotspot_separation_mm,
         )
+
+        if polarity < 0:
+            hotspots = [replace(h, ir_drop_mv=-h.ir_drop_mv) for h in hotspots]
 
         # Check edge currents directly, independent of the assembled matrix norm.
         net_current = np.zeros(self.n_copper)
@@ -1125,49 +1290,93 @@ class CachedDCIRModel:
             node_voltage_v=cell_voltage,
         )
 
-    def _piece_current_density(
-        self, cell_voltage: np.ndarray, sigma_field: np.ndarray
-    ) -> np.ndarray:
-        """Face-gradient |J| on cut meshes, only across faces that are open copper.
+    def _build_density_stencil(self):
+        """Map condensed branch currents to oriented physical copper openings.
 
-        Uses the lattice view (one face per opening between two physical pieces), so the
-        potential jump across an insulating moat between two pieces never shows as current.
+        A local branch from neighbours a to b of owner k contributes a->k->b, not
+        a diagonal face from a to b. Multiple openings between one node pair share
+        the unresolved net flux by open width; this does not resolve crowding
+        within an opening.
         """
-        shape = (self.n_layers, self.ny, self.nx)
+        import shapely
+
+        m = self.mesh
+        u = np.r_[self.u_x, self.u_y]
+        v = np.r_[self.v_x, self.v_y]
+        active = self.active_copper_flags[u] & self.active_copper_flags[v]
+        u, v = u[active], v[active]
         coords = self.copper_coords
-        flat = (coords[:, 0] * self.ny + coords[:, 1]) * self.nx + coords[:, 2]
-        sigma_nodes = sigma_field.reshape(-1)[flat]
-        node_area = self.mesh.node_area_mm2
-        cell_area = self.dx_mm * self.dy_mm
-        area_frac = (
-            np.clip(node_area / cell_area, 1.0e-3, 1.0)
-            if node_area is not None
-            else np.ones(self.n_copper, dtype=np.float64)
+        t_mm = self.thicknesses_m[coords[u, 0]] * 1e3
+        width = np.r_[self.geom_x * self.dx_mm, self.geom_y * self.dy_mm][active] / (t_mm * 1e-3)
+        axis = np.repeat([0, 1], [len(self.u_x), len(self.u_y)])[active]
+        start = np.r_[m.open_x_lo_mm, m.open_y_lo_mm][active]
+        xc, yc = self.x_coords_mm[coords[:, 2]], self.y_coords_mm[coords[:, 1]]
+        mid = np.column_stack(
+            (
+                np.where(axis == 0, xc[u] + self.dx_mm / 2, start + width / 2),
+                np.where(axis == 1, yc[u] + self.dy_mm / 2, start + width / 2),
+            )
         )
-        comps = []
-        for u, v, geom, h, aspect in (
-            (self.u_x, self.v_x, self.geom_x, self.dx_m, self.dy_mm / self.dx_mm),
-            (self.u_y, self.v_y, self.geom_y, self.dy_m, self.dx_mm / self.dy_mm),
-        ):
-            total = np.zeros(int(np.prod(shape)))
-            count = np.zeros(int(np.prod(shape)))
-            act = self.active_copper_flags[u] & self.active_copper_flags[v]
-            ua, va = u[act], v[act]
-            s1, s2 = sigma_nodes[ua], sigma_nodes[va]
-            # True in-copper flux density I_face / (t * w_cu) where w_cu = A_piece / h:
-            # scales sigma*dV/h by open_frac / area_frac (= 1 on uniform narrow traces,
-            # < 1 when a wide cell funnels into a narrow neck opening).
-            open_frac = np.minimum(geom[act] / (self.thicknesses_m[coords[ua, 0]] * aspect), 1.0)
-            j_base = -(2.0 * s1 * s2 / (s1 + s2)) * (cell_voltage[va] - cell_voltage[ua]) / h
-            for nodes in (ua, va):
-                scale = np.minimum(open_frac / area_frac[nodes], 1.0)
-                np.add.at(total, flat[nodes], j_base * scale)
-                np.add.at(count, flat[nodes], 1.0)
-            comps.append((total / np.maximum(count, 1.0)).reshape(shape))
-        j_mag = np.full(shape, np.nan, dtype=np.float64)
-        act = self.active_mask
-        j_mag[act] = np.hypot(comps[0][act], comps[1][act]) * 1.0e-6
-        return j_mag
+        center = np.column_stack((xc, yc))
+        pieces = [(node, poly) for bucket in m.cut_cells.values() for node, poly, _ in bucket]
+        if pieces:
+            ids, polys = zip(*pieces, strict=True)
+            center[list(ids)] = shapely.get_coordinates(shapely.centroid(polys))
+
+        def pair(a, b):
+            return np.minimum(a, b) * np.int64(self.n_copper) + np.maximum(a, b)
+
+        keys, group = np.unique(pair(u, v), return_inverse=True)
+        # Width fractions convert oriented net pair current to individual face flux.
+        face_sign_frac = (
+            np.where(u < v, 1.0, -1.0) * width / np.bincount(group, weights=width)[group]
+        )
+        a, b, k = self.eu_in, self.ev_in, self.owner_in
+        shared = k < 0
+        left = ~shared & (a != k)
+        right = ~shared & (b != k)
+        i_branch = np.r_[np.flatnonzero(shared), np.flatnonzero(left), np.flatnonzero(right)]
+        first, last = np.r_[a[shared], a[left], k[right]], np.r_[b[shared], k[left], b[right]]
+        ii = np.searchsorted(keys, pair(first, last))
+        if not np.array_equal(keys[ii], pair(first, last)):
+            raise ValueError("Condensed branch does not map to an open copper face.")
+        return (
+            u,
+            v,
+            width * t_mm,
+            group,
+            face_sign_frac,
+            i_branch,
+            ii,
+            np.where(first < last, 1.0, -1.0),
+            mid - center[u],
+            mid - center[v],
+        )
+
+    def _piece_current_density(
+        self, cell_voltage: np.ndarray, conductance: np.ndarray
+    ) -> np.ndarray:
+        """First flux moment divided by piece volume, with a face-throat lower bound (A/mm2)."""
+        if self._density_stencil is None:
+            self._density_stencil = self._build_density_stencil()
+        u, v, area, group, frac, idx, target, sign, arm_u, arm_v = self._density_stencil
+        branch = conductance * (cell_voltage[self.eu_in] - cell_voltage[self.ev_in])
+        flux = np.bincount(target, weights=sign * branch[idx], minlength=len(u))[group] * frac
+        coords = self.copper_coords
+        volume = self.mesh.node_area_mm2 * (self.thicknesses_m[coords[:, 0]] * 1e3)
+        moment = []
+        throat = np.zeros(self.n_copper)
+        for nodes in (u, v):
+            np.maximum.at(throat, nodes, np.abs(flux) / area)
+        for d in (0, 1):
+            comp = np.bincount(u, weights=flux * arm_u[:, d], minlength=self.n_copper)
+            comp -= np.bincount(v, weights=flux * arm_v[:, d], minlength=self.n_copper)
+            moment.append(comp / volume)
+        magnitude = np.maximum(np.hypot(*moment), throat)
+        raster = np.full(self.copper_mask.shape, np.nan)
+        act = self.active_copper_flags
+        np.fmax.at(raster, tuple(coords[act].T), magnitude[act])
+        return raster
 
     def _lattice_current_density(
         self, voltage_v: np.ndarray, sigma_field: np.ndarray

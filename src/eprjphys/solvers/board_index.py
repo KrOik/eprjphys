@@ -65,27 +65,37 @@ class BoardIndex:
         self.index = index
         board = index.board
         self.parts = sorted(board.components, key=lambda c: natural_sort_key(c.refdes))
+        ref_sort_cache = {r: natural_sort_key(r) for r in {p.refdes for p in board.pads}}
+        pin_sort_cache = {k: natural_sort_key(k) for k in {p.pin for p in board.pads}}
         self.pads = sorted(
-            board.pads, key=lambda p: (natural_sort_key(p.refdes), natural_sort_key(p.pin))
+            board.pads, key=lambda p: (ref_sort_cache[p.refdes], pin_sort_cache[p.pin])
         )
-        self.physical = {id(p) for p in index.lands}
+        physical = {id(p) for p in index.lands}
+        self.physical = physical
         self.part_x = sorted((p.x_mm, i) for i, p in enumerate(self.parts))
-        self.pad_x = sorted((p.x_mm, i) for i, p in enumerate(self.pads) if id(p) in self.physical)
+        self.pad_x = sorted((p.x_mm, i) for i, p in enumerate(self.pads) if id(p) in physical)
         self.part_keys = PostingIndex(len(self.parts))
         self.pad_keys = PostingIndex(len(self.pads))
         self.part_text = []
         self.pad_text = []
         self._tiles = None
         part_nets = defaultdict(set)
+        layer_fold_cache: dict[str, str] = {}
         for pos, pad in enumerate(self.pads):
             self.pad_keys.add("refs", pad.refdes, pos)
-            self.pad_keys.add("layer", pad.layer.casefold(), pos)
+            l_fold = layer_fold_cache.get(pad.layer)
+            if l_fold is None:
+                l_fold = layer_fold_cache[pad.layer] = pad.layer.casefold()
+            self.pad_keys.add("layer", l_fold, pos)
             self.pad_keys.add("nets", pad.net, pos)
             part_nets[pad.refdes].add(pad.net)
             self.pad_text.append((label(pad) + " " + pad.net).casefold())
         for pos, part in enumerate(self.parts):
             self.part_keys.add("refs", part.refdes, pos)
-            self.part_keys.add("layer", part.layer.casefold(), pos)
+            l_fold = layer_fold_cache.get(part.layer)
+            if l_fold is None:
+                l_fold = layer_fold_cache[part.layer] = part.layer.casefold()
+            self.part_keys.add("layer", l_fold, pos)
             for net in part_nets[part.refdes]:
                 self.part_keys.add("nets", net, pos)
             self.part_text.append(
