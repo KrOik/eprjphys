@@ -18,6 +18,7 @@ rebuilds the local iframe and checks its inline scripts and styles using esbuild
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -646,8 +647,6 @@ def build_eext(
     rt = _load_release_trust_module(repo_root)
     if rt is not None and private_key_path is not None and Path(private_key_path).is_file():
         try:
-            import hashlib
-
             seed = rt.load_private_seed(Path(private_key_path))
             pub_raw = rt.ed25519_public_from_seed(seed)
             key_id = rt.compute_key_id(pub_raw)
@@ -869,6 +868,11 @@ def main(argv: list[str] | None = None) -> int:
             embed_wheel=wheel_to_embed,
             embed_skills_mcp=not args.no_embed_skills,
         )
+        if out.resolve() == default_out.resolve():
+            digest = hashlib.sha256(out.read_bytes()).hexdigest()
+            out.with_suffix(out.suffix + ".sha256").write_text(
+                f"{digest}  {out.name}\n", encoding="utf-8"
+            )
         size_kb = out.stat().st_size / 1024.0
         bundled_tags: list[str] = []
         if wheel_to_embed is not None:
