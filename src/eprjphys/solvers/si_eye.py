@@ -19,11 +19,15 @@ _BINS = 4096
 
 
 def ctle_response(f_hz, nyquist_hz, boost_db):
-    """Unity DC gain, one real zero and two real poles. Zero boost is a true bypass."""
+    """Unity DC gain, one real zero and two real poles calibrated to exact boost_db at Nyquist."""
     if not boost_db:
         return np.ones_like(f_hz, complex)
-    u = 1j * f_hz / nyquist_hz
-    return (1 + u * 10 ** (boost_db / 20)) / ((1 + u) * (1 + u / 3))
+    u = 1j * np.asarray(f_hz, float) / nyquist_hz
+    p1, p2 = 1.0, 3.0
+    denom_sq_nyq = (1.0 + 1.0 / (p1 * p1)) * (1.0 + 1.0 / (p2 * p2))
+    gain_sq = 10.0 ** (float(boost_db) / 10.0)
+    alpha = np.sqrt(max(0.0, gain_sq * denom_sq_nyq - 1.0))
+    return (1.0 + alpha * u) / ((1.0 + u / p1) * (1.0 + u / p2))
 
 
 def _cursors(f, h, profile):
@@ -205,10 +209,25 @@ def _summarize(best, profile, radius, tail):
     raw = cursor - abs(residual).sum(axis=0)
     # Only the decision UI plus sampling-jitter guards are needed for the CDF.
     statistical = raw.copy()
-    error = 0.0
-    for k in range(best.center - 64, best.center + 65):
-        statistical[k], bound = _statistical_gap(cursor[k], residual[:, k], tail)
-        error = max(error, bound)
+    window = slice(best.center - 64, best.center + 65)
+    weights = np.ascontiguousarray(abs(residual[:, window]).T)
+    totals = weights.sum(axis=1)
+    steps = totals / _BINS
+    shifts = np.floor(weights / np.where(steps, steps, 1)[:, None]).astype(int)
+    pmf = np.zeros((len(steps), _BINS + 1))
+    pmf[:, 0] = 1
+    hi = np.zeros(len(steps), dtype=int)
+    for row in np.sort(shifts, axis=1).T:
+        # A zero shift is an identity. Group phases with equal shifts.
+        for shift in np.unique(row[row > 0]):
+            indices = np.flatnonzero(row == shift)
+            stop = int(hi[indices].max()) + 1
+            pmf[indices, shift:stop + shift] += pmf[indices, :stop]
+            hi[indices] += shift
+            pmf[indices, :stop + shift] *= 0.5
+    q = (np.cumsum(pmf, axis=1) < tail).sum(axis=1)
+    statistical[window] = cursor[window] - totals + 2 * q * steps
+    error = float(2 * np.maximum(0, totals - hi * steps).max())
     curves = _erode(np.stack([raw, statistical]) * profile.swing_mv, radius)
     pda = _contour(curves[0], best.center, profile)
     stat = _contour(curves[1], best.center, profile)

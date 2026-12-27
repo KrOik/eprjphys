@@ -184,9 +184,20 @@ def modal_network(odd, even, basis=MIX[:2, :2]):
     return transform.T @ modal @ transform
 
 
+def _solve_ports(a, b):
+    if a.shape[-1] == 2:
+        u, v = a[..., 0, 0], a[..., 0, 1]
+        w, z = a[..., 1, 0], a[..., 1, 1]
+        det = u * z - v * w
+        # Delegate singular and ill-conditioned cases to pivoted LAPACK.
+        if np.all(abs(det) > 1e-9 * np.max(abs(a), axis=(-2, -1)) ** 2):
+            return abcd(z, -v, -w, u) @ b / det[..., None, None]
+    return np.linalg.solve(a, b)
+
+
 def admittance(scattering_matrix, ref=50.0):
     eye = np.eye(scattering_matrix.shape[-1])
-    return np.linalg.solve(eye + scattering_matrix, eye - scattering_matrix) / ref
+    return _solve_ports(eye + scattering_matrix, eye - scattering_matrix) / ref
 
 
 def cascade(a, b):
@@ -194,8 +205,8 @@ def cascade(a, b):
     n = a.shape[-1] // 2
     a11, a12, a21, a22 = a[..., :n, :n], a[..., :n, n:], a[..., n:, :n], a[..., n:, n:]
     b11, b12, b21, b22 = b[..., :n, :n], b[..., :n, n:], b[..., n:, :n], b[..., n:, n:]
-    x = np.linalg.solve(np.eye(n) - a22 @ b11, a21)
-    y = np.linalg.solve(np.eye(n) - b11 @ a22, b12)
+    x = _solve_ports(np.eye(n) - a22 @ b11, a21)
+    y = _solve_ports(np.eye(n) - b11 @ a22, b12)
     return np.concatenate(
         [
             np.concatenate([a11 + a12 @ b11 @ x, a12 @ y], axis=-1),

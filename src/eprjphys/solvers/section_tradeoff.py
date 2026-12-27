@@ -80,6 +80,12 @@ def compare_sections(board, cfg):
     min_width = _number(cfg.get("min_width_mm", 0), "min_width_mm", allow_zero=True)
     cap = _number(cfg["max_span_mm"], "max_span_mm") if "max_span_mm" in cfg else None
     ref = extract_cross_section(board, a, geom, gap, b.width_mm)
+    # A geometry-only preview can lack routed planes. Use the nominal stack
+    # for this comparison only, and disclose the assumption in the report.
+    assumed_reference = (solver == "field_2d" and ref.absent_lower_reference
+                         and ref.absent_upper_reference and not ref.coplanar_mm)
+    if assumed_reference:
+        ref = replace(ref, absent_lower_reference=False, absent_upper_reference=False)
     center = (gap + (a.width_mm + b.width_mm) / 2) / 2
     midpoint = LineString([a.start_mm, a.end_mm]).interpolate(0.5, normalized=True)
     dx, dy = a.end_mm[0] - a.start_mm[0], a.end_mm[1] - a.start_mm[1]
@@ -191,5 +197,5 @@ def compare_sections(board, cfg):
         rejected=dict(rejected),
         evaluated=len(valid),
         omitted=max(0, len(valid) - top),
-        scope_note="最长并行段中心截面预览。闭式仅算标称层叠，二维场采用冻结参考铜。邻线距离是保守下界，尚未验证完整布线、回流、通道及制造净距。",
+        scope_note=("本板缺少参考铜，预览假设标称参考平面。" if assumed_reference else "") + "最长并行段中心截面预览。闭式仅算标称层叠，二维场采用冻结参考铜。邻线距离是保守下界，尚未验证完整布线、回流、通道及制造净距。",
     )

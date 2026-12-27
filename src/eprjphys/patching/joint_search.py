@@ -8,12 +8,64 @@ from itertools import combinations, product
 
 from eprjphys.patching.line_edits import fill_polygons, line_edits
 from eprjphys.solvers.field_operator import RebuildRequiredError
-from eprjphys.solvers.joint_impedance import mask_points
+from eprjphys.solvers.joint_impedance import mask_points, normalize_mlcc_catalog
+
+_VIA_SOURCE_ALIASES = {
+    "auto": "field",
+    "grid": "field",
+    "candidates": "hybrid",
+}
+
+
+def _normalize_config_inplace(config):
+    if not isinstance(config, dict):
+        return
+    raw_vs = config.get("via_source")
+    if isinstance(raw_vs, str) and raw_vs in _VIA_SOURCE_ALIASES:
+        config["via_source"] = _VIA_SOURCE_ALIASES[raw_vs]
+    raw_weights = config.get("weights")
+    if isinstance(raw_weights, dict):
+        w_norm = {}
+        for k, v in raw_weights.items():
+            target_k = "dc" if k == "dc_drop" else k
+            if target_k == "loss" and (type(v) in (int, float) and v == 0):
+                continue
+            if target_k in w_norm and target_k == "dc":
+                w_norm["dc"] = w_norm["dc"] + v
+            else:
+                w_norm[target_k] = v
+        config["weights"] = w_norm
+    raw_pdn = config.get("pdn")
+    if isinstance(raw_pdn, dict) and "source_r_mohm" in raw_pdn:
+        pdn_norm = dict(raw_pdn)
+        r_mohm = pdn_norm.pop("source_r_mohm")
+        if "source_r_ohm" not in pdn_norm and r_mohm is not None:
+            if type(r_mohm) not in (int, float) or not math.isfinite(r_mohm) or r_mohm < 0:
+                raise ValueError("Invalid PDN source or frequency band.")
+            if r_mohm > 0:
+                pdn_norm["source_r_ohm"] = float(r_mohm) * 1.0e-3
+        config["pdn"] = pdn_norm
+    raw_ac = config.get("ac")
+    if isinstance(raw_ac, dict) and "band_hz" in raw_ac:
+        band = raw_ac.get("band_hz")
+        if (
+            isinstance(band, (list, tuple))
+            and len(band) == 2
+            and all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in band)
+            and band[1] > band[0]
+        ):
+            ac_norm = {k: v for k, v in raw_ac.items() if k != "band_hz"}
+            ac_norm.setdefault("f_min_hz", float(band[0]))
+            ac_norm.setdefault("f_max_hz", float(band[1]))
+            config["ac"] = ac_norm
+    if "catalog" in config and isinstance(config["catalog"], (list, dict)):
+        config["catalog"] = normalize_mlcc_catalog(config["catalog"])
 
 
 def validate_config(config):
     if not isinstance(config, dict) or not isinstance(config.get("budget"), dict):
         raise ValueError("Provide a joint budget with K, W and/or M.")
+    _normalize_config_inplace(config)
     names = {
         "budget",
         "targets",
@@ -68,7 +120,7 @@ def validate_config(config):
             raise ValueError(f"Unknown joint target {k}.")
     weights = config.get("weights", {})
     for k, v in weights.items():
-        if k not in {"dc", "loop", "transfer", "pdn", "antiresonance"} or (
+        if k not in {"dc", "loss", "loop", "transfer", "pdn", "antiresonance"} or (
             type(v) not in (int, float) or not 0 <= v <= 1e6
         ):
             raise ValueError("Expected finite, nonnegative DC/AC/PDN weights.")
@@ -76,6 +128,8 @@ def validate_config(config):
 
 def _metrics(row):
     out = {"dc": row["drop_mv"]}
+    if "loss_w" in row:
+        out["loss"] = row["loss_w"]
     for name in ("loop", "transfer", "pdn"):
         if name in row:
             out[name] = row[name]["peak_ohm"]
@@ -110,9 +164,12 @@ class Search:
         self.scale = {k: max(v, 1e-12) for k, v in _metrics(self.base).items()}
         if "pdn" in self.scale:
             self.scale["antiresonance"] = self.scale["pdn"]
-        if self.weights.keys() - self.scale.keys():
+        active_weights = {k: v for k, v in self.weights.items() if v > 0}
+        if active_weights.keys() - self.scale.keys():
             raise ValueError("A requested metric has no connected port or enabled study.")
-        if not any(self.weights.get(k, 1) > 0 for k in self.scale):
+        if not any(
+            self.weights.get(k, 0.0 if k == "loss" else 1.0) > 0 for k in self.scale
+        ):
             raise ValueError("Enable at least one objective weight.")
         self.cache[()] = self._score(self.base)
 
@@ -124,7 +181,10 @@ class Search:
             else:
                 ratios[k] = row[k.removesuffix("_mask")]["worst_ratio"]
         penalties = [max(0.0, r - 1) for r in ratios.values()]
-        merit = sum(self.weights.get(k, 1.0) * v / self.scale[k] for k, v in _metrics(row).items())
+        merit = sum(
+            self.weights.get(k, 0.0 if k == "loss" else 1.0) * v / self.scale[k]
+            for k, v in _metrics(row).items()
+        )
         if not all(math.isfinite(x) for x in (*penalties, merit)):
             raise ValueError("Non-finite joint result.")
         return max(penalties, default=0.0), sum(penalties), merit

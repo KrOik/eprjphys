@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu, spsolve
-from shapely import STRtree
+from shapely import STRtree, prepare
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
@@ -24,6 +24,10 @@ from eprjphys.core.net_classification import is_ground_like_net, is_power_or_sup
 
 EPS0 = 8.8541878128e-12
 C = 299792458.0
+
+
+class NoReferenceGround(ValueError):
+    """No single-ended potential reference exists in the modeled section."""
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,8 @@ class CrossSection2D:
     partner_z_mm: float = 0
     ignored_overlapping_pour: bool = False
     partner_t_mm: float | None = None
+    absent_lower_reference: bool = False
+    absent_upper_reference: bool = False
 
     def thickness(self, index):
         return self.partner_t_mm if index == 1 and self.partner_t_mm is not None else self.t_mm
@@ -95,10 +101,14 @@ class ReferenceCopperIndex:
                     self._nets.setdefault(poly.layer, []).append(poly.net)
         for layer, polys in by_layer_polys.items():
             if polys:
+                prepare(polys)
                 self._by_layer[layer] = (STRtree(polys), polys)
 
     def has_layer(self, layer: str) -> bool:
         return layer in self._by_layer
+
+    def has_any(self) -> bool:
+        return bool(self._by_layer)
 
     def query_intersecting(self, layer: str, geom) -> list[Polygon]:
         entry = self._by_layer.get(layer)
@@ -186,17 +196,26 @@ def extract_cross_section(
                 merged.append((lo_x, hi_x))
         return tuple(merged)
 
+    def _full_slot():
+        if 2.0 * extent <= 1e-6:
+            return ()
+        lo_e = round(-float(extent), interval_digits)
+        hi_e = round(float(extent), interval_digits)
+        return ((lo_e, hi_e),) if hi_e > lo_e else ()
+
+    board_has_ref = (
+        copper_index.has_any()
+        if copper_index is not None
+        else any(_is_reference_polygon(board, p) for p in board.polygons)
+    )
+
     def intervals(layer, slots=False):
         if copper_index is not None:
-            if slots and not copper_index.has_layer(layer):
-                return ()
+            if not copper_index.has_layer(layer):
+                return _full_slot() if (slots and board_has_ref) else ()
             polys = copper_index.query_intersecting(layer, line)
             if not polys:
-                if not slots or 2.0 * extent <= 1e-6:
-                    return ()
-                lo_e = round(-float(extent), interval_digits)
-                hi_e = round(float(extent), interval_digits)
-                return ((lo_e, hi_e),) if hi_e > lo_e else ()
+                return _full_slot() if slots else ()
             local_copper = polys[0] if len(polys) == 1 else unary_union(polys)
             hit = line.difference(local_copper) if slots else line.intersection(local_copper)
             return _intervals_from_hit(hit)
@@ -207,10 +226,15 @@ def extract_cross_section(
             if _is_reference_polygon(board, p)
         ]
         if not polys:
-            return ()
+            return _full_slot() if (slots and board_has_ref) else ()
         copper = polys[0] if len(polys) == 1 else unary_union(polys)
         hit = line.difference(copper) if slots else line.intersection(copper)
         return _intervals_from_hit(hit)
+
+    def has_reference_layer(layer):
+        if copper_index is not None:
+            return copper_index.has_layer(layer)
+        return any(_is_reference_polygon(board, p) for p in board.polygons_on_layer(layer))
 
     refs = geom.reference_layers
     h1 = geom.h_mm
@@ -265,6 +289,8 @@ def extract_cross_section(
         geom.soldermask_c1_mm if geom.include_soldermask and not h2 else 0,
         tuple(sheets),
         ignored_overlapping_pour=clear != pours,
+        absent_lower_reference=not refs or not has_reference_layer(refs[0]),
+        absent_upper_reference=len(refs) < 2 or not has_reference_layer(refs[1]),
     )
 
 
@@ -347,11 +373,14 @@ def _mesh(xs, res, backend="fem"):
     h, t = xs.h_mm, xs.t_mm
     traces = xs.conductors()
     edges = [v for a, b, _ in traces for v in (a, b)]
-    edges.extend(v for ab in xs.coplanar_mm + xs.slots_mm + xs.upper_slots_mm for v in ab)
+    edges.extend(v for ab in xs.coplanar_mm for v in ab)
     if xs.undercut_mm:
         for a, b, _ in traces:
             edges.extend([a + xs.undercut_mm / 2, b - xs.undercut_mm / 2])
     pad = 10 * max(h, min(xs.width_mm, 3 * h))
+    # Slots remove ground; a slot must never expand the domain and add new ground.
+    lo, hi = min(edges) - pad, max(edges) + pad
+    edges.extend(v for ab in xs.slots_mm + xs.upper_slots_mm for v in ab if lo < v < hi)
     trace_tops = [y + xs.thickness(i) for i, (_, _, y) in enumerate(traces)]
     top = t + xs.upper_h_mm if xs.upper_h_mm else max(trace_tops) + pad
     z_knots = [
@@ -366,7 +395,7 @@ def _mesh(xs, res, backend="fem"):
         *trace_tops,
     ]
     if backend != "fem":
-        x = _axis([min(edges) - pad, *edges, max(edges) + pad], h, res)
+        x = _axis([lo, *edges, hi], h, res)
         z = _axis(z_knots, h, res)
         return x, z
 
@@ -383,7 +412,7 @@ def _mesh(xs, res, backend="fem"):
     open_scale = 1.6 if has_pours else 1.0
 
     x = _section_axis(
-        [min(edges) - pad, *edges, max(edges) + pad],
+        [lo, *edges, hi],
         h,
         res,
         open_lo=True,
@@ -411,8 +440,11 @@ def _labels(xs, x, z):
         return (x >= a - tol) & (x <= b + tol)
 
     for level, slots in (
-        (-xs.h_mm, xs.slots_mm),
-        (xs.t_mm + xs.upper_h_mm if xs.upper_h_mm else None, xs.upper_slots_mm),
+        (None if xs.absent_lower_reference else -xs.h_mm, xs.slots_mm),
+        (
+            xs.t_mm + xs.upper_h_mm if xs.upper_h_mm and not xs.absent_upper_reference else None,
+            xs.upper_slots_mm,
+        ),
     ):
         if level is not None:
             ground = abs(z - level) < tol
@@ -490,6 +522,37 @@ _P2_AX_LO_9, _P2_AZ_LO_9 = _P2_AX_LO[_P2_R9, _P2_C9], _P2_AZ_LO[_P2_R9, _P2_C9]
 _P2_AX_HI_9, _P2_AZ_HI_9 = _P2_AX_HI[_P2_R9, _P2_C9], _P2_AZ_HI[_P2_R9, _P2_C9]
 
 
+_AUTO_BACKEND = "fem" if find_spec("skfem") else "fvm"
+
+
+def _pcg_dielectric(k_diel_ff, rhs_diel, lu_air, u_air, tol):
+    u_diel = u_air.copy()
+    r = rhs_diel - k_diel_ff @ u_diel
+    r_norm0 = np.maximum(np.linalg.norm(rhs_diel, axis=0), 1e-30)
+    converged = bool(np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0))
+    if not converged:
+        z_p = lu_air.solve(r).reshape(*rhs_diel.shape)
+        p = z_p.copy()
+        rz = np.sum(r * z_p, axis=0)
+        for _ in range(25):
+            ap = k_diel_ff @ p
+            p_ap = np.sum(p * ap, axis=0)
+            alpha = np.where(p_ap > 1e-30, rz / np.maximum(p_ap, 1e-30), 0.0)
+            u_diel += p * alpha[None, :]
+            r -= ap * alpha[None, :]
+            if np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0):
+                converged = True
+                break
+            z_p = lu_air.solve(r).reshape(*rhs_diel.shape)
+            rz_new = np.sum(r * z_p, axis=0)
+            beta = np.where(rz > 1e-30, rz_new / np.maximum(rz, 1e-30), 0.0)
+            p = z_p + p * beta[None, :]
+            rz = rz_new
+    if not converged or np.any(np.linalg.norm(rhs_diel - k_diel_ff @ u_diel, axis=0) > tol * r_norm0):
+        u_diel = spsolve(k_diel_ff.tocsc(), rhs_diel).reshape(*rhs_diel.shape)
+    return u_diel
+
+
 def _solve_p2_structured(xs, x, z, need_fields: bool):
     """Vectorized P2 triangle FEM with exact Schur condensation of interior cell DOFs."""
     nx2, nz2 = 2 * x.size - 1, 2 * z.size - 1
@@ -501,6 +564,8 @@ def _solve_p2_structured(xs, x, z, need_fields: bool):
     zh[1::2] = 0.5 * (z[:-1] + z[1:])
     xx, zz = np.meshgrid(xh, zh, indexing="ij")
     labels = _labels(xs, xx.ravel(), zz.ravel())
+    if not np.any(labels == 0):
+        raise NoReferenceGround("Cross-section has no reference ground nodes")
 
     dx = np.diff(x)[:, None]
     dz = np.diff(z)[None, :]
@@ -624,31 +689,7 @@ def _solve_p2_structured(xs, x, z, need_fields: bool):
         rhs_diel = np.zeros((n_free, n_cond), dtype=float)
         np.add.at(rhs_diel, fx_r, -vals_diel[fx_mask][:, None] * phi_all[fx_c_orig])
 
-        tol = 1e-8 if need_fields else 1e-5
-        u_diel = u_air.copy()
-        r = rhs_diel - k_diel_ff @ u_diel
-        r_norm0 = np.maximum(np.linalg.norm(rhs_diel, axis=0), 1e-30)
-        converged = bool(np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0))
-        if not converged:
-            z_p = lu_air.solve(r).reshape(n_free, n_cond)
-            p = z_p.copy()
-            rz = np.sum(r * z_p, axis=0)
-            for _ in range(25):
-                ap = k_diel_ff @ p
-                p_ap = np.sum(p * ap, axis=0)
-                alpha = np.where(p_ap > 1e-30, rz / np.maximum(p_ap, 1e-30), 0.0)
-                u_diel += p * alpha[None, :]
-                r -= ap * alpha[None, :]
-                if np.all(np.linalg.norm(r, axis=0) <= tol * r_norm0):
-                    converged = True
-                    break
-                z_p = lu_air.solve(r).reshape(n_free, n_cond)
-                rz_new = np.sum(r * z_p, axis=0)
-                beta = np.where(rz > 1e-30, rz_new / np.maximum(rz, 1e-30), 0.0)
-                p = z_p + p * beta[None, :]
-                rz = rz_new
-        if not converged:
-            u_diel = spsolve(k_diel_ff.tocsc(), rhs_diel).reshape(n_free, n_cond)
+        u_diel = _pcg_dielectric(k_diel_ff, rhs_diel, lu_air, u_air, 1e-8 if need_fields else 1e-5)
         cap_diel = EPS0 * (
             e_dd_diel - 2.0 * (u_diel.T @ rhs_diel) + u_diel.T @ (k_diel_ff @ u_diel)
         )
@@ -670,6 +711,8 @@ def _solve(xs, x, z, backend, need_fields=False):
         return _solve_p2_structured(xs, x, z, need_fields)
     xx, zz = np.meshgrid(x, z)
     labels = _labels(xs, xx.ravel(), zz.ravel())
+    if not np.any(labels == 0):
+        raise NoReferenceGround("Cross-section has no reference ground nodes")
     indices = np.arange(labels.size).reshape(xx.shape)
     eps = _dielectric(xs, *np.meshgrid((x[1:] + x[:-1]) / 2, (z[1:] + z[:-1]) / 2))
 
@@ -684,7 +727,14 @@ def _solve(xs, x, z, backend, need_fields=False):
         k = stiffness(air)
         phi = (labels[:, None] == np.arange(1, n + 1)).astype(float)
         rhs = -(k @ phi)[free]
-        phi[free] = spsolve(k[free][:, free].tocsc(), rhs).reshape(-1, n)
+        block = k[free][:, free]
+        if air:
+            lu = splu(block.tocsc(), permc_spec="MMD_AT_PLUS_A",
+                      diag_pivot_thresh=0.0, options={"SymmetricMode": True})
+            vacuum = lu.solve(rhs).reshape(-1, n)
+            phi[free] = vacuum
+        else:
+            phi[free] = _pcg_dielectric(block.tocsr(), rhs, lu, vacuum, 1e-10)
         cap = EPS0 * (phi.T @ (k @ phi))
         matrices.append((cap + cap.T) / 2)
         fields.append(phi[indices, 0])
@@ -745,7 +795,7 @@ def solve_cross_section(
 ):
     backend_norm = backend.strip().lower() if isinstance(backend, str) else backend
     if backend_norm in ("auto", "bem"):
-        backend = "fem" if find_spec("skfem") else "fvm"
+        backend = _AUTO_BACKEND
     elif backend_norm == "fdm":
         backend = "fvm"
     else:
@@ -763,7 +813,7 @@ def solve_cross_section(
         return v
 
     key = json.dumps(
-        ["v3", backend, resolution, fields, *map(quant, asdict(xs).values())], allow_nan=False
+        ["v4", backend, resolution, fields, *map(quant, asdict(xs).values())], allow_nan=False
     )
     home = Path(os.getenv("EPRJPHYS_HOME", Path.home() / ".eprjphys"))
     folder = Path(cache_dir or home / "xs_cache")

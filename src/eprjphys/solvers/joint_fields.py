@@ -61,6 +61,8 @@ def _sample_ac(ac, targets):
     """Freeze one grid for every candidate; never move past a mask corner."""
     knots = [mask_points(targets[k])[:, 0] for k in ("loop_mask", "transfer_mask") if k in targets]
     keys = {"frequencies_hz", "frequency_hz"} & ac.keys()
+    if "band_hz" in ac and (keys or {"f_min_hz", "f_max_hz"} & ac.keys()):
+        raise ValueError("Specify band_hz or f_min_hz/f_max_hz or AC samples, not both.")
     if len(keys) > 1 or keys and {"f_min_hz", "f_max_hz", "n_points"} & ac.keys():
         raise ValueError("Specify AC samples or a frequency range, not both.")
     if keys:
@@ -74,8 +76,18 @@ def _sample_ac(ac, targets):
             raise ValueError("Specify a list of numeric AC frequencies.")
         freq = np.asarray(raw, float)
     else:
-        lo = ac.get("f_min_hz", min((k[0] for k in knots), default=1e6))
-        hi = ac.get("f_max_hz", max((k[-1] for k in knots), default=1e8))
+        if "band_hz" in ac:
+            band = ac["band_hz"]
+            if (
+                not isinstance(band, (list, tuple))
+                or len(band) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in band)
+            ):
+                raise ValueError("band_hz must be a two-element [f_min_hz, f_max_hz] list.")
+            lo, hi = float(band[0]), float(band[1])
+        else:
+            lo = ac.get("f_min_hz", min((k[0] for k in knots), default=1e6))
+            hi = ac.get("f_max_hz", max((k[-1] for k in knots), default=1e8))
         points = ac.get("n_points", 21)
         if (
             isinstance(lo, bool)
@@ -176,6 +188,7 @@ class JointFields:
             supported = {
                 "frequency_hz",
                 "frequencies_hz",
+                "band_hz",
                 "f_min_hz",
                 "f_max_hz",
                 "n_points",
@@ -200,8 +213,9 @@ class JointFields:
                 ):
                     raise ValueError("Supply AC ports as objects.")
             frequencies = _sample_ac(ac, self.targets)
+            ac_gnd_cfg = {k: v for k, v in ac.items() if k != "band_hz"}
             cfg = parse_gnd_scan_config(
-                {**ac, "gnd_net": self.ground, "dx_mm": self.dx, "ambient_temp_c": self.temp}
+                {**ac_gnd_cfg, "gnd_net": self.ground, "dx_mm": self.dx, "ambient_temp_c": self.temp}
             )
             cfg.dx_mm = self.dx
             cfg.decaps = list(self.caps.values())

@@ -211,6 +211,67 @@ def summarize_band(frequencies, envelope, mask=None):
     return out
 
 
+def normalize_mlcc_catalog(catalog):
+    """Normalize dict or shorthand array MLCC catalogs into canonical SI spec dicts."""
+    if not isinstance(catalog, (dict, list)):
+        return catalog
+
+    def _norm_spec(raw_spec):
+        if not isinstance(raw_spec, Mapping):
+            return raw_spec
+        out = dict(raw_spec)
+        out.pop("mpn", None)
+        out.pop("part", None)
+        if "nominal_f" not in out and out.get("c_nf") is not None:
+            out["nominal_f"] = float(out.pop("c_nf")) * 1e-9
+        else:
+            out.pop("c_nf", None)
+        if "nominal_f" not in out and out.get("capacitance_nf") is not None:
+            out["nominal_f"] = float(out.pop("capacitance_nf")) * 1e-9
+        else:
+            out.pop("capacitance_nf", None)
+        if "esr_ohm" not in out and out.get("esr_mohm") is not None:
+            out["esr_ohm"] = float(out.pop("esr_mohm")) * 1e-3
+        else:
+            out.pop("esr_mohm", None)
+        if "esl_h" not in out and out.get("esl_nh") is not None:
+            out["esl_h"] = float(out.pop("esl_nh")) * 1e-9
+        else:
+            out.pop("esl_nh", None)
+        out.setdefault("manufacturer", "Custom")
+        out.setdefault("package", "0402")
+        out.setdefault("rated_v", 16.0)
+        out.setdefault("dielectric", "X7R")
+        if (
+            str(out.get("dielectric", "")).upper() not in {"C0G", "NP0"}
+            and "bias_curve" not in out
+            and "kappa_rated" not in out
+        ):
+            out["kappa_rated"] = 0.5
+        return out
+
+    if isinstance(catalog, list):
+        mapped = {}
+        for idx, item in enumerate(catalog, start=1):
+            if not isinstance(item, Mapping):
+                raise ValueError("Provide an object for each catalog item.")
+            mpn = str(item.get("mpn") or item.get("part") or f"CUSTOM_MLCC_{idx}").strip()
+            if not mpn:
+                raise ValueError("An MLCC must have a specific MPN.")
+            mapped[mpn] = _norm_spec(item)
+        return mapped
+
+    normalized = {}
+    for mpn, raw_spec in catalog.items():
+        if isinstance(raw_spec, Mapping) and any(
+            k in raw_spec for k in ("c_nf", "capacitance_nf", "esr_mohm", "esl_nh", "part", "mpn")
+        ):
+            normalized[mpn] = _norm_spec(raw_spec)
+        else:
+            normalized[mpn] = raw_spec
+    return normalized
+
+
 class PdnSweep:
     """Analytic parallel load-pad estimate with source + spreading + installed series RLCs.
 
@@ -220,11 +281,19 @@ class PdnSweep:
     """
 
     def __init__(self, board: BoardGeometry, net, sources, loads, caps, options, mask):
-        lo, hi = options.get("band_hz", [1e4, 3e8])
-        points = options.get("points", 601)
-        if options.keys() - {"band_hz", "points", "source_r_ohm", "source_l_nh"}:
+        opts = dict(options or {})
+        if "source_r_mohm" in opts:
+            r_mohm = opts.pop("source_r_mohm")
+            if "source_r_ohm" not in opts and r_mohm is not None:
+                if type(r_mohm) not in (int, float) or not math.isfinite(r_mohm) or r_mohm < 0:
+                    raise ValueError("Invalid PDN source or frequency band.")
+                if r_mohm > 0:
+                    opts["source_r_ohm"] = float(r_mohm) * 1.0e-3
+        lo, hi = opts.get("band_hz", [1e4, 3e8])
+        points = opts.get("points", 601)
+        if opts.keys() - {"band_hz", "points", "source_r_ohm", "source_l_nh"}:
             raise ValueError("Unknown PDN sweep option.")
-        r, source_l = options.get("source_r_ohm", 0.01), options.get("source_l_nh", 1.0)
+        r, source_l = opts.get("source_r_ohm", 0.01), opts.get("source_l_nh", 1.0)
         if not (
             0 < lo < hi <= 1e12
             and isinstance(points, int)

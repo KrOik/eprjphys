@@ -38,6 +38,9 @@ class ViaSpec:
     entry_stub_return_radius_mm: float | None = None
     stub_tip_er: float = 1.0
     entry_stub_tip_er: float = 1.0
+    # Per-copper-level local reference plane flags along the active signal span (len == len(spans_mm) + 1).
+    # None preserves synthetic/standalone ViaSpec behavior where every level is treated as a plane crossing.
+    plane_crossings: tuple[bool, ...] | None = None
 
     def __post_init__(self):
         if (
@@ -70,6 +73,8 @@ class ViaSpec:
                 if not previous < offset <= length:
                     raise ValueError("Stub planes must be strictly increasing within the stub")
                 previous = offset
+        if self.plane_crossings is not None and len(self.plane_crossings) != len(self.spans_mm) + 1:
+            raise ValueError("plane_crossings must match copper levels along spans_mm")
 
 
 class ReturnIndex:
@@ -250,7 +255,11 @@ def via_from_board(
             end = cut
         else:
             raise ValueError("Backdrill intersects signal path or outside via")
-    lengths = tuple(np.diff(sorted(x for x in z.values() if a <= x <= b)))
+    ordered_levels = sorted(
+        ((lvl, name) for name, lvl in z.items() if a <= lvl <= b),
+        key=lambda item: item[0],
+    )
+    lengths = tuple(float(np.diff([lvl for lvl, _ in ordered_levels])[i]) for i in range(len(ordered_levels) - 1))
     ers = [s.permittivity for s in board.stackup if s.kind == "dielectric" and s.permittivity]
     losses = [
         s.loss_tangent
@@ -261,6 +270,13 @@ def via_from_board(
     antipad = kwargs.pop("antipad_mm", None)
     if antipad is None:
         antipad = returns.antipad_diameter(via, start, end)
+    crossings = None
+    if board.polygons and returns._references().has_any():
+        ring = Point(via.x_mm, via.y_mm).buffer(antipad / 2 + via.plating_m * 1e3).boundary
+        ref_idx = returns._references()
+        crossings = tuple(
+            bool(ref_idx.covering_by_net(name, ring)) for _, name in ordered_levels
+        )
     radii = returns.radii(via, a, b, antipad)
     left_planes = returns.stub_planes(via, a, start, antipad)
     right_planes = returns.stub_planes(via, b, end, antipad)
@@ -271,6 +287,8 @@ def via_from_board(
     right_er = 1.0 if end == max(z.values()) else er
     if z[entry] > z[exit_layer]:
         lengths = lengths[::-1]
+        if crossings is not None:
+            crossings = crossings[::-1]
         left, right = right, left
         left_planes, right_planes = right_planes, left_planes
         left_radius, right_radius = right_radius, left_radius
@@ -292,6 +310,7 @@ def via_from_board(
         stub_tip_er=kwargs.pop("stub_tip_er", right_er),
         entry_stub_tip_er=kwargs.pop("entry_stub_tip_er", left_er),
         stub_tan_delta=kwargs.pop("stub_tan_delta", sum(losses) / len(losses) if losses else 0.002),
+        plane_crossings=kwargs.pop("plane_crossings", crossings),
         **kwargs,
     )
 
@@ -331,10 +350,10 @@ def _stub_parameters(spec, entry, coupling=0.0):
         radius = aperture
     elif radius is None:
         # A standalone ViaSpec may only supply radii. Approximate a regular
-        # N-wire cage of equal drill size (GMR^N = N * a * R^(N-1)).
+        # N-wire cage of equal drill size (GMR^N = N * a * R^(N-1)), including N=1 two-wire return.
         n = len(spec.returns_mm)
         radius = aperture
-        if n >= 2:
+        if n >= 1:
             r = math.exp(sum(map(math.log, spec.returns_mm)) / n)
             radius = max(aperture, r * (2 * r / (n * spec.drill_mm)) ** (1 / n))
     z0 = MU0 * C0 / (2 * math.pi * math.sqrt(spec.er)) * math.log(2 * radius / spec.drill_mm)
@@ -395,9 +414,35 @@ def via_elements(spec, mode=0):
         result.append(("tap", tuple(branch)))
 
     stub(True)
-    result.append(("cap", c))
-    for h in spec.spans_mm:
-        result.extend([("ind", h * 0.001 * l_per_m), ("plate", (spec, h)), ("cap", c)])
+    if spec.plane_crossings is None:
+        result.append(("cap", c))
+        for h in spec.spans_mm:
+            result.extend([("ind", h * 0.001 * l_per_m), ("plate", (spec, h)), ("cap", c)])
+    else:
+        # Only insert antipad capacitances at copper levels with actual local reference copper
+        # (plus small pad self-fringe at signal entry/exit pads) and radial plate cavities
+        # across dielectric spans bounded on both sides by actual reference planes!
+        c_pad_only = 0.25 * c
+        result.append(("cap", c if spec.plane_crossings[0] else c_pad_only))
+        # Group consecutive spans between active reference planes so a cavity bounded by two
+        # real reference planes separated by an empty signal layer still forms one cavity.
+        active_indices = [idx for idx, flag in enumerate(spec.plane_crossings) if flag]
+        cavity_between: dict[int, float] = {}
+        for p_lo, p_hi in zip(active_indices, active_indices[1:], strict=False):
+            cav_h = float(sum(spec.spans_mm[p_lo:p_hi]))
+            # Stamp the radial return-plane transition at the midpoint span or split evenly
+            n_sub = p_hi - p_lo
+            for sub_i in range(p_lo, p_hi):
+                cavity_between[sub_i] = cav_h / n_sub
+        for idx, h in enumerate(spec.spans_mm):
+            result.append(("ind", h * 0.001 * l_per_m))
+            if idx in cavity_between:
+                result.append(("plate", (spec, cavity_between[idx])))
+            is_end = idx == len(spec.spans_mm) - 1
+            if spec.plane_crossings[idx + 1]:
+                result.append(("cap", c))
+            elif is_end:
+                result.append(("cap", c_pad_only))
     stub(False)
     return result
 

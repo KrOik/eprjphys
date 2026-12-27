@@ -38,10 +38,17 @@ class InterfaceProfile:
     eye_ber: float = 1e-6
     max_scd21_db: float = -20.0
     max_sdc21_db: float = -20.0
+    terminated_swing: bool | None = None
 
     @property
     def nyquist_hz(self):
         return self.rate_gbps * 5e8
+
+    @property
+    def is_terminated_swing(self) -> bool:
+        if self.terminated_swing is not None:
+            return bool(self.terminated_swing)
+        return self.rx_ohm <= 10.0 * self.tx_ohm
 
 
 # Order matters. Match specific generations before a generic family.
@@ -171,6 +178,7 @@ PROFILES = {
         equalization="auto" if n in _RX_SEARCH else "off",
         ctle_max_db=_RX_SEARCH.get(n, (12, 5))[0],
         dfe_taps=_RX_SEARCH.get(n, (12, 5))[1],
+        terminated_swing=z is not None,
     )
     for n, std, r, tr, z, _ in _DATA
 }
@@ -202,6 +210,7 @@ def _build_profile_from_ota(entry: dict, rx_search: dict) -> InterfaceProfile:
         equalization="auto" if rx_cfg else "off",
         ctle_max_db=rx_cfg[0] if rx_cfg else 12.0,
         dfe_taps=int(rx_cfg[1]) if rx_cfg else 5,
+        terminated_swing=z is not None,
     )
 
 

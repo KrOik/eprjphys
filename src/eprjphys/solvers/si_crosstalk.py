@@ -3,6 +3,7 @@
 import math
 import re
 from collections import defaultdict
+from dataclasses import replace
 
 import numpy as np
 import shapely
@@ -29,7 +30,12 @@ from .impedance import (
 )
 from .progressive_hooks import check_solver_cancelled, study_progress
 from .si_line_rlgc import LineSpec, roughness_parameters, series_shunt
-from .xs_field_2d import CrossSection2D, ReferenceCopperIndex, solve_cross_section
+from .xs_field_2d import (
+    CrossSection2D,
+    ReferenceCopperIndex,
+    extract_cross_section,
+    solve_cross_section,
+)
 
 
 class _CoupledStack:
@@ -50,25 +56,37 @@ class _CoupledStack:
 
     def references(self, a, b, start, end):
         """A reference must cover the coupled run, including its lateral offset."""
-        tangent = np.subtract(end, start)
-        tangent /= np.linalg.norm(tangent)
+        tangent = np.subtract(end, start, dtype=float)
+        length = np.linalg.norm(tangent)
+        if length == 0:
+            return []
+        tangent /= length
         normal = np.array([-tangent[1], tangent[0]])
         # The neighbour can run backwards and at a small angle. Project
         # both ends of the overlap and test the full widths at each end.
         delta = np.subtract(b.end_mm, b.start_mm)
-        slope = delta / (delta @ tangent)
+        projection = delta @ tangent
+        if projection == 0:
+            return []
+        slope = delta / projection
         corners = []
         for pt in (start, end):
             other = b.start_mm + slope * (np.subtract(pt, b.start_mm) @ tangent)
             for center, width in ((pt, a.width_mm), (other, b.width_mm)):
                 corners.extend((center + normal * width / 2, center - normal * width / 2))
         footprint = shapely.MultiPoint(corners).convex_hull
+        lo, hi = sorted((self.z[a.layer], self.z[b.layer]))
+        # Any intervening plane shields the pair, even with outer references.
+        for name, depth in self.z.items():
+            if lo < depth < hi and self.copper.covering_by_net(name, footprint):
+                return [name]
         refs = []
-        for name in self.z:
-            if name in (a.layer, b.layer):
-                continue
-            if self.copper.covering_by_net(name, footprint):
-                refs.append(name)
+        for layers, side in ((reversed(self.z), -1), (self.z, 1)):
+            for name in layers:
+                if (self.z[name] < lo if side < 0 else self.z[name] > hi):
+                    if self.copper.covering_by_net(name, footprint):
+                        refs.append(name)
+                        break
         return refs
 
     def broadside(self, a, b, gap, refs, geometry):
@@ -254,6 +272,7 @@ def _infer_aggressor_swing_v(
     refs_by_net: dict[str, list[str]],
     nets_by_ref: dict[str, set[str]],
     comp_map: dict[str, object],
+    driver_cache=None,
 ) -> tuple[float, str, str]:
     """Infer aggressor logic swing voltage (V) with explicit provenance."""
     if explicit_swing_mv is not None:
@@ -270,7 +289,15 @@ def _infer_aggressor_swing_v(
         key=lambda r: (0 if _DRIVER_IC_REF_RE.match(r) else 1, r),
     )
 
+    if driver_cache is None:
+        driver_cache = {}
     for ref in ordered_refs:
+        key = ("rail", ref)
+        if key in driver_cache:
+            if driver_cache[key] is not None:
+                return driver_cache[key]
+            continue
+        driver_cache[key] = None
         comp = comp_map.get(ref)
         if comp is not None and getattr(comp, "dnp", False):
             continue
@@ -292,14 +319,20 @@ def _infer_aggressor_swing_v(
         if rail_candidates:
             rail_candidates.sort(key=lambda t: (t[0], -t[1], t[2]))
             _, v_rail, rail_net = rail_candidates[0]
-            return (
+            driver_cache[key] = (
                 v_rail,
                 "power_tree_derived",
                 f"driver {ref} connected IO supply rail {rail_net} ({v_rail:g} V)",
             )
-
+            return driver_cache[key]
     # Secondary check: datasheet catalog nominal VDD window for driver IC.
     for ref in ordered_refs:
+        key = ("catalog", ref)
+        if key in driver_cache:
+            if driver_cache[key] is not None:
+                return driver_cache[key]
+            continue
+        driver_cache[key] = None
         comp = comp_map.get(ref)
         if comp is None or getattr(comp, "dnp", False):
             continue
@@ -312,12 +345,12 @@ def _infer_aggressor_swing_v(
             mid = 0.5 * (lo + hi)
             if 0.8 <= mid <= 5.5 and (hi - lo) <= 1.2:
                 v_nom = round(mid, 2)
-                return (
+                driver_cache[key] = (
                     v_nom,
                     "datasheet_catalog",
                     f"{spec.canonical_name} ({spec.datasheet_ref}) VDD={v_nom:g} V",
                 )
-
+                return driver_cache[key]
     return 3.3, "heuristic_default", "default 3.3 V CMOS swing (no driver IO supply rail detected)"
 
 
@@ -393,6 +426,7 @@ def scan_crosstalk(
                 refs_by_net[pad.net].append(pad.refdes)
             nets_by_ref[pad.refdes].add(pad.net)
     swing_cache: dict[str, tuple[float, str, str]] = {}
+    driver_cache = {}
     segments = [
         t
         for t in board.traces
@@ -420,6 +454,7 @@ def scan_crosstalk(
     stack = _CoupledStack(board)
     z = stack.z
     rows = []
+    corridors = defaultdict(list)
     cache = {}
     loss_cache = {}
     max_width = max((t.width_mm for t in segments), default=0)
@@ -482,6 +517,7 @@ def scan_crosstalk(
                     refs_by_net=refs_by_net,
                     nets_by_ref=nets_by_ref,
                     comp_map=comp_map,
+                    driver_cache=driver_cache,
                 )
             tr, origin, profile_name = profiles[b.net]
             agg_v, agg_v_source, agg_v_basis = swing_cache[b.net]
@@ -528,9 +564,48 @@ def scan_crosstalk(
                     extraction["reference_layers"] = refs
                     extraction["assumed_reference"] = not refs or not xs.sheets
                 else:
-                    xs = CrossSection2D(
-                        a.width_mm, h, g.t_mm, g.er, round(gap, 6), b.width_mm, g.h2_mm
-                    )
+                    # Extract real coplanar ground pours (e.g. guard ground traces/pours
+                    # between victim and aggressor) and reference plane slots along the
+                    # coupled overlap midpoint normal, oriented toward the aggressor!
+                    mid_ov = 0.5 * (np.asarray(start, float) + np.asarray(end, float))
+                    tan_ov = np.asarray(end, float) - np.asarray(start, float)
+                    len_ov = float(np.linalg.norm(tan_ov))
+                    if len_ov > 1e-9:
+                        tan_ov /= len_ov
+                        n_cand = np.array([-tan_ov[1], tan_ov[0]])
+                        b_vec = np.asarray(b.start_mm, float) - mid_ov
+                        if float(b_vec @ n_cand) < 0.0:
+                            # Flip fake segment direction so left-hand normal (+x in CrossSection2D)
+                            # points from victim toward aggressor at +w_a/2 + gap!
+                            p_s = mid_ov + 0.5 * len_ov * tan_ov
+                            p_e = mid_ov - 0.5 * len_ov * tan_ov
+                        else:
+                            p_s = mid_ov - 0.5 * len_ov * tan_ov
+                            p_e = mid_ov + 0.5 * len_ov * tan_ov
+                        probe = replace(
+                            a,
+                            start_mm=(float(p_s[0]), float(p_s[1])),
+                            end_mm=(float(p_e[0]), float(p_e[1])),
+                        )
+                        xs = extract_cross_section(
+                            board,
+                            probe,
+                            g,
+                            round(gap, 6),
+                            b.width_mm,
+                            copper_index=stack.copper,
+                            interval_digits=4,
+                        )
+                    else:
+                        xs = CrossSection2D(
+                            a.width_mm, h, g.t_mm, g.er, round(gap, 6), b.width_mm, g.h2_mm
+                        )
+                # A legacy stack-only board has no artwork at all. Keep its
+                # explicitly nominal screening model separate from measured copper.
+                if not broad and not board.polygons:
+                    extraction["assumed_reference"] = True
+                    extraction["reference_basis"] = "stack_only_nominal_plane"
+                    xs = replace(xs, absent_lower_reference=False, absent_upper_reference=False)
                 if xs not in cache:
                     check_solver_cancelled()
                     cache[xs] = solve_cross_section(xs, backend=backend, resolution=5)
@@ -645,17 +720,45 @@ def scan_crosstalk(
                     warning=max(near, abs(far)) >= threshold_pct,
                 )
             )
-    groups = defaultdict(list)
-    for r in rows:
-        groups[r["victim"], r["aggressor"]].append(r)
-    for r in rows:
-        if r["victim"] not in mates:
-            continue
-        other = groups[mates[r["victim"]], r["aggressor"]]
-        closest = min(other, key=lambda t: math.dist(t["start_mm"], r["start_mm"]), default={})
-        for name, key in (("next", "next_pct"), ("fext", "signed_fext_pct")):
-            r["differential_" + name + "_pct"] = abs(r[key] - closest.get(key, 0))
-            r["common_" + name + "_pct"] = abs(r[key] + closest.get(key, 0)) / 2
+            # Project on *this* aggressor. Two disconnected parallel tracks on the
+            # same net are not a shared corridor merely because their lengths agree.
+            if a.net in mates:
+                unit = neighbors.delta[j] / neighbors.length[j]
+                lo, hi = sorted(float((p - neighbors.start[j]) @ unit) for p in (start, end))
+                rates = sorted(loss_cache[line, knee] for line in lines)
+                loss_pair = (rates[0], rates[-1]) if rates else (0.0, 0.0)
+                corridors[j, a.layer, a.net].append((
+                    rows[-1], lo, hi, 25 * (kl + kc), 50 * (kc - kl), loss_pair,
+                ))
+
+    for (j, layer, victim), pieces in corridors.items():
+        partners = corridors.get((j, layer, mates[victim]), ())
+        for row, lo, hi, *_ in pieces:
+            delay = spread = near_sum = far_sum = atten_lo = atten_hi = 0.0
+            for mate_row, left, right, near_coeff, far_coeff, losses in partners:
+                overlap = min(hi, right) - max(lo, left)
+                if overlap <= 1e-9:
+                    continue
+                fraction = overlap / (right - left)
+                # Compose unsaturated contributions over the *same physical span*.
+                # Applying the forward attenuation per CAD fragment changes FEXT.
+                td = fraction * mate_row["flight_ps"]
+                delay += td
+                spread += fraction * mate_row["modal_skew_ps"]
+                near_sum += near_coeff * td
+                far_sum += far_coeff * td
+                metres = fraction * mate_row["length_mm"] * 1e-3
+                atten_lo += losses[0] * metres
+                atten_hi += losses[1] * metres
+            tr = row["rise_ps"]
+            mate_next = (near_sum / delay) * min(1.0, 2 * delay / tr) if delay else 0.0
+            delta = atten_hi - atten_lo
+            loss = math.exp(-atten_lo) * (-math.expm1(-delta) / delta if delta else 1.0)
+            mate_far = far_sum / max(tr, spread) * loss
+            row["differential_next_pct"] = abs(row["next_pct"] - mate_next)
+            row["common_next_pct"] = abs(row["next_pct"] + mate_next) / 2
+            row["differential_fext_pct"] = abs(row["signed_fext_pct"] - mate_far)
+            row["common_fext_pct"] = abs(row["signed_fext_pct"] + mate_far) / 2
     rows.sort(key=lambda r: -max(r["next_pct"], r["fext_pct"]))
     observed = {r["aggressor"] for r in rows}
     if rows:

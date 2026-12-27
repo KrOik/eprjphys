@@ -13,7 +13,11 @@ from eprjphys.core.pinout import PinRecord, build_project_pin_netlist
 from eprjphys.core.topology import extract_board_topology
 
 from .gnd_return import parse_capacitance_farads
-from .impedance import _resolve_layer_transmission_geometry
+from .impedance import (
+    DEFAULT_ETCH_FACTOR,
+    _prepare_board_for_scan,
+    _ScanContext,
+)
 from .si_line_rlgc import C0, LineSpec
 from .si_pair import (
     PairSection,
@@ -54,7 +58,7 @@ def topology_edges(board):
         if p.refdes in parts
     ]
     pinout = build_project_pin_netlist(pins, project_name=board.name, source_kind=board.source_eda)
-    return extract_board_topology(pinout, board).edges
+    return extract_board_topology(pinout, board, include_hash=False).edges
 
 
 DEFAULT_SERIES_RESISTANCE_OHM = 22.0
@@ -280,9 +284,19 @@ def _path(board, net, edges, index=None):
             (ordered[i] for i in tree.query(line, predicate="dwithin", distance=1e-5)),
             key=lambda p: math.dist(t.start_mm, p),
         )
-        for a, b in zip(pts, pts[1:], strict=False):
+        sub_chords = [math.dist(a, b) for a, b in zip(pts, pts[1:], strict=False)]
+        total_chord = sum(sub_chords)
+        total_arc = t.path_length_mm
+        for (a, b), sub_c in zip(zip(pts, pts[1:], strict=False), sub_chords, strict=False):
+            sub_arc = (
+                total_arc * (sub_c / total_chord)
+                if t.arc_length_mm is not None and total_chord > 1e-12
+                else None
+            )
             connect(
-                key(t.net, t.layer, a), key(t.net, t.layer, b), replace(t, start_mm=a, end_mm=b)
+                key(t.net, t.layer, a),
+                key(t.net, t.layer, b),
+                replace(t, start_mm=a, end_mm=b, arc_length_mm=sub_arc, arc_mid_mm=None),
             )
     for via, span in barrels:
         hits = [k for layer in span if (k := key(via.net, layer, (via.x_mm, via.y_mm))) in graph]
@@ -321,7 +335,11 @@ def _path(board, net, edges, index=None):
         for child in graph[k]:
             if child not in parent:
                 parent[child] = k
-                distance[child] = distance[k] + math.dist(k[2:], child[2:])
+                edge_obj = graph[k][child]
+                step_len = getattr(edge_obj, "path_length_mm", None)
+                if step_len is None:
+                    step_len = math.dist(k[2:], child[2:])
+                distance[child] = distance[k] + float(step_len)
                 queue.append(child)
             elif child != parent[k]:
                 raise ValueError("Meshed signal nets require explicit path isolation")
@@ -353,21 +371,40 @@ def build_lane(
     route_index=None,
     series_resistance_overrides=None,
     default_series_resistance_ohm=DEFAULT_SERIES_RESISTANCE_OHM,
+    include_soldermask=None,
+    detect_cpwg=True,
 ):
     if isinstance(nets, str):
         nets = (nets,)
     if len(nets) not in (1, 2) or len(set(nets)) != len(nets):
         raise ValueError("Select one signal or two distinct differential legs")
-    edges = topology_edges(board) if edges is None else edges
-    route_index = route_index or RouteIndex(board)
+    working_board, _, sm_er, sm_c1, sm_c2, sm_c3 = _prepare_board_for_scan(
+        board,
+        stackup_preset=None,
+        auto_detect_stackup=True,
+    )
+    eff_soldermask = True if include_soldermask is None else bool(include_soldermask)
+    scan_ctx = _ScanContext(
+        working_board,
+        4.2,
+        include_soldermask=eff_soldermask,
+        soldermask_er=sm_er,
+        soldermask_c1_mm=sm_c1,
+        soldermask_c2_mm=sm_c2,
+        soldermask_c3_mm=sm_c3,
+        etch_factor=DEFAULT_ETCH_FACTOR if eff_soldermask else None,
+        detect_cpwg=detect_cpwg,
+    )
+    edges = topology_edges(working_board) if edges is None else edges
+    route_index = route_index or RouteIndex(working_board)
     pair = len(nets) == 2
-    refs_map = references if pair else None
-    if pair and refs_map is None:
-        refs_map = ReferenceCuts(board)
+    refs_map = references
+    if refs_map is None and (pair or working_board.polygons):
+        refs_map = ReferenceCuts(working_board)
     vias, warnings, routes, legs, delays = [], [], [], [], []
     tan = [
         s.loss_tangent
-        for s in board.stackup
+        for s in working_board.stackup
         if s.kind == "dielectric" and s.loss_tangent is not None
     ]
 
@@ -383,16 +420,24 @@ def build_lane(
                 )
             if hasattr(obj, "drill_mm"):
                 spec = via_from_board(
-                    board, obj, a[1], b[1], backdrill_to_layer, returns=route_index.returns
+                    working_board,
+                    obj,
+                    a[1],
+                    b[1],
+                    backdrill_to_layer,
+                    returns=route_index.returns,
                 )
                 vias.append(dict(via_summary(spec), point_mm=a[2:], net=a[0]))
                 warnings.extend(vias[-1]["warnings"])
                 return [("barrel", spec, a[2:])]
-            g = _resolve_layer_transmission_geometry(board, a[1])
+            g = scan_ctx.geometry(a[1])
             w = obj.width_mm
-            z, eps = g.z0(w)
+            cpwg_gap = scan_ctx.coplanar_gap_mm(obj) if not pair else None
+            z, eps = scan_ctx.z0(a[1], w, coplanar_gap_mm=cpwg_gap)
+            chord_len = math.dist(a[2:], b[2:])
+            phys_len = obj.path_length_mm if hasattr(obj, "path_length_mm") else chord_len
             line = LineSpec(
-                math.dist(a[2:], b[2:]),
+                phys_len,
                 z,
                 eps,
                 w,
@@ -408,6 +453,18 @@ def build_lane(
             if refs_map is None:
                 return [Span(a[2:], b[2:], g, line, False)]
             spans = list(refs_map.split(a[2:], b[2:], g, line))
+            if chord_len > 1e-12 and abs(phys_len - chord_len) > 1e-9 and spans:
+                scale = phys_len / chord_len
+                spans = [
+                    Span(
+                        sp.start,
+                        sp.end,
+                        sp.geometry,
+                        replace(sp.line, length_mm=sp.line.length_mm * scale),
+                        sp.void,
+                    )
+                    for sp in spans
+                ]
             if any(span.void for span in spans):
                 warnings.append("local_reference_detour_estimate")
             return spans
@@ -439,7 +496,7 @@ def build_lane(
         return chain
 
     for net in nets:
-        graph, path, refs, notes = _path(board, net, edges, route_index)
+        graph, path, refs, notes = _path(working_board, net, edges, route_index)
         warnings.extend(notes)
         if routes:
             # Reference designators outrank geometry when a lane turns back on itself.

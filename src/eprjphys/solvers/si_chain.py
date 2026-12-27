@@ -22,11 +22,12 @@ EPS0 = 1 / (MU0 * C0**2)
 def radial_cells(spec, height_mm):
     """LC discretization of radial TEM equations L'=mu*h/(2pi*r), C'=eps*2pi*r/h."""
     r0 = spec.antipad_mm / 2
-    # Log-average radius for the shorting boundary of the via fence.
+    # Log-average radius for the shorting boundary of the via fence; when no
+    # return vias bridge the cavity, extend to an unbridged board-scale cavity radius.
     radius = (
         math.exp(sum(math.log(max(r0 * 1.01, r)) for r in spec.returns_mm) / len(spec.returns_mm))
         if spec.returns_mm
-        else 3.0
+        else max(15.0, r0 * 20.0)
     )
     h = height_mm * 0.001
     # Place each annular shunt at its capacitance-weighted centroid in
@@ -44,10 +45,22 @@ def radial_cells(spec, height_mm):
 
 
 def plate_impedance(f_hz, spec, height_mm):
-    s = 2j * np.pi * np.asarray(f_hz)
-    z = 0.002 / max(1, len(spec.returns_mm))
+    f = np.asarray(f_hz, float)
+    s = 2j * np.pi * f
+    if spec.returns_mm:
+        z = np.full(f.shape, 0.002 / len(spec.returns_mm), dtype=complex)
+        loss_factor = np.ones(f.shape, dtype=complex)
+    else:
+        # Unbridged parallel-plate cavity: open outer boundary (high-Z capacitive return
+        # with causal substrate loss + radiation/edge damping, no false 2 mOhm DC short).
+        r_ext = max(15.0, (spec.antipad_mm / 2) * 20.0) * 0.001
+        z_wave = math.sqrt(MU0 / (EPS0 * spec.er)) * (height_mm * 0.001) / (2 * math.pi * r_ext)
+        z = np.full(f.shape, max(1e6, z_wave), dtype=complex)
+        z = np.where(f > 0, 1.0 / (1.0 / z_wave * np.minimum(1.0, (f / 2e9) ** 2) + 1e-9), 1e9)
+        loss_factor = djordjevic_sarkar(f, 1.0, max(spec.stub_tan_delta, 0.015))
     for inductance, c in reversed(radial_cells(spec, height_mm)):
-        z = s * inductance + z / (1 + s * c * z)
+        yc = s * c * loss_factor
+        z = s * inductance + z / (1 + yc * z)
     return z
 
 

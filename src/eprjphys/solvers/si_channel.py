@@ -77,7 +77,8 @@ def terminated_transfer(f, matrix, ref, profile):
     system[:, n:, :n] = eye
     system[:, n:, n:] = term[:, :, None] * eye
     source = np.zeros((len(f), 2 * n, 1), complex)
-    source[:, n, 0] = 2
+    is_term = getattr(profile, "is_terminated_swing", profile.rx_ohm <= 10.0 * profile.tx_ohm)
+    source[:, n, 0] = 2.0 if is_term else 1.0
     return np.linalg.solve(system, source)[:, n // 2, 0]
 
 
@@ -243,6 +244,20 @@ class ChannelResponse:
     matrix: np.ndarray
     transfer: np.ndarray
     result: dict
+    ref_ohm: float = 50.0
+
+
+def _default_port_ref(lane, profile) -> float:
+    is_pair = (
+        len(lane.sections[0].chains) == 2
+        if lane.sections
+        else len(lane.modes) == 2
+    )
+    if is_pair and getattr(profile, "target_zdiff_ohm", None):
+        return float(profile.target_zdiff_ohm) / 2.0
+    if getattr(profile, "target_z0_ohm", None):
+        return float(profile.target_z0_ohm)
+    return 50.0
 
 
 def _receiver_params(p):
@@ -269,7 +284,7 @@ def analyze_channel(
     *,
     points=1025,
     f_max_hz=None,
-    ref=50.0,
+    ref=None,
     connector_ends=(),
     spectrum=True,
     _previous=None,
@@ -279,6 +294,8 @@ def analyze_channel(
 ):
     if profile.rate_gbps <= 0 or profile.rise_ps <= 0:
         raise ValueError("Rate and rise time must be positive")
+    if ref is None:
+        ref = _default_port_ref(lane, profile)
     nyquist = profile.nyquist_hz
     limit = f_max_hz or max(5 * nyquist, 1.5e12 / profile.rise_ps)
     if (
@@ -290,10 +307,12 @@ def analyze_channel(
         raise ValueError("Check spectrum bounds and reference impedance")
     f = np.linspace(0, limit, points)
     # The caller checks route, reference, connectors and grid options. A profile
-    # may independently change the grid, even when points did not change.
+    # may independently change the grid or port reference, even when points did not change.
     old = _previous
     if old is not None and (
-        old.profile.rate_gbps != profile.rate_gbps or old.profile.rise_ps != profile.rise_ps
+        old.profile.rate_gbps != profile.rate_gbps
+        or old.profile.rise_ps != profile.rise_ps
+        or getattr(old, "ref_ohm", None) != ref
     ):
         old = None
     if old is None:
@@ -307,8 +326,13 @@ def analyze_channel(
     two = m[:, ::2, ::2] if pair else m
     a, c = two[:, 0, 0], two[:, 1, 0]
     flight = min(sum(p.delay_s for k, p in chain if k == "line") for chain in lane.modes)
-    same_load = old is not None and all(
-        getattr(old.profile, k) == getattr(profile, k) for k in ("tx_ohm", "rx_ohm", "rx_pf")
+    same_load = (
+        old is not None
+        and all(
+            getattr(old.profile, k) == getattr(profile, k) for k in ("tx_ohm", "rx_ohm", "rx_pf")
+        )
+        and getattr(old.profile, "is_terminated_swing", True)
+        == getattr(profile, "is_terminated_swing", True)
     )
     if same_load:
         h, time = old.transfer, old.result["tdr"]
@@ -419,5 +443,5 @@ def analyze_channel(
             data.update(s11=ri(a), s21=ri(c))
         result["spectrum"] = data
     if _keep:
-        return ChannelResponse(profile, m, np.ascontiguousarray(h), result)
+        return ChannelResponse(profile, m, np.ascontiguousarray(h), result, float(ref))
     return result

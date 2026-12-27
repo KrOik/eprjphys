@@ -1863,6 +1863,8 @@ class BoardImpedanceReport:
     stackup_preset: str | None = None
     include_soldermask: bool = True
 
+    unresolved_sections: list[dict[str, Any]] = field(default_factory=list)
+
     def to_compact_dict(self, *, top_n: int = 10) -> dict[str, Any]:
         """Canonical, quantized, worst-first Top-N payload (byte-stable across runs)."""
         se_kept, se_omitted = truncate_top_n(self.single_ended_checks, top_n)
@@ -1880,6 +1882,8 @@ class BoardImpedanceReport:
             "diff_pairs_omitted": dp_omitted,
             "note": self.note,
         }
+        if self.unresolved_sections:
+            payload["unresolved_sections"] = list(self.unresolved_sections)
         compacted = compact_value(
             payload,
             omit_defaults={"single_ended_omitted": 0, "diff_pairs_omitted": 0},
@@ -1923,12 +1927,20 @@ def _stackup_mean_er(board: BoardGeometry, default_er: float) -> float:
     return num / den if den > 0.0 else float(default_er)
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=4096)
 def _scan_field_section(xs, backend, resolution):
     """Read-only scalar/matrix results keyed by the entire frozen cross section."""
-    from .xs_field_2d import solve_cross_section
+    from .xs_field_2d import NoReferenceGround, solve_cross_section
 
-    return solve_cross_section(xs, backend=backend, resolution=resolution, cache_size=0)
+    try:
+        return solve_cross_section(xs, backend=backend, resolution=resolution, cache_size=0)
+    except NoReferenceGround as exc:
+        # A missing reference is local evidence, not a numerical impedance.
+        return {
+            "available": False,
+            "reason": str(exc),
+            "warnings": ["overlapping_coplanar_pour_omitted"] if xs.ignored_overlapping_pour else [],
+        }
 
 
 class _ScanContext:
@@ -1961,14 +1973,93 @@ class _ScanContext:
         self.field_resolution = 6
         self.sections = {}
         self.ignored_pours: set[str] = set()
+        self.unresolved = {}
         self.levels = {}
         self._geom: dict[str, LayerTransmissionGeometry] = {}
         self._z0: dict[tuple[str, float, float | None], tuple[float, float]] = {}
         self._gnd_trees: dict[str, STRtree] = {}
         self._ref_copper_index: Any = None
+        self._ref_cuts: Any = None
+        self._split_segs_cache: dict[int, tuple[TraceSegment, ...]] = {}
         self._seg_sections: dict[tuple[int, float | None, float | None], Any] = {}
         if detect_cpwg:
             self._build_gnd_trees()
+
+    def split_segment_for_reference(self, seg: TraceSegment) -> tuple[TraceSegment, ...]:
+        """Split a straight/arc segment across reference plane cuts when solving 2D sections."""
+        if self.solver == "formula" or not self.board.polygons:
+            return (seg,)
+        cached = self._split_segs_cache.get(id(seg))
+        if cached is not None:
+            return cached
+        from .xs_field_2d import ReferenceCopperIndex
+
+        if self._ref_copper_index is None:
+            self._ref_copper_index = ReferenceCopperIndex(self.board)
+        if not self._ref_copper_index.has_any():
+            self._split_segs_cache[id(seg)] = (seg,)
+            return (seg,)
+        geom = self.geometry(seg.layer)
+        if not geom.reference_layers:
+            self._split_segs_cache[id(seg)] = (seg,)
+            return (seg,)
+        line = LineString([seg.start_mm, seg.end_mm])
+        chord = float(line.length)
+        if chord <= 1.0e-6:
+            self._split_segs_cache[id(seg)] = (seg,)
+            return (seg,)
+        # Fast path: if every reference layer has a single net pour covering the segment, no split.
+        all_covered = True
+        for ref_ly in geom.reference_layers:
+            if not self._ref_copper_index.covering_by_net(ref_ly, line):
+                all_covered = False
+                break
+        if all_covered:
+            self._split_segs_cache[id(seg)] = (seg,)
+            return (seg,)
+        if self._ref_cuts is None:
+            from .si_pair import ReferenceCuts
+
+            self._ref_cuts = ReferenceCuts(self.board)
+        from shapely import get_coordinates
+        from shapely.geometry import Point
+
+        cuts = {0.0, chord}
+        for ref_ly in geom.reference_layers:
+            for plane in self._ref_cuts.planes.get(ref_ly, ()):
+                boundary = self._ref_cuts.boundaries.get(id(plane))
+                if boundary is None or not boundary.intersects(line):
+                    continue
+                parts = line.intersection(boundary)
+                for pt in get_coordinates(parts):
+                    cuts.add(float(line.project(Point(pt))))
+        positions = sorted(cuts)
+        if len(positions) <= 2:
+            self._split_segs_cache[id(seg)] = (seg,)
+            return (seg,)
+        total_phys = _seg_length(seg)
+        scale = total_phys / chord if seg.arc_length_mm is not None else None
+        out: list[TraceSegment] = []
+        for lo, hi in zip(positions, positions[1:], strict=False):
+            if hi - lo <= 1.0e-5:
+                continue
+            p0 = tuple(float(v) for v in line.interpolate(lo).coords[0])
+            p1 = tuple(float(v) for v in line.interpolate(hi).coords[0])
+            sub_arc = (hi - lo) * scale if scale is not None else None
+            out.append(
+                TraceSegment(
+                    net=seg.net,
+                    layer=seg.layer,
+                    start_mm=p0,
+                    end_mm=p1,
+                    width_mm=seg.width_mm,
+                    is_arc=seg.is_arc,
+                    arc_length_mm=sub_arc,
+                )
+            )
+        res = tuple(out) if len(out) > 1 else (seg,)
+        self._split_segs_cache[id(seg)] = res
+        return res
 
     def _extract_field_section(self, seg, gap=None, partner=None):
         from .xs_field_2d import ReferenceCopperIndex, extract_cross_section
@@ -2045,6 +2136,11 @@ class _ScanContext:
                 xs, self.field_backend, self.field_resolution
             )
         result = self.sections[xs]
+        if result.get("available") is False:
+            from .xs_field_2d import NoReferenceGround
+
+            self.unresolved[seg.net, seg.layer] = dict(net=seg.net, layer=seg.layer, **result)
+            raise NoReferenceGround(result["reason"])
         self.levels[seg.net, gap is not None] = result["accuracy"]["level"]
         return result
 
@@ -2156,22 +2252,25 @@ def _net_stats(ctx: _ScanContext, net: str, segs: Sequence[TraceSegment]) -> _Ne
     layer_len: dict[str, float] = {}
     delay = 0.0
     cpwg_len = 0.0
-    for seg in segs:
-        length = _seg_length(seg)
-        if length <= 1.0e-9 or seg.width_mm <= 0.0:
+    for raw_seg in segs:
+        if _seg_length(raw_seg) <= 1.0e-9 or raw_seg.width_mm <= 0.0:
             continue
-        gap = ctx.coplanar_gap_mm(seg)
-        if gap is not None:
-            cpwg_len += length
-        z0, eps_eff = ctx.z0(seg.layer, seg.width_mm, coplanar_gap_mm=gap)
-        if result := ctx.field_section(seg):
-            z0, eps_eff = result["z0_ohm"], result["eps_eff"]
-        kept.append(seg)
-        lengths.append(length)
-        z0s.append(z0)
-        eps.append(eps_eff)
-        layer_len[seg.layer] = layer_len.get(seg.layer, 0.0) + length
-        delay += propagation_delay_ps(length, eps_eff)
+        for seg in ctx.split_segment_for_reference(raw_seg):
+            length = _seg_length(seg)
+            if length <= 1.0e-9 or seg.width_mm <= 0.0:
+                continue
+            gap = ctx.coplanar_gap_mm(seg)
+            if gap is not None:
+                cpwg_len += length
+            z0, eps_eff = ctx.z0(seg.layer, seg.width_mm, coplanar_gap_mm=gap)
+            if result := ctx.field_section(seg):
+                z0, eps_eff = result["z0_ohm"], result["eps_eff"]
+            kept.append(seg)
+            lengths.append(length)
+            z0s.append(z0)
+            eps.append(eps_eff)
+            layer_len[seg.layer] = layer_len.get(seg.layer, 0.0) + length
+            delay += propagation_delay_ps(length, eps_eff)
     if not kept:
         return None
     dominant = sorted(layer_len.items(), key=lambda kv: (-round(kv[1], 6), kv[0]))[0][0]
@@ -2769,15 +2868,21 @@ def scan_board_impedance(
         )
     if ctx.solver != "formula":
         ctx.prefetch_field_sections(
-            ctx._extract_field_section(seg)
+            ctx._extract_field_section(sub_seg)
             for net in candidates
             for seg in traces_by_net[net]
             if _seg_length(seg) > 1.0e-9 and seg.width_mm > 0.0
+            for sub_seg in ctx.split_segment_for_reference(seg)
         )
+    from .xs_field_2d import NoReferenceGround
+
     stats_by_net: dict[str, _NetStats] = {}
     for index, net in enumerate(candidates):
         study_progress("study_impedance", f"阻抗 · {net}", index, len(candidates))
-        st = _net_stats(ctx, net, traces_by_net[net])
+        try:
+            st = _net_stats(ctx, net, traces_by_net[net])
+        except NoReferenceGround:
+            continue
         if st is not None:
             stats_by_net[net] = st
 
@@ -2815,19 +2920,22 @@ def scan_board_impedance(
     dp_ranked: list[tuple[DiffPairCheck, float]] = []
     for name, p, q in active_pairs:
         check_solver_cancelled()
-        dp_ranked.append(
-            _build_diff_check(
-                ctx,
-                name,
-                stats_by_net[p],
-                stats_by_net[q],
-                tolerance_pct=tolerance_pct,
-                max_skew_ps=max_skew_ps,
-                min_coupled_ratio=min_coupled_ratio,
-                dp_target_ohm=dp_target_ohm,
-                dp_override_protocol=dp_override_protocol,
+        try:
+            dp_ranked.append(
+                _build_diff_check(
+                    ctx,
+                    name,
+                    stats_by_net[p],
+                    stats_by_net[q],
+                    tolerance_pct=tolerance_pct,
+                    max_skew_ps=max_skew_ps,
+                    min_coupled_ratio=min_coupled_ratio,
+                    dp_target_ohm=dp_target_ohm,
+                    dp_override_protocol=dp_override_protocol,
+                )
             )
-        )
+        except NoReferenceGround:
+            continue
 
     se_ranked.sort(key=lambda it: (it[0].passed, -round(it[1], 6), it[0].net, it[0].layer))
     dp_ranked.sort(
@@ -2871,6 +2979,8 @@ def scan_board_impedance(
         notes.append(
             summary.warning if summary.is_mostly_unassigned else "没有找到已布线的高速网络"
         )
+    if ctx.unresolved:
+        notes.append("No reference ground: " + ", ".join(n for n, _ in sorted(ctx.unresolved)))
     if ctx.ignored_pours:
         notes.append(
             "截面忽略与信号线重叠的覆铜，请核对实际避让和短路："
@@ -2885,7 +2995,8 @@ def scan_board_impedance(
         single_ended_checks=se_kept,
         diff_pair_checks=dp_kept,
         violations_count=violations,
-        passed=violations == 0,
+        passed=violations == 0 and not ctx.unresolved,
+        unresolved_sections=[ctx.unresolved[k] for k in sorted(ctx.unresolved)],
         stackup_inferred_er=_stackup_mean_er(working_board, default_er),
         note="；".join(notes),
         stackup_preset=active_preset_id,

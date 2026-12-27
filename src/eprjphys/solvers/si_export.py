@@ -80,10 +80,13 @@ def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False
     return "\n".join(lines) + "\n"
 
 
-def _fit(f, target):
+def _fit(f, target, n_poles=32):
     # Positive Foster relaxation weights. Series RL, dual shunt RC.
+    n_poles = int(n_poles)
+    if not 4 <= n_poles <= 256:
+        raise ValueError("Pole count must be in 4..256")
     s = 2j * np.pi * f
-    poles = 2 * np.pi * np.geomspace(min(1e4, f[1]), max(1e13, 10 * f[-1]), 32)
+    poles = 2 * np.pi * np.geomspace(min(1e4, f[1]), max(1e13, 10 * f[-1]), n_poles)
     a = np.column_stack([s[:, None] / (s[:, None] + poles), s])
     dc = target[0].real
     b = target - dc
@@ -94,7 +97,7 @@ def _fit(f, target):
     return dc, v[-1], [(r, p) for r, p in zip(v[:-1], poles, strict=True) if r > 1e-12]
 
 
-def _line_model(f, line, density):
+def _line_model(f, line, density, n_poles=32):
     sample = np.r_[0.0, np.geomspace(min(1e4, f[1]), f[-1], 160)]
     z, y = series_shunt(sample, line)
     from .si_line_rlgc import C0, MU0
@@ -103,7 +106,7 @@ def _line_model(f, line, density):
     ss = 2j * np.pi * sample
     lc = 0.85 * line.z0_ohm / speed
     cc = 0.6 / (line.z0_ohm * speed)
-    r, inductance, rl = _fit(sample, z - ss * lc)
+    r, inductance, rl = _fit(sample, z - ss * lc, n_poles=n_poles)
     inductance += lc
     pole = 2 * np.pi * max(80e9, line.z0_ohm / (2 * MU0 * line.h_mm * 1e-3))
     extra = (
@@ -112,7 +115,11 @@ def _line_model(f, line, density):
         if line.microstrip
         else 0
     )
-    _, c, rc = _fit(sample, y - ss * cc - ss * extra / (1 + 0.02 * ss / pole + (ss / pole) ** 2))
+    _, c, rc = _fit(
+        sample,
+        y - ss * cc - ss * extra / (1 + 0.02 * ss / pole + (ss / pole) ** 2),
+        n_poles=n_poles,
+    )
     c += cc
     length = line.length_mm * 0.001
     n = max(1, math.ceil(density * f[-1] * line.delay_s))
@@ -132,12 +139,13 @@ def _line_model(f, line, density):
 
 
 class _Circuit:
-    def __init__(self, f, density):
+    def __init__(self, f, density, poles=32):
         self.f = f
         self.lines = []
         self.cells = []
         self.count = 0
         self.density = density
+        self.poles = poles
         self.cache = {}
         self.fringe_fits = {}
 
@@ -151,7 +159,7 @@ class _Circuit:
     def line(self, p, a, b):
         if p not in self.cache:
             matrix, (n, dx, delay, z0, r, rl, rc, extra, resonance) = _line_model(
-                self.f, p, self.density
+                self.f, p, self.density, n_poles=self.poles
             )
             name = f"cell{len(self.cache)}"
             self.cache[p] = matrix, n, name
@@ -201,7 +209,7 @@ class _Circuit:
         if loss not in self.fringe_fits:
             freq = np.r_[0.0, np.geomspace(min(1e4, self.f[1]), self.f[-1], 160)]
             y = 2j * np.pi * freq * djordjevic_sarkar(freq, 1.0, loss)
-            self.fringe_fits[loss] = _fit(freq, y)
+            self.fringe_fits[loss] = _fit(freq, y, n_poles=self.poles)
         _, c, rc = self.fringe_fits[loss]
         s = 2j * np.pi * self.f
         admittance = s * (cap * c)
@@ -232,13 +240,22 @@ class _Circuit:
                 if kind == "plate":
                     spec, height = p
                     prev = a
+                    loss_tan = max(spec.stub_tan_delta, 0.015) if not spec.returns_mm else 0.0
                     for inductance, c in radial_cells(spec, height):
                         node = self.node()
                         self.part("L", prev, node, inductance)
                         if c:
                             self.part("C", node, out, c)
+                            if loss_tan > 0:
+                                # Shunt conductance matching midband cavity loss
+                                g_cav = 2 * math.pi * 1e9 * c * loss_tan
+                                if g_cav > 0:
+                                    self.part("R", node, out, 1 / g_cav)
                         prev = node
-                    self.part("R", prev, out, 0.002 / max(1, len(spec.returns_mm)))
+                    if spec.returns_mm:
+                        self.part("R", prev, out, 0.002 / len(spec.returns_mm))
+                    else:
+                        self.part("R", prev, out, 1e9)
                 elif kind == "cap":
                     self.part("C", a, "0", p)
                     out = a
@@ -287,8 +304,8 @@ class _Circuit:
         return result
 
 
-def _compact(lane, f, reference, ref, density):
-    circuit = _Circuit(f, density)
+def _compact(lane, f, reference, ref, density, poles=32):
+    circuit = _Circuit(f, density, poles=poles)
     pair = len(lane.modes) == 2
     if pair:
         from .si_pair import PairSection
@@ -323,14 +340,16 @@ def _compact(lane, f, reference, ref, density):
     return lib, error
 
 
-def compact_spice(lane, f, ref=50.0):
+def compact_spice(lane, f, ref=50.0, *, poles=32, fidelity_budget_db=0.2):
+    if not math.isfinite(fidelity_budget_db) or fidelity_budget_db <= 0:
+        raise ValueError("fidelity_budget_db must be positive")
     exact = lane_scattering(f, lane, ref)
     best = None
     for density in (8, 16, 32, 64):
-        lib, error = _compact(lane, f, exact, ref, density)
+        lib, error = _compact(lane, f, exact, ref, density, poles=poles)
         if best is None or error < best[1]:
             best = lib, error
-        if error < 0.2:
+        if error < fidelity_budget_db:
             break
     return best
 
@@ -339,16 +358,26 @@ def _bench(pair, ref, fmax, profile, sim, ac):
     ui = 1e-9 / profile.rate_gbps
     tr = min(profile.rise_ps * 1e-12, ui * 0.8)
     bits = prbs7()
+    rs_ohm = float(getattr(profile, "tx_ohm", ref))
+    rl_ohm = float(getattr(profile, "rx_ohm", ref))
+    rx_pf = float(getattr(profile, "rx_pf", 0.0))
+    is_term = getattr(profile, "is_terminated_swing", rl_ohm <= 10.0 * rs_ohm)
+    se_scale = 2.0 if is_term else 1.0
     lines = ["* EprjPhys differential" if pair else "* EprjPhys single ended", ".include lane.lib"]
     for side, sign in [("p", 1), ("n", -1)] if pair else [("p", 1)]:
-        lines.extend([f"Rs{side} s{side} {side}i {ref}", f"Rl{side} {side}o 0 {ref}"])
+        lines.extend([f"Rs{side} s{side} {side}i {rs_ohm:g}", f"Rl{side} {side}o 0 {rl_ohm:g}"])
+        if rx_pf > 0:
+            lines.append(f"Cl{side} {side}o 0 {rx_pf * 1e-12:.14g}")
         source = f"V{side} s{side} 0"
         if ac:
-            lines.append(f"{source} AC {1 if pair else 2} {0 if sign == 1 else 180}")
+            ac_amp = 1 if pair else se_scale
+            lines.append(f"{source} AC {ac_amp:g} {0 if sign == 1 else 180}")
         else:
             lines.append(source + " PWL(")
+            v_init = sign * (bits[-1] - 0.5) * profile.swing_mv * 0.001 * (1 if pair else se_scale)
+            lines.append(f"+ 0 {v_init:g}")
             for i, bit in enumerate(bits):
-                v = sign * (bit - 0.5) * profile.swing_mv * 0.001 * (1 if pair else 2)
+                v = sign * (bit - 0.5) * profile.swing_mv * 0.001 * (1 if pair else se_scale)
                 lines.append(f"+ {i * ui + tr:.12g} {v:g} {(i + 1) * ui:.12g} {v:g}")
             lines.append("+ )")
     lines.append("Xlane pi ni po no lane" if pair else "Xlane pi po lane")
@@ -369,6 +398,8 @@ def export_bus(
     version="2.0",
     connector_ends=(),
     surface="cli",
+    poles=32,
+    fidelity_budget_db=0.2,
 ):
     if not lanes:
         raise ValueError("No channels selected for export")
@@ -403,7 +434,13 @@ def export_bus(
                         touchstone(f, s, ports, ref, "2.0", metadata, mixed=True, surface=surface),
                     )
                     mixed["mixed_mode"] = conversion_budget(f, MIX @ s @ MIX.T, prof)
-            lib, error = compact_spice(lane, f, ref)
+            lib, error = compact_spice(
+                lane,
+                f,
+                ref,
+                poles=poles,
+                fidelity_budget_db=fidelity_budget_db,
+            )
             output.writestr(prefix + "lane.lib", lib)
             if len(lanes) > 1:
                 # Unique name scope for all cell subcircuits, preserving lane port order.
@@ -414,7 +451,9 @@ def export_bus(
                 dict(
                     nets=lane.nets,
                     max_error_db=error,
-                    within_budget=error < 0.2,
+                    within_budget=error < fidelity_budget_db,
+                    fidelity_budget_db=float(fidelity_budget_db),
+                    poles=int(poles),
                     spice_scope="board_only",
                     **mixed,
                     external_network_in_touchstone=bool(connector_ends),
