@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ def _polygon(ring, holes=()):
     return raw if raw.is_valid else raw.buffer(0)
 
 
+_BOARD_CLEAN_POLY_LOCK = threading.RLock()
 _BOARD_CLEAN_POLY_CACHE: list[tuple[tuple, BoardGeometry, dict[int, bytes]]] = []
 
 
@@ -66,22 +68,28 @@ def register_clean_board_polygons(board: BoardGeometry, poly_by_id: dict[int, ob
     if len(board.polygons) < 32 or not poly_by_id:
         return
     sig = _board_poly_sig(board)
-    for c_sig, c_board, _ in _BOARD_CLEAN_POLY_CACHE:
-        if c_sig == sig and c_board is board:
-            return
+    with _BOARD_CLEAN_POLY_LOCK:
+        for c_sig, c_board, _ in _BOARD_CLEAN_POLY_CACHE:
+            if c_sig == sig and c_board is board:
+                return
     wkb_map = {pid: sh.to_wkb(geom) for pid, geom in poly_by_id.items()}
-    if len(_BOARD_CLEAN_POLY_CACHE) >= 3:
-        _BOARD_CLEAN_POLY_CACHE.pop(0)
-    _BOARD_CLEAN_POLY_CACHE.append((sig, board, wkb_map))
+    with _BOARD_CLEAN_POLY_LOCK:
+        for c_sig, c_board, _ in _BOARD_CLEAN_POLY_CACHE:
+            if c_sig == sig and c_board is board:
+                return
+        if len(_BOARD_CLEAN_POLY_CACHE) >= 3:
+            _BOARD_CLEAN_POLY_CACHE.pop(0)
+        _BOARD_CLEAN_POLY_CACHE.append((sig, board, wkb_map))
 
 
 def get_clean_board_polygons(board: BoardGeometry) -> dict[int, bytes] | None:
     if len(board.polygons) < 32:
         return None
     sig = _board_poly_sig(board)
-    for c_sig, c_board, wkb_map in reversed(_BOARD_CLEAN_POLY_CACHE):
-        if c_sig == sig and c_board is board:
-            return wkb_map
+    with _BOARD_CLEAN_POLY_LOCK:
+        for c_sig, c_board, wkb_map in reversed(_BOARD_CLEAN_POLY_CACHE):
+            if c_sig == sig and c_board is board:
+                return wkb_map
     return None
 
 
@@ -1650,6 +1658,31 @@ class CopperAtlas:
                 if gnd_executor is not None:
                     gnd_executor.shutdown(wait=True)
 
+    def routes_exact(self, pairs):
+        """Resolve unique pairs, retaining the exact-layer graph and LOS shortcut."""
+        result = {}
+        pending = defaultdict(list)
+        for a, b in dict.fromkeys(pairs):
+            if a.net != b.net or a.net not in self.nets:
+                result[a, b] = None
+                continue
+            route = self._direct_los_route(a, b)
+            if route is None:
+                pending[a.net].append((a, b))
+            else:
+                result[a, b] = route
+        for net, requests in pending.items():
+            if net not in self._routes:
+                self._routes[net] = _Network(self, net, exact_layers=True)
+            counts = defaultdict(int)
+            for a, b in requests:
+                counts[a] += 1
+                counts[b] += 1
+            self.prepare_sources(net, [p for p, count in counts.items() if count > 1])
+            for a, b in requests:
+                result[a, b] = self._routes[net].route(a, b)
+        return result
+
     def route_exact(self, start, end):
         if start.net != end.net or start.net not in self.nets:
             return None
@@ -1803,12 +1836,14 @@ class CopperAtlas:
         return self._routes[net].min_route_length(start, valid_targets)
 
 
+_GLOBAL_POLY_EDGE_LOCK = threading.RLock()
 _GLOBAL_POLY_EDGE_CACHE: dict[int, tuple] = {}
 
 
 def _ensure_poly_edge_index(poly, cache_dict=None):
     pid = id(poly)
-    entry = _GLOBAL_POLY_EDGE_CACHE.get(pid)
+    with _GLOBAL_POLY_EDGE_LOCK:
+        entry = _GLOBAL_POLY_EDGE_CACHE.get(pid)
     if entry is not None and entry[0] is poly:
         return entry
     if cache_dict is not None:
@@ -1818,9 +1853,10 @@ def _ensure_poly_edge_index(poly, cache_dict=None):
     sh.prepare(poly)
     if len(poly.interiors) < 4 and int(sh.get_num_coordinates(poly)) < 384:
         entry = (poly, True, None, None, None, None, None, 0.0)
-        if len(_GLOBAL_POLY_EDGE_CACHE) >= 1024:
-            _GLOBAL_POLY_EDGE_CACHE.clear()
-        _GLOBAL_POLY_EDGE_CACHE[pid] = entry
+        with _GLOBAL_POLY_EDGE_LOCK:
+            if len(_GLOBAL_POLY_EDGE_CACHE) >= 1024:
+                _GLOBAL_POLY_EDGE_CACHE.clear()
+            _GLOBAL_POLY_EDGE_CACHE[pid] = entry
         return entry
     rings_all = [poly.exterior, *poly.interiors]
     ring_counts = sh.get_num_coordinates(rings_all)
@@ -1880,9 +1916,10 @@ def _ensure_poly_edge_index(poly, cache_dict=None):
         h_centers = None
         h_r2 = None
     entry = (poly, False, eu, ev, edge_tree, h_centers, h_r2, max_hr)
-    if len(_GLOBAL_POLY_EDGE_CACHE) >= 1024:
-        _GLOBAL_POLY_EDGE_CACHE.clear()
-    _GLOBAL_POLY_EDGE_CACHE[pid] = entry
+    with _GLOBAL_POLY_EDGE_LOCK:
+        if len(_GLOBAL_POLY_EDGE_CACHE) >= 1024:
+            _GLOBAL_POLY_EDGE_CACHE.clear()
+        _GLOBAL_POLY_EDGE_CACHE[pid] = entry
     return entry
 
 

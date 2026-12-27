@@ -21,6 +21,7 @@ downgraded into non-destructive engineering advice (`DowngradedRecommendation`).
 from __future__ import annotations
 
 import math
+import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -53,7 +54,7 @@ from eprjphys.core.payload import (
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.copper_routes import strap_patch, widen_patch
-from eprjphys.patching.corridor import Feature, Scene
+from eprjphys.patching.corridor import Feature, Scene, pad_shape
 from eprjphys.patching.line_edits import is_line_plan, parse_routes
 from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.patching.return_repair import plan_verified_returns
@@ -308,14 +309,40 @@ def _exterior_bbox(exterior_mm: Sequence[Point2D]) -> BaseGeometry | None:
     return box(min(xs), min(ys), max(xs), max(ys))
 
 
-def _pad_box(pad: Pad) -> Polygon:
-    hx = max(pad.width_mm / 2.0, 1.0e-4)
-    hy = max(pad.height_mm / 2.0, 1.0e-4)
-    return box(pad.x_mm - hx, pad.y_mm - hy, pad.x_mm + hx, pad.y_mm + hy)
+def _keepout_blocks_via(prohibit_types: Sequence[str]) -> bool:
+    return not prohibit_types or any(
+        t.strip().upper() in {"VIA", "VIAS", "ALL", "*"} for t in prohibit_types
+    )
+
+
+def _pad_true_geom(pad: Pad) -> BaseGeometry:
+    if pad.copper_polygons:
+        parts: list[BaseGeometry] = []
+        for item in pad.copper_polygons:
+            if hasattr(item, "exterior_mm"):
+                g = _clean_poly(item.exterior_mm, getattr(item, "holes_mm", ()))
+            elif isinstance(item, (list, tuple)) and len(item) >= 3:
+                g = _clean_poly(item)
+            else:
+                g = None
+            if g is not None:
+                parts.append(g)
+        if parts:
+            if len(parts) == 1:
+                return parts[0]
+            from shapely import union_all
+
+            merged = union_all(parts)
+            if not merged.is_empty:
+                prepare(merged)
+                return merged
+    return pad_shape(pad)
 
 
 def _is_global_layer(layer: str) -> bool:
-    return layer.strip().lower() in {"all", "*", "multilayer"}
+    return layer.strip().lower().replace("-", "").replace(" ", "") in {
+        "all", "*", "multilayer", "alllayers"
+    }
 
 
 def _copper_layer_span(
@@ -374,6 +401,8 @@ class _BoardSpatialIndex:
         ko_by_layer: dict[str, list[BaseGeometry]] = defaultdict(list)
         ko_global: list[BaseGeometry] = []
         for ko in board.keepouts:
+            if not _keepout_blocks_via(ko.prohibit_types):
+                continue
             cleaned = _clean_poly(ko.exterior_mm)
             if cleaned is None:
                 continue
@@ -444,12 +473,35 @@ class _BoardSpatialIndex:
         self._same_net_layers: set[tuple[str, str]] = set(tr_by_net_layer.keys())
 
         if board.pads:
-            px = np.asarray([p.x_mm for p in board.pads], dtype=float)
-            py = np.asarray([p.y_mm for p in board.pads], dtype=float)
-            phx = np.maximum(np.asarray([p.width_mm * 0.5 for p in board.pads], dtype=float), 1e-4)
-            phy = np.maximum(np.asarray([p.height_mm * 0.5 for p in board.pads], dtype=float), 1e-4)
-            all_pboxes = boxes_vec(px - phx, py - phy, px + phx, py + phy).tolist()
+            has_custom = any(bool(p.copper_polygons) for p in board.pads)
+            if not has_custom:
+                px = np.asarray([p.x_mm for p in board.pads], dtype=float)
+                py = np.asarray([p.y_mm for p in board.pads], dtype=float)
+                phx = np.maximum(
+                    np.asarray([p.width_mm * 0.5 for p in board.pads], dtype=float), 1e-4
+                )
+                phy = np.maximum(
+                    np.asarray([p.height_mm * 0.5 for p in board.pads], dtype=float), 1e-4
+                )
+                all_pboxes = boxes_vec(px - phx, py - phy, px + phx, py + phy).tolist()
+            else:
+                all_pboxes = [_pad_true_geom(p) for p in board.pads]
             for pad, pbox in zip(board.pads, all_pboxes, strict=True):
+                if len({getattr(p, "layer", pad.layer) for p in pad.copper_polygons}) > 1:
+                    # Asymmetric pad stacks have a distinct land on each layer.
+                    # Projecting the union onto all layers can short or float a via.
+                    for lname in self.ordered_layers or [pad.layer]:
+                        parts = tuple(
+                            p for p in pad.copper_polygons
+                            if getattr(p, "layer", pad.layer) == lname
+                            or _is_global_layer(getattr(p, "layer", pad.layer))
+                        )
+                        if parts:
+                            land = _pad_true_geom(replace(pad, copper_polygons=parts))
+                            pad_boxes[lname].append(land)
+                            pad_nets[lname].append(pad.net)
+                            self._same_net_layers.add((pad.net, lname))
+                    continue
                 if _is_global_layer(pad.layer):
                     pad_global_boxes.append(pbox)
                     pad_global_nets.append(pad.net)
@@ -936,6 +988,7 @@ class _BoardSpatialIndex:
         return near_any
 
 
+_CACHE_LOCK = threading.RLock()
 _BOARD_INDEX_CACHE: list[tuple[tuple[Any, ...], BoardGeometry, _BoardSpatialIndex]] = []
 _BOARD_SCENE_CACHE: list[tuple[tuple[Any, ...], BoardGeometry, PatchConstraints, Scene]] = []
 _RETURN_PATCH_CACHE: list[tuple[tuple[Any, ...], BoardGeometry, list[AdditivePatch]]] = []
@@ -969,13 +1022,18 @@ def _get_cached_spatial_index(board: BoardGeometry) -> _BoardSpatialIndex:
     if len(board.traces) + len(board.pads) + len(board.vias) < 512:
         return _BoardSpatialIndex(board)
     sig = _board_cache_sig(board)
-    for c_sig, c_board, c_idx in _BOARD_INDEX_CACHE:
-        if c_sig == sig and c_board is board:
-            return c_idx
+    with _CACHE_LOCK:
+        for c_sig, c_board, c_idx in _BOARD_INDEX_CACHE:
+            if c_sig == sig and c_board is board:
+                return c_idx
     idx = _BoardSpatialIndex(board)
-    if len(_BOARD_INDEX_CACHE) >= 4:
-        _BOARD_INDEX_CACHE.pop(0)
-    _BOARD_INDEX_CACHE.append((sig, board, idx))
+    with _CACHE_LOCK:
+        for c_sig, c_board, c_idx in _BOARD_INDEX_CACHE:
+            if c_sig == sig and c_board is board:
+                return c_idx
+        if len(_BOARD_INDEX_CACHE) >= 4:
+            _BOARD_INDEX_CACHE.pop(0)
+        _BOARD_INDEX_CACHE.append((sig, board, idx))
     return idx
 
 
@@ -983,13 +1041,18 @@ def _get_cached_scene(board: BoardGeometry, cfg: PatchConstraints) -> Scene:
     if len(board.traces) + len(board.pads) + len(board.vias) < 512:
         return Scene(board, cfg)
     sig = _board_cache_sig(board)
-    for c_sig, c_board, c_cfg, c_scene in _BOARD_SCENE_CACHE:
-        if c_sig == sig and c_board is board and c_cfg == cfg:
-            return c_scene
+    with _CACHE_LOCK:
+        for c_sig, c_board, c_cfg, c_scene in _BOARD_SCENE_CACHE:
+            if c_sig == sig and c_board is board and c_cfg == cfg:
+                return c_scene
     sc = Scene(board, cfg)
-    if len(_BOARD_SCENE_CACHE) >= 4:
-        _BOARD_SCENE_CACHE.pop(0)
-    _BOARD_SCENE_CACHE.append((sig, board, cfg, sc))
+    with _CACHE_LOCK:
+        for c_sig, c_board, c_cfg, c_scene in _BOARD_SCENE_CACHE:
+            if c_sig == sig and c_board is board and c_cfg == cfg:
+                return c_scene
+        if len(_BOARD_SCENE_CACHE) >= 4:
+            _BOARD_SCENE_CACHE.pop(0)
+        _BOARD_SCENE_CACHE.append((sig, board, cfg, sc))
     return sc
 
 
@@ -1041,7 +1104,7 @@ def _check_via_free_space(
     antipad_geom = pt.buffer(max(keepout_r, pad_mm / 2.0 + constraints.antipad_clearance_mm))
 
     for layer in layers:
-        if index.intersects_keepout(layer, annular_clearance_geom):
+        if index.intersects_keepout(layer, via_pad_geom):
             return False, f"keepout_region:{layer}"
 
         is_inner = layer not in outer_layers
@@ -1130,7 +1193,7 @@ def verify_patch_clearance(
         start_layer=patch.params.get("start_layer"),
         end_layer=patch.params.get("end_layer"),
     )
-    return _check_via_free_space(
+    ok_space, space_reason = _check_via_free_space(
         index,
         x_mm=x_mm,
         y_mm=y_mm,
@@ -1140,6 +1203,22 @@ def verify_patch_clearance(
         constraints=cfg,
         drill_mm=drill_mm,
     )
+    if not ok_space:
+        return False, space_reason
+    if patch.kind == PatchKind.ADD_THERMAL_VIA:
+        pt = Point(x_mm, y_mm)
+        anchor_ly = patch.layer if patch.layer and "->" not in patch.layer else None
+        if anchor_ly and (patch.net, anchor_ly) in index._same_net_layers:
+            if not index.point_on_same_net_copper(
+                patch.net, anchor_ly, pt, allow_unmodelled=False
+            ):
+                return False, f"no_same_net_copper:{anchor_ly}"
+        elif any((patch.net, ly) in index._same_net_layers for ly in layers) and not any(
+            index.point_on_same_net_copper(patch.net, ly, pt, allow_unmodelled=False)
+            for ly in layers
+        ):
+            return False, "no_same_net_copper"
+    return True, "ok"
 
 
 def _ring_candidates(
@@ -1478,10 +1557,11 @@ def generate_additive_patches(
     )
     cached_rail_state = None
     if rail_sig is not None:
-        for r_sig, r_board, r_state in reversed(_RAIL_BASE_PATCH_CACHE):
-            if r_sig == rail_sig and r_board is board:
-                cached_rail_state = r_state
-                break
+        with _CACHE_LOCK:
+            for r_sig, r_board, r_state in reversed(_RAIL_BASE_PATCH_CACHE):
+                if r_sig == rail_sig and r_board is board:
+                    cached_rail_state = r_state
+                    break
 
     if cached_rail_state is not None:
         c_p, c_d, c_pv, c_el = cached_rail_state
@@ -1782,20 +1862,21 @@ def generate_additive_patches(
                 )
             )
     if cached_rail_state is None and rail_sig is not None:
-        if len(_RAIL_BASE_PATCH_CACHE) >= 4:
-            _RAIL_BASE_PATCH_CACHE.pop(0)
-        _RAIL_BASE_PATCH_CACHE.append(
-            (
-                rail_sig,
-                board,
+        with _CACHE_LOCK:
+            if len(_RAIL_BASE_PATCH_CACHE) >= 4:
+                _RAIL_BASE_PATCH_CACHE.pop(0)
+            _RAIL_BASE_PATCH_CACHE.append(
                 (
-                    list(patches),
-                    list(downgrades),
-                    list(placed_vias),
-                    {k: list(v) for k, v in extra_lines_by_layer.items()},
-                ),
+                    rail_sig,
+                    board,
+                    (
+                        list(patches),
+                        list(downgrades),
+                        list(placed_vias),
+                        {k: list(v) for k, v in extra_lines_by_layer.items()},
+                    ),
+                )
             )
-        )
 
     # 4. Only forward-verified repairs belong in the automatic stitching list.
     if return_path_crossings:
@@ -1876,14 +1957,19 @@ def generate_additive_patches(
             )
             reused_rp: list[AdditivePatch] | None = None
             if rp_sig is not None:
-                for c_sig, c_board, c_patches in reversed(_RETURN_PATCH_CACHE):
-                    if c_sig == rp_sig and c_board is board:
-                        if all(
-                            clear(sp.net, (float(sp.params["x_mm"]), float(sp.params["y_mm"])))
-                            for sp in c_patches
-                        ):
-                            reused_rp = list(c_patches)
-                        break
+                with _CACHE_LOCK:
+                    candidates_rp = [
+                        c_patches
+                        for c_sig, c_board, c_patches in reversed(_RETURN_PATCH_CACHE)
+                        if c_sig == rp_sig and c_board is board
+                    ]
+                for c_patches in candidates_rp:
+                    if all(
+                        clear(sp.net, (float(sp.params["x_mm"]), float(sp.params["y_mm"])))
+                        for sp in c_patches
+                    ):
+                        reused_rp = list(c_patches)
+                    break
             if reused_rp is None:
                 extra_influenced = False
                 reused_rp = plan_verified_returns(
@@ -1898,9 +1984,10 @@ def generate_additive_patches(
                     via_audit=via_audit,
                 )
                 if rp_sig is not None and not extra_influenced:
-                    if len(_RETURN_PATCH_CACHE) >= 3:
-                        _RETURN_PATCH_CACHE.pop(0)
-                    _RETURN_PATCH_CACHE.append((rp_sig, board, list(reused_rp)))
+                    with _CACHE_LOCK:
+                        if len(_RETURN_PATCH_CACHE) >= 3:
+                            _RETURN_PATCH_CACHE.pop(0)
+                        _RETURN_PATCH_CACHE.append((rp_sig, board, list(reused_rp)))
             patches.extend(reused_rp)
 
     return PatchGenerationResult(patches=patches, downgrade_advice=downgrades)

@@ -37,6 +37,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
 import shapely as shp
 from shapely import Polygon, STRtree, affinity, box
 from shapely.geometry.base import BaseGeometry
@@ -389,11 +390,15 @@ def _pad_layers(pad: Pad, all_layers: list[str]) -> frozenset[str]:
 def _via_layers(via: Via, all_layers: list[str]) -> frozenset[str]:
     start = canonical_layer(via.start_layer)
     end = canonical_layer(via.end_layer)
-    if via.hole_type == "through" or "Multi-Layer" in (start, end):
+    if "Multi-Layer" in (start, end):
         return _all_layers(all_layers)
     if start in all_layers and end in all_layers:
         i0, i1 = sorted((all_layers.index(start), all_layers.index(end)))
+        if i0 == 0 and i1 == len(all_layers) - 1 and via.hole_type == "through":
+            return _all_layers(all_layers)
         return frozenset(all_layers[i0 : i1 + 1])
+    if via.hole_type == "through":
+        return _all_layers(all_layers)
     return _all_layers(all_layers)
 
 
@@ -504,7 +509,7 @@ class _UnionFind:
 
 @dataclass(frozen=True, slots=True)
 class _Copper:
-    kind: str  # "pad" | "via" | "track"
+    kind: str  # "pad" | "via" | "track" | "pour"
     net: str
     refdes: str
     pin: str
@@ -512,10 +517,18 @@ class _Copper:
     layers: frozenset[str]
     obj_id: str = ""
     endpoints_mm: tuple[tuple[float, float], tuple[float, float]] | None = None
+    has_net: bool = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "has_net", _has_net(self.net))
 
     @property
     def label(self) -> str:
-        return f"pad {self.refdes}.{self.pin}" if self.kind == "pad" else self.kind
+        if self.kind == "pad":
+            return f"pad {self.refdes}.{self.pin}"
+        if self.kind in {"pour", "pour_edge_only"}:
+            return "copper polygon"
+        return self.kind
 
 
 _DFM_RULE_META_ZH: dict[str, tuple[str, str]] = {
@@ -618,7 +631,7 @@ def _copper_id(item: _Copper) -> str:
 
 
 def _copper_subject_zh(item: _Copper, layer: str | None = None) -> str:
-    net_txt = f"网络 {item.net}" if _has_net(item.net) else "无网络"
+    net_txt = f"网络 {item.net}" if item.has_net else "无网络"
     eff_layer = layer or ("Multi-Layer" if "Multi-Layer" in item.layers else min(item.layers))
     lay_txt = _layer_zh(eff_layer)
     cid = _copper_id(item)
@@ -626,6 +639,8 @@ def _copper_subject_zh(item: _Copper, layer: str | None = None) -> str:
         return f"焊盘 {cid}（{net_txt}，{lay_txt}）"
     if item.kind == "via":
         return f"过孔 {cid}（{net_txt}，{lay_txt}）"
+    if item.kind in {"pour", "pour_edge_only"}:
+        return f"铜皮 {cid}（{net_txt}，{lay_txt}）"
     return f"走线 {cid}（{net_txt}，{lay_txt}）"
 
 
@@ -706,37 +721,38 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
     seen: set[tuple[int, int]] = set()
     track_gap = cfg.track_to_track_mm or cfg.clearance_mm
     margin = max(track_gap, cfg.clearance_mm)
-    # Reuse each via's query envelope across its plated span. Preserve the
-    # original round-buffer bounds even for near-threshold pairs, since the
-    # first direction found determines the reported pair_kind and location.
-    windows = []
-    for first in range(0, len(copper), 1024):
-        study_progress("gate_clearance", "准备间距检查")
-        geoms = [item.geom for item in copper[first : first + 1024]]
-        expanded = shp.buffer(geoms, margin, quad_segs=16)
-        windows.extend(shp.envelope(expanded))
+    # Query both axes in batches, then emit only the original ordered half.
+    # GEOS dwithin expands bounds by margin before exact distance checks.
     for k, layer in enumerate(sorted(by_layer)):
         study_progress("gate_clearance", f"铜间距 · {layer}", k, len(by_layer))
         ids = by_layer[layer]
         if len(ids) < 2:
             continue
-        tree = STRtree([copper[i].geom for i in ids])
-        for ia in checked(ids):
-            a = copper[ia]
-            for hit in sorted(int(h) for h in tree.query(windows[ia])):
-                ib = ids[hit]
-                pair = (min(ia, ib), max(ia, ib))
-                if ib == ia or pair in seen:
+        geoms = np.asarray([copper[i].geom for i in ids], dtype=object)
+        tree = STRtree(geoms)
+        for first in checked(range(0, len(ids), 512)):
+            rows, cols = tree.query(geoms[first:first+512], predicate="dwithin", distance=margin)
+            rows += first
+            mask = rows < cols
+            rows, cols = rows[mask], cols[mask]
+            for k in np.lexsort((cols, rows)):
+                ia, ib = ids[rows[k]], ids[cols[k]]
+                pair = (ia, ib)
+                a, b = copper[ia], copper[ib]
+                if len(a.layers) > 1 and len(b.layers) > 1:
+                    if pair in seen:
+                        continue
+                    seen.add(pair)
+                if "pour_edge_only" in (a.kind, b.kind):
                     continue
-                b = copper[ib]
-                if not _has_net(a.net) and not _has_net(b.net):
+                if not a.has_net and not b.has_net:
                     continue
-                if _has_net(a.net) and a.net == b.net:
+                if a.has_net and a.net == b.net:
                     continue
                 if a.kind == b.kind == "pad" and a.refdes and a.refdes == b.refdes:
                     # Internal land-pattern spacing is the footprint's business,
                     # but diff-net pads of one footprint overlapping is a short.
-                    if not (_has_net(a.net) and _has_net(b.net)):
+                    if not (a.has_net and b.has_net):
                         continue
                     overlap = float(a.geom.intersection(b.geom).area)
                     if overlap <= _EPS:
@@ -984,7 +1000,7 @@ def _check_d004(
 
     items_by_net: dict[str, list[_Copper]] = defaultdict(list)
     for item in checked(copper):
-        if _routable(item.net):
+        if item.kind not in {"pour", "pour_edge_only"} and _routable(item.net):
             items_by_net[item.net].append(item)
     fills_by_net: dict[str, list[tuple[BaseGeometry, frozenset[str]]]] = defaultdict(list)
     for poly in checked(board.polygons):
@@ -1007,18 +1023,18 @@ def _check_d004(
         fills = fills_by_net.get(net, [])
         n_items = len(items)
         uf = _UnionFind(n_items + len(fills))
-        # A large GND plane can have thousands of tracks and vias. Query
-        # neighbors one item at a time to avoid materializing all pairs.
-        tree = STRtree([item.geom for item in items])
-        for i, a in enumerate(checked(items)):
-            for hit in _contact_candidates(tree, a.geom):
-                j = int(hit)
-                if j <= i:
-                    continue
-                b = items[j]
+        # Limit the batch size even for high-fanout planes.
+        geoms = np.asarray([item.geom for item in items], dtype=object)
+        tree = STRtree(geoms)
+        for first in checked(range(0, n_items, 512)):
+            rows, cols = tree.query(geoms[first:first+512], predicate="dwithin", distance=_TOUCH_MM)
+            rows += first
+            mask = rows < cols
+            for i, j in zip(rows[mask].tolist(), cols[mask].tolist(), strict=True):
+                a, b = items[i], items[j]
                 if a.kind == b.kind == "pad":
-                    continue  # pads alone never connect (reference rule)
-                if _layers_compatible(a.layers, b.layers) and a.geom.distance(b.geom) <= _TOUCH_MM:
+                    continue
+                if _layers_compatible(a.layers, b.layers):
                     uf.union(i, j)
         fill_tree = STRtree([f for f, _ in fills]) if len(fills) > 1 else None
         for k, (fill, fill_layers) in enumerate(fills):
@@ -1797,8 +1813,15 @@ def run_copper_dfm(
                     obj_id=f"V{vi}",
                 )
             )
-    for ti, trace in enumerate(checked(board.traces), 1):
-        geom = trace_polygon(trace)
+    traces = board.traces
+    trace_geoms = []
+    for first in checked(range(0, len(traces), 1024)):
+        batch = traces[first:first + 1024]
+        lines = shp.linestrings([(t.start_mm, t.end_mm) for t in batch])
+        trace_geoms.extend(shp.buffer(lines, [t.width_mm / 2 for t in batch], quad_segs=8))
+    for ti, trace in enumerate(checked(traces), 1):
+        geom = (trace_geoms[ti-1] if trace.width_mm > 0 and trace.start_mm != trace.end_mm
+                else trace_polygon(trace))
         if geom is not None:
             layer = canonical_layer(trace.layer)
             copper.append(
@@ -1811,6 +1834,28 @@ def run_copper_dfm(
                     frozenset({layer}),
                     obj_id=f"T{ti}",
                     endpoints_mm=(trace.start_mm, trace.end_mm),
+                )
+            )
+    for pi, poly in enumerate(checked(board.polygons), 1):
+        geom = _valid_polygon(poly.exterior_mm, poly.holes_mm)
+        if geom is not None:
+            canon = canonical_layer(poly.layer)
+            layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
+            is_unrepoured_gnd_box = (
+                not poly.holes_mm
+                and poly.net in cfg.pour_nets
+                and len(poly.exterior_mm) in (4, 5)
+                and not any(pr.net == poly.net for pr in board.pours)
+            )
+            copper.append(
+                _Copper(
+                    "pour_edge_only" if is_unrepoured_gnd_box else "pour",
+                    poly.net,
+                    "",
+                    "",
+                    geom,
+                    layers,
+                    obj_id=f"P{pi}",
                 )
             )
 

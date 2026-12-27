@@ -25,12 +25,13 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
-from eprjphys.core.net_classification import is_ground_like_net
+from eprjphys.core.net_classification import are_same_assigned_net, is_ground_like_net
 from eprjphys.core.passive_fields import matches_capacitor_site
 from eprjphys.patching.corridor import Scene, _on_layer
 from eprjphys.patching.gate import invalidated_models_for_patch
 from eprjphys.patching.line_edits import is_line_plan, parse_routes, same_line
 from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
+from eprjphys.solvers.stitch_coverage import via_antipad
 
 DEFAULT_VIA_DRILL_MM = 0.3
 DEFAULT_VIA_PAD_MM = 0.6
@@ -151,6 +152,92 @@ def _resolve_via_layers(
     return None
 
 
+def _board_pour_clearance_mm(board: BoardGeometry) -> float:
+    return (
+        float(board.design_rules.min_clearance_mm)
+        if board.design_rules and board.design_rules.min_clearance_mm is not None
+        else 0.2
+    )
+
+
+def _is_repourable_polygon(board: BoardGeometry, poly: CopperPolygon) -> bool:
+    ni = board.nets.get(poly.net)
+    if (ni is not None and ni.is_ground) or is_ground_like_net(poly.net):
+        return True
+    return any(
+        pr.net == poly.net and (_on_layer(pr.layer, poly.layer) or _on_layer(poly.layer, pr.layer))
+        for pr in board.pours
+    )
+
+
+def _repour_foreign_polygons(
+    board: BoardGeometry,
+    *,
+    traces: Sequence[TraceSegment] = (),
+    vias: Sequence[Via] = (),
+    polygons: Sequence[CopperPolygon] = (),
+) -> None:
+    """Clear repourable foreign copper polygons around newly added/widened copper."""
+    if not board.polygons or (not traces and not vias and not polygons):
+        return
+    pour_clear = _board_pour_clearance_mm(board)
+    cuts_by_layer_net: dict[tuple[str, str], list[Any]] = {}
+
+    for seg in traces:
+        if seg.start_mm == seg.end_mm:
+            continue
+        cuts_by_layer_net.setdefault((seg.layer, seg.net), []).append(
+            shp.LineString((seg.start_mm, seg.end_mm)).buffer(
+                0.5 * seg.width_mm + pour_clear, quad_segs=8
+            )
+        )
+
+    copper_names = [ly.name for ly in board.copper_layers()] if vias else []
+    for via in vias:
+        disc, span = via_antipad(via, copper_names, pour_clear)
+        for ly in span:
+            cuts_by_layer_net.setdefault((ly, via.net), []).append(disc)
+
+    for cp in polygons:
+        if len(cp.exterior_mm) >= 3:
+            g = Polygon(cp.exterior_mm, cp.holes_mm)
+            if not g.is_valid:
+                g = shp.make_valid(g)
+            if not g.is_empty:
+                cuts_by_layer_net.setdefault((cp.layer, cp.net), []).append(
+                    g.buffer(pour_clear, quad_segs=8)
+                )
+
+    if not cuts_by_layer_net:
+        return
+
+    repoured = list(board.polygons)
+    for (cut_layer, cut_net), geoms in cuts_by_layer_net.items():
+        merged = shp.union_all(geoms)
+        if merged.is_empty:
+            continue
+        parts = (
+            [merged]
+            if isinstance(merged, Polygon)
+            else [
+                p for p in shp.get_parts(merged) if isinstance(p, Polygon) and not p.is_empty
+            ]
+        )
+        for part in parts:
+            nxt: list[CopperPolygon] = []
+            for poly in repoured:
+                if (
+                    _is_repourable_polygon(board, poly)
+                    and not are_same_assigned_net(poly.net, cut_net)
+                    and (_on_layer(cut_layer, poly.layer) or _on_layer(poly.layer, cut_layer))
+                ):
+                    nxt.extend(_subtract_polygon_from_copper(poly, part))
+                else:
+                    nxt.append(poly)
+            repoured = nxt
+    board.polygons = repoured
+
+
 def _apply_widen_trace(board: BoardGeometry, patch: AdditivePatch) -> str | None:
     params = patch.params
     new_width: float | None = None
@@ -174,16 +261,22 @@ def _apply_widen_trace(board: BoardGeometry, patch: AdditivePatch) -> str | None
                 seen.add(seg_idx)
                 matched_indices.append(seg_idx)
         if matched_indices:
+            updated_segs: list[TraceSegment] = []
             for seg_idx in matched_indices:
                 old = board.traces[seg_idx]
-                board.traces[seg_idx] = replace(old, width_mm=new_width)
+                updated = replace(old, width_mm=new_width)
+                board.traces[seg_idx] = updated
+                updated_segs.append(updated)
+            _repour_foreign_polygons(board, traces=updated_segs)
             return None
 
     idx = _find_trace_index(board.traces, patch.net, patch.layer, params)
     if idx is None:
         return "trace_not_found"
     old = board.traces[idx]
-    board.traces[idx] = replace(old, width_mm=new_width)
+    updated = replace(old, width_mm=new_width)
+    board.traces[idx] = updated
+    _repour_foreign_polygons(board, traces=(updated,))
     return None
 
 
@@ -211,6 +304,7 @@ def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
         ):
             return "duplicate_via"
 
+    stub_segments: list[TraceSegment] = []
     if patch.kind == PatchKind.ADD_PAD_VIA:
         raw = params.get("stub_points_mm")
         width = _as_float(params.get("stub_width_mm"))
@@ -226,25 +320,24 @@ def _apply_add_via(board: BoardGeometry, patch: AdditivePatch) -> str | None:
         points = [_as_point(pt) for pt in raw]
         if None in points or math.dist(points[-1], (x, y)) > 1e-5:
             return "invalid_stub"
-        segments = []
         for a, b in zip(points[:-1], points[1:], strict=True):
             dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
             if max(dx, dy) < 1e-6 or min(dx, dy, abs(dx - dy)) > 1e-5:
                 return "invalid_stub"
-            segments.append(TraceSegment(patch.net, layer, a, b, width))
-        board.traces.extend(segments)
+            stub_segments.append(TraceSegment(patch.net, layer, a, b, width))
+        board.traces.extend(stub_segments)
 
-    board.vias.append(
-        Via(
-            net=patch.net,
-            x_mm=x,
-            y_mm=y,
-            drill_mm=drill,
-            pad_mm=pad,
-            start_layer=layers[0],
-            end_layer=layers[1],
-        )
+    added_via = Via(
+        net=patch.net,
+        x_mm=x,
+        y_mm=y,
+        drill_mm=drill,
+        pad_mm=pad,
+        start_layer=layers[0],
+        end_layer=layers[1],
     )
+    board.vias.append(added_via)
+    _repour_foreign_polygons(board, traces=stub_segments, vias=(added_via,))
     return None
 
 
@@ -495,47 +588,9 @@ def _apply_meander_trace(board: BoardGeometry, patch: AdditivePatch) -> tuple[st
     board.traces = [tr for idx, tr in enumerate(board.traces) if idx not in remove_set]
     board.traces.extend(new_segments)
 
-    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons
+    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable foreign polygons
     # around new meander copper.
-    if new_segments and board.polygons:
-        pour_clear = (
-            float(board.design_rules.min_clearance_mm)
-            if board.design_rules and board.design_rules.min_clearance_mm is not None
-            else 0.2
-        )
-        cutouts = [
-            shp.GeometryCollection()
-            if seg.start_mm == seg.end_mm
-            else shp.LineString((seg.start_mm, seg.end_mm)).buffer(
-                0.5 * seg.width_mm + pour_clear, quad_segs=8
-            )
-            for seg in new_segments
-        ]
-        merged_cutout = shp.union_all(cutouts)
-        if isinstance(merged_cutout, Polygon) and not merged_cutout.is_empty:
-            repoured: list[CopperPolygon] = []
-            for poly in board.polygons:
-                ni = board.nets.get(poly.net)
-                is_gnd = (ni is not None and ni.is_ground) or is_ground_like_net(poly.net)
-                if is_gnd and poly.net != patch.net and _on_layer(patch.layer, poly.layer):
-                    repoured.extend(_subtract_polygon_from_copper(poly, merged_cutout))
-                else:
-                    repoured.append(poly)
-            board.polygons = repoured
-        elif not merged_cutout.is_empty:
-            repoured = list(board.polygons)
-            for part in shp.get_parts(merged_cutout):
-                if isinstance(part, Polygon) and not part.is_empty:
-                    nxt: list[CopperPolygon] = []
-                    for poly in repoured:
-                        ni = board.nets.get(poly.net)
-                        is_gnd = (ni is not None and ni.is_ground) or is_ground_like_net(poly.net)
-                        if is_gnd and poly.net != patch.net and _on_layer(patch.layer, poly.layer):
-                            nxt.extend(_subtract_polygon_from_copper(poly, part))
-                        else:
-                            nxt.append(poly)
-                    repoured = nxt
-            board.polygons = repoured
+    _repour_foreign_polygons(board, traces=new_segments)
 
     return None, len(new_segments) - len(remove_indices)
 
@@ -832,6 +887,11 @@ def _apply_add_teardrop_pour(board: BoardGeometry, patch: AdditivePatch) -> tupl
         board.polygons.append(added_poly)
     if new_segs:
         board.traces.extend(new_segs)
+    _repour_foreign_polygons(
+        board,
+        traces=new_segs,
+        polygons=(added_poly,) if added_poly is not None else (),
+    )
     return None, len(new_segs)
 
 
@@ -1020,66 +1080,70 @@ def _apply_route_anchor_span(
     board.traces.extend(new_segments)
     board.vias.extend(new_vias)
 
-    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable ground polygons
-    # around new copper.
-    if new_segments and board.polygons:
-        pour_clear = (
-            float(board.design_rules.min_clearance_mm)
-            if board.design_rules and board.design_rules.min_clearance_mm is not None
-            else 0.2
-        )
-        segs_by_layer_net: dict[tuple[str, str], list[TraceSegment]] = {}
-        for seg in new_segments:
-            segs_by_layer_net.setdefault((seg.layer, seg.net), []).append(seg)
-        repoured = list(board.polygons)
-        for (seg_layer, seg_net), segs in segs_by_layer_net.items():
-            cutouts = [
-                shp.LineString((s.start_mm, s.end_mm)).buffer(
-                    0.5 * s.width_mm + pour_clear, quad_segs=8
-                )
-                for s in segs
-                if s.start_mm != s.end_mm
-            ]
-            if not cutouts:
-                continue
-            merged_cutout = shp.union_all(cutouts)
-            if merged_cutout.is_empty:
-                continue
-            parts = (
-                [merged_cutout]
-                if isinstance(merged_cutout, Polygon)
-                else [
-                    p
-                    for p in shp.get_parts(merged_cutout)
-                    if isinstance(p, Polygon) and not p.is_empty
-                ]
-            )
-            for part in parts:
-                nxt: list[CopperPolygon] = []
-                for poly in repoured:
-                    ni = board.nets.get(poly.net)
-                    is_gnd = (ni is not None and ni.is_ground) or is_ground_like_net(poly.net)
-                    if is_gnd and poly.net != seg_net and _on_layer(seg_layer, poly.layer):
-                        nxt.extend(_subtract_polygon_from_copper(poly, part))
-                    else:
-                        nxt.append(poly)
-                repoured = nxt
-        board.polygons = repoured
+    # Simulate EDA `rebuildAllCopperRegions()` by clearing repourable foreign polygons
+    # around new route tracks and layer-transition vias.
+    _repour_foreign_polygons(board, traces=new_segments, vias=new_vias)
 
     return None, len(new_segments) - removed_count, len(new_vias)
+
+
+def _clone_board_for_patch(board: BoardGeometry) -> BoardGeometry:
+    """Fast structural clone of `BoardGeometry` preserving full isolation from the original.
+
+    All geometric primitives (`TraceSegment`, `Via`, `Pad`, `CopperPolygon`,
+    `KeepoutRegion`, `PourRegion`, `StackupLayer`, `NetInfo`, `NetClassSpec`,
+    `SilkscreenText`, `BoardOutline`, `BoardDesignRules`) are frozen immutable
+    dataclasses, so only mutable containers and nested dicts need fresh copies.
+    """
+    return replace(
+        board,
+        stackup=list(board.stackup),
+        nets=dict(board.nets),
+        polygons=list(board.polygons),
+        traces=list(board.traces),
+        vias=list(board.vias),
+        pads=list(board.pads),
+        keepouts=list(board.keepouts),
+        components=[
+            replace(
+                c,
+                attributes=dict(c.attributes),
+                pin_functions=dict(c.pin_functions),
+                pin_types=dict(c.pin_types),
+            )
+            for c in board.components
+        ],
+        pours=list(board.pours),
+        layer_id_to_name=dict(board.layer_id_to_name),
+        parse_warnings=list(board.parse_warnings),
+        stackup_detection=(
+            copy.deepcopy(board.stackup_detection)
+            if board.stackup_detection is not None
+            else None
+        ),
+        net_classes=list(board.net_classes),
+        variants=[
+            replace(v, fields={k: dict(fv) for k, fv in v.fields.items()})
+            for v in board.variants
+        ]
+        if board.variants
+        else [],
+        silkscreen_texts=list(board.silkscreen_texts),
+        net_aliases=dict(board.net_aliases),
+    )
 
 
 def apply_patches_to_geometry(
     board: BoardGeometry,
     patches: Sequence[AdditivePatch],
 ) -> tuple[BoardGeometry, VirtualPatchSummary]:
-    """Apply `patches` to a deep copy of `board` and return `(patched_board, summary)`.
+    """Apply `patches` to a clone of `board` and return `(patched_board, summary)`.
 
     Patches are applied in order, so a later via patch sees vias added by earlier ones
     (duplicates within `DUPLICATE_VIA_TOL_MM` on the same net are skipped). Unusable
     patches are recorded in `summary.skipped_patches` instead of raising.
     """
-    patched = copy.deepcopy(board)
+    patched = _clone_board_for_patch(board)
     applied: list[str] = []
     skipped: list[tuple[str, str]] = []
     added_vias = 0
@@ -1100,11 +1164,13 @@ def apply_patches_to_geometry(
             except (TypeError, ValueError) as exc:
                 reason = str(exc)
             else:
+                added_chamfers: list[CopperPolygon] = []
+                edited_lines: list[TraceSegment] = []
                 for route in routes:
                     for points in route.chamfers:
-                        patched.polygons.append(
-                            CopperPolygon(patch.net, patch.layer, (*points, points[0]))
-                        )
+                        cp = CopperPolygon(patch.net, patch.layer, (*points, points[0]))
+                        patched.polygons.append(cp)
+                        added_chamfers.append(cp)
                     if route.is_fill_only:
                         widened += 1
                 for index, line in edits:
@@ -1114,6 +1180,11 @@ def apply_patches_to_geometry(
                     else:
                         patched.traces[index] = line
                         widened += 1
+                    edited_lines.append(line)
+                if patch.kind != PatchKind.ADD_COPPER_STRAP:
+                    _repour_foreign_polygons(
+                        patched, traces=edited_lines, polygons=added_chamfers
+                    )
                 straps += int(patch.kind == PatchKind.ADD_COPPER_STRAP)
                 reason = None
         elif patch.kind == PatchKind.MEANDER_TRACE:

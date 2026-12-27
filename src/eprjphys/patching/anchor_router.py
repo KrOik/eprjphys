@@ -999,9 +999,9 @@ def _build_layer_obstacle_index(
     def _is_exempt_pt(pt: Point2D) -> bool:
         return any(math.hypot(pt[0] - ex, pt[1] - ey) <= 0.15 for ex, ey in exempt_points_mm)
 
-    # Keepouts
+    # Keepouts (only regions that block tracks)
     for k in board.keepouts:
-        if _on_layer(layer, k.layer):
+        if k.blocks_tracks and _on_layer(layer, k.layer):
             poly = _region(k.exterior_mm)
             feat = Feature(poly, "", 0.0, kind="keepout")
             features.append((feat, 0.0, f"keepout:{k.reason or 'region'}"))
@@ -2167,6 +2167,9 @@ def _plan_once(
     diff_pairs_meta: dict[str, dict[str, Any]] = {}
     pair_assignments: dict[str, tuple[str, str]] = {}
     assigned_mates: dict[str, str] = {}
+    # Track bound differential polarity vectors `(px - cx, py - cy)` at shared AnchorNodes
+    # so multi-span differential routes preserve P/N side continuity across waypoints.
+    anchor_p_offset: dict[tuple[str, str, str], Point2D] = {}
     span_ledgers: list[dict[str, Any]] = []
 
     for span in spans_to_route:
@@ -2390,7 +2393,9 @@ def _plan_once(
                 else _opposed_leads(ep_start, ep_end, coupled_pitch, width_mm)
             )
 
-            if ep_start.pad_p is not None and ep_start.pad_n is not None:
+            has_start_pads = ep_start.pad_p is not None and ep_start.pad_n is not None
+            has_end_pads = ep_end.pad_p is not None and ep_end.pad_n is not None
+            if has_start_pads:
                 tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else ep_end.center_mm
                 start_p_fan, start_n_fan, start_c, start_fwd = _build_symmetric_diff_fanout(
                     ep_start.pad_p, ep_start.pad_n, tgt, coupled_pitch, start_lead
@@ -2402,7 +2407,7 @@ def _plan_once(
                 ) * lny
                 p_side_start = 1.0 if dp_dot >= 0.0 else -1.0
 
-            if ep_end.pad_p is not None and ep_end.pad_n is not None:
+            if has_end_pads:
                 tgt = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
                 end_p_fan, end_n_fan, end_c, end_fwd = _build_symmetric_diff_fanout(
                     ep_end.pad_p, ep_end.pad_n, tgt, coupled_pitch, end_lead
@@ -2412,6 +2417,37 @@ def _plan_once(
                 lnx, lny = -efy, efx
                 dp_dot = (end_p_fan[-1][0] - end_c[0]) * lnx + (end_p_fan[-1][1] - end_c[1]) * lny
                 p_side_end = 1.0 if dp_dot >= 0.0 else -1.0
+
+            if not has_start_pads:
+                bound_s = (
+                    anchor_p_offset.get((str(span.start_endpoint), pos_net, neg_net))
+                    if isinstance(span.start_endpoint, str)
+                    else None
+                )
+                if bound_s is not None:
+                    tgt = (via_nodes[0].x_mm, via_nodes[0].y_mm) if via_nodes else end_c
+                    fx, fy = tgt[0] - start_c[0], tgt[1] - start_c[1]
+                    lnx, lny = -fy, fx
+                    if abs(bound_s[0] * lnx + bound_s[1] * lny) > 1e-9:
+                        p_side_start = 1.0 if (bound_s[0] * lnx + bound_s[1] * lny) >= 0.0 else -1.0
+                elif has_end_pads:
+                    p_side_start = p_side_end
+            if not has_end_pads:
+                bound_e = (
+                    anchor_p_offset.get((str(span.end_endpoint), pos_net, neg_net))
+                    if isinstance(span.end_endpoint, str)
+                    else None
+                )
+                if bound_e is not None:
+                    src = (via_nodes[-1].x_mm, via_nodes[-1].y_mm) if via_nodes else start_c
+                    fx, fy = end_c[0] - src[0], end_c[1] - src[1]
+                    lnx, lny = -fy, fx
+                    if abs(bound_e[0] * lnx + bound_e[1] * lny) > 1e-9:
+                        p_side_end = 1.0 if (bound_e[0] * lnx + bound_e[1] * lny) >= 0.0 else -1.0
+                    if not has_start_pads and bound_s is None:
+                        p_side_start = p_side_end
+                else:
+                    p_side_end = p_side_start
 
             # Build layer-segmented waypoint chain (handling via_pair layer transitions)
             # Add a short straight lead-in/lead-out along start_fwd / -end_fwd when fanouts exist
@@ -2448,11 +2484,7 @@ def _plan_once(
             span_blocked: str | None = None
             span_warnings: list[str] = []
             own_nets_fs = frozenset((pos_net, neg_net))
-            polarity_crossover = (
-                ep_start.pad_p is not None
-                and ep_end.pad_p is not None
-                and p_side_start != p_side_end
-            )
+            polarity_crossover = p_side_start != p_side_end
             if polarity_crossover:
                 span_warnings.append(
                     f"Differential polarity crossover detected on {span.span_id} "
@@ -2791,6 +2823,36 @@ def _plan_once(
             all_patches.append(span_patch)
             routed_nets_all.update(resolved_nets)
 
+            # Record bound P/N landing offset at anchor endpoints for downstream connected spans
+            if isinstance(span.start_endpoint, str) and span.start_endpoint in anchor_map:
+                p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
+                if p_tracks:
+                    pt0 = None
+                    if p_tracks[0]["lines_mm"]:
+                        pt0 = (p_tracks[0]["lines_mm"][0][0], p_tracks[0]["lines_mm"][0][1])
+                    elif p_tracks[0]["arcs_mm"]:
+                        pt0 = (p_tracks[0]["arcs_mm"][0][0], p_tracks[0]["arcs_mm"][0][1])
+                    if pt0 is not None:
+                        an = anchor_map[span.start_endpoint]
+                        anchor_p_offset.setdefault(
+                            (span.start_endpoint, pos_net, neg_net),
+                            (pt0[0] - an.x_mm, pt0[1] - an.y_mm),
+                        )
+            if isinstance(span.end_endpoint, str) and span.end_endpoint in anchor_map:
+                p_tracks = [t for t in tracks_payload if t["net"] == pos_net]
+                if p_tracks:
+                    pt1 = None
+                    if p_tracks[-1]["lines_mm"]:
+                        pt1 = (p_tracks[-1]["lines_mm"][-1][2], p_tracks[-1]["lines_mm"][-1][3])
+                    elif p_tracks[-1]["arcs_mm"]:
+                        pt1 = (p_tracks[-1]["arcs_mm"][-1][2], p_tracks[-1]["arcs_mm"][-1][3])
+                    if pt1 is not None:
+                        an = anchor_map[span.end_endpoint]
+                        anchor_p_offset[(span.end_endpoint, pos_net, neg_net)] = (
+                            pt1[0] - an.x_mm,
+                            pt1[1] - an.y_mm,
+                        )
+
             bbox = _compute_tracks_bbox(tracks_payload)
             lengths_map = {pos_net: round(len_p, 4), neg_net: round(len_n, 4)}
             span_reports.append(
@@ -2901,7 +2963,7 @@ def _plan_once(
                 constraints=span.constraints,
             )
             lane_pitch = width_mm + (gap_mm_opt if gap_mm_opt is not None else max(eff_clr, 0.2))
-            env_half = 0.5 * width_mm + eff_clr
+            env_half = 0.5 * width_mm
 
             esd_refs_se: list[str] = []
             if ep_start_se.esd_refdes:
@@ -3121,8 +3183,8 @@ def _plan_once(
             working_board, _ = apply_patches_to_geometry(working_board, [span_patch])
             all_patches.append(span_patch)
             routed_nets_all.update(resolved_nets)
-
             bbox_se = _compute_tracks_bbox(tracks_payload_se)
+
             span_reports.append(
                 SpanReport(
                     span_id=span.span_id,

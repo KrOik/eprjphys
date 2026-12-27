@@ -88,7 +88,16 @@ class Window:
                 why = "hole_clearance" if feature.kind == "hole" else "foreign_copper_clearance"
         if self.edge is not None:
             covers = self.edge.covers(path)
-            edge_gap = (path.distance(self.edge.boundary) if covers else 0) - self.limits.edge - r
+            if covers:
+                edge_gap = path.distance(self.edge.boundary) - self.limits.edge - r
+            else:
+                outside = path.difference(self.edge)
+                outside_depth = (
+                    float(shp.hausdorff_distance(outside, self.edge.boundary))
+                    if not outside.is_empty
+                    else 1.0e-6
+                )
+                edge_gap = -max(outside_depth, 1.0e-6) - self.limits.edge - r
             if edge_gap < margin:
                 return edge_gap, "board_edge_clearance"
         return margin, why
@@ -153,7 +162,7 @@ class Scene:
     def _features(self, layer):
         b = self.board
         for k in b.keepouts:
-            if _on_layer(layer, k.layer):
+            if k.blocks_tracks and _on_layer(layer, k.layer):
                 yield Feature(_region(k.exterior_mm), "", kind="keepout")
         for i, t in enumerate(b.traces):
             if layer == t.layer:
@@ -205,7 +214,11 @@ class Scene:
             if are_same_assigned_net(f.net, net):
                 own.append(f)
             else:
-                gap = self.limits.hole if f.kind == "hole" else self.limits.copper
+                gap = (
+                    0.0
+                    if f.kind == "keepout"
+                    else (self.limits.hole if f.kind == "hole" else self.limits.copper)
+                )
                 obstacles.append((f, gap + f.radius))
         return Window(self.limits, self.outline, obstacles, own)
 
@@ -235,6 +248,7 @@ class Scene:
             )
             source = None
             own_pads = [f.shape for f in win.own if f.kind == "pad"]
+            own_holes = [f for f in win.own if f.kind == "hole" and f.radius > 0.0]
             if r.source:
                 source = win.bind(self.board, r.source)
                 if source in replaced:
@@ -292,6 +306,19 @@ class Scene:
                     )
                 ):
                     raise ValueError("fixed_pad")
+                if own_holes:
+                    seg_line = LineString([p.start_mm, p.end_mm])
+                    for fh in own_holes:
+                        # A trace that terminates at the via/pad center is a normal connection;
+                        # an off-center trace whose copper body slices into a same-net drill
+                        # hole destroys the drill wall / annular ring.
+                        if (
+                            fh.shape.distance(Point(p.start_mm)) <= fh.radius + BIND_MM
+                            or fh.shape.distance(Point(p.end_mm)) <= fh.radius + BIND_MM
+                        ):
+                            continue
+                        if seg_line.distance(fh.shape) < p.width_mm / 2 + fh.radius - 1e-9:
+                            raise ValueError(f"hole_clearance:{p.layer}")
                 problem = win.check(p)
                 if problem:
                     raise ValueError(problem)

@@ -323,43 +323,18 @@ def segment_solids(
     if n_verts == 0 or n_faces == 0:
         return []
 
-    parent = list(range(n_verts))
-    rank = [0] * n_verts
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra = find(a)
-        rb = find(b)
-        if ra == rb:
-            return
-        if rank[ra] < rank[rb]:
-            parent[ra] = rb
-        elif rank[ra] > rank[rb]:
-            parent[rb] = ra
-        else:
-            parent[rb] = ra
-            rank[ra] += 1
-
-    f0 = welded_faces[:, 0].tolist()
-    f1 = welded_faces[:, 1].tolist()
-    f2 = welded_faces[:, 2].tolist()
-    for a, b, c in zip(f0, f1, f2, strict=True):
-        union(a, b)
-        union(b, c)
-
-    groups: dict[int, list[int]] = {}
-    for face_idx, a in enumerate(f0):
-        root = find(a)
-        groups.setdefault(root, []).append(face_idx)
-
+    u, v = welded_faces[:, :2].ravel(), welded_faces[:, 1:].ravel()
+    graph = csr_matrix((np.ones(u.size, bool), (u, v)), shape=(n_verts, n_verts))
+    _, labels = connected_components(graph, directed=False)
+    face_labels = labels[welded_faces[:, 0]]
+    order = np.argsort(face_labels, kind="stable")
+    groups = np.split(order, np.flatnonzero(np.diff(face_labels[order])) + 1)
     raw_solids: list[Solid3D] = []
-    for face_indices in groups.values():
-        sub_faces = welded_faces[np.asarray(face_indices, dtype=np.int64)]
+    for face_indices in sorted(groups, key=lambda g: g[0]):
+        sub_faces = welded_faces[face_indices]
         uniq_verts, inv_local = np.unique(sub_faces, return_inverse=True)
         local_verts = np.ascontiguousarray(welded_verts[uniq_verts], dtype=np.float64)
         local_faces = np.ascontiguousarray(inv_local.reshape(-1, 3), dtype=np.int64)
@@ -520,9 +495,14 @@ def attribute_solids(
     if not anchors:
         return mapped, [(s, None) for s in component_solids]
 
-    expanded_rects = [_anchor_expanded_rect(a, pad_expand_mm) for a in anchors]
-    anchor_sides = [_normalize_side(a.layer) for a in anchors]
+    from scipy.spatial import cKDTree
 
+    rects = np.array([_anchor_expanded_rect(a, pad_expand_mm) for a in anchors])
+    origins = np.array([(a.x_mm, a.y_mm) for a in anchors])
+    bottom = np.array([_normalize_side(a.layer) == "bottom" for a in anchors])
+    centers = (rects[:, :2] + rects[:, 2:]) / 2
+    radius = np.linalg.norm(rects[:, :2] - centers, axis=1).max()
+    tree = cKDTree(centers)
     for solid in component_solids:
         sx, sy, _sz = solid.center_mm
         # A solid wholly below the board prefers bottom parts, wholly above prefers top parts;
@@ -530,20 +510,21 @@ def attribute_solids(
         below = board is not None and solid.aabb_max[2] <= board.bottom_z_mm + SIDE_BAND_MM
         above = board is not None and solid.aabb_min[2] >= board.top_z_mm - SIDE_BAND_MM
 
-        best_ref: str | None = None
-        best_score = math.inf
-
-        for anchor, rect, a_side in zip(anchors, expanded_rects, anchor_sides, strict=True):
-            pad_dist = _point_to_rect_distance(sx, sy, rect)
-            origin_dist = math.hypot(sx - anchor.x_mm, sy - anchor.y_mm)
-            tiebreak = min(ORIGIN_TIEBREAK_FACTOR * origin_dist, origin_tiebreak_cap_mm)
-            side_penalty = 0.0
-            if (below and a_side != "bottom") or (above and a_side == "bottom"):
-                side_penalty = opposite_side_penalty_mm
-            score = pad_dist + tiebreak + side_penalty
-            if score < best_score:
-                best_score = score
-                best_ref = anchor.refdes
+        # Even unmapped solids require the exact nearest score. The nearest
+        # rectangle centre provides an upper bound, including both penalties.
+        distance = tree.query((sx, sy))[0]
+        bound = distance + radius + abs(origin_tiebreak_cap_mm) + abs(opposite_side_penalty_mm)
+        ids = tree.query_ball_point((sx, sy), bound + 1e-10, return_sorted=True)
+        r = rects[ids]
+        delta = np.maximum(0, np.maximum(r[:, :2] - (sx, sy), (sx, sy) - r[:, 2:]))
+        origin = origins[ids] - (sx, sy)
+        penalty = (below & ~bottom[ids]) | (above & bottom[ids])
+        scores = np.hypot(*delta.T) + np.minimum(
+            ORIGIN_TIEBREAK_FACTOR * np.hypot(*origin.T), origin_tiebreak_cap_mm
+        ) + penalty * opposite_side_penalty_mm
+        best = int(scores.argmin())
+        best_score = float(scores[best])
+        best_ref = anchors[ids[best]].refdes
 
         if best_ref is not None and best_score <= threshold_mm:
             mapped.setdefault(best_ref, []).append(solid)
@@ -1237,6 +1218,89 @@ def estimate_shared_volume_mm3(
 # ---------------------------------------------------------------------------
 
 
+def _points_in_ring_2d(pts_xy: np.ndarray, ring: Sequence[tuple[float, float]]) -> np.ndarray:
+    """Pure-NumPy 2D ray-casting point-in-polygon (including boundary within 1e-6 mm)."""
+    n_pts = pts_xy.shape[0]
+    if len(ring) < 3 or n_pts == 0:
+        return np.zeros(n_pts, dtype=bool)
+    poly = np.asarray(ring, dtype=np.float64)
+    if np.allclose(poly[0], poly[-1]):
+        poly = poly[:-1]
+    m = poly.shape[0]
+    if m < 3:
+        return np.zeros(n_pts, dtype=bool)
+    px = pts_xy[:, 0:1]
+    py = pts_xy[:, 1:2]
+    x1 = poly[:, 0][None, :]
+    y1 = poly[:, 1][None, :]
+    x2 = np.roll(poly[:, 0], -1)[None, :]
+    y2 = np.roll(poly[:, 1], -1)[None, :]
+
+    # Boundary distance check
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len2 = np.maximum(dx * dx + dy * dy, 1.0e-18)
+    t = np.clip(((px - x1) * dx + (py - y1) * dy) / seg_len2, 0.0, 1.0)
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    on_edge = np.any((px - proj_x) ** 2 + (py - proj_y) ** 2 <= 1.0e-12, axis=1)
+
+    cond = (y1 > py) != (y2 > py)
+    x_int = x1 + (py - y1) * dx / np.where(cond, y2 - y1, 1.0)
+    crossings = np.count_nonzero(cond & (px < x_int), axis=1)
+    return (crossings % 2 == 1) | on_edge
+
+
+def _points_to_ring_distance_2d(
+    pts_xy: np.ndarray, ring: Sequence[tuple[float, float]]
+) -> np.ndarray:
+    """Minimum Euclidean distance from each 2D point to a closed polygon ring."""
+    poly = np.asarray(ring, dtype=np.float64)
+    if np.allclose(poly[0], poly[-1]):
+        poly = poly[:-1]
+    px = pts_xy[:, 0:1]
+    py = pts_xy[:, 1:2]
+    x1 = poly[:, 0][None, :]
+    y1 = poly[:, 1][None, :]
+    x2 = np.roll(poly[:, 0], -1)[None, :]
+    y2 = np.roll(poly[:, 1], -1)[None, :]
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len2 = np.maximum(dx * dx + dy * dy, 1.0e-18)
+    t = np.clip(((px - x1) * dx + (py - y1) * dy) / seg_len2, 0.0, 1.0)
+    dist2 = (px - (x1 + t * dx)) ** 2 + (py - (y1 + t * dy)) ** 2
+    return np.sqrt(np.min(dist2, axis=1))
+
+
+def _outline_overhang_mm(
+    solids: Sequence[Solid3D],
+    outline: Any,
+) -> float:
+    """Compute maximum 2D overhang (mm) of component vertices outside `BoardOutline`."""
+    ext = getattr(outline, "exterior_mm", ())
+    if len(ext) < 3:
+        return 0.0
+    cuts = getattr(outline, "cutouts_mm", ())
+    pts_list = [s.vertices[:, :2] for s in solids if s.vertices.shape[0] > 0]
+    if not pts_list:
+        return 0.0
+    pts_xy = np.unique(np.vstack(pts_list), axis=0)
+    in_ext = _points_in_ring_2d(pts_xy, ext)
+    max_over = 0.0
+    if not np.all(in_ext):
+        out_pts = pts_xy[~in_ext]
+        max_over = max(max_over, float(np.max(_points_to_ring_distance_2d(out_pts, ext))))
+    in_valid = in_ext
+    for cut in cuts:
+        if len(cut) < 3:
+            continue
+        in_cut = in_valid & _points_in_ring_2d(pts_xy, cut)
+        if np.any(in_cut):
+            cut_pts = pts_xy[in_cut]
+            max_over = max(max_over, float(np.max(_points_to_ring_distance_2d(cut_pts, cut))))
+    return max_over
+
+
 def _union_aabb(
     solids: Sequence[Solid3D],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
@@ -1553,6 +1617,32 @@ def audit_collision_3d(
         bx0, by0 = board_surface.aabb_min[0], board_surface.aabb_min[1]
         bx1, by1 = board_surface.aabb_max[0], board_surface.aabb_max[1]
 
+        # Collect drilled hole cylinders per refdes (and board-wide unref'd holes) so
+        # through-hole pins / alignment pegs passing through drill holes are not
+        # misclassified as component-body Z-sink into the substrate.
+        holes_by_ref: dict[str, list[tuple[float, float, float]]] = {}
+        global_holes: list[tuple[float, float, float]] = []
+        if board is not None:
+            for p in board.pads:
+                if p.drill_mm > 0.0 or len(p.drill_outline_mm) >= 3:
+                    if len(p.drill_outline_mm) >= 3:
+                        xs_h = [pt[0] for pt in p.drill_outline_mm]
+                        ys_h = [pt[1] for pt in p.drill_outline_mm]
+                        hr = 0.5 * math.hypot(max(xs_h) - min(xs_h), max(ys_h) - min(ys_h))
+                    else:
+                        hr = 0.5 * float(p.drill_mm)
+                    entry = (float(p.x_mm), float(p.y_mm), hr + 0.25)
+                    if p.refdes:
+                        holes_by_ref.setdefault(p.refdes, []).append(entry)
+                    else:
+                        global_holes.append(entry)
+
+        valid_2d_outline = (
+            board.outline
+            if (board is not None and board.outline is not None and len(board.outline.exterior_mm) >= 3)
+            else None
+        )
+
         for ref in mapped_refs:
             c_min, c_max = comp_aabbs[ref]
             c_center = (
@@ -1563,16 +1653,42 @@ def audit_collision_3d(
             anchor = anchor_by_ref.get(ref)
             side = _normalize_side(anchor.layer) if anchor is not None else "top"
             side_zh = "顶层" if side == "top" else "底层"
+            ref_solids = mapped_solids[ref]
             body = min(
-                mapped_solids[ref], key=lambda s: (-s.xy_area_mm2, -s.volume_mm3, s.solid_id)
+                ref_solids, key=lambda s: (-s.xy_area_mm2, -s.volume_mm3, s.solid_id)
             )
+            ref_holes = list(holes_by_ref.get(ref, ())) + global_holes
 
-            if side == "top":
-                surface_z = board_surface.top_z_mm
-                clearance_mm = body.aabb_min[2] - surface_z
-            else:
-                surface_z = board_surface.bottom_z_mm
-                clearance_mm = surface_z - body.aabb_max[2]
+            def _solid_seating_clearance(s: Solid3D) -> float:
+                verts = s.vertices
+                if ref_holes and verts.shape[0] > 0:
+                    keep = np.ones(verts.shape[0], dtype=bool)
+                    vx = verts[:, 0]
+                    vy = verts[:, 1]
+                    for hx, hy, hr in ref_holes:
+                        keep &= (vx - hx) ** 2 + (vy - hy) ** 2 > hr * hr
+                    if np.any(keep):
+                        z_vals = verts[keep, 2]
+                        return (
+                            float(np.min(z_vals)) - board_surface.top_z_mm
+                            if side == "top"
+                            else board_surface.bottom_z_mm - float(np.max(z_vals))
+                        )
+                return (
+                    s.aabb_min[2] - board_surface.top_z_mm
+                    if side == "top"
+                    else board_surface.bottom_z_mm - s.aabb_max[2]
+                )
+
+            surface_z = board_surface.top_z_mm if side == "top" else board_surface.bottom_z_mm
+            solid_clearances = [_solid_seating_clearance(s) for s in ref_solids]
+            sink_clearance_mm = min(solid_clearances)
+            # For multi-solid components (e.g. QFP/SOIC body + seated gull-wing leads),
+            # the component floats only if NONE of its solids seat on the board surface.
+            float_clearance_mm = min(solid_clearances)
+            clearance_mm = (
+                sink_clearance_mm if sink_clearance_mm < height_sink_mm else float_clearance_mm
+            )
 
             if clearance_mm < height_sink_mm:
                 findings.append(
@@ -1642,7 +1758,13 @@ def audit_collision_3d(
                     )
                 )
 
-            overhang_mm = max(bx0 - c_min[0], c_max[0] - bx1, by0 - c_min[1], c_max[1] - by1, 0.0)
+            aabb_overhang = max(bx0 - c_min[0], c_max[0] - bx1, by0 - c_min[1], c_max[1] - by1, 0.0)
+            poly_overhang = (
+                _outline_overhang_mm(ref_solids, valid_2d_outline)
+                if valid_2d_outline is not None
+                else 0.0
+            )
+            overhang_mm = max(aabb_overhang, poly_overhang)
             if overhang_mm > out_of_board_tolerance_mm:
                 findings.append(
                     Collision3DFinding(

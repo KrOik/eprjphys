@@ -13,6 +13,7 @@ import shapely as shp
 from shapely import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.patching.corridor import _on_layer
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _apply_add_via
 from eprjphys.solvers.geodesic_2d import exact_edt_mm, geodesic_distance_mm
@@ -314,13 +315,38 @@ class _Placement:
                 )
         solids.extend(scene.trace_obstacles[: len(board.traces)])
         solid_meta.extend(scene.trace_obstacle_meta[: len(board.traces)])
-        keepout_entries = [
-            (Polygon(k.exterior_mm).buffer(0), None, None, True)
-            for k in board.keepouts
-            if len(k.exterior_mm) >= 3
-        ]
-        solids += keepout_entries
-        solid_meta += [("keepout", "禁布区", None, None) for _ in keepout_entries]
+
+        def _ko_blocks_via(k) -> bool:
+            pts = getattr(k, "prohibit_types", ())
+            return not pts or any(
+                str(t).strip().upper() in {"VIA", "VIAS", "ALL", "*"} for t in pts
+            )
+
+        def _ko_layer_for_stitch(layer_name: str) -> str | None:
+            norm = (layer_name or "").strip().lower().replace("-", "").replace(" ", "")
+            if norm in {"", "all", "*", "multilayer", "alllayers"}:
+                return None
+            return layer_name
+
+        via_keepouts = []
+        track_keepouts = []
+        self._track_ko_layers = []
+        for k in board.keepouts:
+            if len(k.exterior_mm) < 3 or not any(_on_layer(ly, k.layer) for ly in scene.layers):
+                continue
+            geom = Polygon(k.exterior_mm).buffer(0)
+            if k.blocks_tracks:
+                track_keepouts.append(geom)
+                self._track_ko_layers.append(k.layer)
+            if _ko_blocks_via(k):
+                ly = _ko_layer_for_stitch(k.layer)
+                via_keepouts.append(geom)
+                solids.append((geom, None, ly, True))
+                solid_meta.append(("keepout", "禁布区", None, ly))
+        self._track_ko_tree = shp.STRtree(track_keepouts)
+        self._via_keepouts = via_keepouts
+        self._via_ko_mask = None
+        self._is_via_ko = np.array([m[0] == "keepout" for m in solid_meta], dtype=bool)
         self.solids = solids
         self.solid_meta = solid_meta
         self._owners = None
@@ -346,7 +372,9 @@ class _Placement:
         return math.floor(xy[0] / 4), math.floor(xy[1] / 4)
 
     def blocking(self, indices, net):
-        return self._trace_nets[indices] != net
+        # Broad-phase radius includes electrical clearance. Keepouts are tested
+        # against the unexpanded land in clear(), not against this larger radius.
+        return (self._trace_nets[indices] != net) & ~self._is_via_ko[indices]
 
     def _raster_owners(self):
         """Classify original cell centres once. 0 = empty, -1 = hard or mixed.
@@ -370,6 +398,8 @@ class _Placement:
             x, y = grid.xy(np.arange(row, row + len(part))[:, None], np.arange(grid.shape[1]))
             x, y = np.broadcast_arrays(x, y)
             hits, shapes = self.tree.query(shp.points(x.ravel(), y.ravel()), predicate="within")
+            copper = ~self._is_via_ko[shapes]
+            hits, shapes = hits[copper], shapes[copper]
             cell = part.ravel()
             cell[hits] = codes[shapes]
             cell[hits[cell[hits] != codes[shapes]]] = -1
@@ -390,6 +420,13 @@ class _Placement:
         snap = math.sqrt(2) * 0.0254 / 2
         min_radius = min(self.via_keepout_radius(s) for s in self.sizes)
         valid = depth >= min_radius - snap
+        if self._via_keepouts:
+            if self._via_ko_mask is None:
+                # Unsnapped candidate centres may move by half a mil per axis.
+                pad_r = max(0.0, min(s[0] for s in self.sizes) / 2 - snap)
+                restricted = shp.union_all(self._via_keepouts).buffer(pad_r)
+                self._via_ko_mask = self.scene.grid.mask(restricted)
+            valid &= ~self._via_ko_mask
         if code is None:
             self._free_mask = valid
         return valid
@@ -410,6 +447,12 @@ class _Placement:
         if line:
             path, layer, width = line
             trace = LineString(path).buffer(width / 2 + self.clearance)
+            axis = LineString(path)
+            for idx in self._track_ko_tree.query(axis, predicate="dwithin", distance=width / 2):
+                if _on_layer(layer, self._track_ko_layers[idx]) and (
+                    axis.distance(self._track_ko_tree.geometries[idx]) < width / 2 - 1e-10
+                ):
+                    return False
             if self.scene.outline is not None and not self.scene.outline.covers(trace):
                 return False
             checks.append((trace, layer))
@@ -417,8 +460,12 @@ class _Placement:
         neighbors = [(r, c) for r in range(i - 1, i + 2) for c in range(j - 1, j + 2)]
         for shape, layer in checks:
             for idx in self.tree.query(shape, predicate="intersects"):
-                _, other, on_layer, hard = self.solids[idx]
+                s_geom, other, on_layer, hard = self.solids[idx]
                 if layer and on_layer and on_layer != layer:
+                    continue
+                if self.solid_meta[idx][0] == "keepout":
+                    if layer is None and pt.distance(s_geom) < size[0] / 2 - 1e-10:
+                        return False
                     continue
                 if other != net or (not layer and hard):
                     return False
@@ -537,9 +584,10 @@ def _diagnose_site_conflict(place: _Placement, net: str, xy: tuple[float, float]
     for idx in place.tree.query(search_shape, predicate="intersects"):
         geom, other, on_layer, hard = place.solids[idx]
         if other != net or hard:
+            kind, label, owner_net, obs_layer = place.solid_meta[idx]
+            eff_req = 0.5 * pad_mm if kind == "keepout" else req_r
             dist = float(geom.distance(pt))
-            if dist < req_r + 1e-6:
-                kind, label, owner_net, obs_layer = place.solid_meta[idx]
+            if dist < eff_req + 1e-6:
                 cand = (dist, kind, label, owner_net, obs_layer)
                 if best_hit is None or cand[0] < best_hit[0]:
                     best_hit = cand
@@ -559,7 +607,7 @@ def _diagnose_site_conflict(place: _Placement, net: str, xy: tuple[float, float]
 
     if best_hit is not None:
         dist, kind, label, owner_net, obs_layer = best_hit
-        deficit = max(0.005, req_r - dist)
+        deficit = max(0.005, (0.5 * pad_mm if kind == "keepout" else req_r) - dist)
         layer_prefix = f"{_layer_zh(obs_layer)} " if obs_layer else ""
         if kind == "keepout":
             return (

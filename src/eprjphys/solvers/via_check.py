@@ -14,7 +14,7 @@ from eprjphys.solvers.analytical import (
     ipc2152_approx_current_a,
     via_barrel_resistance_ohm,
 )
-from eprjphys.solvers.dc_ir_25d import ViaCurrentResult
+from eprjphys.solvers.dc_types import ViaCurrentResult
 
 ViaStatus = Literal["OK", "WARNING", "OVERLOAD"]
 
@@ -44,6 +44,13 @@ class ViaLoadSpec:
     # solved connected span is shorter than the full stackup).
     resistance_ohm: float | None = None
 
+    # Set only for an actual field solution. In a segmented barrel the resistance
+    # and loss need not refer to the same effective temperature.
+    ref_temp_c: float | None = None
+    resistance_ref_temp_c: float | None = None
+    field_loss_w: float | None = None
+    field_connected: bool | None = None
+
     @classmethod
     def from_via_current(cls, result: ViaCurrentResult) -> ViaLoadSpec:
         """Convert a solved `ViaCurrentResult` into a load spec, keeping its solved resistance."""
@@ -60,6 +67,10 @@ class ViaLoadSpec:
             end_layer=result.end_layer,
             net=result.net,
             pad_mm=float(result.pad_mm),
+            ref_temp_c=getattr(result, "ref_temp_c", None),
+            resistance_ref_temp_c=getattr(result, "resistance_ref_temp_c", None),
+            field_loss_w=result.joule_power_w,
+            field_connected=result.connected,
             resistance_ohm=r_ohm if math.isfinite(r_ohm) and r_ohm > 0.0 else None,
         )
 
@@ -221,12 +232,21 @@ def check_via_currents(
 
         # Evaluate barrel resistance at estimated operating temperature (capped for sanity).
         op_temp_c = min(ambient_temp_c + est_dt, 300.0)
+        # A thermal solve already applied the copper temperature law. Scale from
+        # its loss-weighted reference, not from the ambient of this check.
+        reference = item.ref_temp_c
+        scale = copper_resistivity(op_temp_c) / copper_resistivity(
+            ambient_temp_c if reference is None else reference
+        )
         given_r = item.resistance_ohm
         if given_r is not None and math.isfinite(given_r) and given_r > 0.0:
             # Scale the supplied (ambient-referenced) resistance to the operating temperature.
-            r_ohm = float(given_r) * (
-                copper_resistivity(op_temp_c) / copper_resistivity(ambient_temp_c)
+            r_scale = (
+                scale
+                if item.resistance_ref_temp_c is None
+                else copper_resistivity(op_temp_c) / copper_resistivity(item.resistance_ref_temp_c)
             )
+            r_ohm = float(given_r) * r_scale
         else:
             r_ohm = via_barrel_resistance_ohm(
                 drill_diam_m=mm_to_m(drill_mm),
@@ -234,7 +254,7 @@ def check_via_currents(
                 barrel_length_m=barrel_len_m,
                 temp_c=op_temp_c,
             )
-        p_w = (abs_i * abs_i) * r_ohm
+        p_w = item.field_loss_w * scale if item.field_loss_w is not None else abs_i**2 * r_ohm
         total_joule += p_w
 
         if util >= overload_utilization:
@@ -285,12 +305,8 @@ def check_via_currents(
                     "status": status,
                     "recommended_additional_vias": add_vias,
                     "recommendation": rec,
-                    "field_loss_w": (
-                        raw_item.joule_power_w if isinstance(raw_item, ViaCurrentResult) else None
-                    ),
-                    "field_connected": (
-                        raw_item.connected if isinstance(raw_item, ViaCurrentResult) else None
-                    ),
+                    "field_loss_w": item.field_loss_w,
+                    "field_connected": item.field_connected,
                 },
             )
         )

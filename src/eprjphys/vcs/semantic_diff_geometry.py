@@ -92,7 +92,17 @@ def _q_opt(val: float | int | None, decimals: int = PREC_MM) -> float | None:
 
 
 def _q_pt(pt: Sequence[Any]) -> list[float]:
-    return [_q(pt[0]), _q(pt[1])]
+    # Snapshot coordinates are already quantized. Verify the decimal grid
+    # before skipping rounding so arbitrary user-supplied diffs still work.
+    return [_coordinate(pt[0]), _coordinate(pt[1])]
+
+
+def _coordinate(value):
+    if type(value) is float and value and abs(value) < 1e7:
+        scaled = value * (10 ** PREC_MM)
+        if scaled.is_integer() and scaled / (10 ** PREC_MM) == value:
+            return value
+    return _q(value)
 
 
 def _bbox_from_points(points: Sequence[Sequence[float]], pad: float = 0.0) -> list[float] | None:

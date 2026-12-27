@@ -838,16 +838,19 @@ def _check_meander_clear(
             return False, bump_why
         orig_line = LineString((seg.start_mm, seg.end_mm))
         if win.edge is not None:
-            edge_gap = (
-                (geom.distance(win.edge.boundary) if win.edge.covers(geom) else 0.0)
-                - win.limits.edge
-                - half_w
-            )
-            orig_edge_gap = (
-                (orig_line.distance(win.edge.boundary) if win.edge.covers(orig_line) else 0.0)
-                - win.limits.edge
-                - half_w
-            )
+            def _signed_edge_gap(g) -> float:
+                if win.edge.covers(g):
+                    return float(g.distance(win.edge.boundary)) - win.limits.edge - half_w
+                out_g = g.difference(win.edge)
+                depth = (
+                    float(shp.hausdorff_distance(out_g, win.edge.boundary))
+                    if not out_g.is_empty
+                    else 1.0e-6
+                )
+                return -max(depth, 1.0e-6) - win.limits.edge - half_w
+
+            edge_gap = _signed_edge_gap(geom)
+            orig_edge_gap = _signed_edge_gap(orig_line)
             if edge_gap < config.clearance_margin_mm - 1.0e-9 and edge_gap < orig_edge_gap - 1.0e-9:
                 return False, "board_edge_clearance"
         for feature, f_reach in win.obstacles:

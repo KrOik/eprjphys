@@ -377,10 +377,11 @@ def audit(
     def metric(key, value):
         metrics[key] = None if value is None else round(float(value), 6)
 
+    routes = ctx.copper.routes_exact(pairs.values())
     for (role, left, right), (a, b) in sorted(pairs.items()):
         k = f"{role}/{left}/{right}"
         gap = pad_shape(a).distance(pad_shape(b))
-        route = ctx.copper.route_exact(a, b)
+        route = routes[a, b]
         direct = math.hypot(a.x_mm - b.x_mm, a.y_mm - b.y_mm)
         length = route.length if route else None
         centerline = _centerline(ctx, a, b) if route and _SENSITIVE.fullmatch(role) else None

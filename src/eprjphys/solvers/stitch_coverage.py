@@ -97,6 +97,35 @@ def through_holes(board, layers):
     return holes + list(pths.values())
 
 
+def via_antipad(v, layers, clearance):
+    """One physical cut and its inclusive copper-layer span (also used by virtual repour)."""
+    if v.start_layer in layers and v.end_layer in layers:
+        lo, hi = sorted((layers.index(v.start_layer), layers.index(v.end_layer)))
+        span = layers[lo : hi + 1]
+    else:
+        span = layers or tuple(dict.fromkeys((v.start_layer, v.end_layer)))
+    radius = max(v.pad_mm, v.drill_mm) / 2 + clearance
+    return Point(v.x_mm, v.y_mm).buffer(radius, quad_segs=12), span
+
+
+def _cut_foreign_vias(fill, vias, layers, clearance):
+    cuts = defaultdict(list)
+    for v in vias:
+        disc, span = via_antipad(v, layers, clearance)
+        for layer in span:
+            cuts[layer].append((v.net, disc))
+    dirty = set()
+    for key, g in fill.items():
+        net, layer = key
+        foreign = [
+            disc for owner, disc in cuts.get(layer, ()) if owner != net and g.intersects(disc)
+        ]
+        if foreign:
+            fill[key] = g.difference(shp.union_all(foreign))
+            dirty.add(key)
+    return dirty
+
+
 class CopperScene:
     """Shared geometry index. The PTH's own annulus is never a connected end."""
 
@@ -128,6 +157,17 @@ class CopperScene:
                 self.outline = None
         if self.outline is not None:
             self.fill = {k: g.intersection(self.outline) for k, g in self.fill.items()}
+        pour_clear = (
+            float(board.design_rules.min_clearance_mm)
+            if board.design_rules and board.design_rules.min_clearance_mm is not None
+            else 0.2
+        )
+        self._pour_clear = pour_clear
+        # Preserve pre-antipad copper for local return-entry checks. A virtually
+        # opened signal annulus must not provide a shortcut across a pre-existing slot.
+        self._precut_fill = self.fill.copy()
+        if self.fill and self.holes:
+            _cut_foreign_vias(self.fill, self.holes, self.layers, pour_clear)
         bounds = (
             self.outline.bounds
             if self.outline is not None
@@ -136,12 +176,15 @@ class CopperScene:
         self.grid = RasterGrid2D.from_bounds(bounds, pixel_mm)
         self.zones = {}
         for k, items in groups.items():
-            self.zones[k] = regions.get(k) or [
+            raw_zones = regions.get(k) or [
                 (0, Polygon(p.exterior))
                 for g in items
                 for p in shp.get_parts(g)
                 if p.geom_type == "Polygon"
             ]
+            self.zones[k] = raw_zones
+            if self.outline is not None:
+                self.zones[k] = [(order, z.intersection(self.outline)) for order, z in raw_zones]
             contacts[k].append(self.fill[k])
         for i, t in enumerate(board.traces):
             if i % 512 == 0:
@@ -178,7 +221,7 @@ class CopperScene:
         self._masks = {}
 
     def after_stitch(self, board):
-        """Append-only virtual stage. Share fixed copper, grids and read-only masks."""
+        """Append-only virtual stage. Update foreign pour antipads and invalidate changed masks."""
         if board is self.board:
             return self
         if self.outline is None and board.bounding_box_mm() != self.board.bounding_box_mm():
@@ -186,15 +229,49 @@ class CopperScene:
         scene = copy(self)
         scene.board = board
         scene.holes = through_holes(board, self.layers)
+        scene.fill = self.fill.copy()
+        scene._masks = self._masks.copy()
         scene.contacts = self.contacts.copy()
+        pour_clear = getattr(self, "_pour_clear", 0.2)
+        new_vias = board.vias[len(self.board.vias) :]
+        dirty_fill_keys = (
+            _cut_foreign_vias(scene.fill, new_vias, self.layers, pour_clear)
+            if new_vias else set()
+        )
+        for key in dirty_fill_keys:
+            scene._masks.pop(key, None)
+
         added = defaultdict(list)
+        # Polygon-only signal copper is fixed; a stub can move only an actual
+        # pour, as in virtual_apply. Do not subtract it from solid signal metal.
+        repourable = {(p.net, p.layer) for p in board.pours}
         for t in board.traces[len(self.board.traces) :]:
             added[t.net, t.layer].append(LineString([t.start_mm, t.end_mm]).buffer(t.width_mm / 2))
+            if scene.fill:
+                t_cut = LineString([t.start_mm, t.end_mm]).buffer(
+                    t.width_mm / 2 + pour_clear, quad_segs=8
+                )
+                for key, f_geom in list(scene.fill.items()):
+                    if (key in repourable or key[0] in self.grounds) and (
+                        key[1] == t.layer and key[0] != t.net and f_geom.intersects(t_cut)
+                    ):
+                        scene.fill[key] = f_geom.difference(t_cut)
+                        scene._masks.pop(key, None)
+                        dirty_fill_keys.add(key)
+
+        for key in dirty_fill_keys:
+            other_geoms = [
+                g for g in self.contacts[key].geometries if g != self.fill.get(key)
+            ] if key in self.contacts else []
+            other_geoms.append(scene.fill[key])
+            other_geoms.extend(added.pop(key, ()))
+            scene.contacts[key] = shp.STRtree(other_geoms)
+
         for key, traces in added.items():
             if key in self.contacts:
                 traces.extend(self.contacts[key].geometries)
             scene.contacts[key] = shp.STRtree(traces)
-        changed = {net for net, _ in added}
+        changed = {net for net, _ in added} | {net for net, _ in dirty_fill_keys}
         scene.connected = {
             v: self.connected[v] if v in self.connected and v.net not in changed else scene._ends(v)
             for v in scene.holes
@@ -217,13 +294,14 @@ class CopperScene:
         """Return all ground-plane keys at the minimum layer distance covering `v`."""
         i = self.layers.index(layer)
         point = Point(v.x_mm, v.y_mm)
+        radius = 0.5 * max(v.pad_mm, v.drill_mm) + getattr(self, "_pour_clear", 0.2) + 0.05
         options = [
             (abs(i - j), j, order, net not in self.preferred, net, ref)
             for (net, ref), zones in self.zones.items()
             if net in self.grounds and ref != layer
             for j in [self.layers.index(ref)]
             for order, zone in zones
-            if zone.covers(point)
+            if zone.covers(point) or zone.distance(point) <= radius
         ]
         if not options:
             return ()
@@ -281,6 +359,20 @@ class CopperScene:
                 center = np.subtract(grid.rc(v.x_mm, v.y_mm), [s.start for s in sl])
                 edge = mask & (d >= v.drill_mm / 2)
                 rc = flood_void_boundary(edge, d <= ext_r, tuple(center))
+        if not source and rc.size:
+            before = getattr(self, "_precut_fill", {}).get(key)
+            center_point = Point(v.x_mm, v.y_mm)
+            if (
+                before is not None and before.covers(center_point)
+                and not self.fill[key].covers(center_point)
+            ):
+                # Crossing the synthetic antipad is permitted; crossing an old slot is not.
+                cells = rc + [s.start for s in sl]
+                x, y = grid.xy(*cells.T)
+                coords = np.empty((len(rc), 2, 2))
+                coords[:, 0, :] = (v.x_mm, v.y_mm)
+                coords[:, 1, :] = np.column_stack((x, y))
+                rc = rc[shp.covers(before, shp.linestrings(coords))]
         costs = np.maximum(0, d[tuple(rc.T)] - v.drill_mm / 2)
         return rc + [s.start for s in sl], costs
 
@@ -298,8 +390,12 @@ class CopperScene:
         if not seeds:
             return np.full(self.grid.shape, np.inf)
         rc, cost = zip(*seeds, strict=True)
+        mask = self.mask(key)
+        # A simple path visits at most N pixels, even through a labyrinth.
+        offsets = np.concatenate(cost)
+        bound = offsets.max() + math.sqrt(2) * self.grid.pixel_mm * np.count_nonzero(mask)
         return geodesic_distance_mm(
-            self.mask(key), np.vstack(rc), self.grid.pixel_mm, initial_offsets=np.concatenate(cost)
+            mask, np.vstack(rc), self.grid.pixel_mm, initial_offsets=offsets, limit_mm=bound
         )
 
 

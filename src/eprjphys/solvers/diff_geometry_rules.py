@@ -649,7 +649,32 @@ def _pad_on_layer(pad: Pad, layer: str) -> bool:
     return _layers_match(pad.layer, layer, wildcard_all=True)
 
 
-def _pad_geom(pad: Pad) -> Any:
+def _pad_geom(pad: Pad, layer: str | None = None) -> Any:
+    if pad.copper_polygons:
+        parts: list[Any] = []
+        layered = layer is not None and len({
+            getattr(p, "layer", pad.layer) for p in pad.copper_polygons
+        }) > 1
+        for item in pad.copper_polygons:
+            if layered and not _layers_match(
+                getattr(item, "layer", pad.layer), layer, wildcard_all=True
+            ):
+                continue
+            if hasattr(item, "exterior_mm"):
+                g = _copper_poly_geom(item)
+            elif isinstance(item, (list, tuple)) and len(item) >= 3:
+                poly = Polygon(item)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                g = None if poly.is_empty else poly
+            else:
+                g = None
+            if g is not None:
+                parts.append(g)
+        if parts:
+            return parts[0] if len(parts) == 1 else shapely.unary_union(parts)
+        if layered:
+            return Polygon()
     hw = 0.5 * max(float(pad.width_mm), 0.0)
     hh = 0.5 * max(float(pad.height_mm), 0.0)
     if hw > 1e-4 and hh > 1e-4:
@@ -2635,7 +2660,7 @@ def _check_hs_path_xtalk(
             lpads = pads_by_layer.get(layer, [])
             if not lpads:
                 continue
-            pad_geoms = [Point(p.x_mm, p.y_mm).buffer(_pad_radius(p)) for p in lpads]
+            pad_geoms = [_pad_geom(p) for p in lpads]
             pad_tree = STRtree(pad_geoms)
             for seg in segs:
                 if net_filter is not None and seg.net not in net_filter:
@@ -4560,13 +4585,15 @@ def _check_same_net_redundant_loop(
             for pg in pgs
         ]
         # Exclude segments submerged inside a same-net copper pour / teardrop polygon
-        segs = [
-            s
-            for s in _dedup_stroke_facets(raw_segs)
-            if not any(
-                pg.buffer(0.03).covers(LineString([s.start_mm, s.end_mm])) for pg in same_pours
-            )
-        ]
+        buffered = [pg.buffer(0.03) for pg in same_pours]
+        shapely.prepare(buffered)
+        segs = []
+        for s in _dedup_stroke_facets(raw_segs):
+            if buffered:
+                line = LineString([s.start_mm, s.end_mm])
+                if any(pg.covers(line) for pg in buffered):
+                    continue
+            segs.append(s)
         if len(segs) < 2:
             continue
 
@@ -4647,21 +4674,34 @@ def _check_same_net_redundant_loop(
 
         # Build planar topological graph (splitting segments at mid-segment T-junctions
         # and merging points that fall inside the same pad or via).
+        pad_index = STRtree(pad_geoms) if len(pad_geoms) > 16 else None
+        via_index = None
+        via_radius = 0.0
+        if len(net_vias) > 16:
+            via_index = STRtree([Point(v.x_mm, v.y_mm) for v in net_vias])
+            via_radius = max(0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08 for v in net_vias)
+
         def _canonical_node(
             pt: tuple[float, float],
             _pad_geoms: list[Any] = pad_geoms,
             _net_pads: list[Pad] = net_pads,
             _net_vias: list[Via] = net_vias,
+            _pads=pad_index, _vias=via_index, _radius=via_radius,
         ) -> tuple[str, float, float]:
             p_obj = Point(pt)
-            for idx_p, pg in enumerate(_pad_geoms):
-                if pg.covers(p_obj):
+            # Preserve the original first-match order, even for coincident lands.
+            for idx_p in (sorted(_pads.query(p_obj)) if _pads else range(len(_pad_geoms))):
+                if _pad_geoms[idx_p].covers(p_obj):
                     return (
                         f"pad_{idx_p}",
                         round(_net_pads[idx_p].x_mm, 3),
                         round(_net_pads[idx_p].y_mm, 3),
                     )
-            for idx_v, v in enumerate(_net_vias):
+            for idx_v in (
+                sorted(_vias.query(p_obj, predicate="dwithin", distance=_radius + 1e-12))
+                if _vias else range(len(_net_vias))
+            ):
+                v = _net_vias[idx_v]
                 if (
                     math.hypot(pt[0] - v.x_mm, pt[1] - v.y_mm)
                     <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08
@@ -4689,6 +4729,12 @@ def _check_same_net_redundant_loop(
             for pt in (s.start_mm, s.end_mm)
             if _pt_key(pt) not in internal_arc_keys
         ]
+        nearby = defaultdict(list)
+        if all_endpoints:
+            radii = [0.5 * seg.width_mm + 0.03 for seg in segs]
+            points = shapely.points(all_endpoints)
+            for ei, si in tree.query(points, predicate="dwithin", distance=max(radii)).T:
+                nearby[int(si)].append(int(ei))
         edges: list[
             tuple[tuple[str, float, float], tuple[str, float, float], float, tuple[float, float]]
         ] = []
@@ -4697,8 +4743,9 @@ def _check_same_net_redundant_loop(
             ux = (seg.end_mm[0] - seg.start_mm[0]) / slen
             uy = (seg.end_mm[1] - seg.start_mm[1]) / slen
             cuts: list[float] = [0.0, slen]
-            for ep in all_endpoints:
-                if float(lines[idx].distance(Point(ep))) <= 0.5 * seg.width_mm + 0.03:
+            for ei in nearby[idx]:
+                ep = all_endpoints[ei]
+                if lines[idx].distance(points[ei]) <= radii[idx]:
                     proj = (ep[0] - seg.start_mm[0]) * ux + (ep[1] - seg.start_mm[1]) * uy
                     if 0.04 < proj < slen - 0.04:
                         cuts.append(proj)
@@ -4894,12 +4941,19 @@ def _check_pad_bloat_without_taper(
 
     seen_pad_keys: set[tuple[str, str, str]] = set()
     for pad in smd_pads:
-        pad_min = min(float(pad.width_mm), float(pad.height_mm))
+        p_rect = _pad_geom(pad)
+        mrr = p_rect.minimum_rotated_rectangle
+        if isinstance(mrr, Polygon) and len(mrr.exterior.coords) >= 4:
+            mc = list(mrr.exterior.coords)
+            e0 = math.hypot(mc[1][0] - mc[0][0], mc[1][1] - mc[0][1])
+            e1 = math.hypot(mc[2][0] - mc[1][0], mc[2][1] - mc[1][1])
+            pad_min = max(min(e0, e1), 0.05)
+        else:
+            pad_min = min(float(pad.width_mm), float(pad.height_mm))
         w_limit = width_to_pad_ratio * pad_min
         candidates = traces_by_net.get(pad.net, [])
         if not candidates:
             continue
-        p_rect = _pad_geom(pad)
 
         for seg in candidates:
             if float(seg.width_mm) <= w_limit + 1e-6:
@@ -4935,12 +4989,19 @@ def _check_pad_bloat_without_taper(
             nx, ny = -uy, ux
 
             lateral_offset = abs((ep[0] - pad.x_mm) * nx + (ep[1] - pad.y_mm) * ny)
-            pad_half_perp = 0.5 * float(pad.width_mm) * abs(nx) + 0.5 * float(pad.height_mm) * abs(
-                ny
-            )
-            pad_half_para = 0.5 * float(pad.width_mm) * abs(ux) + 0.5 * float(pad.height_mm) * abs(
-                uy
-            )
+            if pad.copper_polygons and not p_rect.is_empty:
+                rc = shapely.get_coordinates(p_rect)
+                dx_c = rc[:, 0] - pad.x_mm
+                dy_c = rc[:, 1] - pad.y_mm
+                pad_half_perp = float(abs(dx_c * nx + dy_c * ny).max())
+                pad_half_para = float(abs(dx_c * ux + dy_c * uy).max())
+            else:
+                pad_half_perp = 0.5 * float(pad.width_mm) * abs(nx) + 0.5 * float(
+                    pad.height_mm
+                ) * abs(ny)
+                pad_half_para = 0.5 * float(pad.width_mm) * abs(ux) + 0.5 * float(
+                    pad.height_mm
+                ) * abs(uy)
             para_pos = (ep[0] - pad.x_mm) * ux + (ep[1] - pad.y_mm) * uy
 
             half_w = 0.5 * float(seg.width_mm)
@@ -5036,8 +5097,7 @@ def _check_return_ground_crowding(
     if not valid_pads:
         return []
 
-    pad_geoms = [_pad_geom(p) for p in valid_pads]
-    pad_tree = STRtree(pad_geoms)
+    trees_by_layer = {}
 
     best: dict[tuple[str, str, str], DiffGeometryFinding] = {}
     for seg in hs_traces:
@@ -5050,6 +5110,10 @@ def _check_return_ground_crowding(
         sline = LineString([seg.start_mm, seg.end_mm])
         search_d = req_clear + 0.5 * float(seg.width_mm)
 
+        if seg.layer not in trees_by_layer:
+            geoms = [_pad_geom(p, seg.layer) for p in valid_pads]
+            trees_by_layer[seg.layer] = (geoms, STRtree(geoms))
+        pad_geoms, pad_tree = trees_by_layer[seg.layer]
         for pidx in pad_tree.query(sline, predicate="dwithin", distance=search_d):
             pad = valid_pads[int(pidx)]
             if pad.refdes in own_refs:

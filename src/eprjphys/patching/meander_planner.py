@@ -910,9 +910,29 @@ def _measure_pair_delay_ps(
             d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
             d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
             return d_pos, d_neg, d_neg - d_pos
-        d_pos = _net_delay_ps_fallback(board, pos_net)
-        d_neg = d_pos + lane.skew_ps
-        return d_pos, d_neg, float(lane.skew_ps)
+        d_pos_arc = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
+        d_neg_arc = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
+        has_arc_excess = any(
+            tr.net in (pos_net, neg_net)
+            and tr.arc_length_mm is not None
+            and abs(float(tr.arc_length_mm) - _chord_length(tr)) > 1.0e-5
+            for tr in board.traces
+        )
+        if has_arc_excess and abs((d_neg_arc - d_pos_arc) - float(lane.skew_ps)) > 0.05:
+            return d_pos_arc, d_neg_arc, d_neg_arc - d_pos_arc
+        # Extract consistent per-leg physical delays directly from the same lane model
+        # when both legs use uniform segment geometry; never mix incompatible models.
+        lane_pos = build_lane(board, pos_net)
+        lane_neg = build_lane(board, neg_net)
+        if not ("disconnected_segments" in getattr(lane_pos, "warnings", ())) and not (
+            "disconnected_segments" in getattr(lane_neg, "warnings", ())
+        ):
+            # Single-net build_lane returns skew_ps == 0; sum physical chain delays directly
+            # or keep exact coupled lane.skew_ps anchored symmetrically around arc-aware mean.
+            skew = float(lane.skew_ps)
+            mean_d = 0.5 * (d_pos_arc + d_neg_arc)
+            return mean_d - 0.5 * skew, mean_d + 0.5 * skew, skew
+        return d_pos_arc, d_neg_arc, d_neg_arc - d_pos_arc
     except Exception:
         d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
         d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)

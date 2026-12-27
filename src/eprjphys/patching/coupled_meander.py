@@ -1480,7 +1480,7 @@ def _search_coupled_on_pair(
     polygons = [
         shp.Polygon(k.exterior_mm)
         for k in board.keepouts
-        if len(k.exterior_mm) >= 3 and _on_layer(pair_cand.layer, k.layer)
+        if k.blocks_tracks and len(k.exterior_mm) >= 3 and _on_layer(pair_cand.layer, k.layer)
     ]
     for polygon in polygons:
         shp.prepare(polygon)

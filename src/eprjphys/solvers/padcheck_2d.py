@@ -30,7 +30,7 @@ from shapely import LineString, Point, Polygon, STRtree, box
 from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.gate_findings import GateReport
-from eprjphys.core.ir import BoardGeometry, Component, Pad, TraceSegment, Via
+from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, Pad, TraceSegment, Via
 from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.core.units import MIL_TO_MM
@@ -239,13 +239,15 @@ def _pad_layers(pad: Pad, all_layers: list[str]) -> frozenset[str]:
 def _via_layers(via: Via, all_layers: list[str]) -> frozenset[str]:
     start = canonical_layer(via.start_layer)
     end = canonical_layer(via.end_layer)
-    if via.hole_type == "through" or start == "Multi-Layer" or end == "Multi-Layer":
+    if start == "Multi-Layer" or end == "Multi-Layer":
         return frozenset(all_layers)
     if start in all_layers and end in all_layers:
         i0 = all_layers.index(start)
         i1 = all_layers.index(end)
         lo, hi = min(i0, i1), max(i0, i1)
         return frozenset(all_layers[lo : hi + 1])
+    if via.hole_type == "through":
+        return frozenset(all_layers)
     return frozenset(all_layers)
 
 
@@ -387,6 +389,14 @@ class _TraceItem:
     trace: TraceSegment
     geom: BaseGeometry
     layer: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PolyItem:
+    idx: int
+    poly: CopperPolygon
+    geom: BaseGeometry
+    layers: frozenset[str]
 
 
 def _outer_sides_for_layers(layers: frozenset[str]) -> frozenset[str]:
@@ -544,11 +554,12 @@ def run_padcheck(
             )
         drill_geom = via_drill_polygon(via)
         if drill_geom is not None:
+            hole_layers = frozenset(all_layers) if via.hole_type == "through" and len(layers) == len(all_layers) else layers
             hole_items.append(
                 _HoleItem(
                     idx=len(hole_items),
                     geom=drill_geom,
-                    layers=layers,
+                    layers=hole_layers,
                     net=via.net,
                     refdes="",
                     pin="",
@@ -566,6 +577,14 @@ def run_padcheck(
             trace_items.append(
                 _TraceItem(idx=idx, trace=trace, geom=geom, layer=canonical_layer(trace.layer))
             )
+
+    poly_items: list[_PolyItem] = []
+    for idx, cpoly in enumerate(checked(board.polygons)):
+        geom = _valid_polygon(cpoly.exterior_mm, cpoly.holes_mm)
+        if geom is not None:
+            canon = canonical_layer(cpoly.layer)
+            p_layers = frozenset(all_layers) if canon == "Multi-Layer" else frozenset({canon})
+            poly_items.append(_PolyItem(idx=idx, poly=cpoly, geom=geom, layers=p_layers))
 
     gate_step("model", "clearance")
     # 2. Pad-to-Pad checks (SAME_NET_OVERLAP, SAME_NET_GAP, SHORT, INTRA)
@@ -1148,6 +1167,15 @@ def run_padcheck(
                     nets=(h.net,) if h.net else (),
                     layer="Multi-Layer",
                 )
+            for cp in checked(poly_items):
+                _check_outline(
+                    cp.geom,
+                    is_hole=False,
+                    label=f"Copper polygon ({cp.poly.net or 'unnetted'})",
+                    refs=(),
+                    nets=(cp.poly.net,) if cp.poly.net else (),
+                    layer=sorted(cp.layers)[0] if cp.layers else "Multi-Layer",
+                )
 
     gate_step("outline", "routing")
     # 8. Track clearance checks (TRACK_CLEAR: track-track, track-pad, track-via)
@@ -1314,6 +1342,163 @@ def run_padcheck(
                                     "clearance_mm": dist,
                                     "threshold_mm": cfg["track_clear_warn_mm"],
                                     "pair_kind": "track_via",
+                                },
+                            )
+
+    # 9. Copper polygon diff-net clearance checks (SHORT / PAD_VIA / TRACK_CLEAR / POUR_CLEAR)
+    if poly_items:
+        polys_by_layer: dict[str, list[_PolyItem]] = defaultdict(list)
+        for cp in checked(poly_items):
+            for lname in cp.layers:
+                polys_by_layer[lname].append(cp)
+        p_by_ly: dict[str, list[_PadItem]] = defaultdict(list)
+        for p in checked(pad_items):
+            for lname in p.layers:
+                p_by_ly[lname].append(p)
+        v_by_ly: dict[str, list[_ViaItem]] = defaultdict(list)
+        for v in checked(via_items):
+            for lname in v.layers:
+                v_by_ly[lname].append(v)
+        t_by_ly: dict[str, list[_TraceItem]] = defaultdict(list)
+        for t in checked(trace_items):
+            t_by_ly[t.layer].append(t)
+
+        poly_margin = max(
+            cfg["short_error_mm"],
+            cfg["short_warn_mm"],
+            cfg["pad_via_error_mm"],
+            cfg["track_clear_error_mm"],
+            cfg["track_clear_warn_mm"],
+        ) + 1e-4
+
+        for layer, lpolys in sorted(polys_by_layer.items()):
+            p_geoms = [cp.geom for cp in lpolys]
+            p_windows = clearance_windows(p_geoms, poly_margin)
+
+            if len(lpolys) >= 2:
+                cp_tree = STRtree(p_geoms)
+                for i, ca in enumerate(checked(lpolys)):
+                    for j in cp_tree.query(p_windows[i]):
+                        j = int(j)
+                        if j <= i:
+                            continue
+                        cb = lpolys[j]
+                        if are_same_assigned_net(ca.poly.net, cb.poly.net):
+                            continue
+                        dist = float(ca.geom.distance(cb.geom))
+                        if dist < cfg["short_error_mm"] - _EPS:
+                            overlap_area = (
+                                float(ca.geom.intersection(cb.geom).area) if dist <= _EPS else 0.0
+                            )
+                            report.error(
+                                "SHORT",
+                                (
+                                    f"Diff-net copper polygons ({ca.poly.net or 'unnetted'} / "
+                                    f"{cb.poly.net or 'unnetted'}) on {layer} have clearance "
+                                    f"{dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
+                                ),
+                                fix="Rebuild copper pours or increase polygon clearance.",
+                                nets=tuple(sorted({n for n in (ca.poly.net, cb.poly.net) if n})),
+                                layer=layer,
+                                at_mm=_midpoint(ca.geom, cb.geom),
+                                metrics={
+                                    "clearance_mm": dist,
+                                    "threshold_mm": cfg["short_error_mm"],
+                                    "overlap_area_mm2": overlap_area,
+                                    "pair_kind": "pour_pour",
+                                },
+                            )
+
+            lpads = p_by_ly.get(layer, [])
+            if lpads:
+                lp_tree = STRtree([p.geom for p in lpads])
+                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
+                    for pi in lp_tree.query(win):
+                        p = lpads[int(pi)]
+                        if are_same_assigned_net(ca.poly.net, p.pad.net):
+                            continue
+                        dist = float(ca.geom.distance(p.geom))
+                        if dist < cfg["short_error_mm"] - _EPS:
+                            overlap_area = (
+                                float(ca.geom.intersection(p.geom).area) if dist <= _EPS else 0.0
+                            )
+                            report.error(
+                                "SHORT",
+                                (
+                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                                    f"{dist:.4f} mm from diff-net pad {p.pad.refdes}.{p.pad.pin} "
+                                    f"on {layer} (< {cfg['short_error_mm']:.4f} mm)."
+                                ),
+                                fix="Rebuild copper pour or clear polygon away from diff-net pad.",
+                                refdes=(p.pad.refdes,) if p.pad.refdes else (),
+                                nets=tuple(sorted({n for n in (ca.poly.net, p.pad.net) if n})),
+                                layer=layer,
+                                at_mm=_midpoint(ca.geom, p.geom),
+                                metrics={
+                                    "clearance_mm": dist,
+                                    "threshold_mm": cfg["short_error_mm"],
+                                    "overlap_area_mm2": overlap_area,
+                                    "pair_kind": "pour_pad",
+                                },
+                            )
+
+            lvias = v_by_ly.get(layer, [])
+            if lvias:
+                lv_tree = STRtree([v.geom for v in lvias])
+                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
+                    for vi in lv_tree.query(win):
+                        v = lvias[int(vi)]
+                        if are_same_assigned_net(ca.poly.net, v.via.net):
+                            continue
+                        dist = float(ca.geom.distance(v.geom))
+                        if dist < cfg["pad_via_error_mm"] - _EPS:
+                            overlap_area = (
+                                float(ca.geom.intersection(v.geom).area) if dist <= _EPS else 0.0
+                            )
+                            report.error(
+                                "PAD_VIA",
+                                (
+                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                                    f"{dist:.4f} mm from diff-net via on {layer} "
+                                    f"(< {cfg['pad_via_error_mm']:.4f} mm)."
+                                ),
+                                fix="Rebuild copper pour around diff-net via antipad.",
+                                nets=tuple(sorted({n for n in (ca.poly.net, v.via.net) if n})),
+                                layer=layer,
+                                at_mm=_midpoint(ca.geom, v.geom),
+                                metrics={
+                                    "clearance_mm": dist,
+                                    "threshold_mm": cfg["pad_via_error_mm"],
+                                    "overlap_area_mm2": overlap_area,
+                                    "pair_kind": "pour_via",
+                                },
+                            )
+
+            ltraces = t_by_ly.get(layer, [])
+            if ltraces:
+                lt_tree = STRtree([t.geom for t in ltraces])
+                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
+                    for ti in lt_tree.query(win):
+                        ta = ltraces[int(ti)]
+                        if are_same_assigned_net(ca.poly.net, ta.trace.net):
+                            continue
+                        dist = float(ca.geom.distance(ta.geom))
+                        if dist < cfg["track_clear_error_mm"] - _EPS:
+                            report.error(
+                                "TRACK_CLEAR",
+                                (
+                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                                    f"{dist:.4f} mm from diff-net track ({ta.trace.net or 'unnetted'}) "
+                                    f"on {layer} (< {cfg['track_clear_error_mm']:.4f} mm)."
+                                ),
+                                fix="Rebuild copper pour or clear polygon away from diff-net track.",
+                                nets=tuple(sorted({n for n in (ca.poly.net, ta.trace.net) if n})),
+                                layer=layer,
+                                at_mm=_midpoint(ca.geom, ta.geom),
+                                metrics={
+                                    "clearance_mm": dist,
+                                    "threshold_mm": cfg["track_clear_error_mm"],
+                                    "pair_kind": "pour_track",
                                 },
                             )
 
