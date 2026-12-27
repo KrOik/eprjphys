@@ -73,7 +73,9 @@ def demo_analysis(
 
         def load_marked_board(*args: Any, **kwargs: Any) -> Any:
             board = load(*args, **kwargs)
-            board.nets[high_speed_net] = replace(board.nets[high_speed_net], is_high_speed=True)
+            board.nets[high_speed_net] = replace(
+                board.nets[high_speed_net], is_high_speed=True, high_speed_inferred=False
+            )
             return board
 
         monkeypatch.setattr(http_bridge, "load_jlc_board", load_marked_board)
@@ -165,8 +167,12 @@ def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -
     assert status == 200, what_if
     assert not what_if["skipped_patches"]
     assert what_if["injected_vias_count"] == 1
-    assert what_if["before"]["split_crossings_count"] == 101
-    assert what_if["after"]["split_crossings_count"] == 100
+    # HTTP reports groups of crossings within the default 3 mm radius.
+    # The same single transition must disappear from the grouped report.
+    before_count = what_if["before"]["split_crossings_count"]
+    assert before_count == analysis["summary"]["split_crossings_count"]
+    assert before_count == 16
+    assert what_if["after"]["split_crossings_count"] == 15
 
 
 def test_builtin_sample_rejects_unknown_sample_name(tmp_path: Path, monkeypatch: Any) -> None:
