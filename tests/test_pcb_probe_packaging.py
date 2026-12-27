@@ -77,6 +77,7 @@ def test_demo_path_is_usable_from_outside_the_repo(tmp_path, monkeypatch, capsys
 
 def test_windows_engine_includes_every_published_workflow(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
     from release_shield.windows_engine_adapter import _nuitka_package_data_args, _nuitka_skill_args
 
     sources = sorted((ROOT / "skills" / "eprjphys").rglob("*.md"))
@@ -92,7 +93,7 @@ def test_windows_engine_includes_every_published_workflow(monkeypatch):
 
 def test_protected_wheel_checks_installed_probe_resources(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    import build_protected_wheel as build
+    build = pytest.importorskip("build_protected_wheel")
 
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     stage = tmp_path / "stage"

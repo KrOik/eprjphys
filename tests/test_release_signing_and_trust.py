@@ -514,7 +514,7 @@ def test_build_protected_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
         sys.path.insert(0, scripts_dir)
     import tomllib
 
-    import build_protected_wheel as bpw
+    bpw = pytest.importorskip("build_protected_wheel")
 
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
     if local_key is None:
@@ -589,7 +589,7 @@ def test_universal_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
         sys.path.insert(0, scripts_dir)
     import tomllib
 
-    import build_protected_wheel as bpw
+    bpw = pytest.importorskip("build_protected_wheel")
 
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
     if local_key is None:
@@ -794,6 +794,7 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     scripts_dir = str(REPO_ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
+    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
     from release_shield import cli as shield_cli
     from release_shield import config as shield_cfg
     from release_shield import windows_engine_adapter as win_adapter

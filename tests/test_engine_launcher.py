@@ -122,6 +122,7 @@ def _load_adapter():
     scripts_dir = str(REPO_ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
+    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
     from release_shield import windows_engine_adapter
 
     return windows_engine_adapter

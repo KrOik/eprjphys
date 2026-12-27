@@ -598,7 +598,8 @@ def test_ci_pipeline_tapeout_signoff_skips_native_drc_gracefully(
             note="not_found_on_path",
         ),
     )
-    res = run_ci_pipeline(MINI_2LAYER, target="tapeout-signoff")
+    # Packed .epro2 boards skip DRC before CLI discovery. Use a project to test missing CLI.
+    res = run_ci_pipeline(MINI_4LAYER, target="tapeout-signoff")
     assert res["exit_code"] == 0
     stages = {s["name"]: s for s in res["stages"]}
     assert stages["native_drc"]["status"] == "skipped"
