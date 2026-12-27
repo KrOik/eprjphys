@@ -51,18 +51,23 @@ def parse_engineering_value(raw: object) -> float | None:
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        value = float(raw)
+        try:
+            value = float(raw)
+        except OverflowError:
+            return None
         return value if math.isfinite(value) else None
     text = str(raw).strip()
     if not text:
         return None
     short = _SHORTHAND_RE.match(text)
     if short:
-        return float(f"{short.group(1)}.{short.group(3)}") * _SCALE[short.group(2)]
-    match = _PLAIN_RE.match(text)
-    if not match:
-        return None
-    return float(match.group(1)) * _SCALE[match.group(2) or ""]
+        value = float(f"{short.group(1)}.{short.group(3)}") * _SCALE[short.group(2)]
+    else:
+        match = _PLAIN_RE.match(text)
+        if not match:
+            return None
+        value = float(match.group(1)) * _SCALE[match.group(2) or ""]
+    return value if math.isfinite(value) else None
 
 
 __all__ = ["parse_engineering_value"]

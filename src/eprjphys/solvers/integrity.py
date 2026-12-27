@@ -1026,6 +1026,10 @@ def analyze(board, action, intent=None, config=None):
         ]
         delta = min(row["delta_mv"] for row in pins)
         upper = max(row["delta_mv"] for row in pins)
+        sgn = -1.0 if reg.voltage_v < 0 else 1.0
+        mag_deltas = [sgn * row["delta_mv"] for row in pins]
+        mag_low = min(mag_deltas)
+        mag_high = max(mag_deltas)
         valid = confirmed and all(row["status"] != "VRM_OUT_OF_REGULATION" for row in pins)
         _track("pdn_ac")
         try:
@@ -1072,8 +1076,8 @@ def analyze(board, action, intent=None, config=None):
             _track("pdn_transient")
             if accuracy is not None and total:
                 target, upper_f = smith_target(
-                    [total[0], total[1] - (upper - delta)],
-                    delta,
+                    [total[0], total[1] - (mag_high - mag_low)],
+                    mag_low,
                     accuracy,
                     load.load_step.step_a,
                     load.load_step.slew_a_per_us,
@@ -1128,7 +1132,8 @@ def analyze(board, action, intent=None, config=None):
             )
         if valid and "transient" in profile:
             key = "pdn_transient_undershoot_mv"
-            metrics[key] = max(metrics.get(key, 0), profile["transient"][mode]["undershoot_mv"])
+            under_field = "overshoot_mv" if reg.voltage_v < 0 else "undershoot_mv"
+            metrics[key] = max(metrics.get(key, 0), profile["transient"][mode][under_field])
         if action == "margins":
             _track("tolerance_stack")
             ripple = _ripple(noise, profile, cfg, load)

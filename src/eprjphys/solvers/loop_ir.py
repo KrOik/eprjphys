@@ -185,6 +185,7 @@ def solve_loop_ir_from_board(
     board: BoardGeometry,
     net: str,
     *,
+    discretization=None,
     gnd_net: str | None = None,
     intent: PowerIntent | None = None,
     sources: Sequence[TerminalSpec] | None = None,
@@ -265,8 +266,18 @@ def solve_loop_ir_from_board(
     )
 
     # 1. Solve Power rail forward path.
+    def grid_for(rail, dx, dy):
+        if (discretization is not None and dx == dy == discretization.requested_dx_mm
+                and bounds_mm is None and auto_coarsen and subtract_foreign_via_antipads
+                and antipad_clearance_mm == 0.1 and default_board_thickness_mm == 1.6
+                and max_grid_cells == discretization.max_grid_cells):
+            discretization.check_board(board)
+            return discretization.power_grid(rail, False)
+        return None
+
     power_res = solve_dc_ir_from_board(
         board=board,
+        discretization=grid_for(net, dx_mm, dy_mm),
         net=net,
         sources=resolved_pwr_src,
         sinks=resolved_pwr_snk,
@@ -467,6 +478,7 @@ def solve_loop_ir_from_board(
     # Use the same grid spacing/auto_coarsen as power rail for consistent resolution.
     gnd_res = solve_dc_ir_from_board(
         board=board,
+        discretization=grid_for(resolved_gnd_net, power_res.dx_mm, power_res.dy_mm),
         net=resolved_gnd_net,
         sources=resolved_gnd_src,
         sinks=resolved_gnd_snk,
@@ -498,11 +510,12 @@ def solve_loop_ir_from_board(
 
     # 4. Assemble per-component loop voltage drops & effective supply voltages.
     v_nom = power_res.reference_voltage_v
+    sgn = -1.0 if v_nom < 0.0 else 1.0
     component_drops: list[ComponentLoopDrop] = []
     for ref in sorted(active_comp_currents):
         i_ref = active_comp_currents[ref]
         pwr_drop_mv = power_res.component_ir_drops_mv.get(ref, power_res.sink_avg_ir_drop_v * 1.0e3)
-        pwr_v = v_nom - pwr_drop_mv * 1.0e-3
+        pwr_v = v_nom - sgn * pwr_drop_mv * 1.0e-3
 
         gnd_t_names = comp_to_gnd_term_names.get(ref, [])
         gnd_vs = [
@@ -514,7 +527,7 @@ def solve_loop_ir_from_board(
             float(np.mean(gnd_vs)) * 1.0e3 if gnd_vs else gnd_res.sink_avg_ir_drop_v * 1.0e3
         )
         loop_drop_c = pwr_drop_mv + gnd_bounce_mv_c
-        v_eff = v_nom - loop_drop_c * 1.0e-3
+        v_eff = v_nom - sgn * loop_drop_c * 1.0e-3
         component_drops.append(
             ComponentLoopDrop(
                 refdes=ref,
@@ -541,7 +554,7 @@ def solve_loop_ir_from_board(
         worst_ref: str | None = worst_comp.refdes
     else:
         loop_drop_mv = power_drop_mv + gnd_bounce_mv
-        worst_v_eff = v_nom - loop_drop_mv * 1.0e-3
+        worst_v_eff = v_nom - sgn * loop_drop_mv * 1.0e-3
         worst_ref = None
 
     power_via_check = check_via_currents(power_res.via_currents, ambient_temp_c=ambient_temp_c)

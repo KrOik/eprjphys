@@ -464,6 +464,8 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
             target = nominal[load.net]
             actual = v[i] - v[g]
             delta = (actual - target) * 1e3
+            sgn = -1.0 if target < 0 else 1.0
+            mag_delta = sgn * delta
             rail = intent.get_rail(load.net)
             load_confirmed = bool(load.confirmed and tree_confirmed)
             if abs(delta) > (rail.max_ir_drop_mv if rail else 50):
@@ -481,8 +483,8 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
                     voltage_v=actual,
                     nominal_v=target,
                     delta_mv=delta,
-                    drop_mv=max(0, -delta),
-                    boost_mv=max(0, delta),
+                    drop_mv=max(0.0, -mag_delta),
+                    boost_mv=max(0.0, mag_delta),
                     confirmed=load_confirmed,
                     trial=not load_confirmed,
                     status="VRM_OUT_OF_REGULATION" if load.net in failed else status,

@@ -1218,8 +1218,21 @@ def evaluate_whatif_local_roi(
     dy_mm = float(getattr(before_ir, "dy_mm", dx_mm) or dx_mm)
     cell_pitch = max(dx_mm, dy_mm, 0.05)
 
-    bt = getattr(before_coupled, "temp_map_c", None) if before_coupled is not None else None
-    at = getattr(after_coupled, "temp_map_c", None) if after_coupled is not None else None
+    def _extract_coupled_temp_map(coupled_obj: Any) -> Any:
+        if coupled_obj is None:
+            return None
+        direct = getattr(coupled_obj, "temp_map_c", None)
+        if direct is not None:
+            return direct
+        th_res = getattr(coupled_obj, "thermal_result", None)
+        if th_res is not None:
+            t_arr = getattr(th_res, "temperature_c", None)
+            if t_arr is not None:
+                return t_arr
+        return getattr(coupled_obj, "temperature_c", None)
+
+    bt = _extract_coupled_temp_map(before_coupled)
+    at = _extract_coupled_temp_map(after_coupled)
     bt_arr = np.asarray(bt, dtype=np.float64) if bt is not None else None
     at_arr = np.asarray(at, dtype=np.float64) if at is not None else None
 

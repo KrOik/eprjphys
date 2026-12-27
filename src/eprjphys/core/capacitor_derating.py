@@ -105,22 +105,34 @@ def capacitor_frequency_curve(
 ) -> dict:
     """Evaluate MLCC impedance and apparent/intrinsic capacitance vs frequency."""
     f = np.asarray(freqs_hz, dtype=float)
+    finite_parts = all(math.isfinite(v) for v in (effective_f, esl_h, esr_ohm))
+    if not finite_parts or not np.all(np.isfinite(f)):
+        raise ValueError("Capacitance, frequencies and parasitics must be finite")
     if effective_f <= 0 or esl_h < 0 or esr_ohm < 0 or np.any(f <= 0):
         raise ValueError("Specify positive capacitance/frequencies and nonnegative ESR/ESL")
     key = (dielectric or "unknown").strip().upper().replace("NP0", "C0G").replace("NPO", "C0G")
     decay = _DEFAULT_DIELECTRICS.get(key, (0.0, 0.0, 1.0, 1.0, 0.0))[4]
-    decades_above_1khz = np.maximum(0.0, np.log10(f / 1.0e3))
-    c_intrinsic = effective_f * np.maximum(0.5, 1.0 - decay * decades_above_1khz)
-    w = 2.0 * np.pi * f
-    z = esr_ohm + 1j * (w * esl_h - 1.0 / (w * c_intrinsic))
-    c_apparent = np.where(z.imag < 0.0, -1.0 / np.where(z.imag < 0.0, w * z.imag, -1.0), 0.0)
-    srf_hz = 1.0 / (2.0 * math.pi * math.sqrt(effective_f * esl_h)) if esl_h > 0 else None
+    try:
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            decades_above_1khz = np.maximum(0.0, np.log10(f) - 3.0)
+            c_intrinsic = effective_f * np.maximum(0.5, 1.0 - decay * decades_above_1khz)
+            w = 2.0 * np.pi * f
+            reactance = w * esl_h - (1.0 / w) / c_intrinsic
+            impedance = np.hypot(esr_ohm, reactance)
+            c_apparent = np.divide(
+                -1.0 / w, reactance, out=np.zeros_like(reactance), where=reactance < 0.0
+            )
+    except FloatingPointError as exc:
+        raise ValueError("Capacitor frequency curve exceeds the numeric range") from exc
+    srf_hz = (0.5 / math.pi) / math.sqrt(effective_f) / math.sqrt(esl_h) if esl_h else None
+    if srf_hz is not None and not math.isfinite(srf_hz):
+        raise ValueError("Resonance frequency exceeds the numeric range")
     return dict(
         frequency_hz=f.tolist(),
         intrinsic_c_f=c_intrinsic.tolist(),
         apparent_c_f=c_apparent.tolist(),
-        impedance_ohm=np.abs(z).tolist(),
-        reactance_ohm=z.imag.tolist(),
+        impedance_ohm=impedance.tolist(),
+        reactance_ohm=reactance.tolist(),
         srf_hz=srf_hz,
     )
 
@@ -223,6 +235,7 @@ def resolve_capacitor_derating(
 
         spec = CapacitorModelSpec.from_dict(model_spec)
         explicit_rating = None
+        pkg = ""
         if comp is not None:
             _, explicit_rating, pkg = capacitor_properties(comp)
             if abs(float(voltage_v)) > 0.0 and spec.rated_v is not None:
@@ -246,7 +259,7 @@ def resolve_capacitor_derating(
             out = _derate_non_mlcc_spec(spec, voltage_v, temperature_c)
             out["rating_source"] = rating_src
             return out
-        out = spec.derate(voltage_v, temperature_c)
+        out = spec.derate(voltage_v, temperature_c, package=pkg)
         out.setdefault("nominal_f", float(spec.nominal_f))
         out.setdefault("source", "model")
         out.setdefault("overvoltage", bool(out.get("outside_rating")))

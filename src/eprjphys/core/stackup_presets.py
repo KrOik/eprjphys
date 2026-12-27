@@ -1697,6 +1697,23 @@ def _is_generic_fallback_stackup(
     return len(copper_layers) >= 4 and all_generic_mat and all_uniform_02
 
 
+def _inter_copper_dielectric_spans_mm(ordered: list[StackupLayer]) -> list[float]:
+    """Sum consecutive dielectric layers located between adjacent copper layers."""
+    cu_positions = [idx for idx, layer in enumerate(ordered) if layer.kind == "copper"]
+    if len(cu_positions) < 2:
+        return [layer.thickness_m * 1.0e3 for layer in ordered if layer.kind == "dielectric"]
+    spans: list[float] = []
+    for left, right in zip(cu_positions, cu_positions[1:], strict=False):
+        span_mm = sum(
+            layer.thickness_m * 1.0e3
+            for layer in ordered[left + 1 : right]
+            if layer.kind == "dielectric"
+        )
+        if span_mm > 0.0:
+            spans.append(span_mm)
+    return spans
+
+
 def _closeness(actual: float, target: float, scale: float) -> float:
     """Return smooth 0..1 closeness score that drops linearly over ``scale``."""
     if scale <= 0.0:
@@ -1833,7 +1850,12 @@ def detect_stackup_preset(board: BoardGeometry) -> StackupDetectionResult:
 
     substrate_hint = _extract_substrate_hint(ordered)
     prepreg_hint = _extract_prepreg_hint(dielectric_layers)
-    outer_diel_mm = dielectric_layers[0].thickness_m * 1.0e3 if dielectric_layers else None
+    inter_copper_spans_mm = _inter_copper_dielectric_spans_mm(ordered)
+    outer_diel_mm = (
+        inter_copper_spans_mm[0]
+        if inter_copper_spans_mm
+        else (dielectric_layers[0].thickness_m * 1.0e3 if dielectric_layers else None)
+    )
     diel_profile_mm = [d.thickness_m * 1.0e3 for d in dielectric_layers]
     default_id = _DEFAULT_PRESET_BY_LAYERS.get(n_cu)
 
@@ -1899,11 +1921,20 @@ def detect_stackup_preset(board: BoardGeometry) -> StackupDetectionResult:
 
             # Full dielectric vector profile similarity when lengths match (weight 0.10)
             preset_diels = [d.thickness_m * 1.0e3 for d in preset.dielectric_layers()]
-            if len(diel_profile_mm) == len(preset_diels) and preset_diels:
+            profile_vec = (
+                diel_profile_mm
+                if len(diel_profile_mm) == len(preset_diels)
+                else (
+                    inter_copper_spans_mm
+                    if len(inter_copper_spans_mm) == len(preset_diels)
+                    else []
+                )
+            )
+            if profile_vec and preset_diels:
                 weight_sum += 0.10
                 mean_rel_err = sum(
                     abs(a - b) / max(b, 0.05)
-                    for a, b in zip(diel_profile_mm, preset_diels, strict=True)
+                    for a, b in zip(profile_vec, preset_diels, strict=True)
                 ) / len(preset_diels)
                 prof_score = max(0.0, 1.0 - mean_rel_err)
                 score_sum += 0.10 * prof_score

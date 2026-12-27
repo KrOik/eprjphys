@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -107,13 +108,120 @@ def hydrate_texts(files, base=None, trust_imported=False):
         }:
             raise ValueError("Unrecognized power tree schema")
         for key in ("loads", "regulators", "rails", "devices", "series_links"):
-
-            def identity(row):
-                return row.get("refdes"), row.get("net", row.get("output_net"))
-
-            items = {identity(x): x for x in data.get(key, [])}
-            for row in raw.get(key, []):
-                tag = identity(row)
-                items[tag] = {**items.get(tag, {}), **row, "confirmed": trust_imported}
-            data[key] = list(items.values())
+            _merge_intent_table(data, key, raw.get(key, []), trust_imported=trust_imported)
     return power_intent_from_dict(data)
+
+
+def _load_pins_signature(row: dict[str, Any]) -> tuple[Any, ...]:
+    pgs = row.get("pin_groups") or ()
+    sig: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    for pg in pgs:
+        if isinstance(pg, dict):
+            pins = tuple(sorted(str(p) for p in (pg.get("pins") or ())))
+            gpins = tuple(sorted(str(p) for p in (pg.get("ground_pins") or ())))
+        else:
+            pins = tuple(sorted(str(p) for p in getattr(pg, "pins", ())))
+            gpins = tuple(sorted(str(p) for p in getattr(pg, "ground_pins", ())))
+        sig.append((pins, gpins))
+    if sig:
+        # Input row/group order is not part of the electrical identity.
+        return tuple(sorted(sig))
+    if row.get("pins"):
+        return (tuple(sorted(str(p) for p in row["pins"])),)
+    return ()
+
+
+def _normalize_table_row(key: str, row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    if key == "regulators":
+        if "net" in out and not out.get("output_net"):
+            out["output_net"] = out.pop("net")
+        if "voltage" in out and "voltage_v" not in out:
+            out["voltage_v"] = out.pop("voltage")
+    elif key == "series_links":
+        in_net = out.get("input_net")
+        if in_net is None or not str(in_net).strip():
+            in_net = out.get("net_a")
+        out_net = out.get("output_net")
+        if out_net is None or not str(out_net).strip():
+            out_net = out.get("net_b")
+        if in_net is not None:
+            out["input_net"] = str(in_net).strip()
+        if out_net is not None:
+            out["output_net"] = str(out_net).strip()
+        out.pop("net_a", None)
+        out.pop("net_b", None)
+        if out.get("resistance_ohm") is None:
+            if out.get("dcr_ohm") is not None:
+                out["resistance_ohm"] = float(out.pop("dcr_ohm"))
+            elif out.get("r_mohm") is not None:
+                out["resistance_ohm"] = float(out.pop("r_mohm")) * 1.0e-3
+        else:
+            out.pop("dcr_ohm", None)
+            out.pop("r_mohm", None)
+        if out.get("esl_h") is None:
+            if out.get("esl_nh") is not None:
+                out["esl_h"] = float(out.pop("esl_nh")) * 1.0e-9
+        else:
+            out.pop("esl_nh", None)
+    return out
+
+
+def _base_row_identity(key: str, row: dict[str, Any]) -> tuple[Any, ...]:
+    ref = str(row.get("refdes") or "").strip()
+    if key == "rails":
+        return (str(row.get("net") or "").strip(),)
+    if key == "devices":
+        return (ref,)
+    if key == "regulators":
+        return (ref, str(row.get("output_net") or row.get("net") or "").strip())
+    if key == "series_links":
+        in_net = str(row.get("input_net") or row.get("net_a") or "").strip()
+        out_net = str(row.get("output_net") or row.get("net_b") or "").strip()
+        pins_sig = (
+            tuple(str(p) for p in (row.get("pins") or ())),
+            str(row.get("pin_a") or "").strip(),
+            str(row.get("pin_b") or "").strip(),
+        )
+        return (ref, in_net, out_net, pins_sig)
+    # key == "loads"
+    net = str(row.get("net") or "").strip()
+    gnd = str(row.get("ground_net") or "GND").strip()
+    return (ref, net, gnd, _load_pins_signature(row))
+
+
+def _merge_intent_table(
+    data: dict[str, Any],
+    key: str,
+    incoming_rows: list[dict[str, Any]],
+    *,
+    trust_imported: bool,
+) -> None:
+    if not incoming_rows and key not in data:
+        return
+    items: dict[tuple[Any, ...], dict[str, Any]] = {}
+    prior_counts: dict[tuple[Any, ...], int] = {}
+    for existing in data.get(key, []):
+        norm = _normalize_table_row(key, existing)
+        base = _base_row_identity(key, norm)
+        occ = prior_counts.get(base, 0)
+        prior_counts[base] = occ + 1
+        items[(*base, occ)] = norm
+
+    doc_counts: dict[tuple[Any, ...], int] = {}
+    for raw_row in incoming_rows:
+        norm = _normalize_table_row(key, raw_row)
+        base = _base_row_identity(key, norm)
+        occ = doc_counts.get(base, 0)
+        doc_counts[base] = occ + 1
+        tag = (*base, occ)
+        items[tag] = {**items.get(tag, {}), **norm, "confirmed": trust_imported}
+
+    # If an overlay document provides fewer rows for a base key than prior docs had,
+    # prune stale higher-index occurrences from prior docs for that base key.
+    for base, count in doc_counts.items():
+        old_total = prior_counts.get(base, 0)
+        for stale_occ in range(count, old_total):
+            items.pop((*base, stale_occ), None)
+
+    data[key] = list(items.values())

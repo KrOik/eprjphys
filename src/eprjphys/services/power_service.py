@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.adapters import load_board
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
 from eprjphys.core.telemetry import get_telemetry_tracker

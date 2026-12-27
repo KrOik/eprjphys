@@ -1152,6 +1152,7 @@ def extract_board_topology(
     intent: PowerIntent | None = None,
     *,
     decap_proximity_mm: float = DEFAULT_DECAP_PROXIMITY_MM,
+    include_hash: bool = True,
 ) -> BoardTopology:
     decap_proximity_mm = validate_decap_proximity_mm(decap_proximity_mm)
     parts = fuse_parts(pinout, board)
@@ -1235,4 +1236,6 @@ def extract_board_topology(
         pinout.parse_warnings,
         decap_proximity_mm=decap_proximity_mm,
     )
+    if not include_hash:
+        return topo
     return replace(topo, content_hash=hashlib.sha256(_json(topo).encode()).hexdigest())

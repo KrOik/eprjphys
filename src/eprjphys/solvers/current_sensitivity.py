@@ -262,23 +262,26 @@ def _unit_columns(matrix, loads, columns, cache):
             yield j, rhs[:, col], fields[:, col]
 
 
-def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float) -> Response:
+def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float, *, discretization=None) -> Response:
     """Factor once and stream each unit right-hand side (never a dense n×n inverse).
 
     Use voltage *loss* as the unknown, so every source is at zero. B uses the same
     pad-area weights for injection and measurement; Bᵀ A⁻¹ B must be reciprocal.
     In addition to the energy-conjugate port value retain every pad's drop.
     """
-    layers, barrels = build_board_layer_specs(board, net)
-    mesh = CopperMesh.from_specs(
-        layers,
-        barrels,
-        dx_mm=pitch_mm,
-        dy_mm=pitch_mm,
-        use_cut_cells=True,
-        auto_coarsen=True,
-        max_grid_cells=spec.max_grid_cells,
-    )
+    if discretization is not None:
+        mesh = discretization.power_grid(net, False).copper(net)
+    else:
+        layers, barrels = build_board_layer_specs(board, net)
+        mesh = CopperMesh.from_specs(
+            layers,
+            barrels,
+            dx_mm=pitch_mm,
+            dy_mm=pitch_mm,
+            use_cut_cells=True,
+            auto_coarsen=True,
+            max_grid_cells=spec.max_grid_cells,
+        )
     present = {p.refdes for p in board.pads_on_net(net)}
     if not spec.sources or set(spec.sources) - present:
         raise ValueError("missing_source")

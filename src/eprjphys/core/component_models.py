@@ -8,7 +8,9 @@ from typing import Any
 import numpy as np
 import yaml
 
+from .ir import Component
 from .ota_registry import get_ota_domain
+from .passive_fields import _assumed_mlcc_rating_v, bias_factor, capacitor_fields
 
 
 @dataclass(slots=True)
@@ -81,7 +83,7 @@ class CapacitorModelSpec:
     temperature_curve: list[list[float]] = field(default_factory=list)
     aging_pct_decade: float | None = None
     hours: float = 1
-    kappa_rated: float = 1
+    kappa_rated: float | None = None
     spice: str | None = None
     part: str | None = None
 
@@ -93,8 +95,14 @@ class CapacitorModelSpec:
             raise TypeError(f"Expected CapacitorModelSpec or mapping, got {type(raw).__name__}")
         return cls(**normalize_capacitor_model_dict(raw))
 
-    def derate(self, voltage_v: float, temperature_c: float = 25) -> dict:
-        key = self.dielectric.upper().replace("NP0", "C0G")
+    def derate(
+        self,
+        voltage_v: float,
+        temperature_c: float = 25,
+        *,
+        package: str = "",
+    ) -> dict:
+        key = self.dielectric.upper().replace("NP0", "C0G").replace("NPO", "C0G")
         ota_diels = get_ota_domain("passive_models").get("dielectrics") or {}
         if key in ota_diels:
             sp = ota_diels[key]
@@ -116,17 +124,34 @@ class CapacitorModelSpec:
             raise ValueError("Rated voltage must be positive")
         if self.nominal_f <= 0 or not 0 <= float(tol) < 1 or min(self.esl_h, self.esr_ohm) < 0:
             raise ValueError("Invalid capacitor rating or tolerance")
-        if (self.bias_curve or self.kappa_rated != 1) and not self.rated_v:
+        if (self.bias_curve or (self.kappa_rated is not None and self.kappa_rated != 1)) and not self.rated_v:
             raise ValueError("Bias curve requires rated_v")
-        bias = abs(voltage_v) / self.rated_v if self.rated_v else 0
+        pkg = package
+        if not pkg and self.part:
+            pkg = capacitor_fields(
+                Component("C", "", "T", 0.0, 0.0, attributes={"MPN": self.part})
+            ).package
+        eff_rated = self.rated_v
+        if eff_rated is None and abs(voltage_v) > 0 and key != "C0G" and not self.bias_curve and self.kappa_rated is None:
+            eff_rated = _assumed_mlcc_rating_v(abs(float(voltage_v)), float(self.nominal_f), pkg)
+        bias = abs(voltage_v) / eff_rated if eff_rated else 0
 
         def factor(curve, x):
             a, b = np.asarray(sorted(curve), float).T
             return float(np.interp(x, a, b))
 
+        if self.bias_curve:
+            bias_fac = factor(self.bias_curve, bias)
+        elif self.kappa_rated is not None:
+            bias_fac = factor([(0, 1), (1, self.kappa_rated)], bias)
+        elif key == "C0G" or bias <= 0:
+            bias_fac = 1.0
+        else:
+            bias_fac = float(bias_factor(key, pkg, bias))
+
         aging = rate if self.aging_pct_decade is None else self.aging_pct_decade
         factors = dict(
-            bias=factor(self.bias_curve or [(0, 1), (1, self.kappa_rated)], bias),
+            bias=bias_fac,
             temperature=factor(
                 self.temperature_curve or [(lo, cold), (25, 1), (hi, hot)], temperature_c
             ),
@@ -136,12 +161,13 @@ class CapacitorModelSpec:
         if min(factors.values()) <= 0:
             raise ValueError("Derating outside model range")
         value = self.nominal_f * np.prod(list(factors.values()))
+        raw_bias = abs(voltage_v) / self.rated_v if self.rated_v else 0
         return dict(
             effective_f=value,
             factors=factors,
             voltage_v=voltage_v,
             temperature_c=temperature_c,
-            outside_rating=bias > 1 or not lo <= temperature_c <= hi,
+            outside_rating=raw_bias > 1 or not lo <= temperature_c <= hi,
             srf_hz=1 / (2 * np.pi * np.sqrt(value * self.esl_h)) if self.esl_h else None,
         )
 
@@ -156,7 +182,6 @@ _CAP_NON_NULL_DEFAULTS: frozenset[str] = frozenset(
         "bias_curve",
         "temperature_curve",
         "hours",
-        "kappa_rated",
     }
 )
 

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import Point, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -18,7 +18,6 @@ from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
     LayerCopperSpec,
     TerminalSpec,
-    _board_layer_z_positions_mm,
     _extract_polygonal,
     _rasterize_geometry,
     _rasterize_part_boxes,
@@ -26,6 +25,8 @@ from eprjphys.solvers.dc_ir_25d import (
     _terminal_to_mask,
     _to_polygon_geom,
     _trace_to_polygon,
+    build_board_layer_specs,
+    resolve_board_terminals,
     solve_dc_ir_25d,
 )
 
@@ -224,89 +225,12 @@ def _build_roi_layers(
     antipad_clearance_mm: float,
 ) -> tuple[list[LayerCopperSpec], list[Any]]:
     """Clip/filter `net` copper on every copper layer to the ROI window."""
-    copper_layers = board.copper_layers()
-    z_map = _board_layer_z_positions_mm(board)
-    layer_idx = {layer.name: i for i, layer in enumerate(copper_layers)}
-
-    def _span(via: Any) -> tuple[int, int] | None:
-        if via.start_layer not in layer_idx or via.end_layer not in layer_idx:
-            return None
-        a, b = layer_idx[via.start_layer], layer_idx[via.end_layer]
-        return (min(a, b), max(a, b))
-
-    # Only vias centered inside the window: a via straddling the cut would otherwise snap to a
-    # clamped edge cell and short layers that the coarse field already accounts for.
-    net_vias = [v for v in board.vias if v.net == net and window.contains(Point(v.x_mm, v.y_mm))]
-    foreign_vias = [v for v in board.vias if v.net != net]
-
-    specs: list[LayerCopperSpec] = []
-    for l_i, layer in enumerate(copper_layers):
-        polys: list[Any] = []
-        pour_geoms = [_to_polygon_geom(p) for p in board.polygons_on_layer(layer.name, net=net)]
-        clipped = [
-            _extract_polygonal(g.intersection(window))
-            for g in pour_geoms
-            if not g.is_empty and g.intersects(window)
-        ]
-        clipped = [g for g in clipped if not g.is_empty]
-        if clipped:
-            merged = _extract_polygonal(unary_union(clipped))
-            voids = []
-            for fvia in foreign_vias:
-                span = _span(fvia)
-                if span is None or not (span[0] <= l_i <= span[1]):
-                    continue
-                r_ap = max(0.5 * fvia.pad_mm, 0.5 * fvia.drill_mm) + antipad_clearance_mm
-                void = Point(fvia.x_mm, fvia.y_mm).buffer(r_ap, 12)
-                if void.intersects(merged):
-                    voids.append(void)
-            if voids:
-                merged = _extract_polygonal(merged.difference(unary_union(voids)))
-            if not merged.is_empty:
-                polys.append(merged)
-
-        traces = [
-            t
-            for t in board.traces
-            if t.net == net
-            and t.layer == layer.name
-            and window.intersects(
-                LineString([t.start_mm, t.end_mm]).buffer(0.5 * max(t.width_mm, 0.0))
-                if t.start_mm != t.end_mm
-                else Point(t.start_mm).buffer(0.5 * max(t.width_mm, 0.0))
-            )
-        ]
-        for pad in board.pads:
-            if pad.net != net or pad.layer != layer.name:
-                continue
-            if pad.copper_polygons:
-                polys.extend(
-                    p for p in pad.copper_polygons if _to_polygon_geom(p).intersects(window)
-                )
-                continue
-            pad_box = box(
-                pad.x_mm - 0.5 * pad.width_mm,
-                pad.y_mm - 0.5 * pad.height_mm,
-                pad.x_mm + 0.5 * pad.width_mm,
-                pad.y_mm + 0.5 * pad.height_mm,
-            )
-            if pad_box.intersects(window):
-                polys.append((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
-        for via in net_vias:
-            span = _span(via)
-            if span is not None and l_i in span and via.pad_mm > 0.0:
-                polys.append((via.x_mm, via.y_mm, 0.5 * via.pad_mm))
-
-        specs.append(
-            LayerCopperSpec(
-                name=layer.name,
-                thickness_m=layer.thickness_m,
-                polygons=polys,
-                traces=traces,
-                z_mm=z_map.get(layer.name),
-            )
-        )
-    return specs, net_vias
+    specs, vias = build_board_layer_specs(
+        board, net, clip_bounds_mm=window.bounds, antipad_clearance_mm=antipad_clearance_mm
+    )
+    # The common builder includes both outer lands and synthesized THT barrels.
+    # Keep only barrels centred inside this ROI to avoid a spurious edge connection.
+    return specs, [via for via in vias if window.contains(Point(via.x_mm, via.y_mm))]
 
 
 def refine_dc_ir_hotspot_roi(
@@ -322,6 +246,8 @@ def refine_dc_ir_hotspot_roi(
     source_refs: Sequence[str] = (),
     sink_refs: Sequence[str] = (),
     total_current_a: float | None = None,
+    sink_currents: Mapping[str, float] | None = None,
+    sink_weights: Mapping[str, float] | None = None,
     v_source: float | None = None,
     antipad_clearance_mm: float = 0.1,
     match_coarse_port_currents: bool = True,
@@ -387,7 +313,7 @@ def refine_dc_ir_hotspot_roi(
 
     # Rasterize ROI copper once with the 2.5D solver's own primitives; the masks are handed to
     # `solve_dc_ir_25d` directly so terminal placement and the solve share an identical grid.
-    copper =np.zeros((len(layer_specs), ny, nx), dtype=bool)
+    copper = np.zeros((len(layer_specs), ny, nx), dtype=bool)
     for l_i, spec in enumerate(layer_specs):
         parts = [g for g in (_to_polygon_geom(p) for p in spec.polygons) if not g.is_empty]
         parts += [g for g in (_trace_to_polygon(t) for t in spec.traces) if not g.is_empty]
@@ -411,44 +337,32 @@ def refine_dc_ir_hotspot_roi(
     v_src = float(v_source) if v_source is not None else float(coarse_result.reference_voltage_v)
     src_terms: list[TerminalSpec] = []
     src_mask = np.zeros_like(copper)
-    src_set = set(source_refs)
-    for pad in board.pads:
-        if pad.net == net and pad.refdes in src_set and window.contains(Point(pad.x_mm, pad.y_mm)):
-            region = (pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm)
-            l_i = layer_names.index(pad.layer) if pad.layer in layer_names else -1
-            if l_i < 0:
-                continue
-            m = _terminal_to_mask(region, xs, ys, fine_dx_mm, fine_dx_mm) & copper[l_i]
-            if np.any(m):
-                src_mask[l_i] |= m
-                src_terms.append(
-                    TerminalSpec(
-                        name=f"{pad.refdes}.{pad.pin}", layer=pad.layer, region=m, voltage_v=v_src
-                    )
-                )
-
     sink_terms: list[TerminalSpec] = []
     sink_mask = np.zeros_like(copper)
-    if sink_refs:
-        if total_current_a is None:
-            raise ValueError("total_current_a must be provided when using sink_refs.")
-        snk_set = set(sink_refs)
-        all_sink_pads = [p for p in board.pads if p.net == net and p.refdes in snk_set]
-        per_pad = float(total_current_a) / float(max(len(all_sink_pads), 1))
-        for pad in all_sink_pads:
-            if pad.layer not in layer_names or not window.contains(Point(pad.x_mm, pad.y_mm)):
+    # Distribute the load on the *whole board* first. Restricting to the ROI first
+    # would incorrectly transfer out-of-window load onto the remaining pads.
+    sources, sinks, _ = resolve_board_terminals(
+        board,
+        net,
+        source_refs=source_refs,
+        sink_refs=sink_refs,
+        total_current_a=total_current_a,
+        sink_currents=sink_currents,
+        sink_weights=sink_weights,
+        v_source=v_src,
+        layer_names=layer_names,
+    )
+    for terms, dest, mask in ((sources, src_terms, src_mask), (sinks, sink_terms, sink_mask)):
+        for term in terms:
+            if term.layer not in layer_names or not window.contains(Point(*term.region[:2])):
                 continue
-            l_i = layer_names.index(pad.layer)
-            region = (pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm)
-            m = _terminal_to_mask(region, xs, ys, fine_dx_mm, fine_dx_mm) & copper[l_i]
-            m &= ~src_mask[l_i]
+            l_i = layer_names.index(term.layer)
+            m = _terminal_to_mask(term.region, xs, ys, fine_dx_mm, fine_dx_mm) & copper[l_i]
+            if term.current_a is not None:
+                m &= ~src_mask[l_i]
             if np.any(m):
-                sink_mask[l_i] |= m
-                sink_terms.append(
-                    TerminalSpec(
-                        name=f"{pad.refdes}.{pad.pin}", layer=pad.layer, region=m, current_a=per_pad
-                    )
-                )
+                mask[l_i] |= m
+                dest.append(TerminalSpec(term.name, term.layer, m, term.voltage_v, term.current_a))
 
     # Dirichlet cut boundary: active copper cells on cut sides of the ROI perimeter, grouped
     # into contiguous "ports" (one per copper run crossing a cut side on a layer).
@@ -614,10 +528,11 @@ def refine_dc_ir_hotspot_roi(
     in_y = (coarse_result.y_coords_mm >= wy0) & (coarse_result.y_coords_mm <= wy1)
     sub_v = coarse_result.voltage_v[:, in_y][:, :, in_x]
     sub_j = coarse_result.current_density_a_per_mm2[:, in_y][:, :, in_x]
-    coarse_drop = float(v_ref - np.nanmin(sub_v)) if np.any(np.isfinite(sub_v)) else 0.0
+    polarity = -1.0 if v_ref < 0.0 else 1.0
+    coarse_drop = float(np.nanmax(polarity * (v_ref - sub_v))) if np.any(np.isfinite(sub_v)) else 0.0
     coarse_j = float(np.nanmax(sub_j)) if np.any(np.isfinite(sub_j)) else 0.0
     fine_drop = (
-        float(v_ref - np.nanmin(fine.voltage_v)) if np.any(np.isfinite(fine.voltage_v)) else 0.0
+        float(np.nanmax(polarity * (v_ref - fine.voltage_v))) if np.any(np.isfinite(fine.voltage_v)) else 0.0
     )
 
     return RoiRefinementResult(

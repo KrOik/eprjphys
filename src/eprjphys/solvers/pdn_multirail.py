@@ -78,8 +78,9 @@ class RailLoopResult:
         if self.gnd_result is None:
             return {}
         ground = self.gnd_result.component_ir_drops_mv
+        sgn = -1.0 if self.rail_result.reference_voltage_v < 0.0 else 1.0
         return {
-            ref: self.budget_mv - drop - ground[ref]
+            ref: self.budget_mv - drop - sgn * ground[ref]
             for ref, drop in self.rail_result.component_ir_drops_mv.items()
             if ref in ground
             and (not self.component_loop_envelope or ref in self.component_loop_envelope)

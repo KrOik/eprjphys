@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .ir import BoardGeometry
-from .ota_registry import get_ota_compiled
+from .ota_registry import get_active_ota_snapshot, get_ota_compiled
 
 _UNASSIGNED = re.compile(r"no[ _]*net|unconnected-.*", re.I)
 _GROUND = re.compile(r"^(?:[ADPS]?GND\w*|VSS\w*|COM)$", re.I)
@@ -28,6 +29,7 @@ _POLAR_POWER_SIGNAL_GUARD = re.compile(
     r"HDMI|ETH|SERDES|DIFF|LANE\d*|CSI|DSI|DP|DM)(?:$|[_.-])",
     re.I,
 )
+_POLAR_SUFFIX_RE = re.compile(r"(.+?)([+-])(\d*)")
 _INDICATOR = re.compile(
     r"LED|(?:^|[_/-])BL\d*(?:[+-]|$|[_/-])|^P(?:ORT)?\d+[_-]L[_-][GYRO]\d*[+-]?$",
     re.I,
@@ -173,8 +175,11 @@ _NAMED_RAIL_VOLTAGES: tuple[tuple[re.Pattern[str], float], ...] = (
 
 
 def _ota_net_patterns(bucket: str) -> tuple[re.Pattern[str], ...]:
-    np = get_ota_compiled("interfaces_and_nets").get("net_patterns")
-    return np.get(bucket, ()) if np else ()
+    compiled = get_ota_compiled("interfaces_and_nets")
+    if not compiled:
+        return ()
+    np_map = compiled.get("net_patterns")
+    return np_map.get(bucket, ()) if np_map else ()
 
 
 def _match_any(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
@@ -260,6 +265,7 @@ def _leaf(name: str) -> str:
     return name.rsplit("/", 1)[-1] if name.startswith("/") else name
 
 
+@lru_cache(maxsize=8192)
 def split_compound_net_segments(name: str) -> tuple[str, ...]:
     """Split pin-mux compound net names like ``PB11/UD+`` or ``PA14/SWCLK`` into segments.
 
@@ -280,6 +286,7 @@ def is_gpio_pin_segment(segment: str) -> bool:
     return bool(_GPIO_PIN_SEG.fullmatch(segment.strip()))
 
 
+@lru_cache(maxsize=8192)
 def is_unassigned_net_name(name: str | None) -> bool:
     leaf = _leaf((name or "").strip()).strip()
     return not leaf or bool(_UNASSIGNED.fullmatch(leaf))
@@ -297,15 +304,23 @@ def require_assigned_net(net: str | None) -> None:
         )
 
 
-def is_ground_like_net(name: str) -> bool:
+def active_ota_revision() -> str:
+    return get_active_ota_snapshot().manifest.revision
+
+
+@lru_cache(maxsize=8192)
+def _is_ground_like_cached(name: str, revision: str, ota_gnd: tuple[re.Pattern[str], ...]) -> bool:
     segs = split_compound_net_segments(name)
-    ota_gnd = _ota_net_patterns("ground")
     return bool(segs) and all(_GROUND.match(seg) or _match_any(ota_gnd, seg) for seg in segs)
 
 
-def is_power_or_supply_net(name: str) -> bool:
+def is_ground_like_net(name: str) -> bool:
+    return _is_ground_like_cached(name, active_ota_revision(), _ota_net_patterns("ground"))
+
+
+@lru_cache(maxsize=8192)
+def _is_power_or_supply_cached(name: str, revision: str, ota_sup: tuple[re.Pattern[str], ...]) -> bool:
     leaf = _leaf(name)
-    ota_sup = _ota_net_patterns("supply")
     if _SUPPLY.search(leaf) or _match_any(ota_sup, leaf):
         return True
     return any(
@@ -314,6 +329,11 @@ def is_power_or_supply_net(name: str) -> bool:
     )
 
 
+def is_power_or_supply_net(name: str) -> bool:
+    return _is_power_or_supply_cached(name, active_ota_revision(), _ota_net_patterns("supply"))
+
+
+@lru_cache(maxsize=4096)
 def is_polar_power_bus_net(name: str) -> bool:
     """Return True for leaf-start-anchored polarity-suffixed power buses (BAT+, OUT-, PACK+)."""
     leaf = _leaf((name or "").strip()).strip()
@@ -326,7 +346,7 @@ def is_polar_power_bus_net(name: str) -> bool:
         else (leaf,)
     )
     for cand in candidates:
-        match = re.fullmatch(r"(.+?)([+-])(\d*)", cand)
+        match = _POLAR_SUFFIX_RE.fullmatch(cand)
         if not match:
             continue
         stem = match.group(1)

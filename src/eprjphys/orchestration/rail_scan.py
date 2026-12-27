@@ -288,6 +288,7 @@ def scan_all_rails(
             if isinstance(exc, SolverWorkerError) and exc.error_code == "CANCELLED":
                 raise
             check_solver_cancelled()
+            err_msg = str(exc).strip() or type(exc).__name__
             # A disconnected legacy aggregate must not hide a valid independent
             # connector. Preserve every unrated terminal and the legacy skipped list.
             if matching and matching.source_refs:
@@ -325,10 +326,22 @@ def scan_all_rails(
                     max_grid_cells=max_grid_cells,
                     include_loop_gnd=include_loop_gnd,
                 )
-                return ("skip", (net_name, solve_safe_current_envelope(physical, req)))
+                env_out = dict(solve_safe_current_envelope(physical, req))
+                env_out.setdefault("declared_rail", True)
+                env_out["solve_error"] = err_msg
+                return ("skip", (net_name, env_out))
             return (
                 "skip",
-                (net_name, {"net": net_name, "status": "unrated", "reason": "missing_roles"}),
+                (
+                    net_name,
+                    {
+                        "net": net_name,
+                        "status": "unrated",
+                        "reason": "solve_failed" if matching is not None else "missing_roles",
+                        "declared_rail": matching is not None,
+                        "solve_error": err_msg,
+                    },
+                ),
             )
 
         limit_mv = float(bundle.precheck.get("budget_mv", limit_mv))
@@ -421,8 +434,9 @@ def scan_all_rails(
             on_rail_done(deepcopy(row))
         check_solver_cancelled()
 
-    if _perf_budget is not None and total > 1 and _perf_budget.cpu_threads > 1:
-        with ThreadPoolExecutor(max_workers=min(total, _perf_budget.cpu_threads)) as pool:
+    workers = min(total, _perf_budget.cpu_threads if _perf_budget is not None else 4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
                 pool.submit(contextvars.copy_context().run, _scan_one_rail, net): net
                 for net in target_nets
@@ -485,12 +499,17 @@ def run_board_diff(
     out_markdown: Path | None = None,
     out_json: Path | None = None,
     pretty: bool = False,
+    head_board: BoardGeometry | None = None,
+    head_rails=None,
+    head_impedance: int | None = None,
+    force_refresh: bool = True,
 ) -> dict[str, Any]:
     """Compare two board revisions across rails, return-path splits, and SI impedance."""
     before_p = Path(before_board_path)
     after_p = Path(after_board_path)
-    before_board = load_board_cached(before_p, force_refresh=True)
-    after_board = load_board_cached(after_p, force_refresh=True)
+    before_board = load_board_cached(before_p, force_refresh=force_refresh)
+    after_board = head_board if head_board is not None else load_board_cached(
+        after_p, force_refresh=force_refresh)
     resolved_intent_path = Path(intent_path) if intent_path is not None else None
     _perf_budget = current_performance_budget()
     effective_max_rails: int | None = max_rails
@@ -506,13 +525,18 @@ def run_board_diff(
         include_loop_gnd=include_loop_gnd,
         max_rails=effective_max_rails,
     )
-    after_scan = scan_all_rails(
+    # Preserve the common lattice required by the physical diff.
+    origins = {r.net: tuple(r.trial_conditions["grid_lower_mm"]) for r in before_scan.rails
+               if not coupled and r.trial_conditions.get("grid_lower_mm")}
+    if head_rails is not None and (
+        (effective_max_rails is not None and len(head_rails.rails) > effective_max_rails)
+        or any(r.net in origins and tuple(r.trial_conditions.get("grid_lower_mm", ())) != origins[r.net]
+               for r in head_rails.rails)
+    ):
+        head_rails = None
+    after_scan = head_rails if head_rails is not None else scan_all_rails(
         after_board,
-        dc_grid_origins_mm={
-            item.net: tuple(item.trial_conditions["grid_lower_mm"])
-            for item in before_scan.rails
-            if not coupled and item.trial_conditions.get("grid_lower_mm")
-        },
+        dc_grid_origins_mm=origins,
         intent_path=resolved_intent_path,
         dx_mm=dx_mm,
         coupled=coupled,
@@ -534,6 +558,7 @@ def run_board_diff(
             scan_board_impedance(before_board, top_n=top_n).violations_count
         )
         after_imp_violations = int(
+            head_impedance if head_impedance is not None else
             scan_board_impedance(after_board, top_n=top_n).violations_count
         )
 

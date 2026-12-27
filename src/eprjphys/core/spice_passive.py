@@ -19,13 +19,23 @@ _OPS = {
 
 
 def number(expr, params=None):
+    params_low = {str(k).lower(): v for k, v in params.items()} if params else None
+
     def suffix(m):
-        return str(float(m[1]) * _SCALE.get(m[2], 1))
+        pfx = m[2] or ""
+        rest = m[3] or ""
+        pfx_low = pfx.lower()
+        rest_low = rest.lower()
+        # Distinguish unit "1F"/"0.5F"/"1farad" (Farads, scale=1) from SPICE femto ("1f", "100fF").
+        is_farad = (pfx == "F" and not rest) or (pfx_low + rest_low).startswith("farad")
+        scale = 1.0 if pfx_low == "f" and is_farad else _SCALE.get(pfx_low, 1)
+        return str(float(m[1]) * scale)
 
     s = re.sub(
-        r"(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmunpf]?)[a-z]*\b",
+        r"(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(meg|[tgkmunpf])?([a-z]*)\b",
         suffix,
-        expr.lower().strip("{}").replace("^", "**"),
+        str(expr).strip().strip("{}").replace("^", "**"),
+        flags=re.I,
     )
     if len(s) > 512:
         raise ValueError("SPICE expression too long")
@@ -33,8 +43,8 @@ def number(expr, params=None):
     def visit(n):
         if isinstance(n, ast.Constant) and type(n.value) in (float, int):
             return float(n.value)
-        if isinstance(n, ast.Name) and params and n.id in params:
-            return params[n.id]
+        if isinstance(n, ast.Name) and params_low and n.id.lower() in params_low:
+            return params_low[n.id.lower()]
         if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
             return _OPS[type(n.op)](visit(n.left), visit(n.right))
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
@@ -171,34 +181,36 @@ def parse_spice(text: str, subckt=None) -> PassiveNetwork:
     models = {}
     root = []
     block = root
-    for line in re.sub(r"\r?\n[ \t]*\+", " ", text.lower()).splitlines():
+    for line in re.sub(r"\r?\n[ \t]*\+", " ", text).splitlines():
         line = re.split(r"[;$]", line)[0].strip()
         if not line or line.startswith("*"):
             continue
-        line = re.sub(r"\s*=\s*", "=", line.replace("params:", ""))
+        line = re.sub(r"\s*=\s*", "=", re.sub(r"params:", "", line, flags=re.I))
         line = re.sub(r"\{[^{}]*\}", lambda m: re.sub(r"\s", "", m[0]), line)
-        if line.startswith(".model "):
+        if line[:7].lower() == ".model ":
             line = re.sub(r"[(),]", " ", line)
         words = line.split()
-        op = words[0]
+        op = words[0].lower()
         if op == ".subckt":
-            if block is not root or len(words) < 4 or words[1] in blocks:
+            sub_name = words[1].lower() if len(words) >= 2 else ""
+            if block is not root or len(words) < 4 or sub_name in blocks:
                 raise ValueError("Invalid subcircuit")
             block = []
-            blocks[words[1]] = (words[2:4], words[4:], block)
+            blocks[sub_name] = ([w.lower() for w in words[2:4]], words[4:], block)
         elif op == ".ends":
             block = root
-        elif op == ".model" and words[2] == "d":
+        elif op == ".model" and len(words) >= 3 and words[2].lower() == "d":
             opts = {
-                k if k != "is" else "is_a": number(v) for k, v in (x.split("=") for x in words[3:])
+                (k.lower() if k.lower() != "is" else "is_a"): number(v)
+                for k, v in (x.split("=") for x in words[3:])
             }
-            models[words[1]] = DiodeModel(**opts)
+            models[words[1].lower()] = DiodeModel(**opts)
         elif op == ".end":
             continue
         elif op == ".param" or op[0] in "rlcdxv":
             block.append(words)
         else:
-            raise ValueError(f"Unsupported or unsafe SPICE directive/device {op!r}")
+            raise ValueError(f"Unsupported or unsafe SPICE directive/device {words[0]!r}")
     branches = []
     count = 0
 
@@ -206,7 +218,7 @@ def parse_spice(text: str, subckt=None) -> PassiveNetwork:
         result = {}
         for item in opts:
             k, v = item.split("=")
-            result[k] = number(v, base | result)
+            result[k.lower()] = number(v, base | result)
         return result
 
     def expand(body, scope, ports, prefix, depth):
@@ -217,20 +229,21 @@ def parse_spice(text: str, subckt=None) -> PassiveNetwork:
             count += 1
             if count > 2048:
                 raise ValueError("Expansion limit exceeded")
-            if row[0] == ".param":
+            if row[0].lower() == ".param":
                 scope.update(params(row[1:], scope))
                 continue
             name, u, v, val, *extra = row
-            a, b = (ports.get(n, prefix + n) for n in (u, v))
-            kind = name[0]
+            name_low = name.lower()
+            a, b = (ports.get(n.lower(), prefix + n.lower()) for n in (u, v))
+            kind = name_low[0]
             attr = params(extra, scope)
             if kind == "x":
-                pins, defaults, items = blocks[val]
+                pins, defaults, items = blocks[val.lower()]
                 expand(
                     items,
                     scope | params(defaults, scope) | attr,
                     dict(zip(pins, (a, b), strict=True)),
-                    prefix + name + "/",
+                    prefix + name_low + "/",
                     depth + 1,
                 )
                 continue
@@ -241,8 +254,10 @@ def parse_spice(text: str, subckt=None) -> PassiveNetwork:
             ):
                 raise ValueError("Invalid passive parasitics")
             if kind == "d":
-                if val not in models:
+                val_low = val.lower()
+                if val_low not in models:
                     raise ValueError("Missing diode model")
+                val = val_low
             else:
                 val = number(val, scope)
                 if val < 0 or (kind == "c" and not val) or (kind == "v" and val):
@@ -252,7 +267,7 @@ def parse_spice(text: str, subckt=None) -> PassiveNetwork:
     if blocks:
         global_params = {}
         for row in root:
-            if row[0] == ".param":
+            if row[0].lower() == ".param":
                 global_params.update(params(row[1:], global_params))
             else:
                 raise ValueError("Unexpected top-level device")

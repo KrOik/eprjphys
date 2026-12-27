@@ -23,9 +23,16 @@ def stack(load, nominal, delta, accuracy, ripples, transient, valid=True):
         raise ValueError("Ripple peaks must be finite nonnegative magnitudes")
     rss = hypot(*ripples) if ripples is not None else None
     low, high = delta if isinstance(delta, (tuple, list)) else (delta, delta)
+    if nominal < 0 and delta is not None:
+        low, high = -high, -low
     dc = [accuracy - low, accuracy + high] if accuracy is not None and delta is not None else None
+    under_key, over_key = (
+        ("overshoot_mv", "undershoot_mv")
+        if nominal < 0
+        else ("undershoot_mv", "overshoot_mv")
+    )
     ac = (
-        [rss + transient[k] for k in ("undershoot_mv", "overshoot_mv")]
+        [rss + transient[k] for k in (under_key, over_key)]
         if rss is not None and transient
         else None
     )

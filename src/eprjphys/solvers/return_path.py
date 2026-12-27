@@ -58,6 +58,7 @@ def scan_board_return_paths(
     field_dx_mm: float = 0.5,
     field_probe: tuple[str, float, float] | None = None,
     merge_radius_mm: float = 3.0,
+    return_geometry: BoardReturnPathReport | None = None,
 ) -> BoardReturnPathReport:
     """Scan all high-speed traces and signal vias on `board` for return-path discontinuities.
 
@@ -72,7 +73,7 @@ def scan_board_return_paths(
     - Solve the top local image ports at field_frequency_hz. Pass None for geometry only.
     """
     budget = current_performance_budget()
-    report = scan_return_geometry(
+    report = return_geometry if return_geometry is not None else scan_return_geometry(
         board,
         high_speed_nets,
         min_gap_mm=min_gap_mm,

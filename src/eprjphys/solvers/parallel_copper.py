@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict, deque
 
+import numpy as np
 import shapely as sh
 
 from eprjphys.solvers.analytical import ipc2152_approx_current_a
@@ -14,20 +15,69 @@ from eprjphys.solvers.stitch_coverage import pad_shape
 def drilled(atlas, board, net, layer):
     levels = {name: i for i, name in enumerate(atlas.layers)}
     copper = atlas.solid(net, layer)
-    holes = []
+    if copper.is_empty:
+        return []
+    cx0, cy0, cx1, cy1 = copper.bounds
+    lvl = levels[layer]
+    pt_xy = []
+    pt_r = []
+    poly_holes = []
     for v in board.vias:
-        first, last = sorted((levels.get(v.start_layer, -1), levels.get(v.end_layer, math.inf)))
-        if v.drill_mm > 0 and first <= levels[layer] <= last:
-            holes.append(sh.Point(v.x_mm, v.y_mm).buffer(v.drill_mm / 2))
+        if v.drill_mm <= 0:
+            continue
+        r = v.drill_mm * 0.5
+        if v.x_mm + r < cx0 or v.x_mm - r > cx1 or v.y_mm + r < cy0 or v.y_mm - r > cy1:
+            continue
+        s_lvl = levels.get(v.start_layer, -1)
+        e_lvl = levels.get(v.end_layer, math.inf)
+        first, last = (s_lvl, e_lvl) if s_lvl <= e_lvl else (e_lvl, s_lvl)
+        if first <= lvl <= last:
+            pt_xy.append((v.x_mm, v.y_mm))
+            pt_r.append(r)
     for p in board.pads:
-        if p.drill_mm > 0 and p.plated:
-            holes.append(
-                sh.Polygon(p.drill_outline_mm)
-                if p.drill_outline_mm
-                else sh.Point(p.x_mm, p.y_mm).buffer(p.drill_mm / 2)
-            )
-    if holes:
-        copper = copper.difference(sh.union_all([h for h in holes if copper.intersects(h)]))
+        if p.drill_mm <= 0 or not p.plated:
+            continue
+        if p.drill_outline_mm:
+            h = sh.Polygon(p.drill_outline_mm)
+            hx0, hy0, hx1, hy1 = h.bounds
+            if hx1 >= cx0 and hx0 <= cx1 and hy1 >= cy0 and hy0 <= cy1:
+                poly_holes.append(h)
+        else:
+            r = p.drill_mm * 0.5
+            if p.x_mm + r >= cx0 and p.x_mm - r <= cx1 and p.y_mm + r >= cy0 and p.y_mm - r <= cy1:
+                pt_xy.append((p.x_mm, p.y_mm))
+                pt_r.append(r)
+    cand_holes = []
+    if pt_xy:
+        xy_arr = np.asarray(pt_xy, dtype=np.float64)
+        r_arr = np.asarray(pt_r, dtype=np.float64)
+        cand_holes.extend(sh.buffer(sh.points(xy_arr), r_arr).tolist())
+    if poly_holes:
+        cand_holes.extend(poly_holes)
+    if cand_holes:
+        parts = sh.get_parts(copper)
+        hole_arr = np.asarray(cand_holes, dtype=object)
+        if len(parts) > 1:
+            hole_tree = sh.STRtree(hole_arr)
+            pi_arr, hi_arr = hole_tree.query(parts, predicate="intersects")
+            if len(pi_arr):
+                by_part: dict[int, list[int]] = defaultdict(list)
+                for p_idx, h_idx in zip(pi_arr.tolist(), hi_arr.tolist(), strict=True):
+                    by_part[p_idx].append(h_idx)
+                out_parts = []
+                for idx_p, part in enumerate(parts):
+                    sub_idx = by_part.get(idx_p)
+                    if sub_idx:
+                        diff_p = part.difference(sh.union_all(hole_arr[sub_idx]))
+                        out_parts.extend(g for g in sh.get_parts(diff_p) if g.area > 0)
+                    elif part.area > 0:
+                        out_parts.append(part)
+                return out_parts
+            return [g for g in parts if g.area > 0]
+        sh.prepare(copper)
+        hits = hole_arr[sh.intersects(copper, hole_arr)]
+        if len(hits):
+            copper = copper.difference(sh.union_all(hits))
     return [g for g in sh.get_parts(copper) if g.area > 0]
 
 
@@ -59,6 +109,9 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
     via_ports = {}
     terminal_ports = {}
     vias = {}
+    via_keys_raw = []
+    via_xy_raw = []
+    via_r_raw = []
     for i, v in enumerate(board.vias):
         if v.net != net or v.drill_mm <= 0 or v.plating_m <= 0 or v.pad_mm <= v.drill_mm:
             continue
@@ -67,7 +120,15 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
         lo, hi = sorted((names.index(v.start_layer), names.index(v.end_layer)))
         key = f"v{i}"
         vias[key] = (v, lo, hi)
-        via_ports[key] = sh.Point(v.x_mm, v.y_mm).buffer(v.pad_mm / 2)
+        via_keys_raw.append(key)
+        via_xy_raw.append((v.x_mm, v.y_mm))
+        via_r_raw.append(v.pad_mm * 0.5)
+    if via_keys_raw:
+        buffered_vias = sh.buffer(
+            sh.points(np.asarray(via_xy_raw, dtype=np.float64)),
+            np.asarray(via_r_raw, dtype=np.float64),
+        )
+        via_ports = dict(zip(via_keys_raw, buffered_vias.tolist(), strict=True))
 
     def link(x, y):
         links[x].add(y)
@@ -110,14 +171,30 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
         for port, pads in (("a", a_pads), ("b", b_pads)):
             geom = _terminal_shape(pads, layer)
             if not geom.is_empty:
+                sh.prepare(geom)
                 terminal_ports[port, layer] = geom
-        for k, shape in enumerate(cache[net, layer]):
-            key = f"l{i}.{k}"
-            sections[key] = i, shape
-            for port in ("a", "b"):
-                geom = terminal_ports.get((port, layer))
-                if geom is not None and shape.intersection(geom).area > 0:
-                    link(key, port)
+        layer_shapes = cache[net, layer]
+        port_geoms = [
+            (port, terminal_ports[port, layer])
+            for port in ("a", "b")
+            if (port, layer) in terminal_ports
+        ]
+        if port_geoms and len(layer_shapes) > 8:
+            sec_tree = sh.STRtree(layer_shapes)
+            for k, shape in enumerate(layer_shapes):
+                sections[f"l{i}.{k}"] = i, shape
+            for port, geom in port_geoms:
+                for idx_s in sec_tree.query(geom, predicate="intersects"):
+                    s_idx = int(idx_s)
+                    if layer_shapes[s_idx].intersection(geom).area > 0:
+                        link(f"l{i}.{s_idx}", port)
+        else:
+            for k, shape in enumerate(layer_shapes):
+                key = f"l{i}.{k}"
+                sections[key] = i, shape
+                for port, geom in port_geoms:
+                    if shape.intersects(geom) and shape.intersection(geom).area > 0:
+                        link(key, port)
     direct = sorted(links["a"] & links["b"])
     branches = {}
     for k in direct:
@@ -155,10 +232,27 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
         return out
     # Resistive sharing between vias on a common pour cannot be inferred by
     # multiplying one route by the via count. Find a single route through islands.
-    for key, (i, shape) in sections.items():
-        for port, (_, lo, hi) in vias.items():
-            if lo <= i <= hi and shape.intersection(via_ports[port]).area > 0:
-                link(key, port)
+    if vias and sections:
+        via_keys = list(vias)
+        via_geoms = np.asarray([via_ports[k] for k in via_keys], dtype=object)
+        via_lo = np.asarray([vias[k][1] for k in via_keys], dtype=np.int32)
+        via_hi = np.asarray([vias[k][2] for k in via_keys], dtype=np.int32)
+        sec_keys = list(sections)
+        sec_layers = np.asarray([sections[k][0] for k in sec_keys], dtype=np.int32)
+        sec_geoms = np.asarray([sections[k][1] for k in sec_keys], dtype=object)
+        via_tree = sh.STRtree(via_geoms)
+        si_arr, vi_arr = via_tree.query(sec_geoms, predicate="intersects")
+        if len(si_arr):
+            span_ok = (via_lo[vi_arr] <= sec_layers[si_arr]) & (
+                sec_layers[si_arr] <= via_hi[vi_arr]
+            )
+            si_arr = si_arr[span_ok]
+            vi_arr = vi_arr[span_ok]
+            if len(si_arr):
+                areas = sh.area(sh.intersection(sec_geoms[si_arr], via_geoms[vi_arr]))
+                pos = areas > 0.0
+                for s_i, v_i in zip(si_arr[pos].tolist(), vi_arr[pos].tolist(), strict=True):
+                    link(sec_keys[s_i], via_keys[v_i])
     prev = {"a": None}
     todo = deque(["a"])
     while todo and "b" not in prev:

@@ -138,6 +138,11 @@ def geodesic_distance_mm(fill_mask, seeds, pixel_mm=0.1, *, initial_offsets=None
         limit += 1e-10 * max(1.0, limit)
         lo = np.maximum(0, seeds.min(axis=0) - radius)
         hi = seeds.max(axis=0) + radius + 1
+        # Intersect the conservative travel window with the copper extent.
+        for axis in range(2):
+            occupied = np.flatnonzero(mask.any(axis=1-axis))
+            lo[axis] = max(lo[axis], occupied[0] - 1)
+            hi[axis] = min(hi[axis], occupied[-1] + 2)
         sl = (slice(lo[0], hi[0]), slice(lo[1], hi[1]))
         mask, seeds = mask[sl], seeds - lo
     else:

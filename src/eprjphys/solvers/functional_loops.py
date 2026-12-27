@@ -162,9 +162,10 @@ def evaluate(
         raise ValueError("loop stretch must be at least one")
     out = []
     seen = set()
-    cache = {}
     inferred = _discover(ctx, quality) if include_inferred else ()
-    for kind, pairs in [*_explicit(ctx, loops), *inferred]:
+    candidates = [*_explicit(ctx, loops), *inferred]
+    routes = ctx.copper.routes_exact(pair for _, pairs in candidates for pair in pairs)
+    for kind, pairs in candidates:
         refs = [_id(p) for pair in pairs for p in pair]
         key = tuple(refs)
         if key in seen:
@@ -181,10 +182,7 @@ def evaluate(
             direct = math.dist(_xy(a), _xy(b))
             gap = pad_shape(a).distance(pad_shape(b))
             span = max(a.width_mm, a.height_mm, b.width_mm, b.height_mm)
-            k = (a.refdes, a.pin, _xy(a), b.refdes, b.pin, _xy(b), a.net)
-            if k not in cache:
-                cache[k] = ctx.copper.route_exact(a, b)
-            path = cache[k]
+            path = routes[a, b]
             leg = dict(
                 role="return" if last else "outbound",
                 start=_id(a),

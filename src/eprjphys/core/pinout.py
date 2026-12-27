@@ -21,6 +21,7 @@ import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Literal
 
 SCHEMA_VERSION: str = "eprjphys/pinout/v1"
@@ -72,6 +73,7 @@ _DIFF_SUFFIX_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 
+@lru_cache(maxsize=16384)
 def natural_sort_key(text: str) -> tuple[tuple[int, int | str], ...]:
     """Deterministic natural sort key: ``U2 < U10``, ``A2 < A10``, ``1 < 2 < 10``."""
     parts = _NATURAL_CHUNK_RE.split(text.strip())

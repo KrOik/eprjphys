@@ -31,7 +31,7 @@ from .si_line_rlgc import roughness_parameters
 from .si_pair import ReferenceCuts
 from .si_route import RouteIndex, build_lane, topology_edges
 from .stackup_comparison import compare_stackups
-from .xs_field_2d import extract_cross_section, solve_cross_section
+from .xs_field_2d import NoReferenceGround, extract_cross_section, solve_cross_section
 
 
 def study_stages(action):
@@ -124,7 +124,7 @@ def _lanes(board, report, config):
         study_progress("study_lanes", f"提取 {' / '.join(names)}", index, len(selected))
         prof = _profile(board, names[0], config)
         try:
-            if len(names) == 2 and references is None:
+            if references is None and (len(names) == 2 or board.polygons):
                 references = ReferenceCuts(board)
             lane = build_lane(
                 board,
@@ -138,6 +138,7 @@ def _lanes(board, report, config):
                 backdrill_to_layer=config.get("backdrill_to_layer"),
                 series_resistance_overrides=res_overrides,
                 default_series_resistance_ohm=default_res_ohm,
+                include_soldermask=report.include_soldermask,
             )
         except ValueError as exc:
             skipped.append(dict(nets=names, reason=str(exc)))
@@ -239,13 +240,23 @@ def _solve_channels(lanes, profiles, cfg, *, previous=None, keep=False):
         study_progress("study_solve", "复用已验证的信道响应", len(items), len(items))
         return previous
     if previous is not None and all(
-        (p.rate_gbps, p.rise_ps, p.tx_ohm, p.rx_ohm, p.rx_pf)
+        (
+            p.rate_gbps,
+            p.rise_ps,
+            p.tx_ohm,
+            p.rx_ohm,
+            p.rx_pf,
+            p.is_terminated_swing,
+            options.get("ref") or (p.target_z0_ohm, p.target_zdiff_ohm),
+        )
         == (
             old.profile.rate_gbps,
             old.profile.rise_ps,
             old.profile.tx_ohm,
             old.profile.rx_ohm,
             old.profile.rx_pf,
+            old.profile.is_terminated_swing,
+            options.get("ref") or (old.profile.target_z0_ohm, old.profile.target_zdiff_ohm),
         )
         for _, _, p, old in items
     ):
@@ -396,13 +407,35 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
     if action == "readiness":
         return evaluate_board_readiness(board, intent, cfg.get("category", "all"))
     if action == "pdntarget":
-        return evaluate_pdn_targets(
+        pdn_cfg = dict(cfg)
+        rise_ns = pdn_cfg.get("rise_time_ns")
+        bga_nh = pdn_cfg.get("bga_loop_nh")
+        if rise_ns is not None:
+            rise_ns = float(rise_ns)
+            if not np.isfinite(rise_ns) or rise_ns <= 0:
+                raise ValueError("rise_time_ns must be positive")
+            if "f_max_hz" not in pdn_cfg:
+                # Three times the 0.35/Tr knee unless an explicit sweep overrides it.
+                f_min_eff = float(pdn_cfg.get("f_min_hz", 1e3))
+                pdn_cfg["f_max_hz"] = float(np.clip(1.05e9 / rise_ns, f_min_eff * 10.0, 5e9))
+        if bga_nh is not None:
+            bga_nh = float(bga_nh)
+            if not np.isfinite(bga_nh) or bga_nh < 0:
+                raise ValueError("bga_loop_nh must be non-negative")
+        pdn_res = evaluate_pdn_targets(
             board,
             intent,
+            bga_loop_nh=bga_nh,
             **_pick(
-                cfg, "ripple_pct step_a points f_min_hz f_max_hz mask source_r_ohm source_l_nh"
+                pdn_cfg,
+                "ripple_pct step_a points f_min_hz f_max_hz mask source_r_ohm source_l_nh",
             ),
         )
+        if rise_ns is not None:
+            pdn_res["rise_time_ns"] = rise_ns
+        if bga_nh is not None:
+            pdn_res["bga_loop_nh"] = bga_nh
+        return pdn_res
     if action in {"xtalk", "exposure", "hazards", "tradeoff"}:
         from .design_review import study
 
@@ -459,6 +492,9 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
             result["stackups"] = compare_stackups(
                 board, report, cfg.get("tolerance_pct", 10), **cfg.get("process", {})
             )
+        if cfg.get("fields") and report.unresolved_sections and not report.single_ended_checks:
+            # Preserve the section diagnostic; do not render or score an invented field.
+            result["section"] = dict(report.unresolved_sections[0])
         if cfg.get("fields") and report.single_ended_checks:
             net = next(n for n in (nets or report.scanned_nets) if n in report.scanned_nets)
             seg = max(
@@ -474,16 +510,21 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
             section = extract_cross_section(
                 board, seg, geom, dp.gap_mm if dp and dp.gap_mm else None
             )
-            result["section"] = dict(
-                net=net,
-                layer=seg.layer,
-                **solve_cross_section(
+            try:
+                data = solve_cross_section(
                     section,
                     fields=True,
                     backend=field_backend,
                     resolution=field_resolution,
-                ),
-            )
+                )
+            except NoReferenceGround as exc:
+                data = {
+                    "available": False,
+                    "reason": str(exc),
+                    "warnings": ["overlapping_coplanar_pour_omitted"]
+                    if section.ignored_overlapping_pour else [],
+                }
+            result["section"] = dict(net=net, layer=seg.layer, **data)
         return result
     previous = None
     grid = None
@@ -516,6 +557,16 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
             for layer in board.ordered_stackup()
         )
         metadata += " Copper " + json.dumps(copper_model, sort_keys=True)
+        export_opts = _pick(cfg, "version ref connector_ends poles fidelity_budget_db")
+        if "ref" not in export_opts and profiles:
+            lane_refs = {
+                (p.target_zdiff_ohm / 2.0)
+                if (len(ln.nets) == 2 and p.target_zdiff_ohm)
+                else (p.target_z0_ohm or 50.0)
+                for ln, p in zip(lanes, profiles, strict=True)
+            }
+            if len(lane_refs) == 1:
+                export_opts["ref"] = float(next(iter(lane_refs)))
         result = dict(
             copper_model=copper_model,
             skipped=deepcopy(skipped),
@@ -526,7 +577,7 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
                 np.linspace(0, fmax, points),
                 metadata,
                 surface=surface,
-                **_pick(cfg, "version ref connector_ends"),
+                **export_opts,
             ),
         )
         if cache and not cached and len(lanes) <= 512:

@@ -91,7 +91,27 @@ _METRIC = dict(
         strict=True,
     )
 )
-_SCALE = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "R": 1, "": 1}
+_SCALE = {
+    "p": 1e-12,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "g": 1e9,
+    "R": 1,
+    "": 1,
+}
+_RESISTOR_TRAIL_RE = re.compile(
+    r"(?:[\s,/_]+(?:"
+    r"(?:±|\+/-)?\s*\d+(?:\.\d+)?\s*%"
+    r"|\d+\s*/\s*\d+\s*[wW]"
+    r"|\d+(?:\.\d+)?\s*[mM]?[wW]"
+    r"|\d+\s*ppm(?:/[°cCkK]+)?"
+    r"|[rRcC]?(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)"
+    r"))+$"
+)
 _NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _TOL = {"B": 1, "C": 1, "D": 1, "F": 1, "G": 2, "J": 5, "K": 10, "M": 20, "Z": 20}
 _MATERIAL = re.compile(
@@ -157,6 +177,19 @@ def _scale(prefix):
     return _SCALE.get(prefix, _SCALE.get(prefix.lower(), 1))
 
 
+def _scale_with_unit(prefix: str, matched_unit: str) -> float:
+    if prefix == "M":
+        u = matched_unit.strip()
+        u_up = u.upper()
+        # In PCB BOMs/attributes, MA/MV/MF/MH/MW/MR and all-caps MOHM/MOHMS are milli (1e-3),
+        # whereas MHz and mixed-case MΩ/Mohm remain Mega (1e6).
+        if u_up in {"A", "V", "VDC", "F", "H", "W", "R"} or (
+            u_up in {"OHM", "OHMS"} and u.isupper()
+        ):
+            return 1e-3
+    return _scale(prefix)
+
+
 def quantity(text, unit, *, bare=False):
     """Read a signed engineering quantity with the requested unit, not a package/model digit."""
     s = _normalized(text)
@@ -164,33 +197,51 @@ def quantity(text, unit, *, bare=False):
         v = float(s)
     elif m := re.search(
         rf"(?<![a-zA-Z0-9.+-])([+-]?{_NUMBER})\s*([pPnNuUmkKM]?)\s*"
-        rf"(?:{unit})(?![a-zA-Z0-9])",
+        rf"({unit})(?![a-zA-Z0-9])",
         s,
         re.I,
     ):
-        v = float(m[1]) * _scale(m[2])
+        v = float(m[1]) * _scale_with_unit(m[2], m[3])
     else:
         return None
     return v if math.isfinite(v) else None
 
 
-def resistance(text):
+def resistance(text, *, milli_m: bool = False):
     s = _normalized(text)
-    v = quantity(s, "Ω|ohms?|欧姆|欧|R", bare=True)
-    if v is None and (m := re.fullmatch(r"(\d*)\s*([rRkKmM])(\d*)\s*(?:Ω|[Oo]hm)?", s)):
+    head = _RESISTOR_TRAIL_RE.sub("", s).strip()
+    v = quantity(head, "Ω|ohms?|欧姆|欧|R", bare=True)
+    if v is not None and milli_m and re.search(r"\d\s*M\s*(?:Ω|ohm|欧)", head):
+        # Parasitic ESR/DCR cannot physically be Megaohms; uppercase MΩ/Mohm in ESR/DCR is mΩ.
+        v *= 1.0e-9
+    if v is None and (
+        m := re.fullmatch(
+            r"([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([rRkKmMgG])\s*(?:Ω|[Oo]hms?|欧姆|欧)?",
+            head,
+        )
+    ):
+        pfx = "R" if m[2] == "r" else ("m" if (milli_m and m[2] == "M") else m[2])
+        v = float(m[1]) * _scale(pfx)
+    if v is None and (
+        m := re.fullmatch(r"(\d*)\s*([rRkKmM])(\d*)\s*(?:Ω|[Oo]hms?|欧姆|欧)?", head)
+    ):
         if not (m[1] or m[3]):
             return None
-        v = float(f"{m[1] or 0}.{m[3] or 0}") * _scale("R" if m[2] == "r" else m[2])
+        pfx = "R" if m[2] == "r" else ("m" if (milli_m and m[2] == "M") else m[2])
+        v = float(f"{m[1] or 0}.{m[3] or 0}") * _scale(pfx)
     return v if v is not None and 0 <= v <= 1e10 else None
 
 
 def reactive(text, *, inductor=False):
-    """SI or RKM, e.g. 4.7 µF, 4u7, 2R2 uH (inductors), 104K (capacitors)."""
+    """SI or RKM, e.g. 4.7 µF, 4u7, 2R2 uH (inductors), 104K/104M (capacitors)."""
     s = _normalized(text)
     unit = "H" if inductor else "F"
     v = quantity(s, unit)
+    # Uppercase M is EIA tolerance; lowercase m without F is the SI milli prefix.
+    if not inductor and v is None and (m := re.fullmatch(r"([1-9]\d)([0-8])[FfGgJjKkMZz]?", s)):
+        v = int(m[1]) * 10 ** int(m[2]) * 1e-12
     if v is None and (
-        m := re.fullmatch(rf"(\d*(?:\.\d+)?)\s*([pPnNuUmR])(\d*)\s*{unit}?", s, re.I)
+        m := re.fullmatch(rf"(\d*(?:\.\d+)?)\s*([pPnNuUmrR])(\d*)\s*[{unit.lower()}{unit}]?", s)
     ):
         if (not m[1] and not m[3]) or ("." in m[1] and m[3]):
             return None
@@ -198,9 +249,11 @@ def reactive(text, *, inductor=False):
         if prefix == "r":
             prefix = "u" if inductor else "p"
         v = float((m[1] or "0") + ("." + m[3] if m[3] else "")) * _scale(prefix)
-    if v is None and inductor and (m := re.fullmatch(r"(\d+)[Rr](\d+)\s*u[Hh]", s)):
+    if v is None and inductor and (
+        m := re.fullmatch(r"(\d+)[Rr](\d+)(?:[FfGgJjKkMm]|\s*u[Hh])?", s)
+    ):
         v = float(m[1] + "." + m[2]) * 1e-6
-    if not inductor and v is None and (m := re.fullmatch(r"(\d\d)([0-8])[FfGgJjKkMm]?", s)):
+    if not inductor and v is None and (m := re.fullmatch(r"(\d\d)([0-8])[FfGgJjKkMmZz]?", s)):
         v = int(m[1]) * 10 ** int(m[2]) * 1e-12
     if v is None and re.fullmatch(_NUMBER, s) and float(s) < 1:
         v = float(s)
@@ -873,6 +926,16 @@ def capacitor_fields(comp: Component) -> CapFields:
         r"(?:±|\+/-)\s*\d+(?:\.\d+)?\s*[pnuµμ]?F\b", " ", product, flags=re.I
     )
     nominal = reactive(primary) or reactive(product_no_tol)
+    if not nominal and primary:
+        for tok in re.split(r"[\s_,/]+", primary):
+            if re.search(
+                r"[pPnNuUm][fF]?$|\d[pPnNuUmrR]\d|^[1-9]\d[0-8][FfGgJjKkMmZz]$",
+                tok,
+            ):
+                cand = reactive(tok)
+                if cand is not None:
+                    nominal = cand
+                    break
     # A tolerance letter or voltage slash disambiguates an EIA 3-digit token from a 4-digit package.
     code = re.search(
         r"(?<![0-9a-z])(\d{3})([FGJKM])(?![0-9a-z])", primary + " " + product_no_tol, re.I
@@ -981,7 +1044,7 @@ def capacitor_fields(comp: Component) -> CapFields:
     if tol is None and cat_params.get("vtol_pct") is not None:
         tol = float(cat_params["vtol_pct"])
 
-    esr = resistance(get("esr", "esrohm", "等效串联电阻"))
+    esr = resistance(get("esr", "esrohm", "等效串联电阻"), milli_m=True)
     if esr is None and cat_params.get("esr_mohm") is not None:
         esr = float(cat_params["esr_mohm"]) * 1e-3
         evidence = evidence or "datasheet_catalog"
@@ -1077,7 +1140,7 @@ def ferrite_bead_fields(comp: Component) -> FerriteBeadSpec | None:
         or "unknown"
     )
     dcr_raw = attrs.get("dcr", "") or attrs.get("dcrohm", "") or attrs.get("直流电阻", "")
-    dcr_attr = resistance(dcr_raw)
+    dcr_attr = resistance(dcr_raw, milli_m=True)
 
     # 1. Datasheet-verified catalog match
     match = lookup_passive_spec(
@@ -1189,8 +1252,15 @@ def inductor_fields(comp: Component) -> InductorSpec | None:
         or (comp.footprint_name or comp.footprint or "unknown")
     )
     dcr_raw = attrs.get("dcr", "") or attrs.get("dcrohm", "") or attrs.get("直流电阻", "")
-    dcr_attr = resistance(dcr_raw)
+    dcr_attr = resistance(dcr_raw, milli_m=True)
     val_h = reactive(comp.value, inductor=True) or reactive(desc, inductor=True)
+    if val_h is None and comp.value:
+        for tok in re.split(r"[\s_,/]+", _normalized(comp.value)):
+            if re.search(r"[pPnNuUm][hH]?$|\d[pPnNuUmrR]\d", tok):
+                cand = reactive(tok, inductor=True)
+                if cand is not None:
+                    val_h = cand
+                    break
 
     # 1. Datasheet-verified catalog match
     match = lookup_passive_spec(

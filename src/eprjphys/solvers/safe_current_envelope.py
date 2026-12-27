@@ -296,7 +296,7 @@ def _question(spec: EnvelopeSpec, report: dict) -> dict | None:
     return most_valuable_question(choices)
 
 
-def _solve(board: BoardGeometry, spec: EnvelopeSpec) -> dict:
+def _solve(board: BoardGeometry, spec: EnvelopeSpec, *, discretization=None) -> dict:
     result = {
         "version": 3,
         "scope": "pcb_conductors",
@@ -360,7 +360,13 @@ def _solve(board: BoardGeometry, spec: EnvelopeSpec) -> dict:
         result["gnd_net"] = gnd
 
     def solve(pitch):
-        return Capacity(spec, [unit_response(board, spec, net, pitch) for net in nets])
+        kwargs = {}
+        if (discretization is not None and pitch == spec.dx_mm == discretization.requested_dx_mm
+                and spec.max_grid_cells == discretization.max_grid_cells
+                and len(board.copper_layers()) < 6):
+            discretization.check_board(board)
+            kwargs["discretization"] = discretization
+        return Capacity(spec, [unit_response(board, spec, net, pitch, **kwargs) for net in nets])
 
     base_pitch = neck_pitch_mm(board, nets, spec.dx_mm)
     try:
@@ -616,12 +622,12 @@ def envelope_health(health: str, report: dict) -> str:
     return health
 
 
-def solve_safe_current_envelope(board: BoardGeometry, spec: EnvelopeSpec) -> dict[str, Any]:
+def solve_safe_current_envelope(board: BoardGeometry, spec: EnvelopeSpec, *, discretization=None) -> dict[str, Any]:
     """Report local capacity, never a substituted operating point or a sign-off."""
     start = perf_counter()
     status = "error"
     try:
-        report = _solve(board, spec)
+        report = _solve(board, spec, discretization=discretization)
         report.update(_summarize(report))
         _check_limits(report, spec)
         status = "ok" if report["status"] in {"estimated", "partial"} else "error"

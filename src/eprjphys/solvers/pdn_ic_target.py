@@ -320,6 +320,7 @@ def evaluate_pdn_targets(
     mask=None,
     source_r_ohm=None,
     source_l_nh=None,
+    bga_loop_nh=None,
 ):
     if (
         not 0 < f_min_hz < f_max_hz
@@ -328,6 +329,7 @@ def evaluate_pdn_targets(
         or (step_a is not None and step_a <= 0)
         or (source_r_ohm is not None and source_r_ohm <= 0)
         or (source_l_nh is not None and source_l_nh < 0)
+        or (bga_loop_nh is not None and (not math.isfinite(bga_loop_nh) or bga_loop_nh < 0))
     ):
         raise ValueError("Invalid PDN sweep or current/ripple budget")
     f = np.geomspace(f_min_hz, f_max_hz, points)
@@ -696,6 +698,10 @@ def evaluate_pdn_targets(
             complex_z = 1.0 / admittance
             if two_terminal_ic and ic_mount_esl_h > 0.0:
                 complex_z = complex_z + s * ic_mount_esl_h
+
+            if bga_loop_nh:
+                # Die sees the package in series with the complete board driving-point impedance.
+                complex_z = complex_z + s * (bga_loop_nh * 1e-9)
 
             shunt_cross_hz, shunt_cross_ohm = _crossover_point(f, y_shunt_total, y_source)
             same_cross_hz, same_cross_ohm = _crossover_point(

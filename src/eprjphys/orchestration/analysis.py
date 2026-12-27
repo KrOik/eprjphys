@@ -132,6 +132,7 @@ class BoardAnalysisBundle:
     input_sources: dict[str, Any] = field(default_factory=dict, repr=False)
     # Keep the imported revision independent of the assumed stack-up used for the solve.
     source_board: BoardGeometry | None = field(default=None, repr=False)
+    _grid: CachedDiscretization | None = field(default=None, repr=False, compare=False)
     _envelope: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     @property
@@ -140,7 +141,8 @@ class BoardAnalysisBundle:
         # factorization once, when a solve or triage surface requests it.
         if self._envelope is None and self.envelope_request is not None:
             env_board = _prepare_envelope_board(self.board, self.envelope_request)
-            self._envelope = solve_safe_current_envelope(env_board, self.envelope_request)
+            kwargs = {"discretization": self._grid} if env_board is self.board and self._grid else {}
+            self._envelope = solve_safe_current_envelope(env_board, self.envelope_request, **kwargs)
         return self._envelope or {}
 
 
@@ -399,6 +401,7 @@ def _run_loop_ir_if_requested(
     refine_hotspots: bool = False,
     roi_dx_mm: float | None = None,
     adaptive_kwargs: Mapping[str, Any] | None = None,
+    discretization=None,
 ) -> Any | None:
     """Invoke `@solver`'s `solve_loop_ir_from_board` if present, else compute a clean fallback."""
     loop_fn = _find_optional_solver_fn(
@@ -410,7 +413,16 @@ def _run_loop_ir_if_requested(
         extra["refine_hotspots"] = True
     if roi_dx_mm is not None:
         extra["roi_dx_mm"] = float(roi_dx_mm)
-    resolved_gnd = gnd_net or _detect_ground_net(board, intent)
+    resolved_gnd = (
+        gnd_net
+        or (
+            intent.get_rail(target_net).return_gnd_net
+            if (intent is not None and intent.get_rail(target_net) is not None)
+            else None
+        )
+        or _detect_ground_net(board, intent)
+    )
+    primary_loop_err: str | None = None
     if loop_fn is not None:
         try:
             return _call_with_supported_kwargs(
@@ -429,11 +441,12 @@ def _run_loop_ir_if_requested(
                 temp_c=ambient_temp_c,
                 max_grid_cells=max_grid_cells,
                 auto_coarsen=True,
+                discretization=discretization,
                 ignore_disconnected_sinks=True,
                 **extra,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            primary_loop_err = str(exc).strip() or type(exc).__name__
 
     # Clean fallback before @solver's solve_loop_ir_from_board merges:
     # solve GND return plane from source_refs' GND pads (0V) to sink_refs' GND pads.
@@ -442,23 +455,34 @@ def _run_loop_ir_if_requested(
         return {
             "power_net": target_net,
             "gnd_net": None,
+            "status": "error",
+            "gnd_return_open": True,
+            "error": primary_loop_err or "No ground return net detected on board.",
             "power_drop_mv": _q0(power_drop_mv, PREC_MV),
-            "gnd_bounce_mv": 0.0,
-            "loop_drop_mv": _q0(power_drop_mv, PREC_MV),
-            "min_effective_voltage_v": _q0(voltage_v - power_drop_mv * 1e-3, 5),
+            "gnd_bounce_mv": None,
+            "loop_drop_mv": None,
+            "min_effective_voltage_v": None,
         }
 
     gnd_pad_refs = {p.refdes for p in board.pads_on_net(resolved_gnd) if p.refdes}
     gnd_src = [r for r in source_refs if r in gnd_pad_refs]
     gnd_snk = [r for r in sink_refs if r in gnd_pad_refs and r not in gnd_src]
     if not gnd_src or not gnd_snk:
+        missing_detail = (
+            primary_loop_err
+            or f"Missing GND return terminals on '{resolved_gnd}' "
+            f"(sources={gnd_src}, sinks={gnd_snk})."
+        )
         return {
             "power_net": target_net,
             "gnd_net": resolved_gnd,
+            "status": "error",
+            "gnd_return_open": True,
+            "error": missing_detail,
             "power_drop_mv": _q0(power_drop_mv, PREC_MV),
-            "gnd_bounce_mv": 0.0,
-            "loop_drop_mv": _q0(power_drop_mv, PREC_MV),
-            "min_effective_voltage_v": _q0(voltage_v - power_drop_mv * 1e-3, 5),
+            "gnd_bounce_mv": None,
+            "loop_drop_mv": None,
+            "min_effective_voltage_v": None,
         }
 
     try:
@@ -479,11 +503,23 @@ def _run_loop_ir_if_requested(
             **extra,
         )
         gnd_bounce_mv = float(gnd_ir.max_ir_drop_v) * 1.0e3
-    except Exception:
-        gnd_bounce_mv = 0.0
+    except Exception as exc:
+        fallback_err = str(exc).strip() or type(exc).__name__
+        return {
+            "power_net": target_net,
+            "gnd_net": resolved_gnd,
+            "status": "error",
+            "gnd_return_open": True,
+            "error": primary_loop_err or fallback_err,
+            "degraded_reason": fallback_err,
+            "power_drop_mv": _q0(power_drop_mv, PREC_MV),
+            "gnd_bounce_mv": None,
+            "loop_drop_mv": None,
+            "min_effective_voltage_v": None,
+        }
 
     loop_drop_mv = power_drop_mv + gnd_bounce_mv
-    return {
+    out_loop: dict[str, Any] = {
         "power_net": target_net,
         "gnd_net": resolved_gnd,
         "power_drop_mv": _q0(power_drop_mv, PREC_MV),
@@ -491,6 +527,9 @@ def _run_loop_ir_if_requested(
         "loop_drop_mv": _q0(loop_drop_mv, PREC_MV),
         "min_effective_voltage_v": _q0(voltage_v - loop_drop_mv * 1e-3, 5),
     }
+    if primary_loop_err:
+        out_loop["degraded_reason"] = primary_loop_err
+    return out_loop
 
 
 def _run_roi_refinement_if_requested(
@@ -515,7 +554,10 @@ def _run_roi_refinement_if_requested(
         "solve_roi_refined_ir",
     )
     if roi_fn is None:
-        return None
+        return {
+            "status": "unavailable",
+            "degraded_reason": "solve_roi_refined_ir solver unavailable",
+        }
     try:
         return _call_with_supported_kwargs(
             roi_fn,
@@ -530,8 +572,13 @@ def _run_roi_refinement_if_requested(
             roi_dx_mm=roi_dx_mm,
             temp_c=ambient_temp_c,
         )
-    except Exception:
-        return None
+    except Exception as exc:
+        err_msg = str(exc).strip() or type(exc).__name__
+        return {
+            "status": "degraded",
+            "error": err_msg,
+            "degraded_reason": err_msg,
+        }
 
 
 # Arguments that every entry point hands to `run_board_analysis` unchanged.
@@ -1160,6 +1207,9 @@ def run_board_analysis(
         sink_weights=eff_sink_weights,
         device_powers_w=device_powers,
     )
+    if discretization is None and dc_grid_origin_mm is None:
+        discretization = CachedDiscretization(board, dx_mm, max_grid_cells)
+    shared = discretization if isinstance(discretization, CachedDiscretization) else None
     settings = _SolveSettings(
         dx_mm=dx_mm,
         top_n=top_n,
@@ -1198,6 +1248,7 @@ def run_board_analysis(
             refine_hotspots=settings.roi_zoom,
             roi_dx_mm=roi_dx_mm,
             adaptive_kwargs=settings.adaptive,
+            discretization=shared,
         )
     roi_res = None
     if settings.roi_zoom:
@@ -1252,6 +1303,7 @@ def run_board_analysis(
             from_file=intent_path is not None,
         ),
         envelope_request=request,
+        _grid=shared,
         precheck=plan.result(
             coupled_res.cold_dc if coupled_res else dc_reference(ir_res), coupled=coupled
         ),
