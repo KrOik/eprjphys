@@ -476,6 +476,7 @@ def build_eext(
     prepared: bool = False,
     embed_skills_mcp: bool = True,
     max_size_bytes: int | None = MAX_EEXT_SIZE_BYTES,
+    include_ota_sources: bool = True,
 ) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive.
 
@@ -521,7 +522,12 @@ def build_eext(
         (ext_dir / "extension.json", "extension.json"),
     ]
     extra_byte_members: dict[str, tuple[bytes, int]] = {}
-    for opt_name in ("task_module.js", "hot_update.js", "README.md", "CHANGELOG.md"):
+    # The offline panel already embeds the complete task and OTA scripts.
+    # Library users can still request separate modules for standalone OTA tooling.
+    extras = ["README.md", "CHANGELOG.md"]
+    if include_ota_sources:
+        extras.extend(("task_module.js", "hot_update.js"))
+    for opt_name in extras:
         opt_path = ext_dir / opt_name
         if not opt_path.is_file():
             continue
@@ -866,6 +872,7 @@ def main(argv: list[str] | None = None) -> int:
             private_key_path=args.sign_key,
             minify=not args.no_minify,
             embed_wheel=wheel_to_embed,
+            include_ota_sources=False,
             embed_skills_mcp=not args.no_embed_skills,
         )
         if out.resolve() == default_out.resolve():

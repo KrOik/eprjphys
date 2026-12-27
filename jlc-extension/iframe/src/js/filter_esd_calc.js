@@ -381,16 +381,64 @@
       }
 
       if (topo === 'twin_t') {
-        const w0 = 1 / (cfg.r1 * cfg.c1);
-        const s2 = cMul(s, s);
-        const num = cAdd(s2, [w0 * w0, 0]);
-        const den = cAdd(cAdd(s2, [0, 4 * w0 * w]), [w0 * w0, 0]);
-        let h = cDiv(num, den);
-        if (cfg.rLoad > 0) {
-          const att = cfg.rLoad / (cfg.rLoad + 2 * cfg.r1 + (cfg.rSource || 0));
-          h = [h[0] * att, h[1] * att];
+        const gR = 1 / Math.max(cfg.r1, 1e-12);
+        const gSh = 2 / Math.max(cfg.r1, 1e-12);
+        const gLoad = cfg.rLoad > 0 ? 1 / cfg.rLoad : 0;
+        const rSrc = cfg.rSource || 0;
+        const yC = capAdmittance(cfg.c1, w, cfg);
+        const yCSh = capAdmittance(2 * cfg.c1, w, cfg);
+        if (!(rSrc > 0) && !(gLoad > 0) && !(cfg.cEsrMohm > 0) && !(cfg.cEslNh > 0)) {
+          const w0 = 1 / (cfg.r1 * cfg.c1);
+          const s2 = cMul(s, s);
+          const num = cAdd(s2, [w0 * w0, 0]);
+          const den = cAdd(cAdd(s2, [0, 4 * w0 * w]), [w0 * w0, 0]);
+          return cDiv(num, den);
         }
-        return h;
+        // Exact 4-node complex nodal solve for symmetric Twin-T with source & load resistances:
+        // Nodes: 0 = V_in (after rSource), 1 = T1 mid (R1-R1-2C1), 2 = T2 mid (C1-C1-R1/2), 3 = V_out
+        const solveComplexNodal4 = (Y, rhs) => {
+          const n = 4;
+          const M = Y.map((row, r) => row.map((z) => [z[0], z[1]]).concat([[rhs[r][0], rhs[r][1]]]));
+          for (let col = 0; col < n; col += 1) {
+            let piv = col;
+            let best = cAbs(M[col][col]);
+            for (let r = col + 1; r < n; r += 1) {
+              const mag = cAbs(M[r][col]);
+              if (mag > best) { best = mag; piv = r; }
+            }
+            if (piv !== col) {
+              const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+            }
+            const diag = M[col][col];
+            if (cAbs(diag) < 1e-30) continue;
+            for (let r = col + 1; r < n; r += 1) {
+              const factor = cDiv(M[r][col], diag);
+              for (let k = col; k <= n; k += 1) {
+                const prod = cMul(factor, M[col][k]);
+                M[r][k] = [M[r][k][0] - prod[0], M[r][k][1] - prod[1]];
+              }
+            }
+          }
+          const x = Array.from({ length: n }, () => [0, 0]);
+          for (let r = n - 1; r >= 0; r -= 1) {
+            let sum = [M[r][n][0], M[r][n][1]];
+            for (let k = r + 1; k < n; k += 1) {
+              const prod = cMul(M[r][k], x[k]);
+              sum = [sum[0] - prod[0], sum[1] - prod[1]];
+            }
+            x[r] = cAbs(M[r][r]) > 1e-30 ? cDiv(sum, M[r][r]) : [0, 0];
+          }
+          return x;
+        };
+        const gSrc = rSrc > 0 ? 1 / rSrc : 1e12;
+        const Y = [
+          [cAdd([gSrc + gR, 0], yC), [-gR, 0], [-yC[0], -yC[1]], [0, 0]],
+          [[-gR, 0], cAdd([2 * gR, 0], yCSh), [0, 0], [-gR, 0]],
+          [[-yC[0], -yC[1]], [0, 0], [gSh + 2 * yC[0], 2 * yC[1]], [-yC[0], -yC[1]]],
+          [[0, 0], [-gR, 0], [-yC[0], -yC[1]], cAdd([gR + gLoad, 0], yC)],
+        ];
+        const rhs = [[gSrc, 0], [0, 0], [0, 0], [0, 0]];
+        return solveComplexNodal4(Y, rhs)[3];
       }
 
       return [1, 0];
@@ -473,13 +521,13 @@
       }
 
       if (topo === 'twin_t') {
+        if (rSrc > 0 || cfg.rLoad > 0 || rEsr > 0) return null;
         const w0 = 1 / (cfg.r1 * cfg.c1);
         const s3 = Math.sqrt(3);
         const p1 = (-2 + s3) * w0;
         const p2 = (-2 - s3) * w0;
         const k = 2 / s3;
-        const att = cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + 2 * cfg.r1 + rSrc) : 1;
-        return att * (1 - k * (Math.exp(p1 * t) - Math.exp(p2 * t)));
+        return 1 - k * (Math.exp(p1 * t) - Math.exp(p2 * t));
       }
 
       return null;
@@ -587,6 +635,64 @@
           u: [gSrc / d1, (gSrc * rEsr) / d1, 0],
           outWeights: [0, rEsr / d2, 1 / d2],
           outDirect: 0,
+        };
+      }
+
+      if (topo === 'twin_t') {
+        // Exact 3-capacitor state-space model for symmetric Twin-T with R_source, R_load & ESR:
+        // States: x = [u1, u2, u3] across C_a = 2*C1 (shunt at mid node V_a),
+        // C_b1 = C1 (V_in - V_b), and C_b2 = C1 (V_b - V_out).
+        const c1 = cfg.c1;
+        const r1 = Math.max(cfg.r1, 1e-12);
+        const gR = 1 / r1;
+        const gSh = 2 / r1;
+        const r1Esr = 0.5 * rEsr;
+        const r2Esr = rEsr;
+        const r3Esr = rEsr;
+        // Solve algebraic node voltages V = [V_in, V_a, V_b, V_out] and capacitor currents I_C = [i1, i2, i3]
+        // as linear functions of state x = [u1, u2, u3] and unit step input V_s = 1:
+        // Unknowns z = [V_in, V_a, V_b, V_out, i1, i2, i3] (7x7 linear system solved once)
+        const hasSrc = rSrc > 0;
+        const gSrc = hasSrc ? 1 / rSrc : 0;
+        const A7 = Array.from({ length: 7 }, () => new Array(7).fill(0));
+        if (hasSrc) {
+          // KCL at V_in: gSrc*(V_in - V_s) + gR*(V_in - V_a) + i2 = 0
+          A7[0][0] = gSrc + gR; A7[0][1] = -gR; A7[0][5] = 1;
+        } else {
+          // V_in = V_s
+          A7[0][0] = 1;
+        }
+        // KCL at V_a: gR*(V_a - V_in) + gR*(V_a - V_out) + i1 = 0
+        A7[1][0] = -gR; A7[1][1] = 2 * gR; A7[1][3] = -gR; A7[1][4] = 1;
+        // KCL at V_b: -i2 + i3 + gSh*V_b = 0
+        A7[2][2] = gSh; A7[2][5] = -1; A7[2][6] = 1;
+        // KCL at V_out: gR*(V_out - V_a) - i3 + gLoad*V_out = 0
+        A7[3][1] = -gR; A7[3][3] = gR + gLoad; A7[3][6] = -1;
+        // Constitutive capacitor branch laws (with series ESR):
+        // V_a - r1Esr * i1 = u1
+        A7[4][1] = 1; A7[4][4] = -r1Esr;
+        // V_in - V_b - r2Esr * i2 = u2
+        A7[5][0] = 1; A7[5][2] = -1; A7[5][5] = -r2Esr;
+        // V_b - V_out - r3Esr * i3 = u3
+        A7[6][2] = 1; A7[6][3] = -1; A7[6][6] = -r3Esr;
+
+        // Basis columns for u1=1, u2=1, u3=1, and Vs=1
+        const zCols = [
+          solveLinearSystem(A7, [0, 0, 0, 0, 1, 0, 0]),
+          solveLinearSystem(A7, [0, 0, 0, 0, 0, 1, 0]),
+          solveLinearSystem(A7, [0, 0, 0, 0, 0, 0, 1]),
+        ];
+        const zVs = solveLinearSystem(A7, [hasSrc ? gSrc : 1, 0, 0, 0, 0, 0, 0]);
+        return {
+          D: [2 * c1, c1, c1],
+          M: [
+            [zCols[0][4], zCols[1][4], zCols[2][4]],
+            [zCols[0][5], zCols[1][5], zCols[2][5]],
+            [zCols[0][6], zCols[1][6], zCols[2][6]],
+          ],
+          u: [zVs[4], zVs[5], zVs[6]],
+          outWeights: [zCols[0][3], zCols[1][3], zCols[2][3]],
+          outDirect: zVs[3],
         };
       }
 
@@ -709,8 +815,9 @@
       const dt = tEnd / N;
       const topo = cfg.topology;
 
-      // Exact closed-form for 1st-order & Twin-T
-      if (topo === 'rc1_lp' || topo === 'rc1_hp' || topo === 'twin_t') {
+      // Exact closed-form for 1st-order & ideal unloaded Twin-T
+      if (topo === 'rc1_lp' || topo === 'rc1_hp' ||
+          (topo === 'twin_t' && !((cfg.rSource || 0) > 0) && !(cfg.rLoad > 0) && !((cfg.cEsrMohm || 0) > 0))) {
         for (let i = 0; i <= N; i += 1) {
           const t = i * dt;
           pts.push({ tS: t, v: evalClosedFormStep(cfg, t) });
@@ -864,6 +971,19 @@
       return Math.pow(10, 0.5 * (lo + hi));
     }
 
+    function resolvePassbandDb(cfg, f0Hz) {
+      if (cfg.topology === 'rc1_hp') {
+        const rEff = cfg.rLoad > 0 ? (cfg.r1 * cfg.rLoad) / (cfg.r1 + cfg.rLoad) : cfg.r1;
+        const rEsr = (cfg.cEsrMohm || 0) * 1e-3;
+        const midGain = rEff / Math.max(rEff + (cfg.rSource || 0) + rEsr, 1e-18);
+        if (cfg.cEslNh > 0) {
+          return midGain > 1e-6 ? 20 * Math.log10(midGain) : -120;
+        }
+        return evalAtFreq(cfg, Math.min(1e10, f0Hz * 1e4)).magDb;
+      }
+      return evalAtFreq(cfg, Math.max(1e-3, f0Hz * 1e-4)).magDb;
+    }
+
     function buildE24Suggestion(cfg) {
       const fields = TOPOLOGIES[cfg.topology].fields;
       const items = [];
@@ -972,9 +1092,7 @@
         rolloffDbDec = 0;
       }
 
-      const dcEval = evalAtFreq(cfg, Math.max(1e-3, f0Hz * 1e-4));
-      const hfEval = evalAtFreq(cfg, Math.min(1e10, f0Hz * 1e4));
-      const passbandDb = topo === 'rc1_hp' ? hfEval.magDb : dcEval.magDb;
+      const passbandDb = resolvePassbandDb(cfg, f0Hz);
 
       let fcHz = f0Hz;
       if (topo === 'twin_t') {
@@ -1068,8 +1186,8 @@
         riseTime10_90S = null;
         riseTimeApplicable = false;
         riseTimeMode = 'hp_decay_90_10';
-      } else if (topo === 'twin_t') {
-        // Band-stop Twin-T notch: y(0+) = y_ss, dips to ~0.134*y_ss at t_min, then recovers monotonically to y_ss
+      } else if (topo === 'twin_t' && !(rSrc > 0) && !(cfg.rLoad > 0) && !(rEsr > 0)) {
+        // Unloaded symmetric Twin-T notch: y(0+) = 1, dips to ~0.134 at t_min, then recovers monotonically to 1
         const w0 = 1 / (cfg.r1 * cfg.c1);
         tauEnv = (2 + Math.sqrt(3)) / w0;
         const tMin = Math.log(7 + 4 * Math.sqrt(3)) / (2 * Math.sqrt(3) * w0);
@@ -1082,6 +1200,13 @@
         riseTimeApplicable = false;
         riseTimeMode = 'notch_recovery_90';
       } else {
+        if (topo === 'twin_t') {
+          const rSrcEff = rSrc > 0 ? rSrc : 0;
+          const v0Twin = cfg.rLoad > 0 ? cfg.rLoad / (cfg.rLoad + rSrcEff) : 1;
+          refAmp = Math.max(Math.abs(steadyStateV), Math.abs(v0Twin), 1e-6);
+          riseTimeApplicable = false;
+          riseTimeMode = 'notch_recovery_90';
+        }
         ssModel = buildStateSpaceModel(cfg);
         const modes = analyzeStateSpaceModes(ssModel);
         tauEnv = modes.tauEnv;
@@ -1142,7 +1267,22 @@
           settle12BitS = s12 != null ? s12 : fallbackEnvSettle(TOL_12BIT);
           settle16BitS = s16 != null ? s16 : fallbackEnvSettle(TOL_16BIT);
 
-          if (refAmp > 1e-6) {
+          if (topo === 'twin_t') {
+            riseTime10_90S = null;
+            let minIdx = 0;
+            for (let i = 1; i < kpiPts.length; i += 1) {
+              if (kpiPts[i].v < kpiPts[minIdx].v) minIdx = i;
+            }
+            const target90 = steadyStateV * 0.9;
+            notchRecovery90S = 0;
+            for (let i = Math.max(1, minIdx); i < kpiPts.length; i += 1) {
+              if (kpiPts[i - 1].v < target90 && kpiPts[i].v >= target90) {
+                const frac = (target90 - kpiPts[i - 1].v) / Math.max(kpiPts[i].v - kpiPts[i - 1].v, 1e-12);
+                notchRecovery90S = kpiPts[i - 1].tS + frac * (kpiPts[i].tS - kpiPts[i - 1].tS);
+                break;
+              }
+            }
+          } else if (refAmp > 1e-6) {
             const tRiseEnd = oscPeriod > 0 ? Math.min(tKpiEnd, oscPeriod * 1.5) : Math.min(tKpiEnd, Math.max(tauEnv * 6, tauS * 8));
             const risePts = tKpiEnd > tRiseEnd * 40
               ? simulateStepResponse(cfg, tRiseEnd, 600, ssModel)
@@ -1333,9 +1473,9 @@
         const evalFcOfR = (rVal) => {
           const cTest = cfgWithR(rVal);
           const fSeed = Math.max(1e-4, Math.min(1e10, 1 / (TWO_PI * Math.max(rVal, 1e-6) * c)));
-          const dc = evalAtFreq(cTest, Math.max(1e-5, Math.min(f, fSeed) * 1e-4));
-          const hf = evalAtFreq(cTest, Math.min(1e11, Math.max(f, fSeed) * 1e4));
-          const pb = isHp ? hf.magDb : dc.magDb;
+          const pb = isHp
+            ? resolvePassbandDb(cTest, fSeed)
+            : evalAtFreq(cTest, Math.max(1e-5, Math.min(f, fSeed) * 1e-4)).magDb;
           return findCutoffHz(cTest, fSeed, pb, isHp);
         };
 
@@ -1929,14 +2069,36 @@
         return Number.isFinite(val) && val > 0 ? val : null;
       }
       if (kind === 'r') {
-        const m = raw.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*(m)?([kKmM])?(?:R)?(?![a-z0-9])/);
-        if (!m) return null;
-        const num = Number(m[1]);
-        if (!Number.isFinite(num) || num <= 0) return null;
-        if (m[2] === 'm') return num * 1e-3;
-        if (m[3] === 'k' || m[3] === 'K') return num * 1e3;
-        if (m[3] === 'M') return num * 1e6;
-        return num;
+        const cleaned = raw.replace(
+          /(?:^|[\s,;/(_-])(?:C|R|L)?(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?=$|[\s,;/)_-])/gi,
+          ' ',
+        );
+        // 1) R-decimal / k-decimal / M-decimal notation: 4R7, 0R01, 4k7, 2M2
+        const rDec = cleaned.match(/(?:^|[^a-z0-9.])(\d+)\s*([rRkKmM])(\d+)(?![a-z0-9])/);
+        if (rDec) {
+          const base = Number(rDec[1] + '.' + rDec[3]);
+          const u = rDec[2];
+          const mult = (u === 'k' || u === 'K') ? 1e3 : (u === 'M' ? 1e6 : (u === 'm' ? 1e-3 : 1));
+          const val = base * mult;
+          if (Number.isFinite(val) && val > 0) return val;
+        }
+        // 2) Explicit unit suffix first (e.g. 10k, 4.7kR, 25mR, 100R) before bare numbers
+        const explicit = cleaned.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)\s*(?:(m)\s*R|([kKmM])\s*R?|R)(?![a-z0-9])/);
+        if (explicit) {
+          const num = Number(explicit[1]);
+          if (Number.isFinite(num) && num > 0) {
+            if (explicit[2] === 'm') return num * 1e-3;
+            if (explicit[3] === 'k' || explicit[3] === 'K') return num * 1e3;
+            if (explicit[3] === 'M') return num * 1e6;
+            if (explicit[3] === 'm') return num * 1e-3;
+            return num;
+          }
+        }
+        // 3) Bare numeric resistance (e.g. "100", "49.9") after package codes were stripped
+        const bare = cleaned.match(/(?:^|[^a-z0-9.])(\d*\.?\d+)(?![a-z0-9.%])/);
+        if (!bare) return null;
+        const num = Number(bare[1]);
+        return Number.isFinite(num) && num > 0 ? num : null;
       }
       return null;
     }
@@ -1966,7 +2128,10 @@
         const sigNet = nets.find((n) => !isGnd(n));
         if (!sigNet) continue;
         const cm = capModels[ref] || {};
-        const cF = Number(cm.nominal_f) > 0 ? Number(cm.nominal_f) : parseSimplePassiveValue([p.value, p.model, p.description].filter(Boolean).join(' '), 'c');
+        const cF = Number(cm.nominal_f) > 0
+          ? Number(cm.nominal_f)
+          : (parseSimplePassiveValue(p.value, 'c') ||
+             parseSimplePassiveValue([p.model, p.description].filter(Boolean).join(' '), 'c'));
         if (!(cF > 0)) continue;
         const esrMohm = Number(cm.esr_ohm) >= 0 ? Number(cm.esr_ohm) * 1e3 : (Number(cm.esr_mohm) >= 0 ? Number(cm.esr_mohm) : 15);
         const eslNh = Number(cm.esl_h) >= 0 ? Number(cm.esl_h) * 1e9 : (Number(cm.esl_nh) >= 0 ? Number(cm.esl_nh) : 0.55);
@@ -1993,7 +2158,11 @@
         const cIn = inCaps.reduce((s, c) => s + c.cF, 0);
         const esrMohm = outCaps.length ? Number((outCaps[0].esrMohm / outCaps.length).toFixed(1)) : 15;
         const eslNh = outCaps.length ? Number((outCaps[0].eslNh / Math.sqrt(outCaps.length)).toFixed(2)) : 0.55;
-        const dcr = Number(sl.resistance_ohm) >= 0 ? Number(sl.resistance_ohm) : (parseSimplePassiveValue(desc, 'r') || 0.15);
+        const dcr = Number(sl.resistance_ohm) >= 0
+          ? Number(sl.resistance_ohm)
+          : (parseSimplePassiveValue(part.value, 'r') ??
+             parseSimplePassiveValue([part.model, part.description].filter(Boolean).join(' '), 'r') ??
+             0.15);
         const isBead = /^(?:FB|BD|BLM|MPZ)/i.test(ref) || /FERRITE|BEAD|磁珠|BLM|MPZ|@\s*100M/i.test(desc);
         const isInd = /^L\d/i.test(ref) && !isBead;
         if (isBead) {
@@ -2075,7 +2244,8 @@
             { l: lEquiv, r1: 0.25, c1: cOut, rLoad: 20, cEsrMohm: esrMohm, cEslNh: eslNh }
           );
         } else if (/^L\d/i.test(ref)) {
-          const lVal = parseSimplePassiveValue(desc, 'l');
+          const lVal = parseSimplePassiveValue(p.value, 'l') ||
+            parseSimplePassiveValue([p.model, p.description].filter(Boolean).join(' '), 'l');
           if (!(lVal > 0)) continue;
           const isPi = cIn > 0;
           pushNetwork(
@@ -2088,8 +2258,9 @@
               : { l: lVal, r1: 0.08, c1: cOut, rLoad: 10, cEsrMohm: esrMohm, cEslNh: eslNh }
           );
         } else if (/^R\d/i.test(ref)) {
-          const rVal = parseSimplePassiveValue(desc, 'r');
-          if (!(rVal >= 10 && rVal <= 1e6)) continue;
+          const rVal = parseSimplePassiveValue(p.value, 'r') ??
+            parseSimplePassiveValue([p.model, p.description].filter(Boolean).join(' '), 'r');
+          if (!(rVal >= 1 && rVal <= 1e6)) continue;
           pushNetwork(
             'rc:' + ref + ':' + outNet,
             ref + '+' + outCaps[0].refdes + ' (' + outNet + ')',
@@ -2412,6 +2583,7 @@
       recommendPortProtection,
       detectBoardExternalPorts,
       detectBoardFilterNetworks,
+      parseSimplePassiveValue,
       VERIFIED_ESD_SPECS,
     };
   })();

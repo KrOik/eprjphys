@@ -34,21 +34,27 @@
         layers = await eda.pcb_Layer.getAllLayers();
       }
       if (Array.isArray(layers)) {
-        for (let i = 0; i < layers.length; i += 1) {
-          const ly = layers[i];
-          if (!ly || typeof ly !== 'object') continue;
-          const lid = ly.id != null ? ly.id : ly.layerId;
-          const name = String(ly.name || ly.layerName || ly.customName || '').trim();
-          let col = ly.color || ly.layerColor || ly.rgba || '';
-          if (!col && lid != null && typeof eda.pcb_Layer.getLayerColor === 'function') {
-            try {
-              col = await eda.pcb_Layer.getLayerColor(lid);
-            } catch (_e) { /* ignore */ }
-          }
-          if (typeof col === 'string' && col.trim()) {
-            const c = col.trim();
-            if (name) byName[name.toLowerCase()] = c;
-            if (lid != null) byId[String(lid)] = c;
+        for (let i = 0; i < layers.length; i += 4) {
+          const results = await Promise.all(layers.slice(i, i + 4).map(async ly => {
+            if (!ly || typeof ly !== 'object') return null;
+            const lid = ly.id != null ? ly.id : ly.layerId;
+            const name = String(ly.name || ly.layerName || ly.customName || '').trim();
+            let col = ly.color || ly.layerColor || ly.rgba || '';
+            if (!col && lid != null && typeof eda.pcb_Layer.getLayerColor === 'function') {
+              try {
+                col = await eda.pcb_Layer.getLayerColor(lid);
+              } catch (_e) { /* ignore */ }
+            }
+            return { lid, name, col };
+          }));
+          for (const result of results) {
+            if (!result) continue;
+            const { lid, name, col } = result;
+            if (typeof col === 'string' && col.trim()) {
+              const c = col.trim();
+              if (name) byName[name.toLowerCase()] = c;
+              if (lid != null) byId[String(lid)] = c;
+            }
           }
         }
       }

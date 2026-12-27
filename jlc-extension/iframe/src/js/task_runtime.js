@@ -24,7 +24,8 @@
   async function syncTaskOta(health) {
     const origin = getValidatedBridgeBase();
     if (otaController && otaController.getOrigin() !== origin && !resetTaskOta()) return;
-    if (!health || health.ota_enabled === false || !(health.ota_enabled || health.ota_revision)) {
+    const otaRev = health && (health.ota_revision ?? health.ota_catalog_revision);
+    if (!health || health.ota_enabled === false || !(health.ota_enabled || otaRev)) {
       if (otaController && resetTaskOta()) renderBuildTrustUi();
       return;
     }
@@ -53,7 +54,7 @@
     const status = manager.getStatus();
     if (!status.supported || status.checking ||
         (status.lastCheckedAt && Date.now() - status.lastCheckedAt < eprjphysHotUpdate.DEFAULT_POLL_INTERVAL_MS &&
-         (!health.ota_revision || health.ota_revision === status.revision))) return;
+         (!otaRev || otaRev === status.revision))) return;
     await manager.check();
     if (manager === otaController) renderBuildTrustUi();
   }

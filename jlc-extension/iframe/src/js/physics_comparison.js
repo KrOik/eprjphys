@@ -23,19 +23,23 @@
     // Only draw changes that can be matched to the original copper unambiguously.
     // The result's "patches" are new suggestions after solving, not the input.
     function geometry(result, patches, scene) {
-      const ids = result.applied_patch_ids;
-      if (!result.before || !result.after || !scene?.traces || !Array.isArray(ids) || result.skipped_patches?.length ||
+      const ids = result?.applied_patch_ids;
+      if (!result?.before || !result.after || !Array.isArray(scene?.traces) || !Array.isArray(ids) || !Array.isArray(patches) || result.skipped_patches?.length ||
           ids.length !== patches.length || !patches.length) return null;
+      const remaining = new Set(ids);
+      if (remaining.size !== ids.length) return null;
       const original = [], changed = [], addedPours = [];
       for (const p of patches) {
-        if (!ids.includes(p.patch_id) || (p.kind !== 'widen_trace' && p.kind !== 'shove_trace') || !p.routes_mm?.length ||
+        if (!p || !remaining.delete(p.patch_id) || (p.kind !== 'widen_trace' && p.kind !== 'shove_trace') || !Array.isArray(p.routes_mm) || !p.routes_mm.length ||
             ![p.x_mm,p.y_mm,p.current_width_mm,p.target_width_mm].every(Number.isFinite)) return null;
         for (const route of p.routes_mm) {
+          if (!route || typeof route !== 'object') return null;
           const {original:seg,points,widths,chamfers} = route;
-          if (seg?.length !== 5 || !widths?.length || points?.length !== widths.length + 1 ||
-              !points.every(pt=>pt?.length === 2 && pt.every(Number.isFinite)) ||
+          if (!Array.isArray(seg) || seg.length !== 5 || !seg.every(Number.isFinite) ||
+              !Array.isArray(widths) || !widths.length || !Array.isArray(points) || points.length !== widths.length + 1 ||
+              !points.every(pt=>Array.isArray(pt) && pt.length === 2 && pt.every(Number.isFinite)) ||
               !widths.every(w=>Number.isFinite(w) && w > 0)) return null;
-          const matches = scene.traces.filter(t=>t.net === p.net && t.layer === p.layer &&
+          const matches = scene.traces.filter(t=>t && t.net === p.net && t.layer === p.layer &&
             [t.x1,t.y1,t.x2,t.y2,t.w].every((v,i)=>Math.abs(v-seg[i]) < 0.002));
           if (matches.length !== 1 || original.includes(matches[0])) return null;
           original.push(matches[0]);
@@ -45,11 +49,10 @@
           });
           if (Array.isArray(chamfers)) {
             for (const ring of chamfers) {
-              if (!Array.isArray(ring) || ring.length < 3) continue;
-              const ext = ring.map(pt => [Number(pt[0]), Number(pt[1])]);
-              if (ext.every(pt => pt.every(Number.isFinite))) {
-                addedPours.push({ net: p.net, layer: p.layer, ext, holes: [] });
-              }
+              if (!Array.isArray(ring) || ring.length < 3 ||
+                  !ring.every(pt => Array.isArray(pt) && pt.length === 2 && pt.every(Number.isFinite))) return null;
+              const ext = ring.map(pt => [pt[0], pt[1]]);
+              addedPours.push({ net: p.net, layer: p.layer, ext, holes: [] });
             }
           }
         }
@@ -86,14 +89,17 @@
         return [{title,a:fmtNum(a,digits),b:fmtNum(b,digits),change,delta}];
       });
     }
+    function localMetric(value) {
+      return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+    }
     function localRows(result) {
       const loc = (typeof resolveWhatIfLocalBenefit === 'function')
         ? resolveWhatIfLocalBenefit(result)
         : (result && result.local_roi);
       if (!loc || typeof loc !== 'object') return { loc: null, items: [] };
       const items = [];
-      const bJ = Number(loc.before_local_peak_j_a_per_mm2);
-      const aJ = Number(loc.after_local_peak_j_a_per_mm2);
+      const bJ = localMetric(loc.before_local_peak_j_a_per_mm2);
+      const aJ = localMetric(loc.after_local_peak_j_a_per_mm2);
       if (Number.isFinite(bJ) && Number.isFinite(aJ)) {
         const dJ = Number((aJ - bJ).toFixed(2));
         const pct = bJ > 1e-9 ? ' (' + (dJ > 0 ? '+' : '') + fmtNum((dJ / bJ) * 100, 1) + '%)' : '';
@@ -105,8 +111,8 @@
           delta: dJ,
         });
       }
-      const bV = Number(loc.before_local_drop_mv);
-      const aV = Number(loc.after_local_drop_mv);
+      const bV = localMetric(loc.before_local_drop_mv);
+      const aV = localMetric(loc.after_local_drop_mv);
       if (Number.isFinite(bV) && Number.isFinite(aV)) {
         const dV = Number((aV - bV).toFixed(3));
         const pct = bV > 1e-9 ? ' (' + (dV > 0 ? '+' : '') + fmtNum((dV / bV) * 100, 1) + '%)' : '';
@@ -118,8 +124,8 @@
           delta: dV,
         });
       }
-      const bW = Number(loc.before_effective_width_mm);
-      const aW = Number(loc.after_effective_width_mm);
+      const bW = localMetric(loc.before_effective_width_mm);
+      const aW = localMetric(loc.after_effective_width_mm);
       if (Number.isFinite(bW) && Number.isFinite(aW) && aW > bW) {
         const gain = aW - bW;
         const gainPct = bW > 1e-9 ? ((gain / bW) * 100) : 0;
@@ -131,8 +137,8 @@
           delta: -gain,
         });
       }
-      const bT = Number(loc.before_local_peak_temp_c ?? loc.before_peak_temp_c);
-      const aT = Number(loc.after_local_peak_temp_c ?? loc.after_peak_temp_c);
+      const bT = localMetric(loc.before_local_peak_temp_c ?? loc.before_peak_temp_c);
+      const aT = localMetric(loc.after_local_peak_temp_c ?? loc.after_peak_temp_c);
       if (Number.isFinite(bT) && Number.isFinite(aT)) {
         const dT = Number((aT - bT).toFixed(2));
         items.push({

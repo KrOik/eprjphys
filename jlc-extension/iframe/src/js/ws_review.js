@@ -641,10 +641,24 @@
       });
     }
 
+    function stopBlinkLoop() {
+      if (revUi.blinkTimerId != null) {
+        clearInterval(revUi.blinkTimerId);
+        revUi.blinkTimerId = null;
+      }
+    }
+
     function startBlinkLoop() {
+      if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
+        stopBlinkLoop();
+        return;
+      }
       if (revUi.blinkTimerId != null) return;
       revUi.blinkTimerId = setInterval(() => {
-        if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) return;
+        if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
+          stopBlinkLoop();
+          return;
+        }
         const now = performance.now();
         const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
@@ -1433,6 +1447,7 @@
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.vcs.diffMode = btn.getAttribute('data-rev-mode');
+          if (state.vcs.diffMode !== 'blink') stopBlinkLoop();
           Router.refreshActive();
         });
       });
@@ -1442,6 +1457,8 @@
         blinkToggle.addEventListener('click', () => {
           state.vcs.blinkPlaying = !state.vcs.blinkPlaying;
           blinkToggle.textContent = state.vcs.blinkPlaying ? '暂停' : '播放';
+          if (state.vcs.blinkPlaying) startBlinkLoop();
+          else stopBlinkLoop();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
@@ -1566,59 +1583,45 @@
       bindCanvasInteraction(panel);
     }
 
+    const boundDrawers = new WeakSet();
     function bindDrawerBodyEvents(panel) {
-      const diff = state.vcs.diffData;
-      const attrs = (diff && diff.physics_attribution) || [];
-
-      const ecnSearch = panel.querySelector('#wsRevEcnSearch');
-      if (ecnSearch) {
-        ecnSearch.addEventListener('input', () => {
-          revUi.ecnQuery = ecnSearch.value;
-          const body = panel.querySelector('#wsRevDrawerBody');
-          if (body && state.vcs.diffData) {
-            body.innerHTML = renderEcnDrawerHtml(state.vcs.diffData);
-            bindDrawerBodyEvents(panel);
-            const inp2 = panel.querySelector('#wsRevEcnSearch');
-            if (inp2) { inp2.focus(); inp2.setSelectionRange(inp2.value.length, inp2.value.length); }
-          }
-        });
-      }
-
-      panel.querySelectorAll('[data-ecn-sev]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.vcs.ecnSevFilter = btn.getAttribute('data-ecn-sev');
-          const body = panel.querySelector('#wsRevDrawerBody');
-          if (body && diff) {
-            body.innerHTML = renderEcnDrawerHtml(diff);
-            bindDrawerBodyEvents(panel);
-          }
-        });
+      const body = panel.querySelector('#wsRevDrawerBody');
+      if (!body || boundDrawers.has(body)) return;
+      boundDrawers.add(body);
+      let timer;
+      body.addEventListener('input', ev => {
+        const input = ev.target;
+        if (input.id !== 'wsRevEcnSearch') return;
+        revUi.ecnQuery = input.value;
+        clearTimeout(timer);
+        const diff = state.vcs.diffData;
+        timer = setTimeout(() => {
+          if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+          const focus = document.activeElement === input;
+          const start = input.selectionStart, end = input.selectionEnd;
+          body.innerHTML = renderEcnDrawerHtml(diff);
+          const next = body.querySelector('#wsRevEcnSearch');
+          if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+        }, 120);
       });
-
-      panel.querySelectorAll('tr[data-ecn-id]').forEach((tr) => {
-        tr.addEventListener('click', () => selectEcnById(tr.getAttribute('data-ecn-id'), true));
-      });
-
-      panel.querySelectorAll('tr[data-bom-ref]').forEach((tr) => {
-        tr.addEventListener('click', () => {
-          const ref = tr.getAttribute('data-bom-ref');
-          resolveDeepSelect(ref);
-        });
-      });
-
-      panel.querySelectorAll('[data-open-physics]').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
+      body.addEventListener('click', ev => {
+        const el = ev.target.closest('[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        if (!el || !body.contains(el)) return;
+        const diff = state.vcs.diffData;
+        if (el.hasAttribute('data-ecn-sev')) {
+          clearTimeout(timer);
+          state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
+          if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
+        } else if (el.hasAttribute('data-open-physics')) {
           ev.stopPropagation();
-          const idx = Number(btn.getAttribute('data-open-physics'));
-          if (attrs[idx]) navigateToPhysicsAttribution(attrs[idx]);
-        });
-      });
-
-      panel.querySelectorAll('[data-cause-ecn]').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
+          const attr = diff?.physics_attribution?.[Number(el.getAttribute('data-open-physics'))];
+          if (attr) navigateToPhysicsAttribution(attr);
+        } else if (el.hasAttribute('data-cause-ecn')) {
           ev.stopPropagation();
-          selectEcnById(btn.getAttribute('data-cause-ecn'), true);
-        });
+          selectEcnById(el.getAttribute('data-cause-ecn'), true);
+        } else if (el.hasAttribute('data-ecn-id')) {
+          selectEcnById(el.getAttribute('data-ecn-id'), true);
+        } else resolveDeepSelect(el.getAttribute('data-bom-ref'));
       });
     }
 
@@ -1936,6 +1939,7 @@
       renderInspector: renderReviewInspector,
       bindInspector: bindReviewInspector,
       unmount() {
+        stopBlinkLoop();
         revUi.drawerSplitter?.destroy?.();
         revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();

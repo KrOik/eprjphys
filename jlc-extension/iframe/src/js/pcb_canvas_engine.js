@@ -959,11 +959,25 @@
         for (let i = 0; i < pads.length; i += 1) {
           const p = pads[i];
           if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
-          const onPad = p.copper && p.copper.length
-            ? p.copper.some((poly) => pointInRing(wx, wy, poly.ext)
-                && !poly.holes.some((ring) => pointInRing(wx, wy, ring)))
-            : Math.abs(wx - p.x) <= p.w * 0.55 + tolMm * 0.25
-              && Math.abs(wy - p.y) <= p.h * 0.55 + tolMm * 0.25;
+          let onPad;
+          if (p.copper && p.copper.length) {
+            onPad = p.copper.some((poly) => pointInRing(wx, wy, poly.ext)
+                && !poly.holes.some((ring) => pointInRing(wx, wy, ring)));
+          } else {
+            let pdx = wx - p.x;
+            let pdy = wy - p.y;
+            if (p.angle) {
+              const rad = (-p.angle * Math.PI) / 180;
+              const cos = Math.cos(rad);
+              const sin = Math.sin(rad);
+              const rx = pdx * cos - pdy * sin;
+              const ry = pdx * sin + pdy * cos;
+              pdx = rx;
+              pdy = ry;
+            }
+            onPad = Math.abs(pdx) <= p.w * 0.55 + tolMm * 0.25
+              && Math.abs(pdy) <= p.h * 0.55 + tolMm * 0.25;
+          }
           if (onPad) {
             return { kind: 'pad', item: p, xMm: p.x, yMm: p.y };
           }
@@ -977,7 +991,18 @@
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
           if (!bucket && !this._matchLayer(c.layer, effLayer)) continue;
-          if (Math.abs(wx - c.x) <= c.w * 0.5 && Math.abs(wy - c.y) <= c.h * 0.5) {
+          let cdx = wx - c.x;
+          let cdy = wy - c.y;
+          if (c.angle) {
+            const rad = (-c.angle * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            const rx = cdx * cos - cdy * sin;
+            const ry = cdx * sin + cdy * cos;
+            cdx = rx;
+            cdy = ry;
+          }
+          if (Math.abs(cdx) <= c.w * 0.5 && Math.abs(cdy) <= c.h * 0.5) {
             const area = c.w * c.h;
             if (area < bestArea) {
               bestArea = area;
@@ -1838,11 +1863,22 @@
       }
       engine.setHighlights({ components: refs, copperNets: nets });
       if (!bbox && focus.length) {
+        const halfExtents = focus.map((c) => {
+          const rad = ((Number(c.angle) || 0) * Math.PI) / 180;
+          const ac = Math.abs(Math.cos(rad));
+          const as = Math.abs(Math.sin(rad));
+          return {
+            x: c.x,
+            y: c.y,
+            hx: 0.5 * (c.w * ac + c.h * as),
+            hy: 0.5 * (c.w * as + c.h * ac),
+          };
+        });
         bbox = [
-          Math.min(...focus.map(c => c.x - c.w / 2)) - 2.5,
-          Math.min(...focus.map(c => c.y - c.h / 2)) - 2.5,
-          Math.max(...focus.map(c => c.x + c.w / 2)) + 2.5,
-          Math.max(...focus.map(c => c.y + c.h / 2)) + 2.5,
+          Math.min(...halfExtents.map(e => e.x - e.hx)) - 2.5,
+          Math.min(...halfExtents.map(e => e.y - e.hy)) - 2.5,
+          Math.max(...halfExtents.map(e => e.x + e.hx)) + 2.5,
+          Math.max(...halfExtents.map(e => e.y + e.hy)) + 2.5,
         ];
       }
       const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();

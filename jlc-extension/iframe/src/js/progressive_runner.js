@@ -89,7 +89,7 @@
         .filter(Boolean).join(' · ');
       const count = opts.count != null ? opts.count :
         (p.total_items ? (p.completed_items || 0) + ' / ' + p.total_items : '');
-      const steps = (Array.isArray(p.stages) ? p.stages : []).map((s) => {
+      const steps = (Array.isArray(p.stages) ? p.stages : []).filter(s => s && typeof s === 'object').map((s) => {
         const status = s.state || s.status;
         const done = status === 'done' || status === 'skipped';
         const running = status === 'running';
@@ -159,8 +159,9 @@
         cancelJob();
         rejectStop(abortError());
       }
+      const sameEngine = () => engineGeneration === (typeof state !== 'undefined' && state.bridgeGeneration);
       function ensureActive() {
-        if (stopped || (signal && signal.aborted)) throw abortError();
+        if (!sameEngine() || stopped || (signal && signal.aborted)) throw abortError();
       }
       function remaining(now) {
         return eta == null ? null : Math.max(0, eta - (now - stamp));
@@ -171,6 +172,7 @@
       }
       function publish() {
         if (stopped) return;
+        if (!sameEngine()) { abort(); return; }
         const p = interpolate();
         const task = typeof workspaceTasks !== 'undefined'
           ? workspaceTasks[endpoint.slice('/api/v1/'.length)] : '';

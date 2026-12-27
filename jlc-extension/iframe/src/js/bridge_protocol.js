@@ -213,7 +213,7 @@
       }
     }
 
-    function canonicalizeEditorJsonl(text) {
+    function canonicalizeEditorJsonl(text, records = false) {
       const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
       if (lines.length === 0) return null;
       const out = [];
@@ -262,6 +262,7 @@
         out.push(canonicalJsonValue(parsed));
       }
       if (!out.length) return null;
+      if (records) return { lines: out, unordered: !native || keyed };
       if (!native || keyed) out.sort();
       return out.join('\n');
     }
@@ -362,10 +363,23 @@
       if (Math.max(na.length, nb.length) > LARGE_CANONICAL_LIMIT_BYTES) {
         return false;
       }
-      const ca = canonicalizeEditorJsonl(na);
-      if (ca === null) return false;
-      const cb = canonicalizeEditorJsonl(nb);
-      return cb !== null && ca === cb;
+      const ca = canonicalizeEditorJsonl(na, true);
+      const cb = canonicalizeEditorJsonl(nb, true);
+      if (!ca || !cb || typeof ca === 'string' || typeof cb === 'string' || ca.lines.length !== cb.lines.length) return false;
+      if (!ca.unordered || !cb.unordered) {
+        return ca.lines.every((line, i) => line === cb.lines[i]);
+      }
+      // Hash by the complete canonical line. Map resolves collisions by exact
+      // equality and counts duplicate records, including repeated geometry.
+      const counts = new Map();
+      for (const line of ca.lines) counts.set(line, (counts.get(line) || 0) + 1);
+      for (const line of cb.lines) {
+        const n = counts.get(line);
+        if (!n) return false;
+        if (n === 1) counts.delete(line);
+        else counts.set(line, n - 1);
+      }
+      return counts.size === 0;
     }
 
     const VALID_LEASE_MODES = new Set([
@@ -475,12 +489,12 @@
       }
 
       function receive(rawMessage) {
-        busSeen = true;
         const frame = decodePanelLease(rawMessage);
         if (!frame) return false;
+        busSeen = true;
         const prevSeq = lastSeqByClient.get(frame.clientId) || 0;
         if (frame.seq > 0) {
-          if (frame.seq < prevSeq) return false;
+          if (frame.seq <= prevSeq) return false;
           lastSeqByClient.set(frame.clientId, frame.seq);
         }
         const now = clock();
@@ -588,6 +602,8 @@
         ? Math.round(options.renewIntervalMs)
         : LEASE_RENEW_INTERVAL_MS;
       let seq = 0;
+      const renewals = new Set();
+      function stopRenewals() { for (const stop of renewals) stop(); }
 
       function emit(mode, leaseMs, ctx) {
         seq += 1;
@@ -616,33 +632,36 @@
       }
 
       function beginBusyCommand(ctx) {
-        emit('busy', LEASE_BUSY_TTL_MS, ctx);
         let timer = null;
-        if (typeof setInterval === 'function') {
+        const stop = () => {
+          renewals.delete(stop);
+          if (timer !== null) { clearInterval(timer); timer = null; }
+        };
+        renewals.add(stop);
+        emit('busy', LEASE_BUSY_TTL_MS, ctx);
+        if (renewals.has(stop) && typeof setInterval === 'function') {
           timer = setInterval(() => {
-            emit('busy', LEASE_BUSY_TTL_MS, ctx);
+            if (renewals.has(stop)) emit('busy', LEASE_BUSY_TTL_MS, ctx);
           }, renewMs);
           if (timer && typeof timer === 'object' && 'unref' in timer && typeof timer.unref === 'function') {
             timer.unref();
           }
         }
-        return () => {
-          if (timer !== null && typeof clearInterval === 'function') {
-            clearInterval(timer);
-            timer = null;
-          }
-        };
+        return stop;
       }
 
       function notifyEndpointMode(isLoopback) {
+        if (!isLoopback) stopRenewals();
         return emit(isLoopback ? 'local' : 'remote', 0, null);
       }
 
       function releaseOffline() {
+        stopRenewals();
         return emit('offline', 0, null);
       }
 
       function releaseClosed() {
+        stopRenewals();
         return emit('closed', 0, null);
       }
 

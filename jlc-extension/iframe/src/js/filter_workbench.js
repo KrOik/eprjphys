@@ -1151,6 +1151,7 @@
         if (state.boardSummary && typeof state.boardSummary === 'object') {
           Object.assign(summary, state.boardSummary);
           (Array.isArray(state.boardSummary.nets) ? state.boardSummary.nets : []).forEach(pushNet);
+          (Array.isArray(state.boardSummary.net_names) ? state.boardSummary.net_names : []).forEach(pushNet);
           (Array.isArray(state.boardSummary.signal_nets) ? state.boardSummary.signal_nets : []).forEach(pushNet);
           (Array.isArray(state.boardSummary.components) ? state.boardSummary.components : []).forEach(pushComp);
           (Array.isArray(state.boardSummary.connectors) ? state.boardSummary.connectors : []).forEach(pushComp);
@@ -1169,7 +1170,7 @@
           (Array.isArray(state.analysis.components) ? state.analysis.components : []).forEach(pushComp);
         }
         const impChecks = (typeof getImpedanceChecks === 'function' ? getImpedanceChecks() : null) ||
-          (state.analysis && state.analysis.impedance_checks) || null;
+          (state.analysis && (state.analysis.impedance || state.analysis.impedance_checks)) || null;
         if (impChecks && typeof impChecks === 'object') {
           (Array.isArray(impChecks.dp) ? impChecks.dp : []).forEach((p) => {
             if (!p) return;
@@ -1178,6 +1179,15 @@
             if (!p.pos_net && !p.neg_net) pushNet(p.pair_name);
           });
           (Array.isArray(impChecks.se) ? impChecks.se : []).forEach((t) => {
+            if (t && t.net) pushNet(t.net);
+          });
+          (Array.isArray(impChecks.diff_pair_checks) ? impChecks.diff_pair_checks : []).forEach((p) => {
+            if (!p) return;
+            pushNet(p.pos_net);
+            pushNet(p.neg_net);
+            if (!p.pos_net && !p.neg_net) pushNet(p.pair_name);
+          });
+          (Array.isArray(impChecks.single_ended_checks) ? impChecks.single_ended_checks : []).forEach((t) => {
             if (t && t.net) pushNet(t.net);
           });
           (Array.isArray(impChecks.diff_pairs) ? impChecks.diff_pairs : []).forEach((p) => {

@@ -695,6 +695,11 @@
       return { text: sign + fmtNum(d, digits) + ' ' + unit + pctStr, cls };
     };
 
+    // Counts from imported study responses must be numeric before entering markup.
+    const countText = value => {
+      const n = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+      return Number.isSafeInteger(n) && n >= 0 ? String(n) : '--';
+    };
     const cards = [];
     const irD = fmtDelta(before.max_drop_mv, after.max_drop_mv, 'mV', delta.max_drop_mv, delta.max_drop_pct);
     cards.push(
@@ -710,7 +715,7 @@
       cards.push(
         '<div class="compare-metric">' +
           '<div class="compare-metric-label">过载过孔</div>' +
-          '<div class="compare-metric-val">' + before.overloaded_vias_count + ' → ' + after.overloaded_vias_count + ' 个</div>' +
+          '<div class="compare-metric-val">' + countText(before.overloaded_vias_count) + ' → ' + countText(after.overloaded_vias_count) + ' 个</div>' +
           '<div class="compare-delta ' + vD.cls + '">' + escapeHtml(vD.text) + '</div>' +
         '</div>'
       );
@@ -763,7 +768,7 @@
       ? '<span class="badge info">先试算</span>'
       : '<span class="badge ok">改板实测对比</span>';
     const titleExtra = isWhatIf
-      ? ('已试算 ' + (compObj.applied_patches_count ?? compObj.injected_vias_count ?? 0) + ' 项建议' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
+      ? ('已试算 ' + countText(compObj.applied_patches_count ?? compObj.injected_vias_count ?? 0) + ' 项建议' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
       : ('网络 ' + escapeHtml(compObj.net || '') + ' · DRC 通过并已自动复检');
     const actionBtn = isWhatIf
       ? '<button type="button" class="btn btn-xs btn-ghost btn-clear-whatif">关闭预览</button>'
@@ -879,14 +884,23 @@
     const patches = viaPatches;
 
     const activeNet = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
+    const elec = typeof resolveActiveElectricalInputs === 'function'
+      ? resolveActiveElectricalInputs(activeNet)
+      : {
+          voltageV: parseFloat($('inputVoltage').value) || 3.3,
+          currentA: parseFloat($('inputCurrent').value) || 1.0,
+          dxMm: parseFloat($('dxSelect').value) || 0.5,
+          analysisMode: undefined,
+        };
     const beforeSnap = {
       boardToken: state.boardToken,
       identity,
       summary: state.analysis && state.analysis.summary ? Object.assign({}, state.analysis.summary) : null,
       net: activeNet,
-      voltageV: parseFloat($('inputVoltage').value) || 3.3,
-      currentA: parseFloat($('inputCurrent').value) || 1.0,
-      dxMm: parseFloat($('dxSelect').value) || 0.5,
+      voltageV: elec.voltageV,
+      currentA: elec.currentA,
+      analysisMode: elec.analysisMode,
+      dxMm: elec.dxMm,
       coupled: Boolean($('chkCoupled').checked),
       includeLoopGnd: Boolean($('chkLoopGnd') && $('chkLoopGnd').checked),
       roiZoom: Boolean($('chkRoiZoom') && $('chkRoiZoom').checked),

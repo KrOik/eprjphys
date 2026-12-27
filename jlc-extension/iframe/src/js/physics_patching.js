@@ -990,6 +990,139 @@
     };
   }
 
+  function resolveActiveElectricalInputs(targetNet) {
+    const rawV = $('inputVoltage') ? parseFloat($('inputVoltage').value) : NaN;
+    const rawIStr = ($('inputCurrent') && $('inputCurrent').value != null)
+      ? String($('inputCurrent').value).trim()
+      : '';
+    const rawI = rawIStr !== '' ? parseFloat(rawIStr) : NaN;
+    const rawDx = $('dxSelect') ? parseFloat($('dxSelect').value) : NaN;
+    const solved = (state.analysis && state.analysis.__solvedInputs && typeof state.analysis.__solvedInputs === 'object')
+      ? state.analysis.__solvedInputs
+      : null;
+    const sum = (state.analysis && state.analysis.summary && typeof state.analysis.summary === 'object')
+      ? state.analysis.summary
+      : null;
+    const solvedNet = (solved && solved.net) || (sum && sum.net) || '';
+    const sameNet = !targetNet || !solvedNet || String(targetNet) === String(solvedNet);
+    const rail = Array.isArray(state.rails)
+      ? state.rails.find((r) => r && String(r.net) === String(targetNet || solvedNet))
+      : null;
+
+    const voltageV = (Number.isFinite(rawV) && rawV > 0)
+      ? rawV
+      : ((sameNet && solved && Number.isFinite(Number(solved.voltageV)) && Number(solved.voltageV) > 0)
+          ? Number(solved.voltageV)
+          : ((sameNet && sum && Number.isFinite(Number(sum.voltage_v)) && Number(sum.voltage_v) > 0)
+              ? Number(sum.voltage_v)
+              : ((rail && Number.isFinite(Number(rail.nominal_voltage_v)) && Number(rail.nominal_voltage_v) > 0)
+                  ? Number(rail.nominal_voltage_v)
+                  : 3.3)));
+
+    const isNormalized = rawIStr === '' && Boolean(
+      (sameNet && solved && solved.isNormalized) ||
+      (sameNet && sum && (sum.health_basis === 'unit_current_trial' || (sum.precheck && sum.precheck.mode === 'normalized')))
+    );
+
+    let currentA;
+    if (Number.isFinite(rawI) && rawI > 0) {
+      currentA = rawI;
+    } else if (isNormalized) {
+      currentA = (sameNet && sum && Number.isFinite(Number(sum.current_a)) && Number(sum.current_a) > 0)
+        ? Number(sum.current_a)
+        : undefined;
+    } else if (sameNet && solved && Number.isFinite(Number(solved.currentA)) && Number(solved.currentA) > 0) {
+      currentA = Number(solved.currentA);
+    } else if (sameNet && sum && Number.isFinite(Number(sum.current_a)) && Number(sum.current_a) > 0) {
+      currentA = Number(sum.current_a);
+    } else if (rail && Number.isFinite(Number(rail.operating_current_a)) && Number(rail.operating_current_a) > 0) {
+      currentA = Number(rail.operating_current_a);
+    } else if (rail && Number.isFinite(Number(rail.max_current_a)) && Number(rail.max_current_a) > 0) {
+      currentA = Number(rail.max_current_a);
+    } else {
+      currentA = 1.0;
+    }
+
+    const dxMm = (Number.isFinite(rawDx) && rawDx > 0)
+      ? rawDx
+      : ((solved && Number.isFinite(Number(solved.dxMm)) && Number(solved.dxMm) > 0)
+          ? Number(solved.dxMm)
+          : ((sum && Number.isFinite(Number(sum.actual_dx_mm)) && Number(sum.actual_dx_mm) > 0)
+              ? Number(sum.actual_dx_mm)
+              : 0.5));
+
+    return {
+      voltageV,
+      currentA,
+      dxMm,
+      isNormalized,
+      analysisMode: isNormalized && currentA === undefined ? 'normalized' : undefined,
+      currentPurpose: sameNet ? (solved?.currentPurpose || sum?.precheck?.current_purpose) : undefined,
+    };
+  }
+
+  function normalizeJointCatalogPayload(parsedCat) {
+    if (!parsedCat || typeof parsedCat !== 'object') return null;
+    const normalizeEntry = (rawEntry, fallbackMpn) => {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+      const mpn = String(rawEntry.mpn || rawEntry.part || fallbackMpn || '').trim();
+      if (!mpn) return null;
+      const spec = {};
+      spec.manufacturer = (typeof rawEntry.manufacturer === 'string' && rawEntry.manufacturer.trim())
+        ? rawEntry.manufacturer.trim()
+        : 'Custom';
+      const pkgMatch = String(rawEntry.package || rawEntry.footprint || mpn).match(/\b(0201|0402|0603|0805|1206|1210)\b/);
+      spec.package = pkgMatch ? pkgMatch[1] : '0402';
+      const nomF = rawEntry.nominal_f != null
+        ? Number(rawEntry.nominal_f)
+        : (rawEntry.c_f != null
+            ? Number(rawEntry.c_f)
+            : (rawEntry.c_uf != null
+                ? Number(rawEntry.c_uf) * 1e-6
+                : (rawEntry.c_nf != null
+                    ? Number(rawEntry.c_nf) * 1e-9
+                    : (rawEntry.c_pf != null ? Number(rawEntry.c_pf) * 1e-12 : NaN))));
+      if (Number.isFinite(nomF) && nomF > 0) spec.nominal_f = nomF;
+      const esrOhm = rawEntry.esr_ohm != null
+        ? Number(rawEntry.esr_ohm)
+        : (rawEntry.esr_mohm != null ? Number(rawEntry.esr_mohm) * 1e-3 : NaN);
+      if (Number.isFinite(esrOhm) && esrOhm > 0) spec.esr_ohm = esrOhm;
+      const eslH = rawEntry.esl_h != null
+        ? Number(rawEntry.esl_h)
+        : (rawEntry.esl_nh != null ? Number(rawEntry.esl_nh) * 1e-9 : NaN);
+      if (Number.isFinite(eslH) && eslH > 0) spec.esl_h = eslH;
+      const ratedV = rawEntry.rated_v != null ? Number(rawEntry.rated_v) : 16;
+      if (Number.isFinite(ratedV) && ratedV > 0) spec.rated_v = ratedV;
+      const diel = (typeof rawEntry.dielectric === 'string' && rawEntry.dielectric.trim())
+        ? rawEntry.dielectric.trim()
+        : 'X7R';
+      spec.dielectric = diel;
+      if (Array.isArray(rawEntry.bias_curve)) spec.bias_curve = rawEntry.bias_curve;
+      if (Array.isArray(rawEntry.temperature_curve)) spec.temperature_curve = rawEntry.temperature_curve;
+      if (rawEntry.kappa_rated != null && Number.isFinite(Number(rawEntry.kappa_rated))) {
+        spec.kappa_rated = Number(rawEntry.kappa_rated);
+      } else if (!spec.bias_curve && !['C0G', 'NP0'].includes(diel.toUpperCase())) {
+        spec.kappa_rated = 0.7;
+      }
+      if (rawEntry.tolerance != null && rawEntry.tolerance !== '') spec.tolerance = rawEntry.tolerance;
+      return [mpn, spec];
+    };
+
+    const out = {};
+    if (Array.isArray(parsedCat)) {
+      for (let i = 0; i < parsedCat.length; i += 1) {
+        const pair = normalizeEntry(parsedCat[i], 'CUSTOM_CAP_' + (i + 1));
+        if (pair) out[pair[0]] = pair[1];
+      }
+    } else {
+      for (const [key, val] of Object.entries(parsedCat)) {
+        const pair = normalizeEntry(val, key);
+        if (pair) out[pair[0]] = pair[1];
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   async function handleWhatIfPrecheck() {
     if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
     if (state.txRunning || state.whatIfRunning) return;
@@ -1008,9 +1141,10 @@
       return;
     }
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
-    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
-    const currentA = parseFloat($('inputCurrent').value) || 1.0;
-    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const elec = resolveActiveElectricalInputs(net);
+    const voltageV = elec.voltageV;
+    const currentA = elec.currentA;
+    const dxMm = elec.dxMm;
     const coupled = Boolean($('chkCoupled').checked);
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
     const t1 = typeof getT1SolverOptions === 'function'
@@ -1039,7 +1173,8 @@
           board_token: state.boardToken,
           net,
           voltage_v: voltageV,
-          current_a: currentA,
+          ...(currentA !== undefined ? { current_a: currentA } : {}),
+          ...(elec.analysisMode ? { analysis_mode: elec.analysisMode } : {}),
           dx_mm: dxMm,
           coupled,
           include_loop_gnd: includeLoopGnd,
@@ -1141,9 +1276,10 @@
       return;
     }
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
-    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
-    const currentA = parseFloat($('inputCurrent').value) || 1.0;
-    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const elec = resolveActiveElectricalInputs(net);
+    const voltageV = elec.voltageV;
+    const currentA = elec.currentA;
+    const dxMm = elec.dxMm;
     const overrides = getActiveBoundaryOverrides(net);
 
     const guard = await PerformanceGuard.confirmBeforeSolve({
@@ -1167,7 +1303,8 @@
           board_token: state.boardToken,
           net,
           voltage_v: voltageV,
-          current_a: currentA,
+          ...(currentA !== undefined ? { current_a: currentA } : {}),
+          ...(elec.analysisMode ? { analysis_mode: elec.analysisMode } : {}),
           dx_mm: dxMm,
           ambient_temp_c: adv.ambient_temp_c ?? 25.0,
           port_radius_mm: adv.port_radius_mm ?? undefined,
@@ -1282,9 +1419,10 @@
     }
 
     const net = (state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
-    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
-    const currentA = parseFloat($('inputCurrent').value) || 1.0;
-    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const elec = resolveActiveElectricalInputs(net);
+    const voltageV = elec.voltageV;
+    const currentA = elec.currentA;
+    const dxMm = elec.dxMm;
     const rawOverrides = getActiveBoundaryOverrides(net) || {};
     const safeOverrides = {};
     for (const k of ['source_refs', 'sink_refs', 'sink_currents', 'sink_weights']) {
@@ -1315,7 +1453,7 @@
     if (Object.keys(targets).length > 0) jointCfg.targets = targets;
 
     const weights = {};
-    for (const [fk, tk] of [['wDrop', 'dc_drop'], ['wLoss', 'loss'], ['wLoop', 'loop'], ['wTransfer', 'transfer'], ['wPdn', 'pdn']]) {
+    for (const [fk, tk] of [['wDrop', 'dc'], ['wLoss', 'antiresonance'], ['wLoop', 'loop'], ['wTransfer', 'transfer'], ['wPdn', 'pdn']]) {
       const v = String(form[fk] != null ? form[fk] : '').trim();
       if (v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0) weights[tk] = Number(v);
     }
@@ -1325,7 +1463,8 @@
     const acMin = parseFloat(form.acFminHz);
     const acMax = parseFloat(form.acFmaxHz);
     if (Number.isFinite(acMin) && acMin > 0 && Number.isFinite(acMax) && acMax > acMin) {
-      acCfg.band_hz = [acMin, acMax];
+      acCfg.f_min_hz = acMin;
+      acCfg.f_max_hz = acMax;
     }
     if (Object.keys(acCfg).length > 0) jointCfg.ac = acCfg;
 
@@ -1340,22 +1479,37 @@
       };
       const srcR = parseFloat(form.sourceRMohm);
       const srcL = parseFloat(form.sourceLNh);
-      if (Number.isFinite(srcR) && srcR >= 0) pdnCfg.source_r_mohm = srcR;
+      if (Number.isFinite(srcR)) {
+        if (srcR <= 0) {
+          showBanner('PDN 源内阻须为大于 0 的正数 (mΩ)，或留空使用默认源阻抗。', 'warn');
+          return;
+        }
+        pdnCfg.source_r_ohm = srcR * 1e-3;
+      }
       if (Number.isFinite(srcL) && srcL >= 0) pdnCfg.source_l_nh = srcL;
       jointCfg.pdn = pdnCfg;
     }
-    if (form.viaSource && form.viaSource !== 'auto') jointCfg.via_source = form.viaSource;
+    const viaSourceMap = { grid: 'field', candidates: 'stitch', field: 'field', stitch: 'stitch', hybrid: 'hybrid' };
+    if (form.viaSource && form.viaSource !== 'auto' && viaSourceMap[form.viaSource]) {
+      jointCfg.via_source = viaSourceMap[form.viaSource];
+    }
     const swPasses = parseInt(form.swapPasses, 10);
     if (Number.isFinite(swPasses) && swPasses >= 0) jointCfg.swap_passes = swPasses;
     const catRaw = String(form.mlccCatalogJson || '').trim();
     if (catRaw) {
+      let parsedCat;
       try {
-        const parsedCat = JSON.parse(catRaw);
-        if (Array.isArray(parsedCat) && parsedCat.length > 0) jointCfg.catalog = parsedCat;
+        parsedCat = JSON.parse(catRaw);
       } catch (_e) {
         showBanner('自定义 MLCC 料库 JSON 格式无效，请检查后重试。', 'warn');
         return;
       }
+      const normCat = normalizeJointCatalogPayload(parsedCat);
+      if (!normCat) {
+        showBanner('自定义 MLCC 料库需包含正的容值、ESR 与 ESL（支持对象字典或数组格式）。', 'warn');
+        return;
+      }
+      jointCfg.catalog = normCat;
     }
 
     const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
@@ -1387,7 +1541,8 @@
           board_token: boardTokenRef,
           net,
           voltage_v: voltageV,
-          current_a: currentA,
+          ...(currentA !== undefined ? { current_a: currentA } : {}),
+          ...(elec.analysisMode ? { analysis_mode: elec.analysisMode } : {}),
           dx_mm: dxMm,
           ambient_temp_c: ambTemp,
           joint_synthesis: jointCfg,
@@ -1578,7 +1733,9 @@
         project_name: identity.projectName,
         net: beforeSnap.net,
         voltage_v: beforeSnap.voltageV,
-        current_a: beforeSnap.currentA,
+        ...(Number.isFinite(Number(beforeSnap.currentA)) && Number(beforeSnap.currentA) > 0
+          ? { current_a: Number(beforeSnap.currentA) }
+          : (beforeSnap.analysisMode ? { analysis_mode: beforeSnap.analysisMode } : {})),
         dx_mm: beforeSnap.dxMm,
         coupled: beforeSnap.coupled,
         include_loop_gnd: beforeSnap.includeLoopGnd,
@@ -1667,9 +1824,10 @@
     const comp = state.comparisonResult || null;
     const wi = state.whatIfResult || null;
     const net = (comp && comp.net) || (wi && wi.net) || (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
-    const voltageV = parseFloat($('inputVoltage').value) || 3.3;
-    const currentA = parseFloat($('inputCurrent').value) || 1.0;
-    const dxMm = parseFloat($('dxSelect').value) || 0.5;
+    const elec = resolveActiveElectricalInputs(net);
+    const voltageV = elec.voltageV;
+    const currentA = elec.currentA;
+    const dxMm = elec.dxMm;
     const coupled = Boolean($('chkCoupled').checked);
     const overrides = getActiveBoundaryOverrides(net);
 
@@ -1686,7 +1844,8 @@
           before_summary: (comp && comp.before) || (wi && wi.before) || (state.analysis && state.analysis.summary) || undefined,
           net,
           voltage_v: voltageV,
-          current_a: currentA,
+          ...(currentA !== undefined ? { current_a: currentA } : {}),
+          ...(elec.analysisMode ? { analysis_mode: elec.analysisMode } : {}),
           dx_mm: dxMm,
           coupled,
           applied_patches: (comp && comp.applied_patches) || [],
@@ -1774,16 +1933,16 @@
       else if (/USB|D\+|D-|DP$|DM$|_DP|_DM/.test(up)) consider(240, 1.0, name);
       else if (/SPI|CLK|MCLK|SCLK|XTAL|OSC/.test(up)) consider(100, 2.0, name);
     };
-    const imp = state.analysis && state.analysis.impedance;
+    const imp = state.analysis && (state.analysis.impedance || state.analysis.impedance_checks);
     if (imp) {
-      for (const dp of (imp.diff_pair_checks || [])) {
+      for (const dp of (imp.diff_pair_checks || imp.diff_pairs || imp.dp || [])) {
         netHint(dp.pair_name || dp.pos_net || '');
       }
-      for (const se of (imp.single_ended_checks || [])) {
+      for (const se of (imp.single_ended_checks || imp.single_ended || imp.se || [])) {
         netHint(se.net || '');
       }
     }
-    for (const n of (state.boardSummary?.signal_nets || state.boardSummary?.nets || [])) {
+    for (const n of (state.boardSummary?.signal_nets || state.boardSummary?.net_names || state.boardSummary?.nets || [])) {
       netHint(typeof n === 'string' ? n : (n?.net || n?.name || ''));
     }
     const switchers = state.intentData?.analysis?.switchers || [];
@@ -2116,9 +2275,10 @@
     if (!current() || state.boardDirty) return showBanner('PCB 已变化，请同步并重新预览。','warn');
     EpTelemetry.track('extension.stitch_apply',{patches_count:plan.patch_count});
     const net = state.analysis?.summary?.net || $('railSelect').value;
+    const elec = resolveActiveElectricalInputs(net);
     const snap = {boardToken:token,identity,net,summary:state.analysis?.summary,
-      voltageV:parseFloat($('inputVoltage').value),currentA:parseFloat($('inputCurrent').value),
-      dxMm:parseFloat($('dxSelect').value),coupled:$('chkCoupled').checked,
+      voltageV:elec.voltageV,currentA:elec.currentA,analysisMode:elec.analysisMode,
+      dxMm:elec.dxMm,coupled:$('chkCoupled').checked,
       includeLoopGnd:$('chkLoopGnd').checked,roiZoom:$('chkRoiZoom').checked,
       roiBcMode:($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur',
       calibrateVias:Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked),

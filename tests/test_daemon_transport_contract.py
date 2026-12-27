@@ -15,7 +15,30 @@ import pytest
 from eprjphys.mcp.asgi_host import LoopbackOriginGuardMiddleware
 from eprjphys.mcp.stdio_tunnel import run_stdio_tunnel_async
 from eprjphys.server import build_info, daemon
+from eprjphys.server.bridge.handler import _BridgeRequestHandler
 from eprjphys.server.http_bridge import BridgeServer
+
+
+@pytest.mark.parametrize("error", [ConnectionAbortedError, ConnectionResetError])
+def test_idle_browser_disconnect_closes_only_the_idle_connection(monkeypatch, error):
+    handler = object.__new__(_BridgeRequestHandler)
+    handler.raw_requestline = b"GET /health HTTP/1.1\r\n"
+    handler.close_connection = False
+
+    def disconnect(self):
+        raise error()
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "handle_one_request", disconnect)
+    handler.handle_one_request()
+    assert handler.close_connection
+
+    def interrupted_request(self):
+        self.raw_requestline = b"POST /api/v1/board HTTP/1.1\r\n"
+        raise error()
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "handle_one_request", interrupted_request)
+    with pytest.raises(error):
+        handler.handle_one_request()
 
 
 def test_source_handshake_uses_content_independently_of_git_and_install_time(tmp_path, monkeypatch):

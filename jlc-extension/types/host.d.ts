@@ -74,6 +74,15 @@ interface EdaDrcItem {
   message?: string;
 }
 interface EdaDrcReport {
+  ok?: boolean;
+  complete?: boolean;
+  drcComplete?: boolean;
+  incomplete?: boolean;
+  drcIncomplete?: boolean;
+  cancelled?: boolean;
+  error?: unknown;
+  truncated?: boolean;
+  hasMore?: boolean;
   errors?: EdaDrcItem[];
   warnings?: EdaDrcItem[];
   violations?: EdaDrcItem[];

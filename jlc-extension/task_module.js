@@ -908,7 +908,26 @@ var eprjphysTaskModule = (() => {
     return Math.hypot(px - (g.sx + t * vx), py - (g.sy + t * vy));
   }
 
-  function findMatchingLine(lines, p, layerId) {
+  // Endpoint matches accept either orientation. Keep bucket entries in source
+  // order so ties resolve exactly like the original linear scan.
+  function indexLines(lines) {
+    const all = [], buckets = new Map();
+    const cell = 128;
+    for (const line of lines) {
+      const g = readLineGeometry(line);
+      if (!g) continue;
+      const pos = all.push(g) - 1;
+      const keys = [Math.floor(g.sx / cell) + ',' + Math.floor(g.sy / cell),
+        Math.floor(g.ex / cell) + ',' + Math.floor(g.ey / cell)];
+      for (const key of keys) {
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(pos);
+      }
+    }
+    return { all, buckets, cell };
+  }
+
+  function findMatchingLine(lines, p, layerId, excluded) {
     const tolRaw = toFiniteNum(p.match_tol_mil);
     const tol = isFiniteNum(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : DEFAULT_TRACE_MATCH_TOL_MIL;
     const start = readPoint(p.start_mil);
@@ -917,9 +936,21 @@ var eprjphysTaskModule = (() => {
     const net = typeof p.net === 'string' ? p.net : '';
     let best = null;
     let bestScore = Infinity;
-    for (let i = 0; i < lines.length; i += 1) {
-      const g = readLineGeometry(lines[i]);
-      if (!g) continue;
+    const index = Array.isArray(lines) ? indexLines(lines) : lines;
+    let candidates = index.all;
+    if (start && end) {
+      const cx = Math.floor(start.x / index.cell), cy = Math.floor(start.y / index.cell);
+      const hits = new Set();
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = index.buckets.get((cx + dx) + ',' + (cy + dy));
+          if (bucket) for (const i of bucket) hits.add(i);
+        }
+      }
+      candidates = Array.from(hits).sort((a, b) => a - b).map(i => index.all[i]);
+    }
+    for (const g of candidates) {
+      if (excluded && excluded.has(g.id)) continue;
       if (net && typeof g.net === 'string' && g.net && g.net !== net) continue;
       if (layerId !== undefined && isFiniteNum(g.layer) && g.layer !== layerId) continue;
       let score = Infinity;
@@ -1331,7 +1362,7 @@ var eprjphysTaskModule = (() => {
       };
     }
     assertCanExecute();
-    const safeLines = Array.isArray(lines) ? lines : [];
+    const safeLines = indexLines(Array.isArray(lines) ? lines : []);
     const usedIds = new Set();
     const matchedPlan = [];
     for (let i = 0; i < routes.length; i += 1) {
@@ -1342,11 +1373,7 @@ var eprjphysTaskModule = (() => {
         end_mil: [r.original.ex, r.original.ey],
         match_tol_mil: p.match_tol_mil,
       };
-      const remaining = safeLines.filter((ln) => {
-        const g = readLineGeometry(ln);
-        return g && !usedIds.has(g.id);
-      });
-      const match = findMatchingLine(remaining, probe, layerId);
+      const match = findMatchingLine(safeLines, probe, layerId, usedIds);
       if (!match) {
         return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
       }
@@ -1690,7 +1717,7 @@ var eprjphysTaskModule = (() => {
       if (!netLines) {
         try {
           const fetched = await eda.pcb_PrimitiveLine.getAll(edit.net, edit.layerId);
-          netLines = Array.isArray(fetched) ? fetched : [];
+          netLines = indexLines(Array.isArray(fetched) ? fetched : []);
         } catch (err) {
           if (isGuardFailureError(err)) throw err;
           return {
@@ -1703,19 +1730,15 @@ var eprjphysTaskModule = (() => {
         assertCanExecute();
         linesCache.set(cacheKey, netLines);
       }
-      const remaining = netLines.filter((ln) => {
-        const g = readLineGeometry(ln);
-        return g && !usedIds.has(g.id);
-      });
       const match = findMatchingLine(
-        remaining,
+        netLines,
         {
           net: edit.net,
           start_mil: [edit.original.sx, edit.original.sy],
           end_mil: [edit.original.ex, edit.original.ey],
           match_tol_mil: p.match_tol_mil,
         },
-        edit.layerId,
+        edit.layerId, usedIds,
       );
       if (!match) {
         return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
@@ -2437,7 +2460,7 @@ var eprjphysTaskModule = (() => {
       if (!netLines) {
         try {
           const fetched = await eda.pcb_PrimitiveLine.getAll(net || undefined, layerId);
-          netLines = Array.isArray(fetched) ? fetched : [];
+          netLines = indexLines(Array.isArray(fetched) ? fetched : []);
         } catch (err) {
           if (isGuardFailureError(err)) throw err;
           return {
@@ -2450,19 +2473,15 @@ var eprjphysTaskModule = (() => {
         assertCanExecute();
         linesCache.set(cacheKey, netLines);
       }
-      const remaining = netLines.filter((ln) => {
-        const g = readLineGeometry(ln);
-        return g && !seenIds.has(g.id);
-      });
       const match = findMatchingLine(
-        remaining,
+        netLines,
         {
           net,
           start_mil: [seg.sx, seg.sy],
           end_mil: [seg.ex, seg.ey],
           match_tol_mil: tol,
         },
-        layerId,
+        layerId, seenIds,
       );
       if (match) {
         seenIds.add(match.id);
@@ -2886,7 +2905,7 @@ var eprjphysTaskModule = (() => {
         if (!netLines) {
           try {
             const fetched = await eda.pcb_PrimitiveLine.getAll(segNet || undefined, segLayerId);
-            netLines = Array.isArray(fetched) ? fetched : [];
+            netLines = indexLines(Array.isArray(fetched) ? fetched : []);
           } catch (err) {
             if (isGuardFailureError(err)) throw err;
             return {
@@ -2899,19 +2918,15 @@ var eprjphysTaskModule = (() => {
           assertCanExecute();
           linesCache.set(cacheKey, netLines);
         }
-        const remaining = netLines.filter((ln) => {
-          const g = readLineGeometry(ln);
-          return g && !seenIds.has(g.id);
-        });
         const match = findMatchingLine(
-          remaining,
+          netLines,
           {
             net: segNet,
             start_mil: [seg.sx, seg.sy],
             end_mil: [seg.ex, seg.ey],
             match_tol_mil: tol,
           },
-          segLayerId,
+          segLayerId, seenIds,
         );
         if (!match) return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
         seenIds.add(match.id);
@@ -3463,13 +3478,11 @@ var eprjphysTaskModule = (() => {
       // Fall back to net-filtered getAll below.
     }
     if (collected.length === 0 && netList.length > 0) {
-      for (let n = 0; n < netList.length; n += 1) {
-        try {
-          const byNet = await apiObj.getAll(netList[n]);
-          pushFiltered(byNet);
-        } catch (_eNet) {
-          // Ignore individual net query error.
-        }
+      for (let n = 0; n < netList.length; n += 4) {
+        const batch = await Promise.all(netList.slice(n, n + 4).map(async name => {
+          try { return await apiObj.getAll(name); } catch (_) { return []; }
+        }));
+        batch.forEach(pushFiltered);
       }
     }
     return collected;
@@ -3508,7 +3521,9 @@ var eprjphysTaskModule = (() => {
       return targetLayerIds.indexOf(layerVal) >= 0;
     };
 
-    const lines = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveLine, netSet, netList);
+    const [lines, arcs, vias, pads] = await Promise.all([
+      eda.pcb_PrimitiveLine, eda.pcb_PrimitiveArc, eda.pcb_PrimitiveVia, eda.pcb_PrimitivePad,
+    ].map(api => queryPrimitivesForNetsSafe(api, netSet, netList)));
     for (let i = 0; i < lines.length; i += 1) {
       const g = readLineGeometry(lines[i]);
       if (!g) continue;
@@ -3526,7 +3541,6 @@ var eprjphysTaskModule = (() => {
       });
     }
 
-    const arcs = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveArc, netSet, netList);
     for (let i = 0; i < arcs.length; i += 1) {
       const arc = arcs[i];
       const id = callState(arc, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
@@ -3557,7 +3571,6 @@ var eprjphysTaskModule = (() => {
       });
     }
 
-    const vias = await queryPrimitivesForNetsSafe(eda.pcb_PrimitiveVia, netSet, netList);
     for (let i = 0; i < vias.length; i += 1) {
       const via = vias[i];
       const id = callState(via, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
@@ -3579,7 +3592,6 @@ var eprjphysTaskModule = (() => {
       });
     }
 
-    const pads = await queryPrimitivesForNetsSafe(eda.pcb_PrimitivePad, netSet, netList);
     for (let i = 0; i < pads.length; i += 1) {
       const pad = pads[i];
       const id = callState(pad, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
@@ -4068,66 +4080,71 @@ var eprjphysTaskModule = (() => {
     }
 
     const primitivePins = [];
-    for (let i = 0; i < comps.length; i += 1) {
-      assertCanExecute();
-      const comp = comps[i];
-      const primId = callState(comp, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-      if (primId === undefined || primId === null || primId === '') continue;
-      const designator = String(
-        firstDefined(callState(comp, 'getState_Designator', ['designator', 'name']), ''),
-      ).trim();
-      if (!designator || designator.slice(-1) === '?') continue;
-      const compType = String(
-        firstDefined(callState(comp, 'getState_ComponentType', ['componentType', 'type']), ''),
-      ).trim().toLowerCase();
-      if (compType === 'netflag' || compType === 'netport' || compType === 'net_flag' || compType === 'sheet') {
-        continue;
-      }
-      const value = String(
-        firstDefined(callState(comp, 'getState_Name', ['value', 'name']), ''),
-      ).trim();
-      const pageFromComp = String(
-        firstDefined(callState(comp, 'getState_SchematicPageUuid', ['pageName', 'page', 'sheetName']), pageNameHint || ''),
-      ).trim();
-      const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
-      if (!Array.isArray(pins)) continue;
-      for (let j = 0; j < pins.length; j += 1) {
-        const pin = pins[j];
-        if (!pin) continue;
-        const pinNum = String(
-          firstDefined(callState(pin, 'getState_PinNumber', ['pinNumber', 'number', 'pin']), ''),
+    for (let i = 0; i < comps.length; i += 4) {
+      const batches = await Promise.all(comps.slice(i, i + 4).map(async comp => {
+        assertCanExecute();
+        const records = [];
+        const primId = callState(comp, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
+        if (primId === undefined || primId === null || primId === '') return records;
+        const designator = String(
+          firstDefined(callState(comp, 'getState_Designator', ['designator', 'name']), ''),
         ).trim();
-        if (!pinNum) continue;
-        const pinName = String(
-          firstDefined(callState(pin, 'getState_PinName', ['pinName', 'name']), ''),
-        ).trim();
-        let net = String(
-          firstDefined(callState(pin, 'getState_Net', ['net', 'netName']), ''),
-        ).trim();
-        if (!net && wireEndpointNets.size > 0) {
-          const px = toFiniteNum(callState(pin, 'getState_X', ['x']));
-          const py = toFiniteNum(callState(pin, 'getState_Y', ['y']));
-          if (isFiniteNum(px) && isFiniteNum(py)) {
-            net = wireEndpointNets.get(Math.round(px * 10) + ',' + Math.round(py * 10)) || '';
-          }
+        if (!designator || designator.slice(-1) === '?') return records;
+        const compType = String(
+          firstDefined(callState(comp, 'getState_ComponentType', ['componentType', 'type']), ''),
+        ).trim().toLowerCase();
+        if (compType === 'netflag' || compType === 'netport' || compType === 'net_flag' || compType === 'sheet') {
+          return records;
         }
-        const elec = firstDefined(
-          callState(pin, 'getState_ElectricalType', ['electricalType', 'electric']),
-          '',
-        );
-        const rawNc = callState(pin, 'getState_NoConnect', ['noConnect', 'no_connect', 'isNoConnect']);
-        const noConnect = Boolean(rawNc === true || rawNc === 1 || rawNc === 'true' || rawNc === '1');
-        primitivePins.push({
-          designator,
-          pin: pinNum,
-          pin_name: pinName,
-          net,
-          electrical_type: elec,
-          no_connect: noConnect,
-          value,
-          page: pageNameHint || pageFromComp || '',
-        });
-      }
+        const value = String(
+          firstDefined(callState(comp, 'getState_Name', ['value', 'name']), ''),
+        ).trim();
+        const pageFromComp = String(
+          firstDefined(callState(comp, 'getState_SchematicPageUuid', ['pageName', 'page', 'sheetName']), pageNameHint || ''),
+        ).trim();
+        const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
+        assertCanExecute();
+        if (!Array.isArray(pins)) return records;
+        for (let j = 0; j < pins.length; j += 1) {
+          const pin = pins[j];
+          if (!pin) continue;
+          const pinNum = String(
+            firstDefined(callState(pin, 'getState_PinNumber', ['pinNumber', 'number', 'pin']), ''),
+          ).trim();
+          if (!pinNum) continue;
+          const pinName = String(
+            firstDefined(callState(pin, 'getState_PinName', ['pinName', 'name']), ''),
+          ).trim();
+          let net = String(
+            firstDefined(callState(pin, 'getState_Net', ['net', 'netName']), ''),
+          ).trim();
+          if (!net && wireEndpointNets.size > 0) {
+            const px = toFiniteNum(callState(pin, 'getState_X', ['x']));
+            const py = toFiniteNum(callState(pin, 'getState_Y', ['y']));
+            if (isFiniteNum(px) && isFiniteNum(py)) {
+              net = wireEndpointNets.get(Math.round(px * 10) + ',' + Math.round(py * 10)) || '';
+            }
+          }
+          const elec = firstDefined(
+            callState(pin, 'getState_ElectricalType', ['electricalType', 'electric']),
+            '',
+          );
+          const rawNc = callState(pin, 'getState_NoConnect', ['noConnect', 'no_connect', 'isNoConnect']);
+          const noConnect = Boolean(rawNc === true || rawNc === 1 || rawNc === 'true' || rawNc === '1');
+          records.push({
+            designator,
+            pin: pinNum,
+            pin_name: pinName,
+            net,
+            electrical_type: elec,
+            no_connect: noConnect,
+            value,
+            page: pageNameHint || pageFromComp || '',
+          });
+        }
+        return records;
+      }));
+      for (const batch of batches) for (const pin of batch) primitivePins.push(pin);
     }
     return primitivePins;
   }
@@ -5038,9 +5055,9 @@ var eprjphysTaskModule = (() => {
           if (err && typeof err.code === 'string' && err.code) {
             errPayload.errorCode = err.code;
           }
+          if (groupStarted && !rolledBack) errPayload.uncertain = true;
           if (atomic && groupStarted) {
-            if (!rolledBack) errPayload.uncertain = true;
-            else errPayload.appliedCount = 0;
+            if (rolledBack) errPayload.appliedCount = 0;
             errPayload.skippedCount = results.filter(r => r.status === 'skipped').length;
           }
           if (rollbackCompensation) {
@@ -5460,7 +5477,7 @@ var eprjphysTaskModule = (() => {
     },
 
     '/bridge/eprjphys/silkscreen/place': async function handleSilkscreenPlace(params) {
-      return await runGuarded(async () => {
+      return await runWrite(async () => {
         const req = params && typeof params === 'object' ? params : {};
         const pngBase64 = typeof req.pngBase64 === 'string' ? req.pngBase64.trim() : '';
         const widthMm = toFiniteNum(req.widthMm);
@@ -5553,6 +5570,7 @@ var eprjphysTaskModule = (() => {
         };
 
         try {
+          await assertWriteAllowed();
           const complexPolygon = await eda.pcb_MathPolygon.convertImageToComplexPolygon(
             imageBlob,
             widthMil,
@@ -5564,7 +5582,7 @@ var eprjphysTaskModule = (() => {
             whiteAsBackground,
             inversion,
           );
-          assertCanExecute();
+          await assertWriteAllowed();
           if (!complexPolygon) {
             return packEnvelope(
               'eprjphysSilkscreenJson',
@@ -5675,7 +5693,7 @@ var eprjphysTaskModule = (() => {
     },
 
     '/bridge/eprjphys/silkscreen/delete': async function handleSilkscreenDelete(params) {
-      return await runGuarded(async () => {
+      return await runWrite(async () => {
         const req = params && typeof params === 'object' ? params : {};
         let rawIds = [];
         if (Array.isArray(req.primitiveIds)) {
@@ -5720,7 +5738,7 @@ var eprjphysTaskModule = (() => {
         const deletedIds = [];
         const failedIds = [];
         for (let i = 0; i < ids.length; i += 1) {
-          assertCanExecute();
+          await assertWriteAllowed();
           const id = ids[i];
           try {
             const res = await eda.pcb_PrimitiveImage.delete(id);

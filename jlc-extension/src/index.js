@@ -386,18 +386,21 @@ var edaEsbuildExportName = (() => {
     if (data?.document_uuid) headers['X-EprjPhys-Document-Uuid'] = data.document_uuid;
     let timeout;
     try {
-      const resp = await Promise.race([
-        eda.sys_ClientUrl.request(origin + path, data ? 'POST' : 'GET',
-          data ? JSON.stringify(data) : undefined, { headers }),
+      const request = async () => {
+        const resp = await eda.sys_ClientUrl.request(origin + path, data ? 'POST' : 'GET',
+          data ? JSON.stringify(data) : undefined, { headers });
+        const body = unpackJsonEnvelope(await parseResponseJson(resp),
+          'eprjphysResultJson', 'eprjphysInspectJson', 'eprjphysHealthJson');
+        if (!body || body.ok === false || resp.status >= 400) throw new Error('Local engine unavailable');
+        return body;
+      };
+      return await Promise.race([
+        request(),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(new Error('Local engine timeout')),
             path.endsWith('/inspect') ? 70000 : 6000);
         }),
       ]);
-      const body = unpackJsonEnvelope(await parseResponseJson(resp),
-        'eprjphysResultJson', 'eprjphysInspectJson', 'eprjphysHealthJson');
-      if (!body || body.ok === false || resp.status >= 400) throw new Error('Local engine unavailable');
-      return body;
     } finally { clearTimeout(timeout); }
   }
 
@@ -413,9 +416,9 @@ var edaEsbuildExportName = (() => {
     }
   }
 
-  async function checkTarget(command) {
+  async function checkTarget(command, generation) {
     const board = await activeBoard();
-    if (!active || !board || command.document_uuid !== board.document_uuid ||
+    if (!active || generation !== pollGen || !board || command.document_uuid !== board.document_uuid ||
         command.project_uuid !== board.project_uuid || !registered || registered !== hostEndpoint()) {
       throw new Error('PCB 已切换，请重新查询工作区。');
     }
@@ -434,10 +437,10 @@ var edaEsbuildExportName = (() => {
     return BridgeProtocol.sameEditorSource(a, b);
   }
 
-  async function review(command) {
+  async function review(command, generation = pollGen) {
     const result = { id: command.id, ok: false };
     try {
-      const board = await checkTarget(command);
+      const board = await checkTarget(command, generation);
       Object.assign(result, board);
       if (command.action === 'mirror') {
         token = null;
@@ -469,22 +472,27 @@ var edaEsbuildExportName = (() => {
         if (editor_source && (content_base64.length + editor_source.length) > 80 * 1024 * 1024) {
           editor_source = undefined;
         }
-        await checkTarget(command);
+        await checkTarget(command, generation);
         const data = await localRequest(registered, '/api/v1/inspect', {
           ...board, client_id: CLIENT_ID, build_stamp: BUILD_STAMP,
           filename, content_base64, editor_source, defer_baseline: true,
         });
         if (!data.board_token || data.workspace_error) throw new Error('PCB 同步失败。');
-        await checkTarget(command);
+        await checkTarget(command, generation);
         token = data.board_token;
       } else if (command.action === 'native') {
         const drc = eda.pcb_Drc;
         const raw = drc.checkDetailed ? await drc.checkDetailed(true, true) : await drc.check();
         const details = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
         const rows = Array.isArray(raw) ? raw : details?.violations || details?.errors || details?.items || details?.list;
-        const count = typeof raw === 'number' ? raw : rows?.length ?? details?.totalCount;
-        const incomplete = !Number.isFinite(count) || details?.state === 'incomplete' || details?.failedItems > 0;
-        result.host_drc = { ok: !incomplete, count: count ?? 0, incomplete, source: 'eda_host_drc',
+        const total = details?.totalCount;
+        const count = typeof raw === 'number' ? raw : total ?? (Array.isArray(rows) ? rows.length : undefined);
+        const incomplete = !Number.isSafeInteger(count) || count < 0 || details?.ok === false ||
+          details?.complete === false || details?.drcComplete === false || details?.incomplete || details?.drcIncomplete ||
+          details?.cancelled || details?.error || details?.truncated || details?.hasMore || details?.failedItems > 0 ||
+          (details?.state != null && !['passed', 'failed'].includes(details.state)) ||
+          (details?.state === 'failed' && !count) || (Array.isArray(rows) && total != null && rows.length !== total);
+        result.host_drc = { ok: !incomplete, count: Number.isSafeInteger(count) && count >= 0 ? count : 0, incomplete: Boolean(incomplete), source: 'eda_host_drc',
           violations: Array.isArray(rows) ? rows.slice(0, 50).map(item => ({
             rule: String(item?.rule || item?.ruleName || item?.type || ''),
             net: String(item?.net || item?.netName || ''), layer: String(item?.layer || ''),
@@ -493,7 +501,7 @@ var edaEsbuildExportName = (() => {
       } else if (command.action !== 'current') {
         throw new Error('该交互操作需要可见工作台。后台连接仅执行只读复核。');
       }
-      await checkTarget(command);
+      await checkTarget(command, generation);
       result.board_token = token;
       result.ok = true;
     } catch (err) { result.error = String(err.message || err).slice(0, 300); }
@@ -503,6 +511,7 @@ var edaEsbuildExportName = (() => {
   async function pollHost() {
     if (!active) return;
     const myGen = pollGen;
+    const current = () => active && myGen === pollGen;
     let delay = HOST_POLL_IDLE_MS;
     try {
       const endpoint = hostEndpoint();
@@ -512,6 +521,7 @@ var edaEsbuildExportName = (() => {
         return;
       }
       const board = await activeBoard();
+      if (!current()) return;
       if (!board || endpoint !== hostEndpoint()) {
         delay = HOST_POLL_SUSPENDED_MS;
         await disconnectHost();
@@ -525,6 +535,7 @@ var edaEsbuildExportName = (() => {
       }
       const key = JSON.stringify([origin, board.project_uuid, board.document_uuid]);
       if (binding !== key) await disconnectHost();
+      if (!current()) return;
       if (origin !== hostEndpoint()) {
         delay = HOST_POLL_SUSPENDED_MS;
         return;
@@ -534,6 +545,7 @@ var edaEsbuildExportName = (() => {
         is_ready: true, build_stamp: BUILD_STAMP };
       if (!registered) {
         const status = await localRequest(origin, '/status');
+        if (!current()) return;
         const isSwitching = status.pending_update?.state === 'SWITCHING' || status.update_state === 'SWITCHING';
         if (origin !== hostEndpoint() || status.service !== 'eprjphys-daemon' || status.draining || isSwitching) {
           if (status.draining || isSwitching) delay = HOST_POLL_SWITCHING_MS;
@@ -542,6 +554,7 @@ var edaEsbuildExportName = (() => {
         await localRequest(origin, '/api/v1/sessions/register', {
           ...identity, metadata: { background: true, actions: ['current', 'mirror', 'native'] },
         });
+        if (!current()) return;
         registered = origin;
         registeredInstanceId = typeof status.instance_id === 'string' ? status.instance_id : '';
         binding = key;
@@ -554,6 +567,7 @@ var edaEsbuildExportName = (() => {
         ...identity, board_token: token, workbench_protocol: 1, workbench_result: reply,
       });
       const response = await beat(null);
+      if (!current()) return;
       consecutiveErrors = 0;
       if (
         response.draining ||
@@ -569,11 +583,13 @@ var edaEsbuildExportName = (() => {
         registeredInstanceId = response.instance_id;
       }
       if (response.workbench_command && origin === hostEndpoint()) {
-        const reply = await review(response.workbench_command);
-        if (registered === origin && origin === hostEndpoint()) await beat(reply);
+        const reply = await review(response.workbench_command, myGen);
+        if (current() && registered === origin && origin === hostEndpoint()) await beat(reply);
       }
     } catch (_) {
+      if (!current()) return;
       await disconnectHost();
+      if (!current()) return;
       consecutiveErrors += 1;
       delay = Math.min(HOST_POLL_ERROR_MAX_MS, HOST_POLL_ERROR_BASE_MS * consecutiveErrors);
     } finally {

@@ -27,7 +27,10 @@
         typeof task.setOwnershipGuard !== 'function') throw new Error('无法确认写入目标，请重新同步 PCB 并检查扩展版本。');
     await verifyCanvasBeforeWrite();
     await assertCurrent();
+    let released = false;
     const release = () => {
+      if (released) return;
+      released = true;
       try { task.setExecutionGuard(null); } finally { task.setOwnershipGuard(null); }
     };
     task.setExecutionGuard(live);

@@ -1959,8 +1959,78 @@
       }
     }
 
+    async function runSilkscreenCanvasWrite(handlerName, payload) {
+      if (state && state.txRunning) {
+        throw new Error('当前正在执行其他画布写回操作，请稍后重试。');
+      }
+      const canGuardLoadedBoard = Boolean(
+        state &&
+        state.boardToken &&
+        !state.boardDirty &&
+        state.loadedBoardIdentity &&
+        state.loadedBoardIdentity.documentUuid &&
+        typeof beginCanvasWrite === 'function' &&
+        typeof readEdaProjectContext === 'function' &&
+        typeof sameCanvas === 'function'
+      );
+      if (canGuardLoadedBoard) {
+        const curCtx = await readEdaProjectContext();
+        if (curCtx && curCtx.probedPcb && !sameCanvas(state.loadedBoardIdentity, curCtx)) {
+          throw new Error('当前 EDA 活动 PCB 文档与面板已加载板卡不一致，请切回对应 PCB 或重新同步后再写入。');
+        }
+        state.txRunning = true;
+        let write = null;
+        try {
+          write = await beginCanvasWrite();
+          await write.assertCurrent();
+          const fn = write.task.handlers[handlerName];
+          const raw = await fn(payload);
+          const res = typeof write.task.unpackEnvelope === 'function'
+            ? write.task.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
+            : raw;
+          if (res && res.ok && typeof markCanvasDirty === 'function') {
+            markCanvasDirty();
+          }
+          return res;
+        } finally {
+          try { if (write) write.release(); } finally { state.txRunning = false; }
+        }
+      }
+      if (state) state.txRunning = true;
+      let restoreExecGuard = false;
+      try {
+        if (typeof readEdaProjectContext === 'function' && typeof sameCanvas === 'function' &&
+            typeof eprjphysTaskModule.setExecutionGuard === 'function') {
+          const initialCtx = await readEdaProjectContext();
+          if (initialCtx && initialCtx.probedPcb && !initialCtx.hasOpenPcb) {
+            throw new Error('当前未打开 PCB 文档，请先在嘉立创 EDA 中切换到 PCB 页面。');
+          }
+          if (initialCtx && initialCtx.documentUuid) {
+            restoreExecGuard = true;
+            eprjphysTaskModule.setExecutionGuard(async () => sameCanvas(initialCtx, await readEdaProjectContext()));
+          }
+        }
+        const raw = await eprjphysTaskModule.handlers[handlerName](payload);
+        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
+          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
+          : raw;
+        if (res && res.ok && typeof markCanvasDirty === 'function') {
+          markCanvasDirty();
+        }
+        return res;
+      } finally {
+        try {
+          if (restoreExecGuard && typeof eprjphysTaskModule.setExecutionGuard === 'function') {
+            eprjphysTaskModule.setExecutionGuard(null);
+          }
+        } finally {
+          if (state) state.txRunning = false;
+        }
+      }
+    }
+
     async function handlePlaceToPcb() {
-      if (sState.busy) return;
+      if (sState.busy || (state && state.txRunning)) return;
       if (!hasEda() || typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule || !eprjphysTaskModule.handlers ||
           typeof eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/place'] !== 'function') {
         setStatus('当前未运行在 EDA 专业版宿主环境中，请使用「导出 SVG / PNG」离线导入。', 'warn');
@@ -2004,7 +2074,7 @@
         }
 
         const isCustom = sState.mode === 'custom';
-        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/place']({
+        const res = await runSilkscreenCanvasWrite('/bridge/eprjphys/silkscreen/place', {
           pngBase64,
           widthMm,
           heightMm,
@@ -2022,9 +2092,6 @@
           inversion: false,
           zoomToPlaced: true,
         });
-        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
-          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
-          : raw;
 
         if (!res || !res.ok) {
           setStatus((res && (res.detail || res.error)) || '放置丝印失败，请检查当前是否已打开 PCB 文档。', 'err');
@@ -2063,13 +2130,12 @@
         setStatus('已从本次记录移除。', 'warn');
         return;
       }
+      if (sState.busy || (state && state.txRunning)) return;
+      sState.busy = true;
       try {
-        const raw = await eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/delete']({
+        const res = await runSilkscreenCanvasWrite('/bridge/eprjphys/silkscreen/delete', {
           primitiveIds: [entry.primitiveId],
         });
-        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
-          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
-          : raw;
         if (res && res.ok) {
           sState.history.splice(idx, 1);
           renderHistory();
@@ -2079,6 +2145,8 @@
         }
       } catch (err) {
         setStatus('撤回删除异常：' + (err && err.message ? err.message : String(err)), 'err');
+      } finally {
+        sState.busy = false;
       }
     }
 

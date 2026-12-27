@@ -102,8 +102,15 @@ class _BridgeRequestHandler(
     def handle_one_request(self):
         self._body_consumed = False
         self._last_http_status = None
-        super().handle_one_request()
-
+        # Browsers may abort an idle keep-alive socket between two requests.
+        # Only handle disconnects before the next request line has arrived.
+        self.raw_requestline = b""
+        try:
+            super().handle_one_request()
+        except (ConnectionAbortedError, ConnectionResetError):
+            if self.raw_requestline:
+                raise
+            self.close_connection = True
 
     post_io_timeout_s = 60.0
 

@@ -2121,9 +2121,14 @@
         }
 
         // StageCard selection (click & keyboard)
+        const stageById = new Map();
+        for (const stage of stages) {
+          const id = String(stage.id || stage.name || '');
+          if (!stageById.has(id)) stageById.set(id, stage);
+        }
         panel.querySelectorAll('.so-stage-grid .eds-stage-card[data-stage-id]').forEach((card) => {
           const sid = card.getAttribute('data-stage-id');
-          const st = stages.find((s) => String(s.id || s.name || '') === sid);
+          const st = stageById.get(sid);
           if (!stageIsReady(st)) return;
           const pick = () => {
             AppStore.select({ ws: 'signoff', kind: 'stage', id: sid, item: st, label: stageDisplayName(st) });

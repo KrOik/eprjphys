@@ -676,6 +676,39 @@
       const anyHsTemp = hsTemps.some((t) => t != null);
       const metricHeaderLabel = anyHsTemp ? '压降 / |J| / 温度' : '压降 / 电流密度';
 
+      // Bucket original segments by layer and x, keeping the unique-match rule.
+      const segments = new Map();
+      for (const p of state.analysis?.patches || []) {
+        if (p.net !== netName || !(isWidenPatch(p) || isShovePatch(p))) continue;
+        if (!segments.has(p.layer)) segments.set(p.layer, new Map());
+        const grid = segments.get(p.layer);
+        for (const r of p.routes_mm || p.params?.routes_mm || []) {
+          if (r.original?.length !== 5) continue;
+          const [sx, sy, ex, ey, w] = r.original;
+          const lo = Math.floor((Math.min(sx, ex) - w / 2 - 1e-6) / 2);
+          const hi = Math.floor((Math.max(sx, ex) + w / 2 + 1e-6) / 2);
+          const keys = hi - lo >= 256 || !Number.isSafeInteger(lo) || !Number.isSafeInteger(hi)
+            ? ['long'] : Array.from({length: Math.max(0, hi - lo + 1)}, (_, k) => k + lo);
+          for (const key of keys) {
+            if (!grid.has(key)) grid.set(key, []);
+            grid.get(key).push({p, sx, sy, dx: ex - sx, dy: ey - sy, w});
+          }
+        }
+      }
+      const matchingPatch = new Map();
+      rows.forEach((h, i) => {
+        const grid = segments.get(h.layer);
+        if (!grid) return;
+        const hits = new Set();
+        for (const key of [Math.floor(h.x_mm / 2), 'long']) {
+          for (const {p, sx, sy, dx, dy, w} of grid.get(key) || []) {
+            const t = Math.max(0, Math.min(1, ((h.x_mm-sx)*dx + (h.y_mm-sy)*dy)/(dx*dx+dy*dy)));
+            if (Math.hypot(h.x_mm-sx-t*dx, h.y_mm-sy-t*dy) <= w/2 + 1e-6) hits.add(p);
+          }
+        }
+        if (hits.size === 1) matchingPatch.set(i, hits.values().next().value);
+      });
+
       body.innerHTML =
         metaBar +
         '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>' + metricHeaderLabel + '</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
@@ -684,16 +717,7 @@
           const targetId = hsEnt ? hsEnt.id : ('hs_' + (h.rank || (i + 1)) + '_' + (h.layer || ''));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
           const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
-          const matches = (state.analysis?.patches || []).filter(p =>
-            (isWidenPatch(p) || isShovePatch(p)) && p.net === netName && p.layer === h.layer &&
-            (p.routes_mm || p.params?.routes_mm)?.some(r => {
-              if (r.original?.length !== 5) return false;
-              const [sx, sy, ex, ey, w] = r.original;
-              const dx = ex - sx, dy = ey - sy;
-              const t = Math.max(0, Math.min(1, ((h.x_mm-sx)*dx + (h.y_mm-sy)*dy)/(dx*dx+dy*dy)));
-              return Math.hypot(h.x_mm-sx-t*dx, h.y_mm-sy-t*dy) <= w/2 + 1e-6;
-            }));
-          const hotspotPatch = matches.length === 1 ? matches[0] : null;
+          const hotspotPatch = matchingPatch.get(i) || null;
           const hsTitle = h.title || h.explanation || '电流局部集中';
           const hsMergeBadge = Number(h.merged_count || 1) > 1
             ? ' <span class="badge info" title="同走线邻近热点已自动合并">合并 ' + Number(h.merged_count) + ' 处</span>'
@@ -1131,9 +1155,9 @@
             '<label class="field-group"><span>回路掩码(Ω)</span><input id="jointLoopMask" class="num-input" type="text" style="width:76px;" placeholder="如 0.1" value="' + escapeHtml(jointForm.loopMask) + '" /></label>' +
             '<label class="field-group"><span>转移掩码(Ω)</span><input id="jointTransferMask" class="num-input" type="text" style="width:76px;" placeholder="可选" value="' + escapeHtml(jointForm.transferMask) + '" /></label>' +
             '<label class="field-group"><span>PDN 掩码(Ω)</span><input id="jointPdnMask" class="num-input" type="text" style="width:76px;" placeholder="如 0.05" value="' + escapeHtml(jointForm.pdnMask) + '" /></label>' +
-            '<label class="field-group"><span>权重(压降/损耗/回路/转移/PDN)</span>' +
+            '<label class="field-group"><span>权重(压降/反谐振/回路/转移/PDN)</span>' +
               '<input id="jointWDrop" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="1" value="' + escapeHtml(jointForm.wDrop) + '" aria-label="压降权重" />' +
-              '<input id="jointWLoss" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wLoss) + '" aria-label="损耗权重" />' +
+              '<input id="jointWLoss" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wLoss) + '" aria-label="反谐振权重" />' +
               '<input id="jointWLoop" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wLoop) + '" aria-label="回路权重" />' +
               '<input id="jointWTransfer" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wTransfer) + '" aria-label="转移权重" />' +
               '<input id="jointWPdn" class="num-input" type="number" step="0.1" min="0" style="width:46px;" placeholder="0" value="' + escapeHtml(jointForm.wPdn) + '" aria-label="PDN 权重" />' +
@@ -1148,11 +1172,11 @@
               '<span>~</span>' +
               '<input id="jointPdnFmax" class="num-input" type="number" step="any" min="1" style="width:82px;" value="' + escapeHtml(jointForm.pdnFmaxHz) + '" />' +
             '</label>' +
-            '<label class="field-group"><span>源内阻(mΩ)</span><input id="jointSrcR" class="num-input" type="number" step="0.5" min="0" style="width:60px;" placeholder="默认" value="' + escapeHtml(jointForm.sourceRMohm) + '" /></label>' +
+            '<label class="field-group"><span>源内阻(mΩ)</span><input id="jointSrcR" class="num-input" type="number" step="0.5" min="0.1" style="width:60px;" placeholder="默认" value="' + escapeHtml(jointForm.sourceRMohm) + '" /></label>' +
             '<label class="field-group"><span>源电感(nH)</span><input id="jointSrcL" class="num-input" type="number" step="0.1" min="0" style="width:60px;" placeholder="默认" value="' + escapeHtml(jointForm.sourceLNh) + '" /></label>' +
-            '<label class="field-group"><span>过孔候选源</span><select id="jointViaSource" class="dx-select"><option value="auto"' + (jointForm.viaSource === 'auto' ? ' selected' : '') + '>自动</option><option value="grid"' + (jointForm.viaSource === 'grid' ? ' selected' : '') + '>网格扫描</option><option value="candidates"' + (jointForm.viaSource === 'candidates' ? ' selected' : '') + '>已有建议</option></select></label>' +
+            '<label class="field-group"><span>过孔候选源</span><select id="jointViaSource" class="dx-select"><option value="auto"' + (jointForm.viaSource === 'auto' ? ' selected' : '') + '>自动</option><option value="field"' + ((jointForm.viaSource === 'field' || jointForm.viaSource === 'grid') ? ' selected' : '') + '>场驱动扫描</option><option value="stitch"' + ((jointForm.viaSource === 'stitch' || jointForm.viaSource === 'candidates') ? ' selected' : '') + '>缝合候选</option><option value="hybrid"' + (jointForm.viaSource === 'hybrid' ? ' selected' : '') + '>混合候选</option></select></label>' +
             '<label class="field-group"><span>交换轮次</span><input id="jointSwapPasses" class="num-input" type="number" step="1" min="0" max="10" style="width:52px;" placeholder="自动" value="' + escapeHtml(jointForm.swapPasses) + '" /></label>' +
-            '<label class="field-group" style="width:100%;"><span>自定义 MLCC 料库 (JSON)</span><input id="jointMlccCatalog" class="num-input mono" type="text" style="flex:1;min-width:220px;" placeholder=\'[{"part":"GRM155","c_nf":100,"esr_mohm":15,"esl_nh":0.4}]\' value="' + escapeHtml(jointForm.mlccCatalogJson) + '" /></label>' +
+            '<label class="field-group" style="width:100%;"><span>自定义 MLCC 料库 (JSON)</span><input id="jointMlccCatalog" class="num-input mono" type="text" style="flex:1;min-width:220px;" placeholder=\'{"GRM155R71C104K":{"manufacturer":"Murata","package":"0402","c_nf":100,"rated_v":16,"dielectric":"X7R","esr_mohm":15,"esl_nh":0.4}}\' value="' + escapeHtml(jointForm.mlccCatalogJson) + '" /></label>' +
           '</div>' +
         '</details>' +
         (traceWideningEnabled() ? '<div style="margin-top:var(--sp-1);font-size:var(--fs-meta);color:var(--text-secondary);">在给定过孔 (K)、加宽走线 (W) 与 MLCC 换料 (M) 预算内联合搜索最优组合；电容换料可一键写回电源意图。</div>' : '') +

@@ -1093,6 +1093,20 @@
     }
     showBanner(msg, level, bannerOpts);
   }
+  // Coalesce only concurrent reads. Never reuse the pre-export value after
+  // getDocumentFile, since the editor can change during an export.
+  const pendingSourceReads = new WeakMap();
+  function readSourceOnce(fm, documentUuid) {
+    const pending = pendingSourceReads.get(fm);
+    if (pending && pending.id === documentUuid) return pending.promise;
+    const entry = { id: documentUuid, promise: null };
+    entry.promise = Promise.resolve().then(() => fm.getDocumentSource()).finally(() => {
+      if (pendingSourceReads.get(fm) === entry) pendingSourceReads.delete(fm);
+    });
+    pendingSourceReads.set(fm, entry);
+    return entry.promise;
+  }
+
 
   async function handleReadCurrentPcb(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
@@ -1147,7 +1161,8 @@
         typeof fm.getDocumentSource === 'function' && isLoopbackEndpointUrl(getValidatedBridgeBase());
       let editorSource;
       if (canCapture) {
-        try { editorSource = await fm.getDocumentSource(); } catch (_) { /* export-only host */ }
+        try { editorSource = await readSourceOnce(fm, edaCtx.documentUuid); } catch (_) { /* export-only host */ }
+        if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
       }
       let docFile;
       try {
@@ -1174,7 +1189,7 @@
         // Some hosts regenerate metadata in source text on export. Verify via a second
         // export signature that the PCB did not change, and keep the post-export source.
         let after;
-        try { after = await fm.getDocumentSource(); } catch (_) { /* optional snapshot */ }
+        try { after = await readSourceOnce(fm, edaCtx.documentUuid); } catch (_) { /* optional snapshot */ }
         if (after !== editorSource && typeof WorkbenchBridge !== 'undefined' &&
             WorkbenchBridge.sameEditorSource?.(editorSource, after)) {
           editorSource = after;
@@ -1207,7 +1222,7 @@
       return await inspectBoardBase64(fname, b64, {
         readVersion, signature,
         editorSource: editorSource && isLoopbackEndpointUrl(getValidatedBridgeBase()) ? editorSource : undefined,
-        deferBaseline: Boolean(o.binding),
+        deferBaseline: true,
         transactionId: o.binding?.transaction_id || undefined,
         acceptedCopper: o.binding?.accepted_copper || undefined,
         identity: edaCtx,
