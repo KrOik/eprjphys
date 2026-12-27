@@ -60,6 +60,8 @@ def _evaluate_rail_gates(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     rails = list(getattr(rail_scan, "rails", []))
+    skipped_rails = list(getattr(rail_scan, "skipped_rails", []) or [])
+    skipped_envelopes = list(getattr(rail_scan, "skipped_envelopes", []) or [])
 
     worst_ir_drop_mv: float | None = None
     worst_temp_rise_c: float | None = None
@@ -103,8 +105,83 @@ def _evaluate_rail_gates(
                     )
                 )
 
+    has_rail_budget = gates.max_ir_drop_mv is not None or gates.max_temp_rise_c is not None
+    env_by_net: dict[str, Mapping[str, Any]] = {}
+    for env in skipped_envelopes:
+        if isinstance(env, Mapping) and env.get("net"):
+            env_by_net[str(env["net"])] = env
+
+    emitted_skipped: set[str] = set()
+    for env in skipped_envelopes:
+        if not isinstance(env, Mapping):
+            continue
+        net_name = str(env.get("net") or "").strip()
+        if not net_name or net_name in emitted_skipped:
+            continue
+        reason = str(env.get("reason") or "").strip()
+        if reason in {"max_rails", "missing_roles"} and not env.get("declared_rail"):
+            continue
+        solve_err = str(env.get("solve_error") or "").strip()
+        is_declared_or_failed = bool(
+            env.get("declared_rail")
+            or solve_err
+            or reason in {"missing_copper", "missing_terminals", "solve_failed"}
+        )
+        if not (is_declared_or_failed or (has_rail_budget and net_name in skipped_rails)):
+            continue
+        emitted_skipped.add(net_name)
+        detail = solve_err or reason or str(env.get("status") or "unsolvable")
+        findings.append(
+            _make_finding(
+                rule_id="GATE_RAIL_UNSOLVABLE",
+                severity="error",
+                stage=stage_id,
+                net=net_name,
+                message=(
+                    f"Rail '{net_name}' could not be solved for DC IR / thermal verification "
+                    f"(open circuit or invalid terminals: {detail})."
+                ),
+                measured="OPEN_OR_UNSOLVABLE",
+                limit=(
+                    float(gates.max_ir_drop_mv)
+                    if gates.max_ir_drop_mv is not None
+                    else "connected"
+                ),
+            )
+        )
+
+    if has_rail_budget:
+        for net_name in skipped_rails:
+            clean_net = str(net_name or "").strip()
+            if not clean_net or clean_net in emitted_skipped:
+                continue
+            env = env_by_net.get(clean_net) or {}
+            reason = str(env.get("reason") or "").strip()
+            if reason == "missing_roles" and not env.get("declared_rail"):
+                continue
+            emitted_skipped.add(clean_net)
+            detail = str(env.get("solve_error") or reason or "skipped")
+            findings.append(
+                _make_finding(
+                    rule_id="GATE_RAIL_UNSOLVABLE",
+                    severity="error",
+                    stage=stage_id,
+                    net=clean_net,
+                    message=(
+                        f"Rail '{clean_net}' failed DC IR / thermal gate solve ({detail})."
+                    ),
+                    measured="OPEN_OR_UNSOLVABLE",
+                    limit=(
+                        float(gates.max_ir_drop_mv)
+                        if gates.max_ir_drop_mv is not None
+                        else float(gates.max_temp_rise_c or 0.0)
+                    ),
+                )
+            )
+
     return findings, {
         "rails_scanned": len(rails),
+        "rails_skipped": len(skipped_rails),
         "worst_ir_drop_mv": _q(worst_ir_drop_mv, 3),
         "worst_temp_rise_c": _q(worst_temp_rise_c, 2),
     }

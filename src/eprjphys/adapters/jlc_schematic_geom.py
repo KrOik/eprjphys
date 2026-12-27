@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,7 +79,7 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         out = float(val)
         return out if math.isfinite(out) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -127,20 +127,24 @@ def _extract_device_uuid_from_attrs(attrs: Mapping[str, Any]) -> str:
     return ""
 
 
-def _extract_dots_points(raw: Any) -> list[tuple[float, float]]:
-    pts: list[tuple[float, float]] = []
+def _point_pairs(raw: Any) -> Iterator[tuple[Any, Any] | None]:
     if not isinstance(raw, list) or not raw:
-        return pts
+        return
     if isinstance(raw[0], (int, float)):
         for idx in range(0, len(raw) - 1, 2):
-            pts.append((_safe_float(raw[idx]), _safe_float(raw[idx + 1])))
+            yield raw[idx], raw[idx + 1]
     else:
         for pair in raw:
             if isinstance(pair, list) and len(pair) >= 2:
-                pts.append((_safe_float(pair[0]), _safe_float(pair[1])))
+                yield pair[0], pair[1]
             elif isinstance(pair, Mapping) and "x" in pair and "y" in pair:
-                pts.append((_safe_float(pair.get("x")), _safe_float(pair.get("y"))))
-    return pts
+                yield pair["x"], pair["y"]
+            else:
+                yield None
+
+
+def _extract_dots_points(raw: Any) -> list[tuple[float, float]]:
+    return [(_safe_float(p[0]), _safe_float(p[1])) for p in _point_pairs(raw) if p is not None]
 
 
 def _extract_wire_polylines(body: Mapping[str, Any]) -> list[tuple[float, float, float, float]]:
@@ -156,15 +160,24 @@ def _extract_wire_polylines(body: Mapping[str, Any]) -> list[tuple[float, float,
 
     segments: list[tuple[float, float, float, float]] = []
 
-    def _emit_pts(pts: list[tuple[float, float]]) -> None:
-        for idx in range(len(pts) - 1):
-            x1, y1 = pts[idx]
-            x2, y2 = pts[idx + 1]
-            segments.append((x1, y1, x2, y2))
+    def _emit_pts(poly: list[Any]) -> None:
+        # A malformed vertex breaks connectivity; do not invent (0, 0) or bridge the gap.
+        prev = None
+        for p in _point_pairs(poly):
+            if p is None or any(isinstance(v, bool) for v in p):
+                prev = None
+                continue
+            point = (_safe_float(p[0], math.nan), _safe_float(p[1], math.nan))
+            if not all(map(math.isfinite, point)):
+                prev = None
+                continue
+            if prev is not None:
+                segments.append((*prev, *point))
+            prev = point
 
     first = raw[0]
     if isinstance(first, (int, float, Mapping)):
-        _emit_pts(_extract_dots_points(raw))
+        _emit_pts(raw)
     elif isinstance(first, list):
         is_multi_poly = bool(first and isinstance(first[0], (list, Mapping))) or (
             len(first) >= 4
@@ -174,9 +187,9 @@ def _extract_wire_polylines(body: Mapping[str, Any]) -> list[tuple[float, float,
         if is_multi_poly:
             for poly in raw:
                 if isinstance(poly, list):
-                    _emit_pts(_extract_dots_points(poly))
+                    _emit_pts(poly)
         else:
-            _emit_pts(_extract_dots_points(raw))
+            _emit_pts(raw)
     return segments
 
 

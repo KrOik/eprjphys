@@ -49,6 +49,12 @@ def _tessellate_arc_mm(
     n_segs = min(n_segs, 64)
 
     a1 = math.atan2(p1[1] - cy, p1[0] - cx)
+    if n_segs >= 32:
+        import numpy as np
+        angles = a1 + theta * (np.arange(1, n_segs) / n_segs)
+        xs = cx + radius * np.cos(angles)
+        ys = cy + radius * np.sin(angles)
+        return [*zip(xs.tolist(), ys.tolist(), strict=True), p2]
     pts: list[Point2D] = []
     for k in range(1, n_segs):
         ak = a1 + theta * (k / n_segs)

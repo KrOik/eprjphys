@@ -96,6 +96,9 @@ class CiRunContext:
     conditional_reasons: list[str] = field(default_factory=list)
     collision_3d_conditional_stage: str | None = None
     _schematic: tuple[Any, dict[str, Any]] | None = None
+    netcheck_result: Any = None
+    head_rails: Any = None
+    head_impedance: int | None = None
 
     @property
     def gates(self) -> GatesConfig:

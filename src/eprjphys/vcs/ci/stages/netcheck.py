@@ -83,7 +83,9 @@ def _compare_nets(
 ) -> None:
     from eprjphys.solvers.electrical_audit import run_netcheck
 
-    result = run_netcheck(schematic, ctx.ensure_board_loaded())
+    result = ctx.netcheck_result
+    if result is None:
+        result = run_netcheck(schematic, ctx.ensure_board_loaded())
     if result.stats.get("runnable") is False:
         raise ValueError("未读取到可比较的 PCB 网络")
     errors = result.error_count

@@ -83,12 +83,28 @@ def _normalize_canonical(value: Any, active_ids: set[int]) -> Any:
     )
 
 
+def _string_keys(value):
+    # json.dumps silently coerces integer keys, including in nested mappings.
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _string_keys(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(map(_string_keys, value))
+    return True
+
+
 def canonical_json(obj: Any) -> str:
     """Serialize a JSON-compatible value into deterministic, sorted-key compact JSON.
 
     Rejects cyclic structures, non-finite floats (NaN/Inf), non-string mapping
     keys, and arbitrary non-JSON Python objects.
     """
+    try:
+        encoded = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                             allow_nan=False)
+        if "-0.0" not in encoded and ("{" not in encoded or _string_keys(obj)):
+            return encoded
+    except (ValueError, TypeError, RecursionError):
+        pass
     normalized = _normalize_canonical(obj, set())
     return json.dumps(
         normalized,

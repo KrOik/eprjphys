@@ -64,6 +64,8 @@ def _scan_rails(ctx: CiRunContext, stage: StageRun, loaded: BoardGeometry) -> No
         coupled=ctx.target_cfg.coupled,
         **rail_scan_kwargs,
     )
+    if budget is None:
+        ctx.head_rails = rail_scan
     stage.findings, stage.metrics = _evaluate_rail_gates(rail_scan, ctx.gates, stage.id)
 
 
@@ -93,7 +95,9 @@ def _scan_impedance(ctx: CiRunContext, loaded: BoardGeometry) -> dict[str, Any]:
             imp_kwargs["dp_override_protocol"] = bool(ctx.rules["dp_override_protocol"])
         imp_report = scan_board_impedance(loaded, **imp_kwargs)
         return imp_report.to_compact_dict(top_n=20)
-    return ctx.deps.run_impedance_scan(ctx.board_path)
+    result = ctx.deps.run_impedance_scan(ctx.board_path)
+    ctx.head_impedance = result.get("violations_count")
+    return result
 
 
 def _check_diff_geometry(ctx: CiRunContext, stage: StageRun, loaded: BoardGeometry) -> None:
@@ -145,6 +149,8 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
         coupled=ctx.target_cfg.coupled,
         include_return_path=ctx.target_cfg.include_return_path,
         include_impedance=ctx.target_cfg.include_impedance,
+        head_board=ctx.board, head_rails=ctx.head_rails, head_impedance=ctx.head_impedance,
+        force_refresh=False,
     )
     if ctx.semantic_diff_result is not None:
         with contextlib.suppress(ImportError):

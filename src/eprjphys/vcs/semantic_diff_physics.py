@@ -311,7 +311,31 @@ def attach_physics_diff(
                     }
                 )
 
-    # 2. Board-level summary deltas (`return_path_crossings`, `impedance_violations`, `thermal`)
+    # 2. Board-level summary deltas (return-path, impedance, SI channels, crosstalk, PDN, thermal)
+    from eprjphys.vcs.metric_catalog import quality_direction
+
+    def _status_from_delta(metric_key: str, d_val: Any) -> str:
+        if not isinstance(d_val, (int, float)) or isinstance(d_val, bool):
+            return "unchanged"
+        qdir = quality_direction(metric_key, d_val)
+        if qdir == "degraded":
+            return "regressed"
+        if qdir == "improved":
+            return "improved"
+        if metric_key.startswith("min_") or "_margin_" in metric_key or metric_key.endswith("_score"):
+            return "regressed" if d_val < 0 else ("improved" if d_val > 0 else "unchanged")
+        return "regressed" if d_val > 0 else ("improved" if d_val < 0 else "unchanged")
+
+    has_per_rail_attributions = bool(attributions)
+    per_rail_aggregate_metrics = {
+        "worst_max_drop_mv",
+        "worst_ir_drop_mv",
+        "worst_peak_temp_c",
+        "worst_temp_rise_c",
+        "total_overloaded_vias",
+        "error_rails",
+        "warn_rails",
+    }
     summary_deltas = payload.get("summary_deltas")
     seen_board_metrics: set[str] = set()
     if isinstance(summary_deltas, list):
@@ -320,11 +344,14 @@ def attach_physics_diff(
                 continue
             mname = _norm_str(md.get("name"))
             mstatus = _norm_str(md.get("status"))
-            if mname not in {"return_path_crossings", "impedance_violations"}:
+            if not mname or mstatus == "na":
                 continue
-            if mstatus == "na":
+            if mname == "parse_warnings":
+                continue
+            if has_per_rail_attributions and mname in per_rail_aggregate_metrics:
                 continue
             seen_board_metrics.add(mname)
+            eff_status = mstatus or _status_from_delta(mname, md.get("delta"))
             causes, bbox = _find_causes_for_target(
                 metric=mname,
                 target_net=None,
@@ -343,7 +370,7 @@ def attach_physics_diff(
                     "head_value": md.get("after"),
                     "delta": md.get("delta"),
                     "unit": _norm_str(md.get("unit")) or "count",
-                    "status": mstatus or "unchanged",
+                    "status": eff_status,
                     "suspected_causes": causes,
                     "bbox_mm": bbox,
                 }
@@ -367,11 +394,12 @@ def attach_physics_diff(
             ):
                 d_val = _q(float(h_val) - float(b_val), 3)
             target = _norm_str(sec.get("target") or sec.get("net")) or "board"
+            m_eff = _norm_str(sec.get("metric")) or metric_name
             status = _norm_str(sec.get("status"))
             if not status and isinstance(d_val, (int, float)):
-                status = "regressed" if d_val > 0 else ("improved" if d_val < 0 else "unchanged")
+                status = _status_from_delta(m_eff, d_val)
             causes, bbox = _find_causes_for_target(
-                metric=metric_name,
+                metric=m_eff,
                 target_net=None if target == "board" else target,
                 target_bbox=sec.get("bbox_mm"),
                 ecn_items=ecn_items,
@@ -382,7 +410,7 @@ def attach_physics_diff(
             )
             attributions.append(
                 {
-                    "metric": metric_name,
+                    "metric": m_eff,
                     "target": target,
                     "base_value": b_val,
                     "head_value": h_val,
@@ -407,14 +435,8 @@ def attach_physics_diff(
                     and isinstance(h_val, (int, float))
                 ):
                     d_val = _q(float(h_val) - float(b_val), 3)
-                status = _norm_str(entry.get("status")) or (
-                    "regressed"
-                    if isinstance(d_val, (int, float)) and d_val > 0
-                    else "improved"
-                    if isinstance(d_val, (int, float)) and d_val < 0
-                    else "unchanged"
-                )
                 mname = _norm_str(entry.get("metric")) or metric_name
+                status = _norm_str(entry.get("status")) or _status_from_delta(mname, d_val)
                 causes, bbox = _find_causes_for_target(
                     metric=mname,
                     target_net=None if target == "board" else target,

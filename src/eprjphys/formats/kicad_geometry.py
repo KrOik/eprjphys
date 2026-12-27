@@ -48,10 +48,13 @@ def _flip_y(y_kicad: float) -> float:
 
 
 def _xy(node: SExpr | None) -> Point2D | None:
-    nums = _numbers(node)
-    if len(nums) < 2:
+    if not isinstance(node, list) or len(node) < 3:
         return None
-    return (nums[0], _flip_y(nums[1]))
+    x_raw, y_raw = node[1:3]
+    if not isinstance(x_raw, str) or not isinstance(y_raw, str):
+        return None
+    x, y = _to_float(x_raw), _to_float(y_raw)
+    return None if x is None or y is None else (x, _flip_y(y))
 
 
 def _arc_geometry(

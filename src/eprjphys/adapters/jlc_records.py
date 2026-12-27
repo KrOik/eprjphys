@@ -106,6 +106,8 @@ class RecordReader:
             head = json.loads(header.decode("utf-8-sig", errors="replace").strip())
             if not isinstance(head, dict):
                 raise BoardFormatError("expected a JSON object.")
+            if not isinstance(head.get("type"), str) or not head["type"]:
+                raise BoardFormatError("expected a nonempty string record type.")
         except (ValueError, RecursionError) as exc:
             if not self._strict:
                 return None
@@ -129,7 +131,7 @@ def decode_payload(payload: bytes, *, place: str = "") -> tuple[bool, Any]:
     try:
         # Newer exports may append fields after the payload; only the first value is ours.
         return False, _DECODER.raw_decode(text)[0]
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise BoardFormatError(
             f"Invalid JLC record payload{f' on {place}' if place else ''}: "
             f"{describe_error(exc)}. The file may be truncated; export the project again."

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from eprjphys.adapters.copper_contours import _parse_keyed_id
+from eprjphys.adapters.format_errors import BoardFormatError
 from eprjphys.core.ir import BoardDesignRules, StackupLayer
 from eprjphys.core.units import MIL_TO_MM, mil_to_m, oz_to_m
 
@@ -23,6 +25,37 @@ _DEFAULT_LAYER_NAMES: dict[int, str] = {
     11: "Board Outline Layer",
     12: "Multi-Layer",
 }
+_NON_DIELECTRIC_PHYS_IDS: frozenset[int] = frozenset(range(1, 57))
+_COATING_MAT_RE = re.compile(r"solder\s*mask|soldermask|paste\s*mask|silk\s*screen", re.I)
+
+
+def _infer_jlc_substrate_thermal_k(material: str) -> tuple[float | None, float | None]:
+    low = material.strip().lower()
+    if not low:
+        return None, None
+    explicit = re.search(r"(\d+(?:\.\d+)?)\s*w\s*/\s*\(?\s*m[·*.\s-]*k\s*\)?", low)
+    if explicit:
+        k_val = float(explicit.group(1))
+        if k_val > 0.0:
+            return k_val, k_val
+    if any(tok in low for tok in ("aluminum", "aluminium", "mcpcb", "alu")):
+        if any(tok in low for tok in ("dielectric", "insulat", "prepreg", "resin", "thermal pad")):
+            return 1.0, 1.0
+        return 130.0, 130.0
+    if any(tok in low for tok in ("polyimide", "kapton")):
+        return 0.20, 0.12
+    return None, None
+
+
+def _positive_material_number(value: Any) -> float:
+    """Zero denotes a missing physical property, so callers can mark their fallback."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if number > 0.0 and math.isfinite(number) else 0.0
 
 
 def _build_layers_and_stackup(
@@ -72,7 +105,10 @@ def _build_layers_and_stackup(
         if len(key) < 2 or isinstance(key[1], bool) or not isinstance(key[1], int):
             continue
         phys_id = int(key[1])
-        z_index = int(pl.get("zIndex", 0))
+        try:
+            z_index = int(pl.get("zIndex", 0))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BoardFormatError(f"Invalid zIndex for LAYER_PHYS {phys_id}") from exc
         phys_entries.append((z_index, phys_id, pl))
 
     stackup: list[StackupLayer] = []
@@ -82,14 +118,25 @@ def _build_layers_and_stackup(
         copper_z = [z for z, pid, _ in phys_entries if pid in copper_ids]
         z_min = min(copper_z) if copper_z else -1
         z_max = max(copper_z) if copper_z else -1
+        single_cu_id = next(iter(copper_ids)) if len(copper_ids) == 1 else None
+
+        def _include_single_layer_substrate(z_idx: int, phys_id: int, pl: dict[str, Any]) -> bool:
+            if phys_id in _NON_DIELECTRIC_PHYS_IDS or phys_id in layer_records:
+                return False
+            mat_raw = str(pl.get("material") or "").strip()
+            if _COATING_MAT_RE.search(mat_raw):
+                return False
+            if single_cu_id == 2:
+                return z_idx < z_max
+            return z_idx > z_min
 
         seq_index = 1
         diel_count = 0
         for z_idx, phys_id, pl in phys_entries:
-            thick_mil = float(pl.get("thickness") or 0.0)
-            eps_raw = float(pl.get("permittivity") or 0.0)
+            thick_mil = _positive_material_number(pl.get("thickness"))
+            eps_raw = _positive_material_number(pl.get("permittivity"))
             eps = eps_raw if eps_raw > 0.0 else None
-            lt_raw = float(pl.get("lossTangent") or pl.get("loss_tangent") or 0.0)
+            lt_raw = _positive_material_number(pl.get("lossTangent") or pl.get("loss_tangent"))
             loss_tan = lt_raw if lt_raw > 0.0 else None
             if phys_id in copper_ids:
                 if thick_mil > 0.0:
@@ -105,12 +152,16 @@ def _build_layers_and_stackup(
                         material="copper",
                         layer_id=phys_id,
                         color=layer_id_to_color.get(phys_id),
+                        assumed=() if thick_mil else ("thickness_m",),
                     )
                 )
                 seq_index += 1
-            elif z_min < z_idx < z_max:
+            elif z_min < z_idx < z_max or (
+                single_cu_id is not None and _include_single_layer_substrate(z_idx, phys_id, pl)
+            ):
                 diel_count += 1
                 mat = str(pl.get("material") or "").strip() or "FR4"
+                k_xy, k_z = _infer_jlc_substrate_thermal_k(mat)
                 thick_m = mil_to_m(thick_mil) if thick_mil > 0.0 else 0.15e-3
                 stackup.append(
                     StackupLayer(
@@ -121,10 +172,12 @@ def _build_layers_and_stackup(
                         material=mat,
                         layer_id=phys_id,
                         permittivity=eps or 4.5,
+                        thermal_k_xy_w_per_mk=k_xy,
+                        thermal_k_z_w_per_mk=k_z,
                         assumed=tuple(
                             k
                             for k, v in (("permittivity", eps), ("thickness_m", thick_mil))
-                            if not v
+                            if not v and not (k == "permittivity" and k_xy == 130.0)
                         ),
                         loss_tangent=loss_tan,
                     )
@@ -143,19 +196,33 @@ def _build_layers_and_stackup(
 
         gap_m, permittivity = 0.2e-3, 4.5
         if 1 in physical and 2 in physical and len(ordered_cu) > 2:
-            z1, z2 = sorted((physical[1].get("zIndex", 0), physical[2].get("zIndex", 0)))
+            order = {pid: z for z, pid, _ in phys_entries}
+            z1, z2 = sorted((order[1], order[2]))
             cores = [pl for z, pid, pl in phys_entries if z1 < z < z2 and pid not in copper_ids]
             if len(cores) == 1:
                 core = cores[0]
-                permittivity = float(core.get("permittivity") or 4.5)
-                old_gap_m = mil_to_m(float(core.get("thickness") or 0.0))
+                permittivity = _positive_material_number(core.get("permittivity")) or 4.5
+                old_gap_m = mil_to_m(_positive_material_number(core.get("thickness")))
                 new_foil_m = len(copper_ids - physical.keys()) * oz_to_m(0.5)
                 if old_gap_m > new_foil_m:
                     gap_m = (old_gap_m - new_foil_m) / (len(ordered_cu) - 1)
 
         seq_index = 1
+        if len(ordered_cu) == 1 and ordered_cu[0] == 2:
+            stackup.append(
+                StackupLayer(
+                    name="FR4_1",
+                    index=seq_index,
+                    kind="dielectric",
+                    thickness_m=max(1.6e-3 - oz_to_m(1.0), 0.15e-3),
+                    material="FR4",
+                    permittivity=permittivity,
+                    assumed=("thickness_m", "permittivity"),
+                )
+            )
+            seq_index += 1
         for idx, lid in enumerate(ordered_cu):
-            known_mil = float(physical.get(lid, {}).get("thickness") or 0.0)
+            known_mil = _positive_material_number(physical.get(lid, {}).get("thickness"))
             thick_m = (
                 mil_to_m(known_mil) if known_mil > 0 else oz_to_m(1.0 if lid in (1, 2) else 0.5)
             )
@@ -182,6 +249,19 @@ def _build_layers_and_stackup(
                         material="FR4",
                         permittivity=permittivity,
                         assumed=("thickness_m", "permittivity") if physical else (),
+                    )
+                )
+                seq_index += 1
+            elif len(ordered_cu) == 1 and ordered_cu[0] != 2:
+                stackup.append(
+                    StackupLayer(
+                        name="FR4_1",
+                        index=seq_index,
+                        kind="dielectric",
+                        thickness_m=max(1.6e-3 - thick_m, 0.15e-3),
+                        material="FR4",
+                        permittivity=permittivity,
+                        assumed=("thickness_m", "permittivity"),
                     )
                 )
                 seq_index += 1

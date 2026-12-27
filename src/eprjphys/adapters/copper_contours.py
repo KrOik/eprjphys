@@ -14,6 +14,7 @@ import shapely
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.validation import make_valid
 
+from eprjphys.adapters.format_errors import BoardFormatError
 from eprjphys.core.arc_geometry import _tessellate_arc_mm
 from eprjphys.core.ir import CopperPolygon, NetInfo, Point2D
 from eprjphys.core.net_classification import (
@@ -152,7 +153,14 @@ def _tessellate_rect_mm(
     return tuple((x_mm + lx * ca - ly * sa, y_mm + lx * sa + ly * ca) for lx, ly in local_pts)
 
 
-def _parse_single_subpath(
+def _contour_number(value: Any) -> float:
+    number = float(value)
+    if isinstance(value, bool) or not math.isfinite(number):
+        raise ValueError("expected a finite number")
+    return number
+
+
+def _decode_subpath(
     tokens: list[Any],
     unit_mil: float,
     max_chord_error_mm: float,
@@ -168,19 +176,19 @@ def _parse_single_subpath(
         op = first.upper()
         if op == "CIRCLE" and len(tokens) >= 4:
             return _tessellate_circle_mm(
-                float(tokens[1]) * scale,
-                float(tokens[2]) * scale,
-                float(tokens[3]) * scale,
+                _contour_number(tokens[1]) * scale,
+                _contour_number(tokens[2]) * scale,
+                _contour_number(tokens[3]) * scale,
                 max_chord_error_mm=max_chord_error_mm,
             )
         if op == "R" and len(tokens) >= 5:
-            angle = float(tokens[5]) if len(tokens) >= 6 else 0.0
-            radius = float(tokens[6]) * scale if len(tokens) >= 7 else 0.0
+            angle = _contour_number(tokens[5]) if len(tokens) >= 6 else 0.0
+            radius = _contour_number(tokens[6]) * scale if len(tokens) >= 7 else 0.0
             return _tessellate_rect_mm(
-                float(tokens[1]) * scale,
-                float(tokens[2]) * scale,
-                float(tokens[3]) * scale,
-                float(tokens[4]) * scale,
+                _contour_number(tokens[1]) * scale,
+                _contour_number(tokens[2]) * scale,
+                _contour_number(tokens[3]) * scale,
+                _contour_number(tokens[4]) * scale,
                 angle_deg=angle,
                 corner_radius_mm=radius,
                 max_chord_error_mm=max_chord_error_mm,
@@ -195,8 +203,11 @@ def _parse_single_subpath(
             op = tok.upper()
             if op in ("ARC", "CARC"):
                 if i + 3 < n and pts:
-                    angle = float(tokens[i + 1]) * arc_angle_scale
-                    end_pt = (float(tokens[i + 2]) * scale, float(tokens[i + 3]) * scale)
+                    angle = _contour_number(tokens[i + 1]) * arc_angle_scale
+                    end_pt = (
+                        _contour_number(tokens[i + 2]) * scale,
+                        _contour_number(tokens[i + 3]) * scale,
+                    )
                     pts.extend(_tessellate_arc_mm(pts[-1], end_pt, angle, max_chord_error_mm))
                     i += 4
                     continue
@@ -205,19 +216,19 @@ def _parse_single_subpath(
                 i += 1
             elif op == "CIRCLE" and i + 3 < n:
                 return _tessellate_circle_mm(
-                    float(tokens[i + 1]) * scale,
-                    float(tokens[i + 2]) * scale,
-                    float(tokens[i + 3]) * scale,
+                    _contour_number(tokens[i + 1]) * scale,
+                    _contour_number(tokens[i + 2]) * scale,
+                    _contour_number(tokens[i + 3]) * scale,
                     max_chord_error_mm=max_chord_error_mm,
                 )
             elif op == "R" and i + 4 < n:
-                angle = float(tokens[i + 5]) if i + 5 < n else 0.0
-                radius = float(tokens[i + 6]) * scale if i + 6 < n else 0.0
+                angle = _contour_number(tokens[i + 5]) if i + 5 < n else 0.0
+                radius = _contour_number(tokens[i + 6]) * scale if i + 6 < n else 0.0
                 return _tessellate_rect_mm(
-                    float(tokens[i + 1]) * scale,
-                    float(tokens[i + 2]) * scale,
-                    float(tokens[i + 3]) * scale,
-                    float(tokens[i + 4]) * scale,
+                    _contour_number(tokens[i + 1]) * scale,
+                    _contour_number(tokens[i + 2]) * scale,
+                    _contour_number(tokens[i + 3]) * scale,
+                    _contour_number(tokens[i + 4]) * scale,
                     angle_deg=angle,
                     corner_radius_mm=radius,
                     max_chord_error_mm=max_chord_error_mm,
@@ -229,7 +240,7 @@ def _parse_single_subpath(
             and i + 1 < n
             and isinstance(tokens[i + 1], (int, float))
         ):
-            pt = (float(tok) * scale, float(tokens[i + 1]) * scale)
+            pt = (_contour_number(tok) * scale, _contour_number(tokens[i + 1]) * scale)
             if not pts or abs(pt[0] - pts[-1][0]) > 1.0e-9 or abs(pt[1] - pts[-1][1]) > 1.0e-9:
                 pts.append(pt)
             i += 2
@@ -237,6 +248,18 @@ def _parse_single_subpath(
             i += 1
 
     return tuple(pts)
+
+
+def _parse_single_subpath(
+    tokens: list[Any], unit_mil: float, max_chord_error_mm: float, arc_angle_scale: float,
+) -> tuple[Point2D, ...]:
+    try:
+        points = _decode_subpath(tokens, unit_mil, max_chord_error_mm, arc_angle_scale)
+        if not all(math.isfinite(x) and math.isfinite(y) for x, y in points):
+            raise ValueError("coordinates exceed the numeric range")
+        return points
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise BoardFormatError(f"Invalid copper contour: {exc}") from exc
 
 
 def _parse_path_list(
@@ -414,6 +437,7 @@ def _nested_copper_polygons(
 def _innermost_parents(flat: list[Polygon]) -> list[int | None]:
     """For polygons sorted by descending area, find the smallest earlier one covering each."""
     boxes = shapely.bounds(np.array(flat, dtype=object))
+    shapely.prepare(flat)
     parents: list[int | None] = [None] * len(flat)
     for i, poly in enumerate(flat):
         # Covering implies bounding-box containment, which rules out nearly every pair.
@@ -421,7 +445,6 @@ def _innermost_parents(flat: list[Polygon]) -> list[int | None]:
             boxes[:i, 2:] >= boxes[i, 2:]
         ).all(axis=1)
         for j in np.flatnonzero(inside)[::-1].tolist():
-            shapely.prepare(flat[j])
             if flat[j].covers(poly):
                 parents[i] = j
                 break

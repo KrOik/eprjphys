@@ -204,6 +204,103 @@ def _expand_layers(
     return list(dict.fromkeys(out))
 
 
+def _infer_substrate_thermal_k(material: str) -> tuple[float | None, float | None]:
+    """Infer anisotropic thermal conductivity [W/(m*K)] for explicit metal/MCPCB/FPC substrates."""
+    low = material.strip().lower()
+    if not low:
+        return None, None
+    explicit = re.search(r"(\d+(?:\.\d+)?)\s*w\s*/\s*\(?\s*m[·*.\s-]*k\s*\)?", low)
+    if explicit:
+        k_val = float(explicit.group(1))
+        if k_val > 0.0:
+            return k_val, k_val
+    if any(tok in low for tok in ("aluminum", "aluminium", "mcpcb", "alu")):
+        if any(tok in low for tok in ("dielectric", "insulat", "prepreg", "resin", "thermal pad")):
+            return 1.0, 1.0
+        return 130.0, 130.0
+    if any(tok in low for tok in ("polyimide", "kapton")):
+        return 0.20, 0.12
+    return None, None
+
+
+def _effective_dielectric_props(
+    entry: list[SExpr],
+) -> tuple[float, float | None, float | None]:
+    """Combine multi-sublayer KiCad dielectric thickness, series Er, and effective Df."""
+    thicks = [_first_number(t, 0.0) or 0.0 for t in _children(entry, "thickness")]
+    thick_mm = sum(thicks)
+    eps_vals = [_first_number(e) for e in _children(entry, "epsilon_r")]
+    lt_vals = [_first_number(lt) for lt in _children(entry, "loss_tangent")]
+
+    if (
+        len(thicks) >= 2
+        and len(eps_vals) == len(thicks)
+        and all(t > 0.0 for t in thicks)
+        and all(e is not None and e > 0.0 for e in eps_vals)
+    ):
+        inv_c = [t / float(e) for t, e in zip(thicks, eps_vals, strict=True) if e is not None]
+        sum_inv_c = sum(inv_c)
+        eps = thick_mm / sum_inv_c if sum_inv_c > 0.0 else eps_vals[0]
+        if (
+            sum_inv_c > 0.0
+            and len(lt_vals) == len(thicks)
+            and all(lt is not None for lt in lt_vals)
+        ):
+            loss_tan = (
+                sum(w * float(lt) for w, lt in zip(inv_c, lt_vals, strict=True) if lt is not None)
+                / sum_inv_c
+            )
+        else:
+            loss_tan = next((lt for lt in lt_vals if lt is not None), None)
+        return thick_mm, eps, loss_tan
+
+    eps = next((e for e in eps_vals if e is not None and e > 0.0), None)
+    if (
+        thick_mm > 0.0
+        and len(thicks) >= 2
+        and len(lt_vals) == len(thicks)
+        and all(t > 0.0 for t in thicks)
+        and all(lt is not None for lt in lt_vals)
+    ):
+        loss_tan = (
+            sum(t * float(lt) for t, lt in zip(thicks, lt_vals, strict=True) if lt is not None)
+            / thick_mm
+        )
+    else:
+        loss_tan = next((lt for lt in lt_vals if lt is not None), None)
+    return thick_mm, eps, loss_tan
+
+
+def _classify_via_hole_type(
+    start_layer: str,
+    end_layer: str,
+    drill_mm: float,
+    copper: Sequence[str],
+    *,
+    flags: set[str] | frozenset[str] = frozenset(),
+) -> str:
+    """Determine canonical Via.hole_type ('through' | 'blind' | 'buried' | 'microvia')."""
+    if "micro" in flags or "microvia" in flags:
+        return "microvia"
+    if len(copper) < 2:
+        return "through"
+    top_cu, bot_cu = copper[0], copper[-1]
+    if {start_layer, end_layer} == {top_cu, bot_cu}:
+        return "through"
+    touches_outer = start_layer in (top_cu, bot_cu) or end_layer in (top_cu, bot_cu)
+    try:
+        idx_a = copper.index(start_layer)
+        idx_b = copper.index(end_layer)
+        adjacent = abs(idx_b - idx_a) == 1
+    except ValueError:
+        adjacent = False
+    if touches_outer and adjacent and drill_mm <= 0.15 + 1.0e-9:
+        return "microvia"
+    if touches_outer:
+        return "blind"
+    return "buried"
+
+
 def _default_stackup(
     copper: Sequence[str],
     layer_ids: dict[str, int],
@@ -211,9 +308,27 @@ def _default_stackup(
 ) -> list[StackupLayer]:
     n = len(copper)
     cu_mm = DEFAULT_COPPER_THICKNESS_M * 1.0e3
-    diel_mm = max((board_thickness_mm - n * cu_mm) / (n - 1), _MIN_DIELECTRIC_MM) if n > 1 else 0.0
+    if n > 1:
+        diel_mm = max((board_thickness_mm - n * cu_mm) / (n - 1), _MIN_DIELECTRIC_MM)
+    elif n == 1:
+        diel_mm = max(board_thickness_mm - cu_mm, _MIN_DIELECTRIC_MM)
+    else:
+        diel_mm = 0.0
     stackup: list[StackupLayer] = []
     index = 1
+    if n == 1 and copper[0] == "B.Cu":
+        stackup.append(
+            StackupLayer(
+                name=f"{DEFAULT_DIELECTRIC_MATERIAL}_1",
+                index=index,
+                kind="dielectric",
+                assumed=("thickness_m", "permittivity"),
+                thickness_m=mm_to_m(diel_mm),
+                material=DEFAULT_DIELECTRIC_MATERIAL,
+                permittivity=DEFAULT_DIELECTRIC_EPS_R,
+            )
+        )
+        index += 1
     for i, name in enumerate(copper):
         stackup.append(
             StackupLayer(
@@ -226,7 +341,7 @@ def _default_stackup(
             )
         )
         index += 1
-        if i + 1 < n:
+        if i + 1 < n or (n == 1 and copper[0] != "B.Cu"):
             stackup.append(
                 StackupLayer(
                     name=f"{DEFAULT_DIELECTRIC_MATERIAL}_{i + 1}",
@@ -279,7 +394,7 @@ def _build_stackup(
     for entry in entries:
         name = entry[1] if len(entry) > 1 and isinstance(entry[1], str) else ""
         ltype = (_child_str(entry, "type") or "").lower()
-        thick_mm = sum(_first_number(t, 0.0) or 0.0 for t in _children(entry, "thickness"))
+        thick_mm, eps, loss_tan = _effective_dielectric_props(entry)
         if name in copper_set:
             seen_cu += 1
             stackup.append(
@@ -293,11 +408,11 @@ def _build_stackup(
                 )
             )
             index += 1
-        elif ltype.startswith(_DIELECTRIC_TYPES) and 0 < seen_cu < n:
+        elif ltype.startswith(_DIELECTRIC_TYPES) and (n == 1 or 0 < seen_cu < n):
             diel_count += 1
             material = _child_str(entry, "material") or DEFAULT_DIELECTRIC_MATERIAL
-            eps = _first_number(_child(entry, "epsilon_r"))
-            if not eps:
+            k_xy, k_z = _infer_substrate_thermal_k(material)
+            if not eps and k_xy != 130.0:
                 warnings.append("Using default permittivity for KiCad dielectric")
             if not thick_mm:
                 warnings.append("Using default thickness_m for KiCad dielectric")
@@ -309,7 +424,9 @@ def _build_stackup(
                     thickness_m=mm_to_m(thick_mm if thick_mm > 0.0 else default_diel_mm),
                     material=material,
                     permittivity=eps if eps and eps > 0.0 else DEFAULT_DIELECTRIC_EPS_R,
-                    loss_tangent=_first_number(_child(entry, "loss_tangent")),
+                    thermal_k_xy_w_per_mk=k_xy,
+                    thermal_k_z_w_per_mk=k_z,
+                    loss_tangent=loss_tan,
                 )
             )
             index += 1
@@ -540,21 +657,29 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
                     )
                     continue
                 pad_mm = _first_number(_first_indexed(by_tag, "size"), 0.6) or 0.6
-                drill_mm = _first_number(_first_indexed(by_tag, "drill"), 0.3) or 0.3
+                drill_mm = max(_first_number(_first_indexed(by_tag, "drill"), 0.3) or 0.3, 1.0e-3)
                 via_layers = [
                     n for n in _atoms(_first_indexed(by_tag, "layers")) if n in copper_set
                 ]
                 start_layer = via_layers[0] if via_layers else top_cu
-                end_layer = via_layers[-1] if len(via_layers) >= 2 else bot_cu
+                end_layer = via_layers[-1] if len(via_layers) >= 2 else (
+                    via_layers[0] if len(via_layers) == 1 else bot_cu
+                )
+                via_flags = {a.lower() for a in _atoms(item)[1:]}
+                hole_type = _classify_via_hole_type(
+                    start_layer, end_layer, drill_mm, copper, flags=via_flags
+                )
                 vias.append(
                     Via(
                         net=note_net(_net_name(_first_indexed(by_tag, "net"), net_table)),
                         x_mm=at[0],
                         y_mm=at[1],
-                        drill_mm=max(drill_mm, 1.0e-3),
+                        drill_mm=drill_mm,
                         pad_mm=max(pad_mm, drill_mm),
                         start_layer=start_layer,
                         end_layer=end_layer,
+                        plating_m=12.0e-6 if hole_type == "microvia" else 20.0e-6,
+                        hole_type=hole_type,
                     )
                 )
             except _UNREADABLE_EXC as exc:
@@ -747,6 +872,14 @@ def _parse_footprint(
 
             # Keep the historical AABB fields for indexing. Geometry consumers use
             # the actual absolute pad angle and outline, never a rotated AABB.
+            # In KiCad, `(at px py)` is the drill center and `(drill ... (offset dx dy))`
+            # shifts the copper land center relative to the drill hole.
+            offset = _numbers(_child(drill or [], "offset"))
+            ox, oy = _rotate_local(*offset[:2], p_rot) if len(offset) >= 2 else (0.0, 0.0)
+            has_drill_offset = bool(ox or oy)
+            pad_x_mm = x_mm + ox
+            pad_y_mm = y_mm - oy
+
             shape = atoms[2] if len(atoms) >= 3 else ""
             land: tuple[CopperPolygon, ...] = ()
             slot: tuple[Point2D, ...] = ()
@@ -756,15 +889,13 @@ def _parse_footprint(
                     ratio = 0.5
                 if shape == "rect":
                     ratio = 0
-                offset = _numbers(_child(drill or [], "offset"))
-                ox, oy = _rotate_local(*offset[:2], p_rot) if len(offset) >= 2 else (0.0, 0.0)
                 radius = min(w, h) * max(0.0, min(0.5, ratio))
-                if radius or ox or oy or p_rot % 90:
-                    ring = _land_outline(x_mm + ox, y_mm - oy, w, h, p_rot, radius)
+                if radius or has_drill_offset or p_rot % 90:
+                    ring = _land_outline(pad_x_mm, pad_y_mm, w, h, p_rot, radius)
                     land = (CopperPolygon(net, layer, ring),)
             if shape == "custom" and (local := _custom_land(pad_node)) is not None:
                 world = affinity.translate(
-                    affinity.rotate(local, p_rot, origin=(0, 0)), x_mm, y_mm
+                    affinity.rotate(local, p_rot, origin=(0, 0)), pad_x_mm, pad_y_mm
                 )
                 land = (
                     CopperPolygon(
@@ -776,16 +907,18 @@ def _parse_footprint(
                 )
                 x0, y0, x1, y1 = world.bounds
                 bw, bh = x1 - x0, y1 - y0
-            if len(drill_nums) >= 2 and drill_mm > 0:
-                slot = _land_outline(x_mm, y_mm, drill_nums[0], drill_nums[1], p_rot, drill_mm / 2)
+            if drill_mm > 0 and (len(drill_nums) >= 2 or has_drill_offset):
+                dw = drill_nums[0]
+                dh = drill_nums[1] if len(drill_nums) >= 2 else drill_nums[0]
+                slot = _land_outline(x_mm, y_mm, dw, dh, p_rot, drill_mm / 2)
             pads.append(
                 Pad(
                     refdes=refdes,
                     pin=pin,
                     net=net,
                     layer=layer,
-                    x_mm=x_mm,
-                    y_mm=y_mm,
+                    x_mm=pad_x_mm,
+                    y_mm=pad_y_mm,
                     width_mm=max(bw, 1.0e-3),
                     height_mm=max(bh, 1.0e-3),
                     drill_mm=drill_mm,
@@ -796,13 +929,14 @@ def _parse_footprint(
             )
             if pad_type == "thru_hole" and plated and net and len(copper) >= 2:
                 eff_drill = max(drill_mm, 0.2)
+                min_land_mm = min(w, h) if (w > 0 and h > 0) else min(bw, bh)
                 vias.append(
                     Via(
                         net=net,
                         x_mm=x_mm,
                         y_mm=y_mm,
                         drill_mm=eff_drill,
-                        pad_mm=max(bw, bh, eff_drill + 0.2),
+                        pad_mm=max(min_land_mm, eff_drill + 0.2),
                         start_layer=copper[0],
                         end_layer=copper[-1],
                         is_tht_pad=True,

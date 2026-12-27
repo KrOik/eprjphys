@@ -442,6 +442,11 @@ def _audit_json_index_file(
         _collect_project_index_refs(data, file_rel, 1, collector)
 
 
+_SIMPLE_RECORD_HEADER = re.compile(
+    r'\{"type":"([A-Z0-9_]+)","id":"([a-zA-Z0-9_-]+)","ticket":(0|[1-9][0-9]{0,15})\}'
+)
+
+
 def _audit_record_stream(
     lines: Iterable[bytes],
     file_rel: str,
@@ -513,7 +518,9 @@ def _audit_record_stream(
 
         h_str, body_raw = text.split("||", 1)
         try:
-            head = json.loads(h_str)
+            match = _SIMPLE_RECORD_HEADER.fullmatch(h_str)
+            head = ({"type": match[1], "id": match[2], "ticket": int(match[3])}
+                    if match else json.loads(h_str))
         except json.JSONDecodeError as exc:
             collector.add(
                 "error",

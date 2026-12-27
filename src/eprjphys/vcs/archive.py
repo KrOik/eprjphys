@@ -8,6 +8,7 @@ and the JLC zip-bomb/zip-slip guards without duplicating archive security logic.
 from __future__ import annotations
 
 import hashlib
+import json
 import tempfile
 import zipfile
 from collections.abc import Iterable
@@ -165,7 +166,12 @@ def _normalize_angle_deg(angle: float) -> float:
 
 
 def _short_id(prefix: str, key_payload: Any, seen: dict[str, int]) -> str:
-    digest = hashlib.sha256(canonical_json(key_payload).encode("utf-8")).hexdigest()[:10]
+    # Geometry rows contain only quantized numbers and fixed string keys.
+    encoded = json.dumps(key_payload, sort_keys=True, ensure_ascii=False,
+                         allow_nan=False, separators=(",", ":"))
+    if "-0.0" in encoded:
+        encoded = canonical_json(key_payload)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()[:10]
     base = f"{prefix}_{digest}"
     count = seen.get(base, 0)
     seen[base] = count + 1
@@ -335,11 +341,14 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
     elif target.suffix.lower() in (".epro2", ".zip"):
         with zipfile.ZipFile(target, "r") as zf:
             infos = zf.infolist()
+            epru_members, epcb_members = [], []
             for info in infos:
                 _validate_zip_member(info.filename)
-
-            epru_members = [i for i in infos if i.filename.lower().endswith(".epru")]
-            epcb_members = [i for i in infos if i.filename.lower().endswith(".epcb2")]
+                name = info.filename.lower()
+                if name.endswith(".epru"):
+                    epru_members.append(info)
+                elif name.endswith(".epcb2"):
+                    epcb_members.append(info)
             budget = _ZipByteBudget()
             if epru_members:
                 primary_info = max(epru_members, key=lambda i: i.file_size)
@@ -548,18 +557,34 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
     # Pads
     pad_rows: list[dict[str, Any]] = []
     for pad in board.pads:
-        pad_rows.append(
-            {
-                "refdes": pad.refdes,
-                "pin": pad.pin,
-                "net": pad.net,
-                "layer": pad.layer,
-                "x_mm": _q(pad.x_mm),
-                "y_mm": _q(pad.y_mm),
-                "w_mm": _q(pad.width_mm),
-                "h_mm": _q(pad.height_mm),
-            }
-        )
+        pad_polys: list[dict[str, Any]] = []
+        for cp in getattr(pad, "copper_polygons", ()) or ():
+            ext = _q_ring(cp.exterior_mm)
+            if not ext:
+                continue
+            holes = sorted(
+                [hr for hr in (_q_ring(h) for h in (cp.holes_mm or ())) if hr]
+            )
+            poly_entry: dict[str, Any] = {"points": ext}
+            if holes:
+                poly_entry["holes"] = holes
+            pad_polys.append(poly_entry)
+        pad_polys.sort(key=lambda item: (item["points"], item.get("holes", [])))
+        pad_row: dict[str, Any] = {
+            "refdes": pad.refdes,
+            "pin": pad.pin,
+            "net": pad.net,
+            "layer": pad.layer,
+            "x_mm": _q(pad.x_mm),
+            "y_mm": _q(pad.y_mm),
+            "w_mm": _q(pad.width_mm),
+            "h_mm": _q(pad.height_mm),
+            "drill_mm": _q(pad.drill_mm),
+            "plated": bool(pad.plated),
+        }
+        if pad_polys:
+            pad_row["copper_polygons"] = pad_polys
+        pad_rows.append(pad_row)
     pad_rows.sort(
         key=lambda r: (
             r["refdes"],
@@ -570,6 +595,9 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
             r["y_mm"],
             r["w_mm"],
             r["h_mm"],
+            r["drill_mm"],
+            r["plated"],
+            len(r.get("copper_polygons", ())),
         )
     )
     seen_pads: dict[str, int] = {}
@@ -581,14 +609,54 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         for row in pad_rows
     ]
 
-    # Pours: include PourRegions + standalone CopperPolygons (e.g. FILL regions without a POUR).
+    # Pours: preserve both declared PourRegion boundaries and actual poured/split CopperPolygons
+    # (including interior cutouts/holes_mm), de-duplicating only exact identical solid rings.
     pour_rows: list[dict[str, Any]] = []
-    covered_pour_keys: set[tuple[str, str]] = set()
+    seen_pour_rings: set[tuple[str, str, str]] = set()
+    for poly in board.polygons:
+        pts = _q_ring(poly.exterior_mm)
+        if not pts:
+            continue
+        holes = sorted(
+            [hr for hr in (_q_ring(h) for h in (poly.holes_mm or ())) if hr]
+        )
+        pour_entry: dict[str, Any] = {
+            "net": poly.net,
+            "layer": poly.layer,
+            "bbox_mm": _bbox_of_points(pts),
+            "points": pts,
+        }
+        if holes:
+            pour_entry["holes"] = holes
+        ring_sig = canonical_json([pts, holes])
+        dedup_key = (poly.layer, poly.net, ring_sig)
+        if dedup_key in seen_pour_rings:
+            continue
+        seen_pour_rings.add(dedup_key)
+        pour_rows.append(pour_entry)
+        for hole in holes:
+            cutout_net = f"{poly.net}#cutout"
+            hole_sig = canonical_json([hole, []])
+            hole_key = (poly.layer, cutout_net, hole_sig)
+            if hole_key not in seen_pour_rings:
+                seen_pour_rings.add(hole_key)
+                pour_rows.append(
+                    {
+                        "net": cutout_net,
+                        "layer": poly.layer,
+                        "bbox_mm": _bbox_of_points(hole),
+                        "points": hole,
+                    }
+                )
     for pour in board.pours:
         pts = _q_ring(pour.exterior_mm)
         if not pts:
             continue
-        covered_pour_keys.add((pour.layer, pour.net))
+        ring_sig = canonical_json([pts, []])
+        dedup_key = (pour.layer, pour.net, ring_sig)
+        if dedup_key in seen_pour_rings:
+            continue
+        seen_pour_rings.add(dedup_key)
         pour_rows.append(
             {
                 "net": pour.net,
@@ -597,21 +665,9 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
                 "points": pts,
             }
         )
-    for poly in board.polygons:
-        if (poly.layer, poly.net) in covered_pour_keys:
-            continue
-        pts = _q_ring(poly.exterior_mm)
-        if not pts:
-            continue
-        pour_rows.append(
-            {
-                "net": poly.net,
-                "layer": poly.layer,
-                "bbox_mm": _bbox_of_points(pts),
-                "points": pts,
-            }
-        )
-    pour_rows.sort(key=lambda r: (r["layer"], r["net"], r["bbox_mm"], r["points"]))
+    pour_rows.sort(
+        key=lambda r: (r["layer"], r["net"], r["bbox_mm"], r["points"], r.get("holes", []))
+    )
     seen_pours: dict[str, int] = {}
     pours = [
         {
@@ -660,13 +716,13 @@ def extract_board_bom(target: Path, board: BoardGeometry) -> list[dict[str, Any]
 
 
 def extract_board_snapshot(
-    board_path: str | Path, *, vault_key: bytes | None = None
+    board_path: str | Path, *, vault_key: bytes | None = None, board=None
 ) -> dict[str, Any]:
     with materialized_board_path(board_path, vault_key=vault_key) as path:
-        return _extract_snapshot(path)
+        return _extract_snapshot(path, board=board)
 
 
-def _extract_snapshot(board_path: str | Path) -> dict[str, Any]:
+def _extract_snapshot(board_path: str | Path, *, board=None, source_digest=None) -> dict[str, Any]:
     """Extract a deterministic, canonical JSON-serializable VCS snapshot from a board.
 
     Strictly read-only on `board_path`. Supports JLC EDA Pro archives/folders/files
@@ -676,8 +732,9 @@ def _extract_snapshot(board_path: str | Path) -> dict[str, Any]:
     if not target.exists():
         raise FileNotFoundError(f"Board path does not exist: {target}")
 
-    source_sha256 = compute_file_sha256(target)
-    board = load_board(target)
+    source_sha256 = source_digest or compute_file_sha256(target)
+    if board is None:
+        board = load_board(target)
     source_format = _detect_source_format(target, board)
 
     if _is_jlc_source(target, board):

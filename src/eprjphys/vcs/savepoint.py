@@ -75,7 +75,8 @@ def _checkpoint(args, repo, board, owner, lease, txid):
     root = repo.root_dir
     result = {}
     try:
-        status = repo.status(board)
+        snapshot = {}
+        status = repo.status(board, snapshot_out=snapshot)
         head = status["head_commit_id"]
         if args["expected_head"] != (head or "unborn") or status["branch"] != args["_branch"]:
             return dict(
@@ -107,6 +108,7 @@ def _checkpoint(args, repo, board, owner, lease, txid):
                 require_lock=True,
                 settings_blob=digest,
                 expected_source=status["source_sha256"],
+                precomputed_snapshot=snapshot or None,
             )
         )
         cid = record["commit_id"]

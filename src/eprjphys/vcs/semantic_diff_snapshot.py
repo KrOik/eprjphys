@@ -58,27 +58,77 @@ def snapshot_from_board_geometry(
 
     # Pre-quantize pads once before sorting to avoid redundant quantization inside sort keys.
     net_pins: dict[str, set[str]] = {}
-    pad_items = [
-        (p.refdes, p.pin, p.layer, _q(p.x_mm), _q(p.y_mm), p.net, _q(p.width_mm), _q(p.height_mm))
-        for p in board.pads
-    ]
+    pad_items: list[tuple[Any, ...]] = []
+    for p in board.pads:
+        cp_list: list[dict[str, Any]] = []
+        poly_pts_flat: list[list[float]] = []
+        for cp in getattr(p, "copper_polygons", ()) or ():
+            ext = [_q_pt(pt) for pt in cp.exterior_mm]
+            if not ext:
+                continue
+            poly_pts_flat.extend(ext)
+            holes = sorted(
+                [[_q_pt(pt) for pt in h] for h in (cp.holes_mm or ()) if len(h) >= 3]
+            )
+            entry_cp: dict[str, Any] = {"points": ext}
+            if holes:
+                entry_cp["holes"] = holes
+            cp_list.append(entry_cp)
+        cp_list.sort(key=lambda item: (item["points"], item.get("holes", [])))
+        eff_w = _q(p.width_mm)
+        eff_h = _q(p.height_mm)
+        if poly_pts_flat:
+            bb = _bbox_from_points(poly_pts_flat)
+            if bb is not None:
+                eff_w = max(eff_w, _q(bb[2] - bb[0]))
+                eff_h = max(eff_h, _q(bb[3] - bb[1]))
+        pad_items.append(
+            (
+                p.refdes,
+                p.pin,
+                p.layer,
+                _q(p.x_mm),
+                _q(p.y_mm),
+                p.net,
+                eff_w,
+                eff_h,
+                _q(p.drill_mm),
+                bool(p.plated),
+                cp_list,
+            )
+        )
     pad_items.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5]))
     pads_out: list[dict[str, Any]] = []
-    for idx, (refdes, pin, layer, px, py, net, pw, ph) in enumerate(pad_items, start=1):
+    for idx, (
+        refdes,
+        pin,
+        layer,
+        px,
+        py,
+        net,
+        pw,
+        ph,
+        pdrill,
+        pplated,
+        cp_list,
+    ) in enumerate(pad_items, start=1):
         pad_id = f"{refdes}.{pin}" if refdes and pin else f"PAD-{idx:04d}"
-        pads_out.append(
-            {
-                "id": pad_id,
-                "refdes": refdes,
-                "pin": pin,
-                "net": net,
-                "layer": layer,
-                "x_mm": px,
-                "y_mm": py,
-                "w_mm": pw,
-                "h_mm": ph,
-            }
-        )
+        pad_out: dict[str, Any] = {
+            "id": pad_id,
+            "refdes": refdes,
+            "pin": pin,
+            "net": net,
+            "layer": layer,
+            "x_mm": px,
+            "y_mm": py,
+            "w_mm": pw,
+            "h_mm": ph,
+            "drill_mm": pdrill,
+            "plated": pplated,
+        }
+        if cp_list:
+            pad_out["copper_polygons"] = cp_list
+        pads_out.append(pad_out)
         if net:
             net_pins.setdefault(net, set()).add(pad_id)
 
@@ -139,30 +189,62 @@ def snapshot_from_board_geometry(
         )
 
     pours_out: list[dict[str, Any]] = []
-    seen_pours: set[tuple[str, str, tuple[tuple[float, float], ...]]] = set()
-    raw_pours: list[tuple[str, str, str, tuple[tuple[float, float], ...]]] = []
-    for pr in board.pours:
-        pts = tuple((_q(p[0]), _q(p[1])) for p in pr.exterior_mm)
-        raw_pours.append((pr.pour_id or "", pr.net, pr.layer, pts))
+    seen_pours: set[
+        tuple[str, str, tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]]
+    ] = set()
+    raw_pours: list[
+        tuple[
+            str,
+            str,
+            str,
+            tuple[tuple[float, float], ...],
+            tuple[tuple[tuple[float, float], ...], ...],
+        ]
+    ] = []
     for poly in board.polygons:
         pts = tuple((_q(p[0]), _q(p[1])) for p in poly.exterior_mm)
-        raw_pours.append(("", poly.net, poly.layer, pts))
-    raw_pours.sort(key=lambda item: (item[2], item[1], item[3]))
-    for idx, (pid, net, layer, pts) in enumerate(raw_pours, start=1):
-        sig = (layer, net, pts)
+        holes = tuple(
+            sorted(
+                tuple((_q(hp[0]), _q(hp[1])) for hp in h)
+                for h in (poly.holes_mm or ())
+                if len(h) >= 3
+            )
+        )
+        raw_pours.append(("", poly.net, poly.layer, pts, holes))
+    for pr in board.pours:
+        pts = tuple((_q(p[0]), _q(p[1])) for p in pr.exterior_mm)
+        raw_pours.append((pr.pour_id or "", pr.net, pr.layer, pts, ()))
+    raw_pours.sort(key=lambda item: (item[2], item[1], item[3], item[4]))
+    for idx, (pid, net, layer, pts, holes) in enumerate(raw_pours, start=1):
+        sig = (layer, net, pts, holes)
         if not pts or sig in seen_pours:
             continue
         seen_pours.add(sig)
         pts_list = [[p[0], p[1]] for p in pts]
-        pours_out.append(
-            {
-                "id": pid or f"P{idx:05d}",
-                "net": net,
-                "layer": layer,
-                "bbox_mm": _bbox_from_points(pts_list) or [0.0, 0.0, 0.0, 0.0],
-                "points": pts_list,
-            }
-        )
+        pour_dict: dict[str, Any] = {
+            "id": pid or f"P{idx:05d}",
+            "net": net,
+            "layer": layer,
+            "bbox_mm": _bbox_from_points(pts_list) or [0.0, 0.0, 0.0, 0.0],
+            "points": pts_list,
+        }
+        if holes:
+            pour_dict["holes"] = [[[hp[0], hp[1]] for hp in h] for h in holes]
+        pours_out.append(pour_dict)
+
+    # Emit each interior pour cutout as an internal void ring on its layer so canonical
+    # semantic diff detects split/slotted ground planes even when the outer ring is unchanged.
+    for p_idx, pour_dict in enumerate(list(pours_out), start=1):
+        for h_idx, hole_pts in enumerate(pour_dict.get("holes") or (), start=1):
+            pours_out.append(
+                {
+                    "id": f"{pour_dict['id']}:hole{h_idx}",
+                    "net": f"{pour_dict['net']}#cutout" if pour_dict["net"] else "#cutout",
+                    "layer": pour_dict["layer"],
+                    "bbox_mm": _bbox_from_points(hole_pts) or [0.0, 0.0, 0.0, 0.0],
+                    "points": hole_pts,
+                }
+            )
 
     keepout_items = [
         (k.layer, tuple((_q(p[0]), _q(p[1])) for p in k.exterior_mm)) for k in board.keepouts

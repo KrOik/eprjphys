@@ -154,6 +154,7 @@ def _check_schematic(ctx: CiRunContext, stage: StageRun, loaded: BoardGeometry) 
         return
     erc_res = run_schematic_erc(sch_snap, design=ctx.design)
     nc_res = run_netcheck(sch_snap, loaded)
+    ctx.netcheck_result = nc_res
     erc_errs = sum(1 for f in erc_res.findings if f.severity == "error")
     nc_errs = sum(1 for f in nc_res.findings if f.severity == "error")
     stage.metrics["electrical_erc_errors"] = erc_errs

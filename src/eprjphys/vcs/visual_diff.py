@@ -69,8 +69,7 @@ def _safe_json_for_script(obj: Any) -> str:
     """Serialize JSON safely for embedding inside an HTML ``<script>`` element."""
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return (
-        raw.replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
+        raw.replace("<", "\\u003c")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
@@ -194,15 +193,16 @@ def render_visual_diff_html(
     ecn_count = len(diff_result.get("ecn_items") or [])
 
     physics_attr = list(diff_result.get("physics_attribution") or [])
+    physics_verdict = str(diff_result.get("physics_verdict") or "").strip().lower()
     regressed_cnt = sum(1 for a in physics_attr if a.get("status") == "regressed")
     improved_cnt = sum(1 for a in physics_attr if a.get("status") == "improved")
-    if regressed_cnt > 0:
+    if regressed_cnt > 0 or physics_verdict in {"regressed", "mixed_regression"}:
         phys_badge_cls = "q-degraded"
-        phys_badge_txt = f"▼ 物理退化 {regressed_cnt}"
-    elif improved_cnt > 0:
+        phys_badge_txt = f"▼ 物理退化 {regressed_cnt}" if regressed_cnt > 0 else "▼ 物理退化"
+    elif improved_cnt > 0 or physics_verdict == "improved":
         phys_badge_cls = "q-improved"
-        phys_badge_txt = f"▲ 物理改善 {improved_cnt}"
-    elif physics_attr:
+        phys_badge_txt = f"▲ 物理改善 {improved_cnt}" if improved_cnt > 0 else "▲ 物理改善"
+    elif physics_attr or physics_verdict == "unchanged":
         phys_badge_cls = "q-neutral"
         phys_badge_txt = "— 物理稳定"
     else:
@@ -231,6 +231,9 @@ def render_visual_diff_html(
         qor_series=qor_series,
     )
     embedded_json = _safe_json_for_script(viewer_data)
+    marker = "\x00EPRJ_PAYLOAD\x00"
+    while marker in safe_title or marker in base_rev_txt or marker in head_rev_txt:
+        marker += "_"
 
     rendered = _HTML_TEMPLATE.format(
         title=safe_title,
@@ -247,15 +250,16 @@ def render_visual_diff_html(
         phys_badge_cls=phys_badge_cls,
         phys_badge_txt=html.escape(phys_badge_txt),
         sparklines_html=sparklines_html,
-        embedded_json=embedded_json,
+        embedded_json=marker,
         eds_tokens_css=EDS_TOKENS_CSS,
         css=_WORKBENCH_CSS,
         js=_WORKBENCH_JS,
     )
-    return embed_html_watermark(
+    shell = embed_html_watermark(
         rendered,
         _build_visual_diff_watermark_payload(),
         inject_overlay=True,
         inject_copy_guard=True,
         inject_text_zw=True,
     )
+    return shell.replace(marker, embedded_json, 1)

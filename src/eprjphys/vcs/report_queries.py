@@ -136,10 +136,12 @@ def read_gate(action: str, args: dict[str, Any]) -> dict:
         from eprjphys.vcs.metric_catalog import quality_direction
 
         directions = {"improved": [], "degraded": []}
-        for k,v in result["metric_changes"].items():
+        for k, v in result["metric_changes"].items():
             direction = quality_direction(k, v["delta"])
-            if k in {"review.max_next_pct","review.max_fext_pct","review.internal_conflicts"}:
-                direction = "improved" if v["delta"]<0 else "degraded"
+            if direction == "neutral" and k.startswith("review."):
+                sub = k.removeprefix("review.")
+                if sub.endswith(("_errors", "_warnings", "_findings", "_blocking", "_conflicts")):
+                    direction = "improved" if v["delta"] < 0 else "degraded"
             if direction in directions:
                 directions[direction].append(k)
         result.update(directions)

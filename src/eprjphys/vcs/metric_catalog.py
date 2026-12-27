@@ -458,6 +458,28 @@ _SPECS: tuple[MetricSpec, ...] = (
     _m("diff_geometry_blocking", "差分几何阻断", "Diff Geometry Blocking", "", "lower_better"),
     _m("diff_geometry_errors", "差分几何错误", "Diff Geometry Errors", "", "lower_better"),
     _m("diff_geometry_warnings", "差分几何警告", "Diff Geometry Warnings", "", "lower_better"),
+    _m("dfm_score", "可制造性评分", "DFM Score", "", "higher_better"),
+    _m("dfm_errors", "可制造性错误", "DFM Errors", "", "lower_better"),
+    _m("dfm_warnings", "可制造性警告", "DFM Warnings", "", "lower_better"),
+    _m("padcheck_errors", "焊盘阻焊错误", "Padcheck Errors", "", "lower_better"),
+    _m("padcheck_warnings", "焊盘阻焊警告", "Padcheck Warnings", "", "lower_better"),
+    _m("assertions_errors", "设计意图断言错误", "Assertion Errors", "", "lower_better"),
+    _m("electrical_errors", "电气网表错误", "Electrical Netcheck Errors", "", "lower_better"),
+    _m("electrical_netcheck_errors", "电气网表错误", "Electrical Netcheck Errors", "", "lower_better"),
+    _m("format_audit_errors", "工程格式错误", "Container Format Errors", "", "lower_better"),
+    _m("format_audit_warnings", "工程格式警告", "Container Format Warnings", "", "lower_better"),
+    _m("xtalk_warnings", "串扰警告", "Crosstalk Warnings", "", "lower_better"),
+    _m("internal_conflicts", "内部连通冲突", "Internal Link Conflicts", "", "lower_better"),
+    _m("diff_asymmetric_fanout_findings", "差分非对称扇出", "Diff Asymmetric Fanout", "", "lower_better"),
+    _m("xtal_proximity_errors", "晶振邻近串扰错误", "Crystal Proximity Errors", "", "lower_better"),
+    _m("xtal_body_keepout_errors", "晶振本体禁布错误", "Crystal Body Keepout Errors", "", "lower_better"),
+    _m("esd_bypass_errors", "ESD 旁路支线错误", "ESD Bypass Stub Errors", "", "lower_better"),
+    _m("pwr_thin_feed_warnings", "供电细颈引线警告", "Power Thin Feed Warnings", "", "lower_better"),
+    _m("right_or_acute_angle_findings", "直角/锐角走线", "Right/Acute Trace Angles", "", "lower_better"),
+    _m("redundant_loop_findings", "同网冗余环路", "Same-Net Redundant Loops", "", "lower_better"),
+    _m("pad_bloat_warnings", "焊盘突变无渐变警告", "Pad Bloat Without Taper", "", "lower_better"),
+    _m("return_ground_crowding_warnings", "回流地拥挤警告", "Return Ground Crowding", "", "lower_better"),
+    _m("hs_path_xtalk_errors", "高速路径平行串扰错误", "High-Speed Path Xtalk Errors", "", "lower_better"),
     # --- ECN risk (gated: fewer critical/high changes is better) -------------
     _m("critical_ecn", "严重风险变更", "Critical ECNs", "", "lower_better"),
     _m("critical_ecns", "严重风险变更", "Critical ECNs", "", "lower_better"),
@@ -506,7 +528,12 @@ METRIC_ALIASES: dict[str, str] = {
 
 def get_spec(key: str) -> MetricSpec | None:
     """Return the :class:`MetricSpec` for ``key`` (or ``None`` when unknown)."""
-    return CATALOG.get(str(key))
+    k = str(key)
+    spec = CATALOG.get(k)
+    if spec is None and k.startswith("review."):
+        sub = k.removeprefix("review.")
+        spec = CATALOG.get(sub)
+    return spec
 
 
 def quality_direction(key: str, delta: float | int | None) -> QualityDirection:
@@ -515,7 +542,7 @@ def quality_direction(key: str, delta: float | int | None) -> QualityDirection:
     Unknown keys, neutral-polarity metrics (counts), missing / non-finite deltas and
     deltas that round to zero at the metric's display precision are all ``neutral``.
     """
-    spec = CATALOG.get(str(key))
+    spec = get_spec(str(key))
     if spec is None or spec.polarity == "neutral":
         return "neutral"
     if delta is None or isinstance(delta, bool):

@@ -185,6 +185,16 @@ def _build_copper_polygon_geom(poly: CopperPolygon) -> Any | None:
 
 
 def _pad_box_or_point(pad: Pad) -> Any:
+    if getattr(pad, "copper_polygons", ()):
+        parts = [
+            g
+            for cp in pad.copper_polygons
+            if (g := _build_copper_polygon_geom(cp)) is not None
+        ]
+        if parts:
+            merged = parts[0] if len(parts) == 1 else shapely.unary_union(parts)
+            if not merged.is_empty:
+                return merged
     hw = max(float(pad.width_mm), 0.0) / 2.0
     hh = max(float(pad.height_mm), 0.0) / 2.0
     if hw > 0.0 and hh > 0.0:
@@ -253,6 +263,7 @@ def _find_nearby_components(
     board: BoardGeometry,
     geom: Any,
     *,
+    index=None,
     max_dist_mm: float = 3.0,
     limit: int = 2,
 ) -> list[str]:
@@ -261,7 +272,8 @@ def _find_nearby_components(
     x0, y0 = gminx - max_dist_mm, gminy - max_dist_mm
     x1, y1 = gmaxx + max_dist_mm, gmaxy + max_dist_mm
     candidates: dict[str, float] = {}
-    for comp in board.components:
+    index = index or _FeatureIndex(board)
+    for comp, _ in index.near("component", geom, distance=max_dist_mm):
         ref = (comp.refdes or "").strip()
         if not ref:
             continue
@@ -273,20 +285,14 @@ def _find_nearby_components(
             prev = candidates.get(ref)
             if prev is None or dist < prev:
                 candidates[ref] = dist
-    for pad in board.pads:
+    for pad, pgeom in index.near("pad", geom, distance=max_dist_mm):
         ref = (pad.refdes or "").strip()
         if not ref:
             continue
-        hw = max(float(pad.width_mm), 0.0) * 0.5
-        hh = max(float(pad.height_mm), 0.0) * 0.5
-        if (
-            pad.x_mm + hw < x0
-            or pad.x_mm - hw > x1
-            or pad.y_mm + hh < y0
-            or pad.y_mm - hh > y1
-        ):
+        pminx, pminy, pmaxx, pmaxy = pgeom.bounds
+        if pmaxx < x0 or pminx > x1 or pmaxy < y0 or pminy > y1:
             continue
-        dist = float(geom.distance(_pad_box_or_point(pad)))
+        dist = float(geom.distance(pgeom))
         if dist <= max_dist_mm:
             prev = candidates.get(ref)
             if prev is None or dist < prev:
@@ -300,6 +306,7 @@ def _describe_keepout_location_zh(
     ko_poly: Any,
     board: BoardGeometry,
     *,
+    index=None,
     keepout_idx: int = 1,
     total_keepouts: int = 1,
 ) -> tuple[str, list[str], list[float]]:
@@ -314,7 +321,7 @@ def _describe_keepout_location_zh(
         round(float(maxx), 3),
         round(float(maxy), 3),
     ]
-    nearby = _find_nearby_components(board, ko_poly)
+    nearby = _find_nearby_components(board, ko_poly, index=index)
     label = _extract_keepout_label(keepout.reason)
 
     qualifiers: list[str] = []
@@ -430,6 +437,59 @@ def _is_edge_exempt_connector(
     return False
 
 
+class _FeatureIndex:
+    """One immutable geometry per object, with stable input-order candidate lists."""
+
+    def __init__(self, board):
+        self.data = {}
+        self.trees = {}
+        if board.traces:
+            lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in board.traces])
+        else:
+            lines = []
+        self.data["trace"] = board.traces, lines, max(
+            (t.width_mm / 2 for t in board.traces), default=0)
+        self.data["via"] = board.vias, [Point(v.x_mm, v.y_mm) for v in board.vias], max(
+            (max(v.drill_mm, v.pad_mm) / 2 for v in board.vias), default=0)
+        self.data["pad"] = board.pads, [_pad_box_or_point(p) for p in board.pads], 0
+        self.data["pour"] = board.polygons, [_build_copper_polygon_geom(p) for p in board.polygons], 0
+        self.data["component"] = board.components, [
+            Point(c.x_mm, c.y_mm) for c in board.components], 0
+
+    def edge(self, kind, outline, clearance):
+        objects, shapes, hw = self.data[kind]
+        if not objects:
+            return
+        # A negative buffer approximates concave arcs with chords. Inflate
+        # the erosion radius to keep even the chord midpoint conservative.
+        inner = outline.buffer(-(clearance + max(0, hw)) * 1.002, quad_segs=16)
+        shapely.prepare(inner)
+        for obj, geom, safe in zip(objects, shapes, shapely.covers(inner, shapes), strict=True):
+            if not safe and geom is not None:
+                yield obj, geom
+
+    def near(self, kind, region, layer=None, distance=0):
+        objects, shapes, hw = self.data[kind]
+        if kind not in self.trees:
+            groups = {}
+            for i, obj in enumerate(objects):
+                name = getattr(obj, "layer", None)
+                if kind == "via":
+                    name = obj.start_layer if obj.start_layer == obj.end_layer else None
+                if kind == "pad" and (obj.drill_mm > 0 or obj.copper_polygons):
+                    name = None
+                groups.setdefault(name, []).append(i)
+            self.trees[kind] = [(name, ids, shapely.STRtree([shapes[i] for i in ids]))
+                                for name, ids in groups.items()]
+        hits = []
+        for name, ids, tree in self.trees[kind]:
+            if name is None or layer is None or _keepout_matches_layer(layer, name):
+                hits.extend(ids[i] for i in tree.query(
+                    region, predicate="dwithin", distance=distance + max(hw, 1e-4)))
+        for i in sorted(hits):
+            yield objects[i], shapes[i]
+
+
 def evaluate_constraints(
     board: BoardGeometry,
     constraints_cfg: ConstraintsConfig | Mapping[str, Any],
@@ -443,6 +503,7 @@ def evaluate_constraints(
     cfg = _coerce_constraints(constraints_cfg)
     violations: list[dict[str, Any]] = []
     eps = 1e-6
+    index = None
 
     # 1) Board outline bounding-box envelope
     bbox = board.bounding_box_mm()
@@ -525,8 +586,8 @@ def evaluate_constraints(
                 if _is_edge_exempt_connector(comp_obj, c_pads, outline_poly, min_clear):
                     exempt_refs.add(ref_name)
 
-            for trace in board.traces:
-                seg = LineString([trace.start_mm, trace.end_mm])
+            index = _FeatureIndex(board)
+            for trace, seg in index.edge("trace", outline_poly, min_clear):
                 if seg.is_empty:
                     continue
                 if outline_poly.covers(seg):
@@ -561,8 +622,7 @@ def evaluate_constraints(
                         )
                     )
 
-            for via in board.vias:
-                pt = Point(via.x_mm, via.y_mm)
+            for via, pt in index.edge("via", outline_poly, min_clear):
                 radius = max(float(via.pad_mm), float(via.drill_mm), 0.0) / 2.0
                 if outline_poly.covers(pt):
                     clearance = float(pt.distance(boundary)) - radius
@@ -593,10 +653,9 @@ def evaluate_constraints(
                         )
                     )
 
-            for pad in board.pads:
+            for pad, geom in index.edge("pad", outline_poly, min_clear):
                 if pad.refdes and pad.refdes in exempt_refs:
                     continue
-                geom = _pad_box_or_point(pad)
                 if outline_poly.covers(geom):
                     clearance = float(geom.distance(boundary))
                 elif geom.intersects(outline_poly):
@@ -629,8 +688,7 @@ def evaluate_constraints(
                         )
                     )
 
-            for poly in board.polygons:
-                poly_geom = _build_copper_polygon_geom(poly)
+            for poly, poly_geom in index.edge("pour", outline_poly, min_clear):
                 if poly_geom is None:
                     continue
                 if outline_poly.covers(poly_geom):
@@ -747,6 +805,7 @@ def evaluate_constraints(
 
     # 5) Keepout polygon overlap check (traces, vias, pads, copper pours)
     if cfg.forbidden_keepout_overlap and board.keepouts:
+        index = index or _FeatureIndex(board)
         keepout_rule_src = "S4 默认基础规则：禁止受限图元侵入对应禁布区"
         valid_keepouts: list[tuple[KeepoutRegion, Any]] = []
         for keepout in board.keepouts:
@@ -767,12 +826,13 @@ def evaluate_constraints(
                 keepout,
                 ko_poly,
                 board,
+                index=index,
                 keepout_idx=ko_idx,
                 total_keepouts=total_keepouts,
             )
 
             if _keepout_prohibits(keepout, "trace"):
-                for trace in board.traces:
+                for trace, seg in index.near("trace", ko_poly, keepout.layer):
                     if not _keepout_matches_layer(keepout.layer, trace.layer):
                         continue
                     half_w = max(float(trace.width_mm) / 2.0, 1e-4)
@@ -784,7 +844,6 @@ def evaluate_constraints(
                         or min(sy, ey) - half_w > ko_maxy
                     ):
                         continue
-                    seg = LineString([trace.start_mm, trace.end_mm])
                     trace_geom = seg.buffer(half_w) if seg.length > 0 else seg
                     if ko_poly.intersects(trace_geom):
                         inter = ko_poly.intersection(trace_geom)
@@ -830,7 +889,7 @@ def evaluate_constraints(
                             )
 
             if _keepout_prohibits(keepout, "via"):
-                for via in board.vias:
+                for via, _ in index.near("via", ko_poly, keepout.layer):
                     via_spans_layer = (
                         _keepout_matches_layer(keepout.layer, via.start_layer)
                         or _keepout_matches_layer(keepout.layer, via.end_layer)
@@ -888,22 +947,26 @@ def evaluate_constraints(
                             )
 
             if _keepout_prohibits(keepout, "pad"):
-                for pad in board.pads:
+                for pad, pad_geom in index.near("pad", ko_poly, keepout.layer):
                     pad_matches = (
-                        _keepout_matches_layer(keepout.layer, pad.layer) or float(pad.drill_mm) > 0
+                        _keepout_matches_layer(keepout.layer, pad.layer)
+                        or float(pad.drill_mm) > 0
+                        or any(
+                            _keepout_matches_layer(keepout.layer, cp.layer)
+                            for cp in (pad.copper_polygons or ())
+                        )
                     )
                     if not pad_matches:
                         continue
-                    hw = max(float(pad.width_mm) / 2.0, 1e-4)
-                    hh = max(float(pad.height_mm) / 2.0, 1e-4)
-                    if (
-                        pad.x_mm + hw < ko_minx
-                        or pad.x_mm - hw > ko_maxx
-                        or pad.y_mm + hh < ko_miny
-                        or pad.y_mm - hh > ko_maxy
-                    ):
+                    if isinstance(pad_geom, Point):
+                        hw = max(float(pad.width_mm) / 2.0, 1e-4)
+                        hh = max(float(pad.height_mm) / 2.0, 1e-4)
+                        pad_geom = box(
+                            pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh
+                        )
+                    pminx, pminy, pmaxx, pmaxy = pad_geom.bounds
+                    if pmaxx < ko_minx or pminx > ko_maxx or pmaxy < ko_miny or pminy > ko_maxy:
                         continue
-                    pad_geom = box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
                     if ko_poly.intersects(pad_geom):
                         inter = ko_poly.intersection(pad_geom)
                         if not inter.is_empty and getattr(inter, "area", 0.0) > 1e-8:
@@ -947,7 +1010,7 @@ def evaluate_constraints(
                             )
 
             if _keepout_prohibits(keepout, "pour"):
-                for poly in board.polygons:
+                for poly, _ in index.near("pour", ko_poly, keepout.layer):
                     if not _keepout_matches_layer(keepout.layer, poly.layer):
                         continue
                     if len(poly.exterior_mm) < 3:

@@ -436,6 +436,7 @@ class _BoardAssembler:
                 if isinstance(lid, int) and not isinstance(lid, bool):
                     self.plane_ids.add(lid)
         copper = [layer.name for layer in self.stackup if layer.kind == "copper"]
+        self.copper_order = tuple(copper)
         self.top_copper, self.bottom_copper = copper[0], copper[-1]
         self.multilayer = len(copper) >= 2
 
@@ -519,6 +520,31 @@ class _BoardAssembler:
             for a, b in chords
         )
 
+    def _classify_via_hole_type(
+        self, start_layer: str, end_layer: str, drill_mm: float, via_type: str
+    ) -> str:
+        vtype = via_type.strip().upper()
+        if vtype in {"MICRO", "MICROVIA"}:
+            return "microvia"
+        cu = self.copper_order
+        if len(cu) >= 2 and {start_layer, end_layer} != {self.top_copper, self.bottom_copper}:
+            touches_outer = start_layer in (self.top_copper, self.bottom_copper) or end_layer in (
+                self.top_copper,
+                self.bottom_copper,
+            )
+            try:
+                adjacent = abs(cu.index(end_layer) - cu.index(start_layer)) == 1
+            except ValueError:
+                adjacent = False
+            if touches_outer and adjacent and drill_mm <= 0.15 + 1.0e-9:
+                return "microvia"
+            return "blind" if touches_outer else "buried"
+        if vtype == "BURIED":
+            return "buried"
+        if vtype == "BLIND":
+            return "blind"
+        return "through"
+
     def _add_via(self, _rid: str, pl: dict[str, Any]) -> None:
         net = self._net_of(pl)
         if net:
@@ -527,6 +553,11 @@ class _BoardAssembler:
         drill_mm = max(_mm(pl.get("holeDiameter", 8.0)), 1.0e-3)
         mask_mm = _via_mask_mm(pl)
         x_mm, y_mm = _point_mm(pl, "centerX", "centerY")
+        start_layer = self._via_end(start, self.top_copper)
+        end_layer = self._via_end(end, self.bottom_copper)
+        hole_type = self._classify_via_hole_type(
+            start_layer, end_layer, drill_mm, str(pl.get("viaType") or "")
+        )
         self.vias.append(
             Via(
                 net=net,
@@ -534,8 +565,10 @@ class _BoardAssembler:
                 y_mm=y_mm,
                 drill_mm=drill_mm,
                 pad_mm=max(_mm(pl.get("viaDiameter", 14.0)), drill_mm),
-                start_layer=self._via_end(start, self.top_copper),
-                end_layer=self._via_end(end, self.bottom_copper),
+                start_layer=start_layer,
+                end_layer=end_layer,
+                plating_m=12.0e-6 if hole_type == "microvia" else 20.0e-6,
+                hole_type=hole_type,
                 solder_mask_expansion_mm=mask_mm,
             )
         )
@@ -853,7 +886,8 @@ class _BoardAssembler:
         is_through = pad.plated and (lid == _MULTI_LAYER or pad.drill_mm > 0.0)
         if is_through and (net or is_via) and self.multilayer:
             drill_mm = pad.drill_mm if is_via else max(pad.drill_mm, 0.2)
-            pad_mm = shape.width_mm if is_via else max(pad.width_mm, pad.height_mm, drill_mm + 0.2)
+            min_land_mm = min(shape.width_mm, shape.height_mm, pad.width_mm, pad.height_mm)
+            pad_mm = shape.width_mm if is_via else max(min_land_mm, drill_mm + 0.2)
             self.vias.append(
                 Via(
                     net=net,

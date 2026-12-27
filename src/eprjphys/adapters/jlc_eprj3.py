@@ -539,8 +539,12 @@ class _BoardSource:
         def lines(info: zipfile.ZipInfo) -> Iterator[bytes]:
             return _iter_guarded_zip_lines(zf, info, budget)
 
+        groups = {}
+        for info in infos:
+            groups.setdefault(info.filename.rsplit(".", 1)[-1].lower(), []).append(info)
+
         def named(suffix: str) -> list[zipfile.ZipInfo]:
-            return [i for i in infos if i.filename.lower().endswith(suffix)]
+            return groups.get(suffix[1:], [])
 
         def read_library(members: list[zipfile.ZipInfo], doc_type: str) -> None:
             for info in members:
@@ -758,11 +762,14 @@ def _discover_jlc_pcb_documents(path: Path) -> Iterator[PCBSource]:
 
         with zipfile.ZipFile(board_zip_source(path)) as zf:
             infos = zf.infolist()
+            groups = {".epru": [], ".epcb2": []}
             for item in infos:
                 _validate_zip_member(item.filename)
+                suffix_key = ("." + item.filename.rsplit(".", 1)[-1]).lower()
+                if suffix_key in groups:
+                    groups[suffix_key].append(item)
             budget = _ZipByteBudget()
-            for ext in (".epru", ".epcb2"):
-                members = [item for item in infos if item.filename.lower().endswith(ext)]
+            for ext, members in groups.items():
                 _check_zip_archive_metadata(members)
                 found = False
                 for item in sorted(members, key=lambda z: z.filename):
