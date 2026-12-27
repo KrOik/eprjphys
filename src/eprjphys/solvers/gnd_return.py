@@ -3988,6 +3988,58 @@ class GndPortCache:
 
 
 @dataclass(slots=True)
+class _ViaTransfer:
+    """Frequency-independent mapping from contact edges to dielectric gaps."""
+
+    contacts: list[tuple[np.ndarray, np.ndarray]]
+    segment_ids: np.ndarray
+    gap_ids: np.ndarray
+    direction: np.ndarray
+    plane_pair: np.ndarray
+    n_gaps: int
+
+    @classmethod
+    def build(cls, via_meta, active_mask):
+        counts = np.count_nonzero(active_mask, axis=(1, 2))
+        planes = counts >= max(16, int(0.05 * counts.max()))
+        multi = np.count_nonzero(planes) >= 2
+        segments = [seg for meta in via_meta for seg in meta.segments]
+        groups: dict[int, list[int]] = {}
+        ids, gaps, signs, pairs = [], [], [], []
+        for i, seg in enumerate(segments):
+            groups.setdefault(seg.edge_end - seg.edge_start, []).append(i)
+            lo, hi = sorted((seg.l_a, seg.l_b))
+            for gap in range(lo, hi):
+                ids.append(i)
+                gaps.append(gap)
+                signs.append(1 if seg.l_a < seg.l_b else -1)
+                pairs.append(not multi or (planes[lo] and planes[hi]))
+        # Keep each segment's original contact order and np.sum reduction.
+        contacts = []
+        for width, group in groups.items():
+            starts = np.array([segments[i].edge_start for i in group])
+            contacts.append((np.asarray(group), starts[:, None] + np.arange(width)))
+        return cls(contacts, np.asarray(ids, int), np.asarray(gaps, int),
+                   np.asarray(signs, float), np.asarray(pairs, bool), max(1, len(counts) - 1))
+
+    def transfer(self, currents):
+        segments = np.empty(sum(len(group) for group, _ in self.contacts), complex)
+        for group, edges in self.contacts:
+            segments[group] = np.sum(currents[edges], axis=1)
+        signed = self.direction * segments[self.segment_ids]
+        magnitudes = np.abs(signed)
+        # Preserve barrel order within each gap, including reverse and blind vias.
+        keep = self.plane_pair
+        absolute = np.bincount(self.gap_ids[keep], magnitudes[keep], minlength=self.n_gaps)
+        if absolute.max() <= 1e-12:
+            keep = slice(None)
+            absolute = np.bincount(self.gap_ids, magnitudes, minlength=self.n_gaps)
+        net = np.zeros(self.n_gaps, complex)
+        np.add.at(net, self.gap_ids[keep], signed[keep])
+        return float(np.max(np.abs(net))), float(np.max(np.maximum(np.abs(net), 0.5 * absolute)))
+
+
+@dataclass(slots=True)
 class _GndMesh:
     layer_names: tuple[str, ...]
     layer_thicknesses_m: tuple[float, ...]
@@ -4012,6 +4064,7 @@ class _GndMesh:
     via_weight: np.ndarray  # distributed contact fractions sum to one per barrel segment
     via_count: int
     via_meta: tuple[_CachedViaMeta, ...]
+    via_transfer: _ViaTransfer
     dc_labels: np.ndarray
     via_u: np.ndarray
     via_v: np.ndarray
@@ -4739,6 +4792,7 @@ def _build_gnd_mesh(
         h_axis=h_axis,
         via_weight=via_weight,
         via_meta=copper.via_meta,
+        via_transfer=_ViaTransfer.build(copper.via_meta, active_mask),
         via_count=sum(bool(item.segments) for item in copper.via_meta),
         dc_labels=copper.labels,
         via_u=via_u,
@@ -6582,35 +6636,7 @@ def _compute_shunt_and_via_shares(
     via_pct = 0.0
     if len(vias_col) and mesh.via_meta:
         n_layers = len(mesh.layer_names)
-        layer_cell_counts = [int(np.count_nonzero(mesh.active_mask[li])) for li in range(n_layers)]
-        max_cells = max(layer_cell_counts, default=1)
-        is_plane_layer = [cnt >= max(16, int(0.05 * max_cells)) for cnt in layer_cell_counts]
-        has_multi_planes = sum(is_plane_layer) >= 2
-
-        n_gaps = max(1, n_layers - 1)
-        gap_signed = np.zeros(n_gaps, dtype=np.complex128)
-        gap_abs_sum = np.zeros(n_gaps, dtype=np.float64)
-        all_signed = np.zeros(n_gaps, dtype=np.complex128)
-        all_abs_sum = np.zeros(n_gaps, dtype=np.float64)
-        for meta in mesh.via_meta:
-            for seg in meta.segments:
-                i_seg = complex(np.sum(vias_col[seg.edge_start : seg.edge_end]))
-                lo_l, hi_l = min(seg.l_a, seg.l_b), max(seg.l_a, seg.l_b)
-                sgn = 1.0 if seg.l_a < seg.l_b else -1.0
-                for g in range(lo_l, min(hi_l, n_gaps)):
-                    all_signed[g] += sgn * i_seg
-                    all_abs_sum[g] += abs(i_seg)
-                if not has_multi_planes or (is_plane_layer[lo_l] and is_plane_layer[hi_l]):
-                    for g in range(lo_l, min(hi_l, n_gaps)):
-                        gap_signed[g] += sgn * i_seg
-                        gap_abs_sum[g] += abs(i_seg)
-
-        if np.max(gap_abs_sum) > 1.0e-12:
-            net_cross = float(np.max(np.abs(gap_signed)))
-            one_way = float(np.max(np.maximum(np.abs(gap_signed), 0.5 * gap_abs_sum)))
-        else:
-            net_cross = float(np.max(np.abs(all_signed)))
-            one_way = float(np.max(np.maximum(np.abs(all_signed), 0.5 * all_abs_sum)))
+        net_cross, one_way = mesh.via_transfer.transfer(vias_col)
         # Bound round-trip zig-zag hops across many stitching vias so multi-hop horizontal currents
         # cannot artificially sum above the off-dominant-layer horizontal return share + net cross-layer transfer.
         if horiz_col is not None and len(horiz_col) == len(mesh.h_u) and len(mesh.h_u) > 0:

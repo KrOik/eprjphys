@@ -26,6 +26,7 @@ from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
 from eprjphys.solvers.field_operator import RebuildRequiredError, _solve_local
 from eprjphys.solvers.parallel_pool import sweep_threads
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.worker_runner import SolverWorkerError
 
 _PARDISO_LOCK = threading.Lock()
 _ACTIVE_SPD_LOCK = threading.Lock()
@@ -756,7 +757,10 @@ class _BuiltinSchurStencilHierarchy:
         def step(_):
             nonlocal count
             count += 1
+            if not (count & 7):
+                check_solver_cancelled()
 
+        check_solver_cancelled()
         if not np.any(rhs_b):
             xb_sol = np.zeros(self.n_b_tot, dtype=np.float64)
             info = 0
@@ -1281,6 +1285,7 @@ class ParallelSpdSolver:
         # A is symmetric: its CSR transpose is an O(1) CSC view. Nonsymmetric
         # local saddle systems only enter via an explicit, precomputed factor.
         self._lu = self._factored_operator = None
+        check_solver_cancelled()
         self._lu = self._lu_factory(matrix.T)
         self.lu_builds += 1
         self._factored_operator = matrix if immutable else None
@@ -1299,12 +1304,19 @@ class ParallelSpdSolver:
                 def native(block):
                     return np.asarray(pardiso_solve(matrix, block)).reshape(block.shape)
 
-                with _PARDISO_LOCK:
+                while not _PARDISO_LOCK.acquire(timeout=0.05):
+                    check_solver_cancelled()
+                try:
+                    check_solver_cancelled()
                     sol = _solve_blocks(native, rhs, block_size)
+                finally:
+                    _PARDISO_LOCK.release()
                 err = _relative_error(matrix, sol, rhs)
                 if np.isfinite(err) and err < 1e-9:
                     return "pardiso", (sol, 0, err)
                 del sol
+            except SolverWorkerError:
+                raise
             except Exception:
                 # A package can be installed while its native MKL DLL is not.
                 pass
@@ -1317,6 +1329,8 @@ class ParallelSpdSolver:
             workers = _workers(len(rhs), 1 if rhs.ndim == 1 else min(block_size, rhs.shape[1]))
             try:
                 result = self._try_amg(matrix, rhs, guess, workers)
+            except SolverWorkerError:
+                raise
             except Exception:
                 self._preconditioner = None
             else:
@@ -1326,6 +1340,8 @@ class ParallelSpdSolver:
             if method == "pcg" or (method in {"auto", "pyamg"} and len(rhs) >= threshold):
                 try:
                     result = self._try_builtin_pcg(matrix, rhs, guess, workers)
+                except SolverWorkerError:
+                    raise
                 except Exception:
                     self._builtin_hierarchy = self._builtin_preconditioner = None
                 else:
@@ -1334,6 +1350,7 @@ class ParallelSpdSolver:
         return "spsolve", self._direct(matrix, rhs, guess, immutable, block_size)
 
     def _run(self, matrix, rhs, solver, amg_threshold, x0, immutable_operator, block_size):
+        check_solver_cancelled()
         method = self.solver if solver is None else solver
         threshold = self.amg_threshold if amg_threshold is None else amg_threshold
         if method not in _METHODS:
@@ -1382,6 +1399,7 @@ class ParallelSpdSolver:
         finally:
             with _ACTIVE_SPD_LOCK:
                 _ACTIVE_SPD_SOLVES -= 1
+        check_solver_cancelled()
         if rhs.ndim == 1:
             self._last_sol = None if immutable_operator else sol.copy()
         return sol

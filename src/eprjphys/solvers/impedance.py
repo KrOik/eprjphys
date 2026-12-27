@@ -26,6 +26,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -1922,6 +1923,14 @@ def _stackup_mean_er(board: BoardGeometry, default_er: float) -> float:
     return num / den if den > 0.0 else float(default_er)
 
 
+@lru_cache(maxsize=256)
+def _scan_field_section(xs, backend, resolution):
+    """Read-only scalar/matrix results keyed by the entire frozen cross section."""
+    from .xs_field_2d import solve_cross_section
+
+    return solve_cross_section(xs, backend=backend, resolution=resolution, cache_size=0)
+
+
 class _ScanContext:
     """Per-scan caches for layer geometry, CPWG ground-pour index, and impedance."""
 
@@ -1955,7 +1964,7 @@ class _ScanContext:
         self.levels = {}
         self._geom: dict[str, LayerTransmissionGeometry] = {}
         self._z0: dict[tuple[str, float, float | None], tuple[float, float]] = {}
-        self._gnd_trees: dict[str, tuple[STRtree, list[Polygon]]] = {}
+        self._gnd_trees: dict[str, STRtree] = {}
         self._ref_copper_index: Any = None
         self._seg_sections: dict[tuple[int, float | None, float | None], Any] = {}
         if detect_cpwg:
@@ -1995,8 +2004,6 @@ class _ScanContext:
         return xs
 
     def prefetch_field_sections(self, sections: Iterable[Any]) -> None:
-        from .xs_field_2d import solve_cross_section
-
         if self.solver == "formula":
             return
         pending = [
@@ -2006,11 +2013,8 @@ class _ScanContext:
             return
         if len(pending) == 1:
             xs = pending[0]
-            self.sections[xs] = solve_cross_section(
-                xs,
-                backend=self.field_backend,
-                resolution=self.field_resolution,
-                cache_size=0,
+            self.sections[xs] = _scan_field_section(
+                xs, self.field_backend, self.field_resolution
             )
             return
         budget = current_performance_budget()
@@ -2018,15 +2022,12 @@ class _ScanContext:
             max_workers = min(len(pending), max(1, budget.cpu_threads))
         else:
             max_workers = min(len(pending), os.cpu_count() or 4, 12)
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        from .parallel_pool import sweep_threads
+
+        with sweep_threads.limit(), ThreadPoolExecutor(max_workers=max_workers) as pool:
             results = list(
                 pool.map(
-                    lambda xs: solve_cross_section(
-                        xs,
-                        backend=self.field_backend,
-                        resolution=self.field_resolution,
-                        cache_size=0,
-                    ),
+                    lambda xs: _scan_field_section(xs, self.field_backend, self.field_resolution),
                     pending,
                 )
             )
@@ -2034,17 +2035,14 @@ class _ScanContext:
             self.sections[xs] = res
 
     def field_section(self, seg, gap=None, partner=None):
-        from .xs_field_2d import solve_cross_section
-
+        if self.solver == "formula":
+            return None
         xs = self._extract_field_section(seg, gap, partner)
         if xs is None:
             return None
         if xs not in self.sections:
-            self.sections[xs] = solve_cross_section(
-                xs,
-                backend=self.field_backend,
-                resolution=self.field_resolution,
-                cache_size=0,
+            self.sections[xs] = _scan_field_section(
+                xs, self.field_backend, self.field_resolution
             )
         result = self.sections[xs]
         self.levels[seg.net, gap is not None] = result["accuracy"]["level"]
@@ -2068,7 +2066,7 @@ class _ScanContext:
                 by_layer.setdefault(poly.layer, []).extend(list(shp.geoms))
         for layer, polys in by_layer.items():
             if polys:
-                self._gnd_trees[layer] = (STRtree(polys), polys)
+                self._gnd_trees[layer] = STRtree(polys)
 
     def coplanar_gap_mm(self, seg: TraceSegment) -> float | None:
         """Edge-to-edge gap (mm) to same-layer GND pour if within ``3h``, else ``None``."""
@@ -2079,14 +2077,14 @@ class _ScanContext:
             return None
         geom = self.geometry(seg.layer)
         max_center_dist = _CPWG_DETECTION_RATIO * geom.h_mm + 0.5 * seg.width_mm
-        tree, polys = entry
         line = LineString([seg.start_mm, seg.end_mm])
-        # Query nearest polygon within max_center_dist.
-        hit_idx = tree.nearest(line)
-        if hit_idx is None:
+        # GEOS already computes this exact distance during the tree search.
+        _, distances = entry.query_nearest(
+            line, max_distance=max_center_dist, return_distance=True, all_matches=False
+        )
+        if not len(distances):
             return None
-        nearest_poly = polys[int(hit_idx)]
-        dist = float(line.distance(nearest_poly))
+        dist = float(distances[0])
         if dist <= 1.0e-6 or dist > max_center_dist:
             return None
         gap = dist - 0.5 * seg.width_mm
@@ -2399,6 +2397,7 @@ def _build_diff_check(
         tuple[TraceSegment, list[tuple[float, float, float]], dict[int, tuple[int, float]]]
     ] = []
     coupled_xs_to_prefetch: list[Any] = []
+    coupled_by_geometry = {}
     for seg, length in zip(short.segments, short.lengths, strict=True):
         samples = _sample_segment(seg, length)
         window = max(5.0 * seg.width_mm, 1.5)
@@ -2455,9 +2454,13 @@ def _build_diff_check(
                 w_partner = partner[1][t_i].width_mm
                 w_avg = 0.5 * (seg.width_mm + w_partner)
                 gap = max(center_dist - w_avg, 0.0)
-                z_even, z_odd, z_diff, _ = seg_geom.coupled(w_avg, gap)
                 if gap > 0 and (m := ctx.field_section(seg, round(gap, 3) or gap, w_partner)):
                     z_even, z_odd, z_diff = m["z_even_ohm"], m["z_odd_ohm"], m["z_diff_ohm"]
+                else:
+                    key = (seg.layer, w_avg, gap)
+                    if key not in coupled_by_geometry:
+                        coupled_by_geometry[key] = seg_geom.coupled(w_avg, gap)
+                    z_even, z_odd, z_diff, _ = coupled_by_geometry[key]
                 coupled_w += wt
                 gap_acc += gap * wt
                 width_acc += w_avg * wt

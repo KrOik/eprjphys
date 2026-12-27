@@ -48,6 +48,20 @@
     let dialog;
     let token, serial=0, last, active, lastCalc=null;
     const results = new Map();
+    /** @type {AbortController | null} */
+    let requestController=null;
+    /** @type {Promise<void> | null} */
+    let pendingLookup=null;
+    function supersede() {
+      serial++;
+      requestController?.abort();
+      requestController=null;
+      return serial;
+    }
+    function forgetLookup() {
+      lookupId++;
+      pendingLookup=null;
+    }
     let draftIntent = { regulators: [], loads: [], series_links: [], models: {} };
     function normalizeSeriesLink(sl) {
       if (!sl || typeof sl !== 'object') return { refdes: '', input_net: '', output_net: '', resistance_ohm: 0.05 };
@@ -240,7 +254,7 @@
       const basis = String((prov && typeof prov === 'object' ? (prov.basis || prov.reason || prov.datasheet_ref) : '') || fallbackBasis || '').trim();
       const map = {
         user: ['手动', 'ep-prov-user'],
-        datasheet_catalog: ['手册校验', 'ep-prov-datasheet'],
+        datasheet_catalog: ['手动校验', 'ep-prov-datasheet'],
         board_attribute: ['板卡拓扑', 'ep-prov-derived'],
         schematic_divider: ['板卡拓扑', 'ep-prov-derived'],
         power_tree_derived: ['功率树', 'ep-prov-derived'],
@@ -612,6 +626,13 @@
     }
 
     function syncFormFromConfig(form, a = {}) {
+      if (Array.isArray(a.frequency_hz) && a.frequency_hz.length === 2) {
+        const [lo, hi] = a.frequency_hz;
+        a = { ...a, f_min_hz: lo, f_max_hz: hi };
+        if (a.n_points == null && a.points_per_decade != null && lo > 0 && hi > lo) {
+          a.n_points = Math.ceil(Math.log10(hi / lo) * a.points_per_decade) + 1;
+        }
+      }
       for (const key of ['f_min_hz','f_max_hz','n_points','dx_mm','mesh_backend','scan_radius_mm','field_height_mm']) {
         if (a[key]!=null && !form.elements[key].dataset.edited) {
           setSelection(form.elements[key],String(formValue(key,a[key])));
@@ -1470,7 +1491,7 @@
             '<button type="button" data-export disabled>导出结果</button>'+
           '</footer>';
         document.body.appendChild(dialog);
-        const form=/** @type {HTMLFormElement & {elements: HTMLFormControlsCollection & {net: HTMLSelectElement, source_ref: HTMLSelectElement, load_ref: HTMLSelectElement, switch_net: HTMLSelectElement, victim_net: HTMLSelectElement, advanced: HTMLTextAreaElement, frequency_hz: HTMLInputElement}}} */ (dialog.querySelector('form')), main=/** @type {HTMLElement} */ (dialog.querySelector('.pi-main'));
+        const form=/** @type {HTMLFormElement & {elements: HTMLFormControlsCollection & {net: HTMLSelectElement, source_ref: HTMLSelectElement, load_ref: HTMLSelectElement, switch_net: HTMLSelectElement, victim_net: HTMLSelectElement, advanced: HTMLTextAreaElement, frequency_hz: HTMLInputElement, f_min_hz: HTMLInputElement, f_max_hz: HTMLInputElement, n_points: HTMLInputElement}}} */ (dialog.querySelector('form')), main=/** @type {HTMLElement} */ (dialog.querySelector('.pi-main'));
         const download=/** @type {HTMLButtonElement} */ (dialog.querySelector('[data-export]'));
         const runBtn=/** @type {HTMLButtonElement} */ (dialog.querySelector('.pi-run')), status=dialog.querySelector('.pi-status');
         const scroll=dialog.querySelector('.pi-scroll'), jump=/** @type {HTMLButtonElement} */ (dialog.querySelector('[data-pi-jump]'));
@@ -1521,6 +1542,11 @@
           runBtn.disabled=false;
           runBtn.textContent='计算';
         };
+        // Structured rows live in the draft. Walking the live form collection
+        // also visits every unnamed control in the component tables.
+        const inputs=/** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (
+          form.querySelectorAll('[data-pi-field] [name]')
+        );
         const config=(opts)=>{
           const forSave = Boolean(opts && opts.forSave);
           const cfg=parseAdvancedJson(form);
@@ -1529,7 +1555,7 @@
           }
           const allowed = forSave ? null : (tabFields[active] || null);
           const src={}, receiver={};
-          for(const input of form.elements) if((input instanceof HTMLInputElement || input instanceof HTMLSelectElement || input instanceof HTMLTextAreaElement) && input.name && input.name!=='advanced' && input.value.trim()) {
+          for(const input of inputs) if(input.value.trim()) {
             const key=input.name;
             if (allowed && !allowed.has(key)) continue;
             const value=input.type==='number'?nativeValue(key, input.value):input.value.trim();
@@ -1540,6 +1566,17 @@
               if(peaks.some(x=>!Number.isFinite(x)||x<0)) throw Error('纹波峰值需要非负数。');
               cfg.ripple_mv=peaks;
             } else if(key!=='victim_net') cfg[key]=value;
+          }
+          if (forSave || active === 'zprofile') {
+            const bounds = Array.isArray(cfg.frequency_hz) ? cfg.frequency_hz : null;
+            const rangeEdited = form.elements.f_min_hz.dataset.edited || form.elements.f_max_hz.dataset.edited;
+            if (rangeEdited || (!bounds && cfg.f_min_hz != null && cfg.f_max_hz != null)) {
+              cfg.frequency_hz = [cfg.f_min_hz ?? bounds?.[0] ?? 100, cfg.f_max_hz ?? bounds?.[1] ?? 1e9];
+            }
+            // Keep the imported density exact until the user edits the count.
+            // The bridge converts inclusive point counts using pdn_ac rounding.
+            if (form.elements.n_points.dataset.edited) delete cfg.points_per_decade;
+            else if (cfg.points_per_decade != null) delete cfg.n_points;
           }
           const includeNoise = forSave || active === 'crosstalk';
           if (includeNoise) {
@@ -1626,7 +1663,7 @@
           if (saved && saved.snapshotKey===captureCalcSnapshot(active).key) showResult(saved);
         };
         const invalidate=()=>{
-          serial++;
+          supersede();
           status.textContent='';
           runBtn.disabled = false;
           if (lastCalc) {
@@ -1708,8 +1745,10 @@
         const smartFillBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-pi-smart-fill]'));
         if (smartFillBtn) {
           smartFillBtn.onclick = async () => {
-            if (token !== state.boardToken || boardRead !== state.boardReadVersion) return;
-            const id=serial;
+            if (smartFillBtn.disabled || runBtn.disabled || token !== state.boardToken || boardRead !== state.boardReadVersion) return;
+            const id=supersede();
+            const controller=new AbortController();
+            requestController=controller;
             const origText = smartFillBtn.textContent;
             smartFillBtn.disabled = true;
             smartFillBtn.textContent = '智能识别中…';
@@ -1740,19 +1779,20 @@
                   }
                 }
               };
-              let reply = null;
+              if (pendingLookup) await pendingLookup;
+              if (id!==serial || !dialog.open || token!==state.boardToken || boardRead!==state.boardReadVersion) return;
+              const body={board_token:token, action:'autofill', intent:tableIntent(form)};
+              const opts={signal:controller.signal};
+              let reply;
               try {
-                reply = await bridgeRequest('/api/v1/integrity', 'POST', {
-                  board_token: token,
-                  action: 'autofill',
-                  intent: tableIntent(form),
-                });
-              } catch (_autofillErr) {
-                reply = await bridgeRequest('/api/v1/integrity', 'POST', {
-                  board_token: token,
-                  action: 'hydrate',
-                  intent: tableIntent(form),
-                });
+                reply=await bridgeRequest('/api/v1/integrity','POST',body,opts);
+              } catch (err) {
+                // Only older engines lacking this action need the hydrate alias.
+                if (controller.signal.aborted || id!==serial || !dialog.open ||
+                    token!==state.boardToken || boardRead!==state.boardReadVersion ||
+                    !([404,405].includes(err.httpStatus) ||
+                      (err.httpStatus===400 && /unknown analysis|unknown action|unsupported action/i.test(err.message)))) throw err;
+                reply=await bridgeRequest('/api/v1/integrity','POST',{...body,action:'hydrate'},opts);
               }
               if (id!==serial || !dialog.open || token !== state.boardToken || boardRead !== state.boardReadVersion) return;
               const hydrated = (reply && reply.draft_intent && typeof reply.draft_intent === 'object')
@@ -1801,9 +1841,10 @@
               invalidate();
               status.textContent = '已完成智能识别与自动填写（已保留所有手动编辑及已核对参数）。';
               goTo(form);
-            } catch (_err) {
-              if (id===serial && dialog.open) await dialog._lookup(true);
+            } catch (err) {
+              if (id===serial && dialog.open) status.textContent=err.message;
             } finally {
+              if (requestController===controller) requestController=null;
               smartFillBtn.disabled = false;
               smartFillBtn.textContent = origText;
             }
@@ -1813,14 +1854,16 @@
           if(!picker.files.length || token!==state.boardToken) return;
           // Import supersedes an in-flight solve, including when the file fails to parse.
           if (runBtn.disabled) invalidate();
-          const id=++serial;
+          const id=supersede();
+          const controller=new AbortController();
+          requestController=controller;
           try {
             const cfg=parseAdvancedJson(form);
             const input=Array.from(picker.files);
             if(input.length>128||input.reduce((n,f)=>n+f.size,0)>8*1024*1024) throw Error('单次最多导入 128 个文件，共 8 MiB。');
             const files=await Promise.all(input.map(async f=>({name:f.name,text:await f.text()})));
             if(id!==serial) return;
-            const reply=await bridgeRequest('/api/v1/integrity','POST',{board_token:token,action:'hydrate',intent:cfg.intent,files});
+            const reply=await bridgeRequest('/api/v1/integrity','POST',{board_token:token,action:'hydrate',intent:cfg.intent,files},{signal:controller.signal});
             if(id!==serial || token!==state.boardToken || reply.board_token!==token) return;
             const {analysis,...intent}=reply.intent;
             draftIntent = {
@@ -1840,7 +1883,10 @@
             tblDrawer.scrollIntoView({block:'start'});
             EpTelemetry.trackPrimaryAction('physics','integrity_import');
           } catch(err) { if(id===serial) status.textContent=err.message; }
-          finally { picker.value=''; }
+          finally {
+            if (requestController===controller) requestController=null;
+            picker.value='';
+          }
         };
         const renderAutoBanner=()=>{
           const banner=/** @type {HTMLElement} */ (form.querySelector('[data-auto-banner]'));
@@ -1890,7 +1936,8 @@
           syncFormFromConfig(form,analysis);
           recognize();
         };
-        dialog._lookup=async(refresh=false)=>{
+        const loadTopology=async(refresh)=>{
+          if (refresh && (runBtn.disabled || smartFillBtn?.disabled)) return;
           const id=++lookupId, board=token, read=state.boardReadVersion, intent=state.intentData;
           const button=/** @type {HTMLButtonElement} */ (form.querySelector('[data-pi-refresh]'));
           if (button) { button.disabled=true; button.textContent='识别中…'; }
@@ -1912,12 +1959,20 @@
           recognize();
           if (lastCalc || refresh || runBtn.disabled) invalidate();
         };
+        dialog._lookup=(refresh=false)=>{
+          if (pendingLookup) return pendingLookup;
+          const work=loadTopology(refresh).finally(()=>{
+            if (pendingLookup===work) pendingLookup=null;
+          });
+          pendingLookup=work;
+          return work;
+        };
         dialog._renderAutoBanner=renderAutoBanner;
         /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-close]')).onclick=()=>dialog.close();
         dialog.onclose=()=>{
           if (dialog.open) return;
-          serial++;
-          lookupId++;
+          supersede();
+          forgetLookup();
           clearResult();
         };
         /** @type {NodeListOf<HTMLButtonElement>} */ (dialog.querySelectorAll('[data-analysis]')).forEach(el=>el.onclick=()=>open(el.dataset.analysis));
@@ -1951,10 +2006,20 @@
           setTimeout(()=>URL.revokeObjectURL(a.href),1000);
           EpTelemetry.track('artifact.export',{ws:'physics',format:'json'});
         };
+        let checkingSerial=null;
         form.onsubmit=async e=>{
           e.preventDefault();
           if (token!==state.boardToken || boardRead!==state.boardReadVersion) {dialog.close();return;}
-          if (runBtn.disabled) return;
+          if (runBtn.disabled || smartFillBtn?.disabled) return;
+          // Do not build a request from half-populated fields. A later topology
+          // response used to invalidate a running solve and re-enable the button.
+          if (pendingLookup) {
+            const waiting=serial;
+            await pendingLookup;
+            if (waiting!==serial || !dialog.open || runBtn.disabled || smartFillBtn?.disabled ||
+                token!==state.boardToken || boardRead!==state.boardReadVersion) return;
+          }
+          if (checkingSerial===serial) return;
           const beforeGuard=serial;
           let cfg;
           try {
@@ -1967,23 +2032,34 @@
             } else goTo(form);
             return;
           }
-          const guard = await PerformanceGuard.confirmBeforeSolve({
-            taskLabel: '电源完整性分析（' + (titles[active] || active) + '）',
-            dxMm: cfg && cfg.dx_mm,
-            triggerSource: 'manual',
-            onResume: () => {
-              if (beforeGuard===serial && dialog.open) {
-                form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
-              }
-            },
-          });
+          checkingSerial=beforeGuard;
+          let guard;
+          try {
+            guard = await PerformanceGuard.confirmBeforeSolve({
+              taskLabel: '电源完整性分析（' + (titles[active] || active) + '）',
+              dxMm: cfg && cfg.dx_mm,
+              triggerSource: 'manual',
+              onResume: () => {
+                if (beforeGuard===serial && dialog.open) {
+                  form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
+                }
+              },
+            });
+          } catch (err) {
+            if (beforeGuard===serial) status.textContent=err.message;
+            return;
+          } finally {
+            if (checkingSerial===beforeGuard) checkingSerial=null;
+          }
           if (beforeGuard!==serial || !dialog.open || token!==state.boardToken || boardRead!==state.boardReadVersion) return;
           if (!guard.allowed) {
             status.textContent='已暂缓求解：大型工程未启动计算，准备好后可点击「计算」或「重新发起求解」。';
             return;
           }
           const endPerfTask = PerformanceGuard.beginPerfTask(guard);
-          const id=++serial;
+          const id=supersede();
+          const controller=new AbortController();
+          requestController=controller;
           results.delete(active);
           // Recalculating from a plot must not leave the viewport at the last
           // row of a long device table. Keep the edit position for form submits.
@@ -1998,7 +2074,7 @@
               '/api/v1/integrity',
               'POST',
               reqPayload,
-              PerformanceGuard.mergeRequestOptions({timeoutMs:180000}, guard)
+              PerformanceGuard.mergeRequestOptions({timeoutMs:180000,signal:controller.signal}, guard)
             );
             if(id!==serial || !dialog.open || token!==state.boardToken || boardRead!==state.boardReadVersion || response.board_token!==token) return;
             const respProv = response.autofill_provenance || response.analysis?.autofill_provenance;
@@ -2043,6 +2119,7 @@
             }
           }
           finally {
+            if (requestController===controller) requestController=null;
             endPerfTask();
             if(id===serial) {
               runBtn.disabled=false;
@@ -2052,6 +2129,7 @@
         };
       }
       if (token!==state.boardToken || boardRead!==state.boardReadVersion || (!dialog.open && projectIntent!==state.intentData)) {
+        forgetLookup();
         token=state.boardToken;
         boardRead=state.boardReadVersion;
         topology=undefined;
@@ -2059,7 +2137,7 @@
         dialog._defaults();
       }
       active=action;
-      serial++;
+      supersede();
       /** @type {NodeListOf<HTMLButtonElement>} */ (dialog.querySelectorAll('[data-analysis]')).forEach(el=>el.setAttribute('aria-pressed',String(action===el.dataset.analysis)));
       /** @type {NodeListOf<HTMLFieldSetElement>} */ (dialog.querySelectorAll('fieldset[data-tabs]')).forEach(group=>{
         group.hidden=group.disabled=!group.dataset.tabs.split(' ').includes(action);
@@ -2069,7 +2147,7 @@
       const opening=!dialog.open;
       if (opening) dialog.showModal();
       dialog._resetView();
-      if (opening) dialog._lookup();
+      if (opening || topology===undefined) dialog._lookup();
       EpTelemetry.trackPrimaryAction('physics','integrity_'+action);
     }
     document.addEventListener('click',e=>{
@@ -2079,7 +2157,14 @@
     });
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       Bus.on('context', () => {
-        if (!dialog || !dialog.open || !lastCalc || !state.boardDirty) return;
+        if (!dialog || !dialog.open) return;
+        if (token!==state.boardToken || boardRead!==state.boardReadVersion) {
+          supersede();
+          forgetLookup();
+          dialog.close();
+          return;
+        }
+        if (!lastCalc || !state.boardDirty) return;
         last = null;
         const dlBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-export]'));
         const rBtn = dialog.querySelector('.pi-run');
@@ -2096,9 +2181,9 @@
         domains: ['power_intent', 'design_rules'],
         isActive: () => Boolean(dialog && dialog.open),
         onInvalidate: () => {
-          ++lookupId;
+          forgetLookup();
           topology=undefined;
-          serial++;
+          supersede();
           results.clear();
           last = null;
           lastCalc = null;
@@ -2110,9 +2195,8 @@
           if (form) {
             dialog._defaults();
             await dialog._lookup();
-            if (active && dialog.open && token===state.boardToken) {
-              form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
-            }
+            // Reloading project settings refreshes the draft. Only an explicit
+            // calculation or save should start a new full-board solve.
           }
         },
       });

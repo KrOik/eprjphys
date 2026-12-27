@@ -11,7 +11,7 @@ import math
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from dataclasses import fields
 from typing import Any
 
@@ -25,7 +25,17 @@ from .mesh_25d import (
     _board_extent_mm,
     build_board_layer_specs,
 )
+from .progressive_hooks import check_solver_cancelled
 from .raster_ops import geometry_stage
+
+
+def _await_build(future: Future):
+    """Allow a waiter to leave without cancelling another solve's shared build."""
+    while not future.done():
+        check_solver_cancelled()
+        wait((future,), timeout=0.05)
+    check_solver_cancelled()
+    return future.result()
 
 
 class CachedDiscretization(BoardDiscretization):
@@ -70,8 +80,10 @@ class CachedDiscretization(BoardDiscretization):
         # Preserve the fixed-lattice preview's strict no-coarsening contract.
         if self.dx_mm != self.requested_dx_mm:
             raise ValueError("Board lattice exceeds max_grid_cells.")
-        with self._graph_lock:
-            mesh = super().copper(net)
+        # BoardDiscretization already serializes builders of the same net.
+        # Never hold the native graph lock during expensive preview geometry.
+        mesh = super().copper(net)
+        with self._cache_lock:
             # Studies keep their own live references; bound the preview cache too.
             if len(self._nets) > 6:
                 self._nets.pop(next(iter(self._nets)))
@@ -91,7 +103,7 @@ class CachedDiscretization(BoardDiscretization):
             else:
                 self.graph_hits += 1
         if not first:
-            return job.result()
+            return _await_build(job)
         try:
             mesh = build()
             # Limit both count and visible array storage. Keep at most one
@@ -131,7 +143,7 @@ class CachedDiscretization(BoardDiscretization):
             if first:
                 job = self._thermal_pending[key] = Future()
         if not first and job is not None:
-            return job.result()
+            return _await_build(job)
         try:
             built = (build(), threading.Lock())
             with self._thermal_lock:
@@ -188,7 +200,7 @@ class CachedDiscretization(BoardDiscretization):
             if b_first:
                 b_job = self._base_fills_pending[key] = Future()
         if not b_first and b_job is not None:
-            return b_job.result()
+            return _await_build(b_job)
         try:
             from .thermal_25d import _rasterize_board_copper_fill
 

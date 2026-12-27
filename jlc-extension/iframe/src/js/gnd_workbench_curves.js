@@ -64,6 +64,8 @@
       if (mk.antiresonance_index != null) freqMarkers.push({ xIndex: mk.antiresonance_index, label: '谐振峰' });
 
       const isSingle = gndState.viewMode !== 'grid' && gndState.viewMode !== 'matrix';
+      // Avoid building SVG for hidden series when moving the frequency cursor.
+      const visible = group => !isSingle || gndState.viewMode === group;
       const chartW = isSingle ? 860 : 500;
       const chartH = isSingle ? 250 : 224;
       const dualH = isSingle ? 196 : 114;
@@ -105,13 +107,14 @@
             ).join('');
 
         const local = res.local_returns || [];
-        const localHtml = !local.length ? '' : '<section><h3 class="gnd-pane-title">局部回流 · 单颗缝合孔试算（正值表示下降）</h3>' +
+        const localHtml = !local.length ? '' : '<section><h3 class="gnd-pane-title">局部回流 · 单颗缝合孔试算</h3>' +
           '<table class="gnd-table"><thead><tr><th>信号与候选孔 (mm)</th><th>频率</th><th>等效 L (nH)</th><th>' + EDS.TermText('z21', '局部 |Z21| (mΩ)') + '</th><th>位移电流 (mA，注入 1 A)</th></tr></thead><tbody>' +
           local.map((r) => {
+            const fmtSaved = (v, dgt, u) => typeof savedQuantity === 'function' ? savedQuantity(v, dgt, u) : (!Number(v) ? '无变化（' + fmtNum(0, dgt) + ' ' + u + '）' : (Number(v) > 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(v)), dgt) + ' ' + u);
             const change = (key, delta) => !r.before ? '—' : fmtNum(r.before[key], 3) +
-              (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : ' (Δ ' + fmtNum(delta, 3) + ')') : '');
+              (r.after ? ' → ' + fmtNum(r.after[key], 3) + (delta == null ? '' : '（' + fmtSaved(delta, 3, key === 'loop_nh' ? 'nH' : 'mΩ') + '）') : '');
             return '<tr><td>' + escapeHtml(r.net + ' · ' + r.layer) + '<br>' +
-              (r.suggested_stitching_via_mm || []).map((x) => fmtNum(x, 2)).join(', ') +
+              escapeHtml((d.suggestedPoint?.(r) || r.suggested_stitching_via_mm || []).join(', ')) +
               (r.reason ? '<br><span class="gnd-reason-note">无法比较 · ' + escapeHtml(localizeLocalReturnReason(r.reason)) + '</span>' : '') + '</td><td>' +
               EDS.frequency(r.frequency_hz) + '</td><td>' + change('loop_nh', r.saved_loop_nh) +
               (r.before && r.before.loop_nh < 0 ? '（容性）' : '') + '</td><td>' +
@@ -133,7 +136,7 @@
       const shareSeries = (ls.layer_series || []).concat((ls.shunt_series || []).filter((s) =>
         Array.isArray(s.values) && s.values.some((v) => Number(v) > 0.1)
       ));
-      const shareChartHtml = waiting || GndCharts.render({
+      const shareChartHtml = !visible('group1') || gndState.group1Sub === 'components' ? '' : waiting || GndCharts.render({
         chartId: 'gnd_layer_share',
         ariaLabel: '各 GND 铜层与过孔去耦回流分流占比曲线',
         xValues: freqs,
@@ -152,7 +155,7 @@
         height: gndState.group1Sub === 'dual' ? dualH : chartH,
         interactiveFreq: true,
       });
-      const compChartHtml = GndCharts.render({
+      const compChartHtml = !visible('group1') || gndState.group1Sub === 'layers' ? '' : GndCharts.render({
         chartId: 'gnd_imp_comp',
         ariaLabel: 'R(f) / ωL(f) / (ωC)⁻¹ 阻抗分量交越与谐振分解曲线',
         xValues: freqs,
@@ -211,7 +214,7 @@
         }
       }
       const g2Title = '组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱';
-      const card2 =
+      const card2 = !visible('group2') ? '' :
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
             '<span class="gnd-curve-title" title="' + escapeHtml(g2Title) + '">组2 · ' + EDS.TermText('z11', '端口自阻抗 |Z11(f)|') + ' 与' + EDS.TermText('z21', '跨端转移阻抗 |Z21(f)|') + ' 谐振谱</span>' +
@@ -294,7 +297,7 @@
               return escapeHtml((s.label || s.id) + ': ' + safeTxt);
             }).join(' · ') + '</div>'
         : '';
-      const g3Html = waiting ? waiting : sub3 === 'time'
+      const g3Html = !visible('group3') ? '' : waiting ? waiting : sub3 === 'time'
         ? '<select aria-label="地弹波形端口对" id="gndWavePair" class="gnd-wave-select" title="' + escapeHtml(wave.label || '地弹波形端口对') + '">' +
           waves.map((w, i) => '<option value="' + i + '" title="' + escapeHtml(w.label) + '"' + (w === wave ? ' selected' : '') + '>' + escapeHtml(w.label) + '</option>').join('') +
           '</select>' + GndCharts.render({
@@ -442,7 +445,7 @@
         ? (' · 参考层 ' + formatLayerDisplay(sp.reference_layer) + (Array.isArray(sp.gap_spans_mm) && sp.gap_spans_mm.length ? (' · 跨缝 ' + sp.gap_spans_mm.length + ' 处') : ''))
         : '';
       const g4Title = '组4 · 1 A 注入剖面 (' + (sp.path_label || '源→敏感端') + g4RefNote + ')';
-      const card4 =
+      const card4 = !visible('group4') ? '' :
         '<article class="gnd-curve-card">' +
           '<div class="gnd-curve-head">' +
             '<span class="gnd-curve-title" title="' + escapeHtml(g4Title) + '">' + escapeHtml(g4Title) + '</span>' +

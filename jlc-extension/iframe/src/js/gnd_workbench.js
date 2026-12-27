@@ -77,6 +77,10 @@
         downloadTextBlob: typeof downloadTextBlob === 'function' ? downloadTextBlob : null,
         getDefaultTrialViaSpec,
         trialGrid,
+        viaPlacementBlocker,
+        addTrialPoints,
+        suggestedPoint,
+        describeTrialVia,
         hasViaData,
         updateText,
         scheduleField,
@@ -147,12 +151,21 @@
       return { drill_mm: drill, pad_mm: pad };
     }
 
+    function insideRing(x, y, ring) {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [ax, ay] = ring[i], [bx, by] = ring[j];
+        if ((ay > y) !== (by > y) && x < ax + (bx - ax) * (y - ay) / (by - ay)) inside = !inside;
+      }
+      return inside;
+    }
+
     // Use the baseline lattice for both rendering and hit testing, even in Δ view.
     let trialCache = null;
     function trialGrid(spec, existing = gndState.previewVias) {
       const fs = gndState.scanResult?.field_snapshots;
-      if (!fs?.trial_vias || !fs.grid || gndState.identifiedToken !== state.boardToken) return null;
-      const { sites, rules } = fs.trial_vias;
+      if (!hasViaData() || gndState.scanResult.partial || gndState.identifiedToken !== state.boardToken) return null;
+      const { sites, rules = {}, outline_mm: outline } = fs.trial_vias;
       const { nx, dx_mm: dx, dy_mm: dy, origin_mm: [ox, oy] } = fs.grid;
       const local = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : {};
       const gap = Math.max(local.clearanceMm ?? 0.15, rules.min_clearance_mm || 0);
@@ -161,25 +174,96 @@
       const radius = spec.pad_mm / 2;
       const free = Math.max(radius + gap, spec.drill_mm / 2 + hole);
       const key = JSON.stringify([spec.drill_mm, spec.pad_mm, gap, hole, edge, existing]);
-      if (trialCache?.gridSource === fs.grid && trialCache.key === key) return trialCache.grid;
+      if (trialCache?.gridSource === fs.grid && trialCache.sites === sites && trialCache.key === key) return trialCache.grid;
+      // Older cache entries omit ny. Sparse IDs still give a safe upper row.
+      const ny = fs.grid.ny ?? sites.reduce((n, [id]) => Math.max(n, Math.floor(id / nx) + 1), 0);
       const allowed = new Map();
+      const clears = (x, y, vias) => !vias.some(v => Math.hypot(x - v.x_mm, y - v.y_mm) + 1e-10 <
+        Math.max(radius + v.pad_mm / 2 + gap, (spec.drill_mm + v.drill_mm) / 2 + hole));
       if (spec.drill_mm >= (rules.min_via_drill_mm || 0) && spec.pad_mm >= (rules.min_via_pad_mm || 0)
           && spec.pad_mm + 1e-10 >= spec.drill_mm + 2 * (rules.min_annular_ring_mm || 0)) {
         for (const [id, copper, obstacle, border] of sites) {
-          if (copper < radius * 1000 || obstacle < free * 1000 || border < (radius + edge) * 1000) continue;
+          if (!Number.isInteger(id) || id < 0 || id >= nx * ny) continue;
+          if (copper + 1e-7 < radius * 1000 || obstacle + 1e-7 < free * 1000 || border + 1e-7 < (radius + edge) * 1000) continue;
           const x_mm = ox + (id % nx + 0.5) * dx;
           const y_mm = oy + (Math.floor(id / nx) + 0.5) * dy;
-          if (existing.some(v => Math.hypot(x_mm - v.x_mm, y_mm - v.y_mm) <
-              Math.max(radius + v.pad_mm / 2 + gap, (spec.drill_mm + v.drill_mm) / 2 + hole))) continue;
+          if (!clears(x_mm, y_mm, existing)) continue;
           allowed.set(id, { x_mm, y_mm, drill_mm: spec.drill_mm, pad_mm: spec.pad_mm });
         }
       }
-      const grid = { allowed, dx, dy, at(x, y) {
-        const col = Math.floor((x - ox) / dx), row = Math.floor((y - oy) / dy);
-        return col >= 0 && col < nx ? allowed.get(row * nx + col) : null;
-      } };
-      trialCache = { gridSource: fs.grid, key, grid };
+      const grid = {
+        allowed, dx, dy, clears,
+        contains(x, y) {
+          if (!Number.isFinite(x) || !Number.isFinite(y) || x < ox - 1e-9 || y < oy - 1e-9 ||
+              x > ox + nx * dx + 1e-9 || y > oy + ny * dy + 1e-9) return false;
+          return !outline || (insideRing(x, y, outline.exterior) &&
+            !(outline.cutouts || []).some(ring => insideRing(x, y, ring)));
+        },
+        // Canvas clicks and preview revalidation require the exact selected cell.
+        at(x, y) {
+          const col = Math.floor((x - ox) / dx), row = Math.floor((y - oy) / dy);
+          return col >= 0 && col < nx && row >= 0 && row < ny ? allowed.get(row * nx + col) : null;
+        },
+        nearest(x, y, pending = []) {
+          if (!grid.contains(x, y)) return null;
+          const direct = grid.at(x, y);
+          if (direct && clears(direct.x_mm, direct.y_mm, pending)) return direct;
+          let best = null, distance = Infinity;
+          for (const site of allowed.values()) {
+            const d = (site.x_mm - x) ** 2 + (site.y_mm - y) ** 2;
+            if (d < distance && clears(site.x_mm, site.y_mm, pending)) {
+              best = site;
+              distance = d;
+            }
+          }
+          return best;
+        },
+      };
+      trialCache = { gridSource: fs.grid, sites, key, grid };
       return grid;
+    }
+
+    // Local probes use continuous mm coordinates. Use the same decimal values
+    // for the table and automatic trial, including near a cell boundary.
+    function suggestedPoint(row) {
+      const xy = row.suggested_stitching_via_mm;
+      if (!Array.isArray(xy) || xy.length !== 2 || !xy.every(Number.isFinite)) return null;
+      const rounded = xy.map(v => Number(v.toFixed(2)));
+      const grid = trialGrid(getDefaultTrialViaSpec());
+      return grid && !grid.contains(...rounded) ? xy : rounded;
+    }
+
+    // Keep requested positions out of the solver payload and cache key.
+    const trialRequests = new WeakMap();
+    function describeTrialVia(via) {
+      const xy = trialRequests.get(via);
+      const center = '(' + via.x_mm.toFixed(3) + ', ' + via.y_mm.toFixed(3) + ') mm';
+      if (!xy) return center;
+      const offset = Math.hypot(via.x_mm - xy[0], via.y_mm - xy[1]);
+      return center + (offset >= 0.005 ? ' · 吸附偏移 ' + offset.toFixed(2) + ' mm' : '');
+    }
+
+    function addTrialPoints(points, spec) {
+      const reason = viaPlacementBlocker();
+      if (reason) return showBanner(reason, 'warn');
+      const minimum = gndState.scanResult.field_snapshots?.trial_vias?.rules?.min_via_drill_mm;
+      if (minimum && spec.drill_mm < minimum) return showBanner('孔径小于当前板最小孔径 ' + minimum + ' mm。', 'warn');
+      const grid = trialGrid(spec);
+      if (!grid) return showBanner('扫描缺少候选孔位网格，请重新扫描。', 'warn');
+      const pending = [];
+      for (const [i, [x, y]] of points.entries()) {
+        const label = '第 ' + (i + 1) + ' 组 (' + x + ', ' + y + ') mm';
+        if (!grid.contains(x, y)) return showBanner(label + ' 位于板框或扫描网格之外。', 'warn');
+        const via = grid.nearest(x, y, pending);
+        if (!via) return showBanner(label + ' 没有满足孔径、地铜和间距规则的可放孔网格。', 'warn');
+        const draft = { ...via };
+        trialRequests.set(draft, [x, y]);
+        pending.push(draft);
+      }
+      gndState.previewVias.push(...pending);
+      renderPortList();
+      syncTrialBar();
+      return runReturnStudyPreview({ rollbackVias: pending });
     }
 
     function drawTrialSites(ctx) {
@@ -244,23 +328,23 @@
       if (!res || res.partial || gndState.identifiedToken !== state.boardToken) {
         return '请先点击「运行频域与噪声扫描」，完成当前 PCB 的地回流扫描。';
       }
-      const cells = res.field_snapshots?.grid?.cells;
-      if (cells && !cells[gndState.mapLayer]?.length) {
-        return '当前铜层没有可用的地铜网格，请在「铜层」中选择有地铜的图层。';
-      }
       return '';
     }
 
     function hasViaData() {
       const fs = gndState.scanResult?.field_snapshots;
-      return fs?.grid?.cells && Array.isArray(fs.trial_vias?.sites);
+      const grid = fs?.grid;
+      return Number.isInteger(grid?.nx) && grid.nx > 0 && (grid.ny == null || (Number.isInteger(grid.ny) && grid.ny > 0)) &&
+        [grid.dx_mm, grid.dy_mm].every(pitch => Number.isFinite(pitch) && pitch > 0) &&
+        Array.isArray(grid.origin_mm) && grid.origin_mm.length === 2 && grid.origin_mm.every(Number.isFinite) &&
+        Array.isArray(fs.trial_vias?.sites);
     }
 
     function syncViaButton() {
       const btn = $('btnGndPlaceVia');
       btn.title = placing ? '退出地回流过孔选点模式' : viaPlacementBlocker() ||
         (!hasViaData() ? '缺少候选孔位，点击查看原因和重新扫描选项'
-          : '点击绿色网格选择候选地回流过孔，对比补偿前后的回流电流密度与阻抗，不修改 PCB');
+          : '自动选择建议孔位并试算，可继续点击绿色网格添加地孔，不修改 PCB');
     }
 
     async function toggleViaPlacement(refresh = false) {
@@ -285,8 +369,22 @@
             return showBanner('重新扫描后仍缺少候选孔位数据，请更新后端引擎并重启后再试。', 'warn');
           }
         }
-        if (!trialGrid(getDefaultTrialViaSpec())?.allowed.size) {
+        const spec = getDefaultTrialViaSpec();
+        const grid = trialGrid(spec);
+        if (!grid?.allowed.size) {
           return showBanner('没有符合当前规则的候选孔位。', 'info');
+        }
+        if (!gndState.previewVias.length) {
+          const rows = [...(gndState.scanResult.local_returns || [])]
+            .sort((a, b) => (b.saved_loop_nh || 0) - (a.saved_loop_nh || 0));
+          const point = rows.map(suggestedPoint).find(xy => xy && grid.contains(...xy));
+          const scan = gndState.scanResult;
+          const source = [...(scan.aggressors || []), ...gndState.aggressors, scan.reference_anchor]
+            .find(a => a && a.enabled !== false && grid.contains(a.x_mm, a.y_mm));
+          if (point || source) {
+            placing = true;
+            return addTrialPoints([point || [source.x_mm, source.y_mm]], spec);
+          }
         }
       }
       placing = !placing;
@@ -431,15 +529,11 @@
     }
 
     async function runReturnStudyPreview(opts) {
-      const rollbackVia = opts && opts.rollbackVia ? opts.rollbackVia : null;
+      const rollbackVias = opts?.rollbackVias || [];
       const rollbackDraftVia = () => {
-        if (!rollbackVia) return false;
-        const idx = gndState.previewVias.lastIndexOf(rollbackVia);
-        if (idx >= 0) {
-          gndState.previewVias.splice(idx, 1);
-          return true;
-        }
-        return false;
+        const before = gndState.previewVias.length;
+        gndState.previewVias = gndState.previewVias.filter(v => !rollbackVias.includes(v));
+        return before !== gndState.previewVias.length;
       };
       if (!state.boardToken) return null;
       if (gndState.returnStudyBusy) {
@@ -495,8 +589,11 @@
           }
         }
         for (const [i, via] of gndState.previewVias.entries()) {
-          const site = trialGrid(via, gndState.previewVias.slice(0, i))?.at(via.x_mm, via.y_mm);
-          if (!site || Math.hypot(site.x_mm - via.x_mm, site.y_mm - via.y_mm) > 1e-7) {
+          const grid = trialGrid(via, []);
+          const site = grid?.at(via.x_mm, via.y_mm);
+          if (!site || Math.hypot(site.x_mm - via.x_mm, site.y_mm - via.y_mm) > 1e-7 ||
+              !grid.clears(via.x_mm, via.y_mm, gndState.previewVias.slice(0, i))) {
+            rollbackDraftVia();
             showBanner('网格或间距已改变，请清空后在绿色区域重新选孔。', 'warn');
             return null;
           }
@@ -921,7 +1018,11 @@
       lastTime = 0;
     }
 
+    // An async performance confirmation can outlive a route or configuration.
+    // A cancelled confirmation must never start a scan on a hidden workbench.
+    let scanGeneration = 0;
     function abortAllInFlight() {
+      scanGeneration++;
       cancelScheduledPaint();
       stopAnimation();
       abortLazyFrameLoad();
@@ -1406,7 +1507,7 @@
         if (hasFailedPreview && !placing) {
           hint.textContent = '试算失败：' + formatReturnPreviewError(rs);
         } else {
-          hint.textContent = placing
+          hint.textContent = placing && !gndState.returnStudyBusy && !rs?.field_snapshots
             ? (trialGrid(getDefaultTrialViaSpec())?.allowed.size
               ? '点击绿色网格选择地回流过孔 · 已选 ' + viaCnt + ' 颗'
               : '没有可用孔位，请检查两端地铜、间距和孔径')
@@ -1414,6 +1515,9 @@
             : rs?.field_snapshots ? '已试算 ' + viaCnt + ' 颗 · 可切换改前、改后或差分并播放对比'
             : '已选择 ' + viaCnt + ' 颗候选地回流过孔，请运行补偿对比';
         }
+      }
+      if (hint && viaCnt) {
+        hint.textContent += ' · V+' + viaCnt + ' ' + describeTrialVia(gndState.previewVias[viaCnt - 1]);
       }
       const btnRun = $('btnGndTrialRun');
       if (btnRun) {
@@ -2287,6 +2391,7 @@
         return null;
       }
       const board = state.boardToken;
+      const generation = scanGeneration;
       const needIdentify = Boolean(o.reidentify) || !gndState.ident || gndState.identifiedToken !== board;
       if (needIdentify) {
         const identified = await runAutoIdentify({
@@ -2294,7 +2399,7 @@
           autoScan: false,
           preserveManual: o.reidentify ? Boolean(o.preserveManual) : false,
         });
-        if (!identified || board !== state.boardToken) return null;
+        if (!identified || generation !== scanGeneration || board !== state.boardToken) return null;
       }
       const hasIdentifiedAggs = Array.isArray(gndState.aggressors) && gndState.aggressors.length > 0;
       const hasEnabledAgg = !hasIdentifiedAggs || gndState.aggressors.some((a) => a && a.enabled);
@@ -2326,9 +2431,10 @@
         taskLabel: '铜层 GND 频域与噪声扫描',
         dxMm: scanParams().dx_mm,
         triggerSource: o.triggerSource || 'manual',
-        onResume: () => runScan(Object.assign({}, o, { triggerSource: 'manual', perfGuard: undefined })),
+        onResume: () => generation === scanGeneration && board === state.boardToken
+          ? runScan(Object.assign({}, o, { triggerSource: 'manual', perfGuard: undefined })) : null,
       });
-      if (!guard.allowed || gndState.scanRun || board !== state.boardToken) return null;
+      if (!guard.allowed || generation !== scanGeneration || gndState.scanRun || board !== state.boardToken) return null;
       const endPerfTask = o.perfGuard ? () => {} : PerformanceGuard.beginPerfTask(guard);
       abortLazyFrameLoad();
       const body = { ...scanParams(), force_refresh: Boolean(o.forceRefresh) };
@@ -2626,7 +2732,9 @@
         railBtn.addEventListener('click', () => open());
       }
       if ($('btnGndRunScan')) {
-        $('btnGndRunScan').addEventListener('click', () => runScan({ forceRefresh: gndState.portsDirty }));
+        // The bridge fingerprints the full port and mesh configuration. A change
+        // back to a previous configuration can reuse its completed field.
+        $('btnGndRunScan').addEventListener('click', () => runScan());
       }
       if ($('btnGndResetPorts')) {
         $('btnGndResetPorts').addEventListener('click', () => {
@@ -2644,7 +2752,7 @@
         });
       }
       if ($('gndNetSelect')) {
-        $('gndNetSelect').addEventListener('change', () => runAutoIdentify({ resetNet: false, autoScan: true }));
+        $('gndNetSelect').addEventListener('change', () => runAutoIdentify({ resetNet: false, autoScan: Boolean(state.autoAnalyzeOnLoad) }));
       }
       if ($('btnGndAddPort')) {
         $('btnGndAddPort').addEventListener('click', handleAddPortFromPad);

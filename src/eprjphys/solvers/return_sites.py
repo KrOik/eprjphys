@@ -85,12 +85,13 @@ def trial_sites(board, mesh, net):
         )
         obstacles.extend(shp.buffer(vpts, vrad, quad_segs=12).tolist())
 
-    def distance(shapes):
-        valid_shapes = [g for g in shapes if not g.is_empty]
-        if not valid_shapes:
-            return np.full(len(ids), 1000.0)
-        tree = shp.STRtree(valid_shapes)
-        return shp.distance(points, tree.geometries.take(tree.nearest(points)))
+    def nearest_distances(tree, samples):
+        # The nearest-neighbour search already computed exact GEOS distances.
+        # Restore input order explicitly and avoid a second full-ring traversal.
+        pairs, distances = tree.query_nearest(samples, all_matches=False, return_distance=True)
+        out = np.full(len(samples), 1000.0)
+        out[pairs[0]] = distances
+        return out
 
     def inside_radius(shape):
         if shape.is_empty:
@@ -99,11 +100,18 @@ def trial_sites(board, mesh, net):
         inside = shp.contains(shape, points)
         out = np.zeros(len(ids), dtype=float)
         if np.any(inside):
-            boundary_parts = shp.get_parts(shape.boundary)
-            tree = shp.STRtree([g for g in boundary_parts if not g.is_empty])
+            # Index consecutive runs of long rings. Each edge appears exactly
+            # once, including the closing edge and every hole boundary.
+            parts = shp.get_parts(shape.boundary)
+            lengths = shp.get_num_coordinates(parts)
+            pieces = list(parts[(lengths > 0) & (lengths <= 65)])
+            for ring in parts[lengths > 65]:
+                xy = shp.get_coordinates(ring)
+                pieces.extend(shp.LineString(xy[k : k + 65]) for k in range(0, len(xy) - 1, 64))
+            tree = shp.STRtree(pieces)
             if len(tree):
                 in_pts = points[inside]
-                out[inside] = shp.distance(in_pts, tree.geometries.take(tree.nearest(in_pts)))
+                out[inside] = nearest_distances(tree, in_pts)
             else:
                 out[inside] = 1000.0
         return out
@@ -118,6 +126,12 @@ def trial_sites(board, mesh, net):
     )
     edge = np.full(len(ids), 1000.0)
     if board.outline and len(board.outline.exterior_mm) >= 3:
+        # Validate requested points before snapping, including concavities and cutouts.
+        # Match the JSON disk cache on fresh solves as well as cache hits.
+        result["outline_mm"] = {
+            "exterior": [list(point) for point in board.outline.exterior_mm],
+            "cutouts": [[list(point) for point in ring] for ring in board.outline.cutouts_mm],
+        }
         out_poly = shp.Polygon(board.outline.exterior_mm, board.outline.cutouts_mm)
         edge = inside_radius(out_poly if out_poly.is_valid else out_poly.buffer(0))
     # Only query obstacle distances for cells that actually lie inside copper and board outline.
@@ -130,7 +144,7 @@ def trial_sites(board, mesh, net):
         else:
             tree = shp.STRtree(valid_obs)
             alive_pts = points[alive]
-            obs_dist[alive] = shp.distance(alive_pts, tree.geometries.take(tree.nearest(alive_pts)))
+            obs_dist[alive] = nearest_distances(tree, alive_pts)
     data = np.column_stack(
         [ids, np.floor(radius * 1000), np.floor(obs_dist * 1000), np.floor(edge * 1000)]
     ).astype(int)

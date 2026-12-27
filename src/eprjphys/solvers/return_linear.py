@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.linalg import solve_triangular
-from scipy.sparse import bmat, csr_matrix
+from scipy.sparse import csc_matrix, csr_matrix, hstack
 from scipy.sparse.csgraph import connected_components, reverse_cuthill_mckee
 from scipy.sparse.linalg import LinearOperator, gmres, splu
 
@@ -63,8 +63,45 @@ class ReturnPattern(AdmittancePattern):
         self.incidence = csr_matrix(
             (signs * ~fixed[ends], (np.tile(rows, 2), ends)), shape=(len(live), n)
         )
-        self._local_incidence_T = self.incidence[:, self.local].T.tocsr()
-        self.cross = self.incidence @ self.modes
+        self._prepare_projection()
+
+    def _prepare_projection(self):
+        """Index the projected CSC graph once. Keep capacitor stamps in edge order."""
+        # Keep the exact assembled copper entries for the local-local block.
+        slots = csc_matrix((np.arange(self.nnz), self.indices, self.indptr), self.shape)
+        block = slots[self.local, :][:, self.local]
+        n_local = block.shape[0]
+        size = n_local + self.modes.shape[1]
+        col = np.repeat(np.arange(n_local), np.diff(block.indptr))
+        local_keys = col * size + block.indices
+
+        # Each capacitor contributes an outer product of its signed incidence
+        # in local and common coordinates. Only columns in the common block
+        # and the transpose of the mixed block are missing from 'block'.
+        cross = self.incidence @ self.modes
+        cross.eliminate_zeros()
+        left = hstack((self.incidence[:, self.local], cross), format="csr")
+        left.eliminate_zeros()
+        width = np.diff(cross.indptr)
+        counts = np.diff(left.indptr) * width
+        edge = np.repeat(np.arange(len(counts)), counts)
+        offset = np.arange(len(edge)) - (np.cumsum(counts) - counts)[edge]
+        i = left.indptr[edge] + offset // width[edge]
+        j = cross.indptr[edge] + offset % width[edge]
+        row = left.indices[i].astype(np.int64)
+        col = n_local + cross.indices[j].astype(np.int64)
+        mixed = row < n_local
+        cap_keys = np.r_[col * size + row, row[mixed] * size + col[mixed]]
+        signs = left.data[i] * cross.data[j]
+        self._cap_signs = np.r_[signs, signs[mixed]]
+        self._cap_edges = self.live[np.r_[edge, edge[mixed]]]
+
+        keys, inverse = np.unique(np.r_[local_keys, cap_keys], return_inverse=True)
+        self._block_source = block.data
+        self._block_slots = inverse[: block.nnz]
+        self._cap_slots = inverse[block.nnz :]
+        self._rows = (keys % size).astype(self.indices.dtype)
+        self._ptr = np.searchsorted(keys, np.arange(size + 1) * size).astype(self.indptr.dtype)
 
     @staticmethod
     def _indicators(labels, keep):
@@ -77,12 +114,11 @@ class ReturnPattern(AdmittancePattern):
             return matrix
         # Build the common-mode rows from capacitor stamps alone. Summing
         # assembled copper rows would lose omega*C to cancellation at low f.
-        block = matrix[self.local, :][:, self.local]
-        if not self.modes.shape[1]:
-            return block
-        weighted = self.cross.multiply(weights[self.live, None])
-        mixed = self._local_incidence_T @ weighted
-        return bmat([[block, mixed], [mixed.T, self.cross.T @ weighted]], format="csc")
+        data = np.zeros(len(self._rows), dtype=matrix.dtype)
+        data[self._block_slots] = matrix.data[self._block_source]
+        np.add.at(data, self._cap_slots, self._cap_signs * weights[self._cap_edges])
+        size = len(self._ptr) - 1
+        return csc_matrix((data, self._rows, self._ptr), shape=(size, size))
 
     def restrict(self, rhs):
         if self.modes is None:

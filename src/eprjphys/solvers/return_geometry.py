@@ -28,7 +28,8 @@ from eprjphys.core.net_classification import (
     is_high_speed_net as is_high_speed_net,
 )
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
-from eprjphys.solvers.geodesic_2d import RasterGrid2D, flood_void_boundary, geodesic_distance_mm
+from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
 from eprjphys.solvers.return_voids import AntipadVia, PlaneSources, screen_reference_gaps
@@ -731,99 +732,12 @@ class _FastCopperScene(CopperScene):
         return self._masks[key]
 
     def precompute_ground_distances(self, keys: Sequence[tuple[str, str]]) -> None:
-        """Rasterize masks and solve geodesic distance fields concurrently across distinct pours."""
-        uniq_jobs: dict[tuple, tuple[tuple[str, str], BaseGeometry, list[Via]]] = {}
-        key_to_sig: list[tuple[tuple[str, str], BaseGeometry, tuple]] = []
-        for key in keys:
-            if key not in self.fill:
-                continue
-            fill_g = self.fill[key]
-            if fill_g.is_empty:
-                continue
-            cands = [
-                v
-                for v, ends in self.connected.items()
-                if v.net == key[0] and key[1] in ends
-            ]
-            if not cands:
-                continue
-            prepare(fill_g)
-            c_xy = np.asarray([(v.x_mm, v.y_mm) for v in cands], dtype=float)
-            c_r = np.asarray([v.pad_mm * 0.5 for v in cands], dtype=float)
-            c_pts = shapely.points(c_xy)
-            ok = np.asarray(shapely.covers(fill_g, c_pts), dtype=bool)
-            rem = np.flatnonzero(~ok)
-            if len(rem):
-                rem_disks = shapely.buffer(c_pts[rem], c_r[rem] + 0.6, quad_segs=16)
-                hit_rem = np.asarray(shapely.intersects(fill_g, rem_disks), dtype=bool)
-                if hit_rem.any():
-                    ok[rem[hit_rem]] = True
-            seed_vias = [cands[k] for k in np.flatnonzero(ok).tolist()]
-            if not seed_vias:
-                continue
-            cache_sig = (
-                id(fill_g),
-                tuple((v.x_mm, v.y_mm, v.drill_mm, v.pad_mm) for v in seed_vias),
-            )
-            key_to_sig.append((key, fill_g, cache_sig))
-            if (
-                cache_sig not in self._dist_cache
-                and cache_sig not in uniq_jobs
-                and not any(id(fg_prev) == id(fill_g) for _, fg_prev, _ in uniq_jobs.values())
-            ):
-                uniq_jobs[cache_sig] = (key, fill_g, seed_vias)
-
-        if len(uniq_jobs) < 2:
-            return
-
-        grid = self.grid
-        px = grid.pixel_mm
-
-        def _solve_dist_job(
-            item: tuple[tuple, tuple[tuple[str, str], BaseGeometry, list[Via]]],
-        ) -> tuple[tuple, int, np.ndarray, np.ndarray]:
-            csig, (_k_ref, fg_j, sv_list) = item
-            gid_j = id(fg_j)
-            mask_j = self._mask_by_gid.get(gid_j)
-            if mask_j is None:
-                mask_j = self._fast_grid_mask(fg_j)
-            seed_rcs = []
-            seed_costs = []
-            for v_s in sv_list:
-                rad_s = v_s.pad_mm * 0.5 + px
-                sl_s = grid.window(v_s.x_mm, v_s.y_mm, rad_s)
-                d_s = grid.offsets(v_s.x_mm, v_s.y_mm, sl_s)
-                rc_s = np.argwhere(mask_j[sl_s] & (d_s <= rad_s))
-                if not rc_s.size:
-                    ext_r = v_s.pad_mm * 0.5 + max(0.6, 2.5 * px)
-                    sl_s = grid.window(v_s.x_mm, v_s.y_mm, ext_r)
-                    d_s = grid.offsets(v_s.x_mm, v_s.y_mm, sl_s)
-                    center_s = np.subtract(grid.rc(v_s.x_mm, v_s.y_mm), [s.start for s in sl_s])
-                    edge_s = mask_j[sl_s] & (d_s >= v_s.drill_mm * 0.5)
-                    rc_s = flood_void_boundary(edge_s, d_s <= ext_r, tuple(center_s))
-                if not rc_s.size:
-                    continue
-                cost_s = np.maximum(0.0, d_s[tuple(rc_s.T)] - v_s.drill_mm * 0.5)
-                seed_rcs.append(rc_s + [s.start for s in sl_s])
-                seed_costs.append(cost_s)
-            if not seed_rcs:
-                return csig, gid_j, mask_j, np.full(grid.shape, np.inf)
-            dist_j = geodesic_distance_mm(
-                mask_j,
-                np.vstack(seed_rcs),
-                px,
-                initial_offsets=np.concatenate(seed_costs),
-            )
-            return csig, gid_j, mask_j, dist_j
-
-        for csig_o, gid_o, mask_o, dist_o in geometry_map(
-            _solve_dist_job, list(uniq_jobs.items())
-        ):
-            self._mask_by_gid[gid_o] = mask_o
-            self._dist_cache[csig_o] = dist_o
-        for k_item, fg_item, _ in key_to_sig:
-            if id(fg_item) in self._mask_by_gid:
-                self._masks[k_item] = self._mask_by_gid[id(fg_item)]
+        """Warm distinct fills in parallel using the exact demand-side seed rule."""
+        # Twin layers may share the same GEOS object. Prepare each object on
+        # one thread only. A twin with different seeds gets its own field on demand.
+        unique = {id(self.fill[key]): key for key in keys if key in self.fill}
+        if len(unique) > 1:
+            geometry_map(self.distances, list(unique.values()))
 
     def distances(self, key: tuple[str, str], *, multi: bool = False) -> np.ndarray:
         fill_g = self.fill[key]
@@ -1708,9 +1622,10 @@ def scan_return_geometry(
     if transition_metric not in ("geodesic", "euclidean"):
         raise ValueError("Unknown transition metric")
 
-    need_via_audit = transition_metric == "geodesic" and bool(
-        include_all_non_ground_vias or target_net_set
-    )
+    if not target_net_set and not include_all_non_ground_vias:
+        return BoardReturnPathReport(board.name, target_nets, reference_layer_map=adj_map)
+
+    need_via_audit = transition_metric == "geodesic"
     fast_scene = (
         _FastCopperScene(board)
         if (need_via_audit or len(board.polygons) >= 6)
@@ -2075,7 +1990,10 @@ def scan_return_geometry(
         # 2. Scan high-speed signal vias (layer transitions) for nearby stitching vias.
         via_audit: Any = None
         if need_via_audit:
-            if fast_scene is not None:
+            # In serial mode the audit already computes each requested field once.
+            # It can also resolve a shared reference without a distance field.
+            budget = current_performance_budget()
+            if fast_scene is not None and budget is not None and budget.cpu_threads > 1:
                 v_nets_filter = None if include_all_non_ground_vias else target_net_set
                 assume_span = not include_all_non_ground_vias
                 needed_gnd_keys: set[tuple[str, str]] = set()

@@ -31,6 +31,9 @@ from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.geometry.polygon import orient
 
+from .parallel_pool import sweep_threads
+from .progressive_hooks import check_solver_cancelled
+
 __all__ = ["LayerCutDiscretization", "discretize_layer_cut_cells"]
 
 # Pieces smaller than this fraction of a cell are numerically meaningless copper slivers.
@@ -140,9 +143,8 @@ class _Classifier:
     def walk(self, geom: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
         stack = [(geom, r0, r1, c0, c1)]
         while stack:
+            check_solver_cancelled()
             g, a0, a1, b0, b1 = stack.pop()
-            if g.is_empty:
-                continue
             n_cells = (a1 - a0) * (b1 - b0)
             if g.area >= n_cells * self.dx * self.dy * (1.0 - _FULL_TOL):
                 self.full[a0:a1, b0:b1] = True
@@ -162,23 +164,21 @@ class _Classifier:
                     stack.append((sub, *h))
 
     def _leaf(self, g: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
-        rr, cc = np.meshgrid(np.arange(r0, r1), np.arange(c0, c1), indexing="ij")
-        rr, cc = rr.ravel(), cc.ravel()
-        boxes = shapely.box(
-            self.x0 + cc * self.dx,
-            self.y0 + rr * self.dy,
-            self.x0 + (cc + 1) * self.dx,
-            self.y0 + (rr + 1) * self.dy,
-        )
+        # Broadcast cell bounds, but keep the same GEOS overlay and cleaning:
+        # even a changed ring start can perturb the condensed branch weights.
+        x = self.x0 + np.arange(c0, c1 + 1) * self.dx
+        y = self.y0 + np.arange(r0, r1 + 1)[:, None] * self.dy
+        boxes = shapely.box(x[:-1], y[:-1], x[1:], y[1:])
         shapely.prepare(g)
         covered = shapely.covers(g, boxes)
-        self.full[rr[covered], cc[covered]] = True
+        self.full[r0:r1, c0:c1] = covered
         touch = (~covered) & shapely.intersects(g, boxes)
         if not np.any(touch):
             return
         clipped = shapely.intersection(g, boxes[touch])
         cell_area = self.dx * self.dy
-        for r, c, piece in zip(rr[touch], cc[touch], clipped, strict=True):
+        rr, cc = np.nonzero(touch)
+        for r, c, piece in zip(rr + r0, cc + c0, clipped, strict=True):
             parts = _clean_parts(piece, self.min_area)
             if not parts:
                 continue
@@ -237,37 +237,72 @@ class _Layout:
         self.cell_pieces: dict[tuple[int, int], list[int]] = {}
         for key in sorted(cut):
             ids = []
-            for p in sorted(cut[key], key=lambda q: -q.area):
+            parts = cut[key]
+            if len(parts) > 1:
+                parts = sorted(parts, key=lambda q: -q.area)
+            for p in parts:
                 ids.append(n_full + len(self.polys))
                 self.rows.append(key[0])
                 self.cols.append(key[1])
                 self.polys.append(p)
             self.cell_pieces[key] = ids
-        self.areas = np.array([p.area for p in self.polys], dtype=np.float64)
-        self.centroids = (
-            np.array([p.centroid.coords[0] for p in self.polys], dtype=np.float64)
-            if self.polys
-            else np.zeros((0, 2))
-        )
+        polygons = np.asarray(self.polys, dtype=object)
+        self.areas = shapely.area(polygons)
+        self.centroids = shapely.get_coordinates(shapely.centroid(polygons))
         self.piece_edges: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         self.side_intervals: list[list[list[tuple[float, float]]]] = []
-        for k, poly in enumerate(self.polys):
-            r, c = self.rows[k], self.cols[k]
-            xl, xh = x0 + c * dx, x0 + (c + 1) * dx
-            yl, yh = y0 + r * dy, y0 + (r + 1) * dy
-            p, q = _ring_edges(poly)
-            side = np.full(len(p), -1, dtype=np.int8)
-            side[(np.abs(p[:, 0] - xl) < tol) & (np.abs(q[:, 0] - xl) < tol)] = 0
-            side[(np.abs(p[:, 0] - xh) < tol) & (np.abs(q[:, 0] - xh) < tol)] = 1
-            side[(np.abs(p[:, 1] - yl) < tol) & (np.abs(q[:, 1] - yl) < tol)] = 2
-            side[(np.abs(p[:, 1] - yh) < tol) & (np.abs(q[:, 1] - yh) < tol)] = 3
-            self.piece_edges.append((p, q, side))
-            ivs: list[list[tuple[float, float]]] = [[], [], [], []]
-            for s in range(4):
-                axis = 1 if s < 2 else 0
-                for a, b in zip(p[side == s, axis], q[side == s, axis], strict=True):
-                    ivs[s].append((min(a, b), max(a, b)))
-            self.side_intervals.append(ivs)
+        if not self.polys:
+            return
+
+        # Remove just the closing point of each ring from the start indices.
+        # In particular, never connect a hole to its shell or to the next hole.
+        rings, owners = shapely.get_rings(polygons, return_index=True)
+        counts = shapely.get_num_coordinates(rings)
+        # Match _ring_edges: cleaning can leave a collapsed A-B-A hole.
+        # Keep it in the polygon, but do not stamp two spurious insulating edges.
+        valid = counts >= 4
+        xy = shapely.get_coordinates(rings[valid])
+        owners, counts = owners[valid], counts[valid]
+        starts = np.ones(len(xy), dtype=bool)
+        starts[counts.cumsum() - 1] = False
+        idx = np.flatnonzero(starts)
+        p, q = xy[idx], xy[idx + 1]
+        piece = np.repeat(owners, counts - 1)
+        rows = np.asarray(self.rows)[piece]
+        cols = np.asarray(self.cols)[piece]
+        side = np.full(len(p), -1, dtype=np.int8)
+        for s, bound in enumerate(
+            (x0 + cols * dx, x0 + (cols + 1) * dx, y0 + rows * dy, y0 + (rows + 1) * dy)
+        ):
+            axis = s // 2
+            side[(np.abs(p[:, axis] - bound) < tol) & (np.abs(q[:, axis] - bound) < tol)] = s
+
+        first = 0
+        for last in np.bincount(piece).cumsum():
+            self.piece_edges.append((p[first:last], q[first:last], side[first:last]))
+            self.side_intervals.append([[], [], [], []])
+            first = last
+        for e in np.flatnonzero(side >= 0):
+            s = int(side[e])
+            axis = 1 - s // 2
+            a, b = p[e, axis], q[e, axis]
+            self.side_intervals[piece[e]][s].append((min(a, b), max(a, b)))
+
+    def drop(self, dropped: list[int]) -> None:
+        """Compact raster IDs without rebuilding geometry of surviving pieces."""
+        keep = np.ones(len(self.polys), dtype=bool)
+        keep[dropped] = False
+        self.areas = self.areas[keep]
+        self.centroids = self.centroids[keep]
+        indices = np.flatnonzero(keep).tolist()
+        self.rows = [self.rows[k] for k in indices]
+        self.cols = [self.cols[k] for k in indices]
+        self.polys = [self.polys[k] for k in indices]
+        self.piece_edges = [self.piece_edges[k] for k in indices]
+        self.side_intervals = [self.side_intervals[k] for k in indices]
+        self.cell_pieces.clear()
+        for node, key in enumerate(zip(self.rows, self.cols, strict=True), self.n_full):
+            self.cell_pieces.setdefault(key, []).append(node)
 
     def neighbor_intervals(self, r: int, c: int, s: int) -> list[tuple[float, float, int]]:
         dr, dc = _NEIGHBOR[s]
@@ -348,67 +383,93 @@ def open_face_operator(
     kinds: np.ndarray,
 ) -> np.ndarray:
     """Map open trace-minus-centre voltages to inward flux; condense insulation only."""
-    delta = sub_q - sub_p
-    normals = np.column_stack((delta[:, 1], -delta[:, 0]))  # outward, includes length
-    offsets = 0.5 * (sub_p + sub_q) - centroid
-    grad = normals.T / area
-    m = len(sub_p)
-    proj = np.eye(m) - offsets @ grad
-    penalty = 2.0 * np.sum(normals * normals, axis=1) / area
-    t_mat = normals @ normals.T / area + proj.T @ (penalty[:, None] * proj)
     opened = np.flatnonzero(kinds > 0)
     ins = np.flatnonzero(kinds == 0)
-    t_eff = t_mat[np.ix_(opened, opened)]
-    if len(ins):
-        t_eff = t_eff - t_mat[np.ix_(opened, ins)] @ np.linalg.solve(
-            t_mat[np.ix_(ins, ins)], t_mat[np.ix_(ins, opened)]
-        )
-    return t_eff
+    return _open_faces(
+        sub_p[None], sub_q[None], np.asarray([area]), centroid[None], opened[None], ins[None]
+    )[0]
 
 
-def _piece_operator(
-    sub_p: np.ndarray,
-    sub_q: np.ndarray,
-    area: float,
-    centroid: np.ndarray,
-    kinds: np.ndarray,
-    refs: list[int],
-    extra: list[float],
-    node_k: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Condensed symmetric zero-row-sum matrix of one piece on its external nodes."""
-    opened = np.flatnonzero(kinds > 0)
-    t_eff = open_face_operator(sub_p, sub_q, area, centroid, kinds)
-    ext_nodes = [node_k] + sorted({refs[j] for j in opened})
-    ext_pos = {nd: i for i, nd in enumerate(ext_nodes)}
-    n_e = len(ext_nodes)
-    full_faces = [i for i, j in enumerate(opened) if kinds[j] == 1]
-    n_f = len(full_faces)
-    pmat = np.zeros((len(opened), n_e + n_f))
-    face_pos = {i: n_e + f for f, i in enumerate(full_faces)}
-    for i, j in enumerate(opened):
-        if kinds[j] == 2:
-            w = extra[j]
-            pmat[i, ext_pos[refs[j]]] += w
-            pmat[i, 0] -= w
-        else:
-            pmat[i, face_pos[i]] = 1.0
-            pmat[i, 0] -= 1.0
-    mat = pmat.T @ t_eff @ pmat
-    for i in full_faces:
-        j = opened[i]
-        g = extra[j]
-        a_i, b_i = face_pos[i], ext_pos[refs[j]]
-        mat[a_i, a_i] += g
-        mat[b_i, b_i] += g
-        mat[a_i, b_i] -= g
-        mat[b_i, a_i] -= g
+def _open_faces(
+    p: np.ndarray,
+    q: np.ndarray,
+    areas: np.ndarray,
+    centers: np.ndarray,
+    opened: np.ndarray,
+    ins: np.ndarray,
+) -> np.ndarray:
+    """Condense equal-size local systems, preserving each ring's edge order."""
+    delta = q - p
+    normals = np.stack((delta[..., 1], -delta[..., 0]), axis=-1)
+    offsets = 0.5 * (p + q) - centers[:, None, :]
+    area = areas[:, None, None]
+    nt = normals.swapaxes(1, 2)
+    proj = np.eye(p.shape[1]) - offsets @ (nt / area)
+    penalty = 2.0 * np.sum(normals * normals, axis=2, keepdims=True) / area
+    t_mat = normals @ nt / area + proj.swapaxes(1, 2) @ (penalty * proj)
+    batch = np.arange(len(p))[:, None, None]
+    oo = t_mat[batch, opened[:, :, None], opened[:, None, :]]
+    if ins.shape[1]:
+        oi = t_mat[batch, opened[:, :, None], ins[:, None, :]]
+        ii = t_mat[batch, ins[:, :, None], ins[:, None, :]]
+        io = t_mat[batch, ins[:, :, None], opened[:, None, :]]
+        oo -= oi @ np.linalg.solve(ii, io)
+    return oo
+
+
+def _piece_operators(lay: _Layout, pieces: list, output: list) -> None:
+    """Batch by dimensions only. Neither face permutation nor padding is needed."""
+    check_solver_cancelled()
+    ks, ps, qs, kinds, refs, weights, neighbors = zip(*pieces, strict=True)
+    k = np.asarray(ks)
+    kinds = np.asarray(kinds)
+    count = len(k)
+    opened = np.nonzero(kinds > 0)[1].reshape(count, -1)
+    ins = np.nonzero(kinds == 0)[1].reshape(count, -1)
+    t_eff = _open_faces(np.asarray(ps), np.asarray(qs), lay.areas[k], lay.centroids[k], opened, ins)
+    # Map each opening to its external node, or to a full-cell half-face stub.
+    batch = np.arange(count)[:, None]
+    nodes = np.column_stack((lay.n_full + k, np.asarray(neighbors)))
+    n_e = nodes.shape[1]
+    ref = np.asarray(refs)[batch, opened]
+    extra = np.asarray(weights)[batch, opened]
+    full = kinds[batch, opened] == 1
+    n_f = np.count_nonzero(full[0])
+    # Columns 1..n_e-1 contain distinct neighbours in ascending node order.
+    pos = 1 + (ref[:, :, None] == nodes[:, None, 1:]).argmax(axis=2)
+    dest = np.where(full, n_e - 1 + full.cumsum(axis=1), pos)
+    w = np.where(full, 1.0, extra)
+    pmat = np.zeros((*opened.shape, n_e + n_f))
+    pmat[:, :, 0] = -w
+    pmat[batch, np.arange(opened.shape[1]), dest] = w
+    mat = pmat.swapaxes(1, 2) @ t_eff @ pmat
     if n_f:
-        mat = mat[:n_e, :n_e] - mat[:n_e, n_e:] @ np.linalg.solve(mat[n_e:, n_e:], mat[n_e:, :n_e])
-    mat = 0.5 * (mat + mat.T)
-    return np.asarray(ext_nodes, dtype=np.int64), mat
+        i, j = np.nonzero(full)
+        a, b, g = dest[i, j], pos[i, j], extra[i, j]
+        mat[i, a, a] += g
+        # Several stubs can reach the same full node. Accumulate in face order.
+        np.add.at(mat, (i, b, b), g)
+        mat[i, a, b] -= g
+        mat[i, b, a] -= g
+        mat = mat[:, :n_e, :n_e] - mat[:, :n_e, n_e:] @ np.linalg.solve(
+            mat[:, n_e:, n_e:], mat[:, n_e:, :n_e]
+        )
+    mat = 0.5 * (mat + mat.swapaxes(1, 2))
+    iu, iv = np.triu_indices(n_e, 1)
+    w = -mat[:, iu, iv]
+    scale = np.max(np.abs(mat.diagonal(axis1=1, axis2=2)), axis=1)
+    keep = np.abs(w) > 1.0e-13 * np.maximum(scale[:, None], 1.0e-300)
+    rows, edges = np.nonzero(keep)
+    u, v = nodes[rows, iu[edges]], nodes[rows, iv[edges]]
+    values, owners = w[rows, edges], nodes[rows, 0]
+    first = 0
+    for index, last in zip(ks, keep.sum(axis=1).cumsum(), strict=True):
+        if first < last:
+            output[index] = (u[first:last], v[first:last], values[first:last], owners[first:last])
+        first = last
 
 
+@sweep_threads.limit()
 def discretize_layer_cut_cells(
     geom: BaseGeometry,
     x_coords_mm: np.ndarray,
@@ -447,20 +508,12 @@ def discretize_layer_cut_cells(
     lay = _Layout(cls.cut, full, full_ids, x0, y0, dx_mm, dy_mm, tol)
     dropped = _redundant_slivers(lay, reg_u, reg_v, len_tol)
     if dropped:
-        for k in sorted(dropped, reverse=True):
-            key = (lay.rows[k], lay.cols[k])
-            remaining = [p for p in cls.cut[key] if p is not lay.polys[k]]
-            if remaining:
-                cls.cut[key] = remaining
-            else:
-                del cls.cut[key]
-        lay = _Layout(cls.cut, full, full_ids, x0, y0, dx_mm, dy_mm, tol)
+        lay.drop(dropped)
     n_pieces = len(lay.polys)
 
-    cut_u: list[np.ndarray] = []
-    cut_v: list[np.ndarray] = []
-    cut_w: list[np.ndarray] = []
-    cut_owner: list[np.ndarray] = []
+    # Scatter batches back to piece order before concatenating the branch arrays.
+    branches: list[tuple[np.ndarray, ...] | None] = [None] * n_pieces
+    groups: dict[tuple[int, int, int, int], list] = {}
     open_u: list[int] = []
     open_v: list[int] = []
     open_f: list[float] = []
@@ -468,6 +521,8 @@ def discretize_layer_cut_cells(
     open_axis: list[int] = []
 
     for k in range(n_pieces):
+        if k % 256 == 0:
+            check_solver_cancelled()
         node_k = n_full + k
         r, c = lay.rows[k], lay.cols[k]
         p, q, side = lay.piece_edges[k]
@@ -548,32 +603,25 @@ def discretize_layer_cut_cells(
                         open_f.append(length / flow_h)
                         open_axis.append(lattice_axis)
                         open_lo.append(min(s0, s1))
-        kinds = np.asarray(kind, dtype=np.int8)
-        if not np.any(kinds > 0):
+        n_open = len(kind) - kind.count(0)
+        if not n_open:
             continue
-        nodes, mat = _piece_operator(
-            np.asarray(sub_p),
-            np.asarray(sub_q),
-            float(lay.areas[k]),
-            xk,
-            kinds,
-            ref,
-            extra,
-            node_k,
-        )
-        n_e = len(nodes)
-        iu, iv = np.triu_indices(n_e, 1)
-        w = -mat[iu, iv]
-        scale = float(np.max(np.abs(np.diag(mat)))) if n_e else 0.0
-        keep = np.abs(w) > 1.0e-13 * max(scale, 1.0e-300)
-        if not np.any(keep):
-            continue
-        cut_u.append(nodes[iu[keep]])
-        cut_v.append(nodes[iv[keep]])
-        cut_w.append(w[keep])
-        cut_owner.append(np.full(int(keep.sum()), node_k, dtype=np.int64))
+        neighbors = sorted(set(ref) - {-1})
+        shape = (len(kind), n_open, kind.count(1), len(neighbors))
+        group = groups.setdefault(shape, [])
+        group.append((k, sub_p, sub_q, kind, ref, extra, neighbors))
+        # Bound the quadratic temporary arrays for finely tessellated arcs.
+        if len(group) * len(kind) ** 2 >= 65536 or len(group) >= 512:
+            _piece_operators(lay, group, branches)
+            group.clear()
 
-    def cat(parts: list[np.ndarray], dtype: type) -> np.ndarray:
+    for group in groups.values():
+        if group:
+            _piece_operators(lay, group, branches)
+    ordered = [part for part in branches if part is not None]
+    cut_u, cut_v, cut_w, cut_owner = zip(*ordered, strict=True) if ordered else ((), (), (), ())
+
+    def cat(parts: tuple[np.ndarray, ...], dtype: type) -> np.ndarray:
         return np.concatenate(parts).astype(dtype) if parts else np.zeros(0, dtype=dtype)
 
     return LayerCutDiscretization(

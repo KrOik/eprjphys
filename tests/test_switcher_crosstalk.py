@@ -220,3 +220,87 @@ def test_same_xy_requires_a_receiver_via():
     assert not solve_crosstalk(board, options)["sources"][0]["victims"][0]["connected"]
     board.vias.append(Via("CLK", 2, 1, 0.2, 0.4, "T", "B"))
     assert solve_crosstalk(board, options)["sources"][0]["victims"][0]["connected"]
+
+
+def test_switcher_spatial_index_matches_exhaustive_3d_scan():
+    from shapely.geometry import LineString
+
+    from eprjphys.core.ir import BoardGeometry, CopperPolygon, StackupLayer, TraceSegment
+    from eprjphys.solvers.switcher_noise import _NoiseIndex, _scan
+
+    layers = [
+        StackupLayer("F", 0, "copper", 35e-6),
+        StackupLayer("core", 1, "dielectric", 1.6e-3),
+        StackupLayer("B", 2, "copper", 35e-6),
+    ]
+    probes = [
+        TraceSegment("DATA", "F", (0, 0), (4, 0), 0.1),
+        TraceSegment("CLK", "F", (0, 1), (4, 1), 0.2),
+        TraceSegment("DATA", "B", (1, 1), (4, 1), 0.12),
+        TraceSegment("SENSE", "F", (8, 1), (9, 1), 0.18),
+    ]
+    traces = [
+        TraceSegment("SW", "B", (0, 0), (4, 0), 0.2),
+        TraceSegment("SW", "F", (0, 0.5), (4, 0.5), 0.2),
+        *probes,
+    ]
+    patch = CopperPolygon("SW", "F", ((7, 0), (10, 0), (10, 2), (7, 2)))
+    index = _NoiseIndex(BoardGeometry("scan", stackup=layers, traces=traces, polygons=[patch]))
+    for src, excluded in [(Switcher("SW"), {"CLK"}), (Switcher("SW", vin_v=12), set())]:
+        expected = {}
+        for t in probes:
+            line = LineString([t.start_mm, t.end_mm])
+            dist = min(
+                np.hypot(line.distance(g), index.z[t.layer] - z) for g, z, _ in index.lines("SW")
+            )
+            if dist <= 0.5 and t.net not in excluded:
+                score = np.log1p((0.4 / max(dist, t.width_mm)) ** 2) / np.log1p(
+                    (0.8 / t.width_mm) ** 2
+                )
+                expected[t.net] = (
+                    expected.get(t.net, 0) + line.length * score * src.vin_v / src.rise_ns
+                )
+        order, scores = _scan(index, src, 0.5, excluded)
+        assert scores == expected
+        assert order == sorted(expected, key=expected.get, reverse=True)
+
+
+def test_switcher_reuses_only_identical_sections_and_drive_states(monkeypatch):
+    from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
+    from eprjphys.solvers import switcher_noise as noise
+
+    board = BoardGeometry(
+        "reuse",
+        stackup=[StackupLayer("F", 0, "copper", 35e-6)],
+        traces=[
+            TraceSegment("SW", "F", (0, 0), (4, 0), 0.2),
+            TraceSegment("RX", "F", (0, 1), (2, 1), 0.1),
+            TraceSegment("RX", "F", (2, 1), (4, 1), 0.1),
+        ],
+    )
+    sections, solves = [], []
+    real_solve = np.linalg.solve
+
+    def section(*args):
+        sections.append(args)
+        return cross_section(*args)
+
+    def solve(*args):
+        solves.append(1)
+        return real_solve(*args)
+
+    monkeypatch.setattr(noise, "cross_section", section)
+    monkeypatch.setattr(np.linalg, "solve", solve)
+    cfg = dict(switchers=[dict(net="SW")], victims=["RX"], harmonics=8)
+    for family, expected in (("cmos", 8), ("open_drain", 16)):
+        sections.clear()
+        solves.clear()
+        result = solve_crosstalk(board, {**cfg, "receivers": {"RX": {"family": family}}})
+        victim = result["sources"][0]["victims"][0]
+        assert len(sections) == 1
+        assert len(solves) == expected
+        assert len(victim["high"]["full"]["spectrum_mv"][0]) == 8
+        if family == "cmos":
+            assert victim["high"]["full"]["waves_mv"] == victim["low"]["full"]["waves_mv"]
+        else:
+            assert victim["high"]["full"]["waves_mv"] != victim["low"]["full"]["waves_mv"]

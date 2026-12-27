@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass
 from threading import local
 from time import perf_counter
@@ -24,6 +25,7 @@ from eprjphys.core.ir import Pad, TraceSegment
 from eprjphys.core.observability import get_active_timing_collector
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -57,13 +59,24 @@ def geometry_stage(name: str, size: int) -> Iterator[None]:
 
 def geometry_map(fn: Callable[[_T], _R], jobs: Sequence[_T], *, parallel: bool = True) -> list[_R]:
     """Run independent GEOS/NumPy work; never create a pool in normal mode."""
+    def checked(job: _T) -> _R:
+        check_solver_cancelled()
+        return fn(job)
+
     budget = current_performance_budget() if parallel and len(jobs) > 1 else None
-    if budget is None or budget.cpu_threads <= 1:
-        return [fn(job) for job in jobs]
+    if budget is None or budget.cpu_threads <= 1 or getattr(_worker_plane, "in_pool", False):
+        return [checked(job) for job in jobs]
+
+    def run(job: _T) -> _R:
+        # Context propagation must not let a layer worker spawn another pool.
+        _worker_plane.in_pool = True
+        return checked(job)
+
     with ThreadPoolExecutor(
         max_workers=min(len(jobs), budget.cpu_threads), thread_name_prefix="copper"
     ) as pool:
-        return list(pool.map(fn, jobs))
+        futures = [pool.submit(copy_context().run, run, job) for job in jobs]
+        return [future.result() for future in futures]
 
 
 @dataclass(frozen=True, slots=True, init=False, eq=False)

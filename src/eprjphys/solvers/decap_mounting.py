@@ -296,6 +296,9 @@ class MountingIndex:
         self.pours = defaultdict(list)
         self.vias = defaultdict(list)
         self.pads = defaultdict(list)
+        self._net_vias = defaultdict(list)
+        self._planes = {}
+        self._trace_trees = {}
         self._copper = {}
         self._via_points = {}
         self._landings = {}
@@ -312,6 +315,7 @@ class MountingIndex:
             for layer, z in self.z.items():
                 if lo <= z <= hi:
                     self.vias[layer].append(v)
+                    self._net_vias[v.net, layer].append(v)
         for t in board.traces:
             if t.width_mm > 0 and t.start_mm != t.end_mm:
                 self.traces[t.net, t.layer].append(t)
@@ -320,9 +324,9 @@ class MountingIndex:
         for p in board.pads:
             self.pads[p.net, p.layer].append(p)
 
-    def _layer(self, net, layer):
+    def _plane(self, net, layer):
         key = net, layer
-        if key not in self._copper:
+        if key not in self._planes:
             pours = [
                 self.inputs.polygon(p, _to_polygon_geom) if self.inputs else _to_polygon_geom(p)
                 for p in self.pours[key]
@@ -332,25 +336,55 @@ class MountingIndex:
                 if layer not in self._via_points:
                     self._via_points[layer] = ViaClearances(self.vias[layer], self.clearance)
                 plane = self._via_points[layer].subtract(plane, net, quad_segs=8)
-            traces = self.traces[key]
-            lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in traces]) if traces else []
-            t_quad_segs = 4 if len(traces) > 400 else 6
-            strips = (
-                shapely.buffer(lines, [t.width_mm / 2 for t in traces], quad_segs=t_quad_segs)
-                if traces
-                else []
-            )
+            shapely.prepare(plane)
+            self._planes[key] = plane
+        return self._planes[key]
+
+    def _trace_shapes(self, key):
+        traces = self.traces[key]
+        if not traces:
+            return [], []
+        lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in traces])
+        strips = shapely.buffer(
+            lines, [t.width_mm / 2 for t in traces], quad_segs=4 if len(traces) > 400 else 6
+        )
+        return lines, strips
+
+    def _layer(self, net, layer):
+        key = net, layer
+        if key not in self._copper:
+            plane = self._plane(net, layer)
+            if key in self._trace_trees:
+                lines, tree = self._trace_trees.pop(key)
+                strips = tree.geometries
+            else:
+                lines, strips = self._trace_shapes(key)
             pads = [_land(p) for p in self.pads[key]]
             strips = unary_union(strips)
-            shapely.prepare(plane)
             shapely.prepare(strips)
-            self._copper[key] = (
-                plane,
-                strips,
-                shapely.STRtree(lines),
-                unary_union(pads),
-            )
+            self._copper[key] = plane, strips, shapely.STRtree(lines), unary_union(pads)
         return self._copper[key]
+
+    def _trace_contact(self, net, layer, annulus):
+        key = net, layer
+        if not self.traces[key]:
+            return False
+        if key not in self._copper and len(self.traces[key]) >= 64:
+            # Landing-only layers need no board-wide union. Index the actual
+            # buffered strips so even a wide trace with a distant axis is found.
+            if key not in self._trace_trees:
+                lines, strips = self._trace_shapes(key)
+                self._trace_trees[key] = lines, shapely.STRtree(strips)
+            _, tree = self._trace_trees[key]
+            hits = tree.query(annulus, predicate="intersects")
+            if not len(hits):
+                return False
+            # One substantial overlap proves contact. For tangencies and tiny
+            # overlaps use the original union: disjoint slivers can add up.
+            if np.any(shapely.area(shapely.intersection(tree.geometries[hits], annulus)) > 1e-9):
+                return True
+        traces = self._layer(net, layer)[1]
+        return traces.intersects(annulus) and traces.intersection(annulus).area > 1e-10
 
     def _contacts(self, net, layer):
         key = net, layer
@@ -358,23 +392,25 @@ class MountingIndex:
             return self._landings[key]
         candidates = {}
         layers = sorted(self.z, key=lambda x: abs(self.z[x] - self.z[layer]))
-        for via in self.vias[layer]:
-            if via.net != net or via.drill_mm <= 0:
-                continue
+        vias = [v for v in self._net_vias[key] if v.pad_mm > v.drill_mm > 0]
+        # A through via can be queried from both sides. Build each ring once,
+        # with the same 16 segments per quadrant as Point.buffer.
+        missing = [v for v in vias if id(v) not in self._rings]
+        for start in range(0, len(missing), 256):
+            check_solver_cancelled()
+            batch = missing[start : start + 256]
+            points = shapely.points([(v.x_mm, v.y_mm) for v in batch])
+            outer = shapely.buffer(points, [v.pad_mm / 2 for v in batch], quad_segs=16)
+            inner = shapely.buffer(points, [v.drill_mm / 2 for v in batch], quad_segs=16)
+            self._rings.update(zip(map(id, batch), shapely.difference(outer, inner), strict=True))
+        for via in vias:
             check_solver_cancelled()
             lo, hi = sorted((self.z[via.start_layer], self.z[via.end_layer]))
-            if via.pad_mm <= via.drill_mm:
-                continue
-            if id(via) not in self._rings:
-                point = Point(via.x_mm, via.y_mm)
-                self._rings[id(via)] = point.buffer(via.pad_mm / 2).difference(
-                    point.buffer(via.drill_mm / 2)
-                )
             annulus = self._rings[id(via)]
             for target in layers:
                 if target == layer or not lo <= self.z[target] <= hi:
                     continue
-                plane, traces, _, _ = self._layer(net, target)
+                plane = self._plane(net, target)
                 # Real exports often remove the drill disk from a copper fill.
                 # An overlap with the annulus counts, a tangent does not.
                 if (
@@ -383,7 +419,7 @@ class MountingIndex:
                     and (plane.covers(annulus) or plane.intersection(annulus).area > 1e-10)
                 ):
                     kind = "pour"
-                elif traces.intersects(annulus) and traces.intersection(annulus).area > 1e-10:
+                elif self._trace_contact(net, target, annulus):
                     kind = "trace"
                 else:
                     continue
@@ -542,7 +578,7 @@ class MountingIndex:
         layer = g[0].contact[0]
         if any(path.landing != "pour" or path.contact[0] != layer for path in g):
             return None
-        plane = self._layer(ground.net, layer)[0]
+        plane = self._plane(ground.net, layer)
         height = abs(self.z[layer] - self.z[ground.layer])
         if not height or plane.is_empty:
             return None
@@ -904,7 +940,7 @@ def _shorted_pair(index, power, ground, p, g, ref, short):
     gap = abs(zp - index.z[ref])
     footprint = MultiPoint([*xy, center]).convex_hull.buffer(max(gap, short.radius_mm, *radii))
     for pad, layer in ((power, target), (ground, ref)):
-        plane = index._layer(pad.net, layer)[0]
+        plane = index._plane(pad.net, layer)
         region = footprint
         for via in index.vias[layer]:
             pt = (via.x_mm, via.y_mm)
@@ -1102,7 +1138,10 @@ def _extract_mountings(board, z, pairs, progress, *, index=None):
 
         def build_layer(key):
             check_solver_cancelled()
-            index._layer(*key)
+            if key[1] in groups[key[0]]:
+                index._layer(*key)
+            else:
+                index._plane(*key)
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for layer in z:
@@ -1112,7 +1151,7 @@ def _extract_mountings(board, z, pairs, progress, *, index=None):
             # layers concurrently before any thread queries prepared copper.
             heavy = {}
             for net, layers in groups.items():
-                if sum(v.net == net for v in index.vias[next(iter(layers))]) >= 128:
+                if len(index._net_vias[net, next(iter(layers))]) >= 128:
                     keys = [
                         (net, layer)
                         for layer in z

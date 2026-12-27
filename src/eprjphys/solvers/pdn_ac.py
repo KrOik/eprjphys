@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import math
 import re
+from collections import OrderedDict
+from contextlib import nullcontext
 
 import numpy as np
-from scipy.sparse import coo_matrix, csc_matrix, csr_matrix, diags
+from scipy.sparse import bmat, coo_matrix, csc_matrix, csr_matrix, diags, vstack
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
@@ -29,7 +30,7 @@ from .gnd_return import (
     via_partial_inductance_h,
 )
 from .mesh_25d import BoardDiscretization, NodeSet, _terminal_geometry
-from .parallel_pool import ParallelSweepExecutor
+from .parallel_pool import ParallelSweepExecutor, sweep_threads
 from .pdn_network import _contact
 from .pdn_transient import step_response
 from .power_tree import diode_for, terminals
@@ -328,6 +329,43 @@ def _build_ac_assembly_pattern(
     return gather, indices, indptr, base_data
 
 
+def _stamp_port_branches(inc, base, diff_aux):
+    """Keep distributed contacts sparse using one current unknown per branch.
+
+    Eliminating the current in [[A, D.T], [D, -Z]] gives A + D.T @ inv(Z) @ D.
+    Forming that product explicitly makes a k-cell pad a k-by-k dense clique.
+    The contact impedances come first and are overwritten at each anchor.
+    """
+    n = inc.shape[0]
+    branches = []
+    impedances = []
+    if diff_aux is not None:
+        branches.append(diff_aux)
+        impedances.extend([1.0] * diff_aux.shape[0])
+    fixed = None
+    for j in np.flatnonzero(base):
+        ids = np.flatnonzero(inc[:, j])
+        vals = inc[ids, j]
+        # Small source stencils are cheaper as a constant nodal stamp.
+        if len(ids) > 32:
+            branches.append(csr_matrix(inc[:, j][None, :]))
+            impedances.append(1.0 / base[j])
+        else:
+            stamp = coo_matrix(
+                (
+                    base[j] * np.outer(vals, vals).ravel(),
+                    (np.repeat(ids, len(ids)), np.tile(ids, len(ids))),
+                ),
+                shape=(n, n),
+            ).tocsc()
+            fixed = stamp if fixed is None else fixed + stamp
+    if not branches:
+        return inc, fixed
+    d = vstack(branches, format="csr")
+    fixed = bmat([[fixed, d.T], [d, -diags(impedances)]], format="csc")
+    return np.pad(inc, ((0, d.shape[0]), (0, 0))), fixed
+
+
 def _solve_anchor(model, f: float) -> np.ndarray:
     """One sparse factorization and a block triangular solve for *all* ports."""
     (
@@ -348,7 +386,7 @@ def _solve_anchor(model, f: float) -> np.ndarray:
         csc_indices,
         csc_indptr,
         base_data,
-        diff_aux,
+        contact_slots,
         inc,
         inc_complex,
     ) = model
@@ -365,14 +403,13 @@ def _solve_anchor(model, f: float) -> np.ndarray:
     data = gather @ weights
     if base_data is not None:
         data = data + base_data
+    if len(contact_slots):
+        z_sheet = internal[contact_layers] + 1j * w * _MU0 * h_eff[contact_layers]
+        z_contact = contact_squares * z_sheet
+        data[contact_slots] = -np.where(np.abs(z_contact) > 1.0e-15, z_contact, 1.0e-12)
     n_free = inc.shape[0]
     matrix = csc_matrix((data, csc_indices, csc_indptr), shape=(n_free, n_free), copy=False)
     matrix.has_canonical_format = True
-    if diff_aux is not None and len(contact_squares):
-        z_sheet_contact = internal[contact_layers] + 1j * w * _MU0 * h_eff[contact_layers]
-        valid_c = np.abs(contact_squares * z_sheet_contact) > 1.0e-15
-        y_contact = np.where(valid_c, 1.0 / (contact_squares * z_sheet_contact), 1.0e12 + 0j)
-        matrix = (matrix + (diff_aux.T @ diags(y_contact, format="csr") @ diff_aux).tocsc()).tocsc()
     try:
         lu = splu(
             matrix,
@@ -657,15 +694,13 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
             c_rows.append(k_aux)
             c_cols.append(aux_col)
             c_vals.append(1.0)
-            proj_vec = project.T @ coo_matrix(
-                (w_term, (c_ids, np.zeros(len(c_ids), dtype=int))),
-                shape=(total, 1),
-            ).toarray().ravel()
-            nz = np.flatnonzero(proj_vec)
-            for col_i in nz:
-                c_rows.append(k_aux)
-                c_cols.append(int(col_i))
-                c_vals.append(-float(proj_vec[col_i]))
+            # Apply the same projection to the sparse stencil directly.
+            # COO -> CSR adds weights if several cells map to one live node.
+            cols = live_of_global[c_ids]
+            valid = cols >= 0
+            c_rows.extend([k_aux] * int(valid.sum()))
+            c_cols.extend(cols[valid].tolist())
+            c_vals.extend((-w_term[valid]).tolist())
         diff_aux = coo_matrix(
             (c_vals, (c_rows, c_cols)),
             shape=(n_aux, n_base_live + n_aux),
@@ -696,32 +731,20 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         uf = np.where(same_end, -1, uf)
         vf = np.where(same_end, -1, vf)
 
+    n_voltage = len(inc)
+    inc, base_total = _stamp_port_branches(inc, base, diff_aux)
     inc_complex = inc.astype(complex)
     via_r_arr = np.asarray(via_r, dtype=float)
     via_l_arr = np.asarray(via_l, dtype=float)
     via_p_arr = np.asarray(via_p, dtype=float)
     caps_arr = np.asarray(caps, dtype=float)
     cap_td_arr = np.asarray(cap_tds, dtype=float)
-    base_idx = np.flatnonzero(base)
-    base_mats = []
-    for j in base_idx:
-        ids = np.flatnonzero(inc[:, j])
-        vals = inc[ids, j]
-        base_mats.append(
-            coo_matrix(
-                (
-                    base[j] * np.outer(vals, vals).ravel(),
-                    (np.repeat(ids, len(ids)), np.tile(ids, len(ids))),
-                ),
-                shape=(inc.shape[0], inc.shape[0]),
-            ).tocsc()
-        )
-    base_total = sum(base_mats[1:], base_mats[0]) if base_mats else None
-
     gather, csc_indices, csc_indptr, base_data = _build_ac_assembly_pattern(
         inc.shape[0], uf, vf, coupling.i, coupling.j, base_total
     )
 
+    # In a sorted branch column the diagonal follows all voltage entries.
+    contact_slots = csc_indptr[n_voltage + 1 : n_voltage + n_aux + 1] - 1
     model = (
         m.thicknesses_m,
         temp,
@@ -740,7 +763,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
         csc_indices,
         csc_indptr,
         base_data,
-        diff_aux,
+        contact_slots,
         inc,
         inc_complex,
     )
@@ -759,7 +782,10 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     )
     work_size = len(inc) * len(frequencies)
     plan = executor.plan(len(frequencies), work_size)
-    bands = executor.map_batches(_solve_anchor_band, model, frequencies, work_size=work_size)
+    # The thread and process backends already limit BLAS. Low-memory
+    # serial fallback must not launch a full BLAS team for each LU panel.
+    with sweep_threads.limit() if plan.backend == "serial" else nullcontext():
+        bands = executor.map_batches(_solve_anchor_band, model, frequencies, work_size=work_size)
     result = [z for band in bands for z in band]
     return np.array(result), dict(
         cells=int(active.sum()),
@@ -776,6 +802,8 @@ def _interpolate_copper_response(
     anchors: np.ndarray,
     cu: np.ndarray,
     delta: np.ndarray,
+    *,
+    ports: slice = slice(None),
 ) -> np.ndarray:
     """Hybrid RL-impedance (LF) / Schur-admittance (HF cavity) interpolation.
 
@@ -816,50 +844,41 @@ def _interpolate_copper_response(
         if anchors[k + 1] >= 5.0e6 and np.any(l1 > 1.03 * np.maximum(l0, 1.0e-15)):
             use_y_interval[k] = True
 
-    n_f = len(f)
-    out = np.empty((n_f, count, count), dtype=np.complex128)
-    interval_idx = np.clip(np.searchsorted(anchors, f, side="right") - 1, 0, max(0, n_anchors - 2))
+    # Every port loads the system, but only the probe (or package balls)
+    # needs an excitation and a returned response. Bound dense temporaries
+    # independently of sweep length, including the 192-port case.
+    selected = len(range(count)[ports])
+    out = np.empty((len(f), selected, selected), dtype=np.complex128)
+    interval_idx = np.clip(np.searchsorted(anchors, f, side="right") - 1, 0, n_anchors - 2)
     y_mask = use_y_interval[interval_idx]
-    z_mask = ~y_mask
-
     eye = np.eye(count, dtype=np.complex128)
-    if np.any(z_mask):
-        fz = f[z_mask]
-        cu_flat = cu.reshape(n_anchors, -1)
-        dense_z = np.array(
-            [
-                np.interp(fz, anchors, col.real)
-                + 1j * fz * np.interp(fz, anchors, col.imag / anchors)
-                for col in cu_flat.T
-            ]
-        ).T.reshape(-1, count, count)
-        out[z_mask] = np.linalg.solve(eye + dense_z * delta[z_mask, None, :], dense_z)
-
-    if np.any(y_mask):
-        fy = f[y_mask]
-        iv = interval_idx[y_mask]
-        f0 = anchors[iv]
-        f1 = anchors[iv + 1]
-        alpha = np.where(f1 > f0, (fy - f0) / np.maximum(f1 - f0, 1.0e-30), 0.0)[:, None, None]
-        # Exact parallel-LC/RLC imaginary interpolation: for Y = G + j*(w*C - 1/(w*L)),
-        # f * Im(Y) = 2*pi*C*f^2 - 1/(2*pi*L) is strictly affine in f^2, eliminating
-        # hyperbolic 1/f midpoint sag while keeping Re(Y) a convex passive combination.
-        f0_sq = f0 * f0
-        f1_sq = f1 * f1
-        beta = np.where(
-            f1_sq > f0_sq, (fy * fy - f0_sq) / np.maximum(f1_sq - f0_sq, 1.0e-30), 0.0
-        )[:, None, None]
-        y0 = y_cu[iv]
-        y1 = y_cu[iv + 1]
-        re_y = (1.0 - alpha) * y0.real + alpha * y1.real
-        im_y = (
-            (1.0 - beta) * (f0[:, None, None] * y0.imag)
-            + beta * (f1[:, None, None] * y1.imag)
-        ) / fy[:, None, None]
-        dense_y = re_y + 1j * im_y
-        sys_y = dense_y.copy()
-        sys_y[:, diag_idx, diag_idx] += delta[y_mask]
-        out[y_mask] = np.linalg.solve(sys_y, np.broadcast_to(eye, sys_y.shape))
+    batch = max(1, 262_144 // (count * count))  # 4 MiB per complex matrix batch
+    for use_y in (False, True):
+        indices = np.flatnonzero(y_mask == use_y)
+        for start in range(0, len(indices), batch):
+            idx = indices[start : start + batch]
+            iv = interval_idx[idx]
+            freq = f[idx, None, None]
+            f0 = anchors[iv, None, None]
+            f1 = anchors[iv + 1, None, None]
+            alpha = (freq - f0) / (f1 - f0)
+            if use_y:
+                # For parallel RLC, f * Im(Y) is affine in f squared.
+                beta = (freq**2 - f0**2) / (f1**2 - f0**2)
+                y0, y1 = y_cu[iv], y_cu[iv + 1]
+                real = (1 - alpha) * y0.real + alpha * y1.real
+                imag = ((1 - beta) * (f0 * y0.imag) + beta * (f1 * y1.imag)) / freq
+                system = real + 1j * imag
+                system[:, diag_idx, diag_idx] += delta[idx]
+                rhs = np.broadcast_to(eye[:, ports], (len(idx), count, selected))
+            else:
+                z0, z1 = cu[iv], cu[iv + 1]
+                real = (1 - alpha) * z0.real + alpha * z1.real
+                imag = freq * ((1 - alpha) * (z0.imag / f0) + alpha * (z1.imag / f1))
+                dense_z = real + 1j * imag
+                system = eye + dense_z * delta[idx, None, :]
+                rhs = dense_z[:, :, ports]
+            out[idx] = np.linalg.solve(system, rhs)[:, ports, :]
 
     return out
 
@@ -1244,8 +1263,10 @@ def sweep(
 
     delta = np.array(admittance).T - base
     balls = len(package.get("ball_pins", [])) if package else 0
-    response = _interpolate_copper_response(f, anchors, cu, delta)
-    z = response[:, -balls:, -balls:] if balls else response[:, 0, 0]
+    ports_of_interest = slice(-balls, None) if balls else slice(0, 1)
+    with sweep_threads.limit():
+        response = _interpolate_copper_response(f, anchors, cu, delta, ports=ports_of_interest)
+    z = response if balls else response[:, 0, 0]
     if package:
         z = pkg.die_impedance(f, z, roles)
     w = s.imag

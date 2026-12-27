@@ -27,7 +27,7 @@ from .mesh_25d import BoardDiscretization
 from .pdn_ac import mask_verdict, smith_target, sweep
 from .pdn_transient import scope_filter
 from .power_tree import apply_materials, solve_power_tree, tree_entries
-from .switcher_noise import solve_crosstalk, suggest_victim_receivers
+from .switcher_noise import _NoiseIndex, solve_crosstalk, suggest_victim_receivers
 from .tolerance_stack import limits, stack
 
 
@@ -309,7 +309,7 @@ def _estimate_rail_ripple_mv(board, intent, net, reg, switchers):
     return None, None
 
 
-def build_autofill_context(board, intent, cfg=None):
+def build_autofill_context(board, intent, cfg=None, *, _index=None):
     """Build per-field ``autofill_provenance`` and pre-classified ``victim_candidates``."""
     cfg = cfg or {}
     inference = (
@@ -505,6 +505,7 @@ def build_autofill_context(board, intent, cfg=None):
         scan_radius_mm=float(cfg.get("scan_radius_mm", 25.0)),
         top_k=int(cfg.get("top_k", 5)),
         supply_nets=supply_nets,
+        _index=_index,
         rail_voltages=rail_voltages,
     )
     return af, victim_candidates
@@ -551,7 +552,10 @@ def analyze(board, action, intent=None, config=None):
     board = apply_materials(board, cfg)
     metrics = {}
     warnings = []
-    autofill_prov, victim_candidates = build_autofill_context(board, intent, cfg)
+    noise_index = _NoiseIndex(board)
+    autofill_prov, victim_candidates = build_autofill_context(
+        board, intent, cfg, _index=noise_index
+    )
     result = dict(
         action=action,
         metrics=metrics,
@@ -604,7 +608,7 @@ def analyze(board, action, intent=None, config=None):
             if r.output_net and r.voltage_v:
                 rail_voltages.setdefault(r.output_net, float(r.voltage_v))
         noise_cfg = {**cfg, "rail_voltages": rail_voltages} if rail_voltages else cfg
-        noise = result["noise"] = solve_crosstalk(board, noise_cfg)
+        noise = result["noise"] = solve_crosstalk(board, noise_cfg, _index=noise_index)
         if inferred and not explicit_switch:
             noise["preview"] = True
             if any(not source.get("hot_loops") for source in noise["sources"]):

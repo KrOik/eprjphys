@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 from scipy.spatial.distance import cdist
-from shapely import prepare, union_all
+from shapely import STRtree, linestrings, prepare, union_all
 from shapely.geometry import LineString, MultiPoint
 
 from eprjphys.core.component_catalog import (
@@ -24,6 +24,7 @@ from .mesh_25d import (
     _board_layer_z_positions_mm,
     _to_polygon_geom,
 )
+from .parallel_pool import ParallelSweepExecutor
 from .pdn_network import _contact, _CopperBlock
 from .pdn_transient import scope_filter
 from .peec_25d import (
@@ -37,6 +38,7 @@ from .peec_25d import (
     shielding,
 )
 from .power_tree import terminals
+from .progressive_hooks import check_solver_cancelled
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,7 @@ def classify_victim_receiver(
     comp_by_ref: dict[str, Any] | None = None,
     pads_by_ref: dict[str, list] | None = None,
     pads_by_net: dict[str, list] | None = None,
+    spec_cache: dict | None = None,
 ) -> dict[str, Any]:
     """Classify a victim trace's receiver ``family``, IO ``vdd_v``, and realistic margins."""
     if comp_by_ref is None:
@@ -311,7 +314,12 @@ def classify_victim_receiver(
         comp = comp_by_ref.get(ref)
         if comp is None:
             continue
-        vm = lookup_victim_spec(component=comp)
+        if spec_cache is None:
+            vm = lookup_victim_spec(component=comp)
+        else:
+            if ref not in spec_cache:
+                spec_cache[ref] = lookup_victim_spec(component=comp)
+            vm = spec_cache[ref]
         if vm is not None and vm.category in {
             "analog_adc_dac",
             "opamp_vref",
@@ -434,6 +442,81 @@ def classify_victim_receiver(
     }
 
 
+class _NoiseIndex:
+    """Board geometry shared only within one autofill/solve request."""
+
+    def __init__(self, board):
+        self.board = board
+        self.z = _board_layer_z_positions_mm(board)
+        self.sources = {}
+        self.distances = {}
+        self.signals = None
+        self.components = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
+        self.by_ref = {}
+        self.by_net = {}
+        self.specs = {}
+        for pad in board.pads:
+            if pad.refdes:
+                self.by_ref.setdefault(pad.refdes, []).append(pad)
+            if pad.net:
+                self.by_net.setdefault(pad.net, []).append(pad)
+
+    def classify(self, net, voltages):
+        return classify_victim_receiver(
+            self.board,
+            net,
+            rail_voltages=voltages,
+            comp_by_ref=self.components,
+            pads_by_ref=self.by_ref,
+            pads_by_net=self.by_net,
+            spec_cache=self.specs,
+        )
+
+    def lines(self, net):
+        if net not in self.sources:
+            lines = [
+                (LineString([t.start_mm, t.end_mm]), self.z[t.layer], t.width_mm)
+                for t in self.board.traces_on_net(net)
+            ]
+            for p in self.board.polygons:
+                if p.net == net:
+                    geom = _to_polygon_geom(p)
+                    lines.append((geom, self.z[p.layer], max(0.01, np.sqrt(geom.area))))
+            self.sources[net] = lines
+        return self.sources[net]
+
+    def nearest(self, net):
+        # Z is constant within a layer. Its nearest planar feature therefore
+        # suffices for the exact 3-D minimum, including polygons with holes.
+        if self.signals is None:
+            self.signals = [
+                t
+                for t in self.board.traces
+                if not is_ground_net_name(t.net) and not is_power_net_name(t.net)
+            ]
+            self.paths = (
+                linestrings([(t.start_mm, t.end_mm) for t in self.signals]) if self.signals else ()
+            )
+            self.heights = np.array([self.z[t.layer] for t in self.signals])
+        if net not in self.distances:
+            best = np.full(len(self.signals), np.inf)
+            layers = {}
+            for geom, level, _ in self.lines(net):
+                layers.setdefault(level, []).append(geom)
+            if self.signals:
+                for level, shapes in layers.items():
+                    check_solver_cancelled()
+                    pairs, planar = STRtree(shapes).query_nearest(
+                        self.paths, return_distance=True, all_matches=False
+                    )
+                    rows = pairs[0]
+                    best[rows] = np.minimum(
+                        best[rows], np.hypot(planar, self.heights[rows] - level)
+                    )
+            self.distances[net] = best
+        return zip(self.signals, self.paths, self.distances[net], strict=True)
+
+
 def suggest_victim_receivers(
     board,
     switch_nets: list[str] | tuple[str, ...] | None = None,
@@ -442,18 +525,10 @@ def suggest_victim_receivers(
     top_k: int = 5,
     supply_nets: tuple[str, ...] | list[str] | set[str] = (),
     rail_voltages: dict[str, float] | None = None,
+    _index=None,
 ) -> list[dict[str, Any]]:
     """Return pre-classified sensitive victim receiver candidates for the PI secondary panel."""
-    z = _board_layer_z_positions_mm(board)
-    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
-    pads_by_ref: dict[str, list] = {}
-    pads_by_net: dict[str, list] = {}
-    for pad in board.pads:
-        if pad.refdes:
-            pads_by_ref.setdefault(pad.refdes, []).append(pad)
-        if pad.net:
-            pads_by_net.setdefault(pad.net, []).append(pad)
-
+    index = _index or _NoiseIndex(board)
     supplies = set(supply_nets or ())
     sw_list = [n for n in (switch_nets or ()) if n]
     ranked_nets: list[str] = []
@@ -461,17 +536,10 @@ def suggest_victim_receivers(
     if sw_list:
         scores: dict[str, float] = {}
         for sw_net in sw_list:
-            traces = board.traces_on_net(sw_net)
-            lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
-            lines.extend(
-                (_to_polygon_geom(p), z[p.layer], max(0.01, np.sqrt(_to_polygon_geom(p).area)))
-                for p in board.polygons
-                if p.net == sw_net
-            )
-            if not lines:
+            if not index.lines(sw_net):
                 continue
             dummy_src = Switcher(net=sw_net)
-            _, net_scores = _scan(board, dummy_src, lines, scan_radius_mm, z, supplies)
+            _, net_scores = _scan(index, dummy_src, scan_radius_mm, supplies)
             for vnet, sc in net_scores.items():
                 scores[vnet] = max(scores.get(vnet, 0.0), float(sc))
         ranked_nets = sorted(scores, key=scores.get, reverse=True)
@@ -490,17 +558,7 @@ def suggest_victim_receivers(
             }
         )
         priority_rank = {"analog": 0, "lvds": 1, "open_drain": 2, "series": 3, "cmos": 4}
-        classified_all = [
-            classify_victim_receiver(
-                board,
-                vnet,
-                rail_voltages=rail_voltages,
-                comp_by_ref=comp_by_ref,
-                pads_by_ref=pads_by_ref,
-                pads_by_net=pads_by_net,
-            )
-            for vnet in routed_nets
-        ]
+        classified_all = [index.classify(vnet, rail_voltages) for vnet in routed_nets]
         classified_all.sort(
             key=lambda item: (
                 priority_rank.get(item["family"], 9),
@@ -510,17 +568,7 @@ def suggest_victim_receivers(
         )
         return classified_all[: max(0, int(top_k))]
 
-    return [
-        classify_victim_receiver(
-            board,
-            vnet,
-            rail_voltages=rail_voltages,
-            comp_by_ref=comp_by_ref,
-            pads_by_ref=pads_by_ref,
-            pads_by_net=pads_by_net,
-        )
-        for vnet in ranked_nets[: max(0, int(top_k))]
-    ]
+    return [index.classify(vnet, rail_voltages) for vnet in ranked_nets[: max(0, int(top_k))]]
 
 
 def spectrum(src, harmonics):
@@ -861,20 +909,12 @@ def _xyz(t, z):
     return np.array([[*t.start_mm, z[t.layer]], [*t.end_mm, z[t.layer]]]) * 0.001
 
 
-def _scan(board, src, lines, radius, z, supplies=()):
+def _scan(index, src, radius, supplies=()):
     ranking = {}
-    for t in board.traces:
-        if (
-            t.net == src.net
-            or t.net in supplies
-            or is_ground_net_name(t.net)
-            or is_power_net_name(t.net)
-        ):
+    supplies = set(supplies)
+    for t, line, distance in index.nearest(src.net):
+        if t.net == src.net or t.net in supplies:
             continue
-        line = LineString([t.start_mm, t.end_mm])
-        distance = min(
-            np.hypot(line.distance(other), z[t.layer] - height) for other, height, _ in lines
-        )
         if distance <= radius:
             d = max(distance, t.width_mm)
             # Image-plane potential coefficient, normalized by wire self-potential.
@@ -886,10 +926,7 @@ def _scan(board, src, lines, radius, z, supplies=()):
     return sorted(ranking, key=ranking.get, reverse=True), ranking
 
 
-def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt, planes, bars=()):
-    a, b = _xyz(t, z)
-    length = np.linalg.norm(b - a)
-    middle = (a + b) / 2
+def _section_geometry(board, t, lines, z, opt, planes):
     victim = LineString([t.start_mm, t.end_mm])
     geom, level, width = min(
         lines, key=lambda e: np.hypot(e[0].distance(victim), z[t.layer] - e[1])
@@ -920,9 +957,40 @@ def _line_params(board, t, lines, z, src, s, flow, shared, grid, opt, planes, ba
         if (z[p.layer] - z[t.layer]) * (z[ref.layer] - z[t.layer]) < 0
     ]
     upper = round(min(opposite), 5) if opposite else None
-    cs = cross_section(
-        round(t.width_mm, 5), round(h, 5), er, round(gap, 3), round(width, 4), mask, upper
+    key = (round(t.width_mm, 5), round(h, 5), er, round(gap, 3), round(width, 4), mask, upper)
+    return key, victim, victim_strip, geom, level, width, nearby, ref, thicknesses, h
+
+
+def _solve_section(key):
+    check_solver_cancelled()
+    return cross_section(*key)
+
+
+def _line_params(
+    board,
+    t,
+    lines,
+    z,
+    src,
+    s,
+    flow,
+    shared,
+    grid,
+    opt,
+    planes,
+    bars=(),
+    *,
+    geometry=None,
+    sections=None,
+):
+    a, b = _xyz(t, z)
+    length = np.linalg.norm(b - a)
+    middle = (a + b) / 2
+    key, victim, victim_strip, geom, level, width, nearby, ref, thicknesses, h = (
+        geometry or _section_geometry(board, t, lines, z, opt, planes)
     )
+    thick = thicknesses[t.layer]
+    cs = sections[key] if sections is not None else _solve_section(key)
     freq = s.imag / (2 * np.pi)
     gamma, transmission = shielding(freq, ref.thickness_m if ref else 35e-6, h * 0.001)
     source_strip = (
@@ -1181,32 +1249,36 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
         margin = opt.get(state + "_margin_mv", margin * 1000)
         if margin <= 0:
             raise ValueError("Check receiver logic thresholds")
-        contributions = np.zeros((len(edges), 3, len(s)), complex)
-        for k in range(len(s)):
-            matrix = np.eye(count, dtype=complex) * 1e-12
-            for (i, j), (y, transfer, *_) in zip(edges, params, strict=True):
-                matrix[i, i] += y[k]
-                matrix[j, j] += y[k]
-                matrix[i, j] -= transfer[k]
-                matrix[j, i] -= transfer[k]
-            for i, j, y in barrels:
-                matrix[i, i] += y[k]
-                matrix[j, j] += y[k]
-                matrix[i, j] -= y[k]
-                matrix[j, i] -= y[k]
-            matrix[driver, driver] += 1 / drive
-            matrix[rx, rx] += 1 / termination + s[k] * input_pf * 1e-12
-            adj = np.linalg.solve(matrix.T, np.eye(count)[rx])
-            for m, ((i, j), (_, transfer, cm, magnetic, dipole, common, line_len)) in enumerate(
-                zip(edges, params, strict=True)
-            ):
-                current_gain = (adj[i] + adj[j]) * 0.5
-                voltage_gain = (adj[j] - adj[i]) * transfer[k]
-                contributions[m, :, k] = [
-                    current_gain * cm * s[k] * voltage[k],
-                    voltage_gain * s[k] * (magnetic[k] * hot[k] + dipole * coil[k]),
-                    voltage_gain * common * hot[k] * (1 if has_field else line_len / length),
-                ]
+        # State thresholds only affect peak selection, not the linear system.
+        if state == "high" or low != high:
+            contributions = np.zeros((len(edges), 3, len(s)), complex)
+            for k in range(len(s)):
+                if k % 16 == 0:
+                    check_solver_cancelled()
+                matrix = np.eye(count, dtype=complex) * 1e-12
+                for (i, j), (y, transfer, *_) in zip(edges, params, strict=True):
+                    matrix[i, i] += y[k]
+                    matrix[j, j] += y[k]
+                    matrix[i, j] -= transfer[k]
+                    matrix[j, i] -= transfer[k]
+                for i, j, y in barrels:
+                    matrix[i, i] += y[k]
+                    matrix[j, j] += y[k]
+                    matrix[i, j] -= y[k]
+                    matrix[j, i] -= y[k]
+                matrix[driver, driver] += 1 / drive
+                matrix[rx, rx] += 1 / termination + s[k] * input_pf * 1e-12
+                adj = np.linalg.solve(matrix.T, np.eye(count)[rx])
+                for m, ((i, j), (_, transfer, cm, magnetic, dipole, common, line_len)) in enumerate(
+                    zip(edges, params, strict=True)
+                ):
+                    current_gain = (adj[i] + adj[j]) * 0.5
+                    voltage_gain = (adj[j] - adj[i]) * transfer[k]
+                    contributions[m, :, k] = [
+                        current_gain * cm * s[k] * voltage[k],
+                        voltage_gain * s[k] * (magnetic[k] * hot[k] + dipole * coil[k]),
+                        voltage_gain * common * hot[k] * (1 if has_field else line_len / length),
+                    ]
         states = {}
         for key, filter_ in (("full", 1), ("scope", scope_filter(s.imag / (2 * np.pi)))):
             data = contributions * filter_ * 1000
@@ -1230,7 +1302,7 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
     return result
 
 
-def solve_crosstalk(board, config):
+def solve_crosstalk(board, config, *, _index=None):
     opts = config.get("switchers", [])
     preview = not opts
     if preview:
@@ -1239,16 +1311,12 @@ def solve_crosstalk(board, config):
         )
         opts = [dict(net=net)]
     output = []
-    z = _board_layer_z_positions_mm(board)
+    index = _index or _NoiseIndex(board)
+    z = index.z
     planes = _ground_planes(board, z)
-    comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
-    pads_by_ref: dict[str, list] = {}
-    pads_by_net: dict[str, list] = {}
-    for pad in board.pads:
-        if pad.refdes:
-            pads_by_ref.setdefault(pad.refdes, []).append(pad)
-        if pad.net:
-            pads_by_net.setdefault(pad.net, []).append(pad)
+    # Bound concurrent sparse factorizations by both the CPU and RAM budget.
+    executor = ParallelSweepExecutor(max_workers=6, worker_memory_mb=256, thread_threshold=2)
+    sections = {}
     raw_rv = config.get("rail_voltages")
     rail_voltages = raw_rv if isinstance(raw_rv, dict) else None
     for data in opts:
@@ -1258,17 +1326,12 @@ def solve_crosstalk(board, config):
             qrr_est = estimate_catch_diode_qrr_nc(board, src.net)
             if qrr_est is not None:
                 src.qrr_nc = qrr_est[0]
-        traces = board.traces_on_net(src.net)
-        lines = [(LineString([t.start_mm, t.end_mm]), z[t.layer], t.width_mm) for t in traces]
-        lines.extend(
-            (_to_polygon_geom(p), z[p.layer], max(0.01, np.sqrt(_to_polygon_geom(p).area)))
-            for p in board.polygons
-            if p.net == src.net
-        )
+        check_solver_cancelled()
+        lines = index.lines(src.net)
         if not lines:
             raise ValueError("Switching net requires traces or copper polygons")
         ranking, scores = _scan(
-            board, src, lines, config.get("scan_radius_mm", 25), z, config.get("supply_nets", ())
+            index, src, config.get("scan_radius_mm", 25), config.get("supply_nets", ())
         )
         grid = BoardDiscretization(board, config.get("dx_mm", 0.5)) if src.hot_loops else None
         diagnostics = {}
@@ -1285,14 +1348,8 @@ def solve_crosstalk(board, config):
         victims = []
         for net in config.get("victims") or ranking[: config.get("top_k", 3)]:
             user_opt = dict(config.get("receivers", {}).get(net, {}))
-            auto_rx = classify_victim_receiver(
-                board,
-                net,
-                rail_voltages=rail_voltages,
-                comp_by_ref=comp_by_ref,
-                pads_by_ref=pads_by_ref,
-                pads_by_net=pads_by_net,
-            )
+            check_solver_cancelled()
+            auto_rx = index.classify(net, rail_voltages)
             opt = dict(user_opt)
             if "family" not in opt:
                 opt["family"] = auto_rx["family"]
@@ -1315,9 +1372,31 @@ def solve_crosstalk(board, config):
             segments = board.traces_on_net(net)
             if not segments:
                 raise ValueError(f"No traces on {net}")
+            geometry = [_section_geometry(board, t, lines, z, opt, planes) for t in segments]
+            # Distinct sections are independent. Keep original rounding, mesh,
+            # receiver segment order and every harmonic, including cache misses.
+            keys = list(dict.fromkeys(g[0] for g in geometry if g[0] not in sections))
+            if keys:
+                values = executor.map(_solve_section, keys, work_size=len(keys))
+                sections.update(zip(keys, values, strict=True))
             params = [
-                _line_params(board, t, lines, z, src, s, flow, shared, grid, opt, planes, bars)
-                for t in segments
+                _line_params(
+                    board,
+                    t,
+                    lines,
+                    z,
+                    src,
+                    s,
+                    flow,
+                    shared,
+                    grid,
+                    opt,
+                    planes,
+                    bars,
+                    geometry=g,
+                    sections=sections,
+                )
+                for t, g in zip(segments, geometry, strict=True)
             ]
             vias = [via for via in board.vias if via.net == net]
             states = _receiver(
