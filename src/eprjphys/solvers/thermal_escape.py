@@ -67,6 +67,7 @@ def evaluate(ctx):
     """Each layer is a separate sink scenario. Never sum overlapping spans."""
     out = []
     atlas = ctx.copper
+    layers_cache = {}
     for ref, part in sorted(ctx.parts.items()):
         if part.kind not in ICS | {"active_discrete"}:
             continue
@@ -88,8 +89,14 @@ def evaluate(ctx):
                 for layer in span:
                     if layer == p.layer:
                         continue
-                    plane = atlas.plane(p.net, layer)
-                    if plane.is_empty:
+                    key = (p.net, layer)
+                    if key not in layers_cache:
+                        plane = atlas.plane(*key)
+                        islands = [] if plane.is_empty else sh.get_parts(atlas.solid(*key))
+                        areas = [i.intersection(plane).area for i in islands]
+                        layers_cache[key] = islands, sh.STRtree(islands), areas
+                    islands, tree, areas = layers_cache[key]
+                    if not len(islands):
                         continue
                     if v.pad_mm > v.drill_mm:
                         contact = center.buffer(v.pad_mm / 2).difference(
@@ -99,13 +106,15 @@ def evaluate(ctx):
                         # Padless / non-functional-pad-removed inner plane: barrel wall connects directly.
                         contact = center.buffer(max(v.drill_mm, 0.0) / 2 + 1e-4)
                     # Count a real connection to filled copper, not an isolated disc.
-                    for island_id, island in enumerate(sh.get_parts(atlas.solid(p.net, layer))):
-                        if (
-                            not island.intersects(contact)
-                            or island.intersection(contact).area < 1e-8
-                        ):
+                    for index in sorted(tree.query(contact)):
+                        island_id = int(index)
+                        island = islands[island_id]
+                        clipped = sh.clip_by_rect(island, *contact.bounds)
+                        if not clipped.is_valid:
+                            clipped = island
+                        if clipped.intersection(contact).area < 1e-8:
                             continue
-                        fill_area = island.intersection(plane).area
+                        fill_area = areas[island_id]
                         if fill_area <= max(1.0, 2 * math.pi * (max(v.pad_mm, v.drill_mm) / 2) ** 2):
                             continue
                         length = abs(atlas.z[layer] - atlas.z[p.layer])

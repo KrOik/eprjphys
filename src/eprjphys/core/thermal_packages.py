@@ -2094,16 +2094,44 @@ def resolve_component_thermal_spec(
     fallback_reason: str | None = (ev.get("fallback_reason") if ev is not None else None)
     theta_ja_only_v1 = False
 
+    ev_pad_heat_only = False
     # Layer verified exact-MPN evidence DB first (highest fidelity)
     if ev is not None:
         ev_tm_status = str(ev.get("thermal_model_status") or "")
         if ev.get("theta_ja_c_per_w") is not None:
             ds_theta_ja = float(ev["theta_ja_c_per_w"])
         if ev_tm_status == "manufacturer_verified":
-            if ev.get("theta_jb_c_per_w") is not None:
-                ds_theta_jb = float(ev["theta_jb_c_per_w"])
-            if ev.get("theta_jc_top_c_per_w") is not None:
-                ds_theta_jc = float(ev["theta_jc_top_c_per_w"])
+            ev_jb = ev.get("theta_jb_c_per_w")
+            ev_jc = ev.get("theta_jc_top_c_per_w")
+            if ev_jb is not None and ev_jc is not None:
+                ds_theta_jb = float(ev_jb)
+                ds_theta_jc = float(ev_jc)
+            else:
+                # V1 guardrail: never splice a single datasheet leg (or theta_JA-only entry)
+                # with a generic JEDEC package template leg.
+                ds_theta_jb = None
+                ds_theta_jc = None
+                if ev_jb is None and ev_jc is None and ds_theta_ja is not None:
+                    theta_ja_only_v1 = True
+                    fallback_reason = fallback_reason or (
+                        "Manufacturer datasheet provides theta_JA only; 2R decomposition "
+                        "prohibited (V1); use pad_heat_only for board temperature evaluation."
+                    )
+                else:
+                    ev_pad_heat_only = True
+                    fallback_reason = fallback_reason or (
+                        "Manufacturer datasheet lacks complete 2R (theta_JB and theta_JC_top); "
+                        "hybrid template splicing prohibited (V1); pad_heat_only enforced."
+                    )
+            spec_conf = "high"
+        elif ev_tm_status == "pad_heat_only" or bool(ev.get("pad_heat_only")):
+            ds_theta_jb = None
+            ds_theta_jc = None
+            ev_pad_heat_only = True
+            fallback_reason = fallback_reason or (
+                "Incomplete manufacturer 2R model; hybrid template splicing prohibited (V1); "
+                "pad_heat_only enforced."
+            )
             spec_conf = "high"
         elif ev_tm_status == "theta_ja_only_no_2r":
             # V1: theta_JA-only parts MUST NOT be decomposed into 2R
@@ -2138,8 +2166,8 @@ def resolve_component_thermal_spec(
                 abs_max_c = float(rating["tj_abs_max_c"])
         spec_conf = "high"
 
-    # Only apply family 2R overrides when not blocked by V1 theta_ja_only evidence
-    if not theta_ja_only_v1 and not is_passive_ev:
+    # Only apply family 2R overrides when no exact-MPN evidence entry blocks or governs the part
+    if ev is None and not theta_ja_only_v1 and not ev_pad_heat_only and not is_passive_ev:
         norm_spec = re.sub(r"[^A-Z0-9]+", "", spec_name.upper())
         for prefix, (ov_jb, ov_jc, ov_ja) in _DATASHEET_2R_OVERRIDES.items():
             if norm_spec.startswith(prefix):
@@ -2150,6 +2178,16 @@ def resolve_component_thermal_spec(
                 if ds_theta_ja is None:
                     ds_theta_ja = ov_ja
                 break
+
+    # V1 guardrail: never splice a single catalog 2R leg with a generic package template leg
+    if not is_passive_ev and (ds_theta_jb is None) != (ds_theta_jc is None):
+        ds_theta_jb = None
+        ds_theta_jc = None
+        ev_pad_heat_only = True
+        fallback_reason = fallback_reason or (
+            "Partial 2R specification cannot be spliced with a generic package template (V1); "
+            "pad_heat_only enforced."
+        )
 
     # V1 guardrail: if exact manufacturer rating gave ONLY theta_ja (no verified 2R), forbid template 2R
     if (
@@ -2247,6 +2285,11 @@ def resolve_component_thermal_spec(
         theta_jc_top = None
         pad_heat_only = True
         thermal_model_status = "theta_ja_only_no_2r"
+    elif ev_pad_heat_only:
+        theta_jb = None
+        theta_jc_top = None
+        pad_heat_only = True
+        thermal_model_status = "pad_heat_only"
     elif ds_theta_jb is not None and ds_theta_jc is not None:
         theta_jb = float(ds_theta_jb)
         theta_jc_top = float(ds_theta_jc)

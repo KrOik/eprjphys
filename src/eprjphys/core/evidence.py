@@ -205,12 +205,47 @@ def evidence_summary(
     ).to_compact_dict()
 
 
+_HIGHER_BETTER_FALLBACK: frozenset[str] = frozenset(
+    {
+        "min_voltage_v",
+        "dfm_score",
+        "pdn_worst_z_margin_db",
+        "switcher_victim_margin_pct",
+        "tolerance_stack_worst_margin_mv",
+        "min_lane_eye_height_mv",
+        "min_lane_sdd21_db",
+        "min_lane_pda_height_mv",
+        "min_lane_pda_width_ui",
+    }
+)
+
+
+def _is_higher_better_metric(name: str) -> bool:
+    key = str(name or "")
+    if key in _HIGHER_BETTER_FALLBACK:
+        return True
+    try:
+        from eprjphys.vcs.metric_catalog import get_spec
+
+        spec = get_spec(key)
+        if spec is not None:
+            return spec.polarity == "higher_better"
+    except ImportError:
+        pass
+    base = key.rsplit(".", 1)[-1]
+    return base.startswith("min_") or "_margin_" in base or base.endswith("_score")
+
+
 def compare_metrics(before, after):
-    """Lower is better except for minimum supply voltage. Ignore solver round-off."""
+    """Classify before->after metric changes respecting metric catalog polarities."""
     comparison, improved, degraded = {}, [], []
     for name, old in before.items():
         new = after.get(name)
-        if type(old) not in (int, float) or type(new) not in (int, float):
+        if (
+            type(old) not in (int, float)
+            or type(new) not in (int, float)
+            or not (math.isfinite(old) and math.isfinite(new))
+        ):
             continue
         delta = new - old
         comparison[name] = {
@@ -220,7 +255,15 @@ def compare_metrics(before, after):
             "pct_change": delta * 100 / abs(old) if old else None,
         }
         if not math.isclose(old, new, rel_tol=1e-9, abs_tol=1e-12):
-            better = delta > 0 if name == "min_voltage_v" else delta < 0
+            try:
+                from eprjphys.vcs.metric_catalog import get_spec
+
+                spec = get_spec(str(name))
+                if spec is not None and spec.polarity == "neutral":
+                    continue
+            except ImportError:
+                pass
+            better = delta > 0 if _is_higher_better_metric(str(name)) else delta < 0
             (improved if better else degraded).append(name)
     return dict(metrics_comparison=comparison, improved_metrics=improved, degraded_metrics=degraded)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.resources import files
 from typing import Any
@@ -112,6 +112,8 @@ _DESC_ATTR_KEYS: tuple[str, ...] = (
 _PASSIVE_RC_REF_RE = re.compile(r"^[RC]\d+", re.I)
 _CAP_REF_RE = re.compile(r"^C\d+", re.I)
 _REGEX_META_RE = re.compile(r"\\b|\\w\*|\\w\+|\\d\+|\(\?:|\(\?!|\(\?=|[\\()\[\]?*+^$|.]")
+_ATTR_KEY_STRIP_TRANS = str.maketrans("", "", " _-")
+_WANTED_ATTR_KEYS: frozenset[str] = frozenset(_MPN_ATTR_KEYS) | frozenset(_DESC_ATTR_KEYS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +213,7 @@ def _literal_specificity(pattern: str, part_family: str) -> int:
 
 
 def _norm_token(text: str) -> str:
-    return re.sub(r"\s+", " ", str(text or "").strip()).upper()
+    return " ".join(str(text or "").split()).upper()
 
 
 @lru_cache(maxsize=1)
@@ -278,12 +280,16 @@ def _extract_attr_fields(attributes: Mapping[str, Any] | None) -> tuple[str, str
     if not attributes:
         return "", ""
     norm_attrs: dict[str, str] = {}
+    wanted = _WANTED_ATTR_KEYS
+    trans = _ATTR_KEY_STRIP_TRANS
     for key, val in attributes.items():
         if val is None or isinstance(val, (dict, list, tuple)):
             continue
-        nk = re.sub(r"[ _-]", "", str(key)).lower()
+        nk = (key if type(key) is str else str(key)).translate(trans).lower()
+        if nk not in wanted or nk in norm_attrs:
+            continue
         text = str(val).strip()
-        if text and nk not in norm_attrs:
+        if text:
             norm_attrs[nk] = text
     # Also flatten nested JLC "device" attribute dict if present.
     nested_dev = attributes.get("device")
@@ -291,10 +297,14 @@ def _extract_attr_fields(attributes: Mapping[str, Any] | None) -> tuple[str, str
         for key, val in nested_dev.items():
             if val is None or isinstance(val, (dict, list, tuple)):
                 continue
-            nk = re.sub(r"[ _-]", "", str(key)).lower()
+            nk = (key if type(key) is str else str(key)).translate(trans).lower()
+            if nk not in wanted or nk in norm_attrs:
+                continue
             text = str(val).strip()
-            if text and nk not in norm_attrs:
+            if text:
                 norm_attrs[nk] = text
+    if not norm_attrs:
+        return "", ""
     mpn_parts = [norm_attrs[k] for k in _MPN_ATTR_KEYS if k in norm_attrs]
     desc_parts = [norm_attrs[k] for k in _DESC_ATTR_KEYS if k in norm_attrs]
     return " ".join(dict.fromkeys(mpn_parts)), " ".join(dict.fromkeys(desc_parts))
@@ -325,28 +335,48 @@ def _unpack_component_args(
     return refdes, value, mpn, name, footprint, description, attributes
 
 
+def _refdes_class(refdes: str) -> str:
+    """Encode the 3-state refdes rejection class: ``"C"`` (cap), ``"R"`` (resistor), or ``""``."""
+    ref = refdes.strip()
+    if not ref:
+        return ""
+    if _CAP_REF_RE.match(ref):
+        return "C"
+    if _PASSIVE_RC_REF_RE.match(ref):
+        return "R"
+    return ""
+
+
+def _should_reject_by_ref_class(
+    ref_class: str,
+    entry: dict[str, Any],
+    matched_text: str,
+    match_field: str,
+) -> bool:
+    if not ref_class:
+        return False
+    # Guard marking-only alias '662K' against matching a 662kOhm resistor (R*) or cap (C*).
+    if (
+        entry["id"] == "ldo_xc6206_662k"
+        and ref_class in {"C", "R"}
+        and matched_text.strip().upper() == "662K"
+    ):
+        return True
+    # Guard physical capacitors (C*) against matching active ICs via noisy description/footprint.
+    return bool(
+        ref_class == "C"
+        and entry.get("category") in _ACTIVE_IC_CATEGORIES
+        and match_field not in {"mpn"}
+    )
+
+
 def _should_reject_by_refdes(
     refdes: str,
     entry: dict[str, Any],
     matched_text: str,
     match_field: str,
 ) -> bool:
-    ref = refdes.strip()
-    if not ref:
-        return False
-    # Guard marking-only alias '662K' against matching a 662kOhm resistor (R*) or cap (C*).
-    if (
-        entry["id"] == "ldo_xc6206_662k"
-        and _PASSIVE_RC_REF_RE.match(ref)
-        and matched_text.strip().upper() == "662K"
-    ):
-        return True
-    # Guard physical capacitors (C*) against matching active ICs via noisy description/footprint.
-    return bool(
-        _CAP_REF_RE.match(ref)
-        and entry.get("category") in _ACTIVE_IC_CATEGORIES
-        and match_field not in {"mpn"}
-    )
+    return _should_reject_by_ref_class(_refdes_class(refdes), entry, matched_text, match_field)
 
 
 def _confidence_for(match_field: str, is_exact_alias: bool, is_datasheet_verified: bool) -> str:
@@ -387,6 +417,67 @@ def _build_match(
     )
 
 
+@lru_cache(maxsize=4096)
+def _match_catalog_fields(
+    ref_class: str,
+    mpn: str,
+    attr_mpn: str,
+    value: str,
+    name: str,
+    desc: str,
+    footprint: str,
+) -> ComponentSpecMatch | None:
+    candidates: tuple[tuple[str, str], ...] = (
+        ("mpn", mpn),
+        ("attr_mpn", attr_mpn),
+        ("value", value),
+        ("name", name),
+        ("description", desc),
+        ("footprint", footprint),
+    )
+
+    compiled_entries, alias_index = _compiled_catalog()
+
+    for field_name, raw_text in candidates:
+        if not raw_text:
+            continue
+        norm = _norm_token(raw_text)
+
+        # 1. Fast O(1) exact alias match on full field value.
+        exact = alias_index.get(norm)
+        if exact is not None and not _should_reject_by_ref_class(
+            ref_class, exact.entry, raw_text, field_name
+        ):
+            return _build_match(exact, raw_text, field_name, is_exact_alias=True)
+
+        # 2. Compiled regex scan with specificity ranking.
+        best_score: tuple[int, int, int, int, str] | None = None
+        best_tuple: tuple[_CompiledEntry, str, bool] | None = None
+        for item in compiled_entries:
+            m = item.regex.search(raw_text)
+            if not m:
+                continue
+            matched_text = m.group(0)
+            if _should_reject_by_ref_class(ref_class, item.entry, matched_text, field_name):
+                continue
+            is_alias_token = _norm_token(matched_text) in item.aliases_upper
+            score = (
+                1 if is_alias_token else 0,
+                len(matched_text),
+                item.literal_specificity,
+                1 if item.is_datasheet_verified else 0,
+                item.entry["id"],
+            )
+            if best_score is None or score > best_score:
+                best_score = score
+                best_tuple = (item, matched_text, is_alias_token)
+
+        if best_tuple is not None:
+            return _build_match(best_tuple[0], best_tuple[1], field_name, best_tuple[2])
+
+    return None
+
+
 def match_component_spec(
     refdes: str = "",
     value: str = "",
@@ -417,55 +508,18 @@ def match_component_spec(
     attr_mpn, attr_desc = _extract_attr_fields(attributes)
     desc_combined = " ".join(p for p in (description, attr_desc) if p and str(p).strip())
 
-    candidates: list[tuple[str, str]] = [
-        ("mpn", str(mpn or "").strip()),
-        ("attr_mpn", attr_mpn.strip()),
-        ("value", str(value or "").strip()),
-        ("name", str(name or "").strip()),
-        ("description", desc_combined.strip()),
-        ("footprint", str(footprint or "").strip()),
-    ]
-
-    compiled_entries, alias_index = _compiled_catalog()
-
-    for field_name, raw_text in candidates:
-        if not raw_text:
-            continue
-        norm = _norm_token(raw_text)
-
-        # 1. Fast O(1) exact alias match on full field value.
-        exact = alias_index.get(norm)
-        if exact is not None and not _should_reject_by_refdes(
-            refdes, exact.entry, raw_text, field_name
-        ):
-            return _build_match(exact, raw_text, field_name, is_exact_alias=True)
-
-        # 2. Compiled regex scan with specificity ranking.
-        best_score: tuple[int, int, int, int, str] | None = None
-        best_tuple: tuple[_CompiledEntry, str, bool] | None = None
-        for item in compiled_entries:
-            m = item.regex.search(raw_text)
-            if not m:
-                continue
-            matched_text = m.group(0)
-            if _should_reject_by_refdes(refdes, item.entry, matched_text, field_name):
-                continue
-            is_alias_token = _norm_token(matched_text) in item.aliases_upper
-            score = (
-                1 if is_alias_token else 0,
-                len(matched_text),
-                item.literal_specificity,
-                1 if item.is_datasheet_verified else 0,
-                item.entry["id"],
-            )
-            if best_score is None or score > best_score:
-                best_score = score
-                best_tuple = (item, matched_text, is_alias_token)
-
-        if best_tuple is not None:
-            return _build_match(best_tuple[0], best_tuple[1], field_name, best_tuple[2])
-
-    return None
+    cached = _match_catalog_fields(
+        _refdes_class(str(refdes or "")),
+        str(mpn or "").strip(),
+        attr_mpn.strip(),
+        str(value or "").strip(),
+        str(name or "").strip(),
+        desc_combined.strip(),
+        str(footprint or "").strip(),
+    )
+    if cached is None:
+        return None
+    return replace(cached, params=dict(cached.params), thermal=dict(cached.thermal))
 
 
 def lookup_regulator_spec(

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Mapping, Sequence
 
 import numpy as np
+from shapely.geometry import LineString, box
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
@@ -963,8 +965,13 @@ def solve_roi_refined_ir(
             sub_results.append(sub)
 
     coarse_max_drop_mv = coarse_result.max_ir_drop_v * 1.0e3
-    total_dv_corr_mv = sum(r.delta_v_correction_mv for r in sub_results)
-    refined_max_drop_mv = max(coarse_max_drop_mv + total_dv_corr_mv, 0.0)
+    # The local Dirichlet boundaries are anchored to the same coarse solution.
+    # Independent window corrections are not series drops: take the envelope
+    # of retained coarse and replaced fine potentials in that common reference.
+    polarity = -1.0 if coarse_result.reference_voltage_v < 0 else 1.0
+    def max_drop_mv(values):
+        valid = values[np.isfinite(values)]
+        return float(np.max(polarity * (coarse_result.reference_voltage_v - valid), initial=0.) * 1e3)
 
     # Combine fine ROI peak J with coarse cells outside all ROIs.
     outside_mask = coarse_result.active_mask.copy()
@@ -975,6 +982,11 @@ def solve_roi_refined_ir(
         in_y = (ys_c >= r.roi_box.ymin_mm) & (ys_c <= r.roi_box.ymax_mm)
         outside_mask[:, np.ix_(in_y, in_x)[0], np.ix_(in_y, in_x)[1]] = False
 
+    refined_max_drop_mv = max(
+        [max_drop_mv(coarse_result.voltage_v[outside_mask])]
+        + [max_drop_mv(r.fine_result.voltage_v[r.fine_result.active_mask]) for r in sub_results]
+    ) if sub_results else coarse_max_drop_mv
+    total_dv_corr_mv = refined_max_drop_mv - coarse_max_drop_mv
     coarse_out_j = (
         float(np.nanmax(coarse_result.current_density_a_per_mm2[outside_mask]))
         if np.any(outside_mask & np.isfinite(coarse_result.current_density_a_per_mm2))

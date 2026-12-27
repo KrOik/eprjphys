@@ -73,8 +73,21 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
         return True
     pkg_u = canonical_pkg.upper()
     fp_u = footprint.upper()
+    # Guard dimension-form QFN/DFN (e.g. QFN-4x4-EP, DFN-3.3x3.3-EP) against cross-family mismatches
+    # without misparsing body width (4 in 4x4) as a 4-pin count!
+    if re.match(r"^[VWUTMLF]*QFN", pkg_u):
+        if re.search(r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u):
+            return False
+    elif re.match(r"^[PWUT]*DFN", pkg_u):
+        if re.search(r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u):
+            return False
     # Extract major package prefix if present in both (e.g. SOT-23 vs SOT-89, LQFP-48 vs LQFP-64)
-    m_pkg = re.match(r"^(SOT-?23-\d|SOT-?89|SOT-?223|LQFP-?\d+|TQFP-?\d+|QFN-?\d+|DFN-?\d+|SOIC-?\d+|TSSOP-?\d+|MSOP-?\d+|TO-?\d+)", pkg_u)
+    m_pkg = re.match(
+        r"^(SOT-?23-\d|SOT-?89|SOT-?223|LQFP-?\d+|TQFP-?\d+|"
+        r"QFN-?\d+(?!(?:\.\d+)?\s*[xX])|DFN-?\d+(?!(?:\.\d+)?\s*[xX])|"
+        r"SOIC-?\d+|TSSOP-?\d+|MSOP-?\d+|TO-?\d+)",
+        pkg_u,
+    )
     if not m_pkg:
         return True
     token = m_pkg.group(1)
@@ -99,12 +112,12 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
             return False
     elif token.startswith("QFN"):
         pins = re.sub(r"\D+", "", token)
-        m_fp = re.search(r"(?<![A-Z])QFN[-_ ]?(\d+)(?!\s*[xX])", fp_u)
+        m_fp = re.search(r"(?<![A-Z])QFN[-_ ]?(\d+)(?!(?:\.\d+)?\s*[xX])", fp_u)
         if m_fp and m_fp.group(1) != pins:
             return False
     elif token.startswith("DFN"):
         pins = re.sub(r"\D+", "", token)
-        m_fp = re.search(r"(?<![A-Z])DFN[-_ ]?(\d+)(?!\s*[xX])", fp_u)
+        m_fp = re.search(r"(?<![A-Z])DFN[-_ ]?(\d+)(?!(?:\.\d+)?\s*[xX])", fp_u)
         if m_fp and m_fp.group(1) != pins:
             return False
     elif token.startswith("SOIC"):
