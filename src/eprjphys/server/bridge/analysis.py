@@ -376,11 +376,7 @@ def _extract_phase3_request_options(
                 req_sc = {ref: value * scale for ref, value in req_sc.items()}
 
     if req_dev is None and entry.intent.devices:
-        intent_devs = {
-            d.refdes: float(d.dissipation_w)
-            for d in entry.intent.devices
-            if d.refdes and d.dissipation_w is not None and d.dissipation_w > 0.0
-        }
+        intent_devs = entry.intent.device_powers_dict()
         if intent_devs:
             req_dev = intent_devs
     if req_dev_th_ov:
@@ -510,6 +506,7 @@ def _dc_plan(
             rail,
             voltage_v=voltage_v,
             current_a=current_a if req.get("current_a") is not None else None,
+            current_purpose=req.get("current_purpose"),
             sink_currents=options["sink_currents"],
             sink_weights=options["sink_weights"],
             temp_c=temp_c,
@@ -1672,7 +1669,7 @@ def _compute_full_analysis_payload(
             overall["health_level"] = "error"
             overall["overall_summary"] += f"另有 {over_temp_devices} 颗器件预测结温超过上限。"
 
-        normalized = bundle.precheck.get("mode") == "normalized"
+        basis = bundle.precheck.get("current_purpose", "operating")
         loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
         roi_payload = _serialize_optional_solver_result(bundle.roi_result)
         summary_dict: dict[str, Any] = {
@@ -1680,7 +1677,7 @@ def _compute_full_analysis_payload(
             "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps_payload),
             "precheck": bundle.precheck,
             "safe_current_envelope": safe_current,
-            "health_basis": "unit_current_trial" if normalized else "operating",
+            "health_basis": basis,
             "source_refs": sorted(srcs),
             "sink_refs": sorted(snks),
             "voltage_v": _q0(voltage_v, PREC_V),
@@ -1705,7 +1702,7 @@ def _compute_full_analysis_payload(
             "overall_summary": (
                 safe_current["summary_zh"]
                 if safe_current and (
-                    normalized
+                    basis == "unit_current_trial"
                     or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
                 )
                 else overall["overall_summary"]
@@ -1722,6 +1719,9 @@ def _compute_full_analysis_payload(
             "cache_hit": False,
             "worker_isolated": False,
         }
+        if label := bundle.precheck.get("trial_label_zh"):
+            scope = "，温度仅适用于本次试算" if coupled_res is not None else ""
+            summary_dict["overall_summary"] = f"{label}{scope}。{summary_dict['overall_summary']}"
         if skip_board_audits:
             summary_dict["board_audits_deferred"] = True
         if loop_ir_payload is not None:
@@ -1783,7 +1783,8 @@ def _compute_full_analysis_payload(
             summary["health_basis"] == "unit_current_trial"
             or early_envelope.get("decision") in {"exceeds", "allocation_sensitive"}
         ):
-            summary["overall_summary"] = early_envelope["summary_zh"]
+            label = cold.precheck.get("trial_label_zh")
+            summary["overall_summary"] = (f"{label}。" if label else "") + early_envelope["summary_zh"]
         summary["safe_current_envelope"] = early_envelope
         stream.publish("safe_current_envelope", first)
         if coupled:

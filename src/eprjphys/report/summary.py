@@ -1183,7 +1183,49 @@ def translate_bridge_error(
         else:
             code = "SOLVER_ERROR"
 
+    if code in {"INVALID_PARAM", "SOLVER_ERROR"}:
+        if "exceeds max_grid_cells" in low:
+            code = "GRID_LIMIT_EXCEEDED"
+        elif "disconnected or stale hot loop" in low or "disconnected hot loop" in low:
+            code = "STALE_HOT_LOOP"
+        elif "no matching load probe" in low or "no matching source probe" in low:
+            code = "PI_PROBE_MISMATCH"
+        elif "pi ac memory pressure" in low:
+            code = "PI_AC_MEMORY_PRESSURE"
+
+    if code == "GRID_LIMIT_EXCEEDED" and not msg:
+        counts = re.search(r"=(\d+)\s+exceeds max_grid_cells=(\d+)", low)
+        if counts:
+            msg = (
+                f"当前网格共 {counts[1]} 格，超出上限 {counts[2]} 格。"
+                "请增大网格步长后重算。"
+            )
+
     defaults: dict[str, tuple[str, str, list[str], bool]] = {
+        "PI_AC_MEMORY_PRESSURE": (
+            "交流求解可用内存不足",
+            "全回流网矩阵分解所需内存较大。请关闭其他求解任务后重试，或主动增大网格步长。",
+            ["保留当前精度时，请先释放系统内存。"],
+            True,
+        ),
+        "PI_PROBE_MISMATCH": (
+            "测点与电源树不匹配",
+            "所选电源或负载不在这条供电路径中。请核对电源网络、位号和电源树连接。",
+            ["重新选择供电端或直接连接的负载。若修改过 PCB，请同步后重新识别。"],
+            True,
+        ),
+        "GRID_LIMIT_EXCEEDED": (
+            "网格数量超过求解上限",
+            "当前板卡的层数和尺寸使网格超出上限。请增大网格步长后重算。",
+            ["在检查精度中选择更粗的网格，例如将 0.5 mm 改为 1 mm。"],
+            True,
+        ),
+        "STALE_HOT_LOOP": (
+            "高频电流回路不连通或已过期",
+            "高频电流回路断开或电源草稿已过期。请同步 PCB，重新识别并核对开关节点及回流连接。",
+            ["若已更换板卡或修改网络，请同步 PCB 并重新生成供电草稿。"],
+            True,
+        ),
         "NO_OPEN_PROJECT": (
             "尚未打开工程或 PCB",
             "请先在嘉立创 EDA 中打开一个工程并切换到 PCB 页面，然后再进行同步或检查。",

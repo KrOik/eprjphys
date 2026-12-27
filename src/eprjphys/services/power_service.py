@@ -403,17 +403,27 @@ def run_power_resistance(
     )
 
 
+def _thermal_board(board_path: Path, intent_path: Path | None):
+    from eprjphys.core.stackup_presets import apply_stackup_preset
+
+    board = load_board(board_path)
+    intent = load_power_intent(intent_path) if intent_path is not None else None
+    preset = intent.stackup_preset if intent else None
+    if preset and board.stackup_preset != preset:
+        board = apply_stackup_preset(board, preset)
+    return board, intent
+
+
 def run_power_thermal_catalog(
     board_path: Path,
     *,
     intent_path: Path | None = None,
     surface: str = "mcp",
 ) -> dict[str, Any]:
-    """List PCB components with resolved JEDEC 2R thermal specs, 5D status, and power estimates."""
+    """List components, enabled heat inputs, provenance and optional thermal data."""
     from eprjphys.server.thermal_study import thermal_catalog
 
-    board = load_board(board_path)
-    intent = load_power_intent(intent_path) if intent_path is not None else None
+    board, intent = _thermal_board(board_path, intent_path)
     cat = thermal_catalog(board, intent=intent, source_path=board_path)
     payload = {
         "board_name": board.name,
@@ -437,155 +447,41 @@ def run_power_thermal_solve(
     include_fields: bool = False,
     surface: str = "mcp",
 ) -> dict[str, Any]:
-    """Run read-only 2.5D board thermal trial with JEDEC 2R junction models and derating curves."""
-    from eprjphys.core.intent import pick_default_rail
+    """Spread selected heat sources into the board and solve the steady thermal field."""
+    from eprjphys.orchestration.intent_io import resolve_rail_inputs
+    from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
     from eprjphys.server.thermal_study import (
         THERMAL_MESH_MAX_CELLS,
         _resolve_pinout_for_board,
+        thermal_catalog,
         thermal_trial,
     )
     from eprjphys.solvers.mesh_25d import BoardDiscretization
 
-    board = load_board(board_path)
-    intent = load_power_intent(intent_path) if intent_path is not None else None
-    trial_data = dict(data)
-    if "airflow" not in trial_data and trial_data.get("airflow_m_per_s") is not None:
-        trial_data["airflow"] = trial_data.pop("airflow_m_per_s")
-
-    if intent is not None:
-        if "ambient_temp_c" not in data:
-            trial_data["ambient_temp_c"] = intent.ambient_temp_c
-        if intent.thermal_env is not None:
-            te = intent.thermal_env
-            if "convection" not in data and te.convection in {
-                "horizontal",
-                "vertical",
-                "forced",
-                "constant",
-            }:
-                trial_data["convection"] = te.convection
-            eff_mode = str(trial_data.get("convection") or "horizontal").strip().lower()
-            same_or_inherited_mode = "convection" not in data or eff_mode == te.convection
-            if eff_mode == "forced" and same_or_inherited_mode:
-                if "airflow" not in trial_data and te.airflow_m_per_s is not None:
-                    trial_data["airflow"] = te.airflow_m_per_s
-                for key in ("airflow_side", "airflow_char_length_mm"):
-                    if key not in data and getattr(te, key) is not None:
-                        trial_data[key] = getattr(te, key)
-            if eff_mode in {"forced", "constant"} and same_or_inherited_mode:
-                for key in ("h_conv_top_w_per_m2k", "h_conv_bottom_w_per_m2k"):
-                    if key not in data and getattr(te, key) is not None:
-                        trial_data[key] = getattr(te, key)
-            for key in (
-                "radiation",
-                "emissivity",
-                "edge_cooling",
-                "connector_cooling",
-                "small_board_convection",
-            ):
-                if key not in data and getattr(te, key) is not None:
-                    trial_data[key] = getattr(te, key)
-            if (
-                trial_data.get("connector_cooling") is True
-                and "connector_conductance_w_per_k" not in data
-                and te.connector_conductance_w_per_k
-            ):
-                trial_data["connector_conductance_w_per_k"] = dict(te.connector_conductance_w_per_k)
-        if not trial_data.get("devices") and intent.devices:
-            auto_devs: list[dict[str, Any]] = []
-            for d in intent.devices:
-                pw = d.dissipation_w if d.dissipation_w is not None else d.estimated_dissipation_w
-                if pw is None or float(pw) <= 0.0:
-                    continue
-                item: dict[str, Any] = {"refdes": d.refdes, "dissipation_w": float(pw)}
-                for opt_k in (
-                    "package_family",
-                    "layer",
-                    "theta_ja_c_per_w",
-                    "theta_jb_c_per_w",
-                    "theta_jc_c_per_w",
-                    "heatsink_rth_c_per_w",
-                    "tj_max_c",
-                ):
-                    val = getattr(d, opt_k, None)
-                    if val is not None:
-                        item[opt_k] = val
-                if d.footprint_size_mm is not None:
-                    item["footprint_size_mm"] = list(d.footprint_size_mm)
-                auto_devs.append(item)
-            if auto_devs:
-                trial_data["devices"] = auto_devs
-
+    board, intent = _thermal_board(board_path, intent_path)
+    pinout = _resolve_pinout_for_board(board, source_path=board_path)
+    trial_data = thermal_options(
+        data, intent, lambda: thermal_catalog(board, pinout=pinout, intent=intent)
+    )
     dc: dict[str, Any] | None = None
     if trial_data.get("joule") is True:
-        eff_intent = intent or draft_power_intent_from_board(board)
-        explicit_net = str(trial_data.get("net") or "").strip()
-        if explicit_net:
-            net = explicit_net
-            rail = eff_intent.get_rail(net)
-            pad_refs = list(dict.fromkeys(p.refdes for p in board.pads_on_net(net) if p.refdes))
-            sources = list(
-                trial_data.get("source_refs")
-                or (rail.source_refs if rail and rail.source_refs else None)
-                or (pad_refs[:1] if pad_refs else [])
-            )
-            sinks = list(
-                trial_data.get("sink_refs")
-                or (rail.load_refs if rail and rail.load_refs else None)
-                or [r for r in pad_refs if r not in sources]
-            )
-            v_src = float(
-                trial_data.get("voltage_v")
-                or (rail.nominal_voltage_v if rail and rail.nominal_voltage_v else None)
-                or 3.3
-            )
-            i_tot = float(
-                trial_data.get("current_a")
-                or (rail.max_current_a if rail and rail.max_current_a else None)
-                or 1.0
-            )
-        else:
-            def_net, def_srcs, def_snks, def_v, def_i = pick_default_rail(board, eff_intent)
-            net = def_net
-            rail = eff_intent.get_rail(net)
-            sources = list(
-                trial_data.get("source_refs") or (rail.source_refs if rail else None) or def_srcs
-            )
-            sinks = list(
-                trial_data.get("sink_refs") or (rail.load_refs if rail else None) or def_snks
-            )
-            v_src = float(
-                trial_data.get("voltage_v")
-                or (rail.nominal_voltage_v if rail and rail.nominal_voltage_v else None)
-                or def_v
-            )
-            i_tot = float(
-                trial_data.get("current_a")
-                or (rail.max_current_a if rail and rail.max_current_a else None)
-                or def_i
-            )
-        sc = trial_data.get("sink_currents") or (
-            rail.sink_currents if rail and rail.sink_currents else None
+        rail_intent = intent or draft_power_intent_from_board(board)
+        terminals = resolve_rail_inputs(
+            board,
+            intent=rail_intent,
+            net=trial_data["net"],
+            current_a=trial_data["current_a"],
+            voltage_v=trial_data.get("voltage_v"),
+            source_refs=trial_data.get("source_refs"),
+            sink_refs=trial_data.get("sink_refs"),
         )
-        sw = trial_data.get("sink_weights") or (
-            rail.sink_weights if rail and rail.sink_weights else None
-        )
-        dc = {
-            "net": net,
-            "source_refs": sources,
-            "sink_refs": sinks,
-            "v_source": v_src,
-            "total_current_a": i_tot,
-            "sink_currents": sc,
-            "sink_weights": sw,
-        }
+        dc = joule_inputs(board, trial_data, terminals, rail_intent.get_rail(terminals[0]))
 
-    mesh_cap = THERMAL_MESH_MAX_CELLS if trial_data.get("mesh_check") and dc is None else 500_000
+    mesh_cap = THERMAL_MESH_MAX_CELLS if dc is None else 500_000
 
     def _get_grid(pitch: float):
         return BoardDiscretization(board, pitch, max_grid_cells=mesh_cap)
 
-    pinout = _resolve_pinout_for_board(board, source_path=board_path)
     result = thermal_trial(board, trial_data, _get_grid, dc=dc, pinout=pinout)
     out: dict[str, Any] = {"board_name": board.name, **result}
     if not include_fields:

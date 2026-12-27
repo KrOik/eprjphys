@@ -37,6 +37,15 @@ def test_thermal_trial_through_bridge(tmp_path, monkeypatch):
         assert any(d["ref"] == "U1" for d in catalog["components"])
         assert any(p["family"] == "SOT-89" for p in catalog["packages"])
         device = dict(refdes="U1", dissipation_w=0.15, package_family="LQFP-48")
+        status, board_only = post(devices=[device], dx_mm=1)
+        assert status == 200
+        row = board_only["devices"][0]
+        assert row["temperature_kind"] == "board_only"
+        assert row["junction_temp_c"] is board_only["max_junction_temp_c"] is None
+        assert row["margin_c"] is board_only["lowest_tj_margin_c"] is None
+        assert post(devices=[dict(device, heatsink_rth_c_per_w=10)], dx_mm=1)[0] == 400
+        # Exercise the heatsink path with an explicit test model.
+        device.update(theta_jb_c_per_w=26, theta_jc_c_per_w=10, thermal_model_source="fixture")
         status, result = post(devices=[device], dx_mm=1)
         assert status == 200, result
         assert result["device_power_w"] == 0.15
@@ -45,6 +54,7 @@ def test_thermal_trial_through_bridge(tmp_path, monkeypatch):
         assert all(len(f["temp_c"]) == result["nx"] * result["ny"] for f in result["fields"])
         hot = result["devices"][0]
         assert hot["model_kind"] == "2r"
+        assert hot["temperature_kind"] == "junction_2r"
         assert hot["junction_temp_c"] > hot["board_temp_c"] > 25
         assert hot["heat_to_board_w"] + hot["heat_to_top_w"] == pytest.approx(0.15, abs=0.001)
         status, cooled = post(devices=[dict(device, heatsink_rth_c_per_w=10)], dx_mm=1)
@@ -80,7 +90,9 @@ def test_package_fallback_and_empty_junction():
 def test_dc_losses_and_boundary_switches():
     board = _make_board_with_ic_footprints()
     grid = BoardDiscretization(board, 0.5)
-    payload = dict(devices=[dict(refdes="U1", dissipation_w=0.5, tj_max_c=30)])
+    payload = dict(devices=[dict(
+        refdes="U1", dissipation_w=0.5, tj_max_c=30, theta_jb_c_per_w=26, theta_jc_c_per_w=10
+    )])
     dc = dict(net="VDD_3V3", source_refs=["U1"], sink_refs=["Q1"], total_current_a=2)
     base = thermal_trial(board, payload, lambda dx: grid)
     assert base["devices"][0]["over_temp"]
@@ -234,6 +246,21 @@ def _make_compact_usb_probe_board() -> "BoardGeometry":
     )
 
 
+def _probe_2r_sources(ldo_w, mcu_w, **ldo_options):
+    # Fixed synthetic legs keep the 2R and top-sink tests independent of
+    # part recognition. Package names alone are insufficient to request Tj.
+    return [
+        dict(
+            refdes="U4", dissipation_w=ldo_w, package_family="SOT-89",
+            theta_jb_c_per_w=15.2, theta_jc_c_per_w=38.0, **ldo_options,
+        ),
+        dict(
+            refdes="U1", dissipation_w=mcu_w, package_family="LQFP-48",
+            theta_jb_c_per_w=26.0, theta_jc_c_per_w=15.0,
+        ),
+    ]
+
+
 def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance():
     board = _make_compact_usb_probe_board()
 
@@ -253,10 +280,7 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     assert by_ref["USB1"]["role"] == "connector" and by_ref["USB1"]["is_heat_candidate"] is False
 
     # 2. Normal 50 mA debug load (~27-32 C) across 1.0 / 0.5 / 0.25 mm
-    debug_devs = [
-        dict(refdes="U4", dissipation_w=0.085, package_family="SOT-89"),
-        dict(refdes="U1", dissipation_w=0.099, package_family="LQFP-48"),
-    ]
+    debug_devs = _probe_2r_sources(0.085, 0.099)
     debug_runs = [
         thermal_trial(board, dict(connector_cooling=True, devices=debug_devs, dx_mm=dx), lambda d: BoardDiscretization(board, d))
         for dx in (1.0, 0.5, 0.25)
@@ -273,10 +297,7 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
         assert r["ambient_heat_w"] == pytest.approx(r["device_power_w"], abs=1e-4)
 
     # 3. Compare full 300 mA stress to the lighter load at each pitch.
-    stress_devs = [
-        dict(refdes="U4", dissipation_w=0.510, package_family="SOT-89"),
-        dict(refdes="U1", dissipation_w=0.150, package_family="LQFP-48"),
-    ]
+    stress_devs = _probe_2r_sources(0.510, 0.150)
     stress_runs = [
         thermal_trial(board, dict(connector_cooling=True, devices=stress_devs, dx_mm=dx), lambda d: BoardDiscretization(board, d))
         for dx in (1.0, 0.5, 0.25)
@@ -315,10 +336,7 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
     grid_fn = lambda d: BoardDiscretization(board, d)
     stress = dict(
         board_end_cooling=True, dx_mm=0.5,
-        devices=[
-            dict(refdes="U4", dissipation_w=0.510, package_family="SOT-89"),
-            dict(refdes="U1", dissipation_w=0.150, package_family="LQFP-48"),
-        ],
+        devices=_probe_2r_sources(0.510, 0.150),
     )
     base = thermal_trial(board, stress, grid_fn)
 
@@ -339,15 +357,7 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
         board,
         dict(
             board_end_cooling=True, dx_mm=0.5,
-            devices=[
-                dict(
-                    refdes="U4",
-                    dissipation_w=0.510,
-                    package_family="SOT-89",
-                    heatsink_rth_c_per_w=10.0,
-                ),
-                dict(refdes="U1", dissipation_w=0.150, package_family="LQFP-48"),
-            ],
+            devices=_probe_2r_sources(0.510, 0.150, heatsink_rth_c_per_w=10.0),
         ),
         grid_fn,
     )
@@ -550,6 +560,8 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
                 "U1": {
                     "dissipation_w": 1.2,
                     "package_family": "LQFP-48",
+                    "theta_jb_c_per_w": 26.0,
+                    "theta_jc_c_per_w": 10.0,
                     "tj_max_c": 45.0,
                 }
             },
@@ -615,6 +627,8 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
                 "U1": {
                     "dissipation_w": 5.0,
                     "package_family": "LQFP-48",
+                    "theta_jb_c_per_w": 26.0,
+                    "theta_jc_c_per_w": 10.0,
                     "tj_max_c": 45.0,
                 }
             },

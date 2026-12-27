@@ -15,6 +15,7 @@
     <label id="thAutoSolveWrap" title="合并连续修改后重新求解。耗时较长时自动暂停，可手动重新开启。"><input id="thAutoSolve" type="checkbox" checked> 自动重算</label>
     <select id="thPitch" aria-label="热网格"><option value="1">1 mm</option><option value="0.5" selected>0.5 mm</option><option value="0.25">0.25 mm</option></select>
     <button class="btn btn-xs" id="thBaseline" type="button" disabled title="将当前热检结果固定为对比基准，修改风冷、散热片或功耗后对比 ΔTb、ΔTj 与 Δ裕量">设为基准</button>
+    <button class="btn btn-xs" id="thCompareAir" type="button" disabled title="保留当前基准，切换对流方式并重新计算。若未设基准，将当前结果设为基准。">对比风冷</button>
     <button class="btn btn-xs" id="thMetricsFold" type="button" aria-expanded="true" title="收起或展开顶部热检指标栏">指标 ▴</button>
     <button class="btn btn-primary btn-xs" id="thSolve" type="button">▶ 快速热检</button>
     <button class="btn btn-xs" id="thCancel" type="button" hidden title="中止当前热检求解">取消</button>
@@ -91,20 +92,22 @@
         </div>
         <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
         <div id="thDC" hidden>
-          <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热负载电流"> A</label>
+          <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热实际工作电流" placeholder="工作电流"> A</label>
+          <small id="thCurrentSource"></small>
+          <button class="btn btn-xs" type="button" id="thUseSuggested" hidden>采用估算电流</button>
           <small id="thPorts"></small>
-          <small>网络电流仅用于计算铜损。器件负载请在上方单独填写。</small>
+          <small>此处工作电流仅用于铜损。器件耗散功率单独填写，铜路压力测试电流和额定限值均不自动代入。</small>
         </div>
       </div>
       <div class="th-part" id="thBalance" hidden></div>
       <div class="th-part">
         <button class="btn btn-xs" type="button" id="thApply">将启用项带回「供电与负载」</button>
-        <small>仅更新草稿中的功耗、封装和热参数。输出电流仅用于本次热检。</small>
+        <small>带回功耗、依据和已启用的高级热参数。输入的电流仅用于本次试算。</small>
       </div>
     </aside>
     <section id="thRank">
       <div class="th-heading">
-        <button type="button" data-table="rank">结温排行</button>
+        <button type="button" data-table="rank">温度排行</button>
         <button type="button" data-table="cooling">散热措施</button>
         <button type="button" data-table="derating">热降额/降频</button>
         <span id="thResistanceStatus" role="status" aria-live="polite"></span>

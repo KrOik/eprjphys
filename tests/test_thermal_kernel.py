@@ -279,5 +279,6 @@ def test_operator_invalidates_on_copper_stackup_pitch_and_contact(monkeypatch):
     run(_payload() | {"dx_mm": 0.75})
     other = _payload()
     other["devices"][0]["theta_jb_c_per_w"] = 13.0
+    other["devices"][0]["theta_jc_c_per_w"] = 10.0
     run(other)
     assert len(builds) == 5

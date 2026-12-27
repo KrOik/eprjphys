@@ -210,6 +210,9 @@ def test_surface_pad_flux_and_self_resistance_use_secondary_nodes(mixed):
         rhs[0] = 0.002
     matrix = model._last_converged_matrix
     expected = 25 + unit @ spsolve(matrix, rhs)
+    assert result.peak_temp_c == pytest.approx(25 + np.max(spsolve(matrix, rhs)))
+    assert result.peak_temp_c == pytest.approx(result.peak_map_c.max())
+    assert result.peak_temp_c >= expected
     device = next(d for d in result.device_results if d.refdes == "U")
     assert device.board_temp_c == pytest.approx(expected)
     assert device.heat_to_board_w == pytest.approx(0.003)

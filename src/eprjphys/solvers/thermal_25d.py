@@ -61,6 +61,7 @@ from eprjphys.solvers.thermal_linear import (
     GridFactor,
     amg_block_preconditioner,
     direct_fits,
+    port_panel_width,
     solve_panel,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_barrel_area_m2
@@ -392,6 +393,9 @@ class HeatSourceSpec:
     leadframe_kt_w_per_k: float = 0.0  # Legacy metadata only.
     # JSON-safe geometry in board coordinates (mm), separate from the display/body box.
     contact_wkb_hex: str | None = None
+    # Trial contacts may already be clipped exactly to board edges/cutouts.
+    contact_clipped_to_board: bool = False
+    uniform_component_area: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,7 +406,7 @@ class DeviceThermalResult:
     layer: str
     power_w: float
     board_temp_c: float
-    junction_temp_c: float
+    junction_temp_c: float | None
     tj_max_c: float | None
     margin_c: float | None
     over_temp: bool
@@ -458,6 +462,11 @@ class Thermal25DResult:
     boundary_converged: bool = False
     mean_h_conv_top_w_per_m2k: float = 0.0
     mean_h_conv_bottom_w_per_m2k: float = 0.0
+    face_convection_heat_w: float = 0.0
+    face_radiation_heat_w: float = 0.0
+    # The primary node drives electrical feedback. On split foil the
+    # hottest fragment in each cell is tracked separately for the heatmap.
+    peak_map_c: np.ndarray | None = None
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -488,6 +497,7 @@ class TransientThermal25DResult:
     total_heat_capacity_j_per_k: float
     final_result: Thermal25DResult
     snapshots: list[Thermal25DResult] = field(default_factory=list)
+    device_board_temps_c: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -790,14 +800,38 @@ def _via_contact_nodes(node_ids, graph, start, row, col, points):
     cells = row * node_ids.shape[1] + col
     lo = np.searchsorted(graph.secondary_cells, cells)
     hi = np.searchsorted(graph.secondary_cells, cells, side="right")
-    for i in np.flatnonzero(hi > lo):
-        a, b = lo[i], hi[i]
-        point = shapely.Point(points[i])
-        distances = shapely.distance(graph.secondary_parts[a:b], point)
-        j = int(np.argmin(distances))
-        if distances[j] < graph.primary_parts[a].distance(point):
-            nodes[i] = start + a + j
+    split = np.flatnonzero(hi > lo)
+    if not split.size:
+        return nodes
+    # Only compare an arc to fragments in its own cut cell. Vectorizing the
+    # nearest-piece search keeps a board with thousands of plated holes from
+    # doing an independent GEOS call per arc and copper layer.
+    count = hi[split] - lo[split]
+    idx = np.repeat(np.arange(len(split)), count)
+    offset = np.cumsum(count) - count
+    parts = lo[split][idx] + np.arange(len(idx)) - offset[idx]
+    probes = shapely.points(points[split])
+    distances = shapely.distance(graph.secondary_parts[parts], probes[idx])
+    primary = shapely.distance(graph.primary_parts[lo[split]], probes)
+    shortest = np.minimum.reduceat(distances, offset)
+    # Stable ties retain the primary, then the first secondary fragment.
+    contenders = np.where(distances == shortest[idx], parts, len(graph.secondary_cells))
+    nearest = np.minimum.reduceat(contenders, offset)
+    hit = shortest < primary
+    nodes[split[hit]] = start + nearest[hit]
     return nodes
+
+
+def _contact_intersection_areas(parts, contact):
+    """Area of each split fragment in contact with a possibly large pad array."""
+    if contact.geom_type != "MultiPolygon" or len(contact.geoms) < 16:
+        return shapely.area(shapely.intersection(parts, contact))
+    # A MultiPolygon has disjoint interiors. Intersect each candidate pair
+    # independently instead of overlaying the entire BGA for every fragment.
+    lands = shapely.get_parts(contact)
+    owner, land = shapely.STRtree(lands).query(parts)
+    areas = shapely.area(shapely.intersection(parts[owner], lands[land]))
+    return np.bincount(owner, weights=areas, minlength=len(parts))
 
 
 def _extract_thermal_hotspots(
@@ -1219,6 +1253,7 @@ def extract_device_heat_sources_from_board(
     device_powers: Mapping[str, float] | None = None,
     default_pad_margin_mm: float = 0.5,
     default_body_size_mm: tuple[float, float] = (3.0, 3.0),
+    component_area_refs: frozenset[str] = frozenset(),
 ) -> list[HeatSourceSpec]:
     """Map component power dissipations (from `PowerIntent.devices` and/or `device_powers`)
     to board copper `HeatSourceSpec` regions using component pad bboxes or placements.
@@ -1246,9 +1281,10 @@ def extract_device_heat_sources_from_board(
         for dev in intent.devices:
             if not isinstance(dev, DevicePowerIntent):
                 continue
-            if dev.dissipation_w is None or float(dev.dissipation_w) <= 0.0:
+            selected = dev.selected_dissipation_w
+            if selected is None or float(selected) <= 0.0:
                 continue
-            merged[dev.refdes] = (float(dev.dissipation_w), dev)
+            merged[dev.refdes] = (float(selected), dev)
 
     if device_powers:
         for ref, raw_p in device_powers.items():
@@ -1363,6 +1399,17 @@ def extract_device_heat_sources_from_board(
             theta_ja = None
             heatsink_rth = None
             tj_max = None
+        elif (
+            resolved is not None and resolved.thermal_model_status == "theta_ja_only_no_2r"
+            and (theta_jb is None or theta_jc is None)
+        ):
+            # Preserve the published limit as metadata even though there is
+            # no junction to evaluate against that limit.
+            theta_jb = theta_jc = heatsink_rth = None
+            if tj_max is None:
+                tj_max = resolved.tj_max_c
+            if theta_ja is None:
+                theta_ja = resolved.theta_ja_c_per_w
         elif is_passive_body:
             # V3: passives/connectors NEVER fabricate 2R or tj_max from templates.
             if theta_ja is None and resolved is not None and resolved.theta_ja_c_per_w is not None:
@@ -1432,6 +1479,11 @@ def extract_device_heat_sources_from_board(
             h_pkg_mm = min(1.5, 0.35 * math.sqrt(max(bl_mm * bw_mm, 1.0)))
             body_area_mm2 = float(bl_mm * bw_mm + 2.0 * (bl_mm + bw_mm) * h_pkg_mm)
 
+        block = refdes in component_area_refs
+        block_contact = None
+        footprint_pads = [
+            p for p in layer_pads if not _is_mechanical_only_pad(p) and not p.is_footprint_via
+        ] if block else ref_pads
         if fp_size is not None and fp_size[0] > 0.0 and fp_size[1] > 0.0:
             if comp is not None:
                 cx, cy = float(comp.x_mm), float(comp.y_mm)
@@ -1446,10 +1498,10 @@ def extract_device_heat_sources_from_board(
             )
             if body_area_mm2 is None:
                 body_area_mm2 = float(fp_size[0]) * float(fp_size[1])
-        elif ref_pads:
+        elif footprint_pads:
             pad_xs: list[float] = []
             pad_ys: list[float] = []
-            for p in ref_pads:
+            for p in footprint_pads:
                 c_polys = getattr(p, "copper_polygons", ()) or ()
                 used_poly = False
                 for cp in c_polys:
@@ -1461,11 +1513,26 @@ def extract_device_heat_sources_from_board(
                 if not used_poly:
                     hw = 0.5 * max(float(p.width_mm), 0.0)
                     hh = 0.5 * max(float(p.height_mm), 0.0)
-                    pad_xs.extend((float(p.x_mm) - hw, float(p.x_mm) + hw))
-                    pad_ys.extend((float(p.y_mm) - hh, float(p.y_mm) + hh))
+                    pad_xs.extend((p.x_mm - hw, p.x_mm + hw, p.x_mm + hw, p.x_mm - hw))
+                    pad_ys.extend((p.y_mm - hh, p.y_mm - hh, p.y_mm + hh, p.y_mm + hh))
             minx, maxx = min(pad_xs), max(pad_xs)
             miny, maxy = min(pad_ys), max(pad_ys)
-            if template is not None:
+            if block and comp is not None and abs(comp.angle_deg % 90) > 1.e-8:
+                # Project the actual face lands into the placement frame.
+                # A board-axis envelope spreads a diagonal package over its
+                # empty corners and can nearly double the footprint area.
+                angle = math.radians(comp.angle_deg)
+                cos_a, sin_a = math.cos(angle), math.sin(angle)
+                axes = np.array([[cos_a, -sin_a], [sin_a, cos_a]])
+                local = np.column_stack((pad_xs, pad_ys)) @ axes
+                left, bottom = local.min(axis=0)
+                right, top = local.max(axis=0)
+                box_points = np.array([
+                    [left, bottom], [right, bottom], [right, top], [left, top]
+                ])
+                block_contact = Polygon(box_points @ axes.T)
+                minx, miny, maxx, maxy = block_contact.bounds
+            if not block and template is not None:
                 b0, b1 = float(template.body_size_mm[0]), float(template.body_size_mm[1])
                 b_long, b_short = max(b0, b1), min(b0, b1)
                 p_cx = [float(p.x_mm) for p in ref_pads]
@@ -1502,6 +1569,13 @@ def extract_device_heat_sources_from_board(
             epad_h = max(float(epad_pad.height_mm), 0.1)
             epad_region = (float(epad_pad.x_mm), float(epad_pad.y_mm), epad_w, epad_h)
 
+        if block:
+            # A prescribed board heat block has no junction or top path,
+            # even when the package name happens to match a 2R template.
+            theta_jb = theta_jc = theta_ja = heatsink_rth = epad_region = None
+            contact_wkb = block_contact.wkb_hex if block_contact is not None else None
+        else:
+            contact_wkb = _pad_contact_wkb_hex(layer_pads, epad_pad)
         sources.append(
             HeatSourceSpec(
                 name=refdes,
@@ -1516,7 +1590,8 @@ def extract_device_heat_sources_from_board(
                 epad_region=epad_region,
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
                 jesd51_footprint_coupling=theta_jb is not None,
-                contact_wkb_hex=_pad_contact_wkb_hex(layer_pads, epad_pad),
+                contact_wkb_hex=contact_wkb,
+                uniform_component_area=block,
             )
         )
 
@@ -1564,6 +1639,7 @@ def _normalize_overlap_area(
         m_tot = float(masked.sum())
         if m_tot > 0.0:
             return masked / m_tot
+        return np.zeros_like(area, dtype=np.float64)
     return area / tot
 
 
@@ -1607,6 +1683,12 @@ def _region_overlap_weights(
 
     if isinstance(region, BaseGeometry) and not region.is_empty:
         if float(region.area) > 0.0:
+            if region.geom_type == "MultiPolygon" and len(region.geoms) >= 16:
+                # Reuse the exact polygon integral used for the copper foil.
+                # Summing contour segments is linear in the number of pads.
+                area = _polygon_cell_areas(region, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+                area[area < 1e-12] = 0.0
+                return _normalize_overlap_area(area, board_area_fraction)
             minx, miny, maxx, maxy = (float(v) for v in region.bounds)
             x_lo = x_coords_mm - 0.5 * dx_mm
             x_hi = x_coords_mm + 0.5 * dx_mm
@@ -1847,6 +1929,25 @@ class CachedThermalModel:
         self.thermal_resistance_matrix = None
         self._last_converged_matrix = None
 
+    def _build_amg(self, matrix):
+        import pyamg
+
+        # Split foil has strong in-plane paths and much weaker interlayer
+        # paths. Retain more of the latter in the interpolation graph on
+        # large laminates. This changes only M, never the physical A or b.
+        options = {}
+        if matrix.shape[0] >= 200_000 and len(self.sec_all_nodes):
+            options = dict(strength=("classical", {"theta": 0.04}), max_coarse=128,
+                           coarse_solver="splu")
+        self._amg_hierarchy = pyamg.ruge_stuben_solver(
+            matrix.tocsr(),
+            presmoother=("gauss_seidel", {"sweep": "forward"}),
+            postsmoother=("gauss_seidel", {"sweep": "backward"}),
+            **options,
+        )
+        self._amg_precond = self._amg_hierarchy.aspreconditioner(cycle="V")
+        self._amg_shape = matrix.shape
+
     def _solve_spd(
         self,
         matrix: csr_matrix,
@@ -1938,14 +2039,7 @@ class CachedThermalModel:
                 # the V-cycle symmetric for CG. Avoid two symmetric sweeps
                 # per level. Rebuild with the conservative defaults on failure.
                 if self._amg_precond is None or self._amg_shape != matrix.shape:
-                    ml = pyamg.ruge_stuben_solver(
-                        matrix.tocsr(),
-                        presmoother=("gauss_seidel", {"sweep": "forward"}),
-                        postsmoother=("gauss_seidel", {"sweep": "backward"}),
-                    )
-                    self._amg_hierarchy = ml
-                    self._amg_precond = ml.aspreconditioner(cycle="V")
-                    self._amg_shape = matrix.shape
+                    self._build_amg(matrix)
                 sol, info = _scipy_cg(
                     matrix,
                     rhs_arr,
@@ -2158,7 +2252,8 @@ class CachedThermalModel:
                     char_len_override = max(area_tot / perim_tot, 1.0e-4)
 
         if a_board is not None:
-            a_cond = np.maximum(a_board, 1.0e-3)
+            # No dielectric bridge across a slot or outside the outline.
+            a_cond = a_board
             kt_xy *= a_cond[None, :, :]
         else:
             a_cond = None
@@ -2193,7 +2288,10 @@ class CachedThermalModel:
             if src.contact_wkb_hex is not None:
                 contact = shapely.from_wkb(src.contact_wkb_hex)
             # Heat reaches other layers via board conductances and plated holes.
-            weights = _region_overlap_weights(contact, x_arr, y_arr, dx_mm, dy_mm, a_board)
+            weights = _region_overlap_weights(
+                contact, x_arr, y_arr, dx_mm, dy_mm,
+                None if src.contact_clipped_to_board else a_board,
+            )
             hit_r, hit_c = np.nonzero(weights > 0.0)
             if len(hit_r) == 0:
                 raise ValueError(
@@ -2213,21 +2311,25 @@ class CachedThermalModel:
                 selected = np.flatnonzero(np.isin(split_ids, cell_ids))
                 if selected.size:
                     pos = np.searchsorted(cell_ids, split_ids[selected])
-                    secondary = shapely.area(
-                        shapely.intersection(graph.secondary_parts[selected], contact)
-                    )
-                    primary = shapely.area(
-                        shapely.intersection(graph.primary_parts[selected], contact)
-                    )
+                    secondary = _contact_intersection_areas(graph.secondary_parts[selected], contact)
                     total = np.zeros(len(cell_ids))
-                    total[pos] = primary
-                    np.add.at(total, pos, secondary)
+                    if src.uniform_component_area:
+                        # A heat block covers solder mask and substrate as well
+                        # as copper. Uncovered area stays on the dielectric grid.
+                        total[:] = cell_weights * contact.area
+                    else:
+                        total[pos] = _contact_intersection_areas(
+                            graph.primary_parts[selected], contact
+                        )
+                        np.add.at(total, pos, secondary)
                     hits = secondary > 0
                     shares = cell_weights[pos[hits]] * secondary[hits] / total[pos[hits]]
                     np.subtract.at(cell_weights, pos[hits], shares)
+                    np.maximum(cell_weights, 0.0, out=cell_weights)
                     contact_nodes = np.r_[cell_ids, fragment_start[l_i] + selected[hits]]
                     cell_ids = np.r_[cell_ids, split_ids[selected[hits]]]
                     cell_weights = np.r_[cell_weights, shares]
+                    cell_weights /= cell_weights.sum()
 
             if src.theta_jb_c_per_w is not None:
                 theta_jb = float(src.theta_jb_c_per_w)
@@ -2383,7 +2485,7 @@ class CachedThermalModel:
                     w_a = np.where(np.isin(cells_a, both_cells), 0.5 * fa, fa) if len(both_cells) else fa
                     ra, cca = np.divmod(cells_a, nx)
                     if a_cond is not None:
-                        w_a = w_a / np.maximum(a_cond[ra, cca], 1.0e-3)
+                        w_a = w_a / np.maximum(a_cond[ra, cca], 1.0e-12)
                     gb_val = w_a * g_z_base[gap_i, ra, cca]
                     keep = gb_val > 0.0
                     if np.any(keep):
@@ -2395,7 +2497,7 @@ class CachedThermalModel:
                     w_b = np.where(np.isin(cells_b, both_cells), 0.5 * fb, fb) if len(both_cells) else fb
                     rb, ccb = np.divmod(cells_b, nx)
                     if a_cond is not None:
-                        w_b = w_b / np.maximum(a_cond[rb, ccb], 1.0e-3)
+                        w_b = w_b / np.maximum(a_cond[rb, ccb], 1.0e-12)
                     gb_val = w_b * g_z_base[gap_i, rb, ccb]
                     keep = gb_val > 0.0
                     if np.any(keep):
@@ -2408,7 +2510,10 @@ class CachedThermalModel:
             xe = x_arr[0] + (np.arange(nx + 1) - 0.5) * dx_mm
             ye = y_arr[0] + (np.arange(ny + 1) - 0.5) * dy_mm
 
-            for raw_via in thermal_vias:
+            via_arcs = {}
+            for via_no, raw_via in enumerate(thermal_vias):
+                if via_no % 256 == 0:
+                    check_solver_cancelled()
                 tvia = _coerce_thermal_via(raw_via)
                 if not math.isfinite(tvia.drill_mm) or tvia.drill_mm <= 0.0:
                     continue
@@ -2435,14 +2540,21 @@ class CachedThermalModel:
                 length_sum = float(length.sum())
                 if not math.isfinite(length_sum) or length_sum <= 0.0:
                     continue
-                weights = length / length_sum
+                via_arcs.setdefault((i_lo, i_hi), []).append(
+                    (vr, vc, points, (length / length_sum) * ka_via)
+                )
+            for (i_lo, i_hi), arcs in via_arcs.items():
+                # Group only identical physical spans. Blind and buried vias
+                # never extend into the through-hole group by association.
+                vr, vc, points, ka_arc = (np.concatenate(a) for a in zip(*arcs, strict=True))
                 previous = None
                 for i in range(i_lo, i_hi + 1):
+                    check_solver_cancelled()
                     nodes = _via_contact_nodes(
                         node_id[i], foil.get(i), fragment_start.get(i), vr, vc, points
                     )
                     if previous is not None:
-                        conductance = weights * (ka_via * inv_dz_m[i - 1])
+                        conductance = ka_arc * inv_dz_m[i - 1]
                         regular = (previous < n_grid) & (nodes < n_grid)
                         np.add.at(
                             g_z_grid[i - 1], (vr[regular], vc[regular]), conductance[regular]
@@ -2452,6 +2564,7 @@ class CachedThermalModel:
                             wall_v.append(nodes[~regular])
                             wall_g.append(conductance[~regular])
                     previous = nodes
+            del via_arcs
 
             u_z = node_id[:-1, :, :].ravel()
             v_z = node_id[1:, :, :].ravel()
@@ -2546,10 +2659,16 @@ class CachedThermalModel:
             if a_cond is not None
             else np.full((ny, nx), cell_area_m2, dtype=np.float64)
         )
-        grid_vol_cu = f_cu * t_cu[:, None, None] * a_cap_m2[None, :, :]
+        # Rasterized physical foil is already clipped to the laminate. Its
+        # coverage is relative to the whole cell, including at a board edge.
+        foil_area_m2 = f_cu * a_cap_m2[None, :, :]
+        for i in foil:
+            foil_area_m2[i] = np.minimum(f_cu[i] * cell_area_m2, a_cap_m2)
+        grid_vol_cu = foil_area_m2 * t_cu[:, None, None]
+        del foil_area_m2
         grid_vol_fr4 = (
-            (1.0 - f_cu) * t_cu[:, None, None] + t_diel_share[:, None, None]
-        ) * a_cap_m2[None, :, :]
+            (t_cu + t_diel_share)[:, None, None] * a_cap_m2[None, :, :] - grid_vol_cu
+        )
         node_vol_cu_m3 = np.zeros(n_total, dtype=np.float64)
         node_vol_fr4_m3 = np.zeros(n_total, dtype=np.float64)
         node_vol_cu_m3[:n_grid] = grid_vol_cu.ravel()
@@ -2614,6 +2733,11 @@ class CachedThermalModel:
 
         base_diag, off_rows, off_cols, off_vals = branch_terms(n_total, all_u, all_v, all_g)
         del all_u, all_v, all_g
+        if a_board is not None:
+            # Keep the rectangular indexing required by IR and the renderer.
+            # Empty, disconnected rows obey ΔT=0 and exchange no heat.
+            base_grid = base_diag[:n_grid].reshape(n_layers, ny, nx)
+            base_grid[(a_board[None, :, :] == 0) & (base_grid == 0)] = 1.0
         diag_idx = np.arange(n_total, dtype=np.int32)
 
         min_sep = (
@@ -2753,6 +2877,8 @@ class CachedThermalModel:
                     raise ValueError("Invalid clamp dimensions")
                 t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
                 mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
+                if self.board_area_fraction is not None:
+                    mask &= self.board_area_fraction > 0
                 ids = np.flatnonzero(np.tile(mask.ravel(), self.n_layers))
                 if not len(ids) or fixed[ids].any():
                     raise ValueError("Empty or overlapping clamp strips")
@@ -2945,11 +3071,14 @@ class CachedThermalModel:
 
         warm_started = bool(np.any(delta_t_flat))
         projected = _refinement and warm_started and self.n_total > 125_000
+        large_steady = self.n_total >= 200_000 and _cap_over_dt is None
+        damp_natural = projected or (large_steady and temp_dep_conv)
+        face_radiation_heat_w = 0.0
         last_used_rtol = math.inf
         prev_diag: np.ndarray | None = None
         for rad_step in range(1, n_rad_loops + 1):
             check_solver_cancelled()
-            prior_case = case_temp_c.copy() if projected else None
+            prior_case = case_temp_c.copy() if damp_natural else None
             rad_iters = rad_step
             diag = (
                 self.base_diag + self.board_sink_diag
@@ -3201,7 +3330,7 @@ class CachedThermalModel:
             if (
                 nonlinear_bc
                 and self.n_total >= 40_000
-                and (not warm_started or projected)
+                and (not warm_started or projected or large_steady)
                 and rad_step < n_rad_loops
                 and _cap_over_dt is None
             ):
@@ -3253,6 +3382,25 @@ class CachedThermalModel:
             g_bot_solved = g_bot
             g_sec_top_solved = g_sec_top
             g_sec_bot_solved = g_sec_bot
+            if mats.include_radiation:
+                # Convection and radiation share the outer surface after any
+                # series coating/substrate. Split the actual solved flux there.
+                def radiant_flux(g, rise, hr, hc):
+                    return float(np.sum(g * rise * hr / np.maximum(hr + hc, 1e-30)))
+
+                face_radiation_heat_w = radiant_flux(
+                    h_top, temp_c[0] - self.ambient_temp_c, h_rad_top, h_conv_top
+                ) + radiant_flux(
+                    g_bot, temp_c[-1] - self.ambient_temp_c, h_rad_bot, h_conv_bot
+                )
+                if len(self.sec_top_nodes):
+                    face_radiation_heat_w += radiant_flux(
+                        g_sec_top, delta_t_flat[self.sec_top_nodes], hr_st, hc_st
+                    )
+                if len(self.sec_bot_nodes):
+                    face_radiation_heat_w += radiant_flux(
+                        g_sec_bot, delta_t_flat[self.sec_bot_nodes], hr_sb, hc_sb
+                    )
             g_edge_top_solved = g_edge_top_last
             g_edge_bot_solved = g_edge_bot_last
             g_top_solved = g_top_arr.copy()
@@ -3281,7 +3429,7 @@ class CachedThermalModel:
                 max_diff <= rad_tol_c and last_used_rtol <= self._spd_solver.rtol
             ):
                 break
-            if projected and self.n_layers > 1 and 2 <= rad_step < min(6, n_rad_loops):
+            if damp_natural and self.n_layers > 1 and 2 <= rad_step < min(6, n_rad_loops):
                 # Damp oscillation of the natural-convection fixed point. Only
                 # mix the *next guess*, never the returned solution or its
                 # stopping test. The diagonal certificate needs an exact iterate.
@@ -3331,21 +3479,18 @@ class CachedThermalModel:
             eff_s_p = surf.power_w * p_scale
             contact_t = self.ambient_temp_c + delta_t_flat[surf.contact_nodes]
             t_board_eff = float(np.sum(surf.cell_weights * contact_t))
-            # A surface source has no junction node. Keep the numeric board-temperature
-            # proxy for compatibility. A reference theta_JA cannot determine psi_JB.
-            t_j = t_board_eff
-            margin_c = (surf.tj_max_c - t_j) if surf.tj_max_c is not None else None
-            over_temp = bool(surf.tj_max_c is not None and t_j > surf.tj_max_c)
+            # No junction node exists. Neither a case limit nor theta_JA from
+            # a reference board permits comparing a pad temperature with Tj,max.
             device_results.append(
                 DeviceThermalResult(
                     refdes=surf.refdes,
                     layer=surf.layer,
                     power_w=eff_s_p,
                     board_temp_c=t_board_eff,
-                    junction_temp_c=t_j,
+                    junction_temp_c=None,
                     tj_max_c=surf.tj_max_c,
-                    margin_c=margin_c,
-                    over_temp=over_temp,
+                    margin_c=None,
+                    over_temp=False,
                     heat_to_board_w=eff_s_p,
                     heat_to_top_w=0.0,
                     heat_to_board_ratio=1.0,
@@ -3360,6 +3505,11 @@ class CachedThermalModel:
             self._last_converged_matrix = matrix_solved
             self._last_converged_free = free
             self._last_converged_clamped = bool(clamp_ids)
+            self._single_port_w = (
+                p_scale * self.port_power_w[0]
+                if len(self.port_refs) == 1 and not clamp_ids and joule_power_map_w is None
+                else 0.0
+            )
         self._last_delta_t_flat = delta_t_flat
         if self.board_area_fraction is not None and np.any(self.board_area_fraction > 0.0):
             on_b = self.board_area_fraction > 0.0
@@ -3371,13 +3521,20 @@ class CachedThermalModel:
         self._last_min_h_eff_w_per_m2k = max(min(ht_min, hb_min), 1.0e-3)
 
         temp_rise_c = temp_c - self.ambient_temp_c
+        peak_map = temp_c
+        if len(self.sec_all_nodes):
+            peak_map = temp_c.copy()
+            np.maximum.at(
+                peak_map.reshape(self.n_layers, -1),
+                (self.sec_all_layers, self.sec_all_cells),
+                self.ambient_temp_c + delta_t_flat[self.sec_all_nodes],
+            )
         if self.board_area_fraction is not None and np.any(self.board_area_fraction > 0.0):
             on_board = self.board_area_fraction > 0.0
-            peak_temp_c = float(np.max(temp_c[:, on_board]))
-            peak_temp_rise_c = float(np.max(temp_rise_c[:, on_board]))
+            peak_temp_c = float(np.max(peak_map[:, on_board]))
         else:
-            peak_temp_c = float(np.max(temp_c))
-            peak_temp_rise_c = float(np.max(temp_rise_c))
+            peak_temp_c = float(np.max(peak_map))
+        peak_temp_rise_c = peak_temp_c - self.ambient_temp_c
         if self.board_area_fraction is not None and float(self.board_area_fraction.sum()) > 0.0:
             w_mean = self.board_area_fraction[None, :, :]
             mean_temp_c = float(np.sum(temp_c * w_mean) / (self.n_layers * float(w_mean.sum())))
@@ -3391,7 +3548,7 @@ class CachedThermalModel:
             y_coords_mm=self.y_coords_mm,
             dx_mm=self.dx_mm,
             dy_mm=self.dy_mm,
-            temperature_c=temp_c,
+            temperature_c=peak_map,
             ambient_temp_c=self.ambient_temp_c,
             power_map_w=out_power_map_w,
             top_n=eff_top_n,
@@ -3420,13 +3577,10 @@ class CachedThermalModel:
             else 0.0
         )
         top_package_heat_w = float(np.sum(g_top_solved * (junc_temp_c - self.ambient_temp_c)))
-        ambient_heat_w = (
-            float(np.sum(h_top_solved * rise[0]) + np.sum(g_bot_solved * rise[-1]))
-            + sec_face_heat_w
-            + edge_heat_w
-            + board_sink_heat_w
-            + top_package_heat_w
-        )
+        face_heat_w = float(
+            np.sum(h_top_solved * rise[0]) + np.sum(g_bot_solved * rise[-1])
+        ) + sec_face_heat_w
+        ambient_heat_w = face_heat_w + edge_heat_w + board_sink_heat_w + top_package_heat_w
         storage_heat_w = (
             float(np.sum(_cap_over_dt * (delta_t_flat - _prev_delta_t)))
             if (_cap_over_dt is not None and _prev_delta_t is not None)
@@ -3446,6 +3600,9 @@ class CachedThermalModel:
             mean_h_bot = float(np.mean(h_conv_bot_last))
         return Thermal25DResult(
             ambient_heat_w=ambient_heat_w,
+            peak_map_c=peak_map if peak_map is not temp_c else None,
+            face_convection_heat_w=face_heat_w - face_radiation_heat_w,
+            face_radiation_heat_w=face_radiation_heat_w,
             edge_heat_w=edge_heat_w,
             board_sink_heat_w=board_sink_heat_w,
             top_package_heat_w=top_package_heat_w,
@@ -3498,21 +3655,23 @@ class CachedThermalModel:
             n = matrix.shape[0]
             response = np.zeros((count, count))
             if n:
+                width = port_panel_width(n, count)
                 if self._lu_factor is not None and self._lu_shape == matrix.shape:
                     apply = self._lu_factor.solve
                 else:
                     if self._amg_hierarchy is None or self._amg_shape != matrix.shape:
-                        import pyamg
-
-                        self._amg_hierarchy = pyamg.ruge_stuben_solver(matrix)
-                        self._amg_shape = matrix.shape
-                    apply = amg_block_preconditioner(self._amg_hierarchy)
-                # Keep the entire device panel on interactive grids. On large
-                # grids bound the Krylov workspace, sharing one hierarchy.
-                # Includes at least two simultaneous ports even at the
-                # 1.6M-cell adaptive limit (comparison grids skip this step).
-                width = max(1, min(count, (320 * MIB) // (12 * 8 * n)))
+                        self._build_amg(matrix)
+                    if width == 1 and self._amg_precond is not None:
+                        def apply(b):
+                            return self._amg_precond.matvec(b[:, 0]).reshape(-1, 1)
+                    else:
+                        apply = amg_block_preconditioner(self._amg_hierarchy)
+                # For a single isolated source the converged temperature
+                # rise divided by watts is already an excellent A^-1 q.
+                # The same true residual check still applies to this guess.
                 warm = self._port_solutions
+                if self._single_port_w > 0:
+                    warm = self._last_delta_t_flat[:, None] / self._single_port_w
                 for start in range(0, count, width):
                     check_solver_cancelled()
                     cols = slice(start, start + width)
@@ -3663,11 +3822,11 @@ class CachedThermalModel:
         peak_traj = np.empty(n_pts, dtype=np.float64)
         mean_traj = np.empty(n_pts, dtype=np.float64)
         power_traj = np.zeros(n_pts, dtype=np.float64)
-        dev_names = sorted(
-            [j.refdes for j in self.junction_specs] + [s.refdes for s in self.surface_specs]
-        )
         dev_traj: dict[str, np.ndarray] = {
-            name: np.empty(n_pts, dtype=np.float64) for name in dev_names
+            j.refdes: np.empty(n_pts, dtype=np.float64) for j in self.junction_specs
+        }
+        board_traj = {
+            name: np.empty(n_pts, dtype=np.float64) for name in self.port_refs
         }
 
         if self.board_area_fraction is not None and np.any(self.board_area_fraction > 0.0):
@@ -3680,9 +3839,10 @@ class CachedThermalModel:
             mean_traj[0] = float(np.mean(t0_grid))
         for junc in self.junction_specs:
             dev_traj[junc.refdes][0] = self.ambient_temp_c + float(delta_t[junc.node_idx])
-        for surf in self.surface_specs:
-            dev_traj[surf.refdes][0] = self.ambient_temp_c + float(
-                np.sum(surf.cell_weights * delta_t[surf.contact_nodes])
+        for device in (*self.junction_specs, *self.surface_specs):
+            contacts = device.cell_ids if device.contact_nodes is None else device.contact_nodes
+            board_traj[device.refdes][0] = self.ambient_temp_c + float(
+                np.sum(device.cell_weights * delta_t[contacts])
             )
 
         def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None]:
@@ -3707,12 +3867,13 @@ class CachedThermalModel:
 
         # Isolate transient C/dt preconditioner from steady-state factorizations.
         saved_lu = (self._lu_factor, self._lu_precond, self._lu_shape)
-        saved_amg = (self._amg_precond, self._amg_shape)
+        saved_amg = (self._amg_precond, self._amg_shape, self._amg_hierarchy)
         self._lu_factor = None
         self._lu_precond = None
         self._lu_shape = None
         self._amg_precond = None
         self._amg_shape = None
+        self._amg_hierarchy = None
 
         snapshots: list[Thermal25DResult] = []
         last_res: Thermal25DResult | None = None
@@ -3751,13 +3912,15 @@ class CachedThermalModel:
                 mean_traj[k] = step_res.mean_temp_c
                 power_traj[k] = step_res.total_power_w
                 for dr in step_res.device_results:
-                    dev_traj[dr.refdes][k] = dr.junction_temp_c
+                    board_traj[dr.refdes][k] = dr.board_temp_c
+                    if dr.junction_temp_c is not None:
+                        dev_traj[dr.refdes][k] = dr.junction_temp_c
                 if record_snapshots:
                     snapshots.append(step_res)
                 last_res = step_res
         finally:
             self._lu_factor, self._lu_precond, self._lu_shape = saved_lu
-            self._amg_precond, self._amg_shape = saved_amg
+            self._amg_precond, self._amg_shape, self._amg_hierarchy = saved_amg
 
         assert last_res is not None
         return TransientThermal25DResult(
@@ -3767,6 +3930,7 @@ class CachedThermalModel:
             mean_temp_c=mean_traj,
             total_power_w=power_traj,
             device_junction_temps_c=dev_traj,
+            device_board_temps_c=board_traj,
             total_heat_capacity_j_per_k=total_cap,
             final_result=last_res,
             snapshots=snapshots,
@@ -4235,6 +4399,34 @@ def compute_board_thermal_copper_fill(
     )
 
 
+def board_thermal_domain(board: BoardGeometry) -> BaseGeometry | None:
+    """Laminate in board coordinates, shared by flux and boundary integration."""
+    domain = None
+    if board.outline and len(board.outline.exterior_mm) >= 3:
+        holes = [h for h in board.outline.cutouts_mm if len(h) >= 3]
+        cand = Polygon(board.outline.exterior_mm, holes=holes)
+        if not cand.is_valid:
+            cand = _extract_polygonal(cand)
+        if not cand.is_empty and cand.area > 1.0e-6:
+            domain = cand
+    if domain is None:
+        bbox = board.bounding_box_mm()
+        if bbox is None or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+            return None
+        domain = shapely.box(*bbox)
+    # A mounting hole may live in a footprint instead of the outline.
+    # Difference with the union also handles drills already in cutouts.
+    holes = []
+    for pad in board.pads:
+        if pad.plated or pad.is_conductive or pad.is_placeholder:
+            continue
+        if len(pad.drill_outline_mm) >= 3:
+            holes.append(_extract_polygonal(Polygon(pad.drill_outline_mm)))
+        elif pad.drill_mm and pad.drill_mm > 0:
+            holes.append(shapely.Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2))
+    return domain.difference(shapely.union_all(holes)) if holes else domain
+
+
 def compute_board_outline_and_edge(
     board: BoardGeometry,
     x_coords_mm: np.ndarray,
@@ -4244,54 +4436,27 @@ def compute_board_outline_and_edge(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return `(board_area_fraction, edge_perimeter_m)` on `(ny, nx)` from `board.outline`."""
     ny, nx = len(y_coords_mm), len(x_coords_mm)
-    poly: BaseGeometry | None = None
-    if board.outline and len(board.outline.exterior_mm) >= 3:
-        holes = [h for h in board.outline.cutouts_mm if len(h) >= 3]
-        cand = Polygon(board.outline.exterior_mm, holes=holes)
-        if not cand.is_valid:
-            cand = _extract_polygonal(cand)
-        if not cand.is_empty and cand.area > 1.0e-6:
-            poly = cand
-    if poly is None:
-        bbox = board.bounding_box_mm()
-        if bbox is not None and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
-            bx0, by0, bx1, by1 = bbox
-            poly = Polygon([(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)])
+    poly = board_thermal_domain(board)
+    edge_mm = np.zeros((ny, nx), dtype=np.float64)
 
     if poly is None:
         a_board = np.ones((ny, nx), dtype=np.float64)
-        perim_m = 2.0 * mm_to_m(nx * dx_mm + ny * dy_mm)
+        edge_mm[:, 0] += dy_mm
+        edge_mm[:, -1] += dy_mm
+        edge_mm[0, :] += dx_mm
+        edge_mm[-1, :] += dx_mm
     else:
-        shapely.prepare(poly)
-        offs = (np.arange(4, dtype=np.float64) + 0.5) / 4.0 - 0.5
-        acc = np.zeros((ny, nx), dtype=np.float64)
-        for oy in offs:
-            yy = y_coords_mm[:, None] + oy * dy_mm
-            for ox in offs:
-                xx = x_coords_mm[None, :] + ox * dx_mm
-                bx, by = np.broadcast_arrays(xx, yy)
-                acc += shapely.contains_xy(poly, bx, by)
-        a_board = acc / 16.0
+        # Sub-pitch slots and sloping edges must conserve integrated top
+        # and bottom cooling area as the mesh pitch or origin changes.
+        a_board = _polygon_cell_areas(
+            poly, x_coords_mm, y_coords_mm, dx_mm, dy_mm, perimeter_mm=edge_mm
+        )
+        a_board[a_board < 1e-12] = 0.0
+        a_board[a_board > 1.0 - 1e-12] = 1.0
         if float(a_board.sum()) <= 0.0:
-            a_board = np.ones((ny, nx), dtype=np.float64)
-        perim_m = mm_to_m(float(poly.length))
-
-    tv = np.zeros((ny, nx), dtype=np.float64)
-    if nx >= 2:
-        gx = np.abs(a_board[:, 1:] - a_board[:, :-1]) * dy_mm
-        tv[:, :-1] += 0.5 * gx * (a_board[:, :-1] > 0.0)
-        tv[:, 1:] += 0.5 * gx * (a_board[:, 1:] > 0.0)
-    if ny >= 2:
-        gy = np.abs(a_board[1:, :] - a_board[:-1, :]) * dx_mm
-        tv[:-1, :] += 0.5 * gy * (a_board[:-1, :] > 0.0)
-        tv[1:, :] += 0.5 * gy * (a_board[1:, :] > 0.0)
-    tv[:, 0] += a_board[:, 0] * dy_mm
-    tv[:, -1] += a_board[:, -1] * dy_mm
-    tv[0, :] += a_board[0, :] * dx_mm
-    tv[-1, :] += a_board[-1, :] * dx_mm
-    tv_sum = float(tv.sum())
-    edge_perim_m = tv * (perim_m / tv_sum) if tv_sum > 0.0 else np.zeros((ny, nx), dtype=np.float64)
-    return a_board, edge_perim_m
+            raise ValueError("Thermal mesh does not overlap the board outline.")
+        edge_mm[a_board == 0] = 0.0
+    return a_board, 1.e-3 * edge_mm
 
 
 def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
@@ -4310,12 +4475,22 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
     def _bucket(x: float, y: float) -> tuple[int, int]:
         return math.floor(x / tol), math.floor(y / tol)
 
+    # Some board adapters emit a via for every through-hole footprint
+    # entity. Only a terminal drilled for a soldered lead gets the default
+    # solder fill. Library vias keep their actual fill and copper barrel.
+    pad_drills = {
+        (pad.x_mm, pad.y_mm): pad
+        for pad in board.pads
+        if pad.is_conductive and pad.plated and pad.drill_mm > 0
+    }
     for v in board.vias:
         if not math.isfinite(v.drill_mm) or v.drill_mm <= 0.0:
             continue
         if v.start_layer not in layer_set or v.end_layer not in layer_set:
             continue
-        fill_k = max(float(v.fill_k_w_per_mk), 55.0 if v.is_tht_pad else 0.0)
+        pad = pad_drills.get((v.x_mm, v.y_mm)) if v.is_tht_pad else None
+        soldered = v.is_tht_pad and not (pad is not None and pad.is_footprint_via)
+        fill_k = float(v.fill_k_w_per_mk) or (55.0 if soldered else 0.0)
         out.append(
             ThermalViaSpec(
                 x_mm=float(v.x_mm),
@@ -4325,6 +4500,7 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
                 end_layer=v.end_layer,
                 plating_m=float(v.plating_m),
                 fill_k_w_per_mk=fill_k,
+                drill_outline_mm=pad.drill_outline_mm if pad is not None else (),
                 count=1,
             )
         )
@@ -4349,7 +4525,7 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
                 start_layer=top_name,
                 end_layer=bot_name,
                 plating_m=20.0e-6,
-                fill_k_w_per_mk=55.0 if pad.refdes else 0.0,
+                fill_k_w_per_mk=55.0 if pad.refdes and not pad.is_footprint_via else 0.0,
                 drill_outline_mm=pad.drill_outline_mm,
                 count=1,
             )

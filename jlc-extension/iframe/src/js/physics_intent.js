@@ -304,6 +304,28 @@
     return map;
   }
 
+  // A draft can legitimately have BOTH dissipation_w and estimated_dissipation_w.
+  // The presence of a number does not turn a catalog or power-tree estimate into user input.
+  function devicePowerOrigin(d) {
+    const asPower = v => v != null && String(v).trim() && Number.isFinite(Number(v)) && Number(v) >= 0
+      ? Number(v) : null;
+    const explicit = asPower(d?.dissipation_w);
+    const estimate = asPower(d?.estimated_dissipation_w);
+    const field = d?.field_provenance?.dissipation_w || d?.field_provenance?.estimated_dissipation_w;
+    const src = String(d?.power_source || field?.source || '').trim().toLowerCase();
+    const edited = explicit != null && estimate != null &&
+      Math.abs(explicit - estimate) > Math.max(1e-9, 1e-6 * Math.max(explicit, estimate));
+    const measured = explicit != null && src === 'measured';
+    const manual = explicit != null && !measured && (['user', 'user_manual', 'manual'].includes(src) ||
+      edited || (!src && estimate == null && !d?._autoEstimatedPower));
+    const estimated = !manual && !measured && (explicit != null || estimate != null);
+    const source = measured ? 'measured' : manual ? 'user_manual' : estimated ? (src || 'power_tree_derived') : '';
+    // Older versions wrote confirmed=true for every automatic row. Explicit
+    // acceptance stores only the selected wattage, its origin and calculation basis.
+    const selectedPoint = estimated && explicit != null && d?.confirmed === true && estimate == null;
+    return { explicit, estimate, source, estimated, selectedPoint, edited };
+  }
+
   function applyIntentResponseToState(resp, targetNet) {
     if (!resp || typeof resp !== 'object') return;
     state.intentSource = resp.source || 'draft';
@@ -328,20 +350,16 @@
           const fp = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
             ? [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])]
             : null;
-          const explicitW = d.dissipation_w != null && d.dissipation_w !== '' && Number.isFinite(Number(d.dissipation_w))
-            ? Number(d.dissipation_w) : null;
-          const estW = d.estimated_dissipation_w != null && d.estimated_dissipation_w !== '' && Number.isFinite(Number(d.estimated_dissipation_w)) && Number(d.estimated_dissipation_w) > 0
-            ? Number(d.estimated_dissipation_w) : null;
-          const useEst = explicitW == null && estW != null;
+          const { explicit, estimate, source, estimated, selectedPoint, edited } = devicePowerOrigin(d);
           return Object.assign({}, d, {
             refdes: String(d.refdes || ''),
-            dissipation_w: explicitW != null ? String(explicitW) : (useEst ? String(estW) : ''),
-            estimated_dissipation_w: estW,
-            power_source: explicitW != null ? (d.power_source || 'user') : (useEst ? (d.power_source || 'power_tree_derived') : (d.power_source || '')),
-            power_confidence: d.power_confidence || '',
-            power_basis: d.power_basis || '',
-            _autoEstimatedPower: useEst,
-            confirmed: Boolean(d.confirmed && !useEst),
+            dissipation_w: String(explicit ?? estimate ?? ''),
+            estimated_dissipation_w: estimate,
+            power_source: source,
+            power_confidence: edited ? '' : d.power_confidence || '',
+            power_basis: edited ? '用户修改器件功耗' : d.power_basis || '',
+            _autoEstimatedPower: estimated && !selectedPoint,
+            confirmed: Boolean(d.confirmed && (!estimated || selectedPoint)),
             theta_ja_c_per_w: numOrNull(d.theta_ja_c_per_w),
             theta_jb_c_per_w: numOrNull(d.theta_jb_c_per_w),
             theta_jc_c_per_w: numOrNull(d.theta_jc_c_per_w),
@@ -350,9 +368,7 @@
             heatsink_conductivity_w_per_mk: numOrNull(d.heatsink_conductivity_w_per_mk),
             heatsink_fin_height_mm: numOrNull(d.heatsink_fin_height_mm),
             tj_max_c: numOrNull(d.tj_max_c),
-            thermal_model_source: d.thermal_model_source != null
-              ? String(d.thermal_model_source)
-              : (d.thermal_basis != null ? String(d.thermal_basis) : ''),
+            thermal_model_source: String(d.thermal_model_source ?? (d.thermal_source === 'user' ? d.thermal_basis : '') ?? ''),
             package_family: d.package_family != null ? String(d.package_family) : '',
             layer: d.layer != null ? String(d.layer) : '',
             footprint_size_mm: fp && fp.every(Number.isFinite) ? fp : null,
@@ -425,12 +441,18 @@
     for (const d of (state.devicePowers || [])) {
       const ref = String(d.refdes || '').trim();
       if (!ref) continue;
-      const pw = parseFloat(d.dissipation_w);
+      const { explicit, estimated, selectedPoint } = devicePowerOrigin(d);
+      const pw = estimated && !selectedPoint ? null : explicit;
       if (Number.isFinite(pw) && pw > 0) {
         devMap[ref] = pw;
       }
       const spec = {};
       if (Number.isFinite(pw) && pw >= 0) spec.dissipation_w = pw;
+      const automaticModel = ['datasheet_catalog','package_template','template_estimate'].includes(d.thermal_source);
+      if (automaticModel && !d.heatsink_rth_c_per_w && !d.pad_heat_only) {
+        if (pw === 0 && state.intentDirty) devThermalOverrides[ref] = spec;
+        continue;
+      }
       for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w', 'tj_max_c']) {
         if (d[nk] != null && d[nk] !== '' && Number.isFinite(Number(d[nk])) && Number(d[nk]) > 0) {
           spec[nk] = Number(d[nk]);
@@ -442,7 +464,7 @@
           d.footprint_size_mm.every((x) => Number.isFinite(Number(x)) && Number(x) > 0)) {
         spec.footprint_size_mm = [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])];
       }
-      const srcStr = String(d.thermal_model_source || d.thermal_basis || '').trim();
+      const srcStr = String(d.thermal_model_source || (d.thermal_source==='user' && d.thermal_basis) || '').trim();
       if (srcStr) spec.thermal_model_source = srcStr;
       if (d.pad_heat_only === true) spec.pad_heat_only = true;
       const hasThermalModelFields = Object.keys(spec).some((k) => k !== 'dissipation_w');
@@ -482,7 +504,7 @@
     if (Number(total) > 0) input.value = String(Number(Number(total).toPrecision(12)));
   }
 
-  function getActiveBoundaryOverrides(net) {
+  function getActiveBoundaryOverrides(net, trialCurrent = null) {
     const out = {};
     const comps = net ? state.railRolesByNet[net] : null;
     if (Array.isArray(comps) && comps.length > 0) {
@@ -523,7 +545,7 @@
     const saved = state.intentData?.rails?.find(r => r.net === net);
     const refs = out.sink_refs || saved?.load_refs;
     const currents = out.sink_currents || saved?.sink_currents;
-    const requested = net === $('railSelect')?.value ? Number($('inputCurrent')?.value) : 0;
+    const requested = trialCurrent ?? (net === $('railSelect')?.value ? Number($('inputCurrent')?.value) : 0);
     const scaled = scaledLoadCurrents(refs, currents, requested);
     if (scaled) out.sink_currents = scaled;
     const { devMap, devThermalOverrides } = collectDeviceThermalEntries();
@@ -534,6 +556,13 @@
       out.device_thermal_overrides = devThermalOverrides;
     }
     return out;
+  }
+
+  function setTrialCurrent(rail, amps) {
+    rail.max_current_a = amps;
+    rail.field_provenance = { ...rail.field_provenance, max_current_a: {
+      purpose: 'copper_stress', value: amps, source: 'user_manual', basis: '用户指定铜路试算电流',
+    } };
   }
 
   // Non-persistent snapshot shared by the scan, review and CI. Do not mark
@@ -553,7 +582,8 @@
       const voltage = Number($('inputVoltage')?.value);
       const current = Number($('inputCurrent')?.value);
       if (voltage > 0) active.nominal_voltage_v = voltage;
-      if (current > 0) active.max_current_a = current;
+      if (current > 0 && $('inputCurrent')?.dataset?.userEdited) setTrialCurrent(active, current);
+      else if (current > 0) active.max_current_a = current;
       if (overrides.source_refs) active.source_refs = overrides.source_refs;
       if (overrides.sink_refs) active.load_refs = active.sink_refs = overrides.sink_refs;
       if (overrides.sink_currents) active.sink_currents = overrides.sink_currents;
@@ -598,9 +628,13 @@
       }
     }
     const activeNet = $('railSelect') ? $('railSelect').value : '';
+    const heatTransfer = (state.devicePowers || []).some(d => d._thermalTrial);
     for (const [net, comps] of Object.entries(state.railRolesByNet || {})) {
       const entry = railsByNet.get(net) || { net };
-      const isReviewedRail = net === activeNet || Boolean(comps && comps._userTouched) || Boolean(entry.confirmed);
+      // An open rail and a heat-only edit convey no information about actual branch
+      // loads. Keep the saved DC intent intact unless its own controls were edited.
+      if (heatTransfer && !comps?._userTouched) continue;
+      const editDcTotal = net === activeNet && !heatTransfer && Boolean($('inputCurrent')?.dataset?.userEdited);
       const srcRefs = [];
       const snkRefs = [];
       const sinkCurrents = {};
@@ -610,11 +644,11 @@
         if (c.role === 'source') srcRefs.push(c.refdes);
         else if (c.role === 'sink') {
           snkRefs.push(c.refdes);
-          if (isReviewedRail || !c._autoEstimatedCurrent) {
+          if (!c._autoEstimatedCurrent) {
             const cur = parseFloat(c.current_a);
             if (Number.isFinite(cur) && cur > 0) sinkCurrents[c.refdes] = cur;
           }
-          if (isReviewedRail || !c._autoEstimatedWeight) {
+          if (!c._autoEstimatedWeight) {
             const wt = parseFloat(c.weight);
             if (Number.isFinite(wt) && wt > 0) sinkWeights[c.refdes] = wt;
           }
@@ -623,13 +657,13 @@
       const limits = Object.assign({}, entry.load_limits_a);
       for (const c of comps) {
         if (c.limitEdit === undefined) continue;
-        if (!isReviewedRail && c._autoEstimatedLimit) continue;
+        if (c._autoEstimatedLimit) continue;
         if (c.limitEdit === '' || c.role !== 'sink') delete limits[c.refdes];
         else limits[c.refdes] = Number(c.limitEdit);
       }
       if (Object.keys(limits).length) entry.load_limits_a = limits;
       else delete entry.load_limits_a;
-      if (comps.supplyEdit !== undefined && (isReviewedRail || !comps._autoEstimatedSupply)) {
+      if (comps.supplyEdit !== undefined && !comps._autoEstimatedSupply) {
         if (comps.supplyEdit === '') delete entry.supply_limit_a;
         else entry.supply_limit_a = Number(comps.supplyEdit);
       }
@@ -640,17 +674,20 @@
       else delete entry.sink_currents;
       if (Object.keys(sinkWeights).length > 0) entry.sink_weights = sinkWeights;
       else delete entry.sink_weights;
-      if (net === activeNet) {
+      if (net === activeNet && !heatTransfer) {
         const vVal = parseFloat($('inputVoltage').value);
         const iVal = parseFloat($('inputCurrent').value);
         if (Number.isFinite(vVal) && vVal > 0) entry.nominal_voltage_v = vVal;
-        if (Number.isFinite(iVal) && iVal > 0) {
-          entry.max_current_a = iVal;
+        if (editDcTotal && Number.isFinite(iVal) && iVal > 0) {
+          setTrialCurrent(entry, iVal);
           const scaled = scaledLoadCurrents(snkRefs, sinkCurrents, iVal);
           if (scaled) entry.sink_currents = scaled;
-        } else if (!$('inputCurrent').value.trim()) delete entry.max_current_a;
+        } else if (editDcTotal && !$('inputCurrent').value.trim()) {
+          delete entry.max_current_a;
+          if (entry.field_provenance) delete entry.field_provenance.max_current_a;
+        }
       }
-      if (isReviewedRail) entry.confirmed = true;
+      if (editDcTotal || comps?._userTouched) entry.confirmed = true;
       railsByNet.set(net, entry);
     }
     base.rails = Array.from(railsByNet.values());
@@ -667,12 +704,17 @@
     base.devices = (state.devicePowers || [])
       .filter((d) => String(d.refdes || '').trim() && Number.isFinite(parseFloat(d.dissipation_w)) && parseFloat(d.dissipation_w) >= 0)
       .map((d) => {
+        const origin = devicePowerOrigin(d);
         const out = Object.assign({}, d, {
           refdes: String(d.refdes).trim(),
           dissipation_w: parseFloat(d.dissipation_w),
-          confirmed: true,
+          confirmed: !origin.estimated || origin.selectedPoint,
+          power_source: origin.source,
           note: String(d.note || '').trim(),
         });
+        delete out._autoEstimatedPower;
+        delete out._thermalTrial;
+        if (out.confirmed) delete out.estimated_dissipation_w;
         for (const nk of ['theta_ja_c_per_w', 'theta_jb_c_per_w', 'theta_jc_c_per_w', 'heatsink_rth_c_per_w',
             'heatsink_fin_density_per_cm', 'heatsink_conductivity_w_per_mk', 'heatsink_fin_height_mm', 'tj_max_c']) {
           if (out[nk] != null && out[nk] !== '' && Number.isFinite(Number(out[nk]))) out[nk] = Number(out[nk]);
@@ -764,6 +806,7 @@
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
       if (!current()) return;
       state.intentDirty = false;
+      for (const row of state.devicePowers || []) delete row._thermalTrial;
       state.intentSource = resp.saved_path ? 'file' : 'memory';
       if (resp.saved_path) {
         state.intentPath = resp.saved_path;
@@ -859,7 +902,7 @@
           ? EpProvenance.pillHtml(supplyProvObj)
           : EpProvenance.pillHtml('user', { fallbackBasis: '用户指定供电预算' }))
       : '';
-    const budgetHtml = '<label class="role-row">全轨供电预算 (A)' +
+    const budgetHtml = '<label class="role-row" title="全轨最大允许供电电流，仅用于限值检查">全轨供电限值 (A)' +
       '<input type="number" step="any" min="0" class="mini-num role-limit" value="' +
       escapeHtml(String(supply)) + '" placeholder="自动识别" />' + supplyProvHtml + '保存后复算</label>';
     const renderRoleRow = (c, idx) => {
@@ -898,7 +941,7 @@
         sourceMetaHtml = '<span class="unit-label" style="margin-left:4px;">' + escapeHtml(srcLabel + srcRatingTxt) + '</span>' + srcPill;
       }
       const sinkInputs = isSnk
-        ? '<input type="number" step="any" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(shownCurr) + '" placeholder="电流 A" title="该负载器件独立电流 (A)" />' +
+        ? '<input type="number" step="any" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(shownCurr) + '" placeholder="支路 A" title="铜路试算的支路电流 (A)，自动估算值需核实。器件实际功耗在热检中单独填写。" />' +
           '<span class="unit-label">A</span>' + currProvHtml +
           '<input type="number" step="any" min="0" class="mini-num role-limit" data-idx="' + idx +
           '" value="' + escapeHtml(shownLim) +
@@ -1163,7 +1206,9 @@
         if (!state.devicePowers[idx]) return;
         state.devicePowers[idx].dissipation_w = inp.value.trim();
         state.devicePowers[idx]._autoEstimatedPower = false;
-        state.devicePowers[idx].power_source = 'user';
+        delete state.devicePowers[idx].estimated_dissipation_w;
+        state.devicePowers[idx].power_source = 'user_manual';
+        state.devicePowers[idx].power_confidence = '';
         state.devicePowers[idx].power_basis = '用户手动输入';
         markDeviceThermalDirty(true);
       });
@@ -1195,6 +1240,14 @@
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
         state.devicePowers[idx][k] = (raw !== '' && Number.isFinite(numVal) && numVal >= 0) ? numVal : null;
+        if (k === 'theta_jb_c_per_w' || k === 'theta_jc_c_per_w') {
+          const dev = state.devicePowers[idx];
+          if (dev.thermal_source !== 'user') {
+            dev.thermal_basis = '';
+            dev.thermal_model_source = '';
+          }
+          dev.thermal_source = 'user';
+        }
         markDeviceThermalDirty(false);
       });
     });

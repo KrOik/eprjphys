@@ -4,9 +4,9 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
 """
 
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import AliasChoices, Field, NonNegativeFloat
+from pydantic import AliasChoices, Field, NonNegativeFloat, StrictFloat
 
 from eprjphys.mcp.schemas.board import PadPairSpec, ProbeResponseDetail
 from eprjphys.mcp.schemas.common import (
@@ -215,9 +215,20 @@ class ThermalTrialDeviceSpec(McpRequestModel):
     """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
 
     refdes: str = Field(min_length=1, description="Refdes.")
-    dissipation_w: float | None = Field(default=None, ge=0.0, le=100000.0, description="Power (W).")
+    dissipation_w: float | None = Field(
+        default=None, ge=0.0, le=100000.0, strict=True, description="Device heat (W)."
+    )
     output_current_a: float | None = Field(
-        default=None, ge=0.0, le=100000.0, description="LDO Iout (A)."
+        default=None, ge=0.0, le=100000.0, strict=True, description="LDO Iout (A)."
+    )
+    operating_current_a: float | None = Field(
+        default=None, gt=0, strict=True, description="Actual device load (A), RMS for I²R."
+    )
+    operating_voltage_v: float | None = Field(
+        default=None, gt=0, strict=True, description="Voltage at a single-rail load (V)."
+    )
+    resistance_ohm: float | None = Field(
+        default=None, gt=0, strict=True, description="Series resistance or RDS(on) (Ω)."
     )
     package_family: str | None = Field(default=None, description="Package family.")
     footprint_size_mm: list[float] | None = Field(
@@ -240,6 +251,7 @@ class ThermalTrialDeviceSpec(McpRequestModel):
         default=None, ge=0.001, le=10000.0, description="Max Tj (C)."
     )
     pad_heat_only: bool = Field(default=False, description="Pad heat only.")
+    use_package_model: bool = Field(default=False, description="Use a documented 2R model.")
     thermal_model_source: str | None = Field(
         default=None, max_length=512, description="Model source."
     )
@@ -263,7 +275,7 @@ class PowerThermalSolveRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(default=None, description="Intent YAML.")
     devices: list[ThermalTrialDeviceSpec] | None = Field(
-        default=None, description="Heat sources."
+        default=None, description="Selected heat sources. Omit for enabled catalog inputs."
     )
     ambient_temp_c: float = Field(default=25.0, ge=-40.0, le=150.0, description="Ambient (C).")
     dx_mm: float = Field(default=0.5, ge=0.05, le=5.0, description="Pitch (mm).")
@@ -301,14 +313,16 @@ class PowerThermalSolveRequest(BoardSourceMixin):
     small_board_convection: bool | None = Field(
         default=None, description="Plate correlation."
     )
-    joule: bool = Field(default=False, description="Joule heat.")
+    joule: bool = Field(default=False, strict=True, description="Add copper heat at current_a.")
     net: str | None = Field(default=None, description="Rail net.")
     voltage_v: float | None = Field(default=None, gt=0.0, description="Rail V.")
-    current_a: float | None = Field(default=None, gt=0.0, description="Rail I (A).")
+    current_a: float | None = Field(
+        default=None, gt=0.0, strict=True, description="Actual rail current for Joule heat (A)."
+    )
     source_refs: list[str] | None = Field(default=None, description="Sources.")
     sink_refs: list[str] | None = Field(default=None, description="Loads.")
-    sink_currents: dict[str, float] | None = Field(None, description="Sink I (A).")
-    sink_weights: dict[str, float] | None = Field(None, description="Sink weights.")
+    sink_currents: dict[str, StrictFloat] | None = Field(None, description="Sink I (A).")
+    sink_weights: dict[str, StrictFloat] | None = Field(None, description="Sink weights.")
     mesh_check: bool = Field(default=False, description="Mesh check.")
     mesh_tolerance_c: float = Field(default=1.0, ge=0.01, le=5.0, description="Mesh tol (C).")
     all_layers: bool = Field(default=False, description="All layers.")

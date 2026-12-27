@@ -219,6 +219,21 @@
     syncInspectorCollapseState();
   }
 
+  function renderConditionsChip(ctx) {
+    const el = $('ctxConditionsChip');
+    if (!el) return;
+    const study = $('thermalStudy');
+    if (study && !study.hidden && !study.closest?.('[hidden]')) {
+      const ambient = $('thAmbient')?.value || '—';
+      const pitch = $('thPitch')?.value || '—';
+      el.textContent = '热检环境 ' + ambient + ' °C · ' + pitch + ' mm';
+      el.title = el.textContent + '。最高板温与温升按结果对应的环境温度显示。';
+    } else {
+      el.textContent = '工况 ' + (EDS.formatConditionsChip((ctx || AppStore.get()).conditions) || '默认工况');
+      el.title = '当前求解工况';
+    }
+  }
+
   function renderContextBar(ctx) {
     const c = ctx || AppStore.get();
     const projNameEl = $('ctxProjectName');
@@ -283,11 +298,7 @@
       }
     }
 
-    const condEl = $('ctxConditionsChip');
-    if (condEl) {
-      const condTxt = EDS.formatConditionsChip(c.conditions) || '默认工况';
-      condEl.textContent = '工况 ' + condTxt;
-    }
+    renderConditionsChip(c);
 
     const lockEl = $('ctxLockChip');
     if (lockEl) {

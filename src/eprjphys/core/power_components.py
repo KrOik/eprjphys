@@ -596,13 +596,15 @@ _CONTROLLER_ONLY_RE = re.compile(
     r"DRV870\d\w*|EG213\d\w*|FD6288\w*|MP1907\w*|MP1918\w*|MP6539\w*|TMC220\d\w*|"
     r"TPA6120\w*|OPA\d+\w*|NE5532\w*|LMV321\w*|LMV358\w*|AD8429\w*|AD8510\w*|AD8011\w*|AD8317\w*|"
     r"AK4490\w*|AK4118\w*|PCM2706\w*|ES9023\w*|DAC8562\w*|ADS8329\w*|GP8630\w*|REF3[05]\d\d\w*|TL43[12]\w*|"
-    r"AN3034|QCC30\d\d|STM32\w*|GD32\w*|CH32\w*|AT32\w*|CW32\w*|RP2040|ESP32\w*|HPM5E\w*|R7FA\w*)",
+    r"AN3034|QCC30\d\d|RK35\d\d\w*|STM32\w*|GD32\w*|CH32\w*|AT32\w*|CW32\w*|RP2040|ESP32\w*|HPM5E\w*|R7FA\w*)",
     re.I,
 )
 
 
 def _is_explicitly_non_converter(part, spec: ComponentSpecMatch | None = None) -> bool:
     """Guard against misclassifying PoE magnetics, gate drivers, opamps, MCUs, etc. as DC/DC."""
+    if part.kind in {"inductor_bead", "resistor", "capacitor", "mechanical", "test_point"}:
+        return True
     if _CONTROLLER_ONLY_RE.search(text(part)):
         return True
     matched = spec if spec is not None else match_part_catalog_spec(part)

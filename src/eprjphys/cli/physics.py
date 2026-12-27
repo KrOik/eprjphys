@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +15,7 @@ from eprjphys.cli.common import (
     add_analysis_args,
     add_engine_args,
     add_pretty_arg,
+    load_json_mapping,
     parse_csv_refs,
     refuse_overwrite,
     report_limit,
@@ -272,6 +274,8 @@ def register_board(board_sub: Any, *, action_filter: str | None = None) -> None:
         add_pretty_arg(validate_p)
 
     if action_filter in (None, "topology"):
+        from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
+
         topology = board_sub.add_parser("topology", help="Extract board topology and paths.")
         topology.add_argument("board", metavar="BOARD_PATH", type=Path)
         topology.add_argument("--pcb-index", type=int, help="Limit topology to one PCB document.")
@@ -288,6 +292,12 @@ def register_board(board_sub: Any, *, action_filter: str | None = None) -> None:
         topology.add_argument("--max-hops", type=int, choices=range(1, 9), default=6)
         topology.add_argument("--limit", type=int, choices=range(1, 201), metavar="K", default=20)
         topology.add_argument("--include-power-in-query", action="store_true")
+        topology.add_argument(
+            "--decap-proximity-mm",
+            type=float,
+            default=DEFAULT_DECAP_PROXIMITY_MM,
+            help="Local decoupling radius in mm (0.5–100, default %(default)s).",
+        )
         for ext in ("json", "md", "csv"):
             topology.add_argument("--out-" + ext, type=Path)
         topology.add_argument("--force", action="store_true", help="Replace existing report files.")
@@ -453,6 +463,34 @@ def register_board(board_sub: Any, *, action_filter: str | None = None) -> None:
 
 
 def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
+    for action in ("thermal-catalog", "thermal-solve"):
+        if action_filter not in (None, action):
+            continue
+        cmd = next(c for c in naming.COMMANDS if c.cli_path == ("power", action))
+        thermal = power_sub.add_parser(action, help=cmd.summary, description=cmd.summary)
+        thermal.add_argument("board", metavar="BOARD_PATH", type=Path)
+        thermal.add_argument("--intent", type=Path, help="Optional power-intent.yaml.")
+        thermal.add_argument("--out-json", type=Path, help="Write a copy of the JSON result.")
+        if action == "thermal-solve":
+            thermal.add_argument(
+                "--config", type=Path,
+                help="JSON thermal trial options. Omit devices to use the catalog and intent.",
+            )
+            thermal.add_argument("--ambient-c", type=float, help="Ambient temperature (°C).")
+            thermal.add_argument("--dx-mm", type=float, help="Thermal mesh pitch (mm).")
+            thermal.add_argument("--airflow", type=float, help="Apply forced cooling (m/s).")
+            thermal.add_argument(
+                "--device-current", action="append", metavar="REF=A",
+                help="Actual current in amperes for a device with a known loss model.",
+            )
+            thermal.add_argument(
+                "--device-powers", action="append", metavar="REF=W",
+                help="Actual device dissipation in watts (repeatable or comma-separated).",
+            )
+            thermal.add_argument("--mesh-check", action="store_true", help="Check mesh accuracy.")
+            thermal.add_argument("--include-fields", action="store_true", help="Include 2D fields.")
+        add_pretty_arg(thermal)
+
     if action_filter in (None, "solve"):
         analyze_p = power_sub.add_parser(
             "solve",
@@ -1024,7 +1062,7 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 refuse_overwrite(target, force=args.force, flag=flag)
         project = read_project(args.board, args.pcb_index)
         topo = select_topology(
-            project.topology[0],
+            project.topology_for_radius(args.decap_proximity_mm)[0],
             domain=args.topo_domain,
             from_ref=args.from_ref,
             to_ref=args.to_ref,
@@ -1139,7 +1177,9 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
     return 1
 
 
-def _parse_device_powers_cli(items: list[str] | None) -> dict[str, float] | None:
+def _parse_device_powers_cli(
+    items: list[str] | None, flag: str = "--device-powers", unit: str = "W"
+) -> dict[str, float] | None:
     if not items:
         return None
     out: dict[str, float] = {}
@@ -1149,21 +1189,77 @@ def _parse_device_powers_cli(items: list[str] | None) -> dict[str, float] | None
             if not part:
                 continue
             if "=" not in part:
-                raise ValueError(f"Expected REF=WATTS for --device-powers, got {part!r}.")
+                raise ValueError(f"Expected REF={unit} for {flag}, got {part!r}.")
             ref, val_s = part.split("=", 1)
             ref_clean = ref.strip()
             if not ref_clean:
-                raise ValueError(f"Missing refdes in --device-powers {part!r}.")
-            watts = float(val_s.strip())
-            if not math.isfinite(watts) or watts < 0.0:
-                raise ValueError(f"Device power must be finite and >= 0 W for {ref_clean!r}.")
-            out[ref_clean] = watts
-    return out or None
+                raise ValueError(f"Missing refdes in {flag} {part!r}.")
+            value = float(val_s.strip())
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{flag} must be finite and >= 0 {unit} for {ref_clean!r}.")
+            if ref_clean in out:
+                raise ValueError(f"Duplicate device {ref_clean!r} in {flag}.")
+            out[ref_clean] = value
+    if not out:
+        raise ValueError(f"Expected REF={unit} for {flag}.")
+    return out
+
+
+def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
+    """Use the same typed inputs as MCP, without letting a config redirect the board."""
+    from eprjphys.mcp.schemas.power import PowerThermalSolveRequest
+
+    config = load_json_mapping(args.config) or {}
+    for key in ("board_path", "board_ref", "board_token", "intent_path", "response_detail"):
+        if key in config:
+            raise ValueError(f"{key} is not a thermal option. Use BOARD_PATH and --intent.")
+    for key, value in (("ambient_temp_c", args.ambient_c), ("dx_mm", args.dx_mm)):
+        if value is not None:
+            config[key] = value
+    if args.airflow is not None:
+        config.pop("airflow_m_per_s", None)
+        config.update(convection="forced", airflow=args.airflow)
+    for key in ("mesh_check", "include_fields"):
+        if getattr(args, key):
+            config[key] = True
+    devices = []
+    for items, flag, key, unit in (
+        (args.device_current, "--device-current", "operating_current_a", "A"),
+        (args.device_powers, "--device-powers", "dissipation_w", "W"),
+    ):
+        for ref, value in (_parse_device_powers_cli(items, flag, unit) or {}).items():
+            devices.append({"refdes": ref, key: value})
+    if devices:
+        if "devices" in config:
+            raise ValueError("Specify heat sources either in --config or on the command line.")
+        config["devices"] = devices
+    req = PowerThermalSolveRequest.model_validate(config)
+    return req.model_dump(mode="json", exclude_unset=True, exclude_none=True)
 
 
 def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:
     dumps_canonical = resolve("dumps_canonical")
     exit_fn = resolve("result_exit_code")
+
+    if args.command in {"thermal-catalog", "thermal-solve"}:
+        service = resolve("power_service")
+        if args.command == "thermal-catalog":
+            result = service.run_power_thermal_catalog(
+                args.board, intent_path=args.intent, surface="cli",
+            )
+        else:
+            options = _thermal_cli_options(args)
+            include_fields = options.pop("include_fields", False)
+            result = service.run_power_thermal_solve(
+                args.board, options, intent_path=args.intent,
+                include_fields=include_fields, surface="cli",
+            )
+        rendered = dumps_canonical(result, pretty=pretty)
+        if args.out_json:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return exit_fn(result)
 
     if (args.domain, args.cli_action) in {cmd.cli_path for cmd in naming.PAD_PROBES}:
         from eprjphys.cli.pad_probes import run as run_probe

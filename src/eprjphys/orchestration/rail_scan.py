@@ -90,9 +90,7 @@ class RailScanItem:
             "max_drop_limit_mv": _q0(self.max_drop_limit_mv, PREC_MV),
             "precheck": self.precheck,
             "safe_current_envelope": self.safe_current_envelope,
-            "health_basis": (
-                "unit_current_trial" if self.precheck.get("mode") == "normalized" else "operating"
-            ),
+            "health_basis": self.precheck.get("current_purpose", "operating"),
             "ir_drop_ratio": _q0(self.ir_drop_ratio, PREC_RATIO),
             "voltage_drop_pct": _q0(self.voltage_drop_pct, PREC_PCT),
             "peak_temp_c": (
@@ -132,6 +130,8 @@ class RailScanReport:
         summary = f"识别到 {len(reports)} 条电源轨，{len(branches)} 条支路中 {rated} 条可估算电流。"
         if any(r.precheck.get("mode") == "normalized" for r in self.rails):
             summary += "未知电流时，1 A 只是单位激励，原有健康分级不代表实际合格或超限。"
+        if any(r.precheck.get("current_purpose") == "copper_stress" for r in self.rails):
+            summary += "铜路压力试算的压降、铜耗和温度仅适用于指定测试电流。"
         return {
             "version": 1,
             "signoff": False,

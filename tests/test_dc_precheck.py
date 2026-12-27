@@ -128,20 +128,58 @@ def test_raw_stm32_unit_response_and_budget_cache(bridge):
         assert e.value.code == 400
 
 
+def test_copper_purpose_survives_saved_split_and_separates_equal_user_loads():
+    rail = PowerRailIntent(
+        "3V3",
+        max_current_a=0.5,
+        confirmed=True,
+        field_provenance={"max_current_a": {"purpose": "copper_stress", "value": 0.5}},
+    )
+    args = dict(
+        voltage_v=3.3, sink_currents={"U1": 0.5}, sink_refs=["U1"], sink_weights=None, temp_c=35
+    )
+    saved = resolve_precheck(rail, current_a=None, **args)
+    trial = resolve_precheck(rail, current_a=0.5, current_purpose="copper_stress", **args)
+    actual = resolve_precheck(rail, current_a=0.5, **args)
+    manual = resolve_precheck(rail, current_a=None, loads_override=True, **args)
+    for plan in (saved, trial):
+        assert plan.excitation_a == 0.5 and plan.operating_current_a is None
+        assert plan.current_purpose == "copper_stress" and plan.current_state == "trial"
+        assert plan.result(None, coupled=True)["trial_label_zh"] == "0.5 A 铜路压力试算"
+    for plan in (actual, manual):
+        assert plan.operating_current_a == 0.5 and plan.stress_current_a is None
+        assert plan.result(None, coupled=True)["thermal_basis"] == "operating_current"
+    unit = resolve_precheck(rail, current_a=None, mode="normalized", **args)
+    assert unit.current_purpose == "unit_current_trial"
+    assert unit.scaled_currents(args["sink_currents"]) == {"U1": 1.0}
+    with pytest.raises(ValueError, match="current_purpose"):
+        resolve_precheck(rail, current_a=None, current_purpose="copper_stress", **args)
+
+
 def test_builtin_sample_and_cold_reference(bridge):
     inspected = bridge("inspect", {"sample": "builtin"})
     params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
     operating = bridge("analyze", dict(params, coupled=True))["summary"]
     assert operating["peak_temp_c"] is not None
-    # A legacy sample sidecar declares U1 only. Still screen spare headers
-    # without assigning any part of its declared half ampere to them.
+    # The stress path ends at U1. Include spare headers in the screen without
+    # treating this half-ampere test as normal MCU or LDO current.
     bill = operating["safe_current_envelope"]
     assert bill["allocation"]["requested_split"]["fractions"] == {"U1": 1.0}
     assert {b["ref"] for b in bill["branches"] if b["external"]} == {"H1", "H2", "H3", "H4", "H5"}
     p = operating["precheck"]
     assert p["mode"] == "operating"
-    assert p["current_source"] == "intent" and p["current_state"] == "trial"
-    assert p["operating_current_a"] == pytest.approx(0.5)
+    assert p["current_source"] == "copper_stress" and p["current_state"] == "trial"
+    assert p["operating_current_a"] is None
+    assert p["stress_current_a"] == pytest.approx(0.5)
+    assert p["thermal_basis"] == "copper_stress"
+    assert operating["health_basis"] == "copper_stress"
+    assert "铜路压力试算" in operating["overall_summary"]
+    toolbar = bridge("analyze", dict(params, current_a=0.5, current_purpose="copper_stress"))
+    actual = bridge("analyze", dict(params, current_a=0.5))
+    assert toolbar["summary"]["health_basis"] == "copper_stress"
+    assert actual["summary"]["health_basis"] == "operating"
+    assert toolbar["cache"]["cache_key"] != actual["cache"]["cache_key"]
+    assert toolbar["summary"]["max_drop_mv"] == actual["summary"]["max_drop_mv"]
     normalized = bridge("analyze", dict(params, analysis_mode="normalized"))["summary"]
     uncoupled = bridge("analyze", params)["summary"]
     assert uncoupled["current_a"] == 0.5
@@ -375,7 +413,7 @@ def test_envelope_scan_analyze_worker_and_cache(bridge):
     env = base["summary"]["safe_current_envelope"]
     assert env["question"] == scan["safe_current_envelope"]["question"]
     assert base["summary"]["health_basis"] == "unit_current_trial"
-    assert base["summary"]["overall_summary"] == env["summary_zh"]
+    assert base["summary"]["overall_summary"] == "1 A 归一化铜路试算。" + env["summary_zh"]
     trial = bridge("analyze", dict(params, max_trace_rise_c=5, drop_pct=3))
     assert trial["cache"]["cache_key"] != base["cache"]["cache_key"]
     assert trial["provenance"]["conditions_hash"] != base["provenance"]["conditions_hash"]

@@ -44,6 +44,7 @@
       if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
     });
   }
+  $('chkRefinementOverlay').addEventListener('change', scheduleHeatmapRender);
   $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
   if ($('chkShowHeatmapOverlay')) {
     $('chkShowHeatmapOverlay').addEventListener('change', (ev) => {

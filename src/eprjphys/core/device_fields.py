@@ -67,6 +67,17 @@ def device_attributes(attrs: Mapping[str, Any]) -> dict[str, str]:
         "esr": ("ESR", "ESR Ohm", "等效串联电阻"),
         "esl": ("ESL", "ESL H", "等效串联电感"),
         "dcr": ("DCR", "DCR Ohm", "直流电阻"),
+        "rds_on": ("Rds(on)", "RDS ON", "RDS ON Ohm", "导通电阻"),
+        # An explicit operating point is distinct from a package rating,
+        # maximum current, nameplate power or a copper-path test.
+        "dissipation_w": (
+            "Dissipation W", "Actual Dissipation W", "Operating Dissipation W",
+            "实际耗散功率", "实际功耗", "工作功耗",
+        ),
+        "operating_voltage_v": ("Operating Voltage V", "Actual Voltage V", "实际工作电压"),
+        "operating_output_current_a": (
+            "Operating Output Current A", "Actual Output Current A", "实际输出电流", "实际负载电流",
+        ),
         "input_voltage": ("Input Voltage", "Input Voltage V", "输入电压"),
         "output_voltage": ("Output Voltage V", "Output Voltage", "Vout", "输出电压"),
         "feedback_voltage": (
@@ -78,11 +89,17 @@ def device_attributes(attrs: Mapping[str, Any]) -> dict[str, str]:
         ),
         "switching_frequency": ("Switching Frequency Hz", "Switching Frequency", "开关频率"),
         "efficiency": ("Efficiency Pct", "Efficiency", "效率"),
+        "operating_current_a": (
+            "Operating Current A",
+            "Operating Current",
+            "Actual Current A",
+            "Actual Current",
+            "实际工作电流",
+            "工作电流",
+        ),
         "supply_current": (
             "Supply Current A",
             "Supply Current",
-            "Operating Current",
-            "工作电流",
             "供电电流",
         ),
         "quiescent_current": ("Quiescent Current A", "Quiescent Current", "Iq", "静态电流"),

@@ -656,7 +656,10 @@ def test_mcp_power_thermal_catalog_and_solve() -> None:
             "convection": "forced",
             "airflow": 2.0,
             "devices": [
-                {"refdes": "LDO1", "package_family": "SOT-23-5", "dissipation_w": 0.4}
+                {
+                    "refdes": "LDO1", "package_family": "SOT-23-5", "dissipation_w": 0.4,
+                    "theta_jb_c_per_w": 42, "theta_jc_c_per_w": 70, "tj_max_c": 125,
+                }
             ],
         },
     )

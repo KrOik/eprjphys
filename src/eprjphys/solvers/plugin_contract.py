@@ -605,6 +605,8 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
                     ),
                     epad_region=epad_region,
                     contact_wkb_hex=item.get("contact_wkb_hex"),
+                    contact_clipped_to_board=bool(item.get("contact_clipped_to_board", False)),
+                    uniform_component_area=bool(item.get("uniform_component_area", False)),
                     jesd51_footprint_coupling=bool(item.get("jesd51_footprint_coupling", False)),
                     theta_ja_c_per_w=(
                         None
@@ -780,7 +782,10 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "layer": value.layer,
             "power_w": _json_safe_float(value.power_w),
             "board_temp_c": _json_safe_float(value.board_temp_c),
-            "junction_temp_c": _json_safe_float(value.junction_temp_c),
+            "junction_temp_c": (
+                _json_safe_float(value.junction_temp_c)
+                if value.junction_temp_c is not None else None
+            ),
             "tj_max_c": None if value.tj_max_c is None else _json_safe_float(value.tj_max_c),
             "margin_c": None if value.margin_c is None else _json_safe_float(value.margin_c),
             "over_temp": bool(value.over_temp),
@@ -808,6 +813,14 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "solver_used": value.solver_used,
             "residual_norm": _json_safe_float(value.residual_norm),
             "radiation_iterations": int(value.radiation_iterations),
+            "boundary_converged": bool(value.boundary_converged),
+            "ambient_heat_w": _json_safe_float(value.ambient_heat_w),
+            "face_convection_heat_w": _json_safe_float(value.face_convection_heat_w),
+            "face_radiation_heat_w": _json_safe_float(value.face_radiation_heat_w),
+            "edge_heat_w": _json_safe_float(value.edge_heat_w),
+            "board_sink_heat_w": _json_safe_float(value.board_sink_heat_w),
+            "top_package_heat_w": _json_safe_float(value.top_package_heat_w),
+            "heat_balance_error_w": _json_safe_float(value.heat_balance_error_w),
             "device_results": [
                 serialize_solver_result(dr, include_fields=include_fields)
                 for dr in value.device_results
@@ -817,6 +830,8 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             out["x_coords_mm"] = _ndarray_to_json(value.x_coords_mm)
             out["y_coords_mm"] = _ndarray_to_json(value.y_coords_mm)
             out["temperature_c"] = _ndarray_to_json(value.temperature_c)
+            if value.peak_map_c is not None:
+                out["peak_map_c"] = _ndarray_to_json(value.peak_map_c)
             out["temp_rise_c"] = _ndarray_to_json(value.temp_rise_c)
             out["power_map_w"] = _ndarray_to_json(value.power_map_w)
         return out

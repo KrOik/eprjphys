@@ -165,6 +165,8 @@ def bundle_to_compact_dict(
             sort_key=thermal_hotspot_sort_key,
         )
         et_block: dict[str, Any] = {
+            "thermal_basis": bundle.precheck.get("thermal_basis"),
+            "trial_label_zh": bundle.precheck.get("trial_label_zh"),
             "converged": cr.converged,
             "boundary_converged": cr.thermal_result.boundary_converged,
             "heat_balance_error_uw": cr.thermal_result.heat_balance_error_w * 1e6,
@@ -508,7 +510,7 @@ def build_html_report_data(
                 junction_temp_c=(
                     float(dr.junction_temp_c)
                     if dr.junction_temp_c is not None
-                    else float(dr.board_temp_c)
+                    else None
                 ),
                 tj_max_c=float(dr.tj_max_c) if dr.tj_max_c is not None else None,
                 margin_c=float(dr.margin_c) if dr.margin_c is not None else None,

@@ -538,16 +538,15 @@ COMMANDS = (
     CommandName(
         "power",
         "thermal-catalog",
-        _MCP,
-        "List PCB components, resolved 2R thermal specs, evidence status and power estimates.",
+        _BOTH,
+        "List device heat inputs, their sources and missing power values.",
         ("热源清单", "封装热阻", "器件功耗", "thermal catalog"),
     ),
     CommandName(
         "power",
         "thermal-solve",
-        _MCP,
-        "Run 2.5D board thermal simulation with JEDEC 2R junction models, boundary conditions "
-        "and derating curves.",
+        _BOTH,
+        "Estimate board hotspots from device watts or operating currents and compare cooling.",
         ("结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
     ),
     CommandName(

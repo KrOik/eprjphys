@@ -968,6 +968,12 @@
     // Clickable suggested-current chip near #inputCurrent
     const iInput = $('inputCurrent');
     if (iInput && iInput.parentNode) {
+      const stress = Number(r?.stress_current_a);
+      const operating = Number(r?.operating_current_a);
+      iInput.title = ['铜路试算电流 (A)，留空时估算各支路铜路阈值。器件耗散功率在热检中独立设置。',
+        stress > 0 ? '压力测试 ' + stress + ' A' : '',
+        operating > 0 ? '已声明工作电流 ' + operating + ' A' : '实际工作电流待确认',
+      ].filter(Boolean).join(' · ');
       let chip = /** @type {HTMLButtonElement} */ ($('inputCurrentSuggestChip'));
       if (!chip) {
         chip = document.createElement('button');
@@ -985,7 +991,7 @@
       } else {
         const labelVal = typeof EDS !== 'undefined' && EDS?.currents ? EDS.currents([sug.amps]) : (sug.amps + ' A');
         chip.textContent = '建议 ' + labelVal;
-        chip.title = '点击填入建议负载电流 ' + sug.amps + ' A' + (sug.prov?.basis ? ('（' + sug.prov.basis + '）') : '');
+        chip.title = '点击将估算负载 ' + sug.amps + ' A 用于铜路试算' + (sug.prov?.basis ? ('（' + sug.prov.basis + '）') : '');
         chip.hidden = false;
         chip.onclick = () => {
           iInput.value = String(sug.amps);

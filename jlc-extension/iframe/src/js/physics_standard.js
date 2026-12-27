@@ -24,7 +24,7 @@
         ['面板',['快速引导','btnPhysicsGuide'],['设置','btnOpenSettings']],
       ],
       display: [
-        ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours']],
+        ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours'],['精算区标注','chkRefinementOverlay']],
         ['画布高亮',['当前网络铜线','chkHlCopper'],['过孔','chkHlVias'],['元件','chkHlComponents']],
         ['问题与改板',['热点及修改点','chkHlModified'],['总览叠加回流问题','splitsOverlay'],['总览叠加改板建议','patchOverlay']],
       ],
@@ -293,7 +293,8 @@
       const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
       const boardStale = state.boardDirty ? '画布已变更 · 上次结果' : null;
       const staleReason = boardStale || paramStale;
-      const staleChip = staleReason ? badge(staleReason, 'warn') : '';
+      const staleChip = (staleReason ? badge(staleReason, 'warn') : '') +
+        (s.precheck?.trial_label_zh ? badge(s.precheck.trial_label_zh, 'warn') : '');
       const env = s.safe_current_envelope;
       if (env?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(env.decision)) {
         const failed = env.decision === 'exceeds';

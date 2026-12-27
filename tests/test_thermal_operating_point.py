@@ -10,8 +10,10 @@ from eprjphys.solvers.mesh_25d import BoardDiscretization
 
 def _run(ref="LDO1", family="SOT-23-5", **kwargs):
     board = load_board(demo_board_path())
-    device = dict(refdes=ref, package_family=family, dissipation_w=1)
+    device = dict(refdes=ref, package_family=family)
     device.update(kwargs.pop("overrides", {}))
+    if "output_current_a" not in device and "operating_current_a" not in device:
+        device.setdefault("dissipation_w", 1.0)
     return thermal_trial(
         board,
         dict(dx_mm=0.5, devices=[device], **kwargs),
@@ -20,7 +22,11 @@ def _run(ref="LDO1", family="SOT-23-5", **kwargs):
 
 
 def test_demo_mesh_history_and_independent_limits():
-    trial = _run(mesh_check=True)
+    # A deliberately hot, synthetic 2R fixture tests the independent limit
+    # flags. The real demo package only publishes theta_JA.
+    trial = _run(mesh_check=True, overrides=dict(
+        theta_jb_c_per_w=42, theta_jc_c_per_w=70, tj_max_c=110,
+    ))
     assert trial["board_sink_heat_w"] == 0 < trial["edge_heat_w"]
     history = trial["mesh_history"]
     assert len(history) >= 3
@@ -66,11 +72,25 @@ def test_demo_ldo_current_and_specified_connector():
     )
     assert trial["board_sink_heat_w"] > 0
     assert trial["devices"][0]["power_w"] == pytest.approx((5 - 3.3) * 0.5 + 5 * 40e-6)
+    assert trial["devices"][0]["power_source"] == "circuit_derived"
+    assert trial["devices"][0]["user_manual_fields"] == []
+    assert "0.5 A" in trial["devices"][0]["power_basis"]
+
+
+def test_ldo_current_is_checked_even_on_pad_flux():
+    row = _run(overrides=dict(operating_current_a=0.6, pad_heat_only=True))["devices"][0]
+    assert row["estimated_iout_a"] is None
+    assert row["operating_current_a"] == 0.6
+    assert row["power_w"] == pytest.approx(1.0202)
+    assert any("额定输出电流" in s for s in row["rating_violations"])
 
 
 def test_demo_stm32_grade_limit_cannot_be_raised():
     trial = _run("U1", "LQFP-48", overrides=dict(dissipation_w=0.1, tj_max_c=200))
-    assert trial["devices"][0]["tj_max_c"] == 105
+    row = trial["devices"][0]
+    assert row["tj_max_c"] == 105
+    assert row["junction_temp_c"] is row["margin_c"] is None
+    assert trial["lowest_tj_margin_c"] is None and not row["derating_curve"]
 
 @pytest.mark.parametrize("thickness_mm", [1.6, 0.1, 0.05])
 def test_horizontal_rim_uses_physical_area_and_adjacent_air(thickness_mm):

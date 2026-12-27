@@ -27,7 +27,6 @@ from .passive_fields import (
     resistance,
 )
 from .power_components import (
-    _is_explicitly_non_converter,
     converter_catalog_details,
     diode_ends,
     ground_nets,
@@ -109,16 +108,6 @@ _LOGIC_SENSOR_RE = re.compile(
 )
 _SMALL_SIGNAL_BJT_RE = re.compile(
     r"(?<![A-Z0-9])(?:SS?8050|SS?8550|2N7002|MMBT\d+|PMBT\d+|BC8[14]7|DTC1\d+|AO340[012]A?|BSS138)(?![A-Z0-9])",
-    re.I,
-)
-_NON_CONVERTER_BACKFILL_RE = re.compile(
-    r"(?<![A-Z0-9])(?:STM32|GD32|CH32|AT32|CW32|R7FA|RP2040|ESP32|STC8|HPM5E|"
-    r"OPA\d+|NE5532|LMV321|LMV358|LM358|LM393|HGV8052|AD8429|AD8510|AD8011|AD8317|GS855\d|RS855\d|"
-    r"TPA6120|AK4490|AK4118|PCM2706|ES9023|DAC8562|ADS8329|GP8630|REF3[05]\d\d|TL43[12]|"
-    r"DRV870\d|EG213\d|FD6288|MP1907|MP1918|TMC220\d|LM74[78]00|AN3034|QCC30\d\d|"
-    r"FT2232|FE2\.1|SL2\.1A|RTL83\d\d|RTL815\d|JL1111|LAN8720|"
-    r"SIT102\d|SIT104\d|TCAN\d+|TJA10\d\d|SP3485|SP3232|"
-    r"SSD1306|ICSRC\d+|MY-PBZ|PLT133|QG2439|IND[-_]SMD|R0805测试)",
     re.I,
 )
 _PIN_HEADER_RE = re.compile(
@@ -340,7 +329,9 @@ def _load(part, net, domain, pin_count, index=0):
     ota = get_ota_domain("load_priors")
     default_step_ratio = ota.get("step_ratio", 0.5)
     default_slew_ratio = ota.get("slew_ratio", 10.0)
-    declared = None if backup else read_amps(part, "supply_current")
+    declared = None if backup else read_amps(part, "operating_current_a")
+    if not backup and declared is None:
+        declared = read_amps(part, "supply_current")
     has_part_identity = bool(
         (part.value and part.value.strip())
         or (part.model and part.model.strip())
@@ -401,7 +392,10 @@ def _load(part, net, domain, pin_count, index=0):
         base_current = declared
         current_source = "board_attribute"
         current_conf = "medium"
-        current_reason = "supply_current field"
+        current_reason = (
+            "operating_current_a field" if part.device.get("operating_current_a")
+            else "supply_current field"
+        )
     elif spec is not None and spec_i_typ is not None:
         base_current = spec_i_typ
         current_source = "datasheet_catalog"
@@ -1459,11 +1453,20 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
     import math as _math
 
     eff_volts = {net: abs(float(v)) for net, v in volts.items()}
-    links_by_edge = {(lnk["input_net"], lnk["output_net"]): lnk for lnk in draft.series_links}
     regs_by_dst = {r["output_net"]: r for r in draft.regulators if r.get("input_net")}
     diodes = draft.models.get("diodes", {})
     diss: dict[str, float] = defaultdict(float)
     basis: dict[str, str] = {}
+    # A source pin or intermediate terminal can also occur in a flattened
+    # list of sinks. The corresponding V*I is throughput, not package heat.
+    phase_refs = {
+        p["refdes"] for r in draft.regulators for p in (r.get("phases") or ())
+    }
+    links_by_edge = {
+        (lnk["input_net"], lnk["output_net"]): lnk for lnk in draft.series_links
+        if lnk["refdes"] not in phase_refs
+    }
+    stage_refs = {x["refdes"] for x in (*draft.regulators, *links_by_edge.values())}
 
     for net in source_order:
         if r := regs_by_dst.get(net):
@@ -1476,7 +1479,7 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
             if i_link <= 0.0:
                 eff_volts[dst] = eff_volts[src]
                 continue
-            if "diode" in lnk:
+            if lnk.get("diode"):
                 dmod = diodes.get(lnk["diode"], {})
                 is_a = max(float(dmod.get("is_a", 1e-6)), 1e-18)
                 n_id = float(dmod.get("n", 1.15))
@@ -1519,7 +1522,7 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
             p_out = vout * i_out
             p_stage_loss = p_out * (1.0 / eta - 1.0) + vin * iq
             phases = reg.get("phases") or ()
-            p_coils = 0.0
+            coils = []
             n_ph = max(len(phases), 1)
             for ph in phases:
                 r_dcr = max(float(ph.get("resistance_ohm", 0.0)), 0.0)
@@ -1530,13 +1533,28 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
                         else i_out / n_ph
                     )
                     p_c = (i_ph * i_ph) * r_dcr
-                    p_coils += p_c
-                    diss[ph["refdes"]] += p_c
-                    basis[ph["refdes"]] = f"inductor_dcr: I({i_ph:.4g}A)^2*R({r_dcr:g}ohm)"
-            p_ic = max(vin * iq, p_stage_loss - p_coils)
+                    coils.append((ph["refdes"], p_c, i_ph, r_dcr))
+            # An inconsistent DCR must not create more heat than the entire
+            # conversion loss. Keep the efficiency-derived stage total unsplit
+            # and leave its attribution explicit in that case.
+            p_coils = sum(power for _, power, _, _ in coils)
+            coil_refs = {c[0] for c in coils}
+            if (
+                p_coils > p_stage_loss - vin * iq + 1e-12
+                or len(coil_refs) != len(coils)
+                or coil_refs & stage_refs
+            ):
+                p_coils = 0.0
+                partition = " (stage total; inconsistent or overlapping phase data)"
+            else:
+                for coil_ref, p_c, i_ph, r_dcr in coils:
+                    diss[coil_ref] += p_c
+                    basis[coil_ref] = f"inductor_dcr: I({i_ph:.4g}A)^2*R({r_dcr:g}ohm)"
+                partition = f" - Pcoil({p_coils:.4g}W)" if p_coils > 0 else " (stage total)"
+            p_ic = max(0.0, p_stage_loss - p_coils)
             basis[ref] = (
                 f"{kind}_loss: Pout({p_out:.4g}W)*(1/{eta:.3g}-1) + {vin:.3g}V*{iq:.3g}A"
-                + (f" - Pcoil({p_coils:.4g}W)" if p_coils > 0.0 else "")
+                + partition
             )
             if p_ic > 0.0:
                 diss[ref] += p_ic
@@ -1544,6 +1562,8 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
     load_rails_by_ref: dict[str, list[str]] = defaultdict(list)
     for row in draft.loads:
         ref = row["refdes"]
+        if ref in stage_refs or ref in phase_refs:
+            continue
         net = row["net"]
         i_load = max(float(row.get("current_a", 0.0)), 0.0)
         v_rail = eff_volts.get(net, abs(float(volts.get(net, 0.0))))
@@ -1884,7 +1904,9 @@ def _estimate_component_load_for_rail(
         mpn_str = part.model or ""
         sym_str = part.symbol or ""
         fp_str = part.footprint or ""
-        declared = read_amps(part, "supply_current")
+        declared = read_amps(part, "operating_current_a")
+        if declared is None:
+            declared = read_amps(part, "supply_current")
         if declared is not None and declared > 0:
             lim = float(rail_load_limits.get(ref) or _snap_nice_limit_a(declared * 2.0))
             return round(declared, 6), lim, "board_attribute", f"{ref} declared supply_current"
@@ -2236,6 +2258,13 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
     role_defaults: dict[str, dict] = {}
     upstream_limits: dict[str, float] = {}
 
+    power_tree_stages = {
+        x.refdes for x in (*intent.regulators, *intent.series_links)
+    } | {p.refdes for r in intent.regulators for p in r.phases}
+    diss_map = inf.setdefault("device_dissipation_w", {})
+    basis_map = inf.setdefault("device_power_basis", {})
+    unresolved_loads: dict[str, list[tuple[float, float]]] = defaultdict(list)
+
     for rail in intent.rails:
         if rail.supply_limit_a is not None and rail.supply_limit_a > 0:
             upstream_limits[rail.net] = float(rail.supply_limit_a)
@@ -2386,87 +2415,27 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
                 f"Estimated sum of {len(active_sinks)} load(s) on {net} ({total_sink_i:g} A)",
             )
 
-        # Backfill device dissipation estimates for active sources/sinks not covered by infer_power.
-        # Never treat resolved power-tree pass-through stages (load switches, regulators, fuses)
-        # as independent V*I loads when they carry zero downstream current.
-        power_tree_stages = {r.refdes for r in intent.regulators if r.refdes} | {
-            s.refdes for s in intent.series_links if s.refdes
-        }
-        diss_map = inf.setdefault("device_dissipation_w", {})
-        basis_map = inf.setdefault("device_power_basis", {})
-        for s_ref in rail.source_refs:
-            if s_ref in diss_map or s_ref in power_tree_stages or total_sink_i <= 0:
-                continue
-            s_part = parts.get(s_ref) if isinstance(parts, dict) else None
-            s_comp = comp_by_ref.get(s_ref)
-            if s_part is not None and _is_explicitly_non_converter(s_part):
-                continue
-            s_meta = " ".join(
-                x
-                for x in (
-                    s_part.value if s_part else "",
-                    s_part.model if s_part else "",
-                    s_part.footprint if s_part else "",
-                    s_comp.value if s_comp else "",
-                    (s_comp.footprint_name or s_comp.footprint) if s_comp else "",
-                )
-                if x
-            )
-            if _NON_CONVERTER_BACKFILL_RE.search(s_meta) or re.match(
-                r"^\d+(?:\.\d+)?\s*[nuµm]H$",
-                (s_comp.value or "").strip() if s_comp else "",
-                re.I,
+        # A source reference may simply be a GPIO, a switch terminal or
+        # the far end of a bead. Never invent efficiency, headroom or Rds(on)
+        # from the role. Only a real converter or series-link model may
+        # allocate its self-loss. Keep operating estimates separate from DC
+        # sink_currents, which can describe a copper stress pattern.
+        for ref in active_sinks:
+            part = parts.get(ref) if isinstance(parts, dict) else None
+            if (
+                part is None
+                or part.kind not in {"mcu_soc", "transceiver_ic"}
+                or ref in power_tree_stages
+                or ref in diss_map
+                or ref in rail.sink_currents
+                or load_sources.get(ref) not in {"datasheet_catalog", "board_attribute"}
+                or rail.nominal_voltage_v is None
+                or net.upper().endswith("VBAT")
             ):
                 continue
-            if s_comp is not None and lookup_regulator_spec(component=s_comp) is None:
-                c_spec = match_component_spec(
-                    refdes=s_comp.refdes,
-                    value=s_comp.value,
-                    footprint=s_comp.footprint_name or s_comp.footprint,
-                    attributes=s_comp.attributes,
-                )
-                if c_spec is not None and "source" not in c_spec.roles and c_spec.category != "diode_mosfet":
-                    continue
-            if re.match(r"^(?:Q|M|VT)\d", s_ref, re.I):
-                p_w = round(max(0.001, (total_sink_i**2) * 0.08), 6)
-                diss_map[s_ref] = p_w
-                basis_map[s_ref] = f"pass_switch_loss: ({total_sink_i:g}A)^2 * 0.08Ω"
-            elif re.match(r"^(?:U|VR|LDO|REG|IC)\d", s_ref, re.I):
-                s_lbl = source_roles.get(s_ref, {}).get("label_zh", "")
-                if "LDO" in s_lbl or "线性" in s_lbl:
-                    s_nets = (
-                        {p.net.upper() for p in board.pads if p.refdes == s_ref and p.net}
-                        if board is not None
-                        else set()
-                    )
-                    is_1s_bat = bool(
-                        v_rail <= 3.6
-                        and any(re.match(r"^(?:V?BAT\+?)$", sn) for sn in s_nets)
-                        and not any("5V" in sn or "12V" in sn or "VBUS" in sn for sn in s_nets)
-                    )
-                    v_drop = 0.7 if is_1s_bat else (1.7 if v_rail <= 3.6 else 2.0)
-                    p_w = round(max(0.002, v_drop * total_sink_i), 6)
-                    diss_map[s_ref] = p_w
-                    basis_map[s_ref] = f"ldo_est_loss: {v_drop:g}V * {total_sink_i:g}A"
-                else:
-                    p_w = round(max(0.002, v_rail * total_sink_i * 0.12), 6)
-                    diss_map[s_ref] = p_w
-                    basis_map[s_ref] = f"converter_est_loss: 12% of {v_rail:g}V * {total_sink_i:g}A"
-        for l_ref in active_sinks:
-            if l_ref in diss_map or l_ref in power_tree_stages:
-                continue
-            l_part = parts.get(l_ref) if isinstance(parts, dict) else None
-            l_comp = comp_by_ref.get(l_ref)
-            if (l_part is not None and l_part.kind in {"power_converter", "power_switch"}) or (
-                l_comp is not None and lookup_regulator_spec(component=l_comp) is not None
-            ):
-                continue
-            if re.match(r"^(?:U|IC|Q|M)\d", l_ref, re.I):
-                cur_l = load_currents.get(l_ref, 0.0)
-                if cur_l > 0:
-                    p_w = round(v_rail * cur_l, 6)
-                    diss_map[l_ref] = p_w
-                    basis_map[l_ref] = f"load_power: {v_rail:g}V * {cur_l:g}A"
+            current = load_currents.get(ref, 0.0)
+            if current > 0 and v_rail > 0:
+                unresolved_loads[ref].append((v_rail, current))
 
         role_defaults[net] = {
             "supply_limit_a": sup_a,
@@ -2480,6 +2449,15 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
             "load_bases": load_bases,
             "source_roles": source_roles,
         }
+
+    # A part-wide current cannot be multiplied by every attached voltage,
+    # nor attributed to whichever net sorted first. Ambiguous supplies need
+    # a package model, per-rail operating currents or an explicit wattage.
+    for ref, candidates in unresolved_loads.items():
+        if len(candidates) == 1:
+            volts, amps = candidates[0]
+            diss_map[ref] = round(volts * amps, 6)
+            basis_map[ref] = f"load_power: {volts:g}V * {amps:g}A"
 
     if role_defaults:
         inf["role_defaults"] = role_defaults

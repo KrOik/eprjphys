@@ -25,7 +25,7 @@
 | 离线铜皮和制造检查 | `eprjphys_ci_dfm` | 检查已保存 PCB 的铜皮与制造约束 |
 | 查看 PCB 图像 | `eprjphys_board_inspect` | 指定 `view=layout` |
 | 排查压降 | `eprjphys_power_scan` 或 `eprjphys_power_solve` | 前者多轨筛查，后者精算指定电源轨并支持 `coupled=true` 电热与结温检查 |
-| 整板发热与结温 | `eprjphys_power_thermal_catalog`、`eprjphys_power_thermal_solve` | 前者读取器件五维热证据与封装 2R 目录，后者求解多热源板温、结温与热降额包络 |
+| 整板发热 | `eprjphys_power_thermal_catalog`、`eprjphys_power_thermal_solve` | 核对热源和缺失功耗，按器件实际耗散或工作电流估算热点板温。结温需单独启用有依据的封装模型。 |
 | 规划等长、应用等长 | `eprjphys_patch_plan_length_match`、`eprjphys_workbench_apply_length_match` | 规划产生候选，应用修改在线板 |
 | 规划布线、应用布线 | `eprjphys_patch_plan_route`、`eprjphys_workbench_apply_route` | 面板和 Gateway 按唯一授权写入方分流 |
 | 同步板、提交并签核、仅版本提交 | `eprjphys_workbench_sync`、`eprjphys_workbench_transaction`、`eprjphys_vcs_commit` | 同步工作副本、运行签核、记录仓库版本是三个独立动作 |
@@ -209,8 +209,8 @@ yaml_lifecycle: restore
 | `eprjphys power resistance` | `eprjphys_power_resistance` | Measure DC resistance and voltage drop between explicit pads on saved copper. 电阻、焊盘压降、固定端点 | 只读 |
 | `eprjphys power scan` | `eprjphys_power_scan` | Scan all power rails and rank worst voltage drops and thermal risks. 全板压降、全部电源轨、扫描 | 只读 |
 | `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、压降、直流压降、温升、电热、电流密度 | 只读 |
-| — | `eprjphys_power_thermal_catalog` | List PCB components, resolved 2R thermal specs, evidence status and power estimates. 热源清单、封装热阻、器件功耗、thermal catalog | 只读 |
-| — | `eprjphys_power_thermal_solve` | Run 2.5D board thermal simulation with JEDEC 2R junction models, boundary conditions and derating curves. 结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
+| `eprjphys power thermal-catalog` | `eprjphys_power_thermal_catalog` | List device heat inputs, their sources and missing power values. 热源清单、封装热阻、器件功耗、thermal catalog | 只读 |
+| `eprjphys power thermal-solve` | `eprjphys_power_thermal_solve` | Estimate board hotspots from device watts or operating currents and compare cooling. 结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
 | `eprjphys power via-study` | `eprjphys_power_via_study` | Preview via current sharing and DC voltage drop after virtual edits. 过孔分流、过孔研究 | 只读 |
 | `eprjphys signal coverage` | `eprjphys_signal_coverage` | Measure return-path and ground-pour stitching coverage. 回流覆盖率、缝合覆盖 | 只读 |
 | `eprjphys signal crosstalk` | `eprjphys_signal_crosstalk` | Scan edge and broadside NEXT/FEXT crosstalk between traces. 串扰、近端、远端 | 只读 |

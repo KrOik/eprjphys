@@ -710,9 +710,7 @@ def _extract_intent_extras(
             max_ir_drop_mv = float(matching.max_ir_drop_mv or DEFAULT_MAX_IR_DROP_MV)
             sink_currents.update(_clean_float_map(getattr(matching, "sink_currents", None)))
             sink_weights.update(_clean_float_map(getattr(matching, "sink_weights", None)))
-        for dev in intent.devices:
-            if dev.refdes and dev.dissipation_w is not None and dev.dissipation_w > 0.0:
-                device_powers_w[dev.refdes] = float(dev.dissipation_w)
+        device_powers_w.update(intent.device_powers_dict())
 
     if intent_path is not None:
         file_extras = _read_yaml_extra_rail_fields(intent_path)

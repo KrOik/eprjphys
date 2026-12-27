@@ -37,20 +37,32 @@ class DCPrecheck:
     budget_mv: float
     budget_source: str
     copper_temp_c: float
+    stress_current_a: float | None = None
 
     @property
     def excitation_a(self) -> float:
-        if self.mode == "normalized" or self.operating_current_a is None:
+        if self.mode == "normalized":
             return UNIT_CURRENT_A
-        return self.operating_current_a
+        return self.stress_current_a or self.operating_current_a or UNIT_CURRENT_A
+
+    @property
+    def current_purpose(self) -> str:
+        """Keep the physical meaning of an identical numerical excitation across surfaces."""
+        if self.mode == "normalized":
+            return "unit_current_trial"
+        return "copper_stress" if self.stress_current_a is not None else "operating"
 
     def inputs(self) -> dict[str, Any]:
-        return {**asdict(self), "excitation_a": self.excitation_a}
+        return {
+            **asdict(self),
+            "excitation_a": self.excitation_a,
+            "current_purpose": self.current_purpose,
+        }
 
     def scaled_currents(self, currents: Mapping[str, float] | None) -> dict[str, float]:
         if not currents or self.mode != "normalized":
             return dict(currents or {})
-        divisor = self.operating_current_a or sum(currents.values())
+        divisor = self.stress_current_a or self.operating_current_a or sum(currents.values())
         if divisor <= 0:
             raise ValueError("sink_currents")
         return {k: v / divisor for k, v in currents.items()}
@@ -59,9 +71,15 @@ class DCPrecheck:
         self, response: Mapping[str, Any] | None, *, coupled: bool = False
     ) -> dict[str, Any]:
         out = {**self.inputs(), "scope": "supply_copper_dc", "signoff": False}
+        if self.current_purpose != "operating":
+            out["trial_label_zh"] = (
+                "1 A 归一化铜路试算"
+                if self.mode == "normalized"
+                else f"{self.excitation_a:g} A 铜路压力试算"
+            )
         if coupled:
             out["thermal_basis"] = (
-                "unit_current_trial" if self.mode == "normalized" else "operating_current"
+                "operating_current" if self.current_purpose == "operating" else self.current_purpose
             )
         if not response:
             return {**out, "status": "missing_reference"}
@@ -98,6 +116,7 @@ def resolve_precheck(
     source_override: bool = False,
     loads_override: bool = False,
     mode: str = "auto",
+    current_purpose: str | None = None,
     budget_mv: float | None = None,
     warn_pct: float | None = None,
 ) -> DCPrecheck:
@@ -105,6 +124,10 @@ def resolve_precheck(
         raise ValueError("analysis_mode")
     if current_a is not None and mode == "normalized":
         raise ValueError("current_a")
+    if current_purpose is not None and (
+        current_a is None or current_purpose not in ("copper_stress", "operating")
+    ):
+        raise ValueError("current_purpose")
     confirmed = bool(rail and rail.confirmed)
     if voltage_override:
         voltage_source, voltage_state = "request", "trial"
@@ -133,8 +156,24 @@ def resolve_precheck(
         source = "sink_currents"
     else:
         current, source = None, "unknown"
+    # An explicit operating-current request may have exactly the same magnitude
+    # as a saved stress test. Never infer its purpose by numeric equality.
+    stress = current if current_purpose == "copper_stress" else None
+    if rail and rail.stress_current_a is not None:
+        # A saved copper test can include a complete split across its sinks.
+        # Only an inherited split belongs to the saved test. Independent user
+        # load declarations still take precedence over the stress total.
+        if source == "intent" or (
+            source == "sink_currents"
+            and not loads_override
+            and current is not None
+            and math.isclose(current, rail.stress_current_a, rel_tol=1e-6, abs_tol=1e-7)
+        ):
+            stress = current
+    if stress is not None:
+        source = "copper_stress"
     state = "unknown" if current is None else "trial"
-    if confirmed and current is not None and source != "request" and not loads_override:
+    if confirmed and current is not None and source not in {"request", "copper_stress"} and not loads_override:
         state = "confirmed"
     distribution = (
         "fixed_ratios" if sink_currents else ("weights" if sink_weights else "equal_per_pad")
@@ -154,7 +193,7 @@ def resolve_precheck(
         budget, origin = DEFAULT_MAX_IR_DROP_MV, "default"
     return DCPrecheck(
         "normalized" if current is None or mode == "normalized" else "operating",
-        current,
+        current if stress is None else None,
         source,
         state,
         voltage_source,
@@ -173,6 +212,7 @@ def resolve_precheck(
         budget,
         origin,
         temp_c,
+        stress,
     )
 
 

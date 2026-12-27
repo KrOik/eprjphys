@@ -48,6 +48,18 @@
     };
   }
 
+  // The DC toolbar edits a copper-path test. Operating loads are declared in
+  // the supply editor or in the separate board thermal study.
+  function isCopperStressCurrent(net, currentA) {
+    if (!(currentA > 0)) return false;
+    if ($('inputCurrent')?.dataset?.userEdited) return true;
+    const intent = state.intentData?.rails?.find(r => r.net === net);
+    const marked = intent?.field_provenance?.max_current_a;
+    const stress = marked?.purpose === 'copper_stress' && marked.value === intent.max_current_a
+      ? marked.value : state.rails?.find(r => r.net === net)?.stress_current_a;
+    return stress != null && Number(stress) === currentA;
+  }
+
   function applyPhysicsOperatingPoint(body) {
     const conditions = physicsOperatingConditions();
     Object.assign(body, conditions);
@@ -327,6 +339,7 @@
               ? Number(ds.current_a)
               : (Number.isFinite(Number(dp.current_a)) ? Number(dp.current_a) : (rawIStr ? parseFloat(rawIStr) : null))),
         isNormalized: Boolean(solvedIsNorm && rawIStr === ''),
+        currentPurpose: ds.precheck?.current_purpose,
         ambientTempC: Number.isFinite(Number(ds.ambient_temp_c))
           ? Number(ds.ambient_temp_c)
           : (Number.isFinite(Number(dp.ambient_c)) ? Number(dp.ambient_c) : (rawAmbStr ? parseFloat(rawAmbStr) : 25)),
@@ -480,7 +493,8 @@
       showBanner(resultLabel + '。' + state.workspaceError, 'warn', { detail: state.workspaceErrorDetail });
       return;
     }
-    const completion = resultLabel + '：';
+    const trial = s.precheck?.trial_label_zh;
+    const completion = resultLabel + '：' + (trial ? trial + (coupled ? '，温度仅适用于本次试算。' : '。') : '');
 
     const skipNote = Array.isArray(s.skipped_sinks) && s.skipped_sinks.length > 0
       ? '（已自动跳过 ' + s.skipped_sinks.length + ' 个未连通测试点/悬空焊盘）'
@@ -520,7 +534,7 @@
     const level = review || overTempDevs.length > 0 || ['warn', 'error'].includes(s.health_level) ? 'warn'
       : sce?.decision === 'unknown' ? 'info' : 'ok';
     if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active() && level === 'ok' &&
-        s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote && !overTempNote) {
+        !trial && s.health_basis !== 'unit_current_trial' && !skipNote && !coarsenNote && !loopNote && !roiNote && !overTempNote) {
       if ($('banner').matches('.info,.ok')) hideBanner();
       return;
     }
@@ -563,7 +577,10 @@
       intent: state.intentData,
     };
     const roiZoom = t1.roiZoom;
-    const overrides = getActiveBoundaryOverrides(net);
+    const overrides = {
+      ...getActiveBoundaryOverrides(net),
+      ...(isCopperStressCurrent(net, currentA) ? { current_purpose: 'copper_stress' } : {}),
+    };
 
     if (!Number.isFinite(voltageV) || voltageV <= 0) {
       showBanner('请填写大于 0 的电源电压（例如 3.3 或 5.0 V）。', 'warn', { title: '参数检查未通过' });
@@ -635,6 +652,7 @@
     const modeTags = [];
     if (perfMode) modeTags.push('性能模式 · 全量求解');
     if (isNormalized) modeTags.push('铜路载流估算');
+    if (overrides.current_purpose === 'copper_stress') modeTags.push('铜路压力试算');
     if (coupled) modeTags.push('含温升');
     if (includeLoopGnd) modeTags.push('回路压降');
     if (roiZoom) modeTags.push(t1.roiBcMode === 'schur' ? '双向耦合精算' : '热点区域精算');

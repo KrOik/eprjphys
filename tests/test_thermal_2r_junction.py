@@ -262,7 +262,8 @@ def test_2r_energy_conservation_with_radiation_and_mixed_devices() -> None:
 
     r1 = by_ref["R1"]
     assert r1.model_kind == "surface"
-    assert r1.junction_temp_c == pytest.approx(r1.board_temp_c, abs=1e-12)
+    assert r1.board_temp_c > 25.0
+    assert r1.junction_temp_c is r1.margin_c is None
     assert r1.heat_to_board_w == pytest.approx(0.5, abs=1e-12)
     assert r1.heat_to_top_w == pytest.approx(0.0, abs=1e-12)
     assert r1.heat_to_board_ratio == pytest.approx(1.0, abs=1e-12)
@@ -457,9 +458,9 @@ def test_over_temp_flag_and_surface_theta_ja_fallback() -> None:
     assert by_ref["U_SURF"].model_kind == "surface"
     # Reference theta_JA alone cannot identify a junction-to-board temperature rise.
     surface = by_ref["U_SURF"]
-    assert surface.junction_temp_c == surface.board_temp_c
-    assert surface.over_temp is (surface.board_temp_c > 125.0)
-    assert surface.margin_c == pytest.approx(125.0 - surface.board_temp_c, abs=1e-9)
+    assert surface.board_temp_c > 125.0
+    assert surface.junction_temp_c is surface.margin_c is None
+    assert not surface.over_temp  # A board crossing is not a calculated junction crossing.
 
 
 # ---------------------------------------------------------------------------

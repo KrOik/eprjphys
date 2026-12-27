@@ -206,7 +206,7 @@ class DeviceJunctionTableRow:
     layer: str
     power_w: float
     board_temp_c: float
-    junction_temp_c: float
+    junction_temp_c: float | None
     tj_max_c: float | None = None
     margin_c: float | None = None
     over_temp: bool = False
@@ -782,14 +782,22 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
         rows_in,
         key=lambda r: (
             0 if r.over_temp else 1,
-            -float(r.junction_temp_c),
+            r.junction_temp_c is None,
+            -float(r.junction_temp_c if r.junction_temp_c is not None else r.board_temp_c),
             r.refdes,
         ),
     )
     rows: list[str] = []
-    over_count = sum(1 for r in sorted_rows if r.over_temp)
+    over_count = sum(1 for r in sorted_rows if r.junction_temp_c is not None and r.over_temp)
+    unevaluated = sum(r.junction_temp_c is None or r.tj_max_c is None for r in sorted_rows)
     for r in sorted_rows:
-        if r.over_temp:
+        if r.junction_temp_c is None:
+            badge = '<span class="badge warn">BOARD ONLY</span>'
+            row_cls = "row-unknown"
+        elif r.tj_max_c is None:
+            badge = '<span class="badge warn">NO LIMIT</span>'
+            row_cls = "row-unknown"
+        elif r.over_temp:
             badge = '<span class="badge bad">OVER-TEMP</span>'
             row_cls = "row-fail"
         elif r.margin_c is not None and r.margin_c < 15.0:
@@ -799,7 +807,11 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             badge = '<span class="badge good">OK</span>'
             row_cls = "row-pass"
         tj_max_str = f"{r.tj_max_c:.1f} &deg;C" if r.tj_max_c is not None else "N/A"
-        margin_str = f"{r.margin_c:+.1f} &deg;C" if r.margin_c is not None else "N/A"
+        margin_str = (
+            f"{r.margin_c:+.1f} &deg;C"
+            if r.junction_temp_c is not None and r.margin_c is not None else "N/A"
+        )
+        junction_str = f"{r.junction_temp_c:.1f} &deg;C" if r.junction_temp_c is not None else "N/A"
         board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
         top_pct = max(0.0, 100.0 - board_pct)
         split_str = (
@@ -812,7 +824,7 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{html.escape(r.layer)}</td>"
             f"<td>{r.power_w:.3f} W</td>"
             f"<td>{r.board_temp_c:.1f} &deg;C</td>"
-            f"<td><strong>{r.junction_temp_c:.1f} &deg;C</strong></td>"
+            f"<td><strong>{junction_str}</strong></td>"
             f"<td>{tj_max_str}</td>"
             f"<td>{margin_str}</td>"
             f"<td>{split_str}</td>"
@@ -820,11 +832,13 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{badge}</td>"
             "</tr>"
         )
-    summary_badge = (
-        f'<span class="badge bad">{over_count} over-temp</span>'
-        if over_count > 0
-        else '<span class="badge good">All within Tj,max</span>'
-    )
+    summary_badge = ""
+    if over_count:
+        summary_badge += f'<span class="badge bad">{over_count} over-temp</span>'
+    if unevaluated:
+        summary_badge += f'<span class="badge warn">{unevaluated} without Tj assessment</span>'
+    if not summary_badge:
+        summary_badge = '<span class="badge good">All within Tj,max</span>'
     return f"""<section class="panel" id="device-junction-panel">
   <h2>
     <span class="tier-tag">Tier 3</span>
@@ -839,8 +853,8 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     <table id="device-junction-table">
       <thead>
         <tr>
-          <th>RefDes</th><th>Layer</th><th>Power</th><th>Board T</th>
-          <th>Junction T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>Margin</th>
+          <th>RefDes</th><th>Layer</th><th>Power</th><th>Board T at source</th>
+          <th>Estimated junction T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>Margin</th>
           <th>Board / Top Heat Split</th><th>Model</th><th>Status</th>
         </tr>
       </thead>

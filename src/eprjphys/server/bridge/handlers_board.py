@@ -35,7 +35,12 @@ from eprjphys.core.performance_mode import PERFORMANCE_MODE_RATIO, performance_b
 from eprjphys.core.pinout import PinRecord, build_project_pin_netlist, slice_pinout
 from eprjphys.core.stackup_presets import apply_stackup_preset
 from eprjphys.core.telemetry import bucket_count
-from eprjphys.core.topology import extract_board_topology, topology_view
+from eprjphys.core.topology import (
+    DEFAULT_DECAP_PROXIMITY_MM,
+    extract_board_topology,
+    topology_view,
+    validate_decap_proximity_mm,
+)
 from eprjphys.core.vault_crypto import blind_cache_id, current_vault_key, vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
@@ -70,7 +75,6 @@ from .analysis import (
     _AnalysisStream,
     _analyze_cached_board_with_headers,
     _cached_gnd_scan,
-    _extract_phase3_request_options,
     _provenance_source,
 )
 from .cache import CachedBoardEntry
@@ -300,6 +304,16 @@ class _BoardHandlersMixin:
         for key in ("include_power_in_query", "pass_series", "query_only"):
             if key in data and not isinstance(data[key], bool):
                 raise BridgeValidationError(f"Parameter '{key}' must be a boolean.")
+        try:
+            radius = validate_decap_proximity_mm(
+                data.get("decap_proximity_mm", DEFAULT_DECAP_PROXIMITY_MM)
+            )
+        except ValueError as exc:
+            raise BridgeValidationError(
+                str(exc),
+                user_title="去耦邻近半径无效",
+                user_message="请填写 0.5 至 100 mm 的数值。",
+            ) from exc
         hops = _parse_bounded_int(data.get("max_hops", 6), "max_hops", min_val=1, max_val=8)
         limit = _parse_bounded_int(data.get("limit", 20), "limit", min_val=1, max_val=200)
         token = data.get("board_token", "").strip()
@@ -341,6 +355,7 @@ class _BoardHandlersMixin:
             filename,
             project,
             pins.content_hash if pins else "archive",
+            str(radius),
             hashlib.sha256(repr(intent).encode()).hexdigest(),
         )
         cache = self.server.topology_cache
@@ -378,7 +393,7 @@ class _BoardHandlersMixin:
                     pins = merge_device_attributes(pins, archive)
                 if not pins or not pins.components:
                     raise BridgeValidationError("No component pins in this project.")
-                snapshot = extract_board_topology(pins, board, intent)
+                snapshot = extract_board_topology(pins, board, intent, decap_proximity_mm=radius)
                 with self.server.topology_lock:
                     cache[key] = snapshot
                     if len(cache) > 8:
@@ -398,8 +413,11 @@ class _BoardHandlersMixin:
                     raise BridgeValidationError("Unsupported export format.")
                 result = {"report": renderers[fmt](topo, surface="ext_ui")}
             elif data.get("query_only"):
-                result = {"query_paths": [asdict(p) for p in topo.query_paths],
-                          "content_hash": topo.content_hash}
+                result = {
+                    "query_paths": [asdict(p) for p in topo.query_paths],
+                    "content_hash": topo.content_hash,
+                    "decap_proximity_mm": topo.decap_proximity_mm,
+                }
             else:
                 result = topo.to_canonical_dict()
         resp_payload: dict[str, Any] = {"ok": True, "cache_hit": hit, **result}
@@ -1219,6 +1237,7 @@ class _BoardHandlersMixin:
 
     def _handle_thermal(self, body):
         from eprjphys.pipeline import compute_geometry_hash
+        from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
         from eprjphys.server.thermal_study import (
             THERMAL_MESH_MAX_CELLS,
             cached_thermal_catalog,
@@ -1242,71 +1261,38 @@ class _BoardHandlersMixin:
             self._maybe_enforce_session_routing(data),
             contextlib.nullcontext() if catalog else self.server.solve_semaphore,
         ):
-            if catalog:
-                cat = cached_thermal_catalog(
+            def get_catalog():
+                return cached_thermal_catalog(
                     board,
                     geometry_hash=geom_hash,
                     pinout=entry._pins,
                     intent=entry.intent,
                     force_refresh=force_refresh,
                 )
-                return dict(
-                    ok=True,
-                    board_token=entry.board_token,
-                    **cat,
-                )
-            eff_data = dict(data)
-            if "ambient_temp_c" not in eff_data and entry.intent is not None:
-                eff_data["ambient_temp_c"] = entry.intent.ambient_temp_c
-            if entry.intent is not None and entry.intent.thermal_env is not None:
-                te = entry.intent.thermal_env
-                if "convection" not in eff_data:
-                    eff_data["convection"] = te.convection
-                eff_mode = str(eff_data.get("convection") or "horizontal").strip().lower()
-                same_or_inherited = "convection" not in data or eff_mode == te.convection
-                if eff_mode == "forced" and same_or_inherited:
-                    if (
-                        "airflow" not in eff_data
-                        and "airflow_m_per_s" not in eff_data
-                        and te.airflow_m_per_s is not None
-                    ):
-                        eff_data["airflow"] = te.airflow_m_per_s
-                    for k in ("airflow_side", "airflow_char_length_mm"):
-                        if k not in eff_data and getattr(te, k, None) is not None:
-                            eff_data[k] = getattr(te, k)
-                if eff_mode in {"forced", "constant"} and same_or_inherited:
-                    for k in ("h_conv_top_w_per_m2k", "h_conv_bottom_w_per_m2k"):
-                        if k not in eff_data and getattr(te, k, None) is not None:
-                            eff_data[k] = getattr(te, k)
-                for k in (
-                    "radiation",
-                    "emissivity",
-                    "edge_cooling",
-                    "connector_cooling",
-                    "small_board_convection",
-                ):
-                    if k not in eff_data and getattr(te, k, None) is not None:
-                        eff_data[k] = getattr(te, k)
-                if (
-                    eff_data.get("connector_cooling") is True
-                    and "connector_conductance_w_per_k" not in eff_data
-                    and te.connector_conductance_w_per_k
-                ):
-                    eff_data["connector_conductance_w_per_k"] = dict(
-                        te.connector_conductance_w_per_k
+
+            if catalog:
+                return dict(ok=True, board_token=entry.board_token, **get_catalog())
+            try:
+                eff_data = thermal_options(data, entry.intent, get_catalog)
+                dc = None
+                if eff_data.get("joule"):
+                    terminals = _resolve_cached_rail_inputs(entry, eff_data)
+                    net = terminals[0]
+                    rail = entry.intent.get_rail(net)
+                    if rail is None and entry.draft_intent:
+                        rail = entry.draft_intent.get_rail(net)
+                    dc = joule_inputs(
+                        board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
                     )
-            dc = None
-            if eff_data.get("joule") is True:
-                if not eff_data.get("net") or eff_data.get("current_a") is None:
-                    raise BridgeValidationError("计入焦耳热需要指定网络和实际负载电流。")
-                net, sources, sinks, voltage, current = _resolve_cached_rail_inputs(entry, eff_data)
-                opts = _extract_phase3_request_options(entry, eff_data, net)
-                dc = dict(net=net, source_refs=sources, sink_refs=sinks, v_source=voltage,
-                          total_current_a=current, sink_currents=opts["sink_currents"],
-                          sink_weights=opts["sink_weights"])
+            except BridgeValidationError:
+                raise
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
             try:
                 grid_for_trial = entry.power_grid
-                if eff_data.get("mesh_check") is True and dc is None:
+                if dc is None:
+                    # A standalone thermal field has its own memory-bounded
+                    # mesh budget, independent of the electrical solver cap.
                     def grid_for_trial(dx):
                         return entry.power_grid(dx, limit=THERMAL_MESH_MAX_CELLS)
                 result = cached_thermal_trial(

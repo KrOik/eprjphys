@@ -9,6 +9,7 @@ them without any extra files on the user's disk.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
@@ -38,6 +39,37 @@ def demo_board_path() -> Path:
         return Path(path)
 
 
+@lru_cache(maxsize=1)
+def _demo_reference():
+    import yaml
+
+    from eprjphys.adapters import load_board
+    from eprjphys.orchestration.board_cache import compute_geometry_hash
+
+    board = load_board(demo_board_path())
+    reference = yaml.safe_load(demo_intent_text())["analysis"]["thermal_reference"]
+    return _parts_key(board), compute_geometry_hash(board), reference
+
+
+def _parts_key(board):
+    return sorted(
+        (c.refdes, c.component_id, c.footprint, c.footprint_name, c.attributes.get("model", ""), c.dnp)
+        for c in board.components
+    )
+
+
+def demo_thermal_reference(board) -> dict | None:
+    """Recognize a renamed copy by its actual PCB and fitted parts, never its filename."""
+    if getattr(board, "source_eda", None) != "jlc-eprj3":
+        return None
+    parts, geometry_hash, reference = _demo_reference()
+    if len(board.components) != len(parts) or _parts_key(board) != parts:
+        return None
+    from eprjphys.orchestration.board_cache import compute_geometry_hash
+
+    return dict(reference) if compute_geometry_hash(board) == geometry_hash else None
+
+
 __all__ = [
     "DEMO_BOARD_FILENAME",
     "DEMO_PROJECT_KEY_SEED",
@@ -45,4 +77,5 @@ __all__ = [
     "demo_board_bytes",
     "demo_board_path",
     "demo_intent_text",
+    "demo_thermal_reference",
 ]

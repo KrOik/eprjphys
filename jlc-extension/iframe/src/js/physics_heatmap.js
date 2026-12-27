@@ -88,6 +88,10 @@
         if (!solvedNorm && solvedI != null && Math.abs(curI - solvedI) > 1e-4) {
           return '参数已修改（未重新计算）';
         }
+        if (!solvedNorm && snap?.currentPurpose && typeof isCopperStressCurrent === 'function' &&
+            isCopperStressCurrent(s.net, curI) !== (snap.currentPurpose === 'copper_stress')) {
+          return '参数已修改（未重新计算）';
+        }
       }
     }
 
@@ -220,6 +224,8 @@
     }
 
     // 1. Max IR Drop
+    const trial = s.precheck?.trial_label_zh;
+    const trialTag = trial ? trial + ' · ' : '';
     const drop = s.max_drop_mv != null && Number.isFinite(Number(s.max_drop_mv)) ? Number(s.max_drop_mv) : null;
     const rules = typeof getActiveDesignRules === 'function' ? getActiveDesignRules() : null;
     const rawPct = computeDropPct(s);
@@ -240,7 +246,7 @@
       : '';
     mountMetricCard('kpiCardDrop', {
       metricKey: 'max_drop_mv', termKey: 'ir_drop',
-      label: '正极最大压降',
+      label: trial ? '试算最大压降' : '正极最大压降',
       unit: 'mV',
       digits: 3,
       value: drop,
@@ -304,21 +310,21 @@
 
     mountMetricCard('kpiCardTmax', {
       metricKey: 'peak_temp_c', termKey: 'tmax',
-      label: '最高温度 Tmax',
+      label: trial ? '试算最高板温 Tmax' : '最高板温 Tmax',
       unit: '°C',
       digits: 1,
       value: t,
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
       stale: paramStale,
-      subtext: stalePrefix + (t == null ? (hasTjOverTemp ? tjNote.slice(3) : nullReason) : ((runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C') + tjNote)),
+      subtext: stalePrefix + trialTag + (t == null ? (hasTjOverTemp ? tjNote.slice(3) : nullReason) : ((runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C') + tjNote)),
       missingReason: nullReason,
       provenance: prov,
     });
 
     mountMetricCard('kpiCardDeltaT', {
       metricKey: 'peak_temp_rise_c', termKey: 'delta_t',
-      label: '铜皮/走线场最大温升 ΔT',
+      label: trial ? '试算最大温升 ΔT' : '铜皮/走线场最大温升 ΔT',
       unit: 'K',
       kind: 'delta',
       digits: 2,
@@ -327,7 +333,7 @@
       severity: dtSev,
       stale: paramStale,
       title: dtTitle,
-      subtext: stalePrefix + (rise == null ? nullReason : ('2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K' + viaScopeNote)),
+      subtext: stalePrefix + trialTag + (rise == null ? nullReason : ('2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K' + viaScopeNote)),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -341,7 +347,7 @@
       const tVal = t != null ? (fmtNum(t, 1) + ' °C') : (coupledRequested ? '未生成' : '未开启');
       const dtVal = rise != null ? ((rise >= 0 ? '+' : '') + fmtNum(rise, 1) + ' K') : (coupledRequested ? '未生成' : '未开启');
       compactSumEl.innerHTML =
-        staleTag + netTag +
+        staleTag + netTag + escapeHtml(trialTag) +
         '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong> · ' +
         '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong> · ' +
         'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong> · ' +

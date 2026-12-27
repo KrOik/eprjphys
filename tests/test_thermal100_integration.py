@@ -153,7 +153,7 @@ def test_v1_v2_and_user_manual_preservation_in_trial():
             Pad("U1", "5", "3V3", "Top", 11.0, 10.5, 0.7, 1.0),
         ],
     )
-    # V1 + V2: ME6211C33M5G-N is theta_ja_only_no_2r -> auto pad_heat_only with Tj=null, margin=null
+    # A reference theta_JA does not convert the default heated area into a 2R model.
     res = thermal_trial(
         board,
         {
@@ -164,7 +164,9 @@ def test_v1_v2_and_user_manual_preservation_in_trial():
         lambda pitch: _make_grid(board, pitch),
     )
     (row,) = res["devices"]
-    assert row["pad_heat_only"] is True
+    assert row["pad_heat_only"] is False
+    assert row["heat_source_kind"] == "component_area"
+    assert row["temperature_kind"] == "board_only"
     assert row["junction_temp_c"] is None
     assert row["margin_c"] is None
     assert row["status"]["thermal_model_status"] == "theta_ja_only_no_2r"

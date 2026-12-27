@@ -6,7 +6,7 @@
   background:var(--accent); color:var(--accent-on); border-color:var(--accent); z-index:1;
 }
 .thermal-open :is(#edsInspector,#stdActions,#stdBack,#edsWsSecondary,#railQuickBar,#phyKpiStrip,.ws-phy-split,.adv-bar,#intentDrawer),
-.thermal-open .ws-phy-params :is(#btnStitchToggle,#btnAdvToggle,[data-integrity-open]),
+.thermal-open .ws-phy-params :is(#btnStitchToggle,#btnAdvToggle,#paramStaleTag,[data-integrity-open]),
 #thermalStudy[hidden],#thermalStudy [hidden] { display:none !important; }
 
 #thermalStudy {
@@ -106,6 +106,8 @@
 #thMetrics > div[data-hover-temp]:hover { background:var(--int-hover-bg); }
 #thMetrics :is(small,span) { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text-secondary); font-size:var(--fs-meta); }
 #thMetrics b { font:600 var(--fs-display)/1.35 var(--font-mono); letter-spacing:-.4px; }
+#thMetrics b.th-cooling { display:block; font:600 var(--fs-section)/1.6 var(--font-ui); letter-spacing:normal; }
+#thMetrics .th-vs-base { color:var(--accent-fg); }
 #thMetrics em { font-style:normal; font-size:var(--fs-meta); margin-left:4px; color:var(--text-secondary); font-family:var(--font-mono); }
 
 .th-grid {
@@ -128,8 +130,12 @@
 .th-grid > * { min-width:0; min-height:0; background:var(--bg-dialog); display:flex; flex-direction:column; }
 .th-heading { gap:6px; min-height:28px; padding:2px var(--sp-2); }
 .th-heading > span { font-size:var(--fs-meta); color:var(--text-secondary); }
+.th-sources { container:sources / inline-size; }
+.th-sources .th-heading { white-space:nowrap; gap:4px; }
+.th-sources #thCount { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .th-filter { display:flex; gap:3px; }
 .th-sources .th-filter { padding:6px var(--sp-2); border-bottom:1px solid var(--border-subtle); background:var(--bg-header); }
+#thermalStudy .th-sources .th-filter button { flex:auto; padding:4px 2px; }
 #thermalStudy .th-filter button { flex:1; white-space:nowrap; font-size:var(--fs-meta); }
 #thermalStudy [aria-pressed="true"]:not(.btn) { color:var(--accent-fg); background:var(--int-selected-bg); font-weight:var(--fw-strong); }
 
@@ -142,6 +148,12 @@
 #thermalStudy .th-row button:hover { background:transparent; }
 .th-row button > :nth-child(even) { text-align:right; }
 #thAdd { margin:var(--sp-2); }
+@container sources (max-width:225px) {
+  #thermalStudy .th-sources .th-heading { padding-inline:6px; gap:3px; }
+  #thermalStudy .th-sources .th-heading button { padding-inline:2px; font-size:var(--fs-meta); }
+  #thermalStudy .th-row button { padding-inline:5px 0; }
+  #thermalStudy .th-list-prov { display:none; }
+}
 
 .th-inspector { grid-column:3; grid-row:1/3; overflow:auto; background:var(--bg-recessed); }
 .th-inspector > .th-heading { position:sticky; top:0; z-index:1; }
@@ -163,7 +175,13 @@
 #thStatus { max-height:6em; overflow:auto; flex:none; }
 .th-line { display:flex; align-items:baseline; justify-content:space-between; gap:5px; }
 .th-line > :last-child { flex:none; }
-.th-part .th-reading { display:flex; align-items:center; gap:var(--sp-2); }
+.th-part .th-reading { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); }
+.th-reading > span,.th-package,.th-basis[open] { display:flex; flex-direction:column; min-width:0; }
+.th-package,.th-basis[open] { gap:var(--sp-2); }
+.th-reading .th-delta { margin-left:0; overflow-wrap:anywhere; }
+.th-status-5d { font-size:var(--fs-meta); line-height:1.55; color:var(--text-secondary); overflow-wrap:anywhere; }
+.th-power { background:var(--bg-header); }
+.th-power [data-spec="dissipation_w"] { font-weight:var(--fw-strong); }
 .th-reading b { font:600 var(--fs-display)/1.35 var(--font-mono); }
 .th-reading span[data-hover-temp] {
   display:flex; flex-direction:column; padding:2px 5px; margin:-2px -5px;
@@ -262,7 +280,7 @@
   .th-grid.inspector-folded #thRank { grid-column:1; }
   .th-grid.sources-folded #thRank { grid-column:1; grid-row:2; }
   #thMetrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  #thMetrics small { display:none; }
+  #thMetrics small { font-size:var(--fs-meta); }
 }
 @container study (max-width:580px) {
   .th-grid,.th-grid.folded { display:flex; flex-direction:column; flex:none; }

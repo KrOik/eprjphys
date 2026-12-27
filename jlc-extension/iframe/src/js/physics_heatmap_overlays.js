@@ -39,7 +39,7 @@
     function drawRefinementBoxesOverlay(canvas, engine, theme) {
       const rr = state.analysis && state.analysis.roi_refinement;
       if (!rr || typeof rr !== 'object' || !engine || !canvas) return;
-      if (!state.showHeatmapOverlay) return;
+      if (!state.showHeatmapOverlay || !$('chkRefinementOverlay')?.checked) return;
       if (state.highlightFilters && state.highlightFilters.modifiedPoints === false) return;
 
       const rawList = Array.isArray(rr.rois) && rr.rois.length > 0

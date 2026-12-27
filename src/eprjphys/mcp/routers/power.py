@@ -535,7 +535,7 @@ def handle_power_thermal_solve(
         exclude_unset=True,
         exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
     )
-    call_ctx.report_progress_sync(0.3, 1.0, "Solving 2.5D board and 2R junction temperatures")
+    call_ctx.report_progress_sync(0.3, 1.0, "Solving board temperatures and checking heat balance")
     out = run_power_thermal_solve(
         source.board_path,
         raw,

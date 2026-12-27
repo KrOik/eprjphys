@@ -47,10 +47,11 @@ interface PanelTags {
   "btnConfirmOk": "button";
   "btnConfirmPanelExport": "button";
   "btnDcViaStudy": "button";
-  "btnDirectStlShortcut": "button";
   "btnDrawerInitRepo": "button";
   "btnDriftRecal": "button";
   "btnExport3d": "button";
+  "btnExport3dHost": "button";
+  "btnExport3dLocal": "button";
   "btnExportComparisonHtml": "button";
   "btnExportComparisonHtmlTop": "button";
   "btnFltAddCustom": "button";
@@ -109,7 +110,6 @@ interface PanelTags {
   "btnInspectorExpand": "button";
   "btnIntentCollapse": "button";
   "btnIntentToggle": "button";
-  "btnInvokeJlc3dPanel": "button";
   "btnJointCollapse": "button";
   "btnJointToggle": "button";
   "btnLoadIntent": "button";
@@ -156,6 +156,7 @@ interface PanelTags {
   "btnRailRules": "button";
   "btnRailSilkscreen": "button";
   "btnRailTopology": "button";
+  "btnRecheckExport3d": "button";
   "btnRescanImpedance": "button";
   "btnRescanRails": "button";
   "btnResetBoardPath": "button";
@@ -352,7 +353,6 @@ interface PanelTags {
   "cfgWmCustom": "input";
   "cfgWmProject": "input";
   "cfgWorkspaceModeHint": "p";
-  "chkAboutAutoBind": "input";
   "chkCalibrateVias": "input";
   "chkCoupled": "input";
   "chkFieldContours": "input";
@@ -377,8 +377,8 @@ interface PanelTags {
   "chkHlVias": "input";
   "chkLockTempScale": "input";
   "chkLoopGnd": "input";
-  "chkModalAutoBind": "input";
   "chkPanelAllRows": "input";
+  "chkRefinementOverlay": "input";
   "chkRoiZoom": "input";
   "chkShowHeatmapOverlay": "input";
   "chkShowPatchOverlay": "input";
@@ -489,7 +489,11 @@ interface PanelTags {
   "engineWheelGuide": "div";
   "engineWheelStep": "span";
   "engineWheelText": "code";
+  "export3dFile": "input";
   "export3dFormatSelect": "select";
+  "export3dLarge": "input";
+  "export3dUnits": "input";
+  "export3dVias": "input";
   "fileInput": "input";
   "filterWorkbenchPanel": "section";
   "fltAuxKeywords": "div";
@@ -962,6 +966,7 @@ interface PanelTags {
   "thBaseline": "button";
   "thCancel": "button";
   "thCanvas": "canvas";
+  "thCompareAir": "button";
   "thConnBox": "div";
   "thConnK": "input";
   "thConnectorCooling": "input";
@@ -970,6 +975,7 @@ interface PanelTags {
   "thCopper": "input";
   "thCount": "span";
   "thCurrent": "input";
+  "thCurrentSource": "small";
   "thDC": "div";
   "thDevice": "div";
   "thDrop": "span";
@@ -1014,6 +1020,7 @@ interface PanelTags {
   "thTable": "div";
   "thTip": "div";
   "thTraces": "input";
+  "thUseSuggested": "button";
   "thVias": "input";
   "thWind": "input";
   "thWindBox": "label";

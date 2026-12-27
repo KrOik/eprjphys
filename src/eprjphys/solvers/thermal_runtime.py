@@ -94,6 +94,13 @@ class ThermalCache:
             yield state
             used = state.retained_bytes()
             cap = min(self.max_bytes, int(psutil.virtual_memory().available) // 3)
+            if used > cap and state.model._amg_hierarchy is not None:
+                # Keep the solved field and the expensive physical operator
+                # when the optional multigrid workspace cannot stay resident.
+                state.model._amg_precond = None
+                state.model._amg_hierarchy = None
+                state.model._amg_shape = None
+                used = state.retained_bytes()
             retain = used <= cap
         finally:
             with self._changed:
@@ -130,7 +137,10 @@ def prolong_delta(coarse: Thermal25DResult, model: CachedThermalModel):
     delta[model.sec_all_nodes] = field.reshape(model.n_layers, -1)[
         model.sec_all_layers, model.sec_all_cells
     ]
-    junctions = {dev.refdes: dev.junction_temp_c for dev in coarse.device_results}
+    junctions = {
+        dev.refdes: dev.junction_temp_c for dev in coarse.device_results
+        if dev.junction_temp_c is not None
+    }
     for spec in model.junction_specs:
         delta[spec.node_idx] = junctions.get(spec.refdes, model.ambient_temp_c)
     delta -= model.ambient_temp_c

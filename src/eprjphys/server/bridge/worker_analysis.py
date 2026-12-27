@@ -710,7 +710,7 @@ def _analyze_cached_board_via_worker(
         "net": target_net,
         "primary_layer": _analysis_primary_layer(entry, target_net, heatmaps),
         "safe_current_envelope": safe_current,
-        "health_basis": "unit_current_trial" if plan.mode == "normalized" else "operating",
+        "health_basis": plan.current_purpose,
         "overall_summary": safe_current["summary_zh"],
         **({"health_level": envelope_health("ok", safe_current)}
            if safe_current.get("decision") in {"exceeds", "allocation_sensitive"} else {}),
@@ -743,6 +743,9 @@ def _analyze_cached_board_via_worker(
         "source_refs": srcs,
         "sink_refs": snks,
     }
+    if label := worker_summary["precheck"].get("trial_label_zh"):
+        scope = "，温度仅适用于本次试算" if coupled else ""
+        worker_summary["overall_summary"] = f"{label}{scope}。{worker_summary['overall_summary']}"
     if thermal_runaway_risk:
         worker_summary["health_level"] = "error"
     if over_temp_devices:

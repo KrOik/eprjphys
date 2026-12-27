@@ -1,12 +1,17 @@
   const ThermalStudy = (() => {
     const esc = escapeHtml;
     const thInput = id => /** @type {HTMLInputElement} */ ($(id));
-    const fmt = (n, digits=1) => Number.isFinite(n) ? n.toFixed(digits) : '—';
+    const fmt = (n, digits=1) => {
+      if (!Number.isFinite(n)) return '—';
+      const shown=n.toFixed(digits);
+      return Number(shown)===0 ? (0).toFixed(digits) : shown;
+    };
     const checked = on => on ? 'checked' : '';
     const option = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
     const line = (title, value) => `<div class="th-line"><span>${title}</span><b class="th-mono">${value}</b></div>`;
     const temp = v => Number.isFinite(v) ? fmt(v)+' °C' : '—';
     const watt = (v, digits=4) => Number.isFinite(v) ? fmt(v,digits)+' W' : '—';
+    const powerValue = v => Number.isFinite(v) && v>0 && v<0.1 ? String(Number(v.toPrecision(4))) : fmt(v,3);
     const rthPair = (jb, jc) => (Number.isFinite(jb) || Number.isFinite(jc)) ? fmt(jb)+' / '+fmt(jc)+' K/W' : '—';
     const amps = v => Number.isFinite(v) ? fmt(v,3)+' A' : '—';
     const hasRatings = r => Array.isArray(r?.rating_violations) && Array.isArray(r?.review_reasons);
@@ -17,14 +22,20 @@
         Number.isFinite(data.mesh_reference_mm) && Number.isFinite(data.mesh_delta_c) &&
         Number.isFinite(data.mesh_tolerance_c) && data.mesh_delta_c<=data.mesh_tolerance_c;
     }
+    const boardOnly = row => row?.temperature_kind==='board_only' || row?.pad_heat_only ||
+      row?.model_kind==='surface' || !Number.isFinite(row?.junction_temp_c);
     // Leave the selected field and its heat flows intact. Device labels and margins
     // use the finest available estimate, while errors on either grid remain visible.
     function deviceReading(row) {
+      const junction=!boardOnly(row);
+      if (!junction) {
+        // A package limit is a junction limit, never a board-temperature margin.
+        row={...row, junction_temp_c:null, margin_c:null, over_temp:false};
+      }
       const fine=row.mesh_reference_temp_c;
       if (!Number.isFinite(fine)) return row;
-      const junction=Number.isFinite(row.junction_temp_c);
       const selectedTemp=junction ? row.junction_temp_c : row.board_temp_c;
-      const limit=row.tj_max_c;
+      const limit=junction ? row.tj_max_c : null;
       return {...row, selected_temp_c:selectedTemp,
         [junction?'junction_temp_c':'board_temp_c']:fine,
         margin_c:Number.isFinite(limit) ? limit-fine : null,
@@ -39,8 +50,10 @@
       const label=ok?'网格已收敛':result.mesh_converged===false?'网格未收敛':'网格未复核';
       const summary=panel.querySelector('summary');
       if (!summary) return;
-      summary.className=ok?'':'th-warn';
-      summary.textContent=[label,'温度图 '+pitchText(result.dx_mm),'最细 '+pitchText(result.mesh_reference_mm),
+      summary.className=result.mesh_converged===false?'th-warn':'';
+      summary.textContent=!Number.isFinite(result.mesh_reference_mm) && result.mesh_converged==null
+        ? pitchText(result.dx_mm)+(result.mesh_pending?' · 网格复核中…':' · 网格未复核，可勾选「自适应网格复核」检查温差')
+        : [label,'温度图 '+pitchText(result.dx_mm),'最细 '+pitchText(result.mesh_reference_mm),
         '末两档最大温差 '+deltaTemp(result.mesh_delta_c),'容差 '+deltaTemp(result.mesh_tolerance_c),
         result.mesh_stop_reason].filter(Boolean).join(' · ');
       panel.querySelector('div').innerHTML=history.length
@@ -55,7 +68,7 @@
       const exceeds=(value,limit)=>Number.isFinite(value) && Number.isFinite(limit) && value>limit+1e-9;
       if (r.over_temp || r.margin_c<0 || [r.tj_operating_max_c,r.tj_abs_max_c,r.tj_max_c].some(t=>exceeds(r.junction_temp_c,t))) reasons.push('结温超限');
       if (exceeds(r.power_w,r.pd_max_w)) reasons.push('耗散功率超限');
-      const current=r.pad_heat_only ? null : (r.output_current_a ?? get(r.refdes)?.spec.output_current_a ?? r.estimated_iout_a);
+      const current=r.output_current_a ?? get(r.refdes)?.spec.output_current_a ?? r.estimated_iout_a;
       if ([r.iout_max_a,r.iout_abs_max_a].some(i=>exceeds(current,i))) reasons.push('输出电流超限');
       return [...new Set(reasons)];
     }
@@ -86,34 +99,41 @@
       const parsed = parseConnectorConductances(false);
       return Boolean(parsed && typeof parsed === 'object' && Object.keys(parsed).length);
     }
-    function globalReview() {
+    function globalReview(includeMesh=true) {
       if (!result) return [];
       const reasons=[];
+      const missing=missingSources();
+      if (missing.length) {
+        const examples=missing.slice(0,3).map(d=>d.ref).join('、');
+        reasons.push(examples+(missing.length>3?' 等 '+missing.length+' 项':'')+' 功耗未填写，结果仅覆盖已启用热源');
+      }
       if (state.boardDirty) reasons.push('板卡已变更');
       if (resultStale) reasons.push('参数已修改（未重新计算）');
       if (!result.boundary_converged) reasons.push('边界迭代未收敛');
       if (result.feedback_converged===false || (result.feedback_converged!==true && thInput('thJoule').checked)) reasons.push('电热反馈未收敛');
       if (thInput('thConnectorCooling').checked && !hasCalibratedConnectorConductance()) reasons.push('端子散热为估算值');
-      if (!meshVerified(result)) reasons.push(result.mesh_converged===false?'自适应网格未收敛':'网格复核未完成');
-      if (!Number.isFinite(result.heat_balance_error_w) || Math.abs(result.heat_balance_error_w)>Math.max(1e-7,1e-4*result.total_thermal_power_w)) reasons.push('热收支未核实');
+      if (includeMesh && !meshVerified(result)) reasons.push(result.mesh_converged===false?'自适应网格未收敛':'网格复核未完成');
+      if (result.heat_balance_ok===false || !Number.isFinite(result.heat_balance_error_w) ||
+          !Number.isFinite(result.total_thermal_power_w) ||
+          Math.abs(result.heat_balance_error_w)>Math.max(1e-7,1e-4*result.total_thermal_power_w)) reasons.push('热收支未核实');
       if (result.legacyRatings) reasons.push('引擎缺少额定值校核，请更新配套引擎');
       return reasons;
     }
     function review(r) {
       const reasons=[...(r.review_reasons || [])];
-      if (r.pad_heat_only) return [...reasons,'焊盘热源仅校核板温，不能验证实际结温'];
+      if (get(r.refdes)?.preset) reasons.push('功耗为估算值，需核对实际工况');
+      if (boardOnly(r)) return [...reasons,'仅报告附近板温，不能验证实际结温'];
       if (!r.rating_source) reasons.push('额定值来源待核对');
       if (!Number.isFinite(r.mesh_reference_temp_c) || !Number.isFinite(r.mesh_delta_c)) reasons.push('缺少器件网格复核值');
       if (r.thermal_source==='user' && !r.thermal_model_source?.trim()) reasons.push('手动热阻缺少标定依据');
       else if (!['user','datasheet_catalog'].includes(r.thermal_source) && !r.thermal_model_source?.trim()) reasons.push('热参数依据待核对');
-      if (get(r.refdes)?.preset) reasons.push('功耗为预设或估算值');
       if (!Number.isFinite(r.margin_c) || !Number.isFinite(r.junction_temp_c)) reasons.push('结温或温限未知');
       return reasons;
     }
     function status(row) {
       if (!row) return ['待确认','th-warn'];
       if (violations(row).length) return [row.over_temp || row.margin_c<0 ? '超温':'超限','th-error'];
-      if (row.pad_heat_only) return ['仅板温','th-warn'];
+      if (boardOnly(row)) return ['仅板温','th-warn'];
       if (globalReview().length || review(row).length) return ['待核对','th-warn'];
       return row.margin_c<10 ? ['裕量偏低','th-warn'] : ['已核项通过','th-good'];
     }
@@ -122,15 +142,43 @@
       if (![current,vin,vout,iq].every(Number.isFinite) || vin<=vout || vout<=0 || iq<0) return null;
       return Number(((vin-vout)*current+vin*iq).toPrecision(10));
     }
-    // Generic thermal study state (board-specific DAPLINK presets removed).
+    function useOperatingPoint(d,watts,basis) {
+      d.spec.dissipation_w=watts;
+      d.enabled=watts>0;
+      d.assigned=true;
+      d.userEdited=false;
+      d.preset=true;
+      d.power_source='circuit_derived';
+      d.power_basis=basis;
+      d.power_confidence='medium';
+    }
+    function currentPower(d) {
+      const s=d.spec;
+      if (d.current_model==='ldo' && Number.isFinite(s.output_current_a)) {
+        const watts=ldoPower(d,s.output_current_a);
+        if (watts!=null) return {watts,basis:'实际输出 '+s.output_current_a+' A，压差 '+fmt(d.vin_v-d.vout_v,3)+' V，静态电流 '+fmt(d.iq_a*1000,3)+' mA'};
+      }
+      const amps=s.operating_current_a;
+      if (!(amps>0)) return null;
+      if (d.current_model==='load' && s.operating_voltage_v>0) {
+        return {watts:s.operating_voltage_v*amps,basis:'单路负载 '+s.operating_voltage_v+' V × '+amps+' A'};
+      }
+      if (d.current_model==='resistive' && s.resistance_ohm>0) {
+        return {watts:amps*amps*s.resistance_ohm,basis:'导通损耗 ('+amps+' A RMS)² × '+s.resistance_ohm+' Ω'};
+      }
+      return null;
+    }
+    const currentByNet=new Map();
     let scene, catalog, view, owner, controller, result, selected, signature, jouleKey;
     let resistance = null, baseline = null, resultStale = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let solveTimer = null;
     let lastSolveElapsedMs = 0, userToggledAutoSolve = false;
+    let naturalMode='horizontal', localAmbient=false;
     let devices=[], defaults=[], packages=new Map(), face=0;
-    let filter='all', table='rank', busy=false, loadFailed=false, userEditedJouleCurrent=false, revision=0, net;
+    let filter='all', table='rank', busy=false, loadFailed=false, revision=0, net;
     const STATUS_LABELS = {
+      component_area:'器件区域均匀入板',
       exact_mpn_verified: '精确料号已核',
       family_matched_suffix_unknown: '系列匹配(后缀未核)',
       footprint_only_unknown_mpn: '仅封装(料号未知)',
@@ -180,12 +228,16 @@
       return idx >= 0 ? idx : (bottom({ layer: layerName }) ? bottomIdx() : 0);
     };
     const side = d => bottom(d) ? '底层' : '顶层';
-    const fmtSigned = (v, digits=1) => Number.isFinite(v) ? ((v > 0 ? '+' : '') + v.toFixed(digits)) : '—';
+    const fmtSigned = (v, digits=1) => {
+      if (!Number.isFinite(v)) return '—';
+      const shown=fmt(v,digits);
+      return (Number(shown)>0 ? '+' : '') + shown;
+    };
     const fmtDeltaHtml = (cur, base, lowerIsBetter=true, digits=1) => {
       if (!Number.isFinite(cur) || !Number.isFinite(base)) return '';
       const d = cur - base;
       const cls = Math.abs(d) < 0.05 ? '' : ((lowerIsBetter ? d < 0 : d > 0) ? 'th-good' : 'th-error');
-      return `<span class="th-delta ${cls}">(${d > 0 ? '+' : ''}${d.toFixed(digits)})</span>`;
+      return `<span class="th-delta ${cls}">较基准 ${fmtSigned(d,digits)} °C</span>`;
     };
     function resolveDefaultAmbientC() {
       const advEl = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
@@ -221,14 +273,17 @@
       }]));
       return {
         peak_temp_c: finestPeak,
+        rise_c: Number.isFinite(finestPeak) ? finestPeak-data.solved_ambient_c : null,
+        cooling: data.solved_cooling,
         max_junction_temp_c: junctions[0]?.junction_temp_c ?? null,
         lowest_margin_c: worst?.margin_c ?? null,
-        total_power_w: data.device_power_w,
+        total_power_w: solvedPower(data),
         ambient_c: data.solved_ambient_c,
         devices: devMap,
       };
     }
     const enabled = () => devices.filter(d=>d.enabled);
+    const missingSources = () => devices.filter(d=>d.needs_power_input && !d.enabled && !d.assigned);
     const intentKey = () => JSON.stringify(state.devicePowers);
     const hoverAttr = v => Number.isFinite(v) ? ` data-hover-temp="${v}"` : '';
     const activeVoltageV = () => {
@@ -237,17 +292,28 @@
       const sv = Number(state.analysis?.summary?.voltage_v ?? state.analysis?.summary?.nominal_voltage_v);
       return Number.isFinite(sv) && sv > 0 ? sv : 3.3;
     };
-    const fallbackCurrentA = () => {
-      const raw = String($('inputCurrent')?.value || '').trim();
-      if (raw && Number.isFinite(Number(raw)) && Number(raw) > 0) return raw;
-      const solved = Number(state.analysis?.summary?.current_a);
-      return Number.isFinite(solved) && solved > 0 ? String(solved) : '';
-    };
+    const railInfo = () => state.rails?.find(r=>r.net===net);
+    function refreshJouleCurrent() {
+      // Never copy the voltage-drop toolbar, stress budget or a previous DC run.
+      const declared=railInfo()?.operating_current_a;
+      $('thCurrent').value=currentByNet.get(net)?.value ?? (declared>0 ? String(declared) : '');
+    }
+    function describeJouleCurrent() {
+      const rail=railInfo(), current=currentByNet.get(net);
+      const hint=$('thCurrentSource'), button=$('thUseSuggested');
+      if (!hint || !button) return;
+      const source=current?.value ? (current.estimated?'采用估算工作电流':'已填工作电流') :
+        ($('thCurrent').valueAsNumber>0?'已声明工作电流':'请填写工作电流');
+      hint.textContent=[source,rail?.stress_current_a>0 ? '铜路压力测试 '+rail.stress_current_a+' A（未代入）' : ''].filter(Boolean).join(' · ');
+      const suggested=rail?.suggested_current_a;
+      button.hidden=!(suggested>0) || $('thCurrent').valueAsNumber===suggested;
+      if (!button.hidden) button.textContent='采用估算 '+suggested+' A';
+    }
     const currentJouleKey = () => JSON.stringify([net, $('thCurrent')?.value, activeVoltageV(), trialPorts()]);
 
     // Use active boundary overrides from the current power intent.
     function trialPorts() {
-      const {source_refs,sink_refs,sink_currents,sink_weights}=getActiveBoundaryOverrides(net);
+      const {source_refs,sink_refs,sink_currents,sink_weights}=getActiveBoundaryOverrides(net,Number($('thCurrent').value));
       return {source_refs,sink_refs,sink_currents,sink_weights};
     }
     const message = (s='',cls='') => {
@@ -282,10 +348,11 @@
       root().removeAttribute('aria-busy');
     }
     function cancelSolve() {
-      if (!busy && !solveTimer && resistance?.pending && result?.mesh_pending) {
+      if (!busy && !solveTimer && resistance?.pending) {
+        resistance.paused=true;
         invalidate();
         refreshResistance();
-        message('已暂停网格复核，保留所选网格温度场。','th-warn');
+        message(result?.mesh_pending?'已暂停网格复核，保留所选网格温度场。':'已取消热阻计算，保留已完成的温度场。','th-warn');
         return;
       }
       if (!busy && !solveTimer) return;
@@ -336,7 +403,7 @@
     function effectiveHeatsinkConvH(d) {
       const conv = $('thConvection')?.value || 'horizontal';
       const isBot = d ? bottom(d) : false;
-      const radH = $('thRadiation')?.checked ? 5.5 * Math.max(0, Math.min(1, Number($('thEmissivity')?.value ?? 0.85) || 0.85)) : 0;
+      const radH = $('thRadiation')?.checked ? 5.5 * Math.max(0, Math.min(1, optNum('thEmissivity') ?? 0.85)) : 0;
       if (conv === 'forced') {
         const airSide = $('thAirSide')?.value || 'both';
         const sideForced = airSide === 'both' || (isBot ? airSide === 'bottom' : airSide === 'top');
@@ -392,7 +459,7 @@
     }
     function getHeatsinkInfo(d, row) {
       const spec = d && d.spec;
-      if (!spec || spec.pad_heat_only || !(Number(spec.heatsink_rth_c_per_w) > 0)) return null;
+      if (!spec?.use_package_model || spec.pad_heat_only || !(Number(spec.heatsink_rth_c_per_w) > 0)) return null;
       const rth = Number(spec.heatsink_rth_c_per_w);
       const finDensity = Number(spec.heatsink_fin_density_per_cm) > 0 ? Number(spec.heatsink_fin_density_per_cm) : DEFAULT_HS.finDensity;
       const conductivity = Number(spec.heatsink_conductivity_w_per_mk) > 0 ? Number(spec.heatsink_conductivity_w_per_mk) : DEFAULT_HS.conductivity;
@@ -475,7 +542,10 @@
       if (!src && !extraLabel) return '';
       const map = {
         user: ['手动', 'ep-prov-user'],
-        datasheet_catalog: ['手动校验', 'ep-prov-datasheet'],
+        user_manual: ['手动', 'ep-prov-user'],
+        datasheet_catalog: ['数据手册', 'ep-prov-datasheet'],
+        assumed_scenario: ['假设工况', 'ep-prov-assumed'],
+        circuit_derived: ['工况推算', 'ep-prov-derived'],
         power_tree_derived: ['功率树', 'ep-prov-derived'],
         package_template: ['封装估算', 'ep-prov-assumed'],
         heuristic_default: ['默认试算', 'ep-prov-assumed'],
@@ -504,7 +574,8 @@
       if (role==='motor_gate_driver' || role==='motor_driver' || role==='gate_driver') return '电机 / 栅极驱动';
       if (role==='mosfet') return '功率管';
       if (role==='power_diode') return '功率二极管';
-      if (role==='mcu' || role==='mcu_soc') return '主控 MCU';
+      if (role==='soc') return '主控 SoC';
+      if (role==='mcu' || role==='mcu_soc') return '主控 MCU / SoC';
       if (role==='eth_phy' || role==='usb_bridge' || role==='transceiver') return '通信 / 接口 IC';
       if (role==='analog_adc_dac' || role==='opamp_vref' || role==='audio') return '模拟 / 音频 IC';
       if (role==='rf_wireless') return '射频 / 无线';
@@ -530,6 +601,34 @@
       if (isPowerShuntResistor(ref, val, fp)) return '功率电阻';
       return '其他器件';
     }
+    function thermalSpec(c,saved,origin) {
+      const s={refdes:c.ref,package_family:c.family || '',dissipation_w:0};
+      // Discard generated package overrides from the general DC draft. They must
+      // not turn a catalog's board-only component into a "user-calibrated" 2R part.
+      const manualModel=saved?.thermal_source==='user' || saved?.thermal_source==='user_manual' ||
+        (!saved?.thermal_source && (!origin.estimated || saved?.thermal_model_source));
+      if (manualModel && saved) {
+        for (const k of ['package_family','layer','footprint_size_mm','theta_ja_c_per_w','theta_jb_c_per_w',
+          'theta_jc_c_per_w','tj_max_c','thermal_model_source']) {
+          if (saved[k]!=null && saved[k]!=='') s[k]=saved[k];
+        }
+        if (!s.thermal_model_source && saved.thermal_source==='user' && saved.thermal_basis) {
+          s.thermal_model_source=String(saved.thermal_basis);
+        }
+      }
+      if (Number(saved?.heatsink_rth_c_per_w)>0) {
+        for (const k of ['heatsink_rth_c_per_w','heatsink_fin_density_per_cm',
+          'heatsink_conductivity_w_per_mk','heatsink_fin_height_mm']) {
+          if (saved[k]>0) s[k]=Number(saved[k]);
+        }
+        s.heatsink_rth_manual=saved.heatsink_rth_manual!==false;
+      }
+      if (manualModel && saved?.pad_heat_only) s.pad_heat_only=true;
+      if (!s.pad_heat_only && ((s.theta_jb_c_per_w>0 && s.theta_jc_c_per_w>0) || s.heatsink_rth_c_per_w>0)) s.use_package_model=true;
+      if (c.current_model==='load' && c.operating_voltage_v>0) s.operating_voltage_v=Number(c.operating_voltage_v);
+      if (c.current_model==='resistive' && c.resistance_ohm>0) s.resistance_ohm=Number(c.resistance_ohm);
+      return s;
+    }
     function buildDevices(data) {
       loadFailed=false;
       const parts=new Map((Array.isArray(scene?.components) ? scene.components : []).map(c=>[c.ref,c]));
@@ -538,48 +637,36 @@
       packages=new Map((Array.isArray(data?.packages) ? data.packages : []).map(p=>[p.family,p]));
       catalog=all.map(c=>{
         const savedDevice=saved.get(c.ref);
-        const d={...c, ...parts.get(c.ref), value:c.value, group:groupOf(c), ref:c.ref};
-        const diss=Number(savedDevice?.dissipation_w);
+        const d={...parts.get(c.ref),...c,group:groupOf(c)};
+        if (d.current_model===undefined && d.role==='ldo' && ldoPower(d,1)!=null) d.current_model='ldo';
+        const origin=devicePowerOrigin(savedDevice);
+        // After import the thermal catalog is authoritative. Only explicit edits still
+        // in the unsaved drawer (or a legacy engine without auto_enable_heat) supersede it.
+        const hasDraft=(state.intentDirty || typeof c.auto_enable_heat!=='boolean') &&
+          origin.explicit!=null && (!origin.estimated || origin.selectedPoint);
         const estDiss=Number(c.estimated_dissipation_w);
-        const hasSavedDiss = Number.isFinite(diss) && diss > 0;
-        const hasSaved2R = Number(savedDevice?.theta_jb_c_per_w) > 0
-          && Number(savedDevice?.theta_jc_c_per_w) > 0;
-        const spec={...savedDevice,refdes:c.ref,package_family:savedDevice?.package_family || c.family || '',
-          dissipation_w:hasSavedDiss ? diss : 0};
-        if (!spec.thermal_model_source && savedDevice?.thermal_basis) {
-          spec.thermal_model_source = String(savedDevice.thermal_basis);
-        }
-        if (c.pad_heat_only && !hasSaved2R && savedDevice?.pad_heat_only == null) {
-          spec.pad_heat_only = true;
-        }
-        if (spec.theta_ja_c_per_w == null && Number.isFinite(Number(c.theta_ja)) && Number(c.theta_ja) > 0) {
-          spec.theta_ja_c_per_w = Number(c.theta_ja);
-        }
-        if (spec.tj_max_c == null && Number.isFinite(Number(c.tj_max_c)) && Number(c.tj_max_c) > 0) {
-          spec.tj_max_c = Number(c.tj_max_c);
-        }
+        const autoW=Number.isFinite(estDiss) && estDiss>0 && (c.auto_enable_heat || c.is_heat_candidate!==false) &&
+          !['non_heat_source','test_point'].includes(c.role) ? estDiss : 0;
+        const spec=thermalSpec(c,savedDevice,origin);
+        spec.dissipation_w=hasDraft ? origin.explicit : c.auto_enable_heat===true && autoW>0 ? autoW : null;
+        const source=hasDraft ? origin.source : (c.power_source || (autoW>0 ? 'power_tree_derived' : ''));
+        const manual=['user','user_manual'].includes(source);
+        const assigned=hasDraft || manual || source==='measured' ||
+          (origin.selectedPoint && origin.explicit===spec.dissipation_w && source===origin.source);
         if (scene.layers.some(l=>l.name===spec.layer)) d.layer=spec.layer;
-        if (spec.heatsink_rth_c_per_w===0) spec.heatsink_rth_c_per_w=null;
-        if (Number(spec.heatsink_rth_c_per_w) > 0 && savedDevice?.heatsink_rth_manual !== false) {
-          spec.heatsink_rth_manual = true;
-        }
         const name=c.value || c.family || (c.footprint || '').split('_')[0] || c.ref;
-        return {...d,name,spec,enabled:spec.dissipation_w>0,assigned:hasSavedDiss,userEdited:hasSavedDiss,
-          estimated_w:Number.isFinite(estDiss)&&estDiss>0?estDiss:0,
-          power_source:hasSavedDiss ? 'user_manual' : (c.power_source || (Number.isFinite(estDiss)&&estDiss>0 ? 'power_tree_derived' : '')),
-          power_confidence:c.power_confidence || '',
-          power_basis:hasSavedDiss ? '用户手动设置 (user_manual)' : (c.power_basis || ''),
+        return {...d,name,spec,enabled:spec.dissipation_w>0,assigned,userEdited:manual,
+          preset:!manual && spec.dissipation_w>0, estimated_w:autoW,
+          power_source:source,
+          power_confidence:(hasDraft ? savedDevice.power_confidence : c.power_confidence) || '',
+          power_basis:hasDraft ? (savedDevice.power_basis || (manual ? '用户填写器件功耗' : '已选试算工况')) : (c.power_basis || ''),
           thermal_source:c.thermal_source || (c.pad_heat_only ? 'pad_flux' : (c.family ? 'package_template' : '')),
           thermal_basis:c.thermal_basis || ''};
       });
-      const candidates=catalog.filter(d=>d.assigned || d.estimated_w>0 || d.group!=='其他器件');
-      for (const d of candidates) {
-        if (d.assigned || d.userEdited || d.spec.dissipation_w > 0) continue;
-        if (!(d.estimated_w > 0) || d.group==='其他器件') continue;
-        d.spec.dissipation_w=d.estimated_w;
-        d.enabled=true; d.preset=true;
-      }
+      const candidates=catalog.filter(d=>d.assigned || d.needs_power_input || d.estimated_w>0 || d.group!=='其他器件');
       defaults=candidates.sort((a,b)=>Number(b.enabled)-Number(a.enabled)
+        || Number(Boolean(b.needs_power_input))-Number(Boolean(a.needs_power_input))
+        || Number(['mcu','soc','mcu_soc'].includes(b.role))-Number(['mcu','soc','mcu_soc'].includes(a.role))
         || b.spec.dissipation_w-a.spec.dissipation_w
         || a.ref.localeCompare(b.ref,undefined,{numeric:true}));
       signature=intentKey();
@@ -588,17 +675,19 @@
     function reset() {
       invalidate();
       result=null; resistance=null; baseline=null; resultStale=false;
-      lastSolveElapsedMs=0; userToggledAutoSolve=false; userEditedJouleCurrent=false;
+      lastSolveElapsedMs=0; userToggledAutoSolve=false; currentByNet.clear();
       filter='all'; table='rank'; face=0;
       view?.setHoverTemp?.(null);
       devices=structuredClone(defaults);
       const hasPreset=devices.some(d=>d.preset);
-      selected=devices.find(d=>d.enabled)?.ref || devices[0]?.ref;
+      selected=missingSources()[0]?.ref || devices.find(d=>d.enabled)?.ref || devices[0]?.ref;
       const te = (state.intentData && typeof state.intentData.thermal_env === 'object' && state.intentData.thermal_env) || null;
+      localAmbient=false;
       $('thAmbient').value=String(resolveDefaultAmbientC());
       const teConv = te && ['horizontal', 'vertical', 'forced'].includes(String(te.convection || ''))
         ? String(te.convection) : 'horizontal';
       $('thConvection').value=teConv;
+      naturalMode=teConv==='vertical'?'vertical':'horizontal';
       const teWind = Number(te?.airflow_m_per_s);
       $('thWind').value=String(Number.isFinite(teWind) && teWind > 0 ? teWind : 1.5);
       if ($('thAirSide')) $('thAirSide').value=(te && ['both', 'top', 'bottom'].includes(String(te.airflow_side || ''))) ? String(te.airflow_side) : 'both';
@@ -611,7 +700,7 @@
         : '';
       if ($('thConnK')) /** @type {HTMLInputElement} */ ($('thConnK')).value=teConnMap;
       $('thPitch').value=$('dxSelect')?.value || '0.5';
-      $('thCurrent').value=String(fallbackCurrentA());
+      refreshJouleCurrent();
       for (const id of ['thCopper','thVias']) /** @type {HTMLInputElement} */ ($(id)).checked=true;
       // First paint uses the selected pitch. Certification still requires
       // the server's full multi-grid check and its original tolerance.
@@ -626,7 +715,7 @@
       view.fit();
       render();
       if (canSolve()) solve();
-      else message(hasPreset?'已按电源树估算典型功耗。':'已识别板上发热候选器件。勾选器件并填写耗散功率，或开启当前网络焦耳热。');
+      else message(hasPreset?'请核对器件工况与边界条件。':'选择发热器件，在检查器填写实际耗散功率 (W) 或工作电流 (A)。未知功耗的器件未计入。');
     }
     function showDevice(ref, follow=true) {
       const d=get(ref);
@@ -639,9 +728,15 @@
       if (hit) {
         const det=hit.closest('details');
         if (det) det.open=true;
-        hit.scrollIntoView({block:'nearest'});
+        hit.scrollIntoView?.({block:'nearest'});
       }
       root().querySelector('.th-inspector').scrollTop=0;
+    }
+    function solvedPower(data) {
+      if (Number.isFinite(data?.device_power_w)) return data.device_power_w;
+      const rows=data?.devices;
+      if (!Array.isArray(rows) || rows.some(r=>!Number.isFinite(r.power_w))) return null;
+      return rows.reduce((total,r)=>total+r.power_w,0);
     }
     function metrics() {
       const rows=result?.devices || [];
@@ -652,7 +747,7 @@
       const hot=junctions[0];
       const worst=icMargins[0] || margins[0];
       const passiveWorst=passiveMargins[0];
-      const total=enabled().reduce((p,d)=>p+(Number(d.spec.dissipation_w) || 0),0);
+      const total=solvedPower(result) ?? enabled().reduce((p,d)=>p+(Number(d.spec.dissipation_w) || 0),0);
       const jouleW=Number(result?.joule_power_w) || 0;
       const warnings=rows.filter(r=>violations(r).length).length;
       const summaryClass=warnings?'th-error':rows.some(r=>status(r)[1]==='th-warn')?'th-warn':'';
@@ -660,38 +755,34 @@
         : (Number.isFinite($('thAmbient').valueAsNumber) ? $('thAmbient').valueAsNumber : 25);
       const finest=result?.mesh_history?.length>1;
       const peak=result?.mesh_history?.at(-1)?.peak_temp_c ?? result?.peak_temp_c;
-      const rise=Number.isFinite(peak) ? Math.max(0,peak-amb) : null;
-      const staleTag = resultStale ? ' · 待重算' : '';
-      const powerNote='启用 '+enabled().length+' 项'
+      const rise=Number.isFinite(peak) ? peak-amb : null;
+      const powerNote=(resultStale?'上次结果 · 待重算':'启用 '+enabled().length+' 项')
         +(jouleW>1e-5 ? ' · 铜损 +'+fmt(jouleW*1000,1)+' mW' : '')
-        +(enabled().some(d=>d.preset) ? ' · 电源树估算' : '')
-        +(baseline && Number.isFinite(baseline.total_power_w) ? ' · ΔP '+fmtSigned(total - baseline.total_power_w, 3)+' W' : '')
-        +staleTag;
-      let tbNote = rise!=null?'较环境 +'+fmt(rise)+' °C':'全板稳态温度场';
-      if (baseline && Number.isFinite(peak) && Number.isFinite(baseline.peak_temp_c)) {
-        tbNote += ' · ΔTb '+fmtSigned(peak - baseline.peak_temp_c)+' °C';
-      }
-      let tjNote = hot?hot.refdes+' · '+(get(hot.refdes)?.name||''):'等待器件热模型';
-      if (baseline && hot && Number.isFinite(hot.junction_temp_c) && Number.isFinite(baseline.max_junction_temp_c)) {
-        tjNote += ' · ΔTj '+fmtSigned(hot.junction_temp_c - baseline.max_junction_temp_c)+' °C';
-      }
-      let marginNote='未评估温限';
+        +(!resultStale && enabled().some(d=>d.preset) ? ' · 含估算值' : '');
+      const tbNote = rise!=null ? (resultStale?'上次':'')+'环境 '+temp(amb)+(hot?' · 温升 '+fmtSigned(rise)+' °C':'') : '全板稳态温度场';
+      const tjNote = hot?hot.refdes+' · '+(get(hot.refdes)?.name||''):(rows.length?'仅板温，缺少结温模型':'等待器件热模型');
+      let marginNote='未评估结温裕量';
       if (worst) {
         marginNote=worst.refdes+' · '+(warnings?warnings+' 项超限':margins.length+' / '+rows.length+' 项有温限');
         if (icMargins.length && passiveWorst && passiveWorst.margin_c < worst.margin_c) {
           marginNote+=' · 无源 '+passiveWorst.refdes+' '+fmt(passiveWorst.margin_c)+' °C';
         }
-        if (baseline && Number.isFinite(worst.margin_c) && Number.isFinite(baseline.lowest_margin_c)) {
-          marginNote+=' · Δ裕量 '+fmtSigned(worst.margin_c - baseline.lowest_margin_c)+' °C';
-        }
       }
-      const metric=(label,value,unit,note,cls='',hoverTemp=null) =>
-        `<div${hoverAttr(hoverTemp)}><span>${label}</span><b class="${cls}">${value}</b><em>${unit}</em><small title="${esc(note)}">${esc(note)}</small></div>`;
-      $('thMetrics').innerHTML=
-        metric('器件总功耗',fmt(total,3),'W',powerNote)+
-        metric(finest?'最细网格最高板温':'最高板温 Tb',fmt(peak),'°C',tbNote,'',peak)+
-        metric(finest?'最细网格最高结温':'最高结温 Tj',fmt(hot?.junction_temp_c),'°C',tjNote,summaryClass,hot?.junction_temp_c)+
-        metric(finest?'最细网格最低裕量':'最低结温裕量',fmt(worst?.margin_c),'°C',marginNote,summaryClass);
+      const comparison=(name,value,base,unit='°C',digits=1) =>
+        baseline && result && Number.isFinite(value) && Number.isFinite(base)
+          ? `<small class="th-vs-base" title="基准环境 ${temp(baseline.ambient_c)}">较基准 ${name} ${fmtSigned(value-base,digits)} ${unit}</small>` : '';
+      const metric=(label,value,unit,note,delta,cls='',hoverTemp=null) =>
+        `<div${hoverAttr(hoverTemp)}><span>${label}</span><b class="${cls}">${value}</b><em>${unit}</em><small title="${esc(note)}">${esc(note)}</small>${delta}</div>`;
+      const cooling=result?.solved_cooling || coolingDescription();
+      const metrics=metric('器件总功耗',!result && !(total>0)?'—':powerValue(total),'W',powerNote,comparison('ΔP',total,baseline?.total_power_w,'W',3))+
+        metric(finest?'最细网格最高板温':'最高板温 Tb',fmt(peak),'°C',tbNote,comparison('ΔTb',peak,baseline?.peak_temp_c),'',peak);
+      $('thMetrics').innerHTML=metrics+(hot ?
+        metric(finest?'最细网格最高估算结温':'最高估算结温 Tj',fmt(hot.junction_temp_c),'°C',tjNote,
+          comparison('ΔTj',hot.junction_temp_c,baseline?.max_junction_temp_c),summaryClass,hot.junction_temp_c)+
+        metric(finest?'最细网格最低结温裕量':'最低结温裕量',fmt(worst?.margin_c),worst?'°C':'',marginNote,
+          comparison('Δ裕量',worst?.margin_c,baseline?.lowest_margin_c),summaryClass)
+        : metric('相对环境温升',fmtSigned(rise),'°C','最高板温 − 环境温度',comparison('温升变化',rise,baseline?.rise_c))+
+          metric('散热方式',esc(cooling),'',baseline?'基准 '+baseline.cooling+' · '+temp(baseline.ambient_c):'仅显示板温，未估算结温','','th-cooling'));
       meshReport();
       const b=$('thBalance');
       b.hidden=!result;
@@ -704,16 +795,25 @@
             (ra < 1e6 ? '<small class="th-warn">底面自然对流 Ra ≈ ' + esc(ra.toExponential(2)) + ' (&lt; 10⁶)，低于关联式验证范围，换热量为外推估算。</small>' : '')
           : '';
         b.innerHTML='<strong>所选网格热收支与边界</strong>'+
+          line('求解环境',temp(amb))+
           line('输入合计',watt(result.total_thermal_power_w))+
           line('向环境散热合计',watt(result.ambient_heat_w))+
           line('板面',watt(result.face_heat_w))+
+          (Number.isFinite(result.face_convection_heat_w)?line('板面对流',watt(result.face_convection_heat_w)):'')+
+          (Number.isFinite(result.face_radiation_heat_w)?line('板面辐射',watt(result.face_radiation_heat_w)):'')+
           line('封装顶部',watt(result.top_package_heat_w))+
           line('板边',edge===false?'关闭':watt(result.edge_heat_w))+
           line('端子',terminal===false?'关闭':watt(result.board_sink_heat_w))+
           line('热平衡误差',watt(result.heat_balance_error_w,6))+
+          (Number.isFinite(result.heat_balance_relative_error) ? line('相对误差',fmt(result.heat_balance_relative_error*100,4)+'%') : '')+
           line('顶 / 底 h',fmt(result.h_conv_top_w_per_m2k)+' / '+fmt(result.h_conv_bottom_w_per_m2k)+' W/m²·K')+
-          line('边界迭代',convergence(result.boundary_converged))+
+          line('边界迭代',convergence(result.boundary_converged)+(Number.isFinite(result.boundary_iterations) ? ' · '+result.boundary_iterations+' 次' : ''))+
           line('电热反馈',thInput('thJoule').checked?fmt(result.feedback_iterations,0)+' 次 · '+convergence(result.feedback_converged):'关闭')+
+          (result.solver_used ? line('求解器',esc(result.solver_used)) : '')+
+          (Number.isFinite(result.solver_nodes) ? line('未知量',result.solver_nodes.toLocaleString()) : '')+
+          (Number.isFinite(result.grid_cells) ? line('网格数',result.grid_cells.toLocaleString()) : '')+
+          (Number.isFinite(result.estimated_workspace_mib) ? line('预计工作内存',fmt(result.estimated_workspace_mib,0)+' MiB') : '')+
+          line('温度场用时',fmt(lastSolveElapsedMs/1000,2)+' s')+
           line('所选 / 最细',pitchText(result.dx_mm)+' / '+pitchText(result.mesh_reference_mm))+
           line('末两档最大温差',deltaTemp(result.mesh_delta_c))+
           raHtml;
@@ -734,6 +834,12 @@
         groups.get(d.group).push(d);
       }
       $('thCount').textContent=enabled().length+' / '+devices.length;
+      const pendingButton=/** @type {HTMLButtonElement | null} */ (root().querySelector('[data-show="pending"]'));
+      const missing=missingSources();
+      if (pendingButton) {
+        pendingButton.textContent='待确认'+(missing.length?' · '+missing.length:'');
+        pendingButton.title=missing.length?'尚未计入的主要热源 '+missing.slice(0,6).map(d=>d.ref).join('、'):'筛选未填写功耗的器件';
+      }
       list.innerHTML=[...groups].map(([group,items])=>
         `<details data-group="${esc(group)}" ${closed.has(group)?'':'open'}><summary>${esc(group)} · ${items.length}</summary>`+
         items.map(d=>{
@@ -746,9 +852,9 @@
             <input type="checkbox" data-enable="${esc(d.ref)}" aria-label="启用 ${esc(d.ref)}" ${checked(d.enabled)}>
             <button type="button" data-ref="${esc(d.ref)}" title="${esc(d.name + (d.power_basis ? ' · ' + d.power_basis : ''))}">
               <b class="th-cut">${esc(d.ref)} · ${esc(d.name)}</b>
-              <b class="th-mono ${r?status(r)[1]:''}">${Number.isFinite(tVal)?temp(tVal):''}</b>
+              <b class="th-mono ${r?status(r)[1]:''}">${Number.isFinite(tVal)?(boardOnly(r)?'板温 ':'结温 ')+temp(tVal):''}</b>
               <small class="th-cut">${esc(d.spec.package_family||side(d))}</small>
-              <small>${d.spec.dissipation_w>0?(fmt(d.spec.dissipation_w,3)+' W'+pPill):'待确认'}</small>
+              <small>${d.spec.dissipation_w>0?(powerValue(d.spec.dissipation_w)+' W<span class="th-list-prov">'+pPill+'</span>'):d.needs_power_input?'填功耗':'待确认'}</small>
             </button></div>`;
         }).join('')+'</details>').join('') || '<p>没有符合条件的器件</p>';
       list.scrollTop=scroll;
@@ -760,21 +866,23 @@
     function resistanceStatus() {
       if (!resistance || resultStale || state.boardDirty) return '';
       if (resistance.pending) return result?.mesh_pending ? '热阻与网格复核中…' : '热阻计算中…';
+      if (resistance.deferred) return '温度场已完成，热阻可选';
       return resistance.error ? '热阻计算失败' : '热阻计算已暂停';
     }
     function resistanceDetails(r) {
       if (!r) return '';
       const hint=resistanceStatus();
-      return line('在板 θJA (自身/总)',hint || (fmt(r.theta_ja_self_c_per_w)+' / '+fmt(r.theta_ja_effective_c_per_w)+' K/W'))+
+      return line(boardOnly(r)?'入板热阻 (自身/总)':'在板 θJA (自身/总)',hint || (fmt(r.theta_ja_self_c_per_w)+' / '+fmt(r.theta_ja_effective_c_per_w)+' K/W'))+
         line('交叉发热温升',hint?'—':temp(r.cross_heating_rise_c))+
-        (Number.isFinite(r.max_power_at_ambient_w)?line('当前环境功耗上限',watt(r.max_power_at_ambient_w,3)):'')+
-        (Number.isFinite(r.max_ambient_at_power_c)?line(r.derating_mode==='frequency'?'降频拐点 Ta,max':'热降额拐点 Ta,max',temp(r.max_ambient_at_power_c)):'');
+        (!boardOnly(r) && Number.isFinite(r.max_power_at_ambient_w)?line('当前环境功耗上限',watt(r.max_power_at_ambient_w,3)):'')+
+        (!boardOnly(r) && Number.isFinite(r.max_ambient_at_power_c)?line(r.derating_mode==='frequency'?'降频拐点 Ta,max':'热降额拐点 Ta,max',temp(r.max_ambient_at_power_c)):'');
     }
     function resistanceBanner() {
       const label=$('thResistanceStatus'), hint=resistanceStatus();
-      setCancelVisible(Boolean(busy || solveTimer || (resistance?.pending && result?.mesh_pending)));
+      setCancelVisible(Boolean(busy || solveTimer || resistance?.pending));
       if (label.textContent!==hint) label.textContent=hint;
-      label.title=resistance?.error || '';
+      label.title=resistance?.error || (resistance?.deferred ? '大板优先返回板温。热阻矩阵按需单独计算。' : '');
+      $('thRetryResistance').textContent=resistance?.deferred?'补算热阻':'重试热阻';
       $('thRetryResistance').hidden=!hint || resistance?.pending;
     }
     // A background response must never rebuild the power editor or reset the viewport.
@@ -792,25 +900,47 @@
         }
       }
     }
+    function currentInputs(d,numeric) {
+      const hint=!d.assigned && d.enabled && Number.isFinite(d.operating_current_a)
+        ? (d.power_source==='assumed_scenario'?'假设 ':'已知 ')+d.operating_current_a : '可选';
+      if (d.current_model==='ldo' && ldoPower(d,1)!=null) {
+        return numeric('输出电流 (A)','output_current_a',hint)+
+          '<small>实际输出电流 × '+fmt(d.vin_v-d.vout_v,3)+' V 压差，另计静态损耗。填功耗可解除联动。</small>';
+      }
+      if (d.current_model==='load') {
+        return numeric('工作电流 (A)','operating_current_a',hint)+
+          numeric('工作电压 (V)','operating_voltage_v','单路电压')+
+          '<small>单路负载按电压 × 工作电流估算。多路供电请直接填器件总耗散功率。</small>';
+      }
+      if (d.current_model==='resistive') {
+        return numeric('有效电流 (A)','operating_current_a',hint)+
+          numeric('导通电阻 (Ω)','resistance_ohm','实际电阻')+
+          '<small>按有效电流的平方 × 电阻估算导通损耗。如有开关损耗，请直接填总耗散功率。</small>';
+      }
+      return '<small>请直接填写器件自身的耗散功率，排除转送给下游负载的功率。</small>';
+    }
     function inspector(readingsOnly=false) {
       const d=get(selected), el=$('thDevice');
       $('thRestore').disabled=!d;
       if (!d) { el.innerHTML='<div class="th-part">从左侧选择或添加器件以配置热源。</div>'; return; }
       const r=reading(d.ref), [label,cls]=status(r), spec=d.spec;
       const pads=!!spec.pad_heat_only;
+      const advanced=!pads && !!spec.use_package_model;
       const pkg=packages.get(spec.package_family);
       const numeric=(title,key,placeholder='—')=>`<label>${title}<input type="number" min="0" step="any" data-spec="${key}" placeholder="${esc(placeholder)}" value="${esc(spec[key]??'')}"></label>`;
-      const details=el.querySelector('details')?.open;
+      const details=el.querySelector('.th-model')?.hasAttribute('open');
+      const moreOpen=el.querySelector('.th-basis')?.hasAttribute('open');
       const hasLimit=Number.isFinite(r?.margin_c) && Number.isFinite(r?.junction_temp_c) && Number.isFinite(r?.tj_max_c) && r.tj_max_c>0;
       const budget=hasLimit ? Math.max(0,Math.min(100,(r.junction_temp_c/r.tj_max_c)*100)) : 0;
-      const twoR=!!pkg || !!(spec.theta_jb_c_per_w && spec.theta_jc_c_per_w);
-      const modeTag=d.userEdited ? '手动设置' : (d.preset ? '自动估算' : spec.dissipation_w>0 ? '已设功耗' : '功耗待确认');
+      const twoR=advanced && (d.status?.thermal_model_status==='manufacturer_verified' ||
+        !!(spec.theta_jb_c_per_w && spec.theta_jc_c_per_w) || Number.isFinite(r?.junction_temp_c) || !!spec.heatsink_rth_c_per_w);
+      const modeTag=d.userEdited ? '直接填写' : d.power_source==='measured'?'实测功耗' :
+        (d.preset ? (d.assigned?'已选工况':'自动估算') : '功耗待确认');
       const pProvBadge = spec.dissipation_w > 0
         ? thProvPill(d.userEdited ? 'user' : (d.power_source || 'power_tree_derived'), d.power_confidence, d.power_basis)
         : '';
-      const thermalSource=pads?'pad_flux':r?.thermal_source || d.thermal_source;
-      const thermalLabel=({pad_flux:'焊盘均匀热流',user:'手动热阻',package_template:'封装模板(估算)',surface:'表面模型',datasheet_catalog:'手册目录'})[thermalSource] || thermalSource || '待确认';
-      const tProvBadge = ' · 热参数 '+esc(thermalLabel);
+      const thermalSource=pads?'pad_flux':!advanced?'component_area':r?.thermal_source || d.thermal_source;
+      const thermalLabel=({component_area:'器件区域',pad_flux:'焊盘热流',user:'手动热阻',package_template:'封装模板(估算)',surface:'表面模型',datasheet_catalog:'手册目录'})[thermalSource] || thermalSource || '待确认';
       const limits=hasRatings(r)?r:d;
       const st5 = r?.status || d.status || {};
       const stLabel = key => STATUS_LABELS[st5[key]] || st5[key] || '未知';
@@ -818,8 +948,11 @@
       const tTypeLabel = TEMP_TYPE_LABELS[tType] || '温限';
       const opLim = r?.operating_max_c ?? d.operating_max_c ?? limits?.tj_operating_max_c;
       const absLim = r?.abs_max_c ?? d.abs_max_c ?? limits?.tj_abs_max_c;
-      const statusSummaryHtml = `<div class="th-status-5d" style="font-size:11px;opacity:.85;margin:4px 0">`
-        + `身份:${esc(stLabel('identity_status'))} · 功耗:${esc(d.userEdited ? '用户手动' : stLabel('power_status'))} · `
+      const powerStatus=d.userEdited?'用户手动':d.power_source==='measured'?'实测':d.power_source==='assumed_scenario'?'假设工况':
+        d.power_source==='circuit_derived'?'工况推算':d.power_source==='power_tree_derived'?'电源树推导':
+        d.power_source==='datasheet_catalog'?'手册工况':d.preset?'自动估算':stLabel('power_status');
+      const statusSummaryHtml = `<div class="th-status-5d">`
+        + `身份:${esc(stLabel('identity_status'))} · 功耗:${esc(powerStatus)} · `
         + `热模型:${esc(stLabel('thermal_model_status'))} · 温限:${esc(stLabel('temp_limit_status'))} · `
         + `验证:${esc(stLabel('verification_status'))}</div>`;
       const refined=Number.isFinite(r?.selected_temp_c);
@@ -828,53 +961,79 @@
       const source=esc(limits.rating_source || '额定值待核对');
       const sourceLink=/^https:\/\//i.test(limits.rating_url || '')
         ? '<a target="_blank" rel="noopener noreferrer" href="'+esc(limits.rating_url)+'">'+source+'</a>' : source;
-      const canLink=ldoPower(d,1)!=null;
+      const canLink=d.current_model==='ldo' && ldoPower(d,1)!=null;
       const hs=getHeatsinkInfo(d,r);
       const forcedOn=$('thConvection')?.value==='forced';
+      const ambient=result?.solved_ambient_c;
+      const rise=v=>Number.isFinite(v) && Number.isFinite(ambient)
+        ? `<small>环境温升 ${fmtSigned(v-ambient)} °C</small>` : '';
+      const confidence=({high:'高置信度',medium:'中置信度',low:'低置信度'})[d.power_confidence];
+      const onlyBoard=r ? boardOnly(r) : !advanced;
+      const modelNote=onlyBoard
+        ? (r?.heat_source_kind==='pad_flux' || pads ? '按焊盘面积分配热流，仅校核板温。' :
+           advanced && d.status?.thermal_model_status==='theta_ja_only_no_2r'?'仅有 θJA，无法推算本板结温。':'器件区域均匀入板，结果为附近板温。')
+        : r?.over_temp?'估算结温超出设定上限，请核对工作功耗与散热条件。'
+        : r?.temperature_kind==='junction_estimate'?'结温采用估算热阻，需用手册或实测数据复核。'
+        :'根据封装热阻估算结温，请核对热参数和温限依据。';
+      const tempClass=r && !resultStale ? cls : '';
       const readings=`<div class="th-part">
-        <div class="th-line"><strong class="th-cut" title="${esc(d.name)}">${esc(d.ref)} · ${esc(d.name)}</strong><b class="${r?cls:''}">${r?label:d.enabled?'待计算':'未启用'}</b></div>
-        <small class="th-cut" title="${esc(d.footprint)}">${side(d)} · ${esc(d.spec.package_family || d.footprint || '未指定封装')} · ${esc(modeTag)}${pProvBadge}</small>
-        ${statusSummaryHtml}
-        ${d.power_basis?`<small class="th-cut" title="${esc(d.power_basis)}">功耗依据：${esc(d.power_basis)}</small>`:''}
-        ${d.fallback_reason?`<small class="th-warn" title="${esc(d.fallback_reason)}">回退说明：${esc(d.fallback_reason)}</small>`:''}
+        <div class="th-line"><strong>${resultStale?'上次结果 · ':''}环境 ${temp(ambient??$('thAmbient').valueAsNumber)}</strong><b class="${tempClass}">${r?label:d.enabled?'待计算':'未启用'}</b></div>
         ${r?violations(r).map(v=>'<small class="th-error">'+esc(v)+'</small>').join(''):''}
-        ${r?review(r).map(v=>'<small class="th-warn">'+esc(v)+'</small>').join(''):''}
-        <div class="th-reading"><span${hoverAttr(r?.board_temp_c)}><small>${refined?(hasJunction?'所选板温':'最细板温'):'板温 Tb'}</small><b>${temp(r?.board_temp_c)}${baseline?fmtDeltaHtml(r?.board_temp_c, baseline.devices.get(d.ref)?.board_temp_c, true):''}</b></span>
-          <span class="spacer"></span><span${hoverAttr(r?.junction_temp_c)}><small>${refined&&hasJunction?'最细结温':'结温 Tj'}</small><b class="${r?cls:''}">${temp(r?.junction_temp_c)}${baseline?fmtDeltaHtml(r?.junction_temp_c, baseline.devices.get(d.ref)?.junction_temp_c, true):''}</b></span></div>
+        <div class="th-reading">
+          <span${hoverAttr(r?.board_temp_c)}><small>${refined?(hasJunction?'所选板温':'最细板温'):'附近板温 Tb'}</small>
+            <b>${temp(r?.board_temp_c)}</b>${rise(r?.board_temp_c)}
+            ${baseline?fmtDeltaHtml(r?.board_temp_c, baseline.devices.get(d.ref)?.board_temp_c, true):''}</span>
+          <span${hoverAttr(r?.junction_temp_c)}><small>${refined&&hasJunction?'最细结温 (估算)':'估算结温 Tj'}</small>
+            <b class="${tempClass}">${onlyBoard?'不可用':temp(r?.junction_temp_c)}</b>${rise(r?.junction_temp_c)}
+            ${baseline?fmtDeltaHtml(r?.junction_temp_c, baseline.devices.get(d.ref)?.junction_temp_c, true):''}</span>
+        </div>
+        <small>${modelNote}${Number.isFinite(r?.source_area_mm2)?' 热源面积 '+fmt(r.source_area_mm2,2)+' mm²':''}</small>
         ${refined?`<small>所选${hasJunction?'结温':'板温'} ${temp(r.selected_temp_c)} · 最细相对所选 ${fineTemp>r.selected_temp_c?'+':''}${deltaTemp(fineTemp-r.selected_temp_c)} · 末两档温差 ${deltaTemp(r.mesh_delta_c)}</small>`:''}
         ${r?.thermal_model_source?`<small>标定依据 · ${esc(r.thermal_model_source)}</small>`:''}
         ${Number.isFinite(r?.margin_c)?`<div class="th-meter"><i class="${cls}" style="width:${budget.toFixed(1)}%"></i></div>
           ${line('裕量 / 上限',(r.margin_c>=0?'+':'')+fmt(r.margin_c)+' °C'+(baseline?fmtDeltaHtml(r.margin_c, baseline.devices.get(d.ref)?.margin_c, false):'')+' / '+temp(r.tj_max_c))}`:''}
+        <details class="th-basis" ${moreOpen?'open':''}><summary>参数依据与待核对项${confidence?' · '+confidence:''}</summary>
+        ${statusSummaryHtml}
+        <small>${esc(thermalLabel)}${onlyBoard?' · 不能验证实际结温':''}</small>
+        ${d.power_basis && d.power_source!=='assumed_scenario'?`<small>功耗依据 · ${esc(d.power_basis)}</small>`:''}
+        ${d.fallback_reason?`<small class="th-warn">回退说明 · ${esc(d.fallback_reason)}</small>`:''}
+        ${r?review(r).map(v=>'<small class="th-warn">'+esc(v)+'</small>').join(''):''}
         <div class="th-ratings">
           ${line('耗散功率上限 Pd',watt(limits.pd_max_w,3))}
           ${line('工作'+tTypeLabel,temp(opLim))}
           ${line('绝对最大'+tTypeLabel,temp(absLim))}
-          ${!pads && (canLink || limits.iout_max_a!=null || limits.iout_abs_max_a!=null)
-            ? line(spec.output_current_a!=null?'输出电流':'推算输出电流',amps(spec.output_current_a??r?.estimated_iout_a))+
-              line('额定 / 极限电流',amps(limits.iout_max_a)+' / '+amps(limits.iout_abs_max_a)):''}
+          ${canLink || limits.iout_max_a!=null || limits.iout_abs_max_a!=null
+            ? line(spec.output_current_a!=null?'实际输出电流':'推算输出电流',amps(spec.output_current_a??r?.estimated_iout_a))+
+              line('额定 / 绝对最大电流',amps(limits.iout_max_a)+' / '+amps(limits.iout_abs_max_a)):''}
           ${Number.isFinite(limits.theta_ja_datasheet)?line('手册 θJA（参考）',fmt(limits.theta_ja_datasheet)+' K/W'):''}
           <small>${sourceLink}</small>
         </div>
+        </details>
         ${hs?`<div class="th-hs-badge" title="${esc(heatsinkTooltipText(hs))}">散热器片 · ${fmt(hs.finDensity,1)} 片/cm · ${fmt(hs.conductivity,0)} W/m·K${Number.isFinite(hs.ratioPct)?' · 散热率 '+fmt(hs.ratioPct,1)+'%':''}</div>`:''}
-        <small>${pads?'规定流入板内的功率均匀施加到焊盘，不计算实际结温。':r?.over_temp?'结温超出设定上限，请降低功耗或调整散热器片/风冷参数。':r?.model_kind==='surface'?'表面热源模型，未配置封装热阻时仅报告板温 Tb。':'封装热阻与温限按数据手册/典型值估算，请结合器件手册核对。'}${tProvBadge}</small>
       </div>`;
       if (readingsOnly) {
         const header=el.querySelector('.th-part:not(.th-edit)');
         if (header) header.outerHTML=readings;
         return;
       }
-      el.innerHTML=readings+`<div class="th-part th-edit">
-        <div class="th-line"><strong>功耗与封装</strong><label style="display:flex"><input type="checkbox" data-enable="${esc(d.ref)}" ${checked(d.enabled)}>参与计算</label></div>
-        <label class="th-pad-only"><input type="checkbox" data-spec="pad_heat_only" ${checked(pads)}>仅校核板温（功率均匀施加到焊盘）</label>
-        ${numeric(pads?'入板功率 (W)':'功耗 (W)','dissipation_w','待填写')}
-        ${pads?'<small class="th-warn">请输入规定流入板内的功率。此模式不经过封装和散热器，不能验证实际结温。焊盘热源仅用于本次试算，不带回供电草稿。</small>':''}
-        ${pads?'':canLink?numeric('输出电流 (A)','output_current_a','可选')+
-          '<small>按 ('+fmt(d.vin_v,3)+' − '+fmt(d.vout_v,3)+') V × Iout + '+fmt(d.vin_v,3)+' V × '+fmt(d.iq_a*1000,3)+' mA 估算。直接改功耗可解除联动。</small>':
-          d.role==='ldo'?'<small>缺少输入或输出电压，请直接填写耗散功率。</small>':''}
+      el.innerHTML=`<div class="th-part th-edit th-power">
+        <div class="th-line"><strong class="th-cut" title="${esc(d.name)}">${esc(d.ref)} · ${esc(d.name)}</strong>
+          <label style="display:flex"><input type="checkbox" data-enable="${esc(d.ref)}" ${checked(d.enabled)}>参与计算</label></div>
+        <small title="${esc(d.footprint)}">${side(d)} · ${esc(d.spec.package_family || d.footprint || '未指定封装')} · ${esc(modeTag)}${pProvBadge}</small>
+        ${numeric(pads?'入板功率 (W)':'耗散功率 (W)','dissipation_w','实际功耗')}
+        ${currentInputs(d,numeric)}
+        ${d.power_basis && d.power_source==='assumed_scenario'?`<small class="th-warn">功耗依据 · ${esc(d.power_basis)}</small>`:''}
+        ${!d.assigned && !d.enabled && d.estimated_w>0?`<button class="btn btn-xs" data-trial="estimate" type="button" title="${esc(d.power_basis)}">采用估算 ${watt(d.estimated_w,5)}</button>`:''}
+      </div>`+readings+`<div class="th-part th-edit">
+        <div class="th-line"><strong>散热设置</strong>
+          <button class="btn btn-xs" type="button" data-trial="air">${forcedOn?'恢复自然对流':'开启强制风冷'}</button></div>
+        <label class="th-pad-only"><input type="checkbox" data-spec="pad_heat_only" ${checked(pads)}>按焊盘接触面积分配热流</label>
+        ${pads?'<small class="th-warn">仅计入流向板内的功率。此模式不经过封装和散热器，不能验证实际结温。焊盘热源仅用于本次试算，不带回供电草稿。</small>':''}
+        <label class="th-pad-only"><input type="checkbox" data-spec="use_package_model" ${checked(advanced)}>高级封装模型（估算结温）</label>
+        <div class="th-package" ${advanced?'':'hidden'}>
         <label>封装族<select data-spec="package_family">${option('','未指定')+Array.from(packages.keys(),k=>option(k,k)).join('')}</select></label>
-        ${numeric('温限 (°C)','tj_max_c',pkg?.limit??'未指定')}
-        <div class="th-line"><button class="btn btn-xs" type="button" data-trial="sink" ${twoR?'':'disabled'}>${hs?'移除散热器片':'添加散热器片'}</button>
-          <button class="btn btn-xs" type="button" data-trial="air">${forcedOn?'切换自然对流':'开启强制风冷'}</button></div>
+        ${numeric('温限 (°C)','tj_max_c',d.tj_max_c??pkg?.limit??'未指定')}
+        <button class="btn btn-xs" type="button" data-trial="sink" ${twoR?'':'disabled'}>${hs?'移除散热器片':'添加散热器片'}</button>
         ${hs?`<div class="th-hs-box" title="${esc(heatsinkTooltipText(hs))}">
           <div class="th-line"><strong>散热器片参数</strong><small class="th-mono">${Number.isFinite(hs.ratioPct)?'散热率 '+fmt(hs.ratioPct,1)+'%':'待求解'}</small></div>
           ${numeric('片密度 (片/cm)','heatsink_fin_density_per_cm',String(DEFAULT_HS.finDensity))}
@@ -882,32 +1041,35 @@
           ${numeric('鳍片高度 (mm)','heatsink_fin_height_mm',String(DEFAULT_HS.finHeightMm))}
           ${numeric('等效热阻 (K/W)','heatsink_rth_c_per_w','自动估算')}
         </div>`:numeric('散热器热阻 (K/W)','heatsink_rth_c_per_w','无')}
-        <details ${details?'open':''}><summary>热模型与热流分配</summary>
-          ${numeric('θJB (K/W)','theta_jb_c_per_w',r?.theta_jb??pkg?.jb??'未指定')}
-          ${numeric('θJC 顶 (K/W)','theta_jc_c_per_w',r?.theta_jc??pkg?.jc??'未指定')}
+        </div>
+        <details class="th-model" ${details?'open':''}><summary>热模型与热流分配</summary>
+          <div ${advanced?'':'hidden'}>
+          ${numeric('θJB (K/W)','theta_jb_c_per_w',r?.theta_jb??'未指定')}
+          ${numeric('θJC 顶 (K/W)','theta_jc_c_per_w',r?.theta_jc??'未指定')}
           <label class="th-calibration">热阻标定依据（可选）
             <input type="text" maxlength="240" data-spec="thermal_model_source" placeholder="手册页码或实测记录编号" value="${esc(spec.thermal_model_source||'')}" ${spec.theta_jb_c_per_w && spec.theta_jc_c_per_w?'':'disabled'}>
           </label>
-          <small ${pads?'hidden':''}>两项热阻均手动输入后可填写依据。未填写时仅作估算。热阻留空优先使用匹配的手册值，其次使用封装模板。</small>
-          ${line('模型',pads?'焊盘均匀热流':r?.model_kind==='2r'?'JEDEC 2R':r?'表面模型':twoR?'JEDEC 2R (待求解)':'表面模型')}
-          ${pads?'':line('θJB / θJC',rthPair(r?.theta_jb??spec.theta_jb_c_per_w??pkg?.jb, r?.theta_jc??spec.theta_jc_c_per_w??pkg?.jc))}
+          <small ${pads?'hidden':''}>两项热阻均手动输入后可填写依据。未填写时仅作估算。仅有 θJA 时应补充 θJB 和 θJC 才能估算结温。</small>
+          </div>
+          ${line('模型',onlyBoard?esc(thermalLabel):r?.model_kind==='2r'?'JEDEC 2R':r?'表面模型':twoR?'JEDEC 2R (待求解)':'表面模型')}
+          ${onlyBoard?'':line('θJB / θJC',rthPair(r?.theta_jb??spec.theta_jb_c_per_w??pkg?.jb, r?.theta_jc??spec.theta_jc_c_per_w??pkg?.jc))}
           <div class="th-resistance-details">${resistanceDetails(r)}</div>
           ${line('流向板内',watt(r?.heat_to_board_w,4))}
           ${line('流向顶部',watt(r?.heat_to_top_w,4))}
         </details>
       </div>`;
-      el.querySelector('select').value=spec.package_family;
+      /** @type {HTMLSelectElement} */ (el.querySelector('[data-spec="package_family"]')).value=spec.package_family;
       const rthInput=/** @type {HTMLInputElement} */ (el.querySelector('[data-spec="heatsink_rth_c_per_w"]'));
       if (rthInput) rthInput.disabled=!twoR;
       if (pads) {
-        for (const control of el.querySelectorAll('[data-trial="sink"],[data-spec]:not([data-spec="pad_heat_only"],[data-spec="dissipation_w"])')) {
+        for (const control of el.querySelectorAll('.th-package [data-spec],.th-model [data-spec],[data-spec="use_package_model"]')) {
           control.setAttribute('disabled','');
         }
       }
     }
     function renderDeratingChart() {
       if (resistanceStatus()) return '<p>'+resistanceStatus()+' 完成后显示热降额与降频曲线。</p>';
-      const cand=(result?.devices||[]).filter(r=>Array.isArray(r.derating_curve) && r.derating_curve.length>=2);
+      const cand=(result?.devices||[]).filter(r=>!boardOnly(r) && Array.isArray(r.derating_curve) && r.derating_curve.length>=2);
       if (!cand.length) {
         return '<p>'+(busy?'正在求解热降额与降频包络…':result?'当前器件未配置结温上限 Tj,max，无法生成热降额/降频曲线。':'完成热检后展示各器件随环境温度的最大允许功耗与降频/限流曲线。')+'</p>';
       }
@@ -981,25 +1143,26 @@
       let header, rows;
       if (table==='rank') {
         const fine=result?.mesh_history?.length>1;
-        header=['器件','板面','封装','功耗 (W)','板温 Tb',fine?'最细结温':'结温 Tj',fine?'最细裕量':'裕量','状态','自身热阻 (K/W)','交叉温升 (°C)'];
+        header=['器件','板面','封装','功耗 (W)','附近板温 Tb','相对环境温升',fine?'最细结温 (估算)':'估算结温 Tj',fine?'最细裕量':'裕量','状态','自身热阻 (K/W)','交叉温升 (°C)'];
         rows=[...(result?.devices||[])]
-          .sort((a,b)=>(b.junction_temp_c??b.board_temp_c??-Infinity)-(a.junction_temp_c??a.board_temp_c??-Infinity))
+          .sort((a,b)=>(b.board_temp_c??-Infinity)-(a.board_temp_c??-Infinity))
           .map((r,i)=>{
             const d=get(r.refdes);
             if (!d) return null;
             const [label,cls]=status(r);
             const bDev=baseline?.devices?.get(d.ref);
             return [d.ref,`${i+1}　<b>${esc(d.ref)}</b> · ${esc(d.name)}`,side(d),esc(d.spec.package_family||'—'),
-              fmt(r.power_w,3),
+              powerValue(r.power_w),
               `<span${hoverAttr(r.board_temp_c)}>${temp(r.board_temp_c)}${bDev?fmtDeltaHtml(r.board_temp_c,bDev.board_temp_c,true):''}</span>`,
+              Number.isFinite(r.board_temp_c)?fmtSigned(r.board_temp_c-result.solved_ambient_c)+' °C':'—',
               `<span${hoverAttr(r.junction_temp_c)}>${temp(r.junction_temp_c)}${bDev?fmtDeltaHtml(r.junction_temp_c,bDev.junction_temp_c,true):''}</span>`,
               temp(r.margin_c)+(bDev?fmtDeltaHtml(r.margin_c,bDev.margin_c,false):''),`<b class="${cls}">${label}</b>`,
-              `<span class="th-resistance th-self">${fmt(r.theta_ja_self_c_per_w,2)}</span>`,
+              `<span class="th-resistance th-self" title="${boardOnly(r)?'入板热阻':'在板 θJA'}">${fmt(r.theta_ja_self_c_per_w,2)}</span>`,
               `<span class="th-resistance th-cross">${fmt(r.cross_heating_rise_c,2)}</span>`];
           }).filter(Boolean);
       } else {
         header=['作用范围','措施','参数',''];
-        rows=devices.filter(d=>d.enabled && !d.spec.pad_heat_only && Number(d.spec.heatsink_rth_c_per_w)>0).map(d=>{
+        rows=devices.filter(d=>d.enabled && d.spec.use_package_model && !d.spec.pad_heat_only && Number(d.spec.heatsink_rth_c_per_w)>0).map(d=>{
           const r=reading(d.ref);
           const hs=getHeatsinkInfo(d,r);
           if (!hs) return null;
@@ -1022,9 +1185,18 @@
       $('thTable').innerHTML=rows.length?'<table><thead><tr>'+header.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
         rows.map(([ref,...cells])=>`<tr tabindex="0" data-ref="${esc(ref)}" data-hover-ref="${esc(ref)}" class="${ref===selected?'active':''}">`+
           cells.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>':
-        '<p>'+(table==='rank'?(busy?'正在求解温度场…':result?'本次仅计算直流铜损。':'完成热检后按结温从高到低排列。'):'暂无额外散热措施，可在右侧检查器中试加散热片或切换风冷。')+'</p>';
+        '<p>'+(table==='rank'?(busy?'正在求解温度场…':result?'本次仅计算直流铜损。':'完成热检后按器件附近板温从高到低排列。'):'暂无额外散热措施，可在右侧检查器中试加散热片或切换风冷。')+'</p>';
+    }
+    function coolingDescription() {
+      const mode=$('thConvection').value;
+      if (mode==='forced') {
+        if (optNum('thHTop')>0 || optNum('thHBot')>0) return '风冷 · 指定 h';
+        return '风冷 '+fmt($('thWind').valueAsNumber,2)+' m/s';
+      }
+      return mode==='vertical' ? '自然对流 · 竖直' : '自然对流 · 水平';
     }
     function render() {
+      if (!root().hidden && typeof renderConditionsChip === 'function') renderConditionsChip();
       const isForced=$('thConvection').value==='forced';
       $('thWindBox').hidden=!isForced;
       if ($('thForcedBar')) $('thForcedBar').hidden=!isForced;
@@ -1038,16 +1210,22 @@
       $('thDC').hidden=!thInput('thJoule').checked;
       $('thNet').textContent=net || '未选网络';
       if (thInput('thJoule').checked && scene) {
+        describeJouleCurrent();
         const ports=trialPorts();
         $('thPorts').textContent=(ports.source_refs||['自动']).join('、')+' → '+(ports.sink_refs||['自动']).join('、');
       }
       const baseBtn = /** @type {HTMLButtonElement | null} */ ($('thBaseline'));
       if (baseBtn) {
-        baseBtn.disabled = !baseline && !result;
+        baseBtn.disabled = !baseline && (!result || resultStale || busy || state.boardDirty);
         baseBtn.textContent = baseline ? '清除基准' : '设为基准';
         baseBtn.setAttribute('aria-pressed', String(Boolean(baseline)));
       }
-      $('thApply').disabled=!enabled().some(d=>!d.spec.pad_heat_only) || !result;
+      const compareBtn=/** @type {HTMLButtonElement | null} */ ($('thCompareAir'));
+      if (compareBtn) {
+        compareBtn.disabled=!result || resultStale || busy || Boolean(state.boardDirty);
+        compareBtn.textContent=isForced?'对比自然对流':'对比风冷';
+      }
+      $('thApply').disabled=!enabled().some(d=>!d.spec.pad_heat_only) || !result || resultStale || busy || Boolean(state.boardDirty);
       $('thReset').disabled=!scene;
       $('thSolve').disabled=busy || (!scene && !loadFailed) || Boolean(state.boardDirty);
       if (loadFailed && !scene && !busy) $('thSolve').textContent='重新识别';
@@ -1101,11 +1279,22 @@
       const devicePayload = enabled().map(d => {
         const s = d.spec;
         const out = { refdes: s.refdes, dissipation_w: s.dissipation_w };
+        if (d.power_source) out.power_source = d.power_source;
+        if (d.power_basis) out.power_basis = d.power_basis;
+        if (d.power_confidence) out.power_confidence = d.power_confidence;
+        if (Number.isFinite(s.output_current_a)) out.output_current_a=s.output_current_a;
+        if (Number.isFinite(s.operating_current_a)) {
+          if (!currentPower(d)) throw new Error(missingPowerHint(d));
+          out.operating_current_a=s.operating_current_a;
+          if (d.current_model==='load') out.operating_voltage_v=s.operating_voltage_v;
+          if (d.current_model==='resistive') out.resistance_ohm=s.resistance_ohm;
+        }
         if (s.pad_heat_only) return {...out,pad_heat_only:true};
+        if (!s.use_package_model) return out;
+        out.use_package_model=true;
         if (s.theta_jb_c_per_w && s.theta_jc_c_per_w && s.thermal_model_source?.trim()) {
           out.thermal_model_source=s.thermal_model_source.trim();
         }
-        if (Number.isFinite(s.output_current_a)) out.output_current_a=s.output_current_a;
         if (s.package_family) out.package_family = s.package_family;
         if (s.layer) out.layer = s.layer;
         if (s.footprint_size_mm) out.footprint_size_mm = s.footprint_size_mm;
@@ -1155,7 +1344,7 @@
         }
       }
       const missing=req.devices.find(d=>!(d.dissipation_w>0));
-      if (missing) throw new Error('请填写 '+missing.refdes+' 的功耗，或取消该器件。');
+      if (missing) throw new Error(missingPowerHint(get(missing.refdes)));
       if (!req.devices.length && !req.joule) throw new Error('请选择发热器件并填写功耗，或开启焦耳热。');
       if (req.joule) {
         const amps=$('thCurrent').valueAsNumber;
@@ -1164,9 +1353,29 @@
       }
       return req;
     }
+    function largeStudy(body,data=null) {
+      const summary=state.boardSummary;
+      const layers=scene?.layers?.length || summary?.layers?.length || summary?.counts?.copper_layers || summary?.copper_layer_count || 0;
+      return layers>=8 || body.devices?.length>=32 || summary?.counts?.pads>=3000 ||
+        data?.solver_nodes>=250000 || data?.grid_cells>=250000;
+    }
+    function thermalTimeout(body) {
+      const large=body.mesh_check || largeStudy(body,body.stage==='resistance'?result:null);
+      const minimum=large?(body.stage==='resistance'?900000:600000):120000;
+      return Math.max(minimum,Math.min(600000,(Number(state.bridgeTimeoutSec)||120)*1000));
+    }
     async function request(body) {
       controller=new AbortController();
-      return bridgeRequest('/api/v1/board/thermal','POST',body,{signal:controller.signal,timeoutMs:body.mesh_check?600000:120000});
+      const timeoutMs=thermalTimeout(body);
+      try {
+        return await bridgeRequest('/api/v1/board/thermal','POST',body,{signal:controller.signal,timeoutMs});
+      } catch (err) {
+        if (!(err?.timedOut || err?.name==='TimeoutError' || err?.code==='TIMEOUT')) throw err;
+        const stage=body.catalog?'热源识别':body.stage==='resistance'?'热阻与网格复核':'温度场求解';
+        const hint=body.catalog?'请重新识别。':body.stage==='resistance'?'温度场已保留，可单独重试。':
+          '建议先选择较粗网格并关闭自适应复核，再重新计算。';
+        throw new Error(stage+'超时（'+fmt(timeoutMs/1000,0)+' 秒）。'+hint);
+      }
     }
     function stageRequest(req,stage) {
       const quick=stage==='temperature';
@@ -1236,15 +1445,15 @@
     function retryResistance() {
       if (!resistance || resistance.pending || busy || resultStale || !here()) return;
       resistance.pending=true;
+      resistance.paused=resistance.deferred=false;
       resistance.error='';
       refreshResistance();
       void completeResistance(++revision);
     }
     function solveNotes(req) {
       const failed=result.devices.filter(r=>violations(r).length);
-      const pending=result.devices.filter(r=>!violations(r).length && review(r).length);
-      const notes=globalReview();
-      if (!req.mesh_check && !meshVerified(result)) notes.push('勾选「自适应网格复核」可逐档检查温差');
+      const pending=result.devices.filter(r=>!boardOnly(r) && !violations(r).length && review(r).length);
+      const notes=globalReview(req.mesh_check || result.mesh_converged===false);
       if (pending.length) notes.push(pending.length+' 项待核对，详见器件检查器');
       if (failed.length) notes.unshift(failed.length+' 项超限 · '+failed.slice(0,3).map(r=>r.refdes+' '+violations(r).join('、')).join(' · '));
       message(notes.join(' · '),failed.length?'th-error':'th-warn');
@@ -1261,7 +1470,8 @@
         busy=true; $('thSolve').textContent='求解中…'; $('thSolve').disabled=true;
         setCancelVisible(true);
         root().setAttribute('aria-busy','true');
-        message('正在求解 2.5D 稳态温度场（网格 '+pitchText(req.dx_mm)+(req.mesh_check?' · 自适应网格收敛复核中，可点「取消」中止':'')+'）…');
+        message('正在求解稳态温度场（网格 '+pitchText(req.dx_mm)+(req.mesh_check?' · 含自适应复核':'')+'）'+
+          (largeStudy(req)?' · 大板优先计算温度，最长等待 '+fmt(thermalTimeout(req)/60000,0)+' 分钟，可随时取消':'')+'…');
         render();
         const data=await stageRequest(req,'temperature');
         if (!here() || ticket!==revision) return;
@@ -1279,11 +1489,16 @@
           const autoEl = /** @type {HTMLInputElement | null} */ ($('thAutoSolve'));
           if (autoEl) autoEl.checked = false;
         }
-        data.solved_ambient_c=req.ambient_temp_c;
+        if (Number.isFinite(data.ambient_temp_c) && Math.abs(data.ambient_temp_c-req.ambient_temp_c)>1e-6) {
+          throw new Error('返回结果与当前热检环境温度不一致，请重新求解。');
+        }
+        data.solved_ambient_c=data.ambient_temp_c ?? req.ambient_temp_c;
+        data.solved_cooling=coolingDescription();
         data.legacyRatings=rawDevices.some(r=>!hasRatings(r));
         data.devices=rawDevices.map(deviceReading);
         result=data;
-        resistance=rawDevices.every(hasResistance) && !data.mesh_pending ? null : {req,pending:true,error:''};
+        const deferred=!req.mesh_check && !data.mesh_pending && largeStudy(req,data);
+        resistance=rawDevices.every(hasResistance) && !data.mesh_pending ? null : {req,pending:!deferred,deferred,error:''};
         if (pendingStage(data) && !resistance) {
           data.thermal_stage='full';
           data.resistance_pending=false;
@@ -1310,6 +1525,7 @@
     }
     function setThermalView(on) {
       root().hidden=!on;
+      if (typeof renderConditionsChip === 'function') renderConditionsChip();
       $('edsApp').classList.toggle('thermal-open',on);
       $('btnVoltageDrop').setAttribute('aria-pressed',String(!on));
       $('btnThermal').setAttribute('aria-pressed',String(on));
@@ -1337,23 +1553,21 @@
         net=$('railSelect').value;
         const advEl = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
         const advStr = String(advEl?.value || '').trim();
-        if (advStr !== '' && Number.isFinite(Number(advStr)) && Number(advStr) !== $('thAmbient').valueAsNumber) {
+        if (!localAmbient && advStr !== '' && Number.isFinite(Number(advStr)) && Number(advStr) !== $('thAmbient').valueAsNumber) {
           $('thAmbient').value = advStr;
           syncAutoHeatsinkRth();
           resultStale = Boolean(result);
         }
-        if (thInput('thJoule').checked && !String($('thCurrent').value||'').trim()) {
-          $('thCurrent').value=fallbackCurrentA();
-        }
+        refreshJouleCurrent();
         const jouleChanged=thInput('thJoule').checked && jouleKey!==currentJouleKey();
         if (jouleChanged) resultStale = Boolean(result);
         sync(); render();
         if ((!result || resultStale) && !busy && thInput('thAutoSolve').checked && canSolve()) solve();
-        else if (resistance && !resistance.error) retryResistance();
+        else if (resistance && !resistance.error && !resistance.deferred && !resistance.paused) retryResistance();
         return;
       }
       invalidate();
-      loadFailed=false; userEditedJouleCurrent=false;
+      loadFailed=false;
       owner=current(); net=$('railSelect').value;
       const ticket=revision;
       scene=null; catalog=[]; defaults=[]; devices=[]; selected=null;
@@ -1395,9 +1609,7 @@
       }
       if (net!==$('railSelect').value) {
         net=$('railSelect').value;
-        if (!userEditedJouleCurrent) {
-          $('thCurrent').value=fallbackCurrentA();
-        }
+        refreshJouleCurrent();
         if (thInput('thJoule').checked && scene) {
           afterParamEdit();
           return;
@@ -1405,7 +1617,13 @@
         render();
       }
     }
+    function missingPowerHint(d) {
+      if (d.spec.operating_current_a>0 && d.current_model==='load') return '请补充 '+d.ref+' 的实际工作电压 (V)，或直接填写功耗 (W)。';
+      if (d.spec.operating_current_a>0 && d.current_model==='resistive') return '请补充 '+d.ref+' 的导通电阻 (Ω)，或直接填写功耗 (W)。';
+      return '请填写 '+d.ref+' 的耗散功率 (W) 或工作电流 (A)，或取消勾选该器件。';
+    }
     function afterParamEdit(opts) {
+      if (typeof renderConditionsChip === 'function') renderConditionsChip();
       const o = opts || {};
       if (state.boardDirty) {
         message('画布已变更，请先在顶部点击「同步并检查」后再重新求解。','th-warn');
@@ -1425,11 +1643,7 @@
       }
       const missing=enabled().find(d=>!(d.spec.dissipation_w>0));
       if (missing) {
-        const hasExisting = Boolean(result);
-        changed(
-          '请填写 '+missing.refdes+' 的耗散功率 (W)'+(hasExisting?' 后点击「快速热检」（当前保留上次温度场）':'，或取消勾选该器件')+'。',
-          true
-        );
+        changed(missingPowerHint(missing)+(result?'当前保留上次温度场。':''),true);
       } else if (thInput('thConnectorCooling').checked && parseConnectorConductances(false) === undefined) {
         changed('端子热导格式应为 位号=数值(W/K)，例如 J1=0.08, USB1=0.12。', true);
       } else if (thInput('thJoule').checked && (!net || !($('thCurrent').valueAsNumber>0))) {
@@ -1475,11 +1689,8 @@
         if (item) { devices.push(structuredClone(item)); filter='all'; showDevice(item.ref); }
         return;
       }
-      if (input.id==='thJoule' && input.checked && !String($('thCurrent').value||'').trim()) {
-        $('thCurrent').value=fallbackCurrentA();
-      }
       if (input.id==='thCurrent') {
-        userEditedJouleCurrent = Boolean(String(input.value || '').trim());
+        currentByNet.set(net,{value:input.value,estimated:false});
       }
       const ref=input.dataset.enable, key=input.dataset.spec;
       let focusWattInput = false;
@@ -1492,8 +1703,8 @@
       } else if (key) {
         const d=get(selected);
         if (!d) return;
-        if (key==='pad_heat_only') {
-          d.spec.pad_heat_only=input.checked;
+        if (key==='pad_heat_only' || key==='use_package_model') {
+          d.spec[key]=input.checked;
         } else if (key==='thermal_model_source') {
           d.spec.thermal_model_source=input.value.trim();
         } else if (key==='package_family') {
@@ -1505,7 +1716,7 @@
           }
         } else {
           const val=input.valueAsNumber;
-          if (input.validity.badInput || val<0 || ((key==='tj_max_c' || key.startsWith('theta_')) && val===0)) {
+          if (input.validity.badInput || val<0 || ((['tj_max_c','operating_current_a','operating_voltage_v','resistance_ohm'].includes(key) || key.startsWith('theta_')) && val===0)) {
             input.setCustomValidity('请输入有效的正数或留空。');
             input.reportValidity();
             input.value=d.spec[key]??'';
@@ -1514,15 +1725,18 @@
           }
           if (['theta_jb_c_per_w','theta_jc_c_per_w'].includes(key) && d.spec[key]!==val) delete d.spec.thermal_model_source;
           d.spec[key]=val>0?val:null;
-          if (key==='output_current_a') {
-            if (Number.isFinite(val)) {
-              d.spec.output_current_a=val;
-              d.spec.dissipation_w=ldoPower(d,val);
-              d.enabled=d.spec.dissipation_w>0;
-              d.preset=false; d.userEdited=true; d.power_source='user';
-              d.power_basis='按输入的负载电流和目录电压估算';
+          if (['output_current_a','operating_current_a','operating_voltage_v','resistance_ohm'].includes(key)) {
+            if (key==='output_current_a' && val===0) d.spec.output_current_a=0;
+            // Supply voltage and resistance are inert until a current is specified.
+            if (['operating_voltage_v','resistance_ohm'].includes(key) && !d.spec.operating_current_a) return;
+            const op=currentPower(d);
+            if (op && Number.isFinite(op.watts)) {
+              useOperatingPoint(d,Number(op.watts.toPrecision(12)),op.basis);
             } else {
-              d.power_basis='保留当前功耗，解除负载联动';
+              d.spec.dissipation_w=null;
+              d.enabled=true;
+              d.preset=d.userEdited=d.assigned=false;
+              d.power_basis=d.power_source=d.power_confidence='';
             }
           } else if (key==='heatsink_rth_c_per_w') {
             if (val>0) {
@@ -1543,17 +1757,30 @@
             );
           } else if (key==='dissipation_w') {
             delete d.spec.output_current_a;
-            d.enabled=val>0; d.preset=false; d.userEdited=true;
-            d.power_source='user_manual';
-            d.power_basis='用户手动编辑功耗';
+            delete d.spec.operating_current_a;
+            d.enabled=val>0; d.preset=false; d.userEdited=d.assigned=Number.isFinite(val);
+            d.power_source=d.userEdited ? 'user_manual' : '';
+            d.power_confidence='';
+            d.power_basis=d.userEdited ? '用户填写器件耗散功率' : '';
           }
         }
       } else if (['thConvection','thWind','thAirSide','thAirLen','thHTop','thHBot','thRadiation','thEmissivity'].includes(input.id)) {
+        if (input.id==='thConvection' && input.value!=='forced') naturalMode=input.value;
         syncAutoHeatsinkRth();
       } else if (input.id==='thAmbient') {
-        syncAmbientToPhysics();
+        localAmbient=true;
+        syncAutoHeatsinkRth();
       }
       afterParamEdit({ focusWattInput });
+    }
+    function switchCooling() {
+      const forced=$('thConvection').value==='forced';
+      if (!forced) naturalMode=$('thConvection').value;
+      $('thConvection').value=forced ? naturalMode : 'forced';
+      if (!forced && !($('thWind').valueAsNumber>0) && !(optNum('thHTop')>0 || optNum('thHBot')>0)) {
+        $('thWind').value='1.5';
+      }
+      syncAutoHeatsinkRth();
     }
     function click(ev) {
       const target=ev.target.closest('button,[data-ref]');
@@ -1564,21 +1791,31 @@
           const spec=get(ref).spec;
           for (const k of ['heatsink_rth_c_per_w','heatsink_fin_density_per_cm','heatsink_conductivity_w_per_mk','heatsink_fin_height_mm','heatsink_rth_manual']) delete spec[k];
         } else {
-          $('thConvection').value='horizontal';
+          $('thConvection').value=naturalMode;
           syncAutoHeatsinkRth();
         }
         return afterParamEdit();
       }
       if (ref) return showDevice(ref);
       if (data.face) face = Number(data.face) ? bottomIdx() : 0;
-      else if (data.show) filter=data.show;
+      else if (data.show) {
+        filter=data.show;
+        if (filter==='pending' && missingSources().length) return showDevice(missingSources()[0].ref);
+      }
       else if (data.table) table=data.table;
       else if (data.trial) {
-        if (data.trial==='air') {
-          const isForced=$('thConvection').value==='forced';
-          $('thConvection').value=isForced?'horizontal':'forced';
-          if (!isForced && !(Number($('thWind').valueAsNumber)>0)) $('thWind').value=String(1.5);
-          syncAutoHeatsinkRth();
+        if (data.trial==='estimate') {
+          const dev=get(selected), source=defaults.find(x=>x.ref===selected) || catalog.find(x=>x.ref===selected);
+          if (!dev || dev.assigned || !(dev.estimated_w>0)) return;
+          dev.spec.dissipation_w=dev.estimated_w;
+          delete dev.spec.output_current_a;
+          delete dev.spec.operating_current_a;
+          dev.assigned=dev.enabled=dev.preset=true;
+          dev.power_source=source.power_source;
+          dev.power_basis=source.power_basis;
+          dev.power_confidence=source.power_confidence;
+        } else if (data.trial==='air') {
+          switchCooling();
         } else if (get(selected)) {
           const dev=get(selected);
           const spec=dev.spec;
@@ -1642,14 +1879,20 @@
       },true);
     }
     function applyDraft() {
-      if (!here() || !result || !enabled().length) return;
+      if (!here() || !result || resultStale || busy || !enabled().length) return;
       const eligible=enabled().filter(d=>!d.spec.pad_heat_only);
       if (!eligible.length) return;
       const activeRefs=new Set(eligible.map(d=>d.ref));
       const other=(state.devicePowers||[]).filter(d=>!activeRefs.has(d.refdes));
       state.devicePowers=other.concat(eligible.map(d=>{
         const s=d.spec;
-        const out={refdes:s.refdes,dissipation_w:String(s.dissipation_w)};
+        const previous=(state.devicePowers || []).find(row=>row.refdes===s.refdes);
+        const out={refdes:s.refdes,dissipation_w:String(s.dissipation_w),
+          power_source:d.power_source,power_basis:d.power_basis,power_confidence:d.power_confidence,
+          confirmed:!!d.assigned,_autoEstimatedPower:!d.assigned,_thermalTrial:true,note:previous?.note||''};
+        if (!d.assigned) out.estimated_dissipation_w=s.dissipation_w;
+        if (!s.use_package_model) return out;
+        if (s.theta_jb_c_per_w && s.theta_jc_c_per_w) out.thermal_source='user';
         if (s.package_family) out.package_family=s.package_family;
         if (s.layer) out.layer=s.layer;
         if (s.footprint_size_mm) out.footprint_size_mm=s.footprint_size_mm;
@@ -1681,38 +1924,6 @@
       if (!state.intentOpen) $('btnIntentToggle').click();
     }
     function init() {
-      const srcHeading = root()?.querySelector('.th-sources .th-heading');
-      if (srcHeading && !$('thSmartEstimate')) {
-        const estBtn = document.createElement('button');
-        estBtn.id = 'thSmartEstimate';
-        estBtn.type = 'button';
-        estBtn.textContent = '智能估算功耗';
-        estBtn.title = '基于功率树拓扑与数据手册自动估算所有未手动编辑器件的耗散功耗';
-        estBtn.onclick = () => {
-          let filled = 0;
-          for (const d of devices) {
-            if (d.userEdited || d.assigned || d.spec.output_current_a!=null) continue;
-            if (d.estimated_w > 0 && d.group !== '其他器件') {
-              d.spec.dissipation_w = d.estimated_w;
-              d.enabled = true;
-              d.preset = true;
-              filled += 1;
-            }
-          }
-          if (filled > 0) {
-            changed('已按功率树与数据手册智能估算 ' + filled + ' 个器件功耗（已保留手动设定项），点击「快速热检」求解。', true);
-            render();
-          } else {
-            message('暂无新的可自动估算器件功耗（手动设定项已保留）。', '');
-          }
-        };
-        const resetBtn = $('thReset');
-        if (resetBtn && resetBtn.parentNode === srcHeading) {
-          srcHeading.insertBefore(estBtn, resetBtn);
-        } else {
-          srcHeading.appendChild(estBtn);
-        }
-      }
       view=createThermalCanvas(ref=>showDevice(ref,false),{
         getHeatsinkInfo,
         severity(row) {
@@ -1743,8 +1954,21 @@
       if ($('thCancel')) $('thCancel').onclick=cancelSolve;
       if ($('thBaseline')) $('thBaseline').onclick=()=>{
         if (baseline) baseline = null;
-        else if (result) baseline = captureBaseline(result);
+        else if (result && !resultStale && !busy && !state.boardDirty) baseline = captureBaseline(result);
         render();
+      };
+      if ($('thCompareAir')) $('thCompareAir').onclick=()=>{
+        if (!here() || !result || resultStale || busy) return;
+        if (!baseline) baseline=captureBaseline(result);
+        switchCooling();
+        void solve();
+      };
+      if ($('thUseSuggested')) $('thUseSuggested').onclick=()=>{
+        const suggested=railInfo()?.suggested_current_a;
+        if (!here() || !(suggested>0)) return;
+        $('thCurrent').value=String(suggested);
+        currentByNet.set(net,{value:String(suggested),estimated:true});
+        afterParamEdit();
       };
       $('thReset').onclick=reset;
       const redrawThermalLayout = () => {
@@ -1796,17 +2020,14 @@
         if (ev.target instanceof HTMLTableRowElement && ['Enter',' '].includes(ev.key)) { ev.preventDefault(); ev.target.click(); }
       };
       $('btnIntentToggle').addEventListener('click',()=>{ if (active()) close(); },true);
-      for (const id of ['inputVoltage','inputCurrent']) $(id)?.addEventListener('change',()=>{
-        if (!active() || !scene) return;
-        if (id==='inputCurrent') {
-          userEditedJouleCurrent = false;
-          $('thCurrent').value=$(id).value;
-        }
-        if (!$('thJoule').checked) return;
-        afterParamEdit();
+      $('thAmbient')?.addEventListener('input',()=>{
+        if (active() && typeof renderConditionsChip==='function') renderConditionsChip();
+      });
+      $('inputVoltage')?.addEventListener('change',()=>{
+        if (active() && scene && thInput('thJoule').checked) afterParamEdit();
       });
       $('phyAdvAmbientTempC')?.addEventListener('change', () => {
-        if (!scene) return;
+        if (!scene || localAmbient) return;
         const nextAmb = resolveDefaultAmbientC();
         if ($('thAmbient') && $('thAmbient').valueAsNumber !== nextAmb) {
           $('thAmbient').value = String(nextAmb);

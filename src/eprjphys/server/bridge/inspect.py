@@ -104,6 +104,16 @@ def _build_rails_payload(
         if isinstance(inference.get("role_defaults"), Mapping)
         else {}
     )
+    declared_amps: dict[str, float] = {}
+    incomplete: set[str] = set()
+    for load in intent.loads:
+        if intent.is_operating_load(load):
+            declared_amps[load.net] = declared_amps.get(load.net, 0.0) + load.current_a
+        else:
+            incomplete.add(load.net)
+    # A local sum does not account for downstream conversion or series flow.
+    incomplete.update(r.input_net for r in intent.regulators if r.input_net)
+    incomplete.update(link.input_net for link in intent.series_links)
 
     for rail in sorted(intent.rails, key=lambda item: item.net):
         seen_nets.add(rail.net)
@@ -139,6 +149,10 @@ def _build_rails_payload(
                 _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
             ),
             "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else None),
+            "stress_current_a": rail.stress_current_a,
+            "operating_current_a": (
+                declared_amps.get(rail.net) if rail.net not in incomplete else None
+            ),
             "suggested_current_a": (_q0(sugg_i, PREC_A) if sugg_i is not None else None),
             "current_state": "unknown"
             if i_is_default

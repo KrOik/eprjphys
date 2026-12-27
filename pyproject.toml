@@ -75,6 +75,7 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 "skills/eprjphys/AGENT-SETUP.md" = "eprjphys/skills/eprjphys/AGENT-SETUP.md"
 "skills/eprjphys/workflows/copper-neck-strap.md" = "eprjphys/skills/eprjphys/workflows/copper-neck-strap.md"
 "skills/eprjphys/workflows/dc-ir-drop.md" = "eprjphys/skills/eprjphys/workflows/dc-ir-drop.md"
+"skills/eprjphys/workflows/thermal.md" = "eprjphys/skills/eprjphys/workflows/thermal.md"
 "skills/eprjphys/workflows/decoupling-mlcc.md" = "eprjphys/skills/eprjphys/workflows/decoupling-mlcc.md"
 "skills/eprjphys/workflows/fixed-port-dc.md" = "eprjphys/skills/eprjphys/workflows/fixed-port-dc.md"
 "skills/eprjphys/workflows/ground-return.md" = "eprjphys/skills/eprjphys/workflows/ground-return.md"

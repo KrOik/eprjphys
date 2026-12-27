@@ -219,6 +219,14 @@ class PowerRailIntent:
             return None
         return self.supply_limit_a
 
+    @property
+    def stress_current_a(self) -> float | None:
+        """Only currents explicitly designated as copper tests have this meaning."""
+        prov = self.field_provenance.get("max_current_a")
+        if not isinstance(prov, Mapping) or prov.get("purpose") != "copper_stress":
+            return None
+        return self.max_current_a if self.max_current_a == prov.get("value") else None
+
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
         out: dict[str, Any] = {"net": self.net}
@@ -305,6 +313,40 @@ class DevicePowerIntent:
     thermal_source: str | None = None
     thermal_basis: str | None = None
     field_provenance: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def effective_power_source(self) -> str | None:
+        """Recover sources from older intent writers that only saved field provenance."""
+        if self.power_source:
+            return self.power_source
+        if isinstance(self.field_provenance, Mapping):
+            for key in ("dissipation_w", "estimated_dissipation_w"):
+                meta = self.field_provenance.get(key)
+                if isinstance(meta, Mapping) and meta.get("source"):
+                    return str(meta["source"])
+        return None
+
+    @property
+    def selected_dissipation_w(self) -> float | None:
+        """Return an actual choice, including explicit zero, never an untouched draft."""
+        value = self.dissipation_w
+        if value is None:
+            return None
+        if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{self.refdes} 的实际功耗必须是非负有限数值")
+        source = self.effective_power_source
+        if source in {"user", "user_manual", "measured"}:
+            return value
+        # Old panels bulk-confirmed the current page including untouched
+        # estimates. Accepting a suggestion now removes the preview field
+        # and retains its original source with an explicit confirmation.
+        if self.estimated_dissipation_w is not None:
+            return None if math.isclose(
+                value, self.estimated_dissipation_w, rel_tol=1e-6, abs_tol=1e-9
+            ) else value
+        # Older hand-written intents only contained dissipation_w. Imported
+        # automatic estimates may have lost their optional estimated_* field.
+        return value if self.confirmed or not source else None
 
     def to_compact_dict(self, *, include_notes: bool = False) -> dict[str, Any]:
         """Return a canonical, compact dict omitting null/empty/boilerplate defaults."""
@@ -758,6 +800,26 @@ class PowerIntent:
                 return rail
         return None
 
+    def is_operating_load(self, load: LoadGroupIntent) -> bool:
+        """An automatic suggestion is not evidence of the actual operating load."""
+        if load.confirmed or not self.auto_inferred:
+            return True
+        provenance = self.analysis["inference"].get("load_provenance")
+        if not isinstance(provenance, Mapping):
+            return False
+        record = provenance.get(f"{load.refdes}.{load.net}")
+        item = record.get("current_a") if isinstance(record, Mapping) else None
+        if not isinstance(item, Mapping):
+            return False
+        # A generic "Supply Current" board attribute is sometimes a rating.
+        # Thermal analysis reads actual operating attributes separately.
+        if item.get("source") in {"user", "user_manual", "measured"}:
+            return True
+        estimate = item.get("value")
+        return isinstance(estimate, (int, float)) and not math.isclose(
+            load.current_a, estimate, rel_tol=1e-6, abs_tol=1e-7
+        )
+
     def with_declared_loads(self) -> PowerIntent:
         """Project source and load declarations into a rail view for PDN studies."""
         if not (self.regulators or self.loads):
@@ -838,11 +900,16 @@ class PowerIntent:
         return replace(self, rails=list(rails.values()), bucks=bucks, boosts=boosts)
 
     def device_powers_dict(self) -> dict[str, float]:
-        """Return `{refdes: dissipation_w}` for all devices with positive dissipation."""
+        """Return selected positive heat sources without activating automatic suggestions."""
         out: dict[str, float] = {}
         for dev in self.devices:
-            if dev.dissipation_w is not None and float(dev.dissipation_w) > 0.0:
-                out[dev.refdes] = float(dev.dissipation_w)
+            power = dev.selected_dissipation_w
+            if not dev.refdes or power is None:
+                continue
+            if power > 0:
+                out[dev.refdes] = float(power)
+            else:
+                out.pop(dev.refdes, None)
         return out
 
     def primary_ground_net(self) -> str | None:

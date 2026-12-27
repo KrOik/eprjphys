@@ -1212,7 +1212,8 @@ def _board_layer_z_positions_mm(
 
 
 def _polygon_cell_areas(
-    copper: BaseGeometry, x: np.ndarray, y: np.ndarray, dx: float, dy: float
+    copper: BaseGeometry, x: np.ndarray, y: np.ndarray, dx: float, dy: float,
+    *, perimeter_mm: np.ndarray | None = None,
 ) -> np.ndarray:
     """Integrate polygon coverage in grid units using Green's theorem.
 
@@ -1232,8 +1233,11 @@ def _polygon_cell_areas(
     points -= (x[0], y[0])
     points /= (dx, dy)
     points += 0.5
-    # Vertical edges have zero dx. Never connect the end of one ring to the next.
-    edges = np.flatnonzero((ids[1:] == ids[:-1]) & (points[1:, 0] != points[:-1, 0]))
+    # Vertical edges contribute only when integrating sidewall length.
+    same_ring = ids[1:] == ids[:-1]
+    if perimeter_mm is None:
+        same_ring &= points[1:, 0] != points[:-1, 0]
+    edges = np.flatnonzero(same_ring)
     strips = np.zeros_like(area)
     for start in range(0, len(edges), 65536):
         check_solver_cancelled()
@@ -1259,6 +1263,16 @@ def _polygon_cell_areas(
         end = np.r_[t[1:], 1.0]
         end[:-1][source[:-1] != source[1:]] = 1.0
         mid = p[source] + (0.5 * (t + end))[:, None] * delta[source]
+        if perimeter_mm is not None:
+            # A segment lying on a grid line belongs to the material on
+            # the inner side. Exterior and hole rings have opposite normals.
+            vec = delta[source]
+            orientation = sign[ids[e[source]]]
+            length = (end - t) * np.hypot(dx * vec[:, 0], dy * vec[:, 1])
+            c = np.floor(mid[:, 0] - 1e-9 * orientation * np.sign(vec[:, 1])).astype(np.intp)
+            r = np.floor(mid[:, 1] + 1e-9 * orientation * np.sign(vec[:, 0])).astype(np.intp)
+            keep = (r >= 0) & (r < ny) & (c >= 0) & (c < nx)
+            np.add.at(perimeter_mm, (r[keep], c[keep]), length[keep])
         inside = (mid[:, 0] >= 0) & (mid[:, 0] < nx) & (mid[:, 1] > 0)
         col = mid[inside, 0].astype(np.intp)
         height = np.minimum(mid[inside, 1], ny)
@@ -1368,7 +1382,7 @@ def _foil_graph(
         if not np.any(mask):
             return
         check_solver_cancelled()
-        if fast_clip and mask.size <= 1024:
+        if fast_clip and mask.size <= 128:
             r, c = np.nonzero(mask)
             r += r0
             c += c0
@@ -1391,7 +1405,7 @@ def _foil_graph(
                         return
             except (shapely.errors.GEOSException, TypeError):
                 pass
-        elif mask.size > 256:
+        elif fast_clip or mask.size > 256:
             if r1 - r0 > c1 - c0:
                 h = (r0 + r1) // 2
                 halves = ((r0, h, c0, c1), (h, r1, c0, c1))
@@ -1416,18 +1430,21 @@ def _foil_graph(
                     child = g
                 else:
                     window = box(left, bottom, right, top)
-                    if (
-                        xmin <= left and ymin <= bottom and xmax >= right and ymax >= top
-                        and g.covers(window)
-                    ):
-                        child = window
-                    elif fast_clip:
+                    if fast_clip:
+                        # Intermediate rectangles serve only as a spatial
+                        # index. Check the final cell's topology and area,
+                        # not each ancestor with thousands of drill rings.
                         try:
                             child = shapely.clip_by_rect(g, left, bottom, right, top)
                         except shapely.errors.GEOSException:
                             child = None
-                        if child is None or not child.is_valid or child.is_empty:
-                            child = g.intersection(window)
+                        if child is None or child.is_empty:
+                            child = geom.intersection(window)
+                    elif (
+                        xmin <= left and ymin <= bottom and xmax >= right and ymax >= top
+                        and g.covers(window)
+                    ):
+                        child = window
                     else:
                         child = g.intersection(window)
                 clip(child, a, b, c, d)
@@ -1435,6 +1452,8 @@ def _foil_graph(
         else:
             r, c = np.nonzero(mask)
             ids = (r + r0) * nx + c + c0
+        if fast_clip and not g.is_valid:
+            g = geom.intersection(box(x_edges[c0], y_edges[r0], x_edges[c1], y_edges[r1]))
         local, windows, ids = _foil_window_operands(g, boxes(ids), ids)
         parts, owner = shapely.get_parts(shapely.intersection(local, windows), return_index=True)
         # Geometry collections can contain a MultiPolygon and tangential lines.
@@ -1643,8 +1662,12 @@ def _rasterize_board_copper_fill(
         copper = shapely.union_all(shapes[i])
         if drills[i]:
             copper = copper.difference(holes[i])
-        if laminate is not None:
-            copper = _extract_polygonal(copper.intersection(laminate))
+        if laminate is not None and not laminate.covers(copper.envelope):
+            copper = copper.intersection(laminate)
+            # Inputs were made valid before union and overlay. Only a
+            # tangency can leave lower-dimensional members to discard.
+            if not isinstance(copper, (Polygon, MultiPolygon)):
+                copper = _extract_polygonal(copper)
         fill.foils[i].polygon = copper
         fill[i] = _polygon_cell_areas(copper, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
 

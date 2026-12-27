@@ -72,12 +72,12 @@
       const norm = clamp((tempC - scaleLow) / span, 0, 1);
       pointer.style.setProperty('--legend-position', (norm * 100).toFixed(2) + '%');
       pointer.classList.toggle('is-overflow', isOverflow);
-      const overflowText = 'Tj ' + tempC.toFixed(1) + ' °C (>板温上限 ' + scaleHigh.toFixed(1) + ' °C)';
+      const overflowText = '读数 ' + tempC.toFixed(1) + ' °C (>板温图上限 ' + scaleHigh.toFixed(1) + ' °C)';
       pointer.dataset.temp = isOverflow ? overflowText : (tempC.toFixed(1) + ' °C');
       pointer.title = pointer.dataset.temp;
       if (scaleEl) {
         scaleEl.classList.toggle('has-overflow', isOverflow);
-        if (isOverflow) scaleEl.dataset.overflow = '>Tb_max · Tj ' + tempC.toFixed(1) + ' °C';
+        if (isOverflow) scaleEl.dataset.overflow = '>Tb_max · ' + tempC.toFixed(1) + ' °C';
         else delete scaleEl.dataset.overflow;
       }
       pointer.hidden = false;
@@ -89,6 +89,11 @@
       coords.textContent = 'X ' + x.toFixed(2) + '  Y ' + y.toFixed(2) + ' mm';
       reading.textContent = value;
       if (readout.firstChild !== coords) readout.replaceChildren(coords, reading);
+    }
+    function boardReading(value) {
+      const ambient=result?.solved_ambient_c;
+      const rise=Number.isFinite(ambient)?Number((value-ambient).toFixed(1)):null;
+      return '板温 ' + value.toFixed(1) + ' °C' + (rise==null?'':' · 相对环境温升 '+(rise>0?'+':'')+rise.toFixed(1)+' °C');
     }
 
     function sampleBoardTemp(xMm, yMm) {
@@ -173,7 +178,7 @@
         const hs = describeHeatsink(d, row);
         const hsTag = hs ? ' [散热片]' : '';
         const label = hasTj
-          ? d.ref + ' ' + row.junction_temp_c.toFixed(1) + '°C' + hsTag
+          ? d.ref + ' Tj≈' + row.junction_temp_c.toFixed(1) + '°C' + hsTag
           : (hasTb ? d.ref + ' Tb ' + row.board_temp_c.toFixed(1) + '°C' + hsTag : d.ref + hsTag);
         const reg = row?.region;
         metaByRef.set(d.ref, { device: d, row, tempC, heatsink: hs });
@@ -511,15 +516,14 @@
         const hasTb = Number.isFinite(row?.board_temp_c);
         if (readout) {
           showReading(readout, qx, qy, hit.ref +
-            (hasTj ? '  Tj ' + row.junction_temp_c.toFixed(1) + ' °C'
-              : (hasTb ? '  Tb ' + row.board_temp_c.toFixed(1) + ' °C' : '')));
+            (hasTj ? '  估算结温 ' + row.junction_temp_c.toFixed(1) + ' °C'
+              : (hasTb ? '  板温 ' + row.board_temp_c.toFixed(1) + ' °C' : '')));
         }
         const tipLines = [];
         if (hasTj || hasTb) {
-          tipLines.push(hasTj
-            ? hit.ref + ' · 结温 ' + row.junction_temp_c.toFixed(1) + ' °C' +
-              (hasTb ? ' (板温 ' + row.board_temp_c.toFixed(1) + ' °C)' : '')
-            : hit.ref + ' · 板温 ' + row.board_temp_c.toFixed(1) + ' °C');
+          if (hasTb) tipLines.push(hit.ref+' · 附近'+boardReading(row.board_temp_c));
+          if (hasTj) tipLines.push((hasTb?'':hit.ref+' · ')+'估算结温 '+row.junction_temp_c.toFixed(1)+' °C');
+          else tipLines.push('仅板温，未估算结温');
         } else {
           tipLines.push(hit.ref + (hit.device?.name ? ' · ' + hit.device.name : ''));
         }
@@ -553,7 +557,7 @@
               showReading(readout, qx, qy, 'Tb ' + value.toFixed(1) + ' °C');
             }
             paintPointer(value);
-            showTooltip(['板温 ' + value.toFixed(1) + ' °C'], px, py, cw, ch, null);
+            showTooltip([boardReading(value)], px, py, cw, ch, null);
             return;
           }
         }

@@ -682,6 +682,7 @@
           jCellHtml = '<div class="cell-main">' + escapeHtml(jTxt) + jBadge + '</div>' +
             '<div class="cell-sub">限值 ' + escapeHtml(evRes.jWarn + ' / ' + evRes.jErr) + ' A/mm²</div>';
         }
+        const trial = r.precheck?.trial_label_zh;
         const tempTxt = r.peak_temp_c != null && Number.isFinite(Number(r.peak_temp_c))
           ? Number(r.peak_temp_c).toFixed(1) + '°C' +
             (r.peak_temp_rise_c != null ? ' (+' + fmtNum(r.peak_temp_rise_c, 2) + ' K)' : '')
@@ -697,11 +698,11 @@
           '<td class="mono">' + escapeHtml(displayRank) + '</td>' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
           '<td class="mono phy-net-cell" title="' + escapeHtml(r.net) + '"><div class="cell-main">' + escapeHtml(r.net) + '</div>' +
-            '<div class="cell-sub">' + fmtNum(r.nominal_voltage_v, 2) + ' V · ' + EDS.currents([r.current_a]) + '</div></td>' +
+            '<div class="cell-sub">' + fmtNum(r.nominal_voltage_v, 2) + ' V · ' + (trial ? escapeHtml(trial) : EDS.currents([r.current_a])) + '</div></td>' +
           '<td class="mono"><div class="cell-main">' + fmtNum(r.max_drop_mv, 3) + ' mV (' + dropPct + ')</div>' +
             '<div class="cell-sub">' + escapeHtml(limitStr + loopSub) + '</div></td>' +
           '<td class="mono">' + jCellHtml + '</td>' +
-          '<td class="mono">' + escapeHtml(tempTxt) + '</td>' +
+          '<td class="mono">' + (trial && tempTxt !== '--' ? '试算 ' : '') + escapeHtml(tempTxt) + '</td>' +
           '<td class="mono">' + escapeHtml(viaPct) + viaOv + '</td>' +
           '</tr>';
       }).join('') +

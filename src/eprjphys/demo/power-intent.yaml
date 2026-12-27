@@ -1,12 +1,24 @@
 # 立创·地阔星 STM32F103C8T6 官方示例板电源意图（随示例板一起加载）
 schema_version: 1
 ambient_temp_c: 25.0
+# 独立的热检参考工况，外设与板载指示灯等附加负载未计入。
+analysis:
+  thermal_reference:
+    refdes: U1
+    net: "3V3"
+    current_a: 0.004
+    regulator_refdes: LDO1
+    note: "教学示例负载 4 mA，未计外设及指示灯"
 ground_nets:
   - GND
 rails:
   - net: "+5V"
     nominal_voltage_v: 5.0
     max_current_a: 1.0
+    suggested_current_a: 0.00404
+    field_provenance:
+      max_current_a: {value: 1.0, purpose: copper_stress, source: assumed_scenario, confidence: low, basis: "铜路径压力测试"}
+      suggested_current_a: {value: 0.00404, source: assumed_scenario, confidence: low, basis: "4 mA 示例负载加 ME6211 静态电流 40 µA"}
     source_refs: [USB1]
     load_refs: [LDO1]
     decoupling_cap_refs: [C15, C23]
@@ -14,6 +26,10 @@ rails:
   - net: "3V3"
     nominal_voltage_v: 3.3
     max_current_a: 0.5
+    suggested_current_a: 0.004
+    field_provenance:
+      max_current_a: {value: 0.5, purpose: copper_stress, source: assumed_scenario, confidence: low, basis: "铜路径压力测试"}
+      suggested_current_a: {value: 0.004, source: assumed_scenario, confidence: low, basis: "教学示例负载 4 mA，未计外设及指示灯"}
     source_refs: [LDO1]
     load_refs: [U1]
     decoupling_cap_refs: [C16, C18, C19, C20, C21, C22, C24]

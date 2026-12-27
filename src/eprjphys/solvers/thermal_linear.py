@@ -11,6 +11,12 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 MIB = 1024**2
 
 
+def port_panel_width(nodes: int, count: int) -> int:
+    """Reserve space for CG and V-cycle vectors as well as the cached operator."""
+    workspace = min(320 * MIB, psutil.virtual_memory().available // 4)
+    return max(1, min(count, workspace // (12 * 8 * nodes)))
+
+
 def direct_fits(model, n: int) -> bool:
     # A separator contains every layer and split island along a grid line.
     # Only use geometric elimination on the full, shallow, rectangular lattice.

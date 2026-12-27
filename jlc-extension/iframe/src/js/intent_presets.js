@@ -211,8 +211,13 @@
   const EpProvenance = (() => {
     const SOURCE_META = {
       user: { label: '手动', cls: 'ep-prov-user' },
-      datasheet_catalog: { label: '手动校验', cls: 'ep-prov-datasheet' },
-      datasheet: { label: '手动校验', cls: 'ep-prov-datasheet' },
+      user_manual: { label: '手动', cls: 'ep-prov-user' },
+      measured: { label: '实测', cls: 'ep-prov-user' },
+      copper_stress: { label: '压力试算', cls: 'ep-prov-assumed' },
+      datasheet_catalog: { label: '数据手册', cls: 'ep-prov-datasheet' },
+      datasheet: { label: '数据手册', cls: 'ep-prov-datasheet' },
+      assumed_scenario: { label: '假设工况', cls: 'ep-prov-assumed' },
+      circuit_derived: { label: '工况推算', cls: 'ep-prov-derived' },
       board_attribute: { label: '板卡拓扑', cls: 'ep-prov-derived' },
       schematic_divider: { label: '板卡拓扑', cls: 'ep-prov-derived' },
       board_topology: { label: '板卡拓扑', cls: 'ep-prov-derived' },
