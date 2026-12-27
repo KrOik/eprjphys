@@ -658,7 +658,7 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path) -> Non
         report = ci_res["report"]
         assert report["source_integrity_verified"] is True
         assert report["target"] == "physics-full"
-        assert [stage["name"] for stage in report["stages"]] == ["semantic_diff", "constraints"]
+        assert [stage["name"] for stage in report["stages"]] == ["semantic_diff", "physics", "constraints"]
         assert (ci_out_dir / "visual-diff.html").is_file()
 
         emitters = ci_res["emitters"]

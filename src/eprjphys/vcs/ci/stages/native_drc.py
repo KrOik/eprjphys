@@ -173,16 +173,16 @@ def _run_cli_drc(ctx: CiRunContext, stage: StageRun) -> None:
     if not loaded.source_eda.startswith("jlc"):
         stage.skip("Native lceda-pro DRC applies only to JLC EDA boards.")
         return
-    cli_status = ctx.deps.inspect_lceda_cli()
-    if not cli_status.available or not cli_status.meets_minimum:
-        stage.skip(
-            f"lceda-pro CLI unavailable ({cli_status.note}); skipping native DRC in headless CI."
-        )
-        return
     if ctx.board_path.suffix.lower() == ".epro2":
         stage.skip(
             "打包的 .epro2 归档无法通过无头 CLI 直接运行原生 DRC；"
             "请在 EasyEDA Pro 插件内执行硬件签核以自动传入实时原生 DRC 结果。"
+        )
+        return
+    cli_status = ctx.deps.inspect_lceda_cli()
+    if not cli_status.available or not cli_status.meets_minimum:
+        stage.skip(
+            f"lceda-pro CLI unavailable ({cli_status.note}); skipping native DRC in headless CI."
         )
         return
     adapter = ctx.deps.lceda_cli_adapter(project_path=ctx.board_path, headless=True)

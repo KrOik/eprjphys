@@ -120,6 +120,8 @@ class RailDiffEntry:
     before_health: str | None
     after_health: str | None
     note: str = ""
+    before_peak_temp_rise_c: float | None = None
+    after_peak_temp_rise_c: float | None = None
 
     def to_compact_dict(self) -> dict[str, Any]:
         raw: dict[str, Any] = {
@@ -131,6 +133,8 @@ class RailDiffEntry:
             "before_peak_temp_c": quantize_float(self.before_peak_temp_c, PREC_TEMP_C),
             "after_peak_temp_c": quantize_float(self.after_peak_temp_c, PREC_TEMP_C),
             "delta_temp_c": quantize_float(self.delta_temp_c, PREC_TEMP_C),
+            "before_peak_temp_rise_c": quantize_float(self.before_peak_temp_rise_c, PREC_TEMP_C),
+            "after_peak_temp_rise_c": quantize_float(self.after_peak_temp_rise_c, PREC_TEMP_C),
             "before_overloaded_vias": self.before_overloaded_vias,
             "after_overloaded_vias": self.after_overloaded_vias,
             "before_health": self.before_health,
@@ -193,6 +197,7 @@ class _RailMetrics:
     net: str
     max_drop_mv: float | None = None
     peak_temp_c: float | None = None
+    peak_temp_rise_c: float | None = None
     overloaded_vias: int | None = None
     health: str | None = None
 
@@ -248,6 +253,7 @@ def _rail_from_mapping(item: Mapping[str, Any], net: str) -> _RailMetrics:
         net=net,
         max_drop_mv=drop,
         peak_temp_c=temp,
+        peak_temp_rise_c=_as_float(_first(item, "peak_temp_rise_c")),
         overloaded_vias=ov,
         health=health,
     )
@@ -448,6 +454,8 @@ def _compare_rail(
         delta_drop_mv=d_drop,
         before_peak_temp_c=before.peak_temp_c,
         after_peak_temp_c=after.peak_temp_c,
+        before_peak_temp_rise_c=before.peak_temp_rise_c,
+        after_peak_temp_rise_c=after.peak_temp_rise_c,
         delta_temp_c=d_temp,
         before_overloaded_vias=before.overloaded_vias,
         after_overloaded_vias=after.overloaded_vias,
@@ -468,6 +476,8 @@ def _one_sided_entry(rail: _RailMetrics, *, status: str) -> RailDiffEntry:
         delta_drop_mv=None,
         before_peak_temp_c=None if is_after else rail.peak_temp_c,
         after_peak_temp_c=rail.peak_temp_c if is_after else None,
+        before_peak_temp_rise_c=None if is_after else rail.peak_temp_rise_c,
+        after_peak_temp_rise_c=rail.peak_temp_rise_c if is_after else None,
         delta_temp_c=None,
         before_overloaded_vias=None if is_after else rail.overloaded_vias,
         after_overloaded_vias=rail.overloaded_vias if is_after else None,

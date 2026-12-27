@@ -199,7 +199,7 @@ def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
     assert loaded.project.board == "boards/main.epro2"
     assert loaded.project.backend == "auto"
     assert loaded.targets["pr-fast"].stages == ["netcheck", "native_drc"]
-    assert loaded.targets["physics-full"].stages == ["semantic_diff", "constraints"]
+    assert loaded.targets["physics-full"].stages == ["semantic_diff", "physics", "constraints"]
     assert loaded.targets["tapeout-signoff"].coupled
     assert loaded.targets == dm.targets
     assert loaded.targets["tapeout-signoff"].stages[-1] == "native_drc"

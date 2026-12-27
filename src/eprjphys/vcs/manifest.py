@@ -38,7 +38,7 @@ VALID_STAGES: tuple[str, ...] = (
 
 DEFAULT_TARGET_STAGES: dict[str, list[str]] = {
     "pr-fast": ["netcheck", "native_drc"],
-    "physics-full": ["semantic_diff", "constraints"],
+    "physics-full": ["semantic_diff", "physics", "constraints"],
     "tapeout-signoff": [
         "integrity",
         "bom_netlist",
@@ -51,7 +51,7 @@ DEFAULT_TARGET_STAGES: dict[str, list[str]] = {
 
 DEFAULT_TARGET_DESCRIPTIONS: dict[str, str] = {
     "pr-fast": "日常检查 PCB 网络连接是否符合原理图，运行原生 DRC。",
-    "physics-full": "对比基线版本的设计变更，检查项目规则。无需物理求解。",
+    "physics-full": "对比基线版本的设计变更，执行电源压降、温升与项目规则检查。",
     "tapeout-signoff": "投板前运行全套检查，包含电热耦合、回流扫描、阻抗扫描、原生 DRC。",
 }
 
@@ -271,7 +271,7 @@ def _build_default_targets() -> dict[str, TargetConfig]:
             name=name,
             stages=list(stages),
             description=DEFAULT_TARGET_DESCRIPTIONS.get(name, ""),
-            coupled=name == "tapeout-signoff",
+            coupled=name in ("physics-full", "tapeout-signoff"),
             include_return_path=name == "tapeout-signoff",
             include_impedance=name == "tapeout-signoff",
             write_visual_diff=name == "tapeout-signoff",
@@ -425,6 +425,7 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                 targets[key] = TargetConfig(
                     name=key,
                     stages=[str(s) for s in t_val],
+                    coupled=key == "physics-full",
                     description=DEFAULT_TARGET_DESCRIPTIONS.get(key, ""),
                 )
             elif isinstance(t_val, Mapping):
@@ -445,7 +446,7 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                     dx_mm=0.5 if dx_val is None else dx_val,
                     coupled=_as_bool(
                         t_val.get("coupled"),
-                        stages_raw is None and key == "tapeout-signoff",
+                        key == "physics-full" or (stages_raw is None and key == "tapeout-signoff"),
                         f"targets.{key}.coupled",
                     ),
                     include_return_path=_as_bool(
@@ -466,6 +467,17 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                 )
             else:
                 raise ValueError(f"targets.{key} must be a mapping or stage list.")
+
+    # Upgrade older generated profiles without changing custom target names.
+    physical = targets["physics-full"]
+    if "physics" not in physical.stages:
+        stages = physical.stages
+        if stages == ["semantic_diff", "constraints"]:
+            physical.coupled = True
+            if "无需物理求解" in physical.description:
+                physical.description = DEFAULT_TARGET_DESCRIPTIONS["physics-full"]
+        index = stages.index("constraints") if "constraints" in stages else len(stages)
+        stages.insert(index, "physics")
 
     gates_raw = raw.get("gates")
     if gates_raw is None:

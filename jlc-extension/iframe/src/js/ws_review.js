@@ -774,6 +774,12 @@
       }
       const data = await vcsRunDiff(opts);
       if (data) {
+        if (opts?.swap) {
+          const selected = data.ecn_items?.find(item => item.id === revUi.selectedEcnId);
+          revUi.selectedEcnId = null;
+          if (AppStore.selection?.ws === 'review') AppStore.selection = null;
+          if (selected) selectEcnById(selected.id, false, true);
+        }
         revUi.lastDiffBase = state.vcs.diffBaseRef;
         revUi.lastDiffHead = state.vcs.diffHeadRef;
         if (revUi.pendingSelect) {
@@ -893,7 +899,22 @@
           [choices.parent, choices.head] : [v.diffBaseRef, v.diffHeadRef];
         choose(mode, ...pair, '[data-preset="' + mode + '"]');
       });
-      panel.querySelector('#wsRevSwap').onclick = () => choose('custom', v.diffHeadRef, v.diffBaseRef, '#wsRevSwap');
+      panel.querySelector('#wsRevSwap').onclick = async () => {
+        const { diffBaseRef: base, diffHeadRef: head, diffData: previous } = v;
+        if (v.diffBusy || !base || !head || choices.resolve(base) === choices.resolve(head)) return;
+        const preset = revUi.preset;
+        revUi.preset = 'custom';
+        // Retain the previous canvas until the reverse comparison commits.
+        const data = await runReviewDiff({ baseRef: head, headRef: base, swap: true });
+        if (!data && !v.diffBusy && v.diffData === previous && v.diffBaseRef === head && v.diffHeadRef === base) {
+          v.diffBaseRef = base;
+          v.diffHeadRef = head;
+          revUi.preset = preset;
+          AppStore.refresh();
+          Router.refreshActive();
+        }
+        panel.querySelector('#wsRevSwap')?.focus();
+      };
       for (const id of ['wsRevBaseSel', 'wsRevHeadSel']) {
         const trigger = panel.querySelector('#' + id);
         const list = panel.querySelector('#' + id + 'List');

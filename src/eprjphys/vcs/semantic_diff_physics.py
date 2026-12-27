@@ -230,6 +230,31 @@ def attach_physics_diff(
                     }
                 )
 
+            # The same field rise used by the rail view and CI, including unchanged
+            # operating points. Absolute peak temperatures remain separate below.
+            b_rise = _q_opt(rail.get("before_peak_temp_rise_c"), PREC_TEMP_C)
+            h_rise = _q_opt(rail.get("after_peak_temp_rise_c"), PREC_TEMP_C)
+            if b_rise is not None or h_rise is not None:
+                delta = (
+                    _q(h_rise - b_rise, PREC_TEMP_C)
+                    if b_rise is not None and h_rise is not None else None
+                )
+                attributions.append(
+                    {
+                        "metric": "peak_temp_rise_c",
+                        "target": net,
+                        "base_value": b_rise,
+                        "head_value": h_rise,
+                        "delta": delta,
+                        "unit": "K",
+                        "status": status if delta is None else (
+                            "regressed" if delta > 0 else "improved" if delta < 0 else "unchanged"
+                        ),
+                        "suspected_causes": causes,
+                        "bbox_mm": bbox,
+                    }
+                )
+
             # Peak temperature metric (if changed or regressed)
             b_temp = _q_opt(
                 rail.get("before_peak_temp_c", rail.get("base_peak_temp_c")),

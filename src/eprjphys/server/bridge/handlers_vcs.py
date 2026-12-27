@@ -66,11 +66,14 @@ from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 from .analysis import _build_provenance, _working_revision
 from .common import (
+    MAX_DX_MM,
+    MIN_DX_MM,
     VAULT_ACCESS_HINT,
     BridgeValidationError,
     LargeProjectConfirmRequiredError,
     VaultAccessDeniedError,
     _parse_bounded_int,
+    _parse_finite_float,
     _stamp_performance_metadata,
     _vcs_opt_dict,
     _vcs_opt_str,
@@ -1066,6 +1069,9 @@ class _VcsHandlersMixin:
             data,
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=vdiff_conditions,
+            intent_override=(
+                intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
+            ),
         )
 
         base_label = (
@@ -1269,6 +1275,25 @@ class _VcsHandlersMixin:
                         if not loaded_m.project.intent:
                             loaded_m.project.intent = str(fallback_intent)
                             manifest_obj = loaded_m
+
+        # The panel sends the same pitch and thermal choice as the rail solve.
+        # Overlay a request-local manifest only. Never disable required tapeout thermal checks.
+        if data.get("dx_mm") is not None or data.get("coupled") is not None:
+            if manifest_obj is None:
+                manifest_obj = (
+                    load_manifest(manifest_p) if manifest_p is not None
+                    else default_manifest(board_path=board_p.name)
+                )
+            profile = manifest_obj.targets.get(target)
+            if profile and "physics" in profile.stages:
+                if data.get("dx_mm") is not None:
+                    profile.dx_mm = _parse_finite_float(
+                        data["dx_mm"], "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+                    )
+                if data.get("coupled") is not None:
+                    profile.coupled = bool(data["coupled"]) or (
+                        target == "tapeout-signoff" and profile.coupled
+                    )
 
         base_p = (
             _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None

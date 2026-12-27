@@ -225,8 +225,10 @@
       }).join('');
 
       const stagesHtml = allStages.map((st) => {
-        const checked = Array.isArray(tgt.stages) && tgt.stages.indexOf(st.id) >= 0;
-        return '<label class="jlc-mf-chk"><input type="checkbox" data-tgt-stage="' + st.id + '"' + (checked ? ' checked' : '') + ' /><span>' + esc(st.label) + '</span></label>';
+        const required = selectedTargetName === 'physics-full' && st.id === 'physics';
+        const checked = required || (Array.isArray(tgt.stages) && tgt.stages.indexOf(st.id) >= 0);
+        return '<label class="jlc-mf-chk"><input type="checkbox" data-tgt-stage="' + st.id + '"' +
+          (checked ? ' checked' : '') + (required ? ' disabled' : '') + ' /><span>' + esc(st.label) + '</span></label>';
       }).join('');
 
       pane.innerHTML =

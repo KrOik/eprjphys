@@ -363,10 +363,10 @@
           },
           'physics-full': {
             name: 'physics-full',
-            description: '对比基线版本的设计变更，检查项目规则。无需物理求解。',
-            stages: ['semantic_diff', 'constraints'],
+            description: '对比基线版本的设计变更，执行电源压降、温升与项目规则检查。',
+            stages: ['semantic_diff', 'physics', 'constraints'],
             dx_mm: 0.5,
-            coupled: false,
+            coupled: true,
             include_return_path: false,
             include_impedance: false,
             write_visual_diff: false,
