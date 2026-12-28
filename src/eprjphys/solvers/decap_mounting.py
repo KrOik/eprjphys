@@ -300,6 +300,7 @@ class MountingIndex:
         self._planes = {}
         self._trace_trees = {}
         self._copper = {}
+        self._fanout_copper = {}
         self._via_points = {}
         self._landings = {}
         self._landing_trees = {}
@@ -463,7 +464,16 @@ class MountingIndex:
             disks.append(self._disks[disk_key])
         # Only immutable operands cross threads. Each worker prepares and
         # queries its own clipped polygon, never the shared plane index.
-        args = (start, bounds, (plane, strips, pads), disks, tree, list(nearby))
+        key = pad.net, pad.layer
+        copper = (plane, strips, pads)
+        if spatial:
+            # Adjacent windows share the static copper. Index its separate
+            # islands once. Via lands still depend on the exact search radius.
+            if key not in self._fanout_copper:
+                self._fanout_copper[key] = shapely.STRtree(shapely.get_parts(copper))
+            index = self._fanout_copper[key]
+            copper = index.geometries[np.sort(index.query(bounds))]
+        args = (start, bounds, copper, disks, tree, list(nearby))
         local = (
             self._paths(*args)
             if pool is None
@@ -490,8 +500,24 @@ class MountingIndex:
 
     @staticmethod
     def _island(start, bounds, copper_layers, disks):
-        shapes = [g.intersection(bounds) for g in copper_layers if not g.is_empty]
-        shapes.extend(disks)
+        if isinstance(copper_layers, np.ndarray):
+            # Clip before connectivity: an off-window bridge must not connect
+            # two local routes. Skip unrelated pads and vias in dense BGAs.
+            shapes = list(shapely.get_parts(shapely.intersection(copper_layers, bounds)))
+            shapes.extend(disks)
+            tree = shapely.STRtree(shapes)
+            frontier = tree.query(Point(start), predicate="intersects")
+            if not len(frontier):
+                return None
+            visited = np.zeros(len(shapes), dtype=bool)
+            while len(frontier):
+                visited[frontier] = True
+                hits = tree.query(tree.geometries[frontier], predicate="intersects")[1]
+                frontier = np.unique(hits[~visited[hits]])
+            shapes = tree.geometries[visited]
+        else:
+            shapes = [g.intersection(bounds) for g in copper_layers if not g.is_empty]
+            shapes.extend(disks)
         copper = unary_union(shapes)
         pieces = shapely.get_parts(copper)
         for i in np.flatnonzero(shapely.covers(pieces, Point(start))):

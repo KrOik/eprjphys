@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon, box
 
 from eprjphys.adapters import load_board
 from eprjphys.core.intent import PowerIntent, PowerRailIntent, draft_power_intent_from_board
@@ -31,6 +31,30 @@ from eprjphys.solvers.gnd_return import (
     parse_gnd_scan_config,
 )
 from eprjphys.solvers.pdn_ic_target import evaluate_pdn_targets
+
+
+def test_dense_fanout_clips_before_traversing_landing_connections():
+    import shapely
+    from eprjphys.solvers.decap_mounting import MountingIndex
+
+    # The arms are connected outside the window. Only the near arm reaches
+    # the pad through the chain of two via lands inside it.
+    copper = (
+        LineString([(0, 0), (0, 8), (4, 8), (4, 0)]).buffer(0.2),
+        box(1.4, -0.2, 2.2, 0.2),
+        box(20, 20, 21, 21),
+    )
+    bounds = box(-6, -6, 6, 6)
+    disks = [Point(x, 0).buffer(0.4) for x in (0.5, 1.1, 4.3)]
+    start = (0, 0)
+    index = shapely.STRtree(shapely.get_parts(copper))
+    local = index.geometries[np.sort(index.query(bounds))]
+    actual = MountingIndex._island(start, bounds, local, disks)
+    reference = MountingIndex._island(start, bounds, copper, disks)
+    assert actual.equals(reference)
+    assert actual.covers(Point(2, 0))
+    assert not actual.covers(Point(4, 0))
+    assert MountingIndex._island((5, 5), bounds, local, disks) is None
 
 
 @pytest.fixture(autouse=True)
