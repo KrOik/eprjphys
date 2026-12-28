@@ -190,9 +190,15 @@ def test_channel_workers_preserve_selection_order_for_uneven_batches(monkeypatch
 def test_empty_or_unrouted_selection_does_not_build_reference_planes(monkeypatch):
     from types import SimpleNamespace
 
+    from eprjphys.solvers import si_route
+
     b = coupon()
-    report = SimpleNamespace(scanned_nets=["N"], diff_pair_checks=[])
+    report = SimpleNamespace(scanned_nets=["N"], diff_pair_checks=[], include_soldermask=True)
     instances = []
+    monkeypatch.setattr(si_route, "ReferenceCuts", lambda _: instances.append(1) or object())
+    with pytest.raises(ValueError, match="No routed segments for N"):
+        si_route.build_lane(b, ("N",))
+    assert not instances
     monkeypatch.setattr(board_studies, "ReferenceCuts", lambda _: instances.append(1) or object())
     monkeypatch.setattr(board_studies, "topology_edges", lambda _: [])
     monkeypatch.setattr(board_studies, "build_lane", lambda *args, **kw: kw["references"])
@@ -203,5 +209,9 @@ def test_empty_or_unrouted_selection_does_not_build_reference_planes(monkeypatch
         SimpleNamespace(pos_net="P", neg_net="N"),
         SimpleNamespace(pos_net="D", neg_net="E"),
     ]
+    assert board_studies._lanes(b, report, {})[0] == [None, None]
+    assert not instances
+    for i, net in enumerate(report.scanned_nets):
+        b.traces.append(TraceSegment(net, "S", (1, i + 1), (3, i + 1), 0.2))
     first, second = board_studies._lanes(b, report, {})[0]
     assert len(instances) == 1 and first is second and first is not None

@@ -399,8 +399,6 @@ def build_lane(
     route_index = route_index or RouteIndex(working_board)
     pair = len(nets) == 2
     refs_map = references
-    if refs_map is None and (pair or working_board.polygons):
-        refs_map = ReferenceCuts(working_board)
     vias, warnings, routes, legs, delays = [], [], [], [], []
     tan = [
         s.loss_tangent
@@ -497,6 +495,10 @@ def build_lane(
 
     for net in nets:
         graph, path, refs, notes = _path(working_board, net, edges, route_index)
+        # Reject unrouted nets before building plane unions. Passive-linked
+        # routes can still reach traces even when the selected net has none.
+        if refs_map is None and (pair or working_board.polygons):
+            refs_map = ReferenceCuts(working_board)
         warnings.extend(notes)
         if routes:
             # Reference designators outrank geometry when a lane turns back on itself.

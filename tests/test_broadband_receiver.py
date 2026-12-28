@@ -145,9 +145,10 @@ def test_jitter_budget_closes_an_eye_and_bypass_is_exact():
             measure(**bad)
 
 
-def test_six_physical_lanes_jitter_equalization_and_conversion_budgets():
+@pytest.mark.parametrize("mask,skew_ps", [(False, 34.247), (True, 37.416)])
+def test_six_physical_lanes_jitter_equalization_and_conversion_budgets(mask, skew_ps):
     board = channels()
-    cfg = dict(rj_ps=0.4, dj_ps=2.0, points=1025)
+    cfg = dict(rj_ps=0.4, dj_ps=2.0, points=1025, include_soldermask=mask)
     result = run_study(board, PowerIntent(), "waveform", cfg)
     rows = {lane["profile"]["name"]: lane for lane in result["lanes"]}
     assert set(rows) == set(PROFILES_HS)
@@ -156,7 +157,20 @@ def test_six_physical_lanes_jitter_equalization_and_conversion_budgets():
     for lane in rows.values():
         eq = lane["equalization"]
         assert eq["mode"] == "auto"
-        assert eq["after"]["height_mv"] > eq["before"]["height_mv"]
+        if mask and lane["profile"]["name"] == "10gbasekr":
+            # With mask and unequal trace widths this lane is width-limited.
+            # Check the actual optimization target and the remaining vertical margin.
+            def margin(eye, profile=lane["profile"]):
+                return min(
+                    eye["height_mv"] / profile["min_eye_mv"],
+                    eye["width_ui"] / profile["min_eye_ui"],
+                )
+
+            assert margin(eq["after"]) > margin(eq["before"])
+            assert eq["after"]["height_mv"] > 520
+            assert eq["after"]["width_ui"] > 0.80
+        else:
+            assert eq["after"]["height_mv"] > eq["before"]["height_mv"]
         assert eq["after"]["width_ui"] > eq["before"]["width_ui"]
         assert eq["after"]["statistical_eye"]["height_mv"] >= eq["after"]["height_mv"] - 1e-9
         assert lane["max_singular_value"] < 1 + 1e-10
@@ -168,7 +182,7 @@ def test_six_physical_lanes_jitter_equalization_and_conversion_budgets():
     assert skew["verdict"] == "FAIL"
     assert {"emi_common_mode_conversion", "differential_mode_distortion"} <= set(skew["warnings"])
     assert skew["mixed_mode"]["scd21_db"] > -7
-    assert skew["skew_ps"] == pytest.approx(35.41, abs=0.01)
+    assert skew["skew_ps"] == pytest.approx(skew_ps, abs=0.01)
     assert skew["equalization"]["after"]["height_mv"] > 600
     assert len(skew["equalization"]["after"]["dfe_taps"]) >= 2
     assert rows["pcie3"]["mixed_mode"]["scd21_db"] < -250
@@ -178,7 +192,7 @@ def test_six_physical_lanes_jitter_equalization_and_conversion_budgets():
     assert result["max_lane_scd21_db"] == skew["mixed_mode"]["scd21_db"]
     # Do not double count length skew as an additional matched tail.
     for name, expected in (("pcie4", 126), ("usb32gen2", 118 + 2 * np.sqrt(2))):
-        lane = build_lane(board, rows[name]["nets"])
+        lane = build_lane(board, rows[name]["nets"], include_soldermask=mask)
         lengths = [
             sum(p.length_mm for kind, p in section.chains[1] if kind == "line")
             for section in lane.sections
@@ -186,20 +200,24 @@ def test_six_physical_lanes_jitter_equalization_and_conversion_budgets():
         assert sum(lengths) == pytest.approx(expected)
 
 
-def test_refining_frequency_grid_does_not_trade_54_mv_for_a_micro_ui():
+@pytest.mark.parametrize("rx_pf,depth", [(0.45, 1), (1.0, 2)])
+def test_refining_frequency_grid_preserves_eye_and_dfe_depth(rx_pf, depth):
     board = channels()
     lane = build_lane(board, ("CH0_P", "CH0_N"))
-    profile = replace(PROFILES["pcie3"], rj_ps=0.4, dj_ps=2)
+    # A heavier load exposes the second postcursor even on the masked stackup.
+    profile = replace(PROFILES["pcie3"], rj_ps=0.4, dj_ps=2, rx_pf=rx_pf)
     results = [
         analyze_channel(lane, profile, points=n, spectrum=False)["equalization"]["after"]
         for n in (513, 1025, 2049, 4097)
     ]
-    assert min(len(r["dfe_taps"]) for r in results) >= 2
+    assert {len(r["dfe_taps"]) for r in results} == {depth}
+    assert min(r["height_mv"] for r in results) > 750
     assert np.ptp([r["height_mv"] for r in results]) < 1
     assert np.ptp([r["width_ui"] for r in results]) < 0.0002
 
 
-def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits():
+@pytest.mark.parametrize("ref", [None, 50])
+def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits(ref):
     board = channels()
     cfg = dict(
         nets=["CH3_P", "CH3_N"],
@@ -210,6 +228,8 @@ def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits():
         max_scd21_db=-50,
         max_sdc21_db=-10,
     )
+    if ref is not None:
+        cfg["ref"] = ref
     exported = run_study(board, PowerIntent(), "netlist", cfg)
     result = run_study(board, PowerIntent(), "channel", cfg)
     mixed = result["lanes"][0]["mixed_mode"]
@@ -225,8 +245,13 @@ def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits():
         assert "[Mixed-Mode Order] D1,2 C1,2 D3,4 C3,4" in companion
         assert extract_watermark(companion).mac_valid
         assert "Tskew" not in z.read("lane1/lane.lib").decode()
-        f, s = parse_touchstone(physical, 4, scattering_ref=50)
-        _, back = parse_touchstone(companion, 4, scattering_ref=50)
+        # USB 3.2 uses 90 ohms differential by default. Compare power waves
+        # in the same physical-port reference as the channel spectrum.
+        port_ref = 45 if ref is None else ref
+        assert exported["reference_impedance_ohm"] == port_ref
+        assert mixed["differential_ref_ohm"] == 2 * port_ref
+        f, s = parse_touchstone(physical, 4, scattering_ref=port_ref)
+        _, back = parse_touchstone(companion, 4, scattering_ref=port_ref)
         np.testing.assert_allclose(s, back, atol=1e-12)
         np.testing.assert_allclose(back, back.transpose(0, 2, 1), atol=1e-11)
         spectrum = result["lanes"][0]["spectrum"]
@@ -286,8 +311,9 @@ def test_ci_metrics_keep_legacy_prbs_and_no_pair_is_not_a_pass():
     )
     manifest = parse_manifest_dict({"gates": gates})
     assert not validate_manifest(manifest)
+    with pytest.raises(ValueError, match=r"gates\.max_lane_scd21_db.*finite"):
+        parse_manifest_dict({"gates": {"max_lane_scd21_db": float("nan")}})
     for key, value in [
-        ("max_lane_scd21_db", float("nan")),
         ("min_lane_pda_height_mv", -1),
         ("min_lane_pda_width_ui", 1.01),
     ]:

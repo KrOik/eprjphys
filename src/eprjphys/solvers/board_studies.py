@@ -124,7 +124,11 @@ def _lanes(board, report, config):
         study_progress("study_lanes", f"提取 {' / '.join(names)}", index, len(selected))
         prof = _profile(board, names[0], config)
         try:
-            if references is None and (len(names) == 2 or board.polygons):
+            if (
+                references is None
+                and (len(names) == 2 or board.polygons)
+                and all(route_index.traces.get(net) for net in names)
+            ):
                 references = ReferenceCuts(board)
             lane = build_lane(
                 board,
