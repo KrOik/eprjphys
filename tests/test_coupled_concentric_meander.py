@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 import pytest
-from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 
 from eprjphys.core.ir import (
     BoardDesignRules,
@@ -1365,24 +1365,38 @@ def test_blocked_combined_skew_corridor_completes_under_half_second() -> None:
         assert plan.status == "blocked"
         assert elapsed < 0.5, f"Blocked combined-skew search took {elapsed:.3f}s (>= 0.5s)"
 
-    # Also verify polygon KeepoutRegion blocking (without extra_keepouts_mm fast-reject).
-    board_poly = _make_usb3_coupled_board(
-        pos_len_mm=35.2,
-        neg_len_mm=36.0,
-        keepouts=[
-            KeepoutRegion("TopLayer", ((4.0, 0.0), (43.0, 0.0), (43.0, 11.0), (4.0, 11.0))),
-            KeepoutRegion("TopLayer", ((4.0, 13.4), (43.0, 13.4), (43.0, 25.0), (4.0, 25.0))),
-        ],
+    def corridor(low: float, high: float) -> BoardGeometry:
+        return _make_usb3_coupled_board(
+            pos_len_mm=35.2,
+            neg_len_mm=36.0,
+            keepouts=[
+                KeepoutRegion("TopLayer", ((4.0, 0.0), (43.0, 0.0), (43.0, low), (4.0, low))),
+                KeepoutRegion("TopLayer", ((4.0, high), (43.0, high), (43.0, 25.0), (4.0, 25.0))),
+            ],
+        )
+
+    poly_cfg = MeanderConfig(
+        nets=("USB3_TX_P", "USB3_TX_N"),
+        mode="coupled_meander",
+        target_delta_mm=12.0,
     )
+    # Compact waves fit the 2.4 mm channel. Verify both actual copper edges
+    # against the polygons, then narrow the channel to exercise fast rejection.
+    board_poly = corridor(11.0, 13.4)
+    compact_poly = plan_meander(board_poly, poly_cfg)
+    assert compact_poly.status == "planned" and compact_poly.rule_check_passed
+    applied, summary = apply_patches_to_geometry(board_poly, compact_poly.patches)
+    assert not summary.skipped_patches
+    for net in poly_cfg.nets:
+        assert _net_length_mm(applied, net) == pytest.approx(48.0, abs=0.001)
+        geom = _net_centerline_geometry(applied, net)
+        for ko in board_poly.keepouts:
+            gap = geom.distance(Polygon(ko.exterior_mm)) - 0.2703 / 2
+            assert gap >= poly_cfg.clearance_margin_mm
+
+    blocked_poly = corridor(11.5, 12.9)
     t0 = time.perf_counter()
-    plan_poly = plan_meander(
-        board_poly,
-        MeanderConfig(
-            nets=("USB3_TX_P", "USB3_TX_N"),
-            mode="coupled_meander",
-            target_delta_mm=12.0,
-        ),
-    )
+    plan_poly = plan_meander(blocked_poly, poly_cfg)
     elapsed_poly = time.perf_counter() - t0
     assert plan_poly.status == "blocked"
     assert elapsed_poly < 0.5, f"Polygon-blocked search took {elapsed_poly:.3f}s (>= 0.5s)"

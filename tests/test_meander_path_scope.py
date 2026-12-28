@@ -213,6 +213,25 @@ def test_layer_change_is_continuous_only_through_a_plated_via():
     assert plan_meander(board, MeanderConfig(nets=PAIR)).status == "already_matched"
 
 
+@pytest.mark.parametrize("destination,depth_mm", [("Inner1", 0.155), ("BottomLayer", 1.545)])
+def test_pair_delay_counts_only_traversed_barrel_once(destination, depth_mm):
+    from eprjphys.core.ir import Via
+    from eprjphys.patching.meander_planner import _measure_pair_delay_ps, propagation_delay_ps
+
+    board = _routed_pair()
+    original = board.traces[0]
+    board.traces[0] = replace(original, end_mm=(12, 10))
+    board.traces.append(replace(original, start_mm=(12, 10), layer=destination))
+    board.pads[1] = replace(board.pads[1], layer=destination)
+    traces_only = _measure_pair_delay_ps(board, *PAIR)
+    board.vias.append(Via(PAIR[0], 12, 10, 0.2, 0.4, "TopLayer", "BottomLayer"))
+    pos, neg, skew = _measure_pair_delay_ps(board, *PAIR)
+    transit = propagation_delay_ps(depth_mm, (4.2 + 4.4 + 4.2) / 3)
+    assert pos == pytest.approx(traces_only[0] + transit)
+    assert neg == pytest.approx(traces_only[1])
+    assert skew == pytest.approx(traces_only[2] - transit)
+
+
 def test_cumulative_ledgers_do_not_admit_extra_fragments_inside_a_declared_section():
     board = _make_diff_board()
     board.traces.append(replace(board.traces[0], start_mm=(5, 15), end_mm=(7, 15)))

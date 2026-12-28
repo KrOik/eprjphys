@@ -24,7 +24,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
 from eprjphys.core.interface_profiles import match_interface_profile
-from eprjphys.core.ir import BoardGeometry, Component, Pad, Point2D, TraceSegment
+from eprjphys.core.ir import BoardGeometry, Component, Pad, Point2D, TraceSegment, copper_layer_z_mm
 from eprjphys.core.net_classification import (
     is_ground_like_net,
     is_power_or_supply_net,
@@ -261,7 +261,6 @@ from eprjphys.solvers.impedance import (
     detect_topology_diff_pairs,
     propagation_delay_ps,
 )
-from eprjphys.solvers.si_route import build_lane
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 _ESD_REF_RE = re.compile(r"^(?:D|ESD|TVS|VR|ZD)\d+[A-Z]?$", re.I)
@@ -742,8 +741,8 @@ def _detect_esd_pin_pairs(board: BoardGeometry) -> list[_EsdPinPairInfo]:
     return out
 
 
-def _net_delay_ps_fallback(board: BoardGeometry, net: str) -> float:
-    """Per-layer quasi-TEM delay sum across all routed branches on `net` (including via barrels)."""
+def _trace_delay_ps(board: BoardGeometry, net: str) -> float:
+    """Per-layer quasi-TEM delay sum across routed traces on `net`, excluding via barrels."""
     cache: dict[tuple[str, float], float] = {}
     total_ps = 0.0
     for tr in board.traces:
@@ -759,59 +758,6 @@ def _net_delay_ps_fallback(board: BoardGeometry, net: str) -> float:
             cache[key] = ps_per_mm
         total_ps += length * ps_per_mm
     return total_ps
-
-
-def _net_has_unbridged_esd_branches(
-    board: BoardGeometry,
-    net: str,
-    esd_pairs: Sequence[_EsdPinPairInfo],
-) -> bool:
-    """Return True if `net` has >=2 disconnected copper branches split across a flow-through ESD."""
-    net_esds = [ep for ep in esd_pairs if ep.net == net]
-    if not net_esds:
-        return False
-    net_traces = [t for t in board.traces if t.net == net and _seg_length(t) > 1.0e-6]
-    if len(net_traces) < 2:
-        return False
-
-    # Union-find over trace segments + vias on `net`.
-    n = len(net_traces)
-    parent = list(range(n))
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    lines = [LineString((t.start_mm, t.end_mm)) for t in net_traces]
-    net_vias = [v for v in board.vias if v.net == net]
-    for i in range(n):
-        ti = net_traces[i]
-        for j in range(i + 1, n):
-            tj = net_traces[j]
-            if ti.layer == tj.layer and lines[i].distance(lines[j]) <= 0.06:
-                union(i, j)
-        for v in net_vias:
-            vpt = Point(v.x_mm, v.y_mm)
-            if lines[i].distance(vpt) <= max(0.5 * v.pad_mm, 0.12):
-                for j in range(i + 1, n):
-                    if lines[j].distance(vpt) <= max(0.5 * v.pad_mm, 0.12):
-                        union(i, j)
-
-    for ep in net_esds:
-        pa_pt = Point(ep.pad_a_mm)
-        pb_pt = Point(ep.pad_b_mm)
-        touch_a = {find(i) for i in range(n) if lines[i].distance(pa_pt) <= 0.45}
-        touch_b = {find(i) for i in range(n) if lines[i].distance(pb_pt) <= 0.45}
-        if touch_a and touch_b and touch_a.isdisjoint(touch_b):
-            return True
-    return False
 
 
 def _measure_unbridged_net_delay_ps(
@@ -851,22 +797,19 @@ def _measure_unbridged_net_delay_ps(
                 chain_nets.add(nxt)
                 queue.append(nxt)
 
-    total_ps = sum(_net_delay_ps_fallback(board, n_name) for n_name in sorted(chain_nets))
+    total_ps = sum(_trace_delay_ps(board, n_name) for n_name in sorted(chain_nets))
 
     # Add signal via barrel propagation delay (~7 ps/mm in FR4) on `chain_nets`
     # when layer-changing vias exist.
     cu_layers = board.copper_layers()
     if len(cu_layers) >= 2:
-        layer_names = [ly.name for ly in cu_layers]
+        z_mm = copper_layer_z_mm(board)
         er_vals = [
             float(s.permittivity)
             for s in board.stackup
             if s.kind == "dielectric" and s.permittivity is not None
         ]
         er_avg = sum(er_vals) / len(er_vals) if er_vals else 4.3
-        total_board_t_mm = (
-            sum(s.thickness_m * 1.0e3 for s in board.stackup if s.thickness_m > 0) or 1.6
-        )
         for v in board.vias:
             if v.net not in chain_nets:
                 continue
@@ -874,13 +817,15 @@ def _measure_unbridged_net_delay_ps(
                 t.layer
                 for t in board.traces
                 if t.net == v.net
+                and t.layer in z_mm
+                and _via_spans_layer(board, v, t.layer)
                 and LineString((t.start_mm, t.end_mm)).distance(Point(v.x_mm, v.y_mm))
                 <= max(0.5 * v.pad_mm, 0.1)
             }
-            if len(touched_layers) >= 2 and all(ly in layer_names for ly in touched_layers):
-                idxs = [layer_names.index(ly) for ly in touched_layers]
-                frac = (max(idxs) - min(idxs)) / max(1, len(layer_names) - 1)
-                span_mm = total_board_t_mm * frac
+            if len(touched_layers) >= 2:
+                # Only the traversed part of a barrel contributes to flight time.
+                depths = [z_mm[layer] for layer in touched_layers]
+                span_mm = max(depths) - min(depths)
                 total_ps += propagation_delay_ps(span_mm, er_avg)
     return total_ps
 
@@ -897,46 +842,12 @@ def _measure_pair_delay_ps(
     PCB bypass trace), sums the physical delays of BOTH branches (`connector <-> ESD pin A`
     + `ESD pin B <-> IC`) so true end-to-end pair skew is measured accurately.
     """
-    pos_split = _net_has_unbridged_esd_branches(board, pos_net, esd_pairs)
-    neg_split = _net_has_unbridged_esd_branches(board, neg_net, esd_pairs)
-    if pos_split or neg_split:
-        d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
-        d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
-        return d_pos, d_neg, d_neg - d_pos
-
-    try:
-        lane = build_lane(board, (pos_net, neg_net))
-        if "disconnected_segments" in getattr(lane, "warnings", ()):
-            d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
-            d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
-            return d_pos, d_neg, d_neg - d_pos
-        d_pos_arc = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
-        d_neg_arc = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
-        has_arc_excess = any(
-            tr.net in (pos_net, neg_net)
-            and tr.arc_length_mm is not None
-            and abs(float(tr.arc_length_mm) - _chord_length(tr)) > 1.0e-5
-            for tr in board.traces
-        )
-        if has_arc_excess and abs((d_neg_arc - d_pos_arc) - float(lane.skew_ps)) > 0.05:
-            return d_pos_arc, d_neg_arc, d_neg_arc - d_pos_arc
-        # Extract consistent per-leg physical delays directly from the same lane model
-        # when both legs use uniform segment geometry; never mix incompatible models.
-        lane_pos = build_lane(board, pos_net)
-        lane_neg = build_lane(board, neg_net)
-        if not ("disconnected_segments" in getattr(lane_pos, "warnings", ())) and not (
-            "disconnected_segments" in getattr(lane_neg, "warnings", ())
-        ):
-            # Single-net build_lane returns skew_ps == 0; sum physical chain delays directly
-            # or keep exact coupled lane.skew_ps anchored symmetrically around arc-aware mean.
-            skew = float(lane.skew_ps)
-            mean_d = 0.5 * (d_pos_arc + d_neg_arc)
-            return mean_d - 0.5 * skew, mean_d + 0.5 * skew, skew
-        return d_pos_arc, d_neg_arc, d_neg_arc - d_pos_arc
-    except Exception:
-        d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
-        d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
-        return d_pos, d_neg, d_neg - d_pos
+    # Measure both legs with the same per-layer propagation model used to
+    # convert added copper into delay. SI lane skew includes channel effects
+    # that cannot be inverted with the planner's trace-only ps/mm factor.
+    d_pos = _measure_unbridged_net_delay_ps(board, pos_net, esd_pairs)
+    d_neg = _measure_unbridged_net_delay_ps(board, neg_net, esd_pairs)
+    return d_pos, d_neg, d_neg - d_pos
 
 
 def _resolve_profile_max_skew_ps(board: BoardGeometry, nets: Sequence[str]) -> float | None:
