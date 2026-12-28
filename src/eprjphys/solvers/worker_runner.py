@@ -29,6 +29,7 @@ from eprjphys.core.performance_mode import (
     current_performance_budget,
     lower_current_process_priority,
 )
+from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.telemetry import (
     bucket_count,
     bucket_duration_ms,
@@ -344,6 +345,18 @@ def _parse_worker_envelope(stdout_bytes: bytes, max_output_bytes: int) -> Any:
 
 current_cancel = ContextVar("current_cancel", default=None)
 current_deadline: ContextVar[float | None] = ContextVar("current_deadline", default=None)
+
+
+def check_solver_cancelled() -> None:
+    """Honor cancel signals and execution deadlines without changing numerical methods."""
+    deadline = current_deadline.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SolverWorkerError("Execution timed out", error_code="SOLVER_WORKER_TIMEOUT")
+    signal = current_cancel.get()
+    tracker = current_progressive_tracker()
+    local = tracker.cancel_event if tracker is not None else None
+    if (signal is not None and signal.is_set()) or (local is not None and local.is_set()):
+        raise SolverWorkerError("Cancelled", error_code="CANCELLED")
 
 
 class TerminableSolverRunner:
@@ -819,8 +832,6 @@ class TerminableSolverRunner:
                 resolved_timeout_ms,
                 max_timeout_ms=eff_max_timeout_ms,
             )
-            from .progressive_hooks import check_solver_cancelled
-
             check_solver_cancelled()
             self._verify_worker_packaged()
 

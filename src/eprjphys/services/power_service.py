@@ -67,50 +67,6 @@ def run_power_solve(
     **limits: float,
 ) -> dict[str, Any]:
     """Solve 2.5D DC IR drop, via current sharing, coupled electro-thermal, and return paths."""
-    has_thermal_overrides = any(
-        x is not None
-        for x in (convection, airflow_m_per_s, thermal_env, device_thermal_overrides)
-    )
-    if has_thermal_overrides:
-        from eprjphys.orchestration.analysis import run_analyze_with_thermal_overrides
-
-        return run_analyze_with_thermal_overrides(
-            board_path,
-            surface=surface,
-            **screening_options(limits),
-            net=net,
-            intent_path=intent_path,
-            source_refs=source_refs,
-            sink_refs=sink_refs,
-            voltage_v=voltage_v,
-            current_a=current_a,
-            sink_currents=dict(sink_currents) if sink_currents is not None else None,
-            sink_weights=dict(sink_weights) if sink_weights is not None else None,
-            device_powers_w=dict(device_powers_w) if device_powers_w is not None else None,
-            dx_mm=dx_mm,
-            coupled=coupled,
-            ambient_temp_c=ambient_temp_c,
-            convection=convection,
-            airflow_m_per_s=airflow_m_per_s,
-            thermal_env=dict(thermal_env) if thermal_env is not None else None,
-            device_thermal_overrides=(
-                {str(k): dict(v) for k, v in device_thermal_overrides.items()}
-                if device_thermal_overrides is not None
-                else None
-            ),
-            skip_return_path=skip_return_path,
-            include_loop_gnd=include_loop_gnd,
-            gnd_net=gnd_net,
-            roi_zoom=roi_zoom,
-            roi_bc_mode=roi_bc_mode,
-            calibrate_vias=calibrate_vias,
-            port_radius_mm=port_radius_mm,
-            roi_dx_mm=roi_dx_mm,
-            stackup_preset=stackup_preset,
-            top_n=top_n,
-            out_json=out_json,
-            pretty=pretty,
-        )
     return _call_supported(
         pipeline.run_analyze,
         board_path,
@@ -128,6 +84,14 @@ def run_power_solve(
         dx_mm=dx_mm,
         coupled=coupled,
         ambient_temp_c=ambient_temp_c,
+        convection=convection,
+        airflow_m_per_s=airflow_m_per_s,
+        thermal_env=dict(thermal_env) if thermal_env is not None else None,
+        device_thermal_overrides=(
+            {str(k): dict(v) for k, v in device_thermal_overrides.items()}
+            if device_thermal_overrides is not None
+            else None
+        ),
         skip_return_path=skip_return_path,
         include_loop_gnd=include_loop_gnd,
         gnd_net=gnd_net,

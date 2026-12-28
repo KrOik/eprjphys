@@ -377,6 +377,10 @@ def run_analyze(
     dx_mm: float = 0.5,
     coupled: bool = False,
     ambient_temp_c: float | None = None,
+    convection: str | None = None,
+    airflow_m_per_s: float | None = None,
+    thermal_env: Any | None = None,
+    device_thermal_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     skip_return_path: bool = False,
     include_loop_gnd: bool = False,
     gnd_net: str | None = None,
@@ -402,6 +406,10 @@ def run_analyze(
         **forward_arguments(
             locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS, *SCREENING_ARGUMENTS
         ),
+        convection=convection,
+        airflow_m_per_s=airflow_m_per_s,
+        thermal_env=thermal_env,
+        device_thermal_overrides=device_thermal_overrides,
     )
     summary = bundle_to_compact_dict(bundle, top_n=top_n)
     if surface == "mcp":

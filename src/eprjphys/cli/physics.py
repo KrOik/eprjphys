@@ -1281,10 +1281,6 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 raise ValueError("--airflow must be finite and >= 0 m/s.")
             extra_thermal_kw["airflow_m_per_s"] = float(airflow)
         local_fn = resolve("_cmd_analyze")
-        if convection is not None or airflow is not None:
-            from eprjphys.orchestration.analysis import run_analyze_with_thermal_overrides
-
-            local_fn = run_analyze_with_thermal_overrides
         result = resolve("run_shared")(
             "eprjphys_power_solve",
             local_fn,

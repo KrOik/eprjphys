@@ -2,25 +2,12 @@
 
 from __future__ import annotations
 
-import time
 from contextlib import suppress
 from typing import Literal
 
 from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.telemetry import bucket_count, get_telemetry_tracker
-from eprjphys.solvers.worker_runner import SolverWorkerError, current_cancel, current_deadline
-
-
-def check_solver_cancelled() -> None:
-    """Honor cancel signals and execution deadlines without changing numerical methods."""
-    deadline = current_deadline.get()
-    if deadline is not None and time.monotonic() >= deadline:
-        raise SolverWorkerError("Execution timed out", error_code="SOLVER_WORKER_TIMEOUT")
-    signal = current_cancel.get()
-    tracker = current_progressive_tracker()
-    local = tracker.cancel_event if tracker is not None else None
-    if (signal is not None and signal.is_set()) or (local is not None and local.is_set()):
-        raise SolverWorkerError("Cancelled", error_code="CANCELLED")
+from eprjphys.solvers.worker_runner import check_solver_cancelled as check_solver_cancelled
 
 
 def study_progress(stage, detail="", done=0, total=0, *, finish=False):
