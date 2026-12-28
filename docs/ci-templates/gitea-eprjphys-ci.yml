@@ -1,0 +1,34 @@
+name: EprjPhys Hardware CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  hardware-signoff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install EprjPhys
+        run: pip install -e .
+
+      - name: Run EprjPhys Hardware Signoff
+        run: |
+          eprjphys ci run --manifest eprjphys.yaml --target physics-full \
+            --out-dir ci-artifacts --visual-diff
+
+      - name: Upload Hardware CI Artifacts
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: eprjphys-ci-artifacts
+          path: ci-artifacts/

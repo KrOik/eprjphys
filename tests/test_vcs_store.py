@@ -289,7 +289,14 @@ def test_extract_snapshot_public_jlc_fixtures_and_read_only() -> None:
     assert snap4_dir["source_format"] == "jlc-eprj3"
     assert snap4_dir["board_meta"]["layer_count"] == 4
     assert snap4_dir["board_meta"]["component_count"] == 4
-    assert snap4_dir["board_meta"]["pour_count"] == 2
+    # The source outline, resolved fill and cutout are separate geometry
+    # records, in addition to the solid power fill.
+    pours = snap4_dir["geometry"]["pours"]
+    assert snap4_dir["board_meta"]["pour_count"] == len(pours) == 4
+    assert sorted(p["net"] for p in pours) == ["PGND", "PGND", "PGND#cutout", "VDD_CPU_L"]
+    resolved = next(p for p in pours if p["net"] == "PGND" and p.get("holes"))
+    cutout = next(p for p in pours if p["net"] == "PGND#cutout")
+    assert resolved["holes"] == [cutout["points"]]
     assert len(snap4_dir["geometry"]["keepouts"]) == 1
 
     snap4_epcb = extract_board_snapshot(MINI_4LAYER_EPCB2)

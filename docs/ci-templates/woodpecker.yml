@@ -1,0 +1,11 @@
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+
+steps:
+  - name: hardware-signoff
+    image: python:3.11-slim
+    commands:
+      - pip install -e .
+      - eprjphys ci run --manifest eprjphys.yaml --target physics-full --out-dir ci-artifacts --visual-diff

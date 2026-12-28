@@ -481,6 +481,7 @@ def _make_kicad_pcb_text(trace_width_mm: float = 2.0, *, remove_u2: bool = False
     (pad "1" smd rect (at 0 0) (size 1.2 1.2) (layers "F.Cu") (net 1 "+3V3"))
     (pad "2" smd rect (at 0 2) (size 1.2 1.2) (layers "F.Cu") (net 2 "GND"))
   ){u2_block}
+  (segment (start 5 12) (end 25 12) (width 1.0) (layer "F.Cu") (net 2))
   (segment (start 5 10) (end 25 10) (width {trace_width_mm}) (layer "F.Cu") (net 1))
   (zone (net 2) (net_name "GND") (layer "B.Cu") (uuid "z_gnd")
     (filled_polygon (layer "B.Cu")
@@ -492,7 +493,7 @@ def _make_kicad_pcb_text(trace_width_mm: float = 2.0, *, remove_u2: bool = False
 
 
 def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None:
-    # 1) Real JLC .eprj3 directory fixture runs tapeout-signoff cleanly and verifies SHA-256
+    # 1) The four-layer project has open rails and pad shorts. Verify the hash and both gates.
     manifest_dir = default_manifest(board_path="mini_4layer.eprj3", project_name="mini4")
     res_dir = run_ci_pipeline(
         MINI_4LAYER,
@@ -500,7 +501,10 @@ def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None
         target="tapeout-signoff",
         base_board=MINI_4LAYER,
     )
-    assert res_dir["exit_code"] == 0
+    assert res_dir["exit_code"] == 1
+    assert {"GATE_RAIL_UNSOLVABLE", "PADCHECK_SHORT"} <= {
+        f["rule_id"] for f in res_dir["findings"] if f["blocks_signoff"]
+    }
     assert res_dir["source_integrity_verified"] is True
     assert res_dir["physics_diff"] is not None
     assert res_dir["semantic_diff_summary"] is not None
@@ -600,13 +604,15 @@ def test_ci_pipeline_tapeout_signoff_skips_native_drc_gracefully(
     )
     # Packed .epro2 boards skip DRC before CLI discovery. Use a project to test missing CLI.
     res = run_ci_pipeline(MINI_4LAYER, target="tapeout-signoff")
-    assert res["exit_code"] == 0
+    assert res["exit_code"] == 1
     stages = {s["name"]: s for s in res["stages"]}
+    assert stages["physics"]["status"] == "fail"
     assert stages["native_drc"]["status"] == "skipped"
     assert "unavailable" in stages["native_drc"]["note"].lower()
 
 
 def test_ci_pipeline_regression_gates_and_waivers(
+    connected_mini: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Simulate a severe physics regression from run_board_diff
@@ -635,10 +641,10 @@ def test_ci_pipeline_regression_gates_and_waivers(
         max_return_split_increase=0,
     )
     res_fail = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
     )
     assert res_fail["status"] == "fail"
@@ -668,10 +674,10 @@ def test_ci_pipeline_regression_gates_and_waivers(
         ),
     ]
     res_waived = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
     )
     assert res_waived["exit_code"] == 0
@@ -680,10 +686,10 @@ def test_ci_pipeline_regression_gates_and_waivers(
 
     # Past expiry date -> waiver no longer applies AND WAIVER_EXPIRED fails CI
     res_expired = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2027-01-15",
     )
     assert res_expired["exit_code"] == 1
@@ -773,6 +779,7 @@ def test_ci_pipeline_bom_netlist_duplicate_refdes_and_required_fields(
 
 
 def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
+    connected_mini: Path,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import sys
@@ -835,9 +842,9 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
 
     out_dir = tmp_path / "artifacts"
     res = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         repo_root=tmp_path,
         commit_id="abc1234",
         out_dir=out_dir,

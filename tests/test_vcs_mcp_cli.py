@@ -602,7 +602,11 @@ def test_cli_ci_init_and_run_exit_codes(
     proj_dir = tmp_path / "ci_proj"
     proj_dir.mkdir()
     base_board = _write_board(proj_dir / "base.kicad_pcb", _KICAD_BASE)
-    head_board = _write_board(proj_dir / "board.kicad_pcb", _KICAD_HEAD)
+    # Keep the power trace at its baseline width for the passing run. The
+    # narrow variant trips both voltage-drop and minimum-width gates below.
+    head_board = _write_board(
+        proj_dir / "board.kicad_pcb", _KICAD_HEAD.replace("(width 0.2)", "(width 1.0)")
+    )
 
     # 1. ci init scaffolds manifest + all provider workflows
     assert (
@@ -692,10 +696,15 @@ def test_cli_ci_init_and_run_exit_codes(
     )
     pass_data = json.loads(capsys.readouterr().out)
     assert rc_pass == 0
-    assert pass_data["status"] == "pass"
+    # The vias in these pads remain reportable even when no gate blocks CI.
+    assert pass_data["status"] == "warn"
     assert sarif_p.is_file()
     sarif_doc = json.loads(sarif_p.read_text(encoding="utf-8"))
     assert sarif_doc["version"] == "2.1.0"
+    assert any(
+        result["ruleId"] == "LAY_VIA_IN_PAD" and result["level"] == "warning"
+        for result in sarif_doc["runs"][0]["results"]
+    )
     assert junit_p.is_file()
     ET.fromstring(junit_p.read_text(encoding="utf-8"))
     assert pr_p.is_file()
@@ -703,6 +712,7 @@ def test_cli_ci_init_and_run_exit_codes(
     assert (out_dir / "visual-diff.html").is_file()
 
     # 3. Failing CI gate (exit code 1)
+    _write_board(head_board, _KICAD_HEAD)
     fail_manifest = proj_dir / "fail.yaml"
     fail_manifest.write_text(
         yaml.safe_dump(
@@ -721,6 +731,8 @@ def test_cli_ci_init_and_run_exit_codes(
             str(head_board),
             "--manifest",
             str(fail_manifest),
+            "--base",
+            str(base_board),
             "--target",
             "physics-full",
         ]
@@ -729,6 +741,7 @@ def test_cli_ci_init_and_run_exit_codes(
     assert rc_fail == 1
     assert "FAIL" in human_fail
     assert "CONSTRAINT_MIN_TRACE_WIDTH" in human_fail
+    assert "GATE_IR_DROP_REGRESSION" in human_fail
 
     # 4. Configuration error (unknown target -> exit code 2)
     rc_err = cli_main(

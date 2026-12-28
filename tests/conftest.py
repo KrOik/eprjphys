@@ -330,3 +330,32 @@ def enable_trace_widening(monkeypatch):
     from eprjphys.patching import models
 
     monkeypatch.setattr(models, "TRACE_WIDENING_ENABLED", True)
+
+
+@pytest.fixture
+def connected_mini(tmp_path: Path) -> Path:
+    """Route the parser sample's two pad pairs for positive CI signoff cases."""
+    source = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
+    with zipfile.ZipFile(source) as archive:
+        board = archive.read("mini_2layer.epru").decode("utf-8")
+    board = board.replace('"padNet":"VDD_CPU_BIG1_S0"', '"padNet":"GND"')
+    # Replace the disconnected trace, via and edge-touching pour with parallel
+    # supply and return paths. Align both footprint pad pairs with their paths.
+    board = "\n".join(
+        row for row in board.splitlines()
+        if json.loads(row.split("||", 1)[0])["ticket"] not in {21, 22, 23, 24}
+    )
+    board = board.replace('"centerX":-20,"centerY":0', '"centerX":0,"centerY":-20')
+    board = board.replace('"centerX":20,"centerY":0', '"centerX":0,"centerY":20')
+    traces = [
+        ("VCCA_1V8_S0", 200, 180, 400, 180),
+        ("GND", 200, 220, 400, 220),
+    ]
+    for ticket, (net, x1, y1, x2, y2) in enumerate(traces, 35):
+        header = {"type": "LINE", "ticket": ticket, "id": f"trace{ticket}"}
+        line = dict(netName=net, layerId=1, startX=x1, startY=y1, endX=x2, endY=y2, width=16)
+        board += f"\n{json.dumps(header)}||{json.dumps(line)}|"
+    target = tmp_path / "mini_2layer.epro2"
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("mini_2layer.epru", board + "\n")
+    return target

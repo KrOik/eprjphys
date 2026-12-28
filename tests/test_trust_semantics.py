@@ -301,15 +301,16 @@ def test_metric_catalog_condition_sensitive_and_diff_geometry_specs() -> None:
 
 
 def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
+    connected_mini: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
 
     # Supply base_board so S0-S4 all execute cleanly and only optional S5 is skipped
     res = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
     )
     assert res["exit_code"] == 0  # backward compatible default
     assert res["status"] in {"pass", "warn"}
@@ -335,9 +336,9 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
 
     # With require_full_signoff=True, conditional signoff promotes exit_code to 1
     res_strict = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         require_full_signoff=True,
     )
     assert res_strict["signoff"]["level"] in {"conditional", "warn"}
@@ -345,10 +346,10 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
 
     # CLI wiring: --require-full-signoff off by default, exits 1 when enabled
     parser = build_parser()
-    parsed_default = parser.parse_args(["ci", "run", str(MINI_2LAYER)])
+    parsed_default = parser.parse_args(["ci", "run", str(connected_mini)])
     assert parsed_default.require_full_signoff is False
     parsed_strict = parser.parse_args(
-        ["ci", "run", str(MINI_2LAYER), "--require-full-signoff"]
+        ["ci", "run", str(connected_mini), "--require-full-signoff"]
     )
     assert parsed_strict.require_full_signoff is True
 
@@ -356,22 +357,22 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
         [
             "ci",
             "run",
-            str(MINI_2LAYER),
+            str(connected_mini),
             "--target",
             "tapeout-signoff",
             "--base",
-            str(MINI_2LAYER),
+            str(connected_mini),
         ]
     )
     rc_strict = cli_main(
         [
             "ci",
             "run",
-            str(MINI_2LAYER),
+            str(connected_mini),
             "--target",
             "tapeout-signoff",
             "--base",
-            str(MINI_2LAYER),
+            str(connected_mini),
             "--require-full-signoff",
         ]
     )
@@ -380,12 +381,13 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
 
 
 def test_ci_required_stage_skipped_gives_fail_and_manifest_override(
+    connected_mini: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
 
     # Case A: default required stage S2:semantic_diff skipped (no base_board)
-    res_no_base = run_ci_pipeline(MINI_2LAYER, target="physics-full")
+    res_no_base = run_ci_pipeline(connected_mini, target="physics-full")
     assert res_no_base["exit_code"] == 0  # existing exit code unchanged
     assert res_no_base["signoff"]["level"] == "fail"
     assert res_no_base["signoff"]["required_skipped"] == ["S2:semantic_diff"]
@@ -410,10 +412,10 @@ def test_ci_required_stage_skipped_gives_fail_and_manifest_override(
     )
     assert validate_manifest(manifest) == []
     res_s5_req = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
     )
     stages = {s["name"]: s for s in res_s5_req["stages"]}
     assert stages["native_drc"]["required"] is True
@@ -430,6 +432,7 @@ def test_ci_required_stage_skipped_gives_fail_and_manifest_override(
 
 
 def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
+    connected_mini: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_diff = {
@@ -459,10 +462,10 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
 
     # Without waivers -> fail, and every error finding has blocks_signoff=True
     res_fail = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
     )
     assert res_fail["exit_code"] == 1
@@ -494,10 +497,10 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
         ),
     ]
     res_waived = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
     )
     assert res_waived["exit_code"] == 0
@@ -510,10 +513,10 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
     # Waived run with skipped S5 still exits 1 when require_full_signoff=True
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
     res_waived_s5_default = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
     )
     assert res_waived_s5_default["signoff"]["level"] == "waived"
@@ -521,10 +524,10 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
     assert res_waived_s5_default["exit_code"] == 0
 
     res_waived_s5_strict = run_ci_pipeline(
-        MINI_2LAYER,
+        connected_mini,
         manifest=manifest,
         target="tapeout-signoff",
-        base_board=MINI_2LAYER,
+        base_board=connected_mini,
         now_date="2026-06-01",
         require_full_signoff=True,
     )
@@ -533,11 +536,14 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
     assert res_waived_s5_strict["signoff"]["exit_promoted"] is True
 
 
-def test_ci_full_signoff_when_all_stages_execute_cleanly() -> None:
-    res = run_ci_pipeline(MINI_2LAYER, target="physics-full", base_board=MINI_2LAYER)
+def test_ci_full_signoff_when_all_stages_execute_cleanly(connected_mini: Path) -> None:
+    res = run_ci_pipeline(connected_mini, target="physics-full", base_board=connected_mini)
     assert res["exit_code"] == 0
     assert res["signoff"]["level"] == "full"
-    assert res["signoff"]["stages_executed"] == res["signoff"]["stages_total"] == 2
+    assert [s["name"] for s in res["stages"]] == ["semantic_diff", "physics", "constraints"]
+    assert res["signoff"]["stages_executed"] == res["signoff"]["stages_total"] == 3
+    assert res["metrics"]["rails_scanned"] == 1
+    assert res["metrics"]["rails_skipped"] == 0
     assert res["signoff"]["optional_skipped"] == []
     assert res["signoff"]["required_skipped"] == []
 
@@ -663,6 +669,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
 
 
 def test_bridge_ci_diff_and_visual_diff_provenance(
+    connected_mini: Path,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
@@ -670,7 +677,7 @@ def test_bridge_ci_diff_and_visual_diff_provenance(
     repo_root = tmp_path / "hw_repo"
     repo_root.mkdir()
     board_copy = repo_root / "mini_2layer.epro2"
-    board_copy.write_bytes(MINI_2LAYER.read_bytes())
+    board_copy.write_bytes(connected_mini.read_bytes())
 
     repo = HardwareRepo(repo_root)
     repo.init()
