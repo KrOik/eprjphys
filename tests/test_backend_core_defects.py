@@ -106,7 +106,7 @@ def test_daemon_run_duplicate_port_exits_nonzero(tmp_path: Path) -> None:
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
     )
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -128,7 +128,7 @@ def test_daemon_run_duplicate_port_exits_nonzero(tmp_path: Path) -> None:
             cwd=str(REPO_ROOT),
             env=env,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=15.0,
         )
         assert p2.returncode != 0

@@ -481,6 +481,8 @@ def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
                 "power",
                 "solve",
                 str(board),
+                "--engine",
+                "local",
                 "--roi-bc-mode",
                 "schur",
                 "--coupled",

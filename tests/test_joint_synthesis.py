@@ -232,6 +232,7 @@ def test_joint_power_return_trace_and_dnp_vs_fresh_direct_and_sampled_masks(enab
     assert b == original
     assert r["used"] == dict(K=2, W=1, M=1)
     assert r["targets_met"] and r["search"]["certified_minimum"]
+    assert r["search"]["certified_optimum"] and not r["search"]["unsupported_sets"]
     assert r["baseline"]["drop_mv"] > 17 and r["after"]["drop_mv"] < 4.95
     for name in ("pdn", "loop", "transfer"):
         assert r["after"][name]["worst_ratio"] <= 1
@@ -479,7 +480,12 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
     assert cli["candidate_kinds"]["add_stitching_via"] > 0
     assert cli["used"] == {"K": 0, "W": 1, "M": 1}
     assert cli["objective"] < cli["baseline_objective"]
-    assert cli["search"]["certified_optimum"] and cli["search"]["shortlisted"]
+    # The automatic pool includes copper edits which change a barrel contact.
+    # The fixed-stencil solver cannot certify a winner over those unscored sets.
+    search = cli["search"]
+    assert search["shortlisted"] and not search["certified_optimum"]
+    assert set(search["unsupported_sets"]) == {"New cells change a barrel contact stencil."}
+    assert sum(search["unsupported_sets"].values()) > 0
     assert cli["transaction"]["status"] == "dry_run"
     assert max(cli["verification"]["max_absolute_errors"].values()) < 1e-7
     assert any(

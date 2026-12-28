@@ -93,6 +93,14 @@ def _write_connected_eprj3(board_dir: Path) -> Path:
         '{"type":"VIA","ticket":83,"id":"v_usb"}||'
         '{"netName":"USB_DP","centerX":300,"centerY":450,'
         '"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL"}|',
+        # A second isolated plane pair needs its own stitching via. Two
+        # transitions on the same pair can share a single verified repair.
+        '{"type":"FILL","ticket":84,"id":"top_gnd_right"}||'
+        '{"netName":"GND","layerId":1,"fillStyle":"SOLID",'
+        '"path":[[750,360,"L",1030,360,1030,550,750,550,750,360]]}|',
+        '{"type":"VIA","ticket":85,"id":"v_usb2"}||'
+        '{"netName":"USB_DP","centerX":900,"centerY":450,'
+        '"holeDiameter":12,"viaDiameter":24,"viaType":"NORMAL"}|',
     ]
     (pcb_dir / "board.epcb2").write_text("\n".join(pcb_lines) + "\n", encoding="utf-8")
     return board_dir
@@ -210,6 +218,7 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     ana_args = [
         "power", "solve",
         str(fixture),
+        "--engine", "local",
         "--net",
         "+3V3",
         "--source-refs",
@@ -237,9 +246,13 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert "island_count" not in ana
     crossings = {c["kind"]: c for c in ana["return_path"]["top_crossings"]}
     assert crossings["split_crossing"]["suggested_stitching_via_mm"] is None
-    transition = crossings["layer_transition"]
-    assert transition["suggested_stitching_via_mm"]
-    assert "after" not in transition.get("local_return", {})
+    transitions = [
+        c for c in ana["return_path"]["top_crossings"] if c["kind"] == "layer_transition"
+    ]
+    assert len(transitions) == 2
+    for transition in transitions:
+        assert transition["suggested_stitching_via_mm"]
+        assert "after" not in transition.get("local_return", {})
     assert len(ana["top_hotspots"]) <= 3
     for hs in ana["top_hotspots"]:
         assert "rank" not in hs
@@ -307,9 +320,13 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert pt["patches_omitted"] == pt["proposed_count"] - 1
     (repair,) = pt["patches"]
     assert repair["kind"] == "add_stitching_via"
-    assert [repair["params"][k] for k in ("x_mm", "y_mm")] == transition[
-        "suggested_stitching_via_mm"
-    ]
+    assert cli_main([*patch_args[:-1], "10"]) == 0
+    full = json.loads(capsys.readouterr().out)
+    assert full["patches"][:1] == pt["patches"]
+    assert sorted(
+        [p["params"][k] for k in ("x_mm", "y_mm")]
+        for p in full["patches"] if p["kind"] == "add_stitching_via"
+    ) == sorted(c["suggested_stitching_via_mm"] for c in transitions)
 
     # CLI error envelope is compact single-line JSON and sanitizes temp prefix.
     rc = cli_main(["board", "validate", str(tmp_path / "missing_board.eprj3")])
