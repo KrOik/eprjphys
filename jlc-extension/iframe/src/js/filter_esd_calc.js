@@ -1729,6 +1729,28 @@
     ];
 
     const ESD_CATALOG = [
+      // Datasheet limits are used for matching. Clamping pulses are separate from ESD ratings.
+      {
+        part: 'ESD2CAN24-Q1', type: 'CAN 总线 TVS', vrwm: 24, cjPf: 5, channels: 2, bidir: true,
+        esdKv: 30, esdRating: '±30 kV（IEC 61000-4-2 接触／空气）', pkg: 'SOT-23-3 / SC-70-3',
+        ports: ['can_rs485'], vcClampV: 37, clampCondition: '典型值，5.7 A / 8/20 µs',
+        datasheetRef: 'TI SLVSFW5D，§5.3、5.7',
+        reason: 'Cj 最大 5 pF（0 V、1 MHz，每线）。±24 V 对称双向方案用于 CAN。RS485 须另核对收发器的负共模范围与钳位要求。',
+      },
+      {
+        part: 'D12V0H1U2LP', type: 'DC 电源入口 TVS', vrwm: 12, cjPf: 95, channels: 1, bidir: false,
+        esdKv: 30, esdRating: '±30 kV（IEC 61000-4-2 接触／空气）', pkg: 'X1-DFN1006-2',
+        ports: ['dc_power_vbus'], vcClampV: 23, clampCondition: '最大值，13 A / 8/20 µs',
+        datasheetRef: 'Diodes Incorporated DS36751，第 2 页',
+        reason: 'Cj 最大 95 pF（0 V、1 MHz）。选型电压须覆盖电源上偏差，并按热插拔的实际浪涌波形与下游耐压校核。',
+      },
+      {
+        part: 'PESD5V0L1ULS', type: '电池端口 TVS', vrwm: 5.5, cjPf: 100, channels: 1, bidir: false,
+        esdKv: 30, esdRating: '30 kV（IEC 61000-4-2 接触）', pkg: 'DFN1006BD-2 (SOD882BD)',
+        ports: ['battery_pack'], vcClampV: 20, clampCondition: '最大值，10 A / 8/20 µs',
+        datasheetRef: 'Nexperia PESD5V0L1ULS，表 5、6',
+        reason: 'Cj 最大 100 pF（0 V、1 MHz）。按电池组充满电压和热插拔脉冲校核，电池过流由独立保护电路处理。',
+      },
       // Ultra-low cap <= 0.5 pF (calibrated electrical specs, vendor-neutral naming)
       { part: '4 路超低容双向 ESD 阵列 (0.42 pF)', type: 'USB3 / HDMI 超高速防护', vrwm: 5.5, cjPf: 0.42, vcClampV: 15.0, channels: 4, bidir: true, esdKv: 15, pkg: 'USON-10 / DFN2510 (直通)', matchPkg: 'DFN2510', ports: ['usb3_typec', 'eth_hdmi', 'usb2'], reason: '手动校验档：4 路超低结电容 Cj≈0.42 pF，Vc≤15 V，直通布线阻抗失配极小' },
       { part: '4 路超低容双向 ESD 阵列（3.3V 级）', type: '高速低压差分防护', vrwm: 3.3, cjPf: 0.5, vcClampV: 12.0, channels: 4, bidir: true, esdKv: 15, pkg: 'DFN2510 (直通) / DFN1610', matchPkg: 'DFN2510', ports: ['eth_hdmi', 'usb3_typec'], reason: '3.3V 低钳位、结电容 ≤ 0.5 pF 直通阵列，适合千兆以太网 PHY 与低压高速差分通道' },
@@ -1876,7 +1898,10 @@
       // Apply the same electrical requirements to built-in, OTA and custom parts.
       const customParts = Array.isArray(c.customParts) ? c.customParts : [];
       const normalizedCustom = customParts
-        .filter((p) => p && p.part)
+        // Previously saved invalid entries must not be scored with invented ratings.
+        .filter((p) => p && p.part && ['vrwm','cjPf','channels','esdKv'].every(key =>
+          p[key] === undefined || (Number.isFinite(Number(p[key])) && Number(p[key]) > 0)) &&
+          (p.channels === undefined || Number.isInteger(Number(p.channels))))
         .map((p) => ({
           part: String(p.part),
           type: p.type || '自定义 TVS/ESD',
@@ -1909,18 +1934,20 @@
         (highSpeed ? a.item.cjPf - b.item.cjPf : 0) || a.item.vrwm - b.item.vrwm ||
         Number(b.packageMatch) - Number(a.packageMatch) || a.item.cjPf - b.item.cjPf);
       const recommendations = scored.slice(0, 3).map(({ item, quantity }) => ({
+        role: 'tvs',
         quantity,
         coveredChannels: quantity * item.channels,
-        dynamicClampV: item.vcClampV == null ? null : item.vcClampV + extraClampV,
+        dynamicClampV: item.vcClampV == null || item.clampCondition ? null : item.vcClampV + extraClampV,
         part: item.part,
         type: item.type,
         vrwm: item.vrwm + ' V',
-        cjPf: (isPowerPort ? '≈ ' : '≤ ') + item.cjPf + ' pF',
-        vcClamp: item.vcClampV != null ? (item.vcClampV + ' V') : '',
+        cjPf: (isPowerPort && !item.datasheetRef ? '≈ ' : '≤ ') + item.cjPf + ' pF',
+        vcClamp: item.vcClampV == null ? '' : item.vcClampV + ' V' +
+          (item.clampCondition ? '（' + item.clampCondition + '）' : ''),
         datasheetRef: item.datasheetRef || '',
         channels: item.channels + ' 路' + (item.bidir ? '双向' : '单向') + ' × ' + quantity + ' 片',
         pkg: item.pkg,
-        esdKv: '±' + item.esdKv + ' kV',
+        esdKv: item.esdRating || '±' + item.esdKv + ' kV',
         reason: item.reason,
       }));
 
@@ -1928,6 +1955,7 @@
       if (includeSeriesR) {
         const rVal = portType === 'can_rs485' ? '10Ω 脉冲电阻' : (portType === 'gpio_header' ? '100Ω–1kΩ 0402' : '33Ω 0402');
         recommendations.push({
+          role: 'auxiliary',
           part: '串联限流 / 阻尼电阻 (' + rVal + ')',
           type: '辅助限流',
           vrwm: workingVoltageV + ' V',
@@ -1944,6 +1972,7 @@
           ? { part: 'CAN / RS485 总线共模电感 (51 µH)', pkg: '4532 / 3225', reason: '抑制工业长线共模干扰，满足 CAN / RS485 电磁兼容要求' }
           : { part: '高速差分共模电感 (90Ω@100MHz)', pkg: '0805 / 0603', reason: '抑制高速差分线共模辐射，保持 90Ω / 100Ω 差分阻抗连续' };
         recommendations.push({
+          role: 'auxiliary',
           part: cmcSpec.part,
           type: '共模滤波',
           vrwm: workingVoltageV + ' V',
@@ -1957,6 +1986,7 @@
 
       if (isPowerPort) {
         recommendations.push({
+          role: 'auxiliary',
           part: portType === 'battery_pack' ? 'PTC 自恢复保险丝 + 防反接 MOS' : 'PTC 自恢复保险丝 (0805 / 1206)',
           type: '过流/防反接',
           vrwm: workingVoltageV + ' V',
@@ -1973,7 +2003,7 @@
       // Build structured search keywords
       const vStr = Number.isInteger(workingVoltageV) ? (workingVoltageV + 'V') : (workingVoltageV.toFixed(1) + 'V');
       const dirStr = bidirectional ? '双向' : '单向';
-      const capStr = isPowerPort ? '600W' : (maxCapacitancePf + 'pF');
+      const capStr = maxCapacitancePf + 'pF';
       const chStr = channelCount + '路';
       const pkgChip = packagePref !== '不限' ? packagePref : '';
 
@@ -1981,7 +2011,7 @@
         { id: 'cat', label: '器件类型', text: isPowerPort ? 'TVS' : 'TVS ESD', enabled: true },
         { id: 'volt', label: '工作电压', text: vStr, enabled: true },
         { id: 'dir', label: '极性', text: dirStr, enabled: true },
-        { id: 'cap', label: isPowerPort ? '功率' : '结电容', text: capStr, enabled: true },
+        { id: 'cap', label: '结电容', text: capStr, enabled: true },
         { id: 'ch', label: '路数', text: chStr, enabled: !isPowerPort },
         { id: 'pkg', label: '封装', text: pkgChip, enabled: Boolean(pkgChip) },
         { id: 'esd', label: 'ESD 等级', text: esdLevelKv + 'kV', enabled: false },

@@ -21,7 +21,7 @@
       <span class="flt-context-title">当前方案：</span>
       <span class="flt-context-badge mono" id="fltContextSummary" title="当前滤波拓扑与特征频率">--</span>
       <div class="flt-context-solver">
-        <span class="flt-muted" title="基于当前电容 C1 反算推荐 E24 标准电阻或电感">按目标频率反算 R / L (E24)：</span>
+        <span class="flt-muted" id="fltTargetLabel">按目标截止频率反算 R (E24)</span>
         <div class="flt-unit-input flt-unit-input-compact">
           <input type="number" id="fltTargetFreqVal" value="50" step="any" min="0.1" aria-label="目标频率数值" />
           <select id="fltTargetFreqUnit" aria-label="目标频率单位">
@@ -31,7 +31,7 @@
           </select>
         </div>
         <button type="button" class="btn btn-primary btn-xs" id="btnFltSolveTarget">反算并填入</button>
-        <span id="fltSolveResult" class="flt-solve-inline" title="反算结果">基于当前 C1 反算推荐 E24 阻值/感值</span>
+        <span id="fltSolveResult" class="flt-solve-inline" role="status" title="反算结果">基于当前 C1 反算推荐 E24 阻值/感值</span>
       </div>
     </div>
 
@@ -287,7 +287,7 @@
             </label>
             <label class="flt-field" title="单线允许的最大寄生结电容 Cj">
               <span title="寄生电容上限 (pF)">寄生电容上限 (pF)</span>
-              <input type="number" id="fltEsdCap" value="3" step="0.1" min="0.1" max="1000" />
+              <input type="number" id="fltEsdCap" value="3" step="any" min="0.1" max="1000" />
             </label>
             <label class="flt-field" title="需要同时防护的信号通道数">
               <span title="防护路数">防护路数</span>
@@ -346,15 +346,15 @@
               </label>
               <label class="flt-esd-custom-field">
                 <span>V_RWM(V)</span>
-                <input type="number" id="fltCustomEsdVrwm" step="0.1" min="0.5" value="5" />
+                <input type="number" id="fltCustomEsdVrwm" step="any" min="0.5" value="5" required />
               </label>
               <label class="flt-esd-custom-field">
                 <span>Cj(pF)</span>
-                <input type="number" id="fltCustomEsdCj" step="0.1" min="0.05" value="0.5" />
+                <input type="number" id="fltCustomEsdCj" step="any" min="0.05" value="0.5" required />
               </label>
               <label class="flt-esd-custom-field">
                 <span>路数</span>
-                <input type="number" id="fltCustomEsdCh" step="1" min="1" max="16" value="2" />
+                <input type="number" id="fltCustomEsdCh" step="1" min="1" max="16" value="2" required />
               </label>
               <label class="flt-esd-custom-field">
                 <span>极性</span>
@@ -365,7 +365,7 @@
               </label>
               <label class="flt-esd-custom-field">
                 <span>ESD(kV)</span>
-                <input type="number" id="fltCustomEsdKv" step="1" min="1" value="15" />
+                <input type="number" id="fltCustomEsdKv" step="any" min="1" value="15" required />
               </label>
               <label class="flt-esd-custom-field">
                 <span>封装</span>

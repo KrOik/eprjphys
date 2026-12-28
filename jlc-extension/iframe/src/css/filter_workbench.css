@@ -457,6 +457,16 @@
   font-size: var(--fs-body);
 }
 
+.flt-field[hidden] + .flt-field-error {
+  display: none;
+}
+
+.flt-field-error {
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
 .flt-field > span,
 .flt-field > label {
   color: var(--text-secondary);

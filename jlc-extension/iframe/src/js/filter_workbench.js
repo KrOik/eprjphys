@@ -580,6 +580,10 @@
     function syncFilterFieldVisibility() {
       const topo = FilterEsdCalc.TOPOLOGIES[fState.filterCfg.topology] || FilterEsdCalc.TOPOLOGIES.rc1_lp;
       const fields = topo.fields || [];
+      if ($('fltTargetLabel')) {
+        $('fltTargetLabel').textContent = fields.includes('l') ? '按理想谐振频率 f0 反算 L (E24)' :
+          topo.id === 'twin_t' ? '按陷波中心频率 f0 反算 R (E24)' : '按目标截止频率反算 R (E24)';
+      }
       /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('.flt-param-row')).forEach((row) => {
         const key = row.dataset.param;
         row.hidden = key !== 'rLoad' && key !== 'rSource' && !fields.includes(key);
@@ -643,7 +647,69 @@
       fState.filterCfg.cEslNh = Number.isFinite(esl) && esl >= 0 ? esl : 0;
     }
 
-    function renderFilterView() {
+    function inputError(ids, positive = [], inline = false) {
+      let message = '';
+      for (const id of ids) {
+        const el = /** @type {HTMLInputElement | null} */ ($(id));
+        if (!el?.validity) continue;
+        const label = el.closest('.flt-field,.flt-esd-custom-field')?.querySelector('label,span')?.textContent || el.getAttribute('aria-label') || id;
+        const invalid = !el.validity.valid || el.value === '' || (positive.includes(id) && el.valueAsNumber <= 0);
+        el.setAttribute('aria-invalid', String(invalid));
+        const reason = invalid && !message
+          ? el.validationMessage || (positive.includes(id) ? '请填写大于 0 的数值' : '请填写数值')
+          : '';
+        if (reason) message = label + '：' + reason;
+        if (inline) {
+          const errorId = id + 'Error';
+          let note = $(errorId);
+          if (!note && reason) {
+            note = document.createElement('small');
+            note.id = errorId;
+            note.className = 'flt-field-error';
+            note.setAttribute('role', 'status');
+            el.closest('.flt-field')?.after(note);
+            el.setAttribute('aria-describedby', errorId);
+          }
+          if (note && note.textContent !== reason) {
+            note.textContent = reason;
+            note.hidden = !reason;
+          }
+        }
+      }
+      return message;
+    }
+
+    function setResultText(ids, text) {
+      for (const id of ids) {
+        const el = $(id);
+        if (el) el.textContent = el.title = text;
+      }
+    }
+
+    function inverseHint() {
+      const topo = fState.filterCfg.topology;
+      const capacitor = topo === 'pi_clc' || topo === 'pi_crc' ? 'C2' : 'C1';
+      return '基于当前 ' + capacitor + (['lc','pi_clc','rl_lp'].includes(topo) ? ' 反算理想谐振频率对应的电感' : ' 反算推荐 E24 阻值');
+    }
+
+    function renderFilterView(readInputs = false) {
+      const fields = FilterEsdCalc.TOPOLOGIES[fState.filterCfg.topology].fields;
+      const ids = fields.map(key => 'flt' + key[0].toUpperCase() + key.slice(1) + 'Val');
+      const positive = ids.filter(id => id !== 'fltRLoadVal' && !(id === 'fltR1Val' && fields.includes('l')));
+      const error = inputError([...new Set([...ids,'fltRLoadVal','fltRSourceVal','fltCEsrMohm','fltCEslNh'])], positive, true);
+      for (const id of ['btnFltSolveTarget','btnFltApplyE24','btnFltCopyBom']) {
+        if ($(id)) /** @type {HTMLButtonElement} */ ($(id)).disabled = Boolean(error);
+      }
+      if (error) {
+        fState.lastFilterResult = null;
+        setResultText(['fltKpiFc','fltKpiRise','fltKpiTau','fltKpiSettle12','fltKpiSlope'], '—');
+        setResultText(['fltBodeChart','fltStepChart','fltSchematicHost','fltBomList','fltKpiMeta','fltStepSubhead'], '');
+        setResultText(['fltContextSummary','fltSolveResult','fltPeakWarn'], '');
+        if ($('fltPeakWarn')) $('fltPeakWarn').hidden = true;
+        if (fState.mode === 'filter' && $('fltTopMeta')) $('fltTopMeta').textContent = '参数待修正';
+        return;
+      }
+      if (readInputs) readFilterInputsToState();
       const res = FilterEsdCalc.computeFilter(fState.filterCfg);
       fState.lastFilterResult = res;
       const isNotch = res.config.topology === 'twin_t';
@@ -1044,12 +1110,14 @@
       syncFilterInputsFromState();
       renderFilterView();
       // Only preset changes reset the inverse design target. Keep manual edits on redraw.
-      const hz = fState.lastFilterResult.fcHz;
+      const result = fState.lastFilterResult;
+      if (!result) return;
+      const hz = FilterEsdCalc.TOPOLOGIES[result.config.topology].fields.includes('l') ? result.f0Hz : result.fcHz;
       const unit = hz >= 1e6 ? 1e6 : hz >= 1e3 ? 1e3 : 1;
       if ($('fltTargetFreqUnit')) $('fltTargetFreqUnit').value = String(unit);
       if ($('fltTargetFreqVal')) $('fltTargetFreqVal').value = String(Number((hz / unit).toPrecision(6)));
       if ($('fltSolveResult')) {
-        const defHint = '基于当前 C1 反算推荐 E24 阻值/感值';
+        const defHint = inverseHint();
         $('fltSolveResult').textContent = defHint;
         $('fltSolveResult').title = defHint;
       }
@@ -1066,7 +1134,7 @@
       const fixedC = (topo === 'pi_clc' || topo === 'pi_crc') ? fState.filterCfg.c2 : fState.filterCfg.c1;
       const solved = FilterEsdCalc.solveComponentFromTarget(topo, targetHz, fixedC, fState.filterCfg);
       if (!solved) {
-        showStatus('请输入有效的目标频率和电容值。', 'warn');
+        setResultText(['fltSolveResult'], '请输入有效的目标频率和电容值。');
         return;
       }
       if (solved.solvedParam === 'l' && solved.e24L_H) {
@@ -1083,8 +1151,10 @@
       renderFilterView();
       // Preserve the user's entered target frequency in #fltTargetFreqVal / #fltTargetFreqUnit untouched.
       if ($('fltSolveResult')) {
-        $('fltSolveResult').textContent = solved.summary;
-        $('fltSolveResult').title = solved.summary;
+        const summary = solved.solvedParam === 'l'
+          ? solved.summary.replace('实际 f0=', '理想谐振 f0=') + ' · 实际电路截止频率 (-3 dB) ' + $('fltKpiFc').textContent
+          : solved.summary;
+        setResultText(['fltSolveResult'], summary);
       }
       showStatus('已填入反算 E24 标准值。', 'ok');
     }
@@ -1450,7 +1520,18 @@
       });
     }
 
-    function renderEsdView() {
+    function renderEsdView(readInputs = false) {
+      const error = inputError(['fltEsdVoltage','fltEsdCap','fltEsdChannels','fltEsdPortTrace','fltEsdGndViaTrace'], [], true);
+      if ($('btnFltCopyLc')) $('btnFltCopyLc').disabled = Boolean(error);
+      if (error) {
+        fState.lastEsdResult = null;
+        setResultText(['fltEsdSummaryTag','fltEsdRecList','fltEsdTraceEstimate'], '');
+        setResultText(['fltEsdTipsList','fltLcChips','fltAuxKeywords'], '');
+        if ($('fltLcInput')) $('fltLcInput').value = '';
+        if (fState.mode === 'esd' && $('fltTopMeta')) $('fltTopMeta').textContent = '参数待修正';
+        return;
+      }
+      if (readInputs) readEsdInputsToState();
       const res = FilterEsdCalc.recommendPortProtection(Object.assign({}, fState.esdCfg, { customParts: fState.customEsdParts }));
       fState.lastEsdResult = res;
 
@@ -1459,7 +1540,7 @@
         recHost.innerHTML = (res.hasMatchingTvs ? '' :
           '<p>没有同时满足接口、极性、电压、电容和静电等级的 TVS。请核对参数或补充自定义型号。</p>') + res.recommendations
           .map((rec) =>
-            '<article class="flt-rec-card">' +
+            '<article class="flt-rec-card" data-esd-role="' + esc(rec.role) + '">' +
             '<div class="flt-rec-head">' +
             '<span class="flt-rec-part mono">' + esc(rec.part) + '</span>' +
             '<span class="flt-rec-type">' + esc(rec.type) + '</span>' +
@@ -1824,7 +1905,7 @@
         syncFilterInputsFromState();
         renderFilterView();
         if ($('fltSolveResult')) {
-          const defHint = '基于当前 C1 反算推荐 E24 阻值/感值';
+          const defHint = inverseHint();
           $('fltSolveResult').textContent = defHint;
           $('fltSolveResult').title = defHint;
         }
@@ -1832,9 +1913,8 @@
 
       const onFilterParamChange = () => {
         fState.activeFilterPreset = '';
-        readFilterInputsToState();
-        syncFilterFieldVisibility();
-        renderFilterView();
+        setResultText(['fltSolveResult'], inverseHint());
+        renderFilterView(true);
       };
 
       if ($('fltTopology')) {
@@ -1854,6 +1934,11 @@
       if ($('btnFltSolveTarget')) {
         $('btnFltSolveTarget').addEventListener('click', handleSolveTargetFreq);
       }
+      const resetTargetHint = () => {
+        if (fState.lastFilterResult) setResultText(['fltSolveResult'], inverseHint());
+      };
+      $('fltTargetFreqVal')?.addEventListener('input', resetTargetHint);
+      $('fltTargetFreqUnit')?.addEventListener('change', resetTargetHint);
       if ($('btnFltApplyE24')) {
         $('btnFltApplyE24').addEventListener('click', handleApplyE24);
       }
@@ -1882,8 +1967,7 @@
 
       const onEsdParamChange = () => {
         fState.chipOverrides = {};
-        readEsdInputsToState();
-        renderEsdView();
+        renderEsdView(true);
       };
 
       ['fltEsdVoltage', 'fltEsdCap', 'fltEsdChannels', 'fltEsdBidir',
@@ -1894,17 +1978,37 @@
       });
 
       if ($('btnFltAddCustomEsd')) {
+        const customIds = ['fltCustomEsdVrwm','fltCustomEsdCj','fltCustomEsdCh','fltCustomEsdKv'];
+        let customError = '';
+        for (const id of customIds) {
+          $(id)?.addEventListener('input', () => {
+            if (!customError) return;
+            const status = $('fltStatusBar');
+            const previous = customError;
+            customError = inputError(customIds);
+            if (status && status.textContent === previous) {
+              if (customError) showStatus(customError, 'warn');
+              else status.hidden = true;
+            }
+          });
+        }
         $('btnFltAddCustomEsd').addEventListener('click', () => {
           const part = String(($('fltCustomEsdPart') && $('fltCustomEsdPart').value) || '').trim();
           if (!part) {
             showStatus('请填写自定义 TVS / ESD 型号名称。', 'warn');
             return;
           }
-          const vrwm = Number(($('fltCustomEsdVrwm') && $('fltCustomEsdVrwm').value) || 5);
-          const cjPf = Number(($('fltCustomEsdCj') && $('fltCustomEsdCj').value) || 0.5);
-          const channels = Math.max(1, Math.round(Number(($('fltCustomEsdCh') && $('fltCustomEsdCh').value) || 2)));
+          customError = inputError(customIds);
+          if (customError) {
+            showStatus(customError, 'warn');
+            /** @type {HTMLInputElement | null} */ (panel.querySelector('.flt-esd-custom-field input:invalid'))?.reportValidity();
+            return;
+          }
+          const vrwm = $('fltCustomEsdVrwm').valueAsNumber;
+          const cjPf = $('fltCustomEsdCj').valueAsNumber;
+          const channels = $('fltCustomEsdCh').valueAsNumber;
           const bidir = ($('fltCustomEsdBidir') && $('fltCustomEsdBidir').value) === '1';
-          const esdKv = Number(($('fltCustomEsdKv') && $('fltCustomEsdKv').value) || 15);
+          const esdKv = $('fltCustomEsdKv').valueAsNumber;
           const pkg = String(($('fltCustomEsdPkg') && $('fltCustomEsdPkg').value) || 'DFN1006').trim() || 'DFN1006';
           fState.customEsdParts.push({ part, vrwm, cjPf, channels, bidir, esdKv, pkg });
           saveCustomEsdParts();

@@ -272,6 +272,7 @@ test('both trace lengths change inductance, dynamic clamp estimate and placement
 test('eight bidirectional GPIOs require coverage, while USB prioritizes low capacitance', () => {
   const [p] = calc.detectBoardExternalPorts({components: [{ref:'P1',nets:Array.from({length:8}, (_, i) => 'IO'+i)}]});
   const customParts = [{part:'wrong polarity', bidir:false, vrwm:5}, {part:'undervoltage', bidir:true, vrwm:3},
+    {part:'bad capacitance', bidir:true, vrwm:5, cjPf:-2}, {part:'fractional', bidir:true, vrwm:5, channels:1.5},
     {part:'excess capacitance', bidir:true, vrwm:5, cjPf:20}, {part:'USB only', bidir:true, vrwm:5, ports:['usb2']}]
     .map(part => ({channels:8, cjPf:1, ...part}));
   const rec = calc.recommendPortProtection({...p.profile, customParts}).recommendations;
