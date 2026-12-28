@@ -207,7 +207,7 @@
       let modal = byId('export3dModal');
       if (modal) return modal;
       const options = FORMATS.map(f => '<option value="' + f.id + '">' + f.label + '</option>').join('');
-      modal = document.createElement('div');
+      modal = document.createElement('dialog');
       modal.id = 'export3dModal';
       modal.className = 'jlc-rules-backdrop';
       modal.setAttribute('role', 'dialog');
@@ -249,6 +249,7 @@
         '</div></div></div>',
       ].join('');
       document.body.appendChild(modal);
+      AboutModal.configure(modal, 'btnExport3dHost', 'btnExport3d', close);
       byId('btnCloseExport3dX').onclick = close;
       byId('btnCancelExport3d').onclick = () => { if (ui.checking) stop(); else close(); };
       byId('btnRecheckExport3d').onclick = () => run(false);
@@ -268,7 +269,6 @@
         button.addEventListener('click', () => { ui.filter = button.getAttribute('data-e3d-filter'); renderInventory(); });
       });
       modal.onclick = ev => { if (ev.target === modal) close(); };
-      document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && isOpen()) close(); });
       return modal;
     }
 
@@ -463,14 +463,13 @@
       return ui.format;
     }
 
-    function open(options = {}) {
+    function open(options = {}, opener) {
       const modal = ensureModalDom();
       if (!modal) return;
       reset();
       ui.customBoard = options.boardData || null;
       ui.format = format(options.format).id;
-      modal.classList.add('open');
-      byId('btnExport3dHost').focus();
+      AboutModal.open(modal, opener);
       refreshHostComponents();
     }
 
@@ -479,8 +478,7 @@
       invalidate();
       ui.file = null;
       ui.customBoard = null;
-      byId('export3dModal').classList.remove('open');
-      byId('btnExport3d')?.focus();
+      AboutModal.close(byId('export3dModal'));
     }
 
     function isOpen() {
@@ -491,7 +489,7 @@
       if (ui.installed || typeof document === 'undefined') return;
       ui.installed = true;
       ensureModalDom();
-      byId('btnExport3d')?.addEventListener('click', () => open());
+      byId('btnExport3d')?.addEventListener('click', (ev) => open({}, ev.currentTarget));
       syncAboutPageSummary();
     }
 

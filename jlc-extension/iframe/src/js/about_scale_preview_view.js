@@ -492,7 +492,7 @@
 
     function buildScalePreviewHtml() {
       return (
-        '<section class="jlc-rules-dialog sp-window" role="dialog" aria-label="真实尺寸预览">' +
+        '<section class="jlc-rules-dialog sp-window">' +
           '<header class="jlc-rules-head">' +
             '<div class="sp-group sp-head-title-group">' +
               '<span class="jlc-rules-title">真实尺寸预览</span>' +
@@ -991,8 +991,18 @@
           const cornerR = op.shape === 'slot'
             ? Math.min(wPx, hPx) * 0.5
             : Math.min(3, wPx * 0.15, hPx * 0.15);
+          let labelY = oy + hPx * 0.5;
           ctx.beginPath();
-          if (typeof ctx.roundRect === 'function') {
+          if (op.slotOutline) {
+            labelY = oy;
+            for (let j = 0; j < op.slotOutline.length; j += 1) {
+              const [px, py] = worldToScreen(op.slotOutline[j][0], op.slotOutline[j][1]);
+              if (j === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+              labelY = Math.max(labelY, py);
+            }
+            ctx.closePath();
+          } else if (typeof ctx.roundRect === 'function') {
             ctx.roundRect(ox - wPx * 0.5, oy - hPx * 0.5, wPx, hPx, cornerR);
           } else {
             ctx.rect(ox - wPx * 0.5, oy - hPx * 0.5, wPx, hPx);
@@ -1001,7 +1011,7 @@
           ctx.stroke();
           if (op.label) {
             ctx.fillStyle = op.isNotch ? 'rgb(255, 241, 184)' : 'rgb(230, 247, 255)';
-            ctx.fillText(op.label, ox, oy + hPx * 0.5 + 2);
+            ctx.fillText(op.label, ox, labelY + 2);
           }
         }
       }

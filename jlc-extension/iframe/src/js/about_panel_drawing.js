@@ -508,7 +508,7 @@
 
       let modal = document.getElementById('panelExportModal');
       if (!modal) {
-        modal = document.createElement('div');
+        modal = document.createElement('dialog');
         modal.id = 'panelExportModal';
         modal.className = 'jlc-rules-backdrop';
         modal.setAttribute('role', 'dialog');
@@ -543,7 +543,7 @@
         '  <div class="jlc-rules-tabs" role="tablist">',
         '    <button class="jlc-rules-tab active" id="btnAboutSideTop" type="button" role="tab" aria-selected="true">顶板</button>',
         '    <button class="jlc-rules-tab" id="btnAboutSideBottom" type="button" role="tab" aria-selected="false">背板</button>',
-        '    <span id="panelMirrorBadge" class="ep-mirror-badge">正面视向 (1:1)</span>',
+        '    <span id="panelMirrorBadge" class="ep-mirror-badge">正面视图</span>',
         '  </div>',
         '  <div class="about-modal-body">',
         '    <div class="about-modal-toolbar">',
@@ -610,6 +610,7 @@
       ].join('\n');
 
       modal.dataset.eprjPanelUpgraded = '1';
+      AboutModal.configure(modal, 'btnClosePanelModalX', 'btnOpenPanelModal', close, { maximizable: true });
       lastTableGeom = null;
       lastWireframeGeom = null;
       bindModalEvents(modal);
@@ -643,10 +644,10 @@
       const mirrorBadge = document.getElementById('panelMirrorBadge');
       if (mirrorBadge) {
         if (moduleState.side === 'bottom') {
-          mirrorBadge.textContent = '外视镜像 (X 轴翻转防反切)';
+          mirrorBadge.textContent = '背面视图（左右镜像）';
           mirrorBadge.classList.add('is-mirror');
         } else {
-          mirrorBadge.textContent = '正面视向 (1:1)';
+          mirrorBadge.textContent = '正面视图';
           mirrorBadge.classList.remove('is-mirror');
         }
       }
@@ -769,7 +770,7 @@
       AboutGeometryUtils.triggerBrowserDownload(payload);
       if (typeof showBanner === 'function') {
         showBanner(
-          '已导出' + (payload.side === 'bottom' ? '背板(X镜像)' : '顶板') +
+          '已导出' + (payload.side === 'bottom' ? '背板（左右镜像）' : '顶板') +
           '图纸：' + payload.filename + '（' + payload.cutoutCount + ' 处开口）',
           'info'
         );
@@ -890,7 +891,7 @@
       }
     }
 
-    function open(opts) {
+    function open(opts, opener) {
       if (opts && opts.boardSource) {
         setBoardData(opts.boardSource);
       } else {
@@ -905,7 +906,7 @@
       if (modal) {
         cancelScheduledRender();
         renderModalUi();
-        modal.classList.add('open');
+        AboutModal.open(modal, opener);
       }
       return api;
     }
@@ -914,7 +915,7 @@
       cancelScheduledRender();
       if (typeof document === 'undefined') return api;
       const modal = document.getElementById('panelExportModal');
-      if (modal) modal.classList.remove('open');
+      AboutModal.close(modal);
       return api;
     }
 
@@ -1008,17 +1009,11 @@
         openBtn.dataset.eprjPanelBound = '1';
         openBtn.addEventListener('click', (ev) => {
           ev.preventDefault();
-          open();
+          open(undefined, ev.currentTarget);
         });
       }
 
       if (!moduleState.initialized) {
-        document.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Escape' && isOpen()) {
-            ev.stopPropagation();
-            close();
-          }
-        });
         if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
           Bus.on('context', () => {
             const curToken = (typeof state !== 'undefined' && state && state.boardToken) ? String(state.boardToken) : '';

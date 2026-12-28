@@ -5,7 +5,7 @@ const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
 function loadAboutPanelDrawing() {
   const tpl = read('../iframe/src/index.tpl.html');
-  const includes = [...tpl.matchAll(/^@@include js\/(about_(?:geometry_utils|panel_drawing\w*)\.js)$/gm)]
+  const includes = [...tpl.matchAll(/^@@include js\/(about_(?:modal|geometry_utils|panel_drawing\w*)\.js)$/gm)]
     .map(m => m[1]);
   if (!includes.includes('about_panel_drawing.js')) {
     throw new Error('about_panel_drawing.js not found in index.tpl.html');

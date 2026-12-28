@@ -5,7 +5,7 @@ import { TextDecoder, TextEncoder } from 'node:util';
 import { describe, expect, test, vi } from 'vitest';
 
 const read = name => readFileSync(new URL('../iframe/src/' + name, import.meta.url), 'utf8');
-const modules = [...read('index.tpl.html').matchAll(/^@@include js\/(about_(?:geometry_utils|export_3d\w*)\.js)$/gm)]
+const modules = [...read('index.tpl.html').matchAll(/^@@include js\/(about_(?:modal|geometry_utils|export_3d\w*)\.js)$/gm)]
   .map(m => read('js/' + m[1])).join('\n');
 const init = new Function('window', 'document', 'eda', 'state', 'Blob', 'TextEncoder', 'TextDecoder',
   'DecompressionStream', 'readEdaProjectContext', 'hasEda', 'MIL_PER_MM', 'module', 'process',

@@ -1089,6 +1089,61 @@
       };
     }
 
+    function measureDrillSlot(pad, minX, minY) {
+      const { dedupePolygon, roundN } = AboutGeometryUtils;
+      const points = dedupePolygon(pad.drill_outline);
+      if (points.length < 3) return null;
+
+      const centerX = points.reduce((sum, p) => sum + p[0], 0) / points.length;
+      const centerY = points.reduce((sum, p) => sum + p[1], 0) / points.length;
+      let xx = 0;
+      let xy = 0;
+      let yy = 0;
+      for (const [x, y] of points) {
+        const dx = x - centerX;
+        const dy = y - centerY;
+        xx += dx * dx;
+        xy += dx * dy;
+        yy += dy * dy;
+      }
+      // The major axis is independent of the board axes and of where the contour starts.
+      const angle = 0.5 * Math.atan2(2 * xy, xx - yy);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const [x, y] of points) {
+        const dx = x - centerX;
+        const dy = y - centerY;
+        const u = dx * cos + dy * sin;
+        const v = -dx * sin + dy * cos;
+        minU = Math.min(minU, u);
+        maxU = Math.max(maxU, u);
+        minV = Math.min(minV, v);
+        maxV = Math.max(maxV, v);
+      }
+      const width = maxU - minU;
+      const height = maxV - minV;
+      const diameter = Number(pad.drill) || 0;
+      // Scene vertices are rounded to micrometers. A circular drill does not extend past
+      // its nominal diameter, even when its sampled width and height differ slightly.
+      if (height <= 0 || width - Math.max(height, diameter) <= 0.005) return null;
+
+      const midU = (maxU + minU) * 0.5;
+      const midV = (maxV + minV) * 0.5;
+      const angleDeg = roundN(angle * 180 / Math.PI, 1);
+      return {
+        localX: centerX + midU * cos - midV * sin - minX,
+        localY: centerY + midU * sin + midV * cos - minY,
+        width,
+        height,
+        angleDeg: angleDeg === -90 ? 90 : angleDeg || 0,
+        outline: points.map(([x, y]) => [x - minX, y - minY]),
+      };
+    }
+
     function recognizeCutouts(payloadOrSource, edaAttrByRef) {
       const roundN = AboutGeometryUtils.roundN;
       const ensureCCW = AboutGeometryUtils.ensureCCW;
@@ -1204,9 +1259,10 @@
       }
 
       function buildCutoutRecord(rec) {
-        const bD = roundN(Math.max(0.8, Number(rec.baseD) || 2.2), 2);
-        const bW = roundN(Math.max(0.8, Number(rec.baseW) || bD), 2);
-        const bH = roundN(Math.max(0.8, Number(rec.baseH) || bD), 2);
+        const slot = rec.drillSlot;
+        const bD = slot ? roundN(Number(rec.baseD) || slot.height, 3) : roundN(Math.max(0.8, Number(rec.baseD) || 2.2), 2);
+        const bW = slot ? roundN(slot.width, 3) : roundN(Math.max(0.8, Number(rec.baseW) || bD), 2);
+        const bH = slot ? roundN(slot.height, 3) : roundN(Math.max(0.8, Number(rec.baseH) || bD), 2);
         const lxVal = roundN(rec.localX, 3);
         const lyVal = roundN(rec.localY, 3);
         const shapeCompat = rec.defaultShape === 'notch' ? 'edge_notch' : rec.defaultShape;
@@ -1229,6 +1285,7 @@
           h: bH,
           shape: shapeCompat,
           defaultShape: rec.defaultShape,
+          drillSlot: slot || null,
           defaultChecked: rec.defaultChecked !== false,
           exemptFromHeightFilter: Boolean(rec.exemptFromHeightFilter),
           applyTolerance: rec.applyTolerance !== false,
@@ -1438,11 +1495,11 @@
         }));
       }
 
-      // 4. Standalone large mechanical drill pads (>= 2.0 mm drill)
+      // 4. Standalone mechanical slots and large round drills (>= 2.0 mm drill)
       let holeIdx = 1;
       for (let dpi = 0; dpi < pads.length; dpi += 1) {
         const dpad = pads[dpi];
-        if (!dpad || !(Number(dpad.drill) >= 2.0)) continue;
+        if (!dpad) continue;
         const pref = String(dpad.ref || '').trim();
         if (pref && seenRefs[pref]) continue;
         if (pref && compByRef[pref]) {
@@ -1454,12 +1511,15 @@
             continue;
           }
         }
-        const dlx = Number(dpad.x) - minX;
-        const dly = Number(dpad.y) - minY;
+        const drillD = Number(dpad.drill);
+        const drillSlot = measureDrillSlot(dpad, minX, minY);
+        if (!drillSlot && !(drillD >= 2.0)) continue;
+        const dlx = drillSlot ? drillSlot.localX : Number(dpad.x) - minX;
+        const dly = drillSlot ? drillSlot.localY : Number(dpad.y) - minY;
+        if (!Number.isFinite(dlx) || !Number.isFinite(dly)) continue;
         if (!addHoleDedupeCheck(dlx, dly)) continue;
         const mRef = (!pref || /^PAD\d*$/i.test(pref)) ? ('MH' + holeIdx) : pref;
         holeIdx += 1;
-        const drillD = roundN(Number(dpad.drill), 2);
         cutouts.push(buildCutoutRecord({
           id: 'cut_padhole_' + dpi,
           ref: mRef,
@@ -1470,7 +1530,8 @@
           baseD: drillD,
           baseW: drillD,
           baseH: drillD,
-          defaultShape: 'circle',
+          defaultShape: drillSlot ? 'slot' : 'circle',
+          drillSlot,
           defaultChecked: true,
           exemptFromHeightFilter: true,
           applyTolerance: false,
@@ -1478,7 +1539,7 @@
           isEdgeOverhang: false,
           overhangEdge: null,
           overhangMm: 0,
-          desc: '机械安装孔',
+          desc: drillSlot ? '机械安装槽' : '机械安装孔',
         }));
       }
 

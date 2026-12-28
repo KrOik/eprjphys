@@ -411,6 +411,11 @@
         return previewState.zoomDrifted;
       }
 
+      function dimensionText(w, h) {
+        const unit = previewState.unit;
+        return formatInUnit(w, unit) + ' × ' + formatInUnit(h, unit) + ' ' + unit;
+      }
+
       function render() {
         if (!hasDom) return;
         const previewCanvas = document.getElementById('previewCanvas');
@@ -497,7 +502,7 @@
           const by0 = previewState.offsetY;
           const bwPx = boardW * scale;
           const bhPx = boardH * scale;
-          const dimText = formatPhysicalLength(boardW) + ' × ' + formatPhysicalLength(boardH);
+          const dimText = dimensionText(boardW, boardH);
           ctx.font = '11px Consolas, monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -528,7 +533,7 @@
         updateOverflowBadge('ovRight', 'ovRightVal', ovRightMm);
         updateOverflowBadge('ovBottom', 'ovBottomVal', ovBottomMm);
 
-        const dimText = formatPhysicalLength(boardW) + ' × ' + formatPhysicalLength(boardH);
+        const dimText = dimensionText(boardW, boardH);
         const titleEl = document.getElementById('boardTitleLabel');
         const badgeEl = document.getElementById('boardDimBadge');
         const ppiEl = document.getElementById('ppiReadout');
@@ -541,7 +546,7 @@
         if (badgeEl) badgeEl.textContent = dimText;
         if (ppiEl) ppiEl.textContent = previewState.ppi.toFixed(1) + ' PPI / ' + scale.toFixed(2) + ' px/mm';
         if (vpEl) {
-          vpEl.textContent = '视窗 ' + formatPhysicalLength(cw / scale) + ' × ' + formatPhysicalLength(ch / scale);
+          vpEl.textContent = '视窗 ' + dimensionText(cw / scale, ch / scale);
         }
         if (orientEl) {
           orientEl.textContent = previewState.rotation + '° · ' + (previewState.viewSide === 'bottom' ? '底视镜像' : '顶视');
@@ -780,23 +785,6 @@
         try { dprMql.addEventListener('change', dprMqlHandler); } catch (_e) {}
       }
 
-      function onWindowKeydown(ev) {
-        if (ev.key !== 'Escape') return;
-        const calModal = hasDom && document.getElementById('calModal');
-        if (calModal && calModal.classList.contains('open')) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          closeCalibrationModal();
-          return;
-        }
-        const backdrop = hasDom && document.getElementById('scalePreviewBackdrop');
-        if (backdrop && backdrop.classList.contains('open')) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          closeScalePreview();
-        }
-      }
-
       function onViewportResized() {
         checkZoomAndDprDrift();
         const backdrop = hasDom && document.getElementById('scalePreviewBackdrop');
@@ -809,7 +797,6 @@
         if (!hasDom || listenersActive) return;
         listenersActive = true;
         if (typeof window !== 'undefined') {
-          window.addEventListener('keydown', onWindowKeydown, true);
           window.addEventListener('resize', onViewportResized);
           if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', onViewportResized);
@@ -860,7 +847,6 @@
         }
         unbindDprWatcher();
         if (listenersActive && typeof window !== 'undefined') {
-          window.removeEventListener('keydown', onWindowKeydown, true);
           window.removeEventListener('resize', onViewportResized);
           if (window.visualViewport) {
             window.visualViewport.removeEventListener('resize', onViewportResized);
@@ -890,7 +876,7 @@
         }
       }
 
-      function openScalePreview(opts) {
+      function openScalePreview(opts, opener) {
         mount();
         if (!hasDom) return;
         if (opts && opts.widthMm && opts.heightMm) {
@@ -904,7 +890,7 @@
         checkZoomAndDprDrift();
         const backdrop = document.getElementById('scalePreviewBackdrop');
         if (backdrop) {
-          backdrop.classList.add('open');
+          AboutModal.open(backdrop, opener);
         }
         attachActiveListeners();
         cancelRenderRafs();
@@ -919,20 +905,18 @@
 
       function closeScalePreview() {
         if (!hasDom) return;
-        const calModal = document.getElementById('calModal');
-        if (calModal) calModal.classList.remove('open');
-        const backdrop = document.getElementById('scalePreviewBackdrop');
-        if (backdrop) backdrop.classList.remove('open');
+        AboutModal.close(document.getElementById('calModal'));
+        AboutModal.close(document.getElementById('scalePreviewBackdrop'));
         teardownActiveListeners();
       }
 
-      function openCalibrationModal() {
+      function openCalibrationModal(opener) {
         mount();
         if (!hasDom) return;
         previewState.modalPpi = previewState.ppi;
         const calModal = document.getElementById('calModal');
         if (!calModal) return;
-        calModal.classList.add('open');
+        AboutModal.open(calModal, opener);
         attachActiveListeners();
         cancelCalRafs();
         updateCalibrationView();
@@ -948,8 +932,7 @@
         if (!hasDom) return;
         cancelCalRafs();
         previewState.calEdgeDrag = null;
-        const calModal = document.getElementById('calModal');
-        if (calModal) calModal.classList.remove('open');
+        AboutModal.close(document.getElementById('calModal'));
         const backdrop = document.getElementById('scalePreviewBackdrop');
         if (!backdrop || !backdrop.classList.contains('open')) {
           teardownActiveListeners();
@@ -986,8 +969,8 @@
         if (hasDom) {
           const ppiSlider = document.getElementById('ppiSlider');
           if (ppiSlider) ppiSlider.value = String(previewState.ppi);
-          closeCalibrationModal();
           updateDriftUI();
+          closeCalibrationModal();
           cancelRenderRafs();
           render();
         }
@@ -1023,7 +1006,7 @@
           openBtn.addEventListener('click', (ev) => {
             ev.preventDefault();
             ev.stopImmediatePropagation();
-            openScalePreview();
+            openScalePreview(undefined, ev.currentTarget);
           }, true);
         }
       }
@@ -1047,7 +1030,7 @@
           document.head.appendChild(styleEl);
         }
 
-        const freshBackdrop = document.createElement('div');
+        const freshBackdrop = document.createElement('dialog');
         freshBackdrop.id = 'scalePreviewBackdrop';
         freshBackdrop.className = 'jlc-rules-backdrop';
         freshBackdrop.setAttribute('role', 'dialog');
@@ -1059,9 +1042,9 @@
         const wasOpen = Boolean(oldBackdrop && oldBackdrop.classList.contains('open'));
         if (oldBackdrop) oldBackdrop.remove();
         document.body.appendChild(freshBackdrop);
-        if (wasOpen) freshBackdrop.classList.add('open');
+        AboutModal.configure(freshBackdrop, 'btnCloseScalePreview', 'btnOpenScalePreview', closeScalePreview, { maximizable: true });
 
-        const freshCalModal = document.createElement('div');
+        const freshCalModal = document.createElement('dialog');
         freshCalModal.id = 'calModal';
         freshCalModal.className = 'jlc-rules-backdrop';
         freshCalModal.setAttribute('role', 'dialog');
@@ -1073,7 +1056,7 @@
         const calWasOpen = Boolean(oldCal && oldCal.classList.contains('open'));
         if (oldCal) oldCal.remove();
         document.body.appendChild(freshCalModal);
-        if (calWasOpen) freshCalModal.classList.add('open');
+        AboutModal.configure(freshCalModal, 'btnCloseCal', 'btnOpenCal', closeCalibrationModal);
 
         document.getElementById('btnCloseScalePreview').addEventListener('click', closeScalePreview);
         freshBackdrop.addEventListener('click', (ev) => {
@@ -1101,6 +1084,7 @@
               ev.preventDefault();
               // Blurring dispatches change, so a rounded display is never committed twice.
               input.blur();
+              input.focus({ preventScroll: true });
             }
           });
         }
@@ -1118,6 +1102,7 @@
         unitSelect.addEventListener('change', () => {
           previewState.unit = normalizeUnitToken(unitSelect.value, 'mm');
           syncInputsFromDims();
+          scheduleRender();
         });
 
         const refSelect = document.getElementById('spRefOverlaySelect');
@@ -1166,8 +1151,8 @@
           render();
         });
 
-        document.getElementById('btnOpenCal').addEventListener('click', openCalibrationModal);
-        document.getElementById('btnDriftRecal').addEventListener('click', openCalibrationModal);
+        document.getElementById('btnOpenCal').addEventListener('click', (ev) => openCalibrationModal(ev.currentTarget));
+        document.getElementById('btnDriftRecal').addEventListener('click', (ev) => openCalibrationModal(ev.currentTarget));
         document.getElementById('btnResetPpi').addEventListener('click', resetCalibration);
 
         const canvasWrap = document.getElementById('canvasWrap');
@@ -1316,6 +1301,8 @@
         bankCardBox.addEventListener('pointercancel', stopCalEdgeDrag);
 
         previewState.mounted = true;
+        if (wasOpen) AboutModal.open(freshBackdrop);
+        if (calWasOpen) AboutModal.open(freshCalModal);
         if (wasOpen || calWasOpen) {
           attachActiveListeners();
         }
@@ -1339,6 +1326,7 @@
         setUnit(u) {
           previewState.unit = normalizeUnitToken(u, 'mm');
           syncInputsFromDims();
+          if (hasDom) scheduleRender();
         },
         setRotation(deg) {
           previewState.rotation = Number(deg) === 90 ? 90 : 0;

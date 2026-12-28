@@ -516,6 +516,9 @@
                   w: Math.max(0.8, safeW),
                   h: Math.max(0.8, safeH),
                   r: shape === 'circle' ? Math.max(0.4, rVal || Math.min(safeW, safeH) * 0.5) : 0,
+                  slotOutline: shape === 'slot' && c.drillSlot
+                    ? c.drillSlot.outline.map(([x, y]) => [x + rMinX, y + rMinY])
+                    : null,
                   isEdgeOverhang: isNotch,
                 };
               });
@@ -665,6 +668,12 @@
 
       const [minX, minY, maxX] = bbox;
       const W = Math.max(0.1, maxX - minX);
+      function orientPoint(x, y) {
+        const lx = isBottom ? W - (x - minX) : x - minX;
+        const ly = y - minY;
+        return rot90 ? [ly, W - lx] : [lx, ly];
+      }
+
       const result = cutouts
         .filter((c) => {
           if (!c) return false;
@@ -676,10 +685,7 @@
         .map((c) => {
           const cx = Number(c.x != null ? c.x : c.cx) || 0;
           const cy = Number(c.y != null ? c.y : c.cy) || 0;
-          let lx = cx - minX;
-          let ly = cy - minY;
-          if (isBottom) lx = W - lx;
-          const [nx, ny] = rot90 ? [ly, W - lx] : [lx, ly];
+          const [nx, ny] = orientPoint(cx, cy);
           const rawW = Number(c.w != null ? c.w : (c.d || (c.r ? c.r * 2 : 3.2)));
           const rawH = Number(c.h != null ? c.h : (c.d || (c.r ? c.r * 2 : 3.2)));
           const rawShape = String(c.shape || '').toLowerCase();
@@ -695,6 +701,7 @@
             w: rot90 ? rawH : rawW,
             h: rot90 ? rawW : rawH,
             r: (c.r || 0) > 0 ? Number(c.r) : ((c.d || 0) > 0 ? Number(c.d) * 0.5 : null),
+            slotOutline: c.slotOutline ? c.slotOutline.map(([x, y]) => orientPoint(x, y)) : null,
             isNotch,
           };
         });

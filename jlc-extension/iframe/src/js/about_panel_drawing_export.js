@@ -287,7 +287,7 @@
 
     function formatCutoutSizeDisplay(c) {
       if (c.shape === 'circle') return 'Ø' + c.effD.toFixed(2) + ' mm';
-      if (c.shape === 'slot') return '槽 ' + c.effW.toFixed(2) + ' × ' + c.effH.toFixed(2);
+      if (c.shape === 'slot') return '槽 ' + c.effW.toFixed(2) + ' × ' + c.effH.toFixed(2) + ' mm · ' + c.slotAngleDeg.toFixed(1) + '°';
       if (c.shape === 'notch') return '豁口 ' + c.effW.toFixed(2) + ' × ' + c.effH.toFixed(2);
       return c.effW.toFixed(2) + ' × ' + c.effH.toFixed(2) + ' mm';
     }
@@ -419,9 +419,15 @@
         const effD = roundN(item.baseD + effTol * 2, 3);
         let effW = roundN(item.baseW + effTol * 2, 3);
         const effH = roundN(item.baseH + effTol * 2, 3);
-        if (shape === 'slot' && Math.abs(effW - effH) < 0.35) {
+        const drillSlot = shape === 'slot' ? item.drillSlot : null;
+        if (shape === 'slot' && !drillSlot && Math.abs(effW - effH) < 0.35) {
           effW = roundN(effW + 1.2, 3);
         }
+        const slotOutline = drillSlot
+          ? ensureCCW(side === 'bottom' ? drillSlot.outline.map(([x, y]) => [W - x, y]) : drillSlot.outline)
+          : null;
+        let slotAngleDeg = drillSlot ? drillSlot.angleDeg : (effW >= effH ? 0 : 90);
+        if (side === 'bottom' && slotAngleDeg && slotAngleDeg !== 90) slotAngleDeg = -slotAngleDeg;
 
         const rowObj = {
           id: item.id,
@@ -442,6 +448,11 @@
           effR: roundN(effD * 0.5, 4),
           effW,
           effH,
+          slotOutline,
+          slotAngleDeg,
+          topExtent: slotOutline
+            ? slotOutline.reduce((max, p) => Math.max(max, p[1] - panelY), 0)
+            : (shape === 'circle' ? effD : effH) * 0.5,
           heightMm: item.heightMm,
           heightLabel: item.cat === 'hole' ? '贯穿' : (item.cat === 'led' ? '透光' : ((item.heightMm || 0).toFixed(1) + ' mm')),
           isEdgeOverhang: item.isEdgeOverhang,
@@ -488,8 +499,8 @@
           ? '[BOTTOM PANEL - MIRROR / EXTERIOR VIEW / X-MIRRORED]'
           : '[TOP PANEL - EXTERIOR VIEW]',
         stampTextCn: side === 'bottom'
-          ? 'BOTTOM PANEL - MIRROR (背板外视镜像 · 防反切校验)'
-          : 'TOP PANEL (顶板正面视向 1:1)',
+          ? 'BOTTOM PANEL - MIRROR (背面视图 · 左右镜像)'
+          : 'TOP PANEL (正面视图)',
         rawOutline: baseOutline,
         notchedOutline,
         notchThroats,
@@ -672,7 +683,7 @@
           pushPair(30, '0.0000');
           pushPair(40, fmtDxfNum(c.effR));
         } else if (c.shape === 'slot') {
-          emitClosedPolyline('CUTOUTS', buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 16));
+          emitClosedPolyline('CUTOUTS', c.slotOutline || buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 16));
         } else {
           const x0 = c.panelX - c.effW * 0.5;
           const y0 = c.panelY - c.effH * 0.5;
@@ -786,6 +797,8 @@
         const cySvg = sy(c.panelY);
         if (c.shape === 'circle') {
           out.push('    <circle cx="' + cxSvg.toFixed(3) + '" cy="' + cySvg.toFixed(3) + '" r="' + c.effR.toFixed(3) + '"/>');
+        } else if (c.slotOutline) {
+          out.push('    <path d="' + polyToSvgPath(c.slotOutline) + '"/>');
         } else if (c.shape === 'slot') {
           const rSlot = Math.min(c.effW, c.effH) * 0.5;
           out.push(
@@ -828,7 +841,7 @@
         const ac = geom.activeCutouts[li];
         const lxSvg = sx(ac.panelX);
         const lySvg = sy(ac.panelY);
-        const dyLbl = ac.shape === 'circle' ? -(ac.effR + 0.7) : -(ac.effH * 0.5 + 0.7);
+        const dyLbl = -(ac.topExtent + 0.7);
         out.push(svgTextScaled(lxSvg, lySvg + dyLbl, 16, 'text-anchor="middle"', ac.ref + ' (' + ac.sizeCsv + ')'));
       }
 
@@ -969,7 +982,7 @@
         if (c.shape === 'circle') {
           pushCirclePath(c.panelX, c.panelY, c.effR);
         } else if (c.shape === 'slot') {
-          pushPolygonPath(buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 16));
+          pushPolygonPath(c.slotOutline || buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 16));
         } else {
           const rx0 = c.panelX - c.effW * 0.5;
           const ry0 = c.panelY - c.effH * 0.5;
@@ -985,7 +998,7 @@
         const ac = geom.activeCutouts[li];
         cmds.push(ptX(ac.panelX - 0.9) + ' ' + ptY(ac.panelY) + ' m ' + ptX(ac.panelX + 0.9) + ' ' + ptY(ac.panelY) + ' l S');
         cmds.push(ptX(ac.panelX) + ' ' + ptY(ac.panelY - 0.9) + ' m ' + ptX(ac.panelX) + ' ' + ptY(ac.panelY + 0.9) + ' l S');
-        const lblOffset = ac.shape === 'circle' ? (ac.effR + 0.8) : (ac.effH * 0.5 + 0.8);
+        const lblOffset = ac.topExtent + 0.8;
         pushText('F1', 6.5, ptX(ac.panelX - 2.5), ptY(ac.panelY + lblOffset), ac.ref + ' ' + ac.sizeCsv);
       }
 
@@ -1016,7 +1029,8 @@
           (si + 1) + '. ' + sr.ref +
           ' [' + sr.cat.toUpperCase() + ' / ' + sr.shape.toUpperCase() + ']' +
           '  X=' + sr.coordX.toFixed(2) + ' mm, Y=' + sr.coordY.toFixed(2) + ' mm' +
-          '  Size=' + sr.sizeCsv + ' mm';
+          '  Size=' + sr.sizeCsv + ' mm' +
+          (sr.shape === 'slot' ? '  Angle=' + sr.slotAngleDeg.toFixed(1) + ' deg' : '');
         pushText('F1', 7.2, pagePtX(20), pagePtY(rowY), lineStr);
       }
 
@@ -1109,7 +1123,7 @@
           if (c.shape === 'circle') {
             plotClosedCircle(c.coordX, c.coordY, c.effR);
           } else if (c.shape === 'slot') {
-            plotClosedLoop(buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 20));
+            plotClosedLoop(c.slotOutline || buildSlotPolygon(c.panelX, c.panelY, c.effW, c.effH, 20));
           } else {
             const x0 = c.panelX - c.effW * 0.5;
             const y0 = c.panelY - c.effH * 0.5;
@@ -1135,8 +1149,8 @@
 
     function generateCSV(geom) {
       if (!geom || !geom.hasBoard) return '';
-      const rows = ['类别,位号,形状,X(mm),Y(mm),尺寸(mm),所在面'];
-      const sideLabel = geom.side === 'bottom' ? '背板(X镜像)' : '顶板';
+      const rows = ['类别,位号,形状,X(mm),Y(mm),尺寸(mm),所在面,槽长轴角度(°，从+X逆时针)'];
+      const sideLabel = geom.side === 'bottom' ? '背板（左右镜像）' : '顶板';
       for (let i = 0; i < geom.activeCutouts.length; i += 1) {
         const c = geom.activeCutouts[i];
         rows.push([
@@ -1147,6 +1161,7 @@
           c.coordY.toFixed(2),
           csvCell(c.sizeCsv),
           csvCell(sideLabel),
+          c.shape === 'slot' ? c.slotAngleDeg.toFixed(1) : '',
         ].join(','));
       }
       return '\uFEFF' + rows.join('\r\n') + '\r\n';
@@ -1246,6 +1261,8 @@
         const cy = sy(c.panelY);
         if (c.shape === 'circle') {
           parts.push('<circle cx="' + cx.toFixed(2) + '" cy="' + cy.toFixed(2) + '" r="' + c.effR.toFixed(2) + '" class="ep-wf-cutout"/>');
+        } else if (c.slotOutline) {
+          parts.push('<path d="' + pathFromPoly(c.slotOutline) + '" class="ep-wf-cutout"/>');
         } else if (c.shape === 'slot') {
           const rCap = Math.min(c.effW, c.effH) * 0.5;
           parts.push(
@@ -1267,7 +1284,7 @@
         const ay = sy(ac.panelY);
         parts.push('<line x1="' + (ax - 0.7).toFixed(2) + '" y1="' + ay.toFixed(2) + '" x2="' + (ax + 0.7).toFixed(2) + '" y2="' + ay.toFixed(2) + '" class="ep-wf-cross"/>');
         parts.push('<line x1="' + ax.toFixed(2) + '" y1="' + (ay - 0.7).toFixed(2) + '" x2="' + ax.toFixed(2) + '" y2="' + (ay + 0.7).toFixed(2) + '" class="ep-wf-cross"/>');
-        const lblY = ay - (ac.shape === 'circle' ? ac.effR + 0.5 : ac.effH * 0.5 + 0.5);
+        const lblY = ay - ac.topExtent - 0.5;
         parts.push(wfText(ax, lblY, 17, 'ep-wf-lbl', 'text-anchor="middle"', ac.ref));
       }
 
