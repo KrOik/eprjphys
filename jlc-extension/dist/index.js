@@ -2691,7 +2691,9 @@ var edaEsbuildExportName = (() => {
     if (isDialogCollapsed(hostWin, dialog, iframe)) return false;
 
     // Strip any stray collapsed attrs or !important overrides left behind on an expanded dialog.
-    const isMax = nativeDialog?.dataset?.maximized === 'true';
+    // Legacy hosts may use a generic box ID. The iframe body still belongs
+    // to the native window, whose maximize geometry must survive late timers.
+    const isMax = (nativeDialog || iframe?.parentElement?.parentElement)?.dataset?.maximized === 'true';
     if (dialog.getAttribute?.('data-eprjphys-collapsed') === '1') {
       removeAttrSafe(dialog, 'data-eprjphys-collapsed');
       removeAttrSafe(dialog, 'data-eprjphys-floating');

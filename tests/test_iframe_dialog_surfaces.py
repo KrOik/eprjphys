@@ -247,7 +247,7 @@ assert.equal(maximized, false);
 _BROWSER_PROBE = r"""
 const assert = require('node:assert/strict');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { readFileSync } = require('node:fs');
 const { chromium } = require(process.env.PW_MODULE);
 
 // Floating surfaces: [name, open(), close(), selector of the painted surface].
@@ -282,7 +282,7 @@ const SURFACES = [
   page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)));
   await page.addInitScript(() => {
     const pin = (n, name, net) => ({ designator: 'U1', pin_number: n, pin_name: name, net });
-    const resp = {
+    window.pinoutFixture = {
       ok: true,
       summary: { project_name: 'demo', total_components: 1, total_pins: 2, total_nets: 2 },
       pins: [pin('1', 'VCC', '3V3'), pin('2', 'GND', 'GND')],
@@ -290,10 +290,20 @@ const SURFACES = [
     };
     window.eda = {
       sch_ManufactureData: { getNetlistFile: async () => ({ components: [] }) },
-      sys_ClientUrl: { request: async () => JSON.stringify(resp) },
+      sys_ClientUrl: { request: async () => JSON.stringify({ ok: false }) },
     };
   });
-  await page.goto(pathToFileURL(path.resolve(process.argv[2])).href);
+  // Supply pinout data before the panel captures the transport API. Keep all
+  // preview, download, dialog and toast handlers from the assembled panel.
+  const html = readFileSync(path.resolve(process.argv[2]), 'utf8').replace(
+    'function createTransportModule() {',
+    `$& const request = bridgeRequest;
+       bridgeRequest = (path, ...args) => path === '/api/v1/pinout/extract'
+         ? Promise.resolve(window.pinoutFixture) : request(path, ...args);`
+  );
+  await page.route('**/*', route => route.request().resourceType() === 'document'
+    ? route.fulfill({contentType: 'text/html; charset=utf-8', body: html}) : route.abort());
+  await page.goto('http://dialog.test/');
   assert.deepEqual(errors, []);
   assert.ok(await page.evaluate(() => !!window.__EPRJPHYS_EDS__), 'panel boot aborted');
   // The close event is queued. It must not hide a drawer reopened in the same turn.
