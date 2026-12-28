@@ -565,10 +565,12 @@ def test_roi_refinement_resolves_neckdown_hotspot_by_default_center() -> None:
     assert 13.0 <= roi.center_mm[0] <= 17.0
     assert roi.flux_corrected
     np.testing.assert_allclose(roi.fine_port_currents_a, roi.coarse_port_currents_a, rtol=1e-6)
-    # Coarse grid smears the 0.3 mm neck over a 0.5 mm cell; fine grid resolves the peak.
-    assert roi.fine_peak_j_a_per_mm2 > 1.2 * roi.coarse_peak_j_a_per_mm2
+    # Width-corrected coarse conductance already resolves the sub-cell neck.
+    # Check both meshes against I / (w * t), not an artificial rise on refinement.
     neck_exact = 3.0 / (0.3 * T_1OZ * 1e3)
-    assert roi.fine_peak_j_a_per_mm2 == pytest.approx(neck_exact, rel=0.3)
+    assert roi.coarse_peak_j_a_per_mm2 == pytest.approx(neck_exact, rel=0.05)
+    assert roi.fine_peak_j_a_per_mm2 == pytest.approx(neck_exact, rel=0.10)
+    assert roi.fine_peak_j_a_per_mm2 == pytest.approx(roi.coarse_peak_j_a_per_mm2, rel=0.10)
     assert roi.fine_result.hotspots[0].current_density_a_per_mm2 == pytest.approx(
         roi.fine_peak_j_a_per_mm2
     )

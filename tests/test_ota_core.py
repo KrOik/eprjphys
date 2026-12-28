@@ -414,9 +414,12 @@ def test_passive_models_ota_catalog_package_and_dielectric():
 
 
 def test_thermal_packages_ota_new_and_override():
+    # TOLL-8 ships in the catalog. Use a synthetic family to exercise additions.
+    custom_fp = "Vendor_TESTPOWER-8_9.9x11.7mm"
+    base_toll = get_package_template("TOLL-8")
     with pytest.raises(KeyError):
-        get_package_template("TOLL-8")
-    assert match_package_template("Infineon_TOLL-8_9.9x11.7mm") is None
+        get_package_template("TESTPOWER-8")
+    assert match_package_template(custom_fp) is None
     base_sot223 = get_package_template("SOT-223")
 
     pack = {
@@ -424,8 +427,8 @@ def test_thermal_packages_ota_new_and_override():
         "domains": {
             "thermal_packages": {
                 "templates": {
-                    "TOLL-8": {
-                        "aliases": ["HSOF-8", "PG-HSOF-8"],
+                    "TESTPOWER-8": {
+                        "aliases": ["TESTLEADLESS-8", "PG-TESTLEADLESS-8"],
                         "theta_jb_c_per_w": 1.8,
                         "theta_jc_top_c_per_w": 18.0,
                         "theta_ja_ref_c_per_w": 35.0,
@@ -449,15 +452,17 @@ def test_thermal_packages_ota_new_and_override():
         },
     }
     with ota_pack_scope(pack):
-        toll = get_package_template("PG-HSOF-8")
-        assert toll.package_family == "TOLL-8"
-        assert toll.theta_jb_c_per_w == 1.8
-        assert match_package_template("Infineon_TOLL-8_9.9x11.7mm") == toll
+        added = get_package_template("PG-TESTLEADLESS-8")
+        assert added.package_family == "TESTPOWER-8"
+        assert added.theta_jb_c_per_w == 1.8
+        assert match_package_template(custom_fp) == added
+        assert match_package_template("Infineon_TOLL-8_9.9x11.7mm") == base_toll
         assert get_package_template("SOT-223").theta_jb_c_per_w == 12.5
         assert any(
-            t.package_family == "TOLL-8" for t in list_package_templates(has_exposed_pad=True)
+            t.package_family == "TESTPOWER-8" for t in list_package_templates(has_exposed_pad=True)
         )
 
+    assert match_package_template(custom_fp) is None
     assert get_package_template("SOT-223").theta_jb_c_per_w == base_sot223.theta_jb_c_per_w
 
 

@@ -234,10 +234,15 @@ def test_accelerated_shared_thermal_matches_tight_picard_with_nonlinear_boundari
         thermal_props=ThermalMaterialProps(use_temp_dependent_convection=True),
     )
     fast = solve_multirail_pdn(board, rails, **opts)
+    # Compare iteration counts at equal tolerance. The tighter Picard run below
+    # is an accuracy reference, not a benchmark for the cost of convergence.
+    unaccelerated = solve_multirail_pdn(board, rails, **opts, anderson_depth=0, spectral_steps=0)
     plain = solve_multirail_pdn(
         board, rails, **opts, tol_c=1e-5, anderson_depth=0, spectral_steps=0
     )
-    assert fast.converged and plain.converged and 2 <= fast.iterations <= 3 < plain.iterations
+    assert fast.converged and unaccelerated.converged and plain.converged
+    assert 2 <= fast.iterations < unaccelerated.iterations < plain.iterations
+    assert fast.coupling.trace[-2].max_delta_t_c > 0.01
     assert fast.coupling.trace[-1].max_delta_t_c <= 0.01
     assert 0 < fast.jacobian_spectral_radius < 1
     assert fast.coupling.spectral_probes <= 3
