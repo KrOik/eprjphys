@@ -16,7 +16,7 @@ from typing import Any
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.handle_store import HandleStoreError
-from eprjphys.mcp.middleware import McpToolError
+from eprjphys.mcp.middleware import McpToolError, get_current_tool_context
 from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
 from eprjphys.services.board_snapshot import (
@@ -416,7 +416,10 @@ def run_workbench_mirror(
         target_client_id=target_client_id,
         target_document_uuid=target_document_uuid,
     )
-    if reply.get("ok"):
+    if not reply.get("ok"):
+        return reply
+
+    def commit_mirror() -> dict[str, Any]:
         if not reply.get("board_token"):
             raise McpToolError(
                 "Panel returned no synchronized `board_token`.",
@@ -441,7 +444,11 @@ def run_workbench_mirror(
                     canonical_digest=_canonical_upload_digest(read_board_bytes(board_p)),
                 )
         return result
-    return reply
+
+    ctx = get_current_tool_context()
+    if ctx is not None and ctx.schedule_mirror_commit is not None:
+        return ctx.schedule_mirror_commit(commit_mirror)
+    return commit_mirror()
 
 
 def _workspace_token(

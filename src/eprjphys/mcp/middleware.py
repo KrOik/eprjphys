@@ -103,6 +103,7 @@ class ToolCallContext:
     cancel_event: threading.Event
     request_context: Any = None
     _loop_token: Any = None
+    schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None = None
 
     @property
     def is_cancelled(self) -> bool:
@@ -782,14 +783,25 @@ async def execute_tool_pipeline(
 
                         def _run_sync_in_scheduler() -> Any:
                             if scheduler is not None:
-                                return scheduler.run(
-                                    owner,
-                                    tool_name,
-                                    bound_fn,
-                                    meta.lane,
-                                    job_id=job_id,
-                                    cancel_event=cancel_event,
-                                )
+                                def dispatch(fn: Callable[[], Any]) -> Any:
+                                    return scheduler.run(
+                                        owner,
+                                        tool_name,
+                                        fn,
+                                        meta.lane,
+                                        job_id=job_id,
+                                        cancel_event=cancel_event,
+                                    )
+
+                                # A live mirror waits for the host's /inspect parse job.
+                                # Holding the write barrier here would block that very job.
+                                if (
+                                    tool_name == "eprjphys_workbench_sync"
+                                    and meta.needs_live_eda(args_dict)
+                                ):
+                                    call_ctx.schedule_mirror_commit = dispatch
+                                else:
+                                    return dispatch(bound_fn)
                             return bound_fn()
 
                         raw_output = await anyio.to_thread.run_sync(
