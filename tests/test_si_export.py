@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 
 from eprjphys.adapters import load_board
+from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.interface_profiles import GENERIC
 from eprjphys.core.touchstone import parse_touchstone
+from eprjphys.solvers.board_studies import run_study
 from eprjphys.solvers.si_channel import lane_scattering
 from eprjphys.solvers.si_export import export_bus, touchstone
 from eprjphys.solvers.si_route import build_lane
@@ -47,12 +49,26 @@ def test_external_through_and_cable():
     np.testing.assert_allclose(abs(actual[:, 1, 0]), abs(expected[:, 1, 0]) * 10 ** (-3 / 20))
 
 
+@pytest.mark.parametrize(
+    ("requested", "expected"), [(None, 45), (50, 50), (75, 75), (75.123456789, 75.123456789)]
+)
+def test_usb_reference_report_matches_touchstone(requested, expected):
+    config = {"nets": ["USB_D+_PA12", "USB_D-_PA11"], "points": 33, "f_max_hz": 1e9}
+    if requested is not None:
+        config["ref"] = requested
+    result = run_study(load_board(DEMO), PowerIntent(), "netlist", config=config)
+    assert result["reference_impedance_ohm"] == expected
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["zip_base64"]))) as archive:
+        for name in ("lane1/channel.s4p", "lane1/mixed.s4p"):
+            lines = archive.read(name).decode().splitlines()
+            header = next(line for line in lines if line.startswith("#"))
+            assert float(header.split()[-1]) == expected
+
+
 def test_series_resistance_parsing_and_missing_value_fallback():
     from dataclasses import replace
 
-    from eprjphys.core.intent import draft_power_intent_from_board
     from eprjphys.core.ir import Component
-    from eprjphys.solvers.board_studies import run_study
     from eprjphys.solvers.si_route import parse_series_resistance_ohm
 
     # Robust parsing from value & attributes (including IEC notation, omega, descriptions)

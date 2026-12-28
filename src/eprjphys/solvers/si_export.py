@@ -54,7 +54,7 @@ def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False
         lines.append(f"! Port[{i}] = {' '.join(name.splitlines())}")
     if version == "2.0":
         lines.append("[Version] 2.0")
-    lines.append(f"# Hz S RI R {ref:g}")
+    lines.append(f"# Hz S RI R {str(float(ref)).removesuffix('.0')}")
     if version == "2.0":
         lines.append(f"[Number of Ports] {n}")
         if n == 2:
@@ -480,6 +480,7 @@ def export_bus(
         files = output.namelist()
     return dict(
         files=files,
+        reference_impedance_ohm=float(ref),
         fidelity=metrics,
         zip_base64=base64.b64encode(
             embed_zip_watermark(

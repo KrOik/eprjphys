@@ -124,6 +124,13 @@ def test_native_sweep_compatibility_and_invalid_inputs():
             _integrity_sweep_config(config)
 
 
+@pytest.mark.parametrize("count", [1, 101.5, 3099])
+def test_panel_sweep_reports_point_count_range(count):
+    with pytest.raises(BridgeValidationError, match="n_points") as exc:
+        _integrity_sweep_config({"frequency_hz": [1000, 1250000], "n_points": count})
+    assert exc.value.user_message == "扫频频点数必须为 8 到 3098 之间的整数。"
+
+
 def test_impedance_uses_complete_rules_and_limits_only_response(tmp_path, board):
     cache = _ImpedanceCache(cache_dir=tmp_path / "cache")
     rules = dict(default_er=4.5, dp_target_ohm=90)
