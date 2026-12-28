@@ -926,16 +926,17 @@ def analyze(board, action, intent=None, config=None):
             area_mm2 = max(1.0, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
             n_cu = max(1, len(board.copper_layers()))
             if draft_preview:
-                # A coarse 0.5 mm grid disconnects common MCU neck-downs. Respect the
-                # explicit setting, and bound the automatic refinement on large boards.
+                # Resolve MCU neck-downs while bounding the draft grid on large boards.
                 dx = max(0.2, round(math.sqrt(area_mm2 * n_cu / 100_000.0), 3))
             elif (area_mm2 / (dx * dx)) * n_cu > 10_000.0:
                 dx = max(dx, round(math.sqrt(area_mm2 * n_cu / 10_000.0), 3))
     budget = current_performance_budget()
     grid_limit = budget.max_grid_cells if budget else 500_000
+    # Bias and AC must see the same physical copper. A centre-sampled mask can both
+    # erase a narrow pour connection and join opposite sides of a sub-cell clearance.
     while True:
         try:
-            grid = BoardDiscretization(board, dx, grid_limit)
+            grid = BoardDiscretization(board, dx, grid_limit, use_cut_cells=True)
             break
         except ValueError:
             if "dx_mm" in cfg or dx > 10.0:
@@ -955,7 +956,7 @@ def analyze(board, action, intent=None, config=None):
         if unresolved_copper and "dx_mm" not in cfg and dx > 0.1:
             fine_dx = 0.1 if draft else min(0.25, max(0.1, round(dx * 0.5, 4)))
             try:
-                fine_grid = BoardDiscretization(board, fine_dx, grid_limit)
+                fine_grid = BoardDiscretization(board, fine_dx, grid_limit, use_cut_cells=True)
                 fine_cfg = {**cfg, "dx_mm": fine_dx}
                 dc, fields, temp = _solve_bias(board, intent, fine_grid, fine_cfg, draft_preview)
                 warnings.append(f"初始网格未解析铜路，已从 {dx:g} mm 细化至 {fine_dx:g} mm。")

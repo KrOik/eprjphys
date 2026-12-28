@@ -8,13 +8,14 @@ from eprjphys.core.intent import (
     PhasePinSpec,
     PinGroup,
     PowerIntent,
+    PowerRailIntent,
     SeriesLinkIntent,
 )
 from eprjphys.core.intent import (
     RegulatorIntent as Reg,
 )
 from eprjphys.core.ir import BoardGeometry, Pad, StackupLayer, ThermalEdgeClamp, TraceSegment
-from eprjphys.solvers.power_tree import solve_power_tree
+from eprjphys.solvers.power_tree import solve_power_tree, tree_entries
 from eprjphys.solvers.thermal_25d import ThermalLayerSpec, ThermalMaterialProps, solve_thermal_25d
 
 
@@ -25,6 +26,49 @@ def make_board(lines):
         for j, (name, x) in enumerate(refs):
             board.pads.append(Pad(name, str(j + 1), net, "Top", x, 2 * y, 0.5, 0.5))
     return board
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "fixed_currents", "expected"),
+    [
+        (False, {}, {"AUX": 1 / 3}),
+        (True, {}, {"D": 2 / 3, "AUX": 1 / 3}),
+        (False, {"D.2": 0.02}, {"D": 0.02, "AUX": 0.49}),
+        (False, {"D": 0.03}, {"D": 0.03, "AUX": 0.97}),
+    ],
+)
+def test_legacy_rail_does_not_repeat_converter_input(confirmed, fixed_currents, expected):
+    board = make_board({"VIN": [("J", 0), ("D", 3), ("D", 3.5), ("AUX", 8)]})
+    intent = PowerIntent(
+        regulators=[Reg("J", "VIN", 5), Reg("D", "OUT", 3.3, "ldo", "VIN")],
+        loads=[Load("U", "OUT", 0.035)],
+        rails=[
+            PowerRailIntent(
+                "VIN",
+                5,
+                1.0,
+                ["J"],
+                ["D", "AUX"],
+                confirmed=confirmed,
+                sink_currents=fixed_currents,
+            )
+        ],
+    )
+    _, loads = tree_entries(board, intent)
+    assert {load.refdes: load.current_a for load in loads if load.net == "VIN"} == pytest.approx(
+        expected
+    )
+    assert [(load.refdes, load.current_a) for load in loads if load.net == "OUT"] == [("U", 0.035)]
+
+
+def test_legacy_rail_with_only_converter_input_needs_no_fixed_current():
+    intent = PowerIntent(
+        regulators=[Reg("J", "VIN", 5), Reg("D", "OUT", 3.3, "ldo", "VIN")],
+        loads=[Load("U", "OUT", 0.035)],
+        rails=[PowerRailIntent("VIN", 5, source_refs=["J"], load_refs=["D"])],
+    )
+    _, loads = tree_entries(make_board({"VIN": [("J", 0), ("D", 10)]}), intent)
+    assert [(load.refdes, load.net) for load in loads] == [("U", "OUT")]
 
 
 @pytest.mark.parametrize("isolated", [False, True])

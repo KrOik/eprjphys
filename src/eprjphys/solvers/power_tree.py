@@ -74,6 +74,7 @@ def tree_entries(board, intent, *, unconfirmed_current_a: float | None = None):
     regs = list(intent.regulators)
     loads = list(intent.loads)
     driven = {r.output_net for r in [*regs, *intent.series_links]}
+    converter_inputs = {(r.input_net, r.refdes) for r in regs if r.input_net and r.kind != "source"}
     for rail in intent.rails:
         # Inferred rails mirror the v0.2 tree for older screens. Its inputs are
         # already in the branch equations; injecting them again doubles the load.
@@ -92,6 +93,15 @@ def tree_entries(board, intent, *, unconfirmed_current_a: float | None = None):
                 )
             )
         if (rail.load_refs or rail.sink_currents) and not any(x.net == rail.net for x in loads):
+            if (
+                not rail.confirmed
+                and not rail.sink_currents
+                and all(
+                    (rail.net, ref.partition(".")[0]) in converter_inputs
+                    for ref in (*rail.load_refs, *rail.sink_weights)
+                )
+            ):
+                continue
             total_current_a = rail.max_current_a
             if (
                 total_current_a is None
@@ -111,6 +121,15 @@ def tree_entries(board, intent, *, unconfirmed_current_a: float | None = None):
             groups = defaultdict(list)
             for term in terms:
                 ref, pin = term.name.split(".", 1)
+                # Discard the converter's inferred share after distribution so it
+                # does not increase other loads on the same legacy rail.
+                if (
+                    not rail.confirmed
+                    and (rail.net, ref) in converter_inputs
+                    and ref not in rail.sink_currents
+                    and term.name not in rail.sink_currents
+                ):
+                    continue
                 groups[ref].append(PinGroup([pin], term.current_a))
             loads.extend(
                 LoadGroupIntent(
@@ -134,7 +153,7 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
     if not regs or not loads:
         raise ValueError("Power tree needs regulators and loads")
     if grid is None:
-        grid = BoardDiscretization(board, dx_mm)
+        grid = BoardDiscretization(board, dx_mm, use_cut_cells=True)
     else:
         grid.check_board(board)
         dx_mm = grid.dx_mm

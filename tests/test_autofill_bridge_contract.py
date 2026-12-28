@@ -579,6 +579,20 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
         )
         assert st_bad == 400
 
+        status, invalid_model = _http_json(
+            base_url,
+            "/api/v1/integrity",
+            payload={
+                "board_token": token,
+                "action": "hydrate",
+                "files": [{"name": "capacitor.zzz", "text": "unsupported"}],
+            },
+        )
+        assert status == 400
+        assert "capacitor.zzz" in invalid_model["user_message"]
+        assert "JSON/YAML 功率树、Touchstone 或 SPICE" in invalid_model["user_message"]
+        assert invalid_model["technical_detail"] == "Unsupported power intent input .zzz"
+
 
 # ---------------------------------------------------------------------------
 # Bug #4: _build_rails_payload includes suggested_current_a & provenance

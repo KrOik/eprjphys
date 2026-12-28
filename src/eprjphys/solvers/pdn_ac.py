@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from threading import RLock
 
 import numpy as np
+import shapely
 from scipy.sparse import bmat, coo_matrix, csc_matrix, csr_matrix, diags, vstack
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
@@ -82,7 +83,13 @@ def _get_ac_discretization(
                 return hit[1]
             except ValueError:
                 _AC_GRID_CACHE.pop(key, None)
-        ac_grid = BoardDiscretization(board, dx_mm=dx_mm)
+        # Coarsening changes the pitch, not the representation of narrow copper paths.
+        ac_grid = BoardDiscretization(
+            board,
+            dx_mm=dx_mm,
+            max_grid_cells=dc_grid.max_grid_cells,
+            use_cut_cells=dc_grid.use_cut_cells,
+        )
         _AC_GRID_CACHE[key] = (dc_grid, ac_grid)
         while len(_AC_GRID_CACHE) > 4:
             _AC_GRID_CACHE.popitem(last=False)
@@ -168,6 +175,28 @@ def _target_pad_self_radius_mm(region) -> float | None:
         return max(0.02, math.sqrt(float(geom.area) / math.pi) * math.exp(-0.25) * 1.0210)
     # Point terminal regularization floor (0.3 mm drill equivalent radius = 0.15 mm).
     return 0.15
+
+
+def _via_sheet_radius_mm(mesh, rc, x_mm, y_mm, radius_mm):
+    """Project a circular via land onto the sheet for the spreading correction.
+
+    A cut-cell stencil includes cells touched only by the rim. Counting each
+    as a full cell makes the effective radius jump as the grid pitch changes.
+    This projection does not change which nodes the barrel connects.
+    """
+    dx, dy = mesh.dx_mm, mesh.dy_mm
+    if not mesh.has_cut_cells or len(rc) == 1:
+        return effective_radius_mm(rc, dx, dy)
+    x = mesh.x_coords_mm[rc[:, 1]] - x_mm
+    y = mesh.y_coords_mm[rc[:, 0]] - y_mm
+    boxes = shapely.box(x - dx / 2, y - dy / 2, x + dx / 2, y + dy / 2)
+    land = shapely.Point(0, 0).buffer(radius_mm, quad_segs=16)
+    areas = shapely.area(shapely.intersection(boxes, land))
+    if not areas.sum():
+        return effective_radius_mm(rc, dx, dy)
+    # Remove coordinate roundoff so translated copies share the radius cache.
+    weights = np.round(areas / areas.sum(), 12)
+    return effective_radius_mm(rc, dx, dy, weights / weights.sum())
 
 
 def _has_surrounding_plane(mesh, layer_idx: int, x_mm: float, y_mm: float, inner_r_mm: float) -> bool:
@@ -525,7 +554,9 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                                 if opp_intact:
                                     in_cavity = True
                                     if own_rc is not None:
-                                        r_eff_cav = effective_radius_mm(own_rc, m.dx_mm, m.dy_mm)
+                                        r_eff_cav = _via_sheet_radius_mm(
+                                            m, own_rc, vx_mm, vy_mm, 0.5 * pad_mm
+                                        )
                                     else:
                                         r_eff_cav = antipad_r_mm
                                     if own_rc is not None and r_eff_cav > r_drill_mm:

@@ -14,6 +14,14 @@ from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
 
+class UnsupportedIntentFormatError(ValueError):
+    """An uploaded power tree or model uses an unsupported file extension."""
+
+    def __init__(self, filename: str, suffix: str) -> None:
+        super().__init__(f"Unsupported power intent input {suffix or '<none>'}")
+        self.filename = filename
+
+
 def hydrate(paths, base=None, trust_imported=False):
     files = []
     for p in map(Path, paths):
@@ -70,7 +78,7 @@ def hydrate_texts(files, base=None, trust_imported=False):
             )
             continue
         if suffix not in {".json", ".yaml", ".yml"}:
-            raise ValueError(f"Unsupported power intent input {suffix}")
+            raise UnsupportedIntentFormatError(path.name, suffix)
         incoming = json.loads(text) if suffix == ".json" else yaml.safe_load(text)
         if not isinstance(incoming, dict):
             raise ValueError("Expected a power tree object")
