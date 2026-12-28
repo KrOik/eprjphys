@@ -165,7 +165,7 @@
 
 | 菜单项 | 注册函数 ID | 作用 |
 | --- | --- | --- |
-| EprjPhys → 打开电热与回流预检面板 | `eprjphysWorkbenchReveal` | 打开主工作台 iframe 面板 |
+| EprjPhys → 打开面板 | `eprjphysWorkbenchReveal` | 打开主工作台 iframe 面板 |
 
 ### 2. 工作台导航结构
 

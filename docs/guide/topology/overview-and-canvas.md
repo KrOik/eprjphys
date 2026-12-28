@@ -15,7 +15,7 @@
 | 入口方式 | 路径 / 命令 | 说明 |
 | --- | --- | --- |
 | **扩展界面** | `左侧导航栏 → 拓扑` | 快捷键：`Alt+7`，打开独立全宽工作台 |
-| **顶部菜单** | `顶部菜单 → EprjPhys → 打开电热与回流预检面板` | 打开主面板后切换至「拓扑」导航项或按 `Alt+7` |
+| **顶部菜单** | `顶部菜单 → EprjPhys → 打开面板` | 打开主面板后切换至「拓扑」导航项或按 `Alt+7` |
 | **CLI 命令** | `eprjphys board topology <板文件> [--domain all\|power\|data\|clock] [--view devices\|rails\|clocks\|edges\|paths]` | 提取整板拓扑结构或按视图分页输出 |
 | **MCP 工具** | `eprjphys_board_topology` | 设置 `response_detail="full"` 可返回完整节点端口与网络目录 |
 | **HTTP 接口** | `POST /api/v1/topology/extract` | 支持传入 `board_token` 或 `eda_netlist` 网表数据 |
