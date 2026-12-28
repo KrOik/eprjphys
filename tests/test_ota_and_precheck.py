@@ -640,8 +640,18 @@ def test_build_eext_precheck_and_deterministic_build_stamp(tmp_path: Path) -> No
         assert "__EPRJPHYS_BUILD_STAMP__" not in dist_js
         assert stamp in iframe_html
         assert "__EPRJPHYS_BUILD_STAMP__" not in iframe_html
-        assert "task_module.js" in zf.namelist()
-        assert "hot_update.js" in zf.namelist()
+        # The CLI ships the scripts inline. Check definitions, not just callers,
+        # including the local name suffix used by the minifier.
+        for name, module, abi in (
+            ("task_module.js", "eprjphysTaskModule", "ABI_VERSION"),
+            ("hot_update.js", "eprjphysHotUpdate", "EXPECTED_ABI"),
+        ):
+            assert name not in zf.namelist()
+            assert re.search(
+                rf"\bvar\s+{module}\d*\s*=\s*\(\(\)\s*=>\s*\{{\s*"
+                rf"""["']use strict["'];\s*const\s+{abi}\s*=\s*1;""",
+                iframe_html,
+            )
 
     # Source file still retains placeholder token (not mutated on disk)
     assert "__EPRJPHYS_BUILD_STAMP__" in DIST_INDEX_JS.read_text(encoding="utf-8")

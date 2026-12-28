@@ -192,7 +192,8 @@ def test_ui_ux_bugfix_regressions() -> None:
     assert "const vcsBr = (state.vcs && state.vcs.initialized" in html_text
 
     # BUG-14: GND frequency subtitle sync, and virtual via drill unit/placeholder
-    assert "2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(fmaxMhz * 1e6)" in html_text
+    assert "const start = freqs?.length && freqs[0] > 0 ? EDS.frequency(freqs[0]) : 'DC'" in html_text
+    assert "2.5D R(f)+jωL+jωC · ' + start + '~' + EDS.frequency(fmaxMhz * 1e6)" in html_text
     assert "孔径(mm)" in html_text
 
     # BUG-03 & BUG-15: SI study preserves activeStudy on net change, shows technical_detail,

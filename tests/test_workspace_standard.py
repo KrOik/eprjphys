@@ -35,7 +35,6 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       state.filename = 'review.epro2';
       Object.assign(state.vcs,{commits,ledger,headCommit:commits.at(-1),repoRoot:'fixture',branch:'main',
         boardPath:'review.epro2',initialized:true,
-        diffData:{summary:{total_changes:1},ecn_items:[{id:'ecn1',action:'modified',type:'component',label:'U1',refdes:'U1'}]},
         ciReport:{target:'tapeout-signoff',status:'fail',exit_code:1,metrics:ledger.at(-1).metrics,
           stages:['S0','S1','S2','S3','S4','S5'].map((id,i)=>({id,status:i===4?'fail':'pass',executed:true})),
           findings:[{rule_id:'padcheck',stage:'S4',severity:'error',message:'焊盘净距不足',blocking:true}]},
@@ -43,16 +42,16 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       window.clearBoard=()=>{state.boardToken=null;state.autoAnalyzeOnLoad=false;};
       window.singleRevision=()=>{state.vcs.ledger=ledger.slice(-1);Router.refreshActive();};
       window.refreshPanel=()=>Router.refreshActive();
-      vcsRefreshAll=async()=>{};
+      window.runComparison=()=>vcsRunDiff({baseRef:commits.at(-2).commit_id,headRef:commits.at(-1).commit_id});
       window.checkRules = () => {
         state.boardSummary = {net_names:['VDD', 'GND'], component_refs:['U1']};
         openDesignRulesModal('mf_targets');
         return state.vcs.ciTarget;
       };
       window.checkManifest = async()=>{
-        const original = bridgeRequest;
+        const original = window.requestFixture;
         let payload;
-        bridgeRequest = async(path,method,body)=>{payload=body;return {ok:true};};
+        window.requestFixture = async(path,method,body)=>{payload=body;return {ok:true};};
         try {
           await vcsGenerateCiTemplates();
           return [
@@ -60,12 +59,17 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
             payload.project_name,
             payload.board_path,
           ];
-        } finally { bridgeRequest=original; state.vcs.ciTplOpen=false; }
+        } finally { window.requestFixture=original; state.vcs.ciTplOpen=false; }
       };
-      bridgeRequest=async()=>({ok:true});
+      window.requestFixture=async path=>path.endsWith('/diff')
+        ? {summary:{total_changes:1},ecn_items:[{id:'ecn1',action:'modified',type:'component',label:'U1',refdes:'U1'}]}
+        : {ok:true};
       AppStore.refresh();
     };
-    const body = html.replace('EngineController.init();','('+setup.toString()+')();');
+    const body = html
+      .replace('function createTransportModule() {', '$& bridgeRequest=(...args)=>window.requestFixture(...args);')
+      .replace('function createWorkspaceModule() {', '$& vcsRefreshAll=async()=>{};')
+      .replace('EngineController.init();','('+setup.toString()+')();');
     await page.route('**/*',r=>r.request().resourceType()==='document'
       ? r.fulfill({contentType:'text/html; charset=utf-8',body}) : r.abort());
     await page.goto('http://workbench.test/');
@@ -117,6 +121,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.equal(await page.locator('#mfNets option').first().getAttribute('value'),'VDD');
     await click('btnRulesCloseX');
     assert.deepEqual(errors,[]);
+    assert.equal((await page.evaluate(()=>runComparison())).summary.total_changes,1);
     await workspace('review');
     await visible('#wsRevMoveTol',false);
     await visible('.ws-rev-drawer-right .ws-rev-legend');
@@ -129,6 +134,8 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.evaluate(()=>refreshPanel());
     await visible('#wsRevMoveTol');
     await workspace('signoff');
+    await visible('.so-stage-grid',false);
+    await page.selectOption('#soTargetSelect','tapeout-signoff');
     await visible('.so-stage-grid');
     await visible('.so-guide-details[open] .so-flow-node');
     await page.click('.so-guide-details > summary');
@@ -280,6 +287,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.equal(await page.inputValue('#fltR1Val'),'39');
     await page.reload();
     await workspace('signoff');
+    await page.selectOption('#soTargetSelect','tapeout-signoff');
     await visible('#wbSignoff',false);
     await visible('.so-stage-grid');
     await visible('.so-guide-details[open] .so-flow-node');

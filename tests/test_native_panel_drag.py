@@ -13,7 +13,9 @@ HOST = """
   .lc_modal {position:fixed;top:0;left:0;display:flex}
   header {display:flex;justify-content:space-between;height:28px;user-select:none}
 </style>
-<canvas id="board" tabindex="0"></canvas>
+<!-- The SDK hide/show path is used when the PCB canvas is in its own frame.
+     An in-process canvas enables the separate native folding contract. -->
+<iframe id="board" style="border:0" srcdoc="<canvas tabindex='0'></canvas>"></iframe>
 <div class="lc_modal" data-render="react" id="iframe-test-eprjphys_main_panel" esc="true">
   <div id="panel_dialog_box" style="position:fixed;left:120px;top:60px">
     <div id="dialog" style="width:1080px;height:720px">
@@ -104,7 +106,7 @@ def test_native_drag_maximize_and_sdk_visibility_do_not_compete():
             content_type="text/html", body=panel if route.request.url.endswith("/panel") else HOST,
         ))
         page.goto("http://host.test/")
-        page.wait_for_function("document.querySelector('iframe').contentWindow.__EPRJPHYS_EDS__")
+        page.wait_for_function("document.querySelector('#content iframe').contentWindow.__EPRJPHYS_EDS__")
         box = page.locator("#panel_dialog_box")
         fold = page.locator("#fold")
         maximize = page.locator("#max")
@@ -112,7 +114,7 @@ def test_native_drag_maximize_and_sdk_visibility_do_not_compete():
         reveal = "edaEsbuildExportName.eprjphysWorkbenchReveal()"
         assert page.evaluate(reveal)
         assert fold.is_hidden()
-        back = page.frame_locator("iframe").locator("#btnReturnToPcb")
+        back = page.frame_locator("#content iframe").locator("#btnReturnToPcb")
 
         def round_trip():
             before = box.bounding_box()

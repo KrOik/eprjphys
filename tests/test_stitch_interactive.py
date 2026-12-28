@@ -174,12 +174,16 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     const errors = [];
     page.on('pageerror', e=>errors.push(String(e)));
     page.setDefaultTimeout(5000);
-    await page.setContent(html.replace('EngineController.init();', `
+    // Bind the transport fixture before the module exports its immutable API.
+    const fixture = html.replace('function createTransportModule() {',
+      '$& bridgeRequest = (...args) => window.requestFixture(...args);');
+    assert.notEqual(fixture, html);
+    await page.setContent(fixture.replace('EngineController.init();', `
       PhysicsPanel.setMode('advanced');
       state.boardToken = 'test';
       window.calls = [];
       PerformanceGuard.confirmBeforeSolve = async()=>({allowed:true,performanceMode:false});
-      bridgeRequest = async (path, method, data)=>{
+      window.requestFixture = async (path, method, data)=>{
         window.calls.push([path, data]);
         const base = {ok:true, board_token:'test'};
         if (path.endsWith('/plan')) return {...base, preview_id:'p1',
