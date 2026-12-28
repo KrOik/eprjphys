@@ -134,6 +134,11 @@ def test_progress_poll_order_cursor_eta_countdown_and_hud() -> None:
     assert.equal(formatEta(75000),'预计剩余 ~1 分 15 秒');
     assert.equal(formatEta(null),'正在估算剩余时间…');
     assert.equal(formatEta(0),'即将完成…');
+    assert.match(renderBarHtml({state:'running',percent:0,elapsed_ms:50,eta_ms:630}),/正在估算剩余时间/);
+    const overrun = renderBarHtml({state:'running',percent:28,elapsed_ms:52400,eta_ms:0});
+    assert.match(overrun,/已用时 52 秒/);
+    assert.doesNotMatch(overrun,/即将完成/);
+    assert.match(renderBarHtml({state:'running',percent:99.9,elapsed_ms:92000,eta_ms:1}),/99%/);
     const html = renderBarHtml({
       current_label_zh:'<img>',current_detail_zh:'第 3 轮',completed_items:1,total_items:3,
       stages:['done','running','pending'].map(state => ({state,label_zh:'<label>'})),
@@ -385,6 +390,7 @@ def test_rail_batches_render_immediately_rank_and_do_not_steal_tab() -> None:
     const railB={net:'B',health_level:'error',severity_score:3};
     const final={rails:[{...railB,rank:1},{...railA,rank:2}],ok:true};
     Object.assign(globalThis,{
+      DEFAULT_TOP_N:10, livePhysicsIntent:()=>null,
       severityBadgeHtml:s=>s,
       updateRailsTabBadge(){},
       switchRightTab(tab){state.activeRightTab=tab;renderRightPane();},
@@ -440,7 +446,7 @@ def test_gnd_via_button_recovers_cached_field_without_trial_sites() -> None:
     btn.addEventListener = (event,fn) => { if (event === 'click') click = fn; };
     GndWorkbench.bind();
     await click();
-    assert.match(messages.at(-1),/运行频域与噪声扫描/);
+    assert.match(messages.at(-1),/请先完成地回流扫描/);
     const calls = [];
     let sites = [[0,800,800,800]];
     global.bridgeRequest = async (path,method,payload) => {
@@ -554,7 +560,7 @@ def test_gnd_unordered_frequency_batches_pinned_cursor_and_terminal_waveform() -
         frame(2,'freq_batch',batch([20,30],[2,3]))]};
       if (n===2) {
         assert.match($('gndMeshInfo').textContent,/158 格/);
-        assert.match($('gndProgressiveBar').innerHTML,/频点扫描 2 \/ 4/);
+        assert.match($('gndProgressiveBar').innerHTML,/扫描中 · 已算 2 \/ 4 个频点/);
         assert.deepEqual(charts.gnd_transfer_z.xValues,[20,30]);
         assert.doesNotMatch($('railBadgeGndReturn').className||'',/pass/);
         assert.match($('gndKpiVictimNoise').outerHTML,/计算中/);

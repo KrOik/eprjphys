@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import {
   applyIntentResponseToState, buildIntentPayloadForSave, devicePowerOrigin,
-  getActiveBoundaryOverrides, mocks, PhysicsHeatmapOverlays, state, ThermalStudy,
+  getActiveBoundaryOverrides, mocks, PhysicsHeatmapOverlays, renderRoleEditor,
+  saveIntentToBridge, state, ThermalStudy,
 } from 'panel:thermal';
 import panel from '../iframe/src/html/physics_thermal.html?raw';
 import physics from '../iframe/src/html/ws_physics.html?raw';
@@ -20,7 +21,7 @@ const demo = [
   { ref: 'LDO1', value: 'ME6211', role: 'ldo', current_model: 'ldo', vin_v: 5, vout_v: 3.3, iq_a: 0.00004,
     estimated_dissipation_w: 0.007 },
 ].map(row => ({ ...row, operating_current_a: 0.004, auto_enable_heat: true, is_heat_candidate: true,
-  power_source: 'assumed_scenario', power_basis: '教学示例负载 4 mA', power_confidence: 'low' }));
+  status: { verification_status: 'unverified' }, power_source: 'assumed_scenario', power_basis: '教学示例负载 4 mA', power_confidence: 'low' }));
 
 function setup(token, devices = []) {
   document.body.innerHTML = panel + '<div id="edsApp"></div><input id="railSelect" value="3V3">' +
@@ -42,6 +43,59 @@ function setup(token, devices = []) {
   vi.stubGlobal('createThermalCanvas', () => ({ fit: vi.fn(), update: vi.fn() }));
   applyIntentResponseToState({ intent: { devices, rails: state.rails } });
 }
+
+test('manually ignored devices have a neutral group title and remain editable', () => {
+  setup('ignored-device');
+  document.body.innerHTML = physics;
+  el('#railSelect').innerHTML = '<option>3V3</option>';
+  const rail = { net: '3V3', nominal_voltage_v: 3.3, source_refs: ['REG1'], load_refs: ['U1', 'U2'] };
+  state.rails = [rail];
+  vi.stubGlobal('EDS', { currents: values => values.join(', ') });
+  applyIntentResponseToState({ source: 'file', intent: { rails: [rail] } }, '3V3');
+  renderRoleEditor();
+  el('.role-row:has(.active-sink) [data-role="ignore"]').click();
+  expect(el('.role-ignored-group summary').textContent).toBe('已忽略（1）');
+  expect(el('.role-ignored-group').textContent).not.toContain('不计入负载');
+  el('.role-ignored-group [data-role="sink"]').click();
+  expect(el('.role-ignored-group')).toBeNull();
+});
+
+test('invalid branch current survives a rail switch without replacing the saved fixed current', async () => {
+  setup('branch-current');
+  document.body.innerHTML = physics;
+  el('#railSelect').innerHTML = '<option>3V3</option><option>5V</option>';
+  const original = { net: '3V3', nominal_voltage_v: 3.3, source_refs: ['REG1'],
+    load_refs: ['U1'], sink_currents: { U1: 0.234 } };
+  const second = { net: '5V', nominal_voltage_v: 5, source_refs: ['J1'], load_refs: ['U2'] };
+  Object.assign(state, { rails: [original, second], boardReadVersion: 4, railSelectionVersion: 0 });
+  vi.stubGlobal('EDS', { currents: values => values.join(', ') });
+  const report = vi.fn();
+  vi.stubGlobal('showBanner', report);
+  vi.stubGlobal('invalidateBoardClientCache', vi.fn());
+  const request = vi.fn(async (_path, _method, body) => ({ intent: body.intent }));
+  vi.stubGlobal('bridgeRequest', request);
+  applyIntentResponseToState({ source: 'file', intent: { rails: [original, second] } }, '3V3');
+  renderRoleEditor();
+
+  edit('.role-curr', -0.1);
+  expect(el('.role-curr').getAttribute('aria-invalid')).toBe('true');
+  expect(buildIntentPayloadForSave().rails[0].sink_currents).toEqual({ U1: 0.234 });
+  el('#railSelect').value = '5V';
+  state.railSelectionVersion++;
+  renderRoleEditor();
+  await saveIntentToBridge();
+  expect(request).not.toHaveBeenCalled();
+  expect(report).toHaveBeenLastCalledWith(expect.stringContaining('「3V3」的 U1'), 'warn');
+
+  el('#railSelect').value = '3V3';
+  state.railSelectionVersion++;
+  renderRoleEditor();
+  expect(el('.role-curr').value).toBe('-0.1');
+  edit('.role-curr', '');
+  await saveIntentToBridge();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0][2].intent.rails[0]).not.toHaveProperty('sink_currents');
+});
 
 async function open(token, components, { layers = 2, devices = [] } = {}) {
   setup(token, devices);
@@ -96,6 +150,11 @@ test('demo and direct import select identical board sources without promoting ol
     expect(item).not.toHaveProperty('theta_jb_c_per_w');
   }
   expect(el('#thDevice').textContent).toContain('示例负载 4 mA');
+  expect(el('#thDevice').textContent.match(/假设工况/g)).toHaveLength(1);
+  expect(el('#thDevice').textContent).not.toMatch(/自动估算|验证[:：]未验证/);
+  expect(el('#thDevice').textContent).toContain('未验证');
+  expect(el('#thList').textContent.match(/待确认/g)).toHaveLength(2);
+  expect(el('#thMetrics').textContent).toContain('2 项估算未确认');
   expect(el('#thDevice').textContent).not.toContain('用户手动');
   expect(el('#thDevice').textContent).toContain('不可用');
   expect(el('#thTable').textContent).not.toContain('75.0 °C');

@@ -86,7 +86,8 @@ const groups = {
   'panel:thermal': {
     files: ['core_state', 'shell_chrome', 'intent_presets', 'physics_intent', 'physics_heatmap_overlays', 'physics_thermal'],
     exports: ['state', 'ThermalStudy', 'PhysicsHeatmapOverlays', 'devicePowerOrigin', 'applyIntentResponseToState',
-      'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip'],
+      'buildIntentPayloadForSave', 'getActiveBoundaryOverrides', 'renderConditionsChip',
+      'renderRoleEditor', 'saveIntentToBridge'],
     mocks: ['renderIntentDrawer', 'renderDevicePowerEditor'],
   },
   'panel:bridge': {
@@ -105,12 +106,14 @@ const groups = {
     exports: ['beginCanvasWrite', 'state'],
   },
   'panel:settings': {
-    files: ['core_state', 'bridge_client', 'shell_chrome'],
-    exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint'],
+    files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
+    exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
+      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
   },
   'panel:engine': {
     files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
-    exports: ['EngineController', 'handleCheckBridge', 'renderBuildTrustUi',
+    exports: ['EngineController', 'renderBuildTrustUi',
       'formatRunningEngineVersion', 'evaluateEngineUpgradeNeed', 'verifyBundledArchiveBuffer',
       'computeSha256Hex', 'state'],
   },
@@ -122,6 +125,35 @@ const groups = {
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
+  },
+  'panel:filter': {
+    files: ['core_state', 'filter_esd_calc', 'filter_workbench'],
+    exports: ['state', 'FilterEsdCalc', 'FilterWorkbench'],
+  },
+  'panel:canvas-engine': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
+    exports: ['PcbCanvasEngine'],
+  },
+  'panel:patching-audit': {
+    files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],
+    exports: ['state', 'resolveActiveElectricalInputs', 'normalizeJointCatalogPayload',
+      'handleWhatIfPrecheck', 'handleDcViaStudyPreview', 'handleJointSynthesisPreview',
+      'runPostPatchAutoRecheck', 'handleExportComparisonHtml', 'applyStitchPlan'],
+    private: ['computeStitchFreqHint'],
+  },
+  'panel:silkscreen-audit': {
+    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'eprjphysTaskModule', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
+  },
+  'panel:review-audit': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+  },
+  'panel:task-runtime': {
+    files: ['core_state', 'bridge_client', 'task_runtime'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
 };
 

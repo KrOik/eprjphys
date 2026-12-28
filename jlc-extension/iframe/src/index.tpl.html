@@ -97,7 +97,8 @@
     return {
       warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
       syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
-      confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
+      confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
+      copyTextToClipboard, prepareWatermarkedDownload,
       MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
@@ -110,7 +111,8 @@
   const {
     warnedRemoteAutoUploadOrigins, clearEngineBoardState, syncDaemonLogHint,
     syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
-    confirmAndApplyBridgeUrl, copyTextToClipboard, prepareWatermarkedDownload,
+    confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
+    copyTextToClipboard, prepareWatermarkedDownload,
     MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
@@ -128,10 +130,11 @@
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
+      vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+      collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
-      handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
+      resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
     };
   }
   const {
@@ -139,10 +142,11 @@
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsExportVisualDiffHtml, collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
+    vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+    collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
-    handleSettingsCheckBridge, closeConnectDrawer, bindShellChrome
+    resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -199,7 +203,7 @@
       renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
       clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
       switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
-      beginCanvasWrite, handleCheckBridge, getNetLayerProfile, renderRailQuickBar,
+      beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
       focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
       canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
       scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
@@ -219,7 +223,7 @@
     renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
     clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
     switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
-    beginCanvasWrite, handleCheckBridge, getNetLayerProfile, renderRailQuickBar,
+    beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
     focusRailPrimaryLayer, selectPhysicsRail, resetBoardAnalysisState, sameCanvas,
     canvasSignature, markCanvasDirty, readCanvasSignature, verifyCanvasBeforeWrite,
     scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
@@ -367,6 +371,7 @@
   } = createFiltersModule();
 
   function createAboutModule() {
+@@include js/about_modal.js
 @@include js/about_geometry_utils.js
 @@include js/about_export_3d_io.js
 @@include js/about_export_3d_step.js

@@ -297,11 +297,15 @@
 }
 .pi-study .pi-results-stale .pi-section { border-color:var(--verdict-warn-border); }
 .pi-study .pi-results-stale :is(.pi-nums,.pi-section canvas,.pi-section svg) { opacity:.78; }
+.pi-dialog .pi-subtable-notice {
+  position:sticky; top:0; z-index:2;
+  box-shadow:0 0 0 1px var(--bg-dialog);
+}
 .pi-study .pi-subtable-notice {
   display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-1);
   margin-bottom:var(--sp-2); padding:var(--sp-1) var(--sp-2);
   font-size:var(--fs-meta); color:var(--verdict-warn-fg);
-  background:var(--verdict-warn-bg); border:1px solid var(--verdict-warn-border);
+  background:linear-gradient(var(--verdict-warn-bg),var(--verdict-warn-bg)),var(--bg-dialog); border:1px solid var(--verdict-warn-border);
   border-radius:var(--radius); white-space:normal;
 }
 

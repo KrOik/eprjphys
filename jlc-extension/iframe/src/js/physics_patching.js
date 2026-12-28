@@ -89,11 +89,11 @@
     },
     OUTSIDE_GROUND: {
       reason: '信号换层过孔超出参考地平面铺铜边界，无法就近布置回流地孔',
-      remedy: '建议扩大相邻参考层的 GND 铺铜覆盖范围后再重新规划',
+      remedy: '建议扩大相邻参考层的 GND 铺铜范围后重新规划',
     },
     outside_ground: {
       reason: '信号换层过孔超出参考地平面铺铜边界，无法就近布置回流地孔',
-      remedy: '建议扩大相邻参考层的 GND 铺铜覆盖范围后再重新规划',
+      remedy: '建议扩大相邻参考层的 GND 铺铜范围后重新规划',
     },
     no_common_return_site: {
       reason: '信号换层过孔周边回流搜索半径内未找到同时连通各参考地层且满足净空的共用回流孔位',
@@ -113,11 +113,11 @@
     },
     missing_coordinates: {
       reason: '缺少有效坐标参数',
-      remedy: '请重新同步板卡并重新生成规划方案',
+      remedy: '同步 PCB 后重新规划',
     },
     unknown_via_layer: {
       reason: '过孔起止铜层与当前层叠不匹配',
-      remedy: '请重新同步当前 PCB 层叠信息后再规划',
+      remedy: '同步 PCB 层叠后重新规划',
     },
     invalid_via_size: {
       reason: '过孔焊盘外径或钻孔尺寸不满足最小环宽约束',
@@ -321,7 +321,8 @@
   function formatWhatIfModelScopeText(compObj) {
     const sc = compObj && compObj.model_scope;
     if (sc && typeof sc === 'object' && sc.scope_note_zh) {
-      return String(sc.scope_note_zh);
+      return String(sc.scope_note_zh).replace(/^求解范围：/, '')
+        .replace(/^已连通主铜区全量重算（已自动跳过未连通孤立焊盘 (.+)）。$/, '已连通主铜区全量重算。跳过孤立焊盘 $1。');
     }
     const skipped = (sc && Array.isArray(sc.skipped_sinks_display_zh) && sc.skipped_sinks_display_zh.length)
       ? sc.skipped_sinks_display_zh
@@ -331,9 +332,10 @@
           ? compObj.trial_conditions.skipped_sinks
           : []));
     if (skipped.length > 0) {
-      return '求解范围：已连通主铜区全量重算（已自动跳过未连通孤立焊盘 ' + skipped.slice(0, 4).join('、') + '，仅评估已导通主回路）。';
+      const more = skipped.length > 4 ? ' 等 ' + skipped.length + ' 个焊盘' : '';
+      return '已连通主铜区全量重算。跳过孤立焊盘 ' + skipped.slice(0, 4).join('、') + more + '，仅评估已导通主回路。';
     }
-    return '求解范围：已连通主铜区全量重算（改板前后网格重建，自动忽略孤立未连焊盘）。';
+    return '已连通主铜区全量重算。改板前后重建网格，忽略孤立焊盘。';
   }
 
   function buildDcPreviewFailureRecord(err, net, priorWhatIf) {
@@ -651,7 +653,7 @@
           if (headEl) {
             const scopeHtml =
               '<div class="whatif-scope-bar" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
-                '<span class="badge info">先试算范围：已连通主铜区全量重算</span>' +
+                '<span class="badge info">先试算</span>' +
                 '<span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + escapeHtml(scopeText) + '</span>' +
               '</div>';
             headEl.insertAdjacentHTML('afterend', scopeHtml);
@@ -697,7 +699,7 @@
             '</div>';
           const scopeBarHtml =
             '<div class="whatif-scope-bar" style="margin-top:4px;font-size:var(--fs-meta);color:var(--text-secondary);display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
-              '<span class="badge info">先试算范围：已连通主铜区全量重算</span>' +
+              '<span class="badge info">先试算</span>' +
               '<span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + escapeHtml(scopeText) + '</span>' +
             '</div>';
           const noteHtml = (localInfo && localInfo.diagnostic_note_zh)
@@ -1124,7 +1126,7 @@
   }
 
   async function handleWhatIfPrecheck() {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.whatIfRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再进行虚拟试算。', 'warn');
@@ -1261,7 +1263,7 @@
   }
 
   async function handleDcViaStudyPreview(customVias) {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.dcViaStudyRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再预览压降。', 'warn');
@@ -1386,7 +1388,7 @@
   }
 
   async function handleJointSynthesisPreview() {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.jointSynthesisRunning) return;
     if (!state.boardToken || !state.analysis) {
       showBanner('请先完成一次电源检查，再运行联合预算寻优。', 'warn');
@@ -1818,7 +1820,7 @@
   async function handleExportComparisonHtml() {
     if (state.exportingReport) return;
     if (!state.boardToken && !state.comparisonResult) {
-      showBanner('请先完成分析或改板复检后再导出离线对比报告。', 'warn');
+      showBanner('完成分析或改板复检后可导出对比报告。', 'warn');
       return;
     }
     const comp = state.comparisonResult || null;
@@ -1870,7 +1872,7 @@
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
-      showBanner('离线单文件对比报告已导出：' + filename + '（零外链依赖，可双击离线打开）。', 'ok');
+      showBanner('已导出离线对比报告 · ' + filename, 'ok');
     } catch (err) {
       showErrorBanner(err, '导出离线对比报告失败');
     } finally {
@@ -2006,7 +2008,7 @@
       applyBtn.onclick = () => {
         if (mhzEl && mhzEl.dataset.edited !== 'true') mhzEl.value = String(hint.fMaxMhz);
         if (riseEl && riseEl.dataset.edited !== 'true') riseEl.value = String(hint.riseNs);
-        invalidateStitchPreview('已填入智能频率与上升沿建议，请重新规划。', 'all');
+        invalidateStitchPreview('已填入建议值，请重新规划。', 'all');
       };
     }
   }
@@ -2129,7 +2131,7 @@
     ++state.stitchVersion;
     state.stitchRun?.controller.abort();
     if (state.stitchPlan || state.stitchReport) {
-      $('stitchStatus').textContent = message || '⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。';
+      $('stitchStatus').textContent = message || '⚠ 画布已变更，当前为上次结果。同步 PCB 后重新规划。';
     }
     syncStitchActions();
     scheduleHeatmapRender();
@@ -2231,11 +2233,11 @@
       if (!current()) return;
       const queued = p.state === 'queued';
       ProgressiveRunner.paint(bar,p,{onCancel:cancel,
-        label:queued?'等待引擎调度':p.current_label_zh || labels[action],
+        label:queued ? labels[action]+' · 排队中' : p.current_label_zh || '正在'+labels[action]+'…',
         count:'已用 '+Math.floor((p.elapsed_ms || 0)/1000)+' 秒', indeterminate:queued});
     };
     try {
-      $('stitchStatus').textContent = labels[action]+' · 计算中…';
+      $('stitchStatus').textContent = '';
       progress({state:'queued'});
       if (action !== 'evaluate') EpTelemetry.track('extension.stitch_'+action,{steps_count:steps.length});
       const data = await ProgressiveRunner.run({endpoint:'/api/v1/stitch/'+action,
@@ -2272,7 +2274,7 @@
     if (!plan?.patch_count || !identity || state.stitchRun || state.txRunning || !canLocateBoardInEda()) return;
     const token = state.boardToken;
     const current = ()=>plan===state.stitchPlan && token===state.boardToken && plan.board_token===token;
-    if (!current() || state.boardDirty) return showBanner('PCB 已变化，请同步并重新预览。','warn');
+    if (!current() || state.boardDirty) return showBanner('PCB 已变更，请同步后重新规划。','warn');
     EpTelemetry.track('extension.stitch_apply',{patches_count:plan.patch_count});
     const net = state.analysis?.summary?.net || $('railSelect').value;
     const elec = resolveActiveElectricalInputs(net);
@@ -2353,7 +2355,7 @@
     });
     $('btnStitchAll').onclick=()=>{
       /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-stitch-step]')).forEach(c=>c.checked=true);
-      invalidateStitchPreview('已选中四步，请点击规划。','plan');
+      invalidateStitchPreview('已全选，点击「规划选中步骤」。','plan');
     };
     $('btnStitchScan').onclick=()=>runStitchPreview('coverage');
     $('btnStitchPlan').onclick=()=>runStitchPreview('plan');

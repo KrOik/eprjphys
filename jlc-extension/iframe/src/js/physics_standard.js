@@ -287,14 +287,13 @@
       const host = $('stdVerdict');
       const g = groups[0];
       if (!s || state.analysisProgress) {
-        host.textContent = state.analysisProgress?.stopped ? '检查中断 · 仅有部分结果' : s ? '正在补全检查结果…' : '等待检查';
+        host.textContent = state.analysisProgress?.stopped ? '检查中断 · 仅有部分结果' : s ? '正在补全检查结果…' : state.analysisProgress || state.analysisRun ? '正在检查…' : '检查结果';
         return;
       }
       const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
       const boardStale = state.boardDirty ? '画布已变更 · 上次结果' : null;
       const staleReason = boardStale || paramStale;
-      const staleChip = (staleReason ? badge(staleReason, 'warn') : '') +
-        (s.precheck?.trial_label_zh ? badge(s.precheck.trial_label_zh, 'warn') : '');
+      const staleChip = s.precheck?.trial_label_zh ? badge(s.precheck.trial_label_zh, 'warn') : '';
       const env = s.safe_current_envelope;
       if (env?.summary_zh && ['exceeds', 'allocation_sensitive'].includes(env.decision)) {
         const failed = env.decision === 'exceeds';
@@ -345,7 +344,7 @@
       sync();
       verdict(state.analysis ? grouped(state.analysis) : []);
     }
-    function renderResults(body) {
+    function renderResults(body, loopSummary = '') {
       if (!standard()) return false;
       const a = state.analysis;
       const s = a.summary || {};
@@ -373,7 +372,8 @@
           `<td>${badge(g.count,g.error?'err':'warn')}</td>${td(g.msg)}<td>${button(action,'')}</td></tr>`;
       }).join('');
       const comparison = state.comparisonResult ? button('改板前后对比','data-go-patches') : '';
-      body.innerHTML = (comparison ? row(comparison) : '') +
+      body.innerHTML = (loopSummary ? '<div class="list-meta-bar"><span>' + loopSummary + '</span></div>' : '') +
+        (comparison ? row(comparison) : '') +
         (html ? '<table><thead><tr><th>检查项</th><th>检查范围</th><th>条数</th><th>主要发现</th><th>操作</th></tr></thead><tbody>'+html+'</tbody></table>' :
           EDS.EmptyState({description:s.overall_summary || '没有待显示的问题。'}));
       body.querySelector('[data-go-patches]')?.addEventListener('click',()=>choose('patches'));

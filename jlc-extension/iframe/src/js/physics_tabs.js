@@ -310,6 +310,45 @@
     EDS.annotateTerms?.(body);
   }
 
+  function renderLoopDropSummary(analysis) {
+    const summary = analysis.summary || {};
+    const parts = [];
+    if (analysis.loop_ir && typeof analysis.loop_ir === 'object') {
+      const li = analysis.loop_ir;
+      // Global maxima may occur at different locations. Only display a
+      // breakdown when both drops belong to the same load.
+      const load = li.component_drops?.find(c => c.refdes === li.worst_component_refdes);
+      const total = li.loop_drop_mv ?? summary.loop_drop_mv;
+      if (li.gnd_return_open || total == null || !Number.isFinite(Number(total))) {
+        parts.push('<span class="badge warn">地回路未求解</span> 请检查回流网络及端子连接。');
+      } else if (load) {
+        parts.push(
+          '<span class="badge info">含地回路压降</span> 最差器件 ' + escapeHtml(load.refdes) +
+          ' · 电源 ' + fmtNum(load.power_drop_mv, 3) + ' mV · 地弹 ' + fmtNum(load.gnd_bounce_mv, 3) +
+          ' mV · 回路总压降 <strong>' + fmtNum(load.loop_drop_mv, 3) + ' mV</strong>' +
+          (load.effective_supply_v != null ? ' · 有效供电 ' + fmtNum(load.effective_supply_v, 4) + ' V' : '') +
+          (load.gnd_return_matched === false || li.ground_return_estimated ? '（含估算回流端）' : '')
+        );
+        if (li.thermal_feedback) {
+          parts.push(' · 供电铜损 ' + fmtNum(li.supply_joule_power_w * 1000, 3) +
+            ' mW · 回流铜损 ' + fmtNum(li.ground_joule_power_w * 1000, 3) +
+            ' mW · 合计 ' + fmtNum(li.total_loop_joule_power_w * 1000, 3) + ' mW');
+        }
+      } else {
+        const estimate = li.drop_basis === 'separate_maxima' || li.degraded_reason;
+        parts.push('<span class="badge info">含地回路压降</span> ' +
+          (estimate ? '电源与地各自峰值之和（估算）' : '回路总压降') +
+          ' <strong>' + fmtNum(total, 3) + ' mV</strong>');
+      }
+    } else if (summary.loop_drop_mv != null && Number.isFinite(Number(summary.loop_drop_mv))) {
+      parts.push(
+        '<span class="badge info">含地回路压降</span> 回路总压降 <strong>' +
+        fmtNum(summary.loop_drop_mv, 3) + ' mV</strong>'
+      );
+    }
+    return parts.join('');
+  }
+
   function renderRightPaneContent(body) {
     body._disposeSplits?.();
     EDS.bindResultHover?.(body);
@@ -355,7 +394,8 @@
       renderImpedanceTab(body);
       return;
     }
-    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.renderResults(body)) return;
+    const loopSummary = state.activeRightTab === 'overview' ? renderLoopDropSummary(state.analysis) : '';
+    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.renderResults(body, loopSummary)) return;
 
     const tab = state.activeRightTab;
     const summary = state.analysis.summary || {};
@@ -414,22 +454,7 @@
         : '';
 
       const p3Parts = [];
-      if (state.analysis.loop_ir && typeof state.analysis.loop_ir === 'object') {
-        const li = state.analysis.loop_ir;
-        const worstRef = li.worst_component_refdes ? ' · 最差器件 ' + li.worst_component_refdes : '';
-        p3Parts.push(
-          '<span class="badge info">含地回路压降</span> ' +
-          '电源 ' + fmtNum(li.power_drop_mv != null ? li.power_drop_mv : summary.power_drop_mv, 1) + ' mV + 地弹 ' +
-          fmtNum(li.gnd_bounce_mv != null ? li.gnd_bounce_mv : summary.gnd_bounce_mv, 1) + ' mV = 回路总压降 <strong>' +
-          fmtNum(li.loop_drop_mv != null ? li.loop_drop_mv : summary.loop_drop_mv, 1) + ' mV</strong>' + escapeHtml(worstRef)
-        );
-      } else if (summary.loop_drop_mv != null && Number.isFinite(Number(summary.loop_drop_mv))) {
-        p3Parts.push(
-          '<span class="badge info">含地回路压降</span> 回路总压降 <strong>' +
-          fmtNum(summary.loop_drop_mv, 1) + ' mV</strong>' +
-          (summary.gnd_bounce_mv != null ? '（地弹 ' + fmtNum(summary.gnd_bounce_mv, 1) + ' mV）' : '')
-        );
-      }
+      if (loopSummary) p3Parts.push(loopSummary);
       if (state.analysis.roi_refinement && typeof state.analysis.roi_refinement === 'object') {
         const rr = state.analysis.roi_refinement;
         const isCoupled = rr.bc_mode === 'schur' || rr.coupled_sink_drop_mv != null;
@@ -820,7 +845,7 @@
 
       body.innerHTML =
         metaBar +
-        '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>状态</th><th>过孔</th><th>电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>状态</th><th>过孔</th><th title="电流取层间分段净流的最大幅值。铜损按各支路分别计算再求和，反向支路也会发热。">电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
         rows.map((v, i) => {
           const viaEnt = viaEntityAt(i);
           const targetId = viaEnt ? viaEnt.id : ('via_' + (v.via_id || (i + 1)));

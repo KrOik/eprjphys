@@ -348,6 +348,19 @@
 }
 .jlc-rules-priority-accent { color: var(--verdict-warn-fg); }
 
+.jlc-rules-config-error {
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--verdict-fail-fg);
+  background: var(--verdict-fail-bg);
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.jlc-rules-cell-input[aria-invalid="true"] {
+  outline: 1px solid var(--verdict-fail);
+  border-color: var(--verdict-fail);
+}
+
 .jlc-rules-foot {
   display: flex;
   align-items: center;

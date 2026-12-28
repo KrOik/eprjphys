@@ -407,7 +407,7 @@
       const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
       return '<div class="wsv-alert" role="alert" id="wsvEditorPendingAlert">' +
         '<div class="wsv-alert-head">' +
-          '<strong>工作区已恢复，待同步至当前 EDA 画布</strong>' +
+          '<strong>工作区已恢复' + (headCid ? '（' + escapeHtml(shortSha(headCid)) + '）' : '') + '，待同步至当前 EDA 画布</strong>' +
           (headCid
             ? '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                 '<button type="button" class="btn btn-xs btn-primary" id="btnWsvResumeEditorSync"' + (busy ? ' disabled' : '') + '>' +
@@ -417,7 +417,7 @@
               '</div>'
             : '') +
         '</div>' +
-        '<div>历史版本已写入托管工作区' + (headCid ? ('（' + escapeHtml(shortSha(headCid)) + '）') : '') + '，请点击「继续同步到编辑器」将其应用到当前打开的 PCB 画布；若画布有未提交修改导致同步被拦截，可点击「强制覆盖画布」。</div>' +
+        '<div>请先备份画布上未提交的修改，强制覆盖会丢失这些修改。</div>' +
       '</div>';
     }
 
@@ -581,12 +581,9 @@
           const isSel = sel && sel.ws === 'versions' && sel.kind === 'workdir';
           const editorPending = Boolean(v.editorPending);
           const showDirty = r.isDirty || editorPending;
-          const statusLbl = editorPending ? '待同步至画布' : (r.isDirty ? '未提交改动' : '与 HEAD 一致');
+          const statusLbl = editorPending ? '待同步至画布' : (r.isDirty ? '未提交改动' : '与当前提交一致');
           const boardLbl = ctx.board.displayName || '当前板卡';
           const revLabel = formatWorkdirRevLabel(ctx, showDirty);
-          const metaText = editorPending
-            ? '托管工作区已恢复至最新提交，当前 EDA 画布尚未同步；请点击上方「继续同步到编辑器」或「强制覆盖画布」'
-            : (r.isDirty ? '在上方输入提交说明并点击「提交版本 (Commit)」即可保存当前改动' : '当前设计文件与最新提交一致');
           return '<div class="wsv-row is-workdir' + (showDirty ? ' is-dirty' : '') + (isSel ? ' selected' : '') + '" data-row-kind="workdir" tabindex="0" role="button">' +
             '<div class="wsv-row-top">' +
               (showDirty
@@ -594,9 +591,7 @@
                 : '<span class="wsv-pill mono">' + escapeHtml(revLabel) + '</span>') +
               '<span class="wsv-row-msg"' + (showDirty ? '' : ' title="HEAD：当前分支检出的最新提交版本"') + '>' + escapeHtml(boardLbl + ' · ' + statusLbl) + '</span>' +
             '</div>' +
-            '<div class="wsv-row-meta">' +
-              '<span>' + escapeHtml(metaText) + '</span>' +
-            '</div>' +
+            (r.isDirty && !editorPending ? '<div class="wsv-row-meta"><span>在上方填写提交说明后，点击「提交版本 (Commit)」。</span></div>' : '') +
           '</div>';
         }
 
@@ -864,7 +859,7 @@
       const isConflict = Boolean(ctx.lock && ctx.lock.status === 'conflict');
       const statusBadge = editorPending
         ? '<span class="badge warn">待同步至 EDA 画布</span>'
-        : (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok" title="HEAD：当前分支检出的最新提交版本">与 HEAD 一致</span>');
+        : (isDirty ? '<span class="badge warn">有未提交改动</span>' : '<span class="badge ok" title="HEAD：当前分支检出的最新提交版本">与当前提交一致</span>');
       const bodyHtml =
         '<dl class="eds-ins-kv">' +
           '<dt>当前板卡</dt><dd>' + escapeHtml(boardName) + '</dd>' +

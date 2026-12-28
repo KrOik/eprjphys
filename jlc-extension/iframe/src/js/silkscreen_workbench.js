@@ -12,6 +12,8 @@
       1: '顶层铜皮 (L1)',
       2: '底层铜皮 (L2)',
     };
+    const MIN_HEIGHT_MM = 1;
+    const MAX_HEIGHT_MM = 200;
 
     const ALLOWED_COMPLIANCE_HOSTS = new Set([
       'commons.wikimedia.org',
@@ -96,7 +98,7 @@
       xMm: 0,
       yMm: 0,
       busy: false,
-      history: [], // [{ primitiveId, label, layerId, xMm, yMm, widthMm, heightMm }]
+      history: [], // [{ primitiveId, board, label, layerId, xMm, yMm, widthMm, heightMm }]
       lastComposed: null,
       uidSeq: 1,
     };
@@ -464,32 +466,28 @@
 
     function getOverlayDimsMm() {
       if (sState.mode === 'custom') {
-        return {
-          wMm: Number.isFinite(sState.widthMm) && sState.widthMm > 0 ? sState.widthMm : sState.heightMm,
-          hMm: Number.isFinite(sState.heightMm) && sState.heightMm > 0 ? sState.heightMm : 6,
-        };
+        if (!sState.customResult) return { wMm: 0, hMm: 0 };
+        return { wMm: sState.widthMm, hMm: sState.heightMm };
       }
-      const w = Number.isFinite(sState.composedWidthMm) && sState.composedWidthMm > 0
-        ? sState.composedWidthMm
-        : (sState.lastComposed && sState.lastComposed.widthMm) || sState.widthMm || sState.heightMm;
-      const h = Number.isFinite(sState.composedHeightMm) && sState.composedHeightMm > 0
-        ? sState.composedHeightMm
-        : (sState.lastComposed && sState.lastComposed.heightMm) || sState.heightMm || 6;
-      return { wMm: Number(w) || 6, hMm: Number(h) || 6 };
+      if (!sState.lastComposed) return { wMm: 0, hMm: 0 };
+      return { wMm: sState.composedWidthMm, hMm: sState.composedHeightMm };
     }
 
     function applyAnchorCoords() {
       if (sState.anchor === 'manual') return;
       const b = getBoardBoundsMm();
-      const dims = getOverlayDimsMm();
-      const w = dims.wMm;
-      const h = dims.hMm;
       if (sState.anchor === 'center') {
         sState.xMm = Number(((b.minX + b.maxX) / 2).toFixed(2));
         sState.yMm = Number(((b.minY + b.maxY) / 2).toFixed(2));
       } else if (sState.anchor === 'br_3mm') {
-        sState.xMm = Number(Math.max(b.minX + 3, b.maxX - 3 - w / 2).toFixed(2));
-        sState.yMm = Number(Math.max(b.minY + 3, b.minY + 3 + h / 2).toFixed(2));
+        const { wMm, hMm } = getOverlayDimsMm();
+        const rad = sState.rotation * Math.PI / 180;
+        const cos = Math.abs(Math.cos(rad));
+        const sin = Math.abs(Math.sin(rad));
+        const halfW = (wMm * cos + hMm * sin) / 2;
+        const halfH = (wMm * sin + hMm * cos) / 2;
+        sState.xMm = Number(Math.max(b.minX + 3, b.maxX - 3 - halfW).toFixed(2));
+        sState.yMm = Number((b.minY + 3 + halfH).toFixed(2));
       }
       if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
       if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
@@ -716,6 +714,16 @@
       }).join('');
     }
 
+    function isSilkInk(data, offset, whiteBg, cutoff) {
+      if (data[offset + 3] < 16) return false;
+      const lum = Math.round(0.299 * data[offset] + 0.587 * data[offset + 1] + 0.114 * data[offset + 2]);
+      return whiteBg ? lum <= cutoff : lum >= 255 - cutoff;
+    }
+
+    function silkInkCutoff(tolerance) {
+      return Math.round((1 - tolerance) * 255);
+    }
+
     function binarizeToCompareCanvas(srcCanvas, targetCanvas, opts) {
       if (!srcCanvas || !targetCanvas) return;
       const w = srcCanvas.width || 0;
@@ -731,8 +739,7 @@
       const sd = src.data;
       const od = out.data;
       const isCustom = Boolean(opts && opts.isCustom);
-      const tol = isCustom ? Math.max(0, Math.min(1, Number(sState.vecParams.tolerance))) : 0.4;
-      const cutoff = Math.round((1 - tol) * 255);
+      const cutoff = silkInkCutoff(isCustom ? sState.vecParams.tolerance : 0.4);
       const whiteBg = isCustom ? Boolean(sState.vecParams.whiteAsBackground) : true;
       const lightInk = sState.maskTheme !== 'white';
       const binBox = $('silkCompareBinBox');
@@ -747,17 +754,7 @@
       const inkB = isEnig ? 92 : (lightInk ? 252 : 24);
 
       for (let i = 0; i < sd.length; i += 4) {
-        const a = sd[i + 3];
-        const lum = Math.round(0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2]);
-        let isInk;
-        if (a < 16) {
-          isInk = false;
-        } else if (whiteBg) {
-          isInk = lum <= cutoff;
-        } else {
-          isInk = lum >= (255 - cutoff);
-        }
-        if (isInk) {
+        if (isSilkInk(sd, i, whiteBg, cutoff)) {
           od[i] = inkR;
           od[i + 1] = inkG;
           od[i + 2] = inkB;
@@ -976,10 +973,9 @@
       const cg = m ? Number(m[2]) : 224;
       const cb = m ? Number(m[3]) : 96;
       const whiteBg = Boolean(sState.vecParams.whiteAsBackground);
+      const cutoff = silkInkCutoff(sState.vecParams.tolerance);
       for (let i = 0; i < sd.length; i += 4) {
-        const lum = 0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2];
-        const isInk = whiteBg ? lum < 128 : lum >= 128;
-        if (isInk && sd[i + 3] > 16) {
+        if (isSilkInk(sd, i, whiteBg, cutoff)) {
           sd[i] = cr;
           sd[i + 1] = cg;
           sd[i + 2] = cb;
@@ -1001,8 +997,9 @@
           return;
         }
         const sig = 'custom:' + sState.customFileName + ':' + sState.customMode + ':' + sState.customThreshold + ':' +
-          sState.vecParams.whiteAsBackground + ':' + sState.vecParams.inversion + ':' + ink;
+          sState.vecParams.whiteAsBackground + ':' + sState.vecParams.inversion + ':' + sState.vecParams.tolerance + ':' + ink;
         if (sig === boardOverlaySig && boardOverlayImg) return;
+        ++boardOverlayGen;
         boardOverlaySig = sig;
         boardOverlayImg = buildTintedCustomCanvas(sState.customResult.canvas, ink);
         return;
@@ -1098,6 +1095,7 @@
       const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
       const scale = Math.max(0.1, boardEngine.cam ? boardEngine.cam.scale : 4);
       const dims = getOverlayDimsMm();
+      if (dims.wMm <= 0 || dims.hMm <= 0) return;
       const wPx = Math.max(8, dims.wMm * scale);
       const hPx = Math.max(8, dims.hMm * scale);
 
@@ -1192,6 +1190,7 @@
       const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
       const scale = Math.max(0.1, boardEngine.cam.scale);
       const dims = getOverlayDimsMm();
+      if (dims.wMm <= 0 || dims.hMm <= 0) return null;
       const wPx = Math.max(8, dims.wMm * scale);
       const hPx = Math.max(8, dims.hMm * scale);
       const rad = (Number(sState.rotation || 0) * Math.PI) / 180;
@@ -1230,6 +1229,7 @@
       let resizeStartH = 6;
       let resizeStartCompW = 6;
       let resizeStartCompH = 6;
+      let rotationCenter = [0, 0];
 
       function setCanvasCursorClass(cls) {
         canvas.classList.remove('dragging-mark', 'resizing-nwse', 'resizing-nesw', 'rotating-mark', 'panning');
@@ -1261,6 +1261,7 @@
         if (hit === 'rotate') {
           dragKind = 'rotate';
           dragStartSnap = captureSnapshot();
+          rotationCenter = boardEngine.worldToScreen(sState.xMm, sState.yMm);
           sState.rotatingActive = true;
           setCanvasCursorClass('rotating-mark');
           ev.preventDefault();
@@ -1334,7 +1335,7 @@
           const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
           const curDist = Math.max(4, Math.hypot(sx - cx, sy - cy));
           const rawRatio = curDist / resizeStartDist;
-          const nextH = Math.max(1, Math.min(200, Number((resizeStartH * rawRatio).toFixed(2))));
+          const nextH = Math.max(MIN_HEIGHT_MM, Math.min(MAX_HEIGHT_MM, Number((resizeStartH * rawRatio).toFixed(2))));
           const effRatio = nextH / Math.max(0.1, resizeStartH);
           setHeightMm(nextH);
           sState.composedWidthMm = Number((resizeStartCompW * effRatio).toFixed(2));
@@ -1344,11 +1345,12 @@
           renderDfm(getActiveItems());
           drawMark();
         } else if (dragKind === 'rotate') {
-          const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
+          const [cx, cy] = rotationCenter;
           const rawDeg = (-(Math.atan2(sy - cy, sx - cx) * 180) / Math.PI - 90 + 360) % 360;
           const deg = ev.shiftKey ? (Math.round(rawDeg / 15) * 15) % 360 : Math.round(rawDeg) % 360;
           sState.rotation = deg;
           syncRotationControl();
+          applyAnchorCoords();
           drawMark();
         } else if (dragKind === 'pan') {
           boardEngine.panBy(ev.clientX - lastX, ev.clientY - lastY);
@@ -1448,24 +1450,53 @@
       attachColSplitter('silkSplitRight', '--silk-right-w', 'eprjphys.silk.rightW', true);
     }
 
+    let customImageLoadSequence = 0;
+
+    function processSilkCustomImage(img) {
+      return SilkscreenRenderer.processCustomImage(img, {
+        mode: sState.customMode,
+        threshold: sState.customThreshold,
+        invert: Boolean(sState.vecParams.inversion),
+        maxWidth: 640,
+      });
+    }
+
     function loadCustomImageFile(file) {
-      if (!file) return;
-      sState.customFileName = file.name;
+      if (!file || !rendererReady()) return;
+      const loadSequence = ++customImageLoadSequence;
+      const current = () => loadSequence === customImageLoadSequence && sState.mode === 'custom';
+      const fail = (message) => {
+        if (!current()) return;
+        $('silkCustomFile').value = '';
+        setStatus(message, 'err');
+      };
       const reader = new FileReader();
+      reader.onerror = () => fail('无法读取所选图片文件。');
       reader.onload = () => {
+        if (!current()) return;
         const img = new Image();
         img.onload = () => {
+          if (!current()) return;
+          let result;
+          try {
+            result = processSilkCustomImage(img);
+          } catch (err) {
+            fail('图片转换失败：' + (err && err.message ? err.message : String(err)));
+            return;
+          }
           sState.customImg = img;
-          sState.mode = 'custom';
-          renderPreview();
+          sState.customFileName = file.name;
+          boardOverlaySig = '';
+          setStatus('');
+          renderPreview(result);
         };
-        img.onerror = () => setStatus('无法解析所选图片文件。', 'err');
+        img.onerror = () => fail('无法解析所选图片文件。');
         img.src = String(reader.result || '');
       };
       reader.readAsDataURL(file);
     }
 
-    function renderCustomImage() {
+    function renderCustomImage(convertedImage) {
       $('silkCustomPanel').hidden = sState.mode !== 'custom';
       $('silkPreviewHost').hidden = sState.mode === 'custom';
       $('silkCustomPreviewWrap').hidden = sState.mode !== 'custom';
@@ -1481,24 +1512,16 @@
         canvas.hidden = true;
         if (dropzone) dropzone.hidden = false;
         sState.customResult = null;
-        $('btnSilkExportSvg').disabled = true;
-        $('btnSilkExportPng').disabled = true;
-        sState.widthMm = sState.heightMm;
+        sState.widthMm = 0;
+        syncSilkOutputControls();
         updateDimensionReadouts();
         renderComparePreview();
         renderBoardPreview();
         return;
       }
       try {
-        const res = SilkscreenRenderer.processCustomImage(sState.customImg, {
-          mode: sState.customMode,
-          threshold: sState.customThreshold,
-          invert: Boolean(sState.vecParams.inversion),
-          maxWidth: 640,
-        });
+        const res = convertedImage || processSilkCustomImage(sState.customImg);
         sState.customResult = res;
-        $('btnSilkExportSvg').disabled = false;
-        $('btnSilkExportPng').disabled = false;
         canvas.width = res.width;
         canvas.height = res.height;
         const ctx = canvas.getContext('2d');
@@ -1509,17 +1532,25 @@
         canvas.hidden = false;
         if (dropzone) dropzone.hidden = true;
         const aspect = res.height > 0 ? (res.width / res.height) : 1;
-        sState.widthMm = Number((sState.heightMm * aspect).toFixed(2));
+        sState.widthMm = sState.heightMm * aspect;
+        syncSilkOutputControls();
         updateDimensionReadouts();
         applyAnchorCoords();
         renderComparePreview();
         renderBoardPreview();
       } catch (err) {
+        sState.customResult = null;
+        syncSilkOutputControls();
         setStatus('图片转换失败：' + (err && err.message ? err.message : String(err)), 'err');
       }
     }
 
     function updateDimensionReadouts() {
+      if (!hasValidSilkHeight()) {
+        $('silkDimReadout').textContent = '— × — mm';
+        $('silkWidthReadout').textContent = '—';
+        return;
+      }
       const dims = getOverlayDimsMm();
       const hMm = dims.hMm;
       const wMm = dims.wMm;
@@ -1608,8 +1639,9 @@
     }
 
     let renderedMode;
-    function renderPreview() {
+    function renderPreview(convertedImage) {
       if (renderedMode !== sState.mode) {
+        if (renderedMode === 'custom') ++customImageLoadSequence;
         if ($('silkStatusBar')?.dataset.mode !== sState.mode) setStatus('');
         if (sState.mode !== 'strip') $('silkPresetSelect').value = '';
         renderedMode = sState.mode;
@@ -1632,7 +1664,7 @@
 
       if (sState.mode === 'custom') {
         sState.lastComposed = null;
-        renderCustomImage();
+        renderCustomImage(convertedImage);
         renderDfm([]);
         $('silkActiveMeta').innerHTML = sState.customFileName
           ? '<span>自定义图片：<b>' + esc(sState.customFileName) + '</b></span>'
@@ -1644,15 +1676,13 @@
       $('silkPreviewHost').hidden = false;
       $('silkCustomPreviewWrap').hidden = true;
       if ($('btnSilkChangeFile')) $('btnSilkChangeFile').hidden = true;
-      $('btnSilkExportSvg').disabled = false;
-      $('btnSilkExportPng').disabled = false;
-
       const items = getActiveItems();
       if (!items.length || !rendererReady()) {
         sState.lastComposed = null;
         $('silkPreviewHost').innerHTML = '<div class="silk-stage-empty">请从左侧标识库选择标识，或点击常用标识组合。</div>';
         $('silkActiveMeta').textContent = '';
         sState.widthMm = 0;
+        syncSilkOutputControls();
         updateDimensionReadouts();
         renderDfm([]);
         renderComparePreview();
@@ -1683,6 +1713,7 @@
       sState.composedWidthMm = Number(composed.widthMm || sState.heightMm);
       sState.composedHeightMm = Number(composed.heightMm || sState.heightMm);
       sState.widthMm = sState.composedWidthMm;
+      syncSilkOutputControls();
       $('silkPreviewHost').innerHTML = namespaceSvgIds(composed.svg || '', 'stage_' + (++sState.renderSeq));
       updateDimensionReadouts();
       applyAnchorCoords();
@@ -1722,10 +1753,11 @@
         '<div class="silk-hist-row">' +
         '<div class="silk-hist-info">' +
         '<div class="silk-hist-title">' + esc(h.label) + '</div>' +
-        '<div class="silk-hist-sub mono">' + esc(LAYER_LABELS[h.layerId] || ('L' + h.layerId)) +
+        '<div class="silk-hist-sub mono">' + (h.board?.boardName ? esc(h.board.boardName) + ' · ' : '') +
+        esc(LAYER_LABELS[h.layerId] || ('L' + h.layerId)) +
         ' · (' + Number(h.xMm).toFixed(1) + ', ' + Number(h.yMm).toFixed(1) + ') mm</div>' +
         '</div>' +
-        '<button type="button" class="btn btn-xs" data-hist-del="' + idx + '">撤回删除</button>' +
+        '<button type="button" class="btn btn-xs" data-hist-del="' + idx + '" title="从原 PCB 移除此丝印">撤回放置</button>' +
         '</div>'
       ).join('');
     }
@@ -1792,15 +1824,45 @@
       commitUndoIfChanged(before);
     }
 
+    function silkHeightInSelectedUnit(mm) {
+      return String(Number((sState.unit === 'mil' ? mm * MIL_PER_MM : mm).toFixed(4)));
+    }
+
     function setHeightMm(valMm) {
-      const clamped = Math.max(1, Math.min(200, Number(valMm) || 6));
-      sState.heightMm = clamped;
+      sState.heightMm = Math.max(MIN_HEIGHT_MM, Math.min(MAX_HEIGHT_MM, Number(valMm) || 6));
       const input = $('silkHeightInput');
-      if (input) {
-        input.value = sState.unit === 'mil'
-          ? (clamped * MIL_PER_MM).toFixed(1)
-          : String(Number(clamped.toFixed(2)));
+      input.min = silkHeightInSelectedUnit(MIN_HEIGHT_MM);
+      input.max = silkHeightInSelectedUnit(MAX_HEIGHT_MM);
+      input.value = silkHeightInSelectedUnit(sState.heightMm);
+    }
+
+    function hasValidSilkHeight() {
+      return $('silkHeightInput').validity.valid;
+    }
+
+    function syncSilkOutputControls() {
+      const input = $('silkHeightInput');
+      const validHeight = hasValidSilkHeight();
+      const heightError = $('silkHeightError');
+      heightError.hidden = validHeight;
+      heightError.textContent = validHeight ? '' : '请输入 ' + input.min + '–' + input.max + ' ' + sState.unit + ' 的高度。';
+      input.setAttribute('aria-invalid', String(!validHeight));
+      const hasContent = Boolean(sState.mode === 'custom' ? sState.customResult : sState.lastComposed?.svg);
+      $('btnSilkExportSvg').disabled = !validHeight || !hasContent;
+      $('btnSilkExportPng').disabled = !validHeight || !hasContent;
+      $('btnSilkPlace').disabled = !validHeight || !hasContent || sState.busy;
+    }
+
+    function updateSilkHeightFromInput() {
+      if (!hasValidSilkHeight()) {
+        syncSilkOutputControls();
+        updateDimensionReadouts();
+        return;
       }
+      const raw = $('silkHeightInput').valueAsNumber;
+      const heightMm = sState.unit === 'mil' ? raw / MIL_PER_MM : raw;
+      sState.heightMm = Math.max(MIN_HEIGHT_MM, Math.min(MAX_HEIGHT_MM, heightMm));
+      renderPreview();
     }
 
     function readProjectIntoBoardInfoPlate() {
@@ -1874,31 +1936,31 @@
       const ctx = res.canvas.getContext('2d');
       if (!ctx) return '';
       const imgData = ctx.getImageData(0, 0, w, h).data;
+      const whiteBg = Boolean(sState.vecParams.whiteAsBackground);
+      const cutoff = silkInkCutoff(sState.vecParams.tolerance);
       const segs = [];
       for (let y = 0; y < h; y += 1) {
         let x = 0;
         while (x < w) {
           const idx = (y * w + x) * 4;
-          const isInk = imgData[idx + 3] > 127 && (imgData[idx] + imgData[idx + 1] + imgData[idx + 2]) > 380;
-          if (!isInk) { x += 1; continue; }
+          if (!isSilkInk(imgData, idx, whiteBg, cutoff)) { x += 1; continue; }
           const x0 = x;
           while (x < w) {
             const j = (y * w + x) * 4;
-            if (!(imgData[j + 3] > 127 && (imgData[j] + imgData[j + 1] + imgData[j + 2]) > 380)) break;
+            if (!isSilkInk(imgData, j, whiteBg, cutoff)) break;
             x += 1;
           }
           segs.push('M' + x0 + ' ' + y + 'h' + (x - x0) + 'v1h-' + (x - x0) + 'z');
         }
       }
-      const wStr = Number(widthMm || sState.widthMm || 10).toFixed(2);
-      const hStr = Number(heightMm || sState.heightMm || 10).toFixed(2);
       return '<?xml version="1.0" encoding="UTF-8"?>\n' +
-        '<svg xmlns="http://www.w3.org/2000/svg" width="' + wStr + 'mm" height="' + hStr + 'mm" viewBox="0 0 ' + w + ' ' + h + '">\n' +
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + widthMm + 'mm" height="' + heightMm + 'mm" viewBox="0 0 ' + w + ' ' + h + '">\n' +
         '  <path fill="black" d="' + segs.join('') + '"/>\n' +
         '</svg>\n';
     }
 
     function handleExportSvg() {
+      if (!hasValidSilkHeight()) return;
       const fname = currentExportBaseName() + '.svg';
       if (sState.mode === 'custom') {
         if (!sState.customResult || !sState.customResult.canvas) {
@@ -1918,19 +1980,24 @@
         setStatus('已导出自定义丝印矢量文件 ' + fname, 'ok');
         return;
       }
-      if (!sState.lastComposed || !sState.lastComposed.svg) {
+      const composed = sState.lastComposed;
+      if (!composed || !composed.svg) {
         setStatus('当前没有可导出的矢量丝印。', 'warn');
         return;
       }
+      const svgText = composed.svg.replace(/^<svg\b[^>]*>/, root => root
+        .replace(/\bwidth="[^"]*"/, 'width="' + composed.widthMm + 'mm"')
+        .replace(/\bheight="[^"]*"/, 'height="' + composed.heightMm + 'mm"'));
       if (typeof downloadTextBlob === 'function') {
-        downloadTextBlob(sState.lastComposed.svg, fname, 'image/svg+xml;charset=utf-8');
+        downloadTextBlob(svgText, fname, 'image/svg+xml;charset=utf-8');
       } else {
-        downloadBinaryBlob(new Blob([sState.lastComposed.svg], { type: 'image/svg+xml;charset=utf-8' }), null, fname);
+        downloadBinaryBlob(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }), null, fname);
       }
       setStatus('已导出矢量文件 ' + fname, 'ok');
     }
 
     async function handleExportPng() {
+      if (!hasValidSilkHeight()) return;
       const fname = currentExportBaseName() + '.png';
       try {
         if (sState.mode === 'custom') {
@@ -1959,78 +2026,53 @@
       }
     }
 
-    async function runSilkscreenCanvasWrite(handlerName, payload) {
-      if (state && state.txRunning) {
+    async function runSilkscreenCanvasWrite(handlerName, payload, board, targetMessage) {
+      if (state.txRunning) {
         throw new Error('当前正在执行其他画布写回操作，请稍后重试。');
       }
-      const canGuardLoadedBoard = Boolean(
-        state &&
-        state.boardToken &&
-        !state.boardDirty &&
-        state.loadedBoardIdentity &&
-        state.loadedBoardIdentity.documentUuid &&
-        typeof beginCanvasWrite === 'function' &&
-        typeof readEdaProjectContext === 'function' &&
-        typeof sameCanvas === 'function'
-      );
-      if (canGuardLoadedBoard) {
-        const curCtx = await readEdaProjectContext();
-        if (curCtx && curCtx.probedPcb && !sameCanvas(state.loadedBoardIdentity, curCtx)) {
-          throw new Error('当前 EDA 活动 PCB 文档与面板已加载板卡不一致，请切回对应 PCB 或重新同步后再写入。');
+      async function assertWriteTarget() {
+        const ctx = await readEdaProjectContext();
+        if (!ctx?.hasOpenPcb || !sameCanvas(board, ctx)) {
+          throw Object.assign(new Error(targetMessage), { code: 'BRIDGE_OWNERSHIP_LOST' });
         }
-        state.txRunning = true;
-        let write = null;
-        try {
-          write = await beginCanvasWrite();
-          await write.assertCurrent();
-          const fn = write.task.handlers[handlerName];
-          const raw = await fn(payload);
-          const res = typeof write.task.unpackEnvelope === 'function'
-            ? write.task.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
-            : raw;
-          if (res && res.ok && typeof markCanvasDirty === 'function') {
-            markCanvasDirty();
-          }
-          return res;
-        } finally {
-          try { if (write) write.release(); } finally { state.txRunning = false; }
-        }
+        return true;
       }
-      if (state) state.txRunning = true;
-      let restoreExecGuard = false;
+
+      state.txRunning = true;
+      const task = eprjphysTaskModule;
+      let releaseGuard = null;
       try {
-        if (typeof readEdaProjectContext === 'function' && typeof sameCanvas === 'function' &&
-            typeof eprjphysTaskModule.setExecutionGuard === 'function') {
-          const initialCtx = await readEdaProjectContext();
-          if (initialCtx && initialCtx.probedPcb && !initialCtx.hasOpenPcb) {
-            throw new Error('当前未打开 PCB 文档，请先在嘉立创 EDA 中切换到 PCB 页面。');
+        await assertWriteTarget();
+        if (state.boardToken && !state.boardDirty && state.loadedBoardIdentity?.documentUuid) {
+          if (!sameCanvas(board, state.loadedBoardIdentity)) {
+            throw new Error('当前 EDA 活动 PCB 文档与面板已加载板卡不一致，请切回对应 PCB 或重新同步后再写入。');
           }
-          if (initialCtx && initialCtx.documentUuid) {
-            restoreExecGuard = true;
-            eprjphysTaskModule.setExecutionGuard(async () => sameCanvas(initialCtx, await readEdaProjectContext()));
+          const write = await beginCanvasWrite();
+          releaseGuard = write.release;
+          await write.assertCurrent();
+        } else {
+          if (typeof task.setExecutionGuard !== 'function') {
+            throw new Error('无法核验当前 PCB 文档，请检查扩展版本。');
           }
+          task.setExecutionGuard(assertWriteTarget);
+          releaseGuard = () => task.setExecutionGuard(null);
         }
-        const raw = await eprjphysTaskModule.handlers[handlerName](payload);
-        const res = typeof eprjphysTaskModule.unpackEnvelope === 'function'
-          ? eprjphysTaskModule.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
+        const raw = await task.handlers[handlerName](payload);
+        const res = typeof task.unpackEnvelope === 'function'
+          ? task.unpackEnvelope(raw, 'eprjphysSilkscreenJson')
           : raw;
         if (res && res.ok && typeof markCanvasDirty === 'function') {
           markCanvasDirty();
         }
         return res;
       } finally {
-        try {
-          if (restoreExecGuard && typeof eprjphysTaskModule.setExecutionGuard === 'function') {
-            eprjphysTaskModule.setExecutionGuard(null);
-          }
-        } finally {
-          if (state) state.txRunning = false;
-        }
+        try { releaseGuard?.(); } finally { state.txRunning = false; }
       }
     }
 
     async function handlePlaceToPcb() {
       if (sState.busy || (state && state.txRunning)) return;
+      if (!hasValidSilkHeight()) return;
       if (!hasEda() || typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule || !eprjphysTaskModule.handlers ||
           typeof eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/place'] !== 'function') {
         setStatus('当前未运行在 EDA 专业版宿主环境中，请使用「导出 SVG / PNG」离线导入。', 'warn');
@@ -2041,41 +2083,25 @@
       $('btnSilkPlace').disabled = true;
       setStatus('正在光栅化并放置到 PCB…', '');
       try {
-        let pngBase64 = '';
-        let widthMm = sState.widthMm;
-        let heightMm = sState.heightMm;
-        let label = '丝印标识';
-
-        if (sState.mode === 'custom') {
-          if (!sState.customResult || !sState.customResult.base64) {
-            setStatus('请先上传并转换自定义图片。', 'warn');
-            return;
-          }
-          pngBase64 = sState.customResult.base64;
-          label = sState.customFileName || '自定义图片';
-        } else {
-          if (!sState.lastComposed || !sState.lastComposed.svg || !rendererReady()) {
-            setStatus('请先选择至少一个丝印标识。', 'warn');
-            return;
-          }
-          const png = await SilkscreenRenderer.rasterizeSvgToPng(
-            sState.lastComposed.svg,
-            sState.lastComposed.widthMm,
-            sState.lastComposed.heightMm,
-            { dpi: sState.dfmOpts.rasterDpi, maxPixels: sState.dfmOpts.rasterMaxPixels }
-          );
-          pngBase64 = png.base64;
-          widthMm = sState.lastComposed.widthMm;
-          heightMm = sState.lastComposed.heightMm;
-          const items = getActiveItems();
-          label = sState.mode === 'strip'
-            ? ('丝印条 (' + items.length + ' 标)')
-            : (items[0] ? items[0].mark.name : '丝印标识');
-        }
-
         const isCustom = sState.mode === 'custom';
-        const res = await runSilkscreenCanvasWrite('/bridge/eprjphys/silkscreen/place', {
-          pngBase64,
+        const svg = sState.lastComposed?.svg;
+        const customPng = sState.customResult?.base64;
+        if (isCustom && !customPng) {
+          setStatus('请先上传并转换自定义图片。', 'warn');
+          return;
+        }
+        if (!isCustom && (!svg || !rendererReady())) {
+          setStatus('请先选择至少一个丝印标识。', 'warn');
+          return;
+        }
+        const items = isCustom ? [] : getActiveItems();
+        const label = isCustom ? sState.customFileName || '自定义图片' : sState.mode === 'strip'
+          ? '丝印条 (' + items.length + ' 标)'
+          : items[0]?.mark.name || '丝印标识';
+        const { widthMm, heightMm } = isCustom ? sState : sState.lastComposed;
+        const rasterOpts = { dpi: sState.dfmOpts.rasterDpi, maxPixels: sState.dfmOpts.rasterMaxPixels };
+        const payload = {
+          pngBase64: isCustom ? customPng : '',
           widthMm,
           heightMm,
           xMm: sState.xMm,
@@ -2091,24 +2117,40 @@
           whiteAsBackground: isCustom ? sState.vecParams.whiteAsBackground : true,
           inversion: false,
           zoomToPlaced: true,
-        });
+        };
+
+        const ctx = await readEdaProjectContext();
+        if (!ctx?.hasOpenPcb || !ctx.documentUuid) {
+          setStatus('无法确认当前 PCB 文档，请先在嘉立创 EDA 中切换到 PCB 页面。', 'warn');
+          return;
+        }
+        const { documentUuid, projectUuid, boardName } = ctx;
+        const board = { documentUuid, projectUuid, boardName };
+        if (!isCustom) {
+          const png = await SilkscreenRenderer.rasterizeSvgToPng(svg, widthMm, heightMm, rasterOpts);
+          payload.pngBase64 = png.base64;
+        }
+        const res = await runSilkscreenCanvasWrite('/bridge/eprjphys/silkscreen/place', payload, board,
+          'PCB 已切换，请切回原 PCB 后重新放置。');
 
         if (!res || !res.ok) {
           setStatus((res && (res.detail || res.error)) || '放置丝印失败，请检查当前是否已打开 PCB 文档。', 'err');
           return;
         }
 
-        sState.history.unshift({
+        const entry = {
           primitiveId: res.primitiveId || '',
+          board,
           label,
-          layerId: res.layerId != null ? res.layerId : sState.layerId,
-          xMm: res.xMm != null ? res.xMm : sState.xMm,
-          yMm: res.yMm != null ? res.yMm : sState.yMm,
-          widthMm: res.widthMm != null ? res.widthMm : widthMm,
-          heightMm: res.heightMm != null ? res.heightMm : heightMm,
-        });
+          layerId: res.layerId ?? payload.layerId,
+          xMm: res.xMm ?? payload.xMm,
+          yMm: res.yMm ?? payload.yMm,
+          widthMm: res.widthMm ?? payload.widthMm,
+          heightMm: res.heightMm ?? payload.heightMm,
+        };
+        sState.history.unshift(entry);
         renderHistory();
-        setStatus('已放置「' + label + '」到 ' + (LAYER_LABELS[sState.layerId] || ('L' + sState.layerId)) + '。', 'ok');
+        setStatus('已放置「' + entry.label + '」到 ' + (LAYER_LABELS[entry.layerId] || ('L' + entry.layerId)) + '。', 'ok');
         if (typeof foldWorkbenchToPcb === 'function') {
           foldWorkbenchToPcb('已放置丝印到 PCB，点击顶栏 EprjPhys 可随时恢复面板');
         }
@@ -2116,37 +2158,50 @@
         setStatus('放置丝印异常：' + (err && err.message ? err.message : String(err)), 'err');
       } finally {
         sState.busy = false;
-        $('btnSilkPlace').disabled = false;
+        syncSilkOutputControls();
       }
     }
 
     async function handleDeleteHistory(idx) {
+      if (sState.busy || (state && state.txRunning)) return;
       const entry = sState.history[idx];
       if (!entry) return;
-      if (!entry.primitiveId || !hasEda() || typeof eprjphysTaskModule === 'undefined' || !eprjphysTaskModule ||
-          !eprjphysTaskModule.handlers || typeof eprjphysTaskModule.handlers['/bridge/eprjphys/silkscreen/delete'] !== 'function') {
+      if (!entry.primitiveId) {
         sState.history.splice(idx, 1);
         renderHistory();
         setStatus('已从本次记录移除。', 'warn');
         return;
       }
-      if (sState.busy || (state && state.txRunning)) return;
+      if (!hasEda() || typeof eprjphysTaskModule === 'undefined' ||
+          typeof eprjphysTaskModule?.handlers?.['/bridge/eprjphys/silkscreen/delete'] !== 'function') {
+        setStatus('当前无法通过 EDA 专业版撤回丝印，请在原 PCB 中重试。', 'warn');
+        return;
+      }
+      const board = entry.board;
+      const boardLabel = board?.boardName ? '「' + board.boardName + '」' : '';
+      const switchMessage = '请切回放置该丝印的 PCB' + boardLabel + '后再撤回。';
       sState.busy = true;
+      syncSilkOutputControls();
       try {
         const res = await runSilkscreenCanvasWrite('/bridge/eprjphys/silkscreen/delete', {
           primitiveIds: [entry.primitiveId],
-        });
+        }, board, switchMessage);
         if (res && res.ok) {
           sState.history.splice(idx, 1);
           renderHistory();
-          setStatus('已撤回删除「' + entry.label + '」。', 'ok');
+          setStatus('已从 PCB 移除「' + entry.label + '」。', 'ok');
         } else {
-          setStatus((res && (res.detail || res.error)) || '撤回删除失败，图元可能已被手动删除。', 'warn');
+          setStatus((res && (res.detail || res.error)) || '撤回失败，图元可能已被删除。', 'warn');
         }
       } catch (err) {
-        setStatus('撤回删除异常：' + (err && err.message ? err.message : String(err)), 'err');
+        if (err?.code === 'BRIDGE_OWNERSHIP_LOST') {
+          setStatus(switchMessage, 'warn');
+        } else {
+          setStatus('撤回放置失败：' + (err && err.message ? err.message : String(err)), 'err');
+        }
       } finally {
         sState.busy = false;
+        syncSilkOutputControls();
       }
     }
 
@@ -2392,6 +2447,7 @@
           sState.vecParams.tolerance = v;
           if ($('silkVecToleranceVal')) $('silkVecToleranceVal').textContent = v.toFixed(2);
           renderComparePreview();
+          renderBoardPreview();
         });
       }
       if ($('silkVecSimplification')) {
@@ -2544,6 +2600,7 @@
           const before = captureSnapshot();
           sState.rotation = (sState.rotation + 270) % 360;
           syncRotationControl();
+          applyAnchorCoords();
           renderBoardPreview();
           commitUndoIfChanged(before);
         });
@@ -2553,6 +2610,7 @@
           const before = captureSnapshot();
           sState.rotation = (sState.rotation + 90) % 360;
           syncRotationControl();
+          applyAnchorCoords();
           renderBoardPreview();
           commitUndoIfChanged(before);
         });
@@ -2613,7 +2671,7 @@
         renderCustomImage();
       });
       $('silkCustomThreshold').addEventListener('input', (ev) => {
-        sState.customThreshold = Number(/** @type {HTMLInputElement} */ (ev.target).value) || 128;
+        sState.customThreshold = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         $('silkCustomThresholdVal').textContent = String(sState.customThreshold);
         renderCustomImage();
       });
@@ -2643,30 +2701,24 @@
         commitUndoIfChanged(before);
       });
 
-      $('silkHeightInput').addEventListener('change', (ev) => {
+      $('silkHeightInput').addEventListener('change', () => {
         const before = lastCommittedSnap || captureSnapshot();
-        const raw = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (!Number.isFinite(raw) || raw <= 0) return;
-        sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
-        renderPreview();
-        commitUndoIfChanged(before);
+        updateSilkHeightFromInput();
+        if (hasValidSilkHeight()) commitUndoIfChanged(before);
       });
-      $('silkHeightInput').addEventListener('input', (ev) => {
-        const raw = Number(/** @type {HTMLInputElement} */ (ev.target).value);
-        if (!Number.isFinite(raw) || raw <= 0) return;
-        sState.heightMm = sState.unit === 'mil' ? (raw / MIL_PER_MM) : raw;
-        renderPreview();
-      });
+      $('silkHeightInput').addEventListener('input', updateSilkHeightFromInput);
 
       $('silkUnitSelect').addEventListener('change', (ev) => {
         sState.unit = /** @type {HTMLSelectElement} */ (ev.target).value === 'mil' ? 'mil' : 'mm';
         setHeightMm(sState.heightMm);
+        syncSilkOutputControls();
         updateDimensionReadouts();
       });
 
       $('silkRotationSelect').addEventListener('change', (ev) => {
         const before = captureSnapshot();
         sState.rotation = Number(/** @type {HTMLSelectElement} */ (ev.target).value) || 0;
+        applyAnchorCoords();
         renderBoardPreview();
         commitUndoIfChanged(before);
       });

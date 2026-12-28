@@ -81,6 +81,58 @@
     maxPatchesPerKind: 10,
   };
 
+  const RULE_THRESHOLD_PAIRS = [
+    { node: 'drop', label: '直流压降', unit: '%', warn: 'dropWarnPct', warnMin: 0.5, severe: 'dropErrorPct', severeMin: 1, decimals: 1 },
+    { node: 'density', label: '铜皮电流密度', unit: ' A/mm²', warn: 'jWarnAMm2', warnMin: 10, severe: 'jErrorAMm2', severeMin: 20, decimals: 0 },
+    { node: 'via_thermal', label: '过孔负载率', unit: '%', warn: 'viaWarnUtilPct', warnMin: 30, severe: 'viaErrorUtilPct', severeMin: 50, decimals: 0 },
+    { node: 'temp_gnd', label: '板温', unit: ' °C', warn: 'tempWarnC', warnMin: 20, severe: 'tempErrorC', severeMin: 30, decimals: 1 },
+    { node: 'temp_gnd', label: '板温升', unit: ' K', warn: 'tempRiseWarnC', warnMin: 5, severe: 'tempRiseErrorC', severeMin: 10, decimals: 1 },
+    { node: 'bounce', label: '模拟地弹噪声', unit: ' mV', warn: 'gndNoiseAnalogWarnMv', warnMin: 1, severe: 'gndNoiseAnalogErrorMv', severeMin: 2, decimals: 1 },
+    { node: 'bounce', label: '数字地弹噪声', unit: ' mV', warn: 'gndNoiseDigitalWarnMv', warnMin: 2, severe: 'gndNoiseDigitalErrorMv', severeMin: 5, decimals: 1 },
+  ];
+
+  function thresholdError(rules) {
+    for (const { node, label, unit, warn, warnMin, severe, severeMin } of RULE_THRESHOLD_PAIRS) {
+      if (!Number.isFinite(rules[warn]) || rules[warn] < warnMin) {
+        return { node, key: warn, message: `${label}的警告阈值请输入不小于 ${warnMin}${unit} 的有限数值。` };
+      }
+      if (!Number.isFinite(rules[severe]) || rules[severe] < severeMin) {
+        return { node, key: severe, message: `${label}的严重阈值请输入不小于 ${severeMin}${unit} 的有限数值。` };
+      }
+      if (rules[warn] > rules[severe]) {
+        return { node, key: severe, message: `${label}的严重阈值须大于或等于警告阈值。` };
+      }
+    }
+    return null;
+  }
+
+  function storedThreshold(value, min) {
+    const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+    return Number.isFinite(number) && number >= min ? number : null;
+  }
+
+  function restoreThresholds(rules, stored) {
+    const defaults = getEffectiveDefaultDesignRules();
+    for (const { warn, warnMin, severe, severeMin } of RULE_THRESHOLD_PAIRS) {
+      let defaultWarn = storedThreshold(defaults[warn], warnMin);
+      let defaultSevere = storedThreshold(defaults[severe], severeMin);
+      if (defaultWarn === null || defaultSevere === null || defaultWarn > defaultSevere) {
+        defaultWarn = DEFAULT_DESIGN_RULES[warn];
+        defaultSevere = DEFAULT_DESIGN_RULES[severe];
+      }
+      const warnValue = storedThreshold(stored[warn], warnMin);
+      const severeValue = storedThreshold(stored[severe], severeMin);
+      if (warnValue !== null && severeValue !== null && warnValue > severeValue) {
+        rules[warn] = defaultWarn;
+        rules[severe] = defaultSevere;
+      } else {
+        rules[warn] = warnValue ?? Math.min(defaultWarn, severeValue ?? defaultSevere);
+        rules[severe] = severeValue ?? Math.max(defaultSevere, warnValue ?? defaultWarn);
+      }
+    }
+    return rules;
+  }
+
   const DESIGN_RULE_PRESETS = {
     standard_1oz: Object.assign({}, DEFAULT_DESIGN_RULES, {
       preset: 'standard_1oz',
@@ -183,14 +235,14 @@
       const raw = window.localStorage && window.localStorage.getItem(DESIGN_RULES_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          return copyDesignRules(parsed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return restoreThresholds(copyDesignRules(parsed), parsed);
         }
       }
     } catch (_e) {
       // Ignore storage errors
     }
-    return copyDesignRules({});
+    return restoreThresholds(copyDesignRules({}), {});
   }
 
   function copyDesignRules(source) {
@@ -600,6 +652,17 @@
 
   let lastRenderedRuleNode = null;
 
+  function renderThresholdInput(rules, key) {
+    const pair = RULE_THRESHOLD_PAIRS.find(rule => rule.warn === key || rule.severe === key);
+    const warning = key === pair.warn;
+    const min = warning ? pair.warnMin : pair.severeMin;
+    const label = pair.label + (warning ? '警告阈值' : '严重阈值');
+    const value = rules[key];
+    const rounded = Number.isFinite(value) ? value.toFixed(pair.decimals) : '';
+    const display = rounded && Number(rounded) !== value ? String(value) : rounded;
+    return `<input type="number" step="any" min="${min}" required aria-label="${label}" class="jlc-rules-cell-input" data-rkey="${key}" data-threshold value="${display}" />`;
+  }
+
   function renderRulesEditor() {
     const pane = $('rulesEditorPane');
     if (!pane) return;
@@ -652,8 +715,8 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>电源压降占比 (ΔV / Vdd)</td>' +
-          '<td><input type="number" step="0.5" min="0.5" class="jlc-rules-cell-input" data-rkey="dropWarnPct" value="' + Number(d.dropWarnPct).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="0.5" min="1.0" class="jlc-rules-cell-input" data-rkey="dropErrorPct" value="' + Number(d.dropErrorPct).toFixed(1) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'dropWarnPct') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'dropErrorPct') + '</td>' +
           '<td class="mono">%</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'density') {
@@ -661,8 +724,8 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>铜皮电流密度 (|J|)</td>' +
-          '<td><input type="number" step="5" min="10" class="jlc-rules-cell-input" data-rkey="jWarnAMm2" value="' + Number(d.jWarnAMm2).toFixed(0) + '" /></td>' +
-          '<td><input type="number" step="5" min="20" class="jlc-rules-cell-input" data-rkey="jErrorAMm2" value="' + Number(d.jErrorAMm2).toFixed(0) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'jWarnAMm2') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'jErrorAMm2') + '</td>' +
           '<td class="mono">A/mm²</td></tr>' +
         '<tr><td>邻近热点合并距离</td>' +
           '<td colspan="2"><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-rdim="hotspotMergeRadiusMm" data-allow-zero="1" value="' + toDisplayDim(d.hotspotMergeRadiusMm ?? 6.0, u) + '" /></td>' +
@@ -676,10 +739,10 @@
           '<td><input type="number" step="1" min="5" class="jlc-rules-cell-input" data-rkey="viaTargetTempRiseC" value="' + Number(d.viaTargetTempRiseC).toFixed(1) + '" /></td>' +
           '<td class="mono">K</td></tr>' +
         '<tr><td>过孔负载率警告线</td>' +
-          '<td><input type="number" step="5" min="30" class="jlc-rules-cell-input" data-rkey="viaWarnUtilPct" value="' + Number(d.viaWarnUtilPct).toFixed(0) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'viaWarnUtilPct') + '</td>' +
           '<td class="mono">%</td></tr>' +
         '<tr><td>过孔负载率严重线</td>' +
-          '<td><input type="number" step="5" min="50" class="jlc-rules-cell-input" data-rkey="viaErrorUtilPct" value="' + Number(d.viaErrorUtilPct).toFixed(0) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'viaErrorUtilPct') + '</td>' +
           '<td class="mono">%</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'thermal_setup') {
@@ -698,12 +761,12 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>绝对板温 (Tmax)</td>' +
-          '<td><input type="number" step="5" min="20" class="jlc-rules-cell-input" data-rkey="tempWarnC" value="' + Number(d.tempWarnC).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="5" min="30" class="jlc-rules-cell-input" data-rkey="tempErrorC" value="' + Number(d.tempErrorC).toFixed(1) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'tempWarnC') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'tempErrorC') + '</td>' +
           '<td class="mono">°C</td></tr>' +
         '<tr><td>相对温升 (ΔT)</td>' +
-          '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="tempRiseWarnC" value="' + Number(d.tempRiseWarnC).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="2" min="10" class="jlc-rules-cell-input" data-rkey="tempRiseErrorC" value="' + Number(d.tempRiseErrorC).toFixed(1) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'tempRiseWarnC') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'tempRiseErrorC') + '</td>' +
           '<td class="mono">K</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'bounce') {
@@ -711,12 +774,12 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>警告阈值</th><th>严重阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>模拟地弹噪声</td>' +
-          '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogWarnMv" value="' + Number(d.gndNoiseAnalogWarnMv).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="1" min="2" class="jlc-rules-cell-input" data-rkey="gndNoiseAnalogErrorMv" value="' + Number(d.gndNoiseAnalogErrorMv).toFixed(1) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'gndNoiseAnalogWarnMv') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'gndNoiseAnalogErrorMv') + '</td>' +
           '<td class="mono">mV</td></tr>' +
         '<tr><td>数字地弹噪声</td>' +
-          '<td><input type="number" step="2" min="2" class="jlc-rules-cell-input" data-rkey="gndNoiseDigitalWarnMv" value="' + Number(d.gndNoiseDigitalWarnMv).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="2" min="5" class="jlc-rules-cell-input" data-rkey="gndNoiseDigitalErrorMv" value="' + Number(d.gndNoiseDigitalErrorMv).toFixed(1) + '" /></td>' +
+          '<td>' + renderThresholdInput(d, 'gndNoiseDigitalWarnMv') + '</td>' +
+          '<td>' + renderThresholdInput(d, 'gndNoiseDigitalErrorMv') + '</td>' +
           '<td class="mono">mV</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'impedance') {
@@ -981,13 +1044,15 @@
     }
 
     /** @type {NodeListOf<HTMLInputElement>} */ (pane.querySelectorAll('[data-rkey]')).forEach((inp) => {
-      inp.addEventListener('change', () => {
-        const k = inp.getAttribute('data-rkey');
-        const v = parseFloat(inp.value);
-        if (k && Number.isFinite(v)) {
+      const k = inp.getAttribute('data-rkey');
+      const isThreshold = inp.hasAttribute('data-threshold');
+      inp.addEventListener(isThreshold ? 'input' : 'change', () => {
+        const v = inp.valueAsNumber;
+        if (k && (isThreshold || Number.isFinite(v))) {
           draftDesignRules[k] = v;
           draftDesignRules.preset = 'custom';
           if ($('rulesPresetSelect')) $('rulesPresetSelect').value = 'custom';
+          if (isThreshold) showRulesConfigError('');
         }
       });
     });
@@ -1036,7 +1101,36 @@
     pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
   }
 
+  function showRulesConfigError(message) {
+    const alert = $('rulesConfigError');
+    if (!alert) return;
+    alert.textContent = message;
+    alert.hidden = !message;
+    $('rulesEditorPane')?.querySelector('[data-threshold][aria-invalid]')?.removeAttribute('aria-invalid');
+  }
+
+  function validateRulesDraft() {
+    const error = thresholdError(draftDesignRules);
+    showRulesConfigError(error?.message || '');
+    if (!error) return true;
+    if (rulesModalSelectedNode !== error.node) {
+      rulesModalSelectedNode = error.node;
+      rulesModalTopTab = findTabForRuleNode(error.node);
+      if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
+      $('rulesTopTabs')?.querySelectorAll('[data-ruletab]').forEach((tab) => {
+        tab.classList.toggle('active', tab.getAttribute('data-ruletab') === rulesModalTopTab);
+      });
+      renderRulesTree({ resetScroll: true });
+      renderRulesEditor();
+    }
+    const field = /** @type {HTMLInputElement|null} */ ($('rulesEditorPane')?.querySelector(`[data-rkey="${error.key}"]`));
+    field?.setAttribute('aria-invalid', 'true');
+    field?.focus();
+    return false;
+  }
+
   async function applyDraftDesignRules(closeAfter) {
+    if (!validateRulesDraft()) return;
     const rulerChanged = activeDesignRules.rulerUnit !== draftDesignRules.rulerUnit;
     const canvasControlsChanged = JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
       !== JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls));
@@ -1114,9 +1208,7 @@
 
   let rulesModalPrevFocus = null;
 
-  function getRulesModalFocusables(bd) {
-    if (!bd) return [];
-    const container = (typeof bd.querySelector === 'function' && /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog'))) || bd;
+  function getRulesModalFocusables(container) {
     if (!container || typeof container.querySelectorAll !== 'function') return [];
     const nodes = container.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
@@ -1141,10 +1233,11 @@
     draftDesignRules = copyDesignRules(activeDesignRules);
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
-    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
-      rulesModalPrevFocus = document.activeElement;
-    }
+    showRulesConfigError('');
     const o = opts && typeof opts === 'object' ? opts : {};
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      rulesModalPrevFocus = o.returnFocus || document.activeElement;
+    }
     if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
     if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard() && rulesModalTopTab === 'manage') {
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
@@ -1171,8 +1264,9 @@
     renderRulesTree();
     renderRulesEditor();
     bd.classList.add('open');
-    const focusables = getRulesModalFocusables(bd);
-    const firstFocus = focusables[0] || (typeof bd.querySelector === 'function' && /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog')));
+    const dialog = /** @type {HTMLElement|null} */ (bd.querySelector?.('.jlc-rules-dialog'));
+    const focusables = getRulesModalFocusables(dialog || bd);
+    const firstFocus = focusables[0] || dialog;
     if (firstFocus && typeof firstFocus.focus === 'function') {
       try { firstFocus.focus(); } catch (_e) {}
     }
@@ -1186,8 +1280,20 @@
     }
   }
 
+  function closeTopologyColorPicker(restoreFocus = true) {
+    const picker = $('topoColorPicker');
+    if (!picker || picker.hidden) return;
+    const opener = /** @type {HTMLElement|null} */ (picker.parentElement?.querySelector('[data-color][aria-expanded="true"]'));
+    picker.hidden = true;
+    if (opener) {
+      opener.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) opener.focus();
+    }
+  }
+
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
+    closeTopologyColorPicker(false);
     if (bd) bd.classList.remove('open');
     TopologyStyles.preview(activeDesignRules.topologyStyle);
     const prev = rulesModalPrevFocus;
@@ -1200,6 +1306,7 @@
   function bindDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
+    const dialogEl = /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog'));
     const closeX = $('btnRulesCloseX');
     const railRulesBtn = $('btnRailRules');
     if (railRulesBtn) railRulesBtn.addEventListener('click', openDesignRulesModal);
@@ -1216,36 +1323,36 @@
     if (cancelBtn) cancelBtn.addEventListener('click', closeDesignRulesModal);
     bd.addEventListener('pointerdown',ev => {
       const picker = $('topoColorPicker');
-      if (picker && !picker.contains(/** @type {Node} */ (ev.target))) picker.hidden = true;
+      if (picker && !picker.contains(/** @type {Node} */ (ev.target))) closeTopologyColorPicker(false);
     },true);
     document.addEventListener('keydown',ev => {
       if (!bd.classList || !bd.classList.contains('open')) return;
+      const picker = $('topoColorPicker');
+      const activePicker = picker && !picker.hidden ? picker : null;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
-        const picker = $('topoColorPicker');
-        if (picker && !picker.hidden) picker.hidden = true;
+        if (activePicker) closeTopologyColorPicker();
         else closeDesignRulesModal();
         return;
       }
       if (ev.key === 'Tab') {
-        const focusables = getRulesModalFocusables(bd);
+        const dialog = activePicker || dialogEl || bd;
+        const focusables = getRulesModalFocusables(dialog);
         if (!focusables.length) {
           ev.preventDefault();
-          const dlg = typeof bd.querySelector === 'function' ? /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog')) : null;
-          if (dlg && typeof dlg.focus === 'function') dlg.focus();
+          dialog.focus();
           return;
         }
         const active = typeof document !== 'undefined' ? document.activeElement : null;
-        const inModal = Boolean(active && typeof bd.contains === 'function' && bd.contains(active));
-        const idx = inModal ? focusables.indexOf(active) : -1;
+        const idx = focusables.indexOf(active);
         if (ev.shiftKey) {
-          if (!inModal || idx <= 0) {
+          if (idx <= 0) {
             ev.preventDefault();
             const last = focusables[focusables.length - 1];
             if (last && typeof last.focus === 'function') last.focus();
           }
-        } else if (!inModal || idx === -1 || idx >= focusables.length - 1) {
+        } else if (idx === -1 || idx >= focusables.length - 1) {
           ev.preventDefault();
           const first = focusables[0];
           if (first && typeof first.focus === 'function') first.focus();
@@ -1258,6 +1365,7 @@
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));
     function showUpdatedDraft() {
+      showRulesConfigError('');
       if (copperPreviews.has(rulesModalSelectedNode)) {
         rulesModalSelectedNode = 'dc_ir';
         renderRulesTree();
@@ -1291,22 +1399,40 @@
         const file = importInput.files && importInput.files[0];
         importInput.value = '';
         if (!file) return;
+        let text;
         try {
-          const text = await file.text();
-          const parsed = JSON.parse(text);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('配置文件格式无效');
-          draftDesignRules = copyDesignRules({ ...parsed,preset:'custom',
-            topologyStyle:parsed.topologyStyle ?? draftDesignRules.topologyStyle });
-          if (presetSel) presetSel.value = 'custom';
-          showUpdatedDraft();
-          showBanner('已载入设计规则配置：' + file.name, 'ok');
-        } catch (err) {
-          showErrorBanner(err, '导入设计规则失败');
+          text = await file.text();
+        } catch (_err) {
+          showRulesConfigError(`无法读取设计规则文件「${file.name}」。请重新选择本地文件。`);
+          return;
         }
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (_err) {
+          showRulesConfigError(`设计规则文件「${file.name}」包含无效的 JSON。请修复文件或重新导出配置。`);
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          showRulesConfigError(`设计规则文件「${file.name}」的根节点须为 JSON 对象。`);
+          return;
+        }
+        const imported = copyDesignRules({ ...parsed, preset: 'custom',
+          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle });
+        const invalid = thresholdError(imported);
+        if (invalid) {
+          showRulesConfigError(`设计规则文件「${file.name}」无法导入。${invalid.message}`);
+          return;
+        }
+        draftDesignRules = imported;
+        if (presetSel) presetSel.value = 'custom';
+        showUpdatedDraft();
+        showBanner('已载入设计规则配置：' + file.name, 'ok');
       });
     }
     if (exportBtn) {
       exportBtn.addEventListener('click', () => {
+        if (!validateRulesDraft()) return;
         const jsonStr = JSON.stringify(draftDesignRules, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -1341,7 +1467,6 @@
         });
       });
     }
-    const dialogEl = /** @type {HTMLElement} */ (bd.querySelector('.jlc-rules-dialog'));
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {
       if (bd && bd.classList && typeof bd.classList.toggle === 'function') {

@@ -326,6 +326,17 @@
     return { explicit, estimate, source, estimated, selectedPoint, edited };
   }
 
+  function clearBoardPowerIntent() {
+    state.intentData = null;
+    state.intentPath = '';
+    state.intentSource = 'draft';
+    state.intentDirty = false;
+    state.railRolesByNet = {};
+    state.devicePowers = [];
+    const pathInput = $('intentPathInput');
+    if (pathInput) pathInput.value = '';
+  }
+
   function applyIntentResponseToState(resp, targetNet) {
     if (!resp || typeof resp !== 'object') return;
     state.intentSource = resp.source || 'draft';
@@ -559,6 +570,13 @@
   }
 
   function setTrialCurrent(rail, amps) {
+    if (!amps) {
+      delete rail.max_current_a;
+      if (rail.sink_currents) rail.sink_weights = rail.sink_currents;
+      delete rail.sink_currents;
+      rail.confirmed = false;
+      return;
+    }
     rail.max_current_a = amps;
     rail.field_provenance = { ...rail.field_provenance, max_current_a: {
       purpose: 'copper_stress', value: amps, source: 'user_manual', basis: '用户指定铜路试算电流',
@@ -567,11 +585,22 @@
 
   // Non-persistent snapshot shared by the scan, review and CI. Do not mark
   // auto-filled estimates as confirmed or write the user's intent file here.
-  function livePhysicsIntent(ambientTempC) {
+  function livePhysicsIntent(ambientTempC, scanEdits = null) {
     const saved = state.intentData;
     const net = $('railSelect')?.value;
     if (!saved && !net) return null;
     const rails = (saved?.rails || state.rails || []).map(rail => ({ ...rail }));
+    // Replay the other rails' trials only in the temporary scan request.
+    for (const [otherNet, edit] of scanEdits || []) {
+      if (otherNet === net) continue;
+      let rail = rails.find(r => r.net === otherNet);
+      if (!rail) {
+        rail = { net: otherNet };
+        rails.push(rail);
+      }
+      if (edit.inputVoltage != null) rail.nominal_voltage_v = Number(edit.inputVoltage);
+      if (edit.inputCurrent != null) setTrialCurrent(rail, Number(edit.inputCurrent));
+    }
     const overrides = getActiveBoundaryOverrides(net);
     let active = rails.find(rail => rail.net === net);
     if (!active && net && (state.rails || []).some(r => r.net === net)) {
@@ -589,10 +618,7 @@
       if (overrides.sink_currents) active.sink_currents = overrides.sink_currents;
       if (overrides.sink_weights) active.sink_weights = overrides.sink_weights;
       if (!current && $('inputCurrent')?.dataset?.userEdited) {
-        delete active.max_current_a;
-        if (active.sink_currents) active.sink_weights = active.sink_currents;
-        delete active.sink_currents;
-        active.confirmed = false;
+        setTrialCurrent(active, 0);
       }
     }
     const devices = new Map((saved?.devices || []).map(d => [d.refdes, { ...d }]));
@@ -743,6 +769,20 @@
   }
 
   let intentRequestVersion = 0;
+  let branchCurrentEditVersion = 0;
+
+  function invalidBranchCurrent() {
+    for (const [net, roles] of Object.entries(state.railRolesByNet || {})) {
+      const branch = roles.find(c => c.role === 'sink' && c._invalidCurrentInput !== undefined);
+      if (branch) return { net, refdes: branch.refdes };
+    }
+    return null;
+  }
+
+  function branchCurrentWarning(net, refdes) {
+    return '「' + net + '」的 ' + refdes + ' 支路电流需为非负数字，或留空后自动分配。';
+  }
+
   function captureIntentRequest(net) {
     const version = ++intentRequestVersion;
     const token = state.boardToken;
@@ -756,14 +796,15 @@
   async function loadIntentFromBridge(opts) {
     const o = opts || {};
     if (!state.boardToken) {
-      if (!o.silent) showBanner('请先读取 PCB 后再加载 power-intent.yaml。', 'warn');
-      return;
+      if (!o.silent) showBanner('同步 PCB 后可加载电源意图。', 'warn');
+      return false;
     }
     // Never overwrite unsaved manual edits during silent background loads unless explicitly resetting
-    if (o.silent && !o.reset && state.intentDirty) return;
+    if (o.silent && !o.reset && state.intentDirty) return false;
     const net = $('railSelect') ? $('railSelect').value : '';
     const pathInput = !o.reset && $('intentPathInput') ? $('intentPathInput').value.trim() : '';
     const current = captureIntentRequest(net);
+    const editVersion = branchCurrentEditVersion;
     const params = new URLSearchParams();
     params.set('board_token', state.boardToken);
     if (net) params.set('net', net);
@@ -771,41 +812,60 @@
     else if (pathInput) params.set('intent_path', pathInput);
     try {
       const resp = await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
-      if (!current()) return;
+      if (!current() || editVersion !== branchCurrentEditVersion
+          || (o.silent && !o.reset && state.intentDirty)
+          || (!o.reset && pathInput !== ($('intentPathInput')?.value.trim() || ''))) return false;
+      if (o.reset) {
+        clearBoardPowerIntent();
+        state.railRolesByNet = seedRailRolesFromRails(state.rails);
+      }
       applyIntentResponseToState(resp, net);
       if (!o.silent) {
         const srcText = resp.source === 'file'
           ? ('文件 ' + (resp.intent_path || 'power-intent.yaml'))
           : (resp.source === 'memory' ? '当前工程手动配置' : '当前工程自动识别');
-        showBanner('已加载边界条件与电源意图（来源：' + srcText + '）。', 'ok');
+        showBanner('已加载电源意图与边界条件 · ' + srcText, 'ok');
       }
+      return true;
     } catch (err) {
-      if (!o.silent) {
+      if ((!o.silent || o.reset) && current()) {
         showErrorBanner(err, '加载 power-intent.yaml 失败');
       }
+      return false;
     }
   }
 
   async function saveIntentToBridge() {
     if (!state.boardToken) {
-      showBanner('请先读取 PCB 后再保存 power-intent.yaml。', 'warn');
+      showBanner('同步 PCB 后可保存电源意图。', 'warn');
+      return;
+    }
+    const invalidCurrent = invalidBranchCurrent();
+    if (invalidCurrent) {
+      showBanner(branchCurrentWarning(invalidCurrent.net, invalidCurrent.refdes), 'warn');
+      const field = /** @type {HTMLInputElement} */ ($('roleEditorBody')?.querySelector('.role-curr[aria-invalid="true"]'));
+      field?.focus();
       return;
     }
     const net = $('railSelect') ? $('railSelect').value : '';
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
     const current = captureIntentRequest(net);
+    const editVersion = branchCurrentEditVersion;
+    const boardToken = state.boardToken;
+    const readVersion = state.boardReadVersion;
     const intentPayload = buildIntentPayloadForSave();
     $('btnSaveIntent').disabled = true;
     try {
       const body = {
-        board_token: state.boardToken,
+        board_token: boardToken,
         intent: intentPayload,
         save_to_disk: true,
       };
       if (pathInput) body.intent_path = pathInput;
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
       if (!current()) return;
-      state.intentDirty = false;
+      const editedAfterSave = editVersion !== branchCurrentEditVersion;
+      state.intentDirty = editedAfterSave;
       for (const row of state.devicePowers || []) delete row._thermalTrial;
       state.intentSource = resp.saved_path ? 'file' : 'memory';
       if (resp.saved_path) {
@@ -818,15 +878,21 @@
       invalidateBoardClientCache(state.geometryHash || state.boardToken);
       updateIntentToggleLabel();
       renderIntentDrawer();
+      if (editedAfterSave) {
+        showBanner('已保存提交时的电源意图，后续支路电流修改尚未保存。', 'info');
+        return;
+      }
       if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
         EpConfigBus.emitChange(['power_intent'], { source: 'intent_drawer' });
       }
-      const targetMsg = resp.saved_path ? ('已保存到 ' + resp.saved_path) : '已应用到当前工程内存缓存';
-      showBanner('边界条件与 power-intent.yaml ' + targetMsg + '，后续检查将自动生效。', 'ok');
+      const targetMsg = resp.saved_path ? ('已保存到 ' + resp.saved_path) : '仅在当前工程内存中生效';
+      showBanner('电源意图与边界条件' + targetMsg + '。', 'ok');
     } catch (err) {
-      showErrorBanner(err, '保存 power-intent.yaml 失败');
+      if (current()) showErrorBanner(err, '保存 power-intent.yaml 失败');
     } finally {
-      if (!state.txRunning) $('btnSaveIntent').disabled = !state.boardToken;
+      if (!state.txRunning && boardToken === state.boardToken && readVersion === state.boardReadVersion) {
+        $('btnSaveIntent').disabled = false;
+      }
     }
   }
 
@@ -911,6 +977,7 @@
       const isIgn = c.role === 'ignore';
       const padTag = c.pad_count > 1 ? ' <span class="unit-label">×' + c.pad_count + '</span>' : '';
       const shownCurr = c.current_a != null ? String(c.current_a) : '';
+      const currentInput = c._invalidCurrentInput ?? shownCurr;
       const shownLim = c.limitEdit !== undefined && c.limitEdit !== null
         ? String(c.limitEdit)
         : String(rail?.load_limits_a?.[c.refdes] ?? '');
@@ -941,13 +1008,15 @@
         sourceMetaHtml = '<span class="unit-label" style="margin-left:4px;">' + escapeHtml(srcLabel + srcRatingTxt) + '</span>' + srcPill;
       }
       const sinkInputs = isSnk
-        ? '<input type="number" step="any" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(shownCurr) + '" placeholder="支路 A" title="铜路试算的支路电流 (A)，自动估算值需核实。器件实际功耗在热检中单独填写。" />' +
+        ? '<input type="number" step="any" min="0" class="mini-num role-curr" data-idx="' + idx + '" value="' + escapeHtml(currentInput) + '"' +
+          (c._invalidCurrentInput !== undefined ? ' aria-invalid="true"' : '') +
+          ' placeholder="支路 A" title="铜路试算的支路电流 (A)，自动估算值需核实。器件实际功耗在热检中单独填写。" />' +
           '<span class="unit-label">A</span>' + currProvHtml +
           '<input type="number" step="any" min="0" class="mini-num role-limit" data-idx="' + idx +
           '" value="' + escapeHtml(shownLim) +
           '" placeholder="限值 A" title="本轨该支路输入电流限值 (A)，保存后复算" />' +
           '<input type="number" step="any" min="0" class="mini-num role-wt" data-idx="' + idx + '" value="' + escapeHtml(shownWt) + '" placeholder="权重" title="相对电流分配权重" />'
-        : (isSrc ? sourceMetaHtml : '<span class="unit-label" style="margin-left:4px;">不计入负载</span>');
+        : (isSrc ? sourceMetaHtml : '');
       return '<div class="role-row">' +
         '<span class="role-ref">' + escapeHtml(c.refdes) + padTag + '</span>' +
         '<span class="role-seg">' +
@@ -966,7 +1035,7 @@
       else activeRows.push(renderRoleRow(c, idx));
     });
     const ignoredGroupHtml = ignoredRows.length > 0
-      ? '<details class="role-ignored-group"><summary class="field-label" style="cursor:pointer;padding:4px 0;">已自动忽略的滤波电容/辅助器件 (' + ignoredRows.length + ' 个，点击展开调整)</summary>' +
+      ? '<details class="role-ignored-group"><summary class="field-label" style="cursor:pointer;padding:4px 0;">已忽略（' + ignoredRows.length + '）</summary>' +
         ignoredRows.join('') + '</details>'
       : '';
     bodyEl.innerHTML = budgetHtml + activeRows.join('') + ignoredGroupHtml;
@@ -1057,6 +1126,7 @@
         if (!comps[idx] || comps[idx].role === nextRole) return;
         comps._userTouched = true;
         comps[idx].role = nextRole;
+        delete comps[idx]._invalidCurrentInput;
         if (nextRole === 'sink') {
           comps[idx]._clearedCurrent = false;
           comps[idx]._clearedLimit = false;
@@ -1071,12 +1141,26 @@
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.role-curr')).forEach((inp) => {
+      const branch = comps[Number(inp.dataset.idx)];
+      const warning = branchCurrentWarning(net, branch.refdes);
+      if (branch._invalidCurrentInput !== undefined) inp.setCustomValidity(warning);
       const syncCurrValue = () => {
-        const idx = Number(inp.getAttribute('data-idx'));
-        if (!comps[idx]) return;
-        comps[idx].current_a = inp.value.trim();
-        comps[idx]._autoEstimatedCurrent = false;
-        comps[idx]._clearedCurrent = comps[idx].current_a === '';
+        const value = inp.value.trim();
+        const invalid = inp.validity.badInput || (value !== '' && (!Number.isFinite(Number(value)) || Number(value) < 0));
+        branchCurrentEditVersion += 1;
+        inp.setCustomValidity(invalid ? warning : '');
+        if (invalid) {
+          branch._invalidCurrentInput = value;
+          inp.setAttribute('aria-invalid', 'true');
+          state.intentDirty = true;
+          updateIntentToggleLabel();
+          return;
+        }
+        delete branch._invalidCurrentInput;
+        inp.removeAttribute('aria-invalid');
+        branch.current_a = value;
+        branch._autoEstimatedCurrent = false;
+        branch._clearedCurrent = value === '';
         const sinks = comps.filter(c => c.role === 'sink');
         syncDeclaredRailTotal(net, {
           load_refs: sinks.map(c => c.refdes),
@@ -1086,7 +1170,10 @@
         markManualParamEdited();
       };
       inp.addEventListener('input', syncCurrValue);
-      inp.addEventListener('change', syncCurrValue);
+      inp.addEventListener('change', () => {
+        syncCurrValue();
+        if (branch._invalidCurrentInput !== undefined) showBanner(warning, 'warn');
+      });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.role-wt')).forEach((inp) => {
       const syncWtValue = () => {
@@ -1374,7 +1461,7 @@
         if (rawKind === 'buck' || rawKind === 'boost' || !kindMap[rawKind]) rawKind = 'switcher';
         const pathLabel = r.input_net
           ? (escapeHtml(r.input_net) + ' → ' + escapeHtml(r.output_net || '—'))
-          : ('输入源 → ' + escapeHtml(r.output_net || '—'));
+          : (rawKind === 'source' ? '' : '— → ') + escapeHtml(r.output_net || '—');
         const voltVal = r.voltage_v != null && Number.isFinite(Number(r.voltage_v))
           ? String(r.voltage_v)
           : '';
@@ -1392,7 +1479,7 @@
       }).join('');
       regTableHtml =
         '<div class="apt-block">' +
-          '<div class="apt-block-title">自动识别稳压级联（可直接修改电压 / 效率）</div>' +
+          '<div class="apt-block-title">稳压级联（可修改电压和效率）</div>' +
           '<table class="apt-table"><thead><tr><th>器件</th><th>类型</th><th>输入 → 输出</th><th class="apt-num">电压 V</th><th class="apt-num">效率 %</th></tr></thead>' +
           '<tbody>' + regRows + '</tbody></table>' +
         '</div>';
@@ -1441,10 +1528,10 @@
         '</details>';
     }
 
-    const summaryTag = inference && inference.method ? '自动识别初筛' : (regulators.length + ' 级稳压');
+    const summaryTag = inference && inference.method ? '自动推断 · 仅供初筛' : (regulators.length + ' 级稳压');
     container.innerHTML =
       '<summary>' +
-        '<span>自动推断电源树与证据摘要</span>' +
+        '<span>电源树与识别依据</span>' +
         '<span class="field-label">' + escapeHtml(summaryTag) + '</span>' +
       '</summary>' +
       '<div class="intent-sec-body apt-body">' +
@@ -1519,9 +1606,9 @@
       state.intentDirty = true;
       renderIntentDrawer();
       if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
-      showBanner('已智能补齐 ' + filledCount + ' 项供电预算、负载参数与器件功耗（已保留所有手动值）。', 'ok');
+      showBanner('已补齐供电与负载参数，保留手动配置。', 'ok');
     } else {
-      showBanner('当前供电端与用电端参数已全部自动填齐（已有手动参数均已保留）。', 'info');
+      showBanner('没有可自动补齐的参数。', 'info');
     }
   }
 

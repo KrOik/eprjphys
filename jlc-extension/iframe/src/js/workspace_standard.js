@@ -265,6 +265,7 @@
     }
     function syncEdition() {
       document.body.classList.toggle('wb-standard',standard());
+      GndWorkbench.positionConsoleToggle();
       inspectorWs = null;
       TopologyWorkbench.syncLayout();
       syncInspectorCollapseState();

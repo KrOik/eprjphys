@@ -642,7 +642,7 @@ def test_assembled_iframe_silkscreen_contract() -> None:
         "SilkscreenRenderer",
         "SilkscreenWorkbench",
         "attachSplitter",
-        "求解器引擎端口",
+        "引擎地址",
         "eds-path-masked",
         "silkBoardCanvas",
         "silkDropzone",

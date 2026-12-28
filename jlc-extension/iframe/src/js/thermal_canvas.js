@@ -6,7 +6,7 @@
     /** @type {Partial<typeof PcbCanvasEngine.SUBSTRATE_STYLE>} */
     const style = PcbCanvasEngine.SUBSTRATE_STYLE || {};
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-    const IDLE_HINT = '滚轮缩放 · 拖动平移 · K 适配居中 · 单击选器件，双击在嘉立创 EDA 中定位';
+    const IDLE_HINT = '滚轮缩放 · 拖动平移 · K 居中 · 双击定位器件';
 
     let scene = null, result = null, field = null, face = 0, devices = [], selected = null;
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
@@ -523,7 +523,6 @@
         if (hasTj || hasTb) {
           if (hasTb) tipLines.push(hit.ref+' · 附近'+boardReading(row.board_temp_c));
           if (hasTj) tipLines.push((hasTb?'':hit.ref+' · ')+'估算结温 '+row.junction_temp_c.toFixed(1)+' °C');
-          else tipLines.push('仅板温，未估算结温');
         } else {
           tipLines.push(hit.ref + (hit.device?.name ? ' · ' + hit.device.name : ''));
         }
@@ -532,7 +531,7 @@
         }
         if (hs) {
           tipLines.push(
-            '散热器片 · 片密度 ' + hs.finDensity.toFixed(1) + ' 片/cm · 热导率 ' + hs.conductivity.toFixed(0) + ' W/(m·K)'
+            '散热片 · 鳍片密度 ' + hs.finDensity.toFixed(1) + ' 片/cm · 热导率 ' + hs.conductivity.toFixed(0) + ' W/(m·K)'
           );
           tipLines.push(
             '热阻 ' + hs.rth.toFixed(1) + ' K/W' +

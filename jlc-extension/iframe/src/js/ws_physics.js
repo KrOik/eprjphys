@@ -244,7 +244,7 @@
         if (!state.analysis) {
           return EDS.EmptyState({
             title: '未选中物理对象',
-            description: '点击右上角「同步并检查」后，点击热图或下方问题列表中的任意条目，在此查看详细指标凭据与改板建议。',
+            description: '检查后选择热图或问题列表中的条目，查看指标依据与改板建议。',
           });
         }
         const s = state.analysis.summary || {};
@@ -942,9 +942,6 @@
       getSubtitle(ctx) {
         if (!ctx.board.loaded) return '同步当前 PCB 并运行电热与回流预检';
         const net = ctx.freshness.net;
-        if (net && state.boardDirty && state.analysis) return '当前网络 ' + net + ' · 画布已变更（显示上次结果）';
-        const paramStale = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
-        if (net && paramStale) return '当前网络 ' + net + ' · ' + paramStale;
         return net ? ('当前网络 ' + net) : '已加载板卡，点击「同步并检查」';
       },
       getPrimaryAction(ctx) {

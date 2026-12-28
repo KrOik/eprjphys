@@ -731,7 +731,10 @@
         const board = state.boardToken;
         switchRightTab('overview');
         if (typeof selectPhysicsRail === 'function') {
-          return selectPhysicsRail(targetNet);
+          const edits = state.railScanEdits;
+          const scanInputs = edits && edits.intent === state.intentData && edits.board === board
+            ? edits.byNet.get(targetNet) : null;
+          return selectPhysicsRail(targetNet, { scanInputs });
         }
         const sel = $('railSelect');
         if (sel) {

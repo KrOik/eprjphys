@@ -13,12 +13,13 @@
   </div>
 
   <div id="gndProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
+  <div id="gndScanNotice" class="field-label" role="status" style="padding:4px 10px;color:var(--warn)" hidden></div>
   <!-- Scan Parameter Bar -->
   <div class="gnd-wb-ctrl-row">
     <span class="field-group">
       <span class="field-label">目标地网络</span>
       <select id="gndNetSelect" class="gnd-wb-select" aria-label="目标地网络" title="选择要分析的目标地网络">
-        <option value="" title="请先读取 PCB">请先读取 PCB</option>
+        <option value="" title="未读取">未读取</option>
       </select>
     </span>
     <span class="field-group">
@@ -58,16 +59,16 @@
       <button type="button" class="btn btn-xs btn-ghost" data-port-tab="decaps" id="gndActiveVias"></button>
       <button type="button" class="btn btn-xs btn-ghost" data-port-tab="decaps" id="gndActiveCaps"></button>
     </div>
-    <span class="field-label mono" id="gndMeshInfo">等待读取 PCB</span>
+    <span class="field-label mono" id="gndMeshInfo"></span>
   </div>
   <details id="gndAdvSolverDrawer" class="gnd-adv-drawer">
     <summary class="gnd-adv-summary">高级交流求解参数</summary>
     <div class="gnd-adv-drawer-body">
       <div class="gnd-adv-fields">
-        <label class="field-group"><span>起始频率</span><input id="gndAdvFminHz" class="num-input" type="number" step="any" min="1" placeholder="10000" style="width:72px;" /><span>Hz</span></label>
-        <label class="field-group"><span>自定义终止频率</span><input id="gndAdvFmaxHz" class="num-input" type="number" step="any" min="1000" placeholder="沿用下拉" style="width:84px;" /><span>Hz</span></label>
+        <label class="field-group"><span>起始频率</span><input id="gndAdvFminHz" class="num-input" type="number" step="any" min="1e-12" max="1000000000" placeholder="10000" style="width:72px;" /><span>Hz</span></label>
+        <label class="field-group"><span>自定义终止频率</span><input id="gndAdvFmaxHz" class="num-input" type="number" step="any" min="1e-12" max="1000000000" title="终止频率最高为 1 GHz" placeholder="沿用下拉" style="width:84px;" /><span>Hz</span></label>
         <label class="field-group"><span>频点数</span><input id="gndAdvNPoints" class="num-input" type="number" step="1" min="7" max="81" title="基础频点数为 7 至 81，求解器会按需增加谐振附近的采样点" placeholder="自动" style="width:52px;" /></label>
-        <label class="field-group"><span>自定义网格</span><input id="gndAdvDxMm" class="num-input" type="number" step="0.1" min="0.2" max="10" placeholder="沿用下拉" style="width:62px;" /><span>mm</span></label>
+        <label class="field-group"><span>自定义网格</span><input id="gndAdvDxMm" class="num-input" type="number" step="any" min="0.1" max="5" title="可设为 0.1–5 mm" placeholder="沿用下拉" style="width:62px;" /><span>mm</span></label>
         <label class="field-group"><span>环境温度</span><input id="gndAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" style="width:58px;" /><span>°C</span></label>
         <label class="field-group"><span>反焊盘净空</span><input id="gndAdvAntipadClearanceMm" class="num-input" type="number" step="0.05" min="0" max="5" placeholder="规则默认" style="width:58px;" /><span>mm</span></label>
         <label class="field-group"><span>扫频求解器</span><select id="gndAdvSweepSolver" class="gnd-wb-select" aria-label="扫频求解器"><option value="auto" selected>自动</option><option value="direct">直接稀疏 LU</option><option value="krylov">降阶加速</option></select></label>
@@ -95,7 +96,7 @@
       <div class="gnd-console-pane" id="gndConsolePane">
         <div class="gnd-pane-head">
           <div class="gnd-subtabs" id="gndConsoleTabs" role="tablist" aria-label="噪声端口分类">
-            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true" title="管理噪声攻击源注入端口及波形参数">干扰源 <span id="gndCntAgg" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true" title="管理噪声注入源及波形参数">噪声注入源 <span id="gndCntAgg" class="mono">0</span></button>
             <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false" title="管理敏感端地弹观测探针与预算">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
             <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false" title="管理去耦电容容值与候选地孔试算">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
           </div>
@@ -107,7 +108,7 @@
             <option value="" title="选择 GND 焊盘添加端口…">选择 GND 焊盘添加端口…</option>
           </select>
           <button type="button" class="btn btn-xs" id="btnGndAddPort" title="将所选 GND 焊盘添加为当前标签页的端口">+ 添加</button>
-          <button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPorts" title="放弃手动端口修改，按当前 PCB 重新识别默认攻击源、敏感端与去耦电容">恢复默认</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btnGndResetPorts" title="放弃手动端口修改，按当前 PCB 重新识别默认噪声注入源、敏感端与去耦电容">恢复默认</button>
         </div>
       </div>
 
@@ -133,7 +134,7 @@
               <div class="gnd-checks">
                 <label title="按当前量程每隔 1/8 绘制等值线"><input type="checkbox" id="chkGndContours" title="按当前量程每隔 1/8 绘制等值线" />等值线</label>
                 <label title="按板上尺寸叠加过孔几何。关闭后仍可悬停读数、单击查看分流"><input type="checkbox" id="chkGndVias" />过孔</label>
-                <label title="显示攻击源、敏感端与 0 V 参考锚点标注"><input type="checkbox" id="chkGndPins" checked />端口</label>
+                <label title="显示噪声注入源、敏感端与 0 V 参考锚点标注"><input type="checkbox" id="chkGndPins" checked />端口</label>
                 <label title="以低对比度细线按需叠加本层异网参考走线"><input type="checkbox" id="chkGndRefTraces" />参考走线</label>
                 <label title="按缩放级别叠加本层主要器件简化外框（隐藏繁杂丝印）"><input type="checkbox" id="chkGndCompOutlines" />器件轮廓</label>
               </div>
@@ -175,7 +176,6 @@
           </div>
           <button id="btnGndCompareSweep" type="button" hidden title="播放当前对比视图随频率的变化">播放对比</button>
           <button id="btnGndNoise" type="button" title="查看敏感端噪声频谱、时域波形与上升时间扫描">地回流噪声</button>
-          <button type="button" class="btn btn-xs eds-collapse-btn" id="btnGndToggleConsole" aria-controls="gndWbLeft" aria-expanded="true" title="折叠或展开左侧端口与试算控制台，让曲线区占满整屏">收起控制台</button>
           <button id="btnGndFit" type="button" title="双击画布也可复位">适配视图</button>
           <button id="btnGndExpand" type="button" aria-expanded="false" title="展开全屏回流场图或返回四组联动曲线">展开场图</button>
           <button id="btnGndToggleMiniMap" type="button" class="eds-collapse-btn" aria-controls="gndMapPane" aria-expanded="true" title="收起或展开左侧嵌入式回流场预览，给上方端口列表更多空间">收起</button>
@@ -220,13 +220,14 @@
     <!-- Right Column: Multi-Curve Matrix (2x2 Grid / Full-Size Single Group / Coupling Matrix) -->
     <div class="gnd-wb-right">
       <div class="gnd-view-bar">
+        <button type="button" class="btn btn-xs eds-collapse-btn" id="btnGndToggleConsole" aria-controls="gndWbLeft" aria-expanded="true" title="显示或隐藏左侧端口与试算控制台">收起控制台</button>
         <div class="gnd-subtabs" id="gndViewTabs" role="tablist" aria-label="曲线视图切换">
           <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true" title="以 2×2 网格同时联动显示四组工程曲线">四组联动 (2×2)</button>
           <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false" title="组1 · 各铜层/过孔回流分流占比 (%) &amp; R/ωL/(ωC)⁻¹ 交越">1. 铜层分流 &amp; 交越</button>
           <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false" title="组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱">2. 阻抗与谐振</button>
           <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false" title="组3 · 敏感端地弹时域波形、感应频谱与上升时间 t_r 扫描">3. 噪声注入 &amp; t_r扫描</button>
           <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false" title="组4 · 沿回流路径空间电位与电流密度剖面">4. 空间剖面</button>
-          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false" title="攻击源 × 敏感端耦合矩阵与自动降噪建议">耦合矩阵与建议</button>
+          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false" title="噪声注入源 × 敏感端耦合矩阵与自动降噪建议">耦合矩阵与建议</button>
         </div>
         <div class="gnd-cursor-bar">
           <span class="gnd-cursor-chip" id="gndCursorBadge" title="当前同步游标频率">游标: --</span>

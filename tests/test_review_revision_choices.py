@@ -139,7 +139,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.ok(await page.isDisabled('[data-preset=recent]'));
     assert.match(await page.innerText('#wsRevHeadSel'),/有未提交修改/);
     await page.evaluate(()=>fixture(1,'clean'));
-    assert.match(await page.innerText('.ws-rev-stage-empty'),/暂无设计变更/);
+    assert.match(await page.innerText('.ws-rev-stage-empty'),/当前设计与最近快照一致/);
     await page.evaluate(()=>fixture(0,'empty'));
     assert.match(await page.innerText('.ws-rev-stage-empty'),/尚未建立快照/);
     assert.deepEqual(errors,[]);

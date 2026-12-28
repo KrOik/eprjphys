@@ -697,7 +697,7 @@
           '<select class="jlc-rules-unit-select jlc-mf-preset-select" id="piPresetSelect" aria-label="选择标准预设"></select>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-primary jlc-mf-preset-btn" id="btnPiApplyPreset">+ 套用预设添加</button>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="' + meta.addBtnId + '">+ 自定义添加</button>' +
-          '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="btnPiSmartFillFromPcb"' + (hasBoard ? '' : ' disabled') + ' title="从当前同步的 PCB 自动识别并补全未确认项（不覆盖已确认行）">从当前 PCB 智能识别补全</button>' +
+          '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="btnPiSmartFillFromPcb"' + (hasBoard ? '' : ' disabled') + ' title="' + (hasBoard ? '只补齐未确认项，保留已确认行。' : '同步 PCB 后可自动补齐。') + '">从 PCB 自动补齐</button>' +
         '</div>' +
         '<div class="jlc-mf-preset-info" id="piPresetInfo" style="display:none;"></div>'
       );
@@ -706,7 +706,7 @@
     async function smartFillIntentTabFromPcb(subTab, pane, ctx) {
       const st = getStateSafe();
       if (!st || !st.boardToken) {
-        notifyBanner('请先同步 PCB 后再执行智能识别补全。', 'warn');
+        notifyBanner('同步 PCB 后可自动补齐。', 'warn');
         return;
       }
       const reqGen = ++smartFillGen;
@@ -787,7 +787,7 @@
       if (changed > 0) {
         markIntentDirty();
         if (pane) renderIntentView(pane, ctx);
-        notifyBanner('已从当前 PCB 智能识别补全 ' + changed + ' 处参数（已保留所有已确认条目）。', 'ok');
+        notifyBanner('已补齐 ' + changed + ' 处参数，已确认项保持不变。', 'ok');
       } else {
         notifyBanner('当前标签页未发现新的可补全项（已有确认项均已保留）。', 'info');
       }

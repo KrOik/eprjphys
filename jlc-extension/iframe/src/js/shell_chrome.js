@@ -334,6 +334,7 @@
   let pathEditUnlocked = false;
   let confirmModalResolver = null;
   let confirmModalHasCheckbox = false;
+  let settingsBridgeCheck = null;
 
   function openSettingsConfirmModal(opts) {
     const o = opts || {};
@@ -524,12 +525,12 @@
     if (typeof syncBridgeUrlInputDisplay === 'function') {
       syncBridgeUrlInputDisplay();
     } else if ($('cfgTechSummary')) {
-      $('cfgTechSummary').textContent = '求解器引擎端口：' + getValidatedBridgeBase();
+      $('cfgTechSummary').textContent = '引擎地址：' + getValidatedBridgeBase();
     }
     if (typeof renderBuildTrustUi === 'function') {
       renderBuildTrustUi();
     }
-    setSettingsBridgeCheckStatus('', '');
+    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     bd.classList.add('open');
     if ($('cfgOwner')) $('cfgOwner').focus();
@@ -553,74 +554,102 @@
     else el.style.color = 'var(--text-secondary)';
   }
 
-  async function handleSettingsCheckBridge() {
+  function setSettingsBridgeCheckBusy(busy) {
     const btn = $('btnCheck');
     if (btn) {
-      btn.disabled = true;
-      btn.textContent = '检测中…';
+      btn.disabled = busy;
+      btn.textContent = busy ? '检测中…' : '检测服务';
     }
+  }
+
+  function resetSettingsBridgeCheck() {
+    const check = settingsBridgeCheck;
+    settingsBridgeCheck = null;
+    check?.controller.abort();
+    if (check?.confirming) closeSettingsConfirmModal(false);
+    setSettingsBridgeCheckBusy(false);
+    setSettingsBridgeCheckStatus('', '');
+  }
+
+  async function handleSettingsCheckBridge() {
+    if (settingsBridgeCheck) return;
+    const raw = $('bridgeUrl').value;
+    const endpoint = classifyEngineEndpoint(raw);
+    if (!endpoint) {
+      setSettingsBridgeCheckStatus(makeInvalidBridgeUrlError(raw).message, 'err');
+      return;
+    }
+    const check = { controller: new AbortController(), confirming: false };
+    const generation = state.bridgeGeneration;
+    const isCurrent = () => settingsBridgeCheck === check &&
+      generation === state.bridgeGeneration && $('bridgeUrl').value === raw;
+    settingsBridgeCheck = check;
+    setSettingsBridgeCheckBusy(true);
     setSettingsBridgeCheckStatus('正在检测求解器引擎服务…', 'info');
     try {
-      if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
-        let res;
-        try {
-          res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
-        } catch (err) {
-          const errMsg = (err && err.message) ? err.message : String(err || '引擎地址校验失败');
-          setSettingsBridgeCheckStatus('引擎地址校验失败：' + errMsg, 'err');
-          showErrorBanner(err, '引擎地址校验失败');
+      if (needsRemoteBridgeConfirmation(endpoint)) {
+        check.confirming = true;
+        const accepted = await openSettingsConfirmModal({
+          title: '安全确认：检测外部求解器服务',
+          message: '将向 ' + endpoint.origin + ' 发起一次服务健康检测。' +
+            (endpoint.isRemotePlainHttp ? '\n该地址使用明文 HTTP。' : ''),
+          confirmLabel: '确认检测',
+          cancelLabel: '取消检测',
+        });
+        check.confirming = false;
+        if (!isCurrent()) return;
+        if (!accepted) {
+          setSettingsBridgeCheckStatus('已取消检测。', 'info');
           return;
         }
-        if (!res || !res.accepted) {
-          setSettingsBridgeCheckStatus('已取消更改引擎地址。', 'info');
-          return;
-        }
       }
-      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.retryNow === 'function') {
-        await EngineController.retryNow();
-      }
-      if (typeof renderBuildTrustUi === 'function') {
-        renderBuildTrustUi();
-      }
-      const base = (typeof getValidatedBridgeBase === 'function') ? getValidatedBridgeBase() : ($('bridgeUrl') ? $('bridgeUrl').value.trim() : '');
-      const phase = typeof EngineController !== 'undefined' && EngineController?.phase;
-      const isUpdating = phase === 'UPDATING' || Boolean(EngineController?.isSwitching?.());
-      const isReady = phase ? phase === 'READY' || phase === 'BUSY' : Boolean(state.connected);
-      const cleanVer = (typeof formatRunningEngineVersion === 'function'
-        ? formatRunningEngineVersion(state.engineDisplayVersion || state.engineVersion)
-        : String(state.engineDisplayVersion || state.engineVersion || '').trim());
-      if (isUpdating) {
-        setSettingsBridgeCheckStatus('正在后台自动更新计算引擎，完成后将自动恢复连接。', 'info');
-      } else if (isReady && typeof engineVersionMismatch === 'function' && engineVersionMismatch(state.engineVersion)) {
-        setSettingsBridgeCheckStatus('当前引擎版本较低（' + (cleanVer ? 'v' + cleanVer : '未知') + '），建议更新至新版引擎。', 'warn');
-      } else if (isReady) {
-        const verTag = cleanVer ? ' · 当前引擎 v' + cleanVer : '';
-        const pendingNote = state.enginePendingUpdate ? '（任务完成后自动更新）' : '';
-        setSettingsBridgeCheckStatus('✓ 服务连接正常' + verTag + pendingNote, 'ok');
+      const health = await probeBridgeHealth(endpoint.origin, check.controller.signal);
+      if (!isCurrent()) return;
+      const version = parseEngineSemver(health.version);
+      if (health.protocol_version !== 1 || typeof health.instance_id !== 'string' || !health.instance_id.trim()) {
+        setSettingsBridgeCheckStatus('✗ 引擎协议不兼容，请更新计算引擎。', 'err');
+      } else if (!version) {
+        setSettingsBridgeCheckStatus('✗ 未收到有效的引擎版本，请更新计算引擎。', 'err');
+      } else if (engineVersionMismatch(health.version)) {
+        setSettingsBridgeCheckStatus('✗ 检测到引擎 v' + version.clean + '，需要 v' + MIN_ENGINE_VERSION + ' 或更高版本。', 'err');
+      } else if (health.update_state === 'SWITCHING') {
+        setSettingsBridgeCheckStatus('引擎正在更新，请稍后重新检测。', 'info');
+      } else if (health.draining || health.lifecycle_state === 'DRAINING') {
+        setSettingsBridgeCheckStatus('引擎正在等待当前任务结束，请稍后重新检测。', 'info');
       } else {
-        const startCmd = (typeof engineSetupCommands === 'function' && engineSetupCommands(base)?.start) || 'eprjphys daemon start --host 127.0.0.1 --port 49620';
-        const hint = phase === 'PERMISSION_REQUIRED' ? EDA_PERMISSION_HINT :
-          phase === 'INCOMPATIBLE' ? '当前引擎版本不兼容，请更新计算引擎。' :
-          isLoopbackEndpointUrl(base)
-            ? ('请确认本机引擎已启动（可运行 ' + startCmd + '，或点击左下角引擎状态复制命令）。')
-            : '请检查远程服务地址和网络连接。';
-        setSettingsBridgeCheckStatus('✗ 引擎暂未就绪。' + hint, 'err');
+        setSettingsBridgeCheckStatus('✓ 检测通过 · 引擎 v' + version.clean, 'ok');
       }
+    } catch (err) {
+      if (!isCurrent()) return;
+      const info = normalizeError(err, '服务检测失败');
+      let message = info.message;
+      if (info.code === 'PERMISSION_DENIED') {
+        message = EDA_PERMISSION_HINT;
+      } else if (info.code === 'TIMEOUT') {
+        message = '本次检测超时，请稍后重试。';
+      } else if (info.code === 'CONNECTION_FAILED' || info.code === 'TRANSPORT_ERROR') {
+        const start = engineSetupCommands(endpoint.origin)?.start;
+        message = start ? '请确认本机引擎已启动（可运行 ' + start + '）。' : '请检查服务地址和网络连接。';
+      }
+      setSettingsBridgeCheckStatus('✗ 服务检测失败。' + message, 'err');
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = '检测服务';
+      if (settingsBridgeCheck === check) {
+        if (!isCurrent()) setSettingsBridgeCheckStatus('', '');
+        settingsBridgeCheck = null;
+        setSettingsBridgeCheckBusy(false);
       }
     }
   }
 
   function closeConnectDrawer() {
+    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     const bd = $('edsConnectBackdrop');
     if (bd) bd.classList.remove('open');
   }
 
   async function saveConnectDrawerAndRefresh() {
+    resetSettingsBridgeCheck();
     let bridgeChanged = false;
     if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
       let bridgeRes;
@@ -664,6 +693,7 @@
     }
     if ($('cfgRepoRoot')) state.vcs.repoRoot = nextRepo;
     if ($('cfgBoardPath')) state.vcs.boardPath = nextBoard;
+    if (pathChanged) vcsBoardDiffChanged();
     if ($('cfgOwner')) {
       const nextOwner = $('cfgOwner').value.trim() || state.defaultOwner || 'human:engineer';
       if (nextOwner !== prevOwner) state.ownerCustomized = true;
@@ -1087,7 +1117,11 @@
         this.disabled = false;
       }
     });
-    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', (event) => event.target instanceof HTMLInputElement && syncDaemonLogHint(event.target.value));
+    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', () => {
+      resetSettingsBridgeCheck();
+      syncDaemonLogHint($('bridgeUrl').value);
+    });
+    if ($('btnCheck')) $('btnCheck').addEventListener('click', handleSettingsCheckBridge);
     setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
     setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     setPathEditUnlocked(false);

@@ -42,7 +42,7 @@
 
     const netSel = typeof $ === 'function' ? $('railSelect') : null;
     if (snap && snap.net && netSel && netSel.value && String(netSel.value) !== String(snap.net)) {
-      return '参数已修改（未重新计算）';
+      return '参数已修改，需重算';
     }
 
     const vEl = typeof $ === 'function' ? $('inputVoltage') : null;
@@ -53,11 +53,11 @@
         : (numOf(provCond.voltage_v) ?? numOf(s.voltage_v) ?? numOf(s.nominal_voltage_v));
       if (solvedV != null) {
         if (rawV === '') {
-          if (snap || edited) return '参数已修改（未重新计算）';
+          if (snap || edited) return '参数已修改，需重算';
         } else {
           const curV = Number(rawV);
           if (!Number.isFinite(curV) || Math.abs(curV - solvedV) > 1e-4) {
-            return '参数已修改（未重新计算）';
+            return '参数已修改，需重算';
           }
         }
       }
@@ -75,22 +75,22 @@
         : (numOf(provCond.current_a) ?? numOf(s.current_a));
       if (curNorm) {
         if ((snap || edited) && !solvedNorm && solvedI != null) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
       } else {
         const curI = Number(rawI);
         if (!Number.isFinite(curI)) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
         if ((snap || edited) && solvedNorm) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
         if (!solvedNorm && solvedI != null && Math.abs(curI - solvedI) > 1e-4) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
         if (!solvedNorm && snap?.currentPurpose && typeof isCopperStressCurrent === 'function' &&
             isCopperStressCurrent(s.net, curI) !== (snap.currentPurpose === 'copper_stress')) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
       }
     }
@@ -104,12 +104,12 @@
       if (solvedAmb != null) {
         if (rawAmb === '') {
           if ((snap && snap.rawAmbientStr) || (edited && Math.abs(25 - solvedAmb) > 1e-4)) {
-            return '参数已修改（未重新计算）';
+            return '参数已修改，需重算';
           }
         } else {
           const curAmb = Number(rawAmb);
           if (!Number.isFinite(curAmb) || Math.abs(curAmb - solvedAmb) > 1e-4) {
-            return '参数已修改（未重新计算）';
+            return '参数已修改，需重算';
           }
         }
       }
@@ -120,24 +120,24 @@
       if (dxEl && dxEl.value && snap.dxMm != null) {
         const curDx = Number(dxEl.value);
         if (Number.isFinite(curDx) && Math.abs(curDx - Number(snap.dxMm)) > 1e-4) {
-          return '参数已修改（未重新计算）';
+          return '参数已修改，需重算';
         }
       }
       const cplEl = typeof $ === 'function' ? $('chkCoupled') : null;
       if (cplEl && typeof cplEl.checked === 'boolean' && snap.coupled !== undefined && Boolean(cplEl.checked) !== Boolean(snap.coupled)) {
-        return '参数已修改（未重新计算）';
+        return '参数已修改，需重算';
       }
       const loopEl = typeof $ === 'function' ? $('chkLoopGnd') : null;
       if (loopEl && typeof loopEl.checked === 'boolean' && snap.includeLoopGnd !== undefined && Boolean(loopEl.checked) !== Boolean(snap.includeLoopGnd)) {
-        return '参数已修改（未重新计算）';
+        return '参数已修改，需重算';
       }
       const roiEl = typeof $ === 'function' ? $('chkRoiZoom') : null;
       if (roiEl && typeof roiEl.checked === 'boolean' && snap.roiZoom !== undefined && Boolean(roiEl.checked) !== Boolean(snap.roiZoom)) {
-        return '参数已修改（未重新计算）';
+        return '参数已修改，需重算';
       }
       if (snap.deviceThermalSig !== undefined && typeof getDeviceThermalOverridesSignature === 'function' &&
           getDeviceThermalOverridesSignature() !== snap.deviceThermalSig) {
-        return '参数已修改（未重新计算）';
+        return '参数已修改，需重算';
       }
     }
     return null;
@@ -202,19 +202,26 @@
     const paramStale = syncPhysicsParamStaleTag();
     const boardStale = Boolean(state.boardDirty && hasAnalysis);
     const effectiveStale = boardStale ? '画布已变更（上次结果）' : paramStale;
-    const stalePrefix = effectiveStale ? (effectiveStale + ' · ') : '';
+    const waitingEl = $('phyKpiWaiting');
+    const showWaiting = !hasAnalysis && !state.analysisProgress && !state.analysisRun && !state.boardDirty;
+    if (waitingEl) waitingEl.hidden = !showWaiting;
+    const dirty = $('dirtyTag');
+    if (dirty) {
+      dirty.classList.toggle('show', Boolean(state.boardDirty));
+      dirty.textContent = hasAnalysis ? '画布已变更，以下为上次结果。' : '画布已变更，请重新同步。';
+    }
     const prov = buildActiveProvenance('net');
     const boardProv = buildActiveProvenance('board');
 
     const compactSumEl = typeof $ === 'function' ? $('phyKpiCompactSummary') : null;
     if (!hasAnalysis) {
       const waiting = '同步并检查后生成';
-      mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', value: null, subtext: '等待检查', missingReason: waiting });
-      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', value: null, subtext: '等待检查 · 2.5D 电热场（不含单孔绝热保守估算）', missingReason: waiting });
+      mountMetricCard('kpiCardDrop', { metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '最大压降', unit: 'mV', value: null, showMissingUnit: true, missingReason: waiting });
+      mountMetricCard('kpiCardJ', { metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', value: null, showMissingUnit: true, missingReason: waiting });
+      mountMetricCard('kpiCardTmax', { metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', value: null, showMissingUnit: true, missingReason: waiting });
+      mountMetricCard('kpiCardDeltaT', { metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', value: null, showMissingUnit: true, title: '2.5D 电热场（不含单孔绝热保守估算）', missingReason: waiting });
       if (compactSumEl) {
-        compactSumEl.textContent = '等待检查 · 点击「同步并检查」生成压降、电流密度与温升指标';
+        compactSumEl.textContent = state.boardDirty ? '画布已变更，请重新同步。' : showWaiting ? '同步并检查后显示计算结果。' : state.analysisProgress?.stopped ? '检查已停止' : '正在检查…';
       }
       for (const bid of ['tabCntVias', 'tabCntSplits', 'tabCntPatches']) {
         const b = $(bid);
@@ -252,7 +259,7 @@
       value: drop,
       severity: dropSev,
       stale: paramStale,
-      subtext: stalePrefix + (drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart)),
+      subtext: (drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart)),
       provenance: prov,
     });
 
@@ -269,7 +276,7 @@
       value: j,
       severity: jSev,
       stale: paramStale,
-      subtext: stalePrefix + (j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²'),
+      subtext: (j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²'),
       provenance: prov,
     });
 
@@ -317,7 +324,7 @@
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
       stale: paramStale,
-      subtext: stalePrefix + trialTag + (t == null ? (hasTjOverTemp ? tjNote.slice(3) : nullReason) : ((runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C') + tjNote)),
+      subtext: trialTag + (t == null ? (hasTjOverTemp ? tjNote.slice(3) : nullReason) : ((runaway ? '热失控风险' : '2.5D 铜皮场 · 警告/错误 ' + tempWarn + '/' + tempFail + ' °C') + tjNote)),
       missingReason: nullReason,
       provenance: prov,
     });
@@ -333,7 +340,7 @@
       severity: dtSev,
       stale: paramStale,
       title: dtTitle,
-      subtext: stalePrefix + trialTag + (rise == null ? nullReason : ('2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K' + viaScopeNote)),
+      subtext: trialTag + (rise == null ? nullReason : ('2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C · 警告/错误 ' + riseWarn + '/' + riseFail + ' K' + viaScopeNote)),
       missingReason: nullReason,
       provenance: prov,
     });

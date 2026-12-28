@@ -60,10 +60,10 @@
     return stress != null && Number(stress) === currentA;
   }
 
-  function applyPhysicsOperatingPoint(body) {
+  function applyPhysicsOperatingPoint(body, scanEdits = null) {
     const conditions = physicsOperatingConditions();
     Object.assign(body, conditions);
-    const intent = livePhysicsIntent(conditions.ambient_temp_c);
+    const intent = livePhysicsIntent(conditions.ambient_temp_c, scanEdits);
     if (intent) body.intent = intent;
     const dx = Number($('dxSelect')?.value);
     if (dx > 0) body.dx_mm = dx;
@@ -549,11 +549,11 @@
   }
 
   async function handleAnalyze(opts) {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.analysisRun) return;
     const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);
     if (!state.boardToken) {
-      showBanner('请先点击右上角「同步并检查」或「打开本地文件...」导入工程。', 'warn');
+      showBanner('同步 PCB 或打开本地工程。', 'warn');
       return;
     }
     const net = $('railSelect').value;
@@ -609,6 +609,7 @@
       onResume: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
     });
     if (!guard.allowed || state.boardDirty || state.txRunning || state.analysisRun ||
+        (triggerSource === 'rail_switch' && $('thermalStudy')?.hidden === false) ||
         board !== state.boardToken ||
         selection !== state.railSelectionVersion || generation !== state.requestGen ||
         $('railSelect').value !== net) return;
@@ -631,7 +632,7 @@
 
     const reqGen = ++state.requestGen;
     const run = {
-      net,
+      net, triggerSource, yieldedToThermal: false,
       controller: new AbortController(), coupled, received: new Set(), scrollByTab: new Map(),
       partial: null, previousProgress: state.analysisProgress, restoreTemperature: false,
     };
@@ -781,6 +782,7 @@
       renderKpis();
       withInspectorScroll(renderRightPane);
       if (run.controller.signal.aborted || err.cancelled) {
+        if (run.yieldedToThermal) return;
         showBanner(run.partial ? '已停止剩余子项，已完成的结果仍可查看。' : '已停止本次检查。', 'info');
         return;
       }
@@ -793,6 +795,7 @@
       endPerfTask();
       if (state.analysisRun === run) {
         state.analysisRun = null;
+        if (!state.analysis) renderKpis();
         ProgressiveRunner.paint($('phyProgressiveBar'), null);
       }
       if (!state.txRunning && reqGen === state.requestGen && $('btnAnalyze')) {

@@ -24,7 +24,7 @@
     }
     function swatch(key,field,label) {
       return '<button class="topo-swatch" type="button" data-key="'+key+'" data-color="'+field+
-        '" aria-label="'+(groups[key] || '')+label+'" aria-haspopup="dialog"><i></i>▾</button>';
+        '" aria-label="'+(groups[key] || '')+label+'" aria-haspopup="dialog" aria-controls="topoColorPicker" aria-expanded="false"><i></i>▾</button>';
     }
     function cardSample(c,key) {
       const border = styles.css(styles.border(c,key==='chip'));
@@ -80,7 +80,7 @@
       '<div class="jlc-rules-note">'+(lines ? '线束和高亮支路沿用通路的颜色与线型，线宽自动加粗。底栏图例同步更新。' :
         '默认边框随主题变化，中心器件默认使用角标色。选中器件时优先显示选中边框。')+
         ' 编辑预设会自动创建副本。</div>'+
-      '<div id="topoColorPicker" role="dialog" aria-label="选择颜色" hidden></div></div>';
+      '<div id="topoColorPicker" role="dialog" aria-modal="true" aria-label="选择颜色" tabindex="-1" hidden></div></div>';
     const editor = pane.querySelector('.topo-style-editor');
     const form = $('topoProfileForm'), name = form.querySelector('input'), error = form.querySelector('[role=alert]');
     function manage(action) {
@@ -139,10 +139,11 @@
         '<button type="button" data-reset-color>恢复默认</button>'+
         (color==='border' ? '<button type="button" data-follow>跟随角标</button>' : '');
       picker.hidden = false;
+      btn.setAttribute('aria-expanded','true');
       const r = btn.getBoundingClientRect();
       picker.style.left = Math.max(4,Math.min(innerWidth-picker.offsetWidth-6,r.left))+'px';
       picker.style.top = Math.max(4,r.bottom+picker.offsetHeight+6>innerHeight ? r.top-picker.offsetHeight-2 : r.bottom+2)+'px';
-      const apply = v => { change(key,color,v); picker.hidden = true; btn.focus(); };
+      const apply = v => { change(key,color,v); closeTopologyColorPicker(); };
       const literal = /** @type {HTMLInputElement} */ (picker.querySelector('[type=text]')), native = /** @type {HTMLInputElement} */ (picker.querySelector('[type=color]'));
       native.oninput = () => { literal.value = native.value.toUpperCase(); };
       literal.oninput = () => {
@@ -157,6 +158,7 @@
         if (el.hasAttribute('data-reset-color')) apply(row(styles.standard,key)[color]);
         if (el.hasAttribute('data-follow')) apply('badge');
       };
+      literal.focus();
       literal.select();
     }
     for (const button of editor.querySelectorAll('[data-color]')) button.onclick = () => openPicker(button);

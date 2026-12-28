@@ -51,17 +51,15 @@
     }
     const verEl = $('cfgBuildVersionText');
     if (verEl) {
-      const engineLabel = switching
-        ? (cleanEngineVer ? 'v' + cleanEngineVer + ' → 更新中' : '正在更新')
-        : (engConnected ? 'v' + cleanEngineVer : state.connected ? '版本未知' : '未连接');
-      verEl.textContent = '当前引擎 ' + engineLabel + ' · 扩展 v' + cleanExtVer;
+      const engineLabel = (engConnected || (switching && cleanEngineVer)) ? '当前引擎 v' + cleanEngineVer + ' · ' : '';
+      verEl.textContent = engineLabel + '扩展 v' + cleanExtVer;
     }
     const detailEl = $('cfgBuildTrustDetail');
     if (detailEl) {
       detailEl.textContent = switching
-        ? '正在后台自动切换至新版计算引擎，完成后将自动恢复连接。'
+        ? '更新完成后将自动恢复连接。'
         : !state.connected
-          ? '等待连接求解引擎。'
+          ? '可在下方点击「检测服务」。'
           : !engConnected
             ? '引擎未报告版本号。'
             : mismatch

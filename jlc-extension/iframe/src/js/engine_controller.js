@@ -4,7 +4,7 @@
     const labels = {
       PROBING: '正在检测计算环境',
       PERMISSION_REQUIRED: '请开启外部交互权限',
-      UNAVAILABLE: '求解器引擎未连接',
+      UNAVAILABLE: '引擎未连接',
       NOT_INSTALLED: '尚未安装',
       DOWNLOADING: '正在获取引擎',
       INSTALLING: '请完成部署',
@@ -1906,7 +1906,7 @@
           resolveReadyWaiters(false, err);
           const wasOnline = !!current;
           current = null;
-          state.engineBlockReason = '求解器引擎未连接，请先启动服务或检查端口。';
+          state.engineBlockReason = '引擎未连接，请启动服务或检查引擎地址。';
           const rawReason = typeof truncateErrorText === 'function'
             ? truncateErrorText((err && err.message) || err, 400)
             : String((err && err.message) || err).slice(0, 400);
@@ -1939,7 +1939,7 @@
               wasOnline ? 'RECOVERING' : 'UNAVAILABLE',
               wasOnline
                 ? '连接中断，正在尝试恢复。请勿重复提交写操作。'
-                : '求解器引擎未连接，请启动服务或在设置中配置求解器引擎端口。',
+                : '请启动服务，或在设置中检查引擎地址。',
             );
             if (retry < later.length) schedule(later[retry++]);
           }

@@ -74,6 +74,7 @@ const renderParseWarningsBar = noop, renderRoleEditor = noop, renderRightPane = 
 const renderLayerTabs = noop, renderHeatmap = noop, renderKpis = noop, syncModeTabs = noop;
 const updateRailsTabBadge = noop, updateDirtyUi = noop, renderIntentDrawer = noop;
 const clearEdaHighlights = noop, loadIntentFromBridge = noop, setConnStatus = noop;
+const clearBoardPowerIntent = noop, clearAutoWorkspaceBinding = noop;
 const seedRailRolesFromRails = () => ({});
 const updateCachePill = noop, setParseWarnings = noop, hideCanvasTooltip = noop;
 const banners = [];
@@ -121,7 +122,7 @@ const tr = (layer, x2, w) => ({net:'C',layer,x1:0,y1:0,x2,y2:0,w});
 """
 
 
-def _run_js(source: str) -> None:
+def _run_js(source: str, *, support: str = "") -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js required for rail switch behavior tests")
@@ -135,6 +136,7 @@ def _run_js(source: str) -> None:
     script = (
         "'use strict';\n"
         + code
+        + "\n" + support + "\n"
         + _HARNESS
         + "\n(async () => {\n"
         + source
@@ -221,6 +223,19 @@ state.rails = [{net:'C',layer_stats:[
   {layer:'I',pour_area_mm2:94,trace_count:2},
   {layer:'B',pour_area_mm2:88,trace_count:3}]}];
 assert.equal(getNetLayerProfile('C').primary_layer,'I');
+"""
+    )
+
+
+def test_thermal_rail_switch_updates_selection_without_duplicate_study() -> None:
+    _run_js(
+        r"""
+document.getElementById('thermalStudy').hidden = false;
+await selectPhysicsRail('A');
+await flush();
+assert.equal(document.getElementById('railSelect').value, 'A');
+assert.equal(requests.length, 0);
+assert.equal(guards.length, 0);
 """
     )
 
@@ -347,6 +362,49 @@ assert.equal(state.analysis,null);
 applyAnalysisResult(result('A','B'),'server_disk','A',false);
 assert.equal(state.activeLayer,'B');
 """
+    )
+
+
+def test_scan_inputs_are_restored_only_on_the_edited_rail() -> None:
+    _run_js(
+        r"""
+const opts = {autoAnalyze:false, scanInputs:{net:'A', inputVoltage:'3.3', inputCurrent:'0.25'}};
+await selectPhysicsRail('A', opts);
+assert.equal($('inputCurrent').value,'0.25');
+await selectPhysicsRail('B', opts);
+assert(!($('inputCurrent').dataset.userEdited));
+assert(!($('inputVoltage').dataset.userEdited));
+await selectPhysicsRail('A', opts);
+assert.equal($('inputVoltage').value,'3.3');
+assert.equal($('inputCurrent').value,'0.25');
+assert($('inputCurrent').dataset.userEdited);
+"""
+    )
+
+
+def test_rescan_preserves_other_trials_without_changing_saved_loads() -> None:
+    intent = (SRC / "js/physics_intent.js").read_text(encoding="utf8")
+    _run_js(
+        r"""
+state.intentData = {rails:[{net:'A', nominal_voltage_v:5, max_current_a:0.7}, {net:'B'}]};
+$('railSelect').value='B';
+$('inputVoltage').value='5.1';
+$('inputCurrent').value='0.4';
+$('inputCurrent').dataset.userEdited='true';
+const edits = new Map([['A',{inputVoltage:'4.8',inputCurrent:'0.25'}]]);
+const scan = {};
+applyPhysicsOperatingPoint(scan,edits);
+const [a,b] = scan.intent.rails;
+assert.equal(a.nominal_voltage_v,4.8);
+assert.equal(a.max_current_a,0.25);
+assert.equal(a.field_provenance.max_current_a.purpose,'copper_stress');
+assert.equal(b.max_current_a,0.4);
+assert.equal(state.intentData.rails[0].max_current_a,0.7);
+assert.equal(livePhysicsIntent(25).rails[0].max_current_a,0.7);
+edits.get('A').inputCurrent='';
+assert.equal(livePhysicsIntent(25,edits).rails[0].max_current_a,undefined);
+""",
+        support=intent[intent.index("function setTrialCurrent(") : intent.index("function buildIntentPayloadForSave(")],
     )
 
 

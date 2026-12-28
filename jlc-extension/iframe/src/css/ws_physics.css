@@ -199,7 +199,16 @@
   font-weight: var(--fw-strong);
 }
 .dirty-tag.show { display: inline-flex; }
-.param-stale-tag[hidden] { display: none; }
+.ws-phy-kpis > :is(.dirty-tag, #phyKpiWaiting) {
+  grid-column:1/-1;
+  padding:var(--sp-1) 58px var(--sp-1) var(--sp-2);
+  height:auto;
+}
+#phyKpiWaiting { background:var(--bg-header); color:var(--text-secondary); font-size:var(--fs-meta); }
+.ws-phy-kpis.is-collapsed > :is(.dirty-tag, #phyKpiWaiting),
+.ws-phy-kpis.is-param-stale .chip-stale,
+.param-stale-tag[hidden] { display:none; }
+body:not(:has(.thermal-open)):has(#wsPanelPhysics.active #dirtyTag.show) #ctxStaleChip { display:none !important; }
 .ws-phy-kpis.is-param-stale .eds-metric-atom {
   background: var(--verdict-warn-bg);
 }
@@ -445,23 +454,7 @@
   background: var(--bg-header);
 }
 .ws-phy-kpis.is-collapsed > .eds-metric-atom,
-.ws-phy-kpis.is-collapsed > .ws-phy-kpis .eds-ma-label {
-  white-space: normal;
-  text-overflow: clip;
-  overflow: visible;
-  line-height: 1.25;
-}
-#kpiCardDeltaT .eds-ma-head { flex-wrap: wrap; }
-.ws-phy-root td.phy-net-cell, .ws-phy-root td.phy-net-cell .cell-main {
-  min-width: 11ch;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-#rightTabs { max-width: 100%; scroll-behavior: smooth; }
-#rightTabs .tab { max-width: none; min-width: max-content; }
-.ws-phy-issues .pane-head .btn { flex-shrink: 0; white-space: nowrap; }
-
-.phy-kpi-fold-btn {
+.ws-phy-kpis.is-collapsed > .phy-kpi-fold-btn {
   display: none;
 }
 .ws-phy-kpis.is-collapsed > .phy-kpi-compact-row {

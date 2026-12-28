@@ -9,8 +9,8 @@
       DISCONNECTED:'断连',
       VRM_OUT_OF_REGULATION:'稳压失效',
       EXTERNAL_INPUT:'不适用（外部输入）',
-      UNVERIFIED:'未验证（试算/缺器件参数）',
-      STALE:'结果已过期（待重算）',
+      UNVERIFIED:'未验证',
+      STALE:'已过期',
     };
     const missingFieldLabels = {
       load_step: '负载阶跃和斜率',
@@ -25,7 +25,7 @@
         : (s === 'INCOMPLETE' || s === 'EXTERNAL_INPUT') ? 'skipped'
         : (s === 'UNVERIFIED' || s === 'STALE') ? 'warn'
         : 'fail';
-      return EDS.VerdictBadge(level, {label: customLabel || label[s] || s, title: customTitle || ''});
+      return EDS.VerdictBadge(level, {label: customLabel || label[s] || s, title: customTitle || (s==='UNVERIFIED' ? '试算输入待确认或缺少器件参数' : '')});
     };
     const metric = (key, value, unit, digits=2, staleInfo=null) => EDS.MetricAtom({
       label:key,value,unit,digits,compact:true,
@@ -151,8 +151,8 @@
             (onRecalc ? '<button type="button" class="pi-stale-recalc" data-pi-recalc>重新计算</button>' : '')+
           '</div>');
         }
-        sections.push('<div class="pi-bar">'+(stale ? EDS.VerdictBadge('warn',{label:'结果已过期（待重算）',title:stale.message}) : badge(verdict))+tools.join('')+'</div>');
-        if (data.warnings.length) sections.push('<div class="pi-notes">'+data.warnings.map(esc).join('<br>')+'</div>');
+        sections.push('<div class="pi-bar">'+(stale ? badge('STALE', undefined, stale.message) : badge(verdict))+tools.join('')+'</div>');
+        if (data.warnings.length) sections.push('<div class="pi-notes">'+[...new Set(data.warnings)].map(esc).join('<br>')+'</div>');
         if (data.action==='zprofile' && !p) {
           sections.push('<div class="pi-warn-callout">未生成阻抗曲线。请核对目标电源与负载的焊盘、供电铜路及回流连接后重算。</div>');
         }
@@ -218,9 +218,9 @@
           p?.invalid_input ||
           (Array.isArray(data.warnings) && data.warnings.some(w => /禁止用于签核|未确认|试算|仅供初筛|仅供预览/.test(String(w))))
         );
-        const subTrialNotice = isSignoffIncomplete
-          ? '<div class="pi-subtable-notice">⚠ 含试算或未确认输入，仅作初筛</div>'
-          : '';
+        if (isSignoffIncomplete && (b || dc?.loads?.length || dc?.regulators?.length)) {
+          sections.push('<div class="pi-subtable-notice" role="note">⚠ 含试算或未确认输入，仅作初筛</div>');
+        }
         const nums=[];
         if(p) nums.push(metric('最小阻抗裕量',p.margin_db,'dB',2,stale),metric('最差频点',p.worst_hz==null?null:p.worst_hz/1e6,'MHz',3,stale));
         if(t) nums.push(metric('阶跃跌落',t[ui.bw].undershoot_mv,'mV',2,stale),metric('释放过冲',t[ui.bw].overshoot_mv,'mV',2,stale));
@@ -230,7 +230,7 @@
         const budgetBadge = r => stale ? badge('STALE')
           : (r.status === 'PASS' && isSignoffIncomplete) ? badge('UNVERIFIED')
           : badge(r.status);
-        if(b) sections.push(panel('双侧电压容差 · mV',subTrialNotice+table(['分项','下侧偏差','上侧偏差','下限预算','上限预算','下侧裕量','上侧裕量','判定'],
+        if(b) sections.push(panel('双侧电压容差 · mV',table(['分项','下侧偏差','上侧偏差','下限预算','上限预算','下侧裕量','上侧裕量','判定'],
           b.rows.map(r=>[({dc:'直流',ac:'交流',total:'合计'})[r.kind],...[r.used_mv,r.limit_mv,r.margin_mv].flatMap(v=>[n(v?.[0]),n(v?.[1])]),budgetBadge(r)])),staleTag));
         if(p) sections.push(cursorBox('freq'));
         if(t) sections.push(cursorBox('time'));
@@ -239,7 +239,7 @@
         if(dc) {
           const loadBadge = r => stale ? badge('STALE')
             : (r.status === 'VRM_OUT_OF_REGULATION' || r.status === 'FAIL' || r.status === 'DISCONNECTED') ? badge(r.status)
-            : (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial) ? badge('UNVERIFIED', '未验证（试算/待确认）')
+            : (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial) ? badge('UNVERIFIED', '未验证', '负载或试算输入待确认')
             : badge('PASS');
           const regBadge = r => {
             if (stale) return badge('STALE');
@@ -249,12 +249,12 @@
               (r.kind === 'ldo' ? (r.dropout_v != null && r.input_range_v != null) : (r.input_range_v != null)) ||
               (r.field_provenance && (r.field_provenance.input_range_v || r.field_provenance.dropout_v))
             );
-            if (!isSignoffIncomplete && r.confirmed === true && r.regulation_verified === false && !hasAutoRegSpec) {
+            if (r.confirmed === true && r.regulation_verified === false && !hasAutoRegSpec) {
               const limLabel = r.kind === 'ldo' ? '未验证（缺压差/输入范围）' : '未验证（缺输入电压范围）';
               return badge('UNVERIFIED', limLabel, r.missing_regulation_hint_zh || '请在器件表补充压差 V 或输入范围 V');
             }
             if (r.confirmed === false && hasAutoRegSpec) {
-              return badge('UNVERIFIED', '自动识别（待核对）', '已按数据手册自动填写稳压器参数，核对确认后可用于签核');
+              return badge('UNVERIFIED', '待核对', '已按数据手册自动填写稳压器参数，核对确认后可用于签核');
             }
             if (isSignoffIncomplete || r.status === 'UNVERIFIED' || r.status === 'INCOMPLETE' || r.confirmed === false || r.trial || (r.regulation_verified === false && !hasAutoRegSpec)) {
               return badge('UNVERIFIED');
@@ -262,7 +262,7 @@
             return badge('PASS', '稳压通过');
           };
           if (Array.isArray(dc.loads) && dc.loads.length) {
-            sections.push(panel('负载引脚',subTrialNotice+table(['引脚','网络','电流','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
+            sections.push(panel('负载引脚',table(['引脚','网络','电流','电压 V','跌落 mV','抬升 mV','判定'],dc.loads.map(r=>
               [esc(r.pin||r.refdes),esc(r.net),EDS.currents([r.current_a]),n(r.voltage_v,5),n(r.drop_mv),n(r.boost_mv),loadBadge(r)])),staleTag));
           }
           const regs = Array.isArray(dc.regulators) ? dc.regulators : [];
@@ -272,7 +272,7 @@
             const noRegNote = activeRegs.length === 0
               ? '<div class="pi-hint">本次从给定电源端口开始计算。未建模上游稳压器，无法判断其稳压与相间均流。</div>'
               : '';
-            sections.push(panel('外部供电输入边界',subTrialNotice+table(['端口位号','角色','供电网络','端口电压 V','注入电流','稳压判定'],
+            sections.push(panel('外部供电输入边界',table(['端口位号','角色','供电网络','端口电压 V','注入电流','稳压判定'],
               externalEntries.map(r=>[
                 esc(r.refdes),
                 '<span class="badge skipped">'+esc(regRoleLabel(r))+'</span>',
@@ -289,7 +289,7 @@
               if (entry && typeof EpProvenance !== 'undefined' && EpProvenance) return EpProvenance.pillHtml(entry);
               return '';
             };
-            sections.push(panel('稳压器与相间均流',subTrialNotice+table(['器件','角色','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
+            sections.push(panel('稳压器与相间均流',table(['器件','角色','输出网络','输入 V','输入电流','各相电流','相差 mV','损耗 W','稳压状态'],
               activeRegs.map(r=>[
                 esc(r.refdes) + regProvTag(r),
                 '<span class="badge info">'+esc(regRoleLabel(r))+'</span>',

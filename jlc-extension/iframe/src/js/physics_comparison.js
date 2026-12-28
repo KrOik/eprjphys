@@ -196,7 +196,7 @@
       const { loc, items: locItems } = localRows(result);
       const histHtml = historicalBannerHtml(result);
       const scopeHtml = '<div class="whatif-scope-bar" style="margin-bottom:6px;font-size:var(--fs-meta);color:var(--text-secondary);display:flex;align-items:flex-start;gap:6px;flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;line-height:1.45;">' +
-        '<span class="badge info">先试算范围：已连通主铜区全量重算</span><span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + esc(scopeTxt) + '</span></div>';
+        '<span class="badge info">先试算</span><span style="white-space:normal;overflow-wrap:anywhere;min-width:0;">' + esc(scopeTxt) + '</span></div>';
       const locTable = locItems.length
         ? '<div style="margin-bottom:8px;"><div style="margin-bottom:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
           '<strong style="font-size:var(--fs-meta);">局部细颈收益</strong>' +

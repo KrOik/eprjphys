@@ -122,8 +122,14 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
   expect(hooks.severity(device)).toBe('warn');
   response.boundary_converged = true;
   limits.thermal_source = 'user';
+  const ratingSource = limits.rating_source;
+  limits.rating_source = '';
+  limits.review_reasons = ['手动热阻缺少标定依据'];
   await edit('dissipation_w','0.16');
-  expect(find('#thDevice').textContent).toContain('缺少标定依据');
+  expect(find('#thDevice').textContent.match(/缺少标定依据/g)).toHaveLength(1);
+  expect(find('#thDevice').textContent.match(/额定值(?:来源)?待核对/g)).toEqual(['额定值来源待核对']);
+  limits.rating_source = ratingSource;
+  limits.review_reasons = [];
   expect(find('#thermalStudy .th-good')).toBeNull();
   await edit('thermal_model_source',' Lab 14 ');
   expect(request.devices[0].thermal_model_source).toBe('Lab 14');
@@ -139,7 +145,7 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
   }
   expect(find('[data-trial="sink"]').disabled).toBe(true);
   expect(find('#thApply').disabled).toBe(true);
-  expect(find('#thDevice').textContent).toContain('不能验证实际结温');
+  expect(find('#thDevice').textContent.match(/不能验证实际结温/g)).toHaveLength(1);
   expect(find('#thTable').textContent).toContain('34.0 °C');
   expect(find('#thTable').textContent).toContain('仅板温');
   expect(find('#thermalStudy .th-good')).toBeNull();
@@ -242,6 +248,7 @@ test('thermal study preserves manual heatsink Rth, respects autoSolve on rail sw
   find('#thAutoSolve').dispatchEvent(new Event('change', { bubbles: true }));
   find('#thJoule').checked = true;
   find('#thJoule').dispatchEvent(new Event('change', { bubbles: true }));
+  expect(find('#thPorts').textContent).toBe('自动识别供电端和负载端');
   expect(find('#thCurrent').value).toBe('');
   expect(find('#thCurrentSource').textContent).toContain('压力测试 2.5 A（未代入）');
   expect(find('#thUseSuggested').hidden).toBe(false);
@@ -296,13 +303,13 @@ test('thermal study preserves manual heatsink Rth, respects autoSolve on rail sw
   expect(find('#thCurrent').value).toBe('0.033');
 });
 
-async function stagedPanel(token) {
+async function stagedPanel(token, powerBasis='') {
   document.body.innerHTML = panel + '<div id="edsApp"></div><input id="railSelect" value="VCC">' +
     '<input id="inputCurrent" value="2"><input id="inputVoltage" value="5">' +
     '<button id="btnVoltageDrop"></button><button id="btnThermal"></button><button id="btnIntentToggle"></button>';
   const components = ['U1','U2'].map(ref => ({ref,value:'BUCK',role:'dcdc',family:'QFN',layer:'Top'}));
   Object.assign(state, {boardToken:token,boardDirty:false,
-    devicePowers:components.map(c => ({refdes:c.ref,dissipation_w:'0.5'}))});
+    devicePowers:components.map(c => ({refdes:c.ref,dissipation_w:'0.5',power_basis:powerBasis}))});
   const canvas = {fit:vi.fn(),update:vi.fn()};
   vi.stubGlobal('Bus',{on:vi.fn()});
   vi.stubGlobal('Router',{current:()=>'physics'});
@@ -320,9 +327,31 @@ async function stagedPanel(token) {
   });
   ThermalStudy.init();
   find('#btnThermal').click();
+  expect(find('#thAmbient').disabled).toBe(true);
+  expect(find('#thAutoSolve').disabled).toBe(true);
   await vi.waitFor(()=>expect(calls).toHaveLength(1));
+  expect(find('#thAmbient').disabled).toBe(false);
+  expect(find('#thAutoSolve').disabled).toBe(false);
   return {calls,canvas};
 }
+
+test('thermal checks use active boundary inputs and enforce the backend airflow minimum', async () => {
+  const {calls} = await stagedPanel('thermal-boundary-inputs');
+  find('#thAutoSolve').click();
+  find('#thConvection').value = 'forced';
+  find('#thConvection').dispatchEvent(new Event('change', {bubbles:true}));
+  find('#thEmissivity').value = '';
+  find('#thRadiation').click();
+  expect(find('#thEmissivity').disabled).toBe(true);
+  find('#thWind').value = '0.005';
+  find('#thSolve').click();
+  expect(find('#thStatus').textContent).toContain('0.01 ~ 50');
+  expect(calls).toHaveLength(1);
+  find('#thWind').value = '0.01';
+  find('#thSolve').click();
+  await vi.waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[1].body).toMatchObject({radiation:false,emissivity:0.85,airflow:0.01});
+});
 
 const temperature = (peak=48) => ({
   stage:'temperature',thermal_stage:'temperature',resistance_pending:true,thermal_resistance_included:false,
@@ -341,6 +370,61 @@ const setPower = value => {
   input.value=String(value);
   input.dispatchEvent(new Event('change',{bubbles:true}));
 };
+
+test.each(['rail_switch','manual'])('opening thermal while %s voltage analysis is starting',async triggerSource=>{
+  const controller=new AbortController();
+  state.analysisRun={triggerSource,controller,partial:null};
+  try {
+    const {calls}=await stagedPanel('rail-then-thermal-'+triggerSource);
+    expect(controller.signal.aborted).toBe(triggerSource==='rail_switch');
+    calls[0].answer({...temperature(),devices:temperature().devices.map(d=>({...d,...fullResistance}))});
+    await vi.waitFor(()=>expect(find('#thSolve').disabled).toBe(false));
+  } finally {
+    state.analysisRun=null;
+  }
+});
+
+test('supply details collapse per device and cooling settings work before advanced mode',async()=>{
+  const basis='供电分摊 '+('VCC=3.3 V×1.8 mA、'.repeat(30));
+  const {calls}=await stagedPanel('cooling-controls',basis);
+  const data=temperature();
+  data.devices.forEach(r=>Object.assign(r,fullResistance,{junction_temp_c:null}));
+  calls[0].answer(data);
+  await vi.waitFor(()=>expect(find('#thSolve').disabled).toBe(false));
+  find('#thAutoSolve').click();
+  expect(find('.th-power-basis').open).toBe(false);
+  expect(find('.th-power-basis small').textContent).toBe(basis);
+  find('.th-power-basis summary').click();
+  find('[data-table="cooling"]').click();
+  expect(find('.th-power-basis').open).toBe(true);
+  find('#thList [data-ref="U2"]').click();
+  expect(find('.th-power-basis').open).toBe(false);
+  find('#thInspectorFold').click();
+  find('#thTable [data-trial="sink"]').click();
+  expect(find('.inspector-folded')).toBeNull();
+  find('[data-trial="sink-apply"]').click();
+  expect(find('[data-spec="use_package_model"]').checked).toBe(false);
+  expect(calls).toHaveLength(1);
+  find('[data-sink-param="jb"]').value='6';
+  find('[data-sink-param="jc"]').value='1.4';
+  find('[data-sink-param="height"]').value='9';
+  find('[data-trial="sink-apply"]').click();
+  expect(find('[data-spec="heatsink_fin_height_mm"]').value).toBe('9');
+  expect(find('[data-spec="use_package_model"]').checked).toBe(true);
+  find('#thTable [data-trial="air"]').click();
+  expect(find('#thWindBox').hidden).toBe(false);
+  find('#thSolve').click();
+  expect(calls[1].body).toMatchObject({convection:'forced',airflow:1.5});
+  const sink=calls[1].body.devices.find(d=>d.refdes==='U2');
+  expect(sink).toMatchObject({use_package_model:true,theta_jb_c_per_w:6,theta_jc_c_per_w:1.4});
+  expect(sink.heatsink_rth_c_per_w).toBeGreaterThan(0);
+  calls[1].answer(data);
+  await vi.waitFor(()=>expect(find('#thSolve').disabled).toBe(false));
+  find('#thDevice [data-trial="sink"]').click();
+  expect(find('[data-spec="heatsink_fin_height_mm"]')).toBeNull();
+  find('#thTable [data-trial="air"]').click();
+  expect(find('#thConvection').value).toBe('horizontal');
+});
 
 test('temperature unlocks the canvas and editor before a refdes-keyed resistance patch',async()=>{
   const {calls,canvas}=await stagedPanel('progressive');

@@ -436,6 +436,7 @@
     railScanRunning: false,
     railScanRun: null,
     railScanReport: null,
+    railScanEdits: null,
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,
     hidePassed: true,

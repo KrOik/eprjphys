@@ -7,7 +7,6 @@
     state.parseWarningsDismissedSig = collectParseWarnings().join('\n');
     renderParseWarningsBar();
   });
-  $('btnCheck').addEventListener('click', typeof handleSettingsCheckBridge === 'function' ? handleSettingsCheckBridge : handleCheckBridge);
   $('fileInput').addEventListener('change', handleLocalFileChange);
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
@@ -109,18 +108,9 @@
   });
   $('btnSaveIntent').addEventListener('click', saveIntentToBridge);
   $('btnResetIntent').addEventListener('click', async () => {
-    state.railRolesByNet = seedRailRolesFromRails(state.rails);
-    state.devicePowers = [];
-    state.intentDirty = false;
-    state.intentSource = 'draft';
-    state.intentPath = '';
-    if ($('intentPathInput')) $('intentPathInput').value = '';
-    if (state.boardToken) {
-      await loadIntentFromBridge({ silent: true, reset: true });
-    }
-    renderIntentDrawer();
+    if (!await loadIntentFromBridge({ silent: true, reset: true })) return;
     renderRailQuickBar();
-    showBanner('已恢复为当前工程自动识别的供电端、用电端参数与估算功耗（无留空项）。', 'info');
+    showBanner('已恢复自动识别的供电、负载及估算功耗。', 'info');
   });
   $('btnAddDeviceRow').addEventListener('click', (ev) => {
     ev.preventDefault();
@@ -164,17 +154,6 @@
       scheduleHeatmapRender();
     });
   }
-
-  $('bridgeUrl').addEventListener('change', async () => {
-    try {
-      const res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
-      if (res && res.accepted && res.changed) {
-        EngineController.retryNow();
-      }
-    } catch (err) {
-      showErrorBanner(err, '引擎地址校验失败');
-    }
-  });
 
   if ($('btnThemeToggle')) $('btnThemeToggle').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';

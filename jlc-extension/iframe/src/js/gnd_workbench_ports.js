@@ -179,7 +179,7 @@
       const netSel = $('gndNetSelect');
       if (netSel) {
         if (!ident || !Array.isArray(ident.gnd_nets) || ident.gnd_nets.length === 0) {
-          const hint = !state.boardToken ? '请先读取 PCB' : gndState.identifyRun ? '识别地网络中…' : '待识别地网络';
+          const hint = !state.boardToken ? '未读取' : gndState.identifyRun ? '识别地网络中…' : '待识别地网络';
           netSel.innerHTML = '<option value="">' + hint + '</option>';
           netSel.disabled = true;
           netSel.title = hint;
@@ -244,7 +244,7 @@
           + (refs.length > limit ? ' +' + (refs.length - limit) : '');
         el.title = refs.join('、');
       };
-      describe('gndActiveSources', '干扰源', active, 3);
+      describe('gndActiveSources', '噪声注入源', active, 3);
       describe('gndActiveProbes', '敏感端', probes, 3);
       describe('gndActiveCaps', '去耦', caps, 3);
       updateText('gndActiveVias', '地孔 ' + (vias ?? '—'));
@@ -325,17 +325,17 @@
       if (res?.partial) {
         // A peak among available samples is not yet a resonance diagnosis.
         const label = res.stopped ? '未完成' : '计算中…';
-        const sampled = '已算 ' + res.frequencies_hz.length + ' 个频点';
-        const metric = (id, name, unit, value, subtext) => {
+        // The shared scan progress and stop status carry the sample count.
+        const metric = (id, name, unit, value, subtext = '') => {
           const el = $(id);
           if (el) el.outerHTML = EDS.MetricAtom({
             id, label: name, unit: value == null ? '' : unit, value, displayValue: value == null ? label : undefined,
             digits: 2, compact: true, subtext, provenance: prov,
           });
         };
-        metric('gndKpiCrossover', '直流自阻', 'mΩ', s.z_dc_self_mohm, sampled);
-        metric('gndKpiResonance', '当前 |Z| 峰值', 'mΩ', s.z_peak_self_mohm, sampled);
-        metric('gndKpiTransferZ', '当前最大 |Z21|', 'mΩ', s.peak_gnd_transfer_z_mohm, sampled);
+        metric('gndKpiCrossover', '直流自阻', 'mΩ', s.z_dc_self_mohm);
+        metric('gndKpiResonance', '当前 |Z| 峰值', 'mΩ', s.z_peak_self_mohm);
+        metric('gndKpiTransferZ', '当前最大 |Z21|', 'mΩ', s.peak_gnd_transfer_z_mohm);
         metric('gndKpiVictimNoise', '敏感端峰值地弹', 'mV', null, '等待完整频响');
         return;
       }
@@ -442,6 +442,7 @@
         $, state, gndState, EDS, escapeHtml: esc, fmtNum, showBanner,
         getDefaultTrialViaSpec, trialGrid, hasViaData, scheduleField, runReturnStudyPreview,
       } = d;
+      const markChanged = d.markScanChanged || (() => { gndState.portsDirty = true; });
       const rerenderList = () => (typeof d.renderPortList === 'function' ? d.renderPortList() : renderPortList(d));
       const repopulateCatalog = () => (typeof d.populateGndNetAndCatalog === 'function' ? d.populateGndNetAndCatalog() : populateGndNetAndCatalog(d));
 
@@ -451,7 +452,7 @@
       if (!host) return;
 
       if (!state.boardToken) {
-        host.textContent = '读取 PCB 后可识别回流端口。';
+        host.textContent = '回流端口';
         if (addBar) addBar.style.display = 'none';
         return;
       }
@@ -462,20 +463,22 @@
 
       if (gndState.consoleTab === 'aggressors') {
         if (gndState.aggressors.length === 0) {
-          host.innerHTML = EDS.EmptyState({ title: '暂无噪声攻击源', description: '请点击下方「恢复默认」重新识别，或选择 GND 焊盘手动添加。' });
+          host.innerHTML = EDS.EmptyState({ title: '暂无噪声注入源', description: '点击「恢复默认」重新识别，或选择 GND 焊盘手动添加。' });
           return;
         }
         host.innerHTML = gndState.aggressors.map((a, idx) => {
           const confLvl = resolveAggConfidenceLevel(a);
-          const confText = a.port_id?.startsWith('agg_manual_') ? '手动' : CONFIDENCE_LABELS[confLvl];
-          const wfSrc = a.waveform_source || (a.port_id?.startsWith('agg_manual_') ? 'user' : (a.waveform_assumed === false ? 'datasheet_catalog' : 'heuristic_default'));
+          const manualPort = a.port_id?.startsWith('agg_manual_');
+          const confText = manualPort ? '手动端口' : CONFIDENCE_LABELS[confLvl];
+          const wfSrc = a.waveform_source || (manualPort ? 'user' : (a.waveform_assumed === false ? 'datasheet_catalog' : 'heuristic_default'));
           const wfBasis = [a.waveform_basis, a.datasheet_ref].filter(Boolean).join(' · ');
-          const wfPill = gndProvPill(wfSrc, a.waveform_confidence, wfBasis, undefined, d);
+          const bothManual = manualPort && ['user','user_manual'].includes(wfSrc);
+          const wfPill = gndProvPill(wfSrc, a.waveform_confidence, wfBasis, bothManual ? '手动端口与波形' : undefined, d);
           return '<div class="gnd-port-card' + (a.enabled ? '' : ' disabled-port') + (confLvl === 'low' ? ' is-low-conf' : '') + '" data-agg-idx="' + idx + '">' +
             '<div class="gnd-port-head">' +
               '<input type="checkbox" class="gnd-agg-chk" data-idx="' + idx + '"' + (a.enabled ? ' checked' : '') + ' title="参与本次噪声注入扫描" />' +
               '<span class="gnd-port-name" title="' + esc(a.label) + '">' + esc(a.label) + '</span>' +
-              '<span class="gnd-conf-badge is-' + confLvl + '">' + esc(confText) + '</span>' +
+              (bothManual ? '' : '<span class="gnd-conf-badge is-' + confLvl + '">' + esc(confText) + '</span>') +
               wfPill +
               '<span class="gnd-port-kind">' + esc(KIND_LABELS[a.kind] || a.kind) + '</span>' +
               '<button type="button" class="btn btn-xs btn-ghost gnd-agg-del" data-idx="' + idx + '" title="移除此注入源">✕</button>' +
@@ -487,9 +490,9 @@
                 '<option value="unit_ac" title="单位扫频 (平谱)"' + (a.waveform === 'unit_ac' ? ' selected' : '') + '>单位扫频 (平谱)</option>' +
                 '<option value="single_tone" title="单频正弦"' + (a.waveform === 'single_tone' ? ' selected' : '') + '>单频正弦</option>' +
               '</select></label>' +
-              '<label class="gnd-mini-field"><span>I_pk(A)</span><input type="number" step="0.05" min="0.005" class="gnd-agg-ipk" data-idx="' + idx + '" value="' + esc(a.current_peak_a) + '" /></label>' +
-              '<label class="gnd-mini-field"><span>f_sw(MHz)</span><input type="number" step="0.5" min="0.01" class="gnd-agg-fsw" data-idx="' + idx + '" value="' + esc(a.fundamental_mhz) + '" /></label>' +
-              '<label class="gnd-mini-field"><span>t_r(ns)</span><input type="number" step="0.5" min="0.1" class="gnd-agg-tr" data-idx="' + idx + '" value="' + esc(a.rise_time_ns) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>I_pk(A)</span><input type="number" step="any" min="0" required class="gnd-agg-ipk" data-idx="' + idx + '" value="' + esc(a.current_peak_a) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>f_sw(MHz)</span><input type="number" step="any" min="0" required class="gnd-agg-fsw" data-idx="' + idx + '" value="' + esc(a.fundamental_mhz) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>t_r(ns)</span><input type="number" step="any" min="0" required class="gnd-agg-tr" data-idx="' + idx + '" value="' + esc(a.rise_time_ns) + '" /></label>' +
             '</div>' +
           '</div>';
         }).join('');
@@ -501,7 +504,9 @@
           gndState.aggressors[i].waveform_basis = '用户手动编辑波形参数';
           const card = host.querySelector('[data-agg-idx="' + i + '"]');
           const pill = card && card.querySelector('.ep-prov-pill');
-          if (pill) pill.outerHTML = gndProvPill('user', 'high', '用户手动编辑波形参数', undefined, d);
+          const manualPort = gndState.aggressors[i].port_id?.startsWith('agg_manual_');
+          if (manualPort) card?.querySelector('.gnd-conf-badge')?.remove();
+          if (pill) pill.outerHTML = gndProvPill('user', 'high', '用户手动编辑波形参数', manualPort ? '手动端口与波形' : undefined, d);
         };
 
         host.querySelectorAll('.gnd-agg-chk').forEach((el) => {
@@ -509,7 +514,7 @@
             const i = Number(el.getAttribute('data-idx'));
             if (gndState.aggressors[i]) {
               gndState.aggressors[i].enabled = Boolean(el.checked);
-              gndState.portsDirty = true;
+              markChanged();
               rerenderList();
               scheduleField();
             }
@@ -519,11 +524,11 @@
           el.addEventListener('click', () => {
             const i = Number(el.getAttribute('data-idx'));
             if (gndState.aggressors.length <= 1) {
-              showBanner('至少需保留 1 个噪声注入攻击源。', 'warn');
+              showBanner('请至少保留一个噪声注入源。', 'warn');
               return;
             }
             gndState.aggressors.splice(i, 1);
-            gndState.portsDirty = true;
+            markChanged();
             repopulateCatalog();
             rerenderList();
             scheduleField();
@@ -532,28 +537,34 @@
         host.querySelectorAll('.gnd-agg-wf').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
-            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; gndState.portsDirty = true; markWaveformEdited(i); }
+            if (gndState.aggressors[i]) { gndState.aggressors[i].waveform = el.value; markChanged(); markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-ipk').forEach((el) => {
-          el.addEventListener('change', () => {
+          el.addEventListener('input', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; gndState.portsDirty = true; markWaveformEdited(i); }
+            el.setCustomValidity?.(Number.isFinite(v) && v > 0 ? '' : '请填写大于 0 的数值。');
+            markChanged();
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].current_peak_a = v; markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-fsw').forEach((el) => {
-          el.addEventListener('change', () => {
+          el.addEventListener('input', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; gndState.portsDirty = true; markWaveformEdited(i); }
+            el.setCustomValidity?.(Number.isFinite(v) && v > 0 ? '' : '请填写大于 0 的数值。');
+            markChanged();
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].fundamental_mhz = v; markWaveformEdited(i); }
           });
         });
         host.querySelectorAll('.gnd-agg-tr').forEach((el) => {
-          el.addEventListener('change', () => {
+          el.addEventListener('input', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
-            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; gndState.portsDirty = true; markWaveformEdited(i); }
+            el.setCustomValidity?.(Number.isFinite(v) && v > 0 ? '' : '请填写大于 0 的数值。');
+            markChanged();
+            if (gndState.aggressors[i] && Number.isFinite(v) && v > 0) { gndState.aggressors[i].rise_time_ns = v; markWaveformEdited(i); }
           });
         });
         return;
@@ -578,7 +589,7 @@
             '</div>' +
             '<div class="gnd-port-meta mono">' + esc(v.layer + ' (' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm)') + (v.part_family ? (' · ' + esc(v.part_family)) : '') + '</div>' +
             '<div class="gnd-port-params">' +
-              '<label class="gnd-mini-field"><span>噪声预算 (mV)</span><input type="number" step="1" min="0.5" class="gnd-vic-bud" data-idx="' + idx + '" value="' + esc(v.noise_budget_mv) + '" /></label>' +
+              '<label class="gnd-mini-field"><span>噪声预算 (mV)</span><input type="number" step="any" min="0" required class="gnd-vic-bud" data-idx="' + idx + '" value="' + esc(v.noise_budget_mv) + '" /></label>' +
             '</div>' +
           '</div>';
         }).join('');
@@ -586,7 +597,7 @@
         host.querySelectorAll('.gnd-vic-chk').forEach((el) => {
           el.addEventListener('change', () => {
             const i = Number(el.getAttribute('data-idx'));
-            if (gndState.victims[i]) { gndState.victims[i].enabled = Boolean(el.checked); gndState.portsDirty = true; rerenderList(); scheduleField(); }
+            if (gndState.victims[i]) { gndState.victims[i].enabled = Boolean(el.checked); markChanged(); rerenderList(); scheduleField(); }
           });
         });
         host.querySelectorAll('.gnd-vic-del').forEach((el) => {
@@ -597,21 +608,22 @@
               return;
             }
             gndState.victims.splice(i, 1);
-            gndState.portsDirty = true;
+            markChanged();
             repopulateCatalog();
             rerenderList();
             scheduleField();
           });
         });
         host.querySelectorAll('.gnd-vic-bud').forEach((el) => {
-          el.addEventListener('change', () => {
+          el.addEventListener('input', () => {
             const i = Number(el.getAttribute('data-idx'));
             const v = Number(el.value);
+            el.setCustomValidity?.(Number.isFinite(v) && v > 0 ? '' : '请填写大于 0 的数值。');
+            markChanged();
             if (gndState.victims[i] && Number.isFinite(v) && v > 0) {
               gndState.victims[i].noise_budget_mv = v;
               gndState.victims[i].victim_source = 'user';
               gndState.victims[i].victim_basis = '用户手动设定噪声预算';
-              gndState.portsDirty = true;
               const card = host.querySelector('[data-vic-idx="' + i + '"]');
               const pill = card && card.querySelector('.ep-prov-pill');
               if (pill) pill.outerHTML = gndProvPill('user', 'high', '用户手动设定噪声预算', undefined, d);
@@ -835,7 +847,7 @@
         const hitTag = rs.study_cache_hit ? '复用分解' : '首次全频段分解';
         strip.innerHTML =
           '<strong>回流阻抗预览 (' + hitTag + ' · ' + fmtNum(rs.elapsed_ms, 1) + ' ms · ' + (rs.frequencies_hz || []).length + ' 频点)</strong>' +
-          '<span class="mono">干扰源 ' + esc(gndState.aggressors.find((a) => a.port_id === rs.preview_aggressor_id)?.refdes || rs.preview_aggressor_id || '') + ' · 游标 |Z_loop| ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ' + (Number.isFinite(curSave) ? ' · ' + (typeof savedQuantity === 'function' ? savedQuantity(curSave, 4, 'mΩ') : ((Number(curSave) >= 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(curSave)), 4) + ' mΩ')) : '') + '</span>' +
+          '<span class="mono">噪声注入源 ' + esc(gndState.aggressors.find((a) => a.port_id === rs.preview_aggressor_id)?.refdes || rs.preview_aggressor_id || '') + ' · 游标 |Z_loop| ' + fmtNum(curBase, 2) + ' → ' + fmtNum(curUpd, 2) + ' mΩ' + (Number.isFinite(curSave) ? ' · ' + (typeof savedQuantity === 'function' ? savedQuantity(curSave, 4, 'mΩ') : ((Number(curSave) >= 0 ? '减少 ' : '增加 ') + fmtNum(Math.abs(Number(curSave)), 4) + ' mΩ')) : '') + '</span>' +
           '<span class="mono" data-term="z_mag" tabindex="0">全频段最大 |Z| ' + fmtNum(rs.peak_before_mohm, 2) + ' → ' + fmtNum(rs.peak_after_mohm, 2) + ' mΩ</span>' +
           '<span class="mono">残差 ' + (rs.max_residual != null ? Number(rs.max_residual).toExponential(1) : '--') + '</span>' +
           '<span class="spacer"></span>' +

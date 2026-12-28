@@ -56,10 +56,13 @@ test('中文标签与同提交多次签核',()=>{
   assert.deepEqual(['tapeout-signoff','physics-full','quick-drc'].map(env.checkTargetLabel),['投板终审','物理检查','快速设计规则检查']);
   const mod=Router.analytics;
   mod.render(panel,ctx);
-  assert.match(mod.getSubtitle(ctx),/1 个版本/);
+  assert.equal(mod.getSubtitle(ctx),'指标趋势与回归对比');
+  assert.match(panel.textContent,/1 个版本 · 每版取最近一次/);
   panel.querySelector('#chkWsaMergeRev').click();
   mod.render(panel,ctx);
-  for(const text of [mod.getSubtitle(ctx),panel.textContent,mod.renderInspector({ws:'analytics',kind:'metric',id:'worst_temp_rise_c'})]){
+  assert.equal(mod.getSubtitle(ctx),'指标趋势与回归对比');
+  assert.match(panel.textContent,/2 次签核 · 1 个版本/);
+  for(const text of [panel.textContent,mod.renderInspector({ws:'analytics',kind:'metric',id:'worst_temp_rise_c'})]){
     assert.match(text,/2 次签核（1 个版本）/);
     assert.doesNotMatch(text,/2 个版本/);
   }

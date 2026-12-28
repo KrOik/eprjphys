@@ -200,7 +200,7 @@
       <button id="btnUiZoomIn" class="eds-status-btn" type="button" title="放大界面（Ctrl++）" aria-label="放大界面">+</button>
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
-    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、求解器引擎端口与界面主题设置">设置</button>
+    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、引擎地址与界面主题设置">设置</button>
   </footer>
 </div>
 
@@ -273,9 +273,9 @@
         <span class="eds-form-hint">用于板卡加锁、版本提交与审批署名。</span>
       </div>
       <div class="eds-form-row">
-        <label for="bridgeUrl">求解器引擎端口</label>
+        <label for="bridgeUrl">引擎地址</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="推荐使用 http://127.0.0.1:49620 （本机地址省略 http:// 或仅填端口时会自动补全）；远程支持 http(s)://host:port" />
+          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="远程地址格式为 http(s)://host:port" />
           <button id="btnCheck" class="btn" type="button">检测服务</button>
         </div>
         <details class="eds-tech-details">
@@ -370,7 +370,7 @@
         <summary>技术详情</summary>
         <div class="eds-tech-details-body">
           <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
-          <div id="cfgTechSummary">求解器引擎端口：http://127.0.0.1:49620</div>
+          <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
           <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
           <div>签名指纹：<span id="buildAttestationBadge" class="mono">--</span></div>
         </div>

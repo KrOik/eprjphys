@@ -1,7 +1,13 @@
   // ===== Schematic & Project Pinout Extraction, Preview, and Export =====
   const pendingPinouts = new Map();
+  function pinoutContext() {
+    // A board can be reloaded with the same token while an earlier read is pending.
+    return JSON.stringify([state.bridgeGeneration, state.boardReadVersion, state.boardToken,
+      state.documentUuid, state.loadedDocumentUuid, state.canvasRevision, state.filename]);
+  }
+
   function readHostProjectPinoutSafe() {
-    const key = JSON.stringify([state.boardToken, state.documentUuid, state.requestGen]);
+    const key = pinoutContext() + ':' + state.requestGen;
     if (!pendingPinouts.has(key)) {
       const pending = readLiveProjectPins().finally(() => pendingPinouts.delete(key));
       pendingPinouts.set(key, pending);
@@ -140,17 +146,17 @@
     }
   }
 
-  async function requestProjectPinout(opts) {
+  async function requestProjectPinout(opts, context) {
     const o = opts || {};
     const token = state.boardToken;
     const edaNetlist = await readHostProjectPinoutSafe();
-    if (state.boardToken !== token) throw new Error('工程已切换，请重新读取引脚表。');
+    if (context !== pinoutContext()) return null;
     if (!edaNetlist && !state.boardToken) {
       throw Object.assign(new Error('请先同步或打开 PCB 工程，再导出引脚连接表。'), {
         error_code: 'NO_OPEN_PROJECT',
         level: 'warn',
         user_title: '尚未加载工程',
-        user_message: '请先在嘉立创 EDA 中打开工程并同步当前 PCB，或导入本地工程文件后再导出引脚表。',
+        user_message: '同步 PCB 或导入本地工程后可导出引脚表。',
         hints: [
           '在嘉立创 EDA 中打开目标工程和 PCB 页面后，点击右上角「同步并检查」。',
           '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
@@ -169,9 +175,47 @@
     if (edaNetlist) payload.eda_netlist = edaNetlist;
     if (state.boardToken) payload.board_token = state.boardToken;
 
-    const data = await bridgeRequest('/api/v1/pinout/extract', 'POST', payload, { timeoutMs: 20000 });
-    if (!data || !data.ok) {
-      throw new Error((data && data.error) || '引脚表提取失败');
+    // All pages use the same host netlist. A changing digest or a broken cursor must
+    // fail the export before a partial file reaches the download button.
+    const readPage = async (offset) => {
+      const page = await bridgeRequest('/api/v1/pinout/extract', 'POST',
+        { ...payload, offset }, { timeoutMs: 20000 });
+      if (context !== pinoutContext()) return null;
+      if (!page?.ok) throw new Error(page?.error || '引脚表提取失败');
+      return page;
+    };
+    const data = await readPage(0);
+    if (!data || !o.fullJson) return data;
+    const total = data.page_info?.total_matched_pins ?? data.project_digest?.counts?.pins;
+    const digest = data.project_digest?.content_hash;
+    const incomplete = '引脚表分页不完整或工程已更新，未导出文件。请重新读取引脚表。';
+    if (!Array.isArray(data.pins) || !Number.isSafeInteger(total) || total < 0) throw new Error(incomplete);
+    const nets = new Map((data.nets || []).map(net => [net.net, net]));
+    let cursor = data.page_info;
+    while (cursor?.has_more) {
+      const offset = cursor.next_offset;
+      if (offset !== data.pins.length || offset <= 0 || offset >= total || !digest) throw new Error(incomplete);
+      const next = await readPage(offset);
+      if (!next) return null;
+      cursor = next.page_info;
+      if (next.project_digest?.content_hash !== digest || cursor?.offset !== offset ||
+          cursor.total_matched_pins !== total || !Array.isArray(next.pins) || !next.pins.length ||
+          offset + next.pins.length > total) throw new Error(incomplete);
+      data.pins.push(...next.pins);
+      if (next.unconnected_pins?.length) (data.unconnected_pins ||= []).push(...next.unconnected_pins);
+      for (const net of next.nets || []) {
+        const existing = nets.get(net.net);
+        if (existing) {
+          existing.endpoints.push(...net.endpoints);
+          existing.omitted = existing.pin_count - existing.endpoints.length;
+        } else nets.set(net.net, net);
+      }
+    }
+    if (data.pins.length !== total) throw new Error(incomplete);
+    if (cursor !== data.page_info) {
+      data.nets = [...nets.values()];
+      data.page_info = { ...data.page_info, returned_pins: total, has_more: false, next_offset: null };
+      data.query = { ...data.query, limit: total };
     }
     return data;
   }
@@ -211,14 +255,24 @@
     return { projectName, totalComponents, totalPins, totalNets };
   }
 
-  async function exportProjectPinout(format) {
+  async function exportProjectPinout(format, preview = null) {
     const fmt = String(format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+    const context = pinoutContext();
+    const expired = () => {
+      preview?.dialog.close?.();
+      showBanner('工程已更新，请重新打开引脚表预览后再导出。', 'warn');
+      return null;
+    };
+    if (preview && preview.context !== context) return expired();
     try {
       showBanner('正在提取工程引脚连接表…', 'info');
       const data = await requestProjectPinout({
         includeCsvFull: fmt === 'csv',
+        fullJson: fmt === 'json',
         limit: fmt === 'json' ? 2000 : 200,
-      });
+      }, context);
+      if (!data || context !== pinoutContext()) return null;
+      if (preview?.digest && preview.digest !== data.project_digest?.content_hash) return expired();
       const pins = Array.isArray(data.pins) ? data.pins : [];
       const meta = resolvePinoutMeta(data, pins);
       const fileName = sanitizePinoutFilename(meta.projectName, fmt);
@@ -241,15 +295,17 @@
       );
       return data;
     } catch (err) {
-      showErrorBanner(err, '导出引脚表失败');
+      if (context === pinoutContext()) showErrorBanner(err, '导出引脚表失败');
       return null;
     }
   }
 
   async function openPinoutPreview() {
+    const context = pinoutContext();
     try {
       showBanner('正在读取工程引脚预览…', 'info');
-      const data = await requestProjectPinout({ includeCsvFull: false, limit: 120 });
+      const data = await requestProjectPinout({ includeCsvFull: false, limit: 120 }, context);
+      if (!data || context !== pinoutContext()) return null;
       const pins = Array.isArray(data.pins) ? data.pins : [];
       const meta = resolvePinoutMeta(data, pins);
 
@@ -306,8 +362,9 @@
       const btnCsv = dlg.querySelector('#btnPinoutDlCsv');
       const btnJson = dlg.querySelector('#btnPinoutDlJson');
       const btnClose = dlg.querySelector('#btnPinoutClose');
-      if (btnCsv) btnCsv.addEventListener('click', () => exportProjectPinout('csv'));
-      if (btnJson) btnJson.addEventListener('click', () => exportProjectPinout('json'));
+      const preview = { context, digest: data.project_digest?.content_hash, dialog: dlg };
+      if (btnCsv) btnCsv.addEventListener('click', () => exportProjectPinout('csv', preview));
+      if (btnJson) btnJson.addEventListener('click', () => exportProjectPinout('json', preview));
       if (btnClose) btnClose.addEventListener('click', () => { if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open'); });
 
       if (typeof dlg.showModal === 'function') {
@@ -318,7 +375,7 @@
       hideBanner();
       return data;
     } catch (err) {
-      showErrorBanner(err, '打开引脚预览失败');
+      if (context === pinoutContext()) showErrorBanner(err, '打开引脚预览失败');
       return null;
     }
   }

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from eprjphys.vcs.metric_catalog import catalog_as_dict
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js"
 SRC_CSS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "css"
@@ -28,6 +30,59 @@ def _run_node(script: str) -> dict:
     )
     assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     return json.loads(proc.stdout.strip())
+
+
+def test_qor_requires_known_matching_conditions_for_physics_comparison() -> None:
+    source = json.dumps(str(SRC_JS))
+    script = rf"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const src = {source};
+let analytics;
+const commits = [{{ commit_id: '00000001' }}, {{ commit_id: '00000002' }}];
+const state = {{ vcs: {{ initialized: true, repoRoot: '/qa', headCommit: commits[1], commits }} }};
+const sandbox = {{
+  state, document: {{}},
+  escapeHtml: (value) => String(value ?? ''),
+  edsNum: (value) => value == null || value === '' ? null : Number(value),
+  Bus: {{ on() {{}}, emit() {{}} }},
+  Router: {{ register(_key, mod) {{ analytics = mod; }} }},
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+for (const filename of ['store.js', 'components.js', 'ws_analytics.js']) {{
+  vm.runInContext(fs.readFileSync(path.join(src, filename), 'utf8'), sandbox);
+}}
+const panel = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }};
+const ctx = {{ project: {{ connected: true }} }};
+const render = (conditions) => {{
+  state.vcs.ledger = commits.map((commit, i) => ({{
+    ...commit, conditions_hash: conditions[i], metrics: {{ worst_ir_drop_mv: [8, 3][i], components: [4, 5][i] }},
+  }}));
+  analytics.render(panel, ctx);
+  const inspector = analytics.renderInspector({{ ws: 'analytics', kind: 'metric', id: 'worst_ir_drop_mv' }});
+  return {{ html: panel.innerHTML, inspector }};
+}};
+console.log(JSON.stringify({{
+  matching: render(['cond-1', 'cond-1']),
+  different: render(['cond-1', 'cond-2']),
+  missing: render(['cond-1', null]),
+  missingBoth: render([undefined, '  ']),
+}}));
+"""
+    result = _run_node(script)
+    assert 'eds-trend-line dir-improved' in result["matching"]["html"]
+    assert '工况不一致' in result["different"]["html"]
+    for key in ("missing", "missingBoth"):
+        html = result[key]["html"]
+        assert '缺少工况指纹' in html
+        assert '工况未记录' in html
+        assert 'eds-trend-line dir-improved' not in html
+        assert '不可比' in html
+        assert '工况未记录 · 趋势折线已断开' in result[key]["inspector"]
+        counts = re.search(r'<tr data-metric-key="components"[^>]*>(.*?)</tr>', html)
+        assert counts and '不可比' not in counts.group(1)
 
 
 def test_signoff_s0_banner_and_finding_metadata() -> None:
@@ -290,10 +345,10 @@ console.log(JSON.stringify({{ clean: renderBoth(false), dirty: renderBoth(true) 
     clean_ins = res["clean"]["insHtml"]
     assert "feat/pdn-via-opt @deadbee" in clean_panel
     assert "main @4a1b38d*" not in clean_panel
-    assert "与 HEAD 一致" in clean_panel
+    assert "与当前提交一致" in clean_panel
     assert "未提交改动" not in clean_panel
     assert "feat/pdn-via-opt @deadbee" in clean_ins
-    assert "与 HEAD 一致" in clean_ins
+    assert "与当前提交一致" in clean_ins
 
     dirty_panel = res["dirty"]["panelHtml"]
     dirty_ins = res["dirty"]["insHtml"]
@@ -590,11 +645,17 @@ def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None
     """Analytics localizes audit/padcheck errors, avoids HEAD overlap, disambiguates dropdowns."""
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
     components_path = json.dumps(str(SRC_JS / "components.js"))
+    core_state_path = json.dumps(str(SRC_JS / "core_state.js"))
+    metric_directory = catalog_as_dict()["metrics"]
+    backend_metrics = json.dumps(
+        {key: metric_directory[key] for key in ("format_audit_errors", "padcheck_errors")}
+    )
     script = f"""
 const fs = require('fs');
 const vm = require('vm');
 
 const registered = {{}};
+let engineCatalog = null;
 const sandbox = {{
   console,
   document: {{}},
@@ -630,7 +691,7 @@ const sandbox = {{
   vcsFormatShortTime: (ts) => String(ts || '').slice(5, 16).replace('T', ' '),
   AppStore: {{
     selection: null,
-    getMetricSpec: () => null,
+    getMetricSpec: (key) => engineCatalog?.[key] || null,
     select(s) {{ this.selection = s; }},
   }},
   Bus: {{ on() {{}} }},
@@ -656,6 +717,8 @@ const sandbox = {{
     refreshActive() {{}},
   }},
 }};
+Object.assign(sandbox, vm.runInNewContext(
+  fs.readFileSync({core_state_path}, 'utf8') + '\\n({{ CHECK_METRIC_LABELS, checkDisplayText }})'));
 vm.createContext(sandbox);
 sandbox.EDS.reading = vm.runInNewContext(
   fs.readFileSync({components_path}, 'utf8') + '\\nEDS.reading');
@@ -676,21 +739,28 @@ sandbox.Router.refreshActive = () => registered.analytics.render(panel, ctx);
 registered.analytics.render(panel, ctx);
 const mergedHtml = panel.innerHTML;
 
+engineCatalog = {backend_metrics};
+registered.analytics.render(panel, ctx);
+const connectedHtml = panel.innerHTML;
+
 // Uncheck "按版本合并" and re-render to verify unmerged dropdown disambiguation
 chkMock.checked = false;
 chkListeners.forEach((fn) => fn());
 const unmergedHtml = panel.innerHTML;
-console.log(JSON.stringify({{ mergedHtml, unmergedHtml }}));
+console.log(JSON.stringify({{ mergedHtml, connectedHtml, unmergedHtml }}));
 """
     res = _run_node(script)
     merged_html = res["mergedHtml"]
     unmerged_html = res["unmergedHtml"]
 
-    # 1. Chinese localization (no raw English fallback)
-    assert "格式审计错误" in merged_html
-    assert "焊盘检查错误" in merged_html
-    assert "format audit errors" not in merged_html
-    assert "padcheck errors" not in merged_html
+    # 1. Offline aliases and labels returned by the real engine catalog.
+    for label in ("格式审计错误", "焊盘检查错误"):
+        assert f'<span class="wsa-metric-name">{label}</span>' in merged_html
+    for label in ("工程格式错误", "焊盘阻焊错误"):
+        assert f'<span class="wsa-metric-name">{label}</span>' in res["connectedHtml"]
+    for html in (merged_html, res["connectedHtml"]):
+        assert '<span class="wsa-metric-name">format_audit_errors</span>' not in html
+        assert '<span class="wsa-metric-name">padcheck_errors</span>' not in html
 
     # 2. Leftmost HEAD label shifted to text-anchor="start" and x >= 56
     assert (
@@ -704,7 +774,7 @@ console.log(JSON.stringify({{ mergedHtml, unmergedHtml }}));
     )
 
     # 3a. Merged state (default): same commit with different conditions_hash collapses to 1 point
-    assert "1 点 / 2 条记录" in merged_html
+    assert '<span class="num">1 个版本 · 每版取最近一次 · 原始 2 条</span>' in merged_html
     sel_a_merged = re.search(r'<select id="wsaRevA"[^>]*>(.*?)</select>', merged_html, re.S)
     assert sel_a_merged is not None
     merged_opts = re.findall(r"<option[^>]*>(.*?)</option>", sel_a_merged.group(1))
@@ -712,7 +782,7 @@ console.log(JSON.stringify({{ mergedHtml, unmergedHtml }}));
     assert "4a1b38d" in merged_opts[0]
 
     # 3b. Unmerged state: dropdown options are disambiguated when commit/label repeats
-    assert "2 点 / 2 条记录" in unmerged_html
+    assert '<span class="num">2 次签核 · 1 个版本</span>' in unmerged_html
     sel_a_unmerged = re.search(r'<select id="wsaRevA"[^>]*>(.*?)</select>', unmerged_html, re.S)
     assert sel_a_unmerged is not None
     unmerged_opts = re.findall(r"<option[^>]*>(.*?)</option>", sel_a_unmerged.group(1))
@@ -877,7 +947,7 @@ console.log(JSON.stringify({{ allHtml, insHtml }}));
     ins_html = res["insHtml"]
 
     # 1. Commit deduplication: 11 records with two b81258a runs merge to 10 points
-    assert "10 点 / 11 条记录" in all_html
+    assert '<span class="num">10 个版本 · 每版取最近一次 · 原始 11 条</span>' in all_html
 
     # Helper to extract a single chart card by data-metric-key
     def _card(metric_key: str) -> str:
@@ -1207,7 +1277,7 @@ const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8
       const old = {commit_id:'aaaa1111', message:'old'};
       const current = {commit_id:'bbbb2222', message:'new'};
       window.fixtureHead = current;
-      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main',
+      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main', initialized:true,
         headCommit:current, commits:[current,old], boardStatus:{source_sha256:'live'} });
       const selection = {ws:'versions',kind:'commit',id:old.commit_id,item:old};
       const panel = document.createElement('div');
@@ -1544,6 +1614,13 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   sandbox.state.vcs.diffBaseRef = 'feat/usb#1';
   sandbox.state.vcs.diffHeadRef = 'rel/v2%0';
   await sandbox.vcsExportVisualDiffHtml();
+  const staleExportBlocked = downloads.length === 0;
+  const freshGate = defer();
+  diffGates.push(freshGate);
+  const freshDiff = sandbox.vcsRunDiff();
+  freshGate.resolve({{ summary: {{ total_changes: 2 }}, ecn_items: [] }});
+  await freshDiff;
+  await sandbox.vcsExportVisualDiffHtml();
   const exportedFname = downloads[0] || '';
 
   console.log(JSON.stringify({{
@@ -1560,6 +1637,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
     d2Changes: d2 && d2.summary.total_changes,
     finalDiffChanges,
     switchBlockedReqs: reqAfterSwitch - reqBeforeSwitch,
+    staleExportBlocked,
     exportedFname,
   }}));
 }})();
@@ -1573,6 +1651,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
 
     assert res["branchAfterNew"] == "feat/new"
     assert res["diffInvalidated"] is True
+    assert res["staleExportBlocked"] is True
     assert res["branchAfterStale"] == "feat/new"
     assert res["headAfterStale"] == "new99999"
 
@@ -1590,7 +1669,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
 
 
 def test_editor_pending_dirty_consistency_and_force_resume_escape_hatch() -> None:
-    """Verify editorPending never shows '与 HEAD 一致', top bar ignores outer gitRevision.dirty
+    """Verify editorPending never shows '与当前提交一致', top bar ignores outer gitRevision.dirty
     when Hardware VCS is active, and force_editor_sync breaks drifted-canvas deadlock."""
     ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
     protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
@@ -1735,12 +1814,12 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
 }})();
 """
     res = _run_node(script)
-    assert "与 HEAD 一致" not in res["panelHtml"]
+    assert "与当前提交一致" not in res["panelHtml"]
     assert "待同步至画布" in res["panelHtml"]
     assert "btnWsvForceResumeEditorSync" in res["panelHtml"]
     assert "强制覆盖画布" in res["panelHtml"]
     assert "待同步至 EDA 画布" in res["insHtml"]
-    assert "与 HEAD 一致" not in res["insHtml"]
+    assert "与当前提交一致" not in res["insHtml"]
 
     assert "main @ea7f230*" in res["chipPending"]
     assert "main @ea7f230*" not in res["chipClean"]

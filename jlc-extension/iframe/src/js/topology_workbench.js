@@ -56,7 +56,7 @@
       const s = data && data.summary;
       $('topoMetrics').innerHTML = s ? [
         ['核心器件',s.core_nodes],['电源轨',s.power_rails],['数据通路',s.data_paths],['选中',selection?.refs.length || 0],
-      ].map(([label,value]) => '<span>'+label+' <b>'+Number(value)+'</b></span>').join('') : '等待读取';
+      ].map(([label,value]) => '<span>'+label+' <b>'+Number(value)+'</b></span>').join('') : '';
     }
     function asNode(n) {
       const refs = [n.refdes];
@@ -282,7 +282,7 @@
       $('topoTech').textContent = data ? [data.source_kind, ...data.parse_warnings].join(' · ') : '';
       let edges = [], nodes = [];
       rows = [];
-      let message = '读取工程后，点击「解析板级拓扑」查看器件连接。';
+      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '先同步 PCB 或打开本地工程。';
       if (data) {
         const queryIds = new Set(results.flatMap(p => p.edge_ids));
         edges = data.edges.filter(e => layers.accept(e) && (mode!=='query' || queryIds.has(e.edge_id)) &&
@@ -332,8 +332,15 @@
         if (directory) {
           rows = nodes.filter(n => matches.has(n.refdes)).sort((a,b) => a.category_zh.localeCompare(b.category_zh,'zh-CN')).map(asNode);
         }
-        message = nodes.length ? '' : !layers.visible.size ? '所有通路均已隐藏，点击底栏「全部」恢复。' :
-          mode === 'query' ? (query ? '未找到符合条件的通路' : '选择起点和终点后查找通路') : '当前视图没有匹配的器件连接';
+        if (nodes.length) message = '';
+        else if (mode === 'query') {
+          if (!query) message = '选择起点和终点后查找通路';
+          else message = results.length
+            ? '当前显示筛选隐藏了寻路结果，请调整底栏图层或上方筛选条件。'
+            : '未找到符合条件的通路';
+        } else {
+          message = layers.visible.size ? '当前视图没有匹配的器件连接' : '所有通路均已隐藏，点击底栏「全部」恢复。';
+        }
       }
       $('topoMessage').textContent = message;
       $('topoListCount').textContent = String(rows.length);
@@ -690,8 +697,7 @@
       TopologyStyles.preview(getActiveDesignRules().topologyStyle);
       $('btnTopoStyles').addEventListener('click',() => {
         closeMenus();
-        openDesignRulesModal();
-        /** @type {HTMLButtonElement} */ ($('rulesTopTabs').querySelector('[data-ruletab="topology"]')).click();
+        openDesignRulesModal('topo_cards', {returnFocus:$('btnTopoDisplay')});
       });
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;

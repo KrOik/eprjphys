@@ -440,7 +440,7 @@
   }
 
   async function handleScanAllRails() {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.railScanRunning) return;
     if (!state.boardToken) {
       showBanner('请先读取 PCB 或打开本地工程文件后再扫描全部电源轨。', 'warn');
@@ -451,13 +451,28 @@
     const includeLoopGnd = Boolean($('chkLoopGnd') && $('chkLoopGnd').checked);
     const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
     const req = { board_token: state.boardToken, dx_mm: dxMm, coupled, include_loop_gnd: includeLoopGnd };
+    if (pathInput) req.intent_path = pathInput;
+
+    // Capture the edited rail before the asynchronous performance prompt.
+    // In particular a normalized 1 A trial must never become a declared load.
+    const previousEdits = state.railScanEdits;
+    const byNet = new Map(previousEdits?.board === state.boardToken && previousEdits?.intent === state.intentData
+      ? previousEdits.byNet : []);
+    const scanInputs = { net: $('railSelect')?.value };
+    byNet.delete(scanInputs.net);
+    for (const id of ['inputVoltage', 'inputCurrent']) {
+      const field = /** @type {HTMLInputElement | null} */ ($(id));
+      if (field?.dataset?.userEdited && (Number(field.value) > 0 || (id === 'inputCurrent' && field.value === ''))) {
+        scanInputs[id] = field.value;
+        byNet.set(scanInputs.net, scanInputs);
+      }
+    }
     if (typeof applyPhysicsOperatingPoint === 'function') {
-      applyPhysicsOperatingPoint(req);
+      applyPhysicsOperatingPoint(req, byNet);
       const maxRails = getPhysicsAdvSolverOptions().max_rails;
       if (maxRails != null) req.max_rails = maxRails;
     }
-    if (pathInput) req.intent_path = pathInput;
-
+    const scanEdits = { board: state.boardToken, intent: state.intentData, byNet };
     const board = state.boardToken;
     const guard = await PerformanceGuard.confirmBeforeSolve({
       taskLabel: '全板电源轨扫描',
@@ -475,6 +490,7 @@
     state.railScanRun = run;
     state.railScanRunning = true;
     state.railScanReport = { rails: [], skipped_envelopes: [] };
+    state.railScanEdits = scanEdits;
     state.railScanSort = { key: 'rank', dir: 'asc' };
     state.activeBusyTasks += 1;
     switchRightTab('rails');
@@ -648,7 +664,10 @@
       if (state.railScanRun !== run || !state.railScanReport) return;
       const restorePrevious = previousReport && board === state.boardToken &&
         !state.boardDirty && !state.railScanReport.rails?.length;
-      if (restorePrevious) state.railScanReport = previousReport;
+      if (restorePrevious) {
+        state.railScanReport = previousReport;
+        state.railScanEdits = previousEdits;
+      }
       else state.railScanReport.incomplete = true;
       if (run.controller.signal.aborted || err.cancelled) {
         showBanner('已停止扫描，已完成的电源轨仍可查看。', 'info');
@@ -810,7 +829,7 @@
   }
 
   async function applyPhysicalPatches(single) {
-    if (state.boardDirty) return showBanner('画布已变更，请先重新同步 PCB。', 'warn');
+    if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.analysisProgress || state.txRunning || !canLocateBoardInEda()) return;
     const identity = state.loadedBoardIdentity;
     const ctx = await readEdaProjectContext();

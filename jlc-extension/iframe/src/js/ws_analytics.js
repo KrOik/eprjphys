@@ -378,7 +378,7 @@
         const cid = String(row.commit_id || row.rev || ('run-' + (i + 1)));
         const tags = tagsByCommit[cid] || [];
         const tag = tags.length > 0 ? tags[0] : null;
-        const rawCond = row.conditions_hash ? String(row.conditions_hash) : null;
+        const rawCond = typeof row.conditions_hash === 'string' ? row.conditions_hash : '';
         const metrics = Object.create(null);
         const src = row.metrics && typeof row.metrics === 'object' ? row.metrics : row;
         for (const [k, v] of Object.entries(src)) {
@@ -389,7 +389,7 @@
           metrics[ck] = n;
         }
         const entry = {
-          rowKey: cid + '::' + (rawCond || '') + '::' + i,
+          rowKey: cid + '::' + rawCond + '::' + i,
           commitId: cid,
           shortId: shortSha(cid),
           tag,
@@ -398,7 +398,7 @@
           target: row.target || '',
           status: String(row.status || '').toLowerCase(),
           scope: row.scope || 'board',
-          conditionsHash: rawCond,
+          conditionsHash: rawCond.trim() || null,
           rawConditionsHash: rawCond,
           timestampUtc: row.timestamp_utc || '',
           message: msgByCommit[cid] || '',
@@ -428,7 +428,7 @@
             label: e.label,
             tag: e.tag,
             sha: e.commitId,
-            conditions_hash: e.conditionsHash,
+            conditionsHash: e.conditionsHash,
             rawConditionsHash: e.rawConditionsHash,
             scope: e.scope,
             timestampUtc: e.timestampUtc,
@@ -522,15 +522,22 @@
       showBanner('已导出 QoR 历史趋势 CSV（共 ' + sampleCount(entries) + '）。', 'ok');
     }
 
+    function comparisonIssue(a, b, conditionSensitive) {
+      if (a.scope !== b.scope) return '范围不一致';
+      if (!conditionSensitive) return '';
+      if (!a.conditionsHash || !b.conditionsHash) return '工况未记录';
+      return a.conditionsHash === b.conditionsHash ? '' : '工况变更';
+    }
+
     function renderComparisonSection(entries, keys, sel) {
       ensureCompareSelection(entries);
       const entryA = entries.find((e) => e.rowKey === revAKey) || entries[0];
       const entryB = entries.find((e) => e.rowKey === revBKey) || entries[entries.length - 1];
       if (!entryA || !entryB) return '';
 
-      const sameCond = !entryA.conditionsHash || !entryB.conditionsHash || entryA.conditionsHash === entryB.conditionsHash;
       const sameScope = entryA.scope === entryB.scope;
-      const hasCondSensitiveMismatch = !sameCond && keys.some((k) =>
+      const issue = comparisonIssue(entryA, entryB, true);
+      const hasCondSensitiveMismatch = issue && keys.some((k) =>
         isConditionSensitive(k) && entryA.metrics[k] != null && entryB.metrics[k] != null
       );
 
@@ -582,28 +589,22 @@
         const isSel = sel && sel.ws === 'analytics' && sel.kind === 'metric' && sel.id === k;
 
         let deltaCell = '<span class="eds-quality dir-neutral">—</span>';
-        const metricComparable = sameScope && (!meta.condition_sensitive || sameCond);
+        const metricIssue = comparisonIssue(entryA, entryB, meta.condition_sensitive);
         const stepDelta = isStepDeltaMetric(k);
         if (va != null && vb != null) {
-          if (stepDelta) {
-            if (!metricComparable) {
-              deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
-                escapeHtml(formatValueWithUnit(vb, meta)) +
-                '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
-            } else {
-              deltaCell = EDS.QualityDelta(k, Number(vb), meta.unit, meta.digits);
-            }
+          const diff = stepDelta ? Number(vb) : Number(vb) - Number(va);
+          if (!metricIssue) {
+            deltaCell = EDS.QualityDelta(k, diff, meta.unit, meta.digits);
           } else {
-            const diff = Number(vb) - Number(va);
-            if (!metricComparable) {
+            let value = '—';
+            if (metricIssue !== '工况未记录') {
               const arrow = diff > 0 ? '▲' : (diff < 0 ? '▼' : '·');
               const sign = diff > 0 ? '+' : '';
-              deltaCell = '<span class="eds-quality dir-neutral" title="工况或范围不一致，不可直接比较">' +
-                arrow + ' ' + escapeHtml(sign + EDS.reading(diff, meta.digits) + (meta.unit === '°C' ? ' K' : meta.unit ? ' ' + meta.unit : '')) +
-                '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
-            } else {
-              deltaCell = EDS.QualityDelta(k, diff, meta.unit, meta.digits);
+              value = stepDelta ? formatValueWithUnit(vb, meta) :
+                arrow + ' ' + sign + EDS.reading(diff, meta.digits) + (meta.unit === '°C' ? ' K' : meta.unit ? ' ' + meta.unit : '');
             }
+            deltaCell = '<span class="eds-quality dir-neutral" title="' + metricIssue + '，不可直接比较">' +
+              escapeHtml(value) + '</span> <span class="eds-ma-chip chip-incomparable">不可比</span>';
           }
         }
 
@@ -637,7 +638,8 @@
           (!sameScope
             ? '<div class="wsa-cmp-warn" role="status">⚠ 所选记录计算范围不一致，数值不可直接比较</div>'
             : (hasCondSensitiveMismatch
-                ? '<div class="wsa-cmp-warn" role="status">⚠ 所选记录工况不一致，工况敏感指标不可直接比较</div>'
+                ? '<div class="wsa-cmp-warn" role="status">⚠ 所选记录' +
+                  (issue === '工况未记录' ? '缺少工况指纹' : '工况不一致') + '，工况敏感指标不可直接比较</div>'
                 : '')) +
           '<div class="wsa-table-wrap">' +
             '<table class="wsa-table">' +
@@ -675,7 +677,7 @@
       const prev = pts.length >= 2 ? pts[pts.length - 2] : null;
       const condSensitive = meta.condition_sensitive;
       const stepDelta = isStepDeltaMetric(metricKey);
-      const sameCond = !condSensitive || !prev || !latest.conditions_hash || !prev.conditions_hash || latest.conditions_hash === prev.conditions_hash;
+      const issue = prev ? comparisonIssue(prev, latest, condSensitive) : '';
 
       const atomHtml = EDS.MetricAtom({
         metricKey,
@@ -684,8 +686,8 @@
         unit: meta.unit,
         digits: meta.digits,
         kind: meta.kind,
-        baseline: !stepDelta && prev && sameCond ? prev.value : null,
-        incomparable: condSensitive && prev ? !sameCond : false,
+        baseline: !stepDelta && prev && !issue ? prev.value : null,
+        incomparable: Boolean(issue),
         provenance: {
           scope: latest.scope || 'board',
           revision: { kind: 'commit', sha: latest.sha, tag: latest.tag },
@@ -706,18 +708,13 @@
       for (let i = pts.length - 1; i >= 0; i -= 1) {
         const p = pts[i];
         const prevP = i > 0 ? pts[i - 1] : null;
-        const condChanged = condSensitive && prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash;
-        let deltaHtml;
-        if (stepDelta) {
-          deltaHtml = condChanged
-            ? '<span class="eds-ma-chip chip-incomparable">工况变更</span>'
-            : EDS.QualityDelta(metricKey, Number(p.value), meta.unit, meta.digits);
-        } else {
-          deltaHtml = prevP
-            ? (condChanged
-                ? '<span class="eds-ma-chip chip-incomparable">工况变更</span>'
-                : EDS.QualityDelta(metricKey, Number(p.value) - Number(prevP.value), meta.unit, meta.digits))
-            : '<span class="eds-quality dir-neutral">基线</span>';
+        const breakReason = prevP ? comparisonIssue(prevP, p, condSensitive) : '';
+        let deltaHtml = '<span class="eds-quality dir-neutral">基线</span>';
+        if (breakReason) {
+          deltaHtml = '<span class="eds-ma-chip chip-incomparable">' + breakReason + '</span>';
+        } else if (stepDelta || prevP) {
+          const delta = stepDelta ? Number(p.value) : Number(p.value) - Number(prevP.value);
+          deltaHtml = EDS.QualityDelta(metricKey, delta, meta.unit, meta.digits);
         }
 
         historyParts.push(
@@ -727,8 +724,8 @@
             deltaHtml +
           '</div>'
         );
-        if (condChanged) {
-          historyParts.push('<div class="wsa-ins-break">工况变更 · 趋势折线已断开</div>');
+        if (breakReason) {
+          historyParts.push('<div class="wsa-ins-break">' + breakReason + ' · 趋势折线已断开</div>');
         }
       }
 
@@ -766,7 +763,7 @@
         if (!ctx.project.connected) return '未连接工程';
         const entries = normalizeLedgerRevisions();
         if (entries.length === 0) return '暂无历史记录';
-        return sampleCount(entries) + ' · 指标趋势与回归对比';
+        return '指标趋势与回归对比';
       },
       getPrimaryAction() {
         // Read-only analytics workspace: no primary button (docs/design/ui-spec.md section 8)
@@ -890,7 +887,7 @@
                 threshold: th ? th.value : null,
                 thresholdLabel: th ? th.label : '检查阈值',
                 headSha,
-                showConditionBreaks: meta.condition_sensitive,
+                comparePoints: (a, b) => comparisonIssue(a, b, meta.condition_sensitive),
                 isStepDelta: isStepDeltaMetric(k),
                 width: 380,
                 height: 122,
@@ -908,6 +905,9 @@
             }).join('') + '</div>';
 
         const rawCount = Array.isArray(v.ledger) ? v.ledger.length : 0;
+        const countLabel = mergeByRevision
+          ? entries.length + ' 个版本 · 每版取最近一次'
+          : entries.length + ' 次签核 · ' + new Set(entries.map(entry => entry.commitId)).size + ' 个版本';
 
         panel.innerHTML =
           '<div class="wsa-root">' +
@@ -920,7 +920,7 @@
               '</div>' +
               '<div class="wsa-bar-right">' +
                 '<label class="check-wrap" title="按提交版本去重，每个版本只保留最新一条运行记录"><input type="checkbox" id="chkWsaMergeRev"' + (mergeByRevision ? ' checked' : '') + ' /><span>按版本合并</span></label>' +
-                '<span class="num">' + sampleCount(entries) + ' / ' + rawCount + ' 条记录</span>' +
+                '<span class="num">' + countLabel + (entries.length < rawCount ? ' · 原始 ' + rawCount + ' 条' : '') + '</span>' +
               '</div>' +
             '</div>' +
             '<div class="wsa-scroll">' +

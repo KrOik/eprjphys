@@ -2,12 +2,6 @@
   <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
   <div class="ws-phy-params">
     <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" />
-    <span id="dirtyTag" class="dirty-tag" title="画布已修改，点击右上角「同步并检查」重读并复检">
-      <span>画布已改</span>
-    </span>
-    <span id="paramStaleTag" class="dirty-tag param-stale-tag" hidden role="status" aria-live="polite" title="求解参数已修改，当前显示的预检结果尚未按新参数重算；点击「同步并检查」更新">
-      <span>参数已修改（未重新计算）</span>
-    </span>
     <span class="field-group">
       <span class="field-label">网络</span>
       <select id="railSelect" class="rail-select" disabled>
@@ -107,7 +101,7 @@
       <input id="chkCoupled" type="checkbox" checked />
       <span>同时评估温升</span>
     </label>
-    <label class="check-wrap" title="同时求解电源轨与参考地 (GND) 的联合回路压降与地弹">
+    <label class="check-wrap" title="计算供电压降和地弹。开启温升时，电源与地铜损共同加热板材，两侧电阻随局部温度更新。">
       <input id="chkLoopGnd" type="checkbox" />
       <span>含地回路压降</span>
     </label>
@@ -188,6 +182,9 @@
   <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
 @@include html/physics_thermal.html
   <div class="ws-phy-kpis" id="phyKpiStrip">
+    <span id="dirtyTag" class="dirty-tag" role="status">画布已变更，以下为上次结果。</span>
+    <span id="paramStaleTag" class="dirty-tag param-stale-tag" hidden role="status">参数已修改，需重算。</span>
+    <span id="phyKpiWaiting" hidden>同步并检查后显示计算结果。</span>
     <div id="stdVerdict" class="std-only eds-metric-atom compact"></div>
     <div id="kpiCardDrop" class="eds-metric-atom compact"></div>
     <div id="kpiCardJ" class="eds-metric-atom compact"></div>

@@ -598,6 +598,7 @@ interface PanelTags {
   "fltStepSubhead": "div";
   "fltTargetFreqUnit": "select";
   "fltTargetFreqVal": "input";
+  "fltTargetLabel": "span";
   "fltTopMeta": "div";
   "fltTopology": "select";
   "fltViewEsd": "div";
@@ -666,6 +667,7 @@ interface PanelTags {
   "gndScaleBar": "div";
   "gndScaleError": "span";
   "gndScaleType": "span";
+  "gndScanNotice": "div";
   "gndSweepEnd": "select";
   "gndSweepStart": "select";
   "gndTrialBar": "div";
@@ -776,6 +778,7 @@ interface PanelTags {
   "phyKpiCompactRow": "div";
   "phyKpiCompactSummary": "span";
   "phyKpiStrip": "div";
+  "phyKpiWaiting": "span";
   "phyProgressiveBar": "div";
   "phySplitHandle": "div";
   "piAmbient": "input";
@@ -811,6 +814,7 @@ interface PanelTags {
   "roleEditorBadge": "span";
   "roleEditorBody": "div";
   "roleEditorSummary": "div";
+  "rulesConfigError": "div";
   "rulesEditorPane": "section";
   "rulesImportFile": "input";
   "rulesModalBackdrop": "div";
@@ -866,6 +870,7 @@ interface PanelTags {
   "silkExtLinkModal": "div";
   "silkExtLinkTitle": "h3";
   "silkExtUrl": "div";
+  "silkHeightError": "div";
   "silkHeightInput": "input";
   "silkHistoryCard": "div";
   "silkHistoryCount": "span";
@@ -992,6 +997,7 @@ interface PanelTags {
   "thJoule": "input";
   "thLayer": "select";
   "thList": "div";
+  "thLoopGnd": "input";
   "thMeshCheck": "input";
   "thMeshReport": "details";
   "thMetrics": "div";

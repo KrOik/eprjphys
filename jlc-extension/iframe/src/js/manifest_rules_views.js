@@ -732,7 +732,7 @@
         '<div class="jlc-mf-chips-wrap" style="margin-bottom:var(--sp-2);">' +
           '<span class="so-verdict-chip">已启用 ' + enabledCount + ' / ' + byId.size + ' 项</span>' +
           '<span class="so-verdict-chip">默认开启 ' + defaultOnCount + ' 项</span>' +
-          (optInCount > 0 ? '<span class="so-verdict-chip">按需开启 ' + optInCount + ' 项</span>' : '') +
+          (optInCount > 0 ? '<span class="so-verdict-chip">默认关闭 ' + optInCount + ' 项</span>' : '') +
           (modifiedCount > 0 ? '<span class="so-verdict-chip is-warn">已自定义 ' + modifiedCount + ' 项</span>' : '') +
         '</div>';
 
@@ -746,7 +746,7 @@
           const isIntUnit = item.unit === '颗' || item.unit === '条' || item.unit === '个' || item.unit === '处' || item.unit === '路';
           const stepAttr = isIntUnit ? '1' : '0.01';
           const optInBadge = !stLim.defaultEnabled
-            ? '<span class="jlc-mf-optin-tag" title="默认关闭，按需勾选启用">按需开启</span>'
+            ? '<span class="jlc-mf-optin-tag" title="勾选后启用">默认关闭</span>'
             : '';
           return '<tr' + (stLim.enabled ? '' : ' class="jlc-mf-row-disabled"') + '>' +
             '<td><label class="jlc-mf-chk"><input type="checkbox" data-ll-en="' + esc(item.id) + '"' + (stLim.enabled ? ' checked' : '') + ' />' +
@@ -764,14 +764,14 @@
             '<span>' + esc(cat) + '</span>' +
             '<span class="jlc-mf-group-meta">已启用 ' + catEnabled + ' / ' + entries.length + '</span>' +
           '</summary>' +
-          '<table class="jlc-rules-table"><thead><tr><th>检查项（勾选启用）</th><th>判定方向</th><th>当前阈值</th><th>单位</th><th>默认</th><th>操作</th></tr></thead><tbody>' +
+          '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>判定方向</th><th>当前阈值</th><th>单位</th><th>默认</th><th>操作</th></tr></thead><tbody>' +
             rowsHtml +
           '</tbody></table>' +
         '</details>';
       }).join('');
 
       pane.innerHTML =
-        renderStatusHeader(ctx, '版图审查项', '调整工程版图审查启发式触发线，启用按需审查项或关闭当前板卡不适用的检查项；修改后立即作用于后续检查。') +
+        renderStatusHeader(ctx, '版图审查项', '勾选检查项并调整触发阈值，下一次检查生效。') +
         summaryHtml +
         groupsHtml;
 

@@ -1,17 +1,3 @@
-  async function handleCheckBridge() {
-    if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
-      let res;
-      try {
-        res = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
-      } catch (err) {
-        showErrorBanner(err, '引擎地址校验失败');
-        return;
-      }
-      if (!res || !res.accepted) return;
-    }
-    await EngineController.retryNow();
-  }
-
   // Legacy bridges expose only the vector scene. Index it once, not once per
   // pill or redraw; new scenes are immutable and replace the old cache key.
   const sceneLayerProfiles = new WeakMap();
@@ -240,7 +226,16 @@
     }
     if (sameResult) state.activeTarget = null;
     AppStore.clearSelection('physics');
-    if (!sameResult && !sameRun) syncRailInputs();
+    if (!sameRun && opts.scanInputs?.net === net) {
+      syncRailInputs();
+      for (const id of ['inputVoltage', 'inputCurrent']) {
+        if (opts.scanInputs[id] == null) continue;
+        const field = /** @type {HTMLInputElement} */ ($(id));
+        field.value = opts.scanInputs[id];
+        field.dataset.userEdited = 'true';
+      }
+      syncRailProvenanceChips();
+    } else if (!sameResult && !sameRun) syncRailInputs();
     state.activeMode = 'drop_mv';
     if ($('stitchField')) $('stitchField').value = '';
     syncModeTabs();
@@ -255,7 +250,9 @@
         ? rail.unanalysable_reason || '无法形成供电回路'
         : state.boardDirty ? '画布已修改，请重新同步' : '引擎未连接';
       showBanner('当前仅查看「' + net + '」铜层：' + reason + '。', 'warn');
-    } else if (!sameRun && opts.autoAnalyze !== false) {
+    } else if (!sameRun && opts.autoAnalyze !== false && $('thermalStudy')?.hidden !== false) {
+      // The thermal workbench reacts to rail changes itself when Joule heat
+      // is enabled. Do not launch an additional full voltage-drop study.
       await handleAnalyze({ forceRefresh: false, triggerSource: 'rail_switch' });
     }
     return true;
@@ -302,6 +299,7 @@
     state.railSelectionVersion += 1;
     state.userPickedLayerNet = null;
     state.railScanReport = null;
+    state.railScanEdits = null;
     state.railPeakJByNet = {};
     if (state.pcbSceneToken && !currentPcbScene()) {
       state.pcbScene = null;
@@ -309,6 +307,7 @@
     }
     if (!state.rails.length) renderRailQuickBar();
     state.boardDirty = false;
+    if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     updateDirtyUi();
     updateRailsTabBadge();
     renderKpis();
@@ -375,6 +374,7 @@
   function markCanvasDirty() {
     if (!state.boardToken || state.boardDirty) return;
     state.boardDirty = true;
+    if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     if (typeof invalidateSignoff === 'function') invalidateSignoff({ keepReport: true });
     ++state.requestGen;
     ++state.railSelectionVersion;
@@ -393,7 +393,7 @@
       TopologyWorkbench.markStale();
     }
     if (typeof markStitchStale === 'function') {
-      markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+      markStitchStale();
     }
     updateDirtyUi();
     renderHeatmap();
@@ -530,6 +530,8 @@
       state.requireManualBoardRead = false;
       const prevGeom = state.geometryHash;
       if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
+      const switchingBoards = Boolean(state.boardToken && !keepInputs && !keepAnalysis);
+      if (!keepInputs && !keepAnalysis) clearBoardPowerIntent();
       state.boardToken = data.board_token;
       TopologyWorkbench.invalidate();
       state.geometryHash = data.geometry_hash || data.board_token;
@@ -547,6 +549,7 @@
       }
       setParseWarnings('inspect', data.parse_warnings);
 
+      if (switchingBoards) clearAutoWorkspaceBinding();
       if (data.workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
         applyAutoWorkspaceFromInspect(data.workspace, { silent: true });
       }
@@ -577,16 +580,13 @@
       if (keepAnalysis) {
         // Silent token recovery: keep user's current rail, voltage, current, and requestGen intact
         state.boardDirty = false;
+        if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
         updateDirtyUi();
         setConnStatus(true, '已连接', data);
         return data;
       }
 
       AppStore.clearSelection('physics');
-      if (!keepInputs) {
-        state.intentData = null;
-        state.devicePowers = [];
-      }
       resetBoardAnalysisState();
 
       const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
@@ -613,6 +613,16 @@
         if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
         if ($('btnResetIntent')) $('btnResetIntent').disabled = !state.boardToken;
         $('railHint').textContent = '';
+        if (!keepInputs) {
+          for (const id of ['inputVoltage', 'inputCurrent']) {
+            const field = /** @type {HTMLInputElement} */ ($(id));
+            if (!field) continue;
+            field.value = '';
+            if (field.dataset) delete field.dataset.userEdited;
+          }
+          if (state.intentOpen) renderIntentDrawer();
+          else if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
+        }
         if (state.vcs && !state.vcs.boardPath && state.filename) {
           state.vcs.boardPath = state.filename;
         }
@@ -788,6 +798,7 @@
       projectName: '',
     };
     if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
+    clearBoardPowerIntent();
     state.boardToken = boardToken;
     TopologyWorkbench.invalidate();
     state.geometryHash = data.geometry_hash || state.boardToken;
@@ -955,7 +966,8 @@
       if (!r) {
         vProvEl.innerHTML = '';
       } else {
-        const vProv = resolveRailProvenance(net, r, intentRail, 'voltage') ||
+        const vProv = vInput.dataset.userEdited ? { source: 'user_manual', basis: '用户手动输入电压' } :
+          resolveRailProvenance(net, r, intentRail, 'voltage') ||
           (r.voltage_is_default
             ? { source: 'heuristic_default', basis: '未从网络名/分压器识别到电压，默认 3.3 V' }
             : { source: 'board_attribute', basis: '从网络名或板卡稳压器自动识别' });
@@ -1068,16 +1080,8 @@
     const title = hasProj ? '当前未打开 PCB 页面' : '尚未打开工程';
     const projPart = ctx.projectName ? '「' + truncateErrorText(ctx.projectName, 48) + '」' : '';
     const msg = (projPart ? '当前工程' + projPart + '。' : '') +
-      '未打开 PCB 文档：请先在嘉立创 EDA 中打开一个 PCB 页面后再点击「同步并检查」。';
-    const hints = hasProj
-      ? [
-          '在嘉立创 EDA 左侧工程树中双击打开 PCB 文档，切回本面板会自动加载。',
-          '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
-        ]
-      : [
-          '在嘉立创 EDA 中打开目标工程并切换到 PCB 页面后，切回本面板会自动同步。',
-          '也可以点击「打开文件…」直接导入本地 .epro2 / .epcb2 文件，或点击右侧按钮先体验示例板。',
-        ];
+      '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
+    const hints = ['也可通过「打开文件…」导入本地 .epro2 / .epcb2 工程文件。'];
     const bannerOpts = { title, hints };
     if (rawErr && !o.auto) {
       bannerOpts.detail = truncateErrorText(rawErr, MAX_ERROR_DETAIL_CHARS);
@@ -1112,7 +1116,7 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     if (state.txRunning || (state.requireManualBoardRead && o.auto)) return null;
     if (!state.connected && !o.silent) {
-      showBanner('求解器引擎未连接，请先启动服务或检查求解器引擎端口后再同步 PCB。', 'warn', {
+      showBanner('引擎未连接，请启动服务或检查引擎地址后再同步 PCB。', 'warn', {
         recovery: 'engine', actionLabel: '打开引擎状态',
         onAction: () => EngineController.open(),
       });
@@ -1310,13 +1314,13 @@
     const file = ev.target.files && ev.target.files[0];
     ev.target.value = '';
     if (!file || state.txRunning) return;
+    const readVersion = ++state.boardReadVersion;
     try {
-      const readVersion = ++state.boardReadVersion;
       const b64 = await fileOrBlobToBase64(file);
       if (readVersion !== state.boardReadVersion || state.txRunning) return;
       await inspectBoardBase64(file.name, b64, { readVersion, autoAnalyze: state.autoAnalyzeOnLoad !== false });
     } catch (err) {
-      showErrorBanner(err, '打开本地工程失败');
+      if (readVersion === state.boardReadVersion) showErrorBanner(err, '打开本地工程失败');
     }
   }
 

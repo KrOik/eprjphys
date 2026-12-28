@@ -1632,6 +1632,9 @@
             if (rangeEdited || (!bounds && cfg.f_min_hz != null && cfg.f_max_hz != null)) {
               cfg.frequency_hz = [cfg.f_min_hz ?? bounds?.[0] ?? 100, cfg.f_max_hz ?? bounds?.[1] ?? 1e9];
             }
+            if (Array.isArray(cfg.frequency_hz) && cfg.frequency_hz[0] >= cfg.frequency_hz[1]) {
+              throw Error('阻抗与阶跃的终止频率必须大于起始频率。');
+            }
             // Keep the imported density exact until the user edits the count.
             // The bridge converts inclusive point counts using pdn_ac rounding.
             const count = form.elements.n_points;
@@ -1744,7 +1747,7 @@
               runBtn.textContent = '重新计算';
               lastCalc.view?.setStale({
                 label: lastCalc.summaryLabel,
-                message: '参数已变更 · 当前为旧工况结果（' + lastCalc.summaryLabel + '），请点击「重新计算」',
+                message: '参数已变更，以下为上次结果（' + lastCalc.summaryLabel + '）',
               });
             } else {
               last = lastCalc.response;
@@ -2242,7 +2245,7 @@
         if (rBtn) rBtn.textContent = '重新计算';
         lastCalc.view?.setStale({
           label: lastCalc.summaryLabel,
-          message: '画布已变更 · 当前显示上次计算结果，请先在主界面同步 PCB 后再重新计算',
+          message: '画布已变更，请先在主界面同步 PCB，再重新计算。',
         });
       });
     }

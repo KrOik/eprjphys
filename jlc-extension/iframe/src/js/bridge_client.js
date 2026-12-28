@@ -59,9 +59,12 @@
       lastUpload: null, canvasSignature: null, geometryHash: null,
       filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
       pcbScene: null, pcbSceneToken: null, inspectParseWarnings: [],
-      intentData: null, intentPath: '', railRolesByNet: {}, gitRevision: null,
+      intentData: null, intentPath: '', intentSource: 'draft', intentDirty: false,
+      railRolesByNet: {}, devicePowers: [], gitRevision: null,
       workspaceError: '', workspaceErrorDetail: '',
     });
+    const intentPath = $('intentPathInput');
+    if (intentPath) intentPath.value = '';
     state.highlightedNets.clear();
     Object.assign(state.vcs, {
       branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
@@ -121,9 +124,13 @@
     if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(url);
   }
 
-  function syncBridgeUrlInputDisplay() {
-    syncDaemonLogHint(activeBridgeOrigin);
-    if ($('bridgeUrl')) $('bridgeUrl').value = activeBridgeOrigin;
+  function syncBridgeUrlInputDisplay(preserveDraft = false) {
+    const input = $('bridgeUrl');
+    if (input && !preserveDraft && input.value !== activeBridgeOrigin) {
+      input.value = activeBridgeOrigin;
+      if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
+    }
+    syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
     if ($('cfgTechSummary')) {
       const info = classifyEngineEndpoint(activeBridgeOrigin);
       const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
@@ -131,7 +138,7 @@
       const tag = info && !info.isLoopback
         ? (info.isRemotePlainHttp ? '（远程 · 明文 HTTP · ' + scopeLabel + '）' : '（远程 HTTPS · ' + scopeLabel + '）')
         : '（本机回环）';
-      $('cfgTechSummary').textContent = '求解器引擎端口：' + activeBridgeOrigin + ' ' + tag;
+      $('cfgTechSummary').textContent = '引擎地址：' + activeBridgeOrigin + ' ' + tag;
     }
   }
 
@@ -145,10 +152,10 @@
    */
   function makeInvalidBridgeUrlError(raw) {
     /** @type {BridgeRequestError} */
-    const err = new Error('求解器引擎端口格式无效，请填写如 ' + DEFAULT_BRIDGE_URL + '、127.0.0.1:49620 或端口号');
-    err.user_title = '求解器引擎端口格式错误';
-    err.user_message = '请输入合法的求解器引擎地址与端口（推荐使用 ' + DEFAULT_BRIDGE_URL + '，也支持省略 http:// 或直接输入端口号），不支持非 HTTP(S) 协议或内嵌账号密码。';
-    err.hints = ['请在「连接工程与求解器引擎」设置中检查求解器引擎端口后重试。'];
+    const err = new Error('引擎地址格式无效，请填写如 ' + DEFAULT_BRIDGE_URL + '、127.0.0.1:49620 或端口号');
+    err.user_title = '引擎地址格式错误';
+    err.user_message = '请在设置中填写 HTTP(S) 地址，如 ' + DEFAULT_BRIDGE_URL + '。地址中不能包含账号或密码。';
+    err.hints = ['本机地址可省略 http:// 或只填端口号。'];
     err.technical_detail = 'Invalid solver engine URL: ' + raw;
     return err;
   }
@@ -156,6 +163,8 @@
   function adoptLoopbackOrigin(origin) {
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    const preserveDraft = $('edsConnectBackdrop')?.classList.contains('open') &&
+      $('bridgeUrl')?.value !== activeBridgeOrigin;
     activeBridgeOrigin = valid;
     try {
       window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, valid);
@@ -163,7 +172,7 @@
     } catch (_e) {
       // Ignore storage access errors
     }
-    syncBridgeUrlInputDisplay();
+    syncBridgeUrlInputDisplay(preserveDraft);
     return valid;
   }
 
@@ -220,6 +229,10 @@
     return lines.join('\n');
   }
 
+  function needsRemoteBridgeConfirmation(info) {
+    return !info.isLoopback && !confirmedRemoteOrigins.has(info.origin);
+  }
+
   async function confirmAndApplyBridgeUrl(rawInput) {
     const raw = (rawInput !== undefined
       ? String(rawInput || '')
@@ -243,7 +256,7 @@
     }
     let rememberRemote = isRememberedRemoteOrigin(info.origin);
     const startGen = state.bridgeGeneration;
-    if (!confirmedRemoteOrigins.has(info.origin)) {
+    if (needsRemoteBridgeConfirmation(info)) {
       const title = info.isRemotePlainHttp
         ? '高风险确认：连接未加密的远程求解器 (HTTP)'
         : '安全确认：连接外部 / 第三方求解器引擎';
@@ -289,6 +302,23 @@
     }
     syncBridgeUrlInputDisplay();
     return { accepted: true, changed: prevBeforeSwitch !== info.origin, persisted: rememberRemote, origin: info.origin, info };
+  }
+
+  async function probeBridgeHealth(origin, signal) {
+    const options = { baseUrl: origin, timeoutMs: 5000, signal, healthProbe: true };
+    let health = await bridgeRequest('/health', 'GET', null, options);
+    // Older engines identify the daemon via /status.
+    if (health?.ok === true && health.service === 'eprjphys' && health.instance_id) {
+      const status = await bridgeRequest('/status', 'GET', null, options);
+      if (status?.instance_id !== health.instance_id) {
+        throw new Error('检测期间引擎已切换，请重新检测。');
+      }
+      health = status;
+    }
+    if (health?.ok !== true || health.service !== 'eprjphys-daemon') {
+      throw new Error('该地址未返回 EprjPhys 求解器服务。');
+    }
+    return health;
   }
 
   function isSingleLineFilesystemPath(str) {
@@ -696,14 +726,13 @@
         level: 'warn',
       };
     }
+    const openProjectMessage = '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
+    const importFileHint = '也可点击「打开文件…」导入本地 .epro2 或 .epcb2 文件。';
     if (err && (err.error_code === 'NO_OPEN_PROJECT' || err.code === 'NO_OPEN_PROJECT')) {
       return {
         title: err.user_title || '尚未打开工程',
-        message: err.user_message || '请先在嘉立创 EDA 中打开一个工程及 PCB 页面，然后再点击「同步并检查」。',
-        hints: Array.isArray(err.hints) && err.hints.length > 0 ? err.hints : [
-          '在嘉立创 EDA 中打开目标工程并切换到 PCB 页面后，切回本面板会自动同步。',
-          '也可点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
-        ],
+        message: err.user_message || openProjectMessage,
+        hints: Array.isArray(err.hints) && err.hints.length > 0 ? err.hints : [importFileHint],
         detail: err.technical_detail ? truncateErrorText(err.technical_detail, MAX_ERROR_DETAIL_CHARS) : '',
         code: 'NO_OPEN_PROJECT',
         level: err.level || 'warn',
@@ -716,8 +745,8 @@
       low.includes('daemon_abi_mismatch')
     ) {
       return {
-        title: '正在更新计算引擎',
-        message: '后台计算引擎正在自动完成版本切换，请稍候片刻再试。',
+        title: '引擎更新中',
+        message: '请稍后重试。',
         hints: [],
         detail: '',
         code: code || 'DAEMON_ABI_MISMATCH',
@@ -773,12 +802,9 @@
       low.includes('未打开pcb')
     ) {
       return {
-        title: '请先打开工程与 PCB',
-        message: '当前尚未检测到已打开的嘉立创 EDA 工程或 PCB 页面，请先打开工程后再试。',
-        hints: [
-          '在嘉立创 EDA 中打开目标工程并切换到 PCB 编辑页面后，切回本面板即可自动同步。',
-          '也可点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
-        ],
+        title: '尚未打开工程或 PCB',
+        message: openProjectMessage,
+        hints: [importFileHint],
         detail: rawInfo.fullDetail,
         code: 'NO_OPEN_PROJECT',
         level: 'warn',
@@ -794,13 +820,10 @@
     if (!err?.httpStatus && (code === 'CONNECTION_FAILED' || code === 'ECONNREFUSED' ||
         /econnrefused|err_connection_refused|连接被拒绝/.test(low))) {
       const start = engineSetupCommands(getValidatedBridgeBase())?.start;
-      const hints = [
-        start || '请在服务端核对地址、端口和网络连接。',
-        hasEda() ? EDA_PERMISSION_HINT : '在设置中检查求解器引擎地址。',
-      ];
+      const hints = [start, hasEda() ? EDA_PERMISSION_HINT : ''].filter(Boolean);
       return {
-        title: '求解器引擎未连接',
-        message: start ? '请确认本机服务已启动，并核对设置中的端口。' : '当前引擎或代理未响应，请检查服务端连接。',
+        title: '引擎未连接',
+        message: start ? '请启动服务，或在设置中检查引擎地址。' : '请检查引擎地址、服务端或代理的网络连接。',
         hints,
         detail: rawInfo.fullDetail,
         code: 'CONNECTION_FAILED',
@@ -814,7 +837,7 @@
         message: '插件需要外部交互权限才能读取当前 PCB 并连接求解器引擎。',
         hints: [
           EDA_PERMISSION_HINT,
-          '也可点击「打开本地文件...」手动选择导出的 .epro2/.epcb2 文件。',
+          importFileHint,
         ],
         detail: rawInfo.fullDetail,
         code: 'PERMISSION_DENIED',
@@ -832,11 +855,8 @@
     ) {
       return {
         title: '当前页面暂不支持此操作',
-        message: '未检测到对应的嘉立创 EDA 文档接口，请先在嘉立创 EDA 中打开一个工程及 PCB 页面后再试。',
-        hints: [
-          '确认当前已在嘉立创 EDA 专业版中打开工程并切换到 PCB 编辑页面。',
-          '也可点击「打开文件…」直接导入本地 .epro2 / .epcb2 工程文件。',
-        ],
+        message: '未检测到文档接口，请在嘉立创 EDA 专业版中打开工程的 PCB 页面后重试。',
+        hints: [importFileHint],
         detail: rawInfo.fullDetail,
         code: 'EDA_API_UNAVAILABLE',
         level: 'warn',
@@ -900,7 +920,7 @@
 
   function showErrorBanner(err, context, extraOpts) {
     const info = normalizeError(err, context);
-    if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '求解器引擎未连接');
+    if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '引擎未连接');
     const eo = extraOpts || {};
     const level = eo.level || info.level || 'err';
     const baseOpts = {
@@ -1505,6 +1525,7 @@
         'timeoutMs' in opts ||
         'signal' in opts ||
         'baseUrl' in opts ||
+        'healthProbe' in opts ||
         'allowSoftErrorCodes' in opts ||
         '_retriedAfterEngineSwitch' in opts ||
         '_retriedBoardReplay' in opts ||
@@ -1763,10 +1784,10 @@
     }
     if (!control && !state.connected && /^\/api\/v1\/(vcs|ci|patch|analyze|inspect|what-if)/.test(path)) {
       /** @type {BridgeRequestError} */
-      const err = new Error('求解器引擎未连接，请先启动服务或检查求解器引擎端口。');
+      const err = new Error('引擎未连接，请启动服务或检查引擎地址。');
       err.code = 'CONNECTION_FAILED';
-      err.user_title = '求解器引擎未连接';
-      err.user_message = '求解器引擎未连接，请先启动服务或在设置中检查求解器引擎端口。';
+      err.user_title = '引擎未连接';
+      err.user_message = '请启动服务，或在设置中检查引擎地址。';
       err.level = 'warn';
       err.copyCommand = engineSetupCommands(baseUrl)?.start;
       throw err;
@@ -1786,7 +1807,7 @@
     checkEngineAdmission(path);
     const extraHeaders = opts.headers || {};
     const headers = Object.assign(
-      {
+      opts.healthProbe ? {} : {
         'X-EprjPhys-Client-Id': CLIENT_ID,
         'X-EprjPhys-Build-Stamp': BUILD_STAMP,
       },
@@ -1800,7 +1821,7 @@
     if ((!control || ciPoll) && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
       headers['X-EprjPhys-Instance-Id'] = state.engineInstanceId;
     }
-    if (!isLoopbackEndpointUrl(baseUrl)) {
+    if (!opts.healthProbe && !isLoopbackEndpointUrl(baseUrl)) {
       headers["X-EprjPhys-Vault-Key"] = await VaultSecurity.getVaultKeyForOrigin(baseUrl);
       if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
     }
@@ -1900,13 +1921,14 @@
           headers,
           cache: 'no-store',
           redirect: 'error',
+          credentials: opts.healthProbe ? 'omit' : 'same-origin',
           body: payload,
           signal: controller.signal,
         };
         if (preferLoopbackFetch) {
           try {
             const fetchResp = await window.fetch(url, fetchOpts);
-            if (fallbackUntil && requestGeneration === state.bridgeGeneration && baseUrl === activeBridgeOrigin) {
+            if (!opts.healthProbe && fallbackUntil && requestGeneration === state.bridgeGeneration && baseUrl === activeBridgeOrigin) {
               loopbackFetchFallbackUntil.delete(baseUrl);
             }
             return fetchResp;
@@ -1926,7 +1948,7 @@
             );
             if (!isAbort && hasEdaClientUrl && isFetchTransportError) {
               const edaResp = await eda.sys_ClientUrl.request(url, method, payload, { headers });
-              if (requestGeneration === state.bridgeGeneration && baseUrl === activeBridgeOrigin) {
+              if (!opts.healthProbe && requestGeneration === state.bridgeGeneration && baseUrl === activeBridgeOrigin) {
                 loopbackFetchFallbackUntil.set(baseUrl, Date.now() + LOOPBACK_FETCH_FALLBACK_TTL_MS);
               }
               return edaResp;
@@ -2028,6 +2050,7 @@
         return sendBridgeRequest(path, method, bodyObj, Object.assign({}, opts, { _retriedAfterEngineSwitch: true }));
       }
       if (
+        !opts.healthProbe &&
         (err.error_code === 'DAEMON_INSTANCE_CHANGED' || err.error_code === 'DAEMON_ABI_MISMATCH') &&
         requestGeneration === state.bridgeGeneration &&
         typeof EngineController !== 'undefined'
@@ -2189,7 +2212,7 @@
 
   function updateDirtyUi() {
     if (state.boardDirty && !state.txRunning && typeof markStitchStale === 'function') {
-      markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+      markStitchStale();
     } else if (typeof syncStitchActions === 'function') {
       syncStitchActions();
     }

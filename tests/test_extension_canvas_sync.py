@@ -343,7 +343,7 @@ assert.ok(banners.every(([m, l]) => m.includes('画布已变更') && l === 'warn
 
 // 5. Physics Overview (Standard verdict + Advanced Overview banner) & Patches & Inspector & Subtitle
 ctx.renderRightPane();
-assert.ok(getEl('stdVerdict').innerHTML.includes('画布已变更 · 上次结果'), 'Standard verdict must show stale chip');
+assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上次结果。'), 'Shared warning must identify stale results');
 physicsPanel.setMode('advanced');
 ctx.renderRightPane();
 assert.ok(getEl('rightBody').innerHTML.includes('画布已变更'), 'Advanced Overview must show stale warning');
@@ -353,14 +353,14 @@ ctx.renderRightPane();
 assert.ok(getEl('rightBody').innerHTML.includes('id="btnApplyTransaction" class="btn btn-amber" type="button" disabled'), 'apply button must be disabled when dirty');
 ctx.updatePatchSelectionToolbarInPlace();
 assert.equal(getEl('btnApplyTransaction').disabled, true);
-assert.ok(ctx.Router._ws.physics.getSubtitle(ctx.AppStore.get()).includes('画布已变更（显示上次结果）'));
+assert.ok(!ctx.Router._ws.physics.getSubtitle(ctx.AppStore.get()).includes('画布已变更'));
 const insHtml = ctx.Router._ws.physics.renderInspector(null, ctx.AppStore.get());
 assert.ok(insHtml.includes('画布已变更（上次结果）'));
 
 // 6. Standard mode verdict keeps verdict and displays stale chip
 physicsPanel.setMode('standard');
 physicsPanel.beforeResults(getEl('rightBody'));
-assert.ok(getEl('stdVerdict').innerHTML.includes('画布已变更 · 上次结果'));
+assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上次结果。'));
 
 // 7. Signoff keeps report, shows stale strip, switches PrimaryAction, disables export buttons
 const soCtx = ctx.AppStore.get();

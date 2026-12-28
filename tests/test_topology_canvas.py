@@ -1,6 +1,7 @@
-"""Browser regression for topology picking with left-button panning enabled."""
+"""Browser regressions for topology canvas interaction and dialog focus."""
 
 import os
+import runpy
 from pathlib import Path
 
 import pytest
@@ -75,3 +76,57 @@ def test_topology_canvas_gestures():
         assert not page.is_visible("#topoHover")
         assert not errors
         browser.close()
+
+
+@pytest.mark.parametrize("size", [(640, 480), (1280, 720)])
+def test_topology_color_picker_contains_focus_and_restores_openers(size):
+    pw = pytest.importorskip("playwright.sync_api")
+    root = Path(__file__).resolve().parents[1]
+    html = runpy.run_path(str(root / "jlc-extension/build_iframe.py"))["assemble"]()
+    url = "http://eprjphys-topology.test/iframe/index.html"
+    width, height = size
+
+    def serve_panel(route):
+        if route.request.url == url:
+            route.fulfill(content_type="text/html; charset=utf-8", body=html)
+        else:
+            route.fulfill(json={}, status=200, headers={"Access-Control-Allow-Origin": "*"})
+
+    with pw.sync_playwright() as driver:
+        exe = os.getenv("CHROMIUM_PATH") or driver.chromium.executable_path
+        if not Path(exe).exists():
+            pytest.skip("Chromium unavailable")
+        browser = driver.chromium.launch(executable_path=exe)
+        try:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.route("**/*", serve_panel)
+            page.goto(url, wait_until="domcontentloaded")
+            page.locator("#btnRailTopology").click()
+            display = page.locator("#btnTopoDisplay")
+            display.press("Enter")
+            page.locator("#btnTopoStyles").press("Enter")
+            page.locator('[data-rule-node="topo_lines"]').click()
+            swatch = page.get_by_role("button", name="数据线条颜色")
+            swatch.press("Enter")
+            picker = page.get_by_role("dialog", name="选择颜色")
+            literal = picker.get_by_role("textbox", name="十六进制颜色")
+            pw.expect(literal).to_be_focused()
+
+            stops = picker.locator("button:visible, input:visible")
+            for key, start, end in (("Tab", -1, 0), ("Shift+Tab", 0, -1)):
+                stops.nth(start).focus()
+                page.keyboard.press(key)
+                pw.expect(stops.nth(end)).to_be_focused()
+                for _ in range(stops.count()):
+                    page.keyboard.press(key)
+                    assert picker.evaluate("el => el.contains(document.activeElement)")
+
+            page.keyboard.press("Escape")
+            pw.expect(picker).to_be_hidden()
+            pw.expect(swatch).to_be_focused()
+            pw.expect(swatch).to_have_attribute("aria-expanded", "false")
+            page.keyboard.press("Escape")
+            pw.expect(page.locator("#rulesModalBackdrop")).to_be_hidden()
+            pw.expect(display).to_be_focused()
+        finally:
+            browser.close()

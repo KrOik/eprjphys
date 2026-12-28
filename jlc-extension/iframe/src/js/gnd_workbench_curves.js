@@ -36,9 +36,11 @@
       const host = $('gndChartsHost');
       if (!host) return;
       const res = gndState.scanResult;
-      const fmaxMhz = scanFrequencyRange().fmaxMhz;
+      const freqs = res?.frequencies_hz || [];
+      const fmaxMhz = freqs?.length ? freqs[freqs.length - 1] / 1e6 : scanFrequencyRange().fmaxMhz;
       if ($('gndModelTag')) {
-        $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · DC~' + EDS.frequency(fmaxMhz * 1e6);
+        const start = freqs?.length && freqs[0] > 0 ? EDS.frequency(freqs[0]) : 'DC';
+        $('gndModelTag').textContent = '2.5D R(f)+jωL+jωC · ' + start + '~' + EDS.frequency(fmaxMhz * 1e6);
       }
       const waiting = res?.partial ? '<div class="phy-stage-wait">' +
         (res.stopped ? '扫描已停止，仅显示已完成的频点。' : '计算中… 完整频响就绪后自动补全。') + '</div>' : '';
@@ -49,13 +51,12 @@
       }
       if (!res || !res.curves) {
         host.innerHTML = EDS.EmptyState({
-          title: !state.boardToken ? '尚未加载 PCB' : gndState.busy ? '正在分析地回流…' : '待扫描',
+          title: !state.boardToken ? '先同步 PCB 或打开本地工程，即可识别回流端口。' : gndState.busy ? '正在分析地回流…' : '待扫描',
         });
         return;
       }
 
       updateCursorBadge();
-      const freqs = res.frequencies_hz || [];
       const mk = res.markers || {};
       const freqMarkers = [];
       if (mk.rl_crossover_index != null) freqMarkers.push({ xIndex: mk.rl_crossover_index, label: 'f_RL 交越' });
@@ -78,7 +79,7 @@
         const finds = Array.isArray(res.findings) ? res.findings : [];
         const matHtml = rows.length === 0
           ? EDS.EmptyState({ title: '暂无耦合对数据' })
-          : '<table class="gnd-table"><thead><tr><th>严重度</th><th>攻击源</th><th>敏感观测端</th><th class="num">' + EDS.TermText('z_dc', '直流 Z_DC') + '</th><th class="num">' + EDS.TermText('z21', '峰值 |Z21|') + '</th><th class="num">峰值频点</th><th class="num">感应地弹</th><th class="num">预算</th></tr></thead><tbody>' +
+          : '<table class="gnd-table"><thead><tr><th>严重度</th><th>噪声注入源</th><th>敏感观测端</th><th class="num">' + EDS.TermText('z_dc', '直流 Z_DC') + '</th><th class="num">' + EDS.TermText('z21', '峰值 |Z21|') + '</th><th class="num">峰值频点</th><th class="num">感应地弹</th><th class="num">预算</th></tr></thead><tbody>' +
             rows.map((r) =>
               '<tr>' +
                 '<td>' + severityBadgeHtml(r.severity_level) + '</td>' +
@@ -123,7 +124,7 @@
               change('displacement_ma_per_a') + '</td></tr>';
           }).join('') + '</tbody></table></section>';
         host.innerHTML = '<div class="gnd-matrix-wrap">' + localHtml +
-          '<section><h3 class="gnd-pane-title">攻击源 × 敏感端公共阻抗与地弹耦合矩阵</h3>' + matHtml + '</section>' +
+          '<section><h3 class="gnd-pane-title">噪声注入源 × 敏感端公共阻抗与地弹耦合矩阵</h3>' + matHtml + '</section>' +
           '<section><h3 class="gnd-pane-title">自动诊断与降噪建议</h3>' + findHtml + '</section>' +
         '</div>';
         return;
@@ -179,11 +180,12 @@
             ? compChartHtml
             : '<div class="gnd-dual-stack">' + shareChartHtml + compChartHtml + '</div>');
 
-      const g1Title = '组1 · 各铜层/过孔回流分流占比 (%) & R/ωL/(ωC)⁻¹ 交越';
+      const g1Title = '组1 · 铜层分流与跨层占比（分开统计） · 阻抗交越';
+      const shareHint = '铜层按横向支路电流幅值与路径长度的乘积归一化。过孔跨层、去耦和平面电容占比单独计算，不能与各铜层占比相加。';
       const card1 =
         '<article class="gnd-curve-card is-core">' +
           '<div class="gnd-curve-head">' +
-            '<span class="gnd-curve-title" title="' + escapeHtml(g1Title) + '">' + escapeHtml(g1Title) + '</span>' +
+            '<span class="gnd-curve-title" title="' + escapeHtml(shareHint) + '">' + escapeHtml(g1Title) + '</span>' +
             '<div class="gnd-curve-actions">' +
               '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'dual' ? ' active' : '') + '" data-g1sub="dual" title="同时显示分流占比与阻抗分量交越">双联</button>' +
               '<button type="button" class="gnd-subtab' + (gndState.group1Sub === 'layers' ? ' active' : '') + '" data-g1sub="layers" title="仅显示各铜层/过孔回流分流占比 (%)">分流%</button>' +

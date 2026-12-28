@@ -51,7 +51,17 @@
     }
 
     function percent(p) {
-      return Math.max(0, Math.min(100, Math.round(Number(p.percent) || 0)));
+      return Math.max(0, Math.min(p.state === 'running' ? 99 : 100, Math.round(Number(p.percent) || 0)));
+    }
+
+    function progressTime(p, compact = false) {
+      // Large boards can outlast the initial estimate by minutes.
+      if (p.state !== 'done' && (p.eta_ms == null || p.eta_ms < 1000)) {
+        if (!(p.elapsed_ms >= 1000)) return formatEta(null, compact);
+        const seconds = Math.floor(p.elapsed_ms / 1000);
+        return compact ? '已用 ' + seconds + 's' : '已用时 ' + seconds + ' 秒';
+      }
+      return formatEta(p.eta_ms, compact);
     }
 
     function getActiveHudSummary() {
@@ -60,7 +70,7 @@
       for (const p of active.values()) {
         latest = p;
         const stage = p.current_detail_zh || p.current_label_zh || '';
-        details.push([p.task, stage, p.percent != null && percent(p) + '%', formatEta(p.eta_ms, true)].filter(Boolean).join(' · '));
+        details.push([p.task, stage, p.percent != null && percent(p) + '%', progressTime(p, true)].filter(Boolean).join(' · '));
       }
       return latest && {
         percent: percent(latest),
@@ -108,7 +118,7 @@
       return '<div class="prog-row"><i class="prog-pulse" aria-hidden="true"></i>' +
         '<span class="prog-label" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</span>' +
         '<strong>' + escapeHtml(String(count)) + ' ' + pct + '%</strong>' +
-        '<span>' + formatEta(p.eta_ms) + '</span>' + cancel + '</div>' +
+        '<span>' + progressTime(p) + '</span>' + cancel + '</div>' +
         '<div class="prog-row"><div class="prog-track" role="progressbar" aria-label="计算进度" aria-valuemin="0" ' +
         'aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' +
         (steps && !opts.compact ? '<div class="prog-steps">' + steps + '</div>' : '') + '</div>';

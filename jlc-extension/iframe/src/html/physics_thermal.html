@@ -7,7 +7,7 @@
       <option value="vertical">自然对流 · 竖直</option>
       <option value="forced">强制风冷</option>
     </select>
-    <label id="thWindBox" hidden>风速 <input id="thWind" type="number" min="0" max="50" step="0.1" value="1.5" aria-label="风速"> m/s</label>
+    <label id="thWindBox" hidden>风速 <input id="thWind" type="number" min="0" max="50" step="0.01" value="1.5" aria-label="风速"> m/s</label>
     <label title="开启或关闭表面热辐射散热"><input id="thRadiation" type="checkbox" checked> 辐射 ε</label>
     <input id="thEmissivity" type="number" min="0" max="1" step="0.05" value="0.85" aria-label="表面发射率" title="PCB 表面辐射发射率 ε (0 ~ 1)">
     <span class="spacer"></span>
@@ -83,15 +83,16 @@
         <label><input id="thCopper" type="checkbox" checked> 走线与铜皮扩散</label>
         <label><input id="thVias" type="checkbox" checked> 过孔层间导热</label>
         <label><input id="thEdgeCooling" type="checkbox" checked> 板边散热</label>
-        <label><input id="thConnectorCooling" type="checkbox"> 端子散热（估算）</label>
+        <label><input id="thConnectorCooling" type="checkbox"> 端子散热</label>
         <div id="thConnBox" hidden>
           <label class="th-conn-k">端子热导 (W/K)
             <input type="text" id="thConnK" placeholder="如 J1=0.08, USB1=0.12" aria-label="端子热导覆写 (W/K)">
           </label>
-          <small>可选：按位号指定实测端子热导 W/K（逗号分隔），留空按引脚自动估算。</small>
+          <small>可按位号填写实测值，留空按引脚估算。</small>
         </div>
         <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
         <div id="thDC" hidden>
+          <label title="与供电铜损共同求解温度场，自动匹配回流网络与地焊盘"><input id="thLoopGnd" type="checkbox" checked> 同时计入地回流铜损</label>
           <label><span id="thNet"></span><input type="number" id="thCurrent" min="0.000001" step="any" aria-label="焦耳热实际工作电流" placeholder="工作电流"> A</label>
           <small id="thCurrentSource"></small>
           <button class="btn btn-xs" type="button" id="thUseSuggested" hidden>采用估算电流</button>

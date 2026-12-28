@@ -264,7 +264,7 @@
         '</div>' +
         '<div class="eds-ma-value-row">' +
           '<span class="eds-ma-value' + sevCls + '">' + escapeHtml(valText) + '</span>' +
-          (unit && valText !== '—' && valText !== '未开启' && valText !== '未生成'
+          (unit && (valText !== '—' || o.showMissingUnit) && valText !== '未开启' && valText !== '未生成'
             ? '<span class="eds-ma-unit">' + escapeHtml(unit) + '</span>'
             : '') +
         '</div>' +
@@ -302,7 +302,7 @@
     }
 
     // TrendChart: inline SVG with Y axis + unit, threshold line, X revision labels, HEAD marker,
-    // line breaks on conditions_hash change ("工况变更"), polarity-aware color (neutral = grey).
+    // breaks between incomparable samples, polarity-aware color (neutral = grey).
     function TrendChart(opts) {
       const o = opts && typeof opts === 'object' ? opts : {};
       const spec = o.metricKey ? AppStore.getMetricSpec(o.metricKey) : null;
@@ -332,7 +332,7 @@
       const padB = 28;
       const plotW = Math.max(80, w - padL - padR);
       const plotH = Math.max(48, h - padT - padB);
-      const showConditionBreaks = o.showConditionBreaks !== false;
+      const comparePoints = o.comparePoints || (() => '');
       const isStepDelta = Boolean(o.isStepDelta);
 
       const vals = points.map((p) => Number(p.value));
@@ -382,25 +382,23 @@
       const prev = points[points.length - 2];
       const latestValNum = Number(latest.value);
       const overallDelta = latestValNum - Number(prev.value);
-      const latestSameCond = !showConditionBreaks
-        || !latest.conditions_hash
-        || !prev.conditions_hash
-        || latest.conditions_hash === prev.conditions_hash;
-      const dir = latestSameCond
+      const latestIssue = comparePoints(prev, latest);
+      const dir = !latestIssue
         ? AppStore.qualityDirection(o.metricKey, isStepDelta ? latestValNum : overallDelta)
         : 'neutral';
 
-      // Build line segments, breaking whenever conditions_hash changes between adjacent points (if enabled).
+      // Build line segments only across comparable adjacent samples.
       const segments = [];
       const breaks = [];
       let curSeg = [];
       for (let i = 0; i < points.length; i += 1) {
         const p = points[i];
         const prevP = i > 0 ? points[i - 1] : null;
-        if (showConditionBreaks && prevP && prevP.conditions_hash && p.conditions_hash && prevP.conditions_hash !== p.conditions_hash) {
+        const issue = prevP ? comparePoints(prevP, p) : '';
+        if (issue) {
           if (curSeg.length > 0) segments.push(curSeg);
           curSeg = [i];
-          breaks.push((xAt(i - 1) + xAt(i)) / 2);
+          breaks.push({ x: (xAt(i - 1) + xAt(i)) / 2, label: issue });
         } else {
           curSeg.push(i);
         }
@@ -438,14 +436,15 @@
       const breakMinX = padL + 24;
       const breakMaxX = w - padR - 24;
       let lastBreakLabelX = -Infinity;
-      const breakSvg = breaks.map((bx) => {
-        const lineSvg = '<line class="eds-trend-break" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"><title>工况变更</title></line>';
+      const breakSvg = breaks.map(({ x, label }) => {
+        const text = escapeHtml(label);
+        const lineSvg = '<line class="eds-trend-break" x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '"><title>' + text + '</title></line>';
         if (breakMinX > breakMaxX) return lineSvg;
-        const lx = Math.max(breakMinX, Math.min(breakMaxX, bx));
+        const lx = Math.max(breakMinX, Math.min(breakMaxX, x));
         if (lx - lastBreakLabelX < 52) return lineSvg;
         lastBreakLabelX = lx;
         return lineSvg +
-          '<text class="eds-trend-break-lbl" x="' + lx.toFixed(1) + '" y="' + (padT - 7) + '" text-anchor="middle">工况变更</text>';
+          '<text class="eds-trend-break-lbl" x="' + lx.toFixed(1) + '" y="' + (padT - 7) + '" text-anchor="middle">' + text + '</text>';
       }).join('');
 
       const linesSvg = segments.map((seg) => {
@@ -508,8 +507,8 @@
 
       const latestValStr = (isStepDelta && latestValNum > 0 ? '+' : '') + reading(latestValNum, digits) + (unit ? (' ' + unit) : '');
       let latestBadgeHtml = '';
-      if (!latestSameCond) {
-        latestBadgeHtml = '<span class="eds-ma-chip chip-incomparable">工况变更</span>';
+      if (latestIssue) {
+        latestBadgeHtml = '<span class="eds-ma-chip chip-incomparable">' + escapeHtml(latestIssue) + '</span>';
       } else if (!isStepDelta) {
         latestBadgeHtml = QualityDelta(o.metricKey, overallDelta, unit, digits);
       }

@@ -10,8 +10,6 @@
       drawerSplitter: null,
       showLabels: true,
       ecnQuery: '',
-      lastDiffBase: null,
-      lastDiffHead: null,
       lastHandledOpts: null,
       pendingDeepDiff: false,
       pendingSelect: null,
@@ -119,10 +117,7 @@
     }
 
     function isDiffCurrent() {
-      if (!state.vcs.diffData) return false;
-      if (revUi.lastDiffBase && revUi.lastDiffBase !== state.vcs.diffBaseRef) return false;
-      if (revUi.lastDiffHead && revUi.lastDiffHead !== state.vcs.diffHeadRef) return false;
-      return true;
+      return Boolean(vcsCurrentDiff());
     }
 
     function countChangeSummary(diff) {
@@ -167,14 +162,15 @@
     }
 
     function exportEcnCsv() {
-      if (!state.vcs.diffData) {
-        showBanner('尚未生成对比结果，请先运行对比。', 'warn');
+      const diff = vcsCurrentDiff();
+      if (!diff || state.vcs.diffBusy) {
+        showBanner('请先运行当前版本的对比，再导出 ECN。', 'warn');
         return;
       }
       const bLbl = String(state.vcs.diffBaseRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
       const hLbl = String(state.vcs.diffHeadRef).slice(0, 12).replace(/[^a-zA-Z0-9._-]/g, '_');
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
-      downloadTextBlob(buildEcnCsv(state.vcs.diffData), fname, 'text/csv;charset=utf-8');
+      downloadTextBlob(buildEcnCsv(diff), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
     }
 
@@ -194,7 +190,7 @@
     }
 
     function buildAttrProvenance(attr, ctx) {
-      const dp = (state.vcs.diffData && state.vcs.diffData.provenance) || {};
+      const dp = vcsCurrentDiff()?.provenance || {};
       const cond = dp.conditions || (ctx && ctx.conditions) || {};
       const scope = attr && attr.target && attr.target !== 'board' ? 'net' : 'board';
       return {
@@ -556,7 +552,7 @@
       revUi.rafId = null;
       if (Router.current() !== 'review') return;
       const cv = getCanvasEl();
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       if (!cv || !diff) return;
 
       if (state.vcs.diffTargetCam) {
@@ -675,7 +671,7 @@
     }
 
     function hitTestCanvas(wx, wy) {
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       if (!diff) return null;
       const tol = 8 / Math.max(state.vcs.diffCam.scale, 1);
       for (const ecn of (diff.ecn_items || [])) {
@@ -697,7 +693,7 @@
 
     // ===== Selection & Deep Link Resolution =====
     function selectEcnById(ecnId, shouldFocus, automatic = false) {
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       const items = (diff && diff.ecn_items) || [];
       const found = items.find((e) => e.id === ecnId) || null;
       if (!found) return false;
@@ -715,7 +711,7 @@
     }
 
     function resolveDeepSelect(target) {
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       if (!diff || !target) return false;
       const items = diff.ecn_items || [];
       let match = null;
@@ -788,15 +784,13 @@
         return;
       }
       const data = await vcsRunDiff(opts);
-      if (data) {
+      if (data && data === vcsCurrentDiff()) {
         if (opts?.swap) {
           const selected = data.ecn_items?.find(item => item.id === revUi.selectedEcnId);
           revUi.selectedEcnId = null;
           if (AppStore.selection?.ws === 'review') AppStore.selection = null;
           if (selected) selectEcnById(selected.id, false, true);
         }
-        revUi.lastDiffBase = state.vcs.diffBaseRef;
-        revUi.lastDiffHead = state.vcs.diffHeadRef;
         if (revUi.pendingSelect) {
           const target = revUi.pendingSelect;
           revUi.pendingSelect = null;
@@ -860,7 +854,7 @@
       if (a === v.diffBaseRef && b === v.diffHeadRef) return;
       v.diffBaseRef = a;
       v.diffHeadRef = b;
-      v.diffData = null;
+      vcsSyncDiffState();
       v.diffFocusBox = null;
       revUi.selectedEcnId = null;
       if (AppStore.selection?.ws === 'review') AppStore.selection = null;
@@ -915,15 +909,14 @@
         choose(mode, ...pair, '[data-preset="' + mode + '"]');
       });
       panel.querySelector('#wsRevSwap').onclick = async () => {
-        const { diffBaseRef: base, diffHeadRef: head, diffData: previous } = v;
+        const { diffBaseRef: base, diffHeadRef: head } = v;
         if (v.diffBusy || !base || !head || choices.resolve(base) === choices.resolve(head)) return;
+        const scope = vcsDiffScopeKey();
         const preset = revUi.preset;
         revUi.preset = 'custom';
         // Retain the previous canvas until the reverse comparison commits.
         const data = await runReviewDiff({ baseRef: head, headRef: base, swap: true });
-        if (!data && !v.diffBusy && v.diffData === previous && v.diffBaseRef === head && v.diffHeadRef === base) {
-          v.diffBaseRef = base;
-          v.diffHeadRef = head;
+        if (!data && !v.diffBusy && scope === vcsDiffScopeKey() && v.diffBaseRef === base && v.diffHeadRef === head) {
           revUi.preset = preset;
           AppStore.refresh();
           Router.refreshActive();
@@ -1125,7 +1118,7 @@
           if (titleEl) titleEl.textContent = '检查器';
         }
       };
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       if (!diff) {
         clearStaleNonEcnHeader();
         return EDS.EmptyState({
@@ -1202,7 +1195,7 @@
     }
 
     function bindReviewInspector(body, sel) {
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       const attrs = (diff && diff.physics_attribution) || [];
       const btnFocus = body.querySelector('#btnInsRevFocus');
       if (btnFocus && sel && sel.item && sel.item.bbox_mm) {
@@ -1234,12 +1227,11 @@
       revUi.tokens = readReviewTokens();
 
       const v = state.vcs;
-      if (revUi.project !== v.repoRoot) {
-        revUi.project = v.repoRoot;
+      const scope = vcsDiffScopeKey();
+      if (revUi.project !== scope) {
+        revUi.project = scope;
         revUi.autoPair = false;
         revUi.preset = null;
-        revUi.lastDiffBase = null;
-        revUi.lastDiffHead = null;
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
         revUi.pendingSelect = null;
@@ -1253,7 +1245,6 @@
           revUi.preset = 'custom';
           setPair(opts.baseRef || v.diffBaseRef, opts.headRef || v.diffHeadRef);
           if (!isDiffCurrent()) {
-            v.diffData = null;
             revUi.pendingDeepDiff = true;
           }
         }
@@ -1274,13 +1265,13 @@
       const initial = v.initialDiffPair;
       v.reviewOwnsPair = true;
       v.initialDiffPair = null;
-      if (!revUi.preset && !v.diffData && !v.diffBusy && !opts?.select &&
+      if (!revUi.preset && !isDiffCurrent() && !v.diffBusy && !opts?.select &&
           initial && initial[0] === v.diffBaseRef && initial[1] === v.diffHeadRef) {
         setPair('HEAD', WORK);
       }
       const choices = reviewChoices();
       if (!v.diffBusy && !opts?.select && revUi.preset !== 'custom') {
-        const auto = !revUi.preset && !v.diffData && (revUi.autoPair ||
+        const auto = !revUi.preset && !isDiffCurrent() && (revUi.autoPair ||
           (v.diffBaseRef === 'HEAD' && v.diffHeadRef === WORK));
         if (auto || revUi.preset === 'recent') {
           const recent = choices.parent && (choices.clean || revUi.preset === 'recent');
@@ -1293,16 +1284,16 @@
       // refresh will pick up the new pair. Never start a second in-flight request.
       if (revUi.pendingDeepDiff && ctx.project.connected && !v.diffBusy) {
         revUi.pendingDeepDiff = false;
-        const { repoRoot, diffBaseRef, diffHeadRef } = v;
+        const { diffBaseRef, diffHeadRef } = v;
         setTimeout(() => {
           if (Router.current() !== 'review' || revUi.lastHandledOpts !== opts ||
-              repoRoot !== v.repoRoot || diffBaseRef !== v.diffBaseRef || diffHeadRef !== v.diffHeadRef ||
+              scope !== vcsDiffScopeKey() || diffBaseRef !== v.diffBaseRef || diffHeadRef !== v.diffHeadRef ||
               v.diffBusy || isDiffCurrent()) return;
           runReviewDiff();
         }, 0);
       }
 
-      const diff = state.vcs.diffData;
+      const diff = vcsCurrentDiff();
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
@@ -1315,8 +1306,8 @@
       let drawerBodyHtml = '';
       if (!diff) {
         drawerBodyHtml = EDS.EmptyState({
-          title: '尚无对比清单',
-          description: ctx.project.connected
+          title: v.diffBusy ? '对比清单' : '尚无对比清单',
+          description: v.diffBusy ? '' : ctx.project.connected
             ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
             : '读取 PCB 后会自动建立版本库并保存首个快照。',
         });
@@ -1332,16 +1323,16 @@
       const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
         ? '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
-            title: v.diffBusy ? '正在计算设计差异…' : needsSnapshot ? '尚未建立快照' :
-              unchanged ? '暂无设计变更' : '尚未运行设计对比',
-            description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+            title: v.diffBusy ? '正在对比设计…' : needsSnapshot ? '尚未建立快照' :
+              unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
+            description: v.diffBusy ? '' : !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
               needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
-              unchanged ? '当前设计与最近保存的快照一致。修改 PCB 后可重新检查。' :
+              unchanged ? '' :
               v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
               '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
-            actionHtml: ctx.project.connected
-              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn"' + (v.diffBusy ? ' disabled' : '') + '>' +
-                (v.diffBusy ? '对比计算中…' : needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
+            actionHtml: v.diffBusy ? '' : ctx.project.connected
+              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
+                (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
               : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
           }) + '</div>'
         : '';
@@ -1594,7 +1585,7 @@
         if (input.id !== 'wsRevEcnSearch') return;
         revUi.ecnQuery = input.value;
         clearTimeout(timer);
-        const diff = state.vcs.diffData;
+        const diff = vcsCurrentDiff();
         timer = setTimeout(() => {
           if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
           const focus = document.activeElement === input;
@@ -1607,7 +1598,7 @@
       body.addEventListener('click', ev => {
         const el = ev.target.closest('[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
-        const diff = state.vcs.diffData;
+        const diff = vcsCurrentDiff();
         if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
           state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
@@ -1832,7 +1823,9 @@
     Bus.on('vcs:updated', (ev) => {
       if (Router.current() !== 'review') return;
       const reason = ev && ev.reason;
-      if (reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start') {
+      const invalidated = ev?.diffChanged || reason === 'diff-invalidated';
+      if (invalidated) revUi.selectedEcnId = null;
+      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start') {
         Router.refreshActive();
       } else {
         Router.updateToolbar();
@@ -1852,8 +1845,9 @@
       title: '设计审查',
       getSubtitle(ctx) {
         if (!ctx.project.connected) return '连接工程后进行 2D 几何 Diff 与物理归因审查';
-        if (state.vcs.diffData) {
-          const sum = state.vcs.diffData.summary || {};
+        const diff = vcsCurrentDiff();
+        if (diff) {
+          const sum = diff.summary || {};
           return 'A ' + shortRef(state.vcs.diffBaseRef) + ' → B ' + shortRef(state.vcs.diffHeadRef) +
             ' · ' + (sum.total_changes || 0) + ' 项变更';
         }
@@ -1868,7 +1862,7 @@
           };
         }
         if (state.vcs.diffBusy) {
-          return { label: '运行对比中…', busy: true };
+          return { label: '运行对比', busy: true };
         }
         if (!state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
           return { label: '前往版本管理', onClick: () => Router.navigate('versions') };
@@ -1898,7 +1892,7 @@
       },
       renderSecondaryActions(slot, ctx) {
         if (!ctx.project.connected) return;
-        if (state.vcs.diffData) {
+        if (isDiffCurrent() && !state.vcs.diffBusy) {
           const btnRerun = document.createElement('button');
           btnRerun.type = 'button';
           btnRerun.className = 'btn btn-xs';
@@ -1925,7 +1919,7 @@
         }
       },
       getBadge() {
-        const diff = state.vcs.diffData;
+        const diff = vcsCurrentDiff();
         if (!diff) return null;
         const sum = diff.summary || {};
         const rc = sum.risk_counts || {};

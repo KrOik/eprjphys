@@ -586,10 +586,17 @@
 }
 
 .gnd-result-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   color: var(--text-primary);
   font-size: var(--fs-section);
   font-weight: var(--fw-strong);
 }
+
+.gnd-result-title #btnGndToggleConsole { margin-left: auto; }
+#btnGndToggleConsole[aria-expanded="false"]::after { transform: rotate(-90deg); }
+#btnGndToggleConsole[aria-expanded="true"]::after { transform: rotate(90deg); }
 
 .gnd-dock-section {
   display: flex;
@@ -1170,7 +1177,6 @@
 .gnd-view-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-1);
   padding: var(--sp-1) var(--sp-2);
@@ -1180,6 +1186,7 @@
 }
 
 .gnd-cursor-bar {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);

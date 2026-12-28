@@ -121,8 +121,33 @@ async function bridgeRequest(path,method,body) {
       mode.value="rss";mode.onchange();
       assert(main.querySelector("div").innerHTML.includes("USB_D+_PA12"));
     }
-    if(action==="channel") assert(main.innerHTML.split('class="eds-mc-svg"').length>=3);
-    if(action==="pdntarget") assert(main.innerHTML.includes("<svg"));
+    if(action==="channel") {
+      assert(main.innerHTML.split('class="eds-mc-svg"').length>=3);
+      const before=calls;
+      const field=eqBar.querySelector('input[type="number"]:invalid');
+      let reported=false;
+      Object.assign(field,{validity:{valid:false},closest:()=>null,reportValidity:()=>{reported=true},validationMessage:'bad CTLE'});
+      await b.onclick();
+      assert(reported);
+      assert.equal(calls,before);
+      field.validity.valid=true;
+    }
+    if(action==="pdntarget") {
+      assert(main.innerHTML.includes("<svg"));
+      const bar=host.child.querySelector('[data-study-bar="pdntarget"]');
+      const mask=bar.querySelector('[data-pdn="mask"]');
+      const before=calls;
+      for (const value of ['invalid-mask','[]','null','0.05','[[1,0]]','[[2,0.1],[1,0.2]]','[[1,1e999]]']) {
+        mask.value=value;
+        await b.onclick();
+        assert.equal(calls,before);
+        assert(main.textContent.includes('自定义掩码'));
+      }
+      mask.value='[[10000,0.05],[10000000,0.1]]';
+      await b.onclick();
+      assert.equal(calls,before+1);
+      assert.deepEqual(lastConfig.mask,JSON.parse(mask.value));
+    }
     if(action==="exposure") assert(main.innerHTML.includes("时钟与开关节点附近"));
     if(action==="hazards") assert(main.innerHTML.includes("器件通道"));
     if(action==="xtalk"){

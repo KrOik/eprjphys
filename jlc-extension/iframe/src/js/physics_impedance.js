@@ -793,14 +793,14 @@
       '</div>'+
       // Study 2: fabband parameter bar
       '<div class="si-study-bar" data-study-bar="fabband" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
-        '<label class="field-group"><span>介质厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="h_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
-        '<label class="field-group"><span>εr±%</span><input type="number" class="num-input" style="width:52px;" data-fb="er_pct" placeholder="5" min="0" max="50" step="1"/></label>'+
-        '<label class="field-group"><span>铜厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="t_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
-        '<label class="field-group"><span>线宽±%</span><input type="number" class="num-input" style="width:52px;" data-fb="width_pct" placeholder="10" min="0" max="50" step="1"/></label>'+
+        '<label class="field-group"><span>介质厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="h_pct" placeholder="10" min="0" max="50" step="any"/></label>'+
+        '<label class="field-group"><span>εr±%</span><input type="number" class="num-input" style="width:52px;" data-fb="er_pct" placeholder="5" min="0" max="50" step="any"/></label>'+
+        '<label class="field-group"><span>铜厚±%</span><input type="number" class="num-input" style="width:52px;" data-fb="t_pct" placeholder="10" min="0" max="50" step="any"/></label>'+
+        '<label class="field-group"><span>线宽±%</span><input type="number" class="num-input" style="width:52px;" data-fb="width_pct" placeholder="10" min="0" max="50" step="any"/></label>'+
         '<label class="field-group"><span>求解器</span><select data-fb="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="bem">边界元</option><option value="fdm">有限差分</option></select></label>'+
         '<label class="field-group"><span>截面场引擎</span><select data-fb="field_backend" class="dx-select"><option value="auto" selected>自动</option><option value="bem">BEM</option><option value="fdm">FDM</option></select></label>'+
         '<label class="field-group"><span>分辨率</span><input type="number" class="num-input" style="width:50px;" data-fb="field_resolution" value="6" min="2" max="24" step="1"/></label>'+
-        '<label class="field-group"><span>叠层预设</span><select data-fb="stackup_preset" class="dx-select" style="max-width:190px;"><option value="">自动识别叠层</option></select><span data-fb-preset-badge></span></label>'+
+        '<label class="field-group"><span>叠层预设</span><select data-fb="stackup_preset" class="dx-select" style="max-width:190px;"><option value="">自动识别</option></select><span data-fb-preset-badge></span></label>'+
         '<label class="check-wrap"><input type="checkbox" data-fb="include_soldermask" checked/><span>计入阻焊</span></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="fabband">重算公差带</button>'+
       '</div>'+
@@ -808,31 +808,31 @@
       '<div class="si-eq-bar" aria-label="接收机均衡与抖动设置">'+
         '<label class="si-eq-field">接口规范 <select data-ch="profile">'+profileOptsHtml+'</select><span data-ch-auto-profile></span></label>'+
         '<label class="si-eq-field">均衡 <select data-eq="equalization"><option value="auto" selected>自动 CTLE + DFE</option><option value="off">关闭均衡</option></select></label>'+
-        '<label class="si-eq-field">CTLE 上限 (dB) <input type="number" class="si-eq-num" data-eq="ctle_max_db" value="6" min="0" max="24" step="1"/></label>'+
+        '<label class="si-eq-field">CTLE 上限 (dB) <input type="number" class="si-eq-num" data-eq="ctle_max_db" value="6" min="0" max="24" step="any"/></label>'+
         '<label class="si-eq-field">DFE 抽头 <input type="number" class="si-eq-num" data-eq="dfe_taps" value="3" min="0" max="8" step="1"/></label>'+
-        '<label class="si-eq-field">RJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="rj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
-        '<label class="si-eq-field">DJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="dj_ps" min="0" step="0.5" placeholder="沿用规范"/></label>'+
+        '<label class="si-eq-field">RJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="rj_ps" min="0" step="any" placeholder="沿用规范"/></label>'+
+        '<label class="si-eq-field">DJ (ps) <input type="number" class="si-eq-num si-eq-opt" data-eq="dj_ps" min="0" step="any" placeholder="沿用规范"/></label>'+
         '<label class="si-eq-field">目标误码率 <select data-eq="eye_ber"><option value="1e-12" selected>1e-12</option><option value="1e-9">1e-9</option><option value="1e-6">1e-6</option></select></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-eq-run="1">重算眼图</button>'+
         '<details style="width:100%;margin-top:4px;font-size:var(--fs-meta);">'+
           '<summary style="cursor:pointer;color:var(--text-secondary);">高级规范覆写</summary>'+
           '<div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">'+
-            '<label class="field-group"><span>速率(Gbps)</span><input type="number" class="num-input" style="width:60px;" data-po="rate_gbps" step="0.1" min="0.01" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:60px;" data-po="rise_ps" step="1" min="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>摆幅(mV)</span><input type="number" class="num-input" style="width:60px;" data-po="swing_mv" step="10" min="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>Tx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="tx_ohm" step="1" min="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>Rx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_ohm" step="1" min="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>Rx(pF)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_pf" step="0.05" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>最大插损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="max_loss_db" step="0.5" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>最小回损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="min_return_db" step="0.5" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>最小眼高(mV)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_mv" step="5" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>最小眼宽(UI)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_ui" step="0.05" min="0" max="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>最大偏斜(ps)</span><input type="number" class="num-input" style="width:56px;" data-po="max_skew_ps" step="1" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>DFE 限幅</span><input type="number" class="num-input" style="width:56px;" data-po="dfe_limit" step="0.05" min="0" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>Scd21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_scd21_db" step="1" placeholder="默认"/></label>'+
-            '<label class="field-group"><span>Sdc21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_sdc21_db" step="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>速率(Gbps)</span><input type="number" class="num-input" style="width:60px;" data-po="rate_gbps" step="any" min="0.01" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:60px;" data-po="rise_ps" step="any" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>摆幅(mV)</span><input type="number" class="num-input" style="width:60px;" data-po="swing_mv" step="any" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Tx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="tx_ohm" step="any" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Rx(Ω)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_ohm" step="any" min="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Rx(pF)</span><input type="number" class="num-input" style="width:54px;" data-po="rx_pf" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最大插损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="max_loss_db" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小回损(dB)</span><input type="number" class="num-input" style="width:56px;" data-po="min_return_db" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小眼高(mV)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_mv" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最小眼宽(UI)</span><input type="number" class="num-input" style="width:56px;" data-po="min_eye_ui" step="any" min="0" max="1" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>最大偏斜(ps)</span><input type="number" class="num-input" style="width:56px;" data-po="max_skew_ps" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>DFE 限幅</span><input type="number" class="num-input" style="width:56px;" data-po="dfe_limit" step="any" min="0" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Scd21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_scd21_db" step="any" placeholder="默认"/></label>'+
+            '<label class="field-group"><span>Sdc21 上限(dB)</span><input type="number" class="num-input" style="width:58px;" data-po="max_sdc21_db" step="any" placeholder="默认"/></label>'+
             '<label class="field-group"><span>频点数</span><input type="number" class="num-input" style="width:62px;" data-ch="n_freqs" step="1" min="33" max="4097" placeholder="自动"/></label>'+
-            '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-ch="default_series_resistance_ohm" step="1" min="0" placeholder="22"/></label>'+
+            '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-ch="default_series_resistance_ohm" step="any" min="0" placeholder="22"/></label>'+
           '</div>'+
         '</details>'+
       '</div>'+
@@ -844,35 +844,35 @@
       // Study 4: xtalk parameter bar
       '<div class="si-study-bar" data-study-bar="xtalk" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
         '<label class="field-group"><span>激励模型</span><select data-xt="profile" class="dx-select">'+profileOptsHtml+'</select></label>'+
-        '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:64px;" data-xt="rise_time_ps" step="10" min="1" placeholder="自动"/></label>'+
-        '<label class="field-group"><span>最大间距(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="max_spacing_mm" step="0.1" min="0.05" placeholder="自动"/></label>'+
-        '<label class="field-group"><span>最小并行长(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="min_overlap_mm" step="0.5" min="0.1" placeholder="自动"/></label>'+
-        '<label class="field-group"><span>干扰摆幅(V)</span><input type="number" class="num-input" style="width:58px;" data-xt="v_aggressor_v" step="0.1" min="0.1" placeholder="3.3"/></label>'+
+        '<label class="field-group"><span>上升沿(ps)</span><input type="number" class="num-input" style="width:64px;" data-xt="rise_time_ps" step="any" min="1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>最大间距(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="max_spacing_mm" step="any" min="0.05" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>最小并行长(mm)</span><input type="number" class="num-input" style="width:60px;" data-xt="min_overlap_mm" step="any" min="0.1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>干扰摆幅(V)</span><input type="number" class="num-input" style="width:58px;" data-xt="v_aggressor_v" step="any" min="0.1" placeholder="3.3"/></label>'+
         '<label class="check-wrap"><input type="checkbox" data-xt="lossy" checked/><span>计入远端损耗</span></label>'+
-        '<label class="field-group"><span>tan δ</span><input type="number" class="num-input" style="width:60px;" data-xt="loss_tangent" step="0.001" min="0" max="0.12" placeholder="叠层"/></label>'+
+        '<label class="field-group"><span>tan δ</span><input type="number" class="num-input" style="width:60px;" data-xt="loss_tangent" step="any" min="0" max="0.12" placeholder="叠层"/></label>'+
         '<label class="field-group"><span>求解器</span><select data-xt="solver" class="dx-select"><option value="auto" selected>自动</option><option value="closed_form">闭式</option><option value="fem">FEM</option><option value="fvm">FVM</option></select></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="xtalk">重算串扰</button>'+
       '</div>'+
       // Study 5: pdntarget parameter bar
       '<div class="si-study-bar" data-study-bar="pdntarget" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
-        '<label class="field-group"><span>纹波容差(%)</span><input type="number" class="num-input" style="width:54px;" data-pdn="ripple_pct" step="0.5" min="0.1" max="20" placeholder="5"/></label>'+
-        '<label class="field-group"><span>阶跃电流(A)</span><input type="number" class="num-input" style="width:58px;" data-pdn="step_current_a" step="0.1" min="0.01" placeholder="自动"/></label>'+
-        '<label class="field-group"><span>上升沿(ns)</span><input type="number" class="num-input" style="width:58px;" data-pdn="rise_time_ns" step="0.5" min="0.1" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>纹波容差(%)</span><input type="number" class="num-input" style="width:54px;" data-pdn="ripple_pct" step="any" min="0.1" max="20" placeholder="5"/></label>'+
+        '<label class="field-group"><span>阶跃电流(A)</span><input type="number" class="num-input" style="width:58px;" data-pdn="step_current_a" step="any" min="0.01" placeholder="自动"/></label>'+
+        '<label class="field-group"><span>上升沿(ns)</span><input type="number" class="num-input" style="width:58px;" data-pdn="rise_time_ns" step="any" min="0.1" placeholder="自动"/></label>'+
         '<label class="field-group"><span>起始频率(Hz)</span><input type="number" class="num-input" style="width:76px;" data-pdn="f_min_hz" step="any" min="1" placeholder="10000"/></label>'+
         '<label class="field-group"><span>终止频率(Hz)</span><input type="number" class="num-input" style="width:84px;" data-pdn="f_max_hz" step="any" min="1000" placeholder="100000000"/></label>'+
-        '<label class="field-group"><span>VRM 内阻(mΩ)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_r_mohm" step="0.5" min="0" placeholder="默认"/></label>'+
-        '<label class="field-group"><span>VRM 电感(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_l_nh" step="0.5" min="0" placeholder="默认"/></label>'+
-        '<label class="field-group"><span>封装回路(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="bga_loop_nh" step="0.1" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>VRM 内阻(mΩ)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_r_mohm" step="any" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>VRM 电感(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="vrm_l_nh" step="any" min="0" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>封装回路(nH)</span><input type="number" class="num-input" style="width:58px;" data-pdn="bga_loop_nh" step="any" min="0" placeholder="默认"/></label>'+
         '<label class="field-group"><span>自定义掩码</span><input type="text" class="num-input mono" style="width:110px;" data-pdn="mask" placeholder="[[1e5,0.05]]"/></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="pdntarget">重算目标阻抗</button>'+
       '</div>'+
       // Study 6: netlist parameter bar
       '<div class="si-study-bar" data-study-bar="netlist" style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
-        '<label class="field-group"><span>参考阻抗 Z0(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="z0_ohm" step="1" min="1" placeholder="50"/></label>'+
+        '<label class="field-group" title="留空按信道目标选择端口参考阻抗。单端取目标值，差分取目标值的一半。缺少目标或信道参考值不一致时取 50 Ω。"><span>参考阻抗 Z0(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="z0_ohm" step="any" min="1" placeholder="自动"/></label>'+
         '<label class="field-group"><span>最高频率(Hz)</span><input type="number" class="num-input" style="width:88px;" data-nl="f_max_hz" step="any" min="1e6" placeholder="自动"/></label>'+
-        '<label class="field-group"><span>拟合容差(dB)</span><input type="number" class="num-input" style="width:56px;" data-nl="fidelity_budget_db" step="0.1" min="0.01" placeholder="默认"/></label>'+
+        '<label class="field-group"><span>拟合容差(dB)</span><input type="number" class="num-input" style="width:56px;" data-nl="fidelity_budget_db" step="any" min="0.01" placeholder="默认"/></label>'+
         '<label class="field-group"><span>拟合极点数</span><input type="number" class="num-input" style="width:56px;" data-nl="poles" step="1" min="2" max="64" placeholder="自动"/></label>'+
-        '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="default_series_resistance_ohm" step="1" min="0" placeholder="22"/></label>'+
+        '<label class="field-group" title="串联电阻缺少 BOM 阻值时的默认估算值 (Ω)"><span>缺省串联电阻(Ω)</span><input type="number" class="num-input" style="width:56px;" data-nl="default_series_resistance_ohm" step="any" min="0" placeholder="22"/></label>'+
         '<button type="button" class="btn btn-xs btn-primary" data-bar-run="netlist">导出网表包</button>'+
       '</div>'+
       '<div class="si-progress" style="display:none" aria-live="polite"></div>'+
@@ -906,7 +906,7 @@
         : fromStudy;
       const isEdited = Boolean(fbPresetSel.dataset && fbPresetSel.dataset.edited === 'true');
       const curSelected = isEdited ? fbPresetSel.value : (pref || fbPresetSel.value || '');
-      let optsHtml = '<option value="">自动识别叠层</option>';
+      let optsHtml = '<option value="">自动识别</option>';
       let matched = !curSelected;
       for (const p of presets) {
         if (!p || !p.id) continue;
@@ -1009,9 +1009,9 @@
       });
       if (Object.keys(po).length > 0) cfg.profile_overrides = po;
       const ctle = firstFinite(ctleInput.value);
-      if (ctle != null) cfg.ctle_max_db = Math.max(0, Math.min(24, ctle));
+      if (!ctleInput.disabled && ctle != null) cfg.ctle_max_db = ctle;
       const dfe = firstFinite(dfeInput.value);
-      if (dfe != null) cfg.dfe_taps = Math.max(0, Math.min(8, Math.round(dfe)));
+      if (!dfeInput.disabled && dfe != null) cfg.dfe_taps = dfe;
       const rj = firstFinite(rjInput.value);
       if (rj != null && rj >= 0) cfg.rj_ps = rj;
       const dj = firstFinite(djInput.value);
@@ -1081,13 +1081,17 @@
         if (vl != null && vl >= 0) { out.source_l_nh = vl; out.vrm_l_nh = vl; }
         const bga = firstFinite(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="bga_loop_nh"]'))?.value);
         if (bga != null && bga >= 0) out.bga_loop_nh = bga;
+        if ((out.f_min_hz ?? 10000) >= (out.f_max_hz ?? 1e8)) throw Error('终止频率必须大于起始频率。');
         const mRaw = String(/** @type {HTMLInputElement} */ (bar.querySelector('[data-pdn="mask"]'))?.value || '').trim();
         if (mRaw) {
           try {
-            out.mask = JSON.parse(mRaw);
+            const points = JSON.parse(mRaw);
+            if (!Array.isArray(points) || !points.length || !points.every((pair, i) =>
+              Array.isArray(pair) && pair.length === 2 && pair.every(v => Number.isFinite(v) && v > 0) &&
+              (!i || pair[0] > points[i - 1][0]))) throw Error();
+            out.mask = points;
           } catch (_e) {
-            const mNum = Number(mRaw);
-            if (Number.isFinite(mNum) && mNum > 0) out.mask = mNum;
+            throw Error('自定义掩码须为按频率递增的正数数组，如 [[10000,0.05],[10000000,0.1]]（Hz、Ω）。');
           }
         }
       } else if (action === 'netlist') {
@@ -1189,7 +1193,7 @@
             }, {signal:controller.signal, timeoutMs:30000});
             if (!valid()) return;
             if (data.index !== index || data.page_id !== r.lane_page_id || !data.items) {
-              throw new Error('信道记录已过期，请重新运行。');
+              throw new Error('信道记录已过期');
             }
             lane = data.items;
           }
@@ -1205,7 +1209,7 @@
         } catch (err) {
           if (!valid()) return;
           invalidate();
-          detail.textContent = (err.message || '读取信道详情失败') + ' 请重新点击「TDR 与统计眼图」。';
+          detail.textContent = (err.message || '读取信道详情失败').replace(/[。！.!]+$/, '') + '，请重新点击「TDR 与统计眼图」。';
         } finally {
           if (detailRequest === controller) detailRequest = null;
         }
@@ -1310,10 +1314,10 @@
         if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
           EpConfigBus.emitChange(['power_intent'], { source: 'readiness_autofill' });
         }
-        showBanner('已一键智能补齐 ' + applied + ' 项参数（保持未确认草稿态，核对后可保存）。', 'ok');
+        showBanner('已补齐 ' + applied + ' 项草稿，核对后再保存。', 'ok');
         if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
       } catch (err) {
-        showErrorBanner(err, '一键智能补齐失败');
+        showErrorBanner(err, '补齐参数失败');
       }
     }
     function findSuggestionForReadinessItem(it, suggestions) {
@@ -1386,7 +1390,26 @@
       eqBar.classList.toggle('show', action === 'channel');
       const usesFoil = syncLossOptions();
       /** @type {{spectrum:boolean, roughness?:string, roughness_model?:string, rq_um?:number, nets?:string[]}} */
-      const config = Object.assign({spectrum:false}, readStudyBarConfig(action));
+      let config;
+      try {
+        if (['xtalk','exposure','pdntarget','channel','netlist','fabband'].includes(action)) {
+          const bar = action === 'channel' ? eqBar : action === 'exposure' ? xtalkBar :
+            panel.querySelector('[data-study-bar="' + action + '"]');
+          const invalid = /** @type {HTMLInputElement | null} */ (bar.querySelector('input[type="number"]:invalid'));
+          if (invalid?.validity && !invalid.validity.valid) {
+            const details = invalid.closest('details');
+            if (details) details.open = true;
+            invalid.reportValidity();
+            throw Error((invalid.closest('label')?.textContent?.trim() || '参数') + '：' + invalid.validationMessage);
+          }
+        }
+        config = Object.assign({spectrum:false}, readStudyBarConfig(action));
+      } catch (error) {
+        stopStudy();
+        statusEl.textContent = '参数检查未通过';
+        main.textContent = error.message;
+        return;
+      }
       if (!tangentInput.disabled && !tangentInput.reportValidity()) {
         statusEl.textContent = '请填写 0 到 0.12 之间的损耗角正切，或留空沿用叠层。';
         return;
@@ -1478,9 +1501,8 @@
           const suggestions = Array.isArray(r.suggested_autofill) ? r.suggested_autofill : [];
           const autofillBarHtml = suggestions.length
             ? '<div class="ep-autofill-bar" style="margin-bottom:6px;">' +
-                '<strong>可智能补齐 ' + suggestions.length + ' 项参数</strong>' +
-                '<span class="cell-sub">基于器件数据手册与功率树推断，不覆盖已确认配置</span>' +
-                '<button type="button" class="btn btn-xs btn-primary" data-rd-autofill="1">一键智能补齐</button>' +
+                '<span class="cell-sub">依据器件手册与功率树推断，保留已确认配置</span>' +
+                '<button type="button" class="btn btn-xs btn-primary" data-rd-autofill="1">补齐 ' + suggestions.length + ' 项</button>' +
               '</div>'
             : '';
           if (r.ready && !suggestions.length) {
@@ -1639,7 +1661,9 @@
           link.click();
           setTimeout(()=>URL.revokeObjectURL(link.href),1500);
           const warnHtml = renderSiWarningsBlock(r.warnings, esc);
-          main.innerHTML = warnHtml + grid(['网络','回算偏差 dB','预算'],r.fidelity.map(m=>[m.nets.join(' / '),
+          const reference = Number.isFinite(r.reference_impedance_ohm)
+            ? '<p data-si-reference>本次导出端口参考阻抗 '+esc(r.reference_impedance_ohm)+' Ω</p>' : '';
+          main.innerHTML = warnHtml + reference + grid(['网络','回算偏差 dB','预算'],r.fidelity.map(m=>[m.nets.join(' / '),
             num(m.max_error_db),m.within_budget?'通过':'超出']));
         }
         EDS.annotateTerms?.(main);

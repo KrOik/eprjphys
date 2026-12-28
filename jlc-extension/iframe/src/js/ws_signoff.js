@@ -824,10 +824,10 @@
       const lvl = signoff.level;
       let detailLine = '';
       if (lvl === 'full') {
-        detailLine = signoff.stagesExecuted + '/' + signoff.stagesTotal + ' 阶段全部执行并通过，满足流片签核要求。';
+        detailLine = '全部阶段通过，满足流片签核要求。';
       } else if (lvl === 'conditional') {
-        const skippedNames = signoff.optionalSkipped.map(stageDisplayName).join('、') || '可选阶段';
-        detailLine = signoff.stagesExecuted + '/' + signoff.stagesTotal + ' 阶段已执行 · ' + skippedNames + ' 未执行（可选）';
+        const skippedNames = signoff.optionalSkipped.map(stageDisplayName).join('、');
+        detailLine = skippedNames ? '未执行可选阶段：' + skippedNames : '部分可选阶段未执行。';
       } else if (lvl === 'waived') {
         detailLine = '借助 ' + signoff.waivedCount + ' 项有效豁免通过签核（到期前需复核）。';
       } else if (lvl === 'warn') {
@@ -1723,7 +1723,6 @@
       const summaryKv = '<dl class="eds-ins-kv">' +
         '<dt>签核等级</dt><dd>' + EDS.VerdictBadge(signoff.level) + '</dd>' +
         '<dt>检查方案</dt><dd class="mono">' + escapeHtml(checkTargetLabel(report.target || state.vcs.ciTarget)) + '</dd>' +
-        '<dt>已执行阶段</dt><dd class="mono">' + signoff.stagesExecuted + ' / ' + signoff.stagesTotal + '</dd>' +
         '<dt>阻断策略</dt><dd>' + escapeHtml(formatBlockingPolicyZh(signoff.blockingPolicy)) + '</dd>' +
         '<dt>总耗时</dt><dd class="mono">' + escapeHtml(formatMs(report.duration_ms)) + '</dd>' +
       '</dl>';
@@ -1833,8 +1832,7 @@
             ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行签核')
             : '流水线阶段 · 分级签核判定 · 阻断项定位';
         }
-        const so = deriveSignoffInfo(rep);
-        const base = checkTargetLabel(rep.target || state.vcs.ciTarget) + ' · ' + so.stagesExecuted + '/' + so.stagesTotal + ' 阶段已执行';
+        const base = checkTargetLabel(rep.target || state.vcs.ciTarget);
         return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
       },
       getPrimaryAction(ctx) {

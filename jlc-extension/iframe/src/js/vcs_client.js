@@ -1,7 +1,80 @@
   // ===== Shared VCS & CI Bridge Client (exact http_bridge.py POST contract) =====
   let vcsRefreshSeq = 0;
-  let vcsDiffSeq = 0;
+  let vcsDiffScope = null;
+  let vcsDiffResultKey = null;
+  let vcsRunningDiff = null;
+  let vcsExportingDiff = null;
   let ciStartSeq = 0;
+
+  function vcsDiffScopeKey() {
+    const v = state.vcs;
+    return JSON.stringify([
+      state.bridgeGeneration, v.repoRoot, v.boardPath, v.projectKey,
+      state.loadedBoardIdentity?.projectUuid, state.loadedDocumentUuid,
+    ]);
+  }
+
+  function vcsDiffKey(baseRef = state.vcs.diffBaseRef || 'HEAD',
+                    headRef = state.vcs.diffHeadRef || '__WORKDIR__') {
+    const v = state.vcs;
+    const revision = (ref) => {
+      if (ref === '__WORKDIR__') {
+        return [v.workspaceManaged ? v.syncedSource : v.boardStatus?.source_sha256,
+          state.boardToken, Boolean(state.boardDirty), state.workspaceError];
+      }
+      if (/^HEAD(?:$|[~^])/.test(ref)) return [v.branch, v.headCommit?.commit_id];
+      return v.branches?.find(b => b.name === ref)?.commit_id ??
+        v.tags?.find(t => t.name === ref)?.commit_id;
+    };
+    return JSON.stringify([vcsDiffScopeKey(), baseRef, headRef, revision(baseRef), revision(headRef),
+      Number(v.moveToleranceMm) || 0]);
+  }
+
+  function vcsCurrentDiff() {
+    if (!state.vcs.diffData || vcsDiffResultKey !== vcsDiffKey()) return null;
+    return state.vcs.diffData;
+  }
+
+  function vcsSyncDiffState() {
+    const v = state.vcs;
+    const scope = vcsDiffScopeKey();
+    const scopeChanged = vcsDiffScope !== null && vcsDiffScope !== scope;
+    vcsDiffScope = scope;
+    if (scopeChanged) {
+      v.diffBaseRef = 'HEAD';
+      v.diffHeadRef = '__WORKDIR__';
+      v.initialDiffPair = null;
+      v.reviewOwnsPair = false;
+    }
+    const invalidated = !!v.diffData && !vcsCurrentDiff();
+    if (invalidated) {
+      vcsDiffResultKey = null;
+      v.diffData = null;
+      v.diffFocusBox = null;
+      v.diffFocusUntil = 0;
+      v.diffTargetCam = null;
+      if (AppStore.selection?.ws === 'review') AppStore.selection = null;
+    }
+    const run = vcsRunningDiff;
+    // A live comparison can synchronize an edit before sending its request.
+    const diffPending = run && (scopeChanged || (run.key &&
+      (run.selection !== vcsDiffKey() || run.key !== vcsDiffKey(run.baseRef, run.headRef))));
+    if (diffPending) {
+      vcsRunningDiff = null;
+      v.diffBusy = false;
+    }
+    const exportPending = vcsExportingDiff && vcsExportingDiff.key !== vcsDiffKey();
+    if (exportPending) {
+      vcsExportingDiff = null;
+      v.diffExportBusy = false;
+    }
+    return scopeChanged || invalidated || Boolean(diffPending) || Boolean(exportPending);
+  }
+
+  function vcsBoardDiffChanged() {
+    if (!state.vcs) return;
+    if (vcsSyncDiffState()) notifyVcsUpdated('diff-invalidated');
+  }
 
   function readProjectWorkspaceOverride(projectKey) {
     if (!projectKey) return null;
@@ -43,11 +116,14 @@
   }
 
   function clearAutoWorkspaceBinding() {
+    ++vcsRefreshSeq;
     Object.assign(state.vcs, {
       repoRoot: '', boardPath: '', managedRepoRoot: '', managedBoardPath: '',
       projectName: '', projectKey: '', initialized: false, headCommit: null,
       commits: [], ledger: [], status: null, syncedSource: '', editorPending: false, historyOnly: false,
+      statusBusy: false, branch: null, boardStatus: null, branches: [], tags: [], locks: [],
     });
+    vcsBoardDiffChanged();
     AppStore.refresh();
   }
 
@@ -96,6 +172,7 @@
     state.vcs.repoRoot = state.vcs.managedRepoRoot;
     state.vcs.boardPath = state.vcs.managedBoardPath || state.filename || '';
     state.vcs.workspaceManaged = true;
+    vcsBoardDiffChanged();
     AppStore.refresh();
     await vcsRefreshAll({ silent: true });
     showBanner('已恢复自动绑定到当前 EDA 工程工作区。', 'ok');
@@ -376,10 +453,11 @@
   }
 
   function notifyVcsUpdated(reason) {
+    const diffChanged = vcsSyncDiffState();
     AppStore.refresh();
     Router.updateBadges();
     Router.updateToolbar();
-    Bus.emit('vcs:updated', { reason: reason || 'refresh', vcs: state.vcs });
+    Bus.emit('vcs:updated', { reason: reason || 'refresh', diffChanged, vcs: state.vcs });
   }
 
   async function vcsInitRepo() {
@@ -414,7 +492,8 @@
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return;
     const seq = ++vcsRefreshSeq;
-    const stale = () => state.clearingVault || seq !== vcsRefreshSeq || repoRoot !== String(state.vcs.repoRoot || '').trim();
+    const scope = vcsDiffScopeKey();
+    const stale = () => state.clearingVault || seq !== vcsRefreshSeq || scope !== vcsDiffScopeKey();
     state.vcs.statusBusy = true;
     if (!o.keepAlert) state.vcs.conflictAlert = null;
     if (!o.silent) notifyVcsUpdated('refresh-start');
@@ -430,20 +509,10 @@
       if (stale()) return;
       const prevHeadId = state.vcs.headCommit?.commit_id || null;
       const nextHeadId = st.head_commit?.commit_id || null;
-      const prevBranch = state.vcs.branch || null;
       const nextBranch = st.branch || null;
       state.vcs.initialized = Boolean(st.initialized);
       state.vcs.branch = nextBranch;
       if (prevHeadId !== nextHeadId) invalidateSignoff();
-      if ((prevHeadId !== nextHeadId || prevBranch !== nextBranch) && state.vcs.diffData) {
-        if (
-          state.vcs.diffBaseRef === 'HEAD' || state.vcs.diffHeadRef === 'HEAD' ||
-          state.vcs.diffBaseRef === '__WORKDIR__' || state.vcs.diffHeadRef === '__WORKDIR__'
-        ) {
-          state.vcs.diffData = null;
-          state.vcs.diffFocusBox = null;
-        }
-      }
       state.vcs.headCommit = st.head_commit || null;
       state.vcs.boardStatus = st.board_status || null;
       const wasPending = state.vcs.editorPending;
@@ -1007,14 +1076,13 @@
     return created;
   }
 
-  function vcsBuildDiffRequestBody(extra) {
+  function vcsBuildDiffRequestBody(extra, baseRef = state.vcs.diffBaseRef || 'HEAD',
+                                 headRef = state.vcs.diffHeadRef || '__WORKDIR__') {
     const repoRoot = String(state.vcs.repoRoot || '').trim();
     const boardPath = String(state.vcs.boardPath || '').trim();
     const body = Object.assign({}, extra || {});
     if (repoRoot) body.repo_root = repoRoot;
     if (state.boardToken) body.board_token = state.boardToken;
-    const baseRef = state.vcs.diffBaseRef || 'HEAD';
-    const headRef = state.vcs.diffHeadRef || '__WORKDIR__';
     if (baseRef === '__WORKDIR__') {
       if (boardPath) body.base_path = boardPath;
     } else {
@@ -1026,6 +1094,22 @@
       body.head_ref = headRef;
     }
     return body;
+  }
+
+  function vcsDiffAnalysisOptions() {
+    const tolerance = Number(state.vcs.moveToleranceMm ?? 0.05);
+    const options = {
+      include_physics: true,
+      move_tolerance_mm: Number.isFinite(tolerance) ? tolerance : 0.05,
+    };
+    if (typeof buildRuleOverridesPayload === 'function') {
+      options.rule_overrides = buildRuleOverridesPayload();
+    }
+    if (state.intentData && typeof state.intentData === 'object') {
+      options.intent = state.intentData;
+    }
+    if (typeof applyPhysicsOperatingPoint === 'function') applyPhysicsOperatingPoint(options);
+    return options;
   }
 
   function vcsComputeDiffBoardBbox(diffData) {
@@ -1075,62 +1159,62 @@
   }
 
   async function vcsRunDiff(opts) {
-    if (opts && opts.baseRef) state.vcs.diffBaseRef = opts.baseRef;
-    if (opts && opts.headRef) state.vcs.diffHeadRef = opts.headRef;
-    const reqBaseRef = state.vcs.diffBaseRef || 'HEAD';
-    const reqHeadRef = state.vcs.diffHeadRef || '__WORKDIR__';
+    vcsSyncDiffState();
+    const v = state.vcs;
+    if (!opts?.swap) {
+      if (opts?.baseRef) v.diffBaseRef = opts.baseRef;
+      if (opts?.headRef) v.diffHeadRef = opts.headRef;
+    }
+    const selectedBase = v.diffBaseRef || 'HEAD';
+    const selectedHead = v.diffHeadRef || '__WORKDIR__';
+    const reqBaseRef = opts?.baseRef || selectedBase;
+    const reqHeadRef = opts?.headRef || selectedHead;
     const live = reqBaseRef === '__WORKDIR__' || reqHeadRef === '__WORKDIR__';
-    const seq = ++vcsDiffSeq;
-    state.vcs.diffBusy = true;
+    const scope = vcsDiffScopeKey();
+    const run = { baseRef: reqBaseRef, headRef: reqHeadRef, selection: null, key: null };
+    const current = () => vcsRunningDiff === run && scope === vcsDiffScopeKey() &&
+      selectedBase === (v.diffBaseRef || 'HEAD') && selectedHead === (v.diffHeadRef || '__WORKDIR__') &&
+      (!run.key || (run.selection === vcsDiffKey() && run.key === vcsDiffKey(reqBaseRef, reqHeadRef)));
+    vcsRunningDiff = run;
+    v.diffBusy = true;
     notifyVcsUpdated('diff-start');
     try {
       if (live && !await ensureFreshBoardSyncedForVcs()) return null;
-      if (seq !== vcsDiffSeq) return null;
-      const syncedToken = state.boardToken;
-      const repoRoot = vcsRequireRepoRoot();
-      if (!repoRoot) return null;
-      if (live && !String(state.vcs.boardPath || '').trim() && !state.boardToken) {
+      if (!current() || !vcsRequireRepoRoot()) return null;
+      if (live && !String(v.boardPath || '').trim() && !state.boardToken) {
         showBanner('对比当前工作板卡需要先读取 PCB 或在「连接工程」中指定板文件。', 'warn');
         return null;
       }
-      const diffExtra = {
-        include_geometry: true,
-        include_physics: true,
-        top_k: 50,
-        move_tolerance_mm: Number.isFinite(Number(state.vcs.moveToleranceMm)) ? Number(state.vcs.moveToleranceMm) : 0.05,
-      };
-      if (typeof buildRuleOverridesPayload === 'function') {
-        diffExtra.rule_overrides = buildRuleOverridesPayload();
-      }
-      if (state.intentData && typeof state.intentData === 'object') {
-        diffExtra.intent = state.intentData;
-      }
-      if (typeof applyPhysicsOperatingPoint === 'function') applyPhysicsOperatingPoint(diffExtra);
-      const body = vcsBuildDiffRequestBody(diffExtra);
-      const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
-      if (
-        seq !== vcsDiffSeq ||
-        repoRoot !== String(state.vcs.repoRoot || '').trim() ||
-        (state.vcs.diffBaseRef || 'HEAD') !== reqBaseRef ||
-        (state.vcs.diffHeadRef || '__WORKDIR__') !== reqHeadRef
-      ) {
+      if (live && state.boardDirty) {
+        showBanner('PCB 内容已变化，请重新同步后对比。', 'warn');
         return null;
       }
-      if (live && (state.boardDirty || syncedToken !== state.boardToken)) throw new Error('PCB 内容已变化，请重新对比。');
-      state.vcs.diffData = data;
-      if (!opts?.swap) state.vcs.ecnSevFilter = 'all';
-      state.vcs.diffBoardBbox = vcsComputeDiffBoardBbox(data);
-      state.vcs.diffFocusBox = null;
+      const body = vcsBuildDiffRequestBody({
+        ...vcsDiffAnalysisOptions(),
+        include_geometry: true,
+      }, reqBaseRef, reqHeadRef);
+      run.selection = vcsDiffKey();
+      run.key = vcsDiffKey(reqBaseRef, reqHeadRef);
+      const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
+      if (!current()) return null;
+      v.diffBaseRef = reqBaseRef;
+      v.diffHeadRef = reqHeadRef;
+      vcsDiffResultKey = run.key;
+      v.diffData = data;
+      if (!opts?.swap) v.ecnSevFilter = 'all';
+      v.diffBoardBbox = vcsComputeDiffBoardBbox(data);
+      v.diffFocusBox = null;
       const sum = data.summary || {};
       const rc = sum.risk_counts || {};
       showBanner('设计对比完成：共 ' + (sum.total_changes || 0) + ' 项变更。', (rc.critical || 0) > 0 ? 'warn' : 'ok');
       return data;
     } catch (err) {
-      if (seq === vcsDiffSeq) vcsShowErrorBanner(err, '执行设计对比失败');
+      if (current()) vcsShowErrorBanner(err, '执行设计对比失败');
       return null;
     } finally {
-      if (seq === vcsDiffSeq) {
-        state.vcs.diffBusy = false;
+      if (vcsRunningDiff === run) {
+        vcsRunningDiff = null;
+        v.diffBusy = false;
         notifyVcsUpdated('diff-end');
       }
     }
@@ -1138,13 +1222,22 @@
 
   async function vcsExportVisualDiffHtml() {
     if (state.vcs.diffExportBusy) return;
+    const source = vcsCurrentDiff();
+    if (!source || state.vcs.diffBusy) {
+      showBanner('请先运行当前版本的对比，再导出离线报告。', 'warn');
+      return;
+    }
     const reqBaseRef = state.vcs.diffBaseRef || 'HEAD';
     const reqHeadRef = state.vcs.diffHeadRef || '__WORKDIR__';
     const live = reqBaseRef === '__WORKDIR__' || reqHeadRef === '__WORKDIR__';
+    const run = { key: vcsDiffKey() };
+    const current = () => vcsExportingDiff === run && run.key === vcsDiffKey() && vcsCurrentDiff() === source;
+    vcsExportingDiff = run;
     state.vcs.diffExportBusy = true;
     notifyVcsUpdated('diff-export-start');
     try {
       if (live && !await ensureFreshBoardSyncedForVcs()) return;
+      if (!current()) return;
       const repoRoot = vcsRequireRepoRoot();
       if (!repoRoot) return;
       if (live && !String(state.vcs.boardPath || '').trim() && !state.boardToken) {
@@ -1156,14 +1249,14 @@
       const safeBase = baseLbl.replace(/[^a-zA-Z0-9._-]/g, '_');
       const safeHead = headLbl.replace(/[^a-zA-Z0-9._-]/g, '_');
       const body = vcsBuildDiffRequestBody({
+        ...vcsDiffAnalysisOptions(),
         base_label: baseLbl,
         head_label: headLbl,
         title: 'EprjPhys Visual PCB Diff (' + baseLbl + ' -> ' + headLbl + ')',
-        include_physics: true,
         return_html: true,
       });
-      if (typeof applyPhysicsOperatingPoint === 'function') applyPhysicsOperatingPoint(body);
       const resp = await bridgeRequest('/api/v1/vcs/visual-diff', 'POST', body);
+      if (!current()) return;
       if (resp && typeof resp.html === 'string' && resp.html.length > 0) {
         const fname = 'eprjphys_visual_diff_' + safeBase + '_vs_' + safeHead + '.html';
         downloadTextBlob(resp.html, fname, 'text/html;charset=utf-8');
@@ -1174,10 +1267,13 @@
         showBanner('对比报告生成完成，但未返回报告内容。', 'warn');
       }
     } catch (err) {
-      vcsShowErrorBanner(err, '导出离线 2D 对比报告失败');
+      if (current()) vcsShowErrorBanner(err, '导出离线 2D 对比报告失败');
     } finally {
-      state.vcs.diffExportBusy = false;
-      notifyVcsUpdated('diff-export-end');
+      if (vcsExportingDiff === run) {
+        vcsExportingDiff = null;
+        state.vcs.diffExportBusy = false;
+        notifyVcsUpdated('diff-export-end');
+      }
     }
   }
 
