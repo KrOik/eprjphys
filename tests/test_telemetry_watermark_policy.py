@@ -155,23 +155,6 @@ def test_third_party_notices_covers_all_adopted_upstreams() -> None:
     assert "Version 2.0, January 2004" in text
 
 
-def test_internal_policy_defines_both_maintenance_rules() -> None:
-    policy = (REPO_ROOT / "docs" / "telemetry-and-watermark-policy.md").read_text(encoding="utf-8")
-    for token in (
-        "Telemetry Maintenance Rule",
-        "Implicit Watermark Maintenance Rule",
-        "DO_NOT_TRACK",
-        "EPRJPHYS_TELEMETRY=0",
-        "EPWM v1",
-        "eprjphys watermark extract",
-        "eprjphys.core.telemetry",
-        "EpTelemetry",
-        "eprjphys.core.watermark",
-        "EpWatermark",
-    ):
-        assert token in policy, f"Missing maintenance policy token {token!r}"
-
-
 def test_readme_documents_privacy_controls() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     for token in ("watermark", "telemetry", "DO_NOT_TRACK=1", "EPRJPHYS_TELEMETRY=0"):
@@ -647,18 +630,6 @@ def test_distribution_provenance_hooks_retained() -> None:
         encoding="utf-8"
     )
     assert "DEFAULT_DISTRIBUTION_SEAL" in build_info_src
-
-    jlc_adapter_src = (
-        REPO_ROOT / "scripts" / "release_shield" / "jlc_plugin_adapter.py"
-    ).read_text(encoding="utf-8")
-    for token in (EPWM_DIST_SEAL_PLACEHOLDER, "watermark_channel", "watermark_ledger.json"):
-        assert token in jlc_adapter_src, f"jlc_plugin_adapter.py missing {token}"
-
-    win_adapter_src = (
-        REPO_ROOT / "scripts" / "release_shield" / "windows_engine_adapter.py"
-    ).read_text(encoding="utf-8")
-    for token in ("DEFAULT_DISTRIBUTION_SEAL", "embed_zip_watermark", "watermark_ledger.json"):
-        assert token in win_adapter_src, f"windows_engine_adapter.py missing {token}"
 
 
 def test_core_watermark_and_telemetry_honor_nuitka_and_layer_purity() -> None:

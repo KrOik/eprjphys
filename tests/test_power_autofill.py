@@ -564,7 +564,7 @@ def test_mechanical_power_switch_and_barrel_vs_terminal_disambiguation():
 
 
 def test_real_boards_smoke_from_calibration_sample():
-    sample_path = Path(".local/calibration-study/sample_40.json")
+    sample_path = Path(".local/calibration-study/sample_40.json")  # layout: allow-local-path
     if not sample_path.exists():
         pytest.skip("Local 40-board calibration corpus not present")
 
