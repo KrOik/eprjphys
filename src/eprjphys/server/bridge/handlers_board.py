@@ -65,7 +65,11 @@ from eprjphys.server.progressive_jobs import (
     job_stages,
     progressive_tracker_scope,
 )
-from eprjphys.solvers.gnd_return import parse_gnd_scan_config
+from eprjphys.solvers.gnd_return import (
+    GND_SCAN_MAX_DX_MM,
+    GND_SCAN_MIN_DX_MM,
+    parse_gnd_scan_config,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import validate_worker_timeout_ms
 
@@ -148,7 +152,12 @@ def _integrity_sweep_config(config, analysis=None):
             raise BridgeValidationError("Invalid frequency span.")
         decades = float(np.log10(hi / lo))
         lower, upper = math.ceil(2 * decades) + 1, math.ceil(1000 * decades) + 1
-        n = _parse_bounded_int(count, "n_points", min_val=lower, max_val=upper)
+        try:
+            n = _parse_bounded_int(count, "n_points", min_val=lower, max_val=upper)
+        except BridgeValidationError as exc:
+            raise BridgeValidationError(
+                str(exc), user_message=f"扫频频点数必须为 {lower} 到 {upper} 之间的整数。"
+            ) from exc
         # pdn_ac uses ceil(decades * density) + 1. Avoid an extra point
         # when the round trip through a non-integer decade rounds upward.
         density = min(1000.0, (n - 1) / decades)
@@ -1295,9 +1304,12 @@ class _BoardHandlersMixin:
         from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
         from eprjphys.server.thermal_study import (
             THERMAL_MESH_MAX_CELLS,
+            _ThermalMemoryLimit,
             cached_thermal_catalog,
             cached_thermal_trial,
         )
+        from eprjphys.solvers.dc_types import DisconnectedSinksError
+        from eprjphys.solvers.loop_ir import GroundReturnDisconnectedError
 
         data = self._decode_json_object(body)
         # Transport hints must not fragment the physical result cache.
@@ -1360,6 +1372,36 @@ class _BoardHandlersMixin:
                     intent=entry.intent,
                     force_refresh=force_refresh,
                 )
+            except _ThermalMemoryLimit as exc:
+                message = (
+                    "当前可用内存不足，请将热网格调至 1 mm 或释放内存后重试。"
+                    if float(eff_data.get("dx_mm", 0.5)) < 1
+                    else "当前可用内存不足，请释放内存后重试。"
+                )
+                raise BridgeValidationError(
+                    str(exc),
+                    error_code="THERMAL_MEMORY_LIMIT",
+                    user_title="热分析可用内存不足",
+                    user_message=message,
+                    hints=["可先关闭其他计算任务，再按原精度重试。"],
+                ) from exc
+            except GroundReturnDisconnectedError as exc:
+                raise BridgeValidationError(
+                    str(exc),
+                    error_code="GROUND_RETURN_DISCONNECTED",
+                    user_title="地回流求解网格不连通",
+                    user_message=str(exc),
+                    hints=[
+                        "检查电源与负载的回流焊盘之间是否有相连的铺铜、走线和过孔。",
+                        "若 PCB 中确认连通，可缩小网格步长后再次核对。",
+                    ],
+                ) from exc
+            except DisconnectedSinksError as exc:
+                raise BridgeValidationError(
+                    str(exc),
+                    error_code="DISCONNECTED_SINKS",
+                    user_message="当前求解网格中，所选供电网络的负载端与电源端不连通。",
+                ) from exc
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
             return dict(ok=True, board_token=entry.board_token, **result)
@@ -1638,7 +1680,18 @@ class _BoardHandlersMixin:
                     draft_intent=entry.draft_intent,
                 )
             elif is_hydrate:
-                result = preview_hydrate(files, entry.intent, data.get("intent"))
+                from eprjphys.adapters.pdn_importers import UnsupportedIntentFormatError
+
+                try:
+                    result = preview_hydrate(files, entry.intent, data.get("intent"))
+                except UnsupportedIntentFormatError as exc:
+                    raise BridgeValidationError(
+                        str(exc),
+                        user_message=(
+                            f"不支持导入文件「{exc.filename}」。"
+                            "请选择 JSON/YAML 功率树、Touchstone 或 SPICE 模型文件。"
+                        ),
+                    ) from exc
             else:
                 config = data.get("config")
                 if action == "zprofile":
@@ -1831,8 +1884,13 @@ class _BoardHandlersMixin:
         # Use the actual GND lattice pitch for the large-project confirmation.
         dx_for_gate = 0.5
         if progressive:
-            dx_for_gate = _parse_finite_float(data.get("dx_mm", 1.5), "dx_mm", min_val=1e-12)
-            dx_for_gate = min(5.0, max(0.1, dx_for_gate))
+            try:
+                dx_for_gate = _parse_finite_float(
+                    data.get("dx_mm", 1.5), "dx_mm",
+                    min_val=GND_SCAN_MIN_DX_MM, max_val=GND_SCAN_MAX_DX_MM,
+                )
+            except BridgeValidationError as exc:
+                raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
         perf_enabled, perf_ratio = self._resolve_performance_mode(
             data, entry.board, dx_mm=dx_for_gate
         )
@@ -1842,9 +1900,9 @@ class _BoardHandlersMixin:
             performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
         ):
             try:
-                cfg = parse_gnd_scan_config(data)
+                cfg = parse_gnd_scan_config(data, strict_bounds=True)
             except (TypeError, OverflowError, ValueError) as exc:
-                raise BridgeValidationError(str(exc)) from exc
+                raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
 
             def _response(result):
                 payload = {"ok": True, "board_token": entry.board_token, **result}
@@ -1889,8 +1947,8 @@ class _BoardHandlersMixin:
                 for key in ("f_min_hz", "f_max_hz", "f_min_khz", "f_max_mhz"):
                     if data.get(key) is not None:
                         _parse_finite_float(data[key], key, min_val=1e-12)
-                if cfg.f_max_hz <= cfg.f_min_hz or not math.isfinite(cfg.ambient_temp_c):
-                    raise BridgeValidationError("Invalid frequency range or temperature.")
+                if not math.isfinite(cfg.ambient_temp_c):
+                    raise BridgeValidationError("Invalid ambient temperature.")
                 if cfg.aggressors is not None and not cfg.aggressors:
                     raise BridgeValidationError("At least one aggressor port is required.")
                 for key in ("antipad_clearance_mm", "cursor_freq_hz", "default_board_thickness_mm"):

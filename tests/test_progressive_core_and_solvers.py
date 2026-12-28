@@ -349,15 +349,21 @@ def test_cancel_from_cold_dc_before_any_thermal_work(monkeypatch):
         current_cancel.reset(token)
 
 
-def test_serial_rail_callback_alone_is_detached():
+def test_serial_rail_callback_alone_is_detached(monkeypatch):
+    from eprjphys.orchestration import rail_scan
+
     board = _make_two_rail_board()
-    ref = pipeline.scan_all_rails(board, dx_mm=0.5, coupled=False)
+    # Only pin the outer rail loop. Leave each individual solve in normal
+    # mode, with the same numerics as the uninstrumented reference.
+    config = replace(perf.compute_performance_budget(), cpu_threads=1)
+    monkeypatch.setattr(rail_scan, "current_performance_budget", lambda: config)
     rows = []
 
     def consume(item):
         rows.append((item["net"], item["rank"]))
         item["precheck"].clear()
 
+    ref = pipeline.scan_all_rails(board, dx_mm=0.5, coupled=False)
     result = pipeline.scan_all_rails(board, dx_mm=0.5, coupled=False, on_rail_done=consume)
     assert rows == [("+3V3", 0), ("+5V0", 0)]
     assert result.to_dict() == ref.to_dict()

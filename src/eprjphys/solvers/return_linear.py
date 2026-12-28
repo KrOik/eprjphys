@@ -659,6 +659,15 @@ class KrylovSweep:
         if len(self.anchors) < 4:
             self.anchors.append(freq)
         self.seed, self.real_seed = factor, False
+        if self.direct_only:
+            # Later samples never project again. Free the accumulated complex
+            # LU factors before the direct batch starts. The what-if preview
+            # still needs the current seed as its inverse preconditioner.
+            self._shifts.clear()
+            self.basis = self.affine = None
+            self.rank = 0
+            voltage, local = p.recover(exact)
+            return voltage, local, p.residual(matrix, weights, rhs, voltage, local)
         if p.modes is not None:
             if len(self._shifts) < 6:
                 self._shifts.append((freq, factor))

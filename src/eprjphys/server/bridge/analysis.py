@@ -589,6 +589,7 @@ def _build_analysis_cache_key(
         canonical["thermal_context"] = dict(thermal_context)
     if include_loop_gnd:
         canonical["include_loop_gnd"] = True
+        canonical["loop_drop_basis"] = "coupled_return_v3"
         if gnd_net:
             canonical["gnd_net"] = gnd_net
     if roi_zoom:
@@ -1755,6 +1756,15 @@ def _compute_full_analysis_payload(
         if skip_board_audits:
             summary_dict["board_audits_deferred"] = True
         if loop_ir_payload is not None:
+            if coupled_res is not None and getattr(coupled_res, "return_net", None):
+                th = coupled_res.thermal_result
+                loop_ir_payload.update(
+                    device_power_w=coupled_res.device_power_w,
+                    total_thermal_power_w=coupled_res.total_power_w,
+                    ambient_heat_w=th.ambient_heat_w,
+                    clamp_heat_w=sum(th.clamp_heat_w),
+                    heat_balance_error_w=th.heat_balance_error_w,
+                )
             loop_mv = _extract_loop_drop_mv(loop_ir_payload)
             if loop_mv is not None:
                 summary_dict["loop_drop_mv"] = _q0(loop_mv, PREC_MV)

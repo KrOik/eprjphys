@@ -122,6 +122,10 @@ DEFAULT_ER: float = 4.4
 DEFAULT_TAN_DELTA: float = 0.02
 DEFAULT_CAVITY_H_MM: float = 0.25
 DEFAULT_MAX_AC_CELLS: int = 30_000
+GND_SCAN_MIN_DX_MM = 0.1
+GND_SCAN_MAX_DX_MM = 5.0
+GND_SCAN_MIN_HZ = 1.0e-12
+GND_SCAN_MAX_HZ = 1.0e9
 MAX_SNAPSHOT_DIM: int = 128
 
 AggressorKind = Literal["switching_power", "high_speed_io", "transient_load", "custom"]
@@ -6821,24 +6825,26 @@ def _write_frequency_band(args, batch):
     return _solve_frequency_band(state, (f for _, f in batch), rows=rows)
 
 
-def _ordered_sweep(state, frequencies, sweep, start):
+def _ordered_sweep(state, frequencies, sweep, start, *, direct_threads=0):
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
     for i, freq in enumerate(frequencies):
         check_solver_cancelled()
-        if sweep is not None and sweep.direct_only and len(frequencies) - i > 4:
+        fallback = sweep is not None and sweep.direct_only
+        if (direct_threads > 1 or fallback) and len(frequencies) - i >= 2:
             # Direct solves share only the immutable pattern. Merge diagnostics in order.
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                for j in range(i, len(frequencies), 4):
-                    batch = frequencies[j:j+4]
+            workers = min(direct_threads or 4, len(frequencies) - i)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for j in range(i, len(frequencies), workers):
+                    batch = frequencies[j:j + workers]
                     jobs = [pool.submit(copy_context().run, _frequency_point, state, f, None)
                             for f in batch]
                     for f, job in zip(batch, jobs, strict=True):
                         check_solver_cancelled()
                         start(f)
                         point = job.result()
-                        if f > 0:
+                        if sweep is not None and f > 0:
                             sweep.fallbacks.append(f)
                         yield f, point
             return
@@ -6848,7 +6854,7 @@ def _ordered_sweep(state, frequencies, sweep, start):
 def _run_serial_sweep_worker(args, payload, emit=None):
     """Run stateful Krylov/serial sweep (with adaptive refinement) in a killable worker."""
     state, layout = args
-    frequencies_hz, n_f, use_krylov = payload
+    frequencies_hz, n_f, use_krylov, direct_threads = payload
     frequencies_hz = list(frequencies_hz)
     n_agg = len(state[2])
     rows = layout.writer(0, n_f) if layout is not None else None
@@ -6864,7 +6870,7 @@ def _run_serial_sweep_worker(args, payload, emit=None):
 
     while fi < len(frequencies_hz):
         pending = frequencies_hz[fi:]
-        for freq, point in _ordered_sweep(state, pending, sweep, start):
+        for freq, point in _ordered_sweep(state, pending, sweep, start, direct_threads=direct_threads):
             z_self_loop[fi] = point.z_loop
             worst_residual = max(worst_residual, point.residual)
             if rows is not None:
@@ -6895,7 +6901,8 @@ def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
     mesh = state[0]
     n = state[-1].n if state[-1] is not None else mesh.n_gnd_nodes
     work_size = n * len(frequencies)
-    if executor.plan(len(frequencies), work_size).backend != "process":
+    plan = executor.plan(len(frequencies), work_size)
+    if plan.backend != "process":
         return executor.map_batches(
             _solve_frequency_band, state, frequencies, work_size=work_size,
             on_batch_done=on_band,
@@ -6908,10 +6915,16 @@ def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
         # rows: they remain off limits until every worker has succeeded.
         on_band([f for _, f in indexed], result)
 
+    # Long multiport direct sweeps otherwise show no new samples until a
+    # worker has solved its entire band. Keep stateful GMRES bands intact.
+    chunks = 1
+    if on_band is not None and state[1].sweep_solver == "direct" and n >= 2500:
+        chunks = math.ceil(len(frequencies) / (2 * plan.workers))
     with shared_complex_rows(len(frequencies), nh + len(mesh.via_u)) as (layout, rows):
         bands = executor.map_batches(
             _write_frequency_band, (state, layout), enumerate(frequencies), work_size=work_size,
             on_batch_done=notify if on_band is not None else None,
+            chunks_per_worker=chunks,
         )
         points = (point for band, *_ in bands for point in band)
         for point, row in zip(points, rows, strict=True):
@@ -7249,6 +7262,17 @@ def solve_gnd_return_noise_scan(
         )
     )
     sweep = None
+    # A large floating multiport grid keeps up to six complex LU seeds for
+    # projection. On a broad sweep in a single worker, use the existing direct
+    # batches up front instead of retaining those factors alongside the batch.
+    # Keep explicit Krylov, narrow bands and small grids unchanged.
+    direct_threads = 0
+    if (
+        use_krylov and cfg.sweep_solver == "auto" and not narrow_band
+        and unknowns >= 20_000 and n_agg >= 3 and n_modes > 0
+    ):
+        use_krylov = False
+        direct_threads = min(4, executor.cpu_threads)
     if use_krylov:
         # Enrich first at widely separated frequencies, then reuse across the interior.
         ac = [f for f in frequencies_hz if f > 0]
@@ -7310,7 +7334,7 @@ def solve_gnd_return_noise_scan(
                     fi / n_f,
                     f"正在求解第 {fi + 1} 个频点 · {_format_freq_label(freq)}",
                 )
-        for _, point in _ordered_sweep(state, freqs, sweep, start):
+        for _, point in _ordered_sweep(state, freqs, sweep, start, direct_threads=direct_threads):
             yield point
 
     killable_serial = (
@@ -7352,7 +7376,7 @@ def solve_gnd_return_noise_scan(
             ) = executor.run_streaming(
                 _run_serial_sweep_worker,
                 (state, layout),
-                (frequencies_hz, n_f, use_krylov),
+                (frequencies_hz, n_f, use_krylov, direct_threads),
                 on_progress=on_stream,
             )
             for idx, point in enumerate(solved_points):
@@ -8073,8 +8097,8 @@ def solve_gnd_return_noise_scan(
         "max_kcl_residual_a": worst_residual,
         "max_leakage_a_per_amp": worst_leakage,
         "sweep_solver": "krylov" if use_krylov else "gmres" if reused else "direct",
-        "sweep_backend": plan.backend if parallel else "serial",
-        "sweep_workers": plan.workers if parallel else 1,
+        "sweep_backend": plan.backend if parallel else "thread" if direct_threads > 1 else "serial",
+        "sweep_workers": plan.workers if parallel else max(1, direct_threads),
         "gmres_reused_points": reused,
         "krylov_rank": krylov_rank,
         "anchor_frequencies_hz": anchors_used,
@@ -8159,23 +8183,22 @@ def solve_gnd_return_noise_scan(
 
     local_returns = []
     if balance_passed and (board.traces or board.vias):
-        active_nets = {
-            a.associated_net
-            for a in active_aggs
-            if a.associated_net
-            and a.associated_net != gnd_net
-            and not is_config_or_control_net(a.associated_net)
-            and not _is_dc_supply_rail_net(board, a.associated_net)
-        }
-        high_speed = board_high_speed_nets(
-            board, {item.net for group in (board.traces, board.vias) for item in group}
-        )
-        geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
-        selected = geometry.crossings[:12]
+        if tracker is not None:
+            tracker.update_subprogress("gnd_scan_full", 0.4, "检查跨分割与换层回流路径")
         # Local 1 A probes are independent of the driver/supply ports used for Z21.
-        # Never evaluate high-speed return crossings at DC or 10 kHz capacitive tail unless requested.
         geometry = return_geometry
         if geometry is None:
+            active_nets = {
+                a.associated_net
+                for a in active_aggs
+                if a.associated_net
+                and a.associated_net != gnd_net
+                and not is_config_or_control_net(a.associated_net)
+                and not _is_dc_supply_rail_net(board, a.associated_net)
+            }
+            high_speed = board_high_speed_nets(
+                board, {item.net for group in (board.traces, board.vias) for item in group}
+            )
             geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
         elif frequencies_hz[-1] >= 1.0e6:
@@ -8184,6 +8207,10 @@ def solve_gnd_return_noise_scan(
             local_freq = min(ac_fs, key=lambda f: abs(f - target_lf))
         else:
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
+        selected = geometry.crossings[:12]
+        check_solver_cancelled()
+        if tracker is not None:
+            tracker.update_subprogress("gnd_scan_full", 0.85, "核对局部回流阻抗")
         local = evaluate_crossings(board, selected, local_freq, cfg=cfg, mesh=mesh, gnd=gnd_net)
         local_returns = [
             dict(
@@ -8379,8 +8406,10 @@ def _parse_decap_dict(raw: Mapping[str, Any], idx: int) -> DecapElement:
     )
 
 
-def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
-    """Parse a JSON/dict payload into a validated :class:`GndReturnScanConfig`."""
+def parse_gnd_scan_config(
+    raw: Mapping[str, Any] | None, *, strict_bounds: bool = False
+) -> GndReturnScanConfig:
+    """Parse a sweep config. Strict request callers reject values outside the scan bounds."""
     budget = current_performance_budget()
     if not raw:
         if budget is not None:
@@ -8394,7 +8423,18 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
     if f_max is None and raw.get("f_max_mhz") is not None:
         f_max = float(raw["f_max_mhz"]) * 1.0e6
 
+    f_min_hz = float(f_min if f_min is not None else 1.0e4)
+    f_max_hz = float(f_max if f_max is not None else 3.0e8)
     dx_val = float(raw.get("dx_mm", 1.5))
+    if strict_bounds:
+        if not GND_SCAN_MIN_HZ <= f_min_hz <= GND_SCAN_MAX_HZ:
+            raise ValueError("f_min_hz must be between 1e-12 Hz and 1 GHz.")
+        if not GND_SCAN_MIN_HZ <= f_max_hz <= GND_SCAN_MAX_HZ:
+            raise ValueError("f_max_hz must be between 1e-12 Hz and 1 GHz.")
+        if f_max_hz <= f_min_hz:
+            raise ValueError("f_max_hz must be greater than f_min_hz.")
+        if not GND_SCAN_MIN_DX_MM <= dx_val <= GND_SCAN_MAX_DX_MM:
+            raise ValueError("dx_mm must be between 0.1 mm and 5 mm.")
     max_cells_cap = max(30_000, int(budget.max_ac_cells)) if budget is not None else 30_000
     raw_max_cells = raw.get("max_ac_cells")
     if raw_max_cells is None:
@@ -8466,11 +8506,11 @@ def parse_gnd_scan_config(raw: Mapping[str, Any] | None) -> GndReturnScanConfig:
 
     return GndReturnScanConfig(
         gnd_net=gnd_net,
-        f_min_hz=max(1e-12, float(f_min if f_min is not None else 1.0e4)),
-        f_max_hz=min(1.0e9, max(1e-12, float(f_max if f_max is not None else 3.0e8))),
+        f_min_hz=max(GND_SCAN_MIN_HZ, f_min_hz),
+        f_max_hz=min(GND_SCAN_MAX_HZ, max(GND_SCAN_MIN_HZ, f_max_hz)),
         n_points=min(81, max(7, int(raw.get("n_points", 33)))),
         include_dc=bool(raw.get("include_dc", True)),
-        dx_mm=min(5.0, max(0.1, dx_val)),
+        dx_mm=min(GND_SCAN_MAX_DX_MM, max(GND_SCAN_MIN_DX_MM, dx_val)),
         ambient_temp_c=float(raw.get("ambient_temp_c", 25.0)),
         include_skin_effect=bool(raw.get("include_skin_effect", True)),
         include_inductance=bool(raw.get("include_inductance", True)),

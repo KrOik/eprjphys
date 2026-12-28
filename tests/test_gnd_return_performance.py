@@ -10,7 +10,70 @@ from shapely.geometry import box
 
 from eprjphys.solvers import return_geometry as geometry
 from eprjphys.solvers.gnd_return import _ViaTransfer
-from eprjphys.solvers.return_linear import ReturnPattern
+from eprjphys.solvers.return_linear import KrylovSweep, ReturnPattern
+
+
+def test_exhausted_projection_releases_inactive_factors(monkeypatch):
+    # A capacitive island needs multiple expansion points. Force misses
+    # without tying the test to a particular solver's roundoff.
+    pattern = ReturnPattern(
+        4, np.array([0, 2, 1]), np.array([1, 3, 2]),
+        np.array([True, False, False, False]), 2, [True],
+    )
+    sweep = KrylovSweep(pattern)
+    monkeypatch.setattr(sweep, "_extend", lambda _: False)
+    rhs = np.array([[0], [1], [0], [-1]], complex)
+    for f in range(1, 9):
+        weights = np.array([1, 2, 1j * f])
+        matrix = pattern.assemble(weights)
+        voltage, _, residual = sweep.solve(matrix, rhs, weights, f)
+        assert residual < 1e-9
+        assert np.all(np.isfinite(voltage))
+        if f == 3:
+            assert len(sweep._shifts) == 3
+    assert sweep.direct_only and not sweep._shifts
+    assert sweep.basis is None and sweep.seed is not None
+
+
+def test_direct_batches_preserve_dc_order_and_short_refinements(monkeypatch):
+    from eprjphys.solvers import gnd_return as gnd
+
+    seen = []
+    monkeypatch.setattr(gnd, "_frequency_point", lambda state, f, sweep: f * 2)
+    for batch in ([0, 1, 2, 3, 4], [1.3, 1.6]):
+        points = gnd._ordered_sweep(None, batch, None, seen.append, direct_threads=3)
+        assert list(points) == [(f, f * 2) for f in batch]
+    assert seen == [0, 1, 2, 3, 4, 1.3, 1.6]
+
+
+def test_one_geometry_scan_per_sweep_and_no_rescan_of_supplied_report(monkeypatch):
+    from test_field_studies import board_case, scan_config
+    from eprjphys.solvers import gnd_return as gnd
+
+    board = board_case()
+    reports = []
+    probes = []
+
+    def inspect_routes(board, nets):
+        reports.append(SimpleNamespace(crossings=[]))
+        return reports[-1]
+
+    def probe(board, selected, freq, **kwargs):
+        probes.append(selected)
+        return [{"status": "unavailable"} for _ in selected]
+
+    monkeypatch.setattr(gnd, "scan_return_geometry", inspect_routes)
+    monkeypatch.setattr(gnd, "evaluate_crossings", probe)
+    gnd.solve_gnd_return_noise_scan(board, scan_config())
+    assert len(reports) == 1
+    crossings = [
+        SimpleNamespace(net=f"CLK{i}", kind=SimpleNamespace(value="split"), layer="Top")
+        for i in range(14)
+    ]
+    cached = SimpleNamespace(crossings=crossings)
+    gnd.solve_gnd_return_noise_scan(board, scan_config(), return_geometry=cached)
+    assert len(reports) == 1
+    assert probes == [[], crossings[:12]]
 
 
 @pytest.mark.parametrize("grounded", [True, False])
