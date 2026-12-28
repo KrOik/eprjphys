@@ -95,7 +95,7 @@ def _pour_edges(row):
     return {**{k: v for k, v in row.items() if k not in {"id", "points"}}, "edges": edges}
 
 
-def _engineering_fingerprint(snapshot: dict) -> str:
+def _engineering_fingerprint(snapshot: dict, *, confirmed_rebuild: bool = False) -> str:
     """Hash canonical engineering content while ignoring volatile record-count churn."""
     meta = snapshot.get("board_meta") or {}
     stable_meta = {
@@ -115,9 +115,14 @@ def _engineering_fingerprint(snapshot: dict) -> str:
     }
     geometry = snapshot.get("geometry")
     if isinstance(geometry, dict) and geometry.get("pours"):
-        geometry = {**geometry, "pours": sorted(
-            (_pour_edges(row) for row in geometry["pours"]), key=canonical_json
-        )}
+        pours = sorted((_pour_edges(row) for row in geometry["pours"]), key=canonical_json)
+        if confirmed_rebuild and stable_meta["pour_count"] == len(pours):
+            # The archive de-duplicates identical point sequences. Rotating a rebuilt
+            # fill can leave the same ring represented by both declaration and fill.
+            # Collapse only exact matches after native records and approval agree.
+            pours = [row for i, row in enumerate(pours) if i == 0 or row != pours[i - 1]]
+            stable_meta["pour_count"] = len(pours)
+        geometry = {**geometry, "pours": pours}
     payload = {
         "board_meta": stable_meta,
         "stackup": snapshot.get("stackup"),
@@ -129,7 +134,8 @@ def _engineering_fingerprint(snapshot: dict) -> str:
 
 
 def _canonical_matches_target(
-    repo, board, data, fence, *, transaction_id: str | None = None, verified_source=False
+    repo, board, data, fence, *, transaction_id: str | None = None, verified_source=False,
+    confirmed_rebuild: bool = False,
 ):
     """Accept post-restore re-exports whose canonical board snapshot matches target."""
     head_id = repo._try_resolve_head()
@@ -176,7 +182,9 @@ def _canonical_matches_target(
                     from_snap = repo.load_snapshot(reverts_id)
                     if _engineering_fingerprint(from_snap) == _engineering_fingerprint(target_snap):
                         return False
-        return _engineering_fingerprint(snap) == _engineering_fingerprint(target_snap)
+        return _engineering_fingerprint(snap, confirmed_rebuild=confirmed_rebuild) == (
+            _engineering_fingerprint(target_snap, confirmed_rebuild=confirmed_rebuild)
+        )
     except Exception:
         return False
 
@@ -276,7 +284,8 @@ def guard_upload(
             + _record_differences(target_source, incoming)
         )
     if not _canonical_matches_target(
-        repo, board, data, fence, transaction_id=transaction_id, verified_source=native_match
+        repo, board, data, fence, transaction_id=transaction_id, verified_source=native_match,
+        confirmed_rebuild=rebuilt and native_match,
     ):
         raise ValueError(
             "EDITOR_SYNC_PENDING: reopen or restore the target revision before syncing"

@@ -364,6 +364,27 @@ def test_native_export_matches_pinned_rules_and_rebuilt_copper():
     assert fingerprint(ring) != fingerprint(ring, "VCC")
 
 
+def test_rebuilt_pour_dedup_requires_confirmation_and_identical_copper():
+    from eprjphys.vcs.lifecycle import _engineering_fingerprint
+
+    ring = [[0, 0], [1, 0], [1, 2], [0, 2]]
+    region = dict(id="r", points=ring, net="GND", layer="Bottom")
+    fill = dict(region, id="f", points=ring[2:] + ring[:2])
+
+    def fingerprint(*rows, confirmed=False):
+        snapshot = dict(board_meta=dict(pour_count=len(rows)), geometry=dict(pours=list(rows)))
+        return _engineering_fingerprint(snapshot, confirmed_rebuild=confirmed)
+
+    target = fingerprint(region)
+    assert fingerprint(region, fill) != target
+    assert fingerprint(region, fill, confirmed=True) == target
+    for change in (
+        dict(net="VCC"), dict(layer="Top"), dict(holes=[ring]),
+        dict(points=[*ring[:-1], [0, 2.001]]),
+    ):
+        assert fingerprint(region, fill | change, confirmed=True) != target
+
+
 def test_confirmed_copper_rebuild_survives_refresh_without_dirty_snapshot(tmp_path):
     from eprjphys.vcs.lifecycle import (
         editor_source_changed,
