@@ -2,11 +2,11 @@
   const AboutExport3DCatalog = (() => {
     const DEFAULT_FORMAT = 'step';
     const FORMATS = [
-      { id: 'step', source: 'step', label: 'STEP 装配体 (.step)', mime: 'application/step' },
-      { id: 'stp', source: 'step', label: 'STEP 装配体 (.stp)', mime: 'application/step' },
-      { id: 'obj', source: 'obj', label: 'OBJ 原生文件 / 材质包', mime: 'model/obj' },
-      { id: 'stl', source: 'obj', label: 'STL · 从 OBJ 转换', mime: 'model/stl' },
-      { id: '3mf', source: 'obj', label: '3MF · 从 OBJ 转换', mime: 'model/3mf' },
+      { id: 'step', source: 'step', label: 'STEP (.step)', mime: 'application/step' },
+      { id: 'stp', source: 'step', label: 'STEP (.stp)', mime: 'application/step' },
+      { id: 'obj', source: 'obj', label: 'OBJ / ZIP', mime: 'model/obj' },
+      { id: 'stl', source: 'obj', label: 'STL', mime: 'model/stl' },
+      { id: '3mf', source: 'obj', label: '3MF', mime: 'model/3mf' },
     ];
     const FORMAT_MAP = new Map(FORMATS.map(f => [f.id, f]));
 

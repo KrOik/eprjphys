@@ -489,9 +489,12 @@ interface PanelTags {
   "engineWheelGuide": "div";
   "engineWheelStep": "span";
   "engineWheelText": "code";
+  "export3dBoardOnly": "input";
   "export3dFile": "input";
   "export3dFormatSelect": "select";
+  "export3dInventory": "details";
   "export3dLarge": "input";
+  "export3dQuick": "input";
   "export3dUnits": "input";
   "export3dVias": "input";
   "fileInput": "input";

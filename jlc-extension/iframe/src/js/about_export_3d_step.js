@@ -1,5 +1,5 @@
   // STEP Part 21 structural audit. This does not evaluate NURBS or CAD tolerances.
-  const AboutExport3DStep = (() => {
+  function createAboutExport3DStep(AboutExport3DIO) {
     const invalid = 'STEP 内容不完整或结构错误，请重新导出装配体。';
     const tooComplex = 'STEP 拓扑超过面板检查容量，请使用机械 CAD 检查。';
 
@@ -316,6 +316,7 @@
       }
       return {
         solidCount: solids.size, shellCount: shells.size, faceCount: topology.faces.size, unchecked,
+        openShells, unknownUnit: !millimeters || unsupportedUnit,
         occurrenceCount: occurrences, placedSolidCount: placed, cylinderCount: cylinders.length, matchedDrills, names, warnings,
         summary: solids.size + ' 个实体定义 · ' + shells.size + ' 个闭壳 · ' + occurrences + ' 条装配关系' +
           (placed == null ? '' : ' · 展开后 ' + placed + ' 个实体'),
@@ -323,4 +324,5 @@
     }
 
     return { inspect };
-  })();
+  }
+  const AboutExport3DStep = createAboutExport3DStep(AboutExport3DIO);

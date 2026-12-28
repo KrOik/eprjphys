@@ -1,5 +1,5 @@
   // ===== About Workbench: Shared 2D/3D Geometry, Escaping, ZIP & Download Utilities =====
-  const AboutGeometryUtils = (() => {
+  function createAboutGeometryUtils() {
     let CRC32_TABLE = null;
     let UTF8_ENCODER = null;
 
@@ -302,18 +302,22 @@
       return arr;
     }
 
-    function buildStoreZip(entries) {
+    // Plain entries are stored. A streamed entry supplies its original CRC and
+    // size and the chunks to copy directly into the final ZIP allocation.
+    function buildZip(entries) {
       const localChunks = [];
       const centralChunks = [];
       let localOffset = 0;
 
       for (let i = 0; i < entries.length; i += 1) {
         const nameBytes = encodeUtf8(entries[i].name);
-        const dataBytes = entries[i].data instanceof Uint8Array
-          ? entries[i].data
-          : encodeUtf8(entries[i].data);
-        const crc = crc32Bytes(dataBytes);
-        const size = dataBytes.length;
+        const { data, packed } = entries[i];
+        const chunks = packed?.chunks || [data instanceof Uint8Array ? data : encodeUtf8(data)];
+        const method = packed?.method || 0;
+        const crc = packed ? packed.crc : crc32Bytes(chunks[0]);
+        const size = packed ? packed.size : chunks[0].length;
+        let storedSize = 0;
+        for (const chunk of chunks) storedSize += chunk.length;
 
         const lh = new ArrayBuffer(30 + nameBytes.length);
         const lhv = new DataView(lh);
@@ -321,17 +325,18 @@
         lhv.setUint32(0, 0x04034b50, true);
         lhv.setUint16(4, 20, true);
         lhv.setUint16(6, 0x0800, true);
-        lhv.setUint16(8, 0, true);
+        lhv.setUint16(8, method, true);
         lhv.setUint16(10, 0, true);
         lhv.setUint16(12, 0x5999, true);
         lhv.setUint32(14, crc, true);
-        lhv.setUint32(18, size, true);
+        lhv.setUint32(18, storedSize, true);
         lhv.setUint32(22, size, true);
         lhv.setUint16(26, nameBytes.length, true);
         lhv.setUint16(28, 0, true);
         lhb.set(nameBytes, 30);
 
-        localChunks.push(lhb, dataBytes);
+        localChunks.push(lhb);
+        for (const chunk of chunks) localChunks.push(chunk);
 
         const ch = new ArrayBuffer(46 + nameBytes.length);
         const chv = new DataView(ch);
@@ -340,11 +345,11 @@
         chv.setUint16(4, 20, true);
         chv.setUint16(6, 20, true);
         chv.setUint16(8, 0x0800, true);
-        chv.setUint16(10, 0, true);
+        chv.setUint16(10, method, true);
         chv.setUint16(12, 0, true);
         chv.setUint16(14, 0x5999, true);
         chv.setUint32(16, crc, true);
-        chv.setUint32(20, size, true);
+        chv.setUint32(20, storedSize, true);
         chv.setUint32(24, size, true);
         chv.setUint16(28, nameBytes.length, true);
         chv.setUint16(30, 0, true);
@@ -356,7 +361,7 @@
         chb.set(nameBytes, 46);
         centralChunks.push(chb);
 
-        localOffset += lhb.length + size;
+        localOffset += lhb.length + storedSize;
       }
 
       let centralSize = 0;
@@ -435,7 +440,9 @@
       mergeHolesIntoPolygon2D: mergeHolesIntoPolygon2D,
       crc32Bytes: crc32Bytes,
       encodeUtf8: encodeUtf8,
-      buildStoreZip: buildStoreZip,
+      buildZip: buildZip,
+      buildStoreZip: buildZip,
       triggerBrowserDownload: triggerBrowserDownload,
     };
-  })();
+  }
+  const AboutGeometryUtils = createAboutGeometryUtils();

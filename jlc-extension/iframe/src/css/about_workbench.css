@@ -289,7 +289,11 @@ dialog.jlc-rules-backdrop > .eds-dialog-banner { width: min(760px, 100%); }
   font-size: var(--fs-meta);
 }
 #export3dModal #export3dBoardTag { margin-left: auto; }
-#export3dModal #export3dMeshMeta { flex: 1 1 135px; }
+#export3dModal #export3dMeshMeta {
+  flex: 1 1 max-content;
+  color: var(--verdict-warn-fg);
+  font-weight: var(--fw-strong);
+}
 #export3dModal .btn.active {
   background: var(--accent-subtle);
   color: var(--accent-fg);
@@ -305,6 +309,7 @@ dialog.jlc-rules-backdrop > .eds-dialog-banner { width: min(760px, 100%); }
   overflow-wrap: anywhere;
 }
 #export3dModal #export3dFormatSelect { min-width: 168px; max-width: 100%; }
+#export3dModal #export3dJlcDesc.is-warn { color: var(--verdict-warn-fg); }
 #export3dModal .export3d-config label { display: inline-flex; align-items: center; gap: var(--sp-1); }
 #export3dModal #export3dJlcDesc {
   margin-top: var(--sp-2);
@@ -314,17 +319,29 @@ dialog.jlc-rules-backdrop > .eds-dialog-banner { width: min(760px, 100%); }
 #export3dModal #export3dLargeLabel { color: var(--verdict-warn-fg); margin-top: var(--sp-2); }
 #export3dModal #export3dInspection { border-left: 3px solid var(--accent); }
 #export3dModal .export3d-report { font-weight: var(--fw-strong); }
-#export3dModal #export3dQualityNotes:not(:empty) {
-  color: var(--verdict-warn-fg);
-  margin-top: var(--sp-1);
+#export3dModal #export3dStats {
+  color: var(--text-secondary);
   font-size: var(--fs-meta);
+  margin-top: var(--sp-1);
 }
 #export3dModal .export3d-status.is-warn {
   border-color: var(--verdict-warn-border);
   background: var(--verdict-warn-bg);
   color: var(--verdict-warn-fg);
 }
-#export3dModal #export3dBoundBadge { margin-right: auto; font-weight: var(--fw-strong); }
+#export3dModal #export3dInventory summary {
+  cursor: pointer;
+  font-weight: var(--fw-strong);
+  padding: var(--sp-1) 0;
+}
+#export3dModal #export3dInventory[open] summary { margin-bottom: var(--sp-2); }
+#export3dModal #export3dBoundBadge {
+  display: inline-block;
+  margin-left: var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  font-weight: normal;
+}
 #export3dModal .export3d-table-wrap {
   margin-top: var(--sp-2);
   max-height: min(210px, 34vh);

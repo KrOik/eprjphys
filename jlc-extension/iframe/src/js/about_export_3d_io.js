@@ -1,10 +1,10 @@
   // Read the host's exact payload. Never unpack archive paths on disk.
-  const AboutExport3DIO = (() => {
+  function createAboutExport3DIO(AboutGeometryUtils) {
     const LIMIT = 512 * 1024 * 1024;
     const tooLarge = '文件超出面板的 512 MiB 读取上限，请使用机械 CAD 独立检查。';
     const invalidZip = '原生压缩包的目录、文件长度或校验值异常，请重新导出。';
 
-    async function asBlob(raw) {
+    async function asBlob(raw, check) {
       if (raw == null) throw new Error('嘉立创未返回 3D 文件。请查看导出提示并检查模型是否加载完成。');
       if (typeof raw.slice === 'function' && typeof raw.arrayBuffer === 'function' && typeof raw.size === 'number') {
         return raw;
@@ -15,12 +15,31 @@
       if (typeof raw === 'object') raw = raw.objText || raw.text || raw.obj_zip_base64 || raw.fileBase64 || raw.base64;
       if (typeof raw !== 'string' || !raw.trim()) throw new Error('未读取到有效的 3D 文件内容。');
       if (/^\s*ISO-10303-21\s*;/i.test(raw) || /(?:^|\n)\s*v\s+[-+.\d]/.test(raw)) return new Blob([raw]);
-      try {
-        const bin = atob(raw.replace(/^data:[^,]*;base64,/, ''));
-        return new Blob([Uint8Array.from(bin, c => c.charCodeAt(0))]);
-      } catch (_e) {
-        throw new Error('无法读取原生模型。请在嘉立创中重新导出 STEP 或 OBJ。');
+      // Some host bridges serialize files as base64. Avoid a full-size binary
+      // string and a transient array of JS numbers on the panel thread.
+      const encoded = raw.replace(/^data:[^,]*;base64,/, '').replace(/[ \t\n\f\r]/g, '');
+      if (encoded.length > 4 * Math.ceil(LIMIT / 3)) throw new Error(tooLarge);
+      const parts = [], size = 256 * 1024;
+      let last = Date.now();
+      for (let start = 0; start < encoded.length; start += size) {
+        check();
+        const part = encoded.slice(start, start + size);
+        let bin;
+        try {
+          if (start + size < encoded.length && part.includes('=')) throw new Error('padding');
+          bin = atob(part);
+        } catch (_e) {
+          throw new Error('无法读取原生模型。请在嘉立创中重新导出 STEP 或 OBJ。');
+        }
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        parts.push(new Blob([bytes]));
+        if (Date.now() - last >= 12) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          last = Date.now();
+        }
       }
+      return new Blob(parts);
     }
 
     async function read(blob, start, len) {
@@ -28,7 +47,7 @@
       return new DataView(await blob.slice(start, start + len).arrayBuffer());
     }
 
-    async function zipEntries(blob) {
+    async function zipEntries(blob, check) {
       const n = Math.min(blob.size, 65557);
       const tail = await read(blob, blob.size - n, n);
       let end = n - 22;
@@ -46,6 +65,7 @@
       const names = new Set();
       let position = 0, total = 0;
       for (let j = 0; j < count; j++) {
+        check();
         if (position + 46 > cdSize || cd.getUint32(position, true) !== 0x02014b50) throw new Error(invalidZip);
         const u16 = i => cd.getUint16(position + i, true);
         const u32 = i => cd.getUint32(position + i, true);
@@ -84,7 +104,7 @@
         if (used > entry.size) throw new Error(invalidZip);
         if (entry.crc != null) crc = AboutGeometryUtils.crc32Bytes(bytes, crc);
         if (onText) onText(decoder.decode(bytes, { stream: true }));
-        if (Date.now() - lastTick > 32) {
+        if (Date.now() - lastTick >= 12) {
           await new Promise(resolve => setTimeout(resolve, 0));
           lastTick = Date.now();
         }
@@ -112,15 +132,17 @@
       if (used !== entry.size || (entry.crc != null && crc !== entry.crc)) throw new Error(invalidZip);
     }
 
-    async function identify(raw, expected) {
-      const blob = await asBlob(raw);
+    async function identify(raw, expected, check = () => {}) {
+      check();
+      const blob = await asBlob(raw, check);
+      check();
       if (!blob.size) throw new Error('返回的 3D 文件为空，已停止导出。');
       if (!Number.isSafeInteger(blob.size) || blob.size > LIMIT) throw new Error(tooLarge);
       const prefix = new Uint8Array(await blob.slice(0, 2048).arrayBuffer());
       const zip = prefix[0] === 80 && prefix[1] === 75;
       let entries, source;
       if (zip) {
-        entries = await zipEntries(blob);
+        entries = await zipEntries(blob, check);
         const step = entries.filter(e => /\.st(?:e)?p$/i.test(e.name));
         const obj = entries.filter(e => /\.obj$/i.test(e.name));
         if (step.length > 1 || (step.length && obj.length)) {
@@ -137,4 +159,5 @@
     }
 
     return { identify, consume };
-  })();
+  }
+  const AboutExport3DIO = createAboutExport3DIO(AboutGeometryUtils);

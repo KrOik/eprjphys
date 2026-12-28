@@ -12,10 +12,10 @@ const platform = [
   'HTMLButtonElement', 'HTMLElement', 'HTMLInputElement', 'HTMLSelectElement',
   'HTMLTableRowElement', 'HTMLTextAreaElement', 'Image', 'IntersectionObserver',
   'KeyboardEvent', 'MutationObserver', 'Node', 'Option', 'Path2D', 'ResizeObserver',
-  'TextDecoder', 'TextEncoder', 'URL', 'URLSearchParams', 'atob', 'btoa',
+  'TextDecoder', 'TextEncoder', 'URL', 'URLSearchParams', 'Worker', 'atob', 'btoa',
   'cancelAnimationFrame', 'clearInterval', 'clearTimeout', 'console', 'crypto',
   'document', 'fetch', 'getComputedStyle', 'innerHeight', 'innerWidth',
-  'localStorage', 'matchMedia', 'navigator', 'performance', 'requestAnimationFrame',
+  'localStorage', 'matchMedia', 'navigator', 'performance', 'queueMicrotask', 'requestAnimationFrame',
   'requestIdleCallback', 'sessionStorage', 'setInterval', 'setTimeout', 'structuredClone',
   'window', 'eda', 'EDSStore', 'Integrity', 'Buffer', 'process', 'require', 'module',
 ];
