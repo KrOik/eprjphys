@@ -687,7 +687,10 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     if "joint_synthesis" in data:
         return _preview_joint(entry, data)
     t0 = time.perf_counter()
-    cfg = parse_gnd_scan_config(data)
+    try:
+        cfg = parse_gnd_scan_config(data, strict_bounds=True)
+    except (TypeError, OverflowError, ValueError) as exc:
+        raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
     board = _study_board(entry)
     origins = return_inputs(board, entry.intent, entry.intent_source, data, cfg)
     conditions = dict(dx_mm=cfg.dx_mm, ambient_temp_c=cfg.ambient_temp_c,

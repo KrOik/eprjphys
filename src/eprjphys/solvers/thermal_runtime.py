@@ -114,6 +114,16 @@ class ThermalCache:
                         self.bytes -= amount
 
 
+def initial_board_rise(model: CachedThermalModel, power_w: float) -> np.ndarray | None:
+    """Estimate only the first boundary iterate. The solver evaluates both
+    board faces and every package at their own local temperatures as usual.
+    """
+    if model.n_grid < 30_000:
+        return None
+    area = model.cell_area_m2 * model.board_area_fraction.sum()
+    return np.full(model.n_total, min(80., power_w / max(28. * area, 1.e-12)))
+
+
 def prolong_temperature(coarse: Thermal25DResult, model: CachedThermalModel):
     """Bilinear interpolation in physical cell-centre coordinates on each layer."""
     if coarse.layer_names != model.layer_names:

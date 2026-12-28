@@ -21,6 +21,7 @@ from eprjphys.solvers.dc_types import (
     CurrentHotspot,
     DcBalance,
     DcIr25DResult,
+    DisconnectedSinksError,
     TerminalSpec,
     _extract_top_hotspots,
 )
@@ -94,7 +95,7 @@ def _trace_via_references(model, adaptive, result, temperatures):
     """Recover the reference of segment-integrated trace losses, using native fine nodes."""
     coarse = adaptive.coarse
     mean_t = float(np.mean(temperatures))
-    node_t = model.mesh.node_values(temperatures)
+    node_t = model.mesh.node_temperatures(temperatures)
 
     def recover(dc, net, *, local):
         parent = net.grid.parent
@@ -650,7 +651,7 @@ class CachedDCIRModel:
                 if ignore_disconnected_sinks:
                     skipped_sinks.append(term.name)
                     continue
-                raise ValueError(
+                raise DisconnectedSinksError(
                     f"Sink terminal {term.name!r} on layer {term.layer!r} is electrically "
                     "disconnected from all voltage sources."
                 )
@@ -662,7 +663,7 @@ class CachedDCIRModel:
             bound.append((term, nodes, weights))
 
         if not active_sink_entries and not allow_empty_sinks:
-            raise ValueError(
+            raise DisconnectedSinksError(
                 "All sink terminals are electrically disconnected from voltage sources."
             )
 
@@ -1366,8 +1367,14 @@ class CachedDCIRModel:
         volume = self.mesh.node_area_mm2 * (self.thicknesses_m[coords[:, 0]] * 1e3)
         moment = []
         throat = np.zeros(self.n_copper)
+        # A split face can include a zero-width endpoint alongside an open
+        # interval. Its flux fraction is zero. Do not turn 0/0 into NaN and
+        # discard the finite density of both adjacent copper pieces.
+        face_density = np.divide(
+            np.abs(flux), area, out=np.zeros_like(flux), where=area > 0
+        )
         for nodes in (u, v):
-            np.maximum.at(throat, nodes, np.abs(flux) / area)
+            np.maximum.at(throat, nodes, face_density)
         for d in (0, 1):
             comp = np.bincount(u, weights=flux * arm_u[:, d], minlength=self.n_copper)
             comp -= np.bincount(v, weights=flux * arm_v[:, d], minlength=self.n_copper)

@@ -71,6 +71,7 @@ class DCPrecheck:
         self, response: Mapping[str, Any] | None, *, coupled: bool = False
     ) -> dict[str, Any]:
         out = {**self.inputs(), "scope": "supply_copper_dc", "signoff": False}
+        out["is_copper_stress"] = self.stress_current_a is not None
         if self.current_purpose != "operating":
             out["trial_label_zh"] = (
                 "1 A 归一化铜路试算"

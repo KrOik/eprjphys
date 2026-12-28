@@ -387,6 +387,7 @@ def _run_loop_ir_if_requested(
     target_net: str,
     *,
     ir_res: DcIr25DResult,
+    ground_result: DcIr25DResult | None = None,
     source_refs: list[str],
     sink_refs: list[str],
     voltage_v: float,
@@ -413,15 +414,7 @@ def _run_loop_ir_if_requested(
         extra["refine_hotspots"] = True
     if roi_dx_mm is not None:
         extra["roi_dx_mm"] = float(roi_dx_mm)
-    resolved_gnd = (
-        gnd_net
-        or (
-            intent.get_rail(target_net).return_gnd_net
-            if (intent is not None and intent.get_rail(target_net) is not None)
-            else None
-        )
-        or _detect_ground_net(board, intent)
-    )
+    resolved_gnd = gnd_net
     primary_loop_err: str | None = None
     if loop_fn is not None:
         try:
@@ -429,7 +422,11 @@ def _run_loop_ir_if_requested(
                 loop_fn,
                 board,
                 target_net,
-                gnd_net=resolved_gnd,
+                gnd_net=gnd_net,
+                intent=intent,
+                _power_result=ir_res,
+                _ground_result=ground_result,
+                ambient_temp_c=ambient_temp_c,
                 source_refs=source_refs,
                 sink_refs=sink_refs,
                 v_source=voltage_v,
@@ -446,11 +443,16 @@ def _run_loop_ir_if_requested(
                 **extra,
             )
         except Exception as exc:
+            if ground_result is not None:
+                raise
             primary_loop_err = str(exc).strip() or type(exc).__name__
 
     # Clean fallback before @solver's solve_loop_ir_from_board merges:
     # solve GND return plane from source_refs' GND pads (0V) to sink_refs' GND pads.
     power_drop_mv = float(ir_res.max_ir_drop_v) * 1.0e3
+    if not resolved_gnd:
+        rail = intent.get_rail(target_net) if intent is not None else None
+        resolved_gnd = (rail and rail.return_gnd_net) or _detect_ground_net(board, intent)
     if not resolved_gnd:
         return {
             "power_net": target_net,
@@ -525,7 +527,8 @@ def _run_loop_ir_if_requested(
         "power_drop_mv": _q0(power_drop_mv, PREC_MV),
         "gnd_bounce_mv": _q0(gnd_bounce_mv, PREC_MV),
         "loop_drop_mv": _q0(loop_drop_mv, PREC_MV),
-        "min_effective_voltage_v": _q0(voltage_v - loop_drop_mv * 1e-3, 5),
+        "min_effective_voltage_v": _q0(voltage_v - math.copysign(loop_drop_mv * 1e-3, voltage_v), 5),
+        "drop_basis": "separate_maxima",
     }
     if primary_loop_err:
         out_loop["degraded_reason"] = primary_loop_err
@@ -919,6 +922,8 @@ def _solve_rail(
     *,
     intent: PowerIntent,
     coupled: bool,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
 ) -> tuple[DcIr25DResult, CoupledElectroThermal25DResult | None, ViaCheckReport]:
     """Run the DC solve, or the coupled electro-thermal solve, for one resolved rail."""
     dc_sig = inspect.signature(solve_dc_ir_from_board).parameters
@@ -966,6 +971,8 @@ def _solve_rail(
         kwargs["roi_dx_mm"] = float(settings.roi_dx_mm)
 
     if coupled:
+        if include_loop_gnd:
+            kwargs.update(include_loop_gnd=True, gnd_net=gnd_net)
         takes_powers = "device_powers" in accepted
         kwargs["ambient_temp_c"] = settings.ambient_temp_c
         kwargs["heat_sources"] = (
@@ -1095,12 +1102,7 @@ def run_board_analysis(
     )
     if device_thermal_overrides:
         resolved_intent = apply_device_thermal_overrides(resolved_intent, device_thermal_overrides)
-    has_explicit_thermal_env = (
-        getattr(resolved_intent, "thermal_env", None) is not None
-        or thermal_env is not None
-        or convection is not None
-        or airflow_m_per_s is not None
-    )
+    # Use the same natural convection default as the full-board thermal study.
     eff_thermal_env = (
         resolve_effective_thermal_env(
             resolved_intent,
@@ -1108,7 +1110,7 @@ def run_board_analysis(
             convection=convection,
             airflow_m_per_s=airflow_m_per_s,
         )
-        if coupled and has_explicit_thermal_env
+        if coupled
         else None
     )
     requested_temp = ambient_temp_c
@@ -1225,7 +1227,8 @@ def run_board_analysis(
 
     # 3. Solve: the rail itself, then the optional return-path, loop and ROI studies.
     ir_res, coupled_res, via_rep = _solve_rail(
-        board, load, settings, intent=resolved_intent, coupled=coupled
+        board, load, settings, intent=resolved_intent, coupled=coupled,
+        include_loop_gnd=include_loop_gnd, gnd_net=gnd_net,
     )
     rp_rep = None if skip_return_path else scan_board_return_paths(board)
     loop_res = None
@@ -1240,7 +1243,8 @@ def run_board_analysis(
             current_a=load.current_a,
             dx_mm=dx_mm,
             ambient_temp_c=ambient_temp_c,
-            gnd_net=gnd_net,
+            gnd_net=getattr(coupled_res, "return_net", None) or gnd_net,
+            ground_result=getattr(coupled_res, "ground_ir_result", None),
             intent=resolved_intent,
             sink_currents=load.sink_currents or None,
             sink_weights=load.sink_weights or None,

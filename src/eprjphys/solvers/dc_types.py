@@ -9,6 +9,10 @@ from typing import Any, Literal
 import numpy as np
 
 
+class DisconnectedSinksError(ValueError):
+    """Current terminals have no path to a voltage source in the copper graph."""
+
+
 @dataclass(frozen=True, slots=True)
 class TerminalSpec:
     """Voltage source (Dirichlet) or current sink (Neumann) boundary terminal."""
@@ -116,6 +120,8 @@ class DcIr25DResult:
     # Voltage of every copper node (cut-cell pieces included), same sign as voltage_v.
     node_voltage_v: np.ndarray | None = None
     contact_calibration: dict[str, Any] | None = None
+    # Fragment share of the heat raster, excluding barrel heat outside copper.
+    node_joule_power_w: np.ndarray | None = None
 
     def layer_voltage(self, layer: str) -> np.ndarray:
         return self.voltage_v[self.layer_names.index(layer)]

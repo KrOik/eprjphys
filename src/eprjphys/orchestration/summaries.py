@@ -165,11 +165,20 @@ def bundle_to_compact_dict(
             sort_key=thermal_hotspot_sort_key,
         )
         et_block: dict[str, Any] = {
+            "thermal_scope": "board_with_devices" if cr.device_power_w > 0 else "copper_joule_only",
+            "status": "converged" if cr.converged else "unconverged",
             "thermal_basis": bundle.precheck.get("thermal_basis"),
             "trial_label_zh": bundle.precheck.get("trial_label_zh"),
             "converged": cr.converged,
             "boundary_converged": cr.thermal_result.boundary_converged,
             "heat_balance_error_uw": cr.thermal_result.heat_balance_error_w * 1e6,
+            "supply_joule_power_w": cr.final_ir_result.joule_power_w,
+            "ground_joule_power_w": cr.thermal_result.ground_joule_power_w,
+            "joule_power_w": cr.joule_power_w,
+            "device_power_w": cr.device_power_w,
+            "total_thermal_power_w": cr.total_power_w,
+            "ambient_heat_w": cr.thermal_result.ambient_heat_w,
+            "clamp_heat_w": sum(cr.thermal_result.clamp_heat_w),
             "thermal_runaway_risk": cr.thermal_runaway_risk,
             "iterations": cr.iterations,
             "ambient_temp_c": quantize_float(cr.ambient_temp_c, PREC_TEMP_C),
@@ -186,6 +195,15 @@ def bundle_to_compact_dict(
                 for h in kept_th
             ],
         }
+        if cr.device_power_w <= 0:
+            et_block["thermal_scope_note_zh"] = (
+                "当前未注入器件自身耗散功率，温度仅反映本电源轨铜箔焦耳热温升，"
+                "不代表芯片实际工作板温或结温。"
+            )
+        if not cr.converged:
+            et_block["warning_zh"] = (
+                "电热耦合未收敛，温度和压降仅为迭代值，不能用作稳态结果或通过判据。"
+            )
         if th_omitted > 0:
             et_block["top_thermal_hotspots_omitted"] = th_omitted
         dev_results = getattr(cr.thermal_result, "device_results", None) or []

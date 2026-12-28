@@ -481,6 +481,9 @@ class Thermal25DResult:
     # The primary node drives electrical feedback. On split foil the
     # hottest fragment in each cell is tracked separately for the heatmap.
     peak_map_c: np.ndarray | None = None
+    ground_joule_power_w: float = 0.0
+    return_net: str | None = None
+    return_notes: tuple[str, ...] = ()
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -496,6 +499,7 @@ class ElectroThermalIteration:
     max_delta_t_c: float
     joule_power_w: float
     max_ir_drop_v: float
+    ground_joule_power_w: float = 0.0
 
 
 @dataclass(slots=True)
@@ -533,6 +537,15 @@ class CoupledElectroThermal25DResult:
     trace: list[ElectroThermalIteration] = field(default_factory=list)
     cold_dc: dict[str, Any] | None = None
     extra_rail_ir_results: dict[str, DcIr25DResult] = field(default_factory=dict)
+    return_net: str | None = None
+
+    @property
+    def ground_ir_result(self) -> DcIr25DResult | None:
+        return self.extra_rail_ir_results.get(self.return_net) if self.return_net else None
+
+    @property
+    def ground_joule_power_w(self) -> float:
+        return self.thermal_result.ground_joule_power_w
 
 
 def linearized_radiation_h(
@@ -1758,11 +1771,7 @@ class _RailFoilCoupling:
         return rail
 
     def trace_temperature(self, grid_c, fragment_c):
-        """The trace via/barrel stamps sample a per-rail parent grid.
-
-        This grid is unambiguous wherever a net has only one active thermal
-        destination. Mixed-destination trace cells are rejected in losses().
-        """
+        """Project temperatures for legacy consumers with a single destination per cell."""
         if fragment_c is None or not len(self.src):
             return grid_c
         out = np.array(grid_c, copy=True)
@@ -1774,6 +1783,11 @@ class _RailFoilCoupling:
         """Partition the same condensed branch quadratic forms as project_edge_power."""
         if not len(self.src):
             return None
+        if ir.node_joule_power_w is not None:
+            return np.bincount(
+                self.sec_idx, weights=ir.node_joule_power_w[self.src],
+                minlength=len(self.model.sec_all_nodes),
+            )
         if ir.solver_used.startswith(("trace_", "schur_")):
             # Refined submodels integrate a different physical operator. Their
             # raster is exact for a cell with one active thermal destination.
@@ -2974,6 +2988,7 @@ class CachedThermalModel:
         _power_scale: float = 1.0,
         _initial_delta_t_full: np.ndarray | None = None,
         _refinement: bool = False,
+        _feedback_update: bool = False,
         _fragment_w: np.ndarray | None = None,
     ) -> Thermal25DResult:
         """Solve steady-state (or single Backward-Euler step) temperature field."""
@@ -3376,6 +3391,10 @@ class CachedThermalModel:
                 nonlinear_bc
                 and self.n_total >= 40_000
                 and (not warm_started or projected or large_steady)
+                # On subsequent electrical updates only losses change. A
+                # loose first solve would force extra boundary iterations
+                # even when the previous solution already meets tolerance.
+                and not _feedback_update
                 and rad_step < n_rad_loops
                 and _cap_over_dt is None
             ):
@@ -4805,6 +4824,8 @@ def solve_coupled_electro_thermal_from_board(
     heat_sources: Sequence[HeatSourceSpec] = (),
     extra_thermal_vias: Sequence[ThermalViaSpec] = (),
     extra_rail_currents_a: Mapping[str, float] | None = None,
+    include_loop_gnd: bool = False,
+    gnd_net: str | None = None,
     include_board_outline: bool = True,
     edge_cooling: bool | None = None,
     include_tht_vias: bool = True,
@@ -5161,6 +5182,20 @@ def solve_coupled_electro_thermal_from_board(
     layer_k_map = _extract_stackup_layer_thermal_k(board, ir_cold.layer_names, eff_mats)
 
     extra_ir_models: dict[str, CachedDCIRModel] = {}
+    return_net = None
+    if include_loop_gnd:
+        from eprjphys.solvers.loop_ir import build_return_model
+
+        path, ground = build_return_model(
+            board, net, ir_cold, gnd_net=gnd_net, intent=intent,
+            sources=sources, sinks=sinks, source_refs=eff_source_refs, sink_refs=eff_sink_refs,
+            v_source=v_source, total_current_a=eff_total_current,
+            sink_currents=eff_sink_currents, sink_weights=eff_sink_weights,
+            default_board_thickness_mm=default_board_thickness_mm,
+            max_grid_cells=max_grid_cells, solver=solver,
+        )
+        return_net = path.net
+        extra_ir_models[return_net] = ground
     extra_rail_specs: dict[str, tuple[list[str], list[str], float, Mapping[str, float] | None, float]] = {}
     if extra_rail_currents_a:
         for sec_net_raw, sec_amps_raw in extra_rail_currents_a.items():
@@ -5176,6 +5211,8 @@ def solve_coupled_electro_thermal_from_board(
                 )
             if sec_amps == 0.0:
                 continue
+            if sec_net == return_net:
+                raise ValueError("The coupled return net must not be counted as an extra rail.")
             s_srcs, s_snks, s_v, s_w = _resolve_secondary_rail_terminals(
                 board, sec_net, eff_source_refs, eff_sink_refs, intent
             )
@@ -5397,11 +5434,8 @@ def solve_coupled_electro_thermal_from_board(
         if step == 1:
             ir_res = ir_cold
         elif ir_model is not None:
-            rail_temp = temp_field
-            if net in fragments and (coupled_roi is not None or contact_calibration is not None):
-                rail_temp = fragments[net].trace_temperature(temp_field, fragment_c)
             ir_res = active_models.get(net, ir_model).solve_with_temperature(
-                temp_c=rail_temp, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+                temp_c=temp_field, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
             )
         else:
             ir_res = solve_dc_ir_from_board(
@@ -5434,7 +5468,12 @@ def solve_coupled_electro_thermal_from_board(
             combined_joule_map_w = ir_res.joule_power_map_w.copy()
             combined_joule_w = float(ir_res.joule_power_w)
             for s_net, s_mod in extra_ir_models.items():
-                s_res = active_models.get(s_net, s_mod).solve_with_temperature(temp_c=temp_field)
+                is_return = s_net == return_net
+                s_res = active_models.get(s_net, s_mod).solve_with_temperature(
+                    temp_c=temp_field,
+                    coupled_roi=coupled_roi if is_return else None,
+                    contact_calibration=contact_calibration if is_return else None,
+                )
                 extra_ir_step[s_net] = s_res
                 combined_joule_map_w += s_res.joule_power_map_w
                 combined_joule_w += float(s_res.joule_power_w)
@@ -5499,6 +5538,7 @@ def solve_coupled_electro_thermal_from_board(
                 step >= 2
                 and last_th is not None
                 and last_th.boundary_converged
+                and not include_loop_gnd
                 and not len(th_model.sec_all_nodes)
                 and th_model.n_grid >= 50_000
                 and not eff_mats.edge_clamps
@@ -5582,6 +5622,10 @@ def solve_coupled_electro_thermal_from_board(
 
         last_ir = ir_res
         last_extra_ir = extra_ir_step
+        if return_net is not None:
+            th_res.ground_joule_power_w = extra_ir_step[return_net].joule_power_w
+            th_res.return_net = return_net
+            th_res.return_notes = tuple(path.notes)
         last_joule_map_w = combined_joule_map_w
         last_joule_w = combined_joule_w
         last_th = th_res
@@ -5602,6 +5646,7 @@ def solve_coupled_electro_thermal_from_board(
                 max_delta_t_c=raw_diff,
                 joule_power_w=combined_joule_w,
                 max_ir_drop_v=ir_res.max_ir_drop_v,
+                ground_joule_power_w=th_res.ground_joule_power_w,
             )
         )
 
@@ -5629,6 +5674,7 @@ def solve_coupled_electro_thermal_from_board(
                 trace=trace,
                 cold_dc=cold_dc,
                 extra_rail_ir_results=extra_ir_step,
+                return_net=return_net,
             )
 
         if raw_diff <= tol_c and th_res.boundary_converged:
@@ -5650,6 +5696,7 @@ def solve_coupled_electro_thermal_from_board(
                 trace=trace,
                 cold_dc=cold_dc,
                 extra_rail_ir_results=extra_ir_step,
+                return_net=return_net,
             )
 
         if step == 1:
@@ -5676,4 +5723,5 @@ def solve_coupled_electro_thermal_from_board(
         trace=trace,
         cold_dc=cold_dc,
         extra_rail_ir_results=last_extra_ir,
+        return_net=return_net,
     )

@@ -41,6 +41,25 @@ def test_feedback_matches_dc_recomputed_at_local_temperature(trial):
     assert result.total_power_w == pytest.approx(0.5 + ir.joule_power_map_w.sum())
 
 
+def test_feedback_reuses_full_thermal_solution_between_electrical_steps(trial, monkeypatch):
+    model = trial[3]
+    solve = model.solve_with_joule
+    starts = []
+
+    def track(**kwargs):
+        seed = kwargs["_initial_delta_t_full"]
+        assert kwargs["_feedback_update"] == bool(starts)
+        if starts:
+            np.testing.assert_array_equal(seed, model._last_delta_t_flat)
+        starts.append(seed)
+        return solve(**kwargs)
+
+    monkeypatch.setattr(model, "solve_with_joule", track)
+    _, _, iterations, converged = thermal_feedback.solve_feedback(*trial)
+    assert converged and len(starts) == iterations >= 2
+    assert starts[0] is None and np.any(starts[1])
+
+
 def test_exhausted_iteration_budget_keeps_matching_losses_and_heat(trial, monkeypatch):
     monkeypatch.setattr(thermal_feedback, "_MAX_ITERATIONS", 1)
     ir, result, iterations, converged = thermal_feedback.solve_feedback(*trial)

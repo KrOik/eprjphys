@@ -60,6 +60,18 @@ def post(tmp_path, monkeypatch):
     study.clear_thermal_study_cache()
 
 
+def test_workspace_pressure_does_not_report_invalid_electrical_inputs(post, monkeypatch):
+    def no_space(*args, **kwargs):
+        raise study._ThermalMemoryLimit("thermal memory preflight")
+
+    monkeypatch.setattr(study, "_check_thermal_workspace", no_space)
+    status, result = post(stage="temperature")
+    assert status == 400
+    assert result["error_code"] == "THERMAL_MEMORY_LIMIT"
+    assert "内存不足" in result["user_message"] and "1 mm" in result["user_message"]
+    assert "电压" not in result["user_message"]
+
+
 def test_http_affinity_and_promotion(post, monkeypatch):
     fields, responses = [], []
     solve = CachedThermalModel.solve_with_joule
