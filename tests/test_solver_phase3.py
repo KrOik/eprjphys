@@ -616,6 +616,79 @@ def test_loop_ir_drop_conservation_and_gnd_split_via_overload() -> None:
     assert summary["loop_drop_mv"] > summary["power_drop_mv"]
 
 
+def test_loop_shared_grid_preserves_operating_point_and_load_drops() -> None:
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    board = _make_4layer_power_gnd_board(choke_gnd=False)
+    grid = CachedDiscretization(board, 0.5, 500_000)
+    args = dict(
+        source_refs=["U1"], sink_refs=["U2", "U3"], v_source=3.3,
+        sink_currents={"U2": 2.0, "U3": 1.0},
+    )
+    direct = solve_loop_ir_from_board(board, "VDD_3V3", **args)
+    shared = solve_loop_ir_from_board(
+        board, "VDD_3V3", discretization=grid, auto_coarsen=True, **args
+    )
+    assert shared.loop_drop_mv == pytest.approx(direct.loop_drop_mv)
+    hot = solve_dc_ir_from_board(board, "VDD_3V3", temp_c=75.0, **args)
+    loop = solve_loop_ir_from_board(
+        board, "VDD_3V3", discretization=grid, auto_coarsen=True, _power_result=hot, **args
+    )
+    assert loop.power_result is hot
+    assert loop.loop_drop_mv > shared.loop_drop_mv
+    assert loop.loop_drop_mv == max(c.loop_drop_mv for c in loop.component_drops)
+    assert sum(c.current_a * c.loop_drop_mv / 1000 for c in loop.component_drops) == pytest.approx(
+        loop.total_loop_joule_power_w
+    )
+
+
+@pytest.mark.parametrize("refine", [False, True])
+def test_coupled_ground_heat_and_per_load_work(refine) -> None:
+    from eprjphys.solvers import CoupledRoiConfig
+
+    board = _make_4layer_power_gnd_board()
+    args = dict(
+        source_refs=["U1"], sink_refs=["U2", "U3"], v_source=3.3,
+        sink_currents={"U2": 2.0, "U3": 1.0}, dx_mm=1.0, dy_mm=1.0,
+    )
+    result = solve_coupled_electro_thermal_from_board(
+        board, "VDD_3V3", **args, include_loop_gnd=True,
+        coupled_roi=CoupledRoiConfig(max_rois=1, factor=2) if refine else None,
+    )
+    ir, ground, th = result.final_ir_result, result.ground_ir_result, result.thermal_result
+    assert result.converged and result.return_net == "GND"
+    assert ground.total_current_a == pytest.approx(3.0)
+    assert result.ground_joule_power_w == ground.joule_power_w > 0
+    assert result.trace[-1].ground_joule_power_w > result.trace[0].ground_joule_power_w
+    assert result.joule_power_w == pytest.approx(ir.joule_power_w + ground.joule_power_w)
+    assert th.total_power_w == pytest.approx(result.joule_power_w)
+    assert th.heat_balance_error_w < 1e-7
+    np.testing.assert_allclose(
+        th.power_map_w, ir.joule_power_map_w + ground.joule_power_map_w, atol=1e-11
+    )
+    if refine:
+        for dc in (ir, ground):
+            assert np.all(dc.node_joule_power_w >= 0)
+            assert 0 < dc.node_joule_power_w.sum() <= dc.joule_power_w + 1e-12
+    loop = solve_loop_ir_from_board(
+        board, "VDD_3V3", **args, _power_result=ir, _ground_result=ground,
+    )
+    assert loop.thermal_feedback and loop.gnd_result is ground
+    work = sum(c.current_a * c.loop_drop_mv / 1000 for c in loop.component_drops)
+    assert work == pytest.approx(th.total_power_w, abs=1e-9)
+
+
+def test_coupled_ground_rejects_missing_and_double_counted_return() -> None:
+    args = dict(
+        board=_make_4layer_power_gnd_board(), net="VDD_3V3", source_refs=["U1"],
+        sink_refs=["U2"], total_current_a=1.0, include_loop_gnd=True,
+    )
+    with pytest.raises(ValueError, match="NO_SUCH_GND"):
+        solve_coupled_electro_thermal_from_board(**args, gnd_net="NO_SUCH_GND")
+    with pytest.raises(ValueError, match="extra rail"):
+        solve_coupled_electro_thermal_from_board(**args, extra_rail_currents_a={"GND": 1.0})
+
+
 def test_loop_ir_auto_detects_pgnd_and_2pin_fallback() -> None:
     board = BoardGeometry(
         name="pgnd_2pin_fallback",

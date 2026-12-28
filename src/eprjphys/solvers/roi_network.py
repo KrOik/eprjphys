@@ -141,6 +141,7 @@ class Network:
         self._extra: list[tuple[np.ndarray, np.ndarray]] = []
         self._extra_owner: list[int] = []
         self._heat_rows: list[int] = []
+        self._heat_nodes: list[int] = []
         self._heat_cols: list[int] = []
         self._heat_weights: list[float] = []
         for idx in grid.vias:
@@ -195,6 +196,13 @@ class Network:
             (self._heat_weights, (self._heat_rows, self._heat_cols)),
             shape=(int(np.prod(grid.shape)), len(self._extra)),
         )
+        # Keep copper fragments distinct even when several share a raster cell.
+        # The last row represents barrel heat on layers without a copper landing.
+        self.node_heat = csr_matrix(
+            (self._heat_weights, (self._heat_nodes, self._heat_cols)),
+            shape=(self.n + 1, len(self._extra)),
+        )
+        self._heat_nodes.clear()
         self._extra.clear()
         self._extra_owner.clear()
         self._heat_rows.clear()
@@ -212,10 +220,17 @@ class Network:
         self._extra_owner.append(owner)
         return i
 
-    def _deposit(self, row, nodes, weights, layers=None):
+    def _deposit(self, row, nodes, weights, layers=None, footprints=None):
         layer, r, c = self.grid.coords[nodes].T
         subs = [layer] if layers is None else layers
         for k in subs:
+            if layers is None:
+                self._heat_nodes.extend(nodes)
+            else:
+                self._heat_nodes.extend(
+                    node if k == z else footprints.get((k, y, x), self.n)
+                    for node, z, y, x in zip(nodes, layer, r, c, strict=True)
+                )
             self._heat_rows.extend(np.ravel_multi_index((k, r, c), self.grid.shape))
             self._heat_cols.extend([row - self.n_plane] * len(nodes))
             self._heat_weights.extend(weights / len(subs))
@@ -309,6 +324,7 @@ class Network:
             )
         self.via_support[idx] = footprint
         self.footprints.append(footprint)
+        landings = {tuple(g.coords[node]): node for ids in nodes for node in ids}
 
         for s in meta.segments:
             start = self.n_plane + len(self._extra)
@@ -316,11 +332,13 @@ class Network:
                 row = self._stamp([walls[s.l_a], walls[s.l_b]], [1.0, -1.0], s.u_cells[0])
                 for layer in (s.l_a, s.l_b):
                     p = projections[layer]
-                    self._deposit(row, p.ids, 0.5 * p.weights, s.traversed_layers)
+                    self._deposit(row, p.ids, 0.5 * p.weights, s.traversed_layers, landings)
             else:
                 for u, v in zip(s.u_cells, s.v_cells, strict=True):
                     row = self._stamp([u, v], [1.0, -1.0], u)
-                    self._deposit(row, np.array([u, v]), np.array([0.5, 0.5]), s.traversed_layers)
+                    self._deposit(
+                        row, np.array([u, v]), np.array([0.5, 0.5]), s.traversed_layers, landings
+                    )
             self.barrels.append(
                 Barrel(idx, s.l_a, s.l_b, slice(start, row + 1), s.r_seg_20c, s.u_cells, s.v_cells)
             )

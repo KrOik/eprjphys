@@ -262,14 +262,21 @@ class CachedDiscretization(BoardDiscretization):
             if coupled and deep_stack:
                 use_cut = False
             elif deep_stack:
-                hole_cnt = sum(
-                    shapely.get_num_interior_rings(part)
-                    for spec in layers
-                    for g in spec.polygons
+                # A small rail can contain hundreds of antipads from unrelated vias.
+                # Bound clipping by this net's geometry and sampled perimeter, not
+                # stack depth alone. Keep the cheap path for board-wide planes.
+                polygons = [
+                    g for spec in layers for g in spec.polygons
                     if isinstance(g, BaseGeometry) and not g.is_empty
-                    for part in shapely.get_parts(g)
+                ]
+                parts = shapely.get_parts(polygons)
+                holes = int(shapely.get_num_interior_rings(parts).sum())
+                primitives = sum(len(s.polygons) + len(s.traces) for s in layers)
+                use_cut = holes < 32 or (
+                    primitives <= 2048
+                    and shapely.get_num_coordinates(parts).sum() <= 100_000
+                    and shapely.length(parts).sum() / pitch <= 16_000
                 )
-                use_cut = hole_cnt < 32
             else:
                 use_cut = True
             return CopperMesh.from_specs(

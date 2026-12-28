@@ -76,7 +76,7 @@ class AdaptiveDC:
         temp_field: np.ndarray,
         top_n: int | None,
     ) -> DcIr25DResult:
-        temp = model.mesh.node_values(temp_field)
+        temp = model.mesh.node_temperatures(temp_field)
         _, sigma = model.mesh._sigma_nodes(temp_field)
         sheet = sigma * model.thicknesses_m[model.copper_coords[:, 0]]
         stage = (

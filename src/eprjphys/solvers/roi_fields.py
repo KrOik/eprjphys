@@ -77,6 +77,7 @@ class _Fields:
     density: np.ndarray
     heat: np.ndarray
     ledger: _Ledger
+    node_heat: np.ndarray
 
 
 def _via(meta, segments, resistance, power, contact):
@@ -194,7 +195,8 @@ def _recover(
     ]
     thickness_mm = 1e3 * model.thicknesses_m[grid.coords[:, 0]]
     density = np.hypot(*components) / (mesh.areas * thickness_mm)
-    return _Fields(v[: net.n].copy(), density, heat, ledger)
+    node_heat = cell_w + (net.node_heat @ power[n:])[:net.n]
+    return _Fields(v[: net.n].copy(), density, heat, ledger, node_heat)
 
 
 def _sink_values(model, ledger):
@@ -241,9 +243,12 @@ def _to_result(
     np.fmax.at(j, tuple(coords.T), fields.density)
     active = np.isfinite(vv)
     nodes = v
+    node_heat = fields.node_heat
     if not local:
         nodes = np.full(model.n_copper, np.nan)
         nodes[grid.parent] = v
+        node_heat = np.zeros(model.n_copper)
+        node_heat[grid.parent] = fields.node_heat
         for idx, meta in enumerate(model.via_meta):
             if idx not in ledger.vias:
                 r = meta.r_nom_20c * (1.0 + CU_ALPHA_20C * (float(np.mean(temp)) - 20.0))
@@ -330,6 +335,7 @@ def _to_result(
         conductance_scale=None if local else model.conductance_scale,
         balance=balance,
         node_voltage_v=nodes,
+        node_joule_power_w=node_heat,
         contact_calibration=calibration,
     )
 
@@ -348,6 +354,7 @@ def _restrict(coarse, coarse_net, local, fine_net, w):
     density = np.zeros(len(ids))
     np.maximum.at(density, inverse, local.density)
     coarse.density[inside] = density
+    coarse.node_heat[inside] += np.bincount(inverse, weights=local.node_heat, minlength=len(ids))
     layers, nr, nc = local.heat.shape
     sy, sx = w.r1 - w.r0, w.c1 - w.c0
     coarse.heat[:, w.r0 : w.r1, w.c0 : w.c1] += local.heat.reshape(

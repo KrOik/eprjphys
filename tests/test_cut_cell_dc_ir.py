@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import math
 
 import numpy as np
@@ -14,7 +13,6 @@ from shapely.ops import unary_union
 from eprjphys.core.intent import PowerIntent, PowerRailIntent
 from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, Pad, StackupLayer
 from eprjphys.pipeline import run_integrity
-from eprjphys.solvers import integrity
 from eprjphys.solvers.analytical import copper_resistivity
 from eprjphys.solvers.dc_ir_core import (
     CachedDCIRModel,
@@ -25,6 +23,7 @@ from eprjphys.solvers.dc_ir_core import (
 )
 from eprjphys.solvers.field_whatif import DcViaStudy
 from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh
+from eprjphys.solvers.pdn_ac import _get_ac_discretization
 from eprjphys.solvers.power_tree import solve_power_tree, tree_entries
 from eprjphys.solvers.thermal_25d import solve_coupled_electro_thermal_from_board
 
@@ -204,7 +203,7 @@ def _relief_board() -> BoardGeometry:
     return board
 
 
-def test_downstream_solvers_on_split_cells(monkeypatch):
+def test_downstream_solvers_on_split_cells():
     board = _relief_board()
     cut_grid = BoardDiscretization(board, 0.5, use_cut_cells=True)
     assert cut_grid.copper("+3V3").split_cells and cut_grid.copper("GND").split_cells
@@ -270,13 +269,38 @@ def test_downstream_solvers_on_split_cells(monkeypatch):
         assert result.balance is not None and result.balance.passed
         assert result.node_voltage_v is not None
 
-    # PDN impedance sweep (pdn_network ports + pdn_ac sheet coupling) on the cut grid.
-    monkeypatch.setattr(
-        integrity,
-        "BoardDiscretization",
-        functools.partial(BoardDiscretization, use_cut_cells=True),
-    )
+    # Exercise the production bias and AC grid selection, including AC coarsening.
+    coarse = _get_ac_discretization(board, cut_grid, 0.75)
+    assert coarse.copper("GND").has_cut_cells
     res = run_integrity(board, "zprofile", intent=intent, config={"points_per_decade": 10})
     assert res["ok"] is True, res
     z = np.asarray(res["profiles"][0]["z_ohm"], dtype=float)
     assert z.size and np.all(np.isfinite(z)) and np.all(z > 0.0)
+
+
+@pytest.mark.parametrize("net,side", [("+3V3", "supply"), ("GND", "return")])
+def test_impedance_preserves_sub_cell_break_in_copper(net, side):
+    board = _relief_board()
+    # A real 80 µm gap across the sheet must remain open on a 500 µm lattice.
+    sheet = next(p for p in board.polygons if p.net == net)
+    board.polygons.remove(sheet)
+    for left, right in ((0.0, 3.08), (3.16, 12.0)):
+        board.polygons.append(
+            CopperPolygon(net, sheet.layer, tuple(box(left, -2, right, 2).exterior.coords))
+        )
+    intent = PowerIntent(
+        ground_nets=["GND"],
+        rails=[
+            PowerRailIntent(
+                net="+3V3",
+                nominal_voltage_v=3.3,
+                max_current_a=0.1,
+                source_refs=["U1"],
+                load_refs=["U2"],
+            )
+        ],
+    )
+    result = run_integrity(board, "zprofile", intent=intent, config={"dx_mm": 0.5})
+    assert result["status"] == "DISCONNECTED"
+    assert not result["profiles"]
+    assert result["dc"]["loads"][0]["path"] == side

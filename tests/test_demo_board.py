@@ -12,11 +12,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from eprjphys.adapters import load_board
 from eprjphys.demo import DEMO_BOARD_FILENAME, demo_board_bytes, demo_board_path, demo_intent_text
+from eprjphys.pipeline import run_integrity
 from eprjphys.server import http_bridge
+from eprjphys.server.bridge.handlers_board import _integrity_sweep_config
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.archive import read_board_bytes
 
@@ -59,6 +62,29 @@ def test_demo_board_package_data_parses_official_stm32_board() -> None:
     assert len(board.components) >= 30
     assert len(board.vias) >= 100
     assert not board.nets["PA14/SWCLK"].is_high_speed
+
+
+@pytest.mark.parametrize("dx_mm", [0.2, 0.5])
+def test_demo_3v3_impedance_closes_physical_return_at_requested_pitch(dx_mm):
+    config = _integrity_sweep_config(
+        dict(
+            net="3V3", source_ref="LDO1", load_ref="U1", dx_mm=dx_mm,
+            f_min_hz=1_000, f_max_hz=1_250_000, n_points=101,
+            step_a=0.1, slew_a_per_us=0.1, loop_bandwidth_hz=12_500,
+        )
+    )
+    result = run_integrity(demo_board_path(), "zprofile", config=config)
+    assert result["status"] == "INCOMPLETE", result["warnings"]
+    assert result["dc"]["ideal_return"] is False
+    assert not result["dc"].get("excluded_loads")
+    (profile,) = result["profiles"]
+    assert (profile["net"], profile["source_ref"], profile["refdes"]) == ("3V3", "LDO1", "U1")
+    assert profile["mesh"]["dc_dx_mm"] == profile["mesh"]["dx_mm"] == dx_mm
+    freq = np.asarray(profile["frequency_hz"])
+    z = np.asarray(profile["z_ohm"])
+    assert freq.size == z.size == 101
+    assert (freq[0], freq[-1]) == (1_000, 1_250_000)
+    assert np.all(np.diff(freq) > 0) and np.all(np.isfinite(z)) and np.all(z > 0)
 
 
 @pytest.fixture()

@@ -272,9 +272,54 @@ def _candidate_windows(net, coarse, adjoint, cfg):
         if np.any(ports[: net.n] & w.contains(grid.coords)):
             continue
         seen.add(w)
-        yield r, c, w
+        yield r, c, w, priority[r, c]
         if len(seen) >= cfg.max_probes:
             break
+
+
+def _expand_necks(
+    net: Network,
+    windows: list[Window],
+    scores: dict[tuple[int, int], float],
+    cfg: CoupledRoiConfig,
+) -> list[Window]:
+    """Keep consecutive high-energy cut cells and their spreading regions together."""
+    if not windows or not scores:
+        return windows
+    grid = net.grid
+    # A straight narrow strip has almost zero local flux defect. Its shoulders
+    # trigger refinement, but cutting the interface through the strip leaves
+    # the coarse spreading resistance in series with the refined shoulder.
+    threshold = 0.25 * max(scores.values())
+    hot = np.zeros(net.n, dtype=bool)
+    for i in grid.cut:
+        _, r, c = grid.coords[i]
+        hot[i] = scores.get((r, c), 0.0) >= threshold
+    # Only follow physical openings, never adjacent islands or different layers.
+    a, b = net.mesh.openings[:2]
+    links = np.flatnonzero(hot[a] & hot[b])
+    if not len(links):
+        return windows
+    expanded = windows.copy()
+    for node in np.unique(np.r_[a[links], b[links]]):
+        _, r, c = map(int, grid.coords[node])
+        rim = Window(
+            max(0, r - 1), max(0, c - 1), min(len(grid.ys), r + 2), min(len(grid.xs), c + 2)
+        )
+        expanded.append(rim)
+    joined = [
+        w for w in merge_windows(expanded, net.footprints)
+        if any(w.overlaps(seed) for seed in windows)
+    ]
+    if sum(w.cells for w in joined) * grid.layer_count * cfg.factor**2 > cfg.max_fine_cells:
+        return windows
+    interface_size = 0
+    for w in joined:
+        inside = w.contains(grid.coords)
+        interface_size += np.count_nonzero(inside[a] != inside[b])
+        if interface_size > cfg.max_interface_dofs:
+            return windows
+    return joined
 
 
 def choose_patches(
@@ -294,7 +339,9 @@ def choose_patches(
         z = base.adjoint()
         _, currents = base.op.currents(base.voltage)
         floor = max(cfg.min_eta_v, 1e-11 * float(np.max(abs(base.voltage))))
-        for r, c, w in _candidate_windows(net, base, z, cfg):
+        scores = {}
+        for r, c, w, score in _candidate_windows(net, base, z, cfg):
+            scores[r, c] = score
             probe = Patch.build(model, net, w, 2, cfg.max_interface_dofs)
             idx = probe.interface
             if not len(idx):
@@ -321,6 +368,7 @@ def choose_patches(
             )
             for r, c, _ in indicators[: cfg.max_rois]
         ]
+        windows = _expand_necks(net, windows, scores, cfg)
     windows = merge_windows(windows, net.footprints)
     if sum(w.cells for w in windows) * grid.layer_count * cfg.factor**2 > cfg.max_fine_cells:
         raise ValueError("Expanded joint ROI exceeds max_fine_cells.")

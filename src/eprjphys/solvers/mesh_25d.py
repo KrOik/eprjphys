@@ -1676,14 +1676,15 @@ def _union_and_cut_drills(
     perforated reference plane, and non-intersecting interior rings of large
     reference pours are temporarily detached during local boolean overlays.
     """
-    items = [g for g in shapes_list if g is not None and not g.is_empty]
+    items_arr = np.asarray(shapes_list, dtype=object)
+    items_arr = items_arr[~(shapely.is_missing(items_arr) | shapely.is_empty(items_arr))]
+    items = items_arr.tolist()
     if not items:
         return Polygon()
     if len(items) == 1:
         copper: BaseGeometry = items[0]
     else:
         n = len(items)
-        items_arr = np.asarray(items, dtype=object)
         n_coords = shapely.get_num_coordinates(items_arr)
         if n <= 16 and int(n_coords.max()) <= 256:
             copper = shapely.union_all(items_arr)
@@ -1724,15 +1725,14 @@ def _union_and_cut_drills(
             for group in comps.values():
                 if len(group) == 1:
                     merged = group[0]
+                    if isinstance(merged, Polygon):
+                        polys.append(merged)
+                        continue
                 else:
                     big_idx = -1
-                    big_holes = 31
-                    for gi, gg in enumerate(group):
-                        if isinstance(gg, Polygon):
-                            nh = len(gg.interiors)
-                            if nh > big_holes:
-                                big_holes = nh
-                                big_idx = gi
+                    hole_counts = shapely.get_num_interior_rings(group)
+                    if hole_counts.max() >= 32:
+                        big_idx = int(hole_counts.argmax())
                     if big_idx >= 0 and int(shapely.get_num_coordinates(group[big_idx])) >= 1024:
                         big = group[big_idx]
                         rest = [gg for gi, gg in enumerate(group) if gi != big_idx]
@@ -1742,8 +1742,8 @@ def _union_and_cut_drills(
                             else shapely.union_all(rest)
                         )
                         shapely.prepare(rest_u)
-                        h_rings = tuple(big.interiors)
-                        h_polys = np.asarray([Polygon(r) for r in h_rings], dtype=object)
+                        h_rings = shapely.get_rings(big)[1:]
+                        h_polys = shapely.polygons(h_rings)
                         _, cand_hi = shapely.STRtree(h_polys).query(shapely.get_parts(rest_u))
                         cand_mask = np.zeros(len(h_rings), dtype=bool)
                         if len(cand_hi):
@@ -1767,6 +1767,9 @@ def _union_and_cut_drills(
                             merged = big.union(rest_u)
                     else:
                         merged = shapely.union_all(group)
+                if isinstance(merged, Polygon) and not merged.is_empty:
+                    polys.append(merged)
+                    continue
                 for part in shapely.get_parts(merged):
                     if part.is_empty:
                         continue
@@ -1781,10 +1784,11 @@ def _union_and_cut_drills(
             elif len(polys) == 1:
                 copper = polys[0]
             else:
-                copper = MultiPolygon(polys)
+                copper = shapely.multipolygons(polys)
 
     if drills_list and not copper.is_empty:
-        drills_arr = np.asarray([d for d in drills_list if not d.is_empty], dtype=object)
+        drills_arr = np.asarray(drills_list, dtype=object)
+        drills_arr = drills_arr[~shapely.is_empty(drills_arr)]
         if len(drills_arr):
             parts = shapely.get_parts(copper)
             if len(parts) == 1 and not (
@@ -1807,9 +1811,20 @@ def _union_and_cut_drills(
                 uniq_p, first_p, counts_p = np.unique(
                     p_sorted, return_index=True, return_counts=True
                 )
-                new_parts = list(parts)
+                # Most isolated via lands have just one candidate bore. Do
+                # these independent differences in bulk, retaining the full
+                # overlay for lands that can be touched by multiple drills.
+                new_parts = parts.copy()
+                single = counts_p == 1
+                if np.any(single):
+                    lands = uniq_p[single]
+                    holes = drills_arr[d_sorted[first_p[single]]]
+                    hits = shapely.intersects(parts[lands], holes)
+                    new_parts[lands[hits]] = shapely.difference(parts[lands[hits]], holes[hits])
+                multi = ~single
                 for up, fp, cp in zip(
-                    uniq_p.tolist(), first_p.tolist(), counts_p.tolist(), strict=True
+                    uniq_p[multi].tolist(), first_p[multi].tolist(),
+                    counts_p[multi].tolist(), strict=True
                 ):
                     part = shapely.from_wkb(shapely.to_wkb(parts[up]))
                     sub_drills = drills_arr[d_sorted[fp : fp + cp]]
@@ -1828,8 +1843,8 @@ def _union_and_cut_drills(
                         and int(shapely.get_num_coordinates(part)) >= 1024
                     ):
                         shapely.prepare(cutter)
-                        h_rings = tuple(part.interiors)
-                        h_polys = np.asarray([Polygon(r) for r in h_rings], dtype=object)
+                        h_rings = shapely.get_rings(part)[1:]
+                        h_polys = shapely.polygons(h_rings)
                         _, cand_hi = shapely.STRtree(h_polys).query(shapely.get_parts(cutter))
                         cand_mask = np.zeros(len(h_rings), dtype=bool)
                         if len(cand_hi):
@@ -1855,16 +1870,15 @@ def _union_and_cut_drills(
                                 )
                                 continue
                     new_parts[up] = part.difference(cutter)
-                out_polys = [
-                    sub_p
-                    for np_g in new_parts
-                    for sub_p in shapely.get_parts(np_g)
-                    if isinstance(sub_p, Polygon) and not sub_p.is_empty
+                sub_parts = shapely.get_parts(new_parts)
+                out_polys = sub_parts[
+                    (shapely.get_type_id(sub_parts) == shapely.GeometryType.POLYGON)
+                    & ~shapely.is_empty(sub_parts)
                 ]
                 copper = (
                     Polygon()
-                    if not out_polys
-                    else (out_polys[0] if len(out_polys) == 1 else MultiPolygon(out_polys))
+                    if not len(out_polys)
+                    else (out_polys[0] if len(out_polys) == 1 else shapely.multipolygons(out_polys))
                 )
     return copper
 
@@ -2974,11 +2988,15 @@ class CopperMesh:
             raise ValueError("Invalid temperature field produced non-positive copper conductivity.")
         return sigma_field, sigma_flat
 
-    def _via_conductances(self, temp_field: np.ndarray) -> tuple[np.ndarray, list[list[float]]]:
+    def node_temperatures(self, temp_field: np.ndarray) -> np.ndarray:
         temp_flat = self.node_values(temp_field)
         if self.piece_temperature_c is not None:
             ids, temps = self.piece_temperature_c
             temp_flat[ids] = temps
+        return temp_flat
+
+    def _via_conductances(self, temp_field: np.ndarray) -> tuple[np.ndarray, list[list[float]]]:
+        temp_flat = self.node_temperatures(temp_field)
         g_via = np.empty(len(self.u_via), dtype=np.float64)
         via_seg_r: list[list[float]] = []
         for meta in self.via_meta:
