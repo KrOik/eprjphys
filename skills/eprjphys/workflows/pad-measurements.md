@@ -8,7 +8,7 @@
 
 ### 绑定焊盘与邻域
 
-[目录视图](pcb-queries.md)中用 `view=pads`、`refs` 和 `pad_names` 取回 `pad`、`net`、`status`。同网有多个候选焊盘时，按实际源、负载和返回端选择。标识有歧义时，可从封装和原理图核对引脚对应关系。
+[目录视图](pcb-queries.md)中用 `view=pads`、`refs` 和 `pad_names` 取回 `pad`、`net`、`status`。同网有多个焊盘时，源、负载和返回端的实际角色决定测量的是哪条支路。标识有歧义时，可从封装和原理图核对引脚对应关系。
 
 局部测量请求省略 `view`。`refs` 选择器件，`pairs` 的每项用 `from_pad` 与 `to_pad` 绑定唯一端点。`radius_mm` 控制邻域半径，`clearance_mm` 指定筛查净距，`limit` 限制每类返回条数。`include_routes=true` 可在保存版的同网铜上追踪路径与换层。CLI 对应 `eprjphys board inspect`。
 
@@ -16,7 +16,7 @@
 
 ### 试摆与坐标交接
 
-`moves` 和 `pairs` 一起传入时，`baseline` 与 `preview` 对应同一组端点。每个 `refdes` 在一次试摆中只出现一次，按目标选用相对变换或绝对位置。
+`moves` 和 `pairs` 一起传入时，`baseline` 与 `preview` 对应同一组端点。每个 `refdes` 在一次试摆中只出现一次，支持相对变换或绝对位置。
 
 | 变换 | 输入与几何含义 |
 | --- | --- |
@@ -38,6 +38,6 @@
 - **保存版路径**。`copper_path.length_mm` 表示铜连接图中的路径长度。`sparse=true` 时，稀疏图给出上界估计。尚未布通的端点可比较几何，铜长空值留作未测。
 - **装配与接触**。`hull_overlaps` 和 `overlap_pairs` 定位同面凸包相交。结合 `neighbors`、`edge`、`keepout_intersections` 核实本体净距、板边和禁区。`copper_flags` 与 `lost_contacts` 则反映固定铜下的碰铜和失联风险。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-试摆时可把去程和回程放在同一个 `pairs` 数组里。若一端靠近而另一端绕远，分别比较两端的间隙和折返，再观察返回点是否仍有可用出口。落点残差接近零而实际铜长增加时，可以沿改版的过孔和铺铜缺口追踪绕行。供电连接还可用[固定端点直流](fixed-port-dc.md)区分路径长度和有效截面对损耗的影响。
+试摆时可把去程和回程放在同一个 `pairs` 数组里。一端靠近而另一端绕远时，两端的间隙、折返和返回点的可用出口可以解释差异。落点残差接近零而实际铜长增加时，可以沿改版的过孔和铺铜缺口追踪绕行。供电连接还可用[固定端点直流](fixed-port-dc.md)区分路径长度和有效截面对损耗的影响。

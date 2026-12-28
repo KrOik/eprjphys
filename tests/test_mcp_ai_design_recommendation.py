@@ -867,7 +867,7 @@ def test_skill_location_and_packaged_workflows_match_the_repo(capsys):
 
 def test_skill_and_workflows_are_project_agnostic_and_cache_friendly():
     workflows = sorted((SKILL / "workflows").glob("*.md"))
-    assert len(workflows) == 11
+    assert len(workflows) == 12
     forbidden_terms = (
         "随包",
         "示例板",
@@ -898,7 +898,7 @@ def test_skill_and_workflows_are_project_agnostic_and_cache_friendly():
         "## 能力定位与工程意义",
         "## 调用方式与结构化字段",
         "## 指标参数与可信边界解读",
-        "## Layout 与仿真优化方向",
+        "## 工程建议与适用条件",
     )
     for path in (SKILL / "SKILL.md", *workflows):
         text = path.read_text(encoding="utf-8")
@@ -938,6 +938,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         "pcb-queries",
         "physical-review",
         "post-edit-review",
+        "thermal",
         "workbench",
     }
     for file in workflows:
@@ -1081,7 +1082,10 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
             "board_fingerprint" in r for r in (solved, fixed, geometry)
         )
         assert dc["rationale"] and dc["width_mm"] > dc["target"]["original_width_mm"]
-        assert len(dc["route"][0]["points"]) > 2
+        # A shove can bend one segment while widening adjacent straight segments.
+        assert dc["route"] == patch["params"]["routes_mm"]
+        assert all(len(r["widths"]) == len(r["points"]) - 1 for r in dc["route"])
+        assert any(len(r["points"]) > 2 for r in dc["route"])
         assert dc["drop_mv"]["before"] == solved["max_ir_drop_mv"] > dc["drop_mv"]["after"]
         assert dc["limitations"]["evidence_levels"]["native_eda_drc"] == "skipped"
 

@@ -12,13 +12,13 @@ eprjphys board inspect BOARD --view pads --ref SOURCE --ref LOAD --net SUPPLY --
 
 ## 能力定位与工程意义
 
-`board inspect` 可从工程目录逐步查到单个焊盘或跨越窗口的铜图元，`board pinout` 可从原理图页反查实际端点。位号和网名可能在不同 PCB 或图页上重复。选定板文档后，后续查询复用同一快照，才能把局部几何、原理图关系与仿真端口对应起来。
+`board inspect` 可从工程目录逐步查到单个焊盘或跨越窗口的铜图元，`board pinout` 可从原理图页反查实际端点。位号和网名可能在不同 PCB 或图页上重复。同一板文档和快照中的局部几何、原理图关系与仿真端口可相互对照。
 
 ## 调用方式与结构化字段
 
 ### 选板和框选
 
-MCP 用 `board_path` 与 `view=boards` 读取 PCB 目录，多板工程再用从 1 开始的 `pcb_index` 选择目标。后续查询可复用选定的 `board_ref`。CLI 可用 `eprjphys board inspect BOARD --view boards`。工程保存后重新取快照。
+MCP 用 `board_path` 与 `view=boards` 读取 PCB 目录，多板工程再用从 1 开始的 `pcb_index` 选择目标。后续查询可复用选定的 `board_ref`。CLI 可用 `eprjphys board inspect BOARD --view boards`。旧快照不包含后续保存的变化。
 
 | `view` | 适用范围与返回内容 |
 | --- | --- |
@@ -34,7 +34,7 @@ MCP 用 `board_path` 与 `view=boards` 读取 PCB 目录，多板工程再用从
 
 `eprjphys_board_pinout` 的 `view=pages` 返回图页目录。按返回的页名填写 `pages`，可叠加 `designators`、`nets` 和 `search`。同名页使用目录给出的完整标识。`pin_scope=per_page` 时，位号与脚号需连同图页一起识别。已选单板的 `board_ref` 若返回 `source_kind=selected_pcb`，范围以该板为准。需要工程图页时可从原始工程路径查询。
 
-`include_pcb_parity` 可并列显示 `sheet_net` 和 `pcb_net`。两者不同可能来自重命名、端点变化或缺失几何。用 `project_digest.pcb_parity` 和实际焊盘集合对照，求解时按实体铜网络选择端口。`ambiguous` 表示标识有歧义，`unresolved` 表示尚未解析，`nonconductive` 表示该对象不提供导电端口。
+`include_pcb_parity` 可并列显示 `sheet_net` 和 `pcb_net`。两者不同可能来自重命名、端点变化或缺失几何。`project_digest.pcb_parity` 可与实际焊盘集合对照，求解端口对应实体铜网络。`ambiguous` 表示标识有歧义，`unresolved` 表示尚未解析，`nonconductive` 表示该对象不提供导电端口。
 
 ### 分页和结果切片
 
@@ -48,6 +48,6 @@ MCP 用 `board_path` 与 `view=boards` 读取 PCB 目录，多板工程再用从
 
 `feature_counts` 按闭合窗口统计，与按中心筛选的 `pads` 口径不同。跨窗对象可能在相邻网格重复出现，合并时按同一快照的对象标识去重。版本切换后可用位号、网络、层和坐标重新对应。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-同一窗口内，较低的器件覆盖率可能伴随密集的孔和禁区。可从 `tiles` 选区，用 `space` 比较两面，再用 `features` 追踪限制出线的具体边界。比较换面或移件时，把换层孔、参考铜开窗和装配空间也计入变化。若主要障碍集中在载流截面，可进一步测量[局部铜阻](fixed-port-dc.md)或[试算补强](copper-neck-strap.md)。
+同一窗口内，较低的器件覆盖率可能伴随密集的孔和禁区。`tiles` 可定位区域，`space` 可比较两面，`features` 可追踪限制出线的具体边界。换面或移件的代价还可能包括换层孔、参考铜开窗和装配空间变化。涉及载流截面时，[局部铜阻](fixed-port-dc.md)和[补强试算](copper-neck-strap.md)能提供电气影响的估计。

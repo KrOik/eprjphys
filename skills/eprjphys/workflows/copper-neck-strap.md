@@ -4,7 +4,7 @@
 
 [整轨求解](dc-ir-drop.md)可以定位电流密度集中、压降或温升较高的区域。把热点坐标与[板上图元](pcb-queries.md)对照后，可区分单根走线、铺铜窄颈、过孔入口和热焊盘辐条。不同位置即使峰值相近，可供修改的几何也不同。
 
-`eprjphys_patch_propose` 可从当前板生成候选，`eprjphys_patch_preview` 可比较候选对铜路径和电热结果的影响。当前后端默认关闭 `widen_trace` 和 `shove_trace`。可用动作以当前工具返回的目标和预演结果为准。需要评估其他形状时，可在授权副本上单独实施，用同工况的[版本比较](post-edit-review.md#改版回归检查)复测。
+`eprjphys_patch_propose` 可从当前板生成候选，`eprjphys_patch_preview` 可比较候选对铜路径和电热结果的影响。当前后端默认关闭 `widen_trace` 和 `shove_trace`。可用动作以当前工具返回的目标和预演结果为准。预演未覆盖的形状若已有对应板文件，可通过同工况的[版本比较](post-edit-review.md#改版回归检查)评估。
 
 ## 调用方式与结构化字段
 
@@ -26,7 +26,9 @@
 
 ## 指标参数与可信边界解读
 
-`whatif_status` 表示虚拟应用的完整性。`applied_patch_ids` 与 `skipped_patches` 可核对实际参与计算的动作。`all_applied` 仍描述内存结果。`preview.patches[]` 中的 `kind`、`layer`、`target_object` 与 `params` 描述最终几何。对跨接方案，`target_object.neck_width_mm` 给出原窄颈宽度，`target_object.support_mm` 给出原铜上穿过窄颈的线段。沿 `params.routes_mm[].points` 查看实际路径和两端落点。路径可以偏离原线段，仍需确认两端都接入同一片铜。
+`whatif_status` 表示虚拟应用的完整性。`applied_patch_ids` 与 `skipped_patches` 可核对实际参与计算的动作。`all_applied` 仍描述内存结果。`preview.patches[]` 中的 `kind`、`layer`、`target_object` 与 `params` 描述最终几何。一项建议可包含多条路径，`routes_mm` 中每条路径的 `points` 描述折线，`widths` 对应各相邻点之间的线宽。部分路径可能只改变宽度，另一条路径才发生偏移，仅看首条可能漏掉绕行。
+
+对跨接方案，`target_object.neck_width_mm` 给出原窄颈宽度，`target_object.support_mm` 给出原铜上穿过窄颈的线段。`params.routes_mm[].points` 给出实际路径和两端落点。路径可以偏离原线段，跨接效果取决于两端是否接入同一片铜。
 
 | 返回原因 | 可核实的依据 |
 | --- | --- |
@@ -35,10 +37,10 @@
 | `not_wider` 或 `insufficient_widen_delta` | 对照原线宽、单位和实际可增加的宽度。 |
 | `no_clear_strap` | 查看局部异网铜、禁区与剩余可用宽度。搜索未找到合规跨接时，其他位置或其他层仍可能有连续通道。 |
 
-用 `before` 和 `after` 对照同一工况，`delta` 取改后减改前。若 `delta.peak_j_a_per_mm2` 为负而 `delta.max_drop_mv` 接近零，局部电流集中可能已缓解，整轨主要压降仍在别处。两版都有电热结果时，还可对照 `delta.peak_temp_c` 和热点位置。未能应用的动作单列，避免把组合预测归给其中一项。
+用 `before` 和 `after` 对照同一工况，`delta` 取改后减改前。若 `delta.peak_j_a_per_mm2` 为负而 `delta.max_drop_mv` 接近零，局部电流集中可能已缓解，整轨主要压降仍在别处。两版都有电热结果时，还可对照 `delta.peak_temp_c` 和热点位置。跳过的动作不贡献预测变化，组合收益也不能直接归给单项。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-孔列限制铺铜时，可以比较孔位调整、跨接与换层分流。移动地孔会改变返回路径，跨层路径则增加孔壁与两端汇流损耗。比较时可同时参考[地回流覆盖](ground-return.md)和[固定端点铜阻](fixed-port-dc.md)。
+孔列限制铺铜时，调整孔位、同层跨接与跨层分流各有代价。移动地孔会改变返回路径，跨接占用邻网间距，跨层路径则增加孔壁与两端汇流损耗。比较时可同时参考[地回流覆盖](ground-return.md)和[固定端点铜阻](fixed-port-dc.md)。
 
 热焊盘辐条同时影响导电和焊接时的热传递。局部加宽或增加辐条时，可对照铜颈温升、孔环净距与装配工艺。落板后的最终铜形以重填保存版为准，`eprjphys_patch_compare` 可追踪实际改善与预演的差异。

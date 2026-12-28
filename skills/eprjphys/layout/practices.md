@@ -1,4 +1,4 @@
-# 试摆和几何清理
+# 试摆与走线几何分析
 
 ## 比较摆位
 
@@ -16,17 +16,17 @@ eprjphys board placement-options BOARD --ref REF
 
 ## 嘉立创工程回读
 
-- 逐层按禁区类型判断。`COMPONENT`、`TRACK`、`VIA`、`COPPER`、`FILL`、`PLANE` 约束不同对象。单独的禁覆铜区不能推断为禁走线。范围未知时回到原始规则核实。
-- 新增普通通孔过孔用宿主创建或依当前格式写入 `viaType=NORMAL`，不要写 `THROUGH`。回读孔径、外径、层跨度和实际接触，区分过孔与带孔焊盘。
-- 区分静态填充 `FILL`、覆铜边界与重填后的铜。核实热焊盘、反焊盘、孤岛、最窄铜桥和返回孔。仅点接触或零宽连接不能证明可制造。静态填充不会随改线自动避让，修改后要重查间距与连通。
+- 禁区按层和对象生效。`COMPONENT`、`TRACK`、`VIA`、`COPPER`、`FILL`、`PLANE` 约束不同对象。单独的禁覆铜区不能推断为禁走线，具体范围取决于工程规则。
+- 普通通孔过孔在当前格式中的标记为 `viaType=NORMAL`，`THROUGH` 不适用于该字段。孔径、外径、层跨度和实际接触可帮助区分过孔与带孔焊盘。
+- 静态填充 `FILL`、覆铜边界与重填后的铜含义不同。静态填充不会随改线自动避让，热焊盘、反焊盘、孤岛、最窄铜桥和返回孔附近的间距与连通性可能变化。点接触或零宽连接无法证明可制造。
 
-## 几何清理
+## 走线形态与误判来源
 
-`eprjphys board route-style BOARD --limit 20` 先看 `metrics.by_kind` 和 `coverage`。`--limit 0` 仅取计数及覆盖信息。`findings` 按优先级给出 `net`、`layer`、`xy_mm`、`trace_indices` 和建议。序号只属于这次导入。若 `omitted_count` 非零，提高上限或按原始几何逐项复核。MCP `eprjphys_board_route_style` 对应 `limit`、`fragment_mm`、`diagonal_mm`。
+`eprjphys board route-style BOARD --limit 20` 返回分类统计 `metrics.by_kind` 和覆盖范围 `coverage`。`--limit 0` 仅取计数及覆盖信息。`findings` 按优先级给出 `net`、`layer`、`xy_mm`、`trace_indices` 和建议。序号只属于这次导入。`omitted_count` 非零表示明细有省略，可调高上限。MCP `eprjphys_board_route_style` 对应 `limit`、`fragment_mm`、`diagonal_mm`。
 
-- **疑似线尾、重复线、尖角**。用同网焊盘、实铺铜、测试点和换层检查实际用途。在授权副本上修正并复核异网间距，有原生 DRC 时交叉检查。避免直接按索引删铜。
-- **分叉、器件下穿、直角**。结合支路长度、参考面和焊盘边缘净距判断穿行的影响。必要时改为沿主线经过负载、移开支路或换入口。保留有依据的星形连接及受限逃线。
-- **短段、长斜段、任意角**。先合并同网同层、等宽共线且没有分叉的冗余点，再消除无意义的折返。默认 `--fragment-mm 0.5` 和 `--diagonal-mm 3` 仅是筛查尺度。同一路径如果被拆成更多小段，计数会变化，铜长和走向可能完全相同。原生圆弧的离散表示也会产生短段。高速差分另按[差分几何纪律](../workflows/post-edit-review.md#差分几何纪律与切线圆弧蛇形落地)处理。
-- **机检以外**。逐面看板图和制造预览，排齐成组器件，检查文字方向、位号与开窗、极性和一脚标记、孔边禁铜、插拔与探针空间。保留手册或工艺要求造成的例外。
+- **疑似线尾、重复线、尖角**。同网焊盘、实铺铜、测试点或换层连接可能解释看似多余的线段。索引只定位几何，无法判定删除是否影响连通。异网间距可与原生 DRC 对照。
+- **分叉、器件下穿、直角**。影响取决于支路长度、参考面和焊盘边缘净距。星形连接和受限逃线也可能出现这类形态，单凭形状不能判定违规。
+- **短段、长斜段、任意角**。同网同层、等宽共线且没有分叉的短段可能只是冗余分段，实际折返则会增加路径长度。默认 `--fragment-mm 0.5` 和 `--diagonal-mm 3` 仅是筛查尺度。同一路径如果被拆成更多小段，计数会变化，铜长和走向可能完全相同。原生圆弧的离散表示也会产生短段。高速差分还可参考[差分几何与圆弧补偿](../workflows/post-edit-review.md#差分几何与圆弧补偿)。
+- **图面与装配**。板图和制造预览可补充成组器件的相对位置、文字方向、位号与开窗、极性和一脚标记、孔边禁铜、插拔与探针空间。器件手册或工艺要求可能解释特殊摆位。
 
-`board route-style BOARD --before-board EARLIER_BOARD` 比较两份板文件，MCP 用 `before_board_path`。`comparison.delta_by_kind` 取本版减早版，`comparison.more_disconnected_nets` 和 `comparison.current_dfm.open_groups` 可定位连通性变化。即使两版计数相同，违规位置也可能转移到更敏感的网络。结合坐标和[物理回归](review.md)评估改动。
+`board route-style BOARD --before-board EARLIER_BOARD` 比较两份板文件，MCP 用 `before_board_path`。`comparison.delta_by_kind` 取本版减早版，`comparison.more_disconnected_nets` 和 `comparison.current_dfm.open_groups` 可定位连通性变化。即使两版计数相同，违规位置也可能转移到更敏感的网络。坐标和[版本比较](review.md)有助于定位这些变化。

@@ -8,7 +8,7 @@
 
 ### 选定激励
 
-用[焊盘测量](pad-measurements.md)核实端点、网络和接入层。CLI 入口为 `eprjphys power resistance`。MCP 可用 `board_path` 与可选的 `pcb_index`，或选定的 `board_ref`。比较时增加 `after_board_path` 与 `after_pcb_index`，或 `after_board_ref`。
+[焊盘测量](pad-measurements.md)可核实端点、网络和接入层。CLI 入口为 `eprjphys power resistance`。MCP 可用 `board_path` 与可选的 `pcb_index`，或选定的 `board_ref`。比较时增加 `after_board_path` 与 `after_pcb_index`，或 `after_board_ref`。
 
 | 工况 | 输入 | 结果用途 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 
 默认按焊盘铜面建立接触条件。已知探针或夹具实际圆形接触范围时，`port_radius_mm` 可指定半径。钻孔直径与网格步长描述其他几何量。接触区不确定时，可在有依据的半径范围内比较敏感性。
 
-`temp_c` 用于折算铜电阻率。`dx_mm` 与 `grid_origin_mm` 定义离散网格，`max_grid_cells` 限制计算规模。用较细的 `check_dx_mm` 可在同一任务中核对网格敏感性。同一进程与快照可复用未变工况下的端口解。改动接触范围、电流分配或铜几何后，以新工况为准。
+`temp_c` 用于折算铜电阻率。`dx_mm` 与 `grid_origin_mm` 定义离散网格，`max_grid_cells` 限制计算规模。用较细的 `check_dx_mm` 可在同一任务中核对网格敏感性。同一进程与快照可复用未变工况下的端口解。接触范围、电流分配或铜几何变化都会影响端口解。
 
 ## 指标参数与可信边界解读
 
@@ -31,9 +31,9 @@
 
 斜线、细颈和小孔边界在不同网格上可能覆盖不同数量的单元。`summary.mesh_check` 汇总第二档计算。用 `largest_change.phase` 和 `index` 可在对应版本的 `results[]` 中定位相对变化最大的算例，`change_pct` 保留变化方向。明细中的 `resistance_sign_reversed` 或 `reversed_sink_indices` 表示改版差值换了方向。`resistance_grid_shift_exceeds_delta` 和 `sink_grid_shift_exceeds_delta_indices` 表示网格变化带来的漂移超过版本差。后者按输入负载从零编号。
 
-当差值接近离散误差时，保持接触、铜厚、温度、电流和网格原点一致，在重点区域检查铜边界并加密比较。若方向仍不稳定，可保留两档结果和差值区间。
+当版本差值接近离散误差时，相同接触、铜厚、温度、电流和网格原点下的两档结果可用于估计差值区间。若变化方向随网格反转，现有数据不足以判断哪个版本的铜阻更小。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
 `include_routes=true` 的 [`board inspect`](pad-measurements.md) 能把直距与连通路径对照。直距接近而铜阻差异大时，焊盘出口、孔壁和电流汇入处的有效截面值得比较。总损耗下降而个别 `sink_drops_mv` 上升时，可沿负载共用的铜段观察分流点是否移动。
 

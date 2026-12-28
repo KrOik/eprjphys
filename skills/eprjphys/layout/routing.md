@@ -1,6 +1,6 @@
 # 布线与等长
 
-受限通道可以先试算路径，已有实铜可以按实际端点测量长度和偏斜。规划器提供候选几何、阻塞位置和规则检查结果。根据项目的参考层、空间和时序预算，可结合外部工具、自编寻路或补偿算法形成其他方案。各方案都可在保存版上按[相同端点](boards/physics.md#共同路径与耦合)复测。
+受限通道可试算路径，已有实铜可以按实际端点测量长度和偏斜。规划器提供候选几何、阻塞位置和规则检查结果。外部工具和自编算法也可提供路径或补偿几何，差异可能来自参考层、空间和时序预算。各方案都可在保存版上按[相同端点](boards/physics.md#共同路径与耦合)复测。
 
 ## 内置工具选择
 
@@ -13,19 +13,19 @@
 
 ## 规划布线
 
-精简 MCP 按 `cases[].planner` 中各项的 `call_via` 调用。把该项的 `tool` 填入 `name`，在 `arguments` 里补上板来源。布线规划支持可选文件导出，入口为 `eprjphys_kit_write`。只试走时不传导出路径，不调用应用工具。等长规划入口为 `eprjphys_kit_read`。静态 MCP 直接用对应的 `tool`。
+精简 MCP 按 `cases[].planner` 中各项的 `call_via` 调用。把该项的 `tool` 填入 `name`，在 `arguments` 里补上板来源。布线规划支持可选文件导出，入口为 `eprjphys_kit_write`。省略导出路径时只返回试算结果，规划本身不写板。等长规划入口为 `eprjphys_kit_read`。静态 MCP 直接用对应的 `tool`。
 
 ### 区间与端点
 
 `eprjphys patch plan-route --engine local --board-path BOARD --spans SPANS_JSON` 可对保存版试走。MCP 用 `board_path` 或在线同步的板引用。`spans` 是区间数组，`start_endpoint` 和 `end_endpoint` 指向实际焊盘。单网每端一个焊盘，差分每端按正负顺序用逗号分隔。`pair` 和 `nets` 可以逐段指定，也可以在共用同一对网络时通过 `--pair` 和 `--nets` 传入。
 
-`board patterns` 的 `cases[].planner.route.arguments` 可以复用已核实的端点和拓扑。多个工况共用主干时，分别试走有助于评价不同支路，实际写入时共用段只保留一份。工具对 `waive_esd_unrouted` 的处理会影响检查范围，保护支路的连通仍需在板上核实。
+`board patterns` 的 `cases[].planner.route.arguments` 可以复用已核实的端点和拓扑。多个工况共用主干时，独立试算可能包含重复的主干段，不能直接相加。工具对 `waive_esd_unrouted` 的处理会影响检查范围，保护支路的连通仍需在板上核实。
 
 ### 通道与层
 
 镀通孔可接入多个实际铜层，`Multi-Layer` 表示焊盘属性。端点间有多个共同层时，可在 `anchors` 中用 `kind=portal` 指定途经点，给出 `node_id`、`x_mm`、`y_mm` 和 `layer`，在区间的 `via_anchors` 中按顺序引用。跨层用 `kind=via_pair` 和 `via_to_layer`。`avoid_nodes_mm` 接受由横坐标、纵坐标和半径组成的毫米数组列表。
 
-宽度和间距来自叠层、阻抗与制造条件。固定尺寸使通道受阻时，`blocked_reason`、`bottleneck_gradients` 和 `search` 可帮助对照障碍位置与所需宽度。若障碍随器件一起移动，比较出口方向和层更有意义。若障碍来自邻组，可比较[整组试摆](practices.md#比较摆位)后释放的空间。
+宽度和间距来自叠层、阻抗与制造条件。固定尺寸使通道受阻时，`blocked_reason`、`bottleneck_gradients` 和 `search` 可帮助对照障碍位置与所需宽度。随器件移动的障碍往往与出口方向和所在层有关。[整组试摆](practices.md#比较摆位)可估计邻组对可用空间的影响。
 
 ### 连通范围
 
@@ -33,7 +33,7 @@
 
 ## 在已有走线上规划等长
 
-多触点网络的总铜长含非工作支路。`section_stats.skew_scope` 可帮助确认度量范围。主路径有缺段时，定位缺铜或歧义端点后再估计补偿量，可以避免把支路长度补到主线上。
+多触点网络的总铜长含非工作支路。`section_stats.skew_scope` 可帮助确认度量范围。主路径缺铜或端点有歧义时，按总铜长估计的补偿量可能包含非工作支路。
 
 ```sh
 eprjphys patch plan-length-match --engine local --board-path BOARD --nets NET_P,NET_N --mode intra_pair_bump --style arc --spacing-ratio 3.5
@@ -45,6 +45,6 @@ eprjphys patch plan-length-match --engine local --board-path BOARD --nets NET_P,
 
 ## 应用与回读
 
-**面板应用**。获授权且目标面板在线时，按[工作区](../workflows/workbench.md#布线与等长)在同一快照上应用。用 `eprjphys_workbench_apply_route` 或 `eprjphys_workbench_apply_length_match`，核对 `execution.tool`、`board_token` 和完整有序的 `patch_refs`。临时句柄不能跨进程复用或重放。
+**面板应用**。在线[工作区](../workflows/workbench.md#布线与等长)的 `eprjphys_workbench_apply_route` 与 `eprjphys_workbench_apply_length_match` 分别应用布线和等长候选。`execution.tool` 标识执行入口，`board_token` 绑定文档快照，`patch_refs` 表示完整有序的批次。临时句柄不能跨进程复用或重放。
 
-**离线应用**。获准写[工程副本](offline-copy.md)时，可用独立脚本或其他工具落实规划结果或自行设计的路径。保存并重新读取实际铜，按工况复测连通、支路、回流和[差分几何](../workflows/post-edit-review.md#差分几何纪律与切线圆弧蛇形落地)。区分预演、已写入、实测和未执行的原生检查。
+**离线几何**。[工程副本](offline-copy.md)可以承载外部工具或脚本生成的路径。保存版的实铜可用于核实连通、支路、回流和[差分几何](../workflows/post-edit-review.md#差分几何与圆弧补偿)。预演和文件回读都无法证明宿主原生检查已执行。

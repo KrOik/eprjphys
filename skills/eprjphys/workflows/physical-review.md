@@ -10,9 +10,9 @@
 
 物理复核可以从拓扑、局部截面、相邻网络或端到端链路切入。`board topology` 可定位功能路径，`board hazards` 可核实铜连接和器件内部通路，信号工具可把局部几何与边沿、端接和接收裕量关联起来。比较结果时，工况和已覆盖的端点决定了可以推断的范围。
 
-- **时钟与敏感区域**。`SI_XTAL_BODY_KEEPOUT`、`SI_XTAL_PROXIMITY` 和 `SI_HS_PATH_XTALK` 可定位本体投影、邻近铜和链路暴露。按器件资料和实际参考层检查相邻层的过孔、铺铜及开窗。局部退铜也可能改变另一条线的回流。
-- **器件内部通路**。`SI_ESD_BYPASS_TRACE` 提示板上铜可能绕过预期连接。封装有多个同网触点时，可沿原理图、器件内部连接图和 PCB 分别确认导通方式。保留外部并联、内部直通、资料未知和宿主未连线各自的结论。规划参数 `waive_esd_unrouted` 的作用范围不延伸到原生 DRC。
-- **成对路径**。`length_skew_mm` 可能包含非工作支路，`section_stats.skew_scope` 可核对测量口径。对各组有效触点分别选定[主线与返回路径](post-edit-review.md#主线支路耦合与回流)，再判断扇出、分离、换层或补偿对时延的影响。
+- **时钟与敏感区域**。`SI_XTAL_BODY_KEEPOUT`、`SI_XTAL_PROXIMITY` 和 `SI_HS_PATH_XTALK` 可定位本体投影、邻近铜和链路暴露。相邻层过孔、铺铜和开窗的影响与器件特性和实际参考层有关。局部退铜也可能改变另一条线的回流。
+- **器件内部通路**。`SI_ESD_BYPASS_TRACE` 提示板上铜可能绕过预期连接。封装有多个同网触点时，可沿原理图、器件内部连接图和 PCB 分别确认导通方式。外部并联、内部直通、资料未知和宿主未连线具有不同含义。规划参数 `waive_esd_unrouted` 的作用范围不延伸到原生 DRC。
+- **成对路径**。`length_skew_mm` 可能包含非工作支路，`section_stats.skew_scope` 可核对测量口径。不同有效触点对应的[主线与返回路径](post-edit-review.md#主线支路耦合与回流)可能不同，扇出、分离、换层或补偿对时延的影响也会随之变化。
 
 ## 调用方式与结构化字段
 
@@ -38,11 +38,11 @@
 
 `eprjphys_signal_waveform` 的 `config.profile` 和 `profile_overrides` 定义链路条件。`rise_ps`、`rj_ps`、`dj_ps`、`eye_ber` 影响眼图估计，`equalization`、`ctle_max_db`、`dfe_taps` 和 `dfe_limit` 描述接收均衡。`connector_ends`、`roughness_model`、`rq_um` 和 `backdrill_to_layer` 可用于有对应器件、铜面或工艺数据的通道。
 
-需要补偿时可用 [`eprjphys_patch_plan_length_match`](../layout/routing.md) 试算，或自行设计路径。`eprjphys_patch_plan_route` 可结合 `avoid_nodes_mm` 比较避让位置。面板应用与规则同步见[工作区](workbench.md#布线与等长)。
+[`eprjphys_patch_plan_length_match`](../layout/routing.md) 可试算等长补偿。`eprjphys_patch_plan_route` 可结合 `avoid_nodes_mm` 比较避让位置。面板应用与规则同步见[工作区](workbench.md#布线与等长)。
 
 ## 指标参数与可信边界解读
 
-**暴露与串扰。** `devices`、`switch_nets`、`proximity` 和 `segments` 可定位相邻关系。`coverage`、`unrouted_sources`、`omitted` 可核查范围。结合 `edge_source` 对照各方向的近端与远端串扰。差分两腿之间的耦合和线对之间的干扰分别解释。没有源摆幅时，百分比不能直接读成毫伏。
+**暴露与串扰。** `devices`、`switch_nets`、`proximity` 和 `segments` 可定位相邻关系。`coverage`、`unrouted_sources`、`omitted` 可核查范围。`edge_source` 提供各方向近端与远端串扰所用的边沿依据。差分两腿之间的耦合与线对之间的干扰含义不同。没有源摆幅时，百分比不能直接读成毫伏。
 
 单频结果的 `tone_coverage`、`tone.valid` 与 `electrical_rad` 可判断近似范围。容性注入电流与感性开路电压量纲不同，接收端噪声取决于端接阻抗。共用参考铜产生的电位波动可用[地噪声分析](ground-return.md)补充。
 
@@ -50,8 +50,8 @@
 
 **链路响应。** `lanes` 和 `skipped` 可确认实际计算的通道。`worst_lane_insertion_loss_db`、`min_lane_sdd21_db`、`max_lane_sdd11_db` 分别反映插入损耗、差模传输和反射。`max_lane_scd21_db` 与 `max_lane_sdc21_db` 描述两个方向的模态转换。可用 `min_lane_eye_height_mv` 和均衡后的 `min_lane_pda_height_mv`、`min_lane_pda_width_ui` 对照接收余量，保留模型与抖动条件。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-耦合集中在较长的平行段时，可比较缩短重叠、改变间距或调整参考层。若反射集中在端点或换层位置，可对照 TDR、孔环、反焊盘和剩余孔桩。差共模转换同时上升时，核对两腿的扇出、孔数、参考变化和连续分离段，比仅对照总长度更容易定位原因。
+耦合集中在较长的平行段时，重叠长度、间距和参考层都可能影响串扰。缩短重叠也可能增加其他区段的绕行。若反射集中在端点或换层位置，可对照 TDR、孔环、反焊盘和剩余孔桩。差共模转换同时上升时，核对两腿的扇出、孔数、参考变化和连续分离段，比仅对照总长度更容易定位原因。
 
-对候选截面的改善，可结合蚀刻与介质公差判断是否足以区分方案。保存后沿用相同端点、激励和端接进行[改版回归](post-edit-review.md#改版回归检查)，记录仍依赖板厂数据、器件模型或实测的部分。
+对候选截面的改善，可结合蚀刻与介质公差判断是否足以区分方案。相同端点、激励和端接下的[版本比较](post-edit-review.md#改版回归检查)可反映模型内的变化，实际裕量仍受板厂数据、器件模型和实测条件限制。

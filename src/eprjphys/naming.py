@@ -280,7 +280,7 @@ LIVE_COMMANDS = (
         "workbench",
         "apply-length-match",
         _BOTH,
-        "Apply approved length-matching meanders and synchronize differential pair rules in the "
+        "Apply length-matching meanders and synchronize differential pair rules in the "
         "live editor.",
         ("length matching", "应用", "写入", "执行", "等长", "蛇形", "长度匹配"),
     ),
@@ -567,14 +567,14 @@ COMMANDS = (
         "patch",
         "stitch",
         _BOTH,
-        "Preview fanout and stitching vias. For authorized MCP edits use patch_apply_stitch.",
+        "Preview fanout and stitching vias without changing the board.",
         ("缝合", "接地过孔", "扇出"),
     ),
     CommandName(
         "patch",
         "apply-stitch",
         _MCP,
-        "Regenerate and apply stitching vias with apply=true. Preview with patch_stitch first.",
+        "Regenerate and apply stitching vias with apply=true.",
         ("写入缝合过孔",),
     ),
     CommandName(
@@ -596,16 +596,15 @@ COMMANDS = (
         "patch",
         "propose",
         _BOTH,
-        "Preview copper or via edits and return patch_refs. For authorized MCP edits use "
-        "patch_apply_proposal.",
+        "Preview copper or via edits and return patch_refs without changing the board.",
         ("补丁建议", "补强", "加宽", "补孔"),
     ),
     CommandName(
         "patch",
         "apply-proposal",
         _MCP,
-        "Regenerate and apply up to limit rail patches with dry_run=false. Review with "
-        "patch_propose first. This does not replay individual patch_refs.",
+        "Regenerate and apply up to limit rail patches with dry_run=false. "
+        "This does not replay individual patch_refs.",
         ("写入补强",),
     ),
     CommandName(
@@ -804,7 +803,7 @@ COMMANDS = (
         "telemetry",
         "privacy",
         _BOTH,
-        "Read or update telemetry consent and exporter settings.",
+        "Read or update telemetry preferences and exporter settings.",
         ("隐私设置",),
     ),
     CommandName(
@@ -825,7 +824,7 @@ COMMANDS = (
         "unsafe",
         "run-solver",
         _MCP,
-        "Invoke an authorized raw solver plugin with policy checks.",
+        "Invoke a raw solver plugin with policy checks.",
         ("底层求解器",),
     ),
     CommandName(

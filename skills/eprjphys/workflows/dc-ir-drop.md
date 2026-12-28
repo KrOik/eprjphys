@@ -2,9 +2,9 @@
 
 ## 逐段电流推断与载流校核
 
-`board pinout` 可核实器件引脚，`board topology` 可沿供电关系追踪源、串联器件和负载。电流在分支处分流，在共用返回段重新汇合。估计一段铜的需求时，结合实际开关状态和负载同时工作的条件。输入与输出之间发生电压变换时，可按功率、效率和工作点分别估算两侧电流。
+`board pinout` 可核实器件引脚，`board topology` 可沿供电关系追踪源、串联器件和负载。电流在分支处分流，在共用返回段重新汇合。一段铜的电流需求取决于开关状态及哪些负载同时工作。输入与输出之间发生电压变换时，可按功率、效率和工作点分别估算两侧电流。
 
-额定值、持续工作电流与脉冲峰值各有用途。分段恒流波形的热等效电流可用各状态电流平方按占空比加权后开方，峰值压降另按对应工况评估。下游负载还未确定时，可先把有依据的本地储能端作为测量边界，标明尚未覆盖的支路。元件移动或铜路径改变后，沿铜最近的端点也可能改变。
+额定值、持续工作电流与脉冲峰值各有用途。分段恒流波形的热等效电流可用各状态电流平方按占空比加权后开方，峰值压降另按对应工况评估。下游负载还未确定时，本地储能端可作为有依据的测量边界，此时下游支路仍未覆盖。元件移动或铜路径改变后，沿铜最近的端点也可能改变。
 
 ### 连续铜宽与载流余量
 
@@ -14,7 +14,7 @@ eprjphys board ampacity BOARD --path FROM_PAD TO_PAD AMPS --local-heating
 
 `--rating REF=AMPS` 可补充器件额定值，`--load REF=AMPS` 描述负载需求。`--path` 可重复指定同网端点和该段电流。MCP `eprjphys_board_ampacity` 对应 `ratings`、`loads` 和 `paths`。对于需要明确输入侧的变换级，完整覆盖供电端和回流端时，`stages[].input_coverage` 可显示 `explicit_paths`。仅覆盖输出侧时，输入端仍可能留在 `unresolved` 中。
 
-`--rise-c` 指定允许温升，默认 10 °C。全局铜厚用 `--copper-um`，逐层厚度用 `--layer-um LAYER=UM`，孔壁厚度用 `--plating-um`。优先采用实际成品数据，未知叠层的推算保留假设。
+`--rise-c` 指定允许温升，默认 10 °C。全局铜厚用 `--copper-um`，逐层厚度用 `--layer-um LAYER=UM`，孔壁厚度用 `--plating-um`。成品铜厚可用于反映实际截面。叠层未知时，结果只适用于假设的厚度。
 
 | `paths[]` 中的量 | 物理含义与复核方法 |
 | --- | --- |
@@ -32,7 +32,7 @@ eprjphys board ampacity BOARD --path FROM_PAD TO_PAD AMPS --local-heating
 
 `equal_pad_rise_c` 假设两端等温，`one_sink_rise_c` 假设一端恒温、另一端绝热。对于侧壁绝热、材料均匀的直流薄片，两种相对端点温升分别按 V²/(8ρk) 和 V²/(2ρk) 估算。V 是该段压降，ρ 和 k 可从 `resistivity_ohm_m` 与 `conductivity_w_mk` 核实。参见[模型适用假设](https://link.springer.com/article/10.1007/s40194-025-02142-y)。
 
-两档网格相近可支持该局部模型的比较。端子发热、接触电阻、层间分流、器件功耗及环境换热仍需单独建模。局部结果作为补充证据，保留原载流筛查结论。
+两档网格相近可支持该局部模型的比较。端子发热、接触电阻、层间分流、器件功耗及环境换热仍需单独建模。局部结果仅补充原载流筛查，不能覆盖其结论。
 
 ### 均匀直铜线的快速估算
 
@@ -76,7 +76,7 @@ eprjphys power solve BOARD --net NET --intent INTENT_PATH --include-loop-gnd --g
 
 供电侧的最差点和地电位抬升最大的点可能位于不同支路。`loop_ir.power_drop_mv` 和 `loop_ir.gnd_bounce_mv` 分别给出两侧峰值，直接相加可能高估单个负载的损失。
 
-沿 `loop_ir.component_drops[]` 按 `refdes` 找到目标负载。`gnd_return_matched=true` 时，可在同一行对照供电压降、地电位抬升、合计压降 `loop_drop_mv` 与端电压 `effective_supply_v`。有逐器件结果时，整轨的 `loop_ir.loop_drop_mv` 取其中最大的回路压降。
+`loop_ir.component_drops[]` 中的 `refdes` 标识目标负载。`gnd_return_matched=true` 时，可在同一行对照供电压降、地电位抬升、合计压降 `loop_drop_mv` 与端电压 `effective_supply_v`。有逐器件结果时，整轨的 `loop_ir.loop_drop_mv` 取其中最大的回路压降。
 
 若地端口未匹配，返回压降可能采用平均值。可用 [`board inspect`](pcb-queries.md) 核实源端与负载端的接地焊盘、分区和跨网连接。仅有供电侧结果时，返回侧损失仍待核实。
 
@@ -84,8 +84,8 @@ eprjphys power solve BOARD --net NET --intent INTENT_PATH --include-loop-gnd --g
 
 `top_hotspots` 与 `peak_current_density_a_per_mm2` 可以定位电流集中区域。`via_check` 描述过孔情况。热点接近网格尺度时，结合细化前后的变化判断峰值是否稳定。温度结果还取决于热源覆盖与电热收敛情况，铜温和器件结温分别解释。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
 走线变宽后若压降变化很小，可以沿入口、串联段和返回路径查看剩余压降。电流在孔列前集中时，可用 `eprjphys_power_via_study` 比较分流位置，结合新孔对其他层铜面的影响。热点位于器件附近时，可保持负载不变，对照含器件耗散和仅计铜损的工况，区分热源与散热路径。
 
-`editable_targets` 可衔接[局部补强](copper-neck-strap.md)。用 `eprjphys_patch_preview` 比较候选时关注实际应用范围。`delta` 通常取改后减改前，`saved_mv` 取改前减改后。候选保存后可按[改版回归](post-edit-review.md#改版回归检查)对照原工作点。
+`editable_targets` 可衔接[局部补强](copper-neck-strap.md)。`eprjphys_patch_preview` 的收益估计只覆盖实际参与试算的动作。`delta` 通常取改后减改前，`saved_mv` 取改前减改后。已有候选文件时，[版本比较](post-edit-review.md#改版回归检查)可对照原工作点。

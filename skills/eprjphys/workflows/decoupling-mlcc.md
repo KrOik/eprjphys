@@ -4,9 +4,9 @@
 
 `board layout-audit` 的 `decap_escape` 可将电容两端的局部出线从整段供电路径中分离出来。`pads[]` 按焊盘列出接入方式，`capacitors[]` 汇总同一器件两端。由此可以比较不同摆位在焊盘附近的差异，即使它们共用很长的供电主干。
 
-`connection_kind` 区分 `via_in_pad`、`coplanar_pour`、`same_layer_direct`、`trace_to_via` 和 `no_local_via`。先辨认接入方式再解释距离。同面直连可以不经过局部换层孔，盘中孔还需结合填孔和装配工艺判断。对走线引到过孔的焊盘，`center_to_via_mm` 描述中心关系，`edge_to_via_mm` 和 `escape_width_mm` 更便于定位细长引出段。
+`connection_kind` 区分 `via_in_pad`、`coplanar_pour`、`same_layer_direct`、`trace_to_via` 和 `no_local_via`。换层距离的含义取决于接入方式。同面直连可以不经过局部换层孔，盘中孔还需结合填孔和装配工艺判断。对走线引到过孔的焊盘，`center_to_via_mm` 描述中心关系，`edge_to_via_mm` 和 `escape_width_mm` 更便于定位细长引出段。
 
-`shared_via` 与 `shared_with` 可提示多个支路共用的接入点，`via_pair_pitch_mm` 可比较两端换层孔的相对位置。孔距减小时，内层反焊盘也可能连成缺口。逐层查看剩余铜桥，有助于判断局部缩短与[回流连续性](ground-return.md)的取舍。项目有明确上限时可传 `--decap-escape-max-mm`，显式限值和按几何尺度生成的复核提示分开记录。
+`shared_via` 与 `shared_with` 可提示多个支路共用的接入点，`via_pair_pitch_mm` 可比较两端换层孔的相对位置。孔距减小时，内层反焊盘也可能连成缺口。各层剩余铜桥的宽度有助于判断局部缩短对[回流连续性](ground-return.md)的影响。项目有明确上限时可传 `--decap-escape-max-mm`，几何尺度生成的提示不等于项目限值。
 
 ## 能力定位与工程意义
 
@@ -21,13 +21,13 @@
 | `eprjphys_power_pdn_target`，CLI `power pdn-target` | `config.ripple_pct` 与 `step_a` 描述纹波和阶跃，`f_min_hz`、`f_max_hz`、`points` 指定频带与采样。可提供 `mask` 和源模型 `source_r_ohm`、`source_l_nh`。 |
 | `eprjphys_power_pdn_impedance`，CLI `power pdn-impedance` | `config.net`、`ground_net`、`source_ref`、`load_ref` 选定供电和负载。`probe_pins`、`probe_ground_pins` 可细化端口。源模型使用 `vrm_r_ohm`、`vrm_l_h`，电感单位为亨利。 |
 
-两项工具在顶层取板来源和可选的 `intent_path`。跨工具使用同一源模型时，注意 `source_l_nh` 与 `vrm_l_h` 的单位差异。
+两项工具在顶层取板来源和可选的 `intent_path`。同一源模型中的 `source_l_nh` 以 nH 表示，`vrm_l_h` 以 H 表示。
 
 ### 单点试料和多位号比较
 
 `eprjphys_patch_preview` 的 `candidate_patches` 可传 `kind=fit_mlcc`、`refdes` 和 `mpn`。开启 `include_pdn_preview=true`，用 `pdn.band_hz`、`points`、`source_r_ohm`、`source_l_nh` 固定比较范围。`pdn_preview.before` 与 `after` 可对照峰值和电容模型，`skipped_patches[].reason` 可区分封装不匹配、额定值不足、缺模型和位号尚未布通。
 
-同一物料在多个位置的表现，可用 `eprjphys_power_via_study` 或 `eprjphys_signal_return_study` 的 `config.joint_synthesis` 比较。`budget.M` 是换料或补装名额，`candidates.mlcc` 每项给出 `refdes` 和 `mpn`。`pdn` 定义评估频带，`targets.pdn_mask` 给出项目限值。已布通的未贴装位置可作为候选，空白板面需要另做布局与布线。参见[联合预算](joint-budget.md)。
+同一物料在多个位置的表现，可用 `eprjphys_power_via_study` 或 `eprjphys_signal_return_study` 的 `config.joint_synthesis` 比较。`budget.M` 是换料或补装名额，`candidates.mlcc` 每项给出 `refdes` 和 `mpn`。`pdn` 定义评估频带，`targets.pdn_mask` 给出项目限值。可比较已布通的未贴装位置，空白板面缺少该模型所需的安装路径。参见[联合预算](joint-budget.md)。
 
 ### 物料与工作点
 
@@ -39,6 +39,6 @@
 
 单点预演与联合求解的基线模型可能不同，前后差值按同一工具的同一工况解释。`targets_met=null` 表示联合搜索未设置目标。即使其他目标已经满足，未提供 PDN 掩模时也只能报告频带内的相对变化。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-低频变化可结合源模型和总有效电容解释。并联支路出现窄峰时，可观察换料后峰值频率和相邻频段的变化，结合损耗与安装寄生判断反谐振。若高频上升段对换料不敏感，可固定物料，比较局部出线、孔对和返回铜。对比时保留原峰和新峰，避免只在原频点观察到改善。
+低频变化可结合源模型和总有效电容解释。并联支路出现窄峰时，可观察换料后峰值频率和相邻频段的变化，结合损耗与安装寄生判断反谐振。高频上升段对换料不敏感时，局部出线、孔对和返回铜可能占主导。原峰值频点的阻抗下降，也可能只是峰值移到了另一个频点。

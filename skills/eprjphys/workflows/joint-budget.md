@@ -35,8 +35,8 @@
 
 `targets_met=true` 表示在给定模型与采样点满足已设目标。`false` 表示当前找到的组合仍有缺口，可看 `max_target_excess`。`null` 表示没有设置硬目标。`search.certified_minimum` 的范围受候选池、约束和模型限制。`search.evaluated_sets` 和 `search.shortlisted` 可帮助判断搜索覆盖。`verification` 说明模型复算状态，`transaction.status=dry_run` 表示工程尚未修改。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
 `singleton_summaries` 展示各项独立表现，`independent_top_k` 提供按独立收益选择的对照。`steps[].synergy_vs_singleton` 是该步在已有组合上的边际收益减去它单独实施的收益。正值可沿 `current_redistribution` 查看此前受限的路径是否开始分流。负值可能来自两个动作作用在同一瓶颈，也可能来自其他频段的退步。
 
-当候选集中在同一局部且收益趋于饱和，可用新的通道、端点或摆位构造另一组候选，沿用原预算比较。若峰值移动，结合频响曲线复核受影响频带。实际实施后用[改版回归](post-edit-review.md#改版回归检查)检验保留的收益。
+候选集中在同一局部时，收益趋于饱和可能来自共用通道或相同的端点限制。不同摆位下的组合可在同一预算内比较。峰值移动时，频响曲线比单一频点更能反映受影响的频带。已有保存版时，[版本比较](post-edit-review.md#改版回归检查)可检验预演收益。

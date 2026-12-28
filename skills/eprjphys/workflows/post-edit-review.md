@@ -1,6 +1,6 @@
-# 布局筛选、改版回归与签核证据
+# 布局测量、版本差异与签核证据
 
-`board layout-audit` 从同一份板文件提取功能端点、铜路径、占用空间和装配信息。未布线时可利用焊盘与通道数据选择摆位，已有铜时可比较不同版本的实际路径。验证求解预测时可直接参阅[改版回归检查](#改版回归检查)，需要签核时见[全板装配与同网回环门禁](#全板装配与同网回环门禁)。
+`board layout-audit` 从同一份板文件提取功能端点、铜路径、占用空间和装配信息。未布线时可利用焊盘与通道数据比较摆位，已有铜时可比较不同版本的实际路径。验证求解预测时可直接参阅[改版回归检查](#改版回归检查)，需要签核时见[全板装配与同网回环门禁](#全板装配与同网回环门禁)。
 
 ## 联合布线与功能空间
 
@@ -16,7 +16,7 @@
 
 项目对总铜长、投影面积或绕行比例有明确预算时，可分别传 `--loop-max-length-mm`、`--loop-max-area-mm2`、`--loop-max-stretch`。自动产生的间距和转层提示可用于排序。显式超限、开路及缺段各自保留状态。
 
-`repair_plan.moves[].candidates` 给出位置和转角试算，`reroute` 指向需要重新接入的位置，`widen` 给出按材料与工况估算的宽度或孔数。各建议以本次保存版为起点。合并改动时，同一出口可能同时分配给多条路径，可在副本试走后重新比较。候选坐标用毫米，Y 轴向上。
+`repair_plan.moves[].candidates` 给出位置和转角试算，`reroute` 指向需要重新接入的位置，`widen` 给出按材料与工况估算的宽度或孔数。各建议以本次保存版为起点。多个候选可能依赖同一出口，独立可行不保证组合可行。候选坐标用毫米，Y 轴向上。
 
 ## 主线、支路、耦合与回流
 
@@ -31,7 +31,7 @@
 
 `--pair-gap-mm` 表达目标边距，`--unpaired-mm`、`--stub-mm` 和 `--return-gap-mm` 表达相应上限。`--balanced-vias`、`--pair-max-vias`、`--pair-max-skew-mm` 分别限制过孔平衡、每腿过孔数和长度差。未设项目限值时，工具可按局部几何产生提示，实际容差来自叠层、器件和链路预算。
 
-### 差分几何纪律与切线圆弧蛇形落地
+### 差分几何与圆弧补偿
 
 `diff_geometry` 汇总受检路径的几何规则。`pairs_checked`、`counts_by_rule` 和 `findings` 需结合显式主线及识别出的线对读取。没有匹配路径时，空列表也可能伴随 `passed=true`。
 
@@ -39,7 +39,7 @@
 - `SI_DIFF_WIDTH_UNIFORMITY` 和 `SI_DIFF_GAP_UNIFORMITY` 定位截面变化。局部收窄或分离的影响还与该段长度、参考铜和传播速度有关。
 - `SI_TRACE_RIGHT_OR_ACUTE_ANGLE` 和 `SI_MEANDER_GEOMETRY` 分别检查拐角与补偿几何。内置圆弧规划可用 `style=arc` 和 `spacing_ratio` 控制波臂间隔，结合附近异网和并行长度比较自耦合风险。
 
-[调长规划](../layout/routing.md#在已有走线上规划等长)的 `after_delta_mm` 与 `after_skew_ps` 为预测。保存后可重读实际弧段、分离长度和回流。`route_limit/diff_geometry/` 下的严重违规在门禁中阻断，普通 `diff_geometry/` 提示进入复核。实现方式可选，判定以实际受检几何和原项目条件为准。
+[调长规划](../layout/routing.md#在已有走线上规划等长)的 `after_delta_mm` 与 `after_skew_ps` 为预测。保存版中的实际弧段、分离长度和回流可与预测对照。`route_limit/diff_geometry/` 下的严重违规在门禁中阻断，普通 `diff_geometry/` 提示进入复核。判定范围取决于受检几何和项目条件。
 
 ## 逐层载流与换层证据
 
@@ -61,9 +61,9 @@ eprjphys board layout-audit ORIGINAL > baseline.json
 eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alternative.json
 ```
 
-`--baseline` 和可重复的 `--candidate` 接受同工况的布局审查 JSON。仅比较两版时可省略 `--candidate`。MCP 对应 `baseline` 与 `candidates`。生成各份报告时保持拓扑、端点、材料和限值可比，保存文件与报告的对应关系。
+`--baseline` 和可重复的 `--candidate` 接受同工况的布局审查 JSON。仅比较两版时可省略 `--candidate`。MCP 对应 `baseline` 与 `candidates`。报告对应的板文件、拓扑、端点、材料和限值决定可比性。
 
-`comparison` 对照基线给出 `improved`、`regressed`、`unverified`、`new_findings` 和 `lost_paths`。`selection.candidates` 的索引 0 为当前板。`pareto` 给出非支配候选，`recommended_sha256` 可定位推荐文件。出现 `tradeoff` 时，可将最差载流余量、支路、耦合、回流和通道占用分别对照项目预算。`no_safe_choice` 表示当前参与比较的版本中没有可推荐项。筛选结果不授予签核。
+`comparison` 对照基线给出 `improved`、`regressed`、`unverified`、`new_findings` 和 `lost_paths`。`selection.candidates` 的索引 0 为当前板。`pareto` 给出非支配候选，`recommended_sha256` 可定位推荐文件。出现 `tradeoff` 时，可将最差载流余量、支路、耦合、回流和通道占用分别对照项目预算。`no_safe_choice` 表示当前参与比较的版本中没有可推荐项。候选排名无法证明已通过签核。
 
 ## 散热通道与并联端子
 
@@ -75,31 +75,31 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 `sense_pairs` 可沿正负采样输入追到共同取样器件，识别直连和带一级串联电阻的路径。`segments` 给出各段端点、铜长与换层，`filter_contacts` 定位跨接电容。多级滤波或歧义端点可按原理图分段核实。
 
-两条采样线长度相近时，取样位置仍可能位于不同电位。将两侧拾取点与主电流汇入位置叠看，可判断哪些负载铜段上的压降会进入读数。再对照沿线分离、滤波次序和干扰源投影，区分共用铜造成的误差与空间耦合。自动功率路径为空时，单列未覆盖的供电范围。
+两条采样线长度相近时，取样位置仍可能位于不同电位。将两侧拾取点与主电流汇入位置叠看，可判断哪些负载铜段上的压降会进入读数。沿线分离、滤波次序和干扰源投影有助于区分共用铜造成的误差与空间耦合。自动功率路径为空时，供电范围仍未核实。
 
 ## 换流回路搜索与绕行检查
 
 `commutation.loops[]` 用 `stage` 和 `device` 标识换流关系。`complete=false` 时，`legs[]` 的 `gap_mm`、`center_mm` 可用于摆位。已有路径的 `planar_mm` 和 `stretch` 有助于区分端点本来就远与中途绕行。`stretch` 为平面路径长与中心直距之比，缺测时为空。
 
-`searches[]` 可比较候选位置和朝向，`conflicts` 标出搜索受限的原因。`dominant` 反映已知端点下的几何改善，未知对端、回流和新增孔的影响还需另测。用真实摆位及重填后的铜重新查看换流路径、开关铜面积、反馈距离和载流余量，可发现被转移的瓶颈。
+`searches[]` 可比较候选位置和朝向，`conflicts` 标出搜索受限的原因。`dominant` 反映已知端点下的几何改善，未知对端、回流和新增孔的影响还需另测。真实摆位和重填后的铜可能改变换流路径、开关铜面积、反馈距离与载流余量，局部几何改善也可能伴随其他指标退步。
 
 ## 全板装配与同网回环门禁
 
 普通查询保留各检查的覆盖范围。仅当板文件包含标称本体和装配区轮廓时才可执行装配碰撞判定，缺少相应轮廓时 `assembly.status=unchecked`。可结合宿主、封装资料和 `eprjphys_ci_collision` 的模型覆盖核实装配。
 
-`assembly.coverage` 分列 Fab 与 Courtyard。`assembly.findings` 中的 `overlap`、`touch`、`insufficient_clearance` 和 `penetration` 区分面积交叠、边界接触、净距不足和穿孔。`--fab-gap-mm` 与 `--courtyard-gap-mm` 表达相应净距。正反面轮廓、孔位穿透和实际装配状态分别核实。
+`assembly.coverage` 分列 Fab 与 Courtyard。`assembly.findings` 中的 `overlap`、`touch`、`insufficient_clearance` 和 `penetration` 区分面积交叠、边界接触、净距不足和穿孔。`--fab-gap-mm` 与 `--courtyard-gap-mm` 表达相应净距。正反面轮廓和孔位穿透反映不同的装配风险。
 
 旧库轮廓未闭合时，工具可用同面焊盘与代理包络筛查。真实正面积碰撞仍会阻断，代理结果也不增加真实轮廓覆盖率。仅代理筛查且没有碰撞时，可在 `review` 项中附机械净距依据。无法解析的图元、空封装或缺失的干扰源轮廓仍有未核实范围。
 
-`copper_loops.groups` 按网络和铜层归组。结合 `findings` 的焊盘、过孔、线段及障碍物判断分流与真实孔隙。`land_envelope_only` 表示只有包络闭合，可对照 `area_mm2`、`envelope_area_mm2` 和 `open_gaps`。孔洞、热焊盘辐条和铺铜开窗各有用途。移除疑似冗余铜之前，沿所有端点检查实际分流、回流与跨层连接。
+`copper_loops.groups` 按网络和铜层归组。结合 `findings` 的焊盘、过孔、线段及障碍物判断分流与真实孔隙。`land_envelope_only` 表示只有包络闭合，可对照 `area_mm2`、`envelope_area_mm2` 和 `open_gaps`。孔洞、热焊盘辐条和铺铜开窗各有用途。疑似冗余的铜也可能承担分流、回流或跨层连接，包络闭合本身不能证明可以删铜。
 
-### 冻结前执行
+### 门禁输入与状态
 
-`eprjphys board layout-audit BOARD --gate` 或 MCP `gate=true` 可绑定当前文件、工况与候选报告。若采用局部铜自热证据，`board ampacity` 与布局审查使用相同的 `--local-heating`、端点和材料数据。用过的 `--baseline` 和 `--candidate` 保留原报告，便于复验。
+`eprjphys board layout-audit BOARD --gate` 或 MCP `gate=true` 可绑定当前文件、工况与候选报告。若采用局部铜自热证据，`board ampacity` 与布局审查使用相同的 `--local-heating`、端点和材料数据。`--baseline` 和 `--candidate` 对应的原报告可用于复验。
 
 该门禁的原生交叉检查依赖可用的外部原生 DRC 工程环境。`native_drc.original` 与 `strict` 分别记录原规则和临时副本的加严检查，`native_pairs`、`disagreement` 与 `fill_matches` 反映装配对照和重填一致性。嘉立创原生 DRC 由[工作区](workbench.md)的 `eprjphys_workbench_drc` 获取。离线文件的本地 DFM 结果可独立提供，未执行的原生检查按未核实记录。
 
-`gate.status` 的 `pass`、`blocked`、`unchecked`、`review` 对应退出码 0、1、2、3。签核时核实 `gate.schema=eprjphys.layout-gate.v1`、板与报告的 `board_sha256`、`gate.pending` 和实际证据。`blocked` 与 `unchecked` 不能通过评审清单放行。缺少条件的版本可作为未签核候选交付。
+`gate.status` 的 `pass`、`blocked`、`unchecked`、`review` 对应退出码 0、1、2、3。`gate.schema=eprjphys.layout-gate.v1` 标识报告格式，`board_sha256` 绑定板文件，`gate.pending` 列出未决项。评审清单仅适用于待复核项，无法改变 `blocked` 或 `unchecked` 的结论。
 
 ### 逐项复核证据
 
@@ -113,21 +113,21 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 | 局部发热 | `boundary` 与 `local_heating.required_boundary` 一致，正文含边界名、`demand_a` 和 `rise_limit_c` 数值以及接触散热依据。 |
 | 代理包络 | `fallback_envelope` 取 `fallback.proxy_source`。正文注明位号、轮廓来源、代理包络和量化机械净距。 |
 
-`starved_thermal` 可沿热焊盘辐条检查孔列与反焊盘的挤占。`footprint_type_mismatch` 可按锁定件的原封装属性和基线对照。`error_attribution` 用于解释来源，原生错误和未连接仍保留原判。复跑后查看 `gate.accepted`、`pending` 和 `conditional`，报告条件性结论时保留原警告。
+`starved_thermal` 可沿热焊盘辐条检查孔列与反焊盘的挤占。`footprint_type_mismatch` 可按锁定件的原封装属性和基线对照。`error_attribution` 用于解释来源，原生错误和未连接仍保留原判。`gate.accepted`、`pending` 和 `conditional` 区分已接受、未决和有条件的结论。条件性结论仍受原告警及适用范围限制。
 
-## 敏感网络识别与多目标布局
+## 敏感网络与空间关系
 
-### 从引脚建立端点清单
+### 引脚功能与端点
 
-`board pinout` 和 `board topology` 可按器件功能追踪反馈、采样、偏置和时钟等节点。`--sensitive NET` 和 `--emitter REF` 可补充未识别的敏感网与干扰器件。MCP 分别使用 `sensitive`、`emitters`。同一测量链中，远端被测网络与分压或滤波后的本地高阻节点可能承受不同干扰。按引脚功能划分区段，保留各自的接入点和返回域。
+`board pinout` 和 `board topology` 可按器件功能追踪反馈、采样、偏置和时钟等节点。`--sensitive NET` 和 `--emitter REF` 可补充未识别的敏感网与干扰器件。MCP 分别使用 `sensitive`、`emitters`。同一测量链中，远端被测网络与分压或滤波后的本地高阻节点可能承受不同干扰。按引脚功能区分各段的接入点和返回域，有助于解释暴露差异。
 
-### 在布线前比较候选
+### 试摆与实铜的测量差异
 
-`board inspect` 的 `moves` 可比较摆位对最远端点、可用通道和相邻干扰源的影响。将端点距离、近邻间距、投影重叠和装配条件分开记录。布线后再补实际平行长度、换层、参考面和最差余量。`long_control` 等自动提示提供复查位置，项目或器件资料中的限值决定实际约束。
+`board inspect` 的 `moves` 可比较摆位对最远端点、可用通道和相邻干扰源的影响。试摆能反映端点距离、近邻间距、投影重叠和装配空间。实际平行长度、换层、参考面和最差余量依赖布线几何。`long_control` 等自动提示提供复查位置，项目或器件资料中的限值决定实际约束。
 
 ## 改版回归检查
 
-以改动实际影响的路径组织比较。移动器件会影响它的其他引脚，加宽铜带会改变邻网间距，增孔会改变跨层投影。保留原版、约束来源和可复算的工况，将候选保存并重新读板。已有多份候选时可从[版本比较](#功能布局审查与版本比较)选取同工况报告。
+移动器件会影响它的其他引脚，加宽铜带会改变邻网间距，增孔会改变跨层投影。[版本比较](#功能布局审查与版本比较)可用同工况报告追踪这些连带影响。约束或工况改变时，差值不能全部归因于板上几何。
 
 ## 能力定位与工程意义
 
@@ -137,7 +137,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 ### 单轨预测与复算
 
-两个保存版分别用 `before_board_path` 和 `after_board_path`，或对应的 `before_board_ref` 和 `after_board_ref`。这两个比较入口不接受 `pcb_index`，多板工程可先取得明确的单板快照。`expected_whatif_ref` 可引用 `eprjphys_patch_preview` 的 `whatif_artifact_id`。若仅有先前保存的预测差值，可用 `expected_delta` 和原单位关联，保留预测来源和缺失的校验条件。
+两个保存版分别用 `before_board_path` 和 `after_board_path`，或对应的 `before_board_ref` 和 `after_board_ref`。这两个比较入口不接受 `pcb_index`，多板工程可使用明确的单板快照。`expected_whatif_ref` 可引用 `eprjphys_patch_preview` 的 `whatif_artifact_id`。若仅有先前保存的预测差值，可用 `expected_delta` 和原单位关联，保留预测来源和缺失的校验条件。
 
 `eprjphys_patch_compare` 的 `net`、`source_refs`、`sink_refs`、`current_a`、`voltage_v` 和负载分配沿用预测值。`intent_path`、`include_loop_gnd`、`gnd_net`、`coupled`、`ambient_temp_c`、`device_powers_w`、`dx_mm` 与局部加密条件共同影响可比性。实际动作有记录时可附 `applied_patches`。
 
@@ -145,7 +145,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 `eprjphys_board_diff` 可用 `max_rails` 限定轨数，`include_return_path`、`include_loop_gnd` 和 `include_impedance` 分别控制回流、闭合压降和阻抗分析。`drop_regression_tol_mv` 与 `temp_regression_tol_c` 描述退步容差。`regressed` 提示存在超出判据的变化，具体影响可追到各轨和各项指标。
 
-`eprjphys_ci_pads` 与 `eprjphys_ci_dfm` 可用 `board_path`、`pcb_index` 或单板引用，按项目选用 `rules`、`strict`。后者还支持 `design_path` 和 `min_score`。从 `summary`、`by_code` 和 `examples` 定位异常，完整结果可按[制品切片](../tool-contract.md#参数与结果)读取 `/findings` 或 `/unresolved_pads`。若 `summary.unresolved_pad_records` 非零，单列未解析焊盘对净距和连通判断的影响。
+`eprjphys_ci_pads` 与 `eprjphys_ci_dfm` 可用 `board_path`、`pcb_index` 或单板引用，按项目选用 `rules`、`strict`。后者还支持 `design_path` 和 `min_score`。从 `summary`、`by_code` 和 `examples` 定位异常，完整结果可按[制品切片](../tool-contract.md#参数与结果)读取 `/findings` 或 `/unresolved_pads`。`summary.unresolved_pad_records` 非零时，未解析焊盘可能影响净距和连通判断。
 
 ## 指标参数与可信边界解读
 
@@ -157,6 +157,6 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 - `different_dc_solver`、`different_grid_origin` 及 `changed_between_revisions_grid_origin` 提示求解器或网格位置变化。局部铜边缘落入不同单元也会改变结果。
 - `incomplete_prediction`、`no_matching_rail` 和其他 `different_*`、`changed_between_revisions_*` 可从候选应用情况、端点和工况输入核对。缺失的达成率保留为空。
 
-## Layout 与仿真优化方向
+## 工程建议与适用条件
 
-实际改善小于预测时，先对照目标位置的保存铜、重填状态和 `board inspect` 的 `include_routes=true` 路径。若目标段已经改善，可沿上下游寻找新瓶颈，并对照返回侧压降。邻轨出现退步时，将新增铜的边缘与参考层开窗、邻网阻抗变化和制造检查坐标叠看。这样可以区分修改没有按计划落地、物理瓶颈发生转移和计算条件改变三类情况。
+实际改善小于预测时，差异可能来自保存铜形、重填状态、瓶颈转移或计算条件变化。`board inspect` 的 `include_routes=true` 可显示目标段与上下游的路径。某一段压降下降时，返回侧仍可能限制负载电压。邻轨退步则可能与新增铜的边缘、参考层开窗或邻网阻抗变化有关，制造检查坐标可帮助定位。
