@@ -654,6 +654,17 @@ def _mode_a_bridge_route(
 
 
 def plan_widen(scene: Scene, t: TraceSegment, width: float) -> tuple[Route | None, str]:
+    """Return only replayable routes, including the same-net drill wall checks."""
+    route, reason = _plan_widen_candidate(scene, t, width)
+    if route is not None:
+        try:
+            scene.validate((route,))
+        except ValueError as exc:
+            return None, str(exc)
+    return route, reason
+
+
+def _plan_widen_candidate(scene: Scene, t: TraceSegment, width: float) -> tuple[Route | None, str]:
     axis = LineString((t.start_mm, t.end_mm))
     win = scene.window(t.net, t.layer, axis, width)
     try:

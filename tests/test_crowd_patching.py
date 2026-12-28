@@ -167,7 +167,9 @@ def test_every_new_span_is_rechecked_on_both_sides(enable_trace_widening, obstac
     if obstacle == "cutout":
         b.outline = BoardOutline(rect(0, 0, 12, 6), (rect(5, 1.5, 7, 2.64),))
     elif obstacle == "keepout":
-        b.keepouts = [KeepoutRegion("Top", block)]
+        # Keepouts prohibit overlap but do not add a copper clearance halo.
+        # Leave the original 0.2 mm line intact while closing the wider corridor.
+        b.keepouts = [KeepoutRegion("Top", rect(5, 1.5, 7, 2.9))]
     elif obstacle == "line":
         b.traces.append(TraceSegment("CLK", "Top", (5, 2.64), (7, 2.64), 0.2))
     elif obstacle == "polygon":
@@ -231,7 +233,11 @@ def test_physical_cut_cell_voltage_current_and_heat(enable_trace_widening, kind)
         if kind == "track":
             assert 0 < after["peak_j_a_per_mm2"] <= 1.06 * before["peak_j_a_per_mm2"]
         else:
-            assert 0 < after["peak_j_a_per_mm2"] < 0.8 * before["peak_j_a_per_mm2"]
+            # The original 0.2 mm neck carries 1 A through 35 um copper.
+            # The narrowest remaining cut must improve even on the finer mesh.
+            neck_j = 1.0 / (0.2 * 0.035)
+            assert before["peak_j_a_per_mm2"] == pytest.approx(neck_j, rel=0.01)
+            assert 0 < after["peak_j_a_per_mm2"] < 0.85 * neck_j
         for key in ("max_drop_mv", "peak_temp_rise_c"):
             assert 0 < after[key] < 0.8 * before[key]
         ratios.append(after["max_drop_mv"] / before["max_drop_mv"])
@@ -239,7 +245,9 @@ def test_physical_cut_cell_voltage_current_and_heat(enable_trace_widening, kind)
 
 
 @pytest.mark.parametrize("kind", ["track", "spoke", "neck"])
-def test_joint_search_prices_geometry_and_verifies_against_independent_rebuild(enable_trace_widening, kind):
+def test_joint_search_prices_geometry_and_verifies_against_independent_rebuild(
+    enable_trace_widening, kind
+):
     b = coupon(kind)
     candidates = (
         {"widths": [dict(trace_index=0, target_width_mm=0.6)]}

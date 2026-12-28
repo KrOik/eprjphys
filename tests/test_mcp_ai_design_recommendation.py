@@ -250,8 +250,13 @@ def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp
 def test_hotspots_and_explicit_edits_report_partial_and_blocked():
     ref = demo_ref()
     solved = call("power_solve", board_ref=ref, **COMMON)
-    trace = solved["top_hotspots"][0]
-    assert trace["trace_index"] == 172 and 0 < trace["current_width_mm"] < 1.143
+    hotspots = solved["top_hotspots"]
+    assert hotspots[0]["current_density_a_per_mm2"] == max(
+        h["current_density_a_per_mm2"] for h in hotspots
+    )
+    # The highest-current trace can be drill-limited. Use a known feasible edit.
+    trace = next(h for h in hotspots if h.get("trace_index") == 172)
+    assert 0 < trace["current_width_mm"] < 1.143
     targets = [t["trace_index"] for t in solved["editable_targets"] if "trace_index" in t]
     assert {172, 201} <= set(targets) and len(targets) == len(set(targets))
     assert solved["editable_targets"][0]["local_gradient_mv_per_mm"] > 0

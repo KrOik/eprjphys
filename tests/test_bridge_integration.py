@@ -90,6 +90,18 @@ def _make_connected_epcb2_bytes() -> bytes:
             },
         ),
         (
+            {"type": "PAD", "ticket": 3, "id": "p2"},
+            {
+                "layerId": 1,
+                "num": "2",
+                "centerX": 0,
+                "centerY": 150,
+                "defaultPad": {"padType": "RECT", "width": 40, "height": 40},
+                "hole": None,
+                "plated": True,
+            },
+        ),
+        (
             {"type": "DOCHEAD", "ticket": 10},
             {"docType": "PCB", "uuid": "pcb_wave2_test", "editVersion": "4.1.126"},
         ),
@@ -207,6 +219,57 @@ def _make_connected_epcb2_bytes() -> bytes:
         (
             {"type": "PAD_NET", "ticket": 47, "id": '["PAD_NET","c_u2","1","p1"]'},
             {"padNet": "VCC_3V3"},
+        ),
+        # Give the DC loop its own continuous return, separate from the split
+        # under MIPI_CLK_P. Neither GND terminal lies on a power trace.
+        ({"type": "PAD_NET", "ticket": 48, "id": '["PAD_NET","c_u1","2","p2"]'}, {"padNet": "GND"}),
+        ({"type": "PAD_NET", "ticket": 49, "id": '["PAD_NET","c_u2","2","p2"]'}, {"padNet": "GND"}),
+        (
+            {"type": "LINE", "ticket": 50, "id": "l_ret_top"},
+            {
+                "layerId": 1,
+                "netName": "GND",
+                "startX": 200,
+                "startY": 550,
+                "endX": 400,
+                "endY": 550,
+                "width": 30,
+            },
+        ),
+        (
+            {"type": "VIA", "ticket": 51, "id": "v_ret"},
+            {
+                "netName": "GND",
+                "centerX": 400,
+                "centerY": 550,
+                "holeDiameter": 12,
+                "viaDiameter": 24,
+                "viaType": "NORMAL",
+            },
+        ),
+        (
+            {"type": "LINE", "ticket": 52, "id": "l_ret_bot"},
+            {
+                "layerId": 2,
+                "netName": "GND",
+                "startX": 400,
+                "startY": 550,
+                "endX": 400,
+                "endY": 250,
+                "width": 30,
+            },
+        ),
+        (
+            {"type": "LINE", "ticket": 53, "id": "l_ret_sink"},
+            {
+                "layerId": 2,
+                "netName": "GND",
+                "startX": 400,
+                "startY": 250,
+                "endX": 1000,
+                "endY": 250,
+                "width": 30,
+            },
         ),
     ]
     lines = [
