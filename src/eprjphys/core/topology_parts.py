@@ -90,6 +90,22 @@ def ordered(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(set(values), key=lambda v: (natural_sort_key(v), v)))
 
 
+_INDUCTOR_PACKAGE = re.compile(
+    r"(?<![A-Z0-9])(?:IND[-_]?SMD|PWR[-_]IND|L[-_]SMD|MHCHL|FTC2520|GPSR|"
+    r"WPN\d+|XAL\d+|XFL\d+|CDRH|SWPA|BLM1[58]|BLM21|L_?0[468]0[235]\b|L1206\b)",
+    re.I,
+)
+_INDUCTANCE = re.compile(r"\s*\d+(?:\.\d+)?\s*[nuµμm]H\s*", re.I)
+_SHIELD = re.compile(r"(?:SHIELD|SHLD|SH|CASE|NC)_?\d*", re.I)
+
+
+def inductor_terminals(pins: tuple[PinRecord, ...]) -> tuple[PinRecord, ...]:
+    """Allow explicit shield/NC lands, never collapse arbitrary IC pins by net."""
+    return tuple(
+        p for p in pins if not p.no_connect and not _SHIELD.fullmatch(p.pin_name.strip())
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Part:
     ref: str
@@ -108,8 +124,9 @@ class Part:
 
     def channels(self) -> Iterator[tuple[str, str]]:
         """Pair physical pins *before* discarding NCs. A choke has opposing windings."""
-        if len(self.pins) == 2:
-            pairs = [self.pins]
+        terminals = inductor_terminals(self.pins) if self.kind == "inductor_bead" else self.pins
+        if len(terminals) == 2:
+            pairs = [terminals]
         elif self.kind in ("resistor", "cm_choke", "inductor_bead"):
             if self.kind == "resistor" and not re.search("ISOLATED|OPPOSITE", self.symbol, re.I):
                 pairs = zip(self.pins[::2], self.pins[1::2], strict=False)
@@ -198,17 +215,20 @@ def is_mechanical_part(ref: str, description: str) -> bool:
     return bool(_MECHANICAL_RE.search(description))
 
 
-def _passive_or_discrete_from_features(pins: tuple[PinRecord, ...], description: str) -> str | None:
+def _passive_or_discrete_from_features(
+    pins: tuple[PinRecord, ...], description: str, *, has_inductance: bool = False
+) -> str | None:
     """Identify passives/discretes by footprint or part features before IC fallbacks."""
     if re.search(r"\bNFM\d{2}[A-Z]{2}|三端滤波电容|穿心电容|FEEDTHROUGH CAP", description):
         return "capacitor"
     n = len(pins)
+    if (
+        has_inductance
+        or _INDUCTOR_PACKAGE.search(description)
+        or _INDUCTANCE.fullmatch(description)
+    ) and len(inductor_terminals(pins)) == 2:
+        return "inductor_bead"
     if n <= 4:
-        if re.search(
-            r"IND-?SMD|BLM1[58]|BLM21|\bL_?0[468]0[235]\b|\bL1206\b",
-            description,
-        ):
-            return "inductor_bead"
         if re.search(r"CAP-?TH|CAP-?SMD|\bC0[2468]0[1235]\b", description):
             return "capacitor"
         if re.search(r"FUSE-?(?:SMD|TH)|\bF(?:1206|1812|0805|0603)\b", description):
@@ -257,9 +277,11 @@ def _role_from_catalog(
         # Guard PoE/Ethernet magnetics (e.g. G4812S) from DC/DC misclassification.
         if topo == "eth_magnetics":
             return "cm_choke"
-        return "inductor_bead"
+        return "inductor_bead" if len(inductor_terminals(pins)) == 2 else None
     if cat == "passive_ferrite":
-        return "cm_choke" if topo == "common_mode_choke" else "inductor_bead"
+        if topo == "common_mode_choke":
+            return "cm_choke"
+        return "inductor_bead" if len(inductor_terminals(pins)) == 2 else None
     if cat == "passive_mlcc":
         return "capacitor"
     if cat == "diode_mosfet":
@@ -373,7 +395,9 @@ def _category_from_catalog(spec: ComponentSpecMatch) -> str | None:
     return None
 
 
-def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
+def _role(
+    ref: str, pins: tuple[PinRecord, ...], description: str, *, has_inductance: bool = False
+) -> str:
     prefix = designator_prefix(ref)
     ota = get_ota_domain("topology_parts")
     passives = {**PASSIVES, **ota["passives"]} if ota.get("passives") else PASSIVES
@@ -426,7 +450,9 @@ def _role(ref: str, pins: tuple[PinRecord, ...], description: str) -> str:
         return "clock_source"
     if prefix in disc_prefixes:
         return "active_discrete"
-    if featured := _passive_or_discrete_from_features(pins, description):
+    if featured := _passive_or_discrete_from_features(
+        pins, description, has_inductance=has_inductance
+    ):
         return featured
     names = {p.pin_name.upper() for p in pins}
     if _POWER_SWITCH_RE.search(description):
@@ -593,7 +619,16 @@ def fuse_parts(pinout: ProjectPinNetlist, board: BoardGeometry | None) -> dict[s
                     else "unspecified",
                 )
         pins = tuple(by_number[n] for n in ordered(by_number))
-        kind = _role(ref, pins, f"{symbol} {value} {model} {footprint}".upper())
+        # Match whole fields only. A model number containing NH/UH is not a value.
+        kind = _role(
+            ref,
+            pins,
+            f"{symbol} {value} {model} {footprint}".upper(),
+            has_inductance=any(
+                _INDUCTANCE.fullmatch(v)
+                for v in (value, device.get("inductance", ""), device.get("value", ""))
+            ),
+        )
         if kind in {"mcu_soc", "transceiver_ic", "power_converter", "power_switch"} and model:
             value = model
         parts[ref] = Part(ref, kind, pins, symbol or model, value, footprint, pcb, model, device)

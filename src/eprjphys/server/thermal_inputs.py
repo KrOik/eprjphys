@@ -23,6 +23,8 @@ def _enabled_sources(
             continue
         ref = part["ref"]
         item = {"refdes": ref, "dissipation_w": watts}
+        if "power_confirmed" in part:
+            item["power_confirmed"] = part["power_confirmed"]
         for key in ("power_source", "power_basis", "power_confidence"):
             if part.get(key):
                 item[key] = part[key]
@@ -145,4 +147,11 @@ def joule_inputs(board, data, terminals, rail, extras=None) -> dict[str, Any]:
     _, _, delivered = resolve_board_terminals(board, **dc)
     if not math.isclose(math.fsum(delivered.values()), current, rel_tol=1e-8, abs_tol=1e-12):
         raise ValueError("负载分流之和与实际工作电流不一致，请核对焦耳热输入。")
+    if not isinstance(data.get("include_loop_gnd", False), bool):
+        raise ValueError("include_loop_gnd 必须为布尔值")
+    if data.get("include_loop_gnd"):
+        ground = data.get("gnd_net") or getattr(rail, "return_gnd_net", None)
+        if ground is not None and (not isinstance(ground, str) or not ground.strip()):
+            raise ValueError("请指定有效的回流网络。")
+        dc.update(include_loop_gnd=True, gnd_net=ground.strip() if ground else None)
     return dc

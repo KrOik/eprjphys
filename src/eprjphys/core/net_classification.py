@@ -260,6 +260,28 @@ def guess_voltage_from_net_name(net: str) -> float | None:
     return None
 
 
+_RAIL_VOLTAGE_PRIORS = (
+    (re.compile(r"(?:VDD_(?:CPU|GPU|NPU|LOGIC|LOG|CORE|VDENC|VEPU)|VCORE)\w*"), 0.85),
+    (re.compile(r"VCCINT\w*"), 1.0),
+    (re.compile(r"VDD[2Q]_DDR\w*"), 1.1),
+)
+
+
+def supply_voltage_prior(net: str) -> float | None:
+    """Low-confidence default for an established supply, never a parsed voltage."""
+    name = _leaf(net).strip().upper()
+    for pattern, volts in _RAIL_VOLTAGE_PRIORS:
+        if pattern.fullmatch(name):
+            if guess_voltage_from_net_name(name) is not None or is_config_or_control_net(name):
+                return None
+            if re.search(
+                r"_(?:CLK|DQS?|FB|SNS|SENSE|VSENSE|VSEL|SW|LX|PH)\d*(?:_|$)", name
+            ):
+                return None
+            return volts
+    return None
+
+
 def _leaf(name: str) -> str:
     # KiCad paths start with "/", while JLC uses "/" between aliases.
     return name.rsplit("/", 1)[-1] if name.startswith("/") else name

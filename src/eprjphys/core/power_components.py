@@ -10,7 +10,6 @@ from typing import Any
 
 from .component_catalog import (
     ComponentSpecMatch,
-    lookup_regulator_spec,
     make_provenance,
     match_component_spec,
 )
@@ -20,10 +19,11 @@ from .net_classification import (
     is_ground_like_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
+    supply_voltage_prior,
 )
 from .ota_registry import get_ota_compiled, get_ota_domain
 from .passive_fields import ferrite_bead_fields, inductor_fields, quantity, resistance
-from .topology_parts import ordered
+from .topology_parts import inductor_terminals, ordered
 
 # (typical VFB, nominal Hz or None for variable operation, topology).
 # These are initializers, not recommended operating points or efficiency guarantees.
@@ -101,7 +101,9 @@ _ASYNC_BUCK_CHIPS = {
 }
 _INPUT = re.compile(r"\+?(?:P?VIN|IN|VI|VLDOIN|VCCIN|V?INPUT|DCIN|VDC|VPORT)\d*[+-]?$")
 _OUTPUT = re.compile(r"[+-]?(?:V?OUT|V?OUTPUT|VO|VISO|LDOOUT)\d*(?:TAB)?[+-]?$")
-_SWITCH = re.compile(r"(?:SW|VSW|LX|PHASE|PH|SWITCH)\d*$")
+_SWITCH = re.compile(r"(?:SW|VSW|LX[A-D]?|PHASE|PH|SWITCH)\d*$")
+_BUCK_INPUT = re.compile(r"(?:P?VCC|VDD)\d+$")
+_BUCK_SENSE = re.compile(r"V(?:OUT|O)\d*(?:SNS|SENSE)\d*[+-]?$")
 _FB = re.compile(r"(?:FB|VFB|FDBK|FEEDBACK|VSENSE|ADJ|ADJUST|VADJ|SENSEFB)\d*[+-]?$")
 _GND = re.compile(
     r"(?:[APSDIO]?GND(?:IN|OUT|ISO|I|O)?\d*|VSS[AQS]?\d*|ADJGND|COM|RTN|"
@@ -215,6 +217,35 @@ def _is_power_switch_desc(desc: str) -> bool:
 
 def normalized(pin):
     return re.sub(r"[\s_()]", "", pin.pin_name.upper()).split("/")[0]
+
+
+def _channel(pin):
+    # SW1_2 is the second land of SW1, distinct from channel SW12.
+    match = re.search(r"(\d+)(?:_\d+)?$", pin.pin_name.split("/")[0].strip())
+    return match.group(1) if match else ""
+
+
+def _switch_inputs(live, sw, inputs):
+    """Prefer matching VINn/VCCn over common bias pins such as VDC."""
+    channels = {
+        _channel(p) for p in live if p.net == sw and _SWITCH.fullmatch(normalized(p))
+    } - {""}
+    supplies = [
+        p for p in live if _BUCK_INPUT.fullmatch(normalized(p)) or _INPUT.fullmatch(normalized(p))
+    ]
+    matched = ordered(p.net for p in supplies if _channel(p) in channels)
+    if matched or inputs:
+        return matched or inputs
+    common = ordered(p.net for p in live if normalized(p) in {"VDD", "VCC", "AVIN", "PVCC"})
+    return common or ordered(p.net for p in supplies)
+
+
+def buck_sense_only(part, net):
+    """Only use on a converter whose switch feeds this very rail through a coil."""
+    names = [normalized(p) for p in part.pins if p.net == net]
+    return bool(names) and all(
+        _OUTPUT.fullmatch(n) or _FB.fullmatch(n) or _BUCK_SENSE.fullmatch(n) for n in names
+    )
 
 
 def stage_contacts(part, pads, role):
@@ -429,7 +460,11 @@ def ground_nets(parts, board):
 
 
 def supply_pin(pin):
-    return _LOAD.fullmatch(normalized(pin)) or pin.electrical_type in {"power", "power_in"}
+    return (
+        _LOAD.fullmatch(normalized(pin))
+        or re.search(r"_(?:[AD]?VDDQ?|VCC)(?:_\d+|_CKE?)?$", pin.pin_name, re.I)
+        or pin.electrical_type in {"power", "power_in"}
+    )
 
 
 def voltage(part, key):
@@ -654,7 +689,13 @@ def _chip(part):
 
 
 def other(part, net):
-    pair = nets(part)
+    if part.kind == "inductor_bead":
+        pins = inductor_terminals(part.pins)
+        if len(pins) != 2:
+            return None
+        pair = {p.net for p in pins if p.net}
+    else:
+        pair = nets(part)
     if net in pair and len(pair) == 2:
         return next(iter(pair - {net}))
     return None
@@ -939,7 +980,7 @@ def _is_power_coil(
         return False
     if not allow_ground_far and far in grounds:
         return False
-    return not (comp.ref.upper().startswith("FB") or re.search("磁珠|FERRITE", text(comp)))
+    return not (comp.ref.upper().startswith("FB") or re.search(r"磁珠|FERRITE|\bBLM\d", text(comp)))
 
 
 def _primary_ground(grounds: set[str]) -> str:
@@ -992,6 +1033,8 @@ def identify_converter(part, attached, grounds):
         return ordered(p.net for p in live if pattern.fullmatch(normalized(p)))
 
     inputs, outputs, switches = ports(_INPUT), ports(_OUTPUT), ports(_SWITCH)
+    if len(switches) == 1:
+        inputs = _switch_inputs(live, switches[0], inputs)
     is_switch = is_power_switch_part(part, spec=reg_spec)
     # Ideal diode / OR-ing controllers often name terminals ANODE/CATHODE (A/C).
     if is_switch and not inputs:
@@ -1408,47 +1451,28 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
             if inp != dst
         ]
 
-    # 2. Multi-channel buck PMIC (e.g. EA3036C with VIN1/LX1 -> L3 -> +3.3V, VIN2/LX2 -> L2 -> +1.0V).
-    if len(switches) >= 2 and inputs:
-        vin_by_ch: dict[str, str] = {}
-        for p in live:
-            nm = normalized(p)
-            if _INPUT.fullmatch(nm):
-                m_ch = re.search(r"(\d+)$", nm)
-                if m_ch:
-                    vin_by_ch[m_ch.group(1)] = p.net
-        default_vin = inputs[0]
+    # 2. PMICs can expose a bias VDC alongside the real VCCn/SWn or VINn/LXn
+    # pairs. Keep every physical phase, deduplicating only repeated switch lands.
+    if switches and gi == go:
         stages_out: list[Converter] = []
-        seen_dsts: set[str] = set()
-        for p in live:
-            nm = normalized(p)
-            if not _SWITCH.fullmatch(nm) or not p.net:
+        for sw in switches:
+            sources = _switch_inputs(live, sw, inputs)
+            if len(sources) != 1 or sw in sources:
                 continue
-            m_ch = re.search(r"(\d+)$", nm)
-            ch_vin = vin_by_ch.get(m_ch.group(1), default_vin) if m_ch else default_vin
-            coils = [
-                c for c in attached[p.net] if _is_power_coil(c, p.net, grounds, allow_ground_far=False)
-            ]
-            if len(coils) != 1:
+            ch_vin = sources[0]
+            coils = [c for c in attached[sw] if _is_power_coil(c, sw, grounds)]
+            if len(switches) == 1 and len(coils) <= 1:
+                # Respect single-channel boost, flyback and output mismatch guards.
                 continue
-            far = other(coils[0], p.net)
-            if not far or far == ch_vin or far in seen_dsts:
+            destinations = {other(c, sw) for c in coils}
+            if len(destinations) != 1:
                 continue
-            seen_dsts.add(far)
-            stages_out.append(
-                Converter(
-                    part.ref,
-                    ch_vin,
-                    far,
-                    "buck",
-                    gi,
-                    go,
-                    p.net,
-                    coils[0].ref,
-                    "",
-                    part.ref,
-                    part.ref,
-                )
+            far = destinations.pop()
+            if far == ch_vin or far in switches:
+                continue
+            stages_out.extend(
+                Converter(part.ref, ch_vin, far, "buck", gi, go, sw, c.ref, "", part.ref, part.ref)
+                for c in coils
             )
         if stages_out:
             return stages_out
@@ -1520,10 +1544,8 @@ def _select_stage_fb_nets(part, stage, attached) -> list[str]:
     if stage.switch:
         sw_pins = [p for p in part.pins if p.net == stage.switch and _SWITCH.fullmatch(normalized(p))]
         for sp in sw_pins:
-            m_ch = re.search(r"(\d+)$", normalized(sp))
-            if m_ch:
-                ch = m_ch.group(1)
-                ch_fbs = ordered(p.net for p in fb_pins if normalized(p).endswith(ch))
+            if ch := _channel(sp):
+                ch_fbs = ordered(p.net for p in fb_pins if _channel(p) == ch)
                 if len(ch_fbs) == 1:
                     return ch_fbs
     out_pins = [p for p in part.pins if p.net == stage.dst and _OUTPUT.fullmatch(normalized(p))]
@@ -1729,6 +1751,8 @@ def output_voltage(part, stage, attached):
     if by_name:
         v_out = -abs(by_name) if is_neg_stage else by_name
         return v_out, "medium", "output rail label"
+    if not is_neg_stage and (prior := supply_voltage_prior(stage.dst)):
+        return prior, "low", f"Supply voltage prior for {stage.dst}, verify operating point"
     if divider:
         return None, "low", "unknown feedback reference; check divider"
     return None, "low", "missing VOUT or unambiguous feedback divider"

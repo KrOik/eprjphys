@@ -776,7 +776,11 @@ const store = new Map();
 const window = {localStorage:{getItem:k => store.get(k), setItem:(k,v) => store.set(k,v)}};
 const events = [];
 const Bus = {emit(...args){events.push(args)}}, state = {};
-const $ = () => ({classList:{remove(){}}}), showBanner = () => {};
+const elements = {
+  rulesModalBackdrop: {classList:{remove(){}}},
+  rulesPresetSelect: {value:'standard_1oz'},
+};
+const $ = id => elements[id] || null, showBanner = () => {};
 const ManifestRulesEditor = {gateLabel:'Gates',saveManifestIfDirty(){},saveIntentIfDirty(){}};
 """
     checks = """

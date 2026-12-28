@@ -16,7 +16,11 @@ from .component_catalog import (
     match_component_spec,
 )
 from .ir import Component, copper_layer_z_mm
-from .net_classification import guess_voltage_from_net_name, is_power_or_supply_net
+from .net_classification import (
+    guess_voltage_from_net_name,
+    is_power_or_supply_net,
+    supply_voltage_prior,
+)
 from .observability import get_active_timing_collector
 from .ota_registry import get_ota_compiled, get_ota_domain
 from .passive_fields import (
@@ -27,10 +31,10 @@ from .passive_fields import (
     resistance,
 )
 from .power_components import (
+    buck_sense_only,
     converter_catalog_details,
     diode_ends,
     ground_nets,
-    identify_converter,
     identify_converters,
     is_external_power_entry_ref,
     nets,
@@ -216,6 +220,8 @@ def _source(part, net, entry):
         return score, 3.0, "low", "optional backup connector, assumed 3 V; check battery"
     if volts:
         return score, volts, "medium", kind + " + supply label"
+    if entry and (prior := supply_voltage_prior(net)):
+        return score, prior, "low", f"{kind} supply voltage prior, verify operating point"
     neg_rail = bool(label.endswith("-") or label.startswith("-"))
     assumed_v = 12.0 if (dc or screw_term) else 5.0
     if neg_rail:
@@ -654,6 +660,8 @@ def _source_candidates(parts, grounds, targets, bridge_nets, driven, entries=())
                 v_val, conf, why = volts_field, "high", "single-pin power pad voltage field"
             elif volts_guess:
                 v_val, conf, why = volts_guess, "medium", "single-pin power entry + rail label"
+            elif prior := supply_voltage_prior(net):
+                v_val, conf, why = prior, "low", "single-pin supply voltage prior"
             else:
                 neg = bool(net.strip().endswith("-") or net.strip().startswith("-"))
                 v_val = -12.0 if neg else 12.0
@@ -901,7 +909,21 @@ def _reconcile_assumed_root_voltage(
     return True
 
 
-def _register_stage(draft, stage, part, attached, volts, volts_conf):
+def _stage_voltage_provenance(value, confidence, why):
+    if why.startswith("Supply voltage prior"):
+        origin = "heuristic_default"
+    elif "output_voltage field" in why:
+        origin = "board_attribute"
+    elif "FB:" in why:
+        origin = "schematic_divider"
+    elif "fixed Vout" in why:
+        origin = "datasheet_catalog"
+    else:
+        origin = "power_tree_derived"
+    return make_provenance(value, origin, confidence, why)
+
+
+def _register_stage(draft, stage, part, attached, volts, volts_conf, phase_refs=()):
     value, confidence, why = output_voltage(part, stage, attached)
     if not value:
         draft.record(part.ref, "low", why)
@@ -963,19 +985,6 @@ def _register_stage(draft, stage, part, attached, volts, volts_conf):
     )
     loop_bw_hz, bw_prov = _derive_loop_bandwidth(kind, freq, details)
 
-    v_src = (
-        "board_attribute"
-        if "output_voltage field" in why
-        else (
-            "schematic_divider"
-            if "FB:" in why
-            else (
-                "datasheet_catalog"
-                if spec is not None and "fixed Vout" in why
-                else "power_tree_derived"
-            )
-        )
-    )
     field_prov: dict[str, dict] = {
         "kind": make_provenance(
             reg_kind,
@@ -985,7 +994,7 @@ def _register_stage(draft, stage, part, attached, volts, volts_conf):
             if spec is not None
             else f"Inferred {kind} topology from pin/inductor graph",
         ),
-        "voltage_v": make_provenance(value, v_src, confidence, why),
+        "voltage_v": _stage_voltage_provenance(value, confidence, why),
         "efficiency_pct": eff_prov,
         "quiescent_current_a": iq_prov,
         "loop_bandwidth_hz": bw_prov,
@@ -1017,8 +1026,10 @@ def _register_stage(draft, stage, part, attached, volts, volts_conf):
         field_prov["iout_max_a"] = details["iout_max_provenance"]
     row["field_provenance"] = field_prov
 
-    if stage.terminal != part.ref:
-        terminal = next(c for c in attached[stage.dst] if c.ref == stage.terminal)
+    for ref in phase_refs or (stage.terminal,):
+        if ref == part.ref:
+            continue
+        terminal = next(c for c in attached[stage.dst] if c.ref == ref)
         dcr_val = resistance(terminal.device.get("dcr", ""))
         if dcr_val is None and terminal.kind == "inductor_bead":
             comp_t = terminal.placement or Component(terminal.ref, "", "", 0.0, 0.0)
@@ -1031,13 +1042,13 @@ def _register_stage(draft, stage, part, attached, volts, volts_conf):
             ind_spec = inductor_fields(comp_t)
             if ind_spec is not None and ind_spec.dcr_ohm is not None:
                 dcr_val = ind_spec.dcr_ohm
-        row["phases"] = [
+        row.setdefault("phases", []).append(
             dict(
-                refdes=stage.terminal,
+                refdes=ref,
                 pins=[p.pin_number for p in terminal.pins if p.net == stage.dst],
                 resistance_ohm=dcr_val or 0.0,
             )
-        ]
+        )
     draft.regulators.append(row)
     path = f"{stage.src} -> {part.ref}"
     if stage.switch:
@@ -1086,9 +1097,15 @@ def infer_power(board, fused):
         for stage in identify_converters(part, attached, grounds):
             candidates[stage.dst].append(stage)
     stages = {}
+    buck_phases = {}
     mux_stages: list = []
     for net, rows in candidates.items():
-        if len(rows) == 1:
+        same_input = len({(s.ref, s.src) for s in rows}) == 1
+        if same_input and all(s.kind == "buck" and s.coil for s in rows):
+            # One converter and one reflected load, even for a multiphase rail.
+            buck_phases[net] = ordered(s.coil for s in rows)
+            stages[net] = rows[0]
+        elif len(rows) == 1:
             stages[net] = rows[0]
         elif all(s.kind == "power_switch" for s in rows):
             # OR-ed load switches / dual-input power muxes feeding a common rail.
@@ -1101,8 +1118,10 @@ def infer_power(board, fused):
     consumed = {
         ref for s in all_active_stages for ref in (s.coil, s.rectifier, s.high_side, s.low_side)
     }
+    consumed.update(ref for phases in buck_phases.values() for ref in phases)
     converters = {s.ref for rows in candidates.values() for s in rows}
     entries = {s.src for s in all_active_stages}
+
     def _unnamed_pcb_ic(part) -> bool:
         return (
             bool(part.pins)
@@ -1226,7 +1245,13 @@ def infer_power(board, fused):
                     children[src][stage.dst] = stage.ref
                     continue
                 result = _register_stage(
-                    draft, stage, parts[stage.ref], attached, volts, volts_conf
+                    draft,
+                    stage,
+                    parts[stage.ref],
+                    attached,
+                    volts,
+                    volts_conf,
+                    buck_phases.get(stage.dst, ()),
                 )
                 if result:
                     v, freq, st_conf, st_why, reg_imax, reg_imax_prov = result
@@ -1250,7 +1275,8 @@ def infer_power(board, fused):
                             supply_limit_prov[stage.dst] = reg_imax_prov
                     children[src][stage.dst] = stage.ref
                     if stage.switch:
-                        switches.append((stage, freq))
+                        phases = candidates[stage.dst]
+                        switches.extend((s, freq, len(phases)) for s in phases)
             for dst, part, kind, ohm, esl, link_prov in graph.get(src, ()):
                 if dst in source or dst in candidates:
                     continue
@@ -1284,10 +1310,24 @@ def infer_power(board, fused):
                     link_v_prov,
                 )
                 children[src][dst] = part.ref
+    local_bucks = {}
     for stage in stages.values():
         if stage.src not in source:
             draft.record(
                 stage.ref, "low", f"no unambiguous source on {stage.src}; stage unresolved"
+            )
+        # A missing upstream connector or setpoint does not invalidate SW -> L -> rail.
+        # Retain the physical boundary without inventing a complete upstream power flow.
+        if stage.dst in buck_phases and stage.dst not in source:
+            net = stage.dst
+            local_bucks[net] = stage.terminal
+            domains[net] = stage.ground_out
+            value, confidence, why = output_voltage(parts[stage.ref], stage, attached)
+            if value:
+                volts[net] = value
+                voltage_prov[net] = _stage_voltage_provenance(value, confidence, why)
+            draft.record(
+                net, "medium", f"{stage.ref} via {', '.join(buck_phases[net])}, local output only"
             )
     standby = set()
     currents = defaultdict(dict)
@@ -1339,11 +1379,17 @@ def infer_power(board, fused):
                 if r["kind"] != "ldo":
                     amps *= abs(volts[dst] / volts[src]) * 100 / r["efficiency_pct"]
                 amps += r["quiescent_current_a"]
+            elif parts[ref].kind == "inductor_bead" and len(currents[dst]) == 1:
+                # A filter feeding another bank of the same package is a series
+                # link. Attribute that branch to the one load already on this rail.
+                load = next(iter(currents[dst]))
+                if load in currents[src] and parts[load].kind in {"mcu_soc", "transceiver_ic"}:
+                    ref = load
             currents[src][ref] = currents[src].get(ref, 0) + amps
 
     suggested_currents: dict[str, float] = {}
     current_prov: dict[str, dict] = {}
-    for net in source:
+    for net, terminal in (source | local_bucks).items():
         caps = list(
             ordered(
                 c.ref
@@ -1352,7 +1398,7 @@ def infer_power(board, fused):
             )
         )
         optional = list(
-            ordered(c.ref for c in attached[net] if c.kind == "connector" and c.ref != source[net])
+            ordered(c.ref for c in attached[net] if c.kind == "connector" and c.ref != terminal)
         )
         total_i = round(float(sum(currents[net].values())), 6)
         rail_prov: dict[str, dict] = {}
@@ -1376,15 +1422,21 @@ def infer_power(board, fused):
             )
             current_prov[net] = cur_p
             rail_prov["suggested_current_a"] = cur_p
+        loads = set(currents[net])
+        if net in local_bucks:
+            loads.update(c.ref for c in attached[net] if (c.ref, net) in load_candidates)
+        if net in buck_phases:
+            loads.update(s.ref for s in outgoing[net] if s.ref != stages[net].ref)
+            loads.discard(stages[net].ref)
         rail_row = dict(
             net=net,
-            nominal_voltage_v=volts[net],
-            source_refs=[source[net]],
-            load_refs=list(ordered(currents[net])),
+            nominal_voltage_v=volts.get(net),
+            source_refs=list(buck_phases.get(net, (terminal,))),
+            load_refs=list(ordered(loads)),
             optional_load_refs=optional,
             decoupling_cap_refs=caps,
             return_gnd_net=domains[net],
-            voltage_inferred=True,
+            voltage_inferred=net in volts,
             role_source="auto_power",
         )
         if total_i > 0:
@@ -1422,6 +1474,11 @@ def infer_power(board, fused):
         draft.analysis["inference"] = dict(
             method="auto_power_v1",
             coverage=coverage,
+            sense_refs={
+                n: [stages[n].ref]
+                for n in buck_phases
+                if buck_sense_only(parts[stages[n].ref], n)
+            },
             load_flow_a={n: dict(row) for n, row in currents.items() if row},
             suggested_current_a=suggested_currents,
             supply_limit_a=supply_limits,
@@ -1587,7 +1644,7 @@ def _make_switchers(draft, board, parts, volts, currents, switches, coverage):
     from .commutation import commutation_paths
 
     started = perf_counter()
-    for stage, freq in switches:
+    for stage, freq, phase_count in switches:
         vin, vout = volts[stage.src], volts[stage.dst]
         if min(vin, vout) <= 0:
             draft.record(stage.ref, "low", "signed rails not supported by switching spectrum")
@@ -1721,7 +1778,7 @@ def _make_switchers(draft, board, parts, volts, currents, switches, coverage):
             fall_ns=fall_ns,
             dead_ns=dead_ns,
             qrr_nc=qrr_nc,
-            current_a=sum(currents[stage.dst].values()) or 0.1,
+            current_a=(sum(currents[stage.dst].values()) or 0.1) / phase_count,
             field_provenance=sw_prov,
         )
         if board is None or not (
@@ -2175,7 +2232,7 @@ def _estimate_source_capability(
             "package_template",
             "Discrete pass MOSFET/transistor default budget",
         )
-    if re.match(r"^(?:L|FB)\d", ref, re.I):
+    if (part is not None and part.kind == "inductor_bead") or re.match(r"^(?:L|FB)\d", ref, re.I):
         return (
             _snap_nice_limit_a(max(1.0, total_load_a * 1.5)),
             "滤波电感/磁珠供电端",
@@ -2271,6 +2328,20 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
 
     for rail in intent.rails:
         net = rail.net
+        if (
+            rail.nominal_voltage_v is None
+            and not rail.confirmed
+            and rail.role_source in {"schematic", "pcb_topology"}
+            and (prior := supply_voltage_prior(net))
+        ):
+            rail.nominal_voltage_v = prior
+            rail.voltage_inferred = True
+            rail.field_provenance["nominal_voltage_v"] = make_provenance(
+                prior,
+                "heuristic_default",
+                "low",
+                f"Supply voltage prior for {net}, verify operating point",
+            )
         v_rail = abs(
             float(
                 rail.nominal_voltage_v
@@ -2278,6 +2349,7 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
                 else (guess_voltage_from_net_name(net) or 3.3)
             )
         )
+        sense_refs = inf.get("sense_refs", {}).get(net, ())
         net_refs = sorted(
             set(rail.source_refs)
             | set(rail.load_refs)
@@ -2294,7 +2366,7 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
         load_bases: dict[str, str] = {}
 
         for ref in net_refs:
-            if ref in cap_set:
+            if ref in cap_set or ref in sense_refs:
                 continue
             part = parts.get(ref) if isinstance(parts, dict) else None
             comp = comp_by_ref.get(ref)

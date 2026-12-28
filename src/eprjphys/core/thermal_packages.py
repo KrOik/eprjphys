@@ -1075,11 +1075,21 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         package_family="FCBGA-676",
         aliases=(
             "FFG-676",
-            "FCBGA-1088",
             "FCCSP-698",
             "BGA-676",
-            "BGA-1088",
         ),
+        theta_jb_c_per_w=7.5,
+        theta_jc_top_c_per_w=2.5,
+        theta_ja_ref_c_per_w=19.0,
+        body_size_mm=(17.0, 17.0),
+        has_exposed_pad=False,
+        epad_ratio=0.0,
+        default_tj_max_c=125.0,
+        source_note="Medium flip-chip BGA / FCCSP (15–19 mm), estimated package template",
+    ),
+    PackageThermalTemplate(
+        package_family="FCBGA-1088",
+        aliases=("BGA-1088",),
         theta_jb_c_per_w=5.5,
         theta_jc_top_c_per_w=1.5,
         theta_ja_ref_c_per_w=14.5,
@@ -1087,7 +1097,7 @@ _PACKAGE_TEMPLATES: tuple[PackageThermalTemplate, ...] = (
         has_exposed_pad=False,
         epad_ratio=0.0,
         default_tj_max_c=125.0,
-        source_note="Xilinx UG475 (FFG-676) / RK3588 FCBGA-1088 (23x23mm) JEDEC 2s2p typical",
+        source_note="Large flip-chip BGA (23x23 mm), estimated package template",
     ),
     # ---- Through-hole DIP & Isolated Modules / Wide-body Optocouplers ----
     PackageThermalTemplate(
@@ -1521,8 +1531,15 @@ def _match_lqfp(
     return PACKAGE_TEMPLATES["LQFP-128-EP"] if has_ep else PACKAGE_TEMPLATES["LQFP-144"]
 
 
-def _match_bga(pin_str: str | None, pad_count: int | None) -> PackageThermalTemplate:
+def _match_bga(name: str, pin_str: str | None, pad_count: int | None) -> PackageThermalTemplate:
     pins = int(pin_str) if pin_str else pad_count
+    dims = _extract_body_dims_mm(name)
+    if pins == 1088 or (dims and min(dims) >= 21) or (not dims and (pins or 0) >= 900):
+        return PACKAGE_TEMPLATES["FCBGA-1088"]
+    if dims and min(dims) >= 15 and re.search(r"FCBGA|FCCSP|FFG", name, re.I):
+        return PACKAGE_TEMPLATES["FCBGA-676"]
+    if pins == 200 and re.search(r"FBGA", name, re.I):
+        return PACKAGE_TEMPLATES["FBGA-315"]
     if pins is None:
         return PACKAGE_TEMPLATES["BGA-100"]
     if pins <= 80:
@@ -1744,7 +1761,7 @@ def match_package_template(
 
     m_bga = _BGA_RE.search(name)
     if m_bga:
-        return _match_bga(m_bga.group(1), pad_count)
+        return _match_bga(name, m_bga.group(1), pad_count)
 
     # 7. TSSOP / MSOP / SOIC / SOP (EPAD-aware)
 

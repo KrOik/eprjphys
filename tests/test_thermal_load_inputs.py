@@ -96,9 +96,13 @@ def test_same_example_on_import_with_or_without_intent_and_pinout():
     builtin.get_rail("3V3").max_current_a = 8
     assert builtin.get_rail("3V3").stress_current_a is None
     assert _chosen(_catalog(board, intent=builtin)) == pytest.approx({"U1": 0.0132, "LDO1": 0.007})
-    # A different assembly must never inherit the example's teaching point.
+    # A different assembly must never inherit the example's teaching point,
+    # and instead falls back to unconfirmed typical active priors.
     changed = [replace(c, footprint_name="new footprint") if c.refdes == "U1" else c for c in board.components]
-    assert not _chosen(_catalog(replace(board, components=changed)))
+    changed_rows = _catalog(replace(board, components=changed))
+    assert _chosen(changed_rows) == pytest.approx({"U1": 0.0957, "LDO1": 0.0495}, rel=0.05)
+    assert "4 mA" not in (changed_rows["U1"]["power_basis"] or "")
+    assert changed_rows["U1"].get("power_confirmed") is False
 
 
 def test_no_stress_rating_topology_or_legacy_guesses_become_heat():
@@ -125,12 +129,18 @@ def test_no_stress_rating_topology_or_legacy_guesses_become_heat():
     assert not intent.device_powers_dict()
     for draft in (None, intent):
         rows = _catalog(board, intent=draft)
-        assert not _chosen(rows)
-        assert rows["U139"]["role"] == "mcu"
-        assert rows["U139"]["needs_power_input"]
-        assert rows["U139"]["operating_voltage_v"] is None
-        for ref in ("U139", "FB1", "Q1", "Q3", "R1"):
+        chosen = _chosen(rows)
+        # Stress currents, max ratings, and legacy converter_est_loss must never become heat;
+        # pass-through FETs, ferrites, and shunts remain unestimated without explicit current.
+        for ref in ("FB1", "Q1", "Q3", "R1"):
+            assert ref not in chosen
             assert rows[ref]["estimated_dissipation_w"] is None
+        assert 0.05 <= chosen["U1"] <= 0.15  # STM32F103 active prior, never 0.5A*3.3V=1.65W or 2W
+        assert chosen["U139"] >= 3.0  # RK3588 multi-watt SoC prior >> STM32F103
+        assert "converter_est_loss" not in (rows["U139"]["power_basis"] or "")
+        assert rows["U1"].get("power_confirmed") is False
+        assert rows["U139"].get("power_confirmed") is False
+        assert rows["U139"]["operating_voltage_v"] is None
         assert rows["FB1"]["current_model"] == "resistive"
         assert rows["FB1"]["resistance_ohm"] is None
         assert rows["U2"]["estimated_dissipation_w"] != pytest.approx(0.85)
@@ -248,7 +258,12 @@ def test_only_actual_connected_load_currents_are_combined():
 
 def test_ldo_requires_output_current_and_uses_declared_quiescent_current():
     board = _board({"U2": {"Operating Current": "5 mA", "Supply Current": "0.5 A"}})
-    assert not _chosen(_catalog(board))
+    rows = _catalog(board)
+    # Neither ambiguous 'Operating Current' nor 'Supply Current' rating on an LDO
+    # may be promoted to an explicit confirmed/board-derived selection (0.85 W).
+    assert rows["U2"]["power_source"] not in {"board_attribute", "circuit_derived", "user_manual"}
+    assert rows["U2"]["estimated_dissipation_w"] != pytest.approx(1.7 * 0.5)
+    assert rows["U2"].get("power_confirmed") is False
     board = _board({"U2": {"实际输出电流": "10 mA", "Iq": "1 mA"}})
     assert _chosen(_catalog(board)) == pytest.approx({"U2": 0.022})
     assert _power(board, "U2", dissipation_w=None, operating_current_a=0.01) == pytest.approx(0.022)

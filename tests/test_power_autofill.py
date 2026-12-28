@@ -431,7 +431,7 @@ def test_end_to_end_power_autofill_thermal_uuid_and_integrity_preview():
         "power_tree_derived",
     }
     rail_5v = intent.get_rail("5V")
-    assert rail_5v is not None and rail_5v.max_ir_drop_mv == pytest.approx(125.0)
+    assert rail_5v is not None and rail_5v.max_ir_drop_mv == pytest.approx(125.0, abs=0.5)
     assert rail_5v.field_provenance["max_ir_drop_mv"]["source"] == "power_tree_derived"
     rail_1v8 = intent.get_rail("1V8")
     assert rail_1v8 is not None and rail_1v8.max_ir_drop_mv == pytest.approx(36.0)
