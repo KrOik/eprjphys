@@ -1,6 +1,6 @@
 # 客户端接入与验证
 
-后端负责读板和求解，MCP 向客户端提供工具，扩展连接当前编辑器。已保存的文件可以独立分析。需要当前画布、面板写入或宿主 DRC 时再接入扩展。
+后端负责读板和求解，MCP 向客户端提供工具，扩展连接当前编辑器。已保存的文件可以独立分析。当前画布、面板写入和宿主 DRC 依赖扩展连接。
 
 ## 识别当前安装
 
@@ -32,4 +32,4 @@ Windows 可通过 `winget install --id=astral-sh.uv -e` 安装 uv，重开终端
 
 重载客户端后，`eprjphys_kit_doctor` 和 `eprjphys_kit_tools` 可验证服务与工具发现。精简模式通过 `eprjphys_kit_read` 传 `{"name":"eprjphys_engine_metrics","arguments":{"limit":1}}` 可验证按需调用。用 `eprjphys kit info --demo-board` 返回的路径作 `board_path`，传 `include_image=false` 调用 `eprjphys_board_validate`，可验证文件解析。
 
-在线联动需要在嘉立创 EDA 专业版的“高级 → 扩展管理器”导入并启用 `eprjphys.eext`，开启“允许外部交互”。打开目标 PCB 的“EprjPhys → 打开电热与回流预检面板”，对照本机地址（默认 `http://127.0.0.1:49620`）与版本。`eprjphys_workbench_peers` 返回的会话可用于[选择目标文档](workflows/workbench.md#读取正确的板)。仅有后台连接时，文件解析和前台面板可用性分别记录。接入验证可全程只读完成。
+在线联动需要在嘉立创 EDA 专业版的“高级 → 扩展管理器”导入并启用 `eprjphys.eext`，开启“允许外部交互”。打开目标 PCB 的“EprjPhys → 打开面板”，对照本机地址（默认 `http://127.0.0.1:49620`）与版本。`eprjphys_workbench_peers` 返回的会话可用于[选择目标文档](workflows/workbench.md#读取正确的板)。文件解析成功只说明后端能读取该文件。后台会话在线也不能证明前台面板可用。接入验证可全程只读完成。

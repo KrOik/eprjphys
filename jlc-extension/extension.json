@@ -42,7 +42,7 @@
         "menuItems": [
           {
             "id": "eprjphysWorkbenchReveal",
-            "title": "打开电热与回流预检面板",
+            "title": "打开面板",
             "registerFn": "eprjphysWorkbenchReveal"
           }
         ]
@@ -55,7 +55,7 @@
         "menuItems": [
           {
             "id": "eprjphysWorkbenchReveal",
-            "title": "打开电热与回流预检面板",
+            "title": "打开面板",
             "registerFn": "eprjphysWorkbenchReveal"
           }
         ]

@@ -25,7 +25,7 @@ Use this skill when asked to build, install, and interactively accept/test the `
 2. Delegate to the `browser` subagent:
    - Open `https://pro.lceda.cn/editor`.
    - Go to **高级 -> 扩展管理器 -> 已安装 -> 导入**, upload `eprjphys.eext` (overwrite if already installed).
-   - Open the plugin from the top menu (**EprjPhys -> 打开电热与回流预检面板**).
+   - Open the plugin from the top menu (**EprjPhys -> 打开面板**).
 
 ## 3. Novice-Engineer QA Persona & Checklist
 Test all tabs and states (empty/no-PCB, unconnected-engine, and real PCB opened) with this strict persona:
