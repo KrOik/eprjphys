@@ -963,18 +963,21 @@ def _build_device_junctions_summary(
     return payload, max_junction_temp_c, over_temp_devices
 
 
-def _build_thermal_findings(
+def _build_temp_finding(
     *,
     target_net: str,
     peak_temp_c: float | None,
     ambient_temp_c: float,
     thermal_runaway_risk: bool,
-    hotspots: Sequence[Any] | None = None,
-    layer_names: Sequence[str] | None = None,
+    hotspot_x_mm: float = 0.0,
+    hotspot_y_mm: float = 0.0,
+    hotspot_layer: str | None = None,
+    default_layer: str = "",
     thresholds: Any | None = None,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any] | None:
+    """Build a ``PHY_TEMP`` finding dictionary when temperature exceeds limits."""
     if peak_temp_c is None:
-        return []
+        return None
     th_peak = float(peak_temp_c)
     t_sev = _call_with_thresholds(
         grade_temperature,
@@ -984,16 +987,10 @@ def _build_thermal_findings(
         thermal_runaway_risk=thermal_runaway_risk,
     )
     if not thermal_runaway_risk and t_sev == "ok":
-        return []
-    default_layer = str(layer_names[0]) if layer_names else ""
-    top_th = hotspots[0] if hotspots else None
-    tx = float(_field_get(top_th, "x_mm", 0.0)) if top_th is not None else 0.0
-    ty = float(_field_get(top_th, "y_mm", 0.0)) if top_th is not None else 0.0
-    tlayer = (
-        str(_field_get(top_th, "layer") or default_layer)
-        if top_th is not None
-        else default_layer
-    )
+        return None
+    tx = float(hotspot_x_mm)
+    ty = float(hotspot_y_mm)
+    tlayer = str(hotspot_layer or default_layer)
     tlayer_cn = layer_display_name(tlayer)
     # Match grade_temperature, including cases where only the rise trips the rule.
     rise = th_peak - float(ambient_temp_c)
@@ -1032,49 +1029,47 @@ def _build_thermal_findings(
         "在发热区域加几个散热过孔，把热量导到其他铜层",
         "核对面板里填写的工作电流是否偏大",
     ]
-    return [
-        {
-            "id": make_finding_id("thermal", target_net, tlayer, tx, ty),
-            "category": "thermal",
-            "rule": "温升检查",
-            "rule_code": "PHY_TEMP",
-            "headline": headline,
-            "measured": round(rise if by_rise else th_peak, 2),
-            "limit": rise_limit if by_rise else absolute_limit,
-            "unit": "K" if by_rise else "°C",
-            "measured_text": (
-                f"最高约 {th_peak:.2f} °C"
-                f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.2f} K）"
-            ),
-            "limit_text": _call_with_thresholds(
-                rule_limit_text, "PHY_TEMP", thresholds=thresholds
-            ),
-            "why": rule_why("PHY_TEMP"),
-            "fix_steps": th_steps,
-            "severity_level": sev_th,
-            "title": title,
-            "net": target_net,
-            "layer": tlayer,
-            "layer_display": tlayer_cn,
-            "explanation": explanation,
-            "fix_suggestion": fix,
-            "x_mm": _q0(tx, PREC_MM),
-            "y_mm": _q0(ty, PREC_MM),
-            "x_mil": _mm_to_mil(tx),
-            "y_mil": _mm_to_mil(ty),
-            "zoom_box_mil": _zoom_box_mil(tx, ty),
-        }
-    ]
+    return {
+        "id": make_finding_id("thermal", target_net, tlayer, tx, ty),
+        "category": "thermal",
+        "rule": "温升检查",
+        "rule_code": "PHY_TEMP",
+        "headline": headline,
+        "measured": round(rise if by_rise else th_peak, 2),
+        "limit": rise_limit if by_rise else absolute_limit,
+        "unit": "K" if by_rise else "°C",
+        "measured_text": (
+            f"最高约 {th_peak:.2f} °C（比环境 {ambient_temp_c:.0f} °C 高 {rise:.2f} K）"
+        ),
+        "limit_text": _call_with_thresholds(
+            rule_limit_text, "PHY_TEMP", thresholds=thresholds
+        ),
+        "why": rule_why("PHY_TEMP"),
+        "fix_steps": th_steps,
+        "severity_level": sev_th,
+        "title": title,
+        "net": target_net,
+        "layer": tlayer,
+        "layer_display": tlayer_cn,
+        "explanation": explanation,
+        "fix_suggestion": fix,
+        "x_mm": _q0(tx, PREC_MM),
+        "y_mm": _q0(ty, PREC_MM),
+        "x_mil": _mm_to_mil(tx),
+        "y_mil": _mm_to_mil(ty),
+        "zoom_box_mil": _zoom_box_mil(tx, ty),
+    }
 
 
 def _build_device_tj_findings(
     *,
     target_net: str,
     device_results: Sequence[Any] | None,
-    board: BoardGeometry | None = None,
     default_layer: str = "",
+    board: BoardGeometry | None = None,
 ) -> list[dict[str, Any]]:
-    findings: list[dict[str, Any]] = []
+    """Build ``PHY_DEVICE_TJ`` finding dictionaries for over-temperature devices."""
+    out: list[dict[str, Any]] = []
     for dr in device_results or ():
         if not bool(_field_get(dr, "over_temp", False)):
             continue
@@ -1082,21 +1077,23 @@ def _build_device_tj_findings(
         dx_x, dx_y = _resolve_device_xy_mm(board, ref)
         dlayer = str(_field_get(dr, "layer") or default_layer)
         dlayer_cn = layer_display_name(dlayer)
-        junc = _field_get(dr, "junction_temp_c")
+        junc_temp = _field_get(dr, "junction_temp_c")
         t_board = float(_field_get(dr, "board_temp_c"))
-        t_meas = float(junc if junc is not None else t_board)
-        tj_max = _field_get(dr, "tj_max_c")
-        t_lim = float(tj_max) if tj_max is not None else float(TEMP_ERROR_C)
+        t_meas = float(junc_temp if junc_temp is not None else t_board)
+        raw_tj_max = _field_get(dr, "tj_max_c")
+        t_lim = float(raw_tj_max) if raw_tj_max is not None else float(TEMP_ERROR_C)
         p_w = float(_field_get(dr, "power_w"))
-        temp_label = "结温" if junc is not None else "表面温度"
-        findings.append(
+        temp_label = "结温" if junc_temp is not None else "表面温度"
+        out.append(
             {
                 "id": make_finding_id("thermal", f"{target_net}:{ref}", dlayer, dx_x, dx_y),
                 "category": "thermal",
                 "rule": "器件结温超限",
                 "rule_code": "PHY_DEVICE_TJ",
                 "refdes": ref,
-                "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
+                "headline": (
+                    f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C"
+                ),
                 "measured": round(t_meas, 2),
                 "limit": round(t_lim, 2),
                 "unit": "°C",
@@ -1132,7 +1129,7 @@ def _build_device_tj_findings(
                 "zoom_box_mil": _zoom_box_mil(dx_x, dx_y),
             }
         )
-    return findings
+    return out
 
 
 def _build_findings_list(
@@ -1153,24 +1150,27 @@ def _build_findings_list(
 
     if coupled_res is not None:
         th = coupled_res.thermal_result
-        default_th_layer = th.layer_names[0] if th.layer_names else ""
-        findings.extend(
-            _build_thermal_findings(
-                target_net=target_net,
-                peak_temp_c=th.peak_temp_c,
-                ambient_temp_c=ambient_temp_c,
-                thermal_runaway_risk=bool(coupled_res.thermal_runaway_risk),
-                hotspots=th.hotspots,
-                layer_names=th.layer_names,
-                thresholds=thresholds,
-            )
+        default_th_layer = str(th.layer_names[0]) if th.layer_names else ""
+        top_th = th.hotspots[0] if th.hotspots else None
+        temp_finding = _build_temp_finding(
+            target_net=target_net,
+            peak_temp_c=th.peak_temp_c,
+            ambient_temp_c=ambient_temp_c,
+            thermal_runaway_risk=bool(coupled_res.thermal_runaway_risk),
+            hotspot_x_mm=float(top_th.x_mm) if top_th is not None else 0.0,
+            hotspot_y_mm=float(top_th.y_mm) if top_th is not None else 0.0,
+            hotspot_layer=top_th.layer if top_th is not None else None,
+            default_layer=default_th_layer,
+            thresholds=thresholds,
         )
+        if temp_finding is not None:
+            findings.append(temp_finding)
         findings.extend(
             _build_device_tj_findings(
                 target_net=target_net,
                 device_results=getattr(th, "device_results", None),
-                board=board,
                 default_layer=default_th_layer,
+                board=board,
             )
         )
 

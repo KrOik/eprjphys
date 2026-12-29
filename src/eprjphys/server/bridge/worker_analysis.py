@@ -64,7 +64,7 @@ from .findings import (
     _build_device_junctions_summary,
     _build_device_tj_findings,
     _build_rule_thresholds,
-    _build_thermal_findings,
+    _build_temp_finding,
     _extract_layout_limit_overrides,
     _filter_low_speed_crossings,
     _format_patches_payload,
@@ -695,17 +695,21 @@ def _analyze_cached_board_via_worker(
     if thermal_dict is not None:
         th_layers = list(thermal_dict.get("layer_names") or ())
         default_th_layer = str(th_layers[0]) if th_layers else ""
-        findings.extend(
-            _build_thermal_findings(
-                target_net=target_net,
-                peak_temp_c=thermal_dict.get("peak_temp_c"),
-                ambient_temp_c=ambient_temp_c,
-                thermal_runaway_risk=thermal_runaway_risk,
-                hotspots=thermal_dict.get("hotspots"),
-                layer_names=th_layers,
-                thresholds=thresholds,
-            )
+        th_hotspots = list(thermal_dict.get("hotspots") or ())
+        top_th = th_hotspots[0] if th_hotspots else None
+        temp_finding = _build_temp_finding(
+            target_net=target_net,
+            peak_temp_c=thermal_dict.get("peak_temp_c"),
+            ambient_temp_c=ambient_temp_c,
+            thermal_runaway_risk=thermal_runaway_risk,
+            hotspot_x_mm=float(top_th.get("x_mm", 0.0)) if top_th is not None else 0.0,
+            hotspot_y_mm=float(top_th.get("y_mm", 0.0)) if top_th is not None else 0.0,
+            hotspot_layer=top_th.get("layer") if top_th is not None else None,
+            default_layer=default_th_layer,
+            thresholds=thresholds,
         )
+        if temp_finding is not None:
+            findings.append(temp_finding)
         raw_dev_results = list(thermal_dict.get("device_results") or ())
         (
             device_junctions_payload,
@@ -716,8 +720,8 @@ def _analyze_cached_board_via_worker(
             _build_device_tj_findings(
                 target_net=target_net,
                 device_results=raw_dev_results,
-                board=board,
                 default_layer=default_th_layer,
+                board=board,
             )
         )
     if layout["finding_count"]:
