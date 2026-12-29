@@ -40,7 +40,11 @@ from eprjphys.mcp.schemas.common import (
     encode_offset_cursor,
 )
 from eprjphys.services.kit_service import resolve_runtime_handles
-from eprjphys.services.output_paths import check_output_root, require_new_output
+from eprjphys.services.output_paths import (
+    check_output_root,
+    reject_protected_metadata_dirs,
+    require_new_output,
+)
 from eprjphys.vcs import (
     HardwareRepo,
     VcsError,
@@ -297,10 +301,7 @@ def validate_output_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() in {".git", ".eprjphys"} for part in resolved.parts):
-        raise ValueError(
-            f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}"
-        )
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 
