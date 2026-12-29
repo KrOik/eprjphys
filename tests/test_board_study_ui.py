@@ -48,6 +48,7 @@ def test_signal_panel_interactions():
             "components.js",
             "gnd_charts.js",
             "progressive_runner.js",
+            "physics_readiness.js",
             "physics_impedance.js",
         )
     )
@@ -60,8 +61,8 @@ let lastConfig;
 const escapeHtml = String, fmtNum = x => x.toFixed(2);
 const locateTarget = x=>{point=x};
 function element(type) {
-  const nodes = {}, row = {}, classes = new Set();
-  return {isConnected:true, style:{}, width:680, height:280, row,
+  const nodes = {}, row = { addEventListener() {}, dataset: {} }, classes = new Set();
+  return {isConnected:true, style:{}, dataset:{}, width:680, height:280, row,
     classList: {
       toggle(name, on) { if(on) classes.add(name); else classes.delete(name); return on },
       contains(name) { return classes.has(name) }
@@ -81,7 +82,9 @@ function element(type) {
       }
       return nodes[k];
     },
-    querySelectorAll(k){return k==="[data-study]"?buttons:[row]},
+    querySelectorAll(k){return k==="[data-study]"?buttons:k==="tbody tr"?[row]:[]},
+    closest(){return null},
+    addEventListener(){},
     click(){download=this.download}
   };
 }
@@ -141,7 +144,7 @@ async function bridgeRequest(path,method,body) {
         mask.value=value;
         await b.onclick();
         assert.equal(calls,before);
-        assert(main.textContent.includes('自定义掩码'));
+        assert((main.innerHTML || main.textContent || '').includes('自定义掩码'));
       }
       mask.value='[[10000,0.05],[10000000,0.1]]';
       await b.onclick();

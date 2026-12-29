@@ -97,6 +97,7 @@ def test_packaged_panel_download_and_clipboard(tmp_path, engine_wheel):
         page.wait_for_function("files.length === 1")
         assert page.evaluate("files") == [[wheel.name, wheel.stat().st_size]]
         page.locator("#engineCopyWheel").click()
+        page.locator("#engineTabAdvanced").click()
         page.locator("#engineAgentSetup > summary").click()
         assert not page.locator("#engineCopyCodex").is_visible()
         page.locator("#engineManualConfig > summary").click()

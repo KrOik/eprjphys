@@ -26,7 +26,7 @@ function mount(...ids) {
     querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
   };
 }
-const window = {};
+const window = { addEventListener() {}, removeEventListener() {} };
 const cancelAnimationFrame = () => {};
 const PcbCanvasEngine = {create: () => ({})};
 const document = {querySelector: () => null, readyState: 'loading', addEventListener() {}};

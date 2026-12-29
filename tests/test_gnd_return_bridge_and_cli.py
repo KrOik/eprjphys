@@ -343,7 +343,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
 def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
     html = IFRAME_HTML.read_text(encoding="utf-8")
     for marker in (
-        'id="btnRailGndReturn"',
+        'data-tool-view="gnd_return"',
         'id="gndWorkbenchPanel"',
         "gnd-standalone-active",
         "const GndCharts",

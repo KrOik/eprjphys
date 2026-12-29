@@ -240,7 +240,7 @@ def test_filter_esd_calc_engine(tmp_path: Path) -> None:
 def test_assembled_iframe_filter_and_zoom_contract() -> None:
     html_text = INDEX_HTML.read_text(encoding="utf-8")
     for token in (
-        "btnRailFilter",
+        'data-tool-view="filter"',
         "filterWorkbenchPanel",
         "FilterEsdCalc",
         "FilterWorkbench",

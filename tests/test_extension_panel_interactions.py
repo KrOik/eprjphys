@@ -133,7 +133,8 @@ def test_topology_radius_requeries_same_endpoints_and_exports_updated_graph(pane
     )
     assert status == 200
     page.evaluate("token => testPanel.state.boardToken=token", info["board_token"])
-    page.click("#btnRailTopology")
+    page.click("#btnRailTools")
+    page.click('#edsToolsPopover [data-tool-view="topology"]')
     with page.expect_response(base + TOPOLOGY) as first:
         page.click("#btnTopoExtract")
     assert first.value.json()["decap_proximity_mm"] == 10

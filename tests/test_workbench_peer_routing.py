@@ -121,13 +121,20 @@ const local = 'http://127.0.0.1:49620', remote = 'https://solver.example';
 const key = 'eprjphys_bridge_url', remember = key + '_remember_remote';
 const store = new Map([[key, remote], [remember, remote]]);
 let onPresence, pollHost, poll, close, origin = local;
+const busListeners = new Map();
 const window = {
   localStorage: {getItem:key=>store.get(key),removeItem:key=>store.delete(key)},
   addEventListener:(_,fn)=>{close=fn;}
 };
 const requests = [];
 const eda = {
-  sys_MessageBus: {subscribe:(_,fn)=>{onPresence=fn;}, publish:(_,msg)=>onPresence(msg)},
+  sys_MessageBus: {
+    subscribe:(topic,fn)=>{
+      busListeners.set(topic, fn);
+      if (topic === 'eprjphys_presence') onPresence = fn;
+    },
+    publish:(topic,msg)=>busListeners.get(topic)?.(msg)
+  },
   dmt_SelectControl:{getCurrentDocumentInfo:async()=>({
     documentType:3,uuid:'pcb',parentProjectUuid:'project'
   })},
@@ -185,6 +192,8 @@ const panel = new Function('window','eda','setTimeout','getValidatedBridgeBase',
   eda.sys_IFrame={openIFrame:async()=>true};
   host.activate();
   await host.eprjphysWorkbenchReveal();
+  assert(requests.every(url=>url===local+'/status'));
+  requests.length=0;
   const now=Date.now();
   Date.now=()=>now+30000;
   await pollHost();

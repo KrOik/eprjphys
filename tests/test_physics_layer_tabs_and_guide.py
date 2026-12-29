@@ -20,6 +20,7 @@ class Element {
     this.handlers = {};
     this.nodes = {};
     this.className = '';
+    this.dataset = {};
     this.value = '';
     this.hidden = false;
     this.classList = {contains: cls => this.className.split(' ').includes(cls)};
@@ -28,11 +29,18 @@ class Element {
     this.html = html;
     this.children = [];
     this.nodes = {};
-    for (const m of html.matchAll(/<button\b[^>]*id="([^"]+)"[^>]*>(.*?)<\/button>/g)) {
+    for (const m of html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/g)) {
       const btn = new Element('button');
-      btn.id = m[1];
+      const idM = m[1].match(/\bid="([^"]+)"/);
+      const actM = m[1].match(/\bdata-empty-action="([^"]+)"/);
+      if (idM) {
+        btn.id = idM[1];
+        this.nodes['#' + btn.id] = btn;
+      }
+      if (actM) {
+        this.nodes['[data-empty-action="' + actM[1] + '"]'] = btn;
+      }
       btn.textContent = m[2];
-      this.nodes['#' + btn.id] = btn;
       this.nodes.button ??= btn;
     }
     if (html.includes('phy-guide-card')) this.nodes['.phy-guide-card'] = new Element();
@@ -61,6 +69,7 @@ const state = {rails: [], activeMode: 'drop_mv', activeLayer: null, showHeatmapO
 let ws, blocked = false, workspace = 'physics';
 const context = vm.createContext({
   $, state,
+  DEFAULT_BRIDGE_URL: 'http://127.0.0.1:49620',
   EDS: {
     reading: (v, d = 2) => (
       v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d)
@@ -244,13 +253,13 @@ enablePaint();
 context.renderHeatmap();
 const sync = overlay().querySelector('#btnPhyGuideSync');
 const demo = overlay().querySelector('#btnPhyGuideDemo');
-assert.match(overlay().html, /①选电源网络.*②自动切主铜层看压降.*③双击热点回 EDA 定位/);
+assert.match(overlay().html, /data-engine-ready="false".*计算引擎未连接/);
 context.renderHeatmap();
 assert.equal(overlay().querySelector('#btnPhyGuideSync'), sync);
 assert.equal(host.children.length, 2);
 assert.deepEqual(actions, []);
 demo.click();
-assert.equal(calls[0][1], 'warn');
+assert.deepEqual(actions, []);
 state.connected = true;
 ui.btnPhysicsPrimary = {click: () => actions.push('primary')};
 sync.click();

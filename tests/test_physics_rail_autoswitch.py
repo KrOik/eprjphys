@@ -64,6 +64,11 @@ const document = {
 };
 const window = {localStorage: {getItem() {return null;}}};
 const noop = () => {};
+const exportedFileBytes = async (file) => (
+  typeof file?.arrayBuffer === 'function'
+    ? new Uint8Array(await file.arrayBuffer())
+    : new Uint8Array(0)
+);
 const AppStore = {refresh: noop, clearSelection: noop};
 const EngineController = {observeTask: noop, syncComputeHud: noop};
 const TopologyWorkbench = {invalidate: noop};

@@ -636,7 +636,7 @@ def test_task_module_silkscreen_place_and_delete(tmp_path: Path) -> None:
 def test_assembled_iframe_silkscreen_contract() -> None:
     html_text = INDEX_HTML.read_text(encoding="utf-8")
     for token in (
-        "btnRailSilkscreen",
+        'data-tool-view="silkscreen"',
         "silkscreenWorkbenchPanel",
         "SilkscreenCatalog",
         "SilkscreenRenderer",

@@ -279,21 +279,24 @@ sandbox.showBanner = (msg, level) => banners.push({{ msg, level }});
 
 
 def test_defect3_all_four_workbenches_hide_banner_on_open_and_close() -> None:
-    """All 4 standalone workbenches invoke hideBanner() in both open() and close()."""
-    for fname in (
-        "gnd_workbench.js",
-        "topology_workbench.js",
-        "silkscreen_workbench.js",
-        "filter_workbench.js",
+    """All 4 standalone workbenches delegate open()/close() through Router.navigate(), which hides banners."""
+    router_text = (SRC_JS / "router.js").read_text(encoding="utf-8")
+    nav_m = re.search(r"function navigate\([^)]*\)\s*\{(.{0,600})", router_text, re.S)
+    assert nav_m and "hideBanner()" in nav_m.group(1), "router.js navigate() missing hideBanner()"
+    for fname, view_id in (
+        ("gnd_workbench.js", "gnd_return"),
+        ("topology_workbench.js", "topology"),
+        ("silkscreen_workbench.js", "silkscreen"),
+        ("filter_workbench.js", "filter"),
     ):
         text = (SRC_JS / fname).read_text(encoding="utf-8")
         open_m = re.search(r"function open\([^)]*\)\s*\{(.{0,500})", text, re.S)
-        close_m = re.search(r"function close\([^)]*\)\s*\{(.{0,300})", text, re.S)
-        assert open_m and "hideBanner()" in open_m.group(1), (
-            f"{fname} open() missing hideBanner()"
+        close_m = re.search(r"function close\([^)]*\)\s*\{(.{0,350})", text, re.S)
+        assert open_m and f"Router.navigate('{view_id}'" in open_m.group(1), (
+            f"{fname} open() must route through Router.navigate('{view_id}')"
         )
-        assert close_m and "hideBanner()" in close_m.group(1), (
-            f"{fname} close() missing hideBanner()"
+        assert close_m and "Router.navigate(Router.lastWorkspace()" in close_m.group(1), (
+            f"{fname} close() must route back through Router.navigate(Router.lastWorkspace())"
         )
 
 
@@ -1147,7 +1150,7 @@ def test_rules_modal_responsive_css_and_resize_bounds() -> None:
     topo_css = (SRC_CSS / "topology_styles.css").read_text(encoding="utf-8")
 
     # Dialog uses inline-size container queries and allows narrow widths down to 360px.
-    dialog_block = re.search(r"\.jlc-rules-dialog\s*\{([^}]*)\}", rules_css)
+    dialog_block = re.search(r"\.jlc-rules-dialog(?:,\s*\.topo-style-dialog)?\s*\{([^}]*)\}", rules_css)
     assert dialog_block is not None
     assert "container-type: inline-size;" in dialog_block.group(1)
     assert "min-width: min(360px, 96vw);" in dialog_block.group(1)

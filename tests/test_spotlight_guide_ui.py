@@ -18,7 +18,7 @@ def test_spotlight_registered_after_components_and_uses_eds_tokens() -> None:
     template = (SRC / "index.tpl.html").read_text(encoding="utf-8")
     include = "@@include js/spotlight_guide.js"
     assert template.count(include) == 1
-    assert "@@include js/components.js\n" + include in template
+    assert template.index("@@include js/components.js") < template.index(include)
     css = (SRC / "css/components.css").read_text(encoding="utf-8")
     rules = dict(re.findall(r"\.eds-spotlight-([\w-]+)\s*\{([^{}]+)\}", css))
     assert "pointer-events: none" in rules["ring"]

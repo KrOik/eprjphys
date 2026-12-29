@@ -969,7 +969,7 @@ def test_iframe_graph_assembly():
     assert all(
         x in html
         for x in (
-            "btnRailTopology",
+            'data-tool-view="topology"',
             "topologyWorkbenchPanel",
             "TopologyWorkbench",
             "topoGraphCanvas",
