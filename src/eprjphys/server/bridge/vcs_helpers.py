@@ -15,6 +15,7 @@ from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.pipeline import compute_geometry_hash, run_board_diff, save_intent
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.vcs.archive import (
     compute_file_sha256,
     extract_board_snapshot,
@@ -238,6 +239,7 @@ def _vcs_compute_diff_bundle(
     repo = HardwareRepo(repo_root) if repo_root is not None else None
     repo_base = repo.root_dir if repo is not None else None
 
+    check_solver_cancelled()
     base_board: BoardGeometry | None = None
     head_board: BoardGeometry | None = None
 
@@ -253,6 +255,7 @@ def _vcs_compute_diff_bundle(
             base_p, board_cache=board_cache
         )
 
+    check_solver_cancelled()
     if head_ref is not None:
         assert repo is not None
         head_snapshot = repo.load_snapshot(head_ref)
@@ -265,10 +268,12 @@ def _vcs_compute_diff_bundle(
             head_p, board_cache=board_cache
         )
 
+    check_solver_cancelled()
     diff_result = compute_semantic_diff(
         base_snapshot, head_snapshot, move_tolerance_mm=move_tolerance_mm
     )
 
+    check_solver_cancelled()
     if include_physics:
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         raw_intent_field = data.get("intent")

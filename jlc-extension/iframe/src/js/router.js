@@ -170,6 +170,9 @@
       if (mod && typeof mod.renderInspector === 'function') {
         try {
           const out = mod.renderInspector(sel, ctx);
+          if (out && typeof out === 'object' && out.__edsKeepInspector === true) {
+            return;
+          }
           if (out instanceof Node) {
             body.innerHTML = '';
             body.appendChild(out);

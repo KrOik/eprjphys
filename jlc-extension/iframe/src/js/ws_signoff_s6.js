@@ -335,7 +335,15 @@
       }
       if (typeof d.vcsRunCiPipeline === 'function') {
         const target = (report && report.target) || (st.vcs && st.vcs.ciTarget) || 'pr-fast'; // eds-allow: term
-        await d.vcsRunCiPipeline({ target, triggerSource: 'manual', forceSchematicRefresh: true });
+        const baseJobId = (!st.boardDirty && st.vcs && st.vcs.ciLastJobId && report && (!report.target || report.target === target))
+          ? st.vcs.ciLastJobId
+          : undefined;
+        const runOpts = { target, triggerSource: 'manual', forceSchematicRefresh: true };
+        if (baseJobId) {
+          runOpts.stages = ['netcheck'];
+          runOpts.baseJobId = baseJobId;
+        }
+        await d.vcsRunCiPipeline(runOpts);
       }
     }
 
