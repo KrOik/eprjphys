@@ -196,3 +196,87 @@ test('address parsing rejects malformed inputs and preserves remote hostnames', 
   expect(api.buildLoopbackFallbackOrigins('http://localhost:49620')).toEqual([home]);
   expect(api.buildLoopbackFallbackOrigins(home)).toEqual([]);
 });
+
+test('host relays per-daemon bridge_session_token via MessageBus and iframe attaches X-EprjPhys-Bridge-Token without persisting it', async () => {
+  const busListeners = new Set();
+  const daemonTokenV1 = 'daemon-session-token-v1-secret-value';
+  const daemonTokenV2 = 'daemon-session-token-v2-rotated-value';
+  let activeDaemonToken = daemonTokenV1;
+
+  const clientUrlRequest = vi.fn(async (url) => {
+    if (url.endsWith('/status')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          service: 'eprjphys-daemon',
+          instance_id: 'inst-1',
+          bridge_session_token: activeDaemonToken,
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+
+  vi.stubGlobal('eda', {
+    sys_MessageBus: {
+      subscribe: (_topic, cb) => {
+        busListeners.add(cb);
+        return { unsubscribe: () => busListeners.delete(cb) };
+      },
+      publish: (_topic, msg) => {
+        for (const cb of busListeners) cb(msg);
+      },
+    },
+    sys_ClientUrl: { request: clientUrlRequest },
+  });
+
+  const { default: host } = await import('panel:host');
+  const api = await import('panel:bridge');
+  host.activate();
+
+  // Simulate iframe requesting a token via MessageBus or receiving it on a loopback fetch.
+  const fetchMock = vi.fn(async (_url, init) => {
+    const sent = init?.headers?.['X-EprjPhys-Bridge-Token'];
+    if (sent === activeDaemonToken) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ ok: true, status: 'alive' }),
+      };
+    }
+    return {
+      ok: false,
+      status: 403,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ ok: false, error_code: 'ORIGIN_FORBIDDEN' }),
+    };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  // Initial request gets 403 ORIGIN_FORBIDDEN (no token yet), refreshes via host/ClientUrl, and retries with token v1.
+  const first = await api.bridgeRequest('/health', 'GET', null, { baseUrl: home });
+  expect(first).toMatchObject({ ok: true, status: 'alive' });
+  expect(api.getBridgeSessionToken(home)).toBe(daemonTokenV1);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock.mock.calls[1][1].headers['X-EprjPhys-Bridge-Token']).toBe(daemonTokenV1);
+
+  // Daemon restart rotates the session token; iframe refreshes automatically on 403 ORIGIN_FORBIDDEN.
+  activeDaemonToken = daemonTokenV2;
+  const second = await api.bridgeRequest('/health', 'GET', null, { baseUrl: home });
+  expect(second).toMatchObject({ ok: true, status: 'alive' });
+  expect(api.getBridgeSessionToken(home)).toBe(daemonTokenV2);
+  expect(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1].headers['X-EprjPhys-Bridge-Token']).toBe(daemonTokenV2);
+
+  // Token must never be written to localStorage.
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const k = localStorage.key(i);
+    const v = localStorage.getItem(k);
+    expect(String(v)).not.toContain(daemonTokenV1);
+    expect(String(v)).not.toContain(daemonTokenV2);
+  }
+
+  await host.deactivate();
+});

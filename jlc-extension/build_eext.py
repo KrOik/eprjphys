@@ -461,12 +461,12 @@ def validate_engine_wheel(data: bytes, version: str) -> None:
     raise ValueError(f"Expected universal engine wheel metadata for {version}, Python >=3.11")
 
 
-def prepare_extension(ext_dir: Path) -> int:
+def prepare_extension(ext_dir: Path, *, rebuild: bool = True) -> int:
     root = ext_dir.resolve().parent
     checker = root / "scripts/check_versions.py"
     if checker.is_file():
         runpy.run_path(str(checker))["check_versions"](root)
-    return run_iframe_build_check(ext_dir, rebuild=True)
+    return run_iframe_build_check(ext_dir, rebuild=rebuild)
 
 
 def build_eext(
@@ -837,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        partials = prepare_extension(ext_dir)
+        partials = prepare_extension(ext_dir, rebuild=not args.check_only)
         manifest = validate_extension_dir(ext_dir)
         precheck_info = ""
         if args.precheck:
