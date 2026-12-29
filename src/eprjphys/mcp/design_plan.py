@@ -29,6 +29,7 @@ from typing import Any, Literal
 STEP_LIMIT: int = 50
 RESULT_CHAR_LIMIT: int = 1_000_000
 RUN_RESULT_CHAR_LIMIT: int = 8_000_000
+LOG_BYTE_LIMIT: int = 10 * 1024 * 1024
 DEFAULT_RUN_DIR: Path = Path(".local") / "plan_runs"
 
 DENIED_TOOLS: frozenset[str] = frozenset(
@@ -817,7 +818,14 @@ class DesignPlanRunner:
 
         # Start fresh journal for a new run_id (write-ahead header).
         target_log.parent.mkdir(parents=True, exist_ok=True)
-        with target_log.open("w", encoding="utf-8") as fh:
+        try:
+            fh = target_log.open("x", encoding="utf-8")
+        except FileExistsError as exc:
+            raise DesignPlanError(
+                f"Plan run log {target_log.name!r} already exists. Choose a new filename.",
+                error_code="PLAN_LOG_EXISTS",
+            ) from exc
+        with fh:
             header = {
                 "event": "plan_started",
                 "version": 1,
@@ -849,6 +857,12 @@ class DesignPlanRunner:
             raise DesignPlanError(
                 f"Plan run log not found: {path}",
                 error_code="PLAN_LOG_NOT_FOUND",
+            )
+
+        if path.stat().st_size > LOG_BYTE_LIMIT:
+            raise DesignPlanError(
+                f"Plan run log exceeds maximum size of {LOG_BYTE_LIMIT} bytes: {path}",
+                error_code="PLAN_LOG_TOO_LARGE",
             )
 
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -1311,6 +1325,7 @@ __all__ = [
     "DEFAULT_RUN_DIR",
     "DENIED_TOOLS",
     "FORBIDDEN_PATH_SEGMENTS",
+    "LOG_BYTE_LIMIT",
     "RESULT_CHAR_LIMIT",
     "RETRY_SAFE_ERROR_CODES",
     "RUN_RESULT_CHAR_LIMIT",
