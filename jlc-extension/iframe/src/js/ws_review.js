@@ -861,80 +861,83 @@
       if (!geom) return;
       const t = tok();
       const diff = vcsCurrentDiff();
+      const f = ensureFiltersState();
+      const layersMap = f.layers;
+      const kindsMap = f.kinds;
       const iso = getActiveIsolationTarget(diff);
       const dimFactor = 0.1;
       const bounds = ensureGeomBounds(geom);
       const [vx0, vy0, vx1, vy1] = getVisibleWorldBounds(w, h);
 
       ctx.save();
-      if (kindVisible('outline')) {
+      if (kindsMap.outline !== false) {
         const outline = geom.outline || [];
         for (let i = 0; i < outline.length; i++) {
           drawPoly(ctx, outline[i], h, overrideColor || t.layerOutline, iso ? 0.01 : 0.03, 1.4);
         }
       }
-      if (kindVisible('pours')) {
+      if (kindsMap.pours !== false) {
         const pours = geom.pours || [];
         const pourBounds = bounds.pours;
         for (let i = 0; i < pours.length; i++) {
           const off = i * 4;
           if (pourBounds[off + 2] < vx0 || pourBounds[off] > vx1 || pourBounds[off + 3] < vy0 || pourBounds[off + 1] > vy1) continue;
           const pr = pours[i];
-          if (!layerVisible(pr.layer)) continue;
-          const match = matchesIsolation(pr, iso);
+          if (pr.layer && layersMap[pr.layer] === false) continue;
+          const match = iso ? matchesIsolation(pr, iso) : true;
           const col = match ? (overrideColor || layerColor(pr.layer)) : (overrideColor || t.unchanged);
           const fillA = match ? (0.12 * alphaBoost) : (0.015 * alphaBoost);
           drawPoly(ctx, pr.points, h, col, fillA, match ? 1.1 : 0.8);
         }
       }
-      if (kindVisible('traces')) {
+      if (kindsMap.traces !== false) {
         const traces = geom.traces || [];
         const traceBounds = bounds.traces;
         for (let i = 0; i < traces.length; i++) {
           const off = i * 4;
           if (traceBounds[off + 2] < vx0 || traceBounds[off] > vx1 || traceBounds[off + 3] < vy0 || traceBounds[off + 1] > vy1) continue;
           const tr = traces[i];
-          if (!layerVisible(tr.layer)) continue;
-          const match = matchesIsolation(tr, iso);
+          if (tr.layer && layersMap[tr.layer] === false) continue;
+          const match = iso ? matchesIsolation(tr, iso) : true;
           const col = match ? (overrideColor || layerColor(tr.layer)) : (overrideColor || t.unchanged);
           drawTrace(ctx, tr, h, col, match ? alphaBoost : (alphaBoost * dimFactor), null, false);
         }
       }
-      if (kindVisible('pads')) {
+      if (kindsMap.pads !== false) {
         const pads = geom.pads || [];
         const padBounds = bounds.pads;
         for (let i = 0; i < pads.length; i++) {
           const off = i * 4;
           if (padBounds[off + 2] < vx0 || padBounds[off] > vx1 || padBounds[off + 3] < vy0 || padBounds[off + 1] > vy1) continue;
           const pd = pads[i];
-          if (!layerVisible(pd.layer)) continue;
-          const match = matchesIsolation(pd, iso);
+          if (pd.layer && layersMap[pd.layer] === false) continue;
+          const match = iso ? matchesIsolation(pd, iso) : true;
           const col = match ? (overrideColor || layerColor(pd.layer)) : (overrideColor || t.unchanged);
           drawPad(ctx, pd, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      if (kindVisible('vias')) {
+      if (kindsMap.vias !== false) {
         const vias = geom.vias || [];
         const viaBounds = bounds.vias;
         for (let i = 0; i < vias.length; i++) {
           const off = i * 4;
           if (viaBounds[off + 2] < vx0 || viaBounds[off] > vx1 || viaBounds[off + 3] < vy0 || viaBounds[off + 1] > vy1) continue;
           const v = vias[i];
-          if (!layerVisible(v.layer)) continue;
-          const match = matchesIsolation(v, iso);
+          if (v.layer && layersMap[v.layer] === false) continue;
+          const match = iso ? matchesIsolation(v, iso) : true;
           const col = match ? (overrideColor || t.layerMulti) : (overrideColor || t.unchanged);
           drawVia(ctx, v, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      if (kindVisible('components')) {
+      if (kindsMap.components !== false) {
         const comps = geom.components || [];
         const compBounds = bounds.components;
         for (let i = 0; i < comps.length; i++) {
           const off = i * 4;
           if (compBounds[off + 2] < vx0 || compBounds[off] > vx1 || compBounds[off + 3] < vy0 || compBounds[off + 1] > vy1) continue;
           const c = comps[i];
-          if (c.layer && !layerVisible(c.layer)) continue;
-          const match = matchesIsolation(c, iso);
+          if (c.layer && layersMap[c.layer] === false) continue;
+          const match = iso ? matchesIsolation(c, iso) : true;
           const col = match ? (overrideColor || t.layerSilkTop) : (overrideColor || t.unchanged);
           drawComp(ctx, c, h, col, match ? (alphaBoost * 0.85) : (alphaBoost * dimFactor), null);
         }
