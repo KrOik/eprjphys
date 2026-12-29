@@ -487,3 +487,172 @@ def test_large_board_worker_fast_cancellation_and_direct_spawn() -> None:
             current_cancel.reset(tok)
     finally:
         lbw.shutdown()
+
+
+def test_worker_analysis_honors_custom_phy_temp_thresholds_and_device_tj_parity() -> None:
+    """Verify `_analyze_cached_board_via_worker` applies custom `rule_overrides` temperature
+    thresholds to `PHY_TEMP` findings and matches `_build_findings_list` for both
+    `PHY_TEMP` and `PHY_DEVICE_TJ`.
+    """
+    from types import SimpleNamespace
+
+    from eprjphys.server.bridge.findings import _build_findings_list, _build_rule_thresholds
+
+    board = load_board(demo_board_path())
+    intent = draft_power_intent_from_board(board)
+    bcache = BoardCache()
+    entry = CachedBoardEntry("demo_th_tok", "demo.epro2", board, intent)
+    bcache.put(entry)
+
+    device_result_dict = {
+        "refdes": "U1",
+        "layer": "TopLayer",
+        "power_w": 1.25,
+        "board_temp_c": 72.0,
+        "junction_temp_c": 132.5,
+        "tj_max_c": 125.0,
+        "margin_c": -7.5,
+        "over_temp": True,
+        "heat_to_board_w": 0.9,
+        "heat_to_top_w": 0.35,
+        "heat_to_board_ratio": 0.72,
+        "model_kind": "2r",
+    }
+    thermal_hotspot_dict = {
+        "rank": 1,
+        "layer": "TopLayer",
+        "x_mm": 12.5,
+        "y_mm": 8.0,
+        "temp_c": 68.0,
+    }
+    coupled_payload = {
+        "converged": True,
+        "thermal_runaway_risk": False,
+        "peak_temp_rise_c": 43.0,
+        "final_ir_result": {
+            "dx_mm": 0.5,
+            "max_ir_drop_v": 0.015,
+            "reference_voltage_v": 3.3,
+            "peak_current_density_a_per_mm2": 5.0,
+            "island_count": 1,
+            "solver_used": "stub_worker",
+            "hotspots": [],
+            "via_currents": [],
+            "skipped_sinks": [],
+        },
+        "thermal_result": {
+            "peak_temp_c": 68.0,
+            "ambient_temp_c": 25.0,
+            "layer_names": ["TopLayer"],
+            "hotspots": [thermal_hotspot_dict],
+            "device_results": [device_result_dict],
+        },
+        "via_check": {
+            "assessments": [],
+            "top_overloaded": [],
+            "overloaded_count": 0,
+            "warning_count": 0,
+            "total_vias": 0,
+        },
+    }
+
+    class _StubRunner:
+        max_workers = 1
+        active_workers = 0
+
+        def run(self, plugin_id: str, action: str, payload: Any, **kwargs: Any) -> Any:
+            if (plugin_id, action) == ("thermal_25d", "solve_coupled_from_board"):
+                return coupled_payload
+            raise AssertionError(f"Unexpected worker call: {(plugin_id, action)}")
+
+    coupled_ns = SimpleNamespace(
+        thermal_runaway_risk=False,
+        thermal_result=SimpleNamespace(
+            peak_temp_c=68.0,
+            layer_names=["TopLayer"],
+            hotspots=[SimpleNamespace(**thermal_hotspot_dict)],
+            device_results=[SimpleNamespace(**device_result_dict)],
+        ),
+    )
+
+    cases = [
+        # Custom absolute error threshold (68 C >= 65 C)
+        (
+            {
+                "temp_warn_c": 55.0,
+                "temp_error_c": 65.0,
+                "temp_rise_warn_c": 50.0,
+                "temp_rise_error_c": 70.0,
+            },
+            "error",
+            65.0,
+            "°C",
+        ),
+        # Custom rise-only warning threshold (rise 43 K >= 35 K while 68 C < 90 C)
+        (
+            {
+                "temp_warn_c": 90.0,
+                "temp_error_c": 110.0,
+                "temp_rise_warn_c": 35.0,
+                "temp_rise_error_c": 60.0,
+            },
+            "warn",
+            35.0,
+            "K",
+        ),
+    ]
+
+    prepared = PreparedBoard(board_geometry_to_dict(board))
+    for rule_overrides, exp_sev, exp_limit, exp_unit in cases:
+        req = {
+            "board_token": "demo_th_tok",
+            "net": "3V3",
+            "source_refs": ["LDO1"],
+            "sink_refs": ["U1"],
+            "voltage_v": 3.3,
+            "current_a": 0.1,
+            "ambient_temp_c": 25.0,
+            "dx_mm": 0.5,
+            "coupled": True,
+            "skip_board_audits": True,
+            "rule_overrides": rule_overrides,
+        }
+        worker_res = _analyze_cached_board_via_worker(
+            bcache,
+            req,
+            solver_runner=_StubRunner(),  # type: ignore[arg-type]
+            prepared_board=prepared,
+            precomputed_safe_current={},
+        )
+        thresholds = _build_rule_thresholds(rule_overrides)
+        inproc_findings = _build_findings_list(
+            target_net="3V3",
+            voltage_v=3.3,
+            ambient_temp_c=25.0,
+            hotspots=[],
+            vias=[],
+            splits=[],
+            coupled_res=coupled_ns,  # type: ignore[arg-type]
+            thresholds=thresholds,
+            board=board,
+        )
+
+        worker_temp = next(f for f in worker_res["findings"] if f.get("rule_code") == "PHY_TEMP")
+        inproc_temp = next(f for f in inproc_findings if f.get("rule_code") == "PHY_TEMP")
+        assert worker_temp == inproc_temp
+        assert worker_temp["severity_level"] == exp_sev
+        assert worker_temp["limit"] == exp_limit
+        assert worker_temp["unit"] == exp_unit
+
+        worker_tj = next(
+            f for f in worker_res["findings"] if f.get("rule_code") == "PHY_DEVICE_TJ"
+        )
+        inproc_tj = next(f for f in inproc_findings if f.get("rule_code") == "PHY_DEVICE_TJ")
+        assert worker_tj == inproc_tj
+        assert worker_tj["refdes"] == "U1"
+        assert worker_res["summary"]["over_temp_devices"] == 1
+        assert worker_res["summary"]["max_junction_temp_c"] == pytest.approx(132.5)
+        assert worker_res["summary"]["health_level"] == "error"
+        assert len(worker_res["device_junctions"]) == 1
+        assert len(worker_res["device_junctions"][0]) == 12
+
