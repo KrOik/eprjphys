@@ -22,9 +22,9 @@ from shapely.geometry.base import BaseGeometry
 from .mesh_25d import (
     BoardDiscretization,
     CopperMesh,
-    _board_extent_mm,
     build_board_layer_specs,
 )
+from .mesh_geometry import board_extent_mm
 from .progressive_hooks import check_solver_cancelled
 from .raster_ops import geometry_stage
 
@@ -53,7 +53,7 @@ class CachedDiscretization(BoardDiscretization):
         # from the *requested* spacing using their original extent and limits.
         if not math.isfinite(dx_mm) or dx_mm <= 0:
             raise ValueError("Grid spacing must be positive and finite.")
-        x0, y0, x1, y1 = _board_extent_mm(board)
+        x0, y0, x1, y1 = board_extent_mm(board)
         layers = len(board.copper_layers())
         if not layers or max_grid_cells < layers * 9:
             raise ValueError("Insufficient grid budget for the copper stack.")
@@ -203,7 +203,7 @@ class CachedDiscretization(BoardDiscretization):
         if not b_first and b_job is not None:
             return _await_build(b_job)
         try:
-            from .mesh_25d import _rasterize_board_copper_fill as _fast_copper_fill
+            from .mesh_geometry import rasterize_board_copper_fill as _fast_copper_fill
             from .thermal_25d import _rasterize_board_copper_fill
 
             size = len(layer_names) * len(x_coords_mm) * len(y_coords_mm)

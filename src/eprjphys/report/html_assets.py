@@ -172,7 +172,7 @@ HTML_REPORT_CSS: str = (
     }
     button.tab-btn:hover, button.ctrl-btn:hover { border-color: var(--accent); }
     button.tab-btn.active {
-      background: var(--accent);
+      background: var(--accent-active);
       border-color: var(--accent-active);
       color: var(--accent-on);
       font-weight: 600;
@@ -316,7 +316,20 @@ HTML_REPORT_CSS: str = (
       font-size: 0.82rem;
       min-width: 210px;
     }
-    .table-search:focus { outline: none; border-color: var(--accent); }
+    .table-search:focus { border-color: var(--accent); }
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    summary:focus-visible,
+    tbody tr.locatable:focus-visible,
+    canvas#heatmap-canvas:focus-visible {
+      outline: 2px solid var(--int-focus);
+      outline-offset: 2px;
+    }
+    tbody tr.locatable:focus-visible {
+      outline-offset: -2px;
+      background: var(--int-hover-bg);
+    }
     .table-wrap {
       overflow-x: auto;
       max-height: 520px;
@@ -377,10 +390,28 @@ HTML_REPORT_CSS: str = (
       color: var(--text-primary);
     }
     .warn-list li { margin-bottom: 4px; word-break: break-word; }
-    table.si-sortable th[data-sort] { cursor: pointer; user-select: none; }
-    table.si-sortable th[data-sort]::after { content: " \2195"; color: var(--text-muted); }
-    table.si-sortable th[data-dir="asc"]::after { content: " \2191"; color: var(--accent-fg); }
-    table.si-sortable th[data-dir="desc"]::after { content: " \2193"; color: var(--accent-fg); }
+    table.si-sortable th[data-sort] { padding: 0; user-select: none; }
+    table.si-sortable th[data-sort] .sort-btn {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+      padding: 7px 9px;
+      background: transparent;
+      border: none;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    table.si-sortable th[data-sort] .sort-btn::after { content: "\2195"; color: var(--text-muted); }
+    table.si-sortable th[data-dir="asc"] .sort-btn::after {
+      content: "\2191"; color: var(--accent-fg);
+    }
+    table.si-sortable th[data-dir="desc"] .sort-btn::after {
+      content: "\2193"; color: var(--accent-fg);
+    }
+    table.si-sortable th[data-sort] .sort-btn:focus-visible { outline-offset: -2px; }
     tr.row-fail td:first-child { box-shadow: inset 3px 0 0 var(--verdict-fail); }
     tr.row-pass td:first-child { box-shadow: inset 3px 0 0 var(--verdict-pass); }
     @media print {
@@ -621,35 +652,71 @@ HTML_REPORT_APP_JS: str = r"""
         });
       }
 
+      const roNoteEl = document.getElementById("ro-note");
+
+      function setLiveStatus(msg) {
+        if (roNoteEl) roNoteEl.textContent = msg;
+      }
+
       function renderTabs() {
+        const activeEl = document.activeElement;
+        const focusLayer = Boolean(layerTabsEl && activeEl && layerTabsEl.contains(activeEl));
+        const focusMode = Boolean(modeTabsEl && activeEl && modeTabsEl.contains(activeEl));
+
+        layerTabsEl.setAttribute("role", "group");
+        if (!layerTabsEl.getAttribute("aria-label")) {
+          layerTabsEl.setAttribute("aria-label", "Copper Layer");
+        }
+        modeTabsEl.setAttribute("role", "group");
+        if (!modeTabsEl.getAttribute("aria-label")) {
+          modeTabsEl.setAttribute("aria-label", "Map Mode");
+        }
+
         layerTabsEl.querySelectorAll("button").forEach((b) => b.remove());
         modeTabsEl.querySelectorAll("button").forEach((b) => b.remove());
 
+        let activeLayerBtn = null;
         data.layers.forEach((layer, idx) => {
           const btn = document.createElement("button");
+          const isActive = idx === activeLayerIdx;
           btn.type = "button";
-          btn.className = "tab-btn" + (idx === activeLayerIdx ? " active" : "");
+          btn.className = "tab-btn" + (isActive ? " active" : "");
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
           btn.textContent = layer.layer;
           btn.addEventListener("click", () => {
             activeLayerIdx = idx;
             renderTabs();
             scheduleDraw();
+            const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
+            setLiveStatus("Layer " + layer.layer + ", mode " + modeMeta.label + ".");
           });
           layerTabsEl.appendChild(btn);
+          if (isActive) activeLayerBtn = btn;
         });
 
+        let activeModeBtn = null;
         MODES.forEach((m) => {
           const btn = document.createElement("button");
+          const isActive = m.key === activeMode;
           btn.type = "button";
-          btn.className = "tab-btn" + (m.key === activeMode ? " active" : "");
+          btn.className = "tab-btn" + (isActive ? " active" : "");
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
           btn.textContent = m.label;
           btn.addEventListener("click", () => {
             activeMode = m.key;
             renderTabs();
             scheduleDraw();
+            const layerObj = activeLayerObj();
+            setLiveStatus(
+              "Layer " + (layerObj ? layerObj.layer : "None") + ", mode " + m.label + "."
+            );
           });
           modeTabsEl.appendChild(btn);
+          if (isActive) activeModeBtn = btn;
         });
+
+        if (focusLayer && activeLayerBtn) activeLayerBtn.focus();
+        else if (focusMode && activeModeBtn) activeModeBtn.focus();
       }
 
       function drawOverlays(layerObj) {
@@ -776,6 +843,7 @@ HTML_REPORT_APP_JS: str = r"""
           ctx.fillStyle = "#94a3b8";
           ctx.font = "14px sans-serif";
           ctx.fillText("No copper layer field maps provided.", 24, 40);
+          canvas.setAttribute("aria-label", "Heatmap canvas: no copper layer field maps provided");
           return;
         }
 
@@ -788,6 +856,12 @@ HTML_REPORT_APP_JS: str = r"""
           cachedStats = raster.stats;
           document.getElementById("cb-min").textContent = cachedStats.min.toFixed(2);
           document.getElementById("cb-max").textContent = cachedStats.max.toFixed(2);
+          canvas.setAttribute(
+            "aria-label",
+            "Heatmap for " + layerObj.layer + ", " + modeMeta.label +
+            ", range " + cachedStats.min.toFixed(2) + " to " + cachedStats.max.toFixed(2) +
+            " " + modeMeta.unit + ", zoom " + zoom.toFixed(1) + "x"
+          );
           ctx.save();
           ctx.imageSmoothingEnabled = false;
           ctx.drawImage(
@@ -802,6 +876,11 @@ HTML_REPORT_APP_JS: str = r"""
           document.getElementById("cb-min").textContent = "0";
           const nCrossings = Array.isArray(data.crossings) ? data.crossings.length : 0;
           document.getElementById("cb-max").textContent = String(nCrossings);
+          canvas.setAttribute(
+            "aria-label",
+            "Heatmap for " + layerObj.layer + ", " + modeMeta.label +
+            ", " + nCrossings + " crossings, zoom " + zoom.toFixed(1) + "x"
+          );
           ctx.strokeStyle = "#1e293b";
           ctx.lineWidth = 1;
           for (let i = 1; i < 8; i++) {
@@ -824,12 +903,9 @@ HTML_REPORT_APP_JS: str = r"""
         }
       }
 
-      function updateHoverReadout(evt) {
+      function updateReadoutAtCanvasPoint(px, py) {
         const layerObj = activeLayerObj();
-        if (!layerObj) return;
-        const rect = canvas.getBoundingClientRect();
-        const px = ((evt.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
-        const py = ((evt.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+        if (!layerObj) return null;
         const world = canvasToWorld(layerObj, px, py);
         const xMm = world[0], yMm = world[1];
 
@@ -841,6 +917,7 @@ HTML_REPORT_APP_JS: str = r"""
           activeMode === "return_path_splits"
             ? null
             : (layerObj.fields && layerObj.fields[activeMode]);
+        let valText = "";
         if (isNonEmptyGrid(grid)) {
           const ny = grid.length;
           const nx = grid[0].length;
@@ -850,7 +927,7 @@ HTML_REPORT_APP_JS: str = r"""
           const row = Math.max(0, Math.min(ny - 1, ny - 1 - Math.floor((by / canvas.height) * ny)));
           const rowArr = Array.isArray(grid[row]) ? grid[row] : null;
           const val = rowArr && col < rowArr.length ? rowArr[col] : null;
-          document.getElementById("ro-val").textContent =
+          valText =
             val === null || val === undefined || !Number.isFinite(val)
               ? "No copper"
               : val.toFixed(3) + " " + modeMeta.unit;
@@ -866,10 +943,29 @@ HTML_REPORT_APP_JS: str = r"""
               nearest = cr;
             }
           });
-          document.getElementById("ro-val").textContent = nearest
+          valText = nearest
             ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
             : "No crossing near cursor";
         }
+        document.getElementById("ro-val").textContent = valText;
+        return { layer: layerObj.layer, mode: modeMeta.label, xMm, yMm, valText };
+      }
+
+      function updateHoverReadout(evt) {
+        const rect = canvas.getBoundingClientRect();
+        const px = ((evt.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+        const py = ((evt.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+        updateReadoutAtCanvasPoint(px, py);
+      }
+
+      function updateCenterReadout(actionLabel) {
+        const info = updateReadoutAtCanvasPoint(canvas.width * 0.5, canvas.height * 0.5);
+        if (!info) return;
+        setLiveStatus(
+          actionLabel + ": " + info.layer + ", " + info.mode +
+          ", zoom " + zoom.toFixed(1) + "x, center (" +
+          info.xMm.toFixed(2) + ", " + info.yMm.toFixed(2) + ") mm, " + info.valText
+        );
       }
 
       canvas.addEventListener("mousemove", (evt) => {
@@ -931,6 +1027,53 @@ HTML_REPORT_APP_JS: str = r"""
         pinnedTarget = null;
         clampView();
         scheduleDraw();
+        updateCenterReadout("View reset");
+      });
+
+      canvas.addEventListener("keydown", (evt) => {
+        const step = Math.max(24, Math.round(canvas.width * 0.08));
+        if (evt.key === "ArrowLeft") {
+          evt.preventDefault();
+          panX += step;
+          clampView();
+          scheduleDraw();
+          updateCenterReadout("Panned left");
+        } else if (evt.key === "ArrowRight") {
+          evt.preventDefault();
+          panX -= step;
+          clampView();
+          scheduleDraw();
+          updateCenterReadout("Panned right");
+        } else if (evt.key === "ArrowUp") {
+          evt.preventDefault();
+          panY += step;
+          clampView();
+          scheduleDraw();
+          updateCenterReadout("Panned up");
+        } else if (evt.key === "ArrowDown") {
+          evt.preventDefault();
+          panY -= step;
+          clampView();
+          scheduleDraw();
+          updateCenterReadout("Panned down");
+        } else if (evt.key === "+" || evt.key === "=") {
+          evt.preventDefault();
+          zoomBy(1.35);
+          updateCenterReadout("Zoomed in");
+        } else if (evt.key === "-" || evt.key === "_") {
+          evt.preventDefault();
+          zoomBy(1 / 1.35);
+          updateCenterReadout("Zoomed out");
+        } else if (evt.key === "0" || evt.key === "Home") {
+          evt.preventDefault();
+          zoom = 1.0;
+          panX = 0.0;
+          panY = 0.0;
+          pinnedTarget = null;
+          clampView();
+          scheduleDraw();
+          updateCenterReadout("View reset");
+        }
       });
 
       function zoomBy(factor) {
@@ -964,6 +1107,13 @@ HTML_REPORT_APP_JS: str = r"""
         pinnedTarget = { x: xMm, y: yMm, label: label || "" };
         clampView();
         scheduleDraw();
+        const pt = worldToCanvas(layerObj, xMm, yMm);
+        const info = updateReadoutAtCanvasPoint(pt[0], pt[1]);
+        setLiveStatus(
+          "Located " + (label || "target") + " on " + layerObj.layer +
+          " at (" + xMm.toFixed(2) + ", " + yMm.toFixed(2) + ") mm" +
+          (info ? ", " + info.valText : "")
+        );
         const panel = document.getElementById("heatmap-panel");
         if (panel && typeof panel.scrollIntoView === "function") {
           panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1000,22 +1150,29 @@ HTML_REPORT_APP_JS: str = r"""
       const btnPrint = document.getElementById("btn-print-report");
       if (btnPrint) btnPrint.addEventListener("click", () => window.print());
 
-      // Click-to-locate from Hotspot / Via table rows.
+      // Click- and keyboard-to-locate from Hotspot / Via table rows.
+      function activateLocatableRow(tr) {
+        const x = parseFloat(tr.getAttribute("data-locate-x") || "");
+        const y = parseFloat(tr.getAttribute("data-locate-y") || "");
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        document.querySelectorAll("tr.located-active").forEach(
+          (r) => r.classList.remove("located-active")
+        );
+        tr.classList.add("located-active");
+        locateOnCanvas(
+          tr.getAttribute("data-locate-layer") || "",
+          x,
+          y,
+          tr.getAttribute("data-locate-label") || ""
+        );
+      }
       document.querySelectorAll("tr.locatable[data-locate-x][data-locate-y]").forEach((tr) => {
-        tr.addEventListener("click", () => {
-          const x = parseFloat(tr.getAttribute("data-locate-x") || "");
-          const y = parseFloat(tr.getAttribute("data-locate-y") || "");
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          document.querySelectorAll("tr.located-active").forEach(
-            (r) => r.classList.remove("located-active")
-          );
-          tr.classList.add("located-active");
-          locateOnCanvas(
-            tr.getAttribute("data-locate-layer") || "",
-            x,
-            y,
-            tr.getAttribute("data-locate-label") || ""
-          );
+        tr.addEventListener("click", () => activateLocatableRow(tr));
+        tr.addEventListener("keydown", (evt) => {
+          if (evt.key === "Enter" || evt.key === " " || evt.key === "Spacebar") {
+            evt.preventDefault();
+            activateLocatableRow(tr);
+          }
         });
       });
 
@@ -1046,18 +1203,26 @@ HTML_REPORT_APP_JS: str = r"""
         if (failOnly) failOnly.addEventListener("change", applyFilter);
       });
 
-      // Click-to-sort for SI impedance / diff-pair tables using DocumentFragment batching.
+      // Click- and keyboard-to-sort for SI tables using DocumentFragment batching.
       document.querySelectorAll("table.si-sortable").forEach((table) => {
         const headers = table.querySelectorAll("th[data-sort]");
-        headers.forEach((th, colIdx) => {
-          th.addEventListener("click", () => {
+        headers.forEach((th, fallbackIdx) => {
+          const trigger = th.querySelector("button.sort-btn") || th;
+          trigger.addEventListener("click", () => {
             const tbody = table.tBodies[0];
             if (!tbody) return;
+            const colIdx = typeof th.cellIndex === "number" && th.cellIndex >= 0
+              ? th.cellIndex
+              : fallbackIdx;
             const rows = Array.from(tbody.rows).filter((r) => r.cells.length > 1);
             const numeric = th.getAttribute("data-sort") === "num";
             const dir = th.getAttribute("data-dir") === "asc" ? "desc" : "asc";
-            headers.forEach((h) => h.removeAttribute("data-dir"));
+            headers.forEach((h) => {
+              h.removeAttribute("data-dir");
+              h.setAttribute("aria-sort", "none");
+            });
             th.setAttribute("data-dir", dir);
+            th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
             const keyOf = (row) => {
               const cell = row.cells[colIdx];
               if (!cell) return numeric ? -Infinity : "";

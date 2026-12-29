@@ -34,7 +34,7 @@ from eprjphys.core.pcb_geometry import via_layer_range
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
-from eprjphys.solvers.mesh_25d import _repair_polygon_with_holes
+from eprjphys.solvers.mesh_geometry import repair_polygon_with_holes
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
 from eprjphys.solvers.return_voids import AntipadVia, PlaneSources, screen_reference_gaps
 from eprjphys.solvers.stitch_coverage import (
@@ -154,7 +154,7 @@ def _clean_polygon(
     if poly.is_valid:
         return poly
     if len(valid_holes) >= 16:
-        cleaned = _repair_polygon_with_holes(exterior_mm, valid_holes)
+        cleaned = repair_polygon_with_holes(exterior_mm, valid_holes)
     else:
         cleaned = make_valid(poly)
     return None if cleaned.is_empty else cleaned
@@ -353,7 +353,7 @@ class _FastCopperScene(CopperScene):
             if ok_g:
                 return raw_g, True
             if len(valid_holes) >= 16:
-                return _repair_polygon_with_holes(cp.exterior_mm, valid_holes), False
+                return repair_polygon_with_holes(cp.exterior_mm, valid_holes), False
             return raw_g.buffer(0), False
 
         if len(unique_polys) >= 3:
