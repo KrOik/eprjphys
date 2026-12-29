@@ -69,8 +69,51 @@ def _via_exact_key(v: dict[str, Any]) -> tuple[Any, ...]:
     return (v["net"], v["x_mm"], v["y_mm"], v["drill_mm"], v["outer_mm"], tuple(v["layers"]))
 
 
+def _pad_copper_polygons_key(
+    p: Mapping[str, Any],
+) -> tuple[
+    tuple[tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]],
+    ...,
+]:
+    raw_polys = p.get("copper_polygons") or ()
+    if not raw_polys:
+        return ()
+    poly_keys: list[
+        tuple[tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]]
+    ] = []
+    for poly in raw_polys:
+        if not isinstance(poly, Mapping):
+            continue
+        ext_key = _canonical_ring_key(poly.get("points") or ())
+        if not ext_key:
+            continue
+        hole_keys = tuple(
+            sorted(
+                hk
+                for hk in (_canonical_ring_key(h) for h in (poly.get("holes") or ()))
+                if hk
+            )
+        )
+        poly_keys.append((ext_key, hole_keys))
+    poly_keys.sort()
+    return tuple(poly_keys)
+
+
 def _pad_exact_key(p: dict[str, Any]) -> tuple[Any, ...]:
-    return (p["refdes"], p["pin"], p["net"], p["x_mm"], p["y_mm"], p["w_mm"], p["h_mm"])
+    plated_raw = p.get("plated", True)
+    plated = True if plated_raw is None else bool(plated_raw)
+    return (
+        p["refdes"],
+        p["pin"],
+        p["net"],
+        p["x_mm"],
+        p["y_mm"],
+        p["w_mm"],
+        p["h_mm"],
+        _q(p.get("drill_mm", 0.0)),
+        plated,
+        _pad_copper_polygons_key(p),
+    )
 
 
 def _pour_exact_key(p: dict[str, Any]) -> tuple[Any, ...]:
@@ -148,6 +191,18 @@ def _pair_similarity(
                 changes.append(f"net:{b['net']}->{h['net']}")
             if b["w_mm"] != h["w_mm"] or b["h_mm"] != h["h_mm"]:
                 changes.append(f"size:{b['w_mm']}x{b['h_mm']}->{h['w_mm']}x{h['h_mm']}mm")
+            b_drill = _q(b.get("drill_mm", 0.0))
+            h_drill = _q(h.get("drill_mm", 0.0))
+            if b_drill != h_drill:
+                changes.append(f"drill:{b_drill}->{h_drill}mm")
+            b_plated_raw = b.get("plated", True)
+            h_plated_raw = h.get("plated", True)
+            b_plated = True if b_plated_raw is None else bool(b_plated_raw)
+            h_plated = True if h_plated_raw is None else bool(h_plated_raw)
+            if b_plated != h_plated:
+                changes.append(f"plated:{b_plated}->{h_plated}")
+            if _pad_copper_polygons_key(b) != _pad_copper_polygons_key(h):
+                changes.append("shape_modified")
             # Keep same-(refdes, pin) strictly below 1.0 so it always outranks positional matches
             # while breaking ties among multi-pad pins (e.g. split EP/shield pads) by distance.
             return ((dist / (1.0 + dist)) if same_ref_pin else 1.0 + dist), changes
