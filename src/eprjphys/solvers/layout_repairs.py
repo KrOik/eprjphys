@@ -9,8 +9,9 @@ from statistics import mean
 import shapely as sh
 from shapely import affinity
 
+from eprjphys.core.pcb_geometry import placement_faces
+
 from .analytical import ipc2152_approx_current_a
-from .padcheck_2d import placement_faces
 from .stitch_coverage import pad_shape
 
 

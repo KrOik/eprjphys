@@ -6,9 +6,9 @@ from functools import cached_property
 
 import shapely as sh
 
+from eprjphys.core.pcb_geometry import canonical_layer
 from eprjphys.core.query_index import table_page
 
-from .padcheck_2d import canonical_layer
 from .placement_geometry import outline_shape
 from .placement_scene import NeighborhoodIndex, SceneIndex
 
