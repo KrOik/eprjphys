@@ -357,7 +357,6 @@
           if (sx < 0 || sy < 0 || sx >= sample.width || sy >= sample.height) return false;
           return sample.data[((sy * sample.width + sx) << 2) + 3] > 100;
         }
-        if (this.maskSample === null && typeof this.engine.isCopperAt !== 'function') return true;
         if (typeof this.engine.isCopperAt === 'function') {
           return this.engine.isCopperAt(x, y);
         }
@@ -604,9 +603,6 @@
           if (this.mode === 'vectors') {
             this.drawVectors(ctx);
           } else {
-            if (this.mask && this.engine && typeof this.engine.copperMaskSample === 'function') {
-              this.maskSample = this.engine.copperMaskSample();
-            }
             this.headBins.fill(null);
             const buckets = this._trailBuckets;
             for (const p of this.points) {
