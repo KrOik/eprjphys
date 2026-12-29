@@ -6,6 +6,8 @@
   // BEGIN shared bridge protocol
   function createBridgeProtocol() {
     const PANEL_PRESENCE_TOPIC = 'eprjphys.panel.presence';
+    const BRIDGE_TOKEN_TOPIC = 'eprjphys.bridge.token';
+    const BRIDGE_TOKEN_HEADER = 'X-EprjPhys-Bridge-Token';
     const LEASE_PREFIX = 'lease:';
     const LEGACY_ONLINE_CLIENT_ID = '__legacy_panel__';
     const LEASE_PROTOCOL_VERSION = 1;
@@ -680,6 +682,8 @@
 
     return {
       PANEL_PRESENCE_TOPIC,
+      BRIDGE_TOKEN_TOPIC,
+      BRIDGE_TOKEN_HEADER,
       LEASE_PREFIX,
       LEASE_PROTOCOL_VERSION,
       LEASE_ACTIVE_TTL_MS,

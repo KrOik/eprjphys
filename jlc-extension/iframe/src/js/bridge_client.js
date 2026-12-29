@@ -10,6 +10,155 @@
   let boardReplayInFlight = null;
   const LOOPBACK_FETCH_FALLBACK_TTL_MS = 60000;
   const loopbackFetchFallbackUntil = new Map();
+  const BRIDGE_TOKEN_HEADER_NAME =
+    (typeof BridgeProtocol !== 'undefined' && BridgeProtocol?.BRIDGE_TOKEN_HEADER) ||
+    'X-EprjPhys-Bridge-Token';
+  const BRIDGE_TOKEN_BUS_TOPIC =
+    (typeof BridgeProtocol !== 'undefined' && BridgeProtocol?.BRIDGE_TOKEN_TOPIC) ||
+    'eprjphys.bridge.token';
+  // Per-daemon bridge session tokens are strictly in-memory (never persisted to storage).
+  const bridgeSessionTokens = new Map();
+  const bridgeTokenRequests = new Map();
+  const bridgeTokenWaiters = new Map();
+  let bridgeTokenBusBound = false;
+
+  function isNullBrowserOrigin() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const rawOrigin = window.location.origin;
+    return !rawOrigin || rawOrigin === 'null';
+  }
+
+  function setBridgeSessionToken(origin, sessionToken) {
+    const valid = parseEngineEndpointUrl(origin);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return;
+    const cleaned = typeof sessionToken === 'string' ? sessionToken.trim() : '';
+    if (!cleaned) {
+      bridgeSessionTokens.delete(valid);
+      return;
+    }
+    bridgeSessionTokens.set(valid, cleaned);
+    const waiters = bridgeTokenWaiters.get(valid);
+    if (waiters && waiters.size > 0) {
+      bridgeTokenWaiters.delete(valid);
+      for (const resolve of waiters) {
+        try { resolve(cleaned); } catch (_) {}
+      }
+    }
+  }
+
+  function getBridgeSessionToken(origin) {
+    const valid = parseEngineEndpointUrl(origin || activeBridgeOrigin);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    return bridgeSessionTokens.get(valid) || null;
+  }
+
+  function clearBridgeSessionToken(origin) {
+    const valid = parseEngineEndpointUrl(origin || activeBridgeOrigin);
+    if (!valid) return;
+    bridgeSessionTokens.delete(valid);
+  }
+
+  function ensureBridgeTokenBusSubscription() {
+    if (bridgeTokenBusBound) return;
+    if (!hasEda() || !eda.sys_MessageBus || typeof eda.sys_MessageBus.subscribe !== 'function') return;
+    bridgeTokenBusBound = true;
+    try {
+      eda.sys_MessageBus.subscribe(BRIDGE_TOKEN_BUS_TOPIC, (raw) => {
+        let msg = null;
+        if (typeof raw === 'string') {
+          try { msg = JSON.parse(raw); } catch (_) { return; }
+        } else if (raw && typeof raw === 'object') {
+          msg = raw;
+        }
+        if (!msg || typeof msg !== 'object' || msg.type !== 'bridge_token') return;
+        if (typeof msg.origin === 'string' && typeof msg.token === 'string') {
+          setBridgeSessionToken(msg.origin, msg.token);
+        }
+      });
+    } catch (_) {
+      bridgeTokenBusBound = false;
+    }
+  }
+
+  async function ensureLoopbackBridgeSessionToken(baseUrl, options = {}) {
+    const valid = parseEngineEndpointUrl(baseUrl);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    ensureBridgeTokenBusSubscription();
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    if (!forceRefresh) {
+      const existing = bridgeSessionTokens.get(valid);
+      if (existing) return existing;
+    } else {
+      bridgeSessionTokens.delete(valid);
+    }
+    const pending = bridgeTokenRequests.get(valid);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const hasBus = Boolean(
+        hasEda() && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function'
+      );
+      if (hasBus) {
+        try {
+          eda.sys_MessageBus.publish(
+            BRIDGE_TOKEN_BUS_TOPIC,
+            JSON.stringify({
+              type: 'bridge_token_request',
+              origin: valid,
+              forceRefresh,
+            }),
+          );
+        } catch (_) {}
+        const syncHit = bridgeSessionTokens.get(valid);
+        if (syncHit) return syncHit;
+      }
+      const hasClientUrl = Boolean(
+        hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function'
+      );
+      if (hasClientUrl) {
+        try {
+          const resp = await eda.sys_ClientUrl.request(valid + '/status', 'GET', undefined, {
+            headers: {
+              'X-EprjPhys-Client-Id': CLIENT_ID,
+              'X-EprjPhys-Build-Stamp': BUILD_STAMP,
+            },
+          });
+          const raw = await parseHttpResponse(resp);
+          const unpacked = unpackJsonEnvelope(raw, 'eprjphysResultJson', 'eprjphysHealthJson');
+          if (unpacked && typeof unpacked.bridge_session_token === 'string' && unpacked.bridge_session_token.trim()) {
+            setBridgeSessionToken(valid, unpacked.bridge_session_token);
+            return bridgeSessionTokens.get(valid) || null;
+          }
+        } catch (_) {
+          // Fall through to bus waiter if host answers asynchronously.
+        }
+      }
+      if (hasBus && !bridgeSessionTokens.get(valid)) {
+        return await new Promise((resolve) => {
+          let waiters = bridgeTokenWaiters.get(valid);
+          if (!waiters) {
+            waiters = new Set();
+            bridgeTokenWaiters.set(valid, waiters);
+          }
+          const done = (tok) => {
+            clearTimeout(timer);
+            waiters.delete(done);
+            resolve(tok || null);
+          };
+          const timer = setTimeout(() => done(bridgeSessionTokens.get(valid) || null), 350);
+          waiters.add(done);
+        });
+      }
+      return bridgeSessionTokens.get(valid) || null;
+    })();
+
+    bridgeTokenRequests.set(valid, promise);
+    try {
+      return await promise;
+    } finally {
+      bridgeTokenRequests.delete(valid);
+    }
+  }
 
   function hasPendingBridgeWork() {
     return pendingBridgeWork.size > 0;
@@ -1595,12 +1744,8 @@
   async function replaySealedBoardUploadOnce(staleToken, signal) {
     if (
       !staleToken ||
-      !state.lastUpload?.sealed ||
       state.requireManualBoardRead ||
-      state.boardDirty ||
-      typeof VaultSecurity === 'undefined' ||
-      typeof VaultSecurity.openUpload !== 'function' ||
-      typeof inspectBoardBase64 !== 'function'
+      state.boardDirty
     ) {
       return null;
     }
@@ -1611,30 +1756,65 @@
       return boardReplayInFlight;
     }
     const origin = getValidatedBridgeBase();
-    if (state.lastUpload.origin !== origin) return null;
+    const canReplaySealed = Boolean(
+      state.lastUpload?.sealed &&
+      state.lastUpload.origin === origin &&
+      typeof VaultSecurity !== 'undefined' &&
+      typeof VaultSecurity.openUpload === 'function' &&
+      typeof inspectBoardBase64 === 'function'
+    );
+    const canFallbackInspect = Boolean(
+      typeof hasEda === 'function' &&
+      hasEda() &&
+      typeof handleReadCurrentPcb === 'function' &&
+      !state.txRunning
+    );
+    if (!canReplaySealed && !canFallbackInspect) {
+      return null;
+    }
     const reqGen = state.bridgeGeneration;
     boardReplayInFlight = (async () => {
-      const recovered = await VaultSecurity.openUpload();
-      if (!recovered || recovered.origin !== origin || reqGen !== state.bridgeGeneration ||
-          state.requireManualBoardRead || state.boardDirty) {
-        return null;
+      if (canReplaySealed) {
+        const recovered = await VaultSecurity.openUpload();
+        if (recovered && recovered.origin === origin && reqGen === state.bridgeGeneration &&
+            !state.requireManualBoardRead && !state.boardDirty) {
+          try {
+            const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+              silent: true,
+              keepAnalysis: true,
+              replayingUpload: true,
+              origin,
+              keepGen: true,
+              sample: recovered.sample,
+              identity: recovered.identity,
+              signal,
+            });
+            if (restored?.board_token && restored.board_token === state.boardToken) {
+              return restored.board_token;
+            }
+          } finally {
+            recovered.base64 = null;
+          }
+        }
       }
-      try {
-        const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+      if (canFallbackInspect && reqGen === state.bridgeGeneration &&
+          !state.requireManualBoardRead && !state.txRunning) {
+        if (staleToken === state.boardToken && typeof markCanvasDirty === 'function') {
+          markCanvasDirty();
+        }
+        const reuploaded = await handleReadCurrentPcb({
+          auto: true,
           silent: true,
+          forceRefresh: true,
           keepAnalysis: true,
-          replayingUpload: true,
-          origin,
           keepGen: true,
-          sample: recovered.sample,
-          identity: recovered.identity,
-          signal,
+          autoAnalyze: false,
         });
-        if (!restored?.board_token || restored.board_token !== state.boardToken) return null;
-        return restored.board_token;
-      } finally {
-        recovered.base64 = null;
+        if (reuploaded?.board_token && reuploaded.board_token === state.boardToken) {
+          return reuploaded.board_token;
+        }
       }
+      return null;
     })().finally(() => {
       boardReplayInFlight = null;
     });
@@ -1646,14 +1826,29 @@
     const cleanPath = path.split('?')[0];
     const task = workspaceTasks[cleanPath.slice('/api/v1/'.length)];
     const normOpts = normalizeBridgeOptions(options);
-    if (!task) return sendBridgeRequest(path, method, bodyObj, normOpts);
+    const usedToken = extractRequestBoardToken(path, bodyObj);
+    if (!task) {
+      try {
+        return await sendBridgeRequest(path, method, bodyObj, normOpts);
+      } catch (err) {
+        if (
+          cleanPath !== '/api/v1/inspect' &&
+          usedToken &&
+          usedToken === state.boardToken &&
+          (err?.error_code === 'BOARD_TOKEN_NOT_FOUND' || err?.error_type === 'BoardTokenNotFoundError') &&
+          typeof markCanvasDirty === 'function'
+        ) {
+          markCanvasDirty();
+        }
+        throw err;
+      }
+    }
     const guard = typeof PerformanceGuard !== 'undefined' ? PerformanceGuard : null;
     const performanceMode = bodyObj?.performance_mode ?? (state.perfModeEnabled ||
       (guard?.prefersPerformance && guard.prefersPerformance(guard.assessLargeProject())));
     let end = typeof EngineController !== 'undefined' && EngineController.trackRequest?.(task, performanceMode);
     let switchRecoveryErr = null;
     let boardReplayNeeded = false;
-    const usedToken = extractRequestBoardToken(path, bodyObj);
     try {
       if (performanceMode && guard) {
         if (bodyObj && method === 'POST') bodyObj = guard.applyPayload({ ...bodyObj }, {
@@ -1756,6 +1951,9 @@
           Object.assign({}, normOpts, { _retriedBoardReplay: true }),
         );
       }
+      if (usedToken && usedToken === state.boardToken && typeof markCanvasDirty === 'function') {
+        markCanvasDirty();
+      }
     }
     throw Object.assign(new Error('当前板卡缓存已失效，请重新读取 PCB。'), {
       error_code: 'BOARD_TOKEN_NOT_FOUND',
@@ -1818,7 +2016,21 @@
     // This header belongs to the transport, including legacy options passed as a header map.
     // Loopback uses the engine's OS-user vault; remote engines get only their own derived key.
     for (const name of Object.keys(headers)) {
-      if (name.toLowerCase() === 'x-eprjphys-vault-key') delete headers[name];
+      const lowerName = name.toLowerCase();
+      if (lowerName === 'x-eprjphys-vault-key' || lowerName === 'x-eprjphys-bridge-token') {
+        delete headers[name];
+      }
+    }
+    ensureBridgeTokenBusSubscription();
+    if (isLoopbackEndpointUrl(baseUrl)) {
+      let bridgeToken = getBridgeSessionToken(baseUrl);
+      if (!bridgeToken && isNullBrowserOrigin()) {
+        bridgeToken = await ensureLoopbackBridgeSessionToken(baseUrl);
+        if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
+      }
+      if (bridgeToken) {
+        headers[BRIDGE_TOKEN_HEADER_NAME] = bridgeToken;
+      }
     }
     if ((!control || ciPoll) && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
       headers['X-EprjPhys-Instance-Id'] = state.engineInstanceId;
@@ -2005,7 +2217,32 @@
       'eprjphysIntentJson',
       'eprjphysReportJson'
     );
+    if (
+      data &&
+      typeof data === 'object' &&
+      typeof data.bridge_session_token === 'string' &&
+      data.bridge_session_token.trim() &&
+      isLoopbackEndpointUrl(baseUrl)
+    ) {
+      setBridgeSessionToken(baseUrl, data.bridge_session_token);
+    }
     const httpBad = resp && ((typeof resp.ok === 'boolean' && !resp.ok) || (typeof resp.status === 'number' && resp.status >= 400));
+    if (
+      httpBad &&
+      resp?.status === 403 &&
+      data &&
+      typeof data === 'object' &&
+      data.error_code === 'ORIGIN_FORBIDDEN' &&
+      !opts._retriedBridgeToken &&
+      isLoopbackEndpointUrl(baseUrl) &&
+      requestGeneration === state.bridgeGeneration
+    ) {
+      const refreshedToken = await ensureLoopbackBridgeSessionToken(baseUrl, { forceRefresh: true });
+      if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
+      if (refreshedToken) {
+        return sendBridgeRequest(path, method, bodyObj, Object.assign({}, opts, { _retriedBridgeToken: true }));
+      }
+    }
     const softAllowed = !httpBad && data && typeof data === 'object' && data.ok === false &&
       Array.isArray(opts.allowSoftErrorCodes) && (
         (data.error_code && opts.allowSoftErrorCodes.includes(data.error_code)) ||

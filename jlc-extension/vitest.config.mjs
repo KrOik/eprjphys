@@ -107,6 +107,7 @@ const groups = {
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
+      'getBridgeSessionToken', 'setBridgeSessionToken', 'clearBridgeSessionToken',
       'engineSetupCommands', 'detectHostThemeFromEda', 'copyTextToClipboard', 'tryHostUi',
       'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol', 'readEdaProjectContext'],
   },
