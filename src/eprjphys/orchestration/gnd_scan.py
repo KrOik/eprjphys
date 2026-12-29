@@ -26,6 +26,7 @@ from eprjphys.solvers.gnd_return import (
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.return_geometry import BoardReturnPathReport
 
 _GND_RETURN_SCAN_CACHE = ResultCachePool("gnd_return", max_entries=24, schema_version=6)
 
@@ -171,6 +172,7 @@ def run_gnd_noise_scan(
     pretty: bool = False,
     surface: str = "cli",
     port_cache: GndPortCache | None = None,
+    return_geometry: BoardReturnPathReport | None = None,
     _geometry_hash: str = "",
 ) -> dict[str, Any]:
     """Scan GND return current with vault-scoped LRU, optional EPV1 storage, and progress hooks."""
@@ -198,8 +200,13 @@ def run_gnd_noise_scan(
         # The active context reaches the solver directly. Only its complete,
         # successful result enters this cache, never the request's replay log.
         result: GndReturnScanResult = solve_gnd_return_noise_scan(
-            board, scan_cfg, intent=eff_intent, pinout=pinout, discretization=discretization,
+            board,
+            scan_cfg,
+            intent=eff_intent,
+            pinout=pinout,
+            discretization=discretization,
             port_cache=port_cache,
+            return_geometry=return_geometry,
         )
         check_solver_cancelled()
         field = result.to_dict()
