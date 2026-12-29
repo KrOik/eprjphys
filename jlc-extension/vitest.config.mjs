@@ -86,7 +86,7 @@ const groups = {
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
       'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
-      'vcsRunCiPipeline', 'verifyCanvasBeforeWrite'],
+      'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
       'notifyVcsUpdated', 'vcsShowErrorBanner', 'ensureFreshBoardSyncedForVcs', 'applyIntentResponseToState',
       'nativeStitchPatch', 'getSelectedCandidatePatches', 'formatLinePatchSpec', 'runPostPatchAutoRecheck',
@@ -136,6 +136,26 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:signoff': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+  },
+  'panel:canvas-probe': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
+    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
+  },
+  'panel:scale-popover': {
+    files: [
+      'core_state', 'components', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine',
+      'canvas_scale_popover', 'physics_heatmap', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'EDS', 'PcbCanvasEngine', 'PcbCanvasPalette', 'PcbCanvasField',
+      'CanvasScaleController', 'scalarPlot', 'updateLegendPointer',
+      'createThermalCanvas', 'getPhysicsScaleController',
+    ],
+  },
   'panel:gnd-field': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'gnd_field'],
     exports: ['PcbCanvasEngine', 'GndField'],
@@ -171,6 +191,11 @@ const groups = {
       'hydrateRailRoleDefaults', 'seedRailRolesFromRails', 'buildIntentPayloadForSave',
       'closeOtherPhysicsDrawers', 'syncPhysicsDrawerChrome', 'initPhysicsPanelCollapsers',
     ],
+  },
+  'panel:review-audit': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff'],
   },
 };
 

@@ -112,7 +112,7 @@ def test_plan_verdict_hues_and_jlc_accent() -> None:
     assert inv["--verdict-fail"] == "#FF4D4F"
     assert inv["--verdict-waived"] == "#722ED1"
     for theme in THEMES.values():
-        assert theme["--accent"] == "#1890FF"
+        assert theme["--accent"] == "#0958D9"
         assert theme["--int-selected"] == "#1890FF"
 
 
@@ -133,6 +133,7 @@ def test_type_scale_spacing_radius_rows() -> None:
     assert inv["--radius"] == "2px"
     assert (inv["--row-h-compact"], inv["--row-h"]) == ("24px", "28px")
     assert (inv["--rail-w"], inv["--inspector-w"]) == ("48px", "320px")
+    assert (inv["--target-min"], inv["--status-h"]) == ("24px", "26px")
     sizes = [float(s) for s in re.findall(r"(\d+(?:\.\d+)?)px", " ".join(
         v for k, v in inv.items() if k.startswith("--fs-")
     ))]
@@ -167,6 +168,21 @@ def test_text_contrast_at_least_4_5(theme_name: str) -> None:
         ratio = _contrast(t[f"--role-{role}-fg"], t[f"--role-{role}-bg"])
         if ratio < 4.5:
             failures.append(f"role {role}: {ratio:.2f}")
+    assert not failures, failures
+
+
+@pytest.mark.parametrize("theme_name", sorted(THEMES))
+def test_accent_fill_and_focus_contrast(theme_name: str) -> None:
+    t = THEMES[theme_name]
+    failures = []
+    for fill in ("--accent", "--accent-hover", "--accent-active"):
+        ratio = _contrast(t["--accent-on"], t[fill])
+        if ratio < 4.5:
+            failures.append(f"--accent-on on {fill}: {ratio:.2f}")
+    for bg in (*SURFACES, "--bg-control"):
+        ratio = _contrast(t["--int-focus"], t[bg])
+        if ratio < 3.0:
+            failures.append(f"--int-focus on {bg}: {ratio:.2f}")
     assert not failures, failures
 
 
