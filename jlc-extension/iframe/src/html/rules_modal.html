@@ -1,5 +1,5 @@
 <!-- JLC EDA Pro Style Design Rules Configuration Modal -->
-<div id="rulesModalBackdrop" class="jlc-rules-backdrop" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+<dialog id="rulesModalBackdrop" class="eds-dialog jlc-rules-backdrop" aria-labelledby="rulesModalTitle">
   <div class="jlc-rules-dialog" tabindex="-1">
     <div class="jlc-rules-head">
       <span id="rulesModalTitle" class="jlc-rules-title">设计规则</span>
@@ -9,13 +9,15 @@
       </div>
     </div>
 
-    <div id="rulesTopTabs" class="jlc-rules-tabs" role="tablist">
-      <button class="jlc-rules-tab active" data-ruletab="manage" type="button" role="tab">规则管理</button>
-      <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab">电源完整性</button>
-      <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab">信号完整性</button>
-      <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab">布线规则</button>
-      <button class="jlc-rules-tab" data-ruletab="layout" type="button" role="tab">版图审查</button>
-      <button class="jlc-rules-tab" data-ruletab="signoff" type="button" role="tab">项目签核</button>
+    <div class="jlc-rules-tabs-bar">
+      <div id="rulesTopTabs" class="jlc-rules-tabs" role="tablist" aria-label="设计规则分类">
+        <button class="jlc-rules-tab active" data-ruletab="manage" type="button" role="tab" aria-selected="true" tabindex="0">规则管理</button>
+        <button class="jlc-rules-tab" data-ruletab="power" type="button" role="tab" aria-selected="false" tabindex="-1">电源完整性</button>
+        <button class="jlc-rules-tab" data-ruletab="signal" type="button" role="tab" aria-selected="false" tabindex="-1">信号完整性</button>
+        <button class="jlc-rules-tab" data-ruletab="via" type="button" role="tab" aria-selected="false" tabindex="-1">布线规则</button>
+        <button class="jlc-rules-tab" data-ruletab="layout" type="button" role="tab" aria-selected="false" tabindex="-1">版图审查</button>
+        <button class="jlc-rules-tab" data-ruletab="signoff" type="button" role="tab" aria-selected="false" tabindex="-1">项目签核</button>
+      </div>
       <input class="wb-only" type="search" id="wbRuleSearch" placeholder="搜索全部规则" aria-label="搜索全部规则" />
     </div>
 
@@ -38,16 +40,17 @@
           <option value="high_speed_strict">严苛高速信号板</option>
         </select>
         <input id="rulesImportFile" class="hidden-file" type="file" accept=".json" />
-        <button id="btnRulesImport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导入配置</button>
-        <button id="btnRulesExport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导出配置</button>
+        <button id="btnRulesImport" class="btn" type="button">导入配置</button>
+        <button id="btnRulesExport" class="btn" type="button">导出配置</button>
       </div>
       <div class="jlc-rules-foot-right">
-        <button id="btnRulesResetDefault" class="jlc-rules-btn jlc-rules-btn-primary" type="button">恢复默认</button>
-        <button id="btnRulesApply" class="jlc-rules-btn jlc-rules-btn-primary" type="button">应用</button>
-        <button id="btnRulesConfirm" class="jlc-rules-btn jlc-rules-btn-primary" type="button">确认</button>
-        <button id="btnRulesCancel" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">取消</button>
+        <button id="btnRulesResetDefault" class="btn btn-danger-secondary" type="button">恢复默认</button>
+        <span class="jlc-rules-foot-sep" aria-hidden="true"></span>
+        <button id="btnRulesCancel" class="btn" type="button">取消</button>
+        <button id="btnRulesApply" class="btn" type="button">应用</button>
+        <button id="btnRulesConfirm" class="btn btn-primary" type="button">确认</button>
       </div>
     </div>
     <div id="rulesResizeHandle" class="jlc-rules-resize-handle" title="拖拽缩放窗口" aria-hidden="true"></div>
   </div>
-</div>
+</dialog>

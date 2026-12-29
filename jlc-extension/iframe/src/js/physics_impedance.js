@@ -1208,8 +1208,38 @@
           EDS.annotateTerms?.(detail);
         } catch (err) {
           if (!valid()) return;
-          invalidate();
-          detail.textContent = (err.message || '读取信道详情失败').replace(/[。！.!]+$/, '') + '，请重新点击「TDR 与统计眼图」。';
+          if (controller.signal.aborted || err?.cancelled || err?.canceled || err?.name === 'AbortError') {
+            detail.innerHTML = '';
+            return;
+          }
+          const norm = typeof normalizeError === 'function'
+            ? normalizeError(err, '读取信道详情失败')
+            : {
+                title: '读取信道详情失败',
+                message: '无法读取信道曲线，请重试。',
+                hints: [],
+                detail: String((err && err.message) || err || ''),
+                code: '',
+                level: 'err',
+              };
+          if (norm && norm.code === 'CANCELLED') {
+            detail.innerHTML = '';
+            return;
+          }
+          const expired = err?.httpStatus === 404 || err?.httpStatus === 410 || /过期/.test(String(err?.message || ''));
+          if (expired) invalidate();
+          const retryLabel = expired ? '重新计算信道' : '重试读取信道';
+          detail.innerHTML = EDS.ErrorState(norm, {
+            compact: true,
+            actions: [{ label: retryLabel, primary: true, dataAction: 'si-retry-lane' }],
+          });
+          const retryBtn = detail.querySelector('[data-error-action="si-retry-lane"]');
+          if (retryBtn) {
+            retryBtn.addEventListener('click', () => {
+              if (expired) show('channel', { forceRefresh: true });
+              else load();
+            });
+          }
         } finally {
           if (detailRequest === controller) detailRequest = null;
         }
@@ -1391,12 +1421,15 @@
       const usesFoil = syncLossOptions();
       /** @type {{spectrum:boolean, roughness?:string, roughness_model?:string, rq_um?:number, nets?:string[]}} */
       let config;
+      /** @type {HTMLInputElement | null} */
+      let invalidInput = null;
       try {
         if (['xtalk','exposure','pdntarget','channel','netlist','fabband'].includes(action)) {
           const bar = action === 'channel' ? eqBar : action === 'exposure' ? xtalkBar :
             panel.querySelector('[data-study-bar="' + action + '"]');
           const invalid = /** @type {HTMLInputElement | null} */ (bar.querySelector('input[type="number"]:invalid'));
           if (invalid?.validity && !invalid.validity.valid) {
+            invalidInput = invalid;
             const details = invalid.closest('details');
             if (details) details.open = true;
             invalid.reportValidity();
@@ -1407,7 +1440,35 @@
       } catch (error) {
         stopStudy();
         statusEl.textContent = '参数检查未通过';
-        main.textContent = error.message;
+        const norm = typeof normalizeError === 'function'
+          ? normalizeError(error, '参数检查未通过')
+          : {
+              title: '参数检查未通过',
+              message: '请检查并修正无效的参数输入。',
+              hints: [],
+              detail: String((error && error.message) || error || ''),
+              code: '',
+              level: 'warn',
+            };
+        main.innerHTML = EDS.ErrorState(norm, {
+          compact: true,
+          actions: [{ label: '定位并修改参数', primary: true, dataAction: 'si-fix-input' }],
+        });
+        const fixBtn = main.querySelector('[data-error-action="si-fix-input"]');
+        if (fixBtn) {
+          fixBtn.addEventListener('click', () => {
+            const targetBar = action === 'channel' ? eqBar : action === 'exposure' ? xtalkBar :
+              panel.querySelector('[data-study-bar="' + action + '"]');
+            const targetInput = invalidInput ||
+              /** @type {HTMLInputElement | null} */ (targetBar?.querySelector('input:invalid, input[type="number"], select'));
+            if (targetInput) {
+              const det = targetInput.closest('details');
+              if (det) det.open = true;
+              targetInput.focus();
+              if (typeof targetInput.select === 'function') targetInput.select();
+            }
+          });
+        }
         return;
       }
       if (!tangentInput.disabled && !tangentInput.reportValidity()) {
@@ -1691,16 +1752,32 @@
         revealStudyResult(opts);
       } catch (err) {
         if (isCurrent()) {
-          if (err?.cancelled || err?.name === 'AbortError') {
+          if (err?.cancelled || err?.canceled || err?.name === 'AbortError') {
             main.textContent = '已取消' + labels[action] + '。';
             return;
           }
-          const detail = err && err.technical_detail ? String(err.technical_detail).trim() : '';
-          const msg = err && err.message ? String(err.message).trim() : String(err || '未知错误');
-          const displayMsg = detail && !msg.includes(detail)
-            ? (err && err.httpStatus === 400 ? detail : (msg + '（' + detail + '）'))
-            : msg;
-          main.textContent = '检查失败 · ' + displayMsg;
+          const norm = typeof normalizeError === 'function'
+            ? normalizeError(err, (labels[action] || '专项研究') + '失败')
+            : {
+                title: (labels[action] || '专项研究') + '失败',
+                message: '计算未能完成，请重试。',
+                hints: [],
+                detail: String((err && err.message) || err || ''),
+                code: '',
+                level: 'err',
+              };
+          if (norm && norm.code === 'CANCELLED') {
+            main.textContent = '已取消' + labels[action] + '。';
+            return;
+          }
+          main.innerHTML = EDS.ErrorState(norm, {
+            compact: true,
+            actions: [{ label: '重试' + (labels[action] || '检查'), primary: true, dataAction: 'si-retry-study' }],
+          });
+          const retryBtn = main.querySelector('[data-error-action="si-retry-study"]');
+          if (retryBtn) {
+            retryBtn.addEventListener('click', () => show(action, { forceRefresh: true }));
+          }
         }
       } finally {
         if (isCurrent()) stopStudy();

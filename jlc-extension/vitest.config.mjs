@@ -138,7 +138,7 @@ const groups = {
   },
   'panel:ui-prefs': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'topology_styles', 'topology_style_editor',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'topology_styles', 'topology_style_editor',
       'config_hot_reload', 'ota_catalog_client', 'intent_presets',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'rules_config', 'shell_chrome', 'physics_intent',
@@ -152,6 +152,30 @@ const groups = {
       'bindDesignRulesModal', 'openConnectDrawer', 'closeConnectDrawer', 'bindShellChrome',
       'openIntentDrawer', 'closeIntentDrawer', 'renderIntentDrawer',
     ],
+  },
+  'panel:teardown-viewport': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_canvas'],
+    exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
+      'bindCanvasLegend', 'createThermalCanvas'],
+  },
+  'panel:teardown-topology': {
+    files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
+      'topology_blocks', 'topology_graph', 'topology_workbench'],
+    exports: ['Bus', 'state', 'TopologyGraph', 'TopologyWorkbench'],
+  },
+  'panel:teardown-gnd': {
+    files: ['core_state', 'store', 'components', 'term_help', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport', 'gnd_workbench_ports',
+      'gnd_workbench_curves', 'gnd_workbench'],
+    exports: ['Bus', 'state', 'GndWorkbench'],
+  },
+  'panel:teardown-silkscreen': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'canvas_write', 'physics_board', 'silkscreen_catalog',
+      'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['Bus', 'state', 'SilkscreenWorkbench'],
   },
   'panel:signoff': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],

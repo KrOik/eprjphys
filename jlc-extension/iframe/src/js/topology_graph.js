@@ -349,7 +349,7 @@
       if (!scene || !canvas.clientWidth || !canvas.clientHeight) return clearHover();
       const [w,h] = prepare(ctx);
       const style = TopologyStyles.current;
-      const bg = color('--bg-canvas');
+      const bg = color('--bg-recessed');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;
@@ -748,8 +748,36 @@
     $('topoDisplayMenu').addEventListener('change',requestDraw);
     tool('Select');
     const resize = () => fitted ? fit() : requestDraw();
-    new ResizeObserver(resize).observe(canvas);
-    new MutationObserver(() => { invalidateTheme(); requestDraw(); })
-      .observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
-    return {layout,highlight,fit,resize,requestDraw,setRoles,setTopology,expanded,cancel:() => { endDrag(); tool('Select'); }};
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    const themeObserver = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => { invalidateTheme(); requestDraw(); })
+      : null;
+    let observersConnected = false;
+    function connectObservers() {
+      if (observersConnected) return;
+      observersConnected = true;
+      if (resizeObserver && canvas) resizeObserver.observe(canvas);
+      if (themeObserver && typeof document !== 'undefined' && document.documentElement) {
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
+    }
+    function disconnectObservers() {
+      if (!observersConnected) return;
+      observersConnected = false;
+      if (resizeObserver) resizeObserver.disconnect();
+      if (themeObserver) themeObserver.disconnect();
+    }
+    function destroy() {
+      disconnectObservers();
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+    }
+    connectObservers();
+    return {
+      layout, highlight, fit, resize, requestDraw, setRoles, setTopology, expanded,
+      connectObservers, disconnectObservers, destroy,
+      cancel: () => { endDrag(); tool('Select'); },
+    };
   }

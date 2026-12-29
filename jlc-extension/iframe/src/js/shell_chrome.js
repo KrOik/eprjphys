@@ -322,39 +322,88 @@
     const staleEl = $('ctxStaleChip');
     if (staleEl) {
       if (state.boardDirty) {
+        staleEl.hidden = false;
         staleEl.style.display = '';
-        staleEl.textContent = '⚠ 画布已变更';
+        const textEl = $('ctxStaleText');
+        const label = state.analysis ? '⚠ 画布已变更（上次结果）' : '⚠ 画布已变更';
+        if (textEl) textEl.textContent = label;
+        else staleEl.textContent = label;
         staleEl.title = c.freshness.stale || '画布已修改，请重新同步并检查';
+        const resyncBtn = $('btnCtxResync');
+        if (resyncBtn) resyncBtn.disabled = Boolean(state.txRunning);
       } else {
-        staleEl.style.display = 'none';
+        staleEl.hidden = true;
       }
     }
   }
 
   let pathEditUnlocked = false;
   let confirmModalResolver = null;
+  let confirmModalMode = 'confirm';
   let confirmModalHasCheckbox = false;
   let settingsBridgeCheck = null;
+
+  function showNativeDialog(dlg) {
+    if (!dlg) return;
+    dlg.classList.add('open');
+    if (typeof dlg.showModal === 'function' && !dlg.open) {
+      try {
+        dlg.showModal();
+      } catch (_e) {
+        dlg.setAttribute?.('open', 'open');
+      }
+    }
+  }
+
+  function closeNativeDialog(dlg) {
+    if (!dlg) return;
+    dlg.classList.remove('open');
+    if (typeof dlg.close === 'function' && dlg.open) {
+      try {
+        dlg.close();
+      } catch (_e) {}
+    } else if (typeof dlg.removeAttribute === 'function') {
+      dlg.removeAttribute('open');
+    }
+  }
+
+  function settlePendingConfirmModal() {
+    if (!confirmModalResolver) return;
+    const prev = confirmModalResolver;
+    const prevMode = confirmModalMode;
+    const prevHasCheckbox = confirmModalHasCheckbox;
+    confirmModalResolver = null;
+    confirmModalMode = 'confirm';
+    confirmModalHasCheckbox = false;
+    if (prevMode === 'prompt') {
+      prev(null);
+    } else {
+      prev(prevHasCheckbox ? { accepted: false, checked: false } : false);
+    }
+  }
 
   function openSettingsConfirmModal(opts) {
     const o = opts || {};
     const hasCheckbox = Boolean(o.checkboxLabel);
     const bd = $('edsConfirmBackdrop');
     if (!bd) {
-      const ok = Boolean(window.confirm(o.message || '确认继续？'));
-      return Promise.resolve(hasCheckbox ? { accepted: ok, checked: false } : ok);
+      // Fail closed in sandboxed/headless environments instead of calling window.confirm().
+      return Promise.resolve(hasCheckbox ? { accepted: false, checked: false } : false);
     }
-    if (confirmModalResolver) {
-      const prev = confirmModalResolver;
-      const prevHasCheckbox = confirmModalHasCheckbox;
-      confirmModalResolver = null;
-      confirmModalHasCheckbox = false;
-      prev(prevHasCheckbox ? { accepted: false, checked: false } : false);
-    }
+    settlePendingConfirmModal();
     if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '确认操作';
     if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
     if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
     if ($('btnConfirmOk')) $('btnConfirmOk').textContent = o.confirmLabel || '确认';
+    const inputRow = $('edsConfirmInputRow');
+    const inputEl = $('edsConfirmInput');
+    const inputErr = $('edsConfirmInputError');
+    if (inputRow) inputRow.hidden = true;
+    if (inputEl) inputEl.value = '';
+    if (inputErr) {
+      inputErr.textContent = '';
+      inputErr.hidden = true;
+    }
     const cbRow = $('edsConfirmCheckboxRow');
     const cb = $('edsConfirmCheckbox');
     const cbLabel = $('edsConfirmCheckboxLabel');
@@ -362,15 +411,60 @@
       if (hasCheckbox) {
         cbLabel.textContent = String(o.checkboxLabel);
         cb.checked = Boolean(o.checkboxChecked);
-        cbRow.style.display = 'flex';
+        cbRow.hidden = false;
       } else {
         cbLabel.textContent = '';
         cb.checked = false;
-        cbRow.style.display = 'none';
+        cbRow.hidden = true;
       }
     }
-    bd.classList.add('open');
+    confirmModalMode = 'confirm';
     confirmModalHasCheckbox = hasCheckbox;
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      showNativeDialog(bd);
+    }
+    if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
+      try { $('btnConfirmOk').focus(); } catch (_e) {}
+    }
+    return new Promise((resolve) => {
+      confirmModalResolver = resolve;
+    });
+  }
+
+  function openSettingsPromptModal(opts) {
+    const o = opts || {};
+    const bd = $('edsConfirmBackdrop');
+    const inputRow = $('edsConfirmInputRow');
+    const inputEl = $('edsConfirmInput');
+    if (!bd || !inputRow || !inputEl) {
+      return Promise.resolve(null);
+    }
+    settlePendingConfirmModal();
+    if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '请输入';
+    if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
+    if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
+    if ($('btnConfirmOk')) $('btnConfirmOk').textContent = o.confirmLabel || '确认';
+    const cbRow = $('edsConfirmCheckboxRow');
+    const cb = $('edsConfirmCheckbox');
+    if (cb) cb.checked = false;
+    if (cbRow) cbRow.hidden = true;
+    inputEl.value = o.defaultValue != null ? String(o.defaultValue) : '';
+    inputEl.placeholder = o.placeholder != null ? String(o.placeholder) : '';
+    inputRow.hidden = false;
+    const inputErr = $('edsConfirmInputError');
+    if (inputErr) {
+      inputErr.textContent = '';
+      inputErr.hidden = true;
+    }
+    confirmModalMode = 'prompt';
+    confirmModalHasCheckbox = false;
+    showNativeDialog(bd);
+    try {
+      inputEl.focus();
+      if (typeof inputEl.select === 'function') inputEl.select();
+    } catch (_e) {}
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
     });
@@ -378,17 +472,36 @@
 
   function closeSettingsConfirmModal(accepted) {
     const bd = $('edsConfirmBackdrop');
-    if (bd) bd.classList.remove('open');
+    const mode = confirmModalMode;
+    const inputEl = $('edsConfirmInput');
+    const inputValue = inputEl ? inputEl.value : '';
     const cb = $('edsConfirmCheckbox');
     const checked = Boolean(accepted && cb && cb.checked);
     const hasCheckbox = confirmModalHasCheckbox;
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        closeNativeDialog(bd);
+      }
+    }
+    confirmModalMode = 'confirm';
     confirmModalHasCheckbox = false;
     if (cb) cb.checked = false;
-    if ($('edsConfirmCheckboxRow')) $('edsConfirmCheckboxRow').style.display = 'none';
+    if ($('edsConfirmCheckboxRow')) $('edsConfirmCheckboxRow').hidden = true;
+    if ($('edsConfirmInputRow')) $('edsConfirmInputRow').hidden = true;
+    if ($('edsConfirmInputError')) {
+      $('edsConfirmInputError').textContent = '';
+      $('edsConfirmInputError').hidden = true;
+    }
     if (confirmModalResolver) {
       const fn = confirmModalResolver;
       confirmModalResolver = null;
-      fn(hasCheckbox ? { accepted: Boolean(accepted), checked } : Boolean(accepted));
+      if (mode === 'prompt') {
+        fn(accepted ? inputValue : null);
+      } else {
+        fn(hasCheckbox ? { accepted: Boolean(accepted), checked } : Boolean(accepted));
+      }
     }
   }
 
@@ -530,18 +643,45 @@
       ['zoom_out', '缩小画布'],
       ['none', '无操作'],
     ];
+    const makeSelect = (rowLabel, key, choices, current) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          tag: 'select',
+          className: 'jlc-rules-unit-select',
+          rowLabel,
+          colLabel: '绑定功能',
+          attrs: { 'data-ckey': key },
+          optionsHtml: optHtml(choices, current),
+        });
+      }
+      return '<select class="jlc-rules-unit-select" data-ckey="' + escapeHtml(key) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '">' + optHtml(choices, current) + '</select>';
+    };
+    const makeInput = (rowLabel, key, value, placeholder) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          type: 'text',
+          className: 'jlc-rules-cell-input mono',
+          rowLabel,
+          colLabel: '绑定功能',
+          placeholder,
+          value,
+          attrs: { 'data-ckey': key },
+        });
+      }
+      return '<input type="text" class="jlc-rules-cell-input mono" data-ckey="' + escapeHtml(key) + '" value="' + escapeHtml(value) + '" placeholder="' + escapeHtml(placeholder) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '" />';
+    };
     const rows = [
-      ['鼠标中键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="middleDrag">' + optHtml(dragChoices, cc.middleDrag) + '</select>'],
-      ['鼠标右键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="rightDrag">' + optHtml(dragChoices, cc.rightDrag) + '</select>'],
-      ['鼠标左键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="leftDrag">' + optHtml(dragChoices, cc.leftDrag) + '</select>'],
-      ['鼠标左键单击', '<select class="jlc-rules-unit-select" data-ckey="leftClick">' + optHtml(leftClickChoices, cc.leftClick) + '</select>'],
-      ['鼠标左键双击', '<select class="jlc-rules-unit-select" data-ckey="leftDblClick">' + optHtml(dblClickChoices, cc.leftDblClick) + '</select>'],
-      ['鼠标右键单击', '<select class="jlc-rules-unit-select" data-ckey="rightClick">' + optHtml(auxClickChoices, cc.rightClick) + '</select>'],
-      ['鼠标中键单击', '<select class="jlc-rules-unit-select" data-ckey="middleClick">' + optHtml(auxClickChoices, cc.middleClick) + '</select>'],
-      ['鼠标侧键后 (Back / X1)', '<select class="jlc-rules-unit-select" data-ckey="sideBackClick">' + optHtml(auxClickChoices, cc.sideBackClick) + '</select>'],
-      ['鼠标侧键前 (Forward / X2)', '<select class="jlc-rules-unit-select" data-ckey="sideForwardClick">' + optHtml(auxClickChoices, cc.sideForwardClick) + '</select>'],
-      ['适应画布快捷键', '<input type="text" class="jlc-rules-cell-input mono" data-ckey="fitKey" value="' + escapeHtml(cc.fitKey) + '" placeholder="k" />'],
-      ['取消选中快捷键', '<input type="text" class="jlc-rules-cell-input mono" data-ckey="clearKey" value="' + escapeHtml(cc.clearKey) + '" placeholder="Escape" />'],
+      ['鼠标中键按住拖动', makeSelect('鼠标中键按住拖动', 'middleDrag', dragChoices, cc.middleDrag)],
+      ['鼠标右键按住拖动', makeSelect('鼠标右键按住拖动', 'rightDrag', dragChoices, cc.rightDrag)],
+      ['鼠标左键按住拖动', makeSelect('鼠标左键按住拖动', 'leftDrag', dragChoices, cc.leftDrag)],
+      ['鼠标左键单击', makeSelect('鼠标左键单击', 'leftClick', leftClickChoices, cc.leftClick)],
+      ['鼠标左键双击', makeSelect('鼠标左键双击', 'leftDblClick', dblClickChoices, cc.leftDblClick)],
+      ['鼠标右键单击', makeSelect('鼠标右键单击', 'rightClick', auxClickChoices, cc.rightClick)],
+      ['鼠标中键单击', makeSelect('鼠标中键单击', 'middleClick', auxClickChoices, cc.middleClick)],
+      ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
+      ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
+      ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
+      ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
     ];
     body.innerHTML =
       '<table class="jlc-rules-table" style="width:100%;"><thead><tr><th>交互方式</th><th>绑定功能</th></tr></thead><tbody>' +
@@ -615,8 +755,12 @@
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     renderCanvasControlsSettings();
-    bd.classList.add('open');
-    if ($('cfgOwner')) $('cfgOwner').focus();
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      showNativeDialog(bd);
+      if ($('cfgOwner')) $('cfgOwner').focus();
+    }
   }
 
   function setSettingsBridgeCheckStatus(msg, tone) {
@@ -728,11 +872,17 @@
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     const bd = $('edsConnectBackdrop');
-    if (bd) bd.classList.remove('open');
-    const prev = connectDrawerPrevFocus;
-    connectDrawerPrevFocus = null;
-    if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
-      try { prev.focus(); } catch (_e) {}
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        closeNativeDialog(bd);
+        const prev = connectDrawerPrevFocus;
+        connectDrawerPrevFocus = null;
+        if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+          try { prev.focus(); } catch (_e) {}
+        }
+      }
     }
   }
 
@@ -1071,6 +1221,7 @@
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (ev.defaultPrevented) return;
         const confirmBd = $('edsConfirmBackdrop');
         if (confirmBd && confirmBd.classList.contains('open')) {
           ev.preventDefault();
@@ -1138,13 +1289,36 @@
       }
     });
 
-    // Connect Project drawer triggers
+    // Connect Project drawer triggers & inline stale Re-sync action
+    if ($('btnCtxResync')) {
+      $('btnCtxResync').addEventListener('click', () => {
+        if (state.txRunning) return;
+        if (typeof handleReadCurrentPcb === 'function') {
+          handleReadCurrentPcb({ autoAnalyze: Boolean(state.analysis), forceRefresh: true });
+        }
+      });
+    }
     if ($('btnCloseConfirmModal')) $('btnCloseConfirmModal').addEventListener('click', () => closeSettingsConfirmModal(false));
     if ($('btnConfirmCancel')) $('btnConfirmCancel').addEventListener('click', () => closeSettingsConfirmModal(false));
     if ($('btnConfirmOk')) $('btnConfirmOk').addEventListener('click', () => closeSettingsConfirmModal(true));
+    if ($('edsConfirmInput')) {
+      $('edsConfirmInput').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+          ev.preventDefault();
+          closeSettingsConfirmModal(true);
+        }
+      });
+    }
     if ($('edsConfirmBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConfirmBackdrop'), 'btnConfirmCancel', null, () => closeSettingsConfirmModal(false), { visibility: 'class' });
+      }
       $('edsConfirmBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConfirmBackdrop')) closeSettingsConfirmModal(false);
+      });
+      $('edsConfirmBackdrop').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeSettingsConfirmModal(false);
       });
     }
 
@@ -1242,8 +1416,15 @@
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('edsConnectBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'btnOpenSettings', closeConnectDrawer, { visibility: 'class' });
+      }
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConnectBackdrop')) closeConnectDrawer();
+      });
+      $('edsConnectBackdrop').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeConnectDrawer();
       });
     }
     if ($('btnResetCanvasControls')) {
@@ -1255,17 +1436,19 @@
         showBanner('已恢复默认画布交互与快捷键绑定。', 'ok');
       });
     }
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape') return;
-      const bd = $('edsConnectBackdrop');
-      const confirmBd = $('edsConfirmBackdrop');
-      if (confirmBd && confirmBd.classList.contains('open')) return;
-      if (bd && bd.classList.contains('open')) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        closeConnectDrawer();
-      }
-    });
+    if (!(typeof EDS !== 'undefined' && EDS?.DialogFocus)) {
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+        const bd = $('edsConnectBackdrop');
+        const confirmBd = $('edsConfirmBackdrop');
+        if (confirmBd && confirmBd.classList.contains('open')) return;
+        if (bd && bd.classList.contains('open')) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeConnectDrawer();
+        }
+      });
+    }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
     }
@@ -1345,6 +1528,7 @@
       }
       if ($('btnUiZoomReset')) {
         $('btnUiZoomReset').textContent = clamped + '%';
+        $('btnUiZoomReset').setAttribute('aria-label', clamped + '% 重置界面缩放');
       }
       if ($('btnUiZoomOut')) $('btnUiZoomOut').disabled = clamped <= UI_SCALE_MIN;
       if ($('btnUiZoomIn')) $('btnUiZoomIn').disabled = clamped >= UI_SCALE_MAX;

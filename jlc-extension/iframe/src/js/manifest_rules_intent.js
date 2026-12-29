@@ -696,7 +696,15 @@
       const hasBoard = Boolean(st && st.boardToken);
       return (
         '<div class="jlc-mf-preset-bar" data-preset-tab="' + esc(subTab) + '">' +
-          '<input type="search" class="jlc-mf-cell-mid jlc-mf-preset-filter" id="piPresetFilter" placeholder="筛选型号/封装/标准/电压…" value="' + esc(ui.filter || '') + '" />' +
+          edsFormField({
+            id: 'piPresetFilter',
+            type: 'search',
+            className: 'jlc-mf-cell-mid jlc-mf-preset-filter',
+            label: '筛选标准预设',
+            srOnly: true,
+            placeholder: '筛选型号/封装/标准/电压…',
+            value: ui.filter || '',
+          }) +
           '<select class="jlc-rules-unit-select jlc-mf-preset-select" id="piPresetSelect" aria-label="选择标准预设"></select>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-primary jlc-mf-preset-btn" id="btnPiApplyPreset">+ 套用预设添加</button>' +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary jlc-mf-preset-btn" id="' + meta.addBtnId + '">+ 自定义添加</button>' +
@@ -704,6 +712,50 @@
         '</div>' +
         '<div class="jlc-mf-preset-info" id="piPresetInfo" style="display:none;"></div>'
       );
+    }
+
+    function edsFormField(opts) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.FormField === 'function') {
+        return EDS.FormField(opts);
+      }
+      const o = opts || {};
+      const id = o.id || '';
+      const cls = [o.srOnly ? 'sr-only' : '', o.labelClass || ''].filter(Boolean).join(' ');
+      const attrs = [
+        o.type ? 'type="' + esc(o.type) + '"' : 'type="text"',
+        id ? 'id="' + esc(id) + '"' : '',
+        o.className ? 'class="' + esc(o.className) + '"' : '',
+        o.style ? 'style="' + esc(o.style) + '"' : '',
+        o.placeholder ? 'placeholder="' + esc(o.placeholder) + '"' : '',
+        o.value != null ? 'value="' + esc(o.value) + '"' : '',
+      ].filter(Boolean).join(' ');
+      return '<label' + (cls ? ' class="' + esc(cls) + '"' : '') + (id ? ' for="' + esc(id) + '"' : '') + '>' + esc(o.label || '') + '</label>' +
+        '<input ' + attrs + ' />';
+    }
+
+    function edsTableControl(opts) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.TableControl === 'function') {
+        return EDS.TableControl(opts);
+      }
+      const o = opts || {};
+      const aria = o.label || [o.rowLabel, o.colLabel].filter(Boolean).join(' - ');
+      const extra = Object.entries(o.attrs || {}).map(([k, v]) =>
+        v === true ? k : (v == null || v === false ? '' : k + '="' + esc(v) + '"'),
+      ).filter(Boolean);
+      const attrs = [
+        o.tag === 'select' ? '' : ('type="' + esc(o.type || 'text') + '"'),
+        o.id ? 'id="' + esc(o.id) + '"' : '',
+        o.className ? 'class="' + esc(o.className) + '"' : '',
+        o.step != null ? 'step="' + esc(o.step) + '"' : '',
+        o.min != null ? 'min="' + esc(o.min) + '"' : '',
+        o.max != null ? 'max="' + esc(o.max) + '"' : '',
+        o.placeholder ? 'placeholder="' + esc(o.placeholder) + '"' : '',
+        aria ? 'aria-label="' + esc(aria) + '"' : '',
+        o.tag !== 'select' && o.value != null ? 'value="' + esc(o.value) + '"' : '',
+        ...extra,
+      ].filter(Boolean).join(' ');
+      if (o.tag === 'select') return '<select ' + attrs + '>' + (o.optionsHtml || '') + '</select>';
+      return '<input ' + attrs + ' />';
     }
 
     async function smartFillIntentTabFromPcb(subTab, pane, ctx) {
@@ -840,18 +892,19 @@
             '</tr></thead><tbody>' +
             (intent.rails.length === 0
               ? '<tr><td colspan="8" class="jlc-rules-note">暂无电源轨配置，可从上方选择标准预设或点击「+ 自定义添加」</td></tr>'
-              : intent.rails.map((r, i) =>
-                  '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="rails" data-i="' + i + '" data-k="net" value="' + esc(r.net || '') + '" /></td>' +
-                    '<td><input type="number" step="0.05" class="jlc-rules-cell-input" data-pi-arr="rails" data-i="' + i + '" data-k="nominal_voltage_v" data-num="1" value="' + (r.nominal_voltage_v != null ? r.nominal_voltage_v : '') + '" /></td>' +
-                    '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-pi-arr="rails" data-i="' + i + '" data-k="max_current_a" data-num="1" value="' + (r.max_current_a != null ? r.max_current_a : '') + '" /></td>' +
-                    '<td><input type="number" step="1" min="0" class="jlc-rules-cell-input" data-pi-arr="rails" data-i="' + i + '" data-k="max_ir_drop_mv" data-num="1" value="' + (r.max_ir_drop_mv != null ? r.max_ir_drop_mv : '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="rails" data-i="' + i + '" data-k="return_gnd_net" value="' + esc(r.return_gnd_net || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid" data-pi-arr="rails" data-i="' + i + '" data-k="decoupling_cap_refs" data-csv="1" value="' + esc((r.decoupling_cap_refs || []).join(', ')) + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid" data-pi-arr="rails" data-i="' + i + '" data-k="optional_load_refs" data-csv="1" value="' + esc((r.optional_load_refs || []).join(', ')) + '" /></td>' +
+              : intent.rails.map((r, i) => {
+                  const rowLbl = r.net || ('电源轨 #' + (i + 1));
+                  return '<tr>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '网络', value: r.net || '', attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.05', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '标称电压(V)', value: r.nominal_voltage_v != null ? r.nominal_voltage_v : '', attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'nominal_voltage_v', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '最大电流(A)', value: r.max_current_a != null ? r.max_current_a : '', attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'max_current_a', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '最大压降(mV)', value: r.max_ir_drop_mv != null ? r.max_ir_drop_mv : '', attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'max_ir_drop_mv', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '回流地网', value: r.return_gnd_net || '', attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'return_gnd_net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '去耦电容', value: (r.decoupling_cap_refs || []).join(', '), attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'decoupling_cap_refs', 'data-csv': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '可选负载', value: (r.optional_load_refs || []).join(', '), attrs: { 'data-pi-arr': 'rails', 'data-i': i, 'data-k': 'optional_load_refs', 'data-csv': '1' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="rails" data-i="' + i + '">删</button></td>' +
-                  '</tr>',
-                ).join('')) +
+                  '</tr>';
+                }).join('')) +
             '</tbody></table></div>';
         } else if (intentSubTab === 'devices') {
           tblHtml =
@@ -863,20 +916,19 @@
               ? '<tr><td colspan="12" class="jlc-rules-note">暂无器件 2R 热阻配置，可从上方选择 JEDEC 封装预设或点击「+ 自定义添加」</td></tr>'
               : intent.devices.map((d, i) => {
                   const layerNorm = String(d.layer || 'Top').toLowerCase() === 'bottom' ? 'Bottom' : 'Top';
+                  const rowLbl = d.refdes || ('器件 #' + (i + 1));
                   return '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="devices" data-i="' + i + '" data-k="refdes" value="' + esc(d.refdes || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid" data-pi-arr="devices" data-i="' + i + '" data-k="package_family" placeholder="QFN/SOIC" value="' + esc(d.package_family || '') + '" /></td>' +
-                    '<td><input type="number" step="0.05" min="0" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="dissipation_w" data-num="1" value="' + (d.dissipation_w != null ? d.dissipation_w : '') + '" /></td>' +
-                    '<td><input type="number" step="1" min="0" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="theta_ja_c_per_w" data-num="1" value="' + (d.theta_ja_c_per_w != null ? d.theta_ja_c_per_w : '') + '" /></td>' +
-                    '<td><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="theta_jb_c_per_w" data-num="1" value="' + (d.theta_jb_c_per_w != null ? d.theta_jb_c_per_w : '') + '" /></td>' +
-                    '<td><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="theta_jc_c_per_w" data-num="1" value="' + (d.theta_jc_c_per_w != null ? d.theta_jc_c_per_w : '') + '" /></td>' +
-                    '<td><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="heatsink_rth_c_per_w" data-num="1" value="' + (d.heatsink_rth_c_per_w != null ? d.heatsink_rth_c_per_w : '') + '" /></td>' +
-                    '<td><input type="number" step="5" min="25" max="200" class="jlc-rules-cell-input" data-pi-arr="devices" data-i="' + i + '" data-k="tj_max_c" data-num="1" value="' + (d.tj_max_c != null ? d.tj_max_c : '') + '" /></td>' +
-                    '<td><select class="jlc-rules-unit-select" data-pi-arr="devices" data-i="' + i + '" data-k="layer">' +
-                      ['Top', 'Bottom'].map((sd) => '<option value="' + sd + '"' + (layerNorm === sd ? ' selected' : '') + '>' + sd + '</option>').join('') +
-                    '</select></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="devices" data-i="' + i + '" data-k="footprint_size_mm" data-fp="1" placeholder="5x5" value="' + esc(piFormatFootprintMm(d.footprint_size_mm)) + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid" data-pi-arr="devices" data-i="' + i + '" data-k="note" value="' + esc(d.note || '') + '" /></td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '位号', value: d.refdes || '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'refdes' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '封装族', placeholder: 'QFN/SOIC', value: d.package_family || '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'package_family' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.05', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '功耗(W)', value: d.dissipation_w != null ? d.dissipation_w : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'dissipation_w', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'θJA', value: d.theta_ja_c_per_w != null ? d.theta_ja_c_per_w : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'theta_ja_c_per_w', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.5', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'θJB', value: d.theta_jb_c_per_w != null ? d.theta_jb_c_per_w : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'theta_jb_c_per_w', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.5', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'θJC', value: d.theta_jc_c_per_w != null ? d.theta_jc_c_per_w : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'theta_jc_c_per_w', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.5', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '散热片Rth', value: d.heatsink_rth_c_per_w != null ? d.heatsink_rth_c_per_w : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'heatsink_rth_c_per_w', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '5', min: '25', max: '200', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'Tjmax(°C)', value: d.tj_max_c != null ? d.tj_max_c : '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'tj_max_c', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: rowLbl, colLabel: '所在层', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'layer' }, optionsHtml: ['Top', 'Bottom'].map((sd) => '<option value="' + sd + '"' + (layerNorm === sd ? ' selected' : '') + '>' + sd + '</option>').join('') }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '外形(mm)', placeholder: '5x5', value: piFormatFootprintMm(d.footprint_size_mm), attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'footprint_size_mm', 'data-fp': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '备注', value: d.note || '', attrs: { 'data-pi-arr': 'devices', 'data-i': i, 'data-k': 'note' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="devices" data-i="' + i + '">删</button></td>' +
                   '</tr>';
                 }).join('')) +
@@ -892,17 +944,16 @@
               : intent.regulators.map((rg, i) => {
                   const normKind = piNormalizeKind(rg.kind);
                   const iqMa = rg.quiescent_current_a != null ? piRound(rg.quiescent_current_a * 1e3, 4) : '';
+                  const rowLbl = rg.refdes || ('稳压器 #' + (i + 1));
                   return '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="regulators" data-i="' + i + '" data-k="refdes" value="' + esc(rg.refdes || '') + '" /></td>' +
-                    '<td><select class="jlc-rules-unit-select" data-pi-arr="regulators" data-i="' + i + '" data-k="kind">' +
-                      regulatorKinds.map((rk) => '<option value="' + rk.value + '"' + (normKind === rk.value ? ' selected' : '') + '>' + esc(rk.label) + '</option>').join('') +
-                    '</select></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="regulators" data-i="' + i + '" data-k="input_net" value="' + esc(rg.input_net || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="regulators" data-i="' + i + '" data-k="output_net" value="' + esc(rg.output_net || '') + '" /></td>' +
-                    '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-pi-arr="regulators" data-i="' + i + '" data-k="voltage_v" data-num="1" value="' + (rg.voltage_v != null ? rg.voltage_v : '') + '" /></td>' +
-                    '<td><input type="number" step="1" min="1" max="100" class="jlc-rules-cell-input" data-pi-arr="regulators" data-i="' + i + '" data-k="efficiency_pct" data-num="1" value="' + (rg.efficiency_pct != null ? rg.efficiency_pct : '') + '" /></td>' +
-                    '<td><input type="number" step="0.01" min="0" class="jlc-rules-cell-input" data-pi-arr="regulators" data-i="' + i + '" data-k="quiescent_current_a" data-scale="0.001" value="' + iqMa + '" /></td>' +
-                    '<td><input type="number" step="0.05" min="0" class="jlc-rules-cell-input" data-pi-arr="regulators" data-i="' + i + '" data-k="dropout_v" data-num="1" value="' + (rg.dropout_v != null ? rg.dropout_v : '') + '" /></td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '位号', value: rg.refdes || '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'refdes' } }) + '</td>' +
+                    '<td>' + edsTableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: rowLbl, colLabel: '类型', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'kind' }, optionsHtml: regulatorKinds.map((rk) => '<option value="' + rk.value + '"' + (normKind === rk.value ? ' selected' : '') + '>' + esc(rk.label) + '</option>').join('') }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '输入网络', value: rg.input_net || '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'input_net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '输出网络', value: rg.output_net || '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'output_net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '输出电压(V)', value: rg.voltage_v != null ? rg.voltage_v : '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'voltage_v', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '1', min: '1', max: '100', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '效率(%)', value: rg.efficiency_pct != null ? rg.efficiency_pct : '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'efficiency_pct', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.01', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '静态电流(mA)', value: iqMa, attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'quiescent_current_a', 'data-scale': '0.001' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.05', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '压差(V)', value: rg.dropout_v != null ? rg.dropout_v : '', attrs: { 'data-pi-arr': 'regulators', 'data-i': i, 'data-k': 'dropout_v', 'data-num': '1' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="regulators" data-i="' + i + '">删</button></td>' +
                   '</tr>';
                 }).join('')) +
@@ -918,14 +969,15 @@
               : intent.loads.map((ld, i) => {
                   const stepA = ld.load_step && ld.load_step.step_a != null ? ld.load_step.step_a : '';
                   const slew = ld.load_step && ld.load_step.slew_a_per_us != null ? ld.load_step.slew_a_per_us : '';
+                  const rowLbl = ld.refdes || ('负载 #' + (i + 1));
                   return '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="loads" data-i="' + i + '" data-k="refdes" value="' + esc(ld.refdes || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="loads" data-i="' + i + '" data-k="net" value="' + esc(ld.net || '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="loads" data-i="' + i + '" data-k="current_a" data-num="1" value="' + (ld.current_a != null ? ld.current_a : '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="loads" data-i="' + i + '" data-k="dc_tolerance" placeholder="3%" value="' + esc(ld.dc_tolerance != null ? String(ld.dc_tolerance) : '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="loads" data-i="' + i + '" data-k="ac_tolerance" placeholder="2%" value="' + esc(ld.ac_tolerance != null ? String(ld.ac_tolerance) : '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="loads" data-i="' + i + '" data-k="load_step.step_a" data-num="1" value="' + stepA + '" /></td>' +
-                    '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-pi-arr="loads" data-i="' + i + '" data-k="load_step.slew_a_per_us" data-num="1" value="' + slew + '" /></td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '位号', value: ld.refdes || '', attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'refdes' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '网络', value: ld.net || '', attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '电流(A)', value: ld.current_a != null ? ld.current_a : '', attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'current_a', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: 'DC容差', placeholder: '3%', value: ld.dc_tolerance != null ? String(ld.dc_tolerance) : '', attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'dc_tolerance' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: 'AC容差', placeholder: '2%', value: ld.ac_tolerance != null ? String(ld.ac_tolerance) : '', attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'ac_tolerance' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '阶跃电流(A)', value: stepA, attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'load_step.step_a', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '摆率(A/μs)', value: slew, attrs: { 'data-pi-arr': 'loads', 'data-i': i, 'data-k': 'load_step.slew_a_per_us', 'data-num': '1' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="loads" data-i="' + i + '">删</button></td>' +
                   '</tr>';
                 }).join('')) +
@@ -941,12 +993,13 @@
               : intent.series_links.map((sl, i) => {
                   const rMohm = sl.resistance_ohm != null ? piRound(sl.resistance_ohm * 1e3, 5) : '';
                   const eslNh = sl.esl_h != null ? piRound(sl.esl_h * 1e9, 5) : '';
+                  const rowLbl = sl.refdes || ('串联器件 #' + (i + 1));
                   return '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="series_links" data-i="' + i + '" data-k="refdes" value="' + esc(sl.refdes || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="series_links" data-i="' + i + '" data-k="input_net" value="' + esc(sl.input_net || '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-mid mono" data-pi-arr="series_links" data-i="' + i + '" data-k="output_net" value="' + esc(sl.output_net || '') + '" /></td>' +
-                    '<td><input type="number" step="1" min="0" class="jlc-rules-cell-input" data-pi-arr="series_links" data-i="' + i + '" data-k="resistance_ohm" data-scale="0.001" value="' + rMohm + '" /></td>' +
-                    '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-pi-arr="series_links" data-i="' + i + '" data-k="esl_h" data-scale="1e-9" value="' + eslNh + '" /></td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '位号', value: sl.refdes || '', attrs: { 'data-pi-arr': 'series_links', 'data-i': i, 'data-k': 'refdes' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '输入网络', value: sl.input_net || '', attrs: { 'data-pi-arr': 'series_links', 'data-i': i, 'data-k': 'input_net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '输出网络', value: sl.output_net || '', attrs: { 'data-pi-arr': 'series_links', 'data-i': i, 'data-k': 'output_net' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '串联电阻(mΩ)', value: rMohm, attrs: { 'data-pi-arr': 'series_links', 'data-i': i, 'data-k': 'resistance_ohm', 'data-scale': '0.001' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '寄生电感(nH)', value: eslNh, attrs: { 'data-pi-arr': 'series_links', 'data-i': i, 'data-k': 'esl_h', 'data-scale': '1e-9' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="series_links" data-i="' + i + '">删</button></td>' +
                   '</tr>';
                 }).join('')) +
@@ -960,19 +1013,20 @@
             '</tr></thead><tbody>' +
             (capRows.length === 0
               ? '<tr><td colspan="9" class="jlc-rules-note">暂无电容偏压覆盖，可从上方选择 MLCC/聚合物电容预设或点击「+ 自定义添加」</td></tr>'
-              : capRows.map((cap, i) =>
-                  '<tr>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="_capRows" data-i="' + i + '" data-k="refdes" value="' + esc(cap.refdes || '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="c_nom_uf" data-num="1" value="' + (cap.c_nom_uf != null ? cap.c_nom_uf : '') + '" /></td>' +
-                    '<td><input type="text" class="jlc-mf-cell-sm mono" data-pi-arr="_capRows" data-i="' + i + '" data-k="dielectric" placeholder="X7R" value="' + esc(cap.dielectric || '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="rated_v" data-num="1" value="' + (cap.rated_v != null ? cap.rated_v : '') + '" /></td>' +
-                    '<td><input type="number" step="0.1" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="bias_v" data-num="1" value="' + (cap.bias_v != null ? cap.bias_v : '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="c_eff_uf" data-num="1" value="' + (cap.c_eff_uf != null ? cap.c_eff_uf : '') + '" /></td>' +
-                    '<td><input type="number" step="any" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="esr_mohm" data-num="1" value="' + (cap.esr_mohm != null ? cap.esr_mohm : '') + '" /></td>' +
-                    '<td><input type="number" step="0.05" min="0" class="jlc-rules-cell-input" data-pi-arr="_capRows" data-i="' + i + '" data-k="esl_nh" data-num="1" value="' + (cap.esl_nh != null ? cap.esl_nh : '') + '" /></td>' +
+              : capRows.map((cap, i) => {
+                  const rowLbl = cap.refdes || ('电容 #' + (i + 1));
+                  return '<tr>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '位号', value: cap.refdes || '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'refdes' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '标称(μF)', value: cap.c_nom_uf != null ? cap.c_nom_uf : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'c_nom_uf', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-sm mono', rowLabel: rowLbl, colLabel: '介质', placeholder: 'X7R', value: cap.dielectric || '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'dielectric' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '耐压(V)', value: cap.rated_v != null ? cap.rated_v : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'rated_v', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.1', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '偏置(V)', value: cap.bias_v != null ? cap.bias_v : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'bias_v', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: '有效容值(μF)', value: cap.c_eff_uf != null ? cap.c_eff_uf : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'c_eff_uf', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: 'any', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'ESR(mΩ)', value: cap.esr_mohm != null ? cap.esr_mohm : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'esr_mohm', 'data-num': '1' } }) + '</td>' +
+                    '<td>' + edsTableControl({ type: 'number', step: '0.05', min: '0', className: 'jlc-rules-cell-input', rowLabel: rowLbl, colLabel: 'ESL(nH)', value: cap.esl_nh != null ? cap.esl_nh : '', attrs: { 'data-pi-arr': '_capRows', 'data-i': i, 'data-k': 'esl_nh', 'data-num': '1' } }) + '</td>' +
                     '<td><button type="button" class="btn btn-xs" data-pi-del="_capRows" data-i="' + i + '">删</button></td>' +
-                  '</tr>',
-                ).join('')) +
+                  '</tr>';
+                }).join('')) +
             '</tbody></table></div>';
         } else {
           const dismissedEntries = Object.entries(normalizeDismissedMap(intent.dismissed_items));
@@ -991,11 +1045,19 @@
         const curPreset = String(intent.stackup_preset || '').trim();
         const singleRow = {
           ambient:
-            '<tr><td style="width:150px;">环境温度 (°C)</td><td><input type="number" step="1" class="jlc-rules-cell-input" id="piAmbient" value="' + Number(intent.ambient_temp_c ?? 25) + '" /></td></tr>',
+            '<tr><td style="width:150px;"><label for="piAmbient">环境温度 (°C)</label></td><td><input type="number" step="1" class="jlc-rules-cell-input" id="piAmbient" value="' + Number(intent.ambient_temp_c ?? 25) + '" /></td></tr>',
           stackup:
-            '<tr><td style="width:100px;">叠层预设</td><td>' +
+            '<tr><td style="width:100px;"><label for="piStackup">叠层预设</label></td><td>' +
               '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
-                '<input type="search" class="jlc-mf-cell-mid" id="piStackupFilter" placeholder="筛选层数/板厚/型号…" style="width:140px;flex:0 0 140px;" />' +
+                edsFormField({
+                  id: 'piStackupFilter',
+                  type: 'search',
+                  className: 'jlc-mf-cell-mid',
+                  label: '筛选叠层预设',
+                  srOnly: true,
+                  placeholder: '筛选层数/板厚/型号…',
+                  style: 'width:140px;flex:0 0 140px;',
+                }) +
                 '<select class="jlc-rules-unit-select" id="piStackup" style="flex:1;min-width:180px;">' +
                   '<option value="">默认（跟随当前板卡叠层）</option>' +
                   (curPreset ? '<option value="' + esc(curPreset) + '" selected>' + esc(curPreset) + '</option>' : '') +
@@ -1003,7 +1065,7 @@
               '</div>' +
             '</td></tr>',
           ground:
-            '<tr><td>地网络列表（逗号）</td><td colspan="3"><input type="text" class="jlc-mf-input-wide mono" id="piGndNets" value="' + esc((intent.ground_nets || []).join(', ')) + '" /></td></tr>',
+            '<tr><td><label for="piGndNets">地网络列表（逗号）</label></td><td colspan="3"><input type="text" class="jlc-mf-input-wide mono" id="piGndNets" value="' + esc((intent.ground_nets || []).join(', ')) + '" /></td></tr>',
         }[intentSubTab];
         bodyHtml = singleRow ? '<table class="jlc-rules-table"><tbody>' + singleRow + '</tbody></table>' : tblHtml;
       }

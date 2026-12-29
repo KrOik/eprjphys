@@ -565,6 +565,23 @@
     return unit === 'mil' ? (v / MIL_PER_MM) : v;
   }
 
+  let rulesTopTablist = null;
+
+  function syncRulesTopTabs() {
+    const topTabs = $('rulesTopTabs');
+    if (!topTabs) return;
+    if (rulesTopTablist) {
+      rulesTopTablist.sync((b) => (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab);
+      return;
+    }
+    topTabs.querySelectorAll('[data-ruletab]').forEach((b) => {
+      const act = (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', act ? 'true' : 'false');
+      b.setAttribute('tabindex', act ? '0' : '-1');
+    });
+  }
+
   function renderRulesTree(opts) {
     const tree = $('rulesTreePane');
     if (!tree) return;
@@ -635,8 +652,7 @@
           collapsedRuleGroups.delete(btn.closest('.jlc-tree-group').querySelector('[data-rule-group]').getAttribute('data-rule-group'));
           collapsedRuleSubs.delete(btn.closest('.jlc-tree-sub').querySelector('[data-rule-sub]').getAttribute('data-rule-sub'));
           rulesModalTopTab = findTabForRuleNode(nodeId);
-          $('rulesTopTabs').querySelectorAll('[data-ruletab]').forEach(b=>
-            b.classList.toggle('active',b.getAttribute('data-ruletab') === rulesModalTopTab));
+          syncRulesTopTabs();
         }
         renderRulesTree();
         renderRulesEditor();
@@ -684,7 +700,16 @@
     const value = rules[key];
     const rounded = Number.isFinite(value) ? value.toFixed(pair.decimals) : '';
     const display = rounded && Number(rounded) !== value ? String(value) : rounded;
-    return `<input type="number" step="any" min="${min}" required aria-label="${label}" class="jlc-rules-cell-input" data-rkey="${key}" data-threshold value="${display}" />`;
+    return EDS.TableControl({
+      type: 'number',
+      step: 'any',
+      min,
+      required: true,
+      label,
+      className: 'jlc-rules-cell-input',
+      value: display,
+      attrs: { 'data-rkey': key, 'data-threshold': true },
+    });
   }
 
   function renderRulesEditor() {
@@ -721,9 +746,9 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>线宽规则 (所有铜层)</th><th>最小</th><th>默认</th><th>最大</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>导线宽度</td>' +
-          '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="minTraceWidthMm" value="' + toDisplayDim(d.minTraceWidthMm, u) + '" /></td>' +
-          '<td><input type="number" step="0.02" min="0.10" class="jlc-rules-cell-input" data-rdim="defaultTraceWidthMm" value="' + toDisplayDim(d.defaultTraceWidthMm, u) + '" /></td>' +
-          '<td><input type="number" step="0.1" min="0.2" class="jlc-rules-cell-input" data-rdim="maxTraceWidthMm" value="' + toDisplayDim(d.maxTraceWidthMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.02', min: '0.08', className: 'jlc-rules-cell-input', rowLabel: '导线宽度', colLabel: '最小', value: toDisplayDim(d.minTraceWidthMm, u), attrs: { 'data-rdim': 'minTraceWidthMm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.02', min: '0.10', className: 'jlc-rules-cell-input', rowLabel: '导线宽度', colLabel: '默认', value: toDisplayDim(d.defaultTraceWidthMm, u), attrs: { 'data-rdim': 'defaultTraceWidthMm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.1', min: '0.2', className: 'jlc-rules-cell-input', rowLabel: '导线宽度', colLabel: '最大', value: toDisplayDim(d.maxTraceWidthMm, u), attrs: { 'data-rdim': 'maxTraceWidthMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'drop') {
@@ -744,7 +769,7 @@
           '<td>' + renderThresholdInput(d, 'jErrorAMm2') + '</td>' +
           '<td class="mono">A/mm²</td></tr>' +
         '<tr><td>邻近热点合并距离</td>' +
-          '<td colspan="2"><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-rdim="hotspotMergeRadiusMm" data-allow-zero="1" value="' + toDisplayDim(d.hotspotMergeRadiusMm ?? 6.0, u) + '" /></td>' +
+          '<td colspan="2">' + EDS.TableControl({ type: 'number', step: '0.5', min: '0', className: 'jlc-rules-cell-input', rowLabel: '邻近热点合并距离', colLabel: '阈值', value: toDisplayDim(d.hotspotMergeRadiusMm ?? 6.0, u), attrs: { 'data-rdim': 'hotspotMergeRadiusMm', 'data-allow-zero': '1' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '（0 = 不合并）</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'via_thermal') {
@@ -752,7 +777,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>过孔允许温升预算 (ΔT)</td>' +
-          '<td><input type="number" step="1" min="5" class="jlc-rules-cell-input" data-rkey="viaTargetTempRiseC" value="' + Number(d.viaTargetTempRiseC).toFixed(1) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '5', className: 'jlc-rules-cell-input', rowLabel: '过孔允许温升预算 (ΔT)', colLabel: '默认 / 阈值', value: Number(d.viaTargetTempRiseC).toFixed(1), attrs: { 'data-rkey': 'viaTargetTempRiseC' } }) + '</td>' +
           '<td class="mono">K</td></tr>' +
         '<tr><td>过孔负载率警告线</td>' +
           '<td>' + renderThresholdInput(d, 'viaWarnUtilPct') + '</td>' +
@@ -766,10 +791,10 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>环境温度 (Ambient)</td>' +
-          '<td><input type="number" step="5" min="0" class="jlc-rules-cell-input" data-rkey="ambientTempC" value="' + Number(d.ambientTempC).toFixed(0) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '5', min: '0', className: 'jlc-rules-cell-input', rowLabel: '环境温度 (Ambient)', colLabel: '默认 / 阈值', value: Number(d.ambientTempC).toFixed(0), attrs: { 'data-rkey': 'ambientTempC' } }) + '</td>' +
           '<td class="mono">°C</td></tr>' +
         '<tr><td>触发散热过孔建议的最小温升</td>' +
-          '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="minThermalViaRiseC" value="' + Number(d.minThermalViaRiseC).toFixed(1) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '1', className: 'jlc-rules-cell-input', rowLabel: '触发散热过孔建议的最小温升', colLabel: '默认 / 阈值', value: Number(d.minThermalViaRiseC).toFixed(1), attrs: { 'data-rkey': 'minThermalViaRiseC' } }) + '</td>' +
           '<td class="mono">K</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'temp_gnd') {
@@ -803,8 +828,8 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('z0', '单端特征阻抗 (Z0)') + '</td>' +
-          '<td><input type="number" step="1" min="20" class="jlc-rules-cell-input" data-rkey="seTargetZ0Ohm" value="' + Number(d.seTargetZ0Ohm).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="1" min="2" class="jlc-rules-cell-input" data-rkey="impedanceTolPct" value="' + Number(d.impedanceTolPct).toFixed(1) + '" /> %</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '20', className: 'jlc-rules-cell-input', rowLabel: '单端特征阻抗 (Z0)', colLabel: '目标值', value: Number(d.seTargetZ0Ohm).toFixed(1), attrs: { 'data-rkey': 'seTargetZ0Ohm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '2', className: 'jlc-rules-cell-input', rowLabel: '单端特征阻抗 (Z0)', colLabel: '允许公差 (%)', value: Number(d.impedanceTolPct).toFixed(1), attrs: { 'data-rkey': 'impedanceTolPct' }, suffixHtml: ' %' }) + '</td>' +
           '<td class="mono">Ω</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'diff_z') {
@@ -812,8 +837,8 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('zdiff', '差分阻抗 (Zdiff)') + '</td>' +
-          '<td><input type="number" step="5" min="50" class="jlc-rules-cell-input" data-rkey="dpTargetZdiffOhm" value="' + Number(d.dpTargetZdiffOhm).toFixed(1) + '" /></td>' +
-          '<td><input type="number" step="1" min="1" class="jlc-rules-cell-input" data-rkey="maxSkewPs" value="' + Number(d.maxSkewPs).toFixed(1) + '" /> ps</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '5', min: '50', className: 'jlc-rules-cell-input', rowLabel: '差分阻抗 (Zdiff)', colLabel: '目标值', value: Number(d.dpTargetZdiffOhm).toFixed(1), attrs: { 'data-rkey': 'dpTargetZdiffOhm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '1', className: 'jlc-rules-cell-input', rowLabel: '差分阻抗 (Zdiff)', colLabel: '允许偏斜上限 (ps)', value: Number(d.maxSkewPs).toFixed(1), attrs: { 'data-rkey': 'maxSkewPs' }, suffixHtml: ' ps' }) + '</td>' +
           '<td class="mono">Ω / ps</td></tr>' +
         '</tbody></table>';
       noteText = 'USB 差分对目标通常为 90 Ω，以太网/PCIe/HDMI 为 100 Ω；低速控制/调试线仅作参考。';
@@ -822,10 +847,10 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>跨分割严重度判定线</td>' +
-          '<td><input type="number" step="0.5" min="0.5" class="jlc-rules-cell-input" data-rkey="returnPathErrorScore" value="' + Number(d.returnPathErrorScore).toFixed(1) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.5', min: '0.5', className: 'jlc-rules-cell-input', rowLabel: '跨分割严重度判定线', colLabel: '配置值', value: Number(d.returnPathErrorScore).toFixed(1), attrs: { 'data-rkey': 'returnPathErrorScore' } }) + '</td>' +
           '<td class="mono">分</td></tr>' +
         '<tr><td>同线邻近触发合并距离</td>' +
-          '<td><input type="number" step="0.5" min="0" class="jlc-rules-cell-input" data-rdim="returnPathMergeRadiusMm" data-allow-zero="1" value="' + toDisplayDim(d.returnPathMergeRadiusMm ?? 3.0, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.5', min: '0', className: 'jlc-rules-cell-input', rowLabel: '同线邻近触发合并距离', colLabel: '配置值', value: toDisplayDim(d.returnPathMergeRadiusMm ?? 3.0, u), attrs: { 'data-rdim': 'returnPathMergeRadiusMm', 'data-allow-zero': '1' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '（0 = 不合并）</td></tr>' +
         '</tbody></table>';
       noteText = '同一条信号线在合并距离内多次触发过孔挖空或跨分割时，自动合并为一条记录并汇总跨距，避免重复告警堆叠。';
@@ -834,10 +859,10 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>默认介电常数 (εr)</td>' +
-          '<td><input type="number" step="0.1" min="1.0" max="20" class="jlc-rules-cell-input" data-rkey="defaultEr" value="' + Number(d.defaultEr).toFixed(2) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.1', min: '1.0', max: '20', className: 'jlc-rules-cell-input', rowLabel: '默认介电常数 (εr)', colLabel: '配置值', value: Number(d.defaultEr).toFixed(2), attrs: { 'data-rkey': 'defaultEr' } }) + '</td>' +
           '<td class="mono">FR-4 常用 4.2–4.6</td></tr>' +
         '<tr><td>差分对最小耦合比例</td>' +
-          '<td><input type="number" step="0.05" min="0.05" max="1.0" class="jlc-rules-cell-input" data-rkey="minCoupledRatio" value="' + Number(d.minCoupledRatio).toFixed(2) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.05', max: '1.0', className: 'jlc-rules-cell-input', rowLabel: '差分对最小耦合比例', colLabel: '配置值', value: Number(d.minCoupledRatio).toFixed(2), attrs: { 'data-rkey': 'minCoupledRatio' } }) + '</td>' +
           '<td class="mono">0..1</td></tr>' +
         '<tr><td>自动检测共面波导 (CPWG)</td>' +
           '<td><label class="jlc-mf-chk"><input type="checkbox" data-rbool="detectCpwg"' + (d.detectCpwg !== false ? ' checked' : '') + ' /><span>启用</span></label></td>' +
@@ -851,15 +876,15 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>配置值</th><th>单位 / 说明</th></tr></thead><tbody>' +
         '<tr><td>低速参考网络匹配正则</td>' +
-          '<td colspan="2"><input type="text" class="jlc-mf-input-wide mono" data-rstr="lowSpeedNetPattern" placeholder="留空使用内置低速过滤规则，如 ^(LED|BTN|I2C)" value="' + escapeHtml(d.lowSpeedNetPattern || '') + '" /></td></tr>' +
+          '<td colspan="2">' + EDS.TableControl({ type: 'text', className: 'jlc-mf-input-wide mono', rowLabel: '低速参考网络匹配正则', colLabel: '配置值', placeholder: '留空使用内置低速过滤规则，如 ^(LED|BTN|I2C)', value: d.lowSpeedNetPattern || '', attrs: { 'data-rstr': 'lowSpeedNetPattern' } }) + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'via_size') {
       secTitle = '缝合过孔';
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>过孔类型</th><th>钻孔直径</th><th>焊盘外径</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>地回流缝合过孔</td>' +
-          '<td><input type="number" step="0.05" min="0.15" class="jlc-rules-cell-input" data-rdim="stitchViaDrillMm" value="' + toDisplayDim(d.stitchViaDrillMm, u) + '" /></td>' +
-          '<td><input type="number" step="0.05" min="0.30" class="jlc-rules-cell-input" data-rdim="stitchViaPadMm" value="' + toDisplayDim(d.stitchViaPadMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.15', className: 'jlc-rules-cell-input', rowLabel: '地回流缝合过孔', colLabel: '钻孔直径', value: toDisplayDim(d.stitchViaDrillMm, u), attrs: { 'data-rdim': 'stitchViaDrillMm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.30', className: 'jlc-rules-cell-input', rowLabel: '地回流缝合过孔', colLabel: '焊盘外径', value: toDisplayDim(d.stitchViaPadMm, u), attrs: { 'data-rdim': 'stitchViaPadMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'parallel_via') {
@@ -867,8 +892,8 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>过孔类型</th><th>钻孔直径</th><th>焊盘外径</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>电源并联载流过孔</td>' +
-          '<td><input type="number" step="0.05" min="0.15" class="jlc-rules-cell-input" data-rdim="currentViaDrillMm" value="' + toDisplayDim(d.currentViaDrillMm, u) + '" /></td>' +
-          '<td><input type="number" step="0.05" min="0.30" class="jlc-rules-cell-input" data-rdim="currentViaPadMm" value="' + toDisplayDim(d.currentViaPadMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.15', className: 'jlc-rules-cell-input', rowLabel: '电源并联载流过孔', colLabel: '钻孔直径', value: toDisplayDim(d.currentViaDrillMm, u), attrs: { 'data-rdim': 'currentViaDrillMm' } }) + '</td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.30', className: 'jlc-rules-cell-input', rowLabel: '电源并联载流过孔', colLabel: '焊盘外径', value: toDisplayDim(d.currentViaPadMm, u), attrs: { 'data-rdim': 'currentViaPadMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'patch_limits') {
@@ -876,7 +901,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>走线加宽目标倍率</td>' +
-          '<td><input type="number" step="0.1" min="1.05" max="5.0" class="jlc-rules-cell-input" data-rkey="widenFactor" value="' + Number(d.widenFactor).toFixed(2) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.1', min: '1.05', max: '5.0', className: 'jlc-rules-cell-input', rowLabel: '走线加宽目标倍率', colLabel: '默认 / 阈值', value: Number(d.widenFactor).toFixed(2), attrs: { 'data-rkey': 'widenFactor' } }) + '</td>' +
           '<td class="mono">x</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'patch_count') {
@@ -884,7 +909,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>参数项</th><th>默认 / 阈值</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>单类补丁最大推荐数量</td>' +
-          '<td><input type="number" step="1" min="1" max="50" class="jlc-rules-cell-input" data-rkey="maxPatchesPerKind" value="' + Number(d.maxPatchesPerKind).toFixed(0) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '1', max: '50', className: 'jlc-rules-cell-input', rowLabel: '单类补丁最大推荐数量', colLabel: '默认 / 阈值', value: Number(d.maxPatchesPerKind).toFixed(0), attrs: { 'data-rkey': 'maxPatchesPerKind' } }) + '</td>' +
           '<td class="mono">条</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'clearance') {
@@ -892,7 +917,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>外层铜皮 / 走线安全间距</td>' +
-          '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="clearanceMm" value="' + toDisplayDim(d.clearanceMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.02', min: '0.08', className: 'jlc-rules-cell-input', rowLabel: '外层铜皮 / 走线安全间距', colLabel: '最小安全距离', value: toDisplayDim(d.clearanceMm, u), attrs: { 'data-rdim': 'clearanceMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'hole_gap') {
@@ -900,7 +925,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>钻孔到铜皮安全间距 (Hole Clearance)</td>' +
-          '<td><input type="number" step="0.02" min="0.08" class="jlc-rules-cell-input" data-rdim="holeClearanceMm" value="' + toDisplayDim(d.holeClearanceMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.02', min: '0.08', className: 'jlc-rules-cell-input', rowLabel: '钻孔到铜皮安全间距 (Hole Clearance)', colLabel: '最小安全距离', value: toDisplayDim(d.holeClearanceMm, u), attrs: { 'data-rdim': 'holeClearanceMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'antipad') {
@@ -908,7 +933,7 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>' + EDS.TermText('antipad', '内层反焊盘净空 (Antipad)') + '</td>' +
-          '<td><input type="number" step="0.02" min="0.10" class="jlc-rules-cell-input" data-rdim="antipadClearanceMm" value="' + toDisplayDim(d.antipadClearanceMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.02', min: '0.10', className: 'jlc-rules-cell-input', rowLabel: '内层反焊盘净空 (Antipad)', colLabel: '最小安全距离', value: toDisplayDim(d.antipadClearanceMm, u), attrs: { 'data-rdim': 'antipadClearanceMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'edge_gap') {
@@ -916,31 +941,46 @@
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>净空项</th><th>最小安全距离</th><th>单位</th></tr></thead><tbody>' +
         '<tr><td>板边安全间距 (Board Edge)</td>' +
-          '<td><input type="number" step="0.05" min="0.10" class="jlc-rules-cell-input" data-rdim="boardEdgeClearanceMm" value="' + toDisplayDim(d.boardEdgeClearanceMm, u) + '" /></td>' +
+          '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.10', className: 'jlc-rules-cell-input', rowLabel: '板边安全间距 (Board Edge)', colLabel: '最小安全距离', value: toDisplayDim(d.boardEdgeClearanceMm, u), attrs: { 'data-rdim': 'boardEdgeClearanceMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
     }
 
     pane.innerHTML =
       '<div class="jlc-rules-form-row">' +
-        '<span class="jlc-rules-form-label">名称:</span>' +
-        '<input id="rulesProfileName" type="text" class="jlc-rules-name-input" value="' + escapeHtml(d.activeProfileName || 'copperThickness1oz') + '" />' +
+        EDS.FormField({
+          id: 'rulesProfileName',
+          type: 'text',
+          label: '名称:',
+          labelClass: 'jlc-rules-form-label',
+          className: 'jlc-rules-name-input',
+          value: d.activeProfileName || 'copperThickness1oz',
+        }) +
         '<button id="btnRulesMarkDefault" type="button" class="jlc-rules-btn jlc-rules-btn-secondary">默认</button>' +
         (hasEda() && eda.pcb_Drc && typeof eda.pcb_Drc.getCurrentRuleConfiguration === 'function'
           ? '<button id="btnRulesSyncFromEda" type="button" class="jlc-rules-btn jlc-rules-btn-secondary" title="从嘉立创 EDA 当前 DRC 规则读取布线">从 EDA 同步</button>'
           : '') +
       '</div>' +
       '<div class="jlc-rules-form-row">' +
-        '<span class="jlc-rules-form-label">单位:</span>' +
-        '<select id="rulesUnitSelect" class="jlc-rules-unit-select">' +
-          '<option value="mm"' + (u === 'mm' ? ' selected' : '') + '>mm</option>' +
-          '<option value="mil"' + (u === 'mil' ? ' selected' : '') + '>mil</option>' +
-        '</select>' +
-        '<label for="rulesRulerUnitSelect">画布刻度单位</label>' +
-        '<select id="rulesRulerUnitSelect" class="jlc-rules-unit-select">' +
-          '<option value="mm">mm</option>' +
-          '<option value="mil"' + (d.rulerUnit === 'mil' ? ' selected' : '') + '>mil</option>' +
-        '</select>' +
+        EDS.FormField({
+          id: 'rulesUnitSelect',
+          tag: 'select',
+          label: '单位:',
+          labelClass: 'jlc-rules-form-label',
+          className: 'jlc-rules-unit-select',
+          optionsHtml:
+            '<option value="mm"' + (u === 'mm' ? ' selected' : '') + '>mm</option>' +
+            '<option value="mil"' + (u === 'mil' ? ' selected' : '') + '>mil</option>',
+        }) +
+        EDS.FormField({
+          id: 'rulesRulerUnitSelect',
+          tag: 'select',
+          label: '画布刻度单位',
+          className: 'jlc-rules-unit-select',
+          optionsHtml:
+            '<option value="mm">mm</option>' +
+            '<option value="mil"' + (d.rulerUnit === 'mil' ? ' selected' : '') + '>mil</option>',
+        }) +
       '</div>' +
       '<div class="jlc-rules-sec-title">' + escapeHtml(secTitle) + '</div>' +
       tableHtml +
@@ -1085,9 +1125,7 @@
       rulesModalSelectedNode = error.node;
       rulesModalTopTab = findTabForRuleNode(error.node);
       if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
-      $('rulesTopTabs')?.querySelectorAll('[data-ruletab]').forEach((tab) => {
-        tab.classList.toggle('active', tab.getAttribute('data-ruletab') === rulesModalTopTab);
-      });
+      syncRulesTopTabs();
       renderRulesTree({ resetScroll: true });
       renderRulesEditor();
     }
@@ -1246,18 +1284,20 @@
         ManifestRulesEditor.prefillWaiver(o.prefillWaiver);
       }
     }
-    const topTabs = $('rulesTopTabs');
-    if (topTabs) {
-      topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => {
-        b.classList.toggle('active', (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab);
-      });
-    }
+    syncRulesTopTabs();
     if ($('rulesPresetSelect')) {
       $('rulesPresetSelect').value = DESIGN_RULE_PRESETS[draftDesignRules.preset] ? draftDesignRules.preset : 'custom';
     }
     renderRulesTree();
     renderRulesEditor();
     bd.classList.add('open');
+    if (typeof bd.showModal === 'function' && !bd.open) {
+      try {
+        bd.showModal();
+      } catch (_e) {
+        bd.setAttribute?.('open', 'open');
+      }
+    }
     const dialog = /** @type {HTMLElement|null} */ (bd.querySelector?.('.jlc-rules-dialog'));
     const focusables = getRulesModalFocusables(dialog || bd);
     const firstFocus = focusables[0] || dialog;
@@ -1288,7 +1328,14 @@
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     closeTopologyColorPicker(false);
-    if (bd) bd.classList.remove('open');
+    if (bd) {
+      bd.classList.remove('open');
+      if (typeof bd.close === 'function' && bd.open) {
+        try { bd.close(); } catch (_e) {}
+      } else if (typeof bd.removeAttribute === 'function') {
+        bd.removeAttribute('open');
+      }
+    }
     TopologyStyles.preview(activeDesignRules.topologyStyle);
     const prev = rulesModalPrevFocus;
     rulesModalPrevFocus = null;
@@ -1355,6 +1402,12 @@
     },true);
     bd.addEventListener('click', (ev) => {
       if (ev.target === bd) closeDesignRulesModal();
+    });
+    bd.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      const picker = $('topoColorPicker');
+      if (picker && !picker.hidden) closeTopologyColorPicker();
+      else closeDesignRulesModal();
     });
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));
@@ -1448,11 +1501,17 @@
     const topTabs = $('rulesTopTabs');
     if (topTabs) {
       $('wbRuleSearch')?.addEventListener('input', () => renderRulesTree({ resetScroll: true }));
+      rulesTopTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(topTabs, {
+          tabSelector: '[data-ruletab]',
+          isSelected: (b) => (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab,
+        })
+        : null;
       topTabs.querySelectorAll('.jlc-rules-tab').forEach((tabBtn) => {
         tabBtn.addEventListener('click', () => {
           if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
           rulesModalTopTab = tabBtn.getAttribute('data-ruletab') || 'manage';
-          topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
+          syncRulesTopTabs();
           if (rulesModalTopTab === 'power') rulesModalSelectedNode = 'dc_ir';
           else if (rulesModalTopTab === 'signal') rulesModalSelectedNode = 'impedance';
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
@@ -1462,6 +1521,7 @@
           renderRulesEditor();
         });
       });
+      syncRulesTopTabs();
     }
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {
