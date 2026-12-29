@@ -373,6 +373,49 @@ def compact_probe(data, budget=4096, *, changes_only=False):
     return {**base, **overview, "details_omitted": True, "detail": detail}
 
 
+_WRITE_RECEIPT_SCALAR_KEYS = (
+    "ok",
+    "status",
+    "apply_status",
+    "applied",
+    "committed",
+    "passed",
+    "created",
+    "updated",
+    "deleted",
+    "reused",
+    "dry_run",
+    "retry_safe",
+    "execution_state",
+    "attempts",
+    "exit_code",
+    "patch_count",
+    "proposed_count",
+    "applied_count",
+    "rolled_back_count",
+    "failed_count",
+    "commit_id",
+    "report_id",
+    "run_id",
+    "plan_id",
+    "branch",
+    "tag",
+    "board_ref",
+    "error_code",
+)
+
+
+def _compact_receipt_scalar(value):
+    if isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        return stripped if len(stripped) <= 64 else stripped[:61] + "..."
+    return None
+
+
 def patch_write_receipt(tool, data):
     """Keep the write outcome visible even when candidate geometry spills to an artifact."""
     if tool == "eprjphys_patch_apply_proposal":
@@ -392,3 +435,39 @@ def patch_write_receipt(tool, data):
             }
         return receipt
     return {}
+
+
+def write_outcome_receipt(tool, data):
+    """Extract a compact write-outcome receipt for any non-read-only tool spill."""
+    if not isinstance(data, dict):
+        return {"ok": True}
+    specialized = patch_write_receipt(tool, data)
+    if specialized:
+        return specialized
+
+    receipt = {}
+    for key in _WRITE_RECEIPT_SCALAR_KEYS:
+        if key not in data:
+            continue
+        compact_val = _compact_receipt_scalar(data[key])
+        if compact_val is not None:
+            receipt[key] = compact_val
+
+    tx = data.get("transaction")
+    if isinstance(tx, dict):
+        tx_summary = {}
+        for key in ("status", "new_errors", "rollback_verified", "editor_rollback"):
+            if key in tx:
+                compact_val = _compact_receipt_scalar(tx[key])
+                if compact_val is not None:
+                    tx_summary[key] = compact_val
+        if isinstance(tx.get("applied_ids"), list):
+            tx_summary["applied_count"] = len(tx["applied_ids"])
+        if isinstance(tx.get("pruned_ids"), list):
+            tx_summary["pruned_count"] = len(tx["pruned_ids"])
+        if tx_summary:
+            receipt["transaction"] = tx_summary
+
+    if not receipt:
+        receipt["ok"] = bool(data.get("ok", True))
+    return receipt

@@ -137,6 +137,27 @@ def _normalize_step_output(raw_output: Any) -> dict[str, Any]:
     return {"ok": True, "result": raw_output}
 
 
+def _map_step_exception(
+    hooks: MacroExecutionHooks,
+    exc: Exception,
+    tool_name: str,
+    corr_id: str | None,
+    *,
+    meta: Any,
+    execution_started: bool,
+) -> dict[str, Any]:
+    try:
+        return hooks.map_exception_to_error_payload(
+            exc,
+            tool_name,
+            corr_id,
+            meta=meta,
+            execution_started=execution_started,
+        )
+    except TypeError:
+        return hooks.map_exception_to_error_payload(exc, tool_name, corr_id)
+
+
 def _invoke_catalog_step(
     reg_tool: RegisteredToolProtocol,
     step_args: Mapping[str, Any],
@@ -165,13 +186,22 @@ def _invoke_catalog_step(
     try:
         bound_fn, is_async = reg_tool.prepare_invocation(step_args, runtime, inner_ctx)
     except PydanticValidationError as exc:
-        payload = eff_hooks.map_exception_to_error_payload(exc, reg_tool.name, corr_id)
+        payload = _map_step_exception(
+            eff_hooks,
+            exc,
+            reg_tool.name,
+            corr_id,
+            meta=reg_tool.meta,
+            execution_started=False,
+        )
         payload["executed"] = False
         payload["retry_safe"] = False
         return payload
 
+    execution_started = False
     try:
         with eff_hooks.bind_routing_and_bridge_scope(runtime, reg_tool.meta, step_args):
+            execution_started = True
             if is_async:
                 if inner_ctx._loop_token is not None:
                     raw_out = anyio.from_thread.run(bound_fn, token=inner_ctx._loop_token)
@@ -183,7 +213,14 @@ def _invoke_catalog_step(
         eff_hooks.maybe_cache_board_metadata(runtime, normalized)
         return normalized
     except Exception as exc:
-        return eff_hooks.map_exception_to_error_payload(exc, reg_tool.name, corr_id)
+        return _map_step_exception(
+            eff_hooks,
+            exc,
+            reg_tool.name,
+            corr_id,
+            meta=reg_tool.meta,
+            execution_started=execution_started,
+        )
 
 
 def _build_step_executor(
