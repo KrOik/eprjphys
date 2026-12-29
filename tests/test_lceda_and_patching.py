@@ -20,7 +20,10 @@ from eprjphys.adapters.lceda_cli import (
     LcedaCliAdapter,
     LcedaCliClient,
     LcedaCliCrashError,
+    LcedaCliError,
     LcedaCliTimeoutError,
+    LcedaValidationError,
+    TransactionalPatchResult,
     capture_snapshot,
     compute_sha256,
     diff_drc_reports,
@@ -624,10 +627,10 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
         session_id="sess-2",
     )
     res_nosnap = adapter_nosnap.apply_patch_transactionally(patch)
-    assert res_nosnap.status == "rolled_back"
+    assert res_nosnap.status == "uncertain"
     assert res_nosnap.rollback_verified is False
 
-    # 2b. Windows PermissionError on os.replace during rollback -> no crash, rollback_verified=False
+    # 2b. Windows PermissionError on os.replace during rollback -> uncertain + rollback_verified=False
     drc_calls["n"] = 0
     adapter_locked = LcedaCliAdapter(
         LcedaCliClient(runner=drc_regresses_runner),
@@ -640,7 +643,7 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
 
     monkeypatch.setattr("eprjphys.adapters.lceda_cli.os.replace", _raise_perm)
     res_locked = adapter_locked.apply_patch_transactionally(patch)
-    assert res_locked.status == "rolled_back"
+    assert res_locked.status == "uncertain"
     assert res_locked.rollback_verified is False
     assert "PermissionError" in res_locked.message
     monkeypatch.undo()
@@ -789,14 +792,294 @@ def test_transactional_adapter_rejects_incomplete_baseline_and_after_drc(
     assert client5.save_calls == 0
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
-    # 6. No snapshot + post-patch passed=False & issues=[] -> rolled_back, rollback_verified=False
+    # 6. No snapshot + post-patch passed=False & issues=[] -> uncertain, rollback_verified=False
     client6 = _StubTxClient([clean_report, contradictory_report])
     adapter6 = LcedaCliAdapter(client6, epcb2_path=None, session_id="sess-inc-6")
     res6 = adapter6.apply_patch_transactionally(patch)
-    assert res6.status == "rolled_back"
+    assert res6.status == "uncertain"
     assert res6.rollback_verified is False
     assert LCEDA_API_METHODS["doc_undo_last_command_group"] in client6.invoke_labels
     assert client6.save_calls == 1  # only the pre-validate save; final commit save skipped
+
+
+def test_owned_session_activates_target_before_drc_and_mutation(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "target.epcb2"
+    epcb2.write_text(
+        '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-uuid-42"}|\n',
+        encoding="utf-8",
+    )
+    patch = AdditivePatch(
+        patch_id="p_act_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 5.0, "y_mm": 6.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+
+    class _RecordingClient:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, Any]] = []
+
+        def open_session(self, project_path: Any, *, headless: bool = True) -> str:
+            self.events.append(("open_session", headless))
+            return "owned-sess-1"
+
+        def close_session(self, sid: str, *, destroy: bool = True) -> None:
+            self.events.append(("close_session", sid))
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            uuid_val = args.get("uuid") if isinstance(args, dict) else None
+            self.events.append(("invoke", (method, uuid_val)))
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def run_detailed_drc(self, sid: str) -> DrcReport:
+            self.events.append(("drc", sid))
+            return DrcReport(passed=True, issues=[])
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            self.events.append(("repour", sid))
+            return 1
+
+        def save_document(self, sid: str) -> bool:
+            self.events.append(("save", sid))
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            self.events.append(("validate", path.name))
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    # 1. apply_patch activates target before invoking mutation
+    c1 = _RecordingClient()
+    a1 = LcedaCliAdapter(c1, project_path=epcb2, epcb2_path=epcb2, headless=True)
+    a1.apply_patch(patch)
+    labels1 = [e[1][0] if e[0] == "invoke" else e[0] for e in c1.events]
+    assert labels1.index("open_session") < labels1.index("stitch:activate")
+    assert labels1.index("stitch:activate") < labels1.index("patch:add_stitching_via")
+    assert ("invoke", ("stitch:activate", "pcb-uuid-42")) in c1.events
+
+    # 2. apply_patch_transactionally activates target before baseline DRC and mutation
+    c2 = _RecordingClient()
+    a2 = LcedaCliAdapter(c2, project_path=epcb2, epcb2_path=epcb2, headless=True)
+    res = a2.apply_patch_transactionally(patch)
+    assert res.status == "applied"
+    labels2 = [e[1][0] if e[0] == "invoke" else e[0] for e in c2.events]
+    assert labels2.index("open_session") < labels2.index("stitch:activate")
+    assert labels2.index("stitch:activate") < labels2.index("drc")
+    assert labels2.index("drc") < labels2.index("patch:add_stitching_via")
+    assert ("invoke", ("stitch:activate", "pcb-uuid-42")) in c2.events
+
+
+def test_save_document_false_fails_and_rolls_back(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "save_fail.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-save-1"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8")
+    orig_sha = compute_sha256(epcb2.read_bytes())
+
+    patch = AdditivePatch(
+        patch_id="p_save_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 4.0, "y_mm": 4.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+
+    class _SaveFailClient:
+        def __init__(self, save_results: list[bool]) -> None:
+            self._save_results = iter(save_results)
+            self.invoked: list[str] = []
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            if method.startswith("patch:"):
+                epcb2.write_text(original_text + '{"type":"VIA"}||{}|\n', encoding="utf-8")
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def run_detailed_drc(self, sid: str) -> DrcReport:
+            return DrcReport(passed=True, issues=[])
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 1
+
+        def save_document(self, sid: str) -> bool:
+            return next(self._save_results)
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    # 1. apply_patch raises and rolls back when save_document returns False
+    c_direct = _SaveFailClient([False])
+    a_direct = LcedaCliAdapter(c_direct, epcb2_path=epcb2, session_id="s-save-1")
+    with pytest.raises(LcedaCliError, match="Document save failed"):
+        a_direct.apply_patch(patch)
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in c_direct.invoked
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 2. apply_patch_transactionally fails & rolls back when first (pre-validate) save returns False
+    c_tx1 = _SaveFailClient([False])
+    a_tx1 = LcedaCliAdapter(c_tx1, epcb2_path=epcb2, session_id="s-save-2")
+    res1 = a_tx1.apply_patch_transactionally(patch)
+    assert res1.status != "applied"
+    assert res1.status == "cli_error"
+    assert res1.rollback_verified is True
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in c_tx1.invoked
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 3. apply_patch_transactionally fails & rolls back when second (commit) save returns False
+    c_tx2 = _SaveFailClient([True, False])
+    a_tx2 = LcedaCliAdapter(c_tx2, epcb2_path=epcb2, session_id="s-save-3")
+    res2 = a_tx2.apply_patch_transactionally(patch)
+    assert res2.status != "applied"
+    assert res2.status == "cli_error"
+    assert res2.rollback_verified is True
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in c_tx2.invoked
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+
+def test_uncertain_rollback_isolates_adapter_and_halts_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eprjphys.orchestration.patch_apply import apply_patches_transactionally
+
+    epcb2 = tmp_path / "batch_uncertain.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-unc-1"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8")
+
+    p1 = AdditivePatch(
+        patch_id="p_unc_1",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert via 1.",
+    )
+    p2 = AdditivePatch(
+        patch_id="p_unc_2",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 20.0, "y_mm": 20.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert via 2.",
+    )
+    clean_drc = DrcReport(passed=True, issues=[])
+    bad_drc = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="Clearance",
+                severity="error",
+                message="Short circuit",
+                x_mm=10.0,
+                y_mm=10.0,
+                layer="1",
+            )
+        ],
+    )
+
+    class _UndoFailClient:
+        def __init__(self, *, undo_raises: bool = False) -> None:
+            self._undo_raises = undo_raises
+            self._reports = iter([clean_drc, bad_drc, clean_drc, clean_drc])
+            self.invoked: list[str] = []
+            self.save_calls = 0
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            if method == LCEDA_API_METHODS["doc_undo_last_command_group"]:
+                if self._undo_raises:
+                    raise LcedaCliError("undo crashed")
+                return type("Resp", (), {"ok": True, "value": False})()
+            if method.startswith("patch:"):
+                epcb2.write_text(original_text + '{"type":"VIA"}||{}|\n', encoding="utf-8")
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def run_detailed_drc(self, sid: str) -> DrcReport:
+            return next(self._reports)
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 1
+
+        def save_document(self, sid: str) -> bool:
+            self.save_calls += 1
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    # 1. Failed editor undo + failed disk restore -> uncertain, adapter isolated
+    def _raise_perm(src: Any, dst: Any) -> None:
+        raise PermissionError("Locked during restore")
+
+    monkeypatch.setattr("eprjphys.adapters.lceda_cli.os.replace", _raise_perm)
+    c1 = _UndoFailClient(undo_raises=True)
+    a1 = LcedaCliAdapter(c1, epcb2_path=epcb2, session_id="s-unc-1")
+    r1 = a1.apply_patch_transactionally(p1)
+    assert r1.status == "uncertain"
+    assert r1.rollback_verified is False
+    compact = r1.to_compact_dict()
+    assert compact["status"] == "uncertain"
+    assert compact["rollback_verified"] is False
+
+    # Subsequent calls on the isolated adapter refuse to write
+    calls_before = len(c1.invoked)
+    r_follow = a1.apply_patch_transactionally(p2)
+    assert r_follow.status == "uncertain"
+    assert r_follow.rollback_verified is False
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        a1.apply_patch(p2)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        a1.apply_batch_patches_with_prune([p2])
+    assert len(c1.invoked) == calls_before
+    monkeypatch.undo()
+
+    # 2. apply_patches_transactionally halts immediately on uncertain and never commits p2
+    epcb2.write_text(original_text, encoding="utf-8")
+    c2 = _UndoFailClient(undo_raises=False)
+    a2 = LcedaCliAdapter(c2, epcb2_path=epcb2, session_id="s-unc-2")
+    summary = apply_patches_transactionally(epcb2, [p1, p2], apply=True, adapter=a2)
+    assert summary["applied"] is False
+    assert summary["apply_status"] == "apply_failed"
+    assert summary["applied_count"] == 0
+    assert summary["rolled_back_count"] == 0
+    assert summary["failed_count"] == 2
+    assert len(summary["patch_results"]) == 1
+    assert summary["patch_results"][0]["status"] == "uncertain"
+    assert summary["patch_results"][0]["rollback_verified"] is False
+    assert c2.invoked.count("patch:add_stitching_via") == 1
+
+    # 3. TransactionalPatchResult.to_compact_dict retains rollback_verified=False on uncertain
+    unc_res = TransactionalPatchResult(
+        patch_id="p_compact_unc",
+        status="uncertain",
+        validation_ok=False,
+        rollback_verified=False,
+        message="Rollback unverified",
+    )
+    unc_dict = unc_res.to_compact_dict()
+    assert unc_dict["status"] == "uncertain"
+    assert "rollback_verified" in unc_dict
+    assert unc_dict["rollback_verified"] is False
 
 
 # ---------------------------------------------------------------------------

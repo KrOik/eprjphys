@@ -615,86 +615,10 @@
   renderRightPane();
   renderContextBar(AppStore.get());
 
-  function extractCustomerCodeFromValue(val) {
-    if (val == null) return '';
-    if (typeof val === 'string' || typeof val === 'number') {
-      return String(val).trim();
-    }
-    if (typeof val === 'object') {
-      const keys = [
-        'customerCode', 'customer_code', 'userCode', 'user_code',
-        'code', 'uid', 'username', 'userName', 'nickname', 'name',
-      ];
-      for (const k of keys) {
-        const v = val[k];
-        if (v != null && String(v).trim()) {
-          return String(v).trim();
-        }
-      }
-    }
-    return '';
-  }
-
-  async function resolveEdaCustomerCode() {
-    if (!hasEda()) return '';
-    const namespaces = [
-      eda.sys_Environment,
-      eda.sys_ClientSystem,
-      eda.dmt_User,
-      eda.sys_User,
-      eda.sys_Account,
-    ].filter(Boolean);
-    const methods = [
-      'getCustomerCode',
-      'getUserCode',
-      'getUserInfo',
-      'getCurrentUser',
-      'getAccountInfo',
-      'getUserName',
-    ];
-    for (const ns of namespaces) {
-      for (const fn of methods) {
-        if (typeof ns[fn] !== 'function') continue;
-        try {
-          const res = await ns[fn]();
-          const code = extractCustomerCodeFromValue(res);
-          if (code) {
-            state.edaCustomerCode = code;
-            return code;
-          }
-        } catch (_eProbe) {
-          // Optional host API; try next candidate
-        }
-      }
-      const direct = extractCustomerCodeFromValue(ns);
-      if (direct) {
-        state.edaCustomerCode = direct;
-        return direct;
-      }
-    }
-    return '';
-  }
-
-  function isNumericOsOwner(ownerStr) {
-    const cleaned = String(ownerStr || '').trim().replace(/^human:/i, '');
-    return /^\d{4,}$/.test(cleaned);
-  }
-
-  function applyDefaultOwnerFromHealth(healthData) {
-    const suggested = healthData && typeof healthData.default_owner === 'string'
-      ? healthData.default_owner.trim()
-      : '';
-    const preferred = state.edaCustomerCode || (!isNumericOsOwner(suggested) ? suggested : '');
-    if (preferred) {
-      state.defaultOwner = preferred;
-      if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer' || isNumericOsOwner(state.vcs.owner))) {
-        state.vcs.owner = preferred;
-      }
-    } else if (suggested && (!state.defaultOwner || state.defaultOwner === 'human:engineer')) {
-      state.defaultOwner = suggested;
-      if (!state.ownerCustomized && (!state.vcs.owner || state.vcs.owner === 'human:engineer')) {
-        state.vcs.owner = suggested;
-      }
+  function applyDefaultOwnerFromHealth() {
+    state.defaultOwner = 'human:engineer';
+    if (!state.ownerCustomized && !String(state.vcs.owner || '').trim()) {
+      state.vcs.owner = 'human:engineer';
     }
   }
 
@@ -713,18 +637,7 @@
       renderBuildTrustUi();
       ThermalStudy.sync();
     }
-    applyDefaultOwnerFromHealth(data);
-    resolveEdaCustomerCode().then((code) => {
-      if (!code) return;
-      state.defaultOwner = code;
-      if (!state.ownerCustomized || isNumericOsOwner(state.vcs.owner)) {
-        state.vcs.owner = code;
-        if ($('cfgOwner') && document.activeElement !== $('cfgOwner')) {
-          $('cfgOwner').value = code;
-        }
-        AppStore.refresh();
-      }
-    }).catch(() => {});
+    applyDefaultOwnerFromHealth();
 
     if (typeof EpOtaCatalogs !== 'undefined' && EpOtaCatalogs) {
       const healthCatRev =
@@ -784,11 +697,10 @@
         });
       } else if (!warnedRemoteAutoUploadOrigins.has(activeOrigin)) {
         warnedRemoteAutoUploadOrigins.add(activeOrigin);
-        const epInfo = classifyEngineEndpoint(activeOrigin);
         showBanner(
-          '当前已连接外部求解器（' + activeOrigin + (epInfo && epInfo.isRemotePlainHttp ? ' · 明文 HTTP' : '') +
+          '当前已连接外部求解器（' + activeOrigin +
             '），已暂停自动上传 PCB，请确认后手动点击「读取当前 PCB」。',
-          epInfo && epInfo.isRemotePlainHttp ? 'warn' : 'info',
+          'info',
           { title: '远程求解器模式' }
         );
       }

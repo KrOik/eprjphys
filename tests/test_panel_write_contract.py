@@ -152,3 +152,149 @@ def test_close_unblocks_all_pending_panel_waiters(panel):
     assert reply["ok"] is False
     assert reply["error_code"] == "BRIDGE_OFFLINE"
     assert reply["executed"] is False
+
+
+def _trigger_uncertain_write_timeout(mailbox, peer, action, *, token="token"):
+    data = {"project_uuid": "project", "board_token": token}
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(mailbox.ask, peer, action, {"board_token": token}, timeout=0.08)
+        deadline = time.monotonic() + 2.0
+        command = None
+        while time.monotonic() < deadline:
+            command = mailbox.poll(peer, data)
+            if command:
+                break
+            time.sleep(0.005)
+        assert command is not None and command["action"] == action
+        reply = future.result(timeout=2.0)
+    assert reply["ok"] is False
+    assert reply["executed"] is None
+    assert reply["error_code"] == "EXECUTION_UNCERTAIN"
+    return reply
+
+
+def _complete_panel_command(mailbox, peer, action, args, reply_fields, *, poll_data=None):
+    data = (
+        poll_data
+        if poll_data is not None
+        else {"project_uuid": "project", "board_token": "token"}
+    )
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(mailbox.ask, peer, action, args, timeout=3)
+        deadline = time.monotonic() + 2.0
+        command = None
+        while time.monotonic() < deadline:
+            command = mailbox.poll(peer, data)
+            if command:
+                break
+            time.sleep(0.005)
+        assert command is not None and command["action"] == action
+        reply = {
+            "id": command["id"],
+            "document_uuid": peer.document_uuid,
+            "project_uuid": "project",
+            **reply_fields,
+        }
+        mailbox.poll(peer, {**data, "workbench_result": reply})
+        return future.result(timeout=2.0)
+
+
+@pytest.mark.parametrize("action", ["orchestrate", "equalize", "restore"])
+def test_uncertain_write_timeout_fences_writes_until_mirror_sync(panel, action):
+    mailbox, peer = panel
+    _trigger_uncertain_write_timeout(mailbox, peer, action)
+
+    with pytest.raises(ValueError, match="Synchronize and replan"):
+        mailbox.write_token(peer)
+    for write_action in ("orchestrate", "equalize", "restore"):
+        with pytest.raises(ValueError, match="Synchronize and replan"):
+            mailbox.ask(peer, write_action, {"board_token": "token"}, timeout=0)
+
+    # Read-only actions remain available while the uncertain-write barrier is active.
+    for readonly_action, extra in (
+        ("current", {}),
+        ("mirror", {}),
+        ("native", {}),
+        ("thresholds", {}),
+        ("focus", {"workspace": "summary"}),
+        ("zoom", {"x_mm": 1.0, "y_mm": 2.0}),
+    ):
+        reply = mailbox.ask(peer, readonly_action, extra, timeout=0)
+        assert reply["error_code"] == "BRIDGE_OFFLINE"
+
+    # Repeating the tainted token or omitting it in poll heartbeats does not clear the barrier.
+    for heartbeat in (
+        {"project_uuid": "project", "board_token": "token"},
+        {"project_uuid": "project", "board_token": ""},
+        {"project_uuid": "project", "board_token": "   "},
+        {"project_uuid": "project"},
+    ):
+        assert mailbox.poll(peer, heartbeat) is None
+        with pytest.raises(ValueError, match="Synchronize and replan"):
+            mailbox.write_token(peer)
+
+    # Restore heartbeat with tainted token before testing mirror replies.
+    mailbox.poll(peer, {"project_uuid": "project", "board_token": "token"})
+
+    # Failed mirror or mirror without a valid board_token does not clear the barrier.
+    failed_mirror = _complete_panel_command(
+        mailbox, peer, "mirror", {}, {"ok": False, "error": "busy"}
+    )
+    assert failed_mirror["ok"] is False
+    with pytest.raises(ValueError, match="Synchronize and replan"):
+        mailbox.write_token(peer)
+
+    empty_token_mirror = _complete_panel_command(
+        mailbox, peer, "mirror", {}, {"ok": True, "board_token": ""}
+    )
+    assert empty_token_mirror["ok"] is True
+    with pytest.raises(ValueError, match="Synchronize and replan"):
+        mailbox.write_token(peer)
+
+    # Successful mirror with the same deterministic SHA-256 board_token (rolled-back write)
+    # clears the barrier and restores normal writes.
+    synced = _complete_panel_command(
+        mailbox, peer, "mirror", {}, {"ok": True, "board_token": "token"}
+    )
+    assert synced["ok"] is True
+    assert mailbox.write_token(peer) == "token"
+    committed = _complete_panel_command(
+        mailbox, peer, action, {"board_token": "token"}, {"ok": True, "committed": True}
+    )
+    assert committed["ok"] is True
+
+
+def test_uncertain_write_barrier_cleared_by_new_board_token_poll(panel):
+    mailbox, peer = panel
+    _trigger_uncertain_write_timeout(mailbox, peer, "orchestrate", token="token")
+    with pytest.raises(ValueError, match="Synchronize and replan"):
+        mailbox.write_token(peer)
+
+    assert mailbox.poll(peer, {"project_uuid": "project", "board_token": "token_v2"}) is None
+    assert mailbox.write_token(peer) == "token_v2"
+    with pytest.raises(ValueError, match="token"):
+        mailbox.ask(peer, "orchestrate", {"board_token": "token"}, timeout=0)
+    committed = _complete_panel_command(
+        mailbox,
+        peer,
+        "orchestrate",
+        {"board_token": "token_v2"},
+        {"ok": True, "committed": True},
+        poll_data={"project_uuid": "project", "board_token": "token_v2"},
+    )
+    assert committed["ok"] is True
+
+
+def test_uncertain_write_barrier_cleared_on_disconnect_and_isolated_per_panel(panel):
+    mailbox, peer = panel
+    other_peer = SimpleNamespace(client_id="other_tab", document_uuid="doc", metadata={})
+    mailbox.poll(other_peer, {"project_uuid": "project", "board_token": "other_tok"})
+
+    _trigger_uncertain_write_timeout(mailbox, peer, "equalize", token="token")
+    with pytest.raises(ValueError, match="Synchronize and replan"):
+        mailbox.write_token(peer)
+    assert mailbox.write_token(other_peer) == "other_tok"
+
+    assert mailbox.disconnect(peer.client_id) == 0
+    mailbox.poll(peer, {"project_uuid": "project", "board_token": "token"})
+    assert mailbox.write_token(peer) == "token"

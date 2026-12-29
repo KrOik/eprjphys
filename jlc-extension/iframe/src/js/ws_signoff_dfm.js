@@ -328,11 +328,11 @@
         const mFmt = measured.toFixed(digits) + (unit ? (' ' + unit) : '');
         if (threshold != null) {
           const opSym = limitOp === 'min' ? '≥ ' : (limitOp === 'max' ? '≤ ' : (limitOp === 'zero' ? '= ' : ''));
-          measuredText = '实测 ' + mFmt + ' / 阈值 ' + opSym + threshold.toFixed(digits) + (unit ? (' ' + unit) : '');
+          measuredText = '提取值 ' + mFmt + ' / 阈值 ' + opSym + threshold.toFixed(digits) + (unit ? (' ' + unit) : '');
         } else if (code === 'D008' && numFn(m.drill_mm) != null) {
-          measuredText = '实测外径 ' + mFmt + '（钻孔 ' + Number(m.drill_mm).toFixed(3) + ' mm）';
+          measuredText = '提取外径 ' + mFmt + '（钻孔 ' + Number(m.drill_mm).toFixed(3) + ' mm）';
         } else {
-          measuredText = '实测 ' + mFmt;
+          measuredText = '提取值 ' + mFmt;
         }
       }
 

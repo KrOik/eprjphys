@@ -925,7 +925,7 @@ class _BridgeRequestHandler(
                 return
 
             if path in _MCP_PATHS and self.server.mcp_host is not None:
-                if not self.headers.get("Mcp-Session-Id") and self._reject_draining():
+                if self._reject_draining():
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"
                     return

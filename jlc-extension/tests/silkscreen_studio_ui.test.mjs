@@ -416,14 +416,24 @@ describe('Silkscreen Compliance Studio catalog, renderer, bridge, watermark, and
       Date, JSON, Math, Number, String, Map, Set, Object, Array, RegExp, Error, TypeError, Uint8Array,
       localStorage: { getItem: () => null, setItem: () => {} },
     });
-    vm.runInContext(`${readFileSync(CORE_STATE_JS, 'utf8')}\n;globalThis.__parse = parseEngineEndpointUrl;`, ctx);
+    vm.runInContext(
+      `${readFileSync(CORE_STATE_JS, 'utf8')}\n;`
+      + 'globalThis.__parse = parseEngineEndpointUrl;'
+      + 'globalThis.__isBlockedHttp = isBlockedPlainHttpRemoteUrl;',
+      ctx,
+    );
     const parse = ctx.__parse;
+    const isBlockedHttp = ctx.__isBlockedHttp;
 
     expect(parse('')).toBe('http://127.0.0.1:49620');
     expect(parse('http://127.0.0.1:49620/')).toBe('http://127.0.0.1:49620');
     expect(parse('http://localhost:8080')).toBe('http://localhost:8080');
-    expect(parse('http://192.168.1.50:49620')).toBe('http://192.168.1.50:49620');
+    expect(parse('https://192.168.1.50:49620')).toBe('https://192.168.1.50:49620');
     expect(parse('https://solver.example.com:8443/')).toBe('https://solver.example.com:8443');
+
+    // Non-loopback plain HTTP is rejected by transport hardening
+    expect(parse('http://192.168.1.50:49620')).toBeNull();
+    expect(isBlockedHttp('http://192.168.1.50:49620')).toBe(true);
 
     for (const bad of [
       'javascript:alert(1)',

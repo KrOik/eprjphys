@@ -303,6 +303,7 @@ def test_layout_telemetry_is_bucketed_only(monkeypatch):
     monkeypatch.delenv("DO_NOT_TRACK")
     monkeypatch.delenv("EPRJPHYS_TELEMETRY", raising=False)
     tracker = get_telemetry_tracker()
+    tracker.set_privacy(enabled=True)
     assert run_layout_audit(_sample())["finding_count"] == 1
     events = tracker.spool.read_pending_batch(max_events=100).events
     (event,) = [e for e in events if e["event"] == "solver.layout_audit"]

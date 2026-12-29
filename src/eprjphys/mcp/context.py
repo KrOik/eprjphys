@@ -19,6 +19,11 @@ from eprjphys.mcp.artifacts import ArtifactResourceStore
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore
 from eprjphys.naming import PCB_PROFILE as PCB_PROBES_PROFILE
 from eprjphys.naming import STANDARD_PROFILE
+from eprjphys.orchestration.session_scope import (
+    DEFAULT_SESSION_ID,
+    current_session_id,
+    session_scope,
+)
 
 if TYPE_CHECKING:
     from eprjphys.mcp.toolsets import ToolsetCatalog
@@ -264,7 +269,7 @@ class McpRuntimeContext:
                         return existing
                     conn_session_id = getattr(connection, "session_id", None)
                     created = McpSessionState(
-                        session_id=conn_session_id or f"conn_{id(connection):x}",
+                        session_id=conn_session_id or f"conn_{secrets.token_hex(6)}",
                     )
                     conn_state[_CONNECTION_STATE_KEY] = created
                     return created
@@ -378,6 +383,7 @@ class McpRuntimeContext:
 
 __all__ = [
     "DEFAULT_MAX_INLINE_CHARS",
+    "DEFAULT_SESSION_ID",
     "LATENCY_BUCKETS_MS",
     "McpMetricsRegistry",
     "McpRuntimeContext",
@@ -388,5 +394,7 @@ __all__ = [
     "SchedulerLane",
     "ToolExecutionMeta",
     "VALID_PROFILES",
+    "current_session_id",
     "default_tool_annotations",
+    "session_scope",
 ]

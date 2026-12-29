@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,34 @@ const SRC_DIR = resolve(EXT_DIR, 'iframe/src');
 const JS_DIR = resolve(SRC_DIR, 'js');
 
 const readJs = name => readFileSync(resolve(JS_DIR, name), 'utf8');
+
+function generateEd25519Keypair() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+  const rawPubB64 = Buffer.from(spkiDer.subarray(spkiDer.length - 32)).toString('base64');
+  return { privateKey, rawPubB64 };
+}
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+function signOtaPayload(payload, privateKey, keyId = 'test-ota-key') {
+  const copy = JSON.parse(JSON.stringify(payload));
+  delete copy.signature;
+  delete copy.signature_alg;
+  delete copy.key_id;
+  const sig = sign(null, Buffer.from(canonicalJson(copy), 'utf8'), privateKey).toString('base64');
+  return {
+    ...copy,
+    signature: sig,
+    signature_alg: 'Ed25519',
+    key_id: keyId,
+  };
+}
 
 function sampleFrontendPayload() {
   return {
@@ -139,8 +168,10 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
     expect(bootSrc).toContain('ota_catalog_revision');
   });
 
-  it('enforces loopback guard, EpConfigBus invalidation, storage persistence, and schema fail-closed', async () => {
-    const payload = sampleFrontendPayload();
+  it('enforces loopback guard, Ed25519 signature verification, EpConfigBus invalidation, storage persistence, and schema fail-closed', async () => {
+    const testKey = generateEd25519Keypair();
+    const wrongKey = generateEd25519Keypair();
+    const payload = signOtaPayload(sampleFrontendPayload(), testKey.privateKey);
     const ctx = createBaseContext();
     vm.runInContext(readJs('config_hot_reload.js'), ctx);
     vm.runInContext(readJs('ota_catalog_client.js'), ctx);
@@ -168,8 +199,37 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
       onInvalidate: ev => invalidatedDomains.push(...ev.domains),
     });
 
+    // Reject unsigned, tampered, wrong-key, and unpinned-key payloads fail-closed
+    const unsignedPayload = sampleFrontendPayload();
+    expect(ota.applySnapshot(unsignedPayload, { publicKeyRawB64: testKey.rawPubB64 })).toMatchObject({
+      ok: false,
+      error: 'OTA_CATALOG_SIGNATURE_MISSING',
+    });
+    expect(ota.getSnapshot().active).toBe(false);
+
+    const tamperedPayload = JSON.parse(JSON.stringify(payload));
+    tamperedPayload.revision = '2099.99.99-tampered';
+    expect(ota.applySnapshot(tamperedPayload, { publicKeyRawB64: testKey.rawPubB64 })).toMatchObject({
+      ok: false,
+      error: 'OTA_CATALOG_SIGNATURE_INVALID',
+    });
+    expect(ota.getSnapshot().active).toBe(false);
+
+    expect(ota.applySnapshot(payload, { publicKeyRawB64: wrongKey.rawPubB64 })).toMatchObject({
+      ok: false,
+      error: 'OTA_CATALOG_SIGNATURE_INVALID',
+    });
+    expect(ota.getSnapshot().active).toBe(false);
+
+    expect(ota.applySnapshot(payload)).toMatchObject({
+      ok: false,
+      error: 'OTA_CATALOG_SIGNATURE_INVALID',
+    });
+    expect(ota.getSnapshot().active).toBe(false);
+
     const syncRes = await ota.syncIfNeeded('2026.12.16-r1', {
       origin: 'http://127.0.0.1:49620',
+      publicKeyRawB64: testKey.rawPubB64,
       fetcher: async path => {
         expect(path).toBe('/api/v1/ota/catalogs');
         fetchCalls += 1;
@@ -201,6 +261,12 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
     expect(savedDump[ota.STORAGE_KEY]).toBeTruthy();
     const ctx2 = createBaseContext(savedDump);
     vm.runInContext(readJs('ota_catalog_client.js'), ctx2);
+    // Default boot restore uses pinned release key so test-key snapshot is purged fail-closed
+    expect(ctx2.EpOtaCatalogs.getSnapshot().active).toBe(false);
+    expect(ctx2.__storage.getItem(ota.STORAGE_KEY)).toBeNull();
+    // Restoring persisted signed envelope with matching test public key succeeds
+    ctx2.__storage.setItem(ota.STORAGE_KEY, savedDump[ota.STORAGE_KEY]);
+    expect(ctx2.EpOtaCatalogs.restoreFromStorage({ publicKeyRawB64: testKey.rawPubB64 })).toBe(true);
     expect(ctx2.EpOtaCatalogs.getSnapshot().active).toBe(true);
     expect(ctx2.EpOtaCatalogs.getSnapshot().revision).toBe('2026.12.16-r1');
 
@@ -211,7 +277,9 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
   });
 
   it('wires OTA catalogs into topology_blocks, physics_impedance, filter_esd_calc, rules_config, and manifest_rules_editor', () => {
-    const payload = sampleFrontendPayload();
+    const testKey = generateEd25519Keypair();
+    const payload = signOtaPayload(sampleFrontendPayload(), testKey.privateKey);
+    const verifyOpts = { silent: true, publicKeyRawB64: testKey.rawPubB64 };
 
     // 1) topology_blocks
     {
@@ -223,7 +291,7 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
       const hub = { refdes: 'U1', kind: 'mcu_soc', category_zh: '微控制器', input_ports: ['a'], output_ports: ['b'], bidir_ports: [] };
 
       expect(vm.runInContext('topologyType', ctx)(node)).toBe('discrete');
-      ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+      ctx.EpOtaCatalogs.applySnapshot(payload, verifyOpts);
       expect(vm.runInContext('topologyType', ctx)(node)).toBe('clock');
       expect(vm.runInContext('topologyType', ctx)(cage)).toBe('io');
       const roles = vm.runInContext('topologyRoles', ctx)([hub, node, cage], []);
@@ -242,7 +310,7 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
       const getLowSpeedRe = vm.runInContext('getActiveLowSpeedRegex', ctx);
       expect(getProfiles().some(([v]) => v === 'pcie5')).toBe(false);
       expect(getLowSpeedRe().test('BOARD_OTA_SLOW_SIG')).toBe(false);
-      ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+      ctx.EpOtaCatalogs.applySnapshot(payload, verifyOpts);
       const merged = getProfiles();
       expect(merged.some(([v, l]) => v === 'pcie5' && l === 'PCIe 5.0 (32 Gbps)')).toBe(true);
       expect(merged.some(([v, l]) => v === 'usb32gen2' && l === 'USB 3.2 Gen 2 (OTA Updated)')).toBe(true);
@@ -257,7 +325,7 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
       vm.runInContext(readJs('filter_esd_calc.js'), ctx);
       const calc = vm.runInContext('FilterEsdCalc', ctx);
       expect(calc.FILTER_PRESETS.some(p => p.id === 'ota_notch_400hz')).toBe(false);
-      ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+      ctx.EpOtaCatalogs.applySnapshot(payload, verifyOpts);
       expect(calc.FILTER_PRESETS.some(p => p.id === 'ota_notch_400hz')).toBe(true);
       expect(calc.PORT_PRESETS.some(p => p.id === 'ota_usb4')).toBe(true);
       expect(calc.ESD_CATALOG.some(p => p.part === 'OTA-TVS-USB4-01')).toBe(true);
@@ -294,7 +362,7 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
       expect(getRules().dropWarnPct).toBe(3.0);
       expect(getRules().tempWarnC).toBe(72);
 
-      ctx.EpOtaCatalogs.applySnapshot(payload);
+      ctx.EpOtaCatalogs.applySnapshot(payload, { publicKeyRawB64: testKey.rawPubB64 });
       expect(getRules().dropWarnPct).toBe(2.5);
       expect(getRules().seTargetZ0Ohm).toBe(48.0);
       expect(getRules().tempWarnC).toBe(72);
@@ -306,7 +374,8 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
   });
 
   it('defers scheduled OTA checks during startup grace, user activity, engine busy, and jank, then syncs on idle', async () => {
-    const payload = sampleFrontendPayload();
+    const testKey = generateEd25519Keypair();
+    const payload = signOtaPayload(sampleFrontendPayload(), testKey.privateKey);
     const ctx = createBaseContext();
     ctx.EngineController = { phase: 'READY' };
     ctx.PerformanceGuard = { isBusy: () => false };
@@ -361,14 +430,26 @@ describe('JSON data-pack OTA client and domain catalog wiring', () => {
     expect(jank2.scheduler.consecutiveDefers).toBeGreaterThan(jank1.scheduler.consecutiveDefers);
     expect(jank2.retryInMs).toBeLessThanOrEqual(300_000);
 
-    const cleanRes = await ota.runScheduledCheck({ now: nowFn, lagProbe: async () => 4, fetcher, nudgeFetcher });
+    const cleanRes = await ota.runScheduledCheck({
+      now: nowFn,
+      lagProbe: async () => 4,
+      fetcher,
+      nudgeFetcher,
+      publicKeyRawB64: testKey.rawPubB64,
+    });
     expect(cleanRes).toMatchObject({ ok: true, deferred: false, nudged: true });
     expect(fetchCount).toBe(1);
     expect(nudgeCount).toBe(1);
     expect(ota.getSnapshot().revision).toBe('2026.12.16-r1');
 
     clock += 60_000;
-    const secondRes = await ota.runScheduledCheck({ now: nowFn, lagProbe: async () => 3, fetcher, nudgeFetcher });
+    const secondRes = await ota.runScheduledCheck({
+      now: nowFn,
+      lagProbe: async () => 3,
+      fetcher,
+      nudgeFetcher,
+      publicKeyRawB64: testKey.rawPubB64,
+    });
     expect(secondRes).toMatchObject({ ok: true, nudged: false });
     expect(nudgeCount).toBe(1);
 
