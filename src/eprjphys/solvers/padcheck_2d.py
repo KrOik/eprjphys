@@ -26,13 +26,28 @@ from dataclasses import dataclass
 from typing import Any
 
 import shapely as shp
-from shapely import LineString, Point, Polygon, STRtree, box
+from shapely import LineString, STRtree, box
 from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.gate_findings import GateReport
 from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, Pad, TraceSegment, Via
 from eprjphys.core.net_classification import are_same_assigned_net
 from eprjphys.core.ota_registry import get_ota_domain
+from eprjphys.core.pcb_geometry import (
+    canonical_layer,
+    geometry_midpoint,
+    layer_side,
+    ordered_copper_layers,
+    pad_copper_polygon,
+    pad_drill_polygon,
+    pad_layers,
+    placement_faces,
+    trace_polygon,
+    valid_polygon,
+    via_copper_polygon,
+    via_drill_polygon,
+    via_layers,
+)
 from eprjphys.core.units import MIL_TO_MM
 
 from .gate_progress import checked, gate_step
@@ -60,9 +75,6 @@ DEFAULT_PADCHECK_RULES: dict[str, float] = {
 _EPS = 1e-6
 _QUAD_SEGS = 12
 
-_TOP_TOKENS = frozenset({"top", "toplayer", "f.cu", "l1", "1"})
-_BOTTOM_TOKENS = frozenset({"bottom", "bottomlayer", "b.cu", "l2", "2"})
-_MULTI_TOKENS = frozenset({"multi", "multilayer", "all", "12", "through"})
 # Only explicit Layer 48 / component-body graphics count as bodies. Silkscreen,
 # courtyard and assembly outlines are deliberately excluded (they are larger than
 # the physical body and would flag legitimate neighbouring pads).
@@ -70,185 +82,11 @@ _BODY_LAYER_TOKENS = ("48", "body", "componentshape")
 
 BodyOutlines = Mapping[str, Sequence[Sequence[tuple[float, float]]]]
 
-
-def canonical_layer(name: str) -> str:
-    """Normalize common EDA copper layer aliases into canonical layer names."""
-    raw = (name or "").strip()
-    token = raw.lower().replace(" ", "").replace("_", "").replace("-", "")
-    if token in _TOP_TOKENS:
-        return "Top Layer"
-    if token in _BOTTOM_TOKENS:
-        return "Bottom Layer"
-    if token in _MULTI_TOKENS:
-        return "Multi-Layer"
-    return raw
-
-
-def layer_side(name: str) -> str | None:
-    """Return ``'top'``, ``'bottom'``, ``'both'``, or ``None`` for an IR layer name."""
-    raw = (name or "").strip().lower()
-    canon = canonical_layer(name)
-    if canon == "Top Layer" or "top" in raw or raw.startswith("f."):
-        return "top"
-    if canon == "Bottom Layer" or "bottom" in raw or raw.startswith("b."):
-        return "bottom"
-    if canon == "Multi-Layer":
-        return "both"
-    return None
-
-
-def placement_faces(layer: str) -> str:
-    """Use the F/B keys of assembly contours for lands and placement keepouts."""
-    canonical = canonical_layer(layer)
-    if canonical in ("*.Cu", "F&B.Cu", "Multi-Layer", "*"):
-        return "FB"
-    return {"Top Layer": "F", "Bottom Layer": "B"}.get(canonical, "")
-
-
-def ordered_copper_layers(board: BoardGeometry) -> list[str]:
-    """Return ordered canonical copper layer names present on the board."""
-    copper = [canonical_layer(layer.name) for layer in board.copper_layers()]
-    if copper:
-        seen: list[str] = []
-        for name in copper:
-            if name not in seen:
-                seen.append(name)
-        return seen
-
-    found: set[str] = set()
-    for trace in board.traces:
-        if trace.layer:
-            found.add(canonical_layer(trace.layer))
-    for poly in board.polygons:
-        if poly.layer:
-            found.add(canonical_layer(poly.layer))
-    for pad in board.pads:
-        if pad.layer:
-            c = canonical_layer(pad.layer)
-            if c != "Multi-Layer":
-                found.add(c)
-    for via in board.vias:
-        for lname in (via.start_layer, via.end_layer):
-            if lname:
-                c = canonical_layer(lname)
-                if c != "Multi-Layer":
-                    found.add(c)
-    if not found:
-        return ["Top Layer", "Bottom Layer"]
-
-    def _rank(name: str) -> tuple[int, str]:
-        if name == "Top Layer":
-            return (-1, name)
-        if name == "Bottom Layer":
-            return (1, name)
-        return (0, name)
-
-    return sorted(found, key=_rank)
-
-
-def _valid_polygon(
-    exterior: tuple[tuple[float, float], ...],
-    holes: tuple[tuple[tuple[float, float], ...], ...] = (),
-) -> BaseGeometry | None:
-    if len(exterior) < 3:
-        return None
-    valid_holes = [h for h in holes if len(h) >= 3]
-    geom = Polygon(exterior, valid_holes)
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    return None if geom.is_empty else geom
-
-
-def pad_copper_polygon(pad: Pad) -> BaseGeometry | None:
-    """Build the true-polygon copper geometry for a pad (or None for NPTH without copper)."""
-    if pad.is_placeholder:
-        return None
-    if pad.copper_polygons:
-        parts = [
-            g
-            for cp in pad.copper_polygons
-            if (g := _valid_polygon(cp.exterior_mm, cp.holes_mm)) is not None
-        ]
-        if parts:
-            merged = shp.union_all(parts)
-            if not merged.is_valid:
-                merged = merged.buffer(0)
-            return None if merged.is_empty else merged
-    if (
-        not pad.plated
-        and pad.drill_mm > 0
-        and max(pad.width_mm, pad.height_mm) <= pad.drill_mm + _EPS
-    ):
-        return None  # bare NPTH: the "pad" is only the hole, there is no copper land
-    if pad.width_mm > 0 and pad.height_mm > 0:
-        return box(
-            pad.x_mm - pad.width_mm / 2.0,
-            pad.y_mm - pad.height_mm / 2.0,
-            pad.x_mm + pad.width_mm / 2.0,
-            pad.y_mm + pad.height_mm / 2.0,
-        )
-    return None
-
-
-def pad_drill_polygon(pad: Pad) -> BaseGeometry | None:
-    """Build the drill hole geometry for a pad, if any."""
-    if pad.is_placeholder:
-        return None
-    if len(pad.drill_outline_mm) >= 3:
-        return _valid_polygon(pad.drill_outline_mm)
-    if pad.drill_mm > 0:
-        return Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2.0, quad_segs=_QUAD_SEGS)
-    return None
-
-
-def via_copper_polygon(via: Via) -> BaseGeometry | None:
-    if via.pad_mm <= 0:
-        return None
-    return Point(via.x_mm, via.y_mm).buffer(via.pad_mm / 2.0, quad_segs=_QUAD_SEGS)
-
-
-def via_drill_polygon(via: Via) -> BaseGeometry | None:
-    if via.drill_mm <= 0:
-        return None
-    return Point(via.x_mm, via.y_mm).buffer(via.drill_mm / 2.0, quad_segs=_QUAD_SEGS)
-
-
-def trace_polygon(trace: TraceSegment) -> BaseGeometry | None:
-    if trace.width_mm <= 0:
-        return None
-    if trace.start_mm == trace.end_mm:
-        return Point(trace.start_mm).buffer(trace.width_mm / 2.0, quad_segs=8)
-    return LineString([trace.start_mm, trace.end_mm]).buffer(
-        trace.width_mm / 2.0, quad_segs=8, cap_style="round"
-    )
-
-
-def _pad_layers(pad: Pad, all_layers: list[str]) -> frozenset[str]:
-    canon = canonical_layer(pad.layer)
-    if pad.drill_mm > 0 or canon == "Multi-Layer":
-        return frozenset(all_layers)
-    if pad.copper_polygons:
-        cp_layers = {canonical_layer(cp.layer) for cp in pad.copper_polygons if cp.layer}
-        if "Multi-Layer" in cp_layers:
-            return frozenset(all_layers)
-        if cp_layers:
-            return frozenset(cp_layers)
-    return frozenset({canon})
-
-
-def _via_layers(via: Via, all_layers: list[str]) -> frozenset[str]:
-    start = canonical_layer(via.start_layer)
-    end = canonical_layer(via.end_layer)
-    if start == "Multi-Layer" or end == "Multi-Layer":
-        return frozenset(all_layers)
-    if start in all_layers and end in all_layers:
-        i0 = all_layers.index(start)
-        i1 = all_layers.index(end)
-        lo, hi = min(i0, i1), max(i0, i1)
-        return frozenset(all_layers[lo : hi + 1])
-    if via.hole_type == "through":
-        return frozenset(all_layers)
-    return frozenset(all_layers)
+# Backwards-compatible aliases for callers migrating to eprjphys.core.pcb_geometry.
+_valid_polygon = valid_polygon
+_pad_layers = pad_layers
+_via_layers = via_layers
+_midpoint = geometry_midpoint
 
 
 def _pad_mask_expansion(pad: Pad, board: BoardGeometry) -> float:
@@ -277,17 +115,6 @@ def clearance_windows(geometries, margin: float):
     """Conservative STRtree envelopes. Actual clearances use the original copper."""
     x0, y0, x1, y1 = shp.bounds(geometries).T
     return shp.box(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
-
-
-def _midpoint(geom_a: BaseGeometry, geom_b: BaseGeometry) -> tuple[float, float]:
-    if geom_a.intersects(geom_b):
-        inter = geom_a.intersection(geom_b)
-        if not inter.is_empty:
-            pt = inter.representative_point()
-            return (float(pt.x), float(pt.y))
-    ca = geom_a.centroid
-    cb = geom_b.centroid
-    return ((float(ca.x) + float(cb.x)) / 2.0, (float(ca.y) + float(cb.y)) / 2.0)
 
 
 def _component_body_polygons(comp: Component) -> list[tuple[str, BaseGeometry]]:
@@ -1523,6 +1350,7 @@ __all__ = [
     "ordered_copper_layers",
     "pad_copper_polygon",
     "pad_drill_polygon",
+    "placement_faces",
     "report_missing_pad_geometry",
     "run_padcheck",
     "trace_polygon",
