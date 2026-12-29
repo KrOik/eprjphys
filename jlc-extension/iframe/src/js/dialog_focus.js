@@ -123,9 +123,22 @@
       entry.opener = opener || document.activeElement;
       if (entry.visibility === 'hidden') {
         dialog.hidden = false;
+        if (typeof dialog.showModal === 'function' && !dialog.open) {
+          try {
+            dialog.showModal();
+          } catch (_e) {
+            dialog.setAttribute?.('open', 'open');
+          }
+        }
       } else {
         dialog.classList.add('open');
-        dialog.showModal?.();
+        if (typeof dialog.showModal === 'function' && !dialog.open) {
+          try {
+            dialog.showModal();
+          } catch (_e) {
+            dialog.setAttribute?.('open', 'open');
+          }
+        }
       }
       const idx = openStack.indexOf(dialog);
       if (idx !== -1) openStack.splice(idx, 1);
@@ -141,10 +154,14 @@
       if (idx !== -1) openStack.splice(idx, 1);
       const active = document.activeElement;
       const restore = dialog.contains(active) || active === document.body;
+      if (typeof dialog.close === 'function' && dialog.open) {
+        try { dialog.close(); } catch (_e) {}
+      } else if (dialog.tagName === 'DIALOG') {
+        dialog.removeAttribute?.('open');
+      }
       if (entry.visibility === 'hidden') {
         dialog.hidden = true;
       } else {
-        dialog.close?.();
         dialog.classList.remove('open');
       }
       if (restore) {

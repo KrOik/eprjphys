@@ -92,16 +92,26 @@ def _string_keys(value):
     return True
 
 
-def canonical_json(obj: Any) -> str:
+def canonical_json(obj: Any, *, assume_string_keys: bool = False) -> str:
     """Serialize a JSON-compatible value into deterministic, sorted-key compact JSON.
 
     Rejects cyclic structures, non-finite floats (NaN/Inf), non-string mapping
-    keys, and arbitrary non-JSON Python objects.
+    keys, and arbitrary non-JSON Python objects. When ``assume_string_keys`` is
+    True (for internally constructed string-keyed snapshot trees), skips the
+    redundant recursive Python key-type walk while still enforcing finite floats,
+    acyclic containers, and ``-0.0`` normalization.
     """
     try:
-        encoded = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                             allow_nan=False)
-        if "-0.0" not in encoded and ("{" not in encoded or _string_keys(obj)):
+        encoded = json.dumps(
+            obj,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        if "-0.0" not in encoded and (
+            assume_string_keys or "{" not in encoded or _string_keys(obj)
+        ):
             return encoded
     except (ValueError, TypeError, RecursionError):
         pass

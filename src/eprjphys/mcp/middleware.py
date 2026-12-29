@@ -57,6 +57,13 @@ from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
 from eprjphys.server.coordinator import CoordinatorError
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.panel import bridge_scope
+from eprjphys.services.runtime_contracts import (
+    MacroExecutionHooks,
+    ServiceError,
+    register_current_call_context_getter,
+    register_macro_execution_hooks,
+    register_service_error_class,
+)
 
 MAX_INLINE_CHARS: int = DEFAULT_MAX_INLINE_CHARS
 
@@ -73,24 +80,11 @@ def get_correlation_id() -> str | None:
     return CORRELATION_ID_VAR.get()
 
 
-class McpToolError(RuntimeError):
+class McpToolError(ServiceError):
     """Explicit structured domain error convertible to `CallToolResult(isError=True)`."""
 
-    def __init__(
-        self,
-        message: str,
-        *,
-        error_code: str = "TOOL_EXECUTION_ERROR",
-        recovery_hints: list[str] | tuple[str, ...] | None = None,
-        retry_safe: bool = True,
-        details: Mapping[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.error_code = error_code
-        self.recovery_hints = list(recovery_hints) if recovery_hints else []
-        self.retry_safe = retry_safe
-        self.details = dict(details) if details is not None else None
+
+register_service_error_class(McpToolError)
 
 
 @dataclass(slots=True)
@@ -517,7 +511,7 @@ def map_exception_to_error_result(
     details: dict[str, Any] | None = None
     metric_status: Literal["error", "timeout"] = "error"
 
-    if isinstance(exc, McpToolError):
+    if isinstance(exc, ServiceError):
         error_code = exc.error_code
         message = exc.message
         hints = list(exc.recovery_hints)
@@ -894,6 +888,35 @@ async def execute_tool_pipeline(
 
         CURRENT_TOOL_CALL_CTX.reset(ctx_token)
         CORRELATION_ID_VAR.reset(corr_token)
+
+
+def _map_exception_to_error_payload(
+    exc: Exception,
+    tool_name: str,
+    correlation_id: str | None,
+) -> dict[str, Any]:
+    err_result, _, _ = map_exception_to_error_result(
+        exc,
+        tool_name=tool_name,
+        correlation_id=correlation_id,
+    )
+    return dict(err_result.structured_content or {"ok": False, "error": str(exc)})
+
+
+def build_mcp_macro_execution_hooks() -> MacroExecutionHooks:
+    """Build `MacroExecutionHooks` wired to the live MCP middleware and context."""
+    return MacroExecutionHooks(
+        bind_routing_and_bridge_scope=_bind_routing_and_bridge_scope,
+        maybe_cache_board_metadata=_maybe_cache_board_metadata,
+        get_correlation_id=get_correlation_id,
+        map_exception_to_error_payload=_map_exception_to_error_payload,
+        create_call_context=ToolCallContext,
+        create_default_runtime=McpRuntimeContext,
+    )
+
+
+register_current_call_context_getter(get_current_tool_context)
+register_macro_execution_hooks(build_mcp_macro_execution_hooks())
 
 
 __all__ = [

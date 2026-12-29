@@ -491,7 +491,7 @@
         '  padding: 0 4px;',
         '  line-height: 16px;',
         '  border-radius: var(--radius);',
-        '  border: 1px solid var(--info-border);',
+        '  border: 1px solid var(--accent);',
         '  background: var(--accent-subtle);',
         '  color: var(--accent-fg);',
         '  font-size: var(--fs-meta);',

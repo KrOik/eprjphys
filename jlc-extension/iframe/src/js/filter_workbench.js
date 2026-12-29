@@ -172,7 +172,7 @@
       for (let d = decStart; d <= decEnd; d += decStep) {
         const f = Math.pow(10, d);
         const x = xOf(f);
-        gridSvg += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--canvas-grid)" stroke-width="1"/>';
+        gridSvg += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--border-subtle)" stroke-width="1"/>';
         if (x <= padL + plotW - 24) {
           const anchor = x < padL + 12 ? 'start' : 'middle';
           gridSvg += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" fill="var(--text-secondary)" font-size="11">' + esc(formatShortHz(f)) + '</text>';
@@ -181,7 +181,7 @@
 
       for (let db = dbMin; db <= dbMax; db += 20) {
         const y = yDb(db);
-        gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + y.toFixed(1) + '" stroke="var(--canvas-grid)" stroke-width="1"/>';
+        gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + y.toFixed(1) + '" stroke="var(--border-subtle)" stroke-width="1"/>';
         gridSvg += '<text x="' + (padL - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="var(--text-secondary)" font-size="11">' + db + '</text>';
       }
 
@@ -209,7 +209,7 @@
 
       host.innerHTML =
         '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="幅频与相频波特图">' +
-        '<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="var(--canvas-frame)" stroke-width="1"/>' +
+        '<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="var(--border-control-hi)" stroke-width="1"/>' +
         gridSvg +
         '<path d="' + phPath + '" fill="none" stroke="var(--series-2)" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.8"/>' +
         '<path d="' + magPath + '" fill="none" stroke="var(--series-1)" stroke-width="2"/>' +
@@ -252,7 +252,7 @@
         const t = (tMax * i) / 4;
         const x = xOf(t);
         const anchor = i === 0 ? 'start' : (i === 4 ? 'end' : 'middle');
-        gridSvg += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--canvas-grid)" stroke-width="1"/>';
+        gridSvg += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--border-subtle)" stroke-width="1"/>';
         gridSvg += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" fill="var(--text-secondary)" font-size="11">' + esc(FilterEsdCalc.formatSI(t, 's', 1)) + '</text>';
       }
 
@@ -260,7 +260,7 @@
       for (let i = 0; i <= vSteps; i += 1) {
         const v = vMin + ((vMax - vMin) * i) / vSteps;
         const y = yOf(v);
-        gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + y.toFixed(1) + '" stroke="var(--canvas-grid)" stroke-width="1"/>';
+        gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (padL + plotW) + '" y2="' + y.toFixed(1) + '" stroke="var(--border-subtle)" stroke-width="1"/>';
         gridSvg += '<text x="' + (padL - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="var(--text-secondary)" font-size="11">' + v.toFixed(2) + '</text>';
       }
 
@@ -305,7 +305,7 @@
 
       host.innerHTML =
         '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="单位阶跃响应曲线">' +
-        '<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="var(--canvas-frame)" stroke-width="1"/>' +
+        '<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="none" stroke="var(--border-control-hi)" stroke-width="1"/>' +
         gridSvg +
         tauMarker +
         '<path d="' + pathD + '" fill="none" stroke="var(--series-1)" stroke-width="2"/>' +
@@ -328,7 +328,7 @@
         const anchor = align === 'left' ? 'end' : 'start';
         const dx = align === 'left' ? -10 : 10;
         return (
-          '<circle cx="' + x + '" cy="' + y + '" r="4" fill="var(--bg-canvas)" stroke="var(--accent)" stroke-width="2"/>' +
+          '<circle cx="' + x + '" cy="' + y + '" r="4" fill="var(--bg-recessed)" stroke="var(--accent)" stroke-width="2"/>' +
           '<text x="' + (x + dx) + '" y="' + (y + 4) + '" text-anchor="' + anchor + '" fill="var(--accent)" font-size="12" font-weight="600">' + esc(label) + '</text>'
         );
       };
@@ -992,6 +992,13 @@
         EDS.DialogFocus.open(modal);
       } else {
         modal.hidden = false;
+        if (typeof modal.showModal === 'function' && !modal.open) {
+          try {
+            modal.showModal();
+          } catch (_e) {
+            modal.setAttribute?.('open', 'open');
+          }
+        }
         if ($('fltCustomName') && typeof $('fltCustomName').focus === 'function') {
           $('fltCustomName').focus();
         }
@@ -1004,6 +1011,11 @@
         if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
           EDS.DialogFocus.close(modal);
         } else {
+          if (typeof modal.close === 'function' && modal.open) {
+            try { modal.close(); } catch (_e) {}
+          } else if (typeof modal.removeAttribute === 'function') {
+            modal.removeAttribute('open');
+          }
           modal.hidden = true;
         }
       }
@@ -1900,9 +1912,13 @@
           EDS.DialogFocus.configure($('fltCustomModal'), 'fltCustomName', null, closeCustomModal, { visibility: 'hidden' });
         }
         $('fltCustomModal').addEventListener('click', (ev) => {
-          if (closestControl(ev, '[data-custom-close]')) {
+          if (ev.target === $('fltCustomModal') || closestControl(ev, '[data-custom-close]')) {
             closeCustomModal();
           }
+        });
+        $('fltCustomModal').addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          closeCustomModal();
         });
         $('fltCustomModal').addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape' && !ev.defaultPrevented) {

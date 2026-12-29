@@ -1478,7 +1478,7 @@
       if (!ds) return '';
       if (ds.rebuild_required || ds.error_code === 'REBUILD_REQUIRED') {
         return (
-          '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--warn)">' +
+          '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--verdict-warn)">' +
           '<div class="compare-card-head">' +
           '<strong>压降预览：需要完整重算</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
@@ -2080,6 +2080,7 @@
       targetEl: splitEl,
       sizeEl: heroEl,
       cssVar: '--phy-hero-h',
+      label: '调整热图与列表高度',
       activeClass: 'has-custom-split',
       min: 160,
       max: () => (splitEl.clientHeight || 520) - handle.offsetHeight - 120,
