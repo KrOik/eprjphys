@@ -22,6 +22,7 @@ from eprjphys.core.net_classification import (
     are_same_assigned_net,
     board_high_speed_nets,
     is_ground_like_net,
+    is_ground_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
@@ -240,11 +241,7 @@ def _is_reference_net(net_name: str, board: BoardGeometry) -> bool:
 
 
 def _is_ground_net(net_name: str, board: BoardGeometry) -> bool:
-    if is_unassigned_net_name(net_name):
-        return False
-    if net_name in board.nets and board.nets[net_name].is_ground:
-        return True
-    return bool(is_ground_like_net(net_name))
+    return is_ground_net(net_name, board)
 
 
 def adjacent_copper_layers(board: BoardGeometry) -> dict[str, tuple[str, ...]]:
