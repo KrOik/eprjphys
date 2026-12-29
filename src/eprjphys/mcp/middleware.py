@@ -337,15 +337,7 @@ def _maybe_cache_board_metadata(runtime: McpRuntimeContext, payload: Mapping[str
     if not board_ref:
         return
     board_summary = payload.get("board_summary")
-    if isinstance(board_summary, Mapping):
-        summary_dict = dict(board_summary)
-    elif "stackup" in payload or "counts" in payload or "layers" in payload:
-        summary_dict = _extract_compact_preview(payload)
-        for key in ("counts", "stackup", "layers"):
-            if key in payload and isinstance(payload[key], (Mapping, list)):
-                summary_dict[key] = payload[key]
-    else:
-        summary_dict = {}
+    summary_dict = dict(board_summary) if isinstance(board_summary, Mapping) else {}
 
     nets_map: dict[str, Mapping[str, Any]] | None = None
     raw_nets = payload.get("nets_by_name")
@@ -354,7 +346,12 @@ def _maybe_cache_board_metadata(runtime: McpRuntimeContext, payload: Mapping[str
 
     if summary_dict or nets_map:
         with contextlib.suppress(Exception):
-            runtime.artifacts.put_board_snapshot(board_ref, summary_dict, nets=nets_map)
+            runtime.artifacts.put_board_snapshot(
+                board_ref,
+                summary_dict,
+                nets=nets_map,
+                overwrite_summary=False,
+            )
 
 
 def apply_payload_budget_guardrail(
