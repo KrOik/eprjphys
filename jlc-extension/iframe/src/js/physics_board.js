@@ -371,7 +371,11 @@
     return _getBoardBridgeProtocol().canvasSignature(file);
   }
 
+  let pendingRestoreExport = null;
+
   function markCanvasDirty() {
+    pendingRestoreExport = null;
+    state.lastVerifiedCanvasExport = null;
     if (!state.boardToken || state.boardDirty) return;
     state.boardDirty = true;
     if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
@@ -408,16 +412,38 @@
     return signature;
   }
 
-  async function verifyCanvasBeforeWrite() {
+  async function verifyCanvasBeforeWrite(opts) {
+    const o = opts && typeof opts === 'object' ? opts : null;
     const identity = state.loadedBoardIdentity;
     const revision = state.canvasRevision;
+    const readVersion = state.boardReadVersion;
     const token = state.boardToken;
     let verified = false;
     try {
-      verified = !state.boardDirty && state.canvasSignature && sameCanvas(identity, await readEdaProjectContext()) &&
-        await readCanvasSignature(identity) === state.canvasSignature;
+      const liveCtx = !state.boardDirty && state.canvasSignature ? await readEdaProjectContext() : null;
+      const same = Boolean(liveCtx && sameCanvas(identity, liveCtx));
+      const vs = o?.verifiedSync;
+      const canReuseVerified = Boolean(
+        same &&
+        vs &&
+        token &&
+        vs.boardToken === token &&
+        vs.canvasSignature === state.canvasSignature &&
+        vs.canvasRevision === revision &&
+        vs.boardReadVersion === readVersion &&
+        revision === state.canvasRevision &&
+        readVersion === state.boardReadVersion &&
+        token === state.boardToken &&
+        !state.boardDirty
+      );
+      if (canReuseVerified) {
+        verified = true;
+      } else if (same) {
+        verified = await readCanvasSignature(identity) === state.canvasSignature;
+      }
     } catch (_err) { /* Do not authorize a write if the host could not export. */ }
-    if (!verified || revision !== state.canvasRevision || token !== state.boardToken || state.boardDirty) {
+    if (!verified || revision !== state.canvasRevision || readVersion !== state.boardReadVersion ||
+        token !== state.boardToken || state.boardDirty) {
       if (token === state.boardToken) markCanvasDirty();
       throw new Error('PCB 已变化，请同步后重新预览。');
     }
@@ -735,7 +761,8 @@
     }
   }
 
-  async function restoreCachedSession() {
+  async function restoreCachedSession(outCtx) {
+    pendingRestoreExport = null;
     if (state.requireManualBoardRead) return false;
     if (state.boardToken) return true;
     const read = ++state.boardReadVersion;
@@ -785,9 +812,32 @@
       typeof eda.sys_FileManager?.getDocumentFile === 'function';
     if (canVerify) {
       if (!saved?.canvasSignature || saved.boardToken !== boardToken) return false;
+      let docFile;
+      let buffer;
+      let signature;
       try {
-        if (await readCanvasSignature(edaId) !== saved.canvasSignature) return false;
+        const exportBase = sanitizeExportBaseName(edaId.boardName || edaId.projectName);
+        docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
+        if (!docFile) return false;
+        buffer = await exportedFileBytes(docFile);
+        signature = await canvasSignature(buffer);
+        if (!sameCanvas(edaId, await readEdaProjectContext())) return false;
       } catch (_e) { return false; }
+      if (signature !== saved.canvasSignature) {
+        if (read === state.boardReadVersion && revision === state.canvasRevision && !state.txRunning) {
+          const snapshot = {
+            docFile,
+            buffer,
+            signature,
+            edaCtx: edaId,
+            canvasRevision: revision,
+            boardReadVersion: read,
+          };
+          pendingRestoreExport = snapshot;
+          if (outCtx && typeof outCtx === 'object') outCtx.preExported = snapshot;
+        }
+        return false;
+      }
     }
     if (read !== state.boardReadVersion || revision !== state.canvasRevision) return false;
     if (typeof invalidateSignoff === 'function') invalidateSignoff();
@@ -1122,6 +1172,9 @@
       });
       return null;
     }
+    const candidateSnapshot = o.preExported || null;
+    pendingRestoreExport = null;
+    const prevReadVersion = state.boardReadVersion;
     const readVersion = ++state.boardReadVersion;
     const revision = state.canvasRevision;
     state.lastBoardSyncError = null;
@@ -1159,27 +1212,51 @@
           'info'
         );
       }
-      // Only associate a stable native source with the matching local export.
       const fm = eda.sys_FileManager;
-      const canCapture = edaCtx.documentUuid && edaCtx.projectUuid &&
-        typeof fm.getDocumentSource === 'function' && isLoopbackEndpointUrl(getValidatedBridgeBase());
+      const canReuseSnapshot = Boolean(
+        candidateSnapshot &&
+        !o.forceRefresh &&
+        !o.binding &&
+        candidateSnapshot.docFile &&
+        candidateSnapshot.buffer &&
+        candidateSnapshot.signature &&
+        candidateSnapshot.canvasRevision === revision &&
+        candidateSnapshot.boardReadVersion === prevReadVersion &&
+        sameCanvas(candidateSnapshot.edaCtx, edaCtx) &&
+        readVersion === state.boardReadVersion &&
+        revision === state.canvasRevision &&
+        !state.txRunning
+      );
       let editorSource;
-      if (canCapture) {
-        try { editorSource = await readSourceOnce(fm, edaCtx.documentUuid); } catch (_) { /* export-only host */ }
-        if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
-      }
       let docFile;
-      try {
-        docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
-      } catch (err) {
-        // The host can lose the active document between the probe and export.
-        if (err != null && err.name !== 'TypeError' && !/^TypeError:/.test(String(err))) throw err;
-      }
-      if (!docFile) {
-        if (!o.silent || o.guideIfEmpty) {
-          showNoOpenProjectGuidance(edaCtx, o);
+      let buffer;
+      let signature;
+      if (canReuseSnapshot) {
+        docFile = candidateSnapshot.docFile;
+        buffer = candidateSnapshot.buffer;
+        signature = candidateSnapshot.signature;
+      } else {
+        // Only associate a stable native source with the matching local export.
+        const canCapture = edaCtx.documentUuid && edaCtx.projectUuid &&
+          typeof fm.getDocumentSource === 'function' && isLoopbackEndpointUrl(getValidatedBridgeBase());
+        if (canCapture) {
+          try { editorSource = await readSourceOnce(fm, edaCtx.documentUuid); } catch (_) { /* export-only host */ }
+          if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
         }
-        return null;
+        try {
+          docFile = await eda.sys_FileManager.getDocumentFile(exportBase, undefined, 'epro2');
+        } catch (err) {
+          // The host can lose the active document between the probe and export.
+          if (err != null && err.name !== 'TypeError' && !/^TypeError:/.test(String(err))) throw err;
+        }
+        if (!docFile) {
+          if (!o.silent || o.guideIfEmpty) {
+            showNoOpenProjectGuidance(edaCtx, o);
+          }
+          return null;
+        }
+        buffer = await exportedFileBytes(docFile);
+        signature = await canvasSignature(buffer);
       }
       const rawDocName = (docFile && docFile.name && docFile.name !== 'eprjphys_current.epro2')
         ? String(docFile.name).trim()
@@ -1187,8 +1264,33 @@
       const fname = rawDocName
         ? (/\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i.test(rawDocName) ? rawDocName : rawDocName + '.epro2')
         : (exportBase + '.epro2');
-      const buffer = await exportedFileBytes(docFile);
-      const signature = await canvasSignature(buffer);
+      const canShortCircuit = Boolean(
+        (o.auto || o.keepAnalysis) &&
+        !o.forceRefresh &&
+        !o.binding &&
+        !state.boardDirty &&
+        !state.requireManualBoardRead &&
+        !state.workspaceError &&
+        !state.vcs?.editorPending &&
+        state.boardToken &&
+        signature &&
+        signature === state.canvasSignature &&
+        sameCanvas(edaCtx, state.loadedBoardIdentity)
+      );
+      if (canShortCircuit) {
+        if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning) return null;
+        if (edaCtx.documentUuid && !sameCanvas(edaCtx, await readEdaProjectContext())) return null;
+        if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision || state.txRunning ||
+            state.boardDirty || state.requireManualBoardRead || !state.boardToken ||
+            signature !== state.canvasSignature || !sameCanvas(edaCtx, state.loadedBoardIdentity)) {
+          return null;
+        }
+        return {
+          board_token: state.boardToken,
+          filename: state.filename || fname,
+          reused: true,
+        };
+      }
       if (typeof editorSource === 'string' && editorSource) {
         // Some hosts regenerate metadata in source text on export. Verify via a second
         // export signature that the PCB did not change, and keep the post-export source.
@@ -1257,6 +1359,8 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     if (!hasEda() || state.txRunning || state.autoLoadInFlight || state.vcs?.revisionBusy || state.vcs?.commitBusy ||
         typeof eda.sys_FileManager?.getDocumentFile !== 'function') return null;
+    const preExported = o.preExported || pendingRestoreExport;
+    pendingRestoreExport = null;
     const read = state.boardReadVersion;
     const token = state.boardToken;
     const current = () => read === state.boardReadVersion && token === state.boardToken && !state.txRunning;
@@ -1295,6 +1399,7 @@
         keepAnalysis: Boolean(o.keepAnalysis),
         keepGen: Boolean(o.keepAnalysis),
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true,
+        preExported: preExported || undefined,
       });
     } finally {
       state.autoLoadInFlight = false;

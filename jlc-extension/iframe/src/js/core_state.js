@@ -320,6 +320,7 @@
     loadedDocumentUuid: null,
     loadedBoardIdentity: null,
     canvasSignature: null,
+    lastVerifiedCanvasExport: null,
     canvasRevision: 0,
     boardReadVersion: 0,
     projectUuid: null,

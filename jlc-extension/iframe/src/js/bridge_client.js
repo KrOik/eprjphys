@@ -1742,12 +1742,8 @@
   async function replaySealedBoardUploadOnce(staleToken, signal) {
     if (
       !staleToken ||
-      !state.lastUpload?.sealed ||
       state.requireManualBoardRead ||
-      state.boardDirty ||
-      typeof VaultSecurity === 'undefined' ||
-      typeof VaultSecurity.openUpload !== 'function' ||
-      typeof inspectBoardBase64 !== 'function'
+      state.boardDirty
     ) {
       return null;
     }
@@ -1758,30 +1754,65 @@
       return boardReplayInFlight;
     }
     const origin = getValidatedBridgeBase();
-    if (state.lastUpload.origin !== origin) return null;
+    const canReplaySealed = Boolean(
+      state.lastUpload?.sealed &&
+      state.lastUpload.origin === origin &&
+      typeof VaultSecurity !== 'undefined' &&
+      typeof VaultSecurity.openUpload === 'function' &&
+      typeof inspectBoardBase64 === 'function'
+    );
+    const canFallbackInspect = Boolean(
+      typeof hasEda === 'function' &&
+      hasEda() &&
+      typeof handleReadCurrentPcb === 'function' &&
+      !state.txRunning
+    );
+    if (!canReplaySealed && !canFallbackInspect) {
+      return null;
+    }
     const reqGen = state.bridgeGeneration;
     boardReplayInFlight = (async () => {
-      const recovered = await VaultSecurity.openUpload();
-      if (!recovered || recovered.origin !== origin || reqGen !== state.bridgeGeneration ||
-          state.requireManualBoardRead || state.boardDirty) {
-        return null;
+      if (canReplaySealed) {
+        const recovered = await VaultSecurity.openUpload();
+        if (recovered && recovered.origin === origin && reqGen === state.bridgeGeneration &&
+            !state.requireManualBoardRead && !state.boardDirty) {
+          try {
+            const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+              silent: true,
+              keepAnalysis: true,
+              replayingUpload: true,
+              origin,
+              keepGen: true,
+              sample: recovered.sample,
+              identity: recovered.identity,
+              signal,
+            });
+            if (restored?.board_token && restored.board_token === state.boardToken) {
+              return restored.board_token;
+            }
+          } finally {
+            recovered.base64 = null;
+          }
+        }
       }
-      try {
-        const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+      if (canFallbackInspect && reqGen === state.bridgeGeneration &&
+          !state.requireManualBoardRead && !state.txRunning) {
+        if (staleToken === state.boardToken && typeof markCanvasDirty === 'function') {
+          markCanvasDirty();
+        }
+        const reuploaded = await handleReadCurrentPcb({
+          auto: true,
           silent: true,
+          forceRefresh: true,
           keepAnalysis: true,
-          replayingUpload: true,
-          origin,
           keepGen: true,
-          sample: recovered.sample,
-          identity: recovered.identity,
-          signal,
+          autoAnalyze: false,
         });
-        if (!restored?.board_token || restored.board_token !== state.boardToken) return null;
-        return restored.board_token;
-      } finally {
-        recovered.base64 = null;
+        if (reuploaded?.board_token && reuploaded.board_token === state.boardToken) {
+          return reuploaded.board_token;
+        }
       }
+      return null;
     })().finally(() => {
       boardReplayInFlight = null;
     });
@@ -1793,14 +1824,29 @@
     const cleanPath = path.split('?')[0];
     const task = workspaceTasks[cleanPath.slice('/api/v1/'.length)];
     const normOpts = normalizeBridgeOptions(options);
-    if (!task) return sendBridgeRequest(path, method, bodyObj, normOpts);
+    const usedToken = extractRequestBoardToken(path, bodyObj);
+    if (!task) {
+      try {
+        return await sendBridgeRequest(path, method, bodyObj, normOpts);
+      } catch (err) {
+        if (
+          cleanPath !== '/api/v1/inspect' &&
+          usedToken &&
+          usedToken === state.boardToken &&
+          (err?.error_code === 'BOARD_TOKEN_NOT_FOUND' || err?.error_type === 'BoardTokenNotFoundError') &&
+          typeof markCanvasDirty === 'function'
+        ) {
+          markCanvasDirty();
+        }
+        throw err;
+      }
+    }
     const guard = typeof PerformanceGuard !== 'undefined' ? PerformanceGuard : null;
     const performanceMode = bodyObj?.performance_mode ?? (state.perfModeEnabled ||
       (guard?.prefersPerformance && guard.prefersPerformance(guard.assessLargeProject())));
     let end = typeof EngineController !== 'undefined' && EngineController.trackRequest?.(task, performanceMode);
     let switchRecoveryErr = null;
     let boardReplayNeeded = false;
-    const usedToken = extractRequestBoardToken(path, bodyObj);
     try {
       if (performanceMode && guard) {
         if (bodyObj && method === 'POST') bodyObj = guard.applyPayload({ ...bodyObj }, {
@@ -1902,6 +1948,9 @@
           rewritten.bodyObj,
           Object.assign({}, normOpts, { _retriedBoardReplay: true }),
         );
+      }
+      if (usedToken && usedToken === state.boardToken && typeof markCanvasDirty === 'function') {
+        markCanvasDirty();
       }
     }
     throw Object.assign(new Error('当前板卡缓存已失效，请重新读取 PCB。'), {
