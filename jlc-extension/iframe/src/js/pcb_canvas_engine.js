@@ -143,6 +143,14 @@
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
         this._overlayTexVersion = 0;
+        this._fieldWorker = null;
+        this._overlayPendingKey = null;
+        this._overlayLatestRequestId = 0;
+        this._overlayPendingJob = null;
+        this._overlayRepaintRaf = 0;
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
+        this._syncOverlayOnly = false;
         this._wideMask = null;
         /** @type {HTMLCanvasElement | null} */
         this._hmMaskCanvas = null;
@@ -340,6 +348,9 @@
       }
 
       destroy() {
+        this._disposeFieldWorker();
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
         this.releaseBuffers();
         if (this._interactionUnbinds && this._interactionUnbinds.size > 0) {
           for (const unbind of Array.from(this._interactionUnbinds)) {
@@ -761,6 +772,7 @@
 
       setHeatmapOverlay(overlayOpts) {
         if (!overlayOpts || !overlayOpts.hm) {
+          this._disposeFieldWorker();
           this._releaseOverlayBuffers();
           this.overlay.hm = null;
           this.overlay.net = '';
@@ -788,6 +800,10 @@
         ].join('|');
         if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr
             || overlayOpts.colorRamp !== this.overlay.colorRamp) {
+          if (this._fieldWorker) this._fieldWorker.cancel();
+          this._overlayPendingKey = null;
+          this._overlayPendingJob = null;
+          this._overlayLatestRequestId += 1;
           this.overlay.offscreen = null;
           this.overlay.cacheKey = key;
         }
@@ -822,6 +838,13 @@
 
       setOverlayOpacity(opacity) {
         this.overlay.opacity = Math.max(0.05, Math.min(1.0, finiteOr(opacity, 0.58)));
+        return this;
+      }
+
+      dispose() {
+        this._disposeFieldWorker();
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
         return this;
       }
 
@@ -1653,6 +1676,8 @@
 
       render(canvasOrTarget, opts) {
         const o = opts || {};
+        this._lastRenderTarget = canvasOrTarget || null;
+        this._lastRenderOpts = opts || null;
         if (this._motion && (!this.overlay.hm || this._motion.previousElementSibling !== canvasOrTarget)) {
           this._motion.remove();
         }
@@ -2093,6 +2118,7 @@
     // active-layer rules, reference labels and net highlighting.
     Engine.snapshot = function snapshot({ scene, layer, refs = [], nets = [], bbox }) {
       const engine = Engine.create();
+      engine._syncOverlayOnly = true;
       /** @type {HTMLCanvasElement | null} */
       let canvas = null;
       try {

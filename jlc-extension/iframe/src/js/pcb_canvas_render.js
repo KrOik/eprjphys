@@ -23,13 +23,22 @@
     const _fld = (typeof PcbCanvasField !== 'undefined')
       ? PcbCanvasField
       : _loadSibling('pcb_canvas_field.js', 'PcbCanvasField');
+    /** @type {typeof PcbCanvasFieldWorker | null} */
+    const _wrk = (typeof PcbCanvasFieldWorker !== 'undefined')
+      ? PcbCanvasFieldWorker
+      : _loadSibling('pcb_canvas_field_worker.js', 'PcbCanvasFieldWorker');
 
     const SUBSTRATE_STYLE = _pal.SUBSTRATE_STYLE;
     const PHYSICS_SCALAR_MODES = _pal.PHYSICS_SCALAR_MODES;
     const MAX_GRID_LINES = _pal.MAX_GRID_LINES;
     const samplePhysicsHeatRamp = _pal.samplePhysicsHeatRamp;
     const finiteOr = _pal.finiteOr;
+    const computeTextureDimensions = _fld.computeTextureDimensions;
+    const buildColorLut = _fld.buildColorLut;
     const fieldTexture = _fld.fieldTexture;
+    const contourCacheKey = _fld.contourCacheKey;
+    const getCachedContourSegmentsIfPresent = _fld.getCachedContourSegmentsIfPresent;
+    const putCachedContourSegments = _fld.putCachedContourSegments;
     const drawContours = _fld.drawContours;
 
     // Uniform 2D spatial grid built lazily per layer bucket on dense boards
@@ -435,6 +444,114 @@
         );
       },
 
+      _cancelOverlayRepaint() {
+        if (this._overlayRepaintRaf) {
+          if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this._overlayRepaintRaf);
+          } else {
+            clearTimeout(this._overlayRepaintRaf);
+          }
+          this._overlayRepaintRaf = 0;
+        }
+      },
+
+      _scheduleOverlayRepaint() {
+        if (this._overlayRepaintRaf) return;
+        const target = this._lastRenderTarget;
+        const opts = this._lastRenderOpts;
+        if (!target) return;
+        const run = () => {
+          this._overlayRepaintRaf = 0;
+          const curTarget = this._lastRenderTarget;
+          if (!curTarget) return;
+          if (typeof curTarget.isConnected === 'boolean' && !curTarget.isConnected) return;
+          this.render(curTarget, this._lastRenderOpts || opts);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          this._overlayRepaintRaf = requestAnimationFrame(run);
+        } else {
+          this._overlayRepaintRaf = /** @type {any} */ (setTimeout(run, 0));
+        }
+      },
+
+      _disposeFieldWorker() {
+        this._cancelOverlayRepaint();
+        if (this._fieldWorker) {
+          this._fieldWorker.dispose();
+          this._fieldWorker = null;
+        }
+        this._overlayPendingKey = null;
+        this._overlayPendingJob = null;
+        this._overlayLatestRequestId += 1;
+      },
+
+      _ensureFieldWorker() {
+        if (!_wrk || typeof _wrk.createClient !== 'function') return null;
+        if (!this._fieldWorker) {
+          this._fieldWorker = _wrk.createClient({
+            onResult: (res) => this._commitWorkerFieldResult(res),
+            onFallback: (meta) => this._handleWorkerFallback(meta),
+          });
+        }
+        return this._fieldWorker;
+      },
+
+      _handleWorkerFallback(meta) {
+        this._overlayPendingKey = null;
+        this._overlayPendingJob = null;
+        const ov = this.overlay;
+        if (!meta || !ov || !ov.hm || !ov.fieldArr) return;
+        if (ov.hm !== meta.hm || ov.cacheKey !== meta.cacheKey) return;
+        this._buildOverlayOffscreenSync(meta.targetCap, meta.ramp);
+        this._scheduleOverlayRepaint();
+      },
+
+      _commitWorkerFieldResult(res) {
+        if (!res || res.requestId !== this._overlayLatestRequestId) return;
+        const meta = res.meta;
+        const ov = this.overlay;
+        if (!meta || !ov || !ov.hm || !ov.fieldArr) return;
+        if (ov.hm !== meta.hm || ov.cacheKey !== meta.cacheKey) return;
+        if (res.pixels && typeof document !== 'undefined') {
+          const off = this._texture || document.createElement('canvas');
+          if (off.width !== res.outW) off.width = res.outW;
+          if (off.height !== res.outH) off.height = res.outH;
+          const ctx = off.getContext('2d');
+          if (ctx) {
+            const ImageDataCtor = typeof window !== 'undefined' ? window.ImageData : undefined;
+            let img;
+            if (typeof ImageDataCtor === 'function') {
+              img = new ImageDataCtor(res.pixels, res.outW, res.outH);
+            } else {
+              img = ctx.createImageData(res.outW, res.outH);
+              img.data.set(res.pixels);
+            }
+            ctx.putImageData(img, 0, 0);
+          }
+          ov.offscreen = off;
+          this._texture = off;
+          this._overlayTexCap = meta.targetCap;
+        }
+        if (res.contours && meta.contourKey) {
+          putCachedContourSegments(meta.contourKey, res.contours);
+        }
+        this._overlayTexVersion += 1;
+        this._overlayPendingKey = null;
+        this._overlayPendingJob = null;
+        this._scheduleOverlayRepaint();
+      },
+
+      _buildOverlayOffscreenSync(targetCap, ramp) {
+        const ov = this.overlay;
+        if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
+        ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
+          !this.scene.gridOnly, this._texture, targetCap);
+        this._texture = ov.offscreen;
+        this._overlayTexCap = targetCap;
+        this._overlayTexVersion += 1;
+        return ov.offscreen;
+      },
+
       _buildOverlayOffscreen() {
         const ov = this.overlay;
         if (!ov.hm || !ov.hm.nx || !ov.hm.ny || !ov.fieldArr || typeof document === 'undefined') return null;
@@ -443,16 +560,75 @@
         const targetCap = ov.hm.scrubbing
           ? 320
           : (isStreaming ? Math.min(lodCap, 512) : Math.min(lodCap, 768));
-        if (!ov.offscreen || this._overlayTexCap !== targetCap) {
-          const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
-          const ramp = usePhysicsRamp
-            ? samplePhysicsHeatRamp
-            : (ov.colorRamp || samplePhysicsHeatRamp);
-          ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
-            !this.scene.gridOnly, this._texture, targetCap);
-          this._texture = ov.offscreen;
-          this._overlayTexCap = targetCap;
-          this._overlayTexVersion += 1;
+        const needTex = !ov.offscreen || this._overlayTexCap !== targetCap;
+        const wantContours = Boolean(ov.contours && ov.vmax > ov.vmin);
+        const cachedContours = wantContours
+          ? getCachedContourSegmentsIfPresent(ov.hm, ov.fieldArr, ov.vmin, ov.vmax)
+          : null;
+        const needContours = Boolean(wantContours && !cachedContours);
+        if (!needTex && !needContours) {
+          return ov.offscreen;
+        }
+        const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
+        const ramp = usePhysicsRamp
+          ? samplePhysicsHeatRamp
+          : (ov.colorRamp || samplePhysicsHeatRamp);
+
+        const client = this._syncOverlayOnly ? null : this._ensureFieldWorker();
+        if (!client || !client.isAvailable()) {
+          if (needTex) {
+            return this._buildOverlayOffscreenSync(targetCap, ramp);
+          }
+          return ov.offscreen;
+        }
+
+        const contourKey = wantContours ? contourCacheKey(ov.hm, ov.fieldArr, ov.vmin, ov.vmax) : '';
+        const vectorMask = !this.scene.gridOnly;
+        const jobKey = [
+          ov.cacheKey,
+          targetCap,
+          needTex ? '1' : '0',
+          needContours ? contourKey : '',
+          vectorMask ? '1' : '0',
+        ].join('|');
+
+        if (this._overlayPendingKey !== jobKey) {
+          const dims = computeTextureDimensions(ov.hm, targetCap);
+          const valuesCopy = _wrk.copyScalarGrid(ov.fieldArr, ov.hm.nx * ov.hm.ny);
+          const lut = needTex ? buildColorLut(ramp) : null;
+          const meta = {
+            hm: ov.hm,
+            cacheKey: ov.cacheKey,
+            targetCap,
+            ramp,
+            contourKey,
+          };
+          const submitted = client.submit({
+            values: valuesCopy,
+            nx: ov.hm.nx,
+            ny: ov.hm.ny,
+            outW: dims.outW,
+            outH: dims.outH,
+            min: ov.vmin,
+            max: ov.vmax,
+            logScale: Boolean(ov.hm.logScale),
+            vectorMask,
+            lut,
+            wantTexture: needTex,
+            wantContours: needContours,
+            meta,
+          });
+          if (submitted.fallback) {
+            this._overlayPendingKey = null;
+            this._overlayPendingJob = null;
+            if (needTex) {
+              return this._buildOverlayOffscreenSync(targetCap, ramp);
+            }
+            return ov.offscreen;
+          }
+          this._overlayPendingKey = jobKey;
+          this._overlayLatestRequestId = submitted.requestId;
+          this._overlayPendingJob = meta;
         }
         return ov.offscreen;
       },
@@ -1127,8 +1303,14 @@
           field.globalAlpha = fieldAlpha;
           field.drawImage(off, x, bottom - h, w, h);
           if (ov.contours) {
-            field.globalAlpha = 0.88;
-            drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+            const contoursPending = Boolean(
+              this._overlayPendingKey
+              && !getCachedContourSegmentsIfPresent(hm, ov.fieldArr, ov.vmin, ov.vmax)
+            );
+            if (!contoursPending) {
+              field.globalAlpha = 0.88;
+              drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+            }
           }
           field.restore();
 
@@ -1167,7 +1349,15 @@
         field.clip();
         field.imageSmoothingEnabled = true;
         field.drawImage(off, x, bottom - h, w, h);
-        if (ov.contours) drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+        if (ov.contours) {
+          const contoursPending = Boolean(
+            this._overlayPendingKey
+            && !getCachedContourSegmentsIfPresent(hm, ov.fieldArr, ov.vmin, ov.vmax)
+          );
+          if (!contoursPending) {
+            drawContours(field, hm, ov.fieldArr, ov.vmin, ov.vmax, x, bottom, w, h);
+          }
+        }
         if (mask) {
           field.globalCompositeOperation = 'destination-in';
           if (mask.rect) {

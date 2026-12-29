@@ -516,8 +516,8 @@ assert.equal(fields.getFieldPalette().paper[0], 'dark--field-paper-top');
 assert.equal(Engine.sampleScalar([0,1,2,3],2,2,0.25,0.75),1.75);
 assert.equal(Engine.sampleScalar([0,null,2,4],2,2,0.5,0.5),2);
 assert(Number.isNaN(Engine.sampleScalar([null,NaN,null,null],2,2,0,0)));
-assert.deepEqual(Engine.isoSegments([0,2,0,2],2,2,1),[0.5,0,0.5,1]);
-assert.deepEqual(Engine.isoSegments([0,null,0,2],2,2,1),[]);
+assert.deepEqual(Array.from(Engine.isoSegments([0,2,0,2],2,2,1)),[0.5,0,0.5,1]);
+assert.deepEqual(Array.from(Engine.isoSegments([0,null,0,2],2,2,1)),[]);
 assert.equal(Engine.isoSegments([2,-1,-1,2],2,2,0).length,8);
 const pack = data => Buffer.from(Float32Array.from(data).buffer).toString('base64');
 const frame = (v,x,y) => ({
