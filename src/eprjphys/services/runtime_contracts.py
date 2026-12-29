@@ -67,6 +67,7 @@ class ToolCallContextProtocol(Protocol):
     request_context: Any
     _loop_token: Any
     schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None
+    deadline_monotonic: float | None
 
     @property
     def is_cancelled(self) -> bool: ...
@@ -139,6 +140,7 @@ class DefaultToolCallContext:
     request_context: Any = None
     _loop_token: Any = None
     schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None = None
+    deadline_monotonic: float | None = None
 
     @property
     def is_cancelled(self) -> bool:
@@ -169,8 +171,34 @@ def _default_bind_scope(
     _runtime: Any,
     _meta: Any,
     _step_args: Mapping[str, Any],
+    tool_name: str = "",
 ) -> AbstractContextManager[None]:
+    del tool_name
     return contextlib.nullcontext()
+
+
+def _default_execute_step(
+    *,
+    runtime: Any,
+    tool_name: str,
+    meta: Any,
+    step_args: Mapping[str, Any],
+    inner_ctx: Any,
+    outer_call_ctx: Any,
+    bound_fn: Callable[[], Any],
+    is_async: bool,
+) -> Any:
+    del runtime, tool_name, meta, step_args, outer_call_ctx
+    if inner_ctx.cancel_event.is_set():
+        raise RuntimeError("CANCELLED")
+    if is_async:
+        import anyio
+        import anyio.from_thread
+
+        if inner_ctx._loop_token is not None:
+            return anyio.from_thread.run(bound_fn, token=inner_ctx._loop_token)
+        return anyio.run(bound_fn)
+    return bound_fn()
 
 
 def _default_cache_board_metadata(_runtime: Any, _payload: dict[str, Any]) -> None:
@@ -242,9 +270,7 @@ def _default_map_exception(
 class MacroExecutionHooks:
     """Injectable transport callbacks for `macro_service` step execution."""
 
-    bind_routing_and_bridge_scope: Callable[
-        [Any, Any, Mapping[str, Any]], AbstractContextManager[Any]
-    ] = _default_bind_scope
+    bind_routing_and_bridge_scope: Callable[..., AbstractContextManager[Any]] = _default_bind_scope
     maybe_cache_board_metadata: Callable[[Any, dict[str, Any]], None] = (
         _default_cache_board_metadata
     )
@@ -252,6 +278,7 @@ class MacroExecutionHooks:
     map_exception_to_error_payload: Callable[..., dict[str, Any]] = _default_map_exception
     create_call_context: Callable[..., Any] = DefaultToolCallContext
     create_default_runtime: Callable[[], Any] = DefaultRuntimeContext
+    execute_step: Callable[..., Any] = _default_execute_step
 
 
 def _default_get_current_call_context() -> Any:

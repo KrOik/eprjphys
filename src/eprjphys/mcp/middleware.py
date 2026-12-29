@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 import anyio
@@ -98,6 +98,8 @@ class ToolCallContext:
     request_context: Any = None
     _loop_token: Any = None
     schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None = None
+    deadline_monotonic: float | None = None
+    _active_step_job_id: str | None = None
 
     @property
     def is_cancelled(self) -> bool:
@@ -337,15 +339,7 @@ def _maybe_cache_board_metadata(runtime: McpRuntimeContext, payload: Mapping[str
     if not board_ref:
         return
     board_summary = payload.get("board_summary")
-    if isinstance(board_summary, Mapping):
-        summary_dict = dict(board_summary)
-    elif "stackup" in payload or "counts" in payload or "layers" in payload:
-        summary_dict = _extract_compact_preview(payload)
-        for key in ("counts", "stackup", "layers"):
-            if key in payload and isinstance(payload[key], (Mapping, list)):
-                summary_dict[key] = payload[key]
-    else:
-        summary_dict = {}
+    summary_dict = dict(board_summary) if isinstance(board_summary, Mapping) else {}
 
     nets_map: dict[str, Mapping[str, Any]] | None = None
     raw_nets = payload.get("nets_by_name")
@@ -354,7 +348,12 @@ def _maybe_cache_board_metadata(runtime: McpRuntimeContext, payload: Mapping[str
 
     if summary_dict or nets_map:
         with contextlib.suppress(Exception):
-            runtime.artifacts.put_board_snapshot(board_ref, summary_dict, nets=nets_map)
+            runtime.artifacts.put_board_snapshot(
+                board_ref,
+                summary_dict,
+                nets=nets_map,
+                overwrite_summary=False,
+            )
 
 
 _FALLBACK_WRITE_RECEIPT_TOOLS: frozenset[str] = frozenset(
@@ -626,6 +625,48 @@ def apply_payload_budget_guardrail(
     )
 
 
+def _redact_pii_value(
+    value: Any,
+    *,
+    max_depth: int = 8,
+) -> Any:
+    """Recursively redact PII in error detail payloads without mutating inputs."""
+    seen: set[int] = set()
+
+    def _redact(current: Any, depth: int) -> Any:
+        if current is None or isinstance(current, (bool, int, float)):
+            return current
+        if isinstance(current, PurePath):
+            return "<redacted_path>"
+        if isinstance(current, str):
+            return redact_pii(current)
+        if isinstance(current, (Mapping, list, tuple, set, frozenset)):
+            if depth >= max_depth:
+                return "<truncated>"
+            obj_id = id(current)
+            if obj_id in seen:
+                return "<cyclic>"
+            seen.add(obj_id)
+            try:
+                if isinstance(current, Mapping):
+                    redacted_map: dict[str, Any] = {}
+                    for raw_key, item_val in current.items():
+                        if isinstance(raw_key, PurePath):
+                            safe_key = "<redacted_path>"
+                        elif isinstance(raw_key, str):
+                            safe_key = redact_pii(raw_key)
+                        else:
+                            safe_key = redact_pii(str(raw_key))
+                        redacted_map[safe_key] = _redact(item_val, depth + 1)
+                    return redacted_map
+                return [_redact(item, depth + 1) for item in current]
+            finally:
+                seen.discard(obj_id)
+        return redact_pii(str(current))
+
+    return _redact(value, 0)
+
+
 def map_exception_to_error_result(
     exc: BaseException,
     *,
@@ -825,11 +866,12 @@ def map_exception_to_error_result(
                     hints.append(patch_hint)
 
     safe_message = redact_pii(message) if message else type(exc).__name__
+    safe_hints = [redact_pii(str(hint)) for hint in hints]
     error_payload: dict[str, Any] = {
         "ok": False,
         "error_code": error_code,
         "message": safe_message,
-        "recovery_hints": hints,
+        "recovery_hints": safe_hints,
         "correlation_id": correlation_id,
         "retry_safe": retry_safe,
     }
@@ -840,7 +882,7 @@ def map_exception_to_error_result(
     if executed_flag is not None:
         error_payload["executed"] = executed_flag
     if details:
-        error_payload["details"] = details
+        error_payload["details"] = _redact_pii_value(details)
 
     serialized = json.dumps(error_payload, ensure_ascii=False, separators=(",", ":"), default=str)
     result = types.CallToolResult(
@@ -872,6 +914,111 @@ async def _await_review_peer(bridge: Any, arguments: Mapping[str, Any]) -> None:
                 if document and row.get("document_uuid") not in (None, "", document):
                     return
             await anyio.sleep(0.1)
+
+
+_ORCHESTRATOR_TOOLS: frozenset[str] = frozenset(
+    {
+        "eprjphys_plan_run",
+        "eprjphys_plan_resume",
+    }
+)
+
+
+def _run_in_scheduler_lane(
+    *,
+    scheduler: Any,
+    owner: str,
+    tool_name: str,
+    meta: ToolExecutionMeta,
+    args_dict: Mapping[str, Any],
+    call_ctx: ToolCallContext,
+    bound_fn: Callable[[], Any],
+    is_async: bool,
+    job_id: str,
+    timeout_s: float | None = None,
+) -> Any:
+    """Run `bound_fn` synchronously through `scheduler` with `CURRENT_TOOL_CALL_CTX` bound.
+
+    Shared by `execute_tool_pipeline` and per-step plan execution so live
+    `eprjphys_workbench_sync` steps defer the write barrier to `commit_mirror`.
+    """
+    ctx_token = CURRENT_TOOL_CALL_CTX.set(call_ctx)
+    timed_out = threading.Event()
+    timer: threading.Timer | None = None
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        if scheduler is not None:
+            with contextlib.suppress(Exception):
+                scheduler.cancel(owner, job_id=job_id, force=True, check_vault=False)
+        if meta.lane == "write" or (
+            call_ctx.deadline_monotonic is not None
+            and time.monotonic() >= call_ctx.deadline_monotonic
+        ):
+            call_ctx.cancel_event.set()
+
+    try:
+        if not is_async and timeout_s is not None and timeout_s > 0:
+            timer = threading.Timer(timeout_s, _on_timeout)
+            timer.daemon = True
+            timer.start()
+
+        def _invoke_bound() -> Any:
+            if not is_async:
+                return bound_fn()
+
+            async def _run_async() -> Any:
+                inner_token = CURRENT_TOOL_CALL_CTX.set(call_ctx)
+                try:
+                    if timeout_s is not None:
+                        with anyio.fail_after(timeout_s):
+                            return await bound_fn()
+                    return await bound_fn()
+                finally:
+                    CURRENT_TOOL_CALL_CTX.reset(inner_token)
+
+            if call_ctx._loop_token is not None:
+                return anyio.from_thread.run(_run_async, token=call_ctx._loop_token)
+            return anyio.run(_run_async)
+
+        if scheduler is not None:
+            def dispatch(fn: Callable[[], Any]) -> Any:
+                return scheduler.run(
+                    owner,
+                    tool_name,
+                    fn,
+                    meta.lane,
+                    job_id=job_id,
+                    cancel_event=call_ctx.cancel_event,
+                )
+
+            # A live mirror waits for the host's /inspect parse job.
+            # Holding the write barrier here would block that very job.
+            if (
+                not is_async
+                and tool_name == "eprjphys_workbench_sync"
+                and meta.needs_live_eda(args_dict)
+            ):
+                call_ctx.schedule_mirror_commit = dispatch
+                result = _invoke_bound()
+            else:
+                result = dispatch(_invoke_bound)
+        else:
+            result = _invoke_bound()
+
+        if timed_out.is_set():
+            raise TimeoutError(f"Tool {tool_name!r} exceeded timeout of {timeout_s:.2f}s.")
+        return result
+    except JobRejectedError:
+        if timed_out.is_set():
+            raise TimeoutError(
+                f"Tool {tool_name!r} exceeded timeout of {timeout_s:.2f}s."
+            ) from None
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+        CURRENT_TOOL_CALL_CTX.reset(ctx_token)
 
 
 async def execute_tool_pipeline(
@@ -907,6 +1054,7 @@ async def execute_tool_pipeline(
         cancel_event=cancel_event,
         request_context=request_ctx,
         _loop_token=loop_token,
+        deadline_monotonic=time.monotonic() + meta.timeout_s,
     )
 
     corr_token = CORRELATION_ID_VAR.set(correlation_id)
@@ -934,55 +1082,25 @@ async def execute_tool_pipeline(
             await _await_review_peer(bridge, args_dict)
         with _bind_routing_and_bridge_scope(runtime, meta, args_dict, tool_name):
             # Layer 4: timeout scope + scheduler lane dispatch + worker thread offload.
+            outer_scheduler = None if tool_name in _ORCHESTRATOR_TOOLS else scheduler
             try:
                 with anyio.fail_after(meta.timeout_s):
                     execution_started = True
-                    if is_async:
-                        if scheduler is not None and loop_token is not None:
-
-                            def _run_async_in_scheduler() -> Any:
-                                return scheduler.run(
-                                    owner,
-                                    tool_name,
-                                    lambda: anyio.from_thread.run(bound_fn, token=loop_token),
-                                    meta.lane,
-                                    job_id=job_id,
-                                    cancel_event=cancel_event,
-                                )
-
-                            raw_output = await anyio.to_thread.run_sync(
-                                _run_async_in_scheduler,
-                                abandon_on_cancel=True,
-                            )
-                        else:
-                            raw_output = await bound_fn()
+                    if is_async and (outer_scheduler is None or loop_token is None):
+                        raw_output = await bound_fn()
                     else:
-
-                        def _run_sync_in_scheduler() -> Any:
-                            if scheduler is not None:
-                                def dispatch(fn: Callable[[], Any]) -> Any:
-                                    return scheduler.run(
-                                        owner,
-                                        tool_name,
-                                        fn,
-                                        meta.lane,
-                                        job_id=job_id,
-                                        cancel_event=cancel_event,
-                                    )
-
-                                # A live mirror waits for the host's /inspect parse job.
-                                # Holding the write barrier here would block that very job.
-                                if (
-                                    tool_name == "eprjphys_workbench_sync"
-                                    and meta.needs_live_eda(args_dict)
-                                ):
-                                    call_ctx.schedule_mirror_commit = dispatch
-                                else:
-                                    return dispatch(bound_fn)
-                            return bound_fn()
-
                         raw_output = await anyio.to_thread.run_sync(
-                            _run_sync_in_scheduler,
+                            lambda: _run_in_scheduler_lane(
+                                scheduler=outer_scheduler,
+                                owner=owner,
+                                tool_name=tool_name,
+                                meta=meta,
+                                args_dict=args_dict,
+                                call_ctx=call_ctx,
+                                bound_fn=bound_fn,
+                                is_async=is_async,
+                                job_id=job_id,
+                            ),
                             abandon_on_cancel=True,
                         )
             except (TimeoutError, cancelled_exc_cls):
@@ -990,6 +1108,13 @@ async def execute_tool_pipeline(
                 if scheduler is not None:
                     with contextlib.suppress(Exception):
                         scheduler.cancel(owner, job_id=job_id, force=True, check_vault=False)
+                        if call_ctx._active_step_job_id:
+                            scheduler.cancel(
+                                owner,
+                                job_id=call_ctx._active_step_job_id,
+                                force=True,
+                                check_vault=False,
+                            )
                 raise
 
         # Layer 5: payload budget guardrail (>24,000 characters -> ArtifactResourceStore spill).
@@ -1094,6 +1219,67 @@ def _map_exception_to_error_payload(
     return dict(err_result.structured_content or {"ok": False, "error": str(exc)})
 
 
+def _execute_macro_step(
+    *,
+    runtime: McpRuntimeContext,
+    tool_name: str,
+    meta: ToolExecutionMeta,
+    step_args: Mapping[str, Any],
+    inner_ctx: ToolCallContext,
+    outer_call_ctx: ToolCallContext | None,
+    bound_fn: Callable[[], Any],
+    is_async: bool,
+) -> Any:
+    """Execute a single plan step through per-step scheduler lane dispatch and cancellation."""
+    if inner_ctx.cancel_event.is_set():
+        raise JobRejectedError("CANCELLED")
+
+    base_timeout_s = float(getattr(meta, "timeout_s", 180.0))
+    outer_deadline = (
+        getattr(outer_call_ctx, "deadline_monotonic", None)
+        if outer_call_ctx is not None
+        else None
+    )
+    if outer_deadline is not None:
+        remaining_s = outer_deadline - time.monotonic()
+        if remaining_s <= 0:
+            inner_ctx.cancel_event.set()
+            raise TimeoutError(f"Plan timeout budget exhausted before step {tool_name!r}.")
+        step_timeout_s = min(base_timeout_s, remaining_s)
+    else:
+        step_timeout_s = base_timeout_s
+
+    inner_ctx.deadline_monotonic = time.monotonic() + step_timeout_s
+    bridge = getattr(runtime, "bridge_server", None)
+    scheduler = getattr(bridge, "scheduler", None) if bridge is not None else None
+    step_job_id = f"mcp_{inner_ctx.correlation_id}_{secrets.token_hex(4)}"
+    owner = inner_ctx.session_id or "MCP"
+
+    prev_step_job_id = (
+        getattr(outer_call_ctx, "_active_step_job_id", None)
+        if outer_call_ctx is not None
+        else None
+    )
+    if outer_call_ctx is not None and hasattr(outer_call_ctx, "_active_step_job_id"):
+        outer_call_ctx._active_step_job_id = step_job_id
+    try:
+        return _run_in_scheduler_lane(
+            scheduler=scheduler,
+            owner=owner,
+            tool_name=tool_name,
+            meta=meta,
+            args_dict=step_args,
+            call_ctx=inner_ctx,
+            bound_fn=bound_fn,
+            is_async=is_async,
+            job_id=step_job_id,
+            timeout_s=step_timeout_s,
+        )
+    finally:
+        if outer_call_ctx is not None and hasattr(outer_call_ctx, "_active_step_job_id"):
+            outer_call_ctx._active_step_job_id = prev_step_job_id
+
+
 def build_mcp_macro_execution_hooks() -> MacroExecutionHooks:
     """Build `MacroExecutionHooks` wired to the live MCP middleware and context."""
     return MacroExecutionHooks(
@@ -1103,6 +1289,7 @@ def build_mcp_macro_execution_hooks() -> MacroExecutionHooks:
         map_exception_to_error_payload=_map_exception_to_error_payload,
         create_call_context=ToolCallContext,
         create_default_runtime=McpRuntimeContext,
+        execute_step=_execute_macro_step,
     )
 
 
