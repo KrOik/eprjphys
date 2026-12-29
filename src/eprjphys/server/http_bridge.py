@@ -259,7 +259,6 @@ from eprjphys.server.bridge.analysis import (
     _parse_device_powers_from_req,
     _parse_optional_float_map,
     _provenance_source,
-    _scan_rails_compat,
     _screening_context,
     _screening_limits,
     _working_revision,
@@ -518,7 +517,6 @@ from eprjphys.server.ota_scheduler import (
     OtaAutoUpdateScheduler,
 )
 from eprjphys.server.progressive_jobs import (
-    HAS_PROGRESSIVE_CORE,
     ProgressiveJob,
     ProgressiveJobRegistry,
     job_stages,

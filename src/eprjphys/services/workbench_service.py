@@ -35,7 +35,7 @@ from eprjphys.services.vcs_service import (
     run_vcs_status,
 )
 from eprjphys.vcs.archive import read_board_bytes
-from eprjphys.vcs.lifecycle import capture_source, editor_source, workspace_lock
+from eprjphys.vcs.lifecycle import capture_source, editor_source, workspace_lock_for
 from eprjphys.vcs.manifest import default_manifest, load_manifest, validate_manifest
 from eprjphys.vcs.savepoint import savepoint
 from eprjphys.vcs.store import HardwareRepo
@@ -431,7 +431,12 @@ def run_workbench_mirror(
             project_uuid=reply.get("project_uuid"),
             document_uuid=reply.get("document_uuid"),
         )
-        with workspace_lock:
+        if not entry.managed_workspace_root:
+            raise McpToolError(
+                str(entry.workspace_error or "No managed workspace available for this board."),
+                error_code="WORKSPACE_UNAVAILABLE",
+            )
+        with workspace_lock_for(entry.managed_workspace_root):
             result = {"ok": True, **_resolve_directory_payload(runtime, entry)}
             if reply.get("document_source"):
                 from eprjphys.server.http_bridge import _canonical_upload_digest

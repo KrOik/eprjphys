@@ -551,3 +551,85 @@ def rasterize_ownership(
     for a in (primary, extra_cells, extra_nets):
         a.setflags(write=False)
     return CopperOwnership(primary, extra_cells, extra_nets)
+
+
+def polygon_cell_areas(
+    copper: BaseGeometry,
+    x0: float,
+    y0: float,
+    dx: float,
+    dy: float,
+    ny: int,
+    nx: int,
+    *,
+    perimeter_mm: np.ndarray | None = None,
+) -> np.ndarray:
+    """Integrate polygon coverage in grid units using Green's theorem.
+
+    Each directed edge contributes -integral(y dx) for a CCW exterior. Split at
+    grid lines so the integral is a trapezoid in one cell plus a constant strip
+    in every row below it. One reverse prefix sum accumulates those strips.
+    This avoids a GEOS intersection per cell and preserves sub-pitch features.
+    """
+    area = np.zeros((ny, nx), dtype=np.float64)
+    if copper.is_empty or not nx or not ny:
+        return area
+    rings, parents = shapely.get_rings(shapely.get_parts(copper), return_index=True)
+    if not len(rings):
+        return area
+    exterior = np.r_[True, parents[1:] != parents[:-1]]
+    sign = np.where(shapely.is_ccw(rings) == exterior, 1.0, -1.0)
+    points, ids = shapely.get_coordinates(rings, return_index=True)
+    points[:, 0] = (points[:, 0] - x0) / dx
+    points[:, 1] = (points[:, 1] - y0) / dy
+    # Vertical edges contribute only when integrating sidewall length.
+    same_ring = ids[1:] == ids[:-1]
+    if perimeter_mm is None:
+        same_ring &= points[1:, 0] != points[:-1, 0]
+    edges = np.flatnonzero(same_ring)
+    strips = np.zeros_like(area)
+    for start in range(0, len(edges), 65536):
+        check_solver_cancelled()
+        e = edges[start : start + 65536]
+        p = points[e]
+        q = points[e + 1]
+        delta = q - p
+        sources = [np.arange(len(e))]
+        params = [np.zeros(len(e))]
+        for axis, limit in enumerate((nx, ny)):
+            lo = np.minimum(p[:, axis], q[:, axis])
+            hi = np.maximum(p[:, axis], q[:, axis])
+            first = np.clip(np.floor(lo) + 1, 0, limit + 1).astype(np.intp)
+            stop = np.clip(np.ceil(hi), 0, limit + 1).astype(np.intp)
+            count = np.maximum(stop - first, 0)
+            idx = np.repeat(sources[0], count)
+            line = first[idx] + np.arange(len(idx)) - (np.cumsum(count) - count)[idx]
+            sources.append(idx)
+            params.append((line - p[idx, axis]) / delta[idx, axis])
+        source, t = np.concatenate(sources), np.concatenate(params)
+        order = np.lexsort((t, source))
+        source, t = source[order], t[order]
+        end = np.r_[t[1:], 1.0]
+        end[:-1][source[:-1] != source[1:]] = 1.0
+        mid = p[source] + (0.5 * (t + end))[:, None] * delta[source]
+        if perimeter_mm is not None:
+            # A segment lying on a grid line belongs to the material on
+            # the inner side. Exterior and hole rings have opposite normals.
+            vec = delta[source]
+            orientation = sign[ids[e[source]]]
+            length = (end - t) * np.hypot(dx * vec[:, 0], dy * vec[:, 1])
+            c = np.floor(mid[:, 0] - 1e-9 * orientation * np.sign(vec[:, 1])).astype(np.intp)
+            r = np.floor(mid[:, 1] + 1e-9 * orientation * np.sign(vec[:, 0])).astype(np.intp)
+            keep = (r >= 0) & (r < ny) & (c >= 0) & (c < nx)
+            np.add.at(perimeter_mm, (r[keep], c[keep]), length[keep])
+        inside = (mid[:, 0] >= 0) & (mid[:, 0] < nx) & (mid[:, 1] > 0)
+        col = mid[inside, 0].astype(np.intp)
+        height = np.minimum(mid[inside, 1], ny)
+        row = np.ceil(height).astype(np.intp) - 1
+        width = ((t - end) * delta[source, 0] * sign[ids[e[source]]])[inside]
+        np.add.at(area, (row, col), width * (height - row))
+        above = row > 0
+        np.add.at(strips, (row[above] - 1, col[above]), width[above])
+    np.cumsum(strips[::-1], axis=0, out=strips[::-1])
+    area += strips
+    return np.clip(area, 0.0, 1.0, out=area)

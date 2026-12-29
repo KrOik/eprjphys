@@ -10,6 +10,7 @@ from functools import partial
 
 from eprjphys.core.ir import BoardGeometry, Pad
 from eprjphys.core.net_classification import require_assigned_net
+from eprjphys.core.pcb_geometry import pad_copper_polygon
 
 from .dc_ir_25d import CachedDCIRModel, TerminalSpec
 from .dc_types import ContactCalibration
@@ -30,7 +31,6 @@ from .pad_probes import (
     label,
     number,
 )
-from .padcheck_2d import pad_copper_polygon
 
 # Suppress round-off in reported differences between independent solves, at the
 # residual scale used by the iterative solver. This is not a mesh error bound.

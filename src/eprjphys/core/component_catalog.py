@@ -370,15 +370,6 @@ def _should_reject_by_ref_class(
     )
 
 
-def _should_reject_by_refdes(
-    refdes: str,
-    entry: dict[str, Any],
-    matched_text: str,
-    match_field: str,
-) -> bool:
-    return _should_reject_by_ref_class(_refdes_class(refdes), entry, matched_text, match_field)
-
-
 def _confidence_for(match_field: str, is_exact_alias: bool, is_datasheet_verified: bool) -> str:
     if match_field in {"mpn", "attr_mpn", "value", "name"}:
         if is_datasheet_verified:
