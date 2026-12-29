@@ -229,7 +229,7 @@ test('remote probe consent is separate from saving and sends public health only'
   byId('bridgeUrl').value = remote;
   let pending = api.handleSettingsCheckBridge();
   expect(byId('edsConfirmBody').textContent).toContain('明文 HTTP');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('none');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(true);
   api.closeSettingsConfirmModal(false);
   await pending;
   expect(request).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ test('remote probe consent is separate from saving and sends public health only'
 
   const save = api.confirmAndApplyBridgeUrl(remote);
   expect(byId('edsConfirmBody').textContent).toContain('完整 PCB 工程文件');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('flex');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(false);
   api.closeSettingsConfirmModal(false);
   expect(await save).toMatchObject({ accepted: false });
   expect(api.getValidatedBridgeBase()).toBe(local);

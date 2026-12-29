@@ -233,7 +233,14 @@ describe('TopologyGraph and TopologyWorkbench observer lifecycle', () => {
       trackWorkspaceSwitch: vi.fn(),
       recordCanvasInteraction: vi.fn(),
     });
-    vi.stubGlobal('EDS', { annotateTerms: vi.fn(), attachSplitter: vi.fn() });
+    vi.stubGlobal('EDS', {
+      annotateTerms: vi.fn(),
+      attachSplitter: vi.fn(),
+      EmptyState: () => '',
+      BoardLoadActions: () => '',
+      bindBoardLoadActions: vi.fn(),
+      syncBoardLoadActions: vi.fn(),
+    });
     vi.stubGlobal('getActiveDesignRules', () => ({ topologyStyle: { active: 0, profiles: [] } }));
 
     document.body.innerHTML =
@@ -368,7 +375,14 @@ describe('SilkscreenWorkbench ResizeObserver lifecycle', () => {
     vi.stubGlobal('TopologyWorkbench', { isOpen: () => false, close: vi.fn() });
     vi.stubGlobal('Router', { current: () => 'physics' });
     vi.stubGlobal('EpTelemetry', { trackWorkspaceSwitch: vi.fn() });
-    vi.stubGlobal('EDS', { annotateTerms: vi.fn(), attachSplitter: vi.fn() });
+    vi.stubGlobal('EDS', {
+      annotateTerms: vi.fn(),
+      attachSplitter: vi.fn(),
+      EmptyState: () => '',
+      BoardLoadActions: () => '',
+      bindBoardLoadActions: vi.fn(),
+      syncBoardLoadActions: vi.fn(),
+    });
 
     document.body.innerHTML =
       '<div class="eds-body">'
