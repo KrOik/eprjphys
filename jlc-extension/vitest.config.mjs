@@ -136,6 +136,10 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:gnd-field': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'gnd_field'],
+    exports: ['PcbCanvasEngine', 'GndField'],
+  },
   'panel:silkscreen-audit': {
     files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
     host: ['task_module.js', 'hot_update.js'],
@@ -150,6 +154,10 @@ const groups = {
     files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
     exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
     private: ['probeHostBoardStats'],
+  },
+  'panel:canvas-engine': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
+    exports: ['PcbCanvasEngine'],
   },
   'panel:empty-engine': {
     files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
