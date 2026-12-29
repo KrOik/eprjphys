@@ -34,6 +34,7 @@ def _run_node(script: str) -> dict:
 
 def test_qor_requires_known_matching_conditions_for_physics_comparison() -> None:
     source = json.dumps(str(SRC_JS))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
     script = rf"""
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -43,6 +44,7 @@ let analytics;
 const commits = [{{ commit_id: '00000001' }}, {{ commit_id: '00000002' }}];
 const state = {{ vcs: {{ initialized: true, repoRoot: '/qa', headCommit: commits[1], commits }} }};
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   state, document: {{}},
   escapeHtml: (value) => String(value ?? ''),
   edsNum: (value) => value == null || value === '' ? null : Number(value),
@@ -646,6 +648,7 @@ def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
     components_path = json.dumps(str(SRC_JS / "components.js"))
     core_state_path = json.dumps(str(SRC_JS / "core_state.js"))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
     metric_directory = catalog_as_dict()["metrics"]
     backend_metrics = json.dumps(
         {key: metric_directory[key] for key in ("format_audit_errors", "padcheck_errors")}
@@ -657,6 +660,7 @@ const vm = require('vm');
 const registered = {{}};
 let engineCatalog = null;
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   console,
   document: {{}},
   state: {{
@@ -718,7 +722,8 @@ const sandbox = {{
   }},
 }};
 Object.assign(sandbox, vm.runInNewContext(
-  fs.readFileSync({core_state_path}, 'utf8') + '\\n({{ CHECK_METRIC_LABELS, checkDisplayText }})'));
+  fs.readFileSync({core_state_path}, 'utf8') + '\\n({{ CHECK_METRIC_LABELS, checkDisplayText }})',
+  {{ BUILT_IN_METRIC_CATALOG: sandbox.BUILT_IN_METRIC_CATALOG }}));
 vm.createContext(sandbox);
 sandbox.EDS.reading = vm.runInNewContext(
   fs.readFileSync({components_path}, 'utf8') + '\\nEDS.reading');
@@ -753,10 +758,9 @@ console.log(JSON.stringify({{ mergedHtml, connectedHtml, unmergedHtml }}));
     merged_html = res["mergedHtml"]
     unmerged_html = res["unmergedHtml"]
 
-    # 1. Offline aliases and labels returned by the real engine catalog.
-    for label in ("格式审计错误", "焊盘检查错误"):
-        assert f'<span class="wsa-metric-name">{label}</span>' in merged_html
+    # 1. Offline built-in catalog and labels returned by the real engine catalog both match Python.
     for label in ("工程格式错误", "焊盘阻焊错误"):
+        assert f'<span class="wsa-metric-name">{label}</span>' in merged_html
         assert f'<span class="wsa-metric-name">{label}</span>' in res["connectedHtml"]
     for html in (merged_html, res["connectedHtml"]):
         assert '<span class="wsa-metric-name">format_audit_errors</span>' not in html
@@ -797,6 +801,7 @@ def test_qor_trend_chart_five_fixes() -> None:
     store_path = json.dumps(str(SRC_JS / "store.js"))
     components_path = json.dumps(str(SRC_JS / "components.js"))
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
 
     script = f"""
 const fs = require('fs');
@@ -805,6 +810,7 @@ const vm = require('vm');
 const registered = {{}};
 const listeners = new Map();
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   console,
   window: {{}},
   document: {{}},
