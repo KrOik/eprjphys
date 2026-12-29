@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_CSS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "css"
 SRC_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js"
 SRC_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "html"
 
@@ -1130,3 +1131,146 @@ vm.runInContext(fs.readFileSync({ed_path}, 'utf8') + '\\nthis.MRE = ManifestRule
     res = _run_node(script)
     assert res["ok"] is True
     assert res["readCalls"] == 2
+
+
+def test_rules_modal_responsive_css_and_resize_bounds() -> None:
+    """Design Rules modal adapts to narrow viewports/containers without clipping controls."""
+    rules_css = (SRC_CSS / "rules_modal.css").read_text(encoding="utf-8")
+    topo_css = (SRC_CSS / "topology_styles.css").read_text(encoding="utf-8")
+
+    # Dialog uses inline-size container queries and allows narrow widths down to 360px.
+    dialog_block = re.search(r"\.jlc-rules-dialog\s*\{([^}]*)\}", rules_css)
+    assert dialog_block is not None
+    assert "container-type: inline-size;" in dialog_block.group(1)
+    assert "min-width: min(360px, 96vw);" in dialog_block.group(1)
+
+    # Tabs scroll horizontally and individual tab labels do not wrap or shrink.
+    tabs_block = re.search(r"\.jlc-rules-tabs\s*\{([^}]*)\}", rules_css)
+    tab_block = re.search(r"\.jlc-rules-tab\s*\{([^}]*)\}", rules_css)
+    assert tabs_block is not None and "overflow-x: auto;" in tabs_block.group(1)
+    assert tab_block is not None
+    assert "flex-shrink: 0;" in tab_block.group(1)
+    assert "white-space: nowrap;" in tab_block.group(1)
+
+    # Editor allows horizontal scrolling for wide tables; form rows wrap.
+    editor_block = re.search(r"\.jlc-rules-editor\s*\{([^}]*)\}", rules_css)
+    form_row_block = re.search(r"\.jlc-rules-form-row\s*\{([^}]*)\}", rules_css)
+    assert editor_block is not None and (
+        "overflow: auto;" in editor_block.group(1)
+        or "overflow-x: auto;" in editor_block.group(1)
+    )
+    assert form_row_block is not None and "flex-wrap: wrap;" in form_row_block.group(1)
+
+    # Footer and its left/right groups wrap; preset select and inputs are not rigidly oversized.
+    foot_block = re.search(r"\.jlc-rules-foot\s*\{([^}]*)\}", rules_css)
+    foot_groups = re.search(
+        r"\.jlc-rules-foot-left,\s*\.jlc-rules-foot-right\s*\{([^}]*)\}", rules_css
+    )
+    preset_block = re.search(r"\.jlc-rules-preset-select\s*\{([^}]*)\}", rules_css)
+    name_input_block = re.search(r"\.jlc-rules-name-input\s*\{([^}]*)\}", rules_css)
+    mf_filter_block = re.search(r"\.jlc-mf-preset-filter\s*\{([^}]*)\}", rules_css)
+    assert foot_block is not None and "flex-wrap: wrap;" in foot_block.group(1)
+    assert foot_groups is not None and "flex-wrap: wrap;" in foot_groups.group(1)
+    assert preset_block is not None and "min-width: 150px" not in preset_block.group(1)
+    assert name_input_block is not None and "width: 190px;" not in name_input_block.group(1)
+    assert mf_filter_block is not None and "flex: 0 0 152px" not in mf_filter_block.group(1)
+
+    # Narrow breakpoints stack .jlc-rules-body and bound .jlc-rules-tree height.
+    for query in (r"@container\s*\(max-width:\s*720px\)", r"@media\s*\(max-width:\s*720px\)"):
+        match = re.search(query + r"\s*\{([\s\S]*?)\n\}", rules_css)
+        assert match is not None, f"Missing responsive block for {query}"
+        body = match.group(1)
+        assert ".jlc-rules-body" in body and "flex-direction: column;" in body
+        assert ".jlc-rules-tree" in body and "width: 100%;" in body
+        assert "max-height: min(160px, 28vh);" in body
+
+    # Partial .jlc-rules-* media query moved out of topology_styles.css into rules_modal.css.
+    assert "@media (max-width: 820px)" in rules_css
+    assert ".jlc-rules-tree" not in topo_css
+    assert ".jlc-rules-foot" not in topo_css
+    assert ".jlc-rules-tabs" not in topo_css
+
+    # Drag-resize handle respects narrow viewport minimum width instead of hardcoded 640px.
+    topo_styles_path = json.dumps(str(SRC_JS / "topology_styles.js"))
+    manifest_path = json.dumps(str(SRC_JS / "manifest_rules_editor.js"))
+    rules_path = json.dumps(str(SRC_JS / "rules_config.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const winListeners = new Map();
+const win = {{
+  innerWidth: 1024,
+  innerHeight: 800,
+  addEventListener(type, fn) {{
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  }},
+  removeEventListener(type, fn) {{
+    winListeners.get(type)?.delete(fn);
+  }},
+  dispatch(type, ev) {{
+    for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
+  }},
+  getComputedStyle: () => ({{ display: 'inline-block', visibility: 'visible' }}),
+}};
+
+const resizeHandle = new EventTarget();
+const dialog = {{
+  style: {{ width: '', height: '' }},
+  classList: {{ remove() {{}}, toggle: () => false }},
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getBoundingClientRect: () => ({{ width: 520, height: 500 }}),
+}};
+const bd = new EventTarget();
+bd.classList = {{ add() {{}}, remove() {{}}, contains: () => false, toggle() {{}} }};
+bd.querySelector = (sel) => (sel === '.jlc-rules-dialog' ? dialog : null);
+
+const elements = {{ rulesModalBackdrop: bd, rulesResizeHandle: resizeHandle }};
+const sandbox = {{
+  console, Math, EventTarget, Event,
+  Bus: {{ emit() {{}}, on() {{}} }},
+  $: (id) => elements[id] || null,
+  window: win,
+  document: {{ addEventListener() {{}} }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(
+  fs.readFileSync({topo_styles_path}, 'utf8') + '\\n' +
+  fs.readFileSync({manifest_path}, 'utf8') + '\\n' +
+  fs.readFileSync({rules_path}, 'utf8'),
+  sandbox
+);
+sandbox.bindDesignRulesModal();
+
+// Desktop viewport: drag inward should clamp to 360px, not 640px.
+const downEv = new Event('pointerdown');
+downEv.clientX = 500;
+downEv.clientY = 500;
+resizeHandle.dispatchEvent(downEv);
+win.dispatch('pointermove', {{ clientX: 200, clientY: 200 }});
+const desktopWidth = dialog.style.width;
+const desktopHeight = dialog.style.height;
+win.dispatch('pointerup', {{}});
+
+// Narrow viewport (340x400): clamp to innerWidth - 24 (316px) and innerHeight - 24 (376px).
+win.innerWidth = 340;
+win.innerHeight = 400;
+const downEv2 = new Event('pointerdown');
+downEv2.clientX = 300;
+downEv2.clientY = 300;
+resizeHandle.dispatchEvent(downEv2);
+win.dispatch('pointermove', {{ clientX: 100, clientY: 100 }});
+const narrowWidth = dialog.style.width;
+const narrowHeight = dialog.style.height;
+win.dispatch('pointerup', {{}});
+
+console.log(JSON.stringify({{ desktopWidth, desktopHeight, narrowWidth, narrowHeight }}));
+"""
+    resize_res = _run_node(script)
+    assert resize_res["desktopWidth"] == "360px"
+    assert resize_res["desktopHeight"] == "420px"
+    assert resize_res["narrowWidth"] == "316px"
+    assert resize_res["narrowHeight"] == "376px"
+
