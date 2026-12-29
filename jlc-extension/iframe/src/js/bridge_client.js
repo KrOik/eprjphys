@@ -130,6 +130,16 @@
       input.value = activeBridgeOrigin;
       if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
     }
+    const engineInput = $('engineBridgeUrl');
+    const preserveEngineDraft = preserveDraft || (
+      Boolean($('engineDrawer')?.open) &&
+      Boolean(engineInput) &&
+      document.activeElement === engineInput
+    );
+    if (engineInput && !preserveEngineDraft && engineInput.value !== activeBridgeOrigin) {
+      engineInput.value = activeBridgeOrigin;
+      if (typeof resetBridgeEndpointCheck === 'function') resetBridgeEndpointCheck('engine');
+    }
     syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
     if ($('cfgTechSummary')) {
       const info = classifyEngineEndpoint(activeBridgeOrigin);
@@ -163,8 +173,10 @@
   function adoptLoopbackOrigin(origin) {
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
-    const preserveDraft = $('edsConnectBackdrop')?.classList.contains('open') &&
-      $('bridgeUrl')?.value !== activeBridgeOrigin;
+    const preserveDraft = Boolean(
+      ($('edsConnectBackdrop')?.classList.contains('open') && $('bridgeUrl')?.value !== activeBridgeOrigin) ||
+      ($('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin)
+    );
     activeBridgeOrigin = valid;
     try {
       window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, valid);
@@ -2133,6 +2145,9 @@
       } else if (!state.connected && wasConnected) {
         EpTelemetry.track('bridge.disconnected', {}, { status: 'error' });
       }
+    }
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+      Bus.emit('conn:status', { connected: state.connected, wasConnected });
     }
     if (!state.analysis) {
       renderRightPane();

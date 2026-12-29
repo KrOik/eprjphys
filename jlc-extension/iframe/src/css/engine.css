@@ -121,3 +121,53 @@
   border-bottom: 0;
   padding-bottom: 0;
 }
+.engineTabs {
+  display: flex;
+  gap: var(--sp-1);
+  margin-top: var(--sp-3);
+  border-bottom: 1px solid var(--sep-color);
+}
+.engineTab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium, 500);
+  cursor: pointer;
+}
+.engineTab:hover {
+  color: var(--text-primary);
+}
+.engineTab.active {
+  color: var(--accent-fg, var(--text-primary));
+  border-bottom-color: var(--accent);
+  font-weight: var(--fw-strong);
+}
+.engineEndpointLabel {
+  display: block;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.engineEndpointRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  align-items: center;
+  margin-top: var(--sp-1);
+}
+.engineEndpointRow input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.engineEndpointStatus {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-meta);
+}
+.engineEndpointHint {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}

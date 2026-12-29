@@ -155,6 +155,13 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
+  'panel:empty-engine': {
+    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'physics_inspector', 'physics_standard', 'engine_controller'],
+    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+      'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
+      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
+  },
 };
 
 export default defineConfig({
