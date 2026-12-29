@@ -404,6 +404,7 @@
         bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
         showBanner: typeof showBanner === 'function' ? showBanner : () => {},
         showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+        normalizeError: typeof normalizeError === 'function' ? normalizeError : null,
         formatLayerDisplay: typeof formatLayerDisplay === 'function' ? formatLayerDisplay : String,
         stripStandardCitations: typeof stripStandardCitations === 'function' ? stripStandardCitations : null,
         hasEda: typeof hasEda === 'function' ? hasEda : () => false,

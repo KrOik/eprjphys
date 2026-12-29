@@ -29,10 +29,29 @@
         bridgeRequest: typeof bridgeRequest !== 'undefined' ? bridgeRequest : null,
         showBanner: typeof showBanner === 'function' ? showBanner : () => {},
         showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+        normalizeError: typeof normalizeError === 'function' ? normalizeError : null,
         hasEda: typeof hasEda === 'function' ? hasEda : () => false,
         collectHost3DMeshForCollision: typeof collectHost3DMeshForCollision === 'function' ? collectHost3DMeshForCollision : null,
         escapeHtml: typeof escapeHtml === 'function' ? escapeHtml : String,
         edsNum: typeof edsNum === 'function' ? edsNum : (v) => (v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null),
+      };
+    }
+
+    function normalizeCollision3DError(err, d) {
+      if (err && typeof err === 'object' && typeof err.title === 'string' && typeof err.message === 'string' && 'detail' in err) {
+        return err;
+      }
+      if (typeof d.normalizeError === 'function') {
+        return d.normalizeError(err, '3D 实体干涉核验失败');
+      }
+      const raw = String((err && (err.user_message || err.message)) || err || '').trim();
+      return {
+        title: '3D 实体干涉核验失败',
+        message: raw || '3D 实体干涉核验未能完成，请重试。',
+        hints: [],
+        detail: raw && err && err.technical_detail ? String(err.technical_detail) : '',
+        code: (err && (err.error_code || err.code)) || '',
+        level: 'err',
       };
     }
 
@@ -362,8 +381,10 @@
           d.showBanner?.('3D 实体干涉核验通过：' + breakdownSummary + '。', 'ok');
         }
       } catch (err) {
-        if (!isCurrent() || (err && (err.cancelled || err.name === 'AbortError'))) return;
-        ui.collision3dError = String((err && err.message) || err || '3D 实体干涉核验失败');
+        if (!isCurrent() || (err && (err.cancelled || err.canceled || err.name === 'AbortError'))) return;
+        const normErr = normalizeCollision3DError(err, d);
+        if (normErr && normErr.code === 'CANCELLED') return;
+        ui.collision3dError = normErr;
         if (d.EpTelemetry && typeof d.EpTelemetry.track === 'function') {
           d.EpTelemetry.track('signoff.collision3d_done', { ws: 'signoff' }, { status: 'error', duration_ms: Date.now() - t0 });
         }
@@ -422,12 +443,26 @@
         '</section>';
       }
       if (ui.collision3dError && !ui.collision3dResult) {
+        const errObj = normalizeCollision3DError(ui.collision3dError, d);
+        /** @type {Array<{ id?: string, label: string, primary?: boolean, dataAction?: string }>} */
+        const actions = [
+          { id: 'btnSoCollision3dRetry', label: '重试 3D 核验', primary: true, dataAction: 'retry-3d' },
+        ];
+        if (errObj.code === 'NO_OPEN_PROJECT') {
+          actions.push({ label: '连接工程', primary: false, dataAction: 'connect' });
+        } else if (errObj.code === 'CONNECTION_FAILED') {
+          actions.push({ label: '检查引擎状态', primary: false, dataAction: 'engine' });
+        }
+        const errorCardHtml = d.EDS && typeof d.EDS.ErrorState === 'function'
+          ? d.EDS.ErrorState(errObj, { compact: true, actions })
+          : '<div class="so-finding-msg">' + esc(errObj.message || errObj.title) +
+              ' <button type="button" class="btn btn-xs btn-primary" id="btnSoCollision3dRetry" data-error-action="retry-3d">重试 3D 核验</button></div>';
         return '<section class="so-section" id="soCollision3dSection">' +
           '<div class="so-section-head">' +
             '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
-            d.EDS.VerdictBadge('error', { label: '核验未完成' }) +
+            (d.EDS && typeof d.EDS.VerdictBadge === 'function' ? d.EDS.VerdictBadge('error', { label: '核验未完成' }) : '') +
           '</div>' +
-          '<div class="so-finding-msg">' + esc(ui.collision3dError) + '</div>' +
+          errorCardHtml +
         '</section>';
       }
       const res = ui.collision3dResult || {};
@@ -562,6 +597,34 @@
       if (!panel) return;
       const ui = d.ui || {};
       const st = d.state || {};
+      const retryBtn = typeof panel.querySelector === 'function'
+        ? panel.querySelector('#btnSoCollision3dRetry, #soCollision3dSection [data-error-action="retry-3d"]')
+        : null;
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          runCollision3DCheck(d, { force: true });
+        });
+      }
+      const connBtn = typeof panel.querySelector === 'function'
+        ? panel.querySelector('#soCollision3dSection [data-error-action="connect"]')
+        : null;
+      if (connBtn) {
+        connBtn.addEventListener('click', () => {
+          d.EDS?.openConnectWizard?.();
+        });
+      }
+      const engBtn = typeof panel.querySelector === 'function'
+        ? panel.querySelector('#soCollision3dSection [data-error-action="engine"]')
+        : null;
+      if (engBtn) {
+        engBtn.addEventListener('click', () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open();
+          } else {
+            d.EDS?.openConnectWizard?.();
+          }
+        });
+      }
       const toggleC3d = typeof panel.querySelector === 'function' ? panel.querySelector('#btnSoToggleCollision3d') : null;
       if (toggleC3d) {
         toggleC3d.addEventListener('click', () => {

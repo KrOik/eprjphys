@@ -563,6 +563,80 @@
         '</div></details>';
     }
 
+    /**
+     * Render a normalized error card with optional hints, inline recovery buttons,
+     * and collapsible technical details.
+     * @param {any} errorOrOpts
+     * @param {any} [opts]
+     */
+    function ErrorState(errorOrOpts, opts) {
+      let errObj = null;
+      let cfg = {};
+      if (opts && typeof opts === 'object') {
+        errObj = errorOrOpts && typeof errorOrOpts === 'object' ? errorOrOpts : null;
+        cfg = opts;
+      } else if (errorOrOpts && typeof errorOrOpts === 'object') {
+        if (errorOrOpts.error && typeof errorOrOpts.error === 'object') {
+          errObj = errorOrOpts.error;
+          cfg = errorOrOpts;
+        } else {
+          errObj = errorOrOpts;
+          cfg = errorOrOpts;
+        }
+      }
+      const title = String(cfg.title ?? errObj?.title ?? '操作未能完成').trim() || '操作未能完成';
+      const message = String(cfg.message ?? errObj?.message ?? '').trim();
+      const rawHints = Array.isArray(cfg.hints) ? cfg.hints : (Array.isArray(errObj?.hints) ? errObj.hints : []);
+      const hints = rawHints.map((h) => String(h || '').trim()).filter(Boolean);
+      const detail = String(cfg.detail ?? errObj?.detail ?? '').trim();
+      const code = String(cfg.code ?? errObj?.code ?? '').trim();
+      const levelRaw = String(cfg.level ?? errObj?.level ?? 'err').toLowerCase();
+      const level = levelRaw === 'warn' ? 'warn' : (levelRaw === 'info' ? 'info' : 'err');
+      const compact = Boolean(cfg.compact);
+      const extraClass = cfg.className ? ' ' + escapeHtml(String(cfg.className).trim()) : '';
+      const roleAttr = level === 'info' ? 'status' : 'alert';
+      const badgeLabel = level === 'warn' ? '提示' : (level === 'info' ? '说明' : '错误');
+
+      const hintsHtml = hints.length > 0
+        ? '<ul class="eds-error-hints">' + hints.map((h) => '<li>' + escapeHtml(h) + '</li>').join('') + '</ul>'
+        : '';
+
+      const buttons = [];
+      if (Array.isArray(cfg.actions)) {
+        for (const a of cfg.actions) {
+          if (!a || !a.label) continue;
+          const btnClass = 'btn btn-xs' + (a.primary ? ' btn-primary' : '') +
+            (a.className ? ' ' + escapeHtml(String(a.className).trim()) : '');
+          let attrs = ' type="button" class="' + btnClass + '"';
+          if (a.id) attrs += ' id="' + escapeHtml(String(a.id)) + '"';
+          if (a.dataAction) attrs += ' data-error-action="' + escapeHtml(String(a.dataAction)) + '"';
+          if (a.title) attrs += ' title="' + escapeHtml(String(a.title)) + '"';
+          if (a.disabled) attrs += ' disabled';
+          buttons.push('<button' + attrs + '>' + escapeHtml(String(a.label)) + '</button>');
+        }
+      }
+      if (cfg.actionHtml) buttons.push(String(cfg.actionHtml));
+      const actionsHtml = buttons.length > 0
+        ? '<div class="eds-error-actions">' + buttons.join('') + '</div>'
+        : '';
+
+      const techEntries = [];
+      if (code) techEntries.push({ label: '错误码', value: code });
+      if (detail) techEntries.push({ label: '诊断信息', value: detail });
+      const techHtml = TechDetails(cfg.detailTitle || '查看技术详情', techEntries);
+
+      return '<div class="eds-error-state lvl-' + level + (compact ? ' is-compact' : '') + extraClass + '" role="' + roleAttr + '">' +
+        '<div class="eds-error-head">' +
+          '<span class="eds-error-badge">' + escapeHtml(badgeLabel) + '</span>' +
+          '<div class="eds-error-title">' + escapeHtml(title) + '</div>' +
+        '</div>' +
+        (message ? '<div class="eds-error-msg">' + escapeHtml(message) + '</div>' : '') +
+        hintsHtml +
+        actionsHtml +
+        techHtml +
+      '</div>';
+    }
+
     function InspectorSection(title, bodyHtml) {
       return '<section class="eds-ins-section">' +
         (title ? '<h3 class="eds-ins-section-title">' + escapeHtml(title) + '</h3>' : '') +
@@ -869,6 +943,7 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      ErrorState,
       ComputeLoader,
       TechDetails,
       InspectorSection,

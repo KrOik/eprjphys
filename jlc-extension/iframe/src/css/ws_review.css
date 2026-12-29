@@ -211,6 +211,10 @@ body.wb-standard .ws-rev-adv-only {
   cursor: default;
 }
 
+.ws-rev-error-card {
+  max-width: 480px;
+}
+
 .ws-rev-swipe-tags {
   display: none;
   position: absolute;

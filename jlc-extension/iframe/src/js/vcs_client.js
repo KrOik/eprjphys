@@ -35,6 +35,11 @@
     return state.vcs.diffData;
   }
 
+  function vcsCurrentDiffError() {
+    if (!state.vcs.diffError || state.vcs.diffErrorKey !== vcsDiffKey()) return null;
+    return state.vcs.diffError;
+  }
+
   function vcsSyncDiffState() {
     const v = state.vcs;
     const scope = vcsDiffScopeKey();
@@ -55,6 +60,11 @@
       v.diffTargetCam = null;
       if (AppStore.selection?.ws === 'review') AppStore.selection = null;
     }
+    const errorInvalidated = !!v.diffError && (scopeChanged || !vcsCurrentDiffError());
+    if (errorInvalidated) {
+      v.diffError = null;
+      v.diffErrorKey = null;
+    }
     const run = vcsRunningDiff;
     // A live comparison can synchronize an edit before sending its request.
     const diffPending = run && (scopeChanged || (run.key &&
@@ -68,7 +78,7 @@
       vcsExportingDiff = null;
       v.diffExportBusy = false;
     }
-    return scopeChanged || invalidated || Boolean(diffPending) || Boolean(exportPending);
+    return scopeChanged || invalidated || errorInvalidated || Boolean(diffPending) || Boolean(exportPending);
   }
 
   function vcsBoardDiffChanged() {
@@ -1176,6 +1186,8 @@
       selectedBase === (v.diffBaseRef || 'HEAD') && selectedHead === (v.diffHeadRef || '__WORKDIR__') &&
       (!run.key || (run.selection === vcsDiffKey() && run.key === vcsDiffKey(reqBaseRef, reqHeadRef)));
     vcsRunningDiff = run;
+    v.diffError = null;
+    v.diffErrorKey = null;
     v.diffBusy = true;
     notifyVcsUpdated('diff-start');
     try {
@@ -1201,6 +1213,8 @@
       v.diffHeadRef = reqHeadRef;
       vcsDiffResultKey = run.key;
       v.diffData = data;
+      v.diffError = null;
+      v.diffErrorKey = null;
       if (!opts?.swap) v.ecnSevFilter = 'all';
       v.diffBoardBbox = vcsComputeDiffBoardBbox(data);
       v.diffFocusBox = null;
@@ -1209,7 +1223,24 @@
       showBanner('设计对比完成：共 ' + (sum.total_changes || 0) + ' 项变更。', (rc.critical || 0) > 0 ? 'warn' : 'ok');
       return data;
     } catch (err) {
-      if (current()) vcsShowErrorBanner(err, '执行设计对比失败');
+      if (current()) {
+        const cleanErr = vcsSanitizeError(err);
+        const normErr = typeof normalizeError === 'function'
+          ? normalizeError(cleanErr, '执行设计对比失败')
+          : {
+              title: '执行设计对比失败',
+              message: '设计对比未能完成，请重试。',
+              hints: [],
+              detail: String((cleanErr && cleanErr.message) || cleanErr || ''),
+              code: '',
+              level: 'err',
+            };
+        if (normErr.code !== 'CANCELLED' && !(err && (err.cancelled || err.canceled || err.name === 'AbortError'))) {
+          v.diffError = normErr;
+          v.diffErrorKey = vcsDiffKey();
+        }
+        vcsShowErrorBanner(err, '执行设计对比失败');
+      }
       return null;
     } finally {
       if (vcsRunningDiff === run) {

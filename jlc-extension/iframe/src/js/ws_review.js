@@ -779,7 +779,7 @@
     }
 
     async function runReviewDiff(opts) {
-      if (!state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
+      if (!opts?.retry && !state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
         Router.navigate('versions');
         return;
       }
@@ -1294,6 +1294,9 @@
       }
 
       const diff = vcsCurrentDiff();
+      const diffError = !diff && !v.diffBusy && typeof vcsCurrentDiffError === 'function'
+        ? vcsCurrentDiffError()
+        : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
@@ -1303,14 +1306,29 @@
       const mode = state.vcs.diffMode || 'overlay';
       const f = state.vcs.filters;
 
+      const buildDiffErrorActions = (errObj, suffix) => {
+        /** @type {Array<{ id?: string, label: string, primary?: boolean, dataAction?: string }>} */
+        const actions = [
+          { id: 'wsRevErrorRetry' + suffix, label: '重试对比', primary: true, dataAction: 'retry' },
+        ];
+        if (errObj && errObj.code === 'NO_OPEN_PROJECT') {
+          actions.push({ id: 'wsRevErrorConnect' + suffix, label: '连接工程', primary: false, dataAction: 'connect' });
+        } else if (errObj && errObj.code === 'CONNECTION_FAILED') {
+          actions.push({ id: 'wsRevErrorEngine' + suffix, label: '检查引擎状态', primary: false, dataAction: 'engine' });
+        }
+        return actions;
+      };
+
       let drawerBodyHtml = '';
       if (!diff) {
-        drawerBodyHtml = EDS.EmptyState({
-          title: v.diffBusy ? '对比清单' : '尚无对比清单',
-          description: v.diffBusy ? '' : ctx.project.connected
-            ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
-            : '读取 PCB 后会自动建立版本库并保存首个快照。',
-        });
+        drawerBodyHtml = diffError
+          ? EDS.ErrorState(diffError, { compact: true, actions: buildDiffErrorActions(diffError, 'Drawer') })
+          : EDS.EmptyState({
+              title: v.diffBusy ? '对比清单' : '尚无对比清单',
+              description: v.diffBusy ? '' : ctx.project.connected
+                ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
+                : '读取 PCB 后会自动建立版本库并保存首个快照。',
+            });
       } else if (revUi.activeTab === 'ecn') {
         drawerBodyHtml = renderEcnDrawerHtml(diff);
       } else if (revUi.activeTab === 'physics') {
@@ -1322,19 +1340,21 @@
       const needsSnapshot = ctx.project.connected && !choices.head && !v.commits?.length && !v.statusBusy;
       const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
-        ? '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
-            title: v.diffBusy ? '正在对比设计…' : needsSnapshot ? '尚未建立快照' :
-              unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
-            description: v.diffBusy ? '' : !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
-              needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
-              unchanged ? '' :
-              v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
-              '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
-            actionHtml: v.diffBusy ? '' : ctx.project.connected
-              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
-                (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
-              : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
-          }) + '</div>'
+        ? '<div class="ws-rev-stage-empty">' + (diffError
+            ? EDS.ErrorState(diffError, { className: 'ws-rev-error-card', actions: buildDiffErrorActions(diffError, 'Stage') })
+            : EDS.EmptyState({
+                title: v.diffBusy ? '正在对比设计…' : needsSnapshot ? '尚未建立快照' :
+                  unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
+                description: v.diffBusy ? '' : !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+                  needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
+                  unchanged ? '' :
+                  v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
+                  '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
+                actionHtml: v.diffBusy ? '' : ctx.project.connected
+                  ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
+                    (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
+                  : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
+              })) + '</div>'
         : '';
 
       panel.innerHTML =
@@ -1434,6 +1454,22 @@
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
       const emptyConn = panel.querySelector('#wsRevEmptyConnectBtn');
       if (emptyConn) emptyConn.addEventListener('click', () => EDS.openConnectWizard());
+
+      panel.querySelectorAll('[data-error-action="retry"]').forEach((btn) => {
+        btn.addEventListener('click', () => runReviewDiff({ retry: true }));
+      });
+      panel.querySelectorAll('[data-error-action="connect"]').forEach((btn) => {
+        btn.addEventListener('click', () => EDS.openConnectWizard());
+      });
+      panel.querySelectorAll('[data-error-action="engine"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open();
+          } else {
+            EDS.openConnectWizard();
+          }
+        });
+      });
 
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
