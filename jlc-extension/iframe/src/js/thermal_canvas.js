@@ -12,6 +12,19 @@
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
     let cachedHm = null, cachedHmField = null, cachedHmLayer = '';
     let frame = 0, hits = [], hoveredRef = null, externalHoverTemp = null;
+    let moveFrame = 0, pendingMove = null;
+    let cachedCanvasRect = null, cachedBadgeRects = [];
+    let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
+    let lastCursor = '';
+
+    function invalidateCanvasRect() {
+      cachedCanvasRect = null;
+    }
+
+    function hideTooltip() {
+      const tip = $('thTip');
+      if (tip && !tip.hidden) tip.hidden = true;
+    }
 
     function isVisible() {
       return Boolean(canvas && canvas.offsetParent !== null);
@@ -200,9 +213,11 @@
 
     function syncHitTargets(metaByRef) {
       hits = [];
+      cachedBadgeRects = [];
       const boxes = typeof engine.getComponentHitboxes === 'function' ? engine.getComponentHitboxes() : [];
       for (let i = 0; i < boxes.length; i += 1) {
         const hb = boxes[i];
+        if (hb?.badgeRect) cachedBadgeRects.push(hb.badgeRect);
         const meta = metaByRef.get(hb.ref);
         if (!meta) continue;
         hits.push({
@@ -248,6 +263,7 @@
 
     function draw() {
       frame = 0;
+      invalidateCanvasRect();
       if (!isVisible()) return;
       const parent = canvas.parentElement;
       const rect = parent ? parent.getBoundingClientRect() : canvas.getBoundingClientRect();
@@ -337,7 +353,7 @@
     }
 
     const point = ev => {
-      const r = canvas.getBoundingClientRect();
+      const r = cachedCanvasRect || (cachedCanvasRect = canvas.getBoundingClientRect());
       const cw = engine.viewport.width || canvas.clientWidth || r.width || 1;
       const ch = engine.viewport.height || canvas.clientHeight || r.height || 1;
       return [
@@ -358,22 +374,29 @@
       if (!tip) return;
       const parts = Array.isArray(lines) ? lines.filter(Boolean) : [lines].filter(Boolean);
       if (!parts.length) {
-        tip.hidden = true;
+        hideTooltip();
         return;
       }
-      tip.innerHTML = parts.map((text, idx) =>
-        '<div class="' + (idx === 0 ? 'th-tip-main' : 'th-tip-sub') + '">' + escapeHtml(String(text)) + '</div>'
-      ).join('');
-      tip.hidden = false;
+      const sig = parts.join('\n');
+      const contentChanged = sig !== lastTipSig;
+      if (contentChanged) {
+        tip.innerHTML = parts.map((text, idx) =>
+          '<div class="' + (idx === 0 ? 'th-tip-main' : 'th-tip-sub') + '">' + escapeHtml(String(text)) + '</div>'
+        ).join('');
+        lastTipSig = sig;
+        tipWidth = 0;
+        tipHeight = 0;
+      }
+      if (tip.hidden) tip.hidden = false;
       const rBand = (cw >= 120 && ch >= 80) ? 20 : 4;
       const rightEdge = cw - 4;
-      const tw = tip.offsetWidth || 180;
-      const th = tip.offsetHeight || 26;
-      const boxes = typeof engine.getComponentHitboxes === 'function' ? engine.getComponentHitboxes() : [];
-      const badgeRects = [];
-      for (let i = 0; i < boxes.length; i += 1) {
-        if (boxes[i]?.badgeRect) badgeRects.push(boxes[i].badgeRect);
+      if (!(tipWidth > 0 && tipHeight > 0)) {
+        tipWidth = tip.offsetWidth || 180;
+        tipHeight = tip.offsetHeight || 26;
       }
+      const tw = tipWidth;
+      const th = tipHeight;
+      const badgeRects = cachedBadgeRects;
 
       const candidates = [
         [px + 14, py + 18],
@@ -426,13 +449,24 @@
         }
       }
       const [fx, fy] = best || [clamp(Math.round(px + 14), minX, maxX), clamp(Math.round(py + 18), minY, maxY)];
-      tip.style.left = fx + 'px';
-      tip.style.top = fy + 'px';
+      if (fx !== lastTipLeft) {
+        tip.style.left = fx + 'px';
+        lastTipLeft = fx;
+      }
+      if (fy !== lastTipTop) {
+        tip.style.top = fy + 'px';
+        lastTipTop = fy;
+      }
     }
 
     function leave(keepExternal = true) {
-      const tip = $('thTip');
-      if (tip) tip.hidden = true;
+      if (moveFrame) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      pendingMove = null;
+      invalidateCanvasRect();
+      hideTooltip();
       const readout = $('thReadout');
       if (readout) readout.textContent = IDLE_HINT;
       if (hoveredRef !== null) {
@@ -485,10 +519,10 @@
     // (K = fit_view, Escape = clear_selection, mouse pan/zoom/history, ResizeObserver, Bus).
     bindPcbViewport(canvas, redraw, handleThermalDblClick, handleThermalAction);
 
-    canvas.addEventListener('mousemove', ev => {
+    function processMouseMove(ev) {
       if (!scene || !isVisible()) return;
       if (ev.buttons) {
-        if ($('thTip')) $('thTip').hidden = true;
+        hideTooltip();
         return;
       }
       const [px, py] = point(ev);
@@ -501,7 +535,11 @@
         hoveredRef = nextHover;
         redraw();
       }
-      canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+      const nextCursor = hit ? 'pointer' : 'crosshair';
+      if (nextCursor !== lastCursor) {
+        canvas.style.cursor = nextCursor;
+        lastCursor = nextCursor;
+      }
 
       const [qx, qy] = engine.screenToWorld(px, py);
       const readout = $('thReadout');
@@ -542,8 +580,8 @@
         }
         if (tipLines.length) {
           showTooltip(tipLines, px, py, cw, ch, hit);
-        } else if ($('thTip')) {
-          $('thTip').hidden = true;
+        } else {
+          hideTooltip();
         }
         return;
       }
@@ -563,14 +601,42 @@
         if (readout) {
           readout.textContent = 'X ' + qx.toFixed(2) + '  Y ' + qy.toFixed(2) + ' mm';
         }
-        if ($('thTip')) $('thTip').hidden = true;
+        hideTooltip();
         paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
         return;
       }
 
-      if ($('thTip')) $('thTip').hidden = true;
+      hideTooltip();
       if (readout) readout.textContent = IDLE_HINT;
       paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
+    }
+
+    canvas.addEventListener('mouseenter', invalidateCanvasRect);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', invalidateCanvasRect, { passive: true });
+      window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
+    }
+
+    canvas.addEventListener('mousemove', ev => {
+      if (!scene || !isVisible()) return;
+      if (ev.buttons) {
+        if (moveFrame) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = 0;
+        }
+        pendingMove = null;
+        hideTooltip();
+        return;
+      }
+      pendingMove = { clientX: ev.clientX, clientY: ev.clientY, buttons: ev.buttons };
+      if (!moveFrame) {
+        moveFrame = requestAnimationFrame(() => {
+          moveFrame = 0;
+          const next = pendingMove;
+          pendingMove = null;
+          if (next) processMouseMove(next);
+        });
+      }
     });
 
     canvas.addEventListener('mouseleave', () => leave(true));
@@ -665,7 +731,13 @@
         if (field) {
           syncScaleRange();
         }
-        if ($('thTip')) $('thTip').hidden = true;
+        if (moveFrame) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = 0;
+        }
+        pendingMove = null;
+        invalidateCanvasRect();
+        hideTooltip();
         if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
         paintPointer(externalHoverTemp !== null ? externalHoverTemp : NaN);
         if (frame) {

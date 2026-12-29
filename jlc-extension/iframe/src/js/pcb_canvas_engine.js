@@ -121,8 +121,8 @@
         this._showRulers = o.rulers !== false;
         this._fullDetailWhenSettled = Boolean(o.fullDetailWhenSettled);
         this._bboxCache = null;
-        /** @type {HTMLCanvasElement | null} */
-        this._boardBase = null;
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        this._boardBaseCache = new Map();
         /** @type {HTMLCanvasElement | null} */
         this._fieldSurface = null;
         /** @type {HTMLCanvasElement | null} */
@@ -131,6 +131,8 @@
         this._motion = null;
         /** @type {ReturnType<typeof fieldTexture> | null} */
         this._texture = null;
+        this._texture = null;
+        this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
         this._fieldSurfaceMeta = null;
@@ -196,9 +198,27 @@
           this.edaLayerColors = { byName: {}, byId: {} };
         }
         this._layerPaletteCache.clear();
+        this._clearBoardBaseCache();
+        return this;
+      }
+
+      _boardBaseCacheLimit() {
+        return Math.min(8, Math.max(4, this._copperLayerOrder.length));
+      }
+
+      _clearBoardBaseCache() {
+        if (this._boardBaseCache) {
+          for (const entry of this._boardBaseCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
+          }
+          this._boardBaseCache.clear();
+        }
+        this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
-        return this;
       }
 
       getLayerSwatchColor(layerName) {
@@ -305,12 +325,9 @@
 
       releaseBuffers() {
         this._releaseOverlayBuffers();
-        releaseCanvas(this._boardBase);
-        this._boardBase = null;
+        this._clearBoardBaseCache();
         releaseCanvas(this._traceLayerCanvas);
         this._traceLayerCanvas = null;
-        this._boardBaseKey = null;
-        this._boardBaseMeta = null;
         return this;
       }
 
@@ -369,8 +386,7 @@
           ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
         this._layerPaletteCache.clear();
-        this._boardBaseKey = null;
-        this._boardBaseMeta = null;
+        this._clearBoardBaseCache();
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -409,7 +425,7 @@
         const next = normalizeViewOptions(opts);
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
           this.viewOptions = next;
-          this._boardBaseKey = null;
+          this._clearBoardBaseCache();
         }
         return this;
       }
@@ -511,8 +527,21 @@
           vias: [],
           components: [],
           activeComponents: [],
+          poursByNet: new Map(),
+          tracesByNet: new Map(),
+          padsByNet: new Map(),
+          padsByRef: new Map(),
           _spatial: null,
         }));
+        const pushBucketMap = (map, mapKey, item) => {
+          if (!mapKey) return;
+          let arr = map.get(mapKey);
+          if (!arr) {
+            arr = [];
+            map.set(mapKey, arr);
+          }
+          arr.push(item);
+        };
         const byKey = new Map();
         for (let i = 0; i < buckets.length; i += 1) {
           if (!byKey.has(buckets[i].key)) byKey.set(buckets[i].key, buckets[i]);
@@ -536,7 +565,11 @@
           const p = pours[i];
           if (!p) continue;
           const idxs = resolveIndicesForLayer(p.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].pours.push(p);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.pours.push(p);
+            pushBucketMap(b.poursByNet, p.net, p);
+          }
         }
 
         const traces = Array.isArray(sc.traces) ? sc.traces : [];
@@ -544,7 +577,11 @@
           const tr = traces[i];
           if (!tr) continue;
           const idxs = resolveIndicesForLayer(tr.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].traces.push(tr);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.traces.push(tr);
+            pushBucketMap(b.tracesByNet, tr.net, tr);
+          }
         }
 
         const pads = Array.isArray(sc.pads) ? sc.pads : [];
@@ -556,6 +593,8 @@
           for (let k = 0; k < idxs.length; k += 1) {
             const b = buckets[idxs[k]];
             b.pads.push(pad);
+            pushBucketMap(b.padsByNet, pad.net, pad);
+            pushBucketMap(b.padsByRef, pad.ref, pad);
             if (hasDrill) b.drillPads.push(pad);
           }
         }
@@ -656,6 +695,10 @@
             vias: [],
             components: [],
             activeComponents: [],
+            poursByNet: new Map(),
+            tracesByNet: new Map(),
+            padsByNet: new Map(),
+            padsByRef: new Map(),
             _spatial: null,
           };
         }
@@ -676,9 +719,6 @@
         this.activeLayer = nextLayer;
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
-        if (prevEff !== nextEff) {
-          this._boardBaseKey = null;
-        }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
         }
@@ -1680,11 +1720,9 @@
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
         const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
-        const hiCompSet = new Set(components.keys());
-        this._drawBoardBase(ctx, theme, copper);
-        if (!hideCopper && hiCompSet.size > 0) {
-          this._drawHighlightedComponentPads(ctx, theme, hiCompSet, copper);
-        }
+        const compRefSet = new Set(components.keys());
+        this._drawBoardBase(ctx, theme, copper, compRefSet);
+        this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
         this._drawHeatmapOverlay(ctx);
         if (!hideCopper) {
           this._drawPadDrills(ctx);
