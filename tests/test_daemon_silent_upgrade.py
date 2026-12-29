@@ -25,7 +25,7 @@ import pytest
 
 from eprjphys.cli import shared_engine
 from eprjphys.core.vault_crypto import vault_key_scope
-from eprjphys.server import build_info, daemon, engine_upgrade
+from eprjphys.server import build_info, daemon, engine_upgrade, release_trust
 from eprjphys.server.engine_upgrade import (
     CONTROL_HEADER,
     CONTROL_UPGRADE_VALUE,
@@ -39,6 +39,7 @@ from eprjphys.server.engine_upgrade import (
     execute_switch_plan,
     read_installed_wheel_sha256,
     read_last_update_error,
+    unpack_verified_wheel_to_site_packages,
     upgrade_file_lock,
     verify_and_stage_wheel,
 )
@@ -1248,3 +1249,255 @@ def test_mcp_stdio_tunnel_never_downgrades_newer_running_daemon(
     assert exc_info.value.code == "DAEMON_ABI_MISMATCH"
     assert drain_called == []
     assert not bridge.draining
+
+
+# ---------------------------------------------------------------------------
+# 8. Strict Wheel Archive Allowlist (Verification & Both Extraction Paths)
+# ---------------------------------------------------------------------------
+
+
+def _build_signed_wheel_with_unattested_extra(
+    *,
+    private_seed: bytes,
+    version: str = "0.4.3",
+    attested_pkg_files: dict[str, bytes] | None = None,
+    extra_dist_info_files: dict[str, bytes] | None = None,
+    unattested_extra_files: dict[str, bytes] | None = None,
+) -> tuple[bytes, str]:
+    """Build an Ed25519-signed wheel and optionally inject unattested entries into RECORD."""
+    pkg_files: dict[str, bytes] = {
+        "eprjphys/__init__.py": f"__version__ = {version!r}\n".encode(),
+        "eprjphys/server/__init__.py": b"# server init\n",
+        "eprjphys/server/daemon.py": (
+            b"# synthetic daemon module padded above minimum wheel threshold\n"
+            + (b"# padding line for valid wheel size bounds\n" * 30)
+        ),
+    }
+    if attested_pkg_files:
+        pkg_files.update(attested_pkg_files)
+
+    artifacts: dict[str, dict[str, Any]] = {}
+    for member, content in sorted(pkg_files.items()):
+        rel_posix = member[len("eprjphys/") :]
+        sha_hex, size_bytes = release_trust.compute_bytes_sha256(content)
+        artifacts[rel_posix] = {"sha256": sha_hex, "size_bytes": size_bytes}
+
+    att_doc = release_trust.create_signed_attestation(
+        private_seed=private_seed,
+        artifact_kind="python_wheel",
+        version=version,
+        build_stamp=version,
+        artifacts=artifacts,
+        profile="hardened",
+        channel="release:hardened",
+    )
+
+    dist_info = f"eprjphys-{version}.dist-info"
+    files: dict[str, bytes] = {
+        **pkg_files,
+        f"eprjphys/{release_trust.ATTESTATION_FILENAME}": json.dumps(att_doc).encode("utf-8"),
+        f"{dist_info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: eprjphys\nVersion: {version}\n"
+        ).encode(),
+        f"{dist_info}/WHEEL": (
+            b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    if extra_dist_info_files:
+        for rel_name, content in extra_dist_info_files.items():
+            files[f"{dist_info}/{rel_name}"] = content
+    if unattested_extra_files:
+        files.update(unattested_extra_files)
+
+    record_lines: list[str] = []
+    for path, content in sorted(files.items()):
+        b64_sha = (
+            base64.urlsafe_b64encode(hashlib.sha256(content).digest())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        record_lines.append(f"{path},sha256={b64_sha},{len(content)}")
+    record_path = f"{dist_info}/RECORD"
+    record_lines.append(f"{record_path},,")
+    files[record_path] = ("\n".join(record_lines) + "\n").encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, content in files.items():
+            zf.writestr(path, content)
+    raw = buf.getvalue()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def _load_detached_unpack_wheel() -> Any:
+    code = engine_upgrade._DETACHED_BOOTSTRAP_CODE.rsplit("raise SystemExit(_main())", 1)[0]
+    ns: dict[str, Any] = {}
+    exec(compile(code, "<detached_bootstrap>", "exec"), ns)
+    return ns["_unpack_wheel"]
+
+
+def test_verified_wheel_allows_standard_metadata_licenses_and_compiled_extensions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed, pub = release_trust.ed25519_generate_keypair()
+    monkeypatch.setattr(release_trust, "get_embedded_public_key", lambda: pub)
+
+    wheel_bytes, wheel_sha = _build_signed_wheel_with_unattested_extra(
+        private_seed=seed,
+        version="0.4.3",
+        attested_pkg_files={
+            "eprjphys/core/_native_ext.cpython-312-x86_64-linux-gnu.so": b"\x7fELF_FAKE_EXT",
+            "eprjphys/core/_native_ext.cp312-win_amd64.pyd": b"MZ_FAKE_PYD",
+        },
+        extra_dist_info_files={
+            "entry_points.txt": b"[console_scripts]\neprjphys = eprjphys.cli.main:main\n",
+            "top_level.txt": b"eprjphys\n",
+            "licenses/LICENSE": b"Apache-2.0\n",
+        },
+    )
+
+    staged = verify_and_stage_wheel(
+        wheel_bytes=wheel_bytes,
+        target_version="0.4.3",
+        expected_sha256=wheel_sha,
+        require_verified_release=True,
+        staging_dir=tmp_path / "staging",
+    )
+    assert staged.sha256 == wheel_sha
+
+    site_dir = tmp_path / "site-packages"
+    site_dir.mkdir()
+    installed = unpack_verified_wheel_to_site_packages(
+        staged.staged_path,
+        site_dir,
+        wheel_sha256=wheel_sha,
+        package_version="0.4.3",
+        runtime_dir=tmp_path / "runtime",
+    )
+    assert {p.name for p in installed} == {"eprjphys", "eprjphys-0.4.3.dist-info"}
+    assert (site_dir / "eprjphys" / "core" / "_native_ext.cp312-win_amd64.pyd").is_file()
+    assert (site_dir / "eprjphys-0.4.3.dist-info" / "licenses" / "LICENSE").is_file()
+    assert (site_dir / "eprjphys-0.4.3.dist-info" / "_installed_wheel.json").is_file()
+
+    # Detached bootstrap _unpack_wheel also accepts the same valid wheel.
+    detached_site = tmp_path / "detached-site-packages"
+    detached_site.mkdir()
+    detached_unpack = _load_detached_unpack_wheel()
+    detached_unpack(
+        staged.staged_path,
+        detached_site,
+        wheel_sha,
+        "0.4.3",
+        tmp_path / "detached-runtime",
+    )
+    assert {p.name for p in detached_site.iterdir()} == {"eprjphys", "eprjphys-0.4.3.dist-info"}
+    assert (detached_site / "eprjphys-0.4.3.dist-info" / "_installed_wheel.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("case_name", "extra_entries"),
+    [
+        (
+            "top_level_and_data_purelib_canaries",
+            {
+                "canary-marker.txt": b"UNATTESTED_TOP_LEVEL_CANARY\n",
+                "eprjphys-0.4.3.data/purelib/canary_data_marker.txt": (
+                    b"UNATTESTED_DATA_PURELIB_CANARY\n"
+                ),
+            },
+        ),
+        (
+            "top_level_file",
+            {"canary-marker.txt": b"UNATTESTED_TOP_LEVEL_CANARY\n"},
+        ),
+        (
+            "top_level_pth",
+            {"eprjphys_inject.pth": b"import os\n"},
+        ),
+        (
+            "data_purelib",
+            {
+                "eprjphys-0.4.3.data/purelib/canary_data_marker.txt": (
+                    b"UNATTESTED_DATA_PURELIB_CANARY\n"
+                )
+            },
+        ),
+        (
+            "data_platlib",
+            {"eprjphys-0.4.3.data/platlib/evil_ext.so": b"\x7fELF"},
+        ),
+        (
+            "unattested_pycache_pyc",
+            {"eprjphys/__pycache__/__init__.cpython-312.pyc": b"\x00\x00\x00\x00"},
+        ),
+        (
+            "loose_pyo",
+            {"eprjphys/stale.pyo": b"\x00\x00\x00\x00"},
+        ),
+        (
+            "pkg_pth",
+            {"eprjphys/startup.pth": b"import os\n"},
+        ),
+        (
+            "unexpected_dist_info_script",
+            {"eprjphys-0.4.3.dist-info/evil.py": b"print('pwned')\n"},
+        ),
+        (
+            "unexpected_dist_info_license_script",
+            {"eprjphys-0.4.3.dist-info/licenses/evil.py": b"print('pwned')\n"},
+        ),
+    ],
+)
+def test_verified_wheel_rejects_disallowed_entries_in_verify_and_both_unpackers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_name: str,
+    extra_entries: dict[str, bytes],
+) -> None:
+    seed, pub = release_trust.ed25519_generate_keypair()
+    monkeypatch.setattr(release_trust, "get_embedded_public_key", lambda: pub)
+
+    tampered_bytes, tampered_sha = _build_signed_wheel_with_unattested_extra(
+        private_seed=seed,
+        version="0.4.3",
+        unattested_extra_files=extra_entries,
+    )
+
+    with pytest.raises(UpgradePackageInvalidError):
+        verify_and_stage_wheel(
+            wheel_bytes=tampered_bytes,
+            target_version="0.4.3",
+            expected_sha256=tampered_sha,
+            require_verified_release=True,
+            staging_dir=tmp_path / f"staging-{case_name}",
+        )
+
+    tampered_path = tmp_path / f"tampered-{case_name}.whl"
+    tampered_path.write_bytes(tampered_bytes)
+
+    site_dir = tmp_path / f"site-{case_name}"
+    site_dir.mkdir()
+    with pytest.raises(UpgradePackageInvalidError):
+        unpack_verified_wheel_to_site_packages(
+            tampered_path,
+            site_dir,
+            wheel_sha256=tampered_sha,
+            package_version="0.4.3",
+            runtime_dir=tmp_path / f"runtime-{case_name}",
+        )
+    assert list(site_dir.iterdir()) == []
+
+    detached_site = tmp_path / f"detached-site-{case_name}"
+    detached_site.mkdir()
+    detached_unpack = _load_detached_unpack_wheel()
+    with pytest.raises(ValueError):
+        detached_unpack(
+            tampered_path,
+            detached_site,
+            tampered_sha,
+            "0.4.3",
+            tmp_path / f"detached-runtime-{case_name}",
+        )
+    assert list(detached_site.iterdir()) == []
+
