@@ -4,6 +4,7 @@ and `ToolsetCatalog`.
 
 import contextlib
 import json
+import os
 import secrets
 import threading
 from collections.abc import Mapping, Sequence
@@ -16,24 +17,23 @@ import mcp.types as types
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.design_plan import (
+from eprjphys.orchestration.design_plan import (
     DENIED_TOOLS,
     DesignPlanError,
     DesignPlanRunner,
     PlanRunState,
     PlanStepSpec,
 )
-from eprjphys.mcp.middleware import (
-    ToolCallContext,
-    _bind_routing_and_bridge_scope,
-    _maybe_cache_board_metadata,
-    get_correlation_id,
-    map_exception_to_error_result,
-)
-from eprjphys.mcp.router_base import RegisteredTool
-from eprjphys.mcp.toolsets import ToolsetCatalog
 from eprjphys.services.intent_service import validate_output_file_path
+from eprjphys.services.output_paths import check_output_root, require_new_output
+from eprjphys.services.runtime_contracts import (
+    MacroExecutionHooks,
+    RegisteredToolProtocol,
+    RuntimeContextProtocol,
+    ToolCallContextProtocol,
+    ToolsetCatalogProtocol,
+    get_macro_execution_hooks,
+)
 
 _DENIED_RECURSIVE_MACRO_TOOLS: frozenset[str] = frozenset(
     {
@@ -78,9 +78,9 @@ def plan_run_state_to_dict(state: PlanRunState) -> dict[str, Any]:
 
 
 def resolve_toolset_catalog(
-    runtime: McpRuntimeContext | None = None,
-    catalog: ToolsetCatalog | None = None,
-) -> ToolsetCatalog:
+    runtime: RuntimeContextProtocol | None = None,
+    catalog: ToolsetCatalogProtocol | None = None,
+) -> ToolsetCatalogProtocol:
     """Use the caller's catalog, including deliberately restricted server profiles."""
     if runtime is not None and runtime.catalog is not None:
         if catalog is not None and catalog is not runtime.catalog:
@@ -99,7 +99,7 @@ def resolve_toolset_catalog(
     return catalog
 
 
-def collect_catalog_read_only_tools(catalog: ToolsetCatalog) -> frozenset[str]:
+def collect_catalog_read_only_tools(catalog: ToolsetCatalogProtocol) -> frozenset[str]:
     """Return the set of canonical tool names marked `read_only_hint=True` in `catalog`."""
     return frozenset(
         reg.name
@@ -108,7 +108,7 @@ def collect_catalog_read_only_tools(catalog: ToolsetCatalog) -> frozenset[str]:
     )
 
 
-def _document_tools(catalog: ToolsetCatalog) -> frozenset[str]:
+def _document_tools(catalog: ToolsetCatalogProtocol) -> frozenset[str]:
     """Only tools exposing the routing field may receive an implicit plan target."""
     return frozenset(
         reg.name
@@ -138,18 +138,20 @@ def _normalize_step_output(raw_output: Any) -> dict[str, Any]:
 
 
 def _invoke_catalog_step(
-    reg_tool: RegisteredTool,
+    reg_tool: RegisteredToolProtocol,
     step_args: Mapping[str, Any],
     *,
-    runtime: McpRuntimeContext,
-    outer_call_ctx: ToolCallContext | None,
+    runtime: RuntimeContextProtocol,
+    outer_call_ctx: ToolCallContextProtocol | None,
+    hooks: MacroExecutionHooks | None = None,
 ) -> dict[str, Any]:
+    eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
     corr_id = (
         outer_call_ctx.correlation_id
         if outer_call_ctx is not None
-        else (get_correlation_id() or f"corr_{secrets.token_hex(6)}")
+        else (eff_hooks.get_correlation_id() or f"corr_{secrets.token_hex(6)}")
     )
-    inner_ctx = ToolCallContext(
+    inner_ctx = eff_hooks.create_call_context(
         tool_name=reg_tool.name,
         correlation_id=corr_id,
         session_id=outer_call_ctx.session_id if outer_call_ctx is not None else "macro",
@@ -163,18 +165,13 @@ def _invoke_catalog_step(
     try:
         bound_fn, is_async = reg_tool.prepare_invocation(step_args, runtime, inner_ctx)
     except PydanticValidationError as exc:
-        err_result, _, _ = map_exception_to_error_result(
-            exc,
-            tool_name=reg_tool.name,
-            correlation_id=corr_id,
-        )
-        payload = dict(err_result.structured_content or {})
+        payload = eff_hooks.map_exception_to_error_payload(exc, reg_tool.name, corr_id)
         payload["executed"] = False
         payload["retry_safe"] = False
         return payload
 
     try:
-        with _bind_routing_and_bridge_scope(runtime, reg_tool.meta, step_args):
+        with eff_hooks.bind_routing_and_bridge_scope(runtime, reg_tool.meta, step_args):
             if is_async:
                 if inner_ctx._loop_token is not None:
                     raw_out = anyio.from_thread.run(bound_fn, token=inner_ctx._loop_token)
@@ -183,23 +180,21 @@ def _invoke_catalog_step(
             else:
                 raw_out = bound_fn()
         normalized = _normalize_step_output(raw_out)
-        _maybe_cache_board_metadata(runtime, normalized)
+        eff_hooks.maybe_cache_board_metadata(runtime, normalized)
         return normalized
     except Exception as exc:
-        err_result, _, _ = map_exception_to_error_result(
-            exc,
-            tool_name=reg_tool.name,
-            correlation_id=corr_id,
-        )
-        return dict(err_result.structured_content or {"ok": False, "error": str(exc)})
+        return eff_hooks.map_exception_to_error_payload(exc, reg_tool.name, corr_id)
 
 
 def _build_step_executor(
     *,
-    runtime: McpRuntimeContext,
-    catalog: ToolsetCatalog,
-    outer_call_ctx: ToolCallContext | None,
+    runtime: RuntimeContextProtocol | None,
+    catalog: ToolsetCatalogProtocol | Mapping[str, Any],
+    outer_call_ctx: ToolCallContextProtocol | None,
+    hooks: MacroExecutionHooks | None = None,
 ):
+    eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
+
     def _executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
         clean_tool = (step_tool or "").strip()
         if clean_tool in _DENIED_RECURSIVE_MACRO_TOOLS or clean_tool.startswith("eprjphys_plan_"):
@@ -240,16 +235,20 @@ def _build_step_executor(
             step_args,
             runtime=runtime,
             outer_call_ctx=outer_call_ctx,
+            hooks=eff_hooks,
         )
 
     return _executor
 
 
 def _resolve_plan_runner(
-    runtime: McpRuntimeContext,
+    runtime: RuntimeContextProtocol,
     *,
     read_only_tools: frozenset[str],
+    plan_runner: DesignPlanRunner | None = None,
 ) -> DesignPlanRunner:
+    if plan_runner is not None:
+        return plan_runner
     existing = getattr(runtime, "plan_runner", None)
     if isinstance(existing, DesignPlanRunner):
         return existing
@@ -262,16 +261,21 @@ def run_macro_launch(
     log_path: str | Path | None = None,
     run_id: str | None = None,
     target_document_uuid: str | None = None,
-    runtime: McpRuntimeContext | None = None,
-    catalog: ToolsetCatalog | None = None,
-    call_ctx: ToolCallContext | None = None,
+    runtime: RuntimeContextProtocol | None = None,
+    catalog: ToolsetCatalogProtocol | None = None,
+    call_ctx: ToolCallContextProtocol | None = None,
     allowed_output_roots: tuple[Path, ...] | None = None,
+    hooks: MacroExecutionHooks | None = None,
+    plan_runner: DesignPlanRunner | None = None,
 ) -> dict[str, Any]:
     """Compile and execute a declarative multi-step DAG design plan with write-ahead journaling."""
-    eff_runtime = runtime if runtime is not None else McpRuntimeContext()
+    eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
+    eff_runtime = runtime if runtime is not None else eff_hooks.create_default_runtime()
     eff_catalog = resolve_toolset_catalog(eff_runtime, catalog)
     ro_tools = collect_catalog_read_only_tools(eff_catalog)
-    runner = _resolve_plan_runner(eff_runtime, read_only_tools=ro_tools)
+    runner = _resolve_plan_runner(
+        eff_runtime, read_only_tools=ro_tools, plan_runner=plan_runner
+    )
 
     validated_log: Path | None = None
     if log_path is not None and str(log_path).strip():
@@ -280,15 +284,17 @@ def run_macro_launch(
             if isinstance(log_path, Path)
             else validate_output_file_path(
                 str(log_path),
-                allowed_suffixes=(".jsonl", ".log", ".json"),
+                allowed_suffixes=(".jsonl", ".log"),
                 allowed_roots=allowed_output_roots,
             )
         )
+        require_new_output(validated_log)
 
     executor = _build_step_executor(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
+        hooks=eff_hooks,
     )
     state = runner.run(
         plan,
@@ -306,9 +312,12 @@ def run_macro_recover(
     log_path: str | Path,
     *,
     target_document_uuid: str | None = None,
-    runtime: McpRuntimeContext | None = None,
-    catalog: ToolsetCatalog | None = None,
-    call_ctx: ToolCallContext | None = None,
+    runtime: RuntimeContextProtocol | None = None,
+    catalog: ToolsetCatalogProtocol | None = None,
+    call_ctx: ToolCallContextProtocol | None = None,
+    allowed_output_roots: tuple[Path, ...] | None = None,
+    hooks: MacroExecutionHooks | None = None,
+    plan_runner: DesignPlanRunner | None = None,
 ) -> dict[str, Any]:
     """Safely resume an incomplete DAG plan run from its JSONL journal."""
     if not str(log_path).strip():
@@ -316,18 +325,36 @@ def run_macro_recover(
             "Provide a non-empty `log_path` to recover a plan run.",
             error_code="PLAN_LOG_NOT_FOUND",
         )
-    eff_runtime = runtime if runtime is not None else McpRuntimeContext()
+    eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
+    eff_runtime = runtime if runtime is not None else eff_hooks.create_default_runtime()
     eff_catalog = resolve_toolset_catalog(eff_runtime, catalog)
     ro_tools = collect_catalog_read_only_tools(eff_catalog)
-    runner = _resolve_plan_runner(eff_runtime, read_only_tools=ro_tools)
+    runner = _resolve_plan_runner(
+        eff_runtime, read_only_tools=ro_tools, plan_runner=plan_runner
+    )
+
+    if isinstance(log_path, Path):
+        resolved_log = log_path.resolve()
+        validated_log = (
+            check_output_root(resolved_log, allowed_output_roots)
+            if allowed_output_roots is not None or os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
+            else resolved_log
+        )
+    else:
+        validated_log = validate_output_file_path(
+            str(log_path).strip(),
+            allowed_suffixes=(".jsonl", ".log", ".json"),
+            allowed_roots=allowed_output_roots,
+        )
 
     executor = _build_step_executor(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
+        hooks=eff_hooks,
     )
     state = runner.resume_run(
-        Path(str(log_path).strip()),
+        validated_log,
         executor,
         read_only_tools=ro_tools,
         target_document_tools=_document_tools(eff_catalog),

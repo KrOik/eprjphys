@@ -236,13 +236,6 @@ class _LargeBoardWorker:
             if job_guard is not None:
                 job_guard.close()
 
-    def _kill_proc_locked(self) -> None:
-        proc = self._proc
-        guard = self._job_guard
-        self._proc = None
-        self._job_guard = None
-        self._terminate_proc(proc, guard)
-
     def _call_sync(
         self,
         op: str,

@@ -17,7 +17,6 @@ from eprjphys.core.thermal_packages import (
     match_package_template,
     resolve_component_thermal_spec,
 )
-from eprjphys.core.thermal_ratings import evidence_for, rating_for
 from eprjphys.server.thermal_study import thermal_catalog, thermal_trial
 from eprjphys.solvers.thermal_25d import (
     _AIR_K_300K,

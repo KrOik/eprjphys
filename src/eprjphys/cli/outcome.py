@@ -21,7 +21,6 @@ CONFIG_ERRORS: frozenset[str] = frozenset(
         "WORKSPACE_MISMATCH",
     }
 )
-_CONFIG_ERRORS = CONFIG_ERRORS
 
 _VAULT_HINT = (
     "Open the original workspace with its matching local vault key. "
