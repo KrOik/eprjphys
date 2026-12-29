@@ -4,6 +4,7 @@ and `ToolsetCatalog`.
 
 import contextlib
 import json
+import os
 import secrets
 import threading
 from collections.abc import Mapping, Sequence
@@ -24,6 +25,7 @@ from eprjphys.orchestration.design_plan import (
     PlanStepSpec,
 )
 from eprjphys.services.intent_service import validate_output_file_path
+from eprjphys.services.output_paths import check_output_root
 from eprjphys.services.runtime_contracts import (
     MacroExecutionHooks,
     RegisteredToolProtocol,
@@ -312,6 +314,7 @@ def run_macro_recover(
     runtime: RuntimeContextProtocol | None = None,
     catalog: ToolsetCatalogProtocol | None = None,
     call_ctx: ToolCallContextProtocol | None = None,
+    allowed_output_roots: tuple[Path, ...] | None = None,
     hooks: MacroExecutionHooks | None = None,
     plan_runner: DesignPlanRunner | None = None,
 ) -> dict[str, Any]:
@@ -329,6 +332,20 @@ def run_macro_recover(
         eff_runtime, read_only_tools=ro_tools, plan_runner=plan_runner
     )
 
+    if isinstance(log_path, Path):
+        resolved_log = log_path.resolve()
+        validated_log = (
+            check_output_root(resolved_log, allowed_output_roots)
+            if allowed_output_roots is not None or os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
+            else resolved_log
+        )
+    else:
+        validated_log = validate_output_file_path(
+            str(log_path).strip(),
+            allowed_suffixes=(".jsonl", ".log", ".json"),
+            allowed_roots=allowed_output_roots,
+        )
+
     executor = _build_step_executor(
         runtime=eff_runtime,
         catalog=eff_catalog,
@@ -336,7 +353,7 @@ def run_macro_recover(
         hooks=eff_hooks,
     )
     state = runner.resume_run(
-        Path(str(log_path).strip()),
+        validated_log,
         executor,
         read_only_tools=ro_tools,
         target_document_tools=_document_tools(eff_catalog),

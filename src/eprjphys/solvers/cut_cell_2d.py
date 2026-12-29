@@ -35,6 +35,7 @@ from shapely.geometry.polygon import orient
 
 from .parallel_pool import sweep_threads
 from .progressive_hooks import check_solver_cancelled
+from .raster_ops import polygon_cell_areas
 
 __all__ = ["LayerCutDiscretization", "discretize_layer_cut_cells"]
 
@@ -143,61 +144,6 @@ def _clean_parts(geom: BaseGeometry, min_area: float) -> list[Polygon]:
     return out
 
 
-def _green_cell_areas(
-    copper: BaseGeometry, x0: float, y0: float, dx: float, dy: float, ny: int, nx: int
-) -> np.ndarray:
-    """Exact cell coverage fractions in [0, 1] via Green's theorem line integral."""
-    area = np.zeros((ny, nx), dtype=np.float64)
-    if copper.is_empty or not nx or not ny:
-        return area
-    rings, parents = shapely.get_rings(shapely.get_parts(copper), return_index=True)
-    if not len(rings):
-        return area
-    exterior = np.r_[True, parents[1:] != parents[:-1]]
-    sign = np.where(shapely.is_ccw(rings) == exterior, 1.0, -1.0)
-    points, ids = shapely.get_coordinates(rings, return_index=True)
-    points[:, 0] = (points[:, 0] - x0) / dx
-    points[:, 1] = (points[:, 1] - y0) / dy
-    same_ring = (ids[1:] == ids[:-1]) & (points[1:, 0] != points[:-1, 0])
-    edges = np.flatnonzero(same_ring)
-    strips = np.zeros_like(area)
-    for start in range(0, len(edges), 65536):
-        check_solver_cancelled()
-        e = edges[start : start + 65536]
-        p = points[e]
-        q = points[e + 1]
-        delta = q - p
-        sources = [np.arange(len(e))]
-        params = [np.zeros(len(e))]
-        for axis, limit in enumerate((nx, ny)):
-            lo = np.minimum(p[:, axis], q[:, axis])
-            hi = np.maximum(p[:, axis], q[:, axis])
-            first = np.clip(np.floor(lo) + 1, 0, limit + 1).astype(np.intp)
-            stop = np.clip(np.ceil(hi), 0, limit + 1).astype(np.intp)
-            count = np.maximum(stop - first, 0)
-            idx = np.repeat(sources[0], count)
-            line = first[idx] + np.arange(len(idx)) - (np.cumsum(count) - count)[idx]
-            sources.append(idx)
-            params.append((line - p[idx, axis]) / delta[idx, axis])
-        source, t = np.concatenate(sources), np.concatenate(params)
-        order = np.lexsort((t, source))
-        source, t = source[order], t[order]
-        end = np.r_[t[1:], 1.0]
-        end[:-1][source[:-1] != source[1:]] = 1.0
-        mid = p[source] + (0.5 * (t + end))[:, None] * delta[source]
-        inside = (mid[:, 0] >= 0) & (mid[:, 0] < nx) & (mid[:, 1] > 0)
-        col = mid[inside, 0].astype(np.intp)
-        height = np.minimum(mid[inside, 1], ny)
-        row = np.ceil(height).astype(np.intp) - 1
-        width = ((t - end) * delta[source, 0] * sign[ids[e[source]]])[inside]
-        np.add.at(area, (row, col), width * (height - row))
-        above = row > 0
-        np.add.at(strips, (row[above] - 1, col[above]), width[above])
-    np.cumsum(strips[::-1], axis=0, out=strips[::-1])
-    area += strips
-    return np.clip(area, 0.0, 1.0, out=area)
-
-
 class _Classifier:
     """Green's theorem pre-classification + sparse bisection over partial cells only."""
 
@@ -209,7 +155,7 @@ class _Classifier:
         self.min_area = PIECE_AREA_TOL * dx * dy
 
     def walk(self, geom: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
-        area = _green_cell_areas(
+        area = polygon_cell_areas(
             geom, self.x0, self.y0, self.dx, self.dy, self.ny, self.nx
         )
         self.full[r0:r1, c0:c1] = area[r0:r1, c0:c1] >= (1.0 - _FULL_TOL)
