@@ -714,6 +714,12 @@ async def test_pcb_probes_profile_and_enable_unsafe_gate() -> None:
         blocked = await session.call_tool("eprjphys_power_solve", {"kind": "ok"})
         assert blocked.is_error is True
         assert blocked.structured_content["error_code"] == "TOOL_DISABLED_IN_PROFILE"  # type: ignore[index]
+        assert blocked.structured_content["retry_safe"] is False  # type: ignore[index]
+
+        restricted = await session.call_tool("eprjphys_board_pinout", {"out_path": "out.json"})
+        assert restricted.is_error is True
+        assert restricted.structured_content["error_code"] == "PROFILE_RESTRICTED"  # type: ignore[index]
+        assert restricted.structured_content["retry_safe"] is False  # type: ignore[index]
 
         # Resource reading still works under --profile pcb-probes.
         status_read = await session.read_resource(SYSTEM_STATUS_URI)
@@ -757,6 +763,7 @@ async def test_fixed_catalog_never_grows_across_sessions() -> None:
         for session in (a, b):
             direct = await session.call_tool("eprjphys_power_solve", {"kind": "ok"})
             assert direct.structured_content["error_code"] == "TOOL_NOT_LISTED"
+            assert direct.structured_content["retry_safe"] is False
             result = await session.call_tool(
                 "eprjphys_kit_read", {"name": "eprjphys_power_solve", "arguments": {"kind": "ok"}}
             )
@@ -785,14 +792,26 @@ async def test_cached_discovery_dispatch_preserves_permissions_and_target_schedu
         assert not initial[write].annotations.read_only_hint
         assert initial[write].annotations.destructive_hint
         assert initial[write].input_schema["properties"]["name"]["enum"] == [target]
+        assert initial[read].input_schema["properties"]["arguments"]["type"] == ["object", "null"]
+        assert initial[write].input_schema["properties"]["arguments"]["type"] == ["object", "null"]
         assert target not in initial[read].input_schema["properties"]["name"]["enum"]
         assert target not in initial
         schema = await session.read_resource(f"eprjphys://schemas/{read}/input")
         assert json.loads(schema.contents[0].text) == initial[read].input_schema
 
-        # Name only inspects even a write target. No scheduler or handler runs.
-        inspected = await session.call_tool(write, {"name": target})
-        assert inspected.structured_content["input_schema"] == app.catalog.get(target).input_schema
+        # Omitted or null arguments inspects even a write target; no handler runs.
+        for via, args, target_name in (
+            (write, {"name": target}, target),
+            (write, {**commit, "arguments": None}, target),
+            (read, {"name": "eprjphys_power_solve", "arguments": None}, "eprjphys_power_solve"),
+        ):
+            inspected = await session.call_tool(via, args)
+            assert not inspected.is_error
+            assert (
+                inspected.structured_content["input_schema"]
+                == app.catalog.get(target_name).input_schema
+            )
+        assert not bridge.scheduler.recent
         for via, args, code in (
             (read, commit, "INVALID_DISPATCH_TARGET"),
             (write, {"name": "eprjphys_power_solve"}, "INVALID_DISPATCH_TARGET"),
@@ -800,12 +819,13 @@ async def test_cached_discovery_dispatch_preserves_permissions_and_target_schedu
             (write, {"name": "eprjphys_unsafe_invoke"}, "UNSAFE_TOOLSET_DISABLED"),
             (read, {"name": read}, "UNKNOWN_TOOL"),
             (write, {"name": "vcs commit"}, "UNKNOWN_TOOL"),
-            (write, {**commit, "arguments": None}, "INVALID_ARGUMENT"),
             (write, {**commit, "arguments": []}, "INVALID_ARGUMENT"),
             (write, {**commit, "extra": True}, "INVALID_ARGUMENT"),
         ):
             rejected = await session.call_tool(via, args)
-            assert rejected.is_error and rejected.structured_content["error_code"] == code
+            assert rejected.is_error
+            assert rejected.structured_content["error_code"] == code
+            assert rejected.structured_content["retry_safe"] is False
         assert not bridge.scheduler.recent
         bad = await session.call_tool(write, {"name": target, "arguments": {}})
         assert bad.is_error and bad.structured_content["error_code"] == "INVALID_ARGUMENT"
