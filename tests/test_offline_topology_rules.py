@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-from pathlib import Path
-
 import pytest
 
 from eprjphys.core.pinout import PinRecord
@@ -17,8 +13,6 @@ from eprjphys.core.topology_parts import (
     is_mechanical_part,
 )
 from eprjphys.solvers.layout_pitfalls import _ESD_PART_RE, _POWER_PROTECT_RE
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def _pins(ref: str, count: int, names: tuple[str, ...] = ()) -> tuple[PinRecord, ...]:
@@ -235,29 +229,3 @@ def test_layout_pitfalls_esd_regex(text: str) -> None:
 )
 def test_layout_pitfalls_power_protect_regex(text: str) -> None:
     assert _POWER_PROTECT_RE.search(text) is not None
-
-
-def test_topology_blocks_js_category_mapping() -> None:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is required for JS topology_blocks checks")
-    js_path = ROOT / "jlc-extension/iframe/src/js/topology_blocks.js"
-    checks = r"""
-const assert = require('node:assert/strict');
-assert.equal(topologyType({kind: 'power_switch', category_zh: '限流开关'}), 'supply');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '负载开关'}), 'supply');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '隔离电源'}), 'supply');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: 'USB PD 控制器'}), 'link');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '音频编解码'}), 'link');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '音频功放'}), 'discrete');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '半桥驱动'}), 'discrete');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '传感器'}), 'discrete');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: 'eMMC 存储器'}), 'storage');
-assert.equal(topologyType({kind: 'transceiver_ic', category_zh: '实时时钟'}), 'clock');
-"""
-    subprocess.run(
-        [node, "-"],
-        input=js_path.read_text(encoding="utf-8") + "\n" + checks,
-        encoding="utf-8",
-        check=True,
-    )

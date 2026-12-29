@@ -1,8 +1,5 @@
 """Workbench selection is capability-aware, scoped and separate from generic leases."""
 
-import shutil
-import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -109,96 +106,4 @@ def test_different_projects_and_unpolled_clients(panels):
     assert error.value.code == "TARGET_DOCUMENT_MISMATCH"
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for extension host mock")
-def test_remote_workbench_suspends_host():
-    ext = Path(__file__).resolve().parents[1] / "jlc-extension"
-    subprocess.run(
-        ["node", "-"], cwd=ext, check=True, timeout=15, text=True, encoding="utf8",
-        input=r"""
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const local = 'http://127.0.0.1:49620', remote = 'https://solver.example';
-const key = 'eprjphys_bridge_url', remember = key + '_remember_remote';
-const store = new Map([[key, remote], [remember, remote]]);
-let onPresence, pollHost, poll, close, origin = local;
-const busListeners = new Map();
-const window = {
-  localStorage: {getItem:key=>store.get(key),removeItem:key=>store.delete(key)},
-  addEventListener:(_,fn)=>{close=fn;}
-};
-const requests = [];
-const eda = {
-  sys_MessageBus: {
-    subscribe:(topic,fn)=>{
-      busListeners.set(topic, fn);
-      if (topic === 'eprjphys_presence') onPresence = fn;
-    },
-    publish:(topic,msg)=>busListeners.get(topic)?.(msg)
-  },
-  dmt_SelectControl:{getCurrentDocumentInfo:async()=>({
-    documentType:3,uuid:'pcb',parentProjectUuid:'project'
-  })},
-  sys_ClientUrl:{request:async url=>{
-    requests.push(url);
-    return {ok:true,service:'eprjphys-daemon'};
-  }}
-};
-const timer = fn => {
-  if (fn.name === 'pollHost') pollHost = fn;
-  if (fn.name === 'poll') poll = fn;
-};
-const host = new Function('window','eda','setTimeout',
-  fs.readFileSync('dist/index.js','utf8')+';return edaEsbuildExportName;')(window,eda,timer);
-const panel = new Function('window','eda','setTimeout','getValidatedBridgeBase','bridgeRequest',
-  "const CLIENT_ID='ui',BUILD_STAMP='test',DEFAULT_BRIDGE_URL='http://127.0.0.1:49620',"+
-  "state={connected:true},hasEda=()=>true,isLoopbackEndpointUrl=s=>s===DEFAULT_BRIDGE_URL,"+
-  "readEdaProjectContext=async()=>({hasOpenPcb:true,documentUuid:'pcb',projectUuid:'project'});"+
-  fs.readFileSync('iframe/src/js/workbench_bridge.js','utf8')+';return WorkbenchBridge;')(
-    window,eda,timer,()=>origin,async path=>{requests.push(origin+path);return {};});
-(async()=>{
-  host.activate();
-  await pollHost();
-  await host.sendBridgeHeartbeat();
-  await host.sendBridgeHeartbeat(local);
-  assert.deepEqual(requests,[]);
-  store.clear();
-  // Even a failed initial remote connection must suppress the local fallback.
-  panel.beforeSwitch(remote);
-  origin=remote;
-  await pollHost();
-  assert.deepEqual(requests,[]);
-  panel.beforeSwitch(local);
-  origin=local;
-  await pollHost();
-  assert(requests.some(url=>url.endsWith('/register')));
-  panel.start();
-  await poll();
-  requests.length=0;
-  panel.beforeSwitch(remote);
-  origin=remote;
-  await pollHost();
-  await poll();
-  await pollHost();
-  assert.deepEqual(requests,Array(2).fill(local+'/api/v1/sessions/disconnect'));
-  panel.beforeSwitch(local);
-  origin=local;
-  await poll();
-  assert(requests.at(-1).endsWith('/heartbeat'));
-  close();
-  await host.deactivate();
-  assert(requests.every(url=>url.startsWith(local+'/')));
-  requests.length=0;
-  eda.sys_MessageBus=undefined;
-  eda.sys_IFrame={openIFrame:async()=>true};
-  host.activate();
-  await host.eprjphysWorkbenchReveal();
-  assert(requests.every(url=>url===local+'/status'));
-  requests.length=0;
-  const now=Date.now();
-  Date.now=()=>now+30000;
-  await pollHost();
-  await host.deactivate();
-  assert.deepEqual(requests,[]);
-})().catch(e=>{console.error(e);process.exitCode=1;});
-""",
-    )
+

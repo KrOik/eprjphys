@@ -27,10 +27,6 @@ from eprjphys.report.html_report import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
-DIST_INDEX_JS = REPO_ROOT / "jlc-extension" / "dist" / "index.js"
-TASK_MODULE_JS = REPO_ROOT / "jlc-extension" / "task_module.js"
-HOT_UPDATE_JS = REPO_ROOT / "jlc-extension" / "hot_update.js"
 BUILD_EEXT_PY = REPO_ROOT / "jlc-extension" / "build_eext.py"
 
 
@@ -230,109 +226,7 @@ def test_html_report_backward_compatible_without_phase2_optional_fields() -> Non
     assert "patch_vias" not in doc.split('<script id="eprjphys-data"')[1].split("</script>")[0]
 
 
-def test_iframe_phase2_ui_elements_and_bridge_contract() -> None:
-    html_text = IFRAME_HTML.read_text(encoding="utf-8")
-
-    # Offline & EDA sandbox invariants
-    assert "window.parent.eda" not in html_text
-    assert "__EPRJPHYS_BUILD_STAMP__" in html_text
-    ext_tags = re.findall(
-        r"<(?:script|link|img|iframe)\b[^>]*(?:src|href)=[\"'](https?://[^\"']+)[\"']",
-        html_text,
-        flags=re.I,
-    )
-    assert ext_tags == [], f"Forbidden external HTML resource tags in iframe/index.html: {ext_tags}"
-    assert not re.search(r"@import\s+url\([\"']?https?://", html_text, flags=re.I)
-
-    # Exact Phase 2 HTTP Bridge route contract alignment
-    required_routes = [
-        "/api/v1/inspect",
-        "/api/v1/analyze",
-        "/api/v1/what-if",
-        "/api/v1/recheck",
-        "/api/v1/report/comparison",
-        "/api/v1/scan-rails",
-        "/api/v1/intent",
-    ]
-    for route in required_routes:
-        assert route in html_text, f"Missing Phase 2 bridge route in iframe/index.html: {route}"
-
-    # Canonical field names matching @arch (#8) and @solver (#15)
-    for token in (
-        "sink_currents",
-        "sink_weights",
-        "device_powers_w",
-        "include_loop_gnd",
-        "roi_zoom",
-        "candidate_vias",
-        "before_board_token",
-        "applied_patches",
-        "overloaded_vias_count",
-        "loop_drop_mv",
-    ):
-        assert token in html_text, f"Missing contract token in iframe/index.html: {token}"
-    assert "load_weights" not in html_text, "Must use canonical sink_weights, not load_weights"
-
-    # Phase 2 UI controls: What-If, Re-check, HTML Export, Intent Editor, Rail Scan, Overlay
-    for elem_id in (
-        "btnWhatIf",
-        "btnExportComparisonHtml",
-        "btnExportComparisonHtmlTop",
-        "btnIntentToggle",
-        "intentDrawer",
-        "secRoleEditor",
-        "secDevicePower",
-        "btnLoadIntent",
-        "btnSaveIntent",
-        "btnResetIntent",
-        "btnAddDeviceRow",
-        "intentDirtyTag",
-        "chkLoopGnd",
-        "chkRoiZoom",
-        "btnScanRails",
-        'data-rtab="rails"',
-        "tabCntRails",
-        "chkShowPatchOverlay",
-        "canvasTooltip",
-    ):
-        assert elem_id in html_text, f"Missing Phase 2 UI element/hook: {elem_id}"
-
-    # Verify closed-loop post-patch auto recheck wiring inside handleApplySelectedPatches
-    assert "runPostPatchAutoRecheck" in html_text
-    assert "hitTestCanvasPatch" in html_text
-    assert "showCanvasPatchTooltip" in html_text
-
-
-def test_extension_js_syntax_and_eext_packaging(tmp_path: Path) -> None:
-    if not shutil.which("node"):
-        pytest.skip("node binary not installed")
-
-    # Validate standalone extension JS files with node --check
-    for js_file in (DIST_INDEX_JS, TASK_MODULE_JS, HOT_UPDATE_JS):
-        proc = subprocess.run(
-            ["node", "--check", str(js_file)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        assert proc.returncode == 0, f"JS syntax error in {js_file.name}: {proc.stderr}"
-
-    # Extract and syntax-check inline <script> from iframe/index.html
-    html_text = IFRAME_HTML.read_text(encoding="utf-8")
-    match = re.search(r"<script>([\s\S]*?)</script>", html_text)
-    assert match is not None, "Missing inline <script> in iframe/index.html"
-    tmp_js = tmp_path / "iframe_inline.js"
-    tmp_js.write_text(match.group(1), encoding="utf-8")
-    proc_inline = subprocess.run(
-        ["node", "--check", str(tmp_js)],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert proc_inline.returncode == 0, f"Inline JS syntax error: {proc_inline.stderr}"
-
+def test_eext_packaging_embeds_build_stamp_and_phase2_routes(tmp_path: Path) -> None:
     # Full build_eext.py validation + sandbox precheck + .eext archive test
     out_eext = tmp_path / "phase2_test.eext"
     proc_pkg = subprocess.run(

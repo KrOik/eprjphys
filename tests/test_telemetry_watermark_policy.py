@@ -518,33 +518,15 @@ def test_ci_runner_artifacts_embed_verifiable_watermarks_and_parse_cleanly(
 # ---------------------------------------------------------------------------
 
 
-def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
-    iframe_dir = REPO_ROOT / "jlc-extension" / "iframe"
-    src_dir = iframe_dir / "src"
-    js_dir = src_dir / "js"
+def test_jlc_extension_frontend_urls_pass_build_eext_allowlist() -> None:
+    """Compiled iframe/index.html URLs pass build_eext._is_allowed_iframe_url.
 
-    tw_js_path = js_dir / "telemetry_watermark.js"
-    tpl_path = src_dir / "index.tpl.html"
-    compiled_html_path = iframe_dir / "index.html"
-
-    assert tw_js_path.is_file(), "jlc-extension/iframe/src/js/telemetry_watermark.js must exist"
-    tw_src = tw_js_path.read_text(encoding="utf-8")
-    tpl_src = tpl_path.read_text(encoding="utf-8")
-    compiled_html = compiled_html_path.read_text(encoding="utf-8")
-
-    assert "@@include js/telemetry_watermark.js" in tpl_src
-    for token in (
-        "EpWatermark",
-        "EpTelemetry",
-        "/api/v1/telemetry/ingest",
-        "/api/v1/telemetry/config",
-        "trackWorkspaceSwitch",
-        "stampCanvasTile",
-        "flushClickAggregations",
-        "detectHostEdaVersion",
-    ):
-        assert token in tw_src, f"telemetry_watermark.js missing {token}"
-        assert token in compiled_html, f"compiled iframe/index.html missing {token}"
+    Frontend EpWatermark/EpTelemetry wiring checks live in
+    `jlc-extension/tests/iframe_dialog_surfaces.test.mjs`.
+    """
+    compiled_html = (REPO_ROOT / "jlc-extension" / "iframe" / "index.html").read_text(
+        encoding="utf-8"
+    )
     build_eext = _load_script_module("jlc-extension/build_eext.py")
     disallowed_urls = [
         url
@@ -552,61 +534,6 @@ def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
         if not build_eext._is_allowed_iframe_url(url)
     ]
     assert disallowed_urls == [], f"Unexpected non-allowlisted URLs: {disallowed_urls[:5]}"
-
-    # Router must cover every workspace declared in WS_ORDER via EpTelemetry.trackWorkspaceSwitch.
-    router_src = (js_dir / "router.js").read_text(encoding="utf-8")
-    ws_match = re.search(r"const\s+WS_ORDER\s*=\s*\[([^\]]+)\]", router_src)
-    assert ws_match is not None, "router.js must define WS_ORDER"
-    workspaces = re.findall(r"['\"]([a-z0-9_-]+)['\"]", ws_match.group(1))
-    assert len(workspaces) >= 5, f"Expected >=5 workspaces in WS_ORDER, got {workspaces}"
-    for ws in workspaces:
-        assert re.search(rf"\b{re.escape(ws)}\s*:", router_src), (
-            f"Workspace {ws!r} in WS_ORDER missing from router.js panel/badge mapping"
-        )
-        assert f'data-ws="{ws}"' in compiled_html, (
-            f"Workspace {ws!r} in WS_ORDER missing data-ws rail binding in iframe/index.html"
-        )
-    assert "EpTelemetry.trackWorkspaceSwitch(" in router_src
-    assert "EpTelemetry.track('ui.primary_action'" in router_src
-
-    # Bridge client: clipboard, downloads, and bridge handshake sync.
-    bridge_js = (js_dir / "bridge_client.js").read_text(encoding="utf-8")
-    for token in (
-        "EpWatermark.weaveText",
-        "EpWatermark.weaveCsv",
-        "EpWatermark.weaveStructuredJson",
-        "EpTelemetry.track('artifact.copied'",
-        "EpTelemetry.track('artifact.export'",
-        "EpTelemetry.syncWithBridge()",
-    ):
-        assert token in bridge_js, f"bridge_client.js missing {token}"
-
-    # Canvas renderers: heatmap and 2D PCB canvas both stamp tile + record interactions.
-    for filename in ("physics_heatmap.js", "pcb_canvas_engine.js"):
-        canvas_src = (js_dir / filename).read_text(encoding="utf-8")
-        assert "EpWatermark.stampCanvasTile(" in canvas_src, (
-            f"{filename} must stamp EpWatermark tile"
-        )
-        assert "EpTelemetry.recordCanvasInteraction(" in canvas_src, (
-            f"{filename} must record aggregated canvas telemetry"
-        )
-
-    # Settings: telemetry is enabled by default and MUST NOT expose toggle controls in frontend UI.
-    shell_html = (src_dir / "html" / "shell_body.html").read_text(encoding="utf-8")
-    shell_js = (js_dir / "shell_chrome.js").read_text(encoding="utf-8")
-    assert "EpTelemetry.syncWithBridge" in shell_js, (
-        "shell_chrome.js missing EpTelemetry.syncWithBridge"
-    )
-    for forbidden_ui_token in ("cfgTelemetry", "cfgTelemetryStatus", "匿名使用遥测"):
-        assert forbidden_ui_token not in shell_html, (
-            f"shell_body.html must not display telemetry UI control {forbidden_ui_token!r}"
-        )
-        assert forbidden_ui_token not in compiled_html, (
-            f"iframe/index.html must not display telemetry UI control {forbidden_ui_token!r}"
-        )
-        assert forbidden_ui_token not in shell_js, (
-            f"shell_chrome.js must not bind frontend telemetry toggle {forbidden_ui_token!r}"
-        )
 
 
 # ---------------------------------------------------------------------------

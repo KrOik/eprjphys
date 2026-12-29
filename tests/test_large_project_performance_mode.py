@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import subprocess
 import threading
 import urllib.error
@@ -49,8 +48,6 @@ from eprjphys.vcs.store import HardwareRepo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MINI_EPRO2 = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
-IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
-PHYSICS_ANALYSIS_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_analysis.js"
 
 
 @contextmanager
@@ -674,54 +671,5 @@ def test_http_bridge_defers_vcs_baseline_for_large_project_and_commits_lazily(
 
 
 # ---------------------------------------------------------------------------
-# 5. Frontend assembled iframe/index.html verification
+# End of backend performance mode tests
 # ---------------------------------------------------------------------------
-
-
-def test_assembled_iframe_contains_large_project_perf_modal_and_hooks() -> None:
-    assert IFRAME_HTML.is_file(), f"Missing assembled iframe at {IFRAME_HTML}"
-    html = IFRAME_HTML.read_text(encoding="utf-8")
-
-    # Modal dialog & strict 2-button confirm/defer
-    assert 'id="edsPerfConfirmDialog"' in html
-    assert 'id="btnPerfDeferSolve"' in html
-    assert 'id="btnPerfConfirm95"' in html
-    assert 'id="perfModeStatusPill"' in html
-
-    # PerformanceGuard module and core methods
-    assert "PerformanceGuard" in html
-    assert "confirmBeforeSolve" in html
-    assert "assessLargeProject" in html
-
-    # Ensure modal uses native .showModal() and carries performance_mode payload
-    assert "showModal" in html
-    assert "performance_mode" in html
-
-    # Check that heavy solve entrypoints invoke PerformanceGuard.confirmBeforeSolve
-    confirm_calls = re.findall(r"PerformanceGuard\.confirmBeforeSolve\s*\(", html)
-    assert len(confirm_calls) >= 8, (
-        "Expected at least 8 PerformanceGuard.confirmBeforeSolve call sites, "
-        f"found {len(confirm_calls)}"
-    )
-
-    # Settings toggle (default off) + concise description + high-resource warning + no 95% badge
-    assert 'id="cfgPerfModeEnabled"' in html
-    assert 'id="cfgPerfModeEnabled" type="checkbox" checked' not in html
-    assert "<span>开启性能模式</span>" in html
-    assert "开启性能模式警告" in html
-    assert "高 CPU 与高内存占用" in html
-    assert "性能模式 95%" not in html
-    assert "全力全量 95%" not in html
-    assert "95%" not in html
-
-
-def test_physics_analysis_js_uses_one_progressive_job_for_all_sizes() -> None:
-    assert PHYSICS_ANALYSIS_JS.is_file()
-    js = PHYSICS_ANALYSIS_JS.read_text(encoding="utf-8")
-    assert js.count("await ProgressiveRunner.run(") == 1
-    assert "endpoint: '/api/v1/analyze'" in js
-    assert "skip_board_audits: true" not in js
-    assert "phase1Rendered" not in js
-    assert "preserveInspectState: true" in js
-    assert "applyAnalysisDelta(delta, progress)" in js
-    assert "BOARD_TOKEN_NOT_FOUND" in js

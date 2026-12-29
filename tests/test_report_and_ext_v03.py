@@ -17,9 +17,6 @@ from eprjphys.report.html_report import (
     render_interactive_html_report,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
-
 XSS = "<script>alert(1)</script>"
 
 
@@ -201,86 +198,8 @@ def test_report_backward_compatible_without_v03_fields() -> None:
 
 
 # ---------------------------------------------------------------------------
-# JLC extension iframe panel
+# Three-tier report hierarchy and script escaping
 # ---------------------------------------------------------------------------
-
-
-def _iframe_script() -> str:
-    html_text = IFRAME_HTML.read_text(encoding="utf-8")
-    blocks = [m.group(1) for m in re.finditer(r"<script\b[^>]*>([\s\S]*?)</script>", html_text)]
-    assert blocks
-    return "\n".join(blocks)
-
-
-def test_iframe_v03_static_contract() -> None:
-    html_text = IFRAME_HTML.read_text(encoding="utf-8")
-
-    # New impedance inspector tab
-    assert 'data-rtab="impedance"' in html_text
-    assert 'id="tabCntImpedance"' in html_text
-    assert "阻抗与差分" in html_text
-    for token in (
-        "single_ended_checks",
-        "diff_pair_checks",
-        "worst_point_mm",
-        "renderImpedanceTab",
-        "updateImpedanceTabBadge",
-    ):
-        assert token in html_text, f"Missing impedance token: {token}"
-
-    # Parse warnings strip
-    for elem_id in (
-        'id="parseWarningsBar"',
-        'id="parseWarningsList"',
-        'id="parseWarningsCount"',
-        'id="btnParseWarningsDismiss"',
-        'id="btnParseWarningsToggle"',
-    ):
-        assert elem_id in html_text, f"Missing parse-warnings element: {elem_id}"
-    assert "setParseWarnings('inspect', data.parse_warnings)" in html_text
-    assert "setParseWarnings('analyze'" in html_text
-    assert "'<li>' + escapeHtml(w) + '</li>'" in html_text
-
-    # widen_trace native apply consolidated in task_module.js (#102)
-    task_module_text = (
-        IFRAME_HTML.parents[1] / "task_module.js"
-    ).read_text(encoding="utf-8")
-    assert "widen_trace" in html_text
-    assert "eda.pcb_PrimitiveLine.getAll" in task_module_text
-    assert "eda.pcb_PrimitiveLine.modify" in task_module_text
-    assert "applyWidenTracePatch" in task_module_text
-    # The command group order is checked in native_widen.test.mjs.
-
-    # All pre-existing tabs and IDs preserved
-    for tab in ("overview", "rails", "hotspots", "vias", "splits", "patches"):
-        assert f'data-rtab="{tab}"' in html_text
-    for elem_id in ("tabCntOverview", "tabCntRails", "btnApplyTransaction", "btnWhatIf"):
-        assert elem_id in html_text
-
-    # Zero external runtime resource loads (offline bundle invariant)
-    ext_tags = re.findall(
-        r"<(?:script|link|img|iframe)\b[^>]*(?:src|href)=[\"'](https?://[^\"']+)[\"']",
-        html_text,
-        flags=re.I,
-    )
-    assert ext_tags == [], f"Forbidden external HTML resource tags: {ext_tags}"
-    assert not re.search(r"@import\s+url\([\"']?https?://", html_text, flags=re.I)
-    assert "window.parent.eda" not in html_text
-
-
-def test_iframe_inline_script_node_check(tmp_path: Path) -> None:
-    if not shutil.which("node"):
-        pytest.skip("node binary not installed")
-    tmp_js = tmp_path / "iframe_inline_v03.js"
-    tmp_js.write_text(_iframe_script(), encoding="utf-8")
-    proc = subprocess.run(
-        ["node", "--check", str(tmp_js)],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert proc.returncode == 0, f"Inline JS syntax error: {proc.stderr}"
 
 
 def test_report_three_tier_hierarchy_and_large_grid_performance(tmp_path: Path) -> None:
@@ -441,43 +360,4 @@ def test_report_script_escaping_canvas_edges_and_diff_float_units() -> None:
     )
     md = render_board_diff_markdown(diff)
     assert "0.452" in md and "0.318" in md and "1.250" in md and "2.750" in md
-
-
-def test_extension_ui_copy_has_no_raw_jargon_and_plain_fallbacks() -> None:
-    src_root = REPO_ROOT / "jlc-extension" / "iframe" / "src"
-
-    shell_html = (src_root / "html" / "shell_body.html").read_text(encoding="utf-8")
-    for token in ("repo_root", "board_path", "TTL"):
-        assert token not in shell_html, f"Raw backend key {token!r} leaked into shell_body.html"
-
-    bridge_js = (src_root / "js" / "bridge_client.js").read_text(encoding="utf-8")
-    assert "(HTTP 409)" not in bridge_js
-    assert "'CONFLICT_409'" in bridge_js
-
-    widen_js = (src_root / "js" / "physics_widen.js").read_text(encoding="utf-8")
-    labels_block = widen_js.split("const WIDEN_SKIP_REASON_LABELS = {", 1)[1].split("};", 1)[0]
-    for api_name in (
-        "pcb_PrimitiveLine",
-        "pcb_PrimitiveArc",
-        "pcb_PrimitiveVia",
-        "pcb_PrimitiveFill",
-        "pcb_MathPolygon",
-    ):
-        assert api_name not in labels_block, (
-            f"Raw host API {api_name!r} in WIDEN_SKIP_REASON_LABELS"
-        )
-
-    manifest_js = (src_root / "js" / "manifest_rules_views.js").read_text(encoding="utf-8")
-    assert "新CI 调用名称" not in manifest_js
-    assert "CI 调用名称无效" not in manifest_js
-    assert "请输入新的检查方案名称" in manifest_js
-
-    signoff_js = (src_root / "js" / "ws_signoff.js").read_text(encoding="utf-8")
-    short_titles_block = signoff_js.split("const STAGE_SHORT_TITLES = {", 1)[1].split("};", 1)[0]
-    for prefix in ("'S0 ", "'S1 ", "'S2 ", "'S3 ", "'S4 ", "'S5 ", "'S6 "):
-        assert prefix not in short_titles_block, (
-            f"Raw stage prefix {prefix!r} in STAGE_SHORT_TITLES"
-        )
-    assert "'工程文件格式异常'" in signoff_js
-    assert "'自定义检查规则'" in signoff_js
 

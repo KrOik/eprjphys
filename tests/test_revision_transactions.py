@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import subprocess
 import zipfile
 from pathlib import Path
 
@@ -263,59 +262,6 @@ def test_keep_policy_and_clean_rollback_requirement(project, monkeypatch):
     )
     assert not result["ok"] and board.read_bytes().endswith(b"uncommitted")
     assert len(repo.log()) == 2
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for host simulation")
-def test_panel_restore_checks_document_source_save_and_export():
-    source = (
-        Path(__file__).parents[1] / "jlc-extension/iframe/src/js/workbench_bridge.js"
-    ).read_text(encoding="utf-8")
-    harness = r"""
-    const assert = require('node:assert/strict');
-    const state = {loadedDocumentUuid:'doc',loadedBoardIdentity:{projectUuid:'p'},boardToken:'B'};
-    let live='B', uuid='doc', writes=0, saves=0, exports=0, saveOK=true;
-    const readEdaProjectContext=async()=>({documentUuid:uuid,projectUuid:'p',hasOpenPcb:true});
-    const verifyCanvasBeforeWrite=async()=>{};
-    const markCanvasDirty=()=>{state.boardDirty=true};
-    const handleReadCurrentPcb=async()=>{
-      exports++; state.boardToken=live; state.boardDirty=false;
-      return {board_token:live};
-    };
-    const eda={sys_FileManager:{
-      getDocumentSource:async()=>live,
-      setDocumentSource:async s=>{writes++;live=s;return true}
-    },pcb_Document:{save:async()=>{saves++;return saveOK}}};
-    const cmd={action:'restore',board_token:'B',expected_source:'B',restore_source:'A',
-               document_uuid:'doc',project_uuid:'p'};
-    (async()=>{
-      const snap = await WorkbenchBridge.execute({...cmd,action:'mirror'});
-      assert.equal(snap.document_source,'B');
-      uuid='other';
-      assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
-      uuid='doc'; live='user edits';
-      assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
-      assert.equal(writes,0);
-      live='B'; saveOK=false;
-      assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
-      assert.equal(state.boardDirty,true);
-      assert.equal(exports,1);
-      saveOK=true;
-      const retry=await WorkbenchBridge.execute(cmd, true);
-      assert.equal(retry.ok,true,retry.error);
-      assert.equal(writes,1);
-      live='B'; state.boardToken='B'; state.boardDirty=false;
-      const result=await WorkbenchBridge.execute(cmd);
-      assert.equal(result.ok,true,result.error);
-      assert.equal(result.source_verified,true);
-      assert.equal(result.board_token,'A');
-      assert.equal(saves,3);
-      assert.equal(exports,3);
-      assert.equal(state.txRunning,false);
-      assert.equal((await WorkbenchBridge.execute(cmd)).ok,false);
-      assert.equal(writes,2);
-    })().catch(err=>{console.error(err);process.exitCode=1});
-    """
-    subprocess.run(["node", "-"], input=source + harness, text=True, encoding="utf8", check=True)
 
 
 def test_managed_editor_restore_and_reexport(tmp_path, monkeypatch):

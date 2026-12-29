@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import base64
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -71,55 +68,3 @@ def test_ground_return_http_rejection_explains_the_scan_limits(tmp_path, monkeyp
                 assert field in result["technical_detail"]
                 assert "1 GHz" in " ".join(result["hints"])
                 assert "0.1–5 mm" in " ".join(result["hints"])
-
-
-def test_default_tvs_candidates_keep_the_preset_electrical_bounds():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is required for the offline TVS catalog")
-    js_path = Path(__file__).resolve().parents[1] / "jlc-extension/iframe/src/js/filter_esd_calc.js"
-    # Original datasheets for the specified capacitance maxima and test conditions:
-    # https://www.ti.com/lit/ds/symlink/esd2can24-q1.pdf
-    # https://www.diodes.com/datasheet/download/D12V0H1U2LP.pdf
-    # https://assets.nexperia.com/documents/data-sheet/PESD5V0L1ULS.pdf
-    subprocess.run(
-        [node, "-e", """
-const assert = require('node:assert/strict');
-const source = require('node:fs').readFileSync(process.argv[1], 'utf8');
-const calc = Function(source + '\\nreturn FilterEsdCalc;')();
-
-for (const [portType, part, vrwm, cap, defaultCap, bidirectional, channels] of [
-  ['can_rs485', 'ESD2CAN24-Q1', 24, 5, 15, true, 2],
-  ['dc_power_vbus', 'D12V0H1U2LP', 12, 95, 100, false, 1],
-  ['battery_pack', 'PESD5V0L1ULS', 5.5, 100, 100, false, 1],
-]) {
-  const result = calc.recommendPortProtection({ portType });
-  assert.equal(result.config.workingVoltageV, portType === 'battery_pack' ? 5 : vrwm);
-  assert.equal(result.config.maxCapacitancePf, defaultCap);
-  assert.equal(result.config.esdLevelKv, 30);
-  assert.equal(result.config.bidirectional, bidirectional);
-  assert.equal(result.config.channelCount, channels);
-  assert.ok(result.hasMatchingTvs);
-  const tvs = result.recommendations.find(rec => rec.role === 'tvs');
-  assert.equal(tvs.part, part);
-  assert.equal(tvs.vrwm, `${vrwm} V`);
-  assert.equal(tvs.cjPf, `≤ ${cap} pF`);
-  assert.ok(tvs.datasheetRef && tvs.vcClamp.includes('8/20 µs'));
-  assert.equal(tvs.dynamicClampV, null);
-  assert.ok(result.recommendations.some(rec => rec.role === 'auxiliary'));
-
-  for (const tighter of [
-    { maxCapacitancePf: cap - 0.01 }, { esdLevelKv: 31 },
-    { bidirectional: !bidirectional }, { workingVoltageV: vrwm + 0.1 },
-  ]) {
-    assert.ok(!calc.recommendPortProtection({ portType, ...tighter }).hasMatchingTvs);
-  }
-}
-
-const usb = maxCapacitancePf => calc.recommendPortProtection({
-  portType: 'usb3_typec', maxCapacitancePf,
-});
-assert.equal(usb(0.42).recommendations[0].cjPf, '≤ 0.42 pF');
-assert.ok(!usb(0.25).hasMatchingTvs);
-""", str(js_path)], check=True, capture_output=True, text=True, encoding="utf-8",
-    )

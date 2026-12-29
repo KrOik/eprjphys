@@ -276,6 +276,42 @@ const groups = {
     exports: ['state', 'Router', 'AppStore', 'Bus'],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:workbench-gnd': {
+    files: [
+      'core_state', 'store', 'components', 'bridge_client', 'performance_guard', 'progressive_runner', 'router', 'term_help',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport',
+      'gnd_charts', 'gnd_field', 'gnd_workbench_ports', 'gnd_workbench_curves', 'gnd_workbench',
+    ],
+    exports: ['state', 'Bus', 'AppStore', 'Router', 'GndCharts', 'GndField', 'GndWorkbench', 'showBanner', 'hideBanner'],
+    mocks: ['bridgeRequest', 'showBanner', 'hideBanner', 'getPcbCanvasEngine', 'bindPcbViewport'],
+  },
+  'panel:workbench-topology': {
+    files: [
+      'core_state', 'store', 'components', 'bridge_client', 'router',
+      'topology_styles', 'topology_filters', 'topology_layout', 'topology_blocks',
+      'topology_graph', 'topology_workbench',
+    ],
+    exports: ['state', 'Bus', 'AppStore', 'Router', 'TopologyStyles', 'TopologyGraph', 'TopologyWorkbench', 'showBanner', 'hideBanner'],
+    mocks: ['bridgeRequest', 'showBanner', 'hideBanner'],
+  },
+  'panel:workbench-silkscreen': {
+    files: [
+      'core_state', 'store', 'components', 'bridge_client', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench',
+    ],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'Bus', 'AppStore', 'Router', 'SilkscreenCatalog', 'SilkscreenRenderer', 'SilkscreenWorkbench', 'showBanner', 'hideBanner'],
+    mocks: ['bridgeRequest', 'showBanner', 'hideBanner'],
+  },
+  'panel:workbench-filter': {
+    files: [
+      'core_state', 'store', 'components', 'bridge_client', 'router',
+      'filter_esd_calc', 'filter_workbench',
+    ],
+    exports: ['state', 'Bus', 'AppStore', 'Router', 'FilterWorkbench', 'showBanner', 'hideBanner'],
+    mocks: ['bridgeRequest', 'showBanner', 'hideBanner'],
+  },
 };
 
 export default defineConfig({

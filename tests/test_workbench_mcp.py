@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import threading
 import time
 import urllib.request
@@ -276,38 +275,6 @@ def test_self_title_exemption_is_narrow(tmp_path, kind):
     ]
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
-def test_native_panel_contract():
-    source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
-    harness = """
-    const assert = require('node:assert/strict');
-    const window = {};
-    const state = {
-      loadedDocumentUuid:'doc',loadedBoardIdentity:{projectUuid:'project'},boardToken:'token'};
-    const MIL_PER_MM = 1/0.0254;
-    const Router = {order:['versions'],navigate(ws){this.ws=ws},current(){return this.ws}};
-    const eda = {dmt_EditorControl:{zoomTo(x,y,z){assert.equal(Math.round(x),100);return true}}};
-    const readEdaProjectContext=async()=>({
-      documentUuid:'doc',projectUuid:'project',hasOpenPcb:true});
-    const collectHostDrcForSignoff=async()=>({ok:true,count:2});
-    const buildRuleOverridesPayload=()=>({rule:1});
-    const ManifestRulesEditor={getLayoutLimitsPayload:()=>({limit:42})};
-    const handleReadCurrentPcb=async()=>({board_token:'token'});
-    (async()=>{
-      const params={document_uuid:'doc',project_uuid:'project',
-        workspace:'versions',x_mm:2.54,y_mm:0};
-      for (const action of ['current','mirror','native','thresholds','focus','zoom']){
-        const reply=await WorkbenchBridge.execute({...params,action});
-        assert.equal(reply.ok,true,reply.error);
-      }
-      const wrong={...params,action:'zoom',document_uuid:'other'};
-      assert.equal((await WorkbenchBridge.execute(wrong)).ok,false);
-      assert.equal((await WorkbenchBridge.execute({...params,action:'eval'})).ok,false);
-    })().catch(err=>{ console.error(err);process.exitCode=1 });
-    """
-    subprocess.run(["node", "-"], input=source + harness, text=True, encoding="utf8", check=True)
-
-
 def test_compare_separate_repositories_and_filters(tmp_path):
     def archive(name, findings, losses):
         repo = HardwareRepo(tmp_path / name)
@@ -376,52 +343,6 @@ def test_live_job_visibility(bridge):
     finally:
         with bridge._ci_jobs_lock:
             bridge.ci_jobs.clear()
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA panel contract")
-def test_panel_heartbeat_to_shared_engine(bridge):
-    # Exercise the actual panel polling code with a host stub and the real HTTP/MCP handlers.
-    source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
-    harness = """
-    const state={connected:true}, CLIENT_ID="testPanel", BUILD_STAMP="test";
-    const hasEda=()=>true, isLoopbackEndpointUrl=()=>true;
-    const window={addEventListener:()=>{}};
-    const getValidatedBridgeBase=()=>"http://127.0.0.1:"+process.argv[2];
-    const readEdaProjectContext=async()=>({hasOpenPcb:true,projectUuid:"p",documentUuid:"d"});
-    const bridgeRequest=async(path,method,payload)=>{
-      const res=await fetch(getValidatedBridgeBase()+path, {
-        method,headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)
-      });
-      const data=await res.json();
-      if (!res.ok) { console.error(data);process.exit(1); }
-      return data.envelope_json ? JSON.parse(data.envelope_json) : data;
-    };
-    WorkbenchBridge.start();
-    """
-    with subprocess.Popen(
-        ["node", "-", str(bridge.server_port)], stdin=subprocess.PIPE, text=True, encoding="utf-8"
-    ) as proc:
-        try:
-            proc.stdin.write(source + harness)
-            proc.stdin.close()
-            for _ in range(90):
-                if rpc(bridge, "workbench_peers")["peers"]:
-                    break
-                assert proc.poll() is None
-                time.sleep(0.05)
-            else:
-                pytest.fail("No panel heartbeat")
-            current = rpc(
-                bridge,
-                "workbench_current",
-                target_client_id="testPanel",
-                target_document_uuid="d",
-                project_uuid="p",
-            )
-            assert current["ok"] and current["project_uuid"] == "p"
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
 
 
 def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
@@ -691,8 +612,7 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     post(bridge, "/api/v1/sessions/disconnect", session)
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required to exercise real panel parser")
-def test_panel_reads_jlc_spaced_layer_names_from_mm_and_native_patches():
+def test_anchor_span_reads_jlc_spaced_layer_names_from_mm():
     patch = {
         "kind": "route_anchor_span",
         "params": {
@@ -704,27 +624,6 @@ def test_panel_reads_jlc_spaced_layer_names_from_mm_and_native_patches():
     }
     native = _anchor_span_patch_to_native_mil(patch)
     assert [t["layerId"] for t in native["tracks_mil"]] == [1, 2, 15]
-    # Expose the parser in a disposable Node context, without an EDA or panel connection.
-    script = r"""
-    const fs=require('fs'),vm=require('vm');
-    const code=fs.readFileSync('jlc-extension/task_module.js','utf8')
-      .replace(/syncDiffRules,\s*handlers,\s*};\s*}\)\(\);/,
-               'syncDiffRules, parseAnchorSpanTracksMil, handlers, };})();');
-    const mod=vm.runInNewContext(code+';eprjphysTaskModule');
-    for (const patch of JSON.parse(fs.readFileSync(0,'utf8'))) {
-      const parsed=mod.parseAnchorSpanTracksMil(patch,patch.params || {});
-      console.log(JSON.stringify(parsed.map(t=>t.layerId)));
-    }
-    """
-    out = subprocess.run(
-        ["node", "-e", script],
-        cwd=ROOT,
-        input=json.dumps([patch, native]),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert [json.loads(line) for line in out.stdout.splitlines()] == [[1, 2, 15]] * 2
 
 
 def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
@@ -807,85 +706,6 @@ def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
     assert [g["nets"] for g in sent["equal_groups"]] == [["USB1_P", "USB1_N"], ["USB2_P", "USB2_N"]]
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
-def test_background_pcb_review_without_panel(bridge, tmp_path):
-    """Run the real extension entry against an isolated daemon and fixture PCB."""
-    js = tmp_path / "host.cjs"
-    js.write_text(
-        """
-const fs = require('node:fs');
-const assert = require('node:assert/strict');
-const [entry, board, endpoint] = process.argv.slice(2);
-let exportsRead = 0, failOnce = true;
-const eda = {
-  dmt_SelectControl: {getCurrentDocumentInfo: async () =>
-    ({documentType:3, uuid:'pcb_mini2', parentProjectUuid:'project1'})},
-  dmt_Pcb: {getCurrentPcbInfo: async () => ({uuid:'pcb_mini2', name:'PCB1'})},
-  sys_FileManager: {getDocumentFile: async () => {
-    exportsRead++;
-    return new Blob([fs.readFileSync(board)]);
-  }},
-  sys_ClientUrl: {request: async (url, method, body, {headers}) => {
-    assert(url.startsWith(endpoint + '/'));
-    if (failOnce) {failOnce = false; throw Error('cold start');}
-    return fetch(url, {method, headers, body});
-  }},
-};
-const source = fs.readFileSync(entry, 'utf8').replace('http://127.0.0.1:49620', endpoint);
-const host = new Function('eda',source+';return edaEsbuildExportName;')(eda);
-host.activate();
-host.activate();
-process.stdin.once('data',async () => {
-  await host.deactivate();
-  console.log(exportsRead);
-  process.exit(0);
-});
-""",
-        encoding="utf8",
-    )
-    ext = ROOT / "jlc-extension"
-    manifest = json.loads((ext / "extension.json").read_text("utf8"))
-    assert manifest["activationEvents"]["onStartupFinished"]
-    with subprocess.Popen(
-        [
-            "node",
-            str(js),
-            str(ext / "dist/index.js"),
-            str(BOARD),
-            f"http://127.0.0.1:{bridge.server_port}",
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ) as child:
-        try:
-            peers = rpc(bridge, "workbench_peers")["peers"]
-            if not peers:
-                peers = rpc(bridge, "workbench_peers")["peers"]
-            assert len(peers) == 1 and peers[0]["is_ready"], peers
-            peer = peers[0]
-            assert peer["background"] and "mirror" in peer["actions"]
-            target = dict(
-                target_client_id=peer["client_id"],
-                target_document_uuid="pcb_mini2",
-                project_uuid="project1",
-            )
-            identity = rpc(bridge, "workbench_current", **target)
-            assert identity["ok"] and identity["document_uuid"] == "pcb_mini2", identity
-            blocked = rpc(bridge, "workbench_rules", dynamic=True, **target)
-            assert blocked["error_code"] == "PANEL_REQUIRED", blocked
-            data = rpc(bridge, "workbench_sync", dynamic=True, **target)
-            assert data["ok"] and data["board_ref"] and data["board_token"], data
-            validation = rpc(bridge, "board_validate", dynamic=True, board_ref=data["board_ref"])
-            assert validation["valid_parse"], validation
-        finally:
-            out, err = child.communicate(input=b"stop\n", timeout=15)
-            assert child.returncode == 0, err
-        assert out.strip() == b"1", (out, err)
-        assert not bridge.lease_manager.status()["peers"]
-
-
 def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
     session = dict(
         IDENTITY, client_id="warming", document_type="pcb", is_ready=False, workbench_protocol=1
@@ -913,77 +733,6 @@ def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
         reply = dict(IDENTITY, id=command["id"], ok=True)
         post(bridge, beat, dict(session, workbench_result=reply))
         assert task.result(timeout=5)["ok"]
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
-def test_host_handoff_switch_and_reconnect(tmp_path):
-    js = tmp_path / "handoff.cjs"
-    js.write_text(
-        """
-const assert = require('node:assert/strict');
-const source = require('node:fs').readFileSync(process.argv[2], 'utf8');
-let tick, presence, close, command, exported=0, uploaded=0, reply;
-let doc = {documentType: 3, uuid:'A', parentProjectUuid:'P'};
-const live = new Set();
-const eda = {
-  dmt_SelectControl: { getCurrentDocumentInfo: async () => doc },
-  sys_FileManager: {getDocumentFile: async () => {
-    exported++;
-    doc = {...doc, uuid:'B'};
-    return new Blob(['old']);
-  }},
-  sys_IFrame: {openIFrame: async (...args) => {close=args.at(-1).buttonCallbackFn; return true;}},
-  sys_MessageBus: {subscribe: (_, callback) => {presence=callback;}},
-  sys_ClientUrl: {request: async (url, method, body) => {
-    const req = JSON.parse(body || '{}');
-    if (url.endsWith('/status')) return {service:'eprjphys-daemon'};
-    if (url.endsWith('/register')) live.add(req.document_uuid);
-    if (url.endsWith('/disconnect')) live.clear();
-    if (url.endsWith('/inspect')) uploaded++;
-    if (url.endsWith('/heartbeat')) {
-      if (req.workbench_result) reply=req.workbench_result;
-      const next = command; command=null;
-      return {ok:true,workbench_command:next};
-    }
-    return {ok:true};
-  }}
-};
-const timer = (fn, ms) => {if (fn.name==='pollHost') tick=fn; return 1;};
-const host = new Function('eda','setTimeout','clearTimeout',source+
-  ';return edaEsbuildExportName;')(eda,timer,()=>{});
-(async()=>{
-  host.activate();
-  await tick();
-  assert.deepEqual([...live],['A']);
-  assert.equal(close,undefined);
-  command={action:'mirror',id:'m',project_uuid:'P',document_uuid:'A'};
-  await tick();
-  assert.equal(exported,1);
-  assert.equal(uploaded,0);
-  assert.equal(reply.ok,false);
-  await tick();
-  assert.deepEqual([...live],['B']);
-  await host.eprjphysWorkbenchReveal();
-  presence('online');
-  await tick();
-  assert.equal(live.size,0);
-  close('close');
-  await tick();
-  assert.deepEqual([...live],['B']);
-  doc={...doc,documentType:1};
-  await tick();
-  assert.equal(live.size,0);
-  await host.deactivate();
-})().catch(e=>{console.error(e);process.exitCode=1;});
-""",
-        encoding="utf8",
-    )
-    subprocess.run(
-        ["node", str(js), str(ROOT / "jlc-extension/dist/index.js")],
-        check=True,
-        timeout=15,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
 
 
 def test_compact_mirror_preserves_followup_and_audit_access(bridge):

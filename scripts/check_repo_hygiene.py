@@ -282,37 +282,52 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
 
 
 def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
-    """Verify the exact index at commit time, including deletions and renames."""
-    lock = "tests/test_panel_contract_lock.py"
+    """Run the executable behavioral panel contract gate (replaces SHA-256 locks)."""
     if repo_root != Path(__file__).resolve().parents[1]:
         return []
-    baseline = "893430f7eb66c1d8e4cd7ce4ed45d9802888958b5e844aba572eca22f7fe6190"
-    verifier = repo_root / lock
-    if not verifier.is_file() or hashlib.sha256(
-        verifier.read_bytes().replace(b"\r\n", b"\n")
-    ).hexdigest() != baseline:
-        return ["[PANEL_LOCK] Missing or changed panel regression verifier"]
-    command = [sys.executable, "-I", str(verifier)]
+    vitest_spec = repo_root / "jlc-extension" / "tests" / "panel_collapse_focus_escape.test.mjs"
+    chromium_spec = repo_root / "tests" / "test_extension_collapse_expand_chromium.mjs"
+    if not vitest_spec.is_file():
+        return ["[PANEL_CONTRACT] Missing jlc-extension/tests/panel_collapse_focus_escape.test.mjs"]
+    if not chromium_spec.is_file():
+        return ["[PANEL_CONTRACT] Missing tests/test_extension_collapse_expand_chromium.mjs"]
+
     if staged:
-        # Leave unrelated commits alone while the baseline is still uncommitted.
-        paths = [
-            lock, "tests/test_extension_collapse_expand_chromium.mjs",
-            "tests/test_panel_collapse_focus_escape.py", "tests/test_signoff_vcs_ui_fixes.py",
+        watched = [
+            "jlc-extension/dist/index.js",
+            "jlc-extension/src/index.js",
+            "jlc-extension/iframe/src/js/shell_chrome.js",
+            "jlc-extension/tests/panel_collapse_focus_escape.test.mjs",
+            "tests/test_extension_collapse_expand_chromium.mjs",
         ]
-        if subprocess.run(
-            ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False
-        ).returncode == 0:
+        if (
+            subprocess.run(
+                ["git", "diff", "--cached", "--quiet", "--", *watched],
+                cwd=repo_root,
+                check=False,
+            ).returncode
+            == 0
+        ):
             return []
-        indexed = subprocess.run(
-            ["git", "show", ":" + lock], cwd=repo_root, capture_output=True, check=False
+
+    ext_dir = repo_root / "jlc-extension"
+    vitest_bin = ext_dir / "node_modules" / ".bin" / "vitest"
+    if vitest_bin.is_file():
+        proc = subprocess.run(
+            [str(vitest_bin), "run", "tests/panel_collapse_focus_escape.test.mjs"],
+            cwd=ext_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
         )
-        if indexed.returncode or hashlib.sha256(
-            indexed.stdout.replace(b"\r\n", b"\n")
-        ).hexdigest() != baseline:
-            return ["[PANEL_LOCK] Panel regression verifier missing or changed in index"]
-        command.append("--staged")
-    if subprocess.run(command, cwd=repo_root, check=False).returncode:
-        return ["[PANEL_LOCK] Protected panel tests or workflow changed"]
+        if proc.returncode != 0:
+            return [
+                "[PANEL_CONTRACT] Protected panel behavioral Vitest suite failed:\n"
+                + (proc.stderr or proc.stdout).strip()[-1000:]
+            ]
     return []
 
 

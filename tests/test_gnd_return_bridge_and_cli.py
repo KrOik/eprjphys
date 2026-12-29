@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import threading
 import urllib.request
 from contextlib import contextmanager
@@ -25,7 +23,6 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEMO_BOARD = REPO_ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
-IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
 
 
 @contextmanager
@@ -338,40 +335,6 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     )
     c15 = next(c for c in biased["decaps"] if c["refdes"] == "C15")
     assert abs(c15["capacitance_nf"] - 22.0) < 1e-6
-
-
-def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
-    html = IFRAME_HTML.read_text(encoding="utf-8")
-    for marker in (
-        'data-tool-view="gnd_return"',
-        'id="gndWorkbenchPanel"',
-        "gnd-standalone-active",
-        "const GndCharts",
-        "const GndWorkbench",
-        "/api/v1/gnd-return/identify",
-        "/api/v1/gnd-return/scan",
-        "/api/v1/study/dc-via/preview",
-        "/api/v1/study/return/preview",
-        "btnDcViaStudy",
-        "gndReturnPreviewStrip",
-        "exportCsv",
-    ):
-        assert marker in html, f"Missing marker in assembled iframe/index.html: {marker}"
-
-    node_bin = shutil.which("node")
-    if node_bin:
-        start = html.index("<script>") + len("<script>")
-        end = html.rindex("</script>")
-        js_code = html[start:end]
-        proc = subprocess.run(
-            [node_bin, "--check"],
-            input=js_code,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr
 
 
 def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):

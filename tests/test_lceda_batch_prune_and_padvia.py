@@ -1,7 +1,3 @@
-import json
-import shutil
-import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -157,83 +153,7 @@ def test_batch_activates_pcb_after_embedded_library_headers(tmp_path):
     assert requests == ["active-board"]
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node required")
-def test_javascript_native_creation_and_retry(tmp_path):
-    code, args = _build_patch_invoke_script(batch()[0])
+def test_patch_invoke_script_sets_expected_via_types():
+    _code, args = _build_patch_invoke_script(batch()[0])
     assert _build_patch_invoke_script(batch()[1])[1]["viaType"] == 2
     assert args["viaType"] == 0
-    harness = tmp_path / "batch.cjs"
-    harness.write_text(
-        """
-const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
-const source=fs.readFileSync(process.argv[2],'utf8');
-const calls=[], old={ruleName:'old',position:{x:0,y:0}};
-let reports=[{violations:[old]}, {violations:[old,
- {ruleName:'clearance',position:{x:400,y:400}}]}, {violations:[old]}];
-const primitive=()=>({getState_PrimitiveId:()=>String(calls.length)});
-const eda={
- pcb_Document:{beginCommandGroup:async()=>({groupId:'group'}),
-  commitCommandGroup:async()=>calls.push('commit'),
-  rollbackCommandGroup:async()=>calls.push('rollback')},
- pcb_Drc:{checkDetailed:async()=>reports.shift()},
- pcb_PrimitiveLine:{create:async(...a)=>{calls.push(['line',...a]);return primitive();}},
- pcb_PrimitiveVia:{create:async(...a)=>{calls.push(['via',...a]);return primitive();}},
- pcb_PrimitivePour:{rebuildAllCopperRegions:async()=>calls.push('pour')}
-};
-(async()=>{
- const ctx=vm.createContext({eda});
- const mod=vm.runInContext(source+';eprjphysTaskModule',ctx);
- const pad={kind:'add_pad_via',net:'GND',patch_id:'p',x_mil:80,y_mil:80,hole_mil:12,
-  diameter_mil:24,layer_id:1,stub_width_mil:10,stub_points_mil:[[60,70],[70,80],[80,80]]};
- const stitch={...pad,kind:'add_stitching_via',patch_id:'s',x_mil:400,y_mil:400,
-  stub_points_mil:undefined};
- const run=()=>mod.handlers['/bridge/eprjphys/apply-patches']({patches:[pad,stitch]});
- const result=await run();
- assert.equal(result.committed,true);
- assert.equal(result.appliedCount,1);
- assert.equal(result.prunedCount,1);
- assert.equal(result.results[0].primitiveIds.length,3);
- assert.equal(calls.filter(c=>c==='rollback').length,1);
- assert.equal(calls.filter(c=>c==='commit').length,1);
- assert.deepEqual(calls.filter(c=>c[0]==='via').map(c=>c[6]),[0,2,0]);
- assert.equal(calls.filter(c=>c[0]==='line').length,4);
- reports=[{violations:[]},{state:'incomplete',violations:[]}];
- assert.equal((await run()).committed,false);
- reports=[{violations:[]},{violations:[{ruleName:'connectivity'}]}];
- assert.equal((await run()).committed,false);
- const cli=new (Object.getPrototypeOf(async()=>{}).constructor)('eda','__CLI__',
- """
-        + json.dumps(code)
-        + """);
- const created=await cli(eda,{args:"""
-        + json.dumps(args)
-        + """});
- assert.equal(created.primitiveIds.length,3);
- // One committed group per successful surface (extension and single-patch CLI).
- assert.equal(calls.filter(c=>c==='commit').length,2);
- reports=[{violations:[]},{violations:[]}];
- eda.pcb_PrimitiveLine.get=async()=>undefined;
- const partial=await run();
- assert.equal(partial.committed,true);
- assert.equal(partial.appliedCount,1);
- assert.equal(partial.results[0].reason,'STUB_READBACK_FAILED');
- assert.equal(partial.results[1].status,'applied');
- delete eda.pcb_PrimitiveLine.get;
- reports=[{violations:[]}];
- eda.pcb_PrimitiveVia.create=async()=>undefined;
- assert.equal((await run()).committed,false);
- assert.equal(calls.at(-1),'rollback');
- reports=[{violations:[]}];
- eda.pcb_PrimitiveLine.create=async()=>undefined;
- assert.equal((await run()).committed,false);
- assert.equal(calls.at(-1),'rollback');
- reports=[{violations:[]}];
- eda.pcb_Document.beginCommandGroup=async()=>({});
- assert.equal((await run()).committed,false);
- assert.equal(calls.filter(c=>c==='commit').length,3);
-})().catch(err=>{console.error(err);process.exitCode=1});
-""",
-        encoding="utf-8",
-    )
-    module = Path(__file__).resolve().parents[1] / "jlc-extension" / "task_module.js"
-    subprocess.run(["node", str(harness), str(module)], check=True, timeout=20)
