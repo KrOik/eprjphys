@@ -810,6 +810,106 @@ def test_patch_gate_integrates_guard_evidence_and_invalidated_models() -> None:
     assert tx_out.evidence.engineering_verified is True
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        PatchKind.ADD_STITCHING_VIA,
+        PatchKind.ADD_PAD_VIA,
+        PatchKind.FIT_MLCC,
+        PatchKind.ADD_KEEPOUT_REGION,
+    ],
+)
+def test_patch_gate_enforces_complete_drc_for_non_routed_patches(kind: PatchKind) -> None:
+    patch = AdditivePatch(
+        patch_id=f"p_non_routed_{kind.value}",
+        kind=kind,
+        net="GND",
+        layer="Top",
+        params={"x_mm": 10.0, "y_mm": 10.0},
+        fallback_advice="Fallback advice for incomplete DRC.",
+    )
+    incomplete_issue = DrcIssue(
+        rule="INCOMPLETE_RESULT",
+        severity="error",
+        message="DRC reported 2 failed item(s)",
+    )
+    incomplete_report = DrcReport(passed=False, issues=[incomplete_issue])
+    contradictory_report = DrcReport(passed=False, issues=[])
+    clean_report = DrcReport(passed=True, issues=[])
+    preexisting_error_report = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="Clearance",
+                severity="error",
+                message="Pre-existing error",
+                x_mm=1.0,
+                y_mm=1.0,
+                layer="Top",
+            )
+        ],
+    )
+
+    class _SequenceDrcAdapter(_StubAdapter):
+        def __init__(self, reports: list[DrcReport], *, fail_rollback: bool = False) -> None:
+            super().__init__(fail_rollback=fail_rollback)
+            self._reports = iter(reports)
+
+        def run_drc(self) -> DrcReport:
+            self.drc_calls += 1
+            return next(self._reports)
+
+    # 1. Baseline & after both INCOMPLETE_RESULT -> blocked before apply_patch
+    both_incomplete = _SequenceDrcAdapter([incomplete_report, incomplete_report])
+    out_blocked = PatchGate(both_incomplete, target_id="pcb-inc-1").execute(
+        patch, geometric_passed=True
+    )
+    assert out_blocked.status == "blocked"
+    assert both_incomplete.applied == []
+    assert both_incomplete.rolled_back == []
+    assert both_incomplete.drc_calls == 1
+    assert out_blocked.evidence.engineering_verified is False
+
+    # 2. Baseline passed=False with empty issues -> blocked before apply_patch
+    base_contradictory = _SequenceDrcAdapter([contradictory_report])
+    out_blocked2 = PatchGate(base_contradictory, target_id="pcb-inc-2").execute(
+        patch, geometric_passed=True
+    )
+    assert out_blocked2.status == "blocked"
+    assert base_contradictory.applied == []
+    assert out_blocked2.evidence.engineering_verified is False
+
+    # 3. Clean baseline + post-patch passed=False with issues=[] -> rolled_back, not verified
+    after_contradictory = _SequenceDrcAdapter([clean_report, contradictory_report])
+    out_rb1 = PatchGate(after_contradictory, target_id="pcb-inc-3").execute(
+        patch, geometric_passed=True
+    )
+    assert out_rb1.status == "rolled_back"
+    assert after_contradictory.applied == []
+    assert after_contradictory.rolled_back == [patch.patch_id]
+    assert out_rb1.evidence.engineering_verified is False
+
+    # 4. Complete failing baseline + post-patch incomplete -> rolled_back, not verified
+    after_incomplete = _SequenceDrcAdapter([preexisting_error_report, contradictory_report])
+    out_rb2 = PatchGate(after_incomplete, target_id="pcb-inc-4").execute(
+        patch, geometric_passed=True
+    )
+    assert out_rb2.status == "rolled_back"
+    assert after_incomplete.applied == []
+    assert after_incomplete.rolled_back == [patch.patch_id]
+    assert out_rb2.evidence.engineering_verified is False
+
+    # 5. Clean baseline + post-patch INCOMPLETE_RESULT + rollback failure -> uncertain + isolated
+    rb_fail_adapter = _SequenceDrcAdapter(
+        [clean_report, incomplete_report], fail_rollback=True
+    )
+    gate_uncertain = PatchGate(rb_fail_adapter, target_id="pcb-inc-5")
+    out_unc = gate_uncertain.execute(patch, geometric_passed=True)
+    assert out_unc.status == "uncertain"
+    assert gate_uncertain.guard.is_isolated("pcb-inc-5") is True
+    assert out_unc.evidence.engineering_verified is False
+
+
 # ---------------------------------------------------------------------------
 # 7. Offline JSONL Timing Aggregator & Cross-Version `--compare` Diff
 # ---------------------------------------------------------------------------

@@ -1917,9 +1917,24 @@ class _BoardHandlersMixin:
                     grid = entry.get_discretization(cfg.dx_mm, cfg.max_ac_cells)
                     if job is not None:
                         job.check()
+                    cached_rp = None
+                    rp_cache = getattr(self.server, "return_path_cache", None)
+                    if not force_refresh and rp_cache is not None and entry.geometry_hash:
+                        audit_key = _audit_geometry_key(entry.geometry_hash, entry.intent)
+                        perf_active = bool(perf_budget is not None and perf_budget.enabled)
+                        rp_keys = (
+                            (f"{audit_key}:perf", audit_key)
+                            if perf_active
+                            else (audit_key, f"{audit_key}:perf")
+                        )
+                        for rp_key in rp_keys:
+                            cached_rp = rp_cache.get(rp_key)
+                            if cached_rp is not None:
+                                break
                     result = run_gnd_noise_scan(
                         entry.board,
                         port_cache=entry.port_cache,
+                        return_geometry=cached_rp,
                         _geometry_hash=entry.geometry_hash,
                         discretization=grid,
                         surface="ext_ui",
