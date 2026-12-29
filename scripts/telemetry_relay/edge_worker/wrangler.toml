@@ -17,5 +17,8 @@ crons = ["0 3 * * *"]
 # database_name = "eprjphys-telemetry"
 # database_id = "<YOUR_D1_DATABASE_ID>"
 #
-# Required Secret (already configured in Cloudflare Dashboard):
-#   TELEMETRY_HMAC_SECRET
+# Optional rate limiting and per-install ephemeral token controls:
+#   RATE_LIMIT_MAX = "30"
+#   RATE_LIMIT_WINDOW_S = "60"
+#   REQUIRE_EPHEMERAL_TOKEN = "false"
+#   Secret: EPHEMERAL_TOKEN_SECRET (optional, for per-install ephemeral tokens)
