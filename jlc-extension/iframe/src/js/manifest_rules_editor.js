@@ -773,6 +773,13 @@
       }
     }
 
+    function discardChanges() {
+      manifestDirty = false;
+      manifestYamlDirty = false;
+      pendingWaiverPrefill = null;
+      resetIntentDraftFromState();
+    }
+
     function isManifestNode(nodeId) {
       return typeof nodeId === 'string' && (nodeId.indexOf('mf_') === 0 || nodeId.startsWith('pi_'));
     }
@@ -853,6 +860,7 @@
       saveManifestIfDirty,
       saveIntentIfDirty,
       resetIntentDraftFromState,
+      discardChanges,
       renderNode,
       prefillWaiver,
       getLayoutLimitsPayload,

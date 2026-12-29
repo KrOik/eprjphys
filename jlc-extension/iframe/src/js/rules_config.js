@@ -286,8 +286,12 @@
       domains: ['ota_catalogs'],
       isActive: () => true,
       onInvalidate: () => {
+        const bd = $('rulesModalBackdrop');
+        const keepDraft = Boolean(bd && bd.classList && bd.classList.contains('open') && hasUnsavedDesignRuleChanges());
         activeDesignRules = loadStoredDesignRules();
-        draftDesignRules = copyDesignRules(activeDesignRules);
+        if (!keepDraft) {
+          draftDesignRules = copyDesignRules(activeDesignRules);
+        }
       },
     });
   }
@@ -1332,6 +1336,33 @@
     }
   }
 
+  let rulesDiscardPromptOpen = false;
+
+  function hasUnsavedDesignRuleChanges() {
+    if (!draftDesignRules || !activeDesignRules) return false;
+    if (draftDesignRules.rulerUnit !== activeDesignRules.rulerUnit) return true;
+    if (
+      JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls))
+      !== JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
+    ) {
+      return true;
+    }
+    if (
+      JSON.stringify(TopologyStyles.normalize(draftDesignRules.topologyStyle))
+      !== JSON.stringify(TopologyStyles.normalize(activeDesignRules.topologyStyle))
+    ) {
+      return true;
+    }
+    const ruleChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
+      k !== 'topologyStyle' && k !== 'rulerUnit' && k !== 'canvasControls' && draftDesignRules[k] !== activeDesignRules[k]
+    );
+    if (ruleChanged) return true;
+    if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.hasDirtyChanges === 'function') {
+      return Boolean(ManifestRulesEditor.hasDirtyChanges());
+    }
+    return false;
+  }
+
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     closeTopologyColorPicker(false);
@@ -1351,6 +1382,43 @@
     }
   }
 
+  async function requestCloseDesignRulesModal() {
+    const bd = $('rulesModalBackdrop');
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return;
+    const confirmBd = $('edsConfirmBackdrop');
+    if (rulesDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return;
+    if (!hasUnsavedDesignRuleChanges()) {
+      closeDesignRulesModal();
+      return;
+    }
+    if (typeof openSettingsConfirmModal !== 'function') {
+      draftDesignRules = copyDesignRules(activeDesignRules);
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.discardChanges === 'function') {
+        ManifestRulesEditor.discardChanges();
+      }
+      closeDesignRulesModal();
+      return;
+    }
+    rulesDiscardPromptOpen = true;
+    try {
+      const ok = await openSettingsConfirmModal({
+        title: '放弃未保存的规则更改？',
+        message: '当前设计规则或项目配置有未保存的修改，关闭后这些更改将会丢失。',
+        confirmLabel: '放弃更改',
+        cancelLabel: '继续编辑',
+      });
+      if (ok) {
+        draftDesignRules = copyDesignRules(activeDesignRules);
+        if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.discardChanges === 'function') {
+          ManifestRulesEditor.discardChanges();
+        }
+        closeDesignRulesModal();
+      }
+    } finally {
+      rulesDiscardPromptOpen = false;
+    }
+  }
+
   function bindDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
@@ -1367,21 +1435,24 @@
     const importInput = $('rulesImportFile');
     const exportBtn = $('btnRulesExport');
 
-    if (closeX) closeX.addEventListener('click', closeDesignRulesModal);
-    if (cancelBtn) cancelBtn.addEventListener('click', closeDesignRulesModal);
+    if (closeX) closeX.addEventListener('click', () => { void requestCloseDesignRulesModal(); });
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { void requestCloseDesignRulesModal(); });
     bd.addEventListener('pointerdown',ev => {
       const picker = $('topoColorPicker');
       if (picker && !picker.contains(/** @type {Node} */ (ev.target))) closeTopologyColorPicker(false);
     },true);
     document.addEventListener('keydown',ev => {
       if (!bd.classList || !bd.classList.contains('open')) return;
+      const confirmBd = $('edsConfirmBackdrop');
+      if (confirmBd && confirmBd.classList && confirmBd.classList.contains('open')) return;
       const picker = $('topoColorPicker');
       const activePicker = picker && !picker.hidden ? picker : null;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         if (activePicker) closeTopologyColorPicker();
-        else closeDesignRulesModal();
+        else void requestCloseDesignRulesModal();
         return;
       }
       if (ev.key === 'Tab') {
@@ -1408,13 +1479,13 @@
       }
     },true);
     bd.addEventListener('click', (ev) => {
-      if (ev.target === bd) closeDesignRulesModal();
+      if (ev.target === bd) void requestCloseDesignRulesModal();
     });
     bd.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       const picker = $('topoColorPicker');
       if (picker && !picker.hidden) closeTopologyColorPicker();
-      else closeDesignRulesModal();
+      else void requestCloseDesignRulesModal();
     });
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));

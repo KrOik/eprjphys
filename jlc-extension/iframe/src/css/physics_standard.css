@@ -102,8 +102,8 @@
   flex-shrink:0;
 }
 .std-physics.std-empty .phy-guide-step.is-done .phy-guide-step-num {
-  background:var(--verdict-ok-bg, rgb(22 163 74 / 15%));
-  color:var(--verdict-ok-fg, #15803d);
+  background:var(--verdict-pass-bg);
+  color:var(--verdict-pass-fg);
 }
 .std-physics.std-empty .phy-guide-step.is-blocked .phy-guide-step-num {
   background:var(--verdict-warn);

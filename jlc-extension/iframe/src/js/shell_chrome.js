@@ -344,6 +344,30 @@
   /** @type {{ parent: Node, nextSibling: Node | null } | null} */
   let confirmModalRestoreAnchor = null;
   const bridgeEndpointChecks = new Map();
+  /** @type {Record<string, string | boolean> | null} */
+  let connectDrawerInitialValues = null;
+  let connectDiscardPromptOpen = false;
+
+  function snapshotConnectDrawerValues() {
+    return {
+      cfgRepoRoot: $('cfgRepoRoot') ? String($('cfgRepoRoot').value) : '',
+      cfgBoardPath: $('cfgBoardPath') ? String($('cfgBoardPath').value) : '',
+      cfgOwner: $('cfgOwner') ? String($('cfgOwner').value) : '',
+      bridgeUrl: $('bridgeUrl') ? String($('bridgeUrl').value) : '',
+      cfgThemeMode: $('cfgThemeMode') ? String($('cfgThemeMode').value) : '',
+      cfgPhysicsPanel: $('cfgPhysicsPanel') ? String($('cfgPhysicsPanel').value) : '',
+      cfgAutoAnalyze: $('cfgAutoAnalyze') ? Boolean($('cfgAutoAnalyze').checked) : false,
+      cfgAutoHotReload: $('cfgAutoHotReload') ? Boolean($('cfgAutoHotReload').checked) : false,
+      cfgBridgeTimeoutSec: $('cfgBridgeTimeoutSec') ? String($('cfgBridgeTimeoutSec').value) : '',
+      cfgPerfModeEnabled: $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : false,
+    };
+  }
+
+  function hasUnsavedConnectDrawerChanges() {
+    if (!connectDrawerInitialValues) return false;
+    const current = snapshotConnectDrawerValues();
+    return Object.keys(connectDrawerInitialValues).some((k) => current[k] !== connectDrawerInitialValues[k]);
+  }
 
   function showNativeDialog(dlg) {
     if (!dlg) return;
@@ -627,7 +651,13 @@
         if (!code) return;
         state.defaultOwner = code;
         state.vcs.owner = code;
-        if ($('cfgOwner') && document.activeElement !== $('cfgOwner')) $('cfgOwner').value = code;
+        if ($('cfgOwner') && document.activeElement !== $('cfgOwner')) {
+          const prevVal = String($('cfgOwner').value);
+          $('cfgOwner').value = code;
+          if (connectDrawerInitialValues && connectDrawerInitialValues.cfgOwner === prevVal) {
+            connectDrawerInitialValues.cfgOwner = String(code);
+          }
+        }
         AppStore.refresh();
       }).catch(() => {});
     }
@@ -661,6 +691,7 @@
     }
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
+    connectDrawerInitialValues = snapshotConnectDrawerValues();
     if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
       EDS.DialogFocus.open(bd);
     } else {
@@ -800,6 +831,7 @@
   function closeConnectDrawer() {
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
+    connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
     if (bd) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
@@ -807,6 +839,29 @@
       } else {
         closeNativeDialog(bd);
       }
+    }
+  }
+
+  async function requestCloseConnectDrawer() {
+    const bd = $('edsConnectBackdrop');
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return;
+    const confirmBd = $('edsConfirmBackdrop');
+    if (connectDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return;
+    if (!hasUnsavedConnectDrawerChanges()) {
+      closeConnectDrawer();
+      return;
+    }
+    connectDiscardPromptOpen = true;
+    try {
+      const ok = await openSettingsConfirmModal({
+        title: '放弃未保存的设置更改？',
+        message: '当前连接与工作台设置中有未保存的修改，关闭后这些更改将会丢失。',
+        confirmLabel: '放弃更改',
+        cancelLabel: '继续编辑',
+      });
+      if (ok) closeConnectDrawer();
+    } finally {
+      connectDiscardPromptOpen = false;
     }
   }
 
@@ -1155,7 +1210,7 @@
         const backdrop = $('edsConnectBackdrop');
         if (backdrop && backdrop.classList.contains('open')) {
           ev.preventDefault();
-          closeConnectDrawer();
+          void requestCloseConnectDrawer();
         }
         return;
       }
@@ -1337,18 +1392,18 @@
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openConnectDrawer);
-    if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', closeConnectDrawer);
-    if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', closeConnectDrawer);
+    if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
+    if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('edsConnectBackdrop')) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
         EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'btnOpenSettings', closeConnectDrawer, { visibility: 'class' });
       }
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
-        if (ev.target === $('edsConnectBackdrop')) closeConnectDrawer();
+        if (ev.target === $('edsConnectBackdrop')) void requestCloseConnectDrawer();
       });
       $('edsConnectBackdrop').addEventListener('cancel', (ev) => {
         ev.preventDefault();
-        closeConnectDrawer();
+        void requestCloseConnectDrawer();
       });
     }
     if ($('btnSaveConnectDrawer')) {
