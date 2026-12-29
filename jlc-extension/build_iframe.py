@@ -12,6 +12,8 @@ directive must start at column 0 and occupy the whole line:
 * ``@@eds-tokens`` -- replaced by ``EDS_TOKENS_CSS`` from
   ``eprjphys.report.design_tokens`` (the single design-token source shared with
   the standalone visual-diff report).
+* ``@@metric-catalog`` -- replaced by ``BUILT_IN_METRIC_CATALOG`` serialized
+  from ``eprjphys.vcs.metric_catalog.catalog_as_dict()``.
 
 This untracked development page retains source formatting for debugging.
 Packaging uses esbuild on its inline scripts and styles.
@@ -38,6 +40,7 @@ BRIDGE_PROTOCOL_MARKER = "/* @@bridge-protocol */"
 
 INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
 TOKENS_DIRECTIVE = "@@eds-tokens"
+METRIC_CATALOG_DIRECTIVE = "@@metric-catalog"
 MAX_DEPTH = 8
 
 
@@ -135,6 +138,15 @@ def load_eds_tokens_css(repo_root: Path | None = None) -> str:
     return runpy.run_path(str(path))["EDS_TOKENS_CSS"].replace("\r\n", "\n")
 
 
+def load_metric_catalog_js(repo_root: Path | None = None) -> str:
+    """Serialize ``catalog_as_dict()`` from the in-repo metric catalog as a JS const."""
+    root = repo_root or EXT_DIR.parent
+    path = root / "src/eprjphys/vcs/metric_catalog.py"
+    catalog = runpy.run_path(str(path))["catalog_as_dict"]()
+    payload = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return f"  const BUILT_IN_METRIC_CATALOG = {payload};"
+
+
 def _expand(
     path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...], partials: list[str] | None = None
 ) -> list[str]:
@@ -185,6 +197,8 @@ def _expand(
         elif line == TOKENS_DIRECTIVE:
             css = load_eds_tokens_css()
             out.append(css[:-1] if css.endswith("\n") else css)
+        elif line == METRIC_CATALOG_DIRECTIVE:
+            out.append(load_metric_catalog_js())
         else:
             out.append(line)
     return out

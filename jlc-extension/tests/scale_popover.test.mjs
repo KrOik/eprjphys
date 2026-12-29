@@ -1,0 +1,379 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  CanvasScaleController,
+  PcbCanvasEngine,
+  PcbCanvasField,
+  PcbCanvasPalette,
+  createThermalCanvas,
+  getPhysicsScaleController,
+  scalarPlot,
+  state,
+  updateLegendPointer,
+} from 'panel:scale-popover';
+
+afterEach(() => {
+  CanvasScaleController.closeAll();
+  const phyCtrl = getPhysicsScaleController();
+  if (phyCtrl) {
+    phyCtrl.reset('drop_mv');
+    phyCtrl.reset('j_a_mm2');
+    phyCtrl.reset('temp_c');
+  }
+  document.body.innerHTML = '';
+  state.plotRect = null;
+  state.analysis = null;
+  state.activeMode = 'drop_mv';
+  vi.unstubAllGlobals();
+});
+
+describe('PcbCanvasPalette scalar palette registry & renderer ramp selection', () => {
+  test('exposes physics_heat, viridis, turbo, and grayscale with stable sampler references and CSS gradients', () => {
+    const list = PcbCanvasEngine.listScalarPalettes();
+    expect(list.map((p) => p.id)).toEqual(['physics_heat', 'viridis', 'turbo', 'grayscale']);
+
+    for (const entry of list) {
+      const resolved = PcbCanvasEngine.getScalarPalette(entry.id);
+      expect(resolved.sample).toBe(entry.sample);
+      const lo = entry.sample(0);
+      const hi = entry.sample(1);
+      expect(lo).toHaveLength(3);
+      expect(hi).toHaveLength(3);
+      expect(entry.cssGradient('var(--legend-angle, 90deg)')).toMatch(/^linear-gradient\(var\(--legend-angle, 90deg\), rgb\(/);
+    }
+
+    expect(PcbCanvasEngine.getScalarPalette('physics_heat').sample).toBe(PcbCanvasPalette.samplePhysicsHeatRamp);
+    expect(PcbCanvasEngine.getScalarPalette('unknown_id').id).toBe('physics_heat');
+    expect(PcbCanvasEngine.getScalarPalette('viridis').sample(0)).toEqual([68, 1, 84]);
+    expect(PcbCanvasEngine.getScalarPalette('viridis').sample(1)).toEqual([253, 231, 37]);
+  });
+
+  test('_buildOverlayOffscreen honors explicit ov.colorRamp for PHYSICS_SCALAR_MODES', () => {
+    const engine = PcbCanvasEngine.create();
+    engine.setScene({
+      bbox_mm: [0, 0, 10, 10],
+      layers: [{ name: 'Top' }],
+      traces: [],
+      pads: [],
+      pours: [],
+      vias: [],
+      components: [],
+    });
+    const viridis = PcbCanvasEngine.getScalarPalette('viridis');
+    const rampSpy = vi.fn((t) => viridis.sample(t));
+    const hm = { layer: 'Top', nx: 2, ny: 2, dx_mm: 5, dy_mm: 5, origin_mm: [0, 0] };
+    const values = [0, 1, 2, 3];
+
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+      const el = origCreate(tag);
+      if (tag === 'canvas') {
+        Object.defineProperty(el, 'getContext', {
+          value: () => ({
+            createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+            putImageData: vi.fn(),
+          }),
+        });
+      }
+      return el;
+    });
+
+    engine.setHeatmapOverlay({
+      hm,
+      mode: 'j_a_mm2',
+      fieldArr: values,
+      vmin: 0,
+      vmax: 3,
+      unit: 'A/mm²',
+      visible: true,
+      colorRamp: rampSpy,
+    });
+    engine._buildOverlayOffscreen();
+    expect(rampSpy).toHaveBeenCalled();
+  });
+});
+
+describe('CanvasScaleController math & validation helpers', () => {
+  test('computePercentileBounds clips isolated via singularity', () => {
+    const samples = Array.from({ length: 100 }, (_, i) => (i === 99 ? 180 : 10 + i * 0.25));
+    const pct = CanvasScaleController.computePercentileBounds(samples, 0.02, 0.98);
+    expect(pct).not.toBeNull();
+    expect(pct.min).toBeGreaterThanOrEqual(10);
+    expect(pct.max).toBeLessThan(40);
+  });
+
+  test('computeLogFloor picks smallest positive finite sample or falls back to vmax * 1e-3', () => {
+    expect(CanvasScaleController.computeLogFloor([0, NaN, 0, 0.25, 10, 100], 100)).toBe(0.25);
+    expect(CanvasScaleController.computeLogFloor([0, 0, 0], 50)).toBeCloseTo(0.05, 8);
+    expect(CanvasScaleController.computeLogFloor([100, 100], 100)).toBeCloseTo(0.1, 8);
+  });
+
+  test('validateManualBounds rejects Min >= Max, non-numeric, and max <= 0 in log mode', () => {
+    expect(CanvasScaleController.validateManualBounds('10', '10', false).ok).toBe(false);
+    expect(CanvasScaleController.validateManualBounds('20', '10', false).ok).toBe(false);
+    expect(CanvasScaleController.validateManualBounds('abc', '10', false).ok).toBe(false);
+    expect(CanvasScaleController.validateManualBounds('', '10', false).ok).toBe(false);
+    expect(CanvasScaleController.validateManualBounds('-5', '0', true).ok).toBe(false);
+    expect(CanvasScaleController.validateManualBounds('0', '50', true)).toMatchObject({ ok: true, min: 0, max: 50 });
+  });
+});
+
+describe('Physics canvas scale popover integration', () => {
+  function mountPhysicsDom() {
+    document.body.innerHTML =
+      '<div id="pcbCanvasToolbar">' +
+        '<button id="btnPhyScale" class="btn btn-xs scale-pop-btn" type="button" aria-expanded="false">色阶<span class="scale-pop-badge" hidden></span></button>' +
+        '<label id="lblLockTempScale" hidden><input id="chkLockTempScale" type="checkbox" checked /></label>' +
+      '</div>' +
+      '<span class="legend-bar" id="dropScale">' +
+        '<span id="legendMin">0</span>' +
+        '<span class="legend-grad"><span id="legendPointer" hidden></span></span>' +
+        '<span id="legendMax">0</span>' +
+      '</span>';
+  }
+
+  test('supports P2-P98, Manual validation, Log floor on vmin=0, opacity, palette, per-mode retention, and Reset', () => {
+    mountPhysicsDom();
+    const renderSpy = vi.fn();
+    vi.stubGlobal('scheduleHeatmapRender', renderSpy);
+
+    const singularityField = Array.from({ length: 100 }, (_, i) => (i === 0 ? 0 : (i === 99 ? 180 : 1 + i * 0.3)));
+    const hmTop = {
+      layer: 'Top',
+      nx: 10,
+      ny: 10,
+      drop_mv: [0, 2, 5, 10],
+      j_a_mm2: singularityField,
+      temp_c: [30, 40, 50],
+    };
+    const hmBot = {
+      layer: 'Bottom',
+      nx: 10,
+      ny: 10,
+      temp_c: [25, 85],
+    };
+    state.analysis = { summary: { net: 'VCC' }, heatmaps: [hmTop, hmBot] };
+    state.activeMode = 'j_a_mm2';
+
+    // Default Auto mode
+    let plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(0);
+    expect(plot.vmax).toBe(180);
+    expect(plot.opacity).toBeCloseTo(0.58, 5);
+    expect(hmTop.logScale).toBe(false);
+    expect(document.getElementById('btnPhyScale').classList.contains('is-active')).toBe(false);
+
+    // Open popover and switch to P2-P98 + Log + Viridis + 80% opacity
+    document.getElementById('btnPhyScale').click();
+    const pop = document.getElementById('phyScalePopover');
+    expect(pop.hidden).toBe(false);
+    expect(pop.classList.contains('open')).toBe(true);
+
+    pop.querySelector('[data-scale-range="p98"]').click();
+    plot = scalarPlot(hmTop);
+    expect(plot.vmax).toBeLessThan(40);
+    expect(document.getElementById('btnPhyScale').classList.contains('is-active')).toBe(true);
+    expect(document.querySelector('#btnPhyScale .scale-pop-badge').textContent).toBe('P98');
+
+    // Toggle Log scale on Auto mode where raw vmin === 0
+    pop.querySelector('[data-scale-range="auto"]').click();
+    pop.querySelector('[data-scale-axis="log"]').click();
+    plot = scalarPlot(hmTop);
+    expect(hmTop.logScale).toBe(true);
+    expect(plot.vmin).toBeGreaterThan(0);
+    expect(plot.vmin).toBeCloseTo(1.3, 5);
+    expect(plot.vmax).toBe(180);
+    expect(PcbCanvasField.levelAt(plot.vmin, plot.vmax, hmTop.logScale, 0.5))
+      .toBeCloseTo(Math.sqrt(plot.vmin * plot.vmax), 5);
+
+    // Palette updates colorRamp and .legend-grad dynamically
+    pop.querySelector('[data-scale-palette="viridis"]').click();
+    plot = scalarPlot(hmTop);
+    expect(plot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('viridis').sample);
+    const gradStyle = document.querySelector('#dropScale .legend-grad').style.background;
+    expect(gradStyle).toContain('rgb(68, 1, 84)');
+
+    // Opacity slider updates opacity
+    const slider = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-opacity]'));
+    slider.value = '82';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    plot = scalarPlot(hmTop);
+    expect(plot.opacity).toBeCloseTo(0.82, 5);
+
+    // Manual mode with invalid bounds shows inline alert and keeps last valid bounds
+    pop.querySelector('[data-scale-range="manual"]').click();
+    const minInput = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-min]'));
+    const maxInput = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-max]'));
+    minInput.value = '5';
+    maxInput.value = '40';
+    maxInput.dispatchEvent(new Event('input', { bubbles: true }));
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(5);
+    expect(plot.vmax).toBe(40);
+    expect(document.getElementById('legendMin').textContent).toContain('5');
+    expect(document.getElementById('legendMax').textContent).toContain('40');
+
+    // Invalid: Min >= Max
+    minInput.value = '50';
+    minInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const errEl = pop.querySelector('[data-scale-error]');
+    expect(errEl.hidden).toBe(false);
+    expect(errEl.textContent).toContain('Min < Max');
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(5);
+    expect(plot.vmax).toBe(40);
+
+    // Legend pointer shows overflow when hovered value exceeds manual vmax
+    state.plotRect = { engine: { overlay: plot } };
+    updateLegendPointer(120);
+    const pointer = document.getElementById('legendPointer');
+    const dropScale = document.getElementById('dropScale');
+    expect(pointer.hidden).toBe(false);
+    expect(pointer.style.getPropertyValue('--legend-position')).toBe('100.00%');
+    expect(pointer.classList.contains('is-overflow')).toBe(true);
+    expect(dropScale.classList.contains('has-overflow')).toBe(true);
+    expect(dropScale.dataset.overflow).toContain('40');
+
+    // Switch to temp_c: #chkLockTempScale locks cross-layer bounds in Auto, disabled in Manual
+    state.activeMode = 'temp_c';
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(25);
+    expect(plot.vmax).toBe(85);
+    expect(/** @type {HTMLInputElement} */ (document.getElementById('chkLockTempScale')).disabled).toBe(false);
+
+    // Set manual bounds on temp_c -> disables cross-layer override
+    const ctrl = getPhysicsScaleController();
+    ctrl.setState('temp_c', { rangeMode: 'manual', manualMin: 35, manualMax: 65 });
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(35);
+    expect(plot.vmax).toBe(65);
+    expect(/** @type {HTMLInputElement} */ (document.getElementById('chkLockTempScale')).disabled).toBe(true);
+
+    // Switch back to j_a_mm2 -> previous custom settings retained
+    state.activeMode = 'j_a_mm2';
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(5);
+    expect(plot.vmax).toBe(40);
+    expect(plot.opacity).toBeCloseTo(0.82, 5);
+    expect(plot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('viridis').sample);
+
+    // Reset restores global auto range, linear scale, default 0.58 opacity, and physics_heat palette
+    pop.querySelector('[data-scale-reset]').click();
+    plot = scalarPlot(hmTop);
+    expect(plot.vmin).toBe(0);
+    expect(plot.vmax).toBe(180);
+    expect(hmTop.logScale).toBe(false);
+    expect(plot.opacity).toBeCloseTo(0.58, 5);
+    expect(plot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('physics_heat').sample);
+    expect(document.getElementById('btnPhyScale').classList.contains('is-active')).toBe(false);
+  });
+});
+
+describe('Thermal canvas scale popover integration', () => {
+  test('controls opacity, manual clamping, log pointer, palette, and Reset on thermal canvas', () => {
+    document.body.innerHTML =
+      '<div class="th-mapbar">' +
+        '<label><input id="thTraces" type="checkbox" checked> 布线</label>' +
+        '<label><input id="thContours" type="checkbox" checked> 等温线</label>' +
+        '<button id="thScaleBtn" class="btn btn-xs scale-pop-btn" type="button" aria-expanded="false">色阶<span class="scale-pop-badge" hidden></span></button>' +
+        '<button id="thFit" type="button">适配视图</button>' +
+      '</div>' +
+      '<div class="th-image"><canvas id="thCanvas" width="300" height="200"></canvas><div id="thTip" hidden></div></div>' +
+      '<div id="thFoot">' +
+        '<span id="thReadout"></span>' +
+        '<span id="thScale" class="legend-bar" hidden>' +
+          '<span id="thScaleMin"></span>' +
+          '<span class="legend-grad"><span id="thPointer" hidden></span></span>' +
+          '<span id="thScaleMax"></span>' +
+        '</span>' +
+      '</div>';
+
+    const canvas = document.getElementById('thCanvas');
+    Object.defineProperty(canvas, 'offsetParent', { value: document.body, configurable: true });
+    Object.defineProperty(canvas, 'clientWidth', { value: 300, configurable: true });
+    Object.defineProperty(canvas, 'clientHeight', { value: 200, configurable: true });
+
+    let lastOverlayPlot = null;
+    const fakeEngine = {
+      viewport: { width: 300, height: 200, dpr: 1 },
+      cam: { isFitted: false },
+      setLayerColors: vi.fn(),
+      setViewOptions: vi.fn(),
+      _matchLayer: () => true,
+      getComponentHitboxes: () => [],
+      isPointOnBoard: () => false,
+      screenToWorld: () => [0, 0],
+    };
+    vi.stubGlobal('getPcbCanvasEngine', () => fakeEngine);
+    vi.stubGlobal('bindPcbViewport', vi.fn());
+    vi.stubGlobal('renderPcbViewport', (_c, opts) => {
+      lastOverlayPlot = opts.plot;
+      return { engine: fakeEngine };
+    });
+
+    const thermal = createThermalCanvas(vi.fn(), { severity: () => 'ok' });
+    const board = { layers: [{ name: 'Top' }], bbox_mm: [0, 0, 20, 20] };
+    const data = {
+      nx: 4,
+      ny: 4,
+      dx_mm: 5,
+      origin_mm: [0, 0],
+      min_temp_c: 25,
+      peak_temp_c: 100,
+      devices: [],
+      fields: [{ layer: 'Top', temp_c: [25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100] }],
+    };
+
+    thermal.update(board, data, 0, [], null);
+    expect(lastOverlayPlot.vmin).toBe(25);
+    expect(lastOverlayPlot.vmax).toBe(100);
+    expect(lastOverlayPlot.opacity).toBeCloseTo(0.78, 5);
+    expect(document.getElementById('thScaleMin').textContent).toBe('25.0 °C');
+    expect(document.getElementById('thScaleMax').textContent).toBe('100.0 °C');
+
+    // Open thermal scale popover, change opacity, manual bounds, log scale, and Turbo palette
+    document.getElementById('thScaleBtn').click();
+    const pop = document.getElementById('thScalePopover');
+    expect(pop.hidden).toBe(false);
+
+    const slider = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-opacity]'));
+    slider.value = '45';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(lastOverlayPlot.opacity).toBeCloseTo(0.45, 5);
+
+    pop.querySelector('[data-scale-range="manual"]').click();
+    const minIn = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-min]'));
+    const maxIn = /** @type {HTMLInputElement} */ (pop.querySelector('[data-scale-max]'));
+    minIn.value = '10';
+    maxIn.value = '1000';
+    maxIn.dispatchEvent(new Event('input', { bubbles: true }));
+    pop.querySelector('[data-scale-axis="log"]').click();
+    pop.querySelector('[data-scale-palette="turbo"]').click();
+
+    expect(lastOverlayPlot.vmin).toBe(10);
+    expect(lastOverlayPlot.vmax).toBe(1000);
+    expect(lastOverlayPlot.hm.logScale).toBe(true);
+    expect(lastOverlayPlot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('turbo').sample);
+    expect(document.getElementById('thScaleMin').textContent).toBe('10.0 °C');
+    expect(document.getElementById('thScaleMax').textContent).toBe('1000.0 °C');
+    expect(document.querySelector('#thScale .legend-grad').style.background).toContain('rgb(48, 18, 59)');
+
+    // Log-scale pointer at geometric mean sqrt(10 * 1000) = 100 -> 50.00%
+    thermal.setHoverTemp(100);
+    expect(document.getElementById('thPointer').style.getPropertyValue('--legend-position')).toBe('50.00%');
+    expect(document.getElementById('thPointer').classList.contains('is-overflow')).toBe(false);
+
+    // Overflow above clamped vmax -> 100.00% + overflow class
+    thermal.setHoverTemp(1200);
+    expect(document.getElementById('thPointer').style.getPropertyValue('--legend-position')).toBe('100.00%');
+    expect(document.getElementById('thPointer').classList.contains('is-overflow')).toBe(true);
+    expect(document.getElementById('thScale').classList.contains('has-overflow')).toBe(true);
+
+    // Reset restores Auto range, linear scale, default 0.78 opacity, and physics_heat palette
+    pop.querySelector('[data-scale-reset]').click();
+    expect(lastOverlayPlot.vmin).toBe(25);
+    expect(lastOverlayPlot.vmax).toBe(100);
+    expect(lastOverlayPlot.hm.logScale).toBe(false);
+    expect(lastOverlayPlot.opacity).toBeCloseTo(0.78, 5);
+    expect(lastOverlayPlot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('physics_heat').sample);
+  });
+});
