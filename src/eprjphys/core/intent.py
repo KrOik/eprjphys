@@ -32,6 +32,9 @@ from eprjphys.core.net_classification import (
     guess_voltage_from_net_name as _guess_voltage_from_net_name,  # noqa: F401
 )
 from eprjphys.core.net_classification import (
+    is_ground_net as _is_ground_net,
+)
+from eprjphys.core.net_classification import (
     is_power_or_supply_net as _is_power_or_supply_net,
 )
 from eprjphys.core.payload import (
@@ -60,10 +63,6 @@ if TYPE_CHECKING:
     from eprjphys.core.ir import BoardGeometry
     from eprjphys.core.pinout import ProjectPinNetlist
 
-_GND_NET_RE = re.compile(
-    r"^(?:[ADP]?GND(?:_|\b|$)\w*|GND\w*|VSS\w*|COM)$",
-    re.I,
-)
 _POWER_NET_RE = re.compile(
     r"^(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
     r"|(?:A|D|P|IO|SYS|CORE)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)\w*"
@@ -978,11 +977,7 @@ _POWER_CONTROL_SIGNAL_RE = re.compile(
 
 def is_ground_net_name(net: str) -> bool:
     """Return True if a net name matches common ground rail conventions."""
-    cleaned = net.strip()
-    if not _GND_NET_RE.match(cleaned):
-        return False
-    # Exclude explicitly voltage-tagged negative supplies such as `AVSS-12.0V` or `VSS_N5V`.
-    return _signed_voltage_from_net_name(cleaned) is None
+    return _is_ground_net(net)
 
 
 def is_power_net_name(net: str) -> bool:

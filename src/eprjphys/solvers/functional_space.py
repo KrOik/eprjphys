@@ -11,7 +11,8 @@ import shapely as sh
 from shapely import affinity
 from shapely.ops import nearest_points
 
-from .padcheck_2d import placement_faces
+from eprjphys.core.pcb_geometry import placement_faces
+
 from .stitch_coverage import pad_shape
 
 _GUARD = re.compile(

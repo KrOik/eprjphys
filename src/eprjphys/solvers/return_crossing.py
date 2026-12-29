@@ -11,12 +11,16 @@ import numpy as np
 from shapely.geometry import Point
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.solvers.mesh_25d import ViaSpec, _to_polygon_geom, via_stencils
+from eprjphys.solvers.mesh_25d import (
+    ViaSpec,
+    via_stencils,
+)
+from eprjphys.solvers.mesh_geometry import to_polygon_geom
 from eprjphys.solvers.return_geometry import BoardReturnPathCrossing, _ForeignObstacleIndex
 from eprjphys.solvers.return_voids import compute_gap_defect_roi
 
 if TYPE_CHECKING:
-    from eprjphys.solvers.gnd_return import _GndMesh
+    from eprjphys.solvers.gnd_field_assembly import GndMesh
 
 
 def crossing_defect_roi(crossing: BoardReturnPathCrossing) -> dict:
@@ -34,7 +38,7 @@ def crossing_defect_roi(crossing: BoardReturnPathCrossing) -> dict:
 class ImageNetwork:
     """Frequency-specific AC solve and via law in physical node coordinates."""
 
-    mesh: _GndMesh
+    mesh: GndMesh
     gnd: str
     frequency_hz: float
     floating: np.ndarray
@@ -218,7 +222,7 @@ def solve_image_ports(
     pours = {}
     for poly in board.polygons:
         if poly.net == gnd:
-            pours.setdefault(poly.layer, []).append(_to_polygon_geom(poly))
+            pours.setdefault(poly.layer, []).append(to_polygon_geom(poly))
     obstacles = _ForeignObstacleIndex(board)
 
     def location(node):
