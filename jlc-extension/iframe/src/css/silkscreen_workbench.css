@@ -85,7 +85,7 @@
   padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-body);
   border-bottom: 1px solid var(--border-seam);
-  background: var(--info-bg);
+  background: var(--accent-subtle);
   color: var(--text-primary);
 }
 

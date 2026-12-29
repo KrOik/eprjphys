@@ -48,7 +48,7 @@
 .pi-study th,.pi-study td { padding:var(--sp-2); text-align:right; border-bottom:1px solid var(--border-subtle); }
 .pi-study th { background:var(--bg-toolbar); font-weight:var(--fw-strong); }
 .pi-study td:first-child,.pi-study th:first-child { text-align:left; }
-.pi-study tr:hover,.pi-study tr[aria-selected=true] { background:var(--bg-row-selected); }
+.pi-study tr:hover,.pi-study tr[aria-selected=true] { background:var(--int-selected-bg); }
 .pi-study h3 { font-size:var(--fs-body); margin:0 0 var(--sp-2); }
 .pi-study .pi-section,.pi-panel { padding:var(--sp-3); border:1px solid var(--border-seam); background:var(--bg-recessed); overflow:auto; min-width:0; }
 .pi-stack { display:grid; gap:var(--sp-3); grid-template-columns:minmax(0,1fr); }
@@ -67,7 +67,7 @@
 .pi-study .pi-notes { color:var(--text-secondary); border-left:3px solid var(--accent); padding:var(--sp-2); background:var(--bg-control); }
 .pi-study .pi-nums { display:flex; flex-wrap:wrap; gap:var(--sp-3); }
 .pi-study .eds-metric-atom { flex:1; min-width:120px; }
-.pi-study canvas { width:100%; height:auto; background:var(--bg-canvas); }
+.pi-study canvas { width:100%; height:auto; background:var(--bg-recessed); }
 .pi-study .pi-hint { color:var(--text-muted); }
 .pi-study .pi-negative { color:var(--accent-fg); }
 .pi-study .pi-positive { color:var(--verdict-fail-fg); }

@@ -237,7 +237,7 @@
         if (!palette.has(name)) palette.set(name,css.getPropertyValue(name).trim());
         return palette.get(name);
       };
-      const bg = color('--bg-canvas');
+      const bg = color('--bg-recessed');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;
