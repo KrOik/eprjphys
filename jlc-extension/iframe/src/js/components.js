@@ -580,6 +580,11 @@
       btn.id = cfg.id || 'edsPrimaryActionBtn';
       btn.textContent = cfg.busy && cfg.busyLabel ? cfg.busyLabel : cfg.label;
       btn.disabled = Boolean(cfg.disabled || cfg.busy);
+      if (cfg.busy) {
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.removeAttribute('aria-busy');
+      }
       if (cfg.disabledReason && btn.disabled) {
         btn.title = cfg.disabledReason;
       } else if (cfg.title) {
@@ -929,6 +934,104 @@
       root.addEventListener('keydown', hide);
     }
 
+    const activeAsyncActions = new Set();
+
+    function isAsyncActionBusy(key) {
+      return activeAsyncActions.has(String(key || ''));
+    }
+
+    /**
+     * Run an async UI action guarded by a string key to prevent overlapping executions.
+     * Automatically manages disabled state, aria-busy, optional busyLabel, and status text.
+     * @param {string} key
+     * @param {() => Promise<any>} task
+     * @param {{
+     *   button?: HTMLButtonElement | HTMLElement | null,
+     *   buttons?: Array<HTMLButtonElement | HTMLElement | null>,
+     *   busyLabel?: string,
+     *   statusEl?: HTMLElement | null,
+     *   setStatus?: (text: string, tone?: string) => void,
+     *   busyStatus?: string,
+     *   busyStatusTone?: string,
+     *   onBusyChange?: (busy: boolean) => void,
+     *   onError?: (err: unknown) => void,
+     * }} [opts]
+     */
+    async function runAsyncAction(key, task, opts) {
+      const k = String(key || '');
+      if (!k || typeof task !== 'function' || activeAsyncActions.has(k)) {
+        return undefined;
+      }
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const primaryBtn = cfg.button || null;
+      const btnSet = new Set();
+      if (primaryBtn) btnSet.add(primaryBtn);
+      if (Array.isArray(cfg.buttons)) {
+        for (const el of cfg.buttons) {
+          if (el) btnSet.add(el);
+        }
+      }
+      const snapshots = [];
+      for (const el of btnSet) {
+        const isDisabledProp = 'disabled' in el;
+        snapshots.push({
+          el,
+          isDisabledProp,
+          wasDisabled: isDisabledProp ? Boolean(/** @type {HTMLButtonElement} */ (el).disabled) : false,
+          prevText: el.textContent,
+        });
+      }
+
+      activeAsyncActions.add(k);
+      try {
+        for (const snap of snapshots) {
+          if (snap.isDisabledProp) {
+            /** @type {HTMLButtonElement} */ (snap.el).disabled = true;
+          }
+          if (typeof snap.el.setAttribute === 'function') {
+            snap.el.setAttribute('aria-busy', 'true');
+          }
+        }
+        if (primaryBtn && cfg.busyLabel != null && String(cfg.busyLabel)) {
+          primaryBtn.textContent = String(cfg.busyLabel);
+        }
+        if (cfg.busyStatus) {
+          if (typeof cfg.setStatus === 'function') {
+            cfg.setStatus(String(cfg.busyStatus), cfg.busyStatusTone || '');
+          } else if (cfg.statusEl) {
+            cfg.statusEl.hidden = false;
+            cfg.statusEl.textContent = String(cfg.busyStatus);
+          }
+        }
+        if (typeof cfg.onBusyChange === 'function') {
+          cfg.onBusyChange(true);
+        }
+        return await task();
+      } catch (err) {
+        if (typeof cfg.onError === 'function') {
+          cfg.onError(err);
+          return undefined;
+        }
+        throw err;
+      } finally {
+        activeAsyncActions.delete(k);
+        for (const snap of snapshots) {
+          if (snap.isDisabledProp) {
+            /** @type {HTMLButtonElement} */ (snap.el).disabled = snap.wasDisabled;
+          }
+          if (typeof snap.el.removeAttribute === 'function') {
+            snap.el.removeAttribute('aria-busy');
+          }
+          if (primaryBtn && snap.el === primaryBtn && cfg.busyLabel != null && String(cfg.busyLabel)) {
+            snap.el.textContent = snap.prevText;
+          }
+        }
+        if (typeof cfg.onBusyChange === 'function') {
+          cfg.onBusyChange(false);
+        }
+      }
+    }
+
     const TABLIST_CONTROLLERS = new WeakMap();
 
     /**
@@ -1241,6 +1344,8 @@
       InspectorSection,
       mountPrimaryAction,
       attachSplitter,
+      isAsyncActionBusy,
+      runAsyncAction,
       attachTablist,
       formatDuration,
       formatRelativeTime,
