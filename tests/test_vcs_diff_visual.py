@@ -1058,4 +1058,600 @@ console.log("JS_EDGE_OK");
     assert "JS_EDGE_OK" in proc.stdout
 
 
+def _extract_embedded_viewer_data(html_doc: str) -> dict[str, Any]:
+    match = re.search(
+        r'<script id="eprjphys-diff-data" type="application/json">(.*?)</script>',
+        html_doc,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    raw_json = match.group(1).replace("<\\/", "</")
+    return json.loads(raw_json)
+
+
+def _reconstruct_geometry(
+    shared: dict[str, Any],
+    only: dict[str, Any],
+) -> dict[str, list[Any]]:
+    keys = ("traces", "vias", "pads", "pours", "keepouts", "components", "outline")
+    out: dict[str, list[Any]] = {}
+    for k in keys:
+        items = list(shared.get(k) or []) + list(only.get(k) or [])
+        if items:
+            out[k] = items
+    return out
+
+
+def _sorted_canonical_items(items: list[Any]) -> list[str]:
+    return sorted(
+        json.dumps(it, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        for it in items
+    )
+
+
+def test_visual_diff_geometry_deduplication_identical_modified_empty_and_multiset() -> None:
+    from eprjphys.vcs.visual_diff import _GEOMETRY_PARTITION_KEYS, _prepare_viewer_data
+
+    # 1. Identical board: all primitives land in shared_geometry; base/head snapshots omitted.
+    base = _make_base_snapshot()
+    head_same = copy.deepcopy(base)
+    diff_same = compute_semantic_diff(base, head_same)
+    html_same = render_visual_diff_html(diff_same, base_label="rev1", head_label="rev1")
+    parsed_same = _extract_embedded_viewer_data(html_same)
+
+    assert "base_geometry" not in parsed_same
+    assert "head_geometry" not in parsed_same
+    assert parsed_same["base_only_geometry"] == {}
+    assert parsed_same["head_only_geometry"] == {}
+    for key in _GEOMETRY_PARTITION_KEYS:
+        expected = list(diff_same["base_geometry"].get(key) or [])
+        assert _sorted_canonical_items(parsed_same["shared_geometry"].get(key, [])) == (
+            _sorted_canonical_items(expected)
+        )
+
+    # 2. Modified board: unchanged primitives stay shared, changed ones go to base_only / head_only.
+    head_mod = copy.deepcopy(base)
+    head_mod["geometry"]["traces"][0]["width_mm"] = 0.35
+    head_mod["geometry"]["vias"] = head_mod["geometry"]["vias"][:1]
+    head_mod["geometry"]["keepouts"].append(
+        {
+            "id": "K00099",
+            "layer": "TopLayer",
+            "points": [[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]],
+        }
+    )
+    diff_mod = compute_semantic_diff(base, head_mod)
+    html_mod = render_visual_diff_html(diff_mod, base_label="rev1", head_label="rev2")
+    parsed_mod = _extract_embedded_viewer_data(html_mod)
+
+    assert "base_geometry" not in parsed_mod
+    assert "head_geometry" not in parsed_mod
+    recon_base = _reconstruct_geometry(
+        parsed_mod["shared_geometry"], parsed_mod["base_only_geometry"]
+    )
+    recon_head = _reconstruct_geometry(
+        parsed_mod["shared_geometry"], parsed_mod["head_only_geometry"]
+    )
+    for key in _GEOMETRY_PARTITION_KEYS:
+        assert _sorted_canonical_items(recon_base.get(key, [])) == _sorted_canonical_items(
+            list(diff_mod["base_geometry"].get(key) or [])
+        )
+        assert _sorted_canonical_items(recon_head.get(key, [])) == _sorted_canonical_items(
+            list(diff_mod["head_geometry"].get(key) or [])
+        )
+    assert len(parsed_mod["shared_geometry"]["traces"]) == 1
+    assert len(parsed_mod["base_only_geometry"]["traces"]) == 1
+    assert len(parsed_mod["head_only_geometry"]["traces"]) == 1
+    assert len(parsed_mod["base_only_geometry"]["vias"]) == 1
+    assert len(parsed_mod["head_only_geometry"]["keepouts"]) == 1
+
+    # 3. Empty diff: clean empty partitions.
+    empty_viewer = _prepare_viewer_data(
+        {"base_geometry": {}, "head_geometry": {}},
+        base_label="emptyA",
+        head_label="emptyB",
+        history_ledger=None,
+    )
+    assert empty_viewer["shared_geometry"] == {}
+    assert empty_viewer["base_only_geometry"] == {}
+    assert empty_viewer["head_only_geometry"] == {}
+
+    # 4. Multiset duplicate identical primitives within one revision must not be dropped.
+    dup_trace = {
+        "id": "T_DUP",
+        "net": "VDD_3V3",
+        "layer": "TopLayer",
+        "points": [[1.0, 2.0], [5.0, 2.0]],
+        "width_mm": 0.25,
+        "bbox_mm": [1.0, 1.875, 5.0, 2.125],
+    }
+    dup_via = {
+        "id": "V_DUP",
+        "net": "GND",
+        "layer": "Multi-Layer",
+        "x_mm": 10.0,
+        "y_mm": 10.0,
+        "drill_mm": 0.3,
+        "outer_mm": 0.6,
+        "layers": ["TopLayer", "BottomLayer"],
+        "bbox_mm": [9.7, 9.7, 10.3, 10.3],
+    }
+    multiset_diff = {
+        "base_geometry": {
+            "traces": [copy.deepcopy(dup_trace), copy.deepcopy(dup_trace)],
+            "vias": [copy.deepcopy(dup_via), copy.deepcopy(dup_via)],
+        },
+        "head_geometry": {
+            "traces": [
+                copy.deepcopy(dup_trace),
+                copy.deepcopy(dup_trace),
+                copy.deepcopy(dup_trace),
+            ],
+            "vias": [copy.deepcopy(dup_via)],
+        },
+    }
+    ms_viewer = _prepare_viewer_data(
+        multiset_diff,
+        base_label="msA",
+        head_label="msB",
+        history_ledger=None,
+    )
+    assert len(ms_viewer["shared_geometry"]["traces"]) == 2
+    assert "traces" not in ms_viewer["base_only_geometry"]
+    assert len(ms_viewer["head_only_geometry"]["traces"]) == 1
+    assert len(ms_viewer["shared_geometry"]["vias"]) == 1
+    assert len(ms_viewer["base_only_geometry"]["vias"]) == 1
+    assert "vias" not in ms_viewer["head_only_geometry"]
+
+
+def test_visual_diff_js_hydrates_partitioned_geometry_in_node() -> None:
+    import os
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["geometry"]["traces"][0]["width_mm"] = 0.3
+    diff = compute_semantic_diff(base, head)
+    html_doc = render_visual_diff_html(diff, base_label="v1", head_label="v2")
+    viewer_payload = _extract_embedded_viewer_data(html_doc)
+
+    harness = r"""
+const vm = require("vm");
+const workbenchJs = process.env.WORKBENCH_JS;
+const payload = JSON.parse(process.env.VIEWER_PAYLOAD);
+
+const fakeCtx = {
+  save() {}, restore() {}, setLineDash() {}, beginPath() {}, closePath() {},
+  moveTo() {}, lineTo() {}, stroke() {}, fill() {}, fillRect() {}, strokeRect() {},
+  arc() {}, fillText() {}, rect() {}, clip() {}, setTransform() {},
+};
+function makeEl(id) {
+  return {
+    id, textContent: id === "eprjphys-diff-data" ? JSON.stringify(payload) : "",
+    innerHTML: "", style: {}, dataset: {}, width: 800, height: 600,
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute() {}, appendChild() {}, removeChild() {}, click() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    getContext: () => fakeCtx,
+    querySelector: () => makeEl(""),
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+}
+const els = new Map();
+const doc = {
+  documentElement: { dataset: { theme: "light" } },
+  body: makeEl("body"),
+  getElementById(id) {
+    if (!els.has(id)) els.set(id, makeEl(id));
+    return els.get(id);
+  },
+  createElement: (tag) => makeEl(tag),
+  createDocumentFragment: () => makeEl("frag"),
+  querySelectorAll: () => [],
+};
+const rafQueue = [];
+const sandbox = {
+  document: doc,
+  window: { devicePixelRatio: 1, addEventListener() {} },
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+  setInterval: () => 1,
+  setTimeout: (fn) => { fn(); return 1; },
+  performance: { now: () => 0 },
+  Math, Number, Object, Array, Set, Map, JSON, String, Boolean, isFinite, parseFloat,
+};
+// Capture hydrated DATA via JSON export button click
+let exportedJson = null;
+sandbox.Blob = function(parts) { exportedJson = parts.join(""); };
+sandbox.URL = { createObjectURL: () => "blob:mock", revokeObjectURL() {} };
+const origGet = doc.getElementById.bind(doc);
+const clickHandlers = new Map();
+doc.getElementById = (id) => {
+  const el = origGet(id);
+  if (!el._wrapped) {
+    el._wrapped = true;
+    el.addEventListener = (ev, fn) => {
+      if (ev === "click") clickHandlers.set(id, fn);
+    };
+  }
+  return el;
+};
+
+vm.runInNewContext(workbenchJs, sandbox);
+while (rafQueue.length) rafQueue.shift()();
+clickHandlers.get("btn-export-json")();
+const hydrated = JSON.parse(exportedJson);
+if (!hydrated.base_geometry || !hydrated.head_geometry) {
+  throw new Error("Hydration did not populate base_geometry / head_geometry");
+}
+if (hydrated.base_geometry.traces.length !== 2 || hydrated.head_geometry.traces.length !== 2) {
+  throw new Error("Trace count mismatch after hydration");
+}
+if (
+  hydrated.base_geometry.components.length !== 4
+  || hydrated.head_geometry.components.length !== 4
+) {
+  throw new Error("Component count mismatch after hydration");
+}
+if (hydrated.base_geometry.outline.length !== 1 || hydrated.head_geometry.outline.length !== 1) {
+  throw new Error("Outline count mismatch after hydration");
+}
+console.log("HYDRATION_OK");
+"""
+    proc = subprocess.run(
+        [node, "-e", harness],
+        env={
+            **os.environ,
+            "WORKBENCH_JS": _WORKBENCH_JS,
+            "VIEWER_PAYLOAD": json.dumps(viewer_payload),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node hydration harness failed: {proc.stderr}\n{proc.stdout}"
+    assert "HYDRATION_OK" in proc.stdout
+
+
+def test_visual_diff_zero_change_board_html_size_reduction() -> None:
+    from eprjphys.vcs.visual_diff import _safe_json_for_script
+
+    board = _make_sample_board()
+    board.traces = [
+        TraceSegment(
+            f"NET_{i % 32}",
+            "TopLayer" if i % 2 == 0 else "BottomLayer",
+            (float((i % 50) * 2.0), float((i // 50) * 1.5)),
+            (float((i % 50) * 2.0 + 1.5), float((i // 50) * 1.5)),
+            0.2,
+        )
+        for i in range(3000)
+    ]
+    snap = snapshot_from_board_geometry(board, source_path="large_board.epro2")
+    diff = compute_semantic_diff(snap, copy.deepcopy(snap))
+
+    dedup_html = render_visual_diff_html(diff, base_label="v1", head_label="v1")
+    assert "http://" not in dedup_html.lower()
+    assert "https://" not in dedup_html.lower()
+
+    parsed = _extract_embedded_viewer_data(dedup_html)
+    assert parsed["base_only_geometry"] == {}
+    assert parsed["head_only_geometry"] == {}
+    assert len(parsed["shared_geometry"]["traces"]) == 3000
+
+    # Compare against non-deduplicated payload with full base_geometry + head_geometry.
+    legacy_payload = dict(parsed)
+    legacy_payload.pop("shared_geometry", None)
+    legacy_payload.pop("base_only_geometry", None)
+    legacy_payload.pop("head_only_geometry", None)
+    legacy_payload["base_geometry"] = diff["base_geometry"]
+    legacy_payload["head_geometry"] = diff["head_geometry"]
+
+    dedup_json_bytes = len(_safe_json_for_script(parsed).encode("utf-8"))
+    legacy_json_bytes = len(_safe_json_for_script(legacy_payload).encode("utf-8"))
+    dedup_html_bytes = len(dedup_html.encode("utf-8"))
+    legacy_html_bytes = dedup_html_bytes - dedup_json_bytes + legacy_json_bytes
+
+    reduction = 1.0 - (dedup_html_bytes / legacy_html_bytes)
+    assert reduction >= 0.40, (
+        f"Expected >= 40% HTML size reduction on zero-change board, got {reduction:.1%} "
+        f"(dedup={dedup_html_bytes} B, legacy={legacy_html_bytes} B)"
+    )
+
+
+def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization() -> None:
+    import time
+
+    import eprjphys.vcs.semantic_diff_match as sdm
+    from eprjphys.core.ir import CopperPolygon
+
+    def _all_pairs_reference(
+        kind: str,
+        unmatched_base: list[dict[str, Any]],
+        unmatched_head: list[dict[str, Any]],
+    ) -> list[tuple[float, int, int, list[str]]]:
+        pairs: list[tuple[float, int, int, list[str]]] = []
+        for bi, b in enumerate(unmatched_base):
+            for hi, h in enumerate(unmatched_head):
+                score, changes = sdm._pair_similarity(kind, b, h)
+                if score is not None:
+                    pairs.append((score, bi, hi, changes))
+        return pairs
+
+    # Build a board with a large board-spanning ground plane (> 64 4mm grid cells) and cutouts.
+    holes = tuple(
+        (
+            ((i % 10) * 6.0 + 2.0, (i // 10) * 6.0 + 2.0),
+            ((i % 10) * 6.0 + 4.0, (i // 10) * 6.0 + 2.0),
+            ((i % 10) * 6.0 + 4.0, (i // 10) * 6.0 + 4.0),
+            ((i % 10) * 6.0 + 2.0, (i // 10) * 6.0 + 4.0),
+        )
+        for i in range(40)
+    )
+    board = BoardGeometry(
+        name="pour_equiv",
+        source_eda="jlc-eprj3",
+        stackup=[
+            StackupLayer(name="TopLayer", index=0, kind="copper", thickness_m=35e-6),
+            StackupLayer(name="BottomLayer", index=1, kind="copper", thickness_m=35e-6),
+        ],
+        polygons=[
+            CopperPolygon(
+                net="GND",
+                layer="BottomLayer",
+                exterior_mm=((0.0, 0.0), (120.0, 0.0), (120.0, 100.0), (0.0, 100.0)),
+                holes_mm=holes,
+            )
+        ],
+        keepouts=[
+            KeepoutRegion(
+                layer="TopLayer",
+                exterior_mm=((0.0, 0.0), (80.0, 0.0), (80.0, 80.0), (0.0, 80.0)),
+            ),
+            KeepoutRegion(
+                layer="TopLayer",
+                exterior_mm=((90.0, 10.0), (94.0, 10.0), (94.0, 14.0), (90.0, 14.0)),
+            ),
+        ],
+        outline=BoardOutline(exterior_mm=((0.0, 0.0), (120.0, 0.0), (120.0, 100.0), (0.0, 100.0))),
+    )
+    base = snapshot_from_board_geometry(board)
+    head = copy.deepcopy(base)
+    head["canonical_sha256"] = "abcd1234" * 8
+
+    # 1. Shift large ground plane (> 64 cells) + shift half the GND#cutout holes
+    for p in head["geometry"]["pours"]:
+        if p["net"] == "GND":
+            p["points"] = [[0.0, 0.0], [118.0, 0.0], [118.0, 100.0], [0.0, 100.0]]
+            p["bbox_mm"] = [0.0, 0.0, 118.0, 100.0]
+        elif p["net"] == "GND#cutout" and p["id"].endswith(("1", "3", "5", "7", "9")):
+            p["points"] = [[pt[0] + 0.2, pt[1]] for pt in p["points"]]
+            p["bbox_mm"] = [
+                p["bbox_mm"][0] + 0.2,
+                p["bbox_mm"][1],
+                p["bbox_mm"][2] + 0.2,
+                p["bbox_mm"][3],
+            ]
+
+    # 2. Same-ID pours moved <= 5.0 mm (non-overlapping, must match) and > 5.0 mm (must not match),
+    #    plus raw/unquantized coords (-0.0, 0.1+0.2, NaN, tuple points, whitespace, missing bbox)
+    base["geometry"]["pours"].extend(
+        [
+            {
+                "id": "  SAME_NEAR  ",
+                "net": " VDD_3V3 ",
+                "layer": " TopLayer ",
+                "points": ((-0.0, 0.1 + 0.2), (2.0, 0.3), (2.0, 2.3), (0.0, 2.3)),
+            },
+            {
+                "id": "SAME_FAR",
+                "net": "VDD_3V3",
+                "layer": "TopLayer",
+                "points": [[10.0, 10.0], [12.0, 10.0], [12.0, 12.0], [10.0, 12.0]],
+                "bbox_mm": [10.0, 10.0, 12.0, 12.0],
+            },
+            {
+                "id": "SAME_DIFF_NET",
+                "net": "SIG_A",
+                "layer": "TopLayer",
+                "points": [[30.0, 10.0], [32.0, 10.0], [32.0, 12.0], [30.0, 12.0]],
+                "bbox_mm": [30.0, 10.0, 32.0, 12.0],
+            },
+            {
+                "id": "WIDE_VS_SMALL",
+                "net": "SIG_WIDE",
+                "layer": "TopLayer",
+                "points": [[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 50.0]],
+                "bbox_mm": [0.0, 0.0, 50.0, 50.0],
+            },
+            {
+                "id": "NAN_FALLBACK",
+                "net": "SIG_NAN",
+                "layer": "",
+                "points": [[float("nan"), float("inf")], [1.0, 0.0], [1.0, 1.0]],
+                "bbox_mm": [float("nan"), 0.0, 1.0, 1.0],
+            },
+        ]
+    )
+    head["geometry"]["pours"].extend(
+        [
+            {
+                "id": "SAME_NEAR",
+                "net": "VDD_3V3",
+                "layer": "TopLayer",
+                "points": [[6.5, 0.3], [8.5, 0.3], [8.5, 2.3], [6.5, 2.3]],
+                "bbox_mm": [6.5, 0.3, 8.5, 2.3],  # bbox distance == 4.5 mm <= 5.0 mm
+            },
+            {
+                "id": "SAME_FAR",
+                "net": "VDD_3V3",
+                "layer": "TopLayer",
+                "points": [[17.5, 10.0], [19.5, 10.0], [19.5, 12.0], [17.5, 12.0]],
+                "bbox_mm": [17.5, 10.0, 19.5, 12.0],  # bbox distance == 5.5 mm > 5.0 mm
+            },
+            {
+                "id": "SAME_DIFF_NET",
+                "net": "SIG_B",
+                "layer": "TopLayer",
+                "points": [[30.1, 10.0], [32.1, 10.0], [32.1, 12.0], [30.1, 12.0]],
+                "bbox_mm": [30.1, 10.0, 32.1, 12.0],
+            },
+            {
+                "id": "WIDE_VS_SMALL_H",
+                "net": "SIG_WIDE",
+                "layer": "TopLayer",
+                "points": [[0.0, 0.0], [26.0, 0.0], [26.0, 26.0], [0.0, 26.0]],
+                "bbox_mm": [0.0, 0.0, 26.0, 26.0],  # IoU = 676 / 2500 = 0.2704 >= 0.2
+            },
+            {
+                "id": "NAN_FALLBACK",
+                "net": "SIG_NAN",
+                "layer": "TopLayer",
+                "points": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                "bbox_mm": [0.0, 0.0, 1.0, 1.0],
+            },
+        ]
+    )
+
+    # 3. Keepouts: large (> 64 cells) modified, same-ID moved <= 5.0 mm, same-ID moved > 5.0 mm,
+    #    and degenerate point-bbox keepout within 1e-6 mm.
+    head["geometry"]["keepouts"][0]["points"] = [
+        [0.0, 0.0],
+        [78.0, 0.0],
+        [78.0, 80.0],
+        [0.0, 80.0],
+    ]
+    head["geometry"]["keepouts"][1]["points"] = [
+        [98.8, 10.0],
+        [102.8, 10.0],
+        [102.8, 14.0],
+        [98.8, 14.0],
+    ]  # same id K00002, distance == 4.8 mm <= 5.0 mm
+    base["geometry"]["keepouts"].extend(
+        [
+            {
+                "id": "KO_FAR",
+                "layer": "TopLayer",
+                "points": [[20.0, 20.0], [22.0, 20.0], [22.0, 22.0], [20.0, 22.0]],
+            },
+            {
+                "id": "KO_DEGEN_B",
+                "layer": "TopLayer",
+                "points": [[5.0, 5.0]],
+            },
+        ]
+    )
+    head["geometry"]["keepouts"].extend(
+        [
+            {
+                "id": "KO_FAR",
+                "layer": "TopLayer",
+                "points": [[28.0, 20.0], [30.0, 20.0], [30.0, 22.0], [28.0, 22.0]],
+            },
+            {
+                "id": "KO_DEGEN_H",
+                "layer": "TopLayer",
+                "points": [[5.0, 5.0]],
+            },
+        ]
+    )
+
+    diff_spatial = compute_semantic_diff(base, head)
+
+    orig_fn = sdm._candidate_pairs_spatial
+    try:
+        sdm._candidate_pairs_spatial = _all_pairs_reference
+        diff_all_pairs = compute_semantic_diff(base, head)
+    finally:
+        sdm._candidate_pairs_spatial = orig_fn
+
+    assert diff_spatial == diff_all_pairs
+
+    # Verify expected edge-case match outcomes explicitly
+    top_pours = diff_spatial["layer_diff"]["TopLayer"]["pours"]
+    mod_pour_ids = {(m["base"]["id"], m["head"]["id"]) for m in top_pours["modified"]}
+    assert ("SAME_NEAR", "SAME_NEAR") in mod_pour_ids
+    assert ("WIDE_VS_SMALL", "WIDE_VS_SMALL_H") in mod_pour_ids
+    assert ("SAME_FAR", "SAME_FAR") not in mod_pour_ids
+    assert ("SAME_DIFF_NET", "SAME_DIFF_NET") not in mod_pour_ids
+    # Raw NaN/Inf pour normalized identically to [0.0, 0.0], so NAN_FALLBACK is unchanged
+    assert ("NAN_FALLBACK", "NAN_FALLBACK") not in mod_pour_ids
+
+    top_kos = diff_spatial["layer_diff"]["TopLayer"]["keepouts"]
+    mod_ko_ids = {(m["base"]["id"], m["head"]["id"]) for m in top_kos["modified"]}
+    assert ("K00001", "K00001") in mod_ko_ids
+    assert ("K00002", "K00002") in mod_ko_ids
+    assert ("KO_FAR", "KO_FAR") not in mod_ko_ids
+
+    # 4. Near-linear scaling check up to 2500 shifted <net>#cutout pour holes
+    def _bench_cutouts(n_holes: int) -> tuple[float, int]:
+        cutouts = tuple(
+            (
+                ((i % 50) * 4.0 + 1.0, (i // 50) * 4.0 + 1.0),
+                ((i % 50) * 4.0 + 3.0, (i // 50) * 4.0 + 1.0),
+                ((i % 50) * 4.0 + 3.0, (i // 50) * 4.0 + 3.0),
+                ((i % 50) * 4.0 + 1.0, (i // 50) * 4.0 + 3.0),
+            )
+            for i in range(n_holes)
+        )
+        b_geom = BoardGeometry(
+            name=f"scale_{n_holes}",
+            source_eda="jlc-eprj3",
+            stackup=[StackupLayer(name="BottomLayer", index=0, kind="copper", thickness_m=35e-6)],
+            polygons=[
+                CopperPolygon(
+                    net="GND",
+                    layer="BottomLayer",
+                    exterior_mm=((0.0, 0.0), (210.0, 0.0), (210.0, 210.0), (0.0, 210.0)),
+                    holes_mm=cutouts,
+                )
+            ],
+            outline=BoardOutline(
+                exterior_mm=((0.0, 0.0), (210.0, 0.0), (210.0, 210.0), (0.0, 210.0))
+            ),
+        )
+        s1 = snapshot_from_board_geometry(b_geom)
+        s2 = copy.deepcopy(s1)
+        for p in s2["geometry"]["pours"]:
+            if p["net"].endswith("#cutout"):
+                p["points"] = [[round(pt[0] + 0.1, 3), pt[1]] for pt in p["points"]]
+                p["bbox_mm"] = [
+                    round(p["bbox_mm"][0] + 0.1, 3),
+                    p["bbox_mm"][1],
+                    round(p["bbox_mm"][2] + 0.1, 3),
+                    p["bbox_mm"][3],
+                ]
+        best_ms = float("inf")
+        n_mod = 0
+        for _ in range(2):
+            t0 = time.perf_counter()
+            d = compute_semantic_diff(s1, s2)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if elapsed_ms < best_ms:
+                best_ms = elapsed_ms
+            n_mod = len(d["layer_diff"]["BottomLayer"]["pours"]["modified"])
+            assert d["layer_diff"]["BottomLayer"]["pours"]["added"] == []
+            assert d["layer_diff"]["BottomLayer"]["pours"]["removed"] == []
+        return best_ms, n_mod
+
+    t500_ms, mod500 = _bench_cutouts(500)
+    t2500_ms, mod2500 = _bench_cutouts(2500)
+    assert mod500 == 500
+    assert mod2500 == 2500
+    assert t2500_ms < 1000.0, f"2500 cutouts took {t2500_ms:.1f} ms (expected < 1000 ms)"
+    assert t2500_ms / max(t500_ms, 1.0) < 9.0, (
+        f"Non-linear scaling: 500 cutouts={t500_ms:.1f} ms, 2500 cutouts={t2500_ms:.1f} ms"
+    )
+
+
+
 
