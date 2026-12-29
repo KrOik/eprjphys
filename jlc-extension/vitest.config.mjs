@@ -44,6 +44,12 @@ const groups = {
   'panel:protocol': {
     files: ['bridge_protocol'], exports: ['BridgeProtocol'],
   },
+  'panel:board-worker': {
+    files: ['bridge_protocol', 'board_load_worker'], exports: ['BridgeProtocol', 'BoardLoadWorker'],
+  },
+  'panel:eda': {
+    files: ['core_state', 'physics_eda'], exports: ['state', 'clearEdaHighlights'],
+  },
   'panel:task': {
     files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'],
   },
@@ -64,18 +70,18 @@ const groups = {
     mocks: ['traceWideningEnabled'],
   },
   'panel:sync-utils': {
-    files: ['core_state', 'bridge_client'],
-    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64'],
+    files: ['core_state', 'board_load_worker', 'bridge_client'],
+    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64', 'BoardLoadWorker'],
   },
   'panel:sync': {
-    files: ['canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
+    files: ['board_load_worker', 'canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
       'vcs_client', 'physics_intent', 'feature_flags', 'physics_widen'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['WorkbenchBridge', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'applyStitchPlan',
+    exports: ['WorkbenchBridge', 'BoardLoadWorker', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'applyStitchPlan',
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
       'vcsRunCiPipeline', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
@@ -99,7 +105,7 @@ const groups = {
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
       'engineSetupCommands', 'detectHostThemeFromEda', 'copyTextToClipboard', 'tryHostUi',
-      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol'],
+      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol', 'readEdaProjectContext'],
   },
   'panel:write': {
     files: ['core_state', 'canvas_write'],

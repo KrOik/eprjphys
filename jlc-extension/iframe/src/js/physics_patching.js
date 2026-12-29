@@ -1757,7 +1757,7 @@
     }
     if (!rec?.board_token || !rec.analysis || typeof rec.analysis !== 'object' || rec.ok === false || !current() ||
         !sameCanvas(identity, await readEdaProjectContext()) || signature !== await readCanvasSignature(identity) ||
-        !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, identity }, current) ||
+        !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, bytes: buffer, identity }, current) ||
         !current()) return false;
     invalidateSignoff();
     state.canvasSignature = signature;

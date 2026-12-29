@@ -4,7 +4,7 @@
   // host/panel lease coordination shared identically by dist/index.js and iframe.
 
   // BEGIN shared bridge protocol
-  const BridgeProtocol = (() => {
+  function createBridgeProtocol() {
     const PANEL_PRESENCE_TOPIC = 'eprjphys.panel.presence';
     const LEASE_PREFIX = 'lease:';
     const LEGACY_ONLINE_CLIENT_ID = '__legacy_panel__';
@@ -346,7 +346,7 @@
       }
     }
 
-    function sameEditorSource(a, b) {
+    function sameEditorSource(a, b, opts) {
       if (a === b) return true;
       if (typeof a !== 'string' || typeof b !== 'string') return false;
       const aHasCr = a.indexOf('\r') >= 0;
@@ -360,7 +360,10 @@
       if (streamMatch === true) return true;
       if (streamMatch === false) return false;
       // Avoid synchronous multi-MB JSON.parse + full sort on the shared EasyEDA main thread.
-      if (Math.max(na.length, nb.length) > LARGE_CANONICAL_LIMIT_BYTES) {
+      const limit = (opts && typeof opts.largeCanonicalLimitBytes === 'number')
+        ? opts.largeCanonicalLimitBytes
+        : LARGE_CANONICAL_LIMIT_BYTES;
+      if (Math.max(na.length, nb.length) > limit) {
         return false;
       }
       const ca = canonicalizeEditorJsonl(na, true);
@@ -699,8 +702,10 @@
       decodePanelLease,
       createHostLeaseCoordinator,
       createPanelLeasePublisher,
+      createBridgeProtocol,
     };
-  })();
+  }
+  const BridgeProtocol = createBridgeProtocol();
   // END shared bridge protocol
 
   if (typeof module !== 'undefined' && module && module.exports) {
