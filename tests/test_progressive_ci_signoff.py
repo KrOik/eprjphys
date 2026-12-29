@@ -215,6 +215,7 @@ def test_weighted_clock_adapts_to_elapsed_and_config():
     assert slow.measure(3100, 6, 0) == (100, None)
 
 
+@pytest.mark.integration
 def test_http_progress_available_while_physics_is_still_running(monkeypatch, tmp_path):
     """A deterministic pause at the solver boundary, not a race against a small board."""
     from eprjphys.core.telemetry import reset_default_tracker
@@ -300,6 +301,7 @@ def _node(script: str) -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.node
 def test_client_polls_without_restarting_countdown_and_cleans_up():
     _node(
         r"""
@@ -381,6 +383,7 @@ vm.runInNewContext(fs.readFileSync('vcs_client.js','utf8'), env);
     )
 
 
+@pytest.mark.node
 def test_live_workspace_preserves_inspector_filter_and_scroll_across_reordering():
     _node(
         r"""

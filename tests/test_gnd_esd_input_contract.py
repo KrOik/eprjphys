@@ -40,6 +40,7 @@ def test_ground_return_preserves_valid_user_pitch_and_exact_endpoints(pitch_mm):
     assert config.f_max_hz == 1e9
 
 
+@pytest.mark.integration
 def test_ground_return_http_rejection_explains_the_scan_limits(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
@@ -73,6 +74,7 @@ def test_ground_return_http_rejection_explains_the_scan_limits(tmp_path, monkeyp
                 assert "0.1–5 mm" in " ".join(result["hints"])
 
 
+@pytest.mark.node
 def test_default_tvs_candidates_keep_the_preset_electrical_bounds():
     node = shutil.which("node")
     if node is None:

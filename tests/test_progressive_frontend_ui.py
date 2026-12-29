@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.node
+
 ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "jlc-extension"
 SRC = EXT / "iframe" / "src"

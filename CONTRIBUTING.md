@@ -43,15 +43,19 @@ npm ci --prefix jlc-extension
 
 ### 如何验证改动
 
-可以从最能说明改动效果的一项检查开始。
+可以按改动范围选择对应的测试分层（`pyproject.toml` 已启用 `--strict-markers`，默认 `uv run pytest` 会自动跳过 `browser` 与 `private_corpus` 用例）：
 
-| 改动 | 建议的验证方式 |
-| --- | --- |
-| 文档或示例 | 预览排版、打开相关链接，或照着步骤试一次 |
-| 问题修复 | 用原先的步骤复现问题，再确认修改后的表现。有条件时可以补一个回归测试 |
-| Python 后端 | 运行相关测试文件，例如修改命令命名时可用 `uv run pytest tests/test_naming_policy.py` |
-| 求解器或算法 | 用同一组输入对比修改前后的结果，注明单位和预期差异 |
-| 扩展界面 | 试用受影响的操作，或运行 `npm run check --prefix jlc-extension`。截图也有助于说明变化 |
+| 改动 / 分层 | 建议的验证命令 | 预期运行依赖 |
+| --- | --- | --- |
+| 文档或示例 | 预览排版、打开相关链接，或照着步骤试一次 | 无 |
+| 问题修复 / 求解器 / 核心 Python（`unit`） | `uv run pytest -m unit`（或指定单文件，例如 `uv run pytest tests/test_naming_policy.py`） | 仅 Python + `uv sync --locked --extra dev`（无 Node / Chromium / 私有板卡跳过） |
+| MCP / HTTP 桥接 / 守护进程（`integration`） | `uv run pytest -m integration` | 仅 Python + `dev` 依赖 |
+| 扩展脚本与离线 JS 契约（`node`） | `uv run pytest -m node` 或 `npm run check --prefix jlc-extension` | Node.js 22.12+ |
+| 扩展界面与真实浏览器交互（`browser`） | `uv run pytest -m browser --run-browser` | Playwright + Chromium / Chrome（按需显式开启） |
+| 私有/本地板卡回归库（`private_corpus`） | `uv run pytest -m private_corpus --run-private-corpus` | 本地私有板卡导出或 `EPRJPHYS_PUBLIC_EVAL_DIR` / `EPRJPHYS_EVAL_MANIFEST` |
+| 仓库布局与测试分层守卫 | `uv run python scripts/check_test_tiers.py` 与 `uv run python scripts/check_layout.py` | Git + Python |
+
+默认运行 `uv run pytest` 会执行 `unit`、`integration` 与 `node` 分层，并自动取消选择需要显式开启的 `browser` 与 `private_corpus` 用例。求解器或算法改动建议同时用同一组输入对比修改前后的数值，注明单位和预期差异。
 
 如果受 EDA 版本、设备或测试环境所限，可以先提交已有的工作，在 PR 中说明已验证的范围和仍需协助的部分，便于评审时共同补充。
 

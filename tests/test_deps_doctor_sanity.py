@@ -321,6 +321,7 @@ def test_kit_doctor_browser_diagnostics_states(
     assert launch_failed.install_hint == "playwright install chromium"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_mcp_kit_doctor_and_board_sanity_diagnostic_surfacing(
     monkeypatch: pytest.MonkeyPatch,

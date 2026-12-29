@@ -101,6 +101,7 @@ def test_encrypted_standalone_board_reopen_and_cache(tmp_path, suffix):
         loader.get_or_load(path)
 
 
+@pytest.mark.integration
 def test_identical_archive_keeps_per_revision_editor_original_and_rejects_stale_token(tmp_path):
     binding = dict(document_uuid="doc", project_uuid="p")
     with _running_bridge(tmp_path) as url:
@@ -196,6 +197,7 @@ def test_corrupt_work_file_and_history_are_not_overwritten():
         repo.put_blob(raw)
 
 
+@pytest.mark.integration
 def test_native_reexport_before_and_after_restore_with_receipt(tmp_path):
     archive = cache(_make_epro2_bytes)
     sample = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
@@ -385,6 +387,7 @@ def test_rebuilt_pour_dedup_requires_confirmation_and_identical_copper():
         assert fingerprint(region, fill | change, confirmed=True) != target
 
 
+@pytest.mark.integration
 def test_confirmed_copper_rebuild_survives_refresh_without_dirty_snapshot(tmp_path):
     from eprjphys.vcs.lifecycle import (
         editor_source_changed,
@@ -466,6 +469,7 @@ def test_only_empty_workspaces_can_expire(tmp_path):
     assert Path(ws["board_path"]).is_file()
 
 
+@pytest.mark.integration
 def test_restore_after_repacking_and_restart(tmp_path):
     """A fresh engine must resume an old pending restore without replaying a stale upload."""
     from eprjphys.vcs.lifecycle import fence_path, read_fence, same_pcb_source
@@ -557,6 +561,8 @@ def test_restore_after_repacking_and_restart(tmp_path):
         assert repo.resolve_ref("v1.0") == final["commit_id"]
 
 
+@pytest.mark.browser
+@pytest.mark.integration
 @pytest.mark.parametrize("legacy", [False, True])
 def test_pending_restore_buttons(tmp_path, legacy):
     """Run real panel buttons, confirmation, restore, export and commit against a test engine."""

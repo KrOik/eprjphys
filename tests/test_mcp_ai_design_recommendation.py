@@ -165,6 +165,7 @@ def demo_ref():
 COMMON = dict(net="3V3", dx_mm=0.5, skip_return_path=True, limit=20)
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_proposed_routes_replay_without_retyping_or_losing_geometry():
     proposal = call("patch_propose", board_ref=demo_ref(), **COMMON)
@@ -206,6 +207,7 @@ def test_proposed_routes_replay_without_retyping_or_losing_geometry():
     )
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp_path):
     path = _write_mini_eprj3(tmp_path / "before.eprj3")
@@ -246,6 +248,7 @@ def test_board_and_patch_handles_pin_contents_even_with_identical_file_stats(tmp
     assert file.read_bytes() == changed
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_hotspots_and_explicit_edits_report_partial_and_blocked():
     ref = demo_ref()
@@ -311,6 +314,7 @@ def mlcc(**options):
     )
 
 
+@pytest.mark.integration
 def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
     schema = {t.name: t.input_schema for t in client().list_tools()}
     assert set(schema) == STANDARD_TOOL_NAMES
@@ -368,6 +372,7 @@ def test_joint_mcp_discovery_and_large_response_keeps_decision_and_evidence():
     assert verify_structured_dict(full).surface == "mcp"
 
 
+@pytest.mark.integration
 def test_joint_explicit_inputs_override_intent_without_changing_model_source():
     ref = demo_ref()
     intent = str(Path(demo_board_path()).with_name("power-intent.yaml"))
@@ -386,6 +391,7 @@ def test_joint_explicit_inputs_override_intent_without_changing_model_source():
     assert draft["input_sources"]["models"] != file["input_sources"]["models"]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("family", ["strap", "mixed"])
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_controlled_geometry_and_typed_handles_match_on_coupons(tmp_path, monkeypatch, family):
@@ -487,6 +493,7 @@ def _two_revisions(folder, *, full_width=False):
     return before, after
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_full_width_edit_differs_from_pad_protected_prediction(tmp_path):
     before, after = _two_revisions(tmp_path, full_width=True)
@@ -503,6 +510,7 @@ def test_full_width_edit_differs_from_pad_protected_prediction(tmp_path):
     assert delta["achievement_pct"] > 100
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path):
     before, after = _two_revisions(tmp_path)
@@ -596,6 +604,7 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
     assert _file_hashes(before, after) == inputs
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_direct_mlcc_preview_reports_true_limits_and_per_item_rejections():
     from eprjphys.solvers.joint_impedance import TDK_FITS
@@ -650,6 +659,7 @@ def test_direct_mlcc_preview_reports_true_limits_and_per_item_rejections():
     assert {"mounting_package_only", "nominal_plot_fit_model"} <= set(c22["evidence_flags"])
 
 
+@pytest.mark.integration
 def test_typed_ground_and_custom_vias_remain_on_their_declared_nets(tmp_path, monkeypatch):
     board, _, cfg = case()
     monkeypatch.setattr(pipeline, "load_board_cached", lambda *a, **kw: board)
@@ -711,6 +721,7 @@ def test_typed_ground_and_custom_vias_remain_on_their_declared_nets(tmp_path, mo
     assert len(board.vias) == 2
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     board = load_board(demo_board_path())
@@ -780,6 +791,7 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     assert full_study["verification"]["status"] == "passed"
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_joint_and_dc_solve_report_current_provenance_and_scale_linearly():
     ref = demo_ref()
@@ -1175,6 +1187,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         assert proc.wait(timeout=30) == 0
 
 
+@pytest.mark.integration
 def test_cli_http_and_mcp_honor_the_same_intent_and_study_conditions(tmp_path, monkeypatch, capsys):
     from eprjphys.cli.main import main
     from test_demo_board import _post, _running_bridge
@@ -1251,6 +1264,7 @@ def test_cli_http_and_mcp_honor_the_same_intent_and_study_conditions(tmp_path, m
     assert _file_hashes(board, intent, config_file) == inputs
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_intent_temperature_distribution_precedence_and_source_snapshot(tmp_path):
     before, after = _two_revisions(tmp_path)
@@ -1323,6 +1337,7 @@ rails:
     assert _file_hashes(before, after, file) == inputs
 
 
+@pytest.mark.integration
 def test_large_decision_keeps_failure_counts_and_can_recover_all_loads():
     refs = [f"Load-{i}" for i in range(1400)]
     payload = dict(
@@ -1382,6 +1397,7 @@ def test_large_decision_keeps_failure_counts_and_can_recover_all_loads():
     assert ev_slice["review_items"][0]["patch_id"] == "a"
 
 
+@pytest.mark.integration
 def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_path):
     a, b = _two_revisions(tmp_path)
     inputs = _file_hashes(a, b)
@@ -1417,6 +1433,7 @@ def test_different_field_models_show_prediction_but_never_claim_achievement(tmp_
     assert _file_hashes(a, b) == inputs
 
 
+@pytest.mark.integration
 def test_invalid_preview_missing_board_fails_at_rpc_preflight():
     raw = client().call_tool(
         "eprjphys_patch_preview",
@@ -1427,6 +1444,7 @@ def test_invalid_preview_missing_board_fails_at_rpc_preflight():
     assert not answer["ok"] and answer["error_code"] == "INVALID_ARGUMENT"
 
 
+@pytest.mark.integration
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path, monkeypatch):
     board, _, config = case()
@@ -1507,6 +1525,7 @@ def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path,
     assert board.traces[0] == t
 
 
+@pytest.mark.integration
 def test_release_hotspots_keep_measurements_without_widening_candidates():
     ref = demo_ref()
     solved = call("power_solve", board_ref=ref, **COMMON)

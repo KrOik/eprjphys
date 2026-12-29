@@ -152,6 +152,7 @@ def test_warning_threshold(empty, named, warn):
     assert summary.is_mostly_unassigned is warn
 
 
+@pytest.mark.integration
 def test_kicad_diagnostics(tmp_path):
     path = tmp_path / "sample.kicad_pcb"
     segment = '(segment (start 1 2) (end 4 2) (width 0.3) (layer "F.Cu") (net 0))'
@@ -248,6 +249,7 @@ def test_true_signals_and_port_suffixes():
         assert classify_high_speed_net_name(n, board_net_names=names), n
 
 
+@pytest.mark.private_corpus
 @pytest.mark.skipif(not os.getenv("EPRJPHYS_EVAL_MANIFEST"), reason="Optional board corpus")
 def test_eval_manifest():
     path = Path(os.environ["EPRJPHYS_EVAL_MANIFEST"])

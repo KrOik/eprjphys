@@ -675,6 +675,7 @@ function createBaseContext(storageInit) {
 """
 
 
+@pytest.mark.node
 def test_ota_extension_runtime_behavior_with_node() -> None:
     """Run jlc-extension JS modules in Node vm to verify OTA sync, merge, fallback, and bus."""
     node = shutil.which("node")

@@ -215,6 +215,7 @@ def test_board_study_limit_and_nets(tmp_path, monkeypatch, capsys):
     assert len(calls) == 2
 
 
+@pytest.mark.integration
 def test_real_daemon_repo_and_file_output(tmp_path, monkeypatch, capsys):
     # Keep this process's test build stable while developers edit the source tree.
     monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-engine")
@@ -273,6 +274,7 @@ def test_real_daemon_repo_and_file_output(tmp_path, monkeypatch, capsys):
         thread.join(timeout=5)
 
 
+@pytest.mark.integration
 def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-dynamic")
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))

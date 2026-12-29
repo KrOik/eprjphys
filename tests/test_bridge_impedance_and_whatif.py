@@ -1,6 +1,7 @@
 """HTTP bridge tests for /api/v1/impedance, KiCad parse warnings, widen_trace, and what-if."""
 
 from __future__ import annotations
+import pytest
 
 import base64
 import copy
@@ -56,6 +57,7 @@ DP_EXPECTED_KEYS = {
 }
 
 
+@pytest.mark.integration
 def test_kicad_inspect_and_parse_warnings() -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
@@ -106,6 +108,7 @@ def test_kicad_inspect_and_parse_warnings() -> None:
         assert bad["error_code"] == "INVALID_FILE"
 
 
+@pytest.mark.integration
 def test_impedance_endpoint_alias_caching_and_validation() -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
@@ -211,6 +214,7 @@ def test_impedance_endpoint_alias_caching_and_validation() -> None:
         assert st_404 == 404
 
 
+@pytest.mark.integration
 def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(enable_trace_widening) -> None:
     assert CACHE_SCHEMA_VERSION.endswith(":bridge_v12")
     server = BridgeServer("127.0.0.1", 0, quiet=True)
@@ -301,6 +305,7 @@ def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(enable_t
         assert ana_skip["parse_warnings"] == insp["parse_warnings"]
 
 
+@pytest.mark.integration
 def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board(enable_trace_widening) -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
@@ -486,6 +491,7 @@ def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board(enabl
             assert err["ok"] is False
 
 
+@pytest.mark.integration
 def test_analyze_schur_coupled_roi_and_contact_calibration() -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):

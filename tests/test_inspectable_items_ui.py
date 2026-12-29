@@ -55,6 +55,7 @@ def _run_playwright(script: str) -> None:
     )
 
 
+@pytest.mark.node
 def test_inspectable_items_geometry_and_registry_contract() -> None:
     """Attribute-class resolver handles all payload forms incl. routes[].chamfers."""
     mod_path = json.dumps(str(SRC_JS / "inspectable_items.js"))
@@ -200,6 +201,7 @@ console.log(JSON.stringify({{
     assert res["custom"]["yMm"] == pytest.approx(8.0)
 
 
+@pytest.mark.browser
 def test_patches_and_all_tabs_internal_preview_and_explicit_eda_jump() -> None:
     """Click/dblclick preview internally without folding; explicit EDA jump updates first."""
     _run_playwright(BROWSER_PROBE.replace(
@@ -207,6 +209,7 @@ def test_patches_and_all_tabs_internal_preview_and_explicit_eda_jump() -> None:
     ))
 
 
+@pytest.mark.browser
 def test_release_hides_legacy_widening_in_both_editions() -> None:
     probe = BROWSER_PROBE.split("// 1. Single-click")[0].replace(
         "state.activeLayer = 'Top';",

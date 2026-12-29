@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import anyio
+import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -341,6 +342,7 @@ def test_step_conflicting_target_client_id_is_rejected(tmp_path):
     assert calls == ["tab-b"]
 
 
+@pytest.mark.integration
 def test_live_workbench_sync_inside_plan_does_not_block_parse_and_commits_in_write_lane(
     tmp_path, monkeypatch
 ):

@@ -54,6 +54,7 @@ def test_hkdf_and_authenticated_storage():
                 open_bytes(key, blob, aad=aad)
 
 
+@pytest.mark.integration
 def test_analysis_cache_isolation_and_expiry(tmp_path):
     logical = "ab" * 32
     legacy = tmp_path / (logical + ".json")
@@ -107,6 +108,7 @@ def test_materialization_and_repo(tmp_path):
     assert error.value.error_code == "VCS_VAULT_LOCKED"
 
 
+@pytest.mark.integration
 def test_vault_http(tmp_path, monkeypatch):
     root = tmp_path / "managed"
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(root))
@@ -172,6 +174,7 @@ def test_vault_http(tmp_path, monkeypatch):
         assert other_path.exists()
 
 
+@pytest.mark.integration
 def test_loopback_bound_host_header_guard(tmp_path):
     import http.client
     import json

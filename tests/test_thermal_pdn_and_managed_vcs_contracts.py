@@ -145,6 +145,7 @@ def test_bug02_integrity_overrides_step_and_deduplicates_preview_warning() -> No
     assert len(fallback_warns) <= 1
 
 
+@pytest.mark.integration
 def test_bug06_and_bug07_locked_managed_repair_and_sequential_commit(tmp_path: Path) -> None:
     """Repair auto-snapshot must not self-block on local lock; commit advances lock base_sha256."""
     repo_root = tmp_path / "managed_ws"
@@ -222,6 +223,7 @@ def test_bug06_and_bug07_locked_managed_repair_and_sequential_commit(tmp_path: P
     assert active_locks[0]["base_sha256"] == c3["source_sha256"]
 
 
+@pytest.mark.integration
 def test_cache_schema_version_invalidates_stale_v8_thermal_entries() -> None:
     """CACHE_SCHEMA_VERSION must be >= bridge_v9 so pre-fix thermal disk cache is bypassed."""
     from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION

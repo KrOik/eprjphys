@@ -34,6 +34,7 @@ def _run_node(script: str) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+@pytest.mark.node
 def test_defect1_physics_primary_detects_host_pcb_switch() -> None:
     """#btnPhysicsPrimary in host mode detects switched PCB even when boardDirty=false."""
     ws_physics_path = json.dumps(str(SRC_JS / "ws_physics.js"))
@@ -112,6 +113,7 @@ vm.runInContext(fs.readFileSync({ws_physics_path}, 'utf8'), sandbox);
     assert res["finalToken"] == "tok_doc_2"
 
 
+@pytest.mark.node
 def test_defect2_dc_via_rebuild_required_reaches_degraded_card() -> None:
     """HTTP 200 REBUILD_REQUIRED returns soft payload and renders #dcViaStudyCard."""
     protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
@@ -300,6 +302,7 @@ def test_defect3_all_four_workbenches_hide_banner_on_open_and_close() -> None:
         )
 
 
+@pytest.mark.node
 def test_defect4_and_6b_topology_rapid_clicks_and_export_disabled_reason() -> None:
     """Rapid clicks on #btnTopoExtract fire 1 POST; #btnTopoExport has disabled reason."""
     html = (SRC_HTML / "topology_workbench.html").read_text(encoding="utf-8")
@@ -440,6 +443,7 @@ sandbox.__Topo.bind();
     assert "导出拓扑报告" in res["exportAfter"]["title"]
 
 
+@pytest.mark.node
 def test_defect5_rules_modal_tab_focus_trap_and_restore() -> None:
     """#rulesModalBackdrop traps Tab/Shift+Tab inside dialog and restores focus on close."""
     html = (SRC_HTML / "rules_modal.html").read_text(encoding="utf-8")
@@ -562,6 +566,7 @@ console.log(JSON.stringify({{
     }
 
 
+@pytest.mark.node
 def test_defect6a_versions_no_duplicate_buttons_and_head_tooltip() -> None:
     """ws_versions has no duplicate button labels and explains HEAD via title tooltips."""
     ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
@@ -654,6 +659,7 @@ console.log(JSON.stringify({{
         assert m and "HEAD" in m.group(1) and len(m.group(1)) > 6
 
 
+@pytest.mark.node
 def test_defect7_spotlight_dismisses_on_stitch_drawer_open() -> None:
     """Opening #stitchDrawer yields active SpotlightGuide without persisting completion."""
     comp_path = json.dumps(str(SRC_JS / "components.js"))
@@ -758,6 +764,7 @@ console.log(JSON.stringify({{
     }
 
 
+@pytest.mark.node
 def test_defect8_signoff_more_menu_resets_aria_expanded() -> None:
     """#btnSoMoreMenu resets aria-expanded='false' on item click, outside click, Escape."""
     ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))
@@ -881,6 +888,7 @@ def test_defect9_intent_presets_js_passes_ui_spec() -> None:
     assert "5V CMOS & 5V Logic Standard" in text
 
 
+@pytest.mark.node
 def test_task_module_concurrent_deadlines_and_rollback_execution_guard() -> None:
     """Overlapping guarded deadlines stay isolated; compensating rollback honors executionGuard."""
     task_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "task_module.js"))
@@ -966,6 +974,7 @@ const mod = sandbox.eprjphysTaskModule;
     assert res["viaDeletes"] == 0
 
 
+@pytest.mark.node
 def test_gnd_preview_overlapping_calls_drain_without_deadlock() -> None:
     """Overlapping runReturnStudyPreview calls must coalesce via previewPending without deadlock."""
     ports_path = json.dumps(str(SRC_JS / "gnd_workbench_ports.js"))
@@ -1079,6 +1088,7 @@ assert.equal(typeof capturedPreviewFn, 'function');
     assert res["previewCalls"] == 2
 
 
+@pytest.mark.node
 def test_manifest_rules_board_switch_mid_load_and_save() -> None:
     """Switching boards mid-load or mid-save must not reuse stale load or leak dirty flag."""
     ed_path = json.dumps(str(SRC_JS / "manifest_rules_editor.js"))
@@ -1144,6 +1154,7 @@ vm.runInContext(fs.readFileSync({ed_path}, 'utf8') + '\\nthis.MRE = ManifestRule
     assert res["readCalls"] == 2
 
 
+@pytest.mark.node
 def test_rules_modal_responsive_css_and_resize_bounds() -> None:
     """Design Rules modal adapts to narrow viewports/containers without clipping controls."""
     rules_css = (SRC_CSS / "rules_modal.css").read_text(encoding="utf-8")

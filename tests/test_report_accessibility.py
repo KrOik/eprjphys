@@ -302,6 +302,7 @@ def test_report_css_focus_visible_print_and_wcag_aa_contrast() -> None:
     )
 
 
+@pytest.mark.browser
 def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
     chrome = Path("/usr/bin/google-chrome")
     if not chrome.exists():

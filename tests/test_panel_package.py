@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXT = ROOT / "jlc-extension"
 
 
+@pytest.mark.browser
 def test_packaged_panel_download_and_clipboard(tmp_path, engine_wheel):
     builder = runpy.run_path(str(EXT / "build_eext.py"))
     packaged = os.getenv("EPRJPHYS_TEST_EEXT")
@@ -112,6 +113,7 @@ def test_packaged_panel_download_and_clipboard(tmp_path, engine_wheel):
         browser.close()
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(os.getenv("EPRJPHYS_LIVE_EDA") != "1", reason="Requires a running EDA panel")
 def test_live_eda_panel_is_ready():
     """Probe a running installation without launching a daemon or opening a board."""

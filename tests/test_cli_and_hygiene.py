@@ -6,6 +6,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
 from eprjphys.adapters.jlc_eprj3 import parse_version_tuple
 from eprjphys.cli.main import main as cli_main
@@ -45,6 +47,7 @@ def test_cli_bench_and_draft_intent(tmp_path: Path, capsys: object) -> None:
     assert out_yaml.read_text(encoding="utf-8") != "# confirmed by hand\n"
 
 
+@pytest.mark.integration
 def test_mcp_dispatcher_and_html_report(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     tools = client.list_tools()
@@ -168,6 +171,7 @@ def _write_connected_eprj3(board_dir: Path) -> Path:
     return board_dir
 
 
+@pytest.mark.integration
 def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     enable_trace_widening: object, tmp_path: Path, capsys: object
 ) -> None:

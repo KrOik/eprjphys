@@ -199,6 +199,7 @@ def test_layout_pitfalls_power_protect_regex(text: str) -> None:
     assert _POWER_PROTECT_RE.search(text) is not None
 
 
+@pytest.mark.node
 def test_topology_blocks_js_category_mapping() -> None:
     node = shutil.which("node")
     if not node:

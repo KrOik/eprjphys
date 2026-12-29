@@ -616,6 +616,7 @@ def _http_json(
         return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
     seed, pub = ed25519_generate_keypair()
     pub_b64 = base64.b64encode(pub).decode("ascii")
@@ -752,6 +753,7 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_ota_sync_rejects_non_public_hosts_ips_and_userinfo_before_connecting(tmp_path: Path):
     """POST /api/v1/ota/sync must block loopback/private/link-local/metadata/userinfo URLs."""
     # Start a real local TCP probe socket to verify zero connections are attempted.
@@ -883,6 +885,7 @@ def test_validate_remote_url_checks_all_dns_records_and_ipv4_mapped_v6(
     assert validated == "https://public.example.test/manifest.json"
 
 
+@pytest.mark.integration
 def test_redirect_handler_blocks_https_downgrade_loopback_and_excess_hops():
     """3xx redirects must not downgrade HTTPS->HTTP, target loopback/metadata, or exceed hop cap."""
     handler = _ValidatedRedirectHandler(require_https=True, allow_http_tests=False)
@@ -1056,6 +1059,7 @@ def test_remote_sync_blocks_unsigned_and_cross_origin_pack_url_before_fetch(tmp_
     assert fetched_cross == ["https://cdn.example.com/ota/manifest.json"]
 
 
+@pytest.mark.integration
 def test_http_bridge_ota_sync_sanitizes_internal_errors(tmp_path: Path):
     """POST /api/v1/ota/sync must not echo raw network errors or unknown non-OTA JSON keys."""
     _seed, pub = ed25519_generate_keypair()

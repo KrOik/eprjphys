@@ -112,6 +112,7 @@ def test_cli_tree_matches_naming_table() -> None:
     }
 
 
+@pytest.mark.integration
 def test_mcp_registry_matches_naming_table() -> None:
     app = server.create_mcp_server(enable_unsafe=True)
     names = {t.name for t in app.catalog.all_tools}
@@ -168,6 +169,7 @@ def test_removed_legacy_cli_commands_rejected() -> None:
     assert exc.value.code == 2
 
 
+@pytest.mark.integration
 def test_removed_legacy_mcp_tool_names_rejected() -> None:
     client = McpSyncTestClient(enable_unsafe=True)
     for legacy_tool in (

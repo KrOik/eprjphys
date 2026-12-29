@@ -226,6 +226,7 @@ def test_bridge_board_cache_fallback_rejects_c_handles() -> None:
         assert exc.value.data["error_code"] == "BOARD_NOT_FOUND"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_two_sessions_full_isolation_on_demo_board() -> None:
     """End-to-end two-session isolation on create_mcp_server with eprjphys_demo.epro2."""
@@ -352,6 +353,7 @@ async def test_two_sessions_full_isolation_on_demo_board() -> None:
         assert cross_a.structured_content["error_code"] == "HANDLE_NOT_FOUND"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_dynamic_schema_spill_is_session_scoped() -> None:
     """Schema spills in _on_call_tool (arguments=None) must be scoped to the calling session."""

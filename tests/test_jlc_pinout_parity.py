@@ -54,6 +54,7 @@ def test_partial_or_ambiguous_groups_are_not_auto_renames(sheet, pcb):
     assert result["review_pin_count"] == result["net_mismatch_count"] == 2
 
 
+@pytest.mark.integration
 def test_cli_mcp_single_pcb_filters_same_named_sheet_without_loading_board_early(
     tmp_path, monkeypatch, capsys
 ):

@@ -99,6 +99,7 @@ def _call(server, path, data=None, headers=None):
         conn.close()
 
 
+@pytest.mark.integration
 def test_daemon_and_health_share_identity_and_drain_admission(bridge):
     cfg = daemon.DaemonConfig(port=bridge.port, poll_interval_s=0.02)
     before = daemon.status(cfg)
@@ -136,6 +137,7 @@ def test_daemon_and_health_share_identity_and_drain_admission(bridge):
     assert bridge.life.stopping
 
 
+@pytest.mark.integration
 def test_auto_rollover_defers_before_drain_for_unlisted_request(bridge, monkeypatch, tmp_path):
     cfg = daemon.DaemonConfig(port=bridge.port)
     scheduled = []
@@ -154,6 +156,7 @@ def test_auto_rollover_defers_before_drain_for_unlisted_request(bridge, monkeypa
         assert _call(bridge, "/health")[1]["lifecycle_state"] == "READY"
 
 
+@pytest.mark.integration
 def test_deferred_watcher_does_not_reclaim_unlisted_request(bridge, monkeypatch, tmp_path):
     cfg = daemon.DaemonConfig(port=bridge.port)
     monkeypatch.setattr(daemon, "ensure_daemon", lambda *a, **kw: pytest.fail("unexpected switch"))
@@ -166,6 +169,7 @@ def test_deferred_watcher_does_not_reclaim_unlisted_request(bridge, monkeypatch,
         assert not bridge.draining
 
 
+@pytest.mark.integration
 def test_retry_after_interrupted_rollover_cancels_detached_read(bridge, monkeypatch):
     from eprjphys.core.vault_crypto import vault_key_scope
     from eprjphys.server.jobs import JobRejectedError
@@ -201,6 +205,7 @@ def test_retry_after_interrupted_rollover_cancels_detached_read(bridge, monkeypa
     assert bridge.life.stopping and started == [True]
 
 
+@pytest.mark.integration
 def test_orphan_recovery_protects_writes_and_live_clients(bridge):
     st = daemon.status(port=bridge.port)
     item = {"id": "read", "lane": "interactive", "subscribers": 1}
@@ -216,6 +221,7 @@ def test_orphan_recovery_protects_writes_and_live_clients(bridge):
         assert not daemon._orphaned_reads(replace(st, payload={**data, **fields}))
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("change", ["none", "instance", "write", "subscriber", "pid"])
 def test_explicit_recovery_rechecks_target_and_work(bridge, monkeypatch, change):
     from unittest.mock import Mock
@@ -252,6 +258,7 @@ def test_explicit_recovery_rechecks_target_and_work(bridge, monkeypatch, change)
         proc.terminate.assert_not_called()
 
 
+@pytest.mark.integration
 def test_pre_abi_daemon_can_be_replaced_but_never_reused(bridge, monkeypatch):
     from eprjphys.server.http_bridge import _BridgeRequestHandler
 
@@ -278,6 +285,7 @@ def test_pre_abi_daemon_can_be_replaced_but_never_reused(bridge, monkeypatch):
     assert bridge.life.stopping
 
 
+@pytest.mark.integration
 def test_configuration_source_and_mcp_agent_checks(bridge):
     cfg = daemon.DaemonConfig(port=bridge.port)
     status = daemon.status(cfg)
@@ -312,6 +320,7 @@ def test_configuration_source_and_mcp_agent_checks(bridge):
     assert code == 400 and "64 hexadecimal" in json.dumps(data)
 
 
+@pytest.mark.integration
 def test_tunnel_reuses_matching_endpoints_without_restarting_daemon(bridge):
     cfg = daemon.DaemonConfig(port=bridge.port, mcp_profile="standard")
     status = daemon.status(cfg)
@@ -331,6 +340,7 @@ def test_tunnel_reuses_matching_endpoints_without_restarting_daemon(bridge):
     assert not bridge.life.draining and not bridge.life.stopping
 
 
+@pytest.mark.integration
 def test_stdio_autostart_preserves_extra_args(monkeypatch):
     captured = []
 
@@ -351,6 +361,7 @@ def test_stdio_autostart_preserves_extra_args(monkeypatch):
         assert captured[-1][-4:] == ["--port", "49621", "--enable-unsafe", "--dynamic-toolsets"]
 
 
+@pytest.mark.integration
 def test_stdio_without_autostart_still_probes(bridge):
     with pytest.raises(daemon.DaemonError, match="ABI mismatch"):
         anyio.run(
@@ -361,6 +372,7 @@ def test_stdio_without_autostart_still_probes(bridge):
     assert "mcp" not in bridge.life.snapshot()["clients"]
 
 
+@pytest.mark.integration
 def test_standard_session_owner_stays_bound_to_endpoint():
     owners = []
 
@@ -378,6 +390,7 @@ def test_standard_session_owner_stays_bound_to_endpoint():
     assert owners[0] == owners[1] != owners[2]
 
 
+@pytest.mark.integration
 def test_status_never_follows_redirect_or_sends_control_to_foreign_port():
     seen = []
 
@@ -427,6 +440,7 @@ def test_embedded_vault_binding_can_close_from_another_thread():
         assert current_vault_key() is process_vault_key()
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(not socket.has_ipv6, reason="IPv6 is unavailable")
 def test_ipv6_loopback_endpoint_is_usable(tmp_path):
     try:
@@ -446,6 +460,7 @@ def test_ipv6_loopback_endpoint_is_usable(tmp_path):
             thread.join(3)
 
 
+@pytest.mark.integration
 def test_stop_timeout_does_not_report_success(bridge, monkeypatch):
     monkeypatch.setattr(bridge, "schedule_shutdown", lambda **kwargs: False)
     cfg = daemon.DaemonConfig(port=bridge.port, stop_timeout_s=0.1, poll_interval_s=0.02)
@@ -455,6 +470,7 @@ def test_stop_timeout_does_not_report_success(bridge, monkeypatch):
     assert _call(bridge, "/api/v1/analyze", {})[0] == 503
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("change_at", [2, 3, 4, 5])
 def test_rollover_does_not_stop_replacement_instance(bridge, monkeypatch, change_at):
     cfg = daemon.DaemonConfig(port=bridge.port, poll_interval_s=0.01)
@@ -475,6 +491,7 @@ def test_rollover_does_not_stop_replacement_instance(bridge, monkeypatch, change
     assert bridge.life.draining is (change_at > 3)
 
 
+@pytest.mark.integration
 def test_rollover_requires_compatible_configuration_before_drain(bridge):
     cfg = daemon.DaemonConfig(port=bridge.port, extra_args=("--enable-unsafe",))
     with pytest.raises(daemon.DaemonError) as caught:
@@ -493,6 +510,7 @@ def test_daemon_python_uses_safe_imports_and_utf8(monkeypatch):
     assert daemon.build_daemon_command(daemon.DaemonConfig())[1:3] == ["daemon", "run"]
 
 
+@pytest.mark.integration
 def test_relative_file_arguments_remain_client_scoped(tmp_path):
     from mcp_types import JSONRPCRequest
 
@@ -563,6 +581,7 @@ def test_relative_file_arguments_remain_client_scoped(tmp_path):
     }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("stream_error", [EOFError("unexpected EOF"), None])
 def test_stdio_http_stream_failure_releases_lease_and_fails(bridge, monkeypatch, stream_error):
     from contextlib import asynccontextmanager
@@ -594,6 +613,7 @@ def test_stdio_http_stream_failure_releases_lease_and_fails(bridge, monkeypatch,
     assert "mcp" not in bridge.life.snapshot()["clients"]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "scenario",
     ["connect_error", "http_409_rollover", "instance_mismatch", "draining"],
@@ -689,6 +709,7 @@ def test_stdio_heartbeat_failure_unwinds_tunnel(bridge, monkeypatch, scenario):
         assert "release" in actions
 
 
+@pytest.mark.integration
 def test_post_lifecycle_release_remains_best_effort():
     import httpx2
 
@@ -776,6 +797,7 @@ def test_lease_begin_request_invokes_role_callback_outside_lock():
     )
 
 
+@pytest.mark.integration
 def test_analysis_cache_disk_io_does_not_block_memory_hits(tmp_path, monkeypatch):
     from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION, AnalysisCache
 
@@ -832,6 +854,7 @@ def test_analysis_cache_disk_io_does_not_block_memory_hits(tmp_path, monkeypatch
     assert disk_result and disk_result[0][1] == "disk"
 
 
+@pytest.mark.integration
 def test_http_bridge_facade_forwards_monkeypatches_and_caches_request_json(monkeypatch):
     import sys
 
@@ -1026,6 +1049,7 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
     assert err_key not in entry._grid_inflight
 
 
+@pytest.mark.integration
 def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
     import gc
     import weakref
@@ -1083,6 +1107,7 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
     assert len(srv._key_locks) == 0
 
 
+@pytest.mark.integration
 def test_partial_upload_blocks_switch_only_until_io_timeout(bridge, monkeypatch):
     from eprjphys.server.bridge.handler import _BridgeRequestHandler
 

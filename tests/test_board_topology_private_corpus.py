@@ -353,6 +353,7 @@ def test_bridge_sources_queries_cache_and_privacy_private_corpus(tmp_path):
     assert all(v not in json.dumps(calls) for v in ("USB1", "H2", board.name, token, "USB_D+"))
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 @pytest.mark.parametrize("board", ["S02", "C05", "A01"])
 def test_topology_canvas_layout_private_corpus(board):
@@ -408,6 +409,7 @@ for (const vertical of [false,true]) {
     )
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 @pytest.mark.parametrize("board,center", [("S02", "U1"), ("C05", "U7"), ("A01", "U139")])
 def test_system_diagram_and_harnesses(board, center):

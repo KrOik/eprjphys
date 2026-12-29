@@ -110,6 +110,7 @@ def test_schematic_draft_and_explicit_override(tmp_path):
     assert bundle.precheck["operating_current_a"] == pytest.approx(0.4)
 
 
+@pytest.mark.integration
 def test_raw_stm32_unit_response_and_budget_cache(bridge):
     inspected = raw_demo(bridge)
     rail = next(r for r in inspected["rails"] if r["net"] == "3V3")
@@ -176,6 +177,7 @@ def test_copper_purpose_survives_saved_split_and_separates_equal_user_loads():
         resolve_precheck(rail, current_a=None, current_purpose="copper_stress", **args)
 
 
+@pytest.mark.integration
 def test_builtin_sample_and_cold_reference(bridge):
     inspected = bridge("inspect", {"sample": "builtin"})
     params = dict(board_token=inspected["board_token"], net="3V3", skip_return_path=True)
@@ -260,6 +262,7 @@ def test_cold_reference_can_be_reproduced_across_crops_on_a_shared_grid():
     assert cropped["max_drop_mv_per_a"] != pytest.approx(unaligned["max_drop_mv_per_a"], rel=1e-6)
 
 
+@pytest.mark.integration
 def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
     token = raw_demo(bridge)["board_token"]
     payload = bridge(f"intent?board_token={token}&net=3V3")["intent"]
@@ -289,6 +292,7 @@ def test_intent_save_does_not_bulk_confirm(bridge, tmp_path):
     assert q["current_state"] == "trial" and q["operating_current_a"] == 0.25
 
 
+@pytest.mark.integration
 def test_supply_budget_changes_final_verdict_without_clamping_load(bridge):
     token = raw_demo(bridge)["board_token"]
     payload = bridge(f"intent?board_token={token}&net=3V3")["intent"]
@@ -308,6 +312,7 @@ def test_supply_budget_changes_final_verdict_without_clamping_load(bridge):
                 assert "超过供电预算" in summary["overall_summary"]
 
 
+@pytest.mark.integration
 def test_fixed_load_shares_and_worker(bridge):
     params = dict(
         board_token=raw_demo(bridge)["board_token"],
@@ -421,6 +426,7 @@ def test_stale_roles_and_partial_load_map_do_not_create_limits():
     assert "ir_limit_a" not in stale.precheck
 
 
+@pytest.mark.integration
 def test_envelope_scan_analyze_worker_and_cache(bridge):
     token = raw_demo(bridge)["board_token"]
     scan = bridge("scan-rails", {"board_token": token})

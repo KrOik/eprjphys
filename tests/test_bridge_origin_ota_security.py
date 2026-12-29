@@ -133,6 +133,7 @@ def test_origin_policy_helpers_and_pseudo_schemes(monkeypatch: pytest.MonkeyPatc
     )
 
 
+@pytest.mark.integration
 def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -415,6 +416,7 @@ def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
         thread.join(timeout=5.0)
 
 
+@pytest.mark.integration
 def test_ota_apply_default_signature_enforcement_and_downgrade_prevention(
     tmp_path: Path,
 ) -> None:

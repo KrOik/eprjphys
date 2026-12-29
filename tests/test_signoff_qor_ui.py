@@ -33,6 +33,7 @@ def _run_node(script: str) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+@pytest.mark.node
 def test_qor_requires_known_matching_conditions_for_physics_comparison() -> None:
     source = json.dumps(str(SRC_JS))
     built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
@@ -88,6 +89,7 @@ console.log(JSON.stringify({{
         assert counts and '不可比' not in counts.group(1)
 
 
+@pytest.mark.node
 def test_signoff_s0_banner_and_finding_metadata() -> None:
     """S0 failure must not show green integrity-passed chip or placeholder finding text."""
     ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))
@@ -253,6 +255,7 @@ console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHT
     assert "报告摘要哈希校验有效" in pass_html
 
 
+@pytest.mark.node
 def test_qor_trend_chart_five_fixes() -> None:
     """Check five QoR trend chart fixes across the store, components, analytics and CSS."""
     store_path = json.dumps(str(SRC_JS / "store.js"))
@@ -489,6 +492,7 @@ console.log(JSON.stringify({{ allHtml, insHtml }}));
     assert "auto-fill" in css_standard
 
 
+@pytest.mark.node
 def test_signoff_severity_copy_and_keepout_locate_flow() -> None:
     """Severity copy shows concise 严重/警告/通过 and keepout findings show object+region+locate."""
     ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))

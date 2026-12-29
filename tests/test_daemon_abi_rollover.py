@@ -32,6 +32,8 @@ from eprjphys.server.daemon import (
 )
 from eprjphys.server.http_bridge import BridgeServer
 
+pytestmark = pytest.mark.integration
+
 
 class SlowWorkRequest(McpRequestModel):
     tag: str = Field(default="run-1")

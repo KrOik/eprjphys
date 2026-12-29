@@ -415,6 +415,7 @@ def test_model_label_cannot_turn_unrouted_pads_into_a_new_capacitor():
     assert pool.blocked["no_routed_site"] == 1
 
 
+@pytest.mark.integration
 def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
     enable_trace_widening, tmp_path: Path, capsys
 ):
@@ -606,6 +607,7 @@ def test_ac_range_uses_every_mask_corner_and_rejects_conflicts():
         plan_joint_synthesis(b, t, cfg)
 
 
+@pytest.mark.node
 def test_native_script_validates_live_material_and_rolls_back_failed_readback():
     """Exercise the actual offline adapter script against a synthetic command group."""
     import shutil

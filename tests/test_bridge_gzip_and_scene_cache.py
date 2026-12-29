@@ -103,6 +103,7 @@ def test_accepts_gzip_multiple_header_lines() -> None:
     assert _accepts_gzip(msg_zero) is False
 
 
+@pytest.mark.integration
 def test_board_scene_gzip_negotiation_and_byte_identity() -> None:
     with _running_bridge() as (server, base_url):
         board_token = _inspect_demo(base_url)
@@ -137,6 +138,7 @@ def test_board_scene_gzip_negotiation_and_byte_identity() -> None:
         assert body_raw == expected_canonical
 
 
+@pytest.mark.integration
 def test_board_scene_repeat_get_skips_fast_dumps_canonical(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -198,6 +200,7 @@ def test_board_scene_repeat_get_skips_fast_dumps_canonical(
         assert calls == 2
 
 
+@pytest.mark.integration
 def test_board_scene_envelope_partitioning_matches_pack_envelope() -> None:
     with _running_bridge() as (server, base_url):
         board_token = _inspect_demo(base_url)
@@ -222,6 +225,7 @@ def test_board_scene_envelope_partitioning_matches_pack_envelope() -> None:
         )
 
 
+@pytest.mark.integration
 def test_small_json_response_not_compressed_under_threshold() -> None:
     with _running_bridge() as (_server, base_url):
         status, hdrs, body = _http_raw(
@@ -235,6 +239,7 @@ def test_small_json_response_not_compressed_under_threshold() -> None:
         assert json.loads(body.decode("utf-8"))["ok"] is True
 
 
+@pytest.mark.integration
 def test_board_scene_cache_bound_to_entry_snapshot() -> None:
     with _running_bridge() as (server, base_url):
         token1 = _inspect_demo(base_url)
@@ -267,6 +272,7 @@ def test_board_scene_cache_bound_to_entry_snapshot() -> None:
         assert decoded2["scene"] == json.loads(gzip.decompress(gz1).decode("utf-8"))["scene"]
 
 
+@pytest.mark.integration
 def test_heatmap_analyze_endpoint_gzip_negotiation() -> None:
     with _running_bridge() as (_server, base_url):
         board_token = _inspect_demo(base_url)

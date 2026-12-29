@@ -63,6 +63,7 @@ def test_resource_chunks_round_trip_unicode_without_full_reads(monkeypatch, budg
     assert runtime.artifacts.stats()["artifact_count"] == 1
 
 
+@pytest.mark.integration
 def test_real_dynamic_tool_can_resume_at_character_offset():
     client = McpSyncTestClient(dynamic_toolsets=True)
     client.runtime.max_inline_chars = 512
@@ -86,6 +87,7 @@ def test_real_dynamic_tool_can_resume_at_character_offset():
     assert error.is_error and error.structured_content["error_code"] == "INVALID_ARTIFACT_CHUNK"
 
 
+@pytest.mark.integration
 def test_probe_profile_has_working_resource_only():
     client = McpSyncTestClient(profile=PCB_PROBES_PROFILE)
     result, _ = apply_payload_budget_guardrail(client.runtime, "probe", {"data": "a" * 25000})
@@ -95,6 +97,7 @@ def test_probe_profile_has_working_resource_only():
     assert client.read_resource_json(first_uri)["next_offset"] == 4096
 
 
+@pytest.mark.integration
 def test_tools_only_client_can_select_and_resume_just_one_subtree():
     client = McpSyncTestClient(dynamic_toolsets=True)
     client.runtime.max_inline_chars = 512

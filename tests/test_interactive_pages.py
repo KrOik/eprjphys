@@ -146,6 +146,7 @@ def test_independent_mounting_windows_match_serial():
         assert extract_mountings(board, z, pairs) == serial
 
 
+@pytest.mark.browser
 def test_browser_switches_lanes_pages_and_cancels_without_resolving():
     from test_physics_result_views import _run_browser_probe
 

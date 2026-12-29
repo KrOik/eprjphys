@@ -8,6 +8,7 @@ from eprjphys.report.summary import describe_via
 from eprjphys.server.http_bridge import _build_findings_list
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("ambient", "peak", "expected"),
     [(10, 56, (46, 45, "K")), (50, 86, (86, 85, "°C")), (15, 41, (26, 25, "K"))],

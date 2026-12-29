@@ -492,6 +492,7 @@ def test_pipeline_preview_autofill_and_hydrate_dispatch() -> None:
         preview_hydrate([], None, None)
 
 
+@pytest.mark.integration
 def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path) -> None:
     with _running_bridge(tmp_path) as (base_url, _server):
         status, insp = _http_json(
@@ -599,6 +600,7 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_build_rails_payload_exposes_suggested_current_and_provenance() -> None:
     board = _mini_power_tree_board()
     v_prov = {
@@ -683,6 +685,7 @@ def test_build_rails_payload_exposes_suggested_current_and_provenance() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_http_bridge_thermal_catalog_passes_entry_pinout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

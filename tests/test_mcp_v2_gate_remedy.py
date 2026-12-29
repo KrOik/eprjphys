@@ -136,6 +136,7 @@ def test_cython_no_future_annotations_in_wave2b_modules() -> None:
         assert not future_imports, f"Cython rule violated in {path}"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_all_tools_register_with_valid_schemas_and_annotations(
     tmp_path: pathlib.Path,
@@ -160,6 +161,7 @@ async def test_all_tools_register_with_valid_schemas_and_annotations(
             assert tool.annotations.destructive_hint is (not expected_ro and not export_only)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) -> None:
     server, _runtime = _build_wave2b_server(tmp_path)
@@ -223,6 +225,7 @@ async def test_intent_glance_draft_and_amend_end_to_end(tmp_path: pathlib.Path) 
         assert float(matching["max_current_a"]) == pytest.approx(1.75)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
     tmp_path: pathlib.Path,
@@ -366,6 +369,7 @@ async def test_gate_padcheck_dfm_assertions_and_ci_archive_queries(
         assert reg_res.structured_content["ok"] is True  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
     tmp_path: pathlib.Path,
@@ -486,6 +490,7 @@ async def test_remedy_propose_patch_refs_whatif_and_outcome_flow(
         assert str(anchors_res.structured_content["board_ref"]).startswith("c_")  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_macro_launch_dag_execution_and_recursive_denial(
     tmp_path: pathlib.Path,

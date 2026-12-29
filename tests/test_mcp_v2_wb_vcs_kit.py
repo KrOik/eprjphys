@@ -265,6 +265,7 @@ def test_tools_catalog_metadata_and_no_gate_leak() -> None:
         assert reg.meta.annotations.destructive_hint is (not check_only)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
     """Verify `unsafe` tools hide unless `enable_unsafe=True` and enforce `ApiInvokePolicy`."""
@@ -349,6 +350,7 @@ async def test_unsafe_tools_hidden_by_default_and_policy_enforced() -> None:
         assert kernel_res.structured_content["plugin_id"] == "thermal_25d"  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_vcs_and_watermark_end_to_end(tmp_path: pathlib.Path) -> None:
     """Verify VCS commit, lock, locks, unlock, log and diff plus watermark roundtrip."""
@@ -509,6 +511,7 @@ async def test_vcs_and_watermark_end_to_end(tmp_path: pathlib.Path) -> None:
         assert extract_res.structured_content["detail"]["surface"] == "mcp"  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
     tmp_path: pathlib.Path,
@@ -583,6 +586,7 @@ async def test_kit_preflight_kit_tools_engine_metrics_and_telemetry(
         assert init_tools == {t.name for t in (await session.list_tools()).tools}
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_workbench_peers_mirror_handle_minting_and_live_panel(
     tmp_path: pathlib.Path,
@@ -735,6 +739,7 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
         bridge.server_close()
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_mcp_vcs_error_wrapping_and_blank_input_validation(
     tmp_path: pathlib.Path,

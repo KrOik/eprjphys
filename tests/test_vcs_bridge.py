@@ -1318,6 +1318,7 @@ def test_real_epro2_restore_extracts_epcb2_when_editor_sources_empty(tmp_path, m
     assert rev_resp["editor"]["restore_source"] == epcb_base
 
 
+@pytest.mark.integration
 def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

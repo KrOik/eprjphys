@@ -153,6 +153,7 @@ def _run_js(source: str, *, support: str = "") -> None:
     assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr
 
 
+@pytest.mark.node
 def test_legacy_free_split_is_not_shown_as_supply_current() -> None:
     _run_js(
         r"""
@@ -181,6 +182,7 @@ assert.equal(envelopeSummaryText({version:2,summary_zh:current}),current);
     )
 
 
+@pytest.mark.node
 def test_scene_fallback_holes_ties_and_backend_priority() -> None:
     _run_js(
         r"""
@@ -210,6 +212,7 @@ assert.equal(getNetLayerProfile('C').primary_layer,'B');
     )
 
 
+@pytest.mark.node
 def test_absolute_threshold_stack_order_and_pad_ties() -> None:
     _run_js(
         r"""
@@ -232,6 +235,7 @@ assert.equal(getNetLayerProfile('C').primary_layer,'I');
     )
 
 
+@pytest.mark.node
 def test_thermal_rail_switch_updates_selection_without_duplicate_study() -> None:
     _run_js(
         r"""
@@ -245,6 +249,7 @@ assert.equal(guards.length, 0);
     )
 
 
+@pytest.mark.node
 def test_quick_rail_switch_aborts_stale_response_and_reuses_cache() -> None:
     _run_js(
         r"""
@@ -306,6 +311,7 @@ assert.equal(state.activeLayer,'T');
     )
 
 
+@pytest.mark.node
 def test_late_guard_and_unanalyzable_selection_no_stale_result() -> None:
     _run_js(
         r"""
@@ -342,6 +348,7 @@ assert.equal($('railSelect').value,'A');
     )
 
 
+@pytest.mark.node
 def test_manual_layer_survives_scene_and_second_phase_but_not_other_net() -> None:
     _run_js(
         r"""
@@ -370,6 +377,7 @@ assert.equal(state.activeLayer,'B');
     )
 
 
+@pytest.mark.node
 def test_scan_inputs_are_restored_only_on_the_edited_rail() -> None:
     _run_js(
         r"""
@@ -387,6 +395,7 @@ assert($('inputCurrent').dataset.userEdited);
     )
 
 
+@pytest.mark.node
 def test_rescan_preserves_other_trials_without_changing_saved_loads() -> None:
     intent = (SRC / "js/physics_intent.js").read_text(encoding="utf8")
     _run_js(
@@ -413,6 +422,7 @@ assert.equal(livePhysicsIntent(25,edits).rails[0].max_current_a,undefined);
     )
 
 
+@pytest.mark.node
 def test_scan_only_rail_and_disconnected_preview_drop_old_values() -> None:
     _run_js(
         r"""
@@ -443,6 +453,7 @@ assert.equal(requests.length,0);
     )
 
 
+@pytest.mark.node
 def test_local_file_auto_analyze_respects_opt_out_and_late_scene() -> None:
     _run_js(
         r"""

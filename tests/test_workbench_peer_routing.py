@@ -109,6 +109,7 @@ def test_different_projects_and_unpolled_clients(panels):
     assert error.value.code == "TARGET_DOCUMENT_MISMATCH"
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for extension host mock")
 def test_remote_workbench_suspends_host():
     ext = Path(__file__).resolve().parents[1] / "jlc-extension"

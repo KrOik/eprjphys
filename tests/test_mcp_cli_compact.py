@@ -115,6 +115,7 @@ def _proc(stdout: str, stderr: str = "", returncode: int = 0) -> subprocess.Comp
     )
 
 
+@pytest.mark.integration
 def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
     srv1 = create_mcp_server()
     srv2 = create_mcp_server()
@@ -151,6 +152,7 @@ def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
         assert "outputSchema" in by_name[tool_name]
 
 
+@pytest.mark.integration
 def test_mcp_error_envelopes_do_not_leak_host_roots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

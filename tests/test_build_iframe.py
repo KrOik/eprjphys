@@ -311,6 +311,7 @@ def test_embedded_metric_catalog_matches_python_and_rejects_stale_bundle(tmp_pat
     assert problems and "stale" in problems[0]
 
 
+@pytest.mark.node
 def test_iframe_metric_catalog_runtime_parity_and_standalone_partials() -> None:
     import re
     import shutil

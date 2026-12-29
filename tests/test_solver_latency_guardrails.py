@@ -251,6 +251,7 @@ def bridge(tmp_path, monkeypatch, demo):
         server.server_close()
 
 
+@pytest.mark.integration
 def test_default_autofill_bypasses_occupied_solve_semaphore(bridge):
     server, post, board = bridge
     server.scheduler.capacity = 1
@@ -273,6 +274,7 @@ def test_default_autofill_bypasses_occupied_solve_semaphore(bridge):
             release.set()
 
 
+@pytest.mark.integration
 def test_interactive_preview_and_cancel_during_live_solve(bridge, monkeypatch):
     server, post, board = bridge
     # Allow two requests through the scheduler, but only one heavy computation.
@@ -318,6 +320,7 @@ def test_interactive_preview_and_cancel_during_live_solve(bridge, monkeypatch):
         server.solve_semaphore.release()
 
 
+@pytest.mark.integration
 def test_repeated_frontend_impedance_rules_hit_bridge_cache(bridge, monkeypatch):
     _, post, board = bridge
     scans = []

@@ -157,6 +157,7 @@ def test_batch_activates_pcb_after_embedded_library_headers(tmp_path):
     assert requests == ["active-board"]
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required")
 def test_javascript_native_creation_and_retry(tmp_path):
     code, args = _build_patch_invoke_script(batch()[0])

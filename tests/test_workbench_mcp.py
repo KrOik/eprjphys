@@ -140,6 +140,7 @@ def saved(server):
     return data
 
 
+@pytest.mark.integration
 def test_encrypted_savepoint_and_review_probes(bridge):
     data = saved(bridge)
     selector = dict(board_ref=data["board_ref"], repo_root=data["repo_root"])
@@ -166,6 +167,7 @@ def test_encrypted_savepoint_and_review_probes(bridge):
         assert report["ok"], report
 
 
+@pytest.mark.integration
 def test_managed_revision_and_evidence(bridge, capsys):
     # A stale export must never overwrite another board.
     bad = rpc(
@@ -220,6 +222,7 @@ def test_managed_revision_and_evidence(bridge, capsys):
     assert json.loads(capsys.readouterr().out)["total"] == findings["total"]
 
 
+@pytest.mark.integration
 def test_routed_panel(bridge):
     data = saved(bridge)
     session = {
@@ -260,6 +263,7 @@ def test_routed_panel(bridge):
     assert rpc(bridge, "workbench_peers")["peers"] == []
 
 
+@pytest.mark.integration
 def test_preflight_precedes_all_writes(monkeypatch):
     calls = []
 
@@ -277,6 +281,7 @@ def test_preflight_precedes_all_writes(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.integration
 def test_new_profile_and_legacy_ledger(tmp_path, capsys):
     assert main(["kit", "info", "--mcp-config", "stdio", "--profile", "standard"]) == 0
     args = json.loads(capsys.readouterr().out)["mcpServers"]["eprjphys"]["args"]
@@ -312,6 +317,7 @@ def test_self_title_exemption_is_narrow(tmp_path, kind):
     ]
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
 def test_native_panel_contract():
     source = (ROOT / "jlc-extension/iframe/src/js/workbench_bridge.js").read_text(encoding="utf8")
@@ -344,6 +350,7 @@ def test_native_panel_contract():
     subprocess.run(["node", "-"], input=source + harness, text=True, encoding="utf8", check=True)
 
 
+@pytest.mark.integration
 def test_compare_separate_repositories_and_filters(tmp_path):
     def archive(name, findings, losses):
         repo = HardwareRepo(tmp_path / name)
@@ -394,6 +401,7 @@ def test_compare_separate_repositories_and_filters(tmp_path):
         assert page["items"] == [item]
 
 
+@pytest.mark.integration
 def test_live_job_visibility(bridge):
     from eprjphys.core.vault_crypto import vault_key_fingerprint
 
@@ -414,6 +422,8 @@ def test_live_job_visibility(bridge):
             bridge.ci_jobs.clear()
 
 
+@pytest.mark.integration
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA panel contract")
 def test_panel_heartbeat_to_shared_engine(bridge):
     # Exercise the actual panel polling code with a host stub and the real HTTP/MCP handlers.
@@ -465,6 +475,7 @@ def test_library_symbol_defaults_resolve_only_to_embedded_footprints():
     assert audit_jlc_project_format(path).error_count == 0
 
 
+@pytest.mark.integration
 def test_anchor_span_patch_to_native_mil_conversion_and_lock_defaults():
     catalog = create_mcp_server().catalog
     anchors_tool = catalog.get("eprjphys_patch_plan_route")
@@ -549,6 +560,7 @@ def test_anchor_span_patch_to_native_mil_conversion_and_lock_defaults():
     assert meander["original_mil"] == [0.0, 0.0, 100.0, 0.0]
 
 
+@pytest.mark.integration
 def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch):
     from eprjphys.patching import anchor_router as real_ar
 
@@ -727,6 +739,7 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     post(bridge, "/api/v1/sessions/disconnect", session)
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required to exercise real panel parser")
 def test_panel_reads_jlc_spaced_layer_names_from_mm_and_native_patches():
     patch = {
@@ -763,6 +776,7 @@ def test_panel_reads_jlc_spaced_layer_names_from_mm_and_native_patches():
     assert [json.loads(line) for line in out.stdout.splitlines()] == [[1, 2, 15]] * 2
 
 
+@pytest.mark.integration
 def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
     from unittest.mock import Mock
 
@@ -805,6 +819,7 @@ def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
     bridge.panel_mailbox.ask.assert_not_called()
 
 
+@pytest.mark.integration
 def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
     from unittest.mock import Mock
 
@@ -843,6 +858,8 @@ def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
     assert [g["nets"] for g in sent["equal_groups"]] == [["USB1_P", "USB1_N"], ["USB2_P", "USB2_N"]]
 
 
+@pytest.mark.integration
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
 def test_background_pcb_review_without_panel(bridge, tmp_path):
     """Run the real extension entry against an isolated daemon and fixture PCB."""
@@ -922,6 +939,7 @@ process.stdin.once('data',async () => {
         assert not bridge.lease_manager.status()["peers"]
 
 
+@pytest.mark.integration
 def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
     session = dict(
         IDENTITY, client_id="warming", document_type="pcb", is_ready=False, workbench_protocol=1
@@ -951,6 +969,7 @@ def test_review_waits_for_heartbeat_without_replaying_commands(bridge):
         assert task.result(timeout=5)["ok"]
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for EDA host mock")
 def test_host_handoff_switch_and_reconnect(tmp_path):
     js = tmp_path / "handoff.cjs"
@@ -1022,6 +1041,7 @@ const host = new Function('eda','setTimeout','clearTimeout',source+
     )
 
 
+@pytest.mark.integration
 def test_compact_mirror_preserves_followup_and_audit_access(bridge):
     data = rpc(bridge, "workbench_sync", gateway_export=str(BOARD), **IDENTITY)
     assert set(data) == {"ok", "filename", "status", "board_ref", "board_token"}, data

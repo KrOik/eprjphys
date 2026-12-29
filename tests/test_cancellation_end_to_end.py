@@ -106,6 +106,7 @@ def test_ci_runner_cancel_event_binds_current_cancel_and_stops_stages(tmp_path, 
     assert current_cancel.get() is None
 
 
+@pytest.mark.integration
 def test_async_ci_run_cancel_stops_pipeline_and_releases_semaphore(tmp_path, monkeypatch):
     board_file = tmp_path / "board.epro2"
     board_file.write_bytes(b"fake-board-content")
@@ -178,6 +179,7 @@ def test_async_ci_run_cancel_stops_pipeline_and_releases_semaphore(tmp_path, mon
         server.server_close()
 
 
+@pytest.mark.integration
 def test_gate_collision_cancel_by_request_id_is_scoped_and_releases_semaphore(
     tmp_path, monkeypatch
 ):
@@ -233,6 +235,7 @@ def test_gate_collision_cancel_by_request_id_is_scoped_and_releases_semaphore(
         server.server_close()
 
 
+@pytest.mark.integration
 def test_vcs_diff_cancel_by_request_id_is_scoped_and_releases_semaphore(tmp_path, monkeypatch):
     started = threading.Event()
 

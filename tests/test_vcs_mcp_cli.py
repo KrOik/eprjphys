@@ -207,7 +207,7 @@ def test_github_template_propagates_gate_failure() -> None:
     assert 'exit "${CI_EXIT_CODE:-1}"' in enforce["run"]
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
     client = McpSyncTestClient()
     tools = client.list_tools()
@@ -227,6 +227,7 @@ def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
     assert "eprjphys_unsafe_check_eda_api" not in names
 
 
+@pytest.mark.integration
 @pytest.mark.e2e
 def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(
     tmp_path: Path,

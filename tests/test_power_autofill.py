@@ -563,6 +563,7 @@ def test_mechanical_power_switch_and_barrel_vs_terminal_disambiguation():
     )
 
 
+@pytest.mark.private_corpus
 def test_real_boards_smoke_from_calibration_sample():
     sample_path = Path(".local/calibration-study/sample_40.json")  # layout: allow-local-path
     if not sample_path.exists():

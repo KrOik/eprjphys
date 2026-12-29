@@ -111,6 +111,7 @@ def test_build_info_remains_pure_stdlib() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.node
 def test_build_eext_watermarks_archive_logo_and_js_without_mutating_sources(
     tmp_path: Path,
 ) -> None:

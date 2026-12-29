@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.unit
-
 import copy
 import csv
 import io
@@ -13,6 +9,8 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from eprjphys.core.ir import (
     BoardGeometry,
@@ -921,6 +919,7 @@ def test_semantic_diff_ring_key_spatial_boundaries_and_multipad_tiebreak() -> No
         assert abs(mod["head"]["x_mm"] - mod["base"]["x_mm"]) < 0.2
 
 
+@pytest.mark.node
 def test_visual_diff_js_empty_single_point_zoom_extremes_in_node() -> None:
     import shutil
     import subprocess
@@ -1208,6 +1207,7 @@ def test_visual_diff_geometry_deduplication_identical_modified_empty_and_multise
     assert "vias" not in ms_viewer["head_only_geometry"]
 
 
+@pytest.mark.node
 def test_visual_diff_js_hydrates_partitioned_geometry_in_node() -> None:
     import os
     import shutil

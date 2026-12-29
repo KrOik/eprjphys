@@ -261,6 +261,7 @@ def _entry(token="a"):
     return CachedBoardEntry(token, "test", _make_mini_board(), PowerIntent(rails=[rail]))
 
 
+@pytest.mark.integration
 def test_grid_lru_single_flight_and_release_on_eviction():
     cache = BoardCache(max_entries=1)
     entry = _entry()
@@ -295,6 +296,7 @@ def test_grid_lru_single_flight_and_release_on_eviction():
     assert not other.discretizations
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("coupled", [False, True])
 def test_cached_precise_native_lattice_matches_uncached_analysis(coupled):
     entry = _entry()
@@ -328,6 +330,7 @@ def test_cached_precise_native_lattice_matches_uncached_analysis(coupled):
     assert (grid.graph_builds, grid.graph_hits) == (1, 1)
 
 
+@pytest.mark.integration
 def test_live_bridge_reuses_operators_across_distinct_requests(tmp_path, budget):
     server = create_bridge_server(
         host="127.0.0.1", port=0, cache_dir=tmp_path / "cache", quiet=True

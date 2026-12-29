@@ -9,6 +9,8 @@ import pytest
 
 from test_schematic_pinout import _http_json, _running_bridge
 
+pytestmark = [pytest.mark.browser, pytest.mark.integration]
+
 ROOT = Path(__file__).resolve().parents[1]
 TOPOLOGY = "/api/v1/topology/extract"
 DIFF = "/api/v1/vcs/diff"

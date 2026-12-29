@@ -85,6 +85,7 @@ def test_neck_split():
     assert not _splits_foreign_pour_neck(b, "VCC", 5, 0.3)
 
 
+@pytest.mark.node
 def test_offline_plan_preview_and_seal(tmp_path):
     from eprjphys.core.watermark import extract_html_watermark, verify_structured_dict
     from eprjphys.pipeline import run_remedy_stitch

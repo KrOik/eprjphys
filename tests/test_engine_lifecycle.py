@@ -138,6 +138,7 @@ def test_parallel_readers_respect_write_barrier_and_cancel_one_job():
     assert not scheduler.snapshot()["items"]
 
 
+@pytest.mark.integration
 def test_lifecycle_http(monkeypatch):
     monkeypatch.setenv("EPRJPHYS_MANAGED", "1")
     server = create_bridge_server(port=0)
@@ -185,6 +186,7 @@ def test_lifecycle_http(monkeypatch):
         thread.join(3)
 
 
+@pytest.mark.integration
 def test_get_jobs_list_returns_active_recent_and_cors():
     server = create_bridge_server(port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

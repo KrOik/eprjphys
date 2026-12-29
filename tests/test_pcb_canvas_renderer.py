@@ -52,6 +52,7 @@ def _http_json(
         return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_http_bridge_board_scene_returns_full_geometry() -> None:
     """GET /api/v1/board/scene returns outline/pours/traces/pads/vias/components."""
     raw = demo_board_bytes()
@@ -88,6 +89,7 @@ def test_http_bridge_board_scene_returns_full_geometry() -> None:
         assert isinstance(scene["components"], list)
 
 
+@pytest.mark.node
 def test_iframe_index_html_chores_and_node_syntax() -> None:
     """Assembled iframe/index.html passes Node syntax check and satisfies UI Chores 2–9."""
     assert IFRAME_HTML.exists(), f"Missing built iframe HTML: {IFRAME_HTML}"
@@ -147,6 +149,7 @@ def test_iframe_index_html_chores_and_node_syntax() -> None:
             )
 
 
+@pytest.mark.node
 def test_pcb_canvas_engine_node_unit_check() -> None:
     """Node unit test for PcbCanvasEngine highlight state, camera transforms, and mock 2D render."""
     node_bin = shutil.which("node")
@@ -497,6 +500,7 @@ console.log(JSON.stringify({ ok: true, calls }));
     assert result["ok"] is True
 
 
+@pytest.mark.node
 def test_pcb_phase_interpolation_via_sign_and_contours() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("node executable not available on PATH")
@@ -593,6 +597,7 @@ assert.equal(read('Bot','after').vias[0].re,-0.25);
     )
 
 
+@pytest.mark.node
 def test_gnd_field_bounds_arrow_density_and_moving_trails() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("node executable not available on PATH")
@@ -671,6 +676,7 @@ for (let frame=0; frame<120; frame++) {
     )
 
 
+@pytest.mark.node
 def test_gnd_field_probes_one_via_without_animating_the_board() -> None:
     if not (node := shutil.which("node")):
         pytest.skip("node executable not available on PATH")
@@ -762,6 +768,7 @@ def test_pcb_pages_keep_separate_controls_and_share_viewport() -> None:
     assert "profile: 'gnd_field'" in gnd_js
 
 
+@pytest.mark.node
 def test_pcb_canvas_engine_adaptive_ppi_lod_and_batching() -> None:
     """Verify zoom-adaptive PPI/DPR, LOD culling, draw-call batching, and reprojection math."""
     node_bin = shutil.which("node")
@@ -978,6 +985,7 @@ console.log(JSON.stringify({ ok: true, qOverview, qInter, qMed, qDetail }));
     assert result["ok"] is True
 
 
+@pytest.mark.node
 def test_pcb_canvas_engine_board_detail_cache_and_spatial_index() -> None:
     """Verify _boardDetail O(1) pan reprojection and components/drillPads spatial grids."""
     node_bin = shutil.which("node")
@@ -1270,6 +1278,7 @@ console.log(JSON.stringify({ ok: true, spatialKeys }));
     }
 
 
+@pytest.mark.node
 def test_pcb_copper_mask_scalar_cache_and_invalidation() -> None:
     """Verify zero JSON.stringify on copper mask lookups, scalar invalidation, LRU reuse,
     and single-sample reuse in GndField.Flow and samplePcbViewport."""
@@ -1605,6 +1614,7 @@ console.log(JSON.stringify({ ok: true }));
     assert result["ok"] is True
 
 
+@pytest.mark.node
 def test_board_base_lru_cache_and_indexed_highlight_pass() -> None:
     """Verify per-layer LRU cache reuse, eviction cleanup, invalidation, and indexed highlights."""
     node_bin = shutil.which("node")
@@ -1848,6 +1858,7 @@ console.log(JSON.stringify({ ok: true }));
     assert result["ok"] is True
 
 
+@pytest.mark.node
 def test_thermal_canvas_tooltip_coalescing_and_no_reflow_on_unchanged_text() -> None:
     """Moving pointer without changing tooltip text causes 0 innerHTML writes and 0 offset reads."""
     node_bin = shutil.which("node")

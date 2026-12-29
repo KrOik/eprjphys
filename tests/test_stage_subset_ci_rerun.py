@@ -290,6 +290,7 @@ def test_cancel_event_aborts_before_next_stage(monkeypatch: pytest.MonkeyPatch) 
     assert ran == ["integrity"]
 
 
+@pytest.mark.integration
 def test_http_bridge_partial_rerun_board_edit_downgrade_and_inline_cancel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -428,6 +429,7 @@ def test_http_bridge_partial_rerun_board_edit_downgrade_and_inline_cancel(
         reset_default_tracker()
 
 
+@pytest.mark.node
 def test_frontend_stage_rerun_epconfigbus_s6_and_inline_cancel() -> None:
     _node(
         r"""

@@ -205,6 +205,7 @@ def test_pinout_preview_uses_stylesheet_classes_not_inline_styles() -> None:
     assert ".pinout-preview-dialog" in built, "rebuild iframe: python jlc-extension/build_iframe.py"
 
 
+@pytest.mark.node
 def test_rules_dialog_binds_before_shell_and_engine_startup() -> None:
     """Exercise the synchronous boot step even on CI without Playwright."""
     node = shutil.which("node")
@@ -393,6 +394,7 @@ const SURFACES = [
 """
 
 
+@pytest.mark.browser
 def test_copper_tree_only_previews_presets() -> None:
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -459,6 +461,7 @@ def _find_playwright_module(node_bin: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
 
 
+@pytest.mark.browser
 def test_floating_surfaces_are_opaque_in_real_browser(tmp_path: Path) -> None:
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -553,6 +556,7 @@ def test_unified_native_dialogs_rules_footer_engine_css_and_stale_control() -> N
     assert "::backdrop { background: transparent" not in about_css
 
 
+@pytest.mark.node
 def test_performance_guard_coarse_grid_preview() -> None:
     """Selecting Coarse-grid preview resolves with a coarser dx_mm below threshold."""
     node = shutil.which("node")

@@ -1,6 +1,10 @@
 """Check the shared layout preference in the assembled extension, without a solver."""
 
+import pytest
+
 from test_physics_result_views import _run_browser_probe
+
+pytestmark = pytest.mark.browser
 
 
 def test_workbench_task_views_and_advanced_layout():

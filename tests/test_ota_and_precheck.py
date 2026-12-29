@@ -529,6 +529,8 @@ def test_node_precheck_enforces_permission_isolation(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
+@pytest.mark.node
 def test_hot_update_state_machine_in_node(tmp_path: Path) -> None:
     store = OtaBundleStore(tmp_path / "ota_live", allow_js_bundles=True)
     code_v2 = _make_valid_task_module("v2", extra_handler="v2check")
@@ -712,6 +714,7 @@ main().catch((err) => {{
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.node
 def test_build_eext_precheck_and_deterministic_build_stamp(tmp_path: Path) -> None:
     # 1. --check-only --precheck passes
     chk = subprocess.run(

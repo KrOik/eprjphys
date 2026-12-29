@@ -119,6 +119,7 @@ def demo_analysis(
         yield base, tmp_path, inspected, analysis
 
 
+@pytest.mark.integration
 def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any) -> None:
     _, tmp_path, inspected, _ = demo_analysis
     assert inspected["default_rail"] == "+5V"
@@ -150,6 +151,7 @@ def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any
     assert read_board_bytes(intent_path).decode("utf-8") == demo_intent_text()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
 def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analysis: Any) -> None:
     _, _, _, analysis = demo_analysis
@@ -180,6 +182,7 @@ def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analys
     assert all(p["kind"] != "add_stitching_via" for p in analysis["downgraded"])
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
 def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -> None:
     base, _, inspected, analysis = demo_analysis
@@ -201,6 +204,7 @@ def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -
     assert what_if["after"]["split_crossings_count"] == 15
 
 
+@pytest.mark.integration
 def test_builtin_sample_rejects_unknown_sample_name(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
     with _running_bridge() as base:

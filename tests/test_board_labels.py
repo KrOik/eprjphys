@@ -47,6 +47,7 @@ def test_empty_and_clipped_labels():
     assert query(view="labels", full=True)["rows"][0][0] == text
 
 
+@pytest.mark.integration
 def test_inspect_labels_cli_and_mcp_cursor(tmp_path, capsys, mcp_test_client):
     src = Path(__file__).parent / "fixtures/public/mini_4layer.eprj3"
     project = shutil.copytree(src, tmp_path / "labels.eprj3")

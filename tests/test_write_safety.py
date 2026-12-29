@@ -47,6 +47,7 @@ def _all_catalog_tools():
     return create_mcp_server().runtime.catalog.all_tools
 
 
+@pytest.mark.integration
 def test_all_destructive_non_idempotent_tools_uncertain_on_timeout_and_oserror():
     tools = _all_catalog_tools()
     destructive_non_idem = [
@@ -92,6 +93,7 @@ def test_all_destructive_non_idempotent_tools_uncertain_on_timeout_and_oserror()
             assert unknown_res.structured_content["execution_state"] == "uncertain"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_execute_tool_pipeline_marks_all_destructive_tools_uncertain_on_timeout_and_oserror():
     tools = _all_catalog_tools()
@@ -143,6 +145,7 @@ async def test_execute_tool_pipeline_marks_all_destructive_tools_uncertain_on_ti
         assert c_payload["execution_state"] == "uncertain"
 
 
+@pytest.mark.integration
 def test_read_only_and_idempotent_tools_preserve_retry_safe():
     tools = {t.name: t for t in _all_catalog_tools()}
     read_only_tool = next(t for t in tools.values() if t.meta.annotations.read_only_hint)
@@ -167,6 +170,7 @@ def test_read_only_and_idempotent_tools_preserve_retry_safe():
             assert "execution_state" not in payload
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_pre_execution_validation_and_queue_full_not_uncertain():
     tools = {t.name: t for t in _all_catalog_tools()}
@@ -226,6 +230,7 @@ async def test_pre_execution_validation_and_queue_full_not_uncertain():
     assert "execution_state" not in patch_val_res.structured_content
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "tool_name,payload",
     [
@@ -295,6 +300,7 @@ def test_spilled_write_responses_preserve_receipt_and_retry_instruction(tool_nam
     assert "Read resource_uri before any retry." in envelope.read_instructions
 
 
+@pytest.mark.integration
 def test_spilled_receipts_cover_all_non_read_only_tools_at_512_chars():
     tools = [t for t in _all_catalog_tools() if not t.meta.annotations.read_only_hint]
     assert len(tools) >= 30

@@ -133,6 +133,7 @@ def test_length_then_pad_footprint_then_stack_order_break_remaining_ties():
     assert compute_board_net_layer_profiles(board)["VCC"].primary_layer == TOP
 
 
+@pytest.mark.integration
 def test_heuristic_and_empty_rails_share_the_profile_contract():
     board = _board()
     board.traces = [_trace(BOTTOM, 9)]
@@ -146,6 +147,7 @@ def test_heuristic_and_empty_rails_share_the_profile_contract():
     assert fallback["layer_count"] == 1 and fallback["layer_stats"][0]["trace_area_mm2"] == 9
 
 
+@pytest.mark.integration
 def test_summary_uses_geometry_unless_its_rendered_grid_is_empty():
     board = _board()
     board.traces = [_trace(INNER, 10)]
@@ -178,6 +180,7 @@ def test_summary_uses_geometry_unless_its_rendered_grid_is_empty():
     assert _analysis_primary_layer(entry, "VCC", []) is None
 
 
+@pytest.mark.integration
 def test_legacy_cache_hit_upgrades_the_view_without_mutating_the_cached_solution():
     board = _board()
     board.traces = [_trace(INNER, 10)]
@@ -215,6 +218,7 @@ def test_legacy_cache_hit_upgrades_the_view_without_mutating_the_cached_solution
     assert all(set(hm) == {"layer", "drop_mv"} for hm in old["heatmaps"])
 
 
+@pytest.mark.integration
 def test_real_http_demo_inspect_analyze_cache_and_isolated_worker(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))

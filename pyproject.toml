@@ -114,16 +114,18 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = "-q"
+addopts = "-q --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
-    "unit: fast deterministic unit tests without subprocesses, live HTTP bridges, or private fixtures",
+    "unit: Pure Python unit tests with no browser, Node, MCP/daemon, or private-corpus dependencies.",
     "analytical: fast closed-form, conservation, and physical invariant tests without MCP, HTTP, CLI, or full-board fixtures",
     "numerical: solver numerical accuracy, convergence, cache, and synthetic mesh tests",
-    "integration: CLI, MCP, live HTTP bridge, subprocess, and full-board fixture tests",
+    "integration: Tests exercising MCP sessions, HTTP bridge servers, daemons, CLI, or full-board fixtures.",
     "e2e: end-to-end transport, HTTP bridge, CLI, MCP, or full CI pipeline tests",
+    "node: Tests that spawn Node.js or npm subprocesses.",
+    "browser: Opt-in Playwright/Chromium browser tests (require --run-browser).",
+    "private_corpus: Opt-in tests requiring optional local/private board exports (require --run-private-corpus).",
     "benchmark: wall-clock timing and large-scale performance regression tests",
-    "private_corpus: optional tests requiring local private board exports",
     "ui_contract: extension iframe and JS layout/style contract checks",
 ]
 

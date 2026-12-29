@@ -405,6 +405,7 @@ def test_cursor_pagination_helpers() -> None:
         paginate_sequence(rows, cursor=c1, limit=5, scope="other")
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_router_annotations_lanes_progress_and_zero_stdout(
     capsys: pytest.CaptureFixture[str],
@@ -518,6 +519,7 @@ async def test_router_annotations_lanes_progress_and_zero_stdout(
     assert len(log_file.read_text(encoding="utf-8").splitlines()) == 2
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_artifact_spill_over_24kb_and_mcp_resources_read() -> None:
     log_buf = io.StringIO()
@@ -649,6 +651,7 @@ async def test_artifact_spill_over_24kb_and_mcp_resources_read() -> None:
             await session.read_resource("eprjphys://artifacts/a_does_not_exist")
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_error_boundary_maps_domain_and_routing_errors_to_is_error() -> None:
     log_buf = io.StringIO()
@@ -694,6 +697,7 @@ async def test_error_boundary_maps_domain_and_routing_errors_to_is_error() -> No
         assert ambig_res.structured_content["error_code"] == "TARGET_CLIENT_REQUIRED"  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_pcb_probes_profile_and_enable_unsafe_gate() -> None:
     log_buf = io.StringIO()
@@ -745,6 +749,7 @@ async def test_pcb_probes_profile_and_enable_unsafe_gate() -> None:
         assert ok_res.is_error is False
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_fixed_catalog_never_grows_across_sessions() -> None:
     runtime = McpRuntimeContext(dynamic_toolsets=True, log_stream=io.StringIO())
@@ -774,6 +779,7 @@ async def test_fixed_catalog_never_grows_across_sessions() -> None:
         assert not notifications
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_cached_discovery_dispatch_preserves_permissions_and_target_scheduler() -> None:
     bridge = FakeBridgeServer()
@@ -839,6 +845,7 @@ async def test_cached_discovery_dispatch_preserves_permissions_and_target_schedu
         assert not notifications
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_static_toolset_catalog_rejects_session_mutations() -> None:
     from eprjphys.mcp.routers.kit import router
@@ -866,6 +873,7 @@ async def test_static_toolset_catalog_rejects_session_mutations() -> None:
         assert attempt.structured_content["error_code"] == "INVALID_ARGUMENT"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 @pytest.mark.parametrize("compact", [True, False])
 async def test_macro_steps_resolve_permitted_targets(tmp_path: pathlib.Path, compact) -> None:
@@ -919,6 +927,7 @@ def test_catalog_hash_tracks_live_routing_requirements() -> None:
     assert len({fingerprint(False, ()), fingerprint(True, ()), fingerprint(True, ("rail",))}) == 3
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_kit_tools_query_is_permission_filtered_and_never_enables_tools() -> None:
     from eprjphys.mcp.server import create_mcp_server
@@ -963,6 +972,7 @@ async def test_kit_tools_query_is_permission_filtered_and_never_enables_tools() 
         assert initial == {t.name for t in (await session.list_tools()).tools}
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_large_schema_keeps_the_route_available_without_resources() -> None:
     from eprjphys.mcp.server import create_mcp_server

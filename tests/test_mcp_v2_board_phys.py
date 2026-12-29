@@ -154,6 +154,7 @@ def test_cython_annotations_and_no_legacy_imports() -> None:
     assert callable(run_board_diff)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_all_phys_tools_register_schemas_annotations_and_pcb_probes_profile() -> None:
     assert {t.name for t in board_router.tools} == EXPECTED_BOARD_TOOLS
@@ -213,6 +214,7 @@ async def test_all_phys_tools_register_schemas_annotations_and_pcb_probes_profil
         assert blocked.structured_content["error_code"] == "PROFILE_RESTRICTED"  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
     tmp_path: pathlib.Path,
@@ -459,6 +461,7 @@ async def test_end_to_end_board_ref_flow_pagination_resources_and_probes(
     }.issubset(reported_tools)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_remaining_board_power_signal_studies_and_error_handling() -> None:
     @dataclass
@@ -604,6 +607,7 @@ async def test_remaining_board_power_signal_studies_and_error_handling() -> None
         assert legacy_page_ref.structured_content["error_code"] == "INVALID_ARGUMENT"  # type: ignore[index]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_plugin_layout_native_image_and_numeric_positions():
     import base64
@@ -652,6 +656,7 @@ async def test_plugin_layout_native_image_and_numeric_positions():
             assert result.is_error and len(result.content) == 1
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_sanity_retains_numeric_result_if_preview_unavailable(monkeypatch):
     from eprjphys.mcp import board_image
@@ -667,6 +672,7 @@ async def test_sanity_retains_numeric_result_if_preview_unavailable(monkeypatch)
         assert [block.type for block in result.content] == ["text"]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_board_ampacity_and_layout_audit_mcp_cli_parity(
     tmp_path: pathlib.Path,
@@ -855,6 +861,7 @@ async def test_board_ampacity_and_layout_audit_mcp_cli_parity(
         assert gated.structured_content["gate"]["schema"] == "eprjphys.layout-gate.v1"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_signal_waveform_defaults_no_spectrum_inline_and_preserves_explicit_spectrum() -> (
     None
@@ -962,6 +969,7 @@ async def test_signal_waveform_defaults_no_spectrum_inline_and_preserves_explici
         assert len(art_lane["tdr"]["time_ps"]) == len(baseline_lane["tdr"]["time_ps"])
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_board_summary_preserved_after_hazards_and_signal_coverage() -> None:
     async with open_client_session(_build_server()) as session:

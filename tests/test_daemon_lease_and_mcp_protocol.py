@@ -231,6 +231,7 @@ def test_lease_ttl_eviction_skips_pending_and_uncertain_peers() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_daemon_validate_loopback_and_stop_request_guard() -> None:
     assert validate_loopback_endpoint("127.0.0.1", 49620) == ("127.0.0.1", 49620)
     with pytest.raises(ValueError):
@@ -273,6 +274,7 @@ def test_daemon_validate_loopback_and_stop_request_guard() -> None:
     assert code == 200 and body["ok"] is True and body["stopping"] is True
 
 
+@pytest.mark.integration
 def test_daemon_status_stop_and_foreign_port_loopback() -> None:
     # 1. Unused port -> offline
     free_port = _pick_free_loopback_port()
@@ -383,6 +385,7 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
         daemon_srv.server_close()
 
 
+@pytest.mark.integration
 def test_ensure_daemon_coalesces_concurrent_spawns() -> None:
     port = _pick_free_loopback_port()
     spawn_calls = 0
@@ -436,6 +439,7 @@ def test_ensure_daemon_coalesces_concurrent_spawns() -> None:
             srv.server_close()
 
 
+@pytest.mark.integration
 def test_daemon_fast_unbound_status_and_transient_timeout_tolerance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -516,6 +520,7 @@ def test_daemon_fast_unbound_status_and_transient_timeout_tolerance(
     assert exc_foreign.value.http_status == 404
 
 
+@pytest.mark.integration
 def test_daemon_real_start_stop_and_streamable_http_session_lifecycle(tmp_path: Path) -> None:
     port = _pick_free_loopback_port()
     cfg = DaemonConfig(
@@ -678,6 +683,7 @@ def test_handle_store_lifecycle_expiry_and_conflict() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_toolset_catalog_unsafe_gating_and_pydantic_validation() -> None:
     std_client = McpSyncTestClient(enable_unsafe=False)
     std_tools = {t.name: t for t in std_client.list_tools()}

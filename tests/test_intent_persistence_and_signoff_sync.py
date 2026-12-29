@@ -227,6 +227,7 @@ def test_regulator_kind_normalization_and_device_2r_round_trip() -> None:
     assert reloaded_dev.tj_max_c == pytest.approx(125.0)
 
 
+@pytest.mark.integration
 def test_intent_auto_persistence_2r_preservation_and_session_carry_forward(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -353,6 +354,7 @@ def test_intent_auto_persistence_2r_preservation_and_session_carry_forward(
         )
 
 
+@pytest.mark.integration
 def test_s3_signoff_and_s2_diff_reflect_edited_intent(tmp_path: Path) -> None:
     repo_dir = tmp_path / "sync_repo"
     repo_dir.mkdir()

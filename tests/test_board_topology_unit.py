@@ -341,6 +341,7 @@ def test_sparse_live_power_pin_recovery_and_zero_ohm_feed():
     assert not any(p.pin_name for c in stale.components if c.designator == "U4" for p in c.pins)
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 def test_topology_canvas_layout():
     node = shutil.which("node")
@@ -395,6 +396,7 @@ for (const vertical of [false,true]) {
     )
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 def test_topology_styles_are_isolated_from_solver_rules_and_presets():
     node = shutil.which("node")
@@ -482,6 +484,7 @@ assert.deepEqual(s.selected(bad).lines.clock,s.standard.lines.clock);
     )
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 def test_canvas_selected_label_follows_pin_pairs_not_layout_side():
     if not (node := shutil.which("node")):
@@ -556,6 +559,7 @@ class _TopologyUiContractParser(HTMLParser):
             self.scripts.append(data)
 
 
+@pytest.mark.node
 @pytest.mark.ui_contract
 def test_iframe_graph_assembly():
     index_html = ROOT / "jlc-extension/iframe/index.html"

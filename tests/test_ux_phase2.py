@@ -153,6 +153,7 @@ def _sample_report_data(
     )
 
 
+@pytest.mark.node
 def test_html_report_before_after_phase2_metrics_and_determinism(tmp_path: Path) -> None:
     out_html = tmp_path / "comparison_report.html"
     html_a = render_interactive_html_report(
@@ -303,6 +304,7 @@ def test_iframe_phase2_ui_elements_and_bridge_contract() -> None:
     assert "showCanvasPatchTooltip" in html_text
 
 
+@pytest.mark.node
 def test_extension_js_syntax_and_eext_packaging(tmp_path: Path) -> None:
     if not shutil.which("node"):
         pytest.skip("node binary not installed")

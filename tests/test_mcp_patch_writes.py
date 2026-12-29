@@ -18,6 +18,7 @@ from eprjphys.services.output_paths import staged_output
 DEMO = Path(__file__).resolve().parents[1] / "src/eprjphys/demo/eprjphys_demo.epro2"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_dynamic_patch_previews_do_not_enable_native_writers():
     from conftest import open_mcp_session

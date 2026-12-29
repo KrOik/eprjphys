@@ -25,6 +25,7 @@ def _find_chrome() -> str | None:
     return shutil.which("google-chrome") or shutil.which("chromium")
 
 
+@pytest.mark.node
 def test_eds_form_field_and_table_control_contract() -> None:
     """EDS.FormField and EDS.TableControl require explicit labels and emit valid H44/ARIA markup."""
     node = shutil.which("node")
@@ -209,6 +210,7 @@ def test_ws_physics_html_controls_have_programmatic_labels() -> None:
     assert not unlabeled, f"Unlabeled controls in ws_physics.html: {unlabeled}"
 
 
+@pytest.mark.browser
 def test_rules_modal_and_workbench_controls_in_real_browser() -> None:
     """Every visible input/select/textarea in Design Rules modal and workbench panels has a name."""
     chrome = _find_chrome()

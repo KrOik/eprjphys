@@ -234,6 +234,7 @@ def test_declared_pad_distances_and_body_limits_require_physical_geometry():
     assert service["metrics"]["distance_mm"] == pytest.approx(2)
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_path, capsys, action):
     client = McpSyncTestClient()
@@ -270,6 +271,7 @@ def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_pa
     assert _rpc(client, "board_inspect", board_ref=ref)[0]["error_code"] == "HANDLE_CONFLICT"
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_demo_device_footprints_are_included_in_gate_counts(action):
     client = McpSyncTestClient()
@@ -278,6 +280,7 @@ def test_demo_device_footprints_are_included_in_gate_counts(action):
     assert result.get("unresolved_pad_count", 0) == 0
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypatch, action):
     assemble = jlc_eprj3._assemble_board

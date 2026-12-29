@@ -30,6 +30,8 @@ from eprjphys.server.daemon import stop as daemon_stop
 from eprjphys.server.http_bridge import ALLOWED_ORIGINS_ENV, BridgeServer
 from eprjphys.server.ota import OtaBundleStore
 
+pytestmark = pytest.mark.integration
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path

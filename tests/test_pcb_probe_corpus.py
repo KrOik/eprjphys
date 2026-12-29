@@ -19,6 +19,8 @@ from eprjphys.mcp import project_cache
 from eprjphys.solvers.pad_probes import label
 from eprjphys.solvers.padcheck_2d import trace_polygon, via_copper_polygon
 
+pytestmark = [pytest.mark.integration, pytest.mark.private_corpus]
+
 _CLIENT = McpSyncTestClient(profile="pcb-probes")
 
 

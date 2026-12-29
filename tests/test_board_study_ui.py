@@ -11,6 +11,8 @@ from eprjphys.adapters import load_board
 from eprjphys.core.intent import load_power_intent
 from eprjphys.solvers.board_studies import run_study
 
+pytestmark = pytest.mark.node
+
 ROOT = Path(__file__).parents[1]
 JS = ROOT / "jlc-extension" / "iframe" / "src" / "js"
 

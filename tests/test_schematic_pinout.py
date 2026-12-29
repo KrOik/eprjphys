@@ -560,6 +560,7 @@ def test_cli_board_pinout_json_csv_and_export(
     assert "I2C1_SDA" in csv_out.read_text(encoding="utf-8")
 
 
+@pytest.mark.integration
 def test_mcp_eprjphys_board_pinout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
     archive_path = tmp_path / "mcp_board.epro2"
@@ -589,6 +590,7 @@ def test_mcp_eprjphys_board_pinout(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_http_bridge_scene_pinout_and_async_ci(tmp_path: Path) -> None:
     demo_bytes = demo_board_bytes()
     synth_bytes = _build_synthetic_epro2_bytes()

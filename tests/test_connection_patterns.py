@@ -215,6 +215,7 @@ def test_reject_invalid_bindings(bypass, bad):
         bind_pattern(bypass, recipe)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_public_board_preview_to_new_copy_and_dynamic_mcp(tmp_path, capsys):
     demo = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
