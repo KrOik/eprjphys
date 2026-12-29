@@ -464,6 +464,8 @@ def test_pdn_four_port_blocks_process_vs_serial(budget, monkeypatch):
 def test_parallel_telemetry_no_input_names_and_opt_out(monkeypatch, budget):
     for name in ("DO_NOT_TRACK", "EPRJPHYS_TELEMETRY", "EPRJPHYS_TELEMETRY_ENDPOINT"):
         monkeypatch.delenv(name, raising=False)
+    reset_default_tracker()
+    get_telemetry_tracker().set_privacy(enabled=True)
     executor = ParallelSweepExecutor(max_workers=2, thread_threshold=1)
     executor.map(len, ["secret_board_name", "secret_net"], work_size=5)
     tracker = get_telemetry_tracker()
