@@ -1,4 +1,3 @@
-/* global KeyboardEvent */
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, test } from 'vitest';
 

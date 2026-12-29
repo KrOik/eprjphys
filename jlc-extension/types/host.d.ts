@@ -348,6 +348,12 @@ interface EprjWorkbenches {
 }
 
 // Shared panel helpers injected into the iframe at bundle time.
+declare const BUILT_IN_METRIC_CATALOG: {
+  metrics?: Record<string, any>[];
+  rules?: Record<string, any>[];
+  stages?: Record<string, any>[];
+  aliases?: Record<string, string>;
+} | undefined;
 declare const PANEL_COLLAPSE_MIN_PX: 80;
 declare function localPanelFrame(): HTMLIFrameElement | null;
 declare function isElementVisuallyCollapsed(hostWin: Window, frame: HTMLIFrameElement | null): boolean;

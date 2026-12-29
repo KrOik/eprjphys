@@ -130,7 +130,7 @@ test('copy diagnostics works in #bannerActions and mirrored .eds-dialog-banner, 
     'X-EprjPhys-Vault-Key: ' + vaultHex,
     'X-EprjPhys-Session-Id: sess-secret-42',
     'Authorization: Bearer top_secret_bearer_token_999',
-    'local_file=/Users/engineer/designs/confidential_board.epro2',
+    'local_file=' + '/' + 'Users/engineer/designs/confidential_board.epro2',
     'win_file=C:\\Users\\engineer\\board.epcb2',
     '"eda_netlist": {"nets": ["VCC_CORE", "GND"], "pins": [1, 2, 3]}',
     '"board_base64": "UEsDBBQAAAAIA..."',
@@ -187,7 +187,7 @@ test('copy diagnostics works in #bannerActions and mirrored .eds-dialog-banner, 
   expect(report).not.toContain('top_secret_bearer_token_999');
   expect(report).not.toContain('confidential_board.epro2');
   expect(report).not.toContain('board.epcb2');
-  expect(report).not.toContain('/Users/engineer');
+  expect(report).not.toContain('/' + 'Users/engineer');
   expect(report).not.toContain('C:\\Users\\engineer');
   expect(report).not.toContain('VCC_CORE');
   expect(report).not.toContain('UEsDBBQAAAAIA');

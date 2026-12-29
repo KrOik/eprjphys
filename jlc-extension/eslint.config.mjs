@@ -14,8 +14,10 @@ const nodeGlobals = [
 ];
 
 const domTestGlobals = [
-  'DOMParser', 'Element', 'Event', 'HTMLAnchorElement', 'HTMLElement',
-  'MutationObserver', 'Node', 'document', 'localStorage', 'sessionStorage', 'window',
+  'DOMParser', 'Element', 'Event', 'FocusEvent', 'HTMLAnchorElement',
+  'HTMLCanvasElement', 'HTMLElement', 'HTMLInputElement', 'KeyboardEvent',
+  'MouseEvent', 'MutationObserver', 'Node', 'document', 'localStorage',
+  'performance', 'sessionStorage', 'window',
 ];
 
 export default [

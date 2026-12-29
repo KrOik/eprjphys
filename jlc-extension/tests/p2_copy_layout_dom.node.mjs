@@ -11,8 +11,15 @@ function setup() {
   const { window } = new JSDOM('<header></header><main></main><div id="stitchDrawer"></div>', { url:'http://localhost/' });
   const { document } = window;
   const Router = { register(k,m) { this[k]=m; }, refreshActive() {} };
+  const BUILT_IN_METRIC_CATALOG = {
+    metrics: {
+      electrical_errors: { key: 'electrical_errors', label_zh: '电气检查错误' },
+      drc_errors: { key: 'drc_errors', label_zh: '设计规则检查错误' },
+      worst_temp_rise_c: { key: 'worst_temp_rise_c', label_zh: '最大温升 ΔT' },
+    },
+  };
   const env = vm.createContext({window, document, Router, console, URL, URLSearchParams, AbortController,
-    setTimeout, clearTimeout, vcsFormatShortTime:String});
+    setTimeout, clearTimeout, vcsFormatShortTime:String, BUILT_IN_METRIC_CATALOG});
   for (const file of ['core_state','store','components','physics_patching','ws_versions','ws_analytics']) {
     vm.runInContext(read('js/'+file+'.js'),env,{filename:file});
   }
