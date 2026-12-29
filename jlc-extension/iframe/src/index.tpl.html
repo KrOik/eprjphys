@@ -80,6 +80,7 @@
 
   function createWidgetsModule() {
 @@include js/components.js
+@@include js/dialog_focus.js
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
@@ -102,7 +103,9 @@
       syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
       confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
       copyTextToClipboard, prepareWatermarkedDownload,
-      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
+      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+      truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -117,7 +120,9 @@
     syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
     confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
     copyTextToClipboard, prepareWatermarkedDownload,
-    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
+    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+    truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -135,11 +140,11 @@
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+      vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
-      resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
+      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
     };
   }
   const {
@@ -147,11 +152,11 @@
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+    vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
-    resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
+    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -294,7 +299,7 @@
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
       updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
+      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
       fmtSignedPct, mountBoardStudies, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
       evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
@@ -311,7 +316,7 @@
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
     updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
+    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
     fmtSignedPct, mountBoardStudies, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
     evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy

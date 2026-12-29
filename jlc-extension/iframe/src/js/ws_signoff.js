@@ -124,6 +124,7 @@
       lastReportRef: null,
       inspectorView: null,
       inspectorFingerprint: null,
+      exportBusy: false,
       collision3dBusy: false,
       collision3dResult: null,
       collision3dError: null,
@@ -464,6 +465,7 @@
         bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
         showBanner: typeof showBanner === 'function' ? showBanner : () => {},
         showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+        normalizeError: typeof normalizeError === 'function' ? normalizeError : null,
         formatLayerDisplay: typeof formatLayerDisplay === 'function' ? formatLayerDisplay : String,
         stripStandardCitations: typeof stripStandardCitations === 'function' ? stripStandardCitations : null,
         hasEda: typeof hasEda === 'function' ? hasEda : () => false,
@@ -826,23 +828,57 @@
       return Math.round(n) + ' ms';
     }
 
-    async function exportSignoffReport() {
-      if (!await confirmSignoffExport()) return;
-      const rep = completedSignoffReport();
-      if (!rep) {
-        showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
+    const SIGNOFF_EXPORT_GUARD_KEY = 'signoff.export';
+
+    async function runSignoffExport(task, errorPrefix) {
+      if (ui.exportBusy) return;
+      const onBusyChange = (busy) => {
+        ui.exportBusy = busy;
+        Router.updateToolbar();
+      };
+      const onError = (err) => {
+        if (typeof showErrorBanner === 'function') {
+          showErrorBanner(err, errorPrefix || '导出签核产物失败');
+        } else if (typeof showBanner === 'function') {
+          showBanner((errorPrefix || '导出签核产物失败') + '：' + (err && err.message ? err.message : String(err)), 'err');
+        }
+      };
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
+        await EDS.runAsyncAction(SIGNOFF_EXPORT_GUARD_KEY, task, {
+          onBusyChange,
+          onError,
+        });
         return;
       }
-      const em = state.vcs.ciEmitters || {};
-      const boardBase = vcsNormalizeBase(rep.board || state.vcs.boardPath || 'board').replace(/\.[^.]+$/, '') || 'board';
-      const target = rep.target || state.vcs.ciTarget || 'signoff';
-      if (em.pr_comment_md) {
-        downloadTextBlob(em.pr_comment_md, 'eprjphys-signoff-' + boardBase + '-' + target + '.md', 'text/markdown;charset=utf-8');
-        showBanner('已导出签核报告（Markdown 汇总）。', 'ok');
-      } else {
-        downloadTextBlob(JSON.stringify(rep, null, 2), 'eprjphys-signoff-' + boardBase + '-' + target + '.json', 'application/json;charset=utf-8');
-        showBanner('已导出签核报告（JSON）。', 'ok');
+      onBusyChange(true);
+      try {
+        await task();
+      } catch (err) {
+        onError(err);
+      } finally {
+        onBusyChange(false);
       }
+    }
+
+    async function exportSignoffReport() {
+      return runSignoffExport(async () => {
+        if (!await confirmSignoffExport()) return;
+        const rep = completedSignoffReport();
+        if (!rep) {
+          showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
+          return;
+        }
+        const em = state.vcs.ciEmitters || {};
+        const boardBase = vcsNormalizeBase(rep.board || state.vcs.boardPath || 'board').replace(/\.[^.]+$/, '') || 'board';
+        const target = rep.target || state.vcs.ciTarget || 'signoff';
+        if (em.pr_comment_md) {
+          downloadTextBlob(em.pr_comment_md, 'eprjphys-signoff-' + boardBase + '-' + target + '.md', 'text/markdown;charset=utf-8');
+          showBanner('已导出签核报告（Markdown 汇总）。', 'ok');
+        } else {
+          downloadTextBlob(JSON.stringify(rep, null, 2), 'eprjphys-signoff-' + boardBase + '-' + target + '.json', 'application/json;charset=utf-8');
+          showBanner('已导出签核报告（JSON）。', 'ok');
+        }
+      }, '导出签核报告失败');
     }
 
     function focusFirstBlocker(panel) {
@@ -1334,6 +1370,11 @@
         '</span>';
       }).join('');
 
+      const activeJobId = (state.vcs && state.vcs.ciJobId) ? String(state.vcs.ciJobId) : '';
+      const cancelBtnHtml = '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci="' + escapeHtml(activeJobId) + '"' +
+        (activeJobId ? '' : ' disabled') +
+        ' title="取消当前正在运行的签核任务">取消签核</button>';
+
       return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
         '<div class="so-progress-head">' +
           '<div class="so-progress-title">' +
@@ -1342,7 +1383,7 @@
           '</div>' +
           '<div class="so-progress-actions">' +
             '<span class="so-progress-pct mono" id="soProgressPct">' + done + '/' + total + ' · ' + pct + '%</span>' +
-            '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci>取消</button>' +
+            cancelBtnHtml +
           '</div>' +
         '</div>' +
         '<div class="so-progress-track" id="soProgressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
@@ -1354,6 +1395,44 @@
         '</div>' +
         (stepsHtml ? '<div class="so-progress-stages">' + stepsHtml + '</div>' : '') +
       '</section>';
+    }
+
+    function bindLiveCancelButton(panel) {
+      const btnCancel = panel.querySelector('#btnSoCancelCi');
+      if (!btnCancel) return;
+      btnCancel.addEventListener('click', async () => {
+        const jid = (state.vcs && state.vcs.ciJobId) || btnCancel.getAttribute('data-so-cancel-ci') || '';
+        if (!jid) return;
+        btnCancel.disabled = true;
+        btnCancel.textContent = '正在取消…';
+        if (typeof vcsCancelCiPipeline === 'function') {
+          await vcsCancelCiPipeline();
+        } else if (typeof bridgeRequest === 'function') {
+          try {
+            await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
+          } catch (_cancelErr) { /* ignore */ }
+        }
+      });
+    }
+
+    function canonicalStageName(stageOrId) {
+      const rawName = (stageOrId && typeof stageOrId === 'object')
+        ? String(stageOrId.name || stageOrId.id || '').trim()
+        : String(stageOrId || '').trim();
+      if (!rawName) return '';
+      const stripped = rawName.includes(':') ? rawName.split(':').slice(1).join(':') : rawName;
+      const valid = ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc', 'netcheck'];
+      if (valid.includes(stripped)) return stripped;
+      const byCode = {
+        S0: 'integrity',
+        S1: 'bom_netlist',
+        S2: 'semantic_diff',
+        S3: 'physics',
+        S4: 'constraints',
+        S5: 'native_drc',
+        S6: 'netcheck',
+      };
+      return byCode[rawName.toUpperCase()] || '';
     }
 
     const PIPELINE_FLOW_STEPS = [
@@ -1381,15 +1460,15 @@
         return { ...step, optional: !required.some(id => [name, code, code + ':' + name].includes(id)) };
       }).filter(Boolean);
       const nodesHtml = steps.map((step, idx) =>
-        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
+        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '" role="listitem">' +
           '<div class="so-flow-node-top">' +
             '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
             '<span class="so-flow-opt">' + (step.optional ? '可选' : '必选') + '</span>' +
           '</div>' +
           '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
           '<div class="so-flow-desc">' + escapeHtml(step.desc) + '</div>' +
-        '</div>' +
-        (idx < steps.length - 1 ? arrowSvg : '')
+          (idx < steps.length - 1 ? arrowSvg : '') +
+        '</div>'
       ).join('');
 
       const cardHtml = '<div class="so-guide-card">' +
@@ -1599,10 +1678,15 @@
         }
       }
 
+      const stageKey = canonicalStageName(stage);
+      const canRerunStage = Boolean(stageKey) && !(state.vcs && state.vcs.ciBusy);
       const actionsHtml = EDS.InspectorSection('阶段操作',
         '<div class="eds-ins-actions">' +
           (!executed && isS6Netcheck
             ? '<button type="button" class="btn btn-xs btn-primary" data-so-rerun-s6' + (state.vcs && state.vcs.ciBusy ? ' disabled' : '') + '>重新读取原理图并复检</button>'
+            : '') +
+          (stageKey
+            ? '<button type="button" class="btn btn-xs' + (executed || !isS6Netcheck ? ' btn-primary' : '') + '" id="btnInsSoRerunStage" data-so-rerun-stage="' + escapeHtml(stageKey) + '"' + (!canRerunStage ? ' disabled' : '') + '>仅复检此阶段</button>'
             : '') +
           '<button type="button" class="btn btn-xs" id="btnInsSoFilterStage">' +
             (ui.stageFilter === sid ? '显示全部阶段发现' : '仅筛选此阶段发现') +
@@ -2482,11 +2566,32 @@
     });
 
     if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
-      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], () => {
+      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], (ev) => {
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-        if (hasBoard && completedSignoffReport() && !state.vcs.ciBusy) {
-          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
+        const rep = completedSignoffReport();
+        if (hasBoard && rep && !state.vcs.ciBusy) {
+          const target = state.vcs.ciTarget || 'pr-fast';
+          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+          const hasManifest = domains.includes('manifest');
+          const stages = [];
+          if (!hasManifest && domains.length > 0) {
+            if (domains.includes('design_rules') || domains.includes('layout_limits')) {
+              stages.push('constraints');
+            }
+            if (domains.includes('power_intent')) {
+              stages.push('physics');
+            }
+          }
+          const baseJobId = (!state.boardDirty && state.vcs.ciLastJobId && (!rep.target || rep.target === target))
+            ? state.vcs.ciLastJobId
+            : undefined;
+          const runOpts = { target };
+          if (stages.length > 0 && baseJobId) {
+            runOpts.stages = stages;
+            runOpts.baseJobId = baseJobId;
+          }
+          vcsRunCiPipeline(runOpts);
         } else if (Router.current() === 'signoff') {
           Router.refreshActive();
         }
@@ -2558,6 +2663,8 @@
         return {
           label: '导出签核报告',
           title: '下载本次签核的 Markdown / JSON 报告',
+          busy: Boolean(ui.exportBusy),
+          busyLabel: '导出中…',
           onClick: exportSignoffReport,
         };
       },
@@ -2583,6 +2690,9 @@
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
 
+        const exportDisabledAttr = (!hasEmitters || state.boardDirty || ui.exportBusy) ? ' disabled' : '';
+        const exportAriaBusyAttr = ui.exportBusy ? ' aria-busy="true"' : '';
+
         slotEl.innerHTML =
           '<select id="soTargetSelect" class="so-target-select" aria-label="检查方案"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
             targetOptsHtml +
@@ -2596,9 +2706,9 @@
             '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
             '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu">' +
               '<div class="so-menu-heading">签核产物</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
               '<div class="so-menu-sep"></div>' +
               '<div class="so-menu-heading">流水线模板</div>' +
               '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
@@ -2657,37 +2767,43 @@
         };
         const btnCopyPr = slotEl.querySelector('#btnSoCopyPrMd');
         if (btnCopyPr) {
-          btnCopyPr.addEventListener('click', async () => {
+          btnCopyPr.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
-            if (!md) return;
-            const ok = await copyTextToClipboard(md);
-            showBanner(ok ? '已复制 PR 评审汇总（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
+              if (!md) return;
+              const ok = await copyTextToClipboard(md);
+              showBanner(ok ? '已复制 PR 评审汇总（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
+            }, '复制 PR 评审汇总失败');
           });
         }
         const btnSarif = slotEl.querySelector('#btnSoDlSarif');
         if (btnSarif) {
-          btnSarif.addEventListener('click', async () => {
+          btnSarif.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
-            if (s) {
-              downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
-              showBanner('已下载 SARIF 2.1.0 报告（eprjphys-ci.sarif.json）。', 'ok');
-            }
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
+              if (s) {
+                downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
+                showBanner('已下载 SARIF 2.1.0 报告（eprjphys-ci.sarif.json）。', 'ok');
+              }
+            }, '下载 SARIF 报告失败');
           });
         }
         const btnJunit = slotEl.querySelector('#btnSoDlJunit');
         if (btnJunit) {
-          btnJunit.addEventListener('click', async () => {
+          btnJunit.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
-            if (x) {
-              downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');
-              showBanner('已下载 JUnit XML 测试报告（eprjphys-ci.junit.xml）。', 'ok');
-            }
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
+              if (x) {
+                downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');
+                showBanner('已下载 JUnit XML 测试报告（eprjphys-ci.junit.xml）。', 'ok');
+              }
+            }, '下载 JUnit XML 报告失败');
           });
         }
         const btnGenTpl = slotEl.querySelector('#btnSoGenTpl');
@@ -2723,7 +2839,7 @@
           liveState.target = state.vcs.ciTarget || 'pr-fast';
           liveState.stageFilter = ui.stageFilter || null;
           panel.innerHTML = renderLoadingState();
-          bindLiveCancel();
+          bindLiveCancelButton(panel);
           return;
         }
         if (!rep) {
@@ -2732,15 +2848,15 @@
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
-              title: hasBoard ? '尚未运行当前方案' : '请先连接工程与板文件',
+              title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',
               description: hasBoard
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
                   : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
-                : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
+                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
-                : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
+                : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
             }) +
             renderPipelineGuideCard(panel) +
             renderGeometryGates() +
@@ -2748,6 +2864,9 @@
             renderTemplatesDrawer() +
           '</div>';
 
+          if (typeof EDS.bindBoardLoadActions === 'function') {
+            EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
+          }
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
@@ -2866,7 +2985,9 @@
           liveState.findingsMode = totalFiltered === 0 ? 'filtered-empty' : 'list';
         }
 
-        if (!rep._live) {
+        if (rep._live) {
+          bindLiveCancelButton(panel);
+        } else {
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
         }
@@ -3000,6 +3121,25 @@
         const btnRev = body.querySelector('#btnInsSoOpenReview');
         if (btnRev) {
           btnRev.addEventListener('click', () => Router.navigate('review'));
+        }
+        const btnRerunStage = body.querySelector('[data-so-rerun-stage]');
+        if (btnRerunStage) {
+          btnRerunStage.addEventListener('click', () => {
+            const stageName = btnRerunStage.getAttribute('data-so-rerun-stage');
+            if (!stageName || (state.vcs && state.vcs.ciBusy)) return;
+            const rep = currentSignoffReport();
+            if (stageName === 'netcheck') {
+              rerunS6WithSchematicRefresh(rep);
+              return;
+            }
+            const target = (rep && rep.target) || (state.vcs && state.vcs.ciTarget) || 'pr-fast';
+            const baseJobId = (!state.boardDirty && state.vcs && state.vcs.ciLastJobId && (!rep || !rep.target || rep.target === target))
+              ? state.vcs.ciLastJobId
+              : undefined;
+            const runOpts = { target, stages: [stageName], triggerSource: 'manual' };
+            if (baseJobId) runOpts.baseJobId = baseJobId;
+            vcsRunCiPipeline(runOpts);
+          });
         }
         const s6RerunBtns = body.querySelectorAll('[data-so-rerun-s6]');
         if (s6RerunBtns && s6RerunBtns.length > 0) {

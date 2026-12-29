@@ -73,7 +73,7 @@
           <canvas id="silkMarkCanvas" aria-hidden="true"></canvas>
           <div id="silkBoardHint" class="silk-board-hint">拖拽移动 · 四角缩放 · 顶部手柄旋转（Shift 15° 对齐）· 滚轮缩放</div>
         </div>
-        <div class="silk-stage-inner" id="silkPreviewHost" aria-label="丝印矢量预览"></div>
+        <div class="silk-stage-inner" id="silkPreviewHost" role="region" aria-label="丝印矢量预览"></div>
         <div class="silk-custom-preview" id="silkCustomPreviewWrap" hidden>
           <canvas id="silkCustomCanvas" aria-label="单色丝印图片预览" hidden></canvas>
           <div id="silkDropzone" class="silk-dropzone" role="region" aria-label="上传本地图片">
@@ -342,7 +342,7 @@
   </div>
 
   <!-- External Compliance Link Notice Modal -->
-  <div class="silk-modal-backdrop" id="silkExtLinkModal" role="dialog" aria-modal="true" aria-labelledby="silkExtLinkTitle" hidden>
+  <dialog class="eds-dialog silk-modal-backdrop" id="silkExtLinkModal" aria-labelledby="silkExtLinkTitle" hidden>
     <div class="silk-modal">
       <div class="silk-modal-head">
         <h3 id="silkExtLinkTitle">外部链接提示</h3>
@@ -368,5 +368,5 @@
         <button type="button" class="btn btn-primary" id="btnSilkExtConfirm">确认前往外部网站</button>
       </div>
     </div>
-  </div>
+  </dialog>
 </section>

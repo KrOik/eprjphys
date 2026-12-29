@@ -2,6 +2,7 @@
 
 import contextlib
 import contextvars
+import re
 import threading
 import time
 import uuid
@@ -9,6 +10,7 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from eprjphys.core.payload import sanitize_error_text
 from eprjphys.core.performance_mode import (
     DEFAULT_UI_RAM_HEADROOM_MB,
     active_solve_count,
@@ -33,6 +35,51 @@ current_scheduler_job_id: contextvars.ContextVar[str | None] = contextvars.Conte
 
 class JobRejectedError(RuntimeError):
     pass
+
+
+_JOB_ERROR_SECRET_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:x-eprjphys-vault-key|x-eprjphys-session-id|x-eprjphys-control|authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;\"']+"
+    r"|\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|\b(?:vault_key|session_id|session_token|access_token|api_key|password|secret)\s*[:=]\s*[^\s,;\"']+"
+    r"|\b[a-f0-9]{64}\b"
+    r")"
+)
+_JOB_ERROR_PCB_FILE_RE = re.compile(r"[^\s'\"`<>|]+\.(?:epro2|epcb2|eprj3)\b", re.IGNORECASE)
+_MAX_JOB_ERROR_CODE_CHARS = 64
+_MAX_JOB_ERROR_SUMMARY_CHARS = 200
+
+
+def _sanitize_job_error_summary(raw: str) -> str:
+    text = sanitize_error_text(raw, max_chars=_MAX_JOB_ERROR_SUMMARY_CHARS)
+    text = _JOB_ERROR_SECRET_RE.sub("[REDACTED]", text)
+    text = _JOB_ERROR_PCB_FILE_RE.sub("<board-file>", text)
+    return " ".join(text.split())
+
+
+def _extract_sanitized_job_error(state: str, error: BaseException | None) -> tuple[str, str]:
+    raw_code = getattr(error, "error_code", None) if error is not None else None
+    if isinstance(raw_code, str) and raw_code.strip():
+        code = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_code.strip())[:_MAX_JOB_ERROR_CODE_CHARS]
+    elif state == "TIMED_OUT":
+        code = "TIMED_OUT"
+    elif error is not None:
+        code = type(error).__name__[:_MAX_JOB_ERROR_CODE_CHARS]
+    else:
+        code = "JOB_FAILED"
+
+    raw_msg = ""
+    if error is not None:
+        user_msg = getattr(error, "user_message", None)
+        raw_msg = user_msg if isinstance(user_msg, str) and user_msg.strip() else str(error)
+
+    if state == "TIMED_OUT" and (not raw_msg.strip() or raw_msg.strip().upper() == "TIMED_OUT"):
+        summary = "计算超时，已自动终止"
+    else:
+        summary = _sanitize_job_error_summary(raw_msg) if raw_msg.strip() else (
+            "计算超时，已自动终止" if state == "TIMED_OUT" else "任务执行失败"
+        )
+    return code, summary
 
 
 def _solve_policy(label: str, lane: str, payload: Mapping[str, object]) -> tuple[str, str]:
@@ -126,7 +173,7 @@ class Job:
             and self.lane != "write"
             and (stuck_cancel or stuck_deadline)
         )
-        return dict(
+        data: dict[str, object] = dict(
             id=self.id,
             label=self.label,
             lane=self.lane,
@@ -141,6 +188,11 @@ class Job:
             mine=bool(self.subscribers[owner]),
             subscribers=sum(self.subscribers.values()),
         )
+        if self.state in {"FAILED", "TIMED_OUT"}:
+            error_code, error_summary = _extract_sanitized_job_error(self.state, self.error)
+            data["error_code"] = error_code
+            data["error_summary"] = error_summary
+        return data
 
 
 class Scheduler:
@@ -174,9 +226,23 @@ class Scheduler:
         self.waiting = []
         self.active = {}
         self.recent = deque(maxlen=12)
+        self._recent_owners: deque[frozenset[str]] = deque(maxlen=12)
         self.turns = {}
         self.streak = 0
         self._early_cancels: OrderedDict[tuple[str, str, str], float] = OrderedDict()
+
+    def _record_recent_locked(self, job: Job) -> None:
+        self.recent.appendleft(
+            job.summary(
+                "",
+                cancel_grace_s=self.cancel_reclaim_grace_s,
+                stuck_grace_s=self.stuck_reclaim_grace_s,
+            )
+        )
+        owners = {k for k, count in job.subscribers.items() if count > 0}
+        if job.client:
+            owners.add(job.client)
+        self._recent_owners.appendleft(frozenset(owners))
 
     def _limits(self) -> tuple[int, int, int]:
         """Called under cv. Shrinking only affects new admissions, never running work."""
@@ -260,13 +326,7 @@ class Scheduler:
                 if job.error is None:
                     job.error = JobRejectedError(job.state)
                 self.active.pop(job_id, None)
-                self.recent.appendleft(
-                    job.summary(
-                        "",
-                        cancel_grace_s=self.cancel_reclaim_grace_s,
-                        stuck_grace_s=self.stuck_reclaim_grace_s,
-                    )
-                )
+                self._record_recent_locked(job)
                 reclaimed_jobs.append(job)
                 expired += 1
         if expired:
@@ -300,6 +360,15 @@ class Scheduler:
         with self.cv:
             c_grace = self.cancel_reclaim_grace_s
             s_grace = self.stuck_reclaim_grace_s
+            recent_entries = list(self.recent)
+            recent_owners = list(self._recent_owners)
+            recent = [
+                {
+                    **entry,
+                    "mine": bool(owner and i < len(recent_owners) and owner in recent_owners[i]),
+                }
+                for i, entry in enumerate(recent_entries)
+            ]
             return dict(
                 queued=len(self.waiting),
                 running=len(self.active),
@@ -311,7 +380,7 @@ class Scheduler:
                     j.summary(owner, i + 1, cancel_grace_s=c_grace, stuck_grace_s=s_grace)
                     for i, j in enumerate(self.waiting)
                 ],
-                recent=list(self.recent),
+                recent=recent,
             )
 
     def cancel(self, owner, job_id=None, *, force=False, check_vault=True):
@@ -547,13 +616,7 @@ class Scheduler:
             if job.cancelled.is_set() or time.monotonic() >= deadline:
                 job.state = "CANCELLED" if job.cancelled.is_set() else "TIMED_OUT"
                 job.error = JobRejectedError(job.state)
-                self.recent.appendleft(
-                    job.summary(
-                        "",
-                        cancel_grace_s=self.cancel_reclaim_grace_s,
-                        stuck_grace_s=self.stuck_reclaim_grace_s,
-                    )
-                )
+                self._record_recent_locked(job)
                 self.cv.notify_all()
                 raise job.error
             self.active[job.id] = job
@@ -610,13 +673,7 @@ class Scheduler:
                         job.state = "CANCELLED"
                         if job.error is None:
                             job.error = JobRejectedError("CANCELLED")
-                    self.recent.appendleft(
-                        job.summary(
-                            "",
-                            cancel_grace_s=self.cancel_reclaim_grace_s,
-                            stuck_grace_s=self.stuck_reclaim_grace_s,
-                        )
-                    )
+                    self._record_recent_locked(job)
                 self.cv.notify_all()
         if job.timed_out.is_set():
             raise JobRejectedError("TIMED_OUT")

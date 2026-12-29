@@ -154,7 +154,7 @@
 .std-physics.std-empty .phy-guide-actions { justify-content:flex-start; margin-top:var(--sp-3); }
 
 #stdMenu { position:fixed; z-index:80; right:auto; max-height:85vh; overflow-y:auto; }
-#stdMenu .so-menu-item:focus-visible { outline:1px solid var(--accent); }
+#stdMenu .so-menu-item:focus-visible { outline:2px solid var(--int-focus); outline-offset:-2px; }
 .std-physics:has(#stdSide:not([hidden])) #edsInspectorBody { display:none; }
 .std-physics #stdSide { padding:0; }
 #stdSide :is(.adv-bar,.intent-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); gap:var(--sp-2); }
