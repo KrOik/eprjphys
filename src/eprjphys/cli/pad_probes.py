@@ -231,7 +231,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     action = "neighborhood" if args.command == "inspect" else args.command
     result, _ = run_probe(action, args.board, cfg, detail=detail)
     if detail != "full" and "baseline" in result:
-        from eprjphys.mcp.compact_views import compact_probe
+        from eprjphys.orchestration.compact_views import compact_probe
 
         return compact_probe(result, changes_only=detail == "changes")
     return result

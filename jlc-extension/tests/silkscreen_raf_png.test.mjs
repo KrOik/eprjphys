@@ -150,7 +150,7 @@ function installManualRaf() {
     flushAll() {
       const entries = [...pending.entries()];
       pending.clear();
-      for (const [, cb] of entries) cb(performance.now());
+      for (const [, cb] of entries) cb(window.performance.now());
     },
   };
 }
@@ -346,7 +346,7 @@ describe('SilkscreenWorkbench RAF coalescing & deferred PNG export', () => {
   });
 
   function makePointerEvent(type, { pointerId = 1, button = 0, clientX = 0, clientY = 0, shiftKey = false } = {}) {
-    const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX, clientY, shiftKey });
+    const ev = new window.MouseEvent(type, { bubbles: true, cancelable: true, button, clientX, clientY, shiftKey });
     Object.defineProperty(ev, 'pointerId', { value: pointerId });
     return ev;
   }
@@ -373,7 +373,7 @@ describe('SilkscreenWorkbench RAF coalescing & deferred PNG export', () => {
 
     // Burst of 10 wheel events within one frame
     for (let i = 0; i < 10; i++) {
-      canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 200, clientY: 150, cancelable: true }));
+      canvas.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, clientX: 200, clientY: 150, cancelable: true }));
     }
     expect(boardEngine.zoomAt).toHaveBeenCalledTimes(10);
     expect(boardEngine.render).toHaveBeenCalledTimes(0);
@@ -550,7 +550,7 @@ describe('SilkscreenWorkbench RAF coalescing & deferred PNG export', () => {
     const fileInput = document.getElementById('silkCustomFile');
     Object.defineProperty(fileInput, 'files', {
       configurable: true,
-      value: [new File(['x'], 'logo.png', { type: 'image/png' })],
+      value: [new window.File(['x'], 'logo.png', { type: 'image/png' })],
     });
     fileInput.dispatchEvent(new Event('change'));
 
