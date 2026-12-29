@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 import anyio
@@ -497,6 +497,48 @@ def apply_payload_budget_guardrail(
     )
 
 
+def _redact_pii_value(
+    value: Any,
+    *,
+    max_depth: int = 8,
+) -> Any:
+    """Recursively redact PII in error detail payloads without mutating inputs."""
+    seen: set[int] = set()
+
+    def _redact(current: Any, depth: int) -> Any:
+        if current is None or isinstance(current, (bool, int, float)):
+            return current
+        if isinstance(current, PurePath):
+            return "<redacted_path>"
+        if isinstance(current, str):
+            return redact_pii(current)
+        if isinstance(current, (Mapping, list, tuple, set, frozenset)):
+            if depth >= max_depth:
+                return "<truncated>"
+            obj_id = id(current)
+            if obj_id in seen:
+                return "<cyclic>"
+            seen.add(obj_id)
+            try:
+                if isinstance(current, Mapping):
+                    redacted_map: dict[str, Any] = {}
+                    for raw_key, item_val in current.items():
+                        if isinstance(raw_key, PurePath):
+                            safe_key = "<redacted_path>"
+                        elif isinstance(raw_key, str):
+                            safe_key = redact_pii(raw_key)
+                        else:
+                            safe_key = redact_pii(str(raw_key))
+                        redacted_map[safe_key] = _redact(item_val, depth + 1)
+                    return redacted_map
+                return [_redact(item, depth + 1) for item in current]
+            finally:
+                seen.discard(obj_id)
+        return redact_pii(str(current))
+
+    return _redact(value, 0)
+
+
 def map_exception_to_error_result(
     exc: BaseException,
     *,
@@ -650,16 +692,17 @@ def map_exception_to_error_result(
         retry_safe = False
         hints.append("Read back the saved PCB before attempting another write.")
     safe_message = redact_pii(message) if message else type(exc).__name__
+    safe_hints = [redact_pii(str(hint)) for hint in hints]
     error_payload: dict[str, Any] = {
         "ok": False,
         "error_code": error_code,
         "message": safe_message,
-        "recovery_hints": hints,
+        "recovery_hints": safe_hints,
         "correlation_id": correlation_id,
         "retry_safe": retry_safe,
     }
     if details:
-        error_payload["details"] = details
+        error_payload["details"] = _redact_pii_value(details)
 
     serialized = json.dumps(error_payload, ensure_ascii=False, separators=(",", ":"), default=str)
     result = types.CallToolResult(
