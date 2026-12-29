@@ -136,6 +136,11 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:silkscreen-audit': {
+    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'eprjphysTaskModule', 'SilkscreenRenderer', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
+  },
   'panel:task-runtime': {
     files: ['core_state', 'bridge_client', 'task_runtime'],
     host: ['task_module.js', 'hot_update.js'],
