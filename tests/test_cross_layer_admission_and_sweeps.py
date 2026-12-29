@@ -31,7 +31,7 @@ from eprjphys.solvers.worker_runner import current_cancel
 
 @pytest.fixture
 def board(tmp_path):
-    from test_bridge_v03 import KICAD_V03_BOARD
+    from bridge_helpers import KICAD_V03_BOARD
 
     path = tmp_path / "si.kicad_pcb"
     path.write_text(KICAD_V03_BOARD, encoding="utf-8")

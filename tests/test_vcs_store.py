@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.unit
+
 from eprjphys.vcs.archive import (
     SNAPSHOT_SCHEMA_VERSION,
     canonicalize_snapshot_bytes,

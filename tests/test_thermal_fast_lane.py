@@ -26,7 +26,7 @@ from eprjphys.server.daemon import configure_daemon_blas_env
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.jobs import JobRejectedError, Scheduler
 from eprjphys.solvers.worker_runner import TerminableSolverRunner
-from test_bridge_v03 import _serve
+from bridge_helpers import _serve
 
 
 def _wait(scheduler, predicate):

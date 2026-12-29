@@ -118,6 +118,7 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "unit: fast deterministic unit tests without subprocesses, live HTTP bridges, or private fixtures",
     "integration: CLI, MCP, or live HTTP bridge integration tests",
+    "e2e: end-to-end transport, HTTP bridge, CLI, MCP, or full CI pipeline tests",
     "benchmark: wall-clock timing and large-scale performance regression tests",
     "private_corpus: optional tests requiring local private board exports",
     "ui_contract: extension iframe and JS layout/style contract checks",

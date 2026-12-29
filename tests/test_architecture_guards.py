@@ -440,3 +440,28 @@ def test_repo_hygiene_scans_mjs_files(tmp_path: Path) -> None:
     assert len(violations) >= 1
     assert all("[SENSITIVE_CONTENT]" in v and "precheck_leak.mjs" in v for v in violations)
     assert all("precheck_clean.mjs" not in v for v in violations)
+
+
+def test_repo_hygiene_rejects_patch_era_test_filenames(tmp_path: Path) -> None:
+    hygiene_mod = _load_script("check_repo_hygiene.py")
+    bad_files = [
+        "tests/test_ui_fixes.py",
+        "tests/test_extension_bugfixes.py",
+        "tests/test_renderer_chores.py",
+        "tests/test_solver_v02.py",
+        "tests/test_v040_backend.py",
+        "tests/test_wave2_geometry.py",
+    ]
+    good_files = [
+        "tests/test_panel_collapse_contract.py",
+        "tests/test_vcs_bridge.py",
+        "tests/bridge_helpers.py",
+    ]
+    _write_files(tmp_path, {rel: "def test_ok(): pass\n" for rel in bad_files + good_files})
+
+    violations = hygiene_mod.check_paths(tmp_path, bad_files + good_files)
+    assert len(violations) == len(bad_files)
+    for bad in bad_files:
+        assert any("[PATCH_ERA_TEST_NAME]" in v and bad in v for v in violations)
+    for good in good_files:
+        assert all(good not in v for v in violations)

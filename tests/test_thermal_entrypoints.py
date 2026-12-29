@@ -17,7 +17,7 @@ from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
 from eprjphys.server.thermal_study import clear_thermal_study_cache
 from eprjphys.services.power_service import run_power_thermal_solve
-from test_bridge_v03 import _post_json, _serve
+from bridge_helpers import _post_json, _serve
 
 
 @pytest.fixture(autouse=True)
